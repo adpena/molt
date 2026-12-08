@@ -1,3 +1,4 @@
+use molt_ir::backend_environment::BackendEnvironment;
 use molt_ir::deterministic_hash::{HashMap, HashSet};
 
 use crate::tir::analysis::LoopForestResult;
@@ -58,12 +59,15 @@ pub(super) fn seed_recurrence_ranges(
 /// the shared global/body placement rule; ordinary site-aware op propagation
 /// derives update ranges from the successful-body operand facts.
 pub(super) fn seed_counted_loop_iv_ranges(
+    environment: Option<&BackendEnvironment>,
     facts: &ScalarFacts<'_>,
     loop_forest: &LoopForestResult,
     result: &mut ValueRangeResult,
 ) {
     for &header in &loop_forest.headers {
-        let Some(c) = recognize_counted_loop_with_loop_forest(facts, header, loop_forest) else {
+        let Some(c) =
+            recognize_counted_loop_with_loop_forest(environment, facts, header, loop_forest)
+        else {
             continue;
         };
         let iv_canon = result.resolve(c.induction_var);

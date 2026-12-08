@@ -153,7 +153,7 @@ fn eliminate_dead_functions_retains_runtime_dispatch_closure() {
     };
 
     ir.resolve_function_references().unwrap();
-    eliminate_dead_functions(&mut ir);
+    eliminate_dead_functions(&Default::default(), &mut ir);
 
     let retained: BTreeSet<&str> = ir.functions.iter().map(|func| func.name.as_str()).collect();
     assert!(retained.contains("molt_isolate_import"));
@@ -244,7 +244,7 @@ fn eliminate_dead_functions_retains_molt_host_init_and_transitive_refs() {
     };
 
     ir.resolve_function_references().unwrap();
-    eliminate_dead_functions(&mut ir);
+    eliminate_dead_functions(&Default::default(), &mut ir);
 
     let retained: BTreeSet<&str> = ir.functions.iter().map(|func| func.name.as_str()).collect();
     assert!(retained.contains("molt_host_init"));
@@ -265,7 +265,9 @@ fn eliminate_dead_functions_retains_molt_host_init_and_transitive_refs() {
 
 #[test]
 fn eliminate_dead_functions_does_not_root_stdlib_from_partition_env() {
-    let prior = backend_env::var(BackendEnv::MOLT_STDLIB_MODULES).ok();
+    let prior = backend_env::BackendEnvironment::capture()
+        .var(BackendEnv::MOLT_STDLIB_MODULES)
+        .ok();
     unsafe {
         std::env::set_var("MOLT_STDLIB_MODULES", "[\"sys\"]");
     }
@@ -350,7 +352,7 @@ fn eliminate_dead_functions_does_not_root_stdlib_from_partition_env() {
     };
 
     ir.resolve_function_references().unwrap();
-    eliminate_dead_functions(&mut ir);
+    eliminate_dead_functions(&Default::default(), &mut ir);
 
     match prior {
         Some(value) => unsafe { std::env::set_var("MOLT_STDLIB_MODULES", value) },
@@ -420,7 +422,7 @@ fn generated_function_references_retain_exact_symbols_without_guessed_companions
                 continue;
             }
             decoded.unwrap();
-            eliminate_dead_functions(&mut ir);
+            eliminate_dead_functions(&Default::default(), &mut ir);
             let retained: Vec<&str> = ir
                 .functions
                 .iter()
@@ -472,7 +474,7 @@ fn non_reference_operations_do_not_retain_defined_functions() {
             ],
             profile: None,
         };
-        eliminate_dead_functions(&mut ir);
+        eliminate_dead_functions(&Default::default(), &mut ir);
         assert_eq!(ir.functions.len(), 1, "{kind}");
         assert_eq!(ir.functions[0].name, "entry", "{kind}");
     }

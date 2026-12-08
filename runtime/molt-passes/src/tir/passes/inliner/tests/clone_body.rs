@@ -448,7 +448,14 @@ fn inlined_ops_do_not_inherit_callee_simple_out_names() {
     let mut m = module(vec![g, callee]);
     let (cg, sm) = analysis(&m);
     let tti = TargetInfo::native_release_fast();
-    let stats = run_inliner(&mut m, &cg, &sm, &tti, &HashSet::default());
+    let stats = run_inliner(
+        &Default::default(),
+        &mut m,
+        &cg,
+        &sm,
+        &tti,
+        &HashSet::default(),
+    );
     assert_eq!(stats.sites_inlined, 1, "c() inlined into g");
     let g = m.functions.iter().find(|f| f.name == "g").unwrap();
     let collide_count: usize = g

@@ -1,4 +1,5 @@
 use molt_backend::json_boundary::{expect_object, optional_bool, optional_string, required_string};
+use molt_ir::backend_environment::BackendEnvironment;
 use serde_json::Value as JsonValue;
 
 use super::model::{
@@ -11,13 +12,16 @@ impl DaemonJobRequest {
     /// Move caller strings into one pair of backend-enforced target identities.
     /// Empty keys disable their tier; equal keys share one allocation. This runs
     /// once before cache admission and does not open an IR lease.
-    pub(crate) fn take_artifact_cache_keys(&mut self) -> std::io::Result<DaemonArtifactCacheKeys> {
+    pub(crate) fn take_artifact_cache_keys(
+        &mut self,
+        environment: &BackendEnvironment,
+    ) -> std::io::Result<DaemonArtifactCacheKeys> {
         let module = nonempty_key(std::mem::take(&mut self.cache_key));
         let function = self.function_cache_key.take().and_then(nonempty_key);
         if module.is_none() && function.is_none() {
             return Ok(DaemonArtifactCacheKeys::default());
         }
-        let environment = molt_backend::backend_environment::current_semantic_environment()?;
+        let environment = environment.semantic_identity()?;
         let context = Arc::new(DaemonCacheContext {
             config_namespace: self.config_namespace.take(),
             target: self.target.clone(),

@@ -61,13 +61,14 @@ mod tests {
             "job",
         )
         .unwrap();
-        let DaemonArtifactCacheKeys { module, .. } = request.take_artifact_cache_keys().unwrap();
+        let DaemonArtifactCacheKeys { module, .. } = request
+            .take_artifact_cache_keys(&Default::default())
+            .unwrap();
         module.unwrap()
     }
 
     #[test]
     fn publishing_application_protects_its_library_plan_from_artifact_pressure() {
-        let _scope = molt_backend::backend_environment::enter(Arc::default());
         let key = [7; 32];
         let plan = Arc::new(RetainedStdlibPartition::fixture(key));
         // The fixture budgets for the measured plan and one artifact. A
@@ -80,10 +81,10 @@ mod tests {
         drop(sizing.install_stdlib(Arc::clone(&plan)).unwrap());
         sizing.insert_artifact(Some(&prior), None, Arc::clone(&entry));
         let budget = sizing.usage().1;
-        let path = molt_ir::debug_artifacts::prepare_unique_debug_artifact_path(
-            "daemon-published-archive-pressure-test",
-        )
-        .unwrap();
+        let path = molt_ir::backend_environment::BackendEnvironment::default()
+            .debug_artifacts()
+            .reserve_file("daemon-published-archive-pressure-test")
+            .unwrap();
         std::fs::write(&path, &body).unwrap();
         for (prepared, protect) in [(true, false), (true, true), (false, true)] {
             let cache = DaemonCache::new(Some(budget));

@@ -53,19 +53,19 @@ use crate::tir::ops::{AttrValue, OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::{TirValue, ValueId};
 use molt_ir::OpKind;
-use molt_ir::backend_environment::{self as backend_env, BackendEnv};
+use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
 
 /// Where an op sits: its block and its index in the block.
 type Site = (BlockId, usize);
 
 /// Rewrite every proven reversed slice store of `func`. Requires: the module
 /// phase is done and drops are not inserted.
-pub fn run(func: &mut TirFunction) -> PassStats {
+pub fn run(environment: &BackendEnvironment, func: &mut TirFunction) -> PassStats {
     let mut stats = PassStats {
         name: "slice_reverse",
         ..Default::default()
     };
-    let report = backend_env::var(BackendEnv::MOLT_SLICE_REVERSE_REPORT).as_deref() == Ok("1");
+    let report = environment.enabled(BackendEnv::MOLT_SLICE_REVERSE_REPORT);
     // One rewrite at a time: each splits blocks, so sites are found afresh.
     // The slow path keeps each rewritten store, so its target slice value,
     // unique to the store, marks it done.

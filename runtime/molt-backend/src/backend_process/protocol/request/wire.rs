@@ -1,4 +1,5 @@
 use molt_backend::json_boundary::{expect_object, optional_bool, optional_string};
+use molt_ir::backend_environment::BackendEnvironment;
 use serde_json::Value as JsonValue;
 
 use std::sync::Arc;
@@ -7,13 +8,16 @@ use super::env::daemon_request_environment;
 use super::model::{DaemonJobRequest, DaemonRequest};
 
 impl DaemonRequest {
-    pub(crate) fn from_json_bytes(bytes: &[u8]) -> Result<Self, String> {
+    pub(crate) fn from_json_bytes(
+        service: &BackendEnvironment,
+        bytes: &[u8],
+    ) -> Result<Self, String> {
         let value: JsonValue =
             serde_json::from_slice(bytes).map_err(|err| format!("invalid request JSON: {err}"))?;
         let obj = expect_object(&value, "request")?;
         let version = daemon_request_version(obj)?;
         let jobs = daemon_request_jobs(obj)?;
-        let environment = Arc::new(daemon_request_environment(obj)?);
+        let environment = Arc::new(daemon_request_environment(service, obj)?);
         Ok(Self {
             version,
             ping: optional_bool(obj, "ping", "request")?,

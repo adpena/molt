@@ -17,6 +17,7 @@ use self::type_inference::param_string_to_tir_type;
 #[cfg(test)]
 use self::type_inference::string_to_tir_type;
 use super::type_refine::infer_return_type;
+use molt_ir::backend_environment::BackendEnvironment;
 use molt_ir::deterministic_hash::HashMap;
 
 use crate::ir::FunctionIR;
@@ -39,14 +40,20 @@ use super::types::TirType;
 /// Mirrors the extern filter the legacy `compute_leaf_functions_via_call_graph`
 /// used (`.filter(|f| !f.is_extern)`), so the call graph the inliner builds over
 /// this module sees exactly the local function bodies.
-pub fn lower_functions_to_tir_module(functions: &[FunctionIR]) -> (TirModule, Vec<usize>) {
+pub fn lower_functions_to_tir_module(
+    environment: &BackendEnvironment,
+    functions: &[FunctionIR],
+) -> (TirModule, Vec<usize>) {
     let mut tir_functions = Vec::new();
     let mut idx_map = Vec::new();
     for (i, f) in functions.iter().enumerate() {
         if f.is_extern {
             continue;
         }
-        tir_functions.push((molt_ir::FunctionId::from_index(i), lower_to_tir(f)));
+        tir_functions.push((
+            molt_ir::FunctionId::from_index(i),
+            lower_to_tir(environment, f),
+        ));
         idx_map.push(i);
     }
     (
@@ -66,25 +73,33 @@ pub fn lower_functions_to_tir_module(functions: &[FunctionIR]) -> (TirModule, Ve
 /// TIR typing must come from structural sources only: explicit function
 /// parameter types plus canonical propagation over the SSA graph. Transport
 /// compatibility metadata on SimpleIR is intentionally ignored here.
-pub fn lower_to_tir(ir: &FunctionIR) -> TirFunction {
-    lower_to_tir_impl(ir, None)
+pub fn lower_to_tir(environment: &BackendEnvironment, ir: &FunctionIR) -> TirFunction {
+    lower_to_tir_impl(environment, ir, None)
 }
 
 /// Lower for an executable target, materializing target-required async-work
 /// boundaries before SSA so payload-bearing exception edges receive the same
 /// canonical environment mapping as frontend-authored transfers.
-pub fn lower_to_tir_for_target(ir: &FunctionIR, target_info: &TargetInfo) -> TirFunction {
-    lower_to_tir_impl(ir, Some(target_info))
+pub fn lower_to_tir_for_target(
+    environment: &BackendEnvironment,
+    ir: &FunctionIR,
+    target_info: &TargetInfo,
+) -> TirFunction {
+    lower_to_tir_impl(environment, ir, Some(target_info))
 }
 
-fn lower_to_tir_impl(ir: &FunctionIR, target_info: Option<&TargetInfo>) -> TirFunction {
+fn lower_to_tir_impl(
+    environment: &BackendEnvironment,
+    ir: &FunctionIR,
+    target_info: Option<&TargetInfo>,
+) -> TirFunction {
     molt_ir::ir_schema::validate_function_op_shapes(ir).unwrap_or_else(|error| {
         panic!("invalid SimpleIR operation shape before lowering: {error}")
     });
     // A declaration has no executable body to rewrite or infer from. Preserve
     // its explicit ABI through assembly without inventing signature operations.
     if ir.is_extern {
-        return lower_prepared_function(ir);
+        return lower_prepared_function(environment, ir);
     }
     // 0. Memory SSA: rewrite cell-based local variables (store_index/index on
     //    the locals list) into store_var/load_var. This enables the SSA pass
@@ -162,9 +177,13 @@ fn lower_to_tir_impl(ir: &FunctionIR, target_info: Option<&TargetInfo>) -> TirFu
         execution_context: ir.execution_context,
     };
     let mut tir_func = if observe_async_work {
-        lower_prepared_with_async_work_materialization(&mut tmp_ir, stateful_frame.is_some())
+        lower_prepared_with_async_work_materialization(
+            environment,
+            &mut tmp_ir,
+            stateful_frame.is_some(),
+        )
     } else {
-        lower_prepared_function(&tmp_ir)
+        lower_prepared_function(environment, &tmp_ir)
     };
     if target_info.is_some() {
         super::passes::global_slot_sites::canonicalize_initialized_reads(&mut tir_func);
@@ -199,11 +218,17 @@ fn lower_to_tir_impl(ir: &FunctionIR, target_info: Option<&TargetInfo>) -> TirFu
     tir_func
 }
 
-fn lower_prepared_function(ir: &FunctionIR) -> TirFunction {
+fn lower_prepared_function(environment: &BackendEnvironment, ir: &FunctionIR) -> TirFunction {
     // Build the exact CFG consumed by SSA, then convert once. No catch_unwind:
     // panics propagate cleanly through rayon, preserving unwind safety.
     let cfg = CFG::build(&ir.ops);
-    let ssa = convert_to_ssa_with_name_and_params(&ir.name, &cfg, &ir.ops, &ir.params);
+    let ssa = convert_to_ssa_with_name_and_params(
+        &ir.name,
+        &cfg,
+        &ir.ops,
+        &ir.params,
+        crate::tir::pass_manager::trace_func_enabled(environment, &ir.name),
+    );
     assemble_function(ir, &cfg, ssa)
 }
 
@@ -213,6 +238,7 @@ fn lower_prepared_function(ir: &FunctionIR) -> TirFunction {
 /// source origin and must never be dereferenced as a current
 /// array position after a TIR round trip.
 fn lower_prepared_with_async_work_materialization(
+    environment: &BackendEnvironment,
     ir: &mut FunctionIR,
     stateful: bool,
 ) -> TirFunction {
@@ -221,15 +247,19 @@ fn lower_prepared_with_async_work_materialization(
         .iter_mut()
         .map(|op| op.source_op_idx.take())
         .collect();
-    let mut preview = lower_prepared_function(ir);
+    let mut preview = lower_prepared_function(environment, ir);
     for (op, source_op_idx) in ir.ops.iter_mut().zip(transported_source_indices) {
         op.source_op_idx = source_op_idx;
     }
 
-    let materialized =
-        super::passes::async_work_poll::materialize_before_ssa(ir, &mut preview, stateful);
+    let materialized = super::passes::async_work_poll::materialize_before_ssa(
+        environment,
+        ir,
+        &mut preview,
+        stateful,
+    );
     if materialized.transfers_inserted != 0 {
-        return lower_prepared_function(ir);
+        return lower_prepared_function(environment, ir);
     }
 
     for op in preview.blocks_mut().flat_map(|block| block.ops.iter_mut()) {

@@ -59,6 +59,7 @@
 //!    access after a possible materialization refuses the candidate.
 
 use crate::tir::op_kinds_generated::ProofKind;
+use molt_ir::backend_environment::BackendEnvironment;
 use std::collections::{BTreeMap, BTreeSet};
 
 use molt_ir::OpKind;
@@ -302,8 +303,8 @@ pub struct DeclinedSite {
 
 /// Virtualize every planned allocation of a quiet class whose uses are all
 /// virtualizable (module docs).
-pub fn run(func: &mut TirFunction) -> PassStats {
-    if !crate::tir::pass_manager::trace_func_enabled(&func.name) {
+pub fn run(environment: &BackendEnvironment, func: &mut TirFunction) -> PassStats {
+    if !crate::tir::pass_manager::trace_func_enabled(environment, &func.name) {
         return run_recording(func).0;
     }
     // The rewrite moves ops, so read each site's kind before it runs.

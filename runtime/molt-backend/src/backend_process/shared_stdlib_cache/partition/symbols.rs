@@ -1,6 +1,7 @@
 use molt_backend::passes::AppCallableManifest;
 use molt_backend::tir::cache::CompilationCache;
 use molt_backend::{FunctionIR, NativeBackendModuleContext, SimpleIR};
+use molt_ir::backend_environment::BackendEnvironment;
 
 use molt_backend::stdlib_modules::{StdlibModules, bind_stdlib_functions};
 use molt_ir::ir::{FunctionIrContractDigest, ResolvedFunctionIrContract};
@@ -26,26 +27,39 @@ pub(crate) fn prune_and_partition_native_stdlib(
 ) -> ReachableStdlibPartition {
     prune_and_partition_recording(
         ir,
-        &Default::default(),
+        PartitionSourcePreparation {
+            environment: &Default::default(),
+            pools: &Default::default(),
+            carrier_cache,
+        },
         entry_module,
         stdlib_modules,
         module_registry_roots,
-        carrier_cache,
         None,
     )
 }
 
+pub(crate) struct PartitionSourcePreparation<'a> {
+    pub(crate) environment: &'a BackendEnvironment,
+    pub(crate) pools: &'a molt_backend::tir::pipeline_cache::CompileThreadPools,
+    pub(crate) carrier_cache: Option<&'a mut CompilationCache>,
+}
+
 pub(crate) fn prune_and_partition_recording(
     ir: &mut SimpleIR,
-    pools: &molt_backend::tir::pipeline_cache::CompileThreadPools,
+    preparation: PartitionSourcePreparation<'_>,
     entry_module: &str,
     stdlib_modules: Option<&StdlibModules>,
     module_registry_roots: &molt_ir::FunctionSet,
-    carrier_cache: Option<&mut CompilationCache>,
     split_names: Option<
         &mut std::collections::BTreeMap<String, molt_backend::passes::SourceSplitNames>,
     >,
 ) -> ReachableStdlibPartition {
+    let PartitionSourcePreparation {
+        environment,
+        pools,
+        carrier_cache,
+    } = preparation;
     // The admitted input already published dominated cell reads in the full
     // program. Reachability and row projection preserve that decision.
     molt_ir::function_table::resolve_function_references_in(
@@ -56,12 +70,14 @@ pub(crate) fn prune_and_partition_recording(
     // Import bedrock: init bodies are reachable only through the registry
     // blob's MODULE_INIT_TABLE relocations, so the registry's init symbols
     // are dead-function-elimination roots here (invariant I5).
-    molt_backend::eliminate_dead_functions_with_roots(ir, module_registry_roots);
+    molt_backend::eliminate_dead_functions_with_roots(environment, ir, module_registry_roots);
     // Compute the app resolver on the reached program while all app and
     // stdlib definitions are still visible in the same function table.
-    let app_callable_manifest = molt_backend::compute_app_callable_manifest_checked(&ir.functions);
+    let app_callable_manifest =
+        molt_backend::compute_app_callable_manifest_checked(&ir.functions, environment);
     let (module_context, source_facts) = if let Some(names) = split_names {
         molt_backend::SimpleBackend::prepare_module_context_observing_splits(
+            environment,
             pools,
             &mut ir.functions,
             carrier_cache,
@@ -69,6 +85,7 @@ pub(crate) fn prune_and_partition_recording(
         )
     } else {
         molt_backend::SimpleBackend::prepare_module_context_with_source_facts(
+            environment,
             pools,
             &mut ir.functions,
             carrier_cache,

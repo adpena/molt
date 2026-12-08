@@ -1,6 +1,6 @@
 use super::machine_code_cache::MachineCodeCache;
 use super::*;
-use molt_ir::backend_environment::{self as backend_env, BackendEnv};
+use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
 
 pub(super) fn debug_file_stem(name: &str) -> String {
     name.chars()
@@ -14,10 +14,17 @@ pub(super) fn debug_file_stem(name: &str) -> String {
         .collect()
 }
 
-pub(in crate::native_backend) fn inspect_native_cfg(name: &str, function: &Function) {
+pub(in crate::native_backend) fn inspect_native_cfg(
+    environment: &BackendEnvironment,
+    name: &str,
+    function: &Function,
+) {
     // Zero-predecessor blocks are harmless dead code that Cranelift
     // skips during compilation.  Only log them when debugging.
-    if backend_env::var_os(BackendEnv::MOLT_DUMP_CLIF_ON_CFG_ERROR).is_some() {
+    if environment
+        .var_os(BackendEnv::MOLT_DUMP_CLIF_ON_CFG_ERROR)
+        .is_some()
+    {
         let zero_pred_blocks = find_zero_pred_blocks(function);
         if !zero_pred_blocks.is_empty() {
             eprintln!(
@@ -27,13 +34,13 @@ pub(in crate::native_backend) fn inspect_native_cfg(name: &str, function: &Funct
             eprintln!("CLIF {}:\n{}", name, function.display());
         }
     }
-    if let Ok(filter) = backend_env::var(BackendEnv::MOLT_DUMP_CLIF_FUNC)
+    if let Ok(filter) = environment.var(BackendEnv::MOLT_DUMP_CLIF_FUNC)
         && (name == filter || name.contains(&filter))
     {
         eprintln!("CLIF {}:\n{}", name, function.display());
     }
-    if let Ok(path) = backend_env::var(BackendEnv::MOLT_DUMP_CLIF_FILE)
-        && let Ok(clif_filter) = backend_env::var(BackendEnv::MOLT_DUMP_CLIF_FILE_FILTER)
+    if let Ok(path) = environment.var(BackendEnv::MOLT_DUMP_CLIF_FILE)
+        && let Ok(clif_filter) = environment.var(BackendEnv::MOLT_DUMP_CLIF_FILE_FILTER)
         && name.contains(&clif_filter)
     {
         let clif_text = format!("CLIF {}:\n{}", name, function.display());
@@ -41,20 +48,25 @@ pub(in crate::native_backend) fn inspect_native_cfg(name: &str, function: &Funct
     }
 }
 
-pub(super) fn record_compiled_function(name: &str, function: &Function) {
-    if backend_env::var(BackendEnv::MOLT_DEBUG_COMPILED_FUNCS).as_deref() == Ok("1") {
-        let _ = crate::debug_artifacts::append_debug_artifact(
-            "native/compiled_funcs.txt",
-            format!("compiled: {}\n", name),
-        );
+pub(super) fn record_compiled_function(
+    environment: &BackendEnvironment,
+    name: &str,
+    function: &Function,
+) {
+    if environment.enabled(BackendEnv::MOLT_DEBUG_COMPILED_FUNCS) {
+        let _ = environment
+            .debug_artifacts()
+            .append("native/compiled_funcs.txt", format!("compiled: {}\n", name));
     }
-    if let Ok(filter) = backend_env::var(BackendEnv::MOLT_DUMP_CLIF)
+    if let Ok(filter) = environment.var(BackendEnv::MOLT_DUMP_CLIF)
         && (filter == "1" || filter == name || name.contains(&filter))
     {
         let clif = format!("{}", function.display());
         eprintln!("CLIF {}:\n{}", name, clif);
         let sanitized = debug_file_stem(name);
-        let _ = crate::debug_artifacts::write_debug_artifact(format!("clif/{sanitized}.txt"), clif);
+        let _ = environment
+            .debug_artifacts()
+            .write(format!("clif/{sanitized}.txt"), clif);
     }
 }
 
@@ -154,7 +166,7 @@ impl SimpleBackend {
         name: &str,
         function: Function,
     ) {
-        record_compiled_function(name, &function);
+        record_compiled_function(&self.environment, name, &function);
         self.deferred_defines.push(DeferredDefine {
             func_id: id,
             func: function,
@@ -192,27 +204,24 @@ impl SimpleBackend {
             unsafe impl Sync for SendIsa {}
 
             let compile_isa = SendIsa(compile_isa);
-            let request = crate::backend_environment::carry();
+            let environment = self.environment.as_ref();
             // The request's pool honors its CPU limit and keeps concurrent
             // compiles within one shared set of threads.
-            let pool = self.compile_threads.request_pool();
+            let pool = self.compile_threads.request_pool(environment);
             let mut indexed: Vec<(usize, CompiledDefinition)> = pool.install(|| {
                 deferred
                     .into_par_iter()
                     .enumerate()
                     .map(|(idx, item)| {
-                        request.enter(|| {
-                            let isa = compile_isa.clone().0;
-                            let result =
-                                assemble_definition(item, &*isa, cache).unwrap_or_else(|message| {
-                                    let _ = crate::debug_artifacts::append_debug_artifact(
-                                        "native/cranelift_errors.txt",
-                                        format!("{message}\n"),
-                                    );
-                                    panic!("{message}");
-                                });
-                            (idx, result)
-                        })
+                        let isa = compile_isa.clone().0;
+                        let result =
+                            assemble_definition(item, &*isa, cache).unwrap_or_else(|message| {
+                                let _ = environment
+                                    .debug_artifacts()
+                                    .append("native/cranelift_errors.txt", format!("{message}\n"));
+                                panic!("{message}");
+                            });
+                        (idx, result)
                     })
                     .collect()
             });

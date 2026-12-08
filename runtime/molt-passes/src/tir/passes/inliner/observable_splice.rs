@@ -10,6 +10,7 @@
 //! [`activation_frame`](super::activation_frame), as for the packed splice.
 
 use molt_ir::OpKind;
+use molt_ir::backend_environment::BackendEnvironment;
 use molt_ir::deterministic_hash::{HashMap, HashSet};
 use molt_ir::runtime_fn_generated::RuntimeFn;
 
@@ -96,6 +97,7 @@ impl ObservableSite {
     /// describable at every observer point, and every exit is either an
     /// ordinary return or exception-only.
     pub(super) fn prepare(
+        environment: &BackendEnvironment,
         caller: &TirFunction,
         callee: &TirFunction,
         observer: Option<&TirOp>,
@@ -111,7 +113,7 @@ impl ObservableSite {
         {
             return None;
         }
-        let frame = SyncFrame::analyze(callee).ok()?;
+        let frame = SyncFrame::analyze(environment, callee).ok()?;
         let exceptional_exits = exception_only_exits(callee)?;
         Some(Self {
             frame,

@@ -78,7 +78,7 @@
 //!    **all four** maps (plus `label_id_map`) with every key remapped to the
 //!    fresh block ids.
 
-use molt_ir::backend_environment::{self as backend_env, BackendEnv};
+use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
 use molt_ir::deterministic_hash::{HashMap, HashSet};
 
 use crate::tir::call_facts::{InlineEligibility, InlineWhyNot};
@@ -119,6 +119,7 @@ pub struct InlinerStats {
 /// callee has no body here is `External`; a shared-partition callee is
 /// `SharedPartition`.
 fn report_inline_census(
+    environment: &BackendEnvironment,
     module: &TirModule,
     call_graph: &CallGraph,
     summaries: &ModuleSummaries,
@@ -150,8 +151,14 @@ fn report_inline_census(
                     if non_inlinable.contains(&body.name) {
                         return "SharedPartition";
                     }
-                    match classify_inline_eligibility(site.callee, body, call_graph, summaries, tti)
-                    {
+                    match classify_inline_eligibility(
+                        environment,
+                        site.callee,
+                        body,
+                        call_graph,
+                        summaries,
+                        tti,
+                    ) {
                         InlineEligibility::Eligible => "Eligible",
                         InlineEligibility::WhyNot(reason) => reason.as_str(),
                         InlineEligibility::Unknown => "Unknown",
@@ -192,6 +199,7 @@ pub(super) fn retain_retry_sites(admitted: &mut [bool], observable: &[bool]) -> 
 /// driver ([`run_module_pipeline`](crate::tir::module_phase::run_module_pipeline))
 /// rebuilds both afterward.
 pub fn run_inliner(
+    environment: &BackendEnvironment,
     module: &mut TirModule,
     call_graph: &CallGraph,
     summaries: &ModuleSummaries,
@@ -202,10 +210,16 @@ pub fn run_inliner(
 
     let index_of = module.body_index();
     let hot_cap = tti.hot_inline_op_limit();
-    let mut diagnostics =
-        (backend_env::var(BackendEnv::MOLT_INLINE_STATS).as_deref() == Ok("1")).then(Vec::new);
+    let mut diagnostics = (environment.enabled(BackendEnv::MOLT_INLINE_STATS)).then(Vec::new);
     if diagnostics.is_some() {
-        report_inline_census(module, call_graph, summaries, tti, non_inlinable);
+        report_inline_census(
+            environment,
+            module,
+            call_graph,
+            summaries,
+            tti,
+            non_inlinable,
+        );
     }
     let mut wrappers = HashMap::default();
     let mut pending_wrappers = HashSet::default();
@@ -213,21 +227,22 @@ pub fn run_inliner(
     let mut pending_scalars = HashSet::default();
     let mut packed_writes = HashMap::default();
 
-    let budget_for =
-        |id, body: &TirFunction, wrapper: Option<&super::packed_wrapper::PackedWrapper>| {
-            match classify_with_wrapper(id, body, call_graph, summaries, tti, wrapper) {
-                InlineEligibility::Eligible => Some(InlineBudget::Ordinary),
-                InlineEligibility::WhyNot(InlineWhyNot::OverBudget)
-                    if wrapper.is_some() || is_inline_safe(id, body, call_graph) =>
-                {
-                    Some(InlineBudget::NeedsBenefit {
-                        numeric: is_numeric_raw_lane_return_type(&body.return_type),
-                        within_hot_cap: callee_op_count(id, body, summaries) <= hot_cap,
-                    })
-                }
-                _ => None,
+    let budget_for = |id,
+                      body: &TirFunction,
+                      wrapper: Option<&super::packed_wrapper::PackedWrapper>| {
+        match classify_with_wrapper(environment, id, body, call_graph, summaries, tti, wrapper) {
+            InlineEligibility::Eligible => Some(InlineBudget::Ordinary),
+            InlineEligibility::WhyNot(InlineWhyNot::OverBudget)
+                if wrapper.is_some() || is_inline_safe(environment, id, body, call_graph) =>
+            {
+                Some(InlineBudget::NeedsBenefit {
+                    numeric: is_numeric_raw_lane_return_type(&body.return_type),
+                    within_hot_cap: callee_op_count(id, body, summaries) <= hot_cap,
+                })
             }
-        };
+            _ => None,
+        }
+    };
     let mut inlinable: HashMap<_, _> = module
         .functions
         .iter()
@@ -317,11 +332,13 @@ pub fn run_inliner(
                         .flatten()
                         .map(|index| &module.functions[index])
                 };
-                let Some(proof) =
-                    super::packed_wrapper::summarize_with_leaf(id, body, resolve, |callee| {
-                        packed_writes.get(&callee)
-                    })
-                else {
+                let Some(proof) = super::packed_wrapper::summarize_with_leaf(
+                    environment,
+                    id,
+                    body,
+                    resolve,
+                    |callee| packed_writes.get(&callee),
+                ) else {
                     continue;
                 };
                 if let Some(budget) = budget_for(id, body, Some(&proof)) {
@@ -346,7 +363,7 @@ pub fn run_inliner(
                     .iter()
                     .any(|ty| matches!(ty, crate::tir::types::TirType::Class(_)))
                 && caller.return_type == crate::tir::types::TirType::None
-                && let Some(plan) = super::packed_read::extract(caller, |callee| {
+                && let Some(plan) = super::packed_read::extract(environment, caller, |callee| {
                     index_of
                         .get(callee.index())
                         .copied()
@@ -506,7 +523,7 @@ pub fn run_inliner(
                         }
                         continuation.map(|block| (block, true))
                     } else {
-                        splice_call_site(caller, callee, &site, &mut activations)
+                        splice_call_site(environment, caller, callee, &site, &mut activations)
                             .map(|block| (block, false))
                     };
                     if let Some((continuation, preserve_poll)) = splice {
@@ -549,12 +566,12 @@ pub fn run_inliner(
                     // need every changed body fully refined, and the caller's
                     // async-work polls were placed on its first entry.
                     let caller = &mut module.functions[caller_idx];
-                    let _ = super::super::reoptimize(caller, tti);
+                    let _ = super::super::reoptimize(environment, caller, tti);
                     // The re-optimized caller's facts can prove a bracketed
                     // operation of a spliced frame callback-free; its frame state
                     // goes, and the caller is optimized again (spliced_frames.md 4.4).
                     if super::super::spliced_frame::prune_brackets(caller) != 0 {
-                        let _ = super::super::reoptimize(caller, tti);
+                        let _ = super::super::reoptimize(environment, caller, tti);
                     }
                 }
                 if let Some((original, original_stats)) = unspliced.as_ref()
@@ -569,7 +586,7 @@ pub fn run_inliner(
                             original.name
                         );
                     }
-                    if crate::tir::pass_manager::trace_func_enabled(&original.name) {
+                    if crate::tir::pass_manager::trace_func_enabled(environment, &original.name) {
                         eprintln!(
                             "[observable-splice] refused body of {}:\n{}",
                             original.name,
@@ -603,10 +620,9 @@ pub fn run_inliner(
             details.join(", ")
         );
         eprint!("{line}");
-        let _ = crate::debug_artifacts::append_debug_artifact(
-            "tir/inliner_numeric_raw_lane_candidates.txt",
-            line,
-        );
+        let _ = environment
+            .debug_artifacts()
+            .append("tir/inliner_numeric_raw_lane_candidates.txt", line);
     }
 
     stats

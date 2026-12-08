@@ -3,7 +3,6 @@ use super::*;
 #[cfg(feature = "native-backend")]
 #[test]
 fn native_artifact_job_contract_defaults_and_rejects_unknown_kinds() {
-    let _scope = molt_backend::backend_environment::enter(Arc::default());
     use crate::backend_process::{NativeArtifactKind, NativeTargetOptions};
     let mut value = serde_json::json!({"id":"job", "output":"output", "cache_key":"same", "probe_cache_only":true, "function_digests": ""});
     let mut job = DaemonJobRequest::from_json_value(&value, "job").expect("default object job");
@@ -14,12 +13,19 @@ fn native_artifact_job_contract_defaults_and_rejects_unknown_kinds() {
             output_kind: NativeArtifactKind::Object,
         })
     );
-    let object_key = job.take_artifact_cache_keys().unwrap().module.unwrap();
+    let object_key = job
+        .take_artifact_cache_keys(&Default::default())
+        .unwrap()
+        .module
+        .unwrap();
     value["native_output_kind"] = "archive".into();
     let mut job = DaemonJobRequest::from_json_value(&value, "job").expect("archive job");
     assert_ne!(
         object_key,
-        job.take_artifact_cache_keys().unwrap().module.unwrap()
+        job.take_artifact_cache_keys(&Default::default())
+            .unwrap()
+            .module
+            .unwrap()
     );
     for invalid in [
         serde_json::json!("unknown"),

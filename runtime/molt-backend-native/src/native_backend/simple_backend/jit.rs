@@ -11,7 +11,7 @@ use super::machine_code_cache::MachineCodeCache;
 use super::*;
 use cranelift_jit::{ArenaMemoryProvider, JITBuilder, JITModule};
 use molt_ir::PROGRAM_ENTRY_SYMBOL;
-use molt_ir::backend_environment::BackendEnv;
+use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
 use std::sync::Arc;
 
 mod lazy;
@@ -198,10 +198,11 @@ impl SimpleBackend {
     /// A backend whose code owner is executable memory in this process, for
     /// the host target. `lookup` resolves every imported symbol.
     pub fn new_jit(
+        environment: Arc<BackendEnvironment>,
         compile_threads: Arc<molt_tir::tir::pipeline_cache::CompileThreadPools>,
         lookup: JitSymbolLookup,
     ) -> Self {
-        let isa = Self::native_isa(None, CodePlacement::ProcessMemory);
+        let isa = Self::native_isa(&environment, None, CodePlacement::ProcessMemory);
         let mut builder = JITBuilder::with_isa(isa, cranelift_module::default_libcall_names());
         builder.symbol(lazy::MATERIALIZE_SYMBOL, lazy::materializer_address());
         let resolve = Arc::clone(&lookup);
@@ -220,20 +221,22 @@ impl SimpleBackend {
                 code: Box::default(),
                 deferred: BTreeMap::new(),
             })),
+            environment,
             compile_threads,
+            Default::default(),
         )
     }
 
     /// Prepare declarations, executable entries and application metadata.
     /// Each local function's entry assembles its body on first call.
     pub fn compile_jit(mut self, ir: SimpleIR) -> Result<JitProgram, JitCompileError> {
-        Self::admit_jit_codegen()?;
+        Self::admit_jit_codegen(&self.environment)?;
         let mut ir = ir;
         ir.resolve_function_references()
             .map_err(JitCompileError::FunctionReferences)?;
         self.admit_program(&ir)
             .map_err(JitCompileError::Admission)?;
-        let timing = backend_timing_enabled();
+        let timing = backend_timing_enabled(&self.environment);
         let compile_start = std::time::Instant::now();
         let program = self.prepare_native_codegen(
             &mut ir,
@@ -252,7 +255,7 @@ impl SimpleBackend {
         mut self,
         application: PreparedJitApplication,
     ) -> Result<JitProgram, JitCompileError> {
-        Self::admit_jit_codegen()?;
+        Self::admit_jit_codegen(&self.environment)?;
         let start = std::time::Instant::now();
         let PreparedJitApplication {
             declarations,
@@ -265,31 +268,35 @@ impl SimpleBackend {
             functions: declarations,
             profile: None,
         };
-        let final_functions =
-            super::module_metadata::NativeFinalFunctions::from_terminal_wire(ir, bodies)
-                .map_err(JitCompileError::Finalize)?;
+        let final_functions = super::module_metadata::NativeFinalFunctions::from_terminal_wire(
+            &self.environment,
+            ir,
+            bodies,
+        )
+        .map_err(JitCompileError::Finalize)?;
         final_functions
             .validate_extern_calls()
             .map_err(JitCompileError::Finalize)?;
         final_functions
-            .validate_checked_returns(&linkage)
+            .validate_checked_returns(&self.environment, &linkage)
             .map_err(JitCompileError::Finalize)?;
         self.external_program_storage = true;
         self.module_registry = Some(registry);
         self.set_module_context(linkage);
+        let timing = backend_timing_enabled(&self.environment);
         self.stage_jit_program(
             super::compile_driver::NativeCodegenProgram {
                 emit_resolver_here: true,
                 app_callable_manifest: callables,
                 final_functions,
             },
-            backend_timing_enabled(),
+            timing,
             start,
         )
     }
 
-    fn admit_jit_codegen() -> Result<(), JitCompileError> {
-        if let Some(backend) = env_setting(BackendEnv::MOLT_BACKEND)
+    fn admit_jit_codegen(environment: &BackendEnvironment) -> Result<(), JitCompileError> {
+        if let Some(backend) = env_setting(environment, BackendEnv::MOLT_BACKEND)
             && backend == "llvm"
         {
             return Err(JitCompileError::UnsupportedCodegenBackend(backend));
@@ -304,8 +311,12 @@ impl SimpleBackend {
         compile_start: std::time::Instant,
     ) -> Result<JitProgram, JitCompileError> {
         if let CodeOwner::ProcessMemory(owner) = &mut self.module {
-            owner.machine_cache =
-                MachineCodeCache::open(&self.tir_cache, CodePlacement::ProcessMemory);
+            owner.machine_cache = MachineCodeCache::open(
+                &self.environment,
+                &self.tir_cache,
+                CodePlacement::ProcessMemory,
+                &self.product,
+            );
         }
         let NativeCodegenProgram {
             final_functions,
@@ -316,7 +327,8 @@ impl SimpleBackend {
         let table = molt_ir::FunctionTable::of(&functions.ir().functions);
         let (declarations, linkage) = self.declare_final_functions(&functions, &table);
         let runtime =
-            crate::runtime_callable_symbols::RuntimeCallableSymbols::capture().runtime_fn_set();
+            crate::runtime_callable_symbols::RuntimeCallableSymbols::capture(&self.environment)
+                .runtime_fn_set();
         let func_count = functions.bodies().count();
         let total_ops: usize = functions
             .bodies()
@@ -354,9 +366,10 @@ impl SimpleBackend {
                 runtime,
                 import_ids,
             }),
+            std::sync::Arc::clone(&self.environment),
             timing,
         )?;
-        if molt_ir::backend_environment::compilation_diagnostics_requested() {
+        if self.environment.compilation_diagnostics_requested() {
             program.code.materialize_all()?;
         }
         if timing {
@@ -408,6 +421,7 @@ impl JitCodeOwner {
     fn finalize(
         mut self,
         inputs: Option<lazy::CodegenInputs>,
+        environment: Arc<BackendEnvironment>,
         timing: bool,
     ) -> Result<JitProgram, JitCompileError> {
         validate_imports(&self.module, &self.lookup, 0, 0)?;
@@ -415,6 +429,7 @@ impl JitCodeOwner {
             .finalize_definitions()
             .map_err(|error| JitCompileError::Finalize(error.to_string()))?;
         self.code.finish(
+            environment,
             self.module,
             self.deferred,
             self.machine_cache,
@@ -464,7 +479,11 @@ fn validate_imports(
 pub fn probe_jit_execution() -> Result<(), JitCompileError> {
     const PROBE_SYMBOL: &str = "molt_jit_probe";
     const PROBE_VALUE: i64 = i64::from_be_bytes(*b"MoltJIT!");
-    let backend = SimpleBackend::new_jit(Default::default(), Arc::new(|_| None));
+    let backend = SimpleBackend::new_jit(
+        Arc::new(BackendEnvironment::capture()),
+        Default::default(),
+        Arc::new(|_| None),
+    );
     let CodeOwner::ProcessMemory(owner) = backend.module else {
         panic!("the JIT probe requires a process-memory code owner");
     };
@@ -490,7 +509,7 @@ pub fn probe_jit_execution() -> Result<(), JitCompileError> {
     module
         .define_function(id, &mut context)
         .map_err(|error| JitCompileError::Finalize(error.to_string()))?;
-    let program = owner.finalize(None, false)?;
+    let program = owner.finalize(None, backend.environment, false)?;
     let address = program
         .declared_function_address(PROBE_SYMBOL)
         .ok_or(JitCompileError::MissingProgramSymbol(PROBE_SYMBOL))?;

@@ -1,11 +1,11 @@
 use crate::tir::function::TirFunction;
-use molt_ir::backend_environment::{self as backend_env, BackendEnv};
+use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
 
-fn drop_inner_stage_audit_enabled(func: &TirFunction) -> bool {
-    if !molt_ir::stage_audit::stage_audit_enabled(molt_ir::stage_audit::AuditStage::Drop) {
+fn drop_inner_stage_audit_enabled(environment: &BackendEnvironment, func: &TirFunction) -> bool {
+    if !environment.stage_audit_enabled(molt_ir::stage_audit::AuditStage::Drop) {
         return false;
     }
-    match backend_env::var(BackendEnv::MOLT_DROP_STAGE_AUDIT_FUNC) {
+    match environment.var(BackendEnv::MOLT_DROP_STAGE_AUDIT_FUNC) {
         Ok(filter) if !filter.trim().is_empty() => func.name.contains(filter.trim()),
         _ => true,
     }
@@ -13,6 +13,7 @@ fn drop_inner_stage_audit_enabled(func: &TirFunction) -> bool {
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn emit_drop_inner_stage_audit(
+    environment: &BackendEnvironment,
     func: &TirFunction,
     stage: &str,
     plans: Option<usize>,
@@ -21,7 +22,7 @@ pub(super) fn emit_drop_inner_stage_audit(
     blocks_seen: Option<usize>,
     elapsed_ms: u128,
 ) {
-    if !drop_inner_stage_audit_enabled(func) {
+    if !drop_inner_stage_audit_enabled(environment, func) {
         return;
     }
     let blocks = func.block_count();

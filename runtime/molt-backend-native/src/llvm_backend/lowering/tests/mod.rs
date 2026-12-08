@@ -160,6 +160,7 @@ fn execution_result_of(ir: &str, call: &str) -> String {
 
 fn make_backend(ctx: &Context) -> LlvmBackend<'_> {
     LlvmBackend::new_for_target(
+        Default::default(),
         ctx,
         "test",
         crate::CodegenTarget::Host,

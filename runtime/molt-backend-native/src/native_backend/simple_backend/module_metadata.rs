@@ -2,7 +2,7 @@ use super::*;
 use crate::stdlib_modules::{StdlibModules, bind_stdlib_functions, partition_user_owned_functions};
 #[cfg(feature = "native-backend")]
 use crate::tir::drop_phase::ArchiveTerminalBody;
-use molt_ir::backend_environment::{self as backend_env, BackendEnv};
+use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
 use molt_ir::ir::ResolvedFunctionIrContract;
 #[cfg(feature = "native-backend")]
 use molt_ir::linkage_abi::NativeFunctionLinkageAbi;
@@ -12,13 +12,14 @@ use molt_ir::linkage_abi::NativeFunctionLinkageAbi;
 /// checks for unwind before using the raw result. Generic and frozen provider
 /// rows keep their ordinary ABI.
 pub(super) fn checked_private_returns<'a>(
+    environment: &BackendEnvironment,
     bodies: impl IntoIterator<Item = Option<&'a crate::tir::TirFunction>>,
     carriers_for_row: impl Fn(usize) -> &'a crate::representation_plan::ProducerCarrierPlan,
     private_entries: impl IntoIterator<Item = molt_ir::FunctionId>,
 ) -> BTreeMap<molt_ir::FunctionId, crate::tir::types::TirType> {
     use crate::representation_plan::CheckedResultRefusal;
 
-    let report = super::compile_driver::backend_timing_enabled();
+    let report = super::compile_driver::backend_timing_enabled(environment);
     let mut private_entries = private_entries.into_iter().peekable();
     if private_entries.peek().is_none() {
         if report {
@@ -215,9 +216,10 @@ impl NativeFinalRow {
 impl NativeFinalFunctions {
     pub(super) fn admit_checked_clone_returns(
         &mut self,
+        environment: &BackendEnvironment,
         clones: &[crate::tir::passes::type_flow::SpecializedClone],
     ) {
-        let checked = self.checked_returns(clones.iter().map(|clone| clone.id));
+        let checked = self.checked_returns(environment, clones.iter().map(|clone| clone.id));
         for clone in clones {
             let id = clone.id;
             let Some(ty) = checked.get(&id) else { continue };
@@ -236,9 +238,11 @@ impl NativeFinalFunctions {
 
     fn checked_returns(
         &self,
+        environment: &BackendEnvironment,
         entries: impl IntoIterator<Item = molt_ir::FunctionId>,
     ) -> BTreeMap<molt_ir::FunctionId, crate::tir::types::TirType> {
         checked_private_returns(
+            environment,
             self.rows
                 .iter()
                 .map(|row| row.materialized().map(|body| &body.tir)),
@@ -265,6 +269,7 @@ impl NativeFinalFunctions {
     #[cfg(feature = "jit")]
     pub(super) fn validate_checked_returns(
         &self,
+        environment: &BackendEnvironment,
         linkage: &NativeBackendModuleContext,
     ) -> Result<(), String> {
         let expected: BTreeMap<_, _> = self
@@ -285,7 +290,7 @@ impl NativeFinalFunctions {
                 })
             })
             .collect();
-        let checked = self.checked_returns(expected.keys().copied());
+        let checked = self.checked_returns(environment, expected.keys().copied());
         if checked != expected {
             return Err(
                 "prepared JIT checked return differs from terminal call or carrier evidence".into(),
@@ -317,11 +322,15 @@ impl NativeFinalFunctions {
             .enumerate()
             .map(|(index, function)| {
                 let mut prepared = std::borrow::Cow::Borrowed(&*function);
-                super::program_pipeline::preprocess_backend_tir_input(&mut prepared);
+                super::program_pipeline::preprocess_backend_tir_input(
+                    &Default::default(),
+                    &mut prepared,
+                );
                 if let std::borrow::Cow::Owned(prepared) = prepared {
                     *function = prepared;
                 }
-                let mut body = crate::tir::lower_from_simple::lower_to_tir(function);
+                let mut body =
+                    crate::tir::lower_from_simple::lower_to_tir(&Default::default(), function);
                 crate::tir::passes::fast_path_expansion::lower_static_call_arguments(
                     &mut body,
                     molt_ir::FunctionId::from_index(index),
@@ -497,10 +506,14 @@ impl NativeFinalFunctions {
 
     pub(in crate::native_backend::simple_backend) fn retain_reachable(
         &mut self,
+        environment: &BackendEnvironment,
         roots: &molt_ir::FunctionSet,
     ) -> Vec<Option<molt_ir::FunctionId>> {
-        let reachable =
-            molt_tir::passes::reachable_with_callees(&self.ir.functions, roots, |id, visit| {
+        let reachable = molt_tir::passes::reachable_with_callees(
+            environment,
+            &self.ir.functions,
+            roots,
+            |id, visit| {
                 if let Some(body) = self.rows[id.index()].materialized() {
                     for callee in body
                         .tir
@@ -511,7 +524,8 @@ impl NativeFinalFunctions {
                         visit(callee);
                     }
                 }
-            });
+            },
+        );
         let original_count = self.ir.functions.len();
         let map = molt_ir::function_table::retain_rows_with(
             &mut self.ir.functions,
@@ -520,7 +534,11 @@ impl NativeFinalFunctions {
         );
         self.remap_bodies(&map);
         let eliminated = original_count - self.ir.functions.len();
-        if eliminated > 0 && backend_env::var(BackendEnv::MOLT_DEBUG_DEAD_FUNC_ELIM).is_ok() {
+        if eliminated > 0
+            && environment
+                .get(BackendEnv::MOLT_DEBUG_DEAD_FUNC_ELIM)
+                .is_some()
+        {
             eprintln!(
                 "dead-func-elim: removed {eliminated} of {original_count} functions ({} retained)",
                 self.ir.functions.len()
@@ -531,12 +549,13 @@ impl NativeFinalFunctions {
 
     pub(in crate::native_backend::simple_backend) fn externalize_partition(
         &mut self,
+        environment: &BackendEnvironment,
         needs_reachability: bool,
         roots: &molt_ir::FunctionSet,
     ) {
-        if let Some(mut externals) = shared_stdlib_external_function_plan(&self.ir) {
+        if let Some(mut externals) = shared_stdlib_external_function_plan(environment, &self.ir) {
             if needs_reachability {
-                let map = self.retain_reachable(roots);
+                let map = self.retain_reachable(environment, roots);
                 externals = externals.iter().filter_map(|id| map[id.index()]).collect();
             }
             let mut local = Vec::new();
@@ -619,6 +638,7 @@ impl NativeFinalFunctions {
     }
 
     pub(super) fn from_terminal_wire(
+        environment: &BackendEnvironment,
         ir: SimpleIR,
         wires: Vec<Option<impl AsRef<[u8]>>>,
     ) -> Result<Self, String> {
@@ -640,7 +660,9 @@ impl NativeFinalFunctions {
         let mut bodies = Vec::with_capacity(wires.len());
         for (declaration, wire) in ir.functions.iter().zip(wires) {
             let body = match (declaration.is_extern, wire) {
-                (true, None) => crate::tir::lower_from_simple::lower_to_tir(declaration),
+                (true, None) => {
+                    crate::tir::lower_from_simple::lower_to_tir(environment, declaration)
+                }
                 (false, Some(bytes)) => {
                     molt_ir::tir::serialize::deserialize_tir_function(bytes.as_ref(), &|name| {
                         by_symbol.get(name).copied()
@@ -801,13 +823,19 @@ impl NativeBackendModuleContext {
     /// enclosing declaration table. Retained providers use their earlier rows
     /// only when their current resolved input is independently admitted.
     pub fn prepare_linkage_sources(
+        environment: &BackendEnvironment,
         pools: &molt_tir::tir::pipeline_cache::CompileThreadPools,
         defined: &[&FunctionIR],
         table: &molt_ir::FunctionTable,
         carrier_cache: Option<&mut crate::tir::cache::CompilationCache>,
     ) -> (Vec<NativePreparedSource>, usize) {
-        let carriers =
-            super::linkage_carriers::linkage_carriers(pools, defined, table, carrier_cache);
+        let carriers = super::linkage_carriers::linkage_carriers(
+            environment,
+            pools,
+            defined,
+            table,
+            carrier_cache,
+        );
         let contracts = carriers
             .contracts
             .map(|items| items.into_iter().map(Some).collect())
@@ -941,27 +969,33 @@ impl NativeBackendModuleContext {
     }
 
     pub(in crate::native_backend::simple_backend) fn from_functions(
+        environment: &BackendEnvironment,
         pools: &molt_tir::tir::pipeline_cache::CompileThreadPools,
+        product: &molt_ir::backend_product::BackendProductContext,
         functions: &mut Vec<FunctionIR>,
     ) -> Self {
         Self::from_functions_with_carrier_cache(
+            environment,
             pools,
             functions,
-            crate::tir::cache::CompilationCache::open_backend_namespace().as_mut(),
+            crate::tir::cache::CompilationCache::open_backend_namespace(environment, product)
+                .as_mut(),
         )
     }
 
     /// `carrier_cache` serves unchanged bodies' linkage carriers by content
     /// (`linkage_carriers`); `None` computes every row.
     pub(in crate::native_backend::simple_backend) fn from_functions_with_carrier_cache(
+        environment: &BackendEnvironment,
         pools: &molt_tir::tir::pipeline_cache::CompileThreadPools,
         functions: &mut Vec<FunctionIR>,
         carrier_cache: Option<&mut crate::tir::cache::CompilationCache>,
     ) -> Self {
-        Self::with_source_facts(pools, functions, carrier_cache, false, None).0
+        Self::with_source_facts(environment, pools, functions, carrier_cache, false, None).0
     }
 
     pub(in crate::native_backend::simple_backend) fn with_source_facts(
+        environment: &BackendEnvironment,
         pools: &molt_tir::tir::pipeline_cache::CompileThreadPools,
         functions: &mut Vec<FunctionIR>,
         carrier_cache: Option<&mut crate::tir::cache::CompilationCache>,
@@ -972,7 +1006,7 @@ impl NativeBackendModuleContext {
             functions: std::mem::take(functions),
             profile: None,
         };
-        let max_ops = crate::passes::max_function_ops();
+        let max_ops = crate::passes::max_function_ops(environment);
         let mut preparation =
             retain_source_facts.then(|| vec![NativeSourceFunction::default(); ir.functions.len()]);
         crate::passes::split_megafunctions_observing(
@@ -995,7 +1029,7 @@ impl NativeBackendModuleContext {
             },
         );
         *functions = ir.functions;
-        let timing = crate::env_setting(BackendEnv::MOLT_BACKEND_TIMING)
+        let timing = crate::env_setting(environment, BackendEnv::MOLT_BACKEND_TIMING)
             .as_deref()
             .map(parse_truthy_env)
             .unwrap_or(false);
@@ -1017,7 +1051,7 @@ impl NativeBackendModuleContext {
             .collect();
         let table = molt_ir::FunctionTable::of(functions);
         let (sources, reused_carriers) =
-            Self::prepare_linkage_sources(pools, &defined, &table, carrier_cache);
+            Self::prepare_linkage_sources(environment, pools, &defined, &table, carrier_cache);
         if let Some(rows) = preparation.as_mut() {
             rows.resize(functions.len(), NativeSourceFunction::default());
             for (row, source) in rows
@@ -1061,6 +1095,7 @@ pub(crate) fn parse_truthy_env(raw: &str) -> bool {
 
 #[cfg(feature = "native-backend")]
 pub(in crate::native_backend::simple_backend) fn prune_and_partition_native_stdlib(
+    environment: &BackendEnvironment,
     ir: &mut SimpleIR,
     entry_module: &str,
     stdlib_modules: Option<&StdlibModules>,
@@ -1068,7 +1103,7 @@ pub(in crate::native_backend::simple_backend) fn prune_and_partition_native_stdl
 ) -> (Vec<FunctionIR>, Vec<FunctionIR>) {
     ir.resolve_function_references()
         .unwrap_or_else(|error| panic!("stdlib partition decode failed: {error}"));
-    eliminate_dead_functions_with_roots(ir, module_registry_roots);
+    eliminate_dead_functions_with_roots(environment, ir, module_registry_roots);
     let owners = bind_stdlib_functions(
         ir.functions
             .iter()
@@ -1100,9 +1135,10 @@ pub(in crate::native_backend::simple_backend) fn prune_and_partition_native_stdl
 /// later externalized set are computed from one source of truth.
 #[cfg(feature = "native-backend")]
 pub(in crate::native_backend::simple_backend) fn shared_stdlib_external_symbols(
+    environment: &BackendEnvironment,
     ir: &SimpleIR,
 ) -> BTreeSet<String> {
-    shared_stdlib_external_function_plan(ir)
+    shared_stdlib_external_function_plan(environment, ir)
         .unwrap_or_default()
         .iter()
         .map(|id| ir.functions[id.index()].name.clone())
@@ -1110,15 +1146,19 @@ pub(in crate::native_backend::simple_backend) fn shared_stdlib_external_symbols(
 }
 
 #[cfg(feature = "native-backend")]
-fn shared_stdlib_external_function_plan(ir: &SimpleIR) -> Option<molt_ir::FunctionSet> {
-    let stdlib_obj_path = backend_env::var(BackendEnv::MOLT_STDLIB_OBJ).ok()?;
-    let Ok(entry_module) = backend_env::var(BackendEnv::MOLT_ENTRY_MODULE) else {
+fn shared_stdlib_external_function_plan(
+    environment: &BackendEnvironment,
+    ir: &SimpleIR,
+) -> Option<molt_ir::FunctionSet> {
+    let stdlib_obj_path = environment.var(BackendEnv::MOLT_STDLIB_OBJ).ok()?;
+    let Ok(entry_module) = environment.var(BackendEnv::MOLT_ENTRY_MODULE) else {
         return None;
     };
     if !std::path::Path::new(&stdlib_obj_path).exists() {
         return None;
     }
-    let explicit_stdlib_modules = crate::stdlib_modules::stdlib_modules_from_env_or_panic();
+    let explicit_stdlib_modules =
+        crate::stdlib_modules::stdlib_modules_from_env_or_panic(environment);
     Some(bind_stdlib_functions(
         ir.functions
             .iter()
@@ -1130,21 +1170,24 @@ fn shared_stdlib_external_function_plan(ir: &SimpleIR) -> Option<molt_ir::Functi
 
 #[cfg(feature = "native-backend")]
 pub(in crate::native_backend::simple_backend) fn externalize_shared_stdlib_partition(
+    environment: &BackendEnvironment,
     ir: &mut SimpleIR,
     module_registry_roots: &molt_ir::FunctionSet,
 ) {
-    let Some(stdlib_obj_path) = backend_env::var(BackendEnv::MOLT_STDLIB_OBJ).ok() else {
+    let Some(stdlib_obj_path) = environment.var(BackendEnv::MOLT_STDLIB_OBJ).ok() else {
         return;
     };
-    let Ok(entry_module) = backend_env::var(BackendEnv::MOLT_ENTRY_MODULE) else {
+    let Ok(entry_module) = environment.var(BackendEnv::MOLT_ENTRY_MODULE) else {
         return;
     };
     let stdlib_path = std::path::Path::new(&stdlib_obj_path);
     if !stdlib_path.exists() {
         return;
     }
-    let explicit_stdlib_modules = crate::stdlib_modules::stdlib_modules_from_env_or_panic();
+    let explicit_stdlib_modules =
+        crate::stdlib_modules::stdlib_modules_from_env_or_panic(environment);
     let (mut user_remaining, mut stdlib_funcs) = prune_and_partition_native_stdlib(
+        environment,
         ir,
         &entry_module,
         explicit_stdlib_modules.as_ref(),

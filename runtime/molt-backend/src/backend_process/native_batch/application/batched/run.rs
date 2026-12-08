@@ -1,3 +1,4 @@
+use molt_ir::backend_environment::BackendEnvironment;
 use std::io;
 use std::path::Path;
 
@@ -27,6 +28,7 @@ impl ApplicationBatchJob {
 }
 
 pub(super) fn run_native_application_batches(
+    environment: &std::sync::Arc<BackendEnvironment>,
     resources: &crate::backend_process::BackendResources,
     output_path: &Path,
     batch_specs: Vec<ApplicationBatchJob>,
@@ -44,7 +46,7 @@ pub(super) fn run_native_application_batches(
     let jobs: Vec<_> = batch_specs.into_iter().enumerate().collect();
     let constituents = resources
         .thread_pools
-        .map(jobs, |(batch_idx, spec)| {
+        .map(environment, jobs, |(batch_idx, spec)| {
             let spec = match spec {
                 ApplicationBatchJob::Build(spec) => *spec,
                 #[cfg(molt_backend_daemon)]
@@ -62,6 +64,7 @@ pub(super) fn run_native_application_batches(
                 batch_idx + 1
             );
             let origin = run_native_batch_worker_with_failure_artifacts(
+                environment,
                 resources,
                 "native application batch worker",
                 spec.job,
@@ -117,8 +120,10 @@ mod tests {
                             code_slots: Some(Default::default()),
                             module_context: Default::default(),
                             codegen_environment:
-                                molt_ir::backend_environment::NativeCodegenEnvironment::capture()
-                                    .unwrap(),
+                                molt_ir::backend_environment::NativeCodegenEnvironment::capture(
+                                    &Default::default(),
+                                )
+                                .unwrap(),
                             target_triple: None,
                             emit_app_callable_resolver: false,
                             app_callable_manifest: None,
@@ -132,6 +137,7 @@ mod tests {
         };
         for _ in 0..4 {
             let error = run_native_application_batches(
+                &Default::default(),
                 &Default::default(),
                 &dir.join("out.a"),
                 specs(),

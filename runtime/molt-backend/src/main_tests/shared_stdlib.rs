@@ -243,17 +243,25 @@ fn shared_stdlib_partition_manifest_tracks_names_and_bodies() {
         molt_backend::ir::ExecutionContextPolicy::Local;
     let ordered_context = molt_backend::SimpleBackend::prepare_module_context(
         &Default::default(),
+        &Default::default(),
+        &Default::default(),
         &mut ordered_functions,
     );
     let reordered_context = molt_backend::SimpleBackend::prepare_module_context(
+        &Default::default(),
+        &Default::default(),
         &Default::default(),
         &mut reordered_functions,
     );
     let changed_context = molt_backend::SimpleBackend::prepare_module_context(
         &Default::default(),
+        &Default::default(),
+        &Default::default(),
         &mut changed_functions,
     );
     let context_changed_context = molt_backend::SimpleBackend::prepare_module_context(
+        &Default::default(),
+        &Default::default(),
         &Default::default(),
         &mut context_changed_functions,
     );
@@ -589,7 +597,7 @@ fn dead_function_elimination_prunes_stdlib_before_partition() {
     };
 
     ir.resolve_function_references().unwrap();
-    molt_backend::eliminate_dead_functions(&mut ir);
+    molt_backend::eliminate_dead_functions(&Default::default(), &mut ir);
     let retained: std::collections::BTreeSet<_> =
         ir.functions.iter().map(|func| func.name.as_str()).collect();
 
@@ -711,7 +719,8 @@ fn prune_and_partition_native_stdlib_keeps_only_reachable_stdlib() {
         molt_ir::stdlib_modules::StdlibModules::from_wire_names(vec!["sys".into()]);
     let cache_dir =
         std::env::temp_dir().join(format!("molt-partition-contracts-{}", std::process::id(),));
-    let mut cache = molt_backend::tir::cache::CompilationCache::open(cache_dir.clone());
+    let mut cache =
+        molt_backend::tir::cache::CompilationCache::open(&Default::default(), cache_dir.clone());
     let mut without_cache = ir.clone();
     let partition = prune_and_partition_native_stdlib(
         &mut ir,
@@ -951,6 +960,7 @@ fn compile_stdlib_cache_archive_emits_parseable_empty_member() {
 
     let planned = plan_stdlib_cache_archive(
         &Default::default(),
+        &Default::default(),
         Vec::new(),
         None,
         None,
@@ -961,6 +971,7 @@ fn compile_stdlib_cache_archive_emits_parseable_empty_member() {
     assert_eq!(planned.archive_key(), None, "no reuse without a manifest");
     planned
         .assemble(
+            &Default::default(),
             &Default::default(),
             "MOLT_BACKEND(test)",
             None,
@@ -1112,7 +1123,7 @@ fn daemon_empty_stdlib_partition_emits_cache_artifact_and_sidecars() {
     };
 
     let cache = DaemonCache::new(None);
-    let result = compile_single_job(job, &cache);
+    let result = compile_single_job(&Default::default(), job, &cache);
 
     assert!(result.ok, "daemon compile failed: {:?}", result.message);
     assert_native_archive_members(
@@ -1228,11 +1239,12 @@ fn daemon_native_without_stdlib_obj_keeps_full_ir() {
 
     // Mirror the daemon native path: without a stdlib cache target,
     // it must compile the full IR, not the drained remainder.
-    let maybe_stdlib = crate::backend_process::shared_stdlib_archive_path_from_env()
-        .expect("shared stdlib request admission");
+    let maybe_stdlib =
+        crate::backend_process::shared_stdlib_archive_path_from_env(&Default::default())
+            .expect("shared stdlib request admission");
     if maybe_stdlib.is_none() {
         ir.resolve_function_references().unwrap();
-        molt_backend::eliminate_dead_functions(&mut ir);
+        molt_backend::eliminate_dead_functions(&Default::default(), &mut ir);
     }
 
     let names: Vec<_> = ir.functions.iter().map(|func| func.name.as_str()).collect();
@@ -1325,8 +1337,11 @@ fn check_provider_reference_boundary(ops: Vec<OpIR>) {
         .collect();
     let mut functions = functions;
     molt_ir::function_table::resolve_function_references(&mut functions).unwrap();
-    let reached =
-        molt_tir::passes::reachable_functions(&functions, &molt_ir::FunctionSet::default());
+    let reached = molt_tir::passes::reachable_functions(
+        &Default::default(),
+        &functions,
+        &molt_ir::FunctionSet::default(),
+    );
     assert!(
         reached.contains(molt_ir::FunctionId(1)),
         "the descriptor retains application_body"

@@ -1,4 +1,4 @@
-use molt_ir::backend_environment::{self as backend_env, BackendEnv};
+use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
 use molt_ir::deterministic_hash::{HashMap, HashSet};
 
 use super::super::super::call_graph::CallGraph;
@@ -9,6 +9,7 @@ use super::{FusionStats, PollRefusal, apply_fusion, next_fusion_candidate, poll_
 /// Run generator fusion over `module`. Returns the elided-frame statistics.
 ///
 pub fn run_generator_fusion(
+    environment: &BackendEnvironment,
     module: &mut TirModule,
     call_graph: &CallGraph,
     tti: &TargetInfo,
@@ -38,12 +39,12 @@ pub fn run_generator_fusion(
             }
             let linear = linear?;
             if tti.supports_pending_call_eval_breaker_poll()
-                && let Err(site) = super::super::async_work_poll::check_coverage(f)
+                && let Err(site) = super::super::async_work_poll::check_coverage(environment, f)
             {
-                if backend_env::var(BackendEnv::MOLT_DUMP_IR).is_ok()
-                    || backend_env::var(BackendEnv::TIR_DUMP).is_ok()
+                if environment.get(BackendEnv::MOLT_DUMP_IR).is_some()
+                    || environment.get(BackendEnv::TIR_DUMP).is_some()
                 {
-                    crate::tir::pass_manager::dump_tir_artifact(f, "fusion_uncovered", &[]);
+                    crate::tir::pass_manager::dump_tir_artifact(environment, f, "fusion_uncovered", &[]);
                 }
                 panic!(
                     "generator fusion requires post-pipeline async-work observations in poll {:?}: {}",
@@ -72,7 +73,7 @@ pub fn run_generator_fusion(
         // carried values, is gone before recognition.
         if super::decline::decline_reduction_kernels(&mut module.functions[caller_idx]) {
             stats.changed_functions.push(caller_id);
-            let _ = super::super::reoptimize(&mut module.functions[caller_idx], tti);
+            let _ = super::super::reoptimize(environment, &mut module.functions[caller_idx], tti);
         }
         // Collect candidates over the current caller body, then splice them one
         // at a time (re-collecting after each splice — a successful splice
@@ -98,8 +99,10 @@ pub fn run_generator_fusion(
                 }
             };
             if std::mem::take(&mut check_original)
-                && let Err(site) =
-                    super::super::async_work_poll::check_coverage(&module.functions[caller_idx])
+                && let Err(site) = super::super::async_work_poll::check_coverage(
+                    environment,
+                    &module.functions[caller_idx],
+                )
             {
                 panic!(
                     "generator fusion requires post-pipeline async-work observations in caller {caller_name:?}: {}",
@@ -126,20 +129,20 @@ pub fn run_generator_fusion(
                 // through the module phase's one re-entry contract. The
                 // consumer's latch poll stays the fused loop's poll, so
                 // placement does not run again.
-                let _ = super::super::reoptimize(caller, tti);
+                let _ = super::super::reoptimize(environment, caller, tti);
                 // The merged caller's facts may prove a bracketed operation
                 // callback-free (the generator's multiply once its operand is
                 // the loop counter): its frame publication goes, and the loop
                 // is optimized again without it (spliced_frames.md 4.4).
                 if super::super::spliced_frame::prune_brackets(caller) != 0 {
-                    let _ = super::super::reoptimize(caller, tti);
+                    let _ = super::super::reoptimize(environment, caller, tti);
                 }
                 // The consumer's latch poll now sits inside the generator's
                 // loops, which poll at their own back edges.
                 if tti.supports_pending_call_eval_breaker_poll()
-                    && super::super::async_work_poll::retire_spliced_polls(caller) != 0
+                    && super::super::async_work_poll::retire_spliced_polls(environment, caller) != 0
                 {
-                    let _ = super::super::reoptimize(caller, tti);
+                    let _ = super::super::reoptimize(environment, caller, tti);
                 }
                 // An observer may write through the locals proxy (3.13+) or
                 // clear the escaped frame to close its suspended generator
@@ -151,9 +154,9 @@ pub fn run_generator_fusion(
                     Some(PollRefusal::MutableFrame)
                 } else if tti.supports_pending_call_eval_breaker_poll()
                     && let Err(boundary) =
-                        super::super::async_work_poll::check_fused_coverage(caller)
+                        super::super::async_work_poll::check_fused_coverage(environment, caller)
                 {
-                    if crate::tir::pass_manager::trace_func_enabled(&caller.name) {
+                    if crate::tir::pass_manager::trace_func_enabled(environment, &caller.name) {
                         eprintln!("[generator-fusion] {}: uncovered {boundary:?}", caller.name);
                     }
                     Some(PollRefusal::MissingObservation)

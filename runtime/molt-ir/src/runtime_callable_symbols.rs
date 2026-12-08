@@ -7,7 +7,7 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::backend_environment::{self as backend_env, BackendEnv};
+use crate::backend_environment::{BackendEnv, BackendEnvironment};
 use crate::runtime_fn_generated::RuntimeFn;
 
 const RUNTIME_CALLABLE_SYMBOLS_ENV: &str = BackendEnv::MOLT_RUNTIME_CALLABLE_SYMBOLS.name();
@@ -143,10 +143,11 @@ pub struct AdmittedCallableInput {
 
 /// Read and verify the current request's selected callable input again.
 /// `None` when the request selects none (standalone codegen).
-pub fn read_selected_callable_input()
--> Result<Option<AdmittedCallableInput>, RuntimeCallableAdmissionError> {
-    let path = backend_env::var_os(BackendEnv::MOLT_RUNTIME_CALLABLE_SYMBOLS);
-    let digest = backend_env::var_os(BackendEnv::MOLT_RUNTIME_CALLABLE_SYMBOLS_SHA256);
+pub fn read_selected_callable_input(
+    environment: &BackendEnvironment,
+) -> Result<Option<AdmittedCallableInput>, RuntimeCallableAdmissionError> {
+    let path = environment.var_os(BackendEnv::MOLT_RUNTIME_CALLABLE_SYMBOLS);
+    let digest = environment.var_os(BackendEnv::MOLT_RUNTIME_CALLABLE_SYMBOLS_SHA256);
     Ok(read_admitted_input(path.as_deref(), digest.as_deref())?.map(|(input, _)| input))
 }
 
@@ -184,14 +185,8 @@ impl RuntimeCallableSymbols {
 
     /// Invalid selected input is a contract violation, including for optional
     /// consumers. Only a completely absent pair denotes standalone codegen.
-    pub fn capture() -> Arc<Self> {
-        backend_env::current_runtime_callable_symbols().unwrap_or_else(|| {
-            Arc::new(
-                Self::load(backend_env::var_os).unwrap_or_else(|err| {
-                    panic!("native runtime callable admission failed: {err}")
-                }),
-            )
-        })
+    pub fn capture(environment: &BackendEnvironment) -> Arc<Self> {
+        environment.runtime_callable_symbols()
     }
 
     pub fn admitted(&self) -> Option<&RuntimeFnSet> {

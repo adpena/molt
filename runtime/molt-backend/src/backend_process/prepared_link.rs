@@ -1,3 +1,4 @@
+use molt_ir::backend_environment::BackendEnvironment;
 use molt_ir::stdlib_modules::StdlibModules;
 
 #[cfg(molt_backend_daemon)]
@@ -65,10 +66,13 @@ impl PreparedLinkSession {
 
     pub(crate) fn prepare(
         &mut self,
+        environment: &BackendEnvironment,
         request: &LinkPrepareRequest,
         document: PreparedProgram,
         input: AddressedInputIdentity,
     ) -> Result<LinkPrepareResponse, String> {
+        #[cfg(not(molt_backend_daemon))]
+        let _ = environment;
         #[cfg(molt_backend_daemon)]
         let retained_stdlib = self.pending_stdlib.take();
         let modules = StdlibModules::from_wire_names(request.stdlib_modules.clone());
@@ -96,11 +100,7 @@ impl PreparedLinkSession {
         };
         #[cfg(molt_backend_daemon)]
         if let PreparedProgram::Addressed(program) = &document
-            && molt_ir::backend_environment::var(
-                molt_ir::backend_environment::BackendEnv::MOLT_BACKEND_TIMING,
-            )
-            .as_deref()
-                == Ok("1")
+            && environment.enabled(molt_ir::backend_environment::BackendEnv::MOLT_BACKEND_TIMING)
         {
             use molt_ir::addressed_program::BodyOrigin;
             let mut counts = [0; 3];

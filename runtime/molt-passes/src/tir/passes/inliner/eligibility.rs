@@ -7,6 +7,7 @@ use crate::tir::op_kinds_generated::opcode_is_state_machine_table;
 use crate::tir::ops::OpCode;
 use crate::tir::target_info::TargetInfo;
 use crate::tir::types::TirType;
+use molt_ir::backend_environment::BackendEnvironment;
 
 use super::super::ip_summary::ModuleSummaries;
 use super::activation::releases_unowned_parameter;
@@ -50,6 +51,7 @@ fn is_generator_or_async_op(opcode: OpCode) -> bool {
 ///   parameter the activation owns through an owned alias and clears it at
 ///   every exit.
 pub fn is_inlineable(
+    environment: &BackendEnvironment,
     callee_id: molt_ir::FunctionId,
     callee: &TirFunction,
     call_graph: &CallGraph,
@@ -61,7 +63,8 @@ pub fn is_inlineable(
     // typed why-not reason the CallFacts side-table records). Reducing here - not
     // duplicating the gates - means the inliner and the CallFacts table can never
     // disagree (doc 47 section7, single source of truth).
-    classify_inline_eligibility(callee_id, callee, call_graph, summaries, tti).is_eligible()
+    classify_inline_eligibility(environment, callee_id, callee, call_graph, summaries, tti)
+        .is_eligible()
 }
 
 /// Whether `callee` may be inlined, and if not, **why** - the typed
@@ -76,18 +79,28 @@ pub fn is_inlineable(
 /// generator -> entry-predecessor -> closure -> unowned parameter release)
 /// first, then the cost-model op-count budget ([`InlineWhyNot::OverBudget`]).
 pub fn classify_inline_eligibility(
+    environment: &BackendEnvironment,
     callee_id: molt_ir::FunctionId,
     callee: &TirFunction,
     call_graph: &CallGraph,
     summaries: &ModuleSummaries,
     tti: &TargetInfo,
 ) -> InlineEligibility {
-    classify_with_wrapper(callee_id, callee, call_graph, summaries, tti, None)
+    classify_with_wrapper(
+        environment,
+        callee_id,
+        callee,
+        call_graph,
+        summaries,
+        tti,
+        None,
+    )
 }
 
 /// A source-validated composed wrapper has its own frame-preserving rewrite.
 /// All ordinary call sites retain the frameless eligibility policy.
 pub(super) fn classify_with_wrapper(
+    environment: &BackendEnvironment,
     callee_id: molt_ir::FunctionId,
     callee: &TirFunction,
     call_graph: &CallGraph,
@@ -98,7 +111,9 @@ pub(super) fn classify_with_wrapper(
     // A closure callee inlines where its environment is the callee's own
     // closure tuple, which every backend reads from the proven call's
     // function object (design 78 5.10); the splice admits only those sites.
-    if let Some(reason) = inline_safety_gate(callee_id, callee, call_graph, true, wrapper) {
+    if let Some(reason) =
+        inline_safety_gate(environment, callee_id, callee, call_graph, true, wrapper)
+    {
         return InlineEligibility::WhyNot(reason);
     }
     if callee_op_count(callee_id, callee, summaries) > tti.inline_budget(&callee.name) {
@@ -143,6 +158,7 @@ pub(super) fn callee_op_count(
 ///    of a `Borrowed` parameter ([`releases_unowned_parameter`]); the
 ///    activation owns no reference to release there.
 fn inline_safety_gate(
+    environment: &BackendEnvironment,
     callee_id: molt_ir::FunctionId,
     callee: &TirFunction,
     call_graph: &CallGraph,
@@ -161,7 +177,7 @@ fn inline_safety_gate(
         || match callee.execution_context {
             molt_ir::ExecutionContextPolicy::None => false,
             _ => {
-                let state = SyncFrame::analyze(callee);
+                let state = SyncFrame::analyze(environment, callee);
                 if let Err(refusal) = state {
                     return Some(InlineWhyNot::FrameState(refusal));
                 }
@@ -204,11 +220,12 @@ fn inline_safety_gate(
 
 /// The conservative ordinary safety policy for exceeding the inline budget.
 pub(super) fn is_inline_safe(
+    environment: &BackendEnvironment,
     callee_id: molt_ir::FunctionId,
     callee: &TirFunction,
     call_graph: &CallGraph,
 ) -> bool {
-    inline_safety_gate(callee_id, callee, call_graph, false, None).is_none()
+    inline_safety_gate(environment, callee_id, callee, call_graph, false, None).is_none()
 }
 
 /// True when the callee return type can carry a raw numeric lane across the

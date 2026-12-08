@@ -4,6 +4,7 @@
 //! slot is the frontend's localsplus index, independent of the inlined body's
 //! new value numbers.
 
+use molt_ir::backend_environment::BackendEnvironment;
 use std::collections::VecDeque;
 use std::rc::Rc;
 
@@ -155,7 +156,10 @@ impl SyncFrame {
 
     /// Snapshot the homes in the function's SSA coordinates. A consumer proves how to recover each view in its caller.
     /// A refusal names why no observer point can be described.
-    pub(super) fn analyze(func: &TirFunction) -> Result<Self, FrameStateRefusal> {
+    pub(super) fn analyze(
+        environment: &BackendEnvironment,
+        func: &TirFunction,
+    ) -> Result<Self, FrameStateRefusal> {
         use FrameStateRefusal as R;
         match func.execution_context {
             ExecutionContextPolicy::Local => {}
@@ -212,8 +216,8 @@ impl SyncFrame {
         let locations = frame_location_placement::reaching_locations(func);
         let labels = exception_label_to_block(func);
         let exact = crate::tir::type_refine::extract_exact_scalar_map(func);
-        let bindings =
-            HomeBindings::analyze(func, JoinPolicy::Materialize).ok_or(R::UnknownBinding)?;
+        let bindings = HomeBindings::analyze(environment, func, JoinPolicy::Materialize)
+            .ok_or(R::UnknownBinding)?;
         let initial = State {
             live: false,
             published: false,
@@ -242,7 +246,7 @@ impl SyncFrame {
                     || spliced_frame::may_observe_frames(op, &exact);
                 if state.live && !frozen_exit && observer && op.opcode != OpCode::FrameSetLocation {
                     if homes.is_none() {
-                        if crate::tir::pass_manager::trace_func_enabled(&func.name) {
+                        if crate::tir::pass_manager::trace_func_enabled(environment, &func.name) {
                             eprintln!(
                                 "[sync-frame] {}: unknown binding at {id:?}[{at}] {:?}: {:?}",
                                 func.name,
@@ -379,13 +383,13 @@ mod tests {
             ]
         }))
         .unwrap();
-        crate::tir::lower_from_simple::lower_to_tir(&ir)
+        crate::tir::lower_from_simple::lower_to_tir(&Default::default(), &ir)
     }
 
     #[test]
     fn callback_and_ordinary_exit_see_their_own_locations_and_home() {
         let func = wrapper();
-        let frame = SyncFrame::analyze(&func).expect("describable wrapper");
+        let frame = SyncFrame::analyze(&Default::default(), &func).expect("describable wrapper");
         let home = func
             .blocks()
             .flat_map(|b| &b.ops)
@@ -424,7 +428,7 @@ mod tests {
             AttrValue::Bool(true),
         );
         assert_eq!(
-            SyncFrame::analyze(&func).err(),
+            SyncFrame::analyze(&Default::default(), &func).err(),
             Some(FrameStateRefusal::FrameLocalsExposed)
         );
         func.attrs
@@ -433,7 +437,7 @@ mod tests {
         let entry = func.block_mut(func.entry_block);
         entry.ops[0].attrs.insert("value".into(), AttrValue::Int(0));
         assert_eq!(
-            SyncFrame::analyze(&func).err(),
+            SyncFrame::analyze(&Default::default(), &func).err(),
             Some(FrameStateRefusal::HomeStore)
         );
     }
@@ -457,8 +461,9 @@ mod tests {
             ]
         }))
         .unwrap();
-        let func = crate::tir::lower_from_simple::lower_to_tir(&ir);
-        let frame = SyncFrame::analyze(&func).expect("a rebound home is describable");
+        let func = crate::tir::lower_from_simple::lower_to_tir(&Default::default(), &ir);
+        let frame =
+            SyncFrame::analyze(&Default::default(), &func).expect("a rebound home is describable");
         let three = func
             .blocks()
             .flat_map(|b| &b.ops)
@@ -502,7 +507,7 @@ mod tests {
             ]
         }))
         .unwrap();
-        let mut func = crate::tir::lower_from_simple::lower_to_tir(&ir);
+        let mut func = crate::tir::lower_from_simple::lower_to_tir(&Default::default(), &ir);
         for op in func.blocks_mut().flat_map(|block| &mut block.ops) {
             if op.attrs.get("s_value") == Some(&AttrValue::Str(prepend.into())) {
                 op.runtime = Some(RuntimeFn::ExceptionTracePrepend);
@@ -517,7 +522,8 @@ mod tests {
         // captured, and an explicit raise captures it at its own location, so
         // the exit retires a published frame: no location is reconstructed.
         let func = raiser();
-        let frame = SyncFrame::analyze(&func).expect("every path into the exit is published");
+        let frame = SyncFrame::analyze(&Default::default(), &func)
+            .expect("every path into the exit is published");
         let exits: Vec<bool> = func
             .blocks()
             .flat_map(|block| {

@@ -1,7 +1,7 @@
 use super::backend_selection::{NativeCodegenBackend, select_native_codegen_backend};
 use super::machine_code_cache::MachineCodeCache;
 use super::*;
-use molt_ir::backend_environment::BackendEnv;
+use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
 use molt_ir::linkage_abi::NativeFunctionLinkageAbi;
 
 fn validate_extern_function_signatures(functions: &[FunctionIR]) {
@@ -86,6 +86,7 @@ impl SimpleBackend {
         runtime: &molt_ir::runtime_callable_symbols::RuntimeFnSet,
     ) -> Result<(), Vec<String>> {
         let func = Self::lower_cranelift_definition(
+            &self.environment,
             &mut self.module,
             &mut self.import_ids,
             id,
@@ -100,6 +101,7 @@ impl SimpleBackend {
     }
 
     pub(super) fn lower_cranelift_definition(
+        environment: &BackendEnvironment,
         module: &mut dyn Module,
         import_ids: &mut RuntimeImportIds,
         id: cranelift_module::FuncId,
@@ -117,7 +119,7 @@ impl SimpleBackend {
                 body.name
             )]
         })?;
-        let trace_start = env_setting(BackendEnv::MOLT_TRACE_COMPILE_FUNC)
+        let trace_start = env_setting(environment, BackendEnv::MOLT_TRACE_COMPILE_FUNC)
             .as_deref()
             .is_some_and(parse_truthy_env)
             .then(std::time::Instant::now);
@@ -128,16 +130,16 @@ impl SimpleBackend {
                 "[molt-native-compile] start {} ops={ops} params={params}",
                 body.name
             );
-            let _ = crate::debug_artifacts::append_debug_artifact(
+            let _ = environment.debug_artifacts().append(
                 "native/compile_trace.txt",
                 format!("start name={} ops={ops} params={params}\n", body.name),
             );
         }
-        if let Some(filter) = env_setting(BackendEnv::MOLT_DUMP_FINAL_FUNC_IR)
+        if let Some(filter) = env_setting(environment, BackendEnv::MOLT_DUMP_FINAL_FUNC_IR)
             && body.name.contains(&filter)
         {
             let stem = super::deferred_codegen::debug_file_stem(&body.name);
-            let _ = crate::debug_artifacts::write_debug_artifact(
+            let _ = environment.debug_artifacts().write(
                 format!("native/final_ir/{stem}.txt"),
                 crate::tir::printer::print_function(body),
             );
@@ -161,6 +163,7 @@ impl SimpleBackend {
         let parameters = logical.to_vec();
         let mut imports = NativeFunctionImports::default();
         crate::codegen_ssa::walk::lower_function(
+            environment,
             &mut NativeCodegen {
                 words: NativeWords {
                     builder: &mut builder,
@@ -180,7 +183,7 @@ impl SimpleBackend {
                 runtime,
             },
         )?;
-        inspect_native_cfg(&body.name, builder.func);
+        inspect_native_cfg(environment, &body.name, builder.func);
         builder.seal_all_blocks();
         builder.finalize(module.target_config());
         complete_attached_calls(module, &mut function, execution);
@@ -190,7 +193,7 @@ impl SimpleBackend {
                 "[molt-native-compile] done {} after {elapsed:.2?}",
                 body.name
             );
-            let _ = crate::debug_artifacts::append_debug_artifact(
+            let _ = environment.debug_artifacts().append(
                 "native/compile_trace.txt",
                 format!("done name={} elapsed={elapsed:.2?}\n", body.name),
             );
@@ -226,7 +229,9 @@ impl SimpleBackend {
         if self.llvm_target.is_wasm() {
             return NativeCodegenBackend::Llvm;
         }
-        select_native_codegen_backend(env_setting(BackendEnv::MOLT_BACKEND).as_deref())
+        select_native_codegen_backend(
+            env_setting(&self.environment, BackendEnv::MOLT_BACKEND).as_deref(),
+        )
     }
 
     /// Compile directly through LLVM without mutating process-global backend
@@ -282,7 +287,7 @@ impl SimpleBackend {
     }
 
     fn compile_selected(mut self, ir: SimpleIR, backend: NativeCodegenBackend) -> CompileOutput {
-        let timing = backend_timing_enabled();
+        let timing = backend_timing_enabled(&self.environment);
         let compile_start = std::time::Instant::now();
         let mut ir = ir;
         let program =
@@ -314,6 +319,7 @@ impl SimpleBackend {
             let llvm_target = self.llvm_target;
             let context = inkwell::context::Context::create();
             let mut llvm = LlvmBackend::new_for_target(
+                std::sync::Arc::clone(&self.environment),
                 &context,
                 "molt_module",
                 llvm_target,
@@ -356,7 +362,8 @@ impl SimpleBackend {
             }
             for (_, function) in functions.into_local_functions() {
                 let tir_func = &function.tir;
-                if env_setting(BackendEnv::MOLT_TIR_DUMP).as_deref() == Some("1") {
+                if env_setting(&self.environment, BackendEnv::MOLT_TIR_DUMP).as_deref() == Some("1")
+                {
                     eprintln!(
                         "[LLVM] TIR for '{}':\n{}",
                         tir_func.name,
@@ -410,9 +417,10 @@ impl SimpleBackend {
             // Dump LLVM IR under the repo-local debug artifact root when
             // MOLT_LLVM_DUMP_IR=1. Each module (one per batch worker) gets
             // its own file, so parallel batches never overwrite each other.
-            let dump_ir = env_setting(BackendEnv::MOLT_LLVM_DUMP_IR).as_deref() == Some("1");
+            let dump_ir = env_setting(&self.environment, BackendEnv::MOLT_LLVM_DUMP_IR).as_deref()
+                == Some("1");
             let write_ir_dump = |name: &str| {
-                if let Ok(path) = crate::debug_artifacts::prepare_unique_debug_artifact_path(name) {
+                if let Ok(path) = self.environment.debug_artifacts().reserve_file(name) {
                     let _ = std::fs::write(path, llvm.dump_ir());
                 }
             };
@@ -439,7 +447,7 @@ impl SimpleBackend {
             let mut object_artifact = if self.program_scope == NativeProgramScope::WholeProgram
                 && !self.require_fresh_emission
             {
-                llvm.object_artifact(&self.tir_cache)
+                llvm.object_artifact(&self.tir_cache, &self.product)
             } else {
                 None
             };
@@ -550,7 +558,7 @@ impl SimpleBackend {
             None,
             NativeCodegenBackend::Cranelift,
             false,
-            backend_timing_enabled(),
+            backend_timing_enabled(&self.environment),
             &start,
         );
         let mut final_functions = program.final_functions;
@@ -577,7 +585,7 @@ impl SimpleBackend {
             }
             roots
         };
-        final_functions.retain_reachable(&roots);
+        final_functions.retain_reachable(&self.environment, &roots);
         final_functions.validate_extern_calls()?;
         final_functions.into_jit_artifact(registry, linkage, program.app_callable_manifest)
     }
@@ -640,7 +648,8 @@ impl SimpleBackend {
         let table = &molt_ir::FunctionTable::of(&final_functions.ir().functions);
         let (declarations, linkage) = self.declare_final_functions(&final_functions, table);
         let runtime =
-            crate::runtime_callable_symbols::RuntimeCallableSymbols::capture().runtime_fn_set();
+            crate::runtime_callable_symbols::RuntimeCallableSymbols::capture(&self.environment)
+                .runtime_fn_set();
         let func_count = final_functions.bodies().count();
         let total_ops: usize = final_functions
             .bodies()
@@ -648,7 +657,12 @@ impl SimpleBackend {
             .sum();
         eprintln!("MOLT_BACKEND: compiling {func_count} functions ({total_ops} terminal ops)");
         let codegen_start = std::time::Instant::now();
-        let machine_cache = MachineCodeCache::open(&self.tir_cache, CodePlacement::Object);
+        let machine_cache = MachineCodeCache::open(
+            &self.environment,
+            &self.tir_cache,
+            CodePlacement::Object,
+            &self.product,
+        );
         let mut compiled = 0u32;
         let mut slowest_func: Option<(String, std::time::Duration)> = None;
         // Progress reporting: pick interval based on function count so the
@@ -836,8 +850,10 @@ pub(in crate::native_backend::simple_backend) struct NativeCodegenProgram {
 }
 
 /// `MOLT_BACKEND_TIMING` admission, shared by every code owner.
-pub(in crate::native_backend::simple_backend) fn backend_timing_enabled() -> bool {
-    env_setting(BackendEnv::MOLT_BACKEND_TIMING)
+pub(in crate::native_backend::simple_backend) fn backend_timing_enabled(
+    environment: &BackendEnvironment,
+) -> bool {
+    env_setting(environment, BackendEnv::MOLT_BACKEND_TIMING)
         .as_deref()
         .map(parse_truthy_env)
         .unwrap_or(false)

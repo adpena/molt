@@ -34,7 +34,10 @@ fn validate_native_partition_request(request: &NativeStdlibCachePrepare<'_>) -> 
         .native_output_kind
         .validate_shared_stdlib(request.stdlib_archive_path.is_some(), request.target_triple)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
-    super::super::native_artifact::validate_shared_stdlib_cache_output(request.stdlib_archive_path)
+    super::super::native_artifact::validate_shared_stdlib_cache_output(
+        request.environment,
+        request.stdlib_archive_path,
+    )
 }
 
 type StdlibPartitionObserver<'a> =
@@ -59,7 +62,8 @@ fn prepare_native_application_recording<'a>(
     if let Some(stdlib_path_str) = request.stdlib_archive_path {
         let stdlib_path = Path::new(stdlib_path_str);
         object_cache = super::NativeObjectCache::for_archive(
-            &request.resources.executable_identity,
+            request.environment,
+            request.resources,
             stdlib_path,
             request.expected_cache_key,
             request.expected_cache_manifest,
@@ -152,6 +156,7 @@ fn prepare_native_application_recording<'a>(
     }
 
     Ok(NativeApplicationArtifactOptions {
+        environment: request.environment,
         resources: request.resources,
         #[cfg(molt_backend_daemon)]
         terminal_batch_cache: None,

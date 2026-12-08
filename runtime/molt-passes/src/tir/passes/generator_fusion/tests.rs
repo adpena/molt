@@ -472,9 +472,17 @@ fn fusion_rejects_unmaterialized_poll_before_mutating_the_module() {
         poll_fusion_refusal(module.ids[0], &module.functions[0], &cg),
         None
     );
-    assert!(super::super::async_work_poll::check_coverage(&module.functions[0]).is_err());
+    assert!(
+        super::super::async_work_poll::check_coverage(&Default::default(), &module.functions[0])
+            .is_err()
+    );
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        run_generator_fusion(&mut module, &cg, &TargetInfo::native_release_fast())
+        run_generator_fusion(
+            &Default::default(),
+            &mut module,
+            &cg,
+            &TargetInfo::native_release_fast(),
+        )
     }));
     let panic = result.expect_err("unmaterialized target input must fail closed");
     let message = panic
@@ -716,7 +724,12 @@ fn static_cycle_poll_is_refused_by_module_driver_without_mutation() {
         poll_fusion_refusal(module.ids[0], &module.functions[0], &cg),
         Some(PollRefusal::Recursive)
     );
-    let stats = run_generator_fusion(&mut module, &cg, &TargetInfo::native_release_fast());
+    let stats = run_generator_fusion(
+        &Default::default(),
+        &mut module,
+        &cg,
+        &TargetInfo::native_release_fast(),
+    );
     // Nothing fused, and the refusal names its rule.
     assert_eq!(
         stats,
@@ -747,7 +760,12 @@ fn opaque_call_poll_is_fused_by_module_driver() {
         poll_fusion_refusal(module.ids[0], &module.functions[0], &cg),
         None
     );
-    let stats = run_generator_fusion(&mut module, &cg, &TargetInfo::native_release_fast());
+    let stats = run_generator_fusion(
+        &Default::default(),
+        &mut module,
+        &cg,
+        &TargetInfo::native_release_fast(),
+    );
     assert_eq!(stats.frames_elided, 1);
     assert_eq!(stats.changed_functions, vec![module.ids[1]]);
     crate::tir::verify::verify_function(&module.functions[1])
@@ -771,8 +789,16 @@ fn callback_free_poll_is_fused_by_module_driver() {
         poll_fusion_refusal(module.ids[0], &module.functions[0], &cg),
         None
     );
-    assert!(super::super::async_work_poll::check_coverage(&module.functions[0]).is_ok());
-    let stats = run_generator_fusion(&mut module, &cg, &TargetInfo::native_release_fast());
+    assert!(
+        super::super::async_work_poll::check_coverage(&Default::default(), &module.functions[0])
+            .is_ok()
+    );
+    let stats = run_generator_fusion(
+        &Default::default(),
+        &mut module,
+        &cg,
+        &TargetInfo::native_release_fast(),
+    );
     assert_eq!(stats.frames_elided, 1);
     assert_eq!(stats.yield_sites_spliced, 1);
     assert_eq!(stats.changed_functions, vec![module.ids[1]]);
@@ -864,15 +890,18 @@ fn counter_poll_ir(with_call: bool) -> crate::ir::FunctionIR {
 #[should_panic(expected = "has no async-work observation")]
 fn an_unserviced_resume_loop_fails_the_fusion_precondition() {
     let target = TargetInfo::native_release_fast();
-    let mut poll =
-        crate::tir::lower_from_simple::lower_to_tir_for_target(&counter_poll_ir(false), &target);
-    super::super::run_pipeline(&mut poll, &target);
+    let mut poll = crate::tir::lower_from_simple::lower_to_tir_for_target(
+        &Default::default(),
+        &counter_poll_ir(false),
+        &target,
+    );
+    super::super::run_pipeline(&Default::default(), &mut poll, &target);
     for op in poll.blocks_mut().flat_map(|b| &mut b.ops) {
         op.clear_async_work_poll();
     }
     let mut module = TirModule::decode_spelled("m", vec![poll, consumer()]);
     let graph = crate::tir::call_graph::named::NamedCallGraph::build(&module);
-    run_generator_fusion(&mut module, &graph, &target);
+    run_generator_fusion(&Default::default(), &mut module, &graph, &target);
 }
 
 #[test]
@@ -884,8 +913,12 @@ fn resumed_generator_backedge_preserves_poll_across_two_fusions() {
         TargetInfo::native_release_fast(),
         TargetInfo::llvm_release_fast(),
     ] {
-        let mut poll = crate::tir::lower_from_simple::lower_to_tir_for_target(&ir, &target);
-        super::super::run_pipeline(&mut poll, &target);
+        let mut poll = crate::tir::lower_from_simple::lower_to_tir_for_target(
+            &Default::default(),
+            &ir,
+            &target,
+        );
+        super::super::run_pipeline(&Default::default(), &mut poll, &target);
         let observed = poll
             .blocks()
             .flat_map(|b| &b.ops)
@@ -918,7 +951,7 @@ fn resumed_generator_backedge_preserves_poll_across_two_fusions() {
         let mut rejected = TirModule::decode_spelled("m", vec![unobserved, consumer()]);
         let graph = crate::tir::call_graph::named::NamedCallGraph::build(&rejected);
         let original = canonical_function_bytes(&rejected.functions[1]);
-        let refusal = run_generator_fusion(&mut rejected, &graph, &target);
+        let refusal = run_generator_fusion(&Default::default(), &mut rejected, &graph, &target);
         assert_eq!(refusal.frames_elided, 0);
         assert_eq!(
             refusal.refused_polls,
@@ -929,10 +962,10 @@ fn resumed_generator_backedge_preserves_poll_across_two_fusions() {
         let (caller, _) = two_counter_consumers();
         let mut module = TirModule::decode_spelled("m", vec![poll, caller]);
         let graph = crate::tir::call_graph::named::NamedCallGraph::build(&module);
-        let stats = run_generator_fusion(&mut module, &graph, &target);
+        let stats = run_generator_fusion(&Default::default(), &mut module, &graph, &target);
         assert_eq!(stats.frames_elided, 2, "{stats:?}");
         let caller = &module.functions[1];
-        assert!(check_fused_coverage(caller).is_ok());
+        assert!(check_fused_coverage(&Default::default(), caller).is_ok());
         assert!(
             !caller
                 .blocks()
@@ -943,7 +976,9 @@ fn resumed_generator_backedge_preserves_poll_across_two_fusions() {
 
         // A branch into the join can execute the backedge without testing
         // pending work, so the authored resume observation is lost.
-        assert!(check_fused_coverage(&bypass_the_pending_test(caller)).is_err());
+        assert!(
+            check_fused_coverage(&Default::default(), &bypass_the_pending_test(caller)).is_err()
+        );
     }
 }
 
@@ -994,19 +1029,20 @@ fn a_branch_around_the_fused_pending_test_is_uncovered() {
         TargetInfo::llvm_release_fast(),
     ] {
         let mut poll = crate::tir::lower_from_simple::lower_to_tir_for_target(
+            &Default::default(),
             &counter_poll_ir(false),
             &target,
         );
-        super::super::run_pipeline(&mut poll, &target);
+        super::super::run_pipeline(&Default::default(), &mut poll, &target);
         let (caller, _) = two_counter_consumers();
         let mut module = TirModule::decode_spelled("m", vec![poll, caller]);
         let graph = crate::tir::call_graph::named::NamedCallGraph::build(&module);
-        let stats = run_generator_fusion(&mut module, &graph, &target);
+        let stats = run_generator_fusion(&Default::default(), &mut module, &graph, &target);
         assert_eq!(stats.frames_elided, 2, "{stats:?}");
         let caller = &module.functions[1];
-        assert!(check_coverage(caller).is_ok());
+        assert!(check_coverage(&Default::default(), caller).is_ok());
         assert!(matches!(
-            check_coverage(&bypass_the_pending_test(caller)),
+            check_coverage(&Default::default(), &bypass_the_pending_test(caller)),
             Err(crate::tir::passes::async_work_poll::UncoveredPoll::Cycle { .. })
         ));
     }
@@ -1046,9 +1082,20 @@ fn branch_exclusive_instances_of_one_poll_fuse_independently() {
         body.ops.splice(yield_index..yield_index, [call, check]);
         let mut module = TirModule::decode_spelled("m", vec![poll, caller]);
         let cg = crate::tir::call_graph::named::NamedCallGraph::build(&module);
-        let stats = run_generator_fusion(&mut module, &cg, &TargetInfo::native_release_fast());
+        let stats = run_generator_fusion(
+            &Default::default(),
+            &mut module,
+            &cg,
+            &TargetInfo::native_release_fast(),
+        );
         assert_eq!(stats.frames_elided, if first_refuses { 1 } else { 2 });
-        assert!(super::super::async_work_poll::check_coverage(&module.functions[1]).is_ok());
+        assert!(
+            super::super::async_work_poll::check_coverage(
+                &Default::default(),
+                &module.functions[1]
+            )
+            .is_ok()
+        );
         let caller = &module.functions[1];
         assert_eq!(
             caller
@@ -1132,7 +1179,12 @@ fn identity_comparison_to_another_object_keeps_the_iterator() {
     guard.operands[1] = different;
     let mut module = TirModule::decode_spelled("m", vec![counter_poll(), caller]);
     let cg = crate::tir::call_graph::named::NamedCallGraph::build(&module);
-    let stats = run_generator_fusion(&mut module, &cg, &TargetInfo::native_release_fast());
+    let stats = run_generator_fusion(
+        &Default::default(),
+        &mut module,
+        &cg,
+        &TargetInfo::native_release_fast(),
+    );
     assert_eq!(stats.frames_elided, 0);
     assert_eq!(
         stats.refused_polls,
@@ -1163,7 +1215,12 @@ fn fusion_deletes_the_loop_exit_release_of_the_iterator() {
     exit.ops.push(op(OpCode::DecRef, vec![it], vec![]));
     let mut module = TirModule::decode_spelled("m", vec![counter_poll(), caller]);
     let cg = crate::tir::call_graph::named::NamedCallGraph::build(&module);
-    let stats = run_generator_fusion(&mut module, &cg, &TargetInfo::native_release_fast());
+    let stats = run_generator_fusion(
+        &Default::default(),
+        &mut module,
+        &cg,
+        &TargetInfo::native_release_fast(),
+    );
     assert_eq!(
         stats.frames_elided, 1,
         "refusals: {:?}",
@@ -1512,6 +1569,7 @@ fn fused_element_is_owned_once_by_its_yield() {
     assert_eq!(definition(&caller, candidate.elem_val).opcode, OpCode::Copy);
 
     crate::tir::passes::drop_insertion::run(
+        &Default::default(),
         &mut caller,
         &mut crate::tir::analysis::AnalysisManager::new(),
     );
@@ -2099,7 +2157,7 @@ fn proven_operations_lose_their_brackets_after_reoptimization() {
         true
     ));
     let tti = TargetInfo::native_release_fast();
-    let _ = super::super::reoptimize(&mut caller, &tti);
+    let _ = super::super::reoptimize(&Default::default(), &mut caller, &tti);
     // The counter starts at 0 and adds 1; its bound is the constant 5. Every
     // operand is an exact int, so no bracketed operation can call Python.
     let pruned = super::super::spliced_frame::prune_brackets(&mut caller);
@@ -2108,7 +2166,7 @@ fn proven_operations_lose_their_brackets_after_reoptimization() {
         "{}",
         crate::tir::printer::print_function(&caller)
     );
-    let _ = super::super::reoptimize(&mut caller, &tti);
+    let _ = super::super::reoptimize(&Default::default(), &mut caller, &tti);
     crate::tir::verify::verify_function(&caller).expect("pruned caller verifies");
     // The generator's poll keeps its bracket for signal handlers. A yield
     // snapshots the frame only when an observer already materialized it.
@@ -2147,7 +2205,12 @@ fn exposed_poll_with_a_bracket_stays_unfused() {
     let mut module = TirModule::decode_spelled("m", vec![poll, consumer()]);
     let unfused = crate::tir::printer::print_function(&module.functions[1]);
     let cg = crate::tir::call_graph::named::NamedCallGraph::build(&module);
-    let stats = run_generator_fusion(&mut module, &cg, &TargetInfo::native_release_fast());
+    let stats = run_generator_fusion(
+        &Default::default(),
+        &mut module,
+        &cg,
+        &TargetInfo::native_release_fast(),
+    );
     assert_eq!(stats.frames_elided, 0);
     assert!(stats.changed_functions.is_empty());
     assert!(

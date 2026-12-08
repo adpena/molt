@@ -1,6 +1,6 @@
 use super::runtime_roots::is_protected_runtime_entrypoint;
 use crate::SimpleIR;
-use molt_ir::backend_environment::{self as backend_env, BackendEnv};
+use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
 use molt_ir::{FunctionId, FunctionSet, FunctionTable};
 
 use std::collections::VecDeque;
@@ -33,8 +33,8 @@ pub fn visit_function_reference_targets(
 /// This pass runs after inlining — if a callee was fully inlined into all
 /// call sites, it becomes unreachable and will be eliminated here.
 /// Applies to both native and WASM backends.
-pub fn eliminate_dead_functions(ir: &mut SimpleIR) {
-    eliminate_dead_functions_with_roots(ir, &FunctionSet::default());
+pub fn eliminate_dead_functions(environment: &BackendEnvironment, ir: &mut SimpleIR) {
+    eliminate_dead_functions_with_roots(environment, ir, &FunctionSet::default());
 }
 
 /// Dead-function elimination with additional roots bound to this document.
@@ -47,10 +47,11 @@ pub fn eliminate_dead_functions(ir: &mut SimpleIR) {
 /// invocation on IR that carries a module registry MUST pass those roots or
 /// the registry blob relocations dangle at link.
 pub fn eliminate_dead_functions_with_roots(
+    environment: &BackendEnvironment,
     ir: &mut SimpleIR,
     extra_roots: &FunctionSet,
 ) -> Vec<Option<FunctionId>> {
-    let reachable = reachable_functions(&ir.functions, extra_roots);
+    let reachable = reachable_functions(environment, &ir.functions, extra_roots);
     let original_count = ir.functions.len();
     let mut index = 0usize;
     let map = molt_ir::function_table::retain_functions(&mut ir.functions, |_| {
@@ -59,7 +60,11 @@ pub fn eliminate_dead_functions_with_roots(
     });
     let eliminated = original_count - ir.functions.len();
 
-    if eliminated > 0 && backend_env::var(BackendEnv::MOLT_DEBUG_DEAD_FUNC_ELIM).is_ok() {
+    if eliminated > 0
+        && environment
+            .get(BackendEnv::MOLT_DEBUG_DEAD_FUNC_ELIM)
+            .is_some()
+    {
         eprintln!(
             "dead-func-elim: removed {eliminated} of {original_count} functions ({} retained)",
             ir.functions.len()
@@ -72,11 +77,12 @@ pub fn eliminate_dead_functions_with_roots(
 /// collections that retain final body/fact custody. Callers retain whole rows
 /// by id, then compact through `retain_functions`.
 pub fn reachable_functions(
+    environment: &BackendEnvironment,
     functions: &[crate::FunctionIR],
     extra_roots: &FunctionSet,
 ) -> FunctionSet {
     let mut symbols = None;
-    reachable_with_callees(functions, extra_roots, |id, visit| {
+    reachable_with_callees(environment, functions, extra_roots, |id, visit| {
         let function = &functions[id.index()];
         for target in function.ops.iter().filter_map(|op| op.callee) {
             visit(target);
@@ -94,11 +100,13 @@ pub fn reachable_functions(
 /// A native terminal module supplies its final SSA call edges. Registry and
 /// descriptor roots have already been bound before source retirement.
 pub fn reachable_with_callees(
+    environment: &BackendEnvironment,
     functions: &[crate::FunctionIR],
     extra_roots: &FunctionSet,
     callees: impl FnMut(FunctionId, &mut dyn FnMut(FunctionId)),
 ) -> FunctionSet {
     reachable_with_symbols(
+        environment,
         functions.iter().map(|function| function.name.as_str()),
         extra_roots,
         callees,
@@ -106,11 +114,15 @@ pub fn reachable_with_callees(
 }
 
 pub fn reachable_with_symbols<'a>(
+    environment: &BackendEnvironment,
     symbols: impl ExactSizeIterator<Item = &'a str>,
     extra_roots: &FunctionSet,
     callees: impl FnMut(FunctionId, &mut dyn FnMut(FunctionId)),
 ) -> FunctionSet {
-    if backend_env::var(BackendEnv::MOLT_DISABLE_DEAD_FUNC_ELIM).is_ok() {
+    if environment
+        .get(BackendEnv::MOLT_DISABLE_DEAD_FUNC_ELIM)
+        .is_some()
+    {
         let mut reachable = FunctionSet::with_capacity(symbols.len());
         for index in 0..symbols.len() {
             reachable.insert(FunctionId::from_index(index));

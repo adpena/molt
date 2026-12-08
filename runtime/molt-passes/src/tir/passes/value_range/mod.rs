@@ -33,7 +33,7 @@
 //!   * [`fits_inline_int47`] returns `true` only when the *entire* proven range
 //!     lies within the signed 47-bit inline window `[-2^46, 2^46 - 1]`.
 
-use molt_ir::backend_environment::{self as backend_env, BackendEnv};
+use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
 mod lengths;
 mod loops;
 mod propagation;
@@ -95,6 +95,7 @@ pub(super) fn compute_in_with_scalar_facts(
         analyses.prepopulate::<ScalarEvolution>(scev);
     }
     compute_seeded(
+        analyses.environment(),
         facts,
         analyses
             .cached::<ScalarEvolution>()
@@ -110,32 +111,47 @@ pub(super) fn compute_in_with_scalar_facts(
 // Computation
 // ---------------------------------------------------------------------------
 
-pub(crate) fn compute_with_scalar_facts(facts: &ScalarFacts<'_>) -> ValueRangeResult {
+pub(crate) fn compute_with_scalar_facts(
+    environment: Option<&BackendEnvironment>,
+    facts: &ScalarFacts<'_>,
+) -> ValueRangeResult {
     let loop_forest = facts.loops();
     let scev = compute_scev_with_loop_forest(facts, loop_forest);
-    compute_seeded(facts, &scev, loop_forest, None)
+    compute_seeded(environment, facts, &scev, loop_forest, None)
 }
 
 /// Compute value-range facts from the function + its scalar-evolution facts.
-pub fn compute_value_range(func: &TirFunction, scev: &ScevResult) -> ValueRangeResult {
+pub fn compute_value_range(
+    environment: Option<&BackendEnvironment>,
+    func: &TirFunction,
+    scev: &ScevResult,
+) -> ValueRangeResult {
     let loop_forest = <LoopForest as Analysis>::compute(func);
-    compute_seeded(&ScalarFacts::new(func), scev, &loop_forest, None)
+    compute_seeded(
+        environment,
+        &ScalarFacts::new(func),
+        scev,
+        &loop_forest,
+        None,
+    )
 }
 
 /// Preview only the arm of a loop version whose entry established a fixed
 /// upper bound for these explicit lengths of its immutable string. The
 /// symbolic relation between the original length and its owner survives.
 pub(super) fn under_length_guard(
+    environment: Option<&BackendEnvironment>,
     facts: &ScalarFacts<'_>,
     lengths: &[crate::tir::values::ValueId],
     upper: i64,
 ) -> ValueRangeResult {
     let forest = facts.loops();
     let scev = compute_scev_with_loop_forest(facts, forest);
-    compute_seeded(facts, &scev, forest, Some((lengths, upper)))
+    compute_seeded(environment, facts, &scev, forest, Some((lengths, upper)))
 }
 
 fn compute_seeded(
+    environment: Option<&BackendEnvironment>,
     facts: &ScalarFacts<'_>,
     scev: &ScevResult,
     loop_forest: &LoopForestResult,
@@ -236,7 +252,7 @@ fn compute_seeded(
     // last value). We seed the IV's range from that descriptor for any header SCEV
     // left un-ranged. This is the producer that unblocks SROA's hot-loop field
     // promotion on the dominant `for i in range(C): obj.field = <i-derived>` shape.
-    seed_counted_loop_iv_ranges(facts, loop_forest, &mut result);
+    seed_counted_loop_iv_ranges(environment, facts, loop_forest, &mut result);
 
     // ---- bounded-step recurrences -------------------------------------------
     // A header phi stepped by a bounded value each iteration (`i += 1`,
@@ -280,8 +296,9 @@ fn compute_seeded(
     // debug-artifact channel. The sibling of `MOLT_SROA_REPORT`/`MOLT_MEMGVN_REPORT`
     // — used to verify the IV-range seed and transfer-function precision fire on
     // real code (a `fits_inline_int47=false` here explains a refused SROA there).
-    if backend_env::var(BackendEnv::MOLT_VRANGE_REPORT).as_deref() == Ok("1") {
-        emit_vrange_report(func, scev, loop_bodies, &result);
+    if let Some(environment) = environment.filter(|env| env.enabled(BackendEnv::MOLT_VRANGE_REPORT))
+    {
+        emit_vrange_report(environment, func, scev, loop_bodies, &result);
     }
 
     result

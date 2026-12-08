@@ -52,12 +52,13 @@ fn direct_raise_edge_canonicalization_removes_duplicate_handler_edges() {
         ],
     };
 
-    let mut typed = crate::tir::lower_from_simple::lower_to_tir(&func);
+    let mut typed = crate::tir::lower_from_simple::lower_to_tir(&Default::default(), &func);
     crate::tir::drop_phase::prepare_final_backend_lowering(
+        &Default::default(),
         &mut typed,
         &crate::tir::target_info::TargetInfo::native_release_fast(),
     );
-    func.ops = crate::tir::lower_to_simple::lower_to_simple_ir(&typed);
+    func.ops = crate::tir::lower_to_simple::lower_to_simple_ir(&Default::default(), &typed);
 
     assert!(
         !func

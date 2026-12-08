@@ -11,9 +11,11 @@ use crate::backend_process::protocol::{
     DaemonArtifactCacheKeys, DaemonIrSource, DaemonJobRequest, DaemonJobResponse,
 };
 use crate::backend_process::shared_stdlib_cache::RetainedStdlibSource;
+use molt_ir::backend_environment::BackendEnvironment;
 
 /// Use the same bounded, content-addressed reader as a direct daemon compile.
 pub(crate) fn prepare_daemon_link(
+    environment: &BackendEnvironment,
     prepared: &mut PreparedLinkSession,
     request: &LinkPrepareRequest,
     cache: &DaemonCache,
@@ -24,9 +26,12 @@ pub(crate) fn prepare_daemon_link(
         prepared.pin_stdlib(order, request.target_triple.as_deref(), cache);
     });
     let response = document.and_then(|document| match document {
-        document::DaemonJobDocument::Ready(document, input) => {
-            prepared.prepare(request, PreparedProgram::Addressed(document), input)
-        }
+        document::DaemonJobDocument::Ready(document, input) => prepared.prepare(
+            environment,
+            request,
+            PreparedProgram::Addressed(document),
+            input,
+        ),
         document::DaemonJobDocument::MissingFunctions(positions) => Ok(LinkPrepareResponse {
             generation: None,
             missing_functions: positions
@@ -50,6 +55,7 @@ pub(crate) fn prepare_daemon_link(
 /// connection, and concurrent jobs continue. `compile_slot` is taken only when
 /// the job must compile, so cache hits and followers never wait for one.
 pub(crate) fn compile_contained_job<Slot>(
+    environment: &std::sync::Arc<BackendEnvironment>,
     job: DaemonJobRequest,
     cache: &DaemonCache,
     resources: &crate::backend_process::BackendResources,
@@ -65,7 +71,7 @@ pub(crate) fn compile_contained_job<Slot>(
             },
             _ => None,
         };
-        compile_job(job, cache, resources, compile_slot, held)
+        compile_job(environment, job, cache, resources, compile_slot, held)
     })
 }
 
@@ -85,23 +91,28 @@ fn contain_panic(id: String, compile: impl FnOnce() -> DaemonJobResponse) -> Dae
 
 /// Compiles one job without a compile-slot limit.
 #[cfg(test)]
-pub(crate) fn compile_single_job(job: DaemonJobRequest, cache: &DaemonCache) -> DaemonJobResponse {
-    compile_job(job, cache, &Default::default(), || (), None)
+pub(crate) fn compile_single_job(
+    environment: &std::sync::Arc<BackendEnvironment>,
+    job: DaemonJobRequest,
+    cache: &DaemonCache,
+) -> DaemonJobResponse {
+    compile_job(environment, job, cache, &Default::default(), || (), None)
 }
 
 fn compile_job<Slot>(
+    environment: &std::sync::Arc<BackendEnvironment>,
     mut job: DaemonJobRequest,
     cache: &DaemonCache,
     resources: &crate::backend_process::BackendResources,
     compile_slot: impl FnOnce() -> Slot,
     held: Option<PreparedLink>,
 ) -> DaemonJobResponse {
-    let target = match ResolvedJobTarget::resolve(&job) {
+    let target = match ResolvedJobTarget::resolve(environment, &job) {
         Ok(target) => target,
         Err(error) => return response::daemon_job_error_response(job.id, error),
     };
-    let keys = if target.memory_cache_allowed() {
-        match job.take_artifact_cache_keys() {
+    let keys = if target.memory_cache_allowed(environment) {
+        match job.take_artifact_cache_keys(environment) {
             Ok(keys) => keys,
             Err(error) => {
                 return response::daemon_job_error_response(
@@ -174,6 +185,7 @@ fn compile_job<Slot>(
     };
 
     let compiled_output = match target.compile_prepared(
+        environment,
         document,
         "MOLT_BACKEND(daemon)",
         resources,

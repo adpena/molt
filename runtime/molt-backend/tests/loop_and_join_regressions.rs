@@ -81,13 +81,13 @@ fn symbol_matches(symbol_name: Option<&str>, func_name: &str) -> bool {
 
 fn roundtrip_compile(func: FunctionIR) -> CompileOutput {
     let target = TargetInfo::native_release_fast();
-    let mut typed = lower_to_tir_for_target(&func, &target);
+    let mut typed = lower_to_tir_for_target(&Default::default(), &func, &target);
     refine_types(&mut typed);
-    let _stats = run_pipeline(&mut typed, &target);
+    let _stats = run_pipeline(&Default::default(), &mut typed, &target);
     refine_types(&mut typed);
     verify_function(&typed).expect("typed TIR must verify");
     eprintln!("TYPED_TIR_DEBUG: {typed:#?}");
-    let round_tripped = lower_to_simple_ir(&typed);
+    let round_tripped = lower_to_simple_ir(&Default::default(), &typed);
     eprintln!("ROUNDTRIPPED_SIMPLE_DEBUG: {round_tripped:#?}");
     let ir = SimpleIR {
         functions: vec![FunctionIR {
@@ -638,15 +638,15 @@ fn nested_loop_if_phi_survives_tir_pipeline_without_fallback() {
     };
 
     let target = TargetInfo::native_release_fast();
-    let mut tir = lower_to_tir_for_target(&func_ir, &target);
+    let mut tir = lower_to_tir_for_target(&Default::default(), &func_ir, &target);
     refine_types(&mut tir);
-    let _stats = run_pipeline(&mut tir, &target);
+    let _stats = run_pipeline(&Default::default(), &mut tir, &target);
     refine_types(&mut tir);
     assert!(
         verify_function(&tir).is_ok(),
         "TIR pipeline must verify without backend fallback"
     );
-    let roundtripped = lower_to_simple_ir(&tir);
+    let roundtripped = lower_to_simple_ir(&Default::default(), &tir);
     assert!(
         !roundtripped.is_empty(),
         "roundtrip should produce lowered ops without fallback"

@@ -2,7 +2,7 @@ use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use molt_ir::backend_environment::{self as backend_env, BackendEnv};
+use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
 
 pub(crate) fn stdlib_cache_count_sidecar_path(stdlib_path: &Path) -> PathBuf {
     stdlib_path.with_extension("count")
@@ -143,6 +143,7 @@ const BUILD_ARTIFACTS_DIRECTORY: &str = "build";
 /// build's claim keeps; or a standalone path outside every cache entry
 /// (canonical home excepted). A transfer's destination is never its own source.
 pub(crate) fn validate_required_stdlib_output(
+    environment: &BackendEnvironment,
     output: &Path,
     source: Option<&Path>,
 ) -> io::Result<()> {
@@ -175,7 +176,8 @@ pub(crate) fn validate_required_stdlib_output(
         .or_else(|| {
             // MOLT_CACHE roots every Molt cache: process configuration (the
             // `cache` catalog group), never request data.
-            backend_env::var_os(BackendEnv::MOLT_CACHE)
+            environment
+                .var_os(BackendEnv::MOLT_CACHE)
                 .filter(|v| !v.is_empty())
                 .map(PathBuf::from)
         });
@@ -339,13 +341,14 @@ mod tests {
             .join("aa".repeat(32))
             .join("stdlib.a");
         // A canonical store entry is linked in place; it is never its own source.
-        validate_required_stdlib_output(&source, None).unwrap();
+        validate_required_stdlib_output(&BackendEnvironment::capture(), &source, None).unwrap();
         let other = PathBuf::from("cache/shared-stdlib")
             .join("bb".repeat(32))
             .join("stdlib.a");
-        validate_required_stdlib_output(&other, Some(&source)).unwrap();
+        validate_required_stdlib_output(&BackendEnvironment::capture(), &other, Some(&source))
+            .unwrap();
         assert_eq!(
-            validate_required_stdlib_output(&source, Some(&source))
+            validate_required_stdlib_output(&BackendEnvironment::capture(), &source, Some(&source))
                 .unwrap_err()
                 .kind(),
             io::ErrorKind::InvalidInput
@@ -356,20 +359,34 @@ mod tests {
                     .join(prefix.repeat(32))
                     .join(leaf);
                 assert_eq!(
-                    validate_required_stdlib_output(&output, Some(&source))
-                        .unwrap_err()
-                        .kind(),
+                    validate_required_stdlib_output(
+                        &BackendEnvironment::capture(),
+                        &output,
+                        Some(&source)
+                    )
+                    .unwrap_err()
+                    .kind(),
                     io::ErrorKind::InvalidInput
                 );
             }
         }
-        validate_required_stdlib_output(Path::new("build/owned.a"), Some(&source)).unwrap();
+        validate_required_stdlib_output(
+            &BackendEnvironment::capture(),
+            Path::new("build/owned.a"),
+            Some(&source),
+        )
+        .unwrap();
         let root = Path::new("cache");
-        validate_required_stdlib_output(&root.join("home/build/app/stdlib.a"), Some(&source))
-            .unwrap();
+        validate_required_stdlib_output(
+            &BackendEnvironment::capture(),
+            &root.join("home/build/app/stdlib.a"),
+            Some(&source),
+        )
+        .unwrap();
         // HF-970: a --no-cache build keeps its archive in its own claimed
         // build-artifacts root (<root>/build/<entry>-<identity>, HF-923).
         validate_required_stdlib_output(
+            &BackendEnvironment::capture(),
             &root.join(format!(
                 "build/app-{}/shared-stdlib-link/{}/stdlib.a",
                 "0123456789abcdef",
@@ -391,9 +408,13 @@ mod tests {
             "native-stdlib-archives-v1/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/stdlib.a",
         ] {
             assert_eq!(
-                validate_required_stdlib_output(&root.join(relative), Some(&source))
-                    .unwrap_err()
-                    .kind(),
+                validate_required_stdlib_output(
+                    &BackendEnvironment::capture(),
+                    &root.join(relative),
+                    Some(&source)
+                )
+                .unwrap_err()
+                .kind(),
                 io::ErrorKind::InvalidInput
             );
         }
@@ -419,11 +440,20 @@ mod tests {
             .join("shared-stdlib")
             .join("a".repeat(64))
             .join("stdlib.a");
-        validate_required_stdlib_output(&target.join("required.a"), Some(&source)).unwrap();
+        validate_required_stdlib_output(
+            &BackendEnvironment::capture(),
+            &target.join("required.a"),
+            Some(&source),
+        )
+        .unwrap();
         assert_eq!(
-            validate_required_stdlib_output(&root.join("other/required.a"), Some(&source))
-                .unwrap_err()
-                .kind(),
+            validate_required_stdlib_output(
+                &BackendEnvironment::capture(),
+                &root.join("other/required.a"),
+                Some(&source)
+            )
+            .unwrap_err()
+            .kind(),
             io::ErrorKind::InvalidInput
         );
         std::fs::remove_dir_all(&root).expect("remove test root");

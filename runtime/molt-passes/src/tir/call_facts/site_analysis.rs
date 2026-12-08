@@ -14,6 +14,7 @@ use crate::tir::passes::ip_summary::ModuleSummaries;
 use crate::tir::target_info::TargetInfo;
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
+use molt_ir::backend_environment::BackendEnvironment;
 
 // ───────────────────────────────────────────────────────────────────────────
 // Per-call-site analysis
@@ -49,6 +50,7 @@ fn target_for_module(site: &CallSite, call_graph: &CallGraph) -> CallTargetFact 
 /// Compute the precise [`CallFacts`] for one call op, using the whole-program
 /// context. The interprocedural path.
 pub(super) fn analyze_call_site_module<'a>(
+    environment: &BackendEnvironment,
     op: &TirOp,
     site: &CallSite,
     func: &TirFunction,
@@ -90,7 +92,9 @@ pub(super) fn analyze_call_site_module<'a>(
             callee.execution_kind,
         ) {
             Some(reason) => InlineEligibility::WhyNot(reason),
-            None => classify_inline_eligibility(id, callee, call_graph, summaries, tti),
+            None => {
+                classify_inline_eligibility(environment, id, callee, call_graph, summaries, tti)
+            }
         },
         None => InlineEligibility::Unknown,
     };

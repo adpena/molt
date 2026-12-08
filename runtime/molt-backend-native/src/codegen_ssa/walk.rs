@@ -651,9 +651,12 @@ pub(crate) struct FunctionInput<'a, B: CodegenBuilder> {
 }
 
 /// A daemon may serve requests with different instrumentation settings.
-fn trace_stride(name: &str) -> Option<usize> {
-    use molt_ir::backend_environment::{self, BackendEnv};
-    let setting = backend_environment::var(BackendEnv::MOLT_TRACE_OP_PROGRESS).ok()?;
+fn trace_stride(
+    environment: &molt_ir::backend_environment::BackendEnvironment,
+    name: &str,
+) -> Option<usize> {
+    use molt_ir::backend_environment::BackendEnv;
+    let setting = environment.var(BackendEnv::MOLT_TRACE_OP_PROGRESS).ok()?;
     let (filter, stride) = setting
         .trim()
         .split_once(':')
@@ -681,6 +684,7 @@ fn trace_stride(name: &str) -> Option<usize> {
 /// are walked in reverse postorder; each takes its parameters before any
 /// branch to it is built. Invalid terminal operations refuse the function.
 pub(crate) fn lower_function<B: super::frame::RecordPlacement>(
+    environment: &molt_ir::backend_environment::BackendEnvironment,
     b: &mut B,
     input: FunctionInput<'_, B>,
 ) -> Result<(), Vec<String>> {
@@ -802,9 +806,10 @@ pub(crate) fn lower_function<B: super::frame::RecordPlacement>(
         };
         returns::emit_return(&mut cx, b, own, returns::FunctionExit::EntryAbort, None);
     });
-    let trace = trace_stride(&func.name).map(|stride| {
-        use molt_ir::backend_environment::{self, BackendEnv};
-        let verbose = backend_environment::var(BackendEnv::MOLT_TRACE_OP_PROGRESS_STDERR)
+    let trace = trace_stride(environment, &func.name).map(|stride| {
+        use molt_ir::backend_environment::BackendEnv;
+        let verbose = environment
+            .var(BackendEnv::MOLT_TRACE_OP_PROGRESS_STDERR)
             .as_deref()
             == Ok("1");
         let name = b.bytes_constant(func.name.as_bytes(), "__molt_trace_name_", "");
@@ -817,7 +822,7 @@ pub(crate) fn lower_function<B: super::frame::RecordPlacement>(
     } else {
         Default::default()
     };
-    let witnesses = super::proof_witness::witnesses_enabled();
+    let witnesses = super::proof_witness::witnesses_enabled(environment);
     if witnesses {
         // Every executed Python body enters a compiled prologue, so this one
         // count sees finalizers, weakref callbacks and C-API callbacks too.
@@ -1032,6 +1037,7 @@ mod tests {
         run_function_in(args, state, |b, params| {
             let physical_entry = b.words.builder.current_block().unwrap();
             lower_function(
+                &Default::default(),
                 b,
                 FunctionInput {
                     body: PreparedFunction::new(func).unwrap(),
@@ -1243,6 +1249,7 @@ mod tests {
         let run = run_function(&[OBJECT], |b, params| {
             let physical_entry = b.words.builder.current_block().unwrap();
             lower_function(
+                &Default::default(),
                 b,
                 FunctionInput {
                     body: PreparedFunction::new(&func).unwrap(),

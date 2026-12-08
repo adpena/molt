@@ -27,7 +27,7 @@ fn multi_result_unpack_releases_every_owned_output_once() {
     }
 
     let mut am = AnalysisManager::new();
-    run(&mut func, &mut am);
+    run(&Default::default(), &mut func, &mut am);
 
     let dropped: Vec<ValueId> = func
         .block(entry)
@@ -70,7 +70,7 @@ fn getattr_default_result_and_default_temporary_are_independent_owned_roots() {
     }
 
     let mut am = AnalysisManager::new();
-    run(&mut func, &mut am);
+    run(&Default::default(), &mut func, &mut am);
 
     let dropped: Vec<ValueId> = func
         .block(entry)
@@ -107,7 +107,7 @@ fn special_attribute_result_is_an_independent_owned_root() {
     }
 
     let mut am = AnalysisManager::new();
-    run(&mut func, &mut am);
+    run(&Default::default(), &mut func, &mut am);
 
     let dropped: Vec<ValueId> = func
         .block(entry)
@@ -144,7 +144,7 @@ fn finalizer_sensitive_container_releases_at_return_boundary() {
     }
 
     let mut am = AnalysisManager::new();
-    run(&mut func, &mut am);
+    run(&Default::default(), &mut func, &mut am);
 
     let ops = &func.block(entry).ops;
     let list_idx = ops
@@ -199,7 +199,7 @@ fn finalizer_value_in_compiler_slot_releases_at_last_use() {
     }
 
     let mut am = AnalysisManager::new();
-    run(&mut func, &mut am);
+    run(&Default::default(), &mut func, &mut am);
 
     let ops = &func.block(entry).ops;
     let call_idx = ops
@@ -256,7 +256,7 @@ fn result_carrying_store_var_keeps_container_owner_to_return_boundary() {
     }
 
     let mut am = AnalysisManager::new();
-    run(&mut func, &mut am);
+    run(&Default::default(), &mut func, &mut am);
 
     let ops = &func.block(entry).ops;
     let list_idx = ops
@@ -336,7 +336,7 @@ fn store_var_boundary_transferred_to_cleanup_block_arg_releases_once() {
     });
 
     let mut am = AnalysisManager::new();
-    run(&mut func, &mut am);
+    run(&Default::default(), &mut func, &mut am);
 
     let entry_drops: Vec<ValueId> = func
         .block(entry)
@@ -443,7 +443,7 @@ fn store_var_transfer_phi_live_in_descendant_blocks_old_root_drop() {
     });
 
     let mut am = AnalysisManager::new();
-    run(&mut func, &mut am);
+    run(&Default::default(), &mut func, &mut am);
     molt_passes::tir::verify::verify_function(&func)
         .expect("drop insertion must preserve SSA after descendant phi-transfer exclusion");
 
@@ -577,7 +577,7 @@ fn returned_phi_alias_keeps_transferred_owner_across_cleanup_blocks() {
             },
         });
 
-        run(&mut func, &mut AnalysisManager::new());
+        run(&Default::default(), &mut func, &mut AnalysisManager::new());
         molt_passes::tir::verify::verify_function(&func).unwrap();
         let releases: Vec<_> = func
             .block_entries()
@@ -680,7 +680,7 @@ fn store_var_scope_root_survives_loop_exit_to_return_boundary() {
     func.loop_roles.insert(header, LoopRole::LoopHeader);
 
     let mut am = AnalysisManager::new();
-    run(&mut func, &mut am);
+    run(&Default::default(), &mut func, &mut am);
 
     let exit_drops: Vec<ValueId> = func
         .block(exit)
@@ -764,7 +764,7 @@ fn store_var_boundary_mixed_return_paths_split_non_transfer_release() {
     });
 
     let mut am = AnalysisManager::new();
-    run(&mut func, &mut am);
+    run(&Default::default(), &mut func, &mut am);
 
     let ret_drops: Vec<ValueId> = func
         .block(ret)
@@ -909,7 +909,7 @@ fn store_var_rebind_epoch_closes_old_scope_cleanup_candidate() {
     });
 
     let mut am = AnalysisManager::new();
-    run(&mut func, &mut am);
+    run(&Default::default(), &mut func, &mut am);
     molt_passes::tir::verify::verify_function(&func)
         .expect("drop insertion must preserve SSA through store_var rebind cleanup");
 
@@ -1039,7 +1039,7 @@ fn store_var_origin_carrier_live_to_return_cleanup_suppresses_source_release() {
     });
 
     let mut am = AnalysisManager::new();
-    run(&mut func, &mut am);
+    run(&Default::default(), &mut func, &mut am);
     molt_passes::tir::verify::verify_function(&func)
         .expect("origin-carrier return cleanup must preserve SSA");
 
@@ -1122,7 +1122,7 @@ fn owned_root_forwarded_to_three_owned_phis_gets_two_retains() {
     });
 
     let mut am = AnalysisManager::new();
-    run(&mut func, &mut am);
+    run(&Default::default(), &mut func, &mut am);
 
     let entry_increfs: Vec<ValueId> = func
         .block(entry)
@@ -1230,7 +1230,7 @@ fn store_var_boundary_transferred_through_loop_phi_releases_phi_once() {
     func.loop_roles.insert(header, LoopRole::LoopHeader);
 
     let mut am = AnalysisManager::new();
-    run(&mut func, &mut am);
+    run(&Default::default(), &mut func, &mut am);
 
     let body_drops: Vec<ValueId> = func
         .block(body)
@@ -1302,7 +1302,7 @@ fn result_carrying_store_var_later_container_absorb_keeps_owner_to_return_bounda
     }
 
     let mut am = AnalysisManager::new();
-    run(&mut func, &mut am);
+    run(&Default::default(), &mut func, &mut am);
 
     let ops = &func.block(entry).ops;
     let list_idx = ops
@@ -1384,7 +1384,7 @@ fn copy_list_new_finalizer_sensitive_container_releases_at_return_boundary() {
     }
 
     let mut am = AnalysisManager::new();
-    run(&mut func, &mut am);
+    run(&Default::default(), &mut func, &mut am);
 
     let ops = &func.block(entry).ops;
     let list_idx = ops
@@ -1442,7 +1442,7 @@ fn copy_class_def_descriptor_temp_releases_at_class_construction_boundary() {
     }
 
     let mut am = AnalysisManager::new();
-    run(&mut func, &mut am);
+    run(&Default::default(), &mut func, &mut am);
 
     let ops = &func.block(entry).ops;
     let class_def_idx = ops
@@ -1521,7 +1521,7 @@ fn call_result_list_new_finalizer_sensitive_container_releases_at_return_boundar
     }
 
     let mut am = AnalysisManager::new();
-    run(&mut func, &mut am);
+    run(&Default::default(), &mut func, &mut am);
 
     let ops = &func.block(entry).ops;
     let list_idx = ops
@@ -1578,7 +1578,7 @@ fn unbound_finalizer_container_call_arg_releases_at_call_boundary() {
     }
 
     let mut am = AnalysisManager::new();
-    run(&mut func, &mut am);
+    run(&Default::default(), &mut func, &mut am);
 
     let ops = &func.block(entry).ops;
     let list_idx = ops
@@ -1651,7 +1651,7 @@ fn call_bind_check_exception_list_new_finalizer_releases_at_return_boundary() {
     }
 
     let mut am = AnalysisManager::new();
-    run(&mut func, &mut am);
+    run(&Default::default(), &mut func, &mut am);
 
     let ops = &func.block(entry).ops;
     let list_idx = ops
@@ -1715,7 +1715,7 @@ fn list_append_absorbed_temp_releases_at_append_boundary() {
     }
 
     let mut am = AnalysisManager::new();
-    run(&mut func, &mut am);
+    run(&Default::default(), &mut func, &mut am);
 
     let ops = &func.block(entry).ops;
     let append_idx = ops
@@ -1782,7 +1782,7 @@ fn module_set_attr_releases_absorbed_value_before_later_borrowed_use() {
     }
 
     let mut am = AnalysisManager::new();
-    run(&mut func, &mut am);
+    run(&Default::default(), &mut func, &mut am);
 
     let ops = &func.block(entry).ops;
     let list_idx = ops
@@ -1868,7 +1868,7 @@ fn generic_attr_store_releases_absorbed_defaults_tuple_before_later_borrowed_use
     }
 
     let mut am = AnalysisManager::new();
-    run(&mut func, &mut am);
+    run(&Default::default(), &mut func, &mut am);
 
     let ops = &func.block(entry).ops;
     let tuple_idx = ops
@@ -1954,7 +1954,7 @@ fn discarded_list_pop_result_releases_at_pop_boundary() {
     }
 
     let mut am = AnalysisManager::new();
-    run(&mut func, &mut am);
+    run(&Default::default(), &mut func, &mut am);
 
     let ops = &func.block(entry).ops;
     let list_idx = ops
@@ -2021,7 +2021,7 @@ fn named_local_absorbed_into_list_is_not_released_at_absorption_boundary() {
     }
 
     let mut am = AnalysisManager::new();
-    run(&mut func, &mut am);
+    run(&Default::default(), &mut func, &mut am);
 
     let ops = &func.block(entry).ops;
     let list_idx = ops
@@ -2080,7 +2080,7 @@ fn non_finalizer_local_store_releases_at_last_use_not_return_boundary() {
     }
 
     let mut am = AnalysisManager::new();
-    run(&mut func, &mut am);
+    run(&Default::default(), &mut func, &mut am);
 
     let ops = &func.block(entry).ops;
     let store_idx = ops
@@ -2177,7 +2177,7 @@ fn edge_dying_skips_finalizer_boundary_owned_local_root() {
     });
 
     let mut am = AnalysisManager::new();
-    run(&mut func, &mut am);
+    run(&Default::default(), &mut func, &mut am);
 
     let exit_ops = &func.block(exit).ops;
     let marker_idx = exit_ops
@@ -2217,7 +2217,7 @@ fn explicit_decref_is_the_finalizer_del_boundary() {
     }
 
     let mut am = AnalysisManager::new();
-    run(&mut func, &mut am);
+    run(&Default::default(), &mut func, &mut am);
 
     let decrefs: Vec<ValueId> = func
         .block(entry)
@@ -2265,7 +2265,7 @@ fn delete_var_releases_old_slot_at_delete_boundary() {
     }
 
     let mut am = AnalysisManager::new();
-    run(&mut func, &mut am);
+    run(&Default::default(), &mut func, &mut am);
 
     let ops = &func.block(entry).ops;
     let delete_idx = ops
@@ -2349,7 +2349,7 @@ fn positive_named_ownership_not_finalizer_absence_selects_python_boundary() {
                         }
                         entry.ops.push(marker());
                         entry.terminator = Terminator::Return { values: vec![] };
-                        run(&mut func, &mut AnalysisManager::new());
+                        run(&Default::default(), &mut func, &mut AnalysisManager::new());
                         let ops = &func.block(func.entry_block).ops;
                         let marker = ops.iter().position(is_observation).unwrap();
                         let releases: Vec<usize> = ops

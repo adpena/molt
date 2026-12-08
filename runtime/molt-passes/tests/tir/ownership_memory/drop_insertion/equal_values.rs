@@ -353,7 +353,7 @@ fn forwarded_load_keeps_the_reference_the_load_gave_it() {
         ],
         done(),
     );
-    mem_gvn::run(&mut func, &mut AnalysisManager::new());
+    mem_gvn::run(&Default::default(), &mut func, &mut AnalysisManager::new());
     copy_prop::run(&mut func);
     assert_eq!(owned_alias_source(&func, loaded), Some(text));
     insert(&mut func);

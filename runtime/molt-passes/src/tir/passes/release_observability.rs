@@ -408,7 +408,7 @@ mod provenance_tests {
             ],
             ..Default::default()
         };
-        let body = crate::tir::lower_from_simple::lower_to_tir(&source);
+        let body = crate::tir::lower_from_simple::lower_to_tir(&Default::default(), &source);
         let reader = molt_ir::FunctionId::from_index(0);
         let mut closed = TirModule::with_own_table("closed", vec![body.clone()]);
         let outcome = run(&mut closed, None, &Default::default());

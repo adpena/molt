@@ -5,6 +5,7 @@
 #[cfg(not(feature = "native-backend"))]
 compile_error!("molt-backend needs its backend: enable native-backend");
 
+use molt_ir::backend_environment::BackendEnvironment;
 use std::env;
 use std::io;
 use std::path::Path;
@@ -19,7 +20,8 @@ fn main() -> io::Result<()> {
     // TIR optimization is mandatory. Invalid roundtrips are fatal compiler
     // bugs and must be debugged through dumps/verifier evidence, not by
     // bypassing typed IR.
-    install_process_memory_guard();
+    let environment = std::sync::Arc::new(BackendEnvironment::capture());
+    install_process_memory_guard(&environment);
 
     let args: Vec<String> = env::args().collect();
     if args.get(1).map(String::as_str) == Some("--scan-native-artifact-facts") {
@@ -35,7 +37,10 @@ fn main() -> io::Result<()> {
                     "--native-codegen-identity requires exactly one target triple",
                 ));
             }
-            let identity = molt_backend::SimpleBackend::object_codegen_identity(Some(&args[2]));
+            let identity = molt_backend::SimpleBackend::object_codegen_identity(
+                std::sync::Arc::clone(&environment),
+                Some(&args[2]),
+            );
             serde_json::to_writer(
                 io::stdout().lock(),
                 &serde_json::json!({
@@ -64,14 +69,14 @@ fn main() -> io::Result<()> {
             println!("molt-backend features: {}", features.join(", "));
             Ok(())
         }
-        BackendCommand::Stdio => run_stdio(),
+        BackendCommand::Stdio => run_stdio(environment),
         #[cfg(molt_backend_daemon)]
         BackendCommand::Daemon {
             socket_path,
             emission_scope,
         } => {
             let scope = backend_process::origin::EmissionScope::parse(emission_scope)?;
-            run_daemon(socket_path, BackendResources::new(scope))
+            run_daemon(socket_path, BackendResources::new(scope, environment))
         }
         #[cfg(feature = "native-backend")]
         BackendCommand::NativeBatchJob {
@@ -94,34 +99,44 @@ fn main() -> io::Result<()> {
                 Ok(())
             };
             verify_image()?;
-            if expected_image.is_some() {
-                molt_ir::backend_product::use_parent_constituent_cache();
-            }
+            use molt_ir::backend_product::{BackendProductContext, ConstituentCacheOwnership};
+            let cache_ownership = if expected_image.is_some() {
+                ConstituentCacheOwnership::Parent
+            } else {
+                ConstituentCacheOwnership::Backend
+            };
+            let product = std::sync::Arc::new(BackendProductContext::new(cache_ownership));
             let origin = compile_native_batch_object_job_file(
                 Path::new(job_file),
                 Path::new(output_path),
                 &scope,
+                product,
+                environment,
             )?;
             verify_image()?;
             serde_json::to_writer(io::stdout().lock(), &NativeWorkerReceipt::of(origin))
                 .map_err(io::Error::other)
         }
-        BackendCommand::Compile(request) => compile_ir_document(request),
+        BackendCommand::Compile(request) => compile_ir_document(request, environment),
     }
 }
 
-fn compile_ir_document(request: BackendCompileArgs<'_>) -> io::Result<()> {
+fn compile_ir_document(
+    request: BackendCompileArgs<'_>,
+    environment: std::sync::Arc<BackendEnvironment>,
+) -> io::Result<()> {
     let fact_graph = request
         .fact_graph
         .map(|fact_graph| {
-            let target_info = request.target.fact_graph_target_info()?;
+            let target_info = request.target.fact_graph_target_info(&environment)?;
             Ok::<_, io::Error>((fact_graph, target_info))
         })
         .transpose()?;
     #[cfg(feature = "native-backend")]
-    let resources = BackendResources::new(backend_process::origin::EmissionScope::parse(
-        request.emission_scope,
-    )?);
+    let resources = BackendResources::new(
+        backend_process::origin::EmissionScope::parse(request.emission_scope)?,
+        environment,
+    );
     #[cfg(feature = "native-backend")]
     let (document, captured_input) = if request.capture_origin.is_some() {
         let (document, input) =
@@ -140,6 +155,7 @@ fn compile_ir_document(request: BackendCompileArgs<'_>) -> io::Result<()> {
     if let Some((fact_graph, target_info)) = fact_graph {
         emit_fact_graph_for_ir(
             &document.ir,
+            &resources.environment,
             FactGraphEmitRequest {
                 output_path: Path::new(fact_graph.output_path),
                 function_name: fact_graph.function_name,

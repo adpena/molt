@@ -16,7 +16,7 @@
 use super::*;
 use crate::tir::cache::{CompilationCache, CompilationCacheWriteError};
 use crate::tir::pipeline_cache::CompileThreadPools;
-use molt_ir::backend_environment as backend_env;
+use molt_ir::backend_environment::BackendEnvironment;
 use molt_ir::ir::ResolvedFunctionIrContract;
 
 const KEY_DOMAIN: &[u8] = b"molt-native-linkage-carriers-key-v2";
@@ -40,8 +40,8 @@ pub(in crate::native_backend::simple_backend) struct LinkageCarrierRows {
 }
 
 impl LinkageCarriers {
-    fn compute(function: &FunctionIR) -> Self {
-        let tir = crate::tir::lower_from_simple::lower_to_tir(function);
+    fn compute(environment: &BackendEnvironment, function: &FunctionIR) -> Self {
+        let tir = crate::tir::lower_from_simple::lower_to_tir(environment, function);
         let (param_types, return_type) = crate::representation_plan::native_linkage_types(&tir);
         Self {
             param_types,
@@ -69,27 +69,30 @@ fn cache_key(contract: &ResolvedFunctionIrContract) -> String {
 /// Carrier rows for `functions`: verified cache rows for unchanged bodies,
 /// rows computed on the request's compiler pool (and published) for the rest.
 pub(in crate::native_backend::simple_backend) fn linkage_carriers(
+    environment: &BackendEnvironment,
     pools: &CompileThreadPools,
     functions: &[&FunctionIR],
     table: &molt_ir::FunctionTable,
     cache: Option<&mut CompilationCache>,
 ) -> LinkageCarrierRows {
-    let cache = cache.filter(|_| !backend_env::compilation_diagnostics_requested());
+    let cache = cache.filter(|_| !environment.compilation_diagnostics_requested());
     let Some(cache) = cache else {
         return LinkageCarrierRows {
-            rows: pools.map(functions, |function| LinkageCarriers::compute(function)),
+            rows: pools.map(environment, functions, |function| {
+                LinkageCarriers::compute(environment, function)
+            }),
             reused: 0,
             contracts: None,
         };
     };
-    let contracts = pools.map(functions, |function| {
+    let contracts = pools.map(environment, functions, |function| {
         ResolvedFunctionIrContract::of(function, table)
             .expect("digest-backed FunctionIR contract serialization cannot fail")
     });
     let keys = contracts.iter().map(cache_key).collect::<Vec<_>>();
     let mut rows: Vec<Option<LinkageCarriers>> = cache
         .read_many(&keys, LinkageCarriers::decode, |indices, read| {
-            pools.map(indices, read)
+            pools.map(environment, indices, read)
         })
         .into_iter()
         .map(Option::flatten)
@@ -98,7 +101,9 @@ pub(in crate::native_backend::simple_backend) fn linkage_carriers(
         .filter(|index| rows[*index].is_none())
         .collect();
     let reused = rows.len() - misses.len();
-    let computed = pools.map(&misses, |index| LinkageCarriers::compute(functions[*index]));
+    let computed = pools.map(environment, &misses, |index| {
+        LinkageCarriers::compute(environment, functions[*index])
+    });
     for (index, row) in misses.into_iter().zip(computed) {
         match cache.put(&keys[index], &row.encode()) {
             Ok(()) => {}

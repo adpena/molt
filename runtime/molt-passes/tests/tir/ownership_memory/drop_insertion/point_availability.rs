@@ -211,7 +211,7 @@ fn mixed_exit_releases_local_only_where_its_entry_defines_it() {
     func.insert_block(returning_block(returning, vec![marker()]));
     func.insert_block(returning_block(exit, vec![]));
 
-    run(&mut func, &mut AnalysisManager::new());
+    run(&Default::default(), &mut func, &mut AnalysisManager::new());
 
     assert_rc_operands_available(&func);
     let checks = observations(&func, entry);
@@ -294,7 +294,7 @@ fn mixed_handler_releases_explicit_local_only_where_its_entry_defines_it() {
     func.insert_block(branching_block(handler, vec![marker()], exit));
     func.insert_block(returning_block(exit, vec![]));
 
-    run(&mut func, &mut AnalysisManager::new());
+    run(&Default::default(), &mut func, &mut AnalysisManager::new());
 
     assert_rc_operands_available(&func);
     let checks = observations(&func, entry);
@@ -391,7 +391,7 @@ fn loop_body_exception_releases_the_initialized_iterator_value() {
         ]
     });
 
-    run(&mut func, &mut AnalysisManager::new());
+    run(&Default::default(), &mut func, &mut AnalysisManager::new());
 
     assert_rc_operands_available(&func);
     let body_checks = observations(&func, body);
@@ -529,7 +529,7 @@ fn loop_body_exception_releases_the_carried_binding() {
     ));
     func.loop_roles.insert(header, LoopRole::LoopHeader);
 
-    run(&mut func, &mut AnalysisManager::new());
+    run(&Default::default(), &mut func, &mut AnalysisManager::new());
 
     assert_rc_operands_available(&func);
     let body_checks = observations(&func, body);
@@ -584,7 +584,7 @@ fn loop_body_branch_releases_the_iterator_value_where_it_dies() {
     func.insert_block(branching_block(skipped, vec![], latch));
     func.insert_block(branching_block(latch, vec![], header));
 
-    run(&mut func, &mut AnalysisManager::new());
+    run(&Default::default(), &mut func, &mut AnalysisManager::new());
 
     assert_rc_operands_available(&func);
     assert_eq!(
@@ -627,7 +627,7 @@ fn landing_label_is_fresh_across_region_labels() {
     }
     func.insert_block(returning_block(exit, vec![]));
 
-    run(&mut func, &mut AnalysisManager::new());
+    run(&Default::default(), &mut func, &mut AnalysisManager::new());
 
     let checks = observations(&func, entry);
     assert_eq!(checks.len(), 1);

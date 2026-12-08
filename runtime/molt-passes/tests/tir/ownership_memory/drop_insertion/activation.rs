@@ -47,7 +47,7 @@ fn activation_dispatch_transport_preserves_alias_states_and_rejects_bad_targets(
         default: first,
         default_args: vec![],
     };
-    let ops = molt_passes::tir::lower_to_simple::lower_to_simple_ir(&func);
+    let ops = molt_passes::tir::lower_to_simple::lower_to_simple_ir(&Default::default(), &func);
     let switch = ops
         .iter()
         .find(|op| op.kind == molt_ir::OpKind::StateSwitch)
@@ -110,7 +110,7 @@ fn activation_yield_transfers_pair_and_releases_element_owner_before_suspending(
     func.block_mut(resume).terminator = Terminator::Return {
         values: vec![reloaded],
     };
-    run(&mut func, &mut AnalysisManager::new());
+    run(&Default::default(), &mut func, &mut AnalysisManager::new());
     assert_eq!(func.attrs[DROP_INSERTED_ATTR], AttrValue::Bool(true));
     let first = func.block(first);
     assert!(matches!(&first.terminator, Terminator::Return { values } if values == &[pair]));
@@ -137,7 +137,7 @@ fn activation_yield_transfers_pair_and_releases_element_owner_before_suspending(
             .iter()
             .all(|op| !matches!(op.opcode, OpCode::StateYield | OpCode::StateTransition))
     }));
-    let simple = molt_passes::tir::lower_to_simple::lower_to_simple_ir(&func);
+    let simple = molt_passes::tir::lower_to_simple::lower_to_simple_ir(&Default::default(), &func);
     let targets = simple
         .iter()
         .find_map(|op| op.cold().state_targets.as_ref())
@@ -156,7 +156,7 @@ fn activation_yield_transfers_pair_and_releases_element_owner_before_suspending(
                 && resume_index < cfg.blocks[target].end_op)
     );
     let before = molt_passes::tir::printer::print_function(&func);
-    run(&mut func, &mut AnalysisManager::new());
+    run(&Default::default(), &mut func, &mut AnalysisManager::new());
     assert_eq!(
         molt_passes::tir::printer::print_function(&func),
         before,
@@ -198,7 +198,7 @@ fn activation_wait_pending_and_ready_paths_both_release_invocation_future() {
     block.terminator = Terminator::Return {
         values: vec![result],
     };
-    run(&mut func, &mut AnalysisManager::new());
+    run(&Default::default(), &mut func, &mut AnalysisManager::new());
     let poll = func.block(resume);
     let Terminator::CondBranch {
         then_block,

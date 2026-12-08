@@ -1,5 +1,5 @@
 use molt_backend::SimpleIR;
-use molt_ir::backend_environment::{self as backend_env, BackendEnv};
+use molt_ir::backend_environment::BackendEnv;
 use std::io;
 use std::path::Path;
 
@@ -17,18 +17,21 @@ pub(super) fn emit_native_target(
     native_output_kind: super::super::NativeArtifactKind,
     resources: &super::super::BackendResources,
 ) -> io::Result<crate::backend_process::origin::EmittedArtifact> {
-    let stdlib_archive_path = super::super::shared_stdlib_archive_path_from_env()?;
-    let expected_stdlib_cache_key = backend_env::var(BackendEnv::MOLT_STDLIB_CACHE_KEY).ok();
+    let environment = &resources.environment;
+    let stdlib_archive_path = super::super::shared_stdlib_archive_path_from_env(environment)?;
+    let expected_stdlib_cache_key = environment.var(BackendEnv::MOLT_STDLIB_CACHE_KEY).ok();
     let expected_stdlib_cache_manifest =
-        backend_env::var(BackendEnv::MOLT_STDLIB_CACHE_MANIFEST).ok();
-    let have_entry_module = backend_env::var(BackendEnv::MOLT_ENTRY_MODULE).is_ok();
-    let entry_module =
-        backend_env::var(BackendEnv::MOLT_ENTRY_MODULE).unwrap_or_else(|_| "__main__".to_string());
-    let explicit_stdlib_modules = molt_backend::stdlib_modules_from_env()
+        environment.var(BackendEnv::MOLT_STDLIB_CACHE_MANIFEST).ok();
+    let have_entry_module = environment.get(BackendEnv::MOLT_ENTRY_MODULE).is_some();
+    let entry_module = environment
+        .var(BackendEnv::MOLT_ENTRY_MODULE)
+        .unwrap_or_else(|_| "__main__".to_string());
+    let explicit_stdlib_modules = molt_backend::stdlib_modules_from_env(environment)
         .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err))?;
     let compile_options = prepare_native_application_artifact(
         &mut ir,
         NativeStdlibCachePrepare {
+            environment,
             resources,
             native_output_kind,
             target_triple,

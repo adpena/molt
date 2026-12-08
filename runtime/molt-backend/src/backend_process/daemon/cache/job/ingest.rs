@@ -110,17 +110,17 @@ mod tests {
         use crate::backend_process::input::ContentIdentity;
         use crate::backend_process::input::content::AddressedInputIdentity;
         use crate::backend_process::origin::CodegenOrigin;
-        let output = molt_ir::debug_artifacts::prepare_unique_debug_artifact_path(
-            "daemon-origin-substitution",
-        )
-        .unwrap();
-        let _scope = molt_backend::backend_environment::enter(std::sync::Arc::default());
+        let output = molt_ir::backend_environment::BackendEnvironment::default()
+            .debug_artifacts()
+            .reserve_file("daemon-origin-substitution")
+            .unwrap();
+
         let mut job = crate::backend_process::protocol::DaemonJobRequest::from_json_value(
             &serde_json::json!({"id":"capture", "native_output_kind":"object",
                 "output":output.to_string_lossy(), "cache_key":"captured-output", "probe_cache_only":true,
                 "function_digests":""}), "job"
         ).unwrap();
-        let keys = job.take_artifact_cache_keys().unwrap();
+        let keys = job.take_artifact_cache_keys(&Default::default()).unwrap();
         let key = keys.module.as_ref().unwrap();
         let positive_cache = DaemonCache::new(None);
         let cache = DaemonCache::new(None);

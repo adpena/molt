@@ -63,6 +63,7 @@ fn daemon_request_with_env_preserves_user_entry_archive() {
     });
 
     let request = DaemonRequest::from_json_bytes(
+        &backend_env::BackendEnvironment::capture(),
         serde_json::to_string(&request_json)
             .expect("serialize request")
             .as_bytes(),
@@ -213,10 +214,7 @@ fn daemon_request_with_env_preserves_user_entry_archive() {
     );
     assert_eq!(stdlib_names, vec!["molt_init_sys"]);
     let cache = DaemonCache::new(None);
-    let result = {
-        let _scope = backend_env::enter(environment);
-        compile_single_job(job, &cache)
-    };
+    let result = { compile_single_job(&environment, job, &cache) };
 
     assert!(result.ok, "daemon compile failed: {:?}", result.message);
     let bytes = std::fs::read(&output).expect("read application archive");
@@ -234,10 +232,16 @@ fn daemon_request_with_env_preserves_user_entry_archive() {
     let warm_output = tmp_dir.join("warm-app.a");
     request_json["jobs"][0]["output"] = warm_output.to_string_lossy().as_ref().into();
     let run_request = |value: &serde_json::Value, cache: &DaemonCache| {
-        let parsed = DaemonRequest::from_json_bytes(&serde_json::to_vec(value).unwrap())
-            .expect("parse repeated daemon request");
-        let _scope = backend_env::enter(parsed.environment);
-        compile_single_job(parsed.jobs.unwrap().into_iter().next().unwrap(), cache)
+        let parsed = DaemonRequest::from_json_bytes(
+            &backend_env::BackendEnvironment::capture(),
+            &serde_json::to_vec(value).unwrap(),
+        )
+        .expect("parse repeated daemon request");
+        compile_single_job(
+            &parsed.environment,
+            parsed.jobs.unwrap().into_iter().next().unwrap(),
+            cache,
+        )
     };
     let warm = run_request(&request_json, &cache);
     assert!(warm.ok, "warm compile failed: {:?}", warm.message);
@@ -274,7 +278,10 @@ fn daemon_request_with_env_preserves_user_entry_archive() {
 
 /// Parses `request` the way the daemon does.
 fn parse_request(request: serde_json::Value) -> Result<DaemonRequest, String> {
-    DaemonRequest::from_json_bytes(&serde_json::to_vec(&request).expect("serialize request"))
+    DaemonRequest::from_json_bytes(
+        &backend_env::BackendEnvironment::capture(),
+        &serde_json::to_vec(&request).expect("serialize request"),
+    )
 }
 
 #[test]
@@ -295,12 +302,12 @@ fn daemon_request_scope_hides_stale_process_settings() {
 
     assert_eq!(parsed.version, Some(BACKEND_DAEMON_PROTOCOL_VERSION));
     {
-        let _scope = backend_env::enter(parsed.environment);
+        let environment = parsed.environment;
         assert_eq!(
-            backend_env::var(BackendEnv::MOLT_ENTRY_MODULE).as_deref(),
+            environment.var(BackendEnv::MOLT_ENTRY_MODULE).as_deref(),
             Ok("demo")
         );
-        assert!(backend_env::var(BackendEnv::MOLT_STDLIB_MODULES).is_err());
+        assert!(environment.var(BackendEnv::MOLT_STDLIB_MODULES).is_err());
     }
     // The request never wrote the shared process environment.
     assert_eq!(
@@ -354,9 +361,8 @@ fn daemon_requests_do_not_leak_settings_into_each_other() {
     let observe = |environment: Arc<backend_env::BackendEnvironment>| {
         let barrier = Arc::clone(&barrier);
         std::thread::spawn(move || {
-            let _scope = backend_env::enter(environment);
             barrier.wait();
-            keys.map(|key| backend_env::var(key).ok())
+            keys.map(|key| environment.var(key).ok())
         })
     };
     let (first, second) = (observe(first.environment), observe(second.environment));
@@ -476,15 +482,16 @@ fn concurrent_builds_of_one_shared_stdlib_entry_compile_it_once() {
     let builds: Vec<_> = (0..BUILDS)
         .map(|index| {
             let parsed = DaemonRequest::from_json_bytes(
+                &backend_env::BackendEnvironment::capture(),
                 &serde_json::to_vec(&request(index)).expect("serialize request"),
             )
             .expect("parse request");
             let (cache, start) = (Arc::clone(&cache), Arc::clone(&start));
             std::thread::spawn(move || {
-                let _scope = backend_env::enter(parsed.environment);
+                let environment = parsed.environment;
                 let job = parsed.jobs.expect("jobs").pop().expect("job");
                 start.wait();
-                compile_single_job(job, &cache)
+                compile_single_job(&environment, job, &cache)
             })
         })
         .collect();

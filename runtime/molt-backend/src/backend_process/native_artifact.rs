@@ -1,10 +1,12 @@
-use molt_ir::backend_environment::{self as backend_env, BackendEnv};
+use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
 /// Backend request paths are Unicode strings. An unrepresentable environment
 /// path is an admission error, never an absent extraction request.
-pub(crate) fn shared_stdlib_archive_path_from_env() -> std::io::Result<Option<String>> {
+pub(crate) fn shared_stdlib_archive_path_from_env(
+    environment: &BackendEnvironment,
+) -> std::io::Result<Option<String>> {
     let output =
-        decode_shared_stdlib_archive_path(backend_env::var_os(BackendEnv::MOLT_STDLIB_OBJ))?;
-    validate_shared_stdlib_cache_output(output.as_deref())?;
+        decode_shared_stdlib_archive_path(environment.var_os(BackendEnv::MOLT_STDLIB_OBJ))?;
+    validate_shared_stdlib_cache_output(environment, output.as_deref())?;
     Ok(output)
 }
 
@@ -61,10 +63,14 @@ impl NativeArtifactKind {
 
 /// The required archive obeys the one rule in
 /// `shared_stdlib_cache::validate_required_stdlib_output`.
-pub(crate) fn validate_shared_stdlib_cache_output(output: Option<&str>) -> std::io::Result<()> {
+pub(crate) fn validate_shared_stdlib_cache_output(
+    environment: &BackendEnvironment,
+    output: Option<&str>,
+) -> std::io::Result<()> {
     #[cfg(feature = "native-backend")]
     if let Some(output) = output {
         super::shared_stdlib_cache::validate_required_stdlib_output(
+            environment,
             std::path::Path::new(output),
             None,
         )?;
@@ -80,13 +86,13 @@ mod tests {
 
     #[test]
     fn required_archive_is_a_store_entry_or_a_standalone_path() {
-        validate_shared_stdlib_cache_output(Some(&format!(
-            "cache/shared-stdlib/{}/stdlib.a",
-            "a".repeat(64)
-        )))
+        validate_shared_stdlib_cache_output(
+            &Default::default(),
+            Some(&format!("cache/shared-stdlib/{}/stdlib.a", "a".repeat(64))),
+        )
         .unwrap();
-        validate_shared_stdlib_cache_output(Some("standalone.a")).unwrap();
-        validate_shared_stdlib_cache_output(None).unwrap();
+        validate_shared_stdlib_cache_output(&Default::default(), Some("standalone.a")).unwrap();
+        validate_shared_stdlib_cache_output(&Default::default(), None).unwrap();
     }
 
     #[test]

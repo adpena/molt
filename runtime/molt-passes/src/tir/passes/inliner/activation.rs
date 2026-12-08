@@ -33,6 +33,7 @@
 //! releases so is not spliced.
 
 use molt_ir::FunctionId;
+use molt_ir::backend_environment::BackendEnvironment;
 use molt_ir::deterministic_hash::{HashMap, HashSet};
 
 use crate::ir::ParameterCustody;
@@ -182,6 +183,7 @@ impl Activations {
     /// activation keeps the call's reference contract.
     pub(super) fn prepare(
         &mut self,
+        environment: &BackendEnvironment,
         callee_id: FunctionId,
         callee: &TirFunction,
         bindings: &[Binding],
@@ -200,7 +202,7 @@ impl Activations {
             .collect();
         self.prepared
             .entry((callee_id, frame))
-            .or_insert_with_key(|(_, frame)| prepare_activation(callee, frame))
+            .or_insert_with_key(|(_, frame)| prepare_activation(environment, callee, frame))
             .as_ref()
     }
 
@@ -322,7 +324,11 @@ impl CallerFacts {
 /// The callee body the splice clones for `bindings`: the parameter custody
 /// the activation holds, each exit's frame clear, and owned captures of the
 /// frame bindings a return names.
-fn prepare_activation(callee: &TirFunction, bindings: &[Binding]) -> Option<TirFunction> {
+fn prepare_activation(
+    environment: &BackendEnvironment,
+    callee: &TirFunction,
+    bindings: &[Binding],
+) -> Option<TirFunction> {
     // The module phase inlines before terminal DropInsertion. A body whose RC
     // is already placed for its own frame has no plan left to reproduce.
     if matches!(
@@ -370,7 +376,7 @@ fn prepare_activation(callee: &TirFunction, bindings: &[Binding]) -> Option<TirF
         })
         .collect();
     body.set_parameter_custody(&custody);
-    let clears = frame_clear(&body);
+    let clears = frame_clear(environment, &body);
     // A callee that links its own record clears its homes at each exit, in
     // the target's slot order, which differs across versions. The splice
     // turns its home stores into plain copies, so the teardown ends each
@@ -384,7 +390,7 @@ fn prepare_activation(callee: &TirFunction, bindings: &[Binding]) -> Option<TirF
             }
             Some((
                 ranks,
-                HomeBindings::analyze(callee, JoinPolicy::ExistingValues)?,
+                HomeBindings::analyze(environment, callee, JoinPolicy::ExistingValues)?,
             ))
         }
         None => None,

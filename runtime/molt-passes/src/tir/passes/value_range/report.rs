@@ -1,3 +1,4 @@
+use molt_ir::backend_environment::BackendEnvironment;
 use molt_ir::deterministic_hash::{HashMap, HashSet};
 
 use crate::tir::blocks::BlockId;
@@ -9,6 +10,7 @@ use super::ValueRangeResult;
 /// their trip count + per-arg SCEV, then every proven global integer range
 /// (ascending by value id). A no-op unless the report flag is set by the caller.
 pub(super) fn emit_vrange_report(
+    environment: &BackendEnvironment,
     func: &TirFunction,
     scev: &ScevResult,
     loop_bodies: &HashMap<BlockId, HashSet<BlockId>>,
@@ -48,7 +50,7 @@ pub(super) fn emit_vrange_report(
             }
         })
         .collect();
-    let _ = crate::debug_artifacts::write_debug_artifact(
+    let _ = environment.debug_artifacts().write(
         format!("vrange_report/{sanitized}.txt"),
         lines.join("\n") + "\n",
     );

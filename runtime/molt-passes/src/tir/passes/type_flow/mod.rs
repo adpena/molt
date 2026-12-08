@@ -41,6 +41,7 @@ mod sites;
 #[cfg(test)]
 mod tests;
 
+use molt_ir::backend_environment::BackendEnvironment;
 use molt_ir::deterministic_hash::{HashMap, HashSet};
 use std::cell::OnceCell;
 use std::collections::BTreeSet;
@@ -97,15 +98,17 @@ pub struct TypeFlowOutcome {
 /// another object; they keep one body. `report_sites` asks for the per-site
 /// report lines (design 78, 3.11).
 pub fn run(
+    environment: &BackendEnvironment,
     module: &mut TirModule,
     tti: &TargetInfo,
     non_inlinable: &HashSet<String>,
     report_sites: bool,
 ) -> TypeFlowOutcome {
-    run_with_registry(module, tti, non_inlinable, report_sites, None)
+    run_with_registry(environment, module, tti, non_inlinable, report_sites, None)
 }
 
 pub(in crate::tir) fn run_with_registry(
+    environment: &BackendEnvironment,
     module: &mut TirModule,
     tti: &TargetInfo,
     non_inlinable: &HashSet<String>,
@@ -136,6 +139,7 @@ pub(in crate::tir) fn run_with_registry(
         exact_receiver_fields::CellRequests::new(module, registry, non_inlinable, &members);
     if sites.iter().all(Vec::is_empty) {
         optimize_bodies(
+            environment,
             module,
             tti,
             &members,
@@ -255,6 +259,7 @@ pub(in crate::tir) fn run_with_registry(
 
     cells.exclude_cloned_owners(&clone_origin);
     optimize_bodies(
+        environment,
         module,
         tti,
         &members,
@@ -281,6 +286,7 @@ pub(in crate::tir) fn run_with_registry(
 /// Resolve fields and methods before clone comparison. A specialization can
 /// differ from its generic body solely in a field offset or selected callee.
 fn optimize_bodies(
+    environment: &BackendEnvironment,
     module: &mut TirModule,
     tti: &TargetInfo,
     members: &ExactMembers,
@@ -337,7 +343,7 @@ fn optimize_bodies(
     );
     for (func, id) in module.functions.iter_mut().zip(&module.ids) {
         if outcome.changed.contains(id) {
-            let _ = super::reoptimize(func, tti);
+            let _ = super::reoptimize(environment, func, tti);
         }
     }
 }

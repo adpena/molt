@@ -24,6 +24,7 @@
 //! scalars and borrowed formals whose caller retains a reference cannot run
 //! a finalizer at that clear. A home of any other value keeps the record.
 
+use molt_ir::backend_environment::BackendEnvironment;
 use std::cell::OnceCell;
 
 use crate::tir::blocks::BlockId;
@@ -222,13 +223,14 @@ pub fn run(func: &mut TirFunction) -> bool {
 /// Delete the frame record of every body in `module` no observer can reach,
 /// and re-optimize each; return their ids in row order.
 pub fn run_module(
+    environment: &BackendEnvironment,
     module: &mut crate::tir::function::TirModule,
     tti: &crate::tir::target_info::TargetInfo,
 ) -> Vec<molt_ir::FunctionId> {
     let mut elided = Vec::new();
     for (func, &id) in module.functions.iter_mut().zip(&module.ids) {
         if run(func) {
-            let _ = super::reoptimize(func, tti);
+            let _ = super::reoptimize(environment, func, tti);
             elided.push(id);
         }
     }

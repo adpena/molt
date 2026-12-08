@@ -62,7 +62,7 @@ use super::passes::drop_insertion::DROP_INSERTED_ATTR;
 use super::passes::fast_path_expansion::{self, CalleeFacts, GuardedTargets};
 use super::passes::ip_summary::LocalFunctionSummary;
 use super::target_info::TargetInfo;
-use molt_ir::backend_environment::{self as backend_env, BackendEnv};
+use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
 use molt_ir::content_digest::CompilationCacheKey;
 use molt_ir::{FunctionId, FunctionSet, FunctionTable, linkage_abi::FunctionSignatures};
 use std::collections::{BTreeMap, BTreeSet};
@@ -166,7 +166,13 @@ impl FinalizationCalls {
         }
     }
 
-    fn finalize(&self, func: &mut TirFunction, owner: FunctionId, tti: &TargetInfo) -> bool {
+    fn finalize(
+        &self,
+        environment: &BackendEnvironment,
+        func: &mut TirFunction,
+        owner: FunctionId,
+        tti: &TargetInfo,
+    ) -> bool {
         let mut changed = false;
         if !self.direct.is_empty() {
             // The projection received either a complete linkage table or none.
@@ -189,7 +195,7 @@ impl FinalizationCalls {
             changed |=
                 fast_path_expansion::charge_static_calls(func, |id| self.direct[&id].callback_free);
         }
-        changed | finalize_with_guarded_targets(func, tti, &self.guarded)
+        changed | finalize_with_guarded_targets(environment, func, tti, &self.guarded)
     }
 }
 
@@ -385,11 +391,16 @@ impl LocalTirAnswer {
 }
 
 impl<'a> FinalizationCache<'a> {
-    pub fn new(store: &'a mut super::cache::CompilationCache, target_contract: &str) -> Self {
-        Self::with_inputs(store, target_contract, None)
+    pub fn new(
+        environment: &BackendEnvironment,
+        store: &'a mut super::cache::CompilationCache,
+        target_contract: &str,
+    ) -> Self {
+        Self::with_inputs(environment, store, target_contract, None)
     }
 
     pub fn with_inputs(
+        environment: &BackendEnvironment,
         store: &'a mut super::cache::CompilationCache,
         target_contract: &str,
         archive_inputs: Option<BTreeMap<String, LocalTirAnswer>>,
@@ -402,7 +413,8 @@ impl<'a> FinalizationCache<'a> {
         key_prefix.field(b"target-contract", target_contract.as_bytes());
         // One body's finalization reads codegen settings, never the reuse entry
         // a whole artifact embeds; a compiler refresh renames that entry.
-        let codegen_environment = backend_env::current_codegen_environment()
+        let codegen_environment = environment
+            .codegen_identity()
             .expect("terminal TIR cache requires valid backend settings");
         key_prefix.field(b"codegen-environment", codegen_environment.as_bytes());
         let archive_wire_budget = if archive_inputs.is_some() {
@@ -412,7 +424,7 @@ impl<'a> FinalizationCache<'a> {
         };
         let dump_rewritten_function = archive_inputs
             .as_ref()
-            .and_then(|_| backend_env::var(BackendEnv::MOLT_DUMP_REWRITTEN_FUNC).ok());
+            .and_then(|_| environment.var(BackendEnv::MOLT_DUMP_REWRITTEN_FUNC).ok());
         Self {
             store,
             key_prefix,
@@ -488,6 +500,7 @@ impl<'a> FinalizationCache<'a> {
 
     fn finalize(
         &mut self,
+        environment: &BackendEnvironment,
         func: &mut TirFunction,
         owner: FunctionId,
         table: &FunctionTable,
@@ -571,7 +584,7 @@ impl<'a> FinalizationCache<'a> {
             }
             refused_archive_record = bytes.starts_with(ARCHIVE_BODY_CACHE_MAGIC);
         }
-        let changed = calls.finalize(func, owner, tti);
+        let changed = calls.finalize(environment, func, owner, tti);
         if refused_archive_record {
             // A current projection can reject a previously valid provider
             // without owning the other request's record.
@@ -633,11 +646,12 @@ fn assert_before_terminal_drops(func: &TirFunction) {
     );
 }
 
-fn drop_stage_audit_enabled() -> bool {
-    molt_ir::stage_audit::stage_audit_enabled(molt_ir::stage_audit::AuditStage::Drop)
+fn drop_stage_audit_enabled(environment: &BackendEnvironment) -> bool {
+    environment.stage_audit_enabled(molt_ir::stage_audit::AuditStage::Drop)
 }
 
 fn emit_drop_function_audit(
+    environment: &BackendEnvironment,
     stage: &str,
     func: &TirFunction,
     index: Option<usize>,
@@ -645,10 +659,10 @@ fn emit_drop_function_audit(
     changed: Option<bool>,
     elapsed_ms: Option<u128>,
 ) {
-    if !drop_stage_audit_enabled() {
+    if !drop_stage_audit_enabled(environment) {
         return;
     }
-    if let Ok(filter) = backend_env::var(BackendEnv::MOLT_DROP_STAGE_AUDIT_FUNC)
+    if let Ok(filter) = environment.var(BackendEnv::MOLT_DROP_STAGE_AUDIT_FUNC)
         && !filter.trim().is_empty()
         && !func.name.contains(filter.trim())
     {
@@ -685,7 +699,11 @@ fn emit_drop_function_audit(
 /// ownership are still mutable. Cranelift and LLVM previously performed this
 /// family on source projections; both now use the same typed owner before
 /// terminal drops. Other target policies are unchanged.
-pub fn prepare_final_backend_lowering(func: &mut TirFunction, tti: &TargetInfo) -> bool {
+pub fn prepare_final_backend_lowering(
+    environment: &BackendEnvironment,
+    func: &mut TirFunction,
+    tti: &TargetInfo,
+) -> bool {
     if !matches!(
         tti.target,
         super::target_info::TargetKind::NativeCranelift | super::target_info::TargetKind::Llvm
@@ -693,7 +711,8 @@ pub fn prepare_final_backend_lowering(func: &mut TirFunction, tti: &TargetInfo) 
         return false;
     }
     let mut changed = super::passes::copy_prop::run(func).total_changes() > 0;
-    changed |= super::passes::deforestation::run_split_field_reads(func).total_changes() > 0;
+    changed |=
+        super::passes::deforestation::run_split_field_reads(environment, func).total_changes() > 0;
     changed |= canonicalize_direct_raise_edges(func);
     changed
 }
@@ -1064,22 +1083,24 @@ fn canonicalize_direct_raise_edges(func: &mut TirFunction) -> bool {
 /// idempotent (bails on the marker), so this is a debug-only invariant check, not
 /// a correctness rail.
 pub fn finalize_function_drops(
+    environment: &BackendEnvironment,
     func: &mut TirFunction,
     tti: &TargetInfo,
     linkage: Option<&molt_ir::linkage_abi::FunctionSignatures>,
 ) -> bool {
     let targets = fast_path_expansion::guarded_targets(func, linkage, &Default::default());
-    finalize_with_guarded_targets(func, tti, &targets)
+    finalize_with_guarded_targets(environment, func, tti, &targets)
 }
 
 fn finalize_with_guarded_targets(
+    environment: &BackendEnvironment,
     func: &mut TirFunction,
     tti: &TargetInfo,
     targets: &GuardedTargets,
 ) -> bool {
     assert_before_terminal_drops(func);
-    let mut lowering_changed = prepare_final_backend_lowering(func, tti);
-    lowering_changed |= super::pass_manager::run_global_slot_sites(func, tti);
+    let mut lowering_changed = prepare_final_backend_lowering(environment, func, tti);
+    lowering_changed |= super::pass_manager::run_global_slot_sites(environment, func, tti);
     lowering_changed |= super::passes::method_sites::run(func).total_changes() > 0;
     let audit_start = Instant::now();
     let had_drop_inserted = matches!(
@@ -1103,6 +1124,7 @@ fn finalize_with_guarded_targets(
     // invariant hold uniformly for every function (refinement is an idempotent
     // fixpoint, so re-refining the inlined/promoted bodies is a safe no-op).
     emit_drop_function_audit(
+        environment,
         "before-type-refine",
         func,
         None,
@@ -1112,6 +1134,7 @@ fn finalize_with_guarded_targets(
     );
     super::type_refine::refine_types(func);
     emit_drop_function_audit(
+        environment,
         "after-type-refine",
         func,
         None,
@@ -1124,12 +1147,16 @@ fn finalize_with_guarded_targets(
     // before the refinement, the expansion's arms (a boxed sum, a runtime
     // call) would re-derive the original result's type as DynBox and widen
     // every value downstream of it, such as a loop-carried int (HF-821).
-    lowering_changed |= super::pass_manager::run_late_lowering_with_targets(func, tti, targets);
+    lowering_changed |=
+        super::pass_manager::run_late_lowering_with_targets(environment, func, tti, targets);
     // After expansion the generic arm of an operation is a cold block, so
     // a handler's observers sit off its hot path (call_anatomy.md stage 5).
     lowering_changed |=
-        super::passes::local_raise_transfer::virtualize_local_raises(func).total_changes() > 0;
+        super::passes::local_raise_transfer::virtualize_local_raises(environment, func)
+            .total_changes()
+            > 0;
     emit_drop_function_audit(
+        environment,
         "before-drop-pass",
         func,
         None,
@@ -1137,7 +1164,7 @@ fn finalize_with_guarded_targets(
         None,
         Some(audit_start.elapsed().as_millis()),
     );
-    let stats = super::passes::run_drop_phase(func, tti);
+    let stats = super::passes::run_drop_phase(environment, func, tti);
     // Exceptional cleanup may introduce the first use of the physical
     // word outside the normal continuation. Preserve that distinction in
     // the final SSA consumed by representation and linkage planning.
@@ -1152,8 +1179,9 @@ fn finalize_with_guarded_targets(
         });
     }
     lowering_changed |= super::type_refine::bind_checked_invocations(func);
-    lowering_changed |= super::passes::packed_region::run(func);
+    lowering_changed |= super::passes::packed_region::run(environment, func);
     emit_drop_function_audit(
+        environment,
         "after-drop-pass",
         func,
         None,
@@ -1179,6 +1207,7 @@ fn finalize_with_guarded_targets(
         || had_drop_inserted != has_drop_inserted
         || had_exception_region_drops != has_exception_region_drops;
     emit_drop_function_audit(
+        environment,
         "after-change-count",
         func,
         None,
@@ -1195,12 +1224,14 @@ fn finalize_with_guarded_targets(
 /// and ignores the return). The order of the returned names follows
 /// `module.functions`.
 pub fn finalize_module_drops(
+    environment: &BackendEnvironment,
     module: &mut TirModule,
     tti: &TargetInfo,
     linkage: Option<&molt_ir::linkage_abi::FunctionSignatures>,
     cache: Option<&mut FinalizationCache<'_>>,
 ) -> Vec<String> {
     finalize_document_drops(
+        environment,
         module.ids.iter().copied().zip(module.functions.iter_mut()),
         tti,
         linkage,
@@ -1213,6 +1244,7 @@ pub fn finalize_module_drops(
 /// lifetime releases are visible may callers omit admission. Bodies with
 /// compiled call edges already cannot certify a leaf, so finish them second.
 pub fn finalize_document_drops<'a>(
+    environment: &BackendEnvironment,
     bodies: impl Iterator<Item = (molt_ir::FunctionId, &'a mut TirFunction)>,
     tti: &TargetInfo,
     linkage: Option<&molt_ir::linkage_abi::FunctionSignatures>,
@@ -1254,6 +1286,7 @@ pub fn finalize_document_drops<'a>(
                 continue;
             }
             emit_drop_function_audit(
+                environment,
                 "before-function",
                 func,
                 Some(index),
@@ -1270,6 +1303,7 @@ pub fn finalize_document_drops<'a>(
             );
             *changed = match cache.as_deref_mut() {
                 Some(cache) => cache.finalize(
+                    environment,
                     func,
                     *id,
                     table,
@@ -1279,7 +1313,7 @@ pub fn finalize_document_drops<'a>(
                     tti,
                     &calls,
                 ),
-                None => calls.finalize(func, *id, tti),
+                None => calls.finalize(environment, func, *id, tti),
             };
             if !*caller
                 && targets.contains(*id)
@@ -1291,6 +1325,7 @@ pub fn finalize_document_drops<'a>(
                 leaves.insert(*id);
             }
             emit_drop_function_audit(
+                environment,
                 "after-function",
                 func,
                 Some(index),
@@ -1321,8 +1356,13 @@ pub fn finalize_document_drops<'a>(
 ///
 /// This is the post-cache step: it runs AFTER the (cached) per-function pipeline,
 /// so the cache never stores drop-inserted ops keyed by the drop-free input hash.
-pub fn finalize_simple_ir_drops(functions: &mut [crate::ir::FunctionIR], tti: &TargetInfo) {
+pub fn finalize_simple_ir_drops(
+    environment: &BackendEnvironment,
+    functions: &mut [crate::ir::FunctionIR],
+    tti: &TargetInfo,
+) {
     finalize_simple_ir_drops_with_tir_custody(
+        environment,
         functions,
         tti,
         &mut std::collections::BTreeMap::new(),
@@ -1337,6 +1377,7 @@ pub fn finalize_simple_ir_drops(functions: &mut [crate::ir::FunctionIR], tti: &T
 /// re-lifting the expanded SimpleIR bridge form and keeps block-argument payloads
 /// in TIR until the final backend lowering.
 pub fn finalize_simple_ir_drops_with_tir_custody(
+    environment: &BackendEnvironment,
     functions: &mut [crate::ir::FunctionIR],
     tti: &TargetInfo,
     optimized_tir_by_name: &mut std::collections::BTreeMap<String, TirFunction>,
@@ -1348,13 +1389,15 @@ pub fn finalize_simple_ir_drops_with_tir_custody(
         }
         let mut tir_func = optimized_tir_by_name
             .remove(&func_ir.name)
-            .unwrap_or_else(|| super::lower_from_simple::lower_to_tir_for_target(func_ir, tti));
+            .unwrap_or_else(|| {
+                super::lower_from_simple::lower_to_tir_for_target(environment, func_ir, tti)
+            });
         // `finalize_function_drops` refines types before the drop pass (the drop
         // placement needs repr facts), so no separate refinement is needed here.
         // The function arriving here already went through the per-function pipeline
         // (its SimpleIR is the optimized output), so it is NOT yet drop-inserted —
         // its debug_assert verifies that.
-        let changed = finalize_function_drops(&mut tir_func, tti, None);
+        let changed = finalize_function_drops(environment, &mut tir_func, tti, None);
         // Required consumer seam: final typed facts are projected while this
         // body's custody still exists, before its SimpleIR bridge consumes it.
         consume_final_tir(&tir_func);
@@ -1363,7 +1406,7 @@ pub fn finalize_simple_ir_drops_with_tir_custody(
                 func_ir.return_abi, tir_func.return_abi,
                 "terminal drops must preserve the authored function return ABI"
             );
-            let ops = super::lower_to_simple::lower_to_simple_ir(&tir_func);
+            let ops = super::lower_to_simple::lower_to_simple_ir(environment, &tir_func);
             debug_assert!(
                 super::lower_to_simple::validate_labels(&ops),
                 "drop-phase back-conversion emitted invalid labels for '{}'",
@@ -1397,19 +1440,20 @@ mod tests {
     fn archive_key_agrees_with_reencoding_until_a_writer_changes_the_row() {
         let root =
             std::env::temp_dir().join(format!("molt-archive-final-key-{}", std::process::id()));
-        let mut store = super::super::cache::CompilationCache::open(root);
+        let mut store = super::super::cache::CompilationCache::open(&Default::default(), root);
         let source = FunctionIR {
             name: "leaf".into(),
             return_abi: molt_ir::FunctionReturnAbi::Void,
             ops: vec![OpIR::new(molt_ir::OpKind::RetVoid)],
             ..Default::default()
         };
-        let mut body = super::super::lower_from_simple::lower_to_tir(&source);
+        let mut body = super::super::lower_from_simple::lower_to_tir(&Default::default(), &source);
         let table = FunctionTable::of(std::slice::from_ref(&source));
         let wire = super::super::serialize::serialize_tir_function(&body, &table).unwrap();
         let digest = LocalTirAnswer::of_wire(&wire);
         let calls = FinalizationCalls::default();
         let mut cache = FinalizationCache::with_inputs(
+            &Default::default(),
             &mut store,
             "archive-target",
             Some(BTreeMap::from([(body.name.clone(), digest)])),
@@ -1427,7 +1471,6 @@ mod tests {
     #[test]
     fn final_cache_distinguishes_terminal_split_field_settings() {
         use molt_ir::OpKind;
-        use std::sync::Arc;
 
         let source = FunctionIR {
             name: "split_field".into(),
@@ -1460,34 +1503,39 @@ mod tests {
         let target = TargetInfo::native_release_fast();
         let table = molt_ir::FunctionTable::of(std::slice::from_ref(&source));
         let symbol_ids = table.ids().map(|id| (table.symbol(id), id)).collect();
-        let body = crate::tir::lower_from_simple::lower_to_tir(&source);
+        let body = crate::tir::lower_from_simple::lower_to_tir(&Default::default(), &source);
         let root = std::env::temp_dir().join(format!(
             "molt-final-tir-semantic-env-{}",
             std::process::id()
         ));
         for first_disabled in [false, true] {
-            let mut store =
-                super::super::cache::CompilationCache::open(root.join(first_disabled.to_string()));
+            let mut store = super::super::cache::CompilationCache::open(
+                &Default::default(),
+                root.join(first_disabled.to_string()),
+            );
             for disabled in [first_disabled, !first_disabled, first_disabled] {
                 let settings = if disabled {
                     serde_json::json!({"MOLT_DISABLE_SPLIT_FIELD_DEFOREST": ""})
                 } else {
                     serde_json::json!({})
                 };
-                let _scope = backend_env::enter(Arc::new(
-                    backend_env::BackendEnvironment::from_request(settings.as_object().unwrap())
-                        .unwrap(),
-                ));
+                let environment = BackendEnvironment::default()
+                    .from_request(settings.as_object().unwrap())
+                    .unwrap();
                 let mut expected = body.clone();
                 let mut memoized = body.clone();
-                let expected_change = finalize_function_drops(&mut expected, &target, None);
-                let uses_bounds = crate::tir::lower_to_simple::lower_to_simple_ir(&expected)
-                    .iter()
-                    .any(|operation| operation.kind == OpKind::StringSplitFieldSpan);
+                let expected_change =
+                    finalize_function_drops(&environment, &mut expected, &target, None);
+                let uses_bounds =
+                    crate::tir::lower_to_simple::lower_to_simple_ir(&Default::default(), &expected)
+                        .iter()
+                        .any(|operation| operation.kind == OpKind::StringSplitFieldSpan);
                 assert_eq!(uses_bounds, !disabled);
-                let mut cache = FinalizationCache::new(&mut store, "split-field-test-target");
+                let mut cache =
+                    FinalizationCache::new(&environment, &mut store, "split-field-test-target");
                 assert_eq!(
                     cache.finalize(
+                        &environment,
                         &mut memoized,
                         FunctionId(0),
                         &table,
@@ -1523,8 +1571,9 @@ mod tests {
                 .unwrap()
                 .as_nanos(),
         ));
-        let mut store = super::super::cache::CompilationCache::open(root.clone());
-        let mut cache = FinalizationCache::new(&mut store, "test-target");
+        let mut store =
+            super::super::cache::CompilationCache::open(&Default::default(), root.clone());
+        let mut cache = FinalizationCache::new(&Default::default(), &mut store, "test-target");
         let target = TargetInfo::native_release_fast();
         let table = molt_ir::FunctionTable::from_rows([("callee", Extern), ("caller", Body)]);
         let symbol_ids = table.ids().map(|id| (table.symbol(id), id)).collect();
@@ -1552,7 +1601,8 @@ mod tests {
         };
         let signatures = vec![signature(1, false), signature(2, false)];
         let mut fresh = source.clone();
-        let effect = finalize_function_drops(&mut fresh, &target, Some(&signatures));
+        let effect =
+            finalize_function_drops(&Default::default(), &mut fresh, &target, Some(&signatures));
         assert!(
             fresh
                 .blocks()
@@ -1563,6 +1613,7 @@ mod tests {
         let calls = guarded_calls_for_test(&source, &signatures);
         assert_eq!(
             cache.finalize(
+                &Default::default(),
                 &mut seeded,
                 FunctionId(1),
                 &table,
@@ -1586,6 +1637,7 @@ mod tests {
         let calls = guarded_calls_for_test(&rebound, &moved_signatures);
         assert_eq!(
             cache.finalize(
+                &Default::default(),
                 &mut rebound,
                 FunctionId(0),
                 &moved,
@@ -1601,10 +1653,11 @@ mod tests {
         for callee in [signature(1, true), signature(2, false)] {
             let changed = vec![callee, signatures[1]];
             let mut expected = source.clone();
-            finalize_function_drops(&mut expected, &target, Some(&changed));
+            finalize_function_drops(&Default::default(), &mut expected, &target, Some(&changed));
             let mut restored = source.clone();
             let calls = guarded_calls_for_test(&source, &changed);
             cache.finalize(
+                &Default::default(),
                 &mut restored,
                 FunctionId(1),
                 &table,
@@ -1623,6 +1676,7 @@ mod tests {
         let missing = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let calls = guarded_calls_for_test(&source, &vec![]);
             cache.finalize(
+                &Default::default(),
                 &mut source,
                 FunctionId(1),
                 &table,
@@ -1718,7 +1772,8 @@ mod tests {
                 .unwrap()
                 .as_nanos(),
         ));
-        let mut store = super::super::cache::CompilationCache::open(root.clone());
+        let mut store =
+            super::super::cache::CompilationCache::open(&Default::default(), root.clone());
         let target = TargetInfo::native_release_fast();
         let mut callee = TirFunction::new(
             "callee".into(),
@@ -1776,10 +1831,21 @@ mod tests {
                 })
                 .collect()
         });
-        let mut cache = FinalizationCache::with_inputs(&mut store, "test-target", archive_inputs);
+        let mut cache = FinalizationCache::with_inputs(
+            &Default::default(),
+            &mut store,
+            "test-target",
+            archive_inputs,
+        );
         let finish = |functions: Vec<TirFunction>, cache: Option<&mut FinalizationCache<'_>>| {
             let mut module = TirModule::with_own_table("leaf-cache", functions);
-            finalize_module_drops(&mut module, &target, Some(&signatures), cache);
+            finalize_module_drops(
+                &Default::default(),
+                &mut module,
+                &target,
+                Some(&signatures),
+                cache,
+            );
             module
         };
         let first = finish(source.clone(), Some(&mut cache));
@@ -1904,7 +1970,8 @@ mod tests {
                 ],
                 ..Default::default()
             };
-            let mut typed = crate::tir::lower_from_simple::lower_to_tir(&source);
+            let mut typed =
+                crate::tir::lower_from_simple::lower_to_tir(&Default::default(), &source);
             let entry = typed.entry_block;
             let payload = typed.block(entry).args[0].id;
             let other = typed.block(entry).args[1].id;
@@ -2075,7 +2142,8 @@ mod tests {
                 .filter(|op| op.opcode == OpCode::CheckException)
                 .count();
             assert_eq!(checks, expected_checks, "{case}");
-            let projected = crate::tir::lower_to_simple::lower_to_simple_ir(&typed);
+            let projected =
+                crate::tir::lower_to_simple::lower_to_simple_ir(&Default::default(), &typed);
             assert_eq!(
                 projected
                     .iter()
@@ -2207,7 +2275,8 @@ mod tests {
                 Ok(()),
                 "{boundary}: output"
             );
-            let projected = crate::tir::lower_to_simple::lower_to_simple_ir(&function);
+            let projected =
+                crate::tir::lower_to_simple::lower_to_simple_ir(&Default::default(), &function);
             assert_eq!(
                 projected
                     .iter()
@@ -2529,10 +2598,14 @@ mod tests {
             execution_context: Default::default(),
         };
         let target = TargetInfo::native_release_fast();
-        let mut tir = crate::tir::lower_from_simple::lower_to_tir_for_target(&func_ir, &target);
+        let mut tir = crate::tir::lower_from_simple::lower_to_tir_for_target(
+            &Default::default(),
+            &func_ir,
+            &target,
+        );
         crate::tir::type_refine::refine_types(&mut tir);
         let mut module = TirModule::with_own_table("m", vec![tir]);
-        let changed = finalize_module_drops(&mut module, &target, None, None);
+        let changed = finalize_module_drops(&Default::default(), &mut module, &target, None, None);
         assert_eq!(changed, vec!["trivial"]);
         assert!(matches!(
             module.functions[0].attrs.get(DROP_INSERTED_ATTR),
@@ -2569,7 +2642,11 @@ mod tests {
             execution_context: Default::default(),
         }];
         // Must not panic (no lift of the empty extern body).
-        finalize_simple_ir_drops(&mut funcs, &TargetInfo::native_release_fast());
+        finalize_simple_ir_drops(
+            &Default::default(),
+            &mut funcs,
+            &TargetInfo::native_release_fast(),
+        );
         assert!(funcs[0].ops.is_empty());
     }
 
@@ -2621,6 +2698,7 @@ mod tests {
         custody.insert("custody".into(), tir);
         let mut consumed = Vec::new();
         finalize_simple_ir_drops_with_tir_custody(
+            &Default::default(),
             &mut funcs,
             &TargetInfo::native_release_fast(),
             &mut custody,
@@ -2676,7 +2754,11 @@ mod tests {
             execution_context: Default::default(),
         }];
 
-        finalize_simple_ir_drops(&mut funcs, &TargetInfo::native_release_fast());
+        finalize_simple_ir_drops(
+            &Default::default(),
+            &mut funcs,
+            &TargetInfo::native_release_fast(),
+        );
 
         assert_eq!(funcs[0].ops[0].kind, molt_ir::OpKind::DropInserted);
         assert!(
@@ -2749,12 +2831,16 @@ mod tests {
         };
 
         let tti = TargetInfo::native_release_fast();
-        let mut optimized_tir =
-            crate::tir::lower_from_simple::lower_to_tir_for_target(&func_ir, &tti);
+        let mut optimized_tir = crate::tir::lower_from_simple::lower_to_tir_for_target(
+            &Default::default(),
+            &func_ir,
+            &tti,
+        );
         crate::tir::type_refine::refine_types(&mut optimized_tir);
-        crate::tir::passes::run_pipeline(&mut optimized_tir, &tti);
+        crate::tir::passes::run_pipeline(&Default::default(), &mut optimized_tir, &tti);
         crate::tir::type_refine::refine_types(&mut optimized_tir);
-        let optimized_ops = crate::tir::lower_to_simple::lower_to_simple_ir(&optimized_tir);
+        let optimized_ops =
+            crate::tir::lower_to_simple::lower_to_simple_ir(&Default::default(), &optimized_tir);
 
         let roundtripped_call = optimized_ops
             .iter()
@@ -2803,7 +2889,7 @@ mod tests {
             parameter_custody: Vec::new(),
             execution_context: Default::default(),
         }];
-        finalize_simple_ir_drops(&mut funcs, &tti);
+        finalize_simple_ir_drops(&Default::default(), &mut funcs, &tti);
         let ops = &funcs[0].ops;
         // This oracle claims the no-error execution. Handler layout is not
         // return identity: follow the canonical CFG's ordinary successors,

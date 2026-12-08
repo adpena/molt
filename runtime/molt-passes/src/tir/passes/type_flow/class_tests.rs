@@ -63,6 +63,7 @@ mod tests {
     #[test]
     fn only_the_exact_published_class_folds() {
         let mut function = lower_to_tir(
+            &Default::default(),
             &serde_json::from_value(serde_json::json!({
                 "name": "check", "params": ["obj", "dynamic"], "return_abi": "value",
                 "ops": [

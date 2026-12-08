@@ -1,4 +1,4 @@
-use molt_ir::backend_environment::{self as backend_env, BackendEnv};
+use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
 use molt_ir::deterministic_hash::{HashMap, HashSet};
 
 use crate::ir::OpIR;
@@ -20,7 +20,7 @@ use super::structured::{
 };
 use crate::tir::simple_value_names::SimpleValueNames;
 
-pub fn lower_to_simple_ir(func: &TirFunction) -> Vec<OpIR> {
+pub fn lower_to_simple_ir(environment: &BackendEnvironment, func: &TirFunction) -> Vec<OpIR> {
     let value_names = SimpleValueNames::for_function(func);
 
     let mut out = Vec::new();
@@ -75,7 +75,7 @@ pub fn lower_to_simple_ir(func: &TirFunction) -> Vec<OpIR> {
 
     // Project the shared full-CFG order with suspension layout preserved.
     let rpo = lowering_block_order(func, &state_yield_resume_after);
-    let debug_lower_func = backend_env::var(BackendEnv::MOLT_DEBUG_LOWER_FUNC).ok();
+    let debug_lower_func = environment.var(BackendEnv::MOLT_DEBUG_LOWER_FUNC).ok();
     let debug_loop_if_return = func.name == "loop_if_return_continue_roundtrip"
         || debug_lower_func.as_deref() == Some(func.name.as_str());
     if debug_loop_if_return {

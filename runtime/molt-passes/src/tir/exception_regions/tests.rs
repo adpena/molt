@@ -2042,9 +2042,13 @@ fn repoll_loop_custody_survives_target_optimization() {
         crate::tir::target_info::TargetInfo::native_release_fast(),
         crate::tir::target_info::TargetInfo::llvm_release_fast(),
     ] {
-        let mut func = crate::tir::lower_from_simple::lower_to_tir_for_target(&ir, &target);
+        let mut func = crate::tir::lower_from_simple::lower_to_tir_for_target(
+            &Default::default(),
+            &ir,
+            &target,
+        );
         crate::tir::type_refine::refine_types(&mut func);
-        crate::tir::passes::run_pipeline(&mut func, &target);
+        crate::tir::passes::run_pipeline(&Default::default(), &mut func, &target);
         let facts = compute_exception_region_facts(&func);
         assert!(facts.diagnostics.is_empty(), "{:?}", facts.diagnostics);
         let resume = func
@@ -2591,9 +2595,13 @@ fn dead_return_cleanup_repoll_does_not_gain_dispatch_custody_after_target_optimi
         crate::tir::target_info::TargetInfo::native_release_fast(),
         crate::tir::target_info::TargetInfo::llvm_release_fast(),
     ] {
-        let mut func = crate::tir::lower_from_simple::lower_to_tir_for_target(&ir, &target);
+        let mut func = crate::tir::lower_from_simple::lower_to_tir_for_target(
+            &Default::default(),
+            &ir,
+            &target,
+        );
         crate::tir::type_refine::refine_types(&mut func);
-        crate::tir::passes::run_pipeline(&mut func, &target);
+        crate::tir::passes::run_pipeline(&Default::default(), &mut func, &target);
         let facts = compute_exception_region_facts(&func);
         assert!(facts.diagnostics.is_empty(), "{:?}", facts.diagnostics);
         let inputs = ExceptionPathInputs::new(&func);

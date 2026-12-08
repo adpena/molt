@@ -7,8 +7,14 @@ fn splice_removes_call_and_passes_verify() {
     #[allow(unused_mut)]
     let (mut caller, site) = sites_in(caller, &["constfn"]);
     assert_eq!(site.len(), 1);
-    let did =
-        splice_call_site(&mut caller, &callee, &site[0], &mut Activations::default()).is_some();
+    let did = splice_call_site(
+        &Default::default(),
+        &mut caller,
+        &callee,
+        &site[0],
+        &mut Activations::default(),
+    )
+    .is_some();
     assert!(did, "splice succeeded");
     // No Call op remains anywhere.
     let remaining_calls: usize = caller
@@ -45,7 +51,14 @@ fn a_frameless_splice_borrows_its_callable_from_an_immutable_cell() {
 
     let (mut caller, sites) = sites_in(caller, &["constfn"]);
     assert_eq!(sites.len(), 1);
-    splice_call_site(&mut caller, &callee, &sites[0], &mut Activations::default()).unwrap();
+    splice_call_site(
+        &Default::default(),
+        &mut caller,
+        &callee,
+        &sites[0],
+        &mut Activations::default(),
+    )
+    .unwrap();
     let made_copy = caller
         .blocks()
         .flat_map(|block| &block.ops)
@@ -91,12 +104,17 @@ fn splice_moves_loop_condition_with_the_conditional_terminator() {
     caller.loop_cond_blocks.insert(header, header);
 
     let (mut caller, sites) = sites_in(caller, &["constfn"]);
-    let continuation =
-        splice_call_site(&mut caller, &callee, &sites[0], &mut Activations::default())
-            .expect("the conditional block's call must splice");
+    let continuation = splice_call_site(
+        &Default::default(),
+        &mut caller,
+        &callee,
+        &sites[0],
+        &mut Activations::default(),
+    )
+    .expect("the conditional block's call must splice");
     assert_eq!(caller.loop_cond_blocks[&header], continuation);
     crate::tir::verify::verify_function(&caller).expect("valid SSA after the call split");
-    let ops = crate::tir::lower_to_simple::lower_to_simple_ir(&caller);
+    let ops = crate::tir::lower_to_simple::lower_to_simple_ir(&Default::default(), &caller);
     assert!(crate::tir::lower_to_simple::validate_labels(&ops));
     let exits: Vec<_> = ops
         .iter()
@@ -149,8 +167,14 @@ fn splice_void_return() {
     #[allow(unused_mut)]
     let (mut caller, sites) = sites_in(caller, &["eff"]);
     assert_eq!(sites.len(), 1);
-    let spliced =
-        splice_call_site(&mut caller, &callee, &sites[0], &mut Activations::default()).is_some();
+    let spliced = splice_call_site(
+        &Default::default(),
+        &mut caller,
+        &callee,
+        &sites[0],
+        &mut Activations::default(),
+    )
+    .is_some();
     assert!(spliced);
     crate::tir::verify::verify_function(&caller)
         .unwrap_or_else(|e| panic!("void-splice invalid: {e:?}"));
@@ -196,8 +220,14 @@ fn refcount_guard_refuses_arg_incref() {
     #[allow(unused_mut)]
     let (mut caller, sites) = sites_in(caller, &["f"]);
     assert_eq!(sites.len(), 1);
-    let spliced =
-        splice_call_site(&mut caller, &callee, &sites[0], &mut Activations::default()).is_some();
+    let spliced = splice_call_site(
+        &Default::default(),
+        &mut caller,
+        &callee,
+        &sites[0],
+        &mut Activations::default(),
+    )
+    .is_some();
     assert!(
         !spliced,
         "refcount guard must refuse a site with arg IncRef before the call"
@@ -232,8 +262,14 @@ fn splice_observation_callee_remaps_labels_collision_free() {
     #[allow(unused_mut)]
     let (mut caller, sites) = sites_in(caller, &["obs"]);
     assert_eq!(sites.len(), 1);
-    let spliced =
-        splice_call_site(&mut caller, &callee, &sites[0], &mut Activations::default()).is_some();
+    let spliced = splice_call_site(
+        &Default::default(),
+        &mut caller,
+        &callee,
+        &sites[0],
+        &mut Activations::default(),
+    )
+    .is_some();
     assert!(spliced, "spliced");
 
     // No two blocks share a label value.
@@ -295,9 +331,14 @@ fn splice_unwind_preserves_the_callers_exception_observer() {
         #[allow(unused_mut)]
         let (mut caller, sites) = sites_in(caller, &[callee_name.as_str()]);
         assert_eq!(sites.len(), 1);
-        let spliced =
-            splice_call_site(&mut caller, &callee, &sites[0], &mut Activations::default())
-                .is_some();
+        let spliced = splice_call_site(
+            &Default::default(),
+            &mut caller,
+            &callee,
+            &sites[0],
+            &mut Activations::default(),
+        )
+        .is_some();
         assert!(
             spliced,
             "value-returning observation callee inlines (not refused) for {ty:?}"
@@ -397,8 +438,14 @@ fn splice_unwind_preserves_physical_result_reads_outside_the_success_continuatio
             .unwrap_or_else(|e| panic!("{use_kind:?}: original caller invalid: {e:?}"));
         let before = format!("{caller:?}");
         assert!(
-            splice_call_site(&mut caller, &callee, &sites[0], &mut Activations::default())
-                .is_none(),
+            splice_call_site(
+                &Default::default(),
+                &mut caller,
+                &callee,
+                &sites[0],
+                &mut Activations::default()
+            )
+            .is_none(),
             "{use_kind:?}: unwind must retain the call's physical result definition"
         );
         assert_eq!(
@@ -479,9 +526,14 @@ fn splice_binds_parameters_by_custody_and_clears_them_at_every_exit() {
         #[allow(unused_mut)]
         let (mut caller, sites) = sites_in(caller, &["obs_custody"]);
         assert_eq!(sites.len(), 1);
-        let spliced =
-            splice_call_site(&mut caller, &callee, &sites[0], &mut Activations::default())
-                .is_some();
+        let spliced = splice_call_site(
+            &Default::default(),
+            &mut caller,
+            &callee,
+            &sites[0],
+            &mut Activations::default(),
+        )
+        .is_some();
         assert!(spliced, "{custody:?}");
         crate::tir::verify::verify_function(&caller)
             .unwrap_or_else(|e| panic!("{custody:?}: merged fn invalid SSA: {e:?}"));
@@ -582,7 +634,14 @@ fn a_closure_callee_inlines_at_a_proven_call_with_its_own_environment() {
     let (mut caller, sites) = sites_in(caller, &["clos"]);
     assert_eq!(sites.len(), 1);
     assert!(
-        splice_call_site(&mut caller, &callee, &sites[0], &mut Activations::default()).is_some()
+        splice_call_site(
+            &Default::default(),
+            &mut caller,
+            &callee,
+            &sites[0],
+            &mut Activations::default()
+        )
+        .is_some()
     );
     crate::tir::verify::verify_function(&caller)
         .unwrap_or_else(|e| panic!("closure splice invalid: {e:?}"));
@@ -645,7 +704,14 @@ fn a_closure_callee_refuses_a_call_without_a_function_object() {
     let (mut caller, sites) = sites_in(caller, &["clos"]);
     assert_eq!(sites.len(), 1);
     assert!(
-        splice_call_site(&mut caller, &callee, &sites[0], &mut Activations::default()).is_none()
+        splice_call_site(
+            &Default::default(),
+            &mut caller,
+            &callee,
+            &sites[0],
+            &mut Activations::default()
+        )
+        .is_none()
     );
 }
 
@@ -724,8 +790,14 @@ fn refused_closure_splices_preserve_the_complete_caller() {
         // attributes and CFG, rather than only the surviving call instruction.
         let before = caller.clone();
         assert!(
-            splice_call_site(&mut caller, &callee, &sites[0], &mut Activations::default())
-                .is_none(),
+            splice_call_site(
+                &Default::default(),
+                &mut caller,
+                &callee,
+                &sites[0],
+                &mut Activations::default()
+            )
+            .is_none(),
             "the {refusal:?} control must exercise a refusal"
         );
         assert_eq!(
@@ -777,7 +849,14 @@ fn closure_argument_custody_skips_the_environment_parameter() {
     let (mut caller, sites) = sites_in(caller, &["clos"]);
     assert_eq!(sites.len(), 1);
     assert!(
-        splice_call_site(&mut caller, &callee, &sites[0], &mut Activations::default()).is_some()
+        splice_call_site(
+            &Default::default(),
+            &mut caller,
+            &callee,
+            &sites[0],
+            &mut Activations::default()
+        )
+        .is_some()
     );
     crate::tir::verify::verify_function(&caller)
         .unwrap_or_else(|e| panic!("closure custody splice invalid: {e:?}"));
@@ -823,10 +902,18 @@ fn an_inlined_closure_keeps_its_temporary_callable_until_each_activation_exit() 
     let (mut caller, sites) = sites_in(caller, &["clos"]);
     assert_eq!(sites.len(), 1);
     assert!(
-        splice_call_site(&mut caller, &callee, &sites[0], &mut Activations::default()).is_some()
+        splice_call_site(
+            &Default::default(),
+            &mut caller,
+            &callee,
+            &sites[0],
+            &mut Activations::default()
+        )
+        .is_some()
     );
 
     crate::tir::passes::drop_insertion::run(
+        &Default::default(),
         &mut caller,
         &mut crate::tir::analysis::AnalysisManager::new(),
     );
@@ -902,7 +989,14 @@ fn a_nonclosure_splice_keeps_its_captured_callable_through_both_exits() {
     call.operands.insert(0, function);
     let (mut caller, sites) = sites_in(caller, &["target"]);
     assert_eq!(sites.len(), 1);
-    splice_call_site(&mut caller, &callee, &sites[0], &mut Activations::default()).unwrap();
+    splice_call_site(
+        &Default::default(),
+        &mut caller,
+        &callee,
+        &sites[0],
+        &mut Activations::default(),
+    )
+    .unwrap();
 
     let owner = caller
         .block(entry)
@@ -912,6 +1006,7 @@ fn a_nonclosure_splice_keeps_its_captured_callable_through_both_exits() {
         .expect("the captured function has its own activation owner")
         .results[0];
     crate::tir::passes::drop_insertion::run(
+        &Default::default(),
         &mut caller,
         &mut crate::tir::analysis::AnalysisManager::new(),
     );
@@ -1080,8 +1175,14 @@ fn fresh_sequence_moves_one_reference_to_the_existing_frame_clear() {
         };
         let (mut caller, sites) = sites_in(caller, &["predicate"]);
         assert!(
-            splice_call_site(&mut caller, &callee, &sites[0], &mut Activations::default())
-                .is_some()
+            splice_call_site(
+                &Default::default(),
+                &mut caller,
+                &callee,
+                &sites[0],
+                &mut Activations::default()
+            )
+            .is_some()
         );
         let ops = caller.blocks().flat_map(|block| &block.ops);
         let retained: Vec<_> = ops
@@ -1106,7 +1207,8 @@ fn fresh_sequence_moves_one_reference_to_the_existing_frame_clear() {
                 TargetInfo::llvm_release_fast(),
             ] {
                 let mut finalized = caller.clone();
-                crate::tir::pass_manager::build_drop_pipeline(tti).run(&mut finalized);
+                crate::tir::pass_manager::build_drop_pipeline(tti)
+                    .run(&Default::default(), &mut finalized);
                 crate::tir::verify::verify_function(&finalized).unwrap();
                 let ops = finalized.blocks().flat_map(|block| &block.ops);
                 assert!(
@@ -1146,7 +1248,7 @@ fn framed_callee(name: &str) -> TirFunction {
         ]
     }))
     .unwrap();
-    crate::tir::lower_from_simple::lower_to_tir(&ir)
+    crate::tir::lower_from_simple::lower_to_tir(&Default::default(), &ir)
 }
 
 /// The caller of `target`: `local` gives it a frame record, `guarded` a
@@ -1192,6 +1294,7 @@ fn refused_observable_splice_retries_only_the_ordinary_sibling() {
     let caller = id_of(&module, "caller");
     assert_eq!(graph.static_call_sites(caller).len(), 2);
     let stats = run_inliner(
+        &Default::default(),
         &mut module,
         &graph,
         &summaries,
@@ -1222,7 +1325,14 @@ fn a_refused_mixed_splice_cannot_retry_the_same_remaining_sites() {
     let callee = framed_callee("target");
     let (mut caller, sites) = sites_in(framed_caller(true, true), &["target"]);
     let first = caller.next_value;
-    splice_call_site(&mut caller, &callee, &sites[0], &mut Activations::default()).unwrap();
+    splice_call_site(
+        &Default::default(),
+        &mut caller,
+        &callee,
+        &sites[0],
+        &mut Activations::default(),
+    )
+    .unwrap();
     crate::tir::verify::verify_function(&caller).unwrap();
     assert!(crate::tir::passes::spliced_frame::hot_observer_bracket(&caller, first).is_some());
 
@@ -1243,8 +1353,14 @@ fn a_frame_entering_callee_splices_with_its_frame_observable() {
     let callee = framed_callee("target");
     let (mut caller, sites) = sites_in(framed_caller(true, true), &["target"]);
     assert_eq!(sites.len(), 1);
-    splice_call_site(&mut caller, &callee, &sites[0], &mut Activations::default())
-        .expect("a describable frame splices observably");
+    splice_call_site(
+        &Default::default(),
+        &mut caller,
+        &callee,
+        &sites[0],
+        &mut Activations::default(),
+    )
+    .expect("a describable frame splices observably");
     crate::tir::verify::verify_function(&caller).unwrap();
 
     let ops: Vec<&TirOp> = caller.blocks().flat_map(|b| &b.ops).collect();
@@ -1317,7 +1433,7 @@ fn joined_home_callee(name: &str) -> TirFunction {
         ]
     }))
     .unwrap();
-    crate::tir::lower_from_simple::lower_to_tir(&ir)
+    crate::tir::lower_from_simple::lower_to_tir(&Default::default(), &ir)
 }
 
 /// The join's phi exists only in the spliced copy: the clone of the join
@@ -1328,15 +1444,21 @@ fn a_joined_home_gains_its_parameter_in_the_spliced_copy_only() {
     use molt_ir::runtime_fn_generated::RuntimeFn;
     let callee = joined_home_callee("target");
     crate::tir::verify::verify_function(&callee).unwrap();
-    super::super::sync_frame::SyncFrame::analyze(&callee)
+    super::super::sync_frame::SyncFrame::analyze(&Default::default(), &callee)
         .expect("every source observer has a valid frame");
     let params =
         |func: &TirFunction| -> usize { func.blocks().map(|block| block.args.len()).sum() };
     let before = params(&callee);
     let (mut caller, sites) = sites_in(framed_caller(true, true), &["target"]);
     let caller_params = params(&caller);
-    splice_call_site(&mut caller, &callee, &sites[0], &mut Activations::default())
-        .expect("a joined home is describable");
+    splice_call_site(
+        &Default::default(),
+        &mut caller,
+        &callee,
+        &sites[0],
+        &mut Activations::default(),
+    )
+    .expect("a joined home is describable");
     crate::tir::verify::verify_function(&caller).unwrap();
     assert_eq!(params(&callee), before, "the callee keeps its blocks");
     let added: Vec<_> = caller
@@ -1366,8 +1488,14 @@ fn a_frame_entering_callee_needs_its_function_object_and_a_framed_caller() {
     for (local, guarded) in [(true, false), (false, true)] {
         let (mut caller, sites) = sites_in(framed_caller(local, guarded), &["target"]);
         assert!(
-            splice_call_site(&mut caller, &callee, &sites[0], &mut Activations::default())
-                .is_none(),
+            splice_call_site(
+                &Default::default(),
+                &mut caller,
+                &callee,
+                &sites[0],
+                &mut Activations::default()
+            )
+            .is_none(),
             "local={local} guarded={guarded}"
         );
     }
@@ -1388,8 +1516,14 @@ fn a_spliced_poll_services_work_on_a_cold_arm_with_its_frame_state() {
     let (mut caller, sites) = sites_in(framed_caller(true, true), &["target"]);
     let mut activations = Activations::default();
     activations.split_polls = true;
-    splice_call_site(&mut caller, &callee, &sites[0], &mut activations)
-        .expect("a describable frame splices observably");
+    splice_call_site(
+        &Default::default(),
+        &mut caller,
+        &callee,
+        &sites[0],
+        &mut activations,
+    )
+    .expect("a describable frame splices observably");
     crate::tir::verify::verify_function(&caller).unwrap();
 
     // One block tests for pending work; its taken arm links the frame state

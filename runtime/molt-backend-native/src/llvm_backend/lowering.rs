@@ -340,6 +340,7 @@ pub(crate) fn lower_prepared_tir_to_llvm<'ctx>(
         state: &state,
     };
     lower_function(
+        &backend.environment,
         &mut codegen,
         FunctionInput {
             body,
@@ -586,7 +587,7 @@ mod operation_shape_tests {
             (2, Some("owner"), Some(0)),
         ] {
             let context = inkwell::context::Context::create();
-            let backend = LlvmBackend::new(&context, "shape_admission");
+            let backend = LlvmBackend::new(Default::default(), &context, "shape_admission");
             let mut func = TirFunction::new(
                 "bad_code_slot".into(),
                 vec![],

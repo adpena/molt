@@ -20,7 +20,7 @@ pub(crate) fn compile_batched_native_application_archive_to_path(
     batch_size: usize,
     batch_ops_budget: usize,
 ) -> io::Result<NativeApplicationArtifactResult> {
-    let environment = NativeCodegenEnvironment::capture()?;
+    let environment = NativeCodegenEnvironment::capture(options.environment)?;
     let mut plan_record = if let Some(cache) = options.object_cache.as_ref() {
         let mut record = reuse::ApplicationPlanRecord::new(
             cache,
@@ -31,6 +31,7 @@ pub(crate) fn compile_batched_native_application_archive_to_path(
             batch_ops_budget,
         )?;
         if let Some(artifact) = record.reuse(
+            options.environment,
             &options.resources.thread_pools,
             cache,
             output_path,
@@ -43,9 +44,11 @@ pub(crate) fn compile_batched_native_application_archive_to_path(
     } else {
         None
     };
-    let mut backend = molt_backend::SimpleBackend::with_compile_threads(
+    let mut backend = molt_backend::SimpleBackend::with_compiler_resources(
         options.target_triple,
+        std::sync::Arc::clone(options.environment),
         std::sync::Arc::clone(&options.resources.thread_pools),
+        std::sync::Arc::clone(&options.resources.product),
     );
     backend.code_slots = Some(std::mem::take(&mut options.code_slots));
     backend.module_registry = options.module_registry.take();
@@ -85,6 +88,7 @@ pub(crate) fn compile_batched_native_application_archive_to_path(
                 .collect::<Vec<_>>()
         });
         let output = run::run_native_application_batches(
+            options.environment,
             options.resources,
             output_path,
             prepared.batches,

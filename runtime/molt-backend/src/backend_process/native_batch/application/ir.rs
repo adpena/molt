@@ -20,6 +20,7 @@ pub(crate) fn prepare_native_application_ir(
     // One admission and application sequence for direct backend runs, daemon
     // requests and the development JIT runner.
     molt_backend::prepare_native_application_ir(
+        options.environment,
         ir,
         options.module_registry.as_ref(),
         &options.code_slots,

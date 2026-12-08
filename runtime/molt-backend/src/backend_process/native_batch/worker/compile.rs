@@ -1,3 +1,4 @@
+use molt_ir::backend_environment::BackendEnvironment;
 use std::{io, path::Path};
 
 use molt_backend::SimpleBackend;
@@ -72,6 +73,8 @@ impl NativeWorkerOrigin {
 fn compile_native_batch_object_job(
     job: NativeBatchObjectJob,
     output_path: &Path,
+    product: std::sync::Arc<molt_ir::backend_product::BackendProductContext>,
+    environment: std::sync::Arc<BackendEnvironment>,
 ) -> io::Result<ContentIdentity> {
     if job.emit_app_callable_resolver != job.code_slots.is_some()
         || (!job.emit_app_callable_resolver && job.module_registry.is_some())
@@ -81,8 +84,13 @@ fn compile_native_batch_object_job(
             "native batch program-slot bindings must belong exactly to the app metadata owner",
         ));
     }
-    job.codegen_environment.validate_current()?;
-    let mut backend = SimpleBackend::new_with_target(job.target_triple.as_deref());
+    job.codegen_environment.validate_current(&environment)?;
+    let mut backend = SimpleBackend::with_compiler_resources(
+        job.target_triple.as_deref(),
+        environment,
+        Default::default(),
+        product,
+    );
     backend.program_scope = molt_backend::NativeProgramScope::ObjectConstituent;
     backend.skip_shared_stdlib_partition = true;
     backend.emit_app_callable_resolver = job.emit_app_callable_resolver;
@@ -107,12 +115,14 @@ pub(crate) fn compile_native_batch_object_job_file(
     job_path: &Path,
     output_path: &Path,
     scope: &crate::backend_process::origin::EmissionScope,
+    product: std::sync::Arc<molt_ir::backend_product::BackendProductContext>,
+    environment: std::sync::Arc<BackendEnvironment>,
 ) -> io::Result<NativeWorkerOrigin> {
     if job_path == Path::new("-") {
-        decode_compile_native_worker(io::stdin().lock(), output_path, scope)
+        decode_compile_native_worker(io::stdin().lock(), output_path, scope, product, environment)
     } else {
         let file = molt_artifact_publish::open_regular_artifact(job_path)?;
-        decode_compile_native_worker(file, output_path, scope)
+        decode_compile_native_worker(file, output_path, scope, product, environment)
     }
 }
 
@@ -120,6 +130,8 @@ fn decode_compile_native_worker(
     reader: impl io::Read,
     output_path: &Path,
     scope: &crate::backend_process::origin::EmissionScope,
+    product: std::sync::Arc<molt_ir::backend_product::BackendProductContext>,
+    environment: std::sync::Arc<BackendEnvironment>,
 ) -> io::Result<NativeWorkerOrigin> {
     let mut reader = ContentReader::new(reader);
     // Decode owns the EOF check. Rejected suffixes never produce an origin.
@@ -130,7 +142,7 @@ fn decode_compile_native_worker(
         )
     })?;
     let input = reader.identity();
-    let output = compile_native_batch_object_job(job, output_path)?;
+    let output = compile_native_batch_object_job(job, output_path, product, environment)?;
     Ok(NativeWorkerOrigin {
         schema: "molt.native-worker-origin.v2".into(),
         scope: scope.wire().map(str::to_owned),
@@ -145,6 +157,7 @@ pub(crate) fn compile_native_batch_object_job_bytes(
     job: &[u8],
     output_path: &Path,
     scope: &crate::backend_process::origin::EmissionScope,
+    environment: std::sync::Arc<BackendEnvironment>,
 ) -> io::Result<NativeWorkerOrigin> {
-    decode_compile_native_worker(job, output_path, scope)
+    decode_compile_native_worker(job, output_path, scope, Default::default(), environment)
 }

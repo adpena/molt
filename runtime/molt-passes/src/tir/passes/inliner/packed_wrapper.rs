@@ -2,6 +2,7 @@
 //! All sites and SSA operands belong to the indicated immutable module body.
 //! A consumer must preserve the listed observations even on a fast hit.
 
+use molt_ir::backend_environment::BackendEnvironment;
 use molt_ir::deterministic_hash::{HashMap, HashSet};
 use molt_ir::frame_entry::{FrameEntryKind, FramePrefix, FrameShape};
 use molt_ir::ir::GlobalSlotRef;
@@ -275,12 +276,13 @@ fn snapshot(
 /// Walk the sole proven normal path. Unknown branches, including polymorphic
 /// type checks in a helper that happens to return its argument, refuse.
 fn trace<'a>(
+    environment: &BackendEnvironment,
     func: &'a TirFunction,
     frame: &Frame,
     role: Role,
     resolve: &impl Fn(FunctionId) -> Option<&'a TirFunction>,
 ) -> Option<Trace> {
-    let state = SyncFrame::analyze(func).ok()?;
+    let state = SyncFrame::analyze(environment, func).ok()?;
     let labels = exception_label_to_block(func);
     let entry = &func.get_block(func.entry_block)?.args;
     if entry.len() != frame.formals {
@@ -520,13 +522,20 @@ fn trace<'a>(
 /// Compose only immutable, unexpanded source bodies. Function-relative SSA
 /// numbers remain distinct even when two callees use the same value numbers.
 pub(super) fn summarize_with_leaf<'a>(
+    environment: &BackendEnvironment,
     wrapper_id: FunctionId,
     wrapper: &'a TirFunction,
     resolve: impl Fn(FunctionId) -> Option<&'a TirFunction>,
     write_leaf: impl Fn(FunctionId) -> Option<&'a packed_read::PackedRead>,
 ) -> Option<PackedWrapper> {
     let wrapper_frame = frame(wrapper, wrapper_id, FramePrefix::default())?;
-    let outer = trace(wrapper, &wrapper_frame, Role::Wrapper, &resolve)?;
+    let outer = trace(
+        environment,
+        wrapper,
+        &wrapper_frame,
+        Role::Wrapper,
+        &resolve,
+    )?;
     let ForwardedReceiver {
         formal: receiver,
         parameter: forwarded,
@@ -554,7 +563,7 @@ pub(super) fn summarize_with_leaf<'a>(
     let nested_prefix = wrapper_frame.prefix.enter(wrapper_frame.shape)?;
     let helper = resolve(identity_call.target)?;
     let identity = frame(helper, identity_call.target, nested_prefix)?;
-    let mut helper_path = trace(helper, &identity, Role::Identity, &resolve)?;
+    let mut helper_path = trace(environment, helper, &identity, Role::Identity, &resolve)?;
     if helper_path.returned != Source::Formal(forwarded) {
         return None;
     }
@@ -564,7 +573,7 @@ pub(super) fn summarize_with_leaf<'a>(
     let packed = if let Some(prepared) = write_leaf(leaf_call.target) {
         prepared.clone()
     } else {
-        packed_read::extract(body, &resolve)?
+        packed_read::extract(environment, body, &resolve)?
     };
     let write = if let Some(convert) = packed.conversion.clone() {
         if outer.returned != Source::CallResult(identity_call.site) {
@@ -667,7 +676,7 @@ fn summarize<'a>(
     wrapper: &'a TirFunction,
     resolve: impl Fn(FunctionId) -> Option<&'a TirFunction>,
 ) -> Option<PackedWrapper> {
-    summarize_with_leaf(wrapper_id, wrapper, resolve, |_| None)
+    summarize_with_leaf(&Default::default(), wrapper_id, wrapper, resolve, |_| None)
 }
 
 #[cfg(test)]
@@ -704,7 +713,7 @@ mod tests {
             "params":formals,"param_types":vec!["Any";formals.len()],"ops":all}),
         )
         .unwrap();
-        let mut body = crate::tir::lower_from_simple::lower_to_tir(&ir);
+        let mut body = crate::tir::lower_from_simple::lower_to_tir(&Default::default(), &ir);
         let class = TirType::Class(ClassId(123));
         body.exact_param_types = vec![TirType::DynBox; formals.len()];
         body.exact_param_types[receiver] = class.clone();

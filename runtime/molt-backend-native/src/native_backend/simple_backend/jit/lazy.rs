@@ -5,7 +5,7 @@ use super::super::deferred_codegen::{
 };
 use super::*;
 use cranelift_module::FuncId;
-use molt_ir::backend_environment::{self, Carried};
+use molt_ir::backend_environment::BackendEnvironment;
 use molt_ir::linkage_abi::NativeFunctionLinkageAbi;
 use molt_ir::runtime_callable_symbols::RuntimeFnSet;
 use std::io::Write;
@@ -29,7 +29,7 @@ struct ReadyCode {
     cache: Option<MachineCodeCache>,
     lookup: JitSymbolLookup,
     inputs: Option<CodegenInputs>,
-    request: Carried,
+    environment: std::sync::Arc<BackendEnvironment>,
     timing: bool,
 }
 
@@ -48,6 +48,7 @@ pub(super) struct Entry {
 impl LazyCode {
     pub(super) fn finish(
         &self,
+        environment: std::sync::Arc<BackendEnvironment>,
         module: JITModule,
         deferred: BTreeMap<FuncId, Entry>,
         cache: Option<MachineCodeCache>,
@@ -61,7 +62,7 @@ impl LazyCode {
             cache,
             lookup,
             inputs,
-            request: backend_environment::carry(),
+            environment,
             timing,
         };
         assert!(self.state.set(Mutex::new(state)).is_ok());
@@ -199,7 +200,7 @@ impl ReadyCode {
             cache,
             lookup,
             inputs,
-            request,
+            environment,
             timing,
         } = self;
         let entry = deferred
@@ -219,8 +220,9 @@ impl ReadyCode {
         let previous_functions = module.declarations().get_functions().count();
         let previous_data = module.declarations().get_data_objects().count();
         let cached = cache.as_ref().filter(|_| cache_io_allowed());
-        let compiled = request.enter(|| {
+        let compiled = {
             let func = SimpleBackend::lower_cranelift_definition(
+                environment,
                 module,
                 import_ids,
                 body_id,
@@ -231,7 +233,7 @@ impl ReadyCode {
             )
             .map_err(JitCompileError::Lowering)?;
             let name = definition.tir.name;
-            record_compiled_function(&name, &func);
+            record_compiled_function(environment, &name, &func);
             validate_imports(module, lookup, previous_functions, previous_data)?;
             assemble_definition(
                 DeferredDefine {
@@ -243,7 +245,7 @@ impl ReadyCode {
                 cached,
             )
             .map_err(|error| JitCompileError::Lowering(vec![error]))
-        })?;
+        }?;
         let finalize_error =
             |error| JitCompileError::Finalize(format!("`{}`: {error}", compiled.name));
         module

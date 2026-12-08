@@ -123,7 +123,7 @@ fn final_carriers_follow_ssa_identity_across_authored_name_collisions() {
             ],
         );
         let target = crate::tir::TargetInfo::native_release_fast();
-        let mut typed = lower_to_tir_for_target(&source, &target);
+        let mut typed = lower_to_tir_for_target(&Default::default(), &source, &target);
         for block in typed.blocks_mut() {
             for operation in &mut block.ops {
                 if !operation.results.is_empty() {
@@ -186,8 +186,11 @@ fn final_carriers_preserve_inline_integer_boundary_and_float_bool_carriers() {
                 op(molt_ir::OpKind::Ret, None, None, &["integer"]),
             ],
         );
-        let mut typed =
-            lower_to_tir_for_target(&source, &crate::tir::TargetInfo::native_release_fast());
+        let mut typed = lower_to_tir_for_target(
+            &Default::default(),
+            &source,
+            &crate::tir::TargetInfo::native_release_fast(),
+        );
         refine_types(&mut typed);
         let plan = ProducerCarrierPlan::build(&typed);
         let integer = final_result(&typed, crate::tir::ops::OpCode::ConstInt);
@@ -231,8 +234,11 @@ fn final_carriers_keep_checked_value_flag_and_owned_alias_distinct() {
             op(molt_ir::OpKind::Ret, None, None, &["owned_alias"]),
         ],
     );
-    let mut typed =
-        lower_to_tir_for_target(&source, &crate::tir::TargetInfo::native_release_fast());
+    let mut typed = lower_to_tir_for_target(
+        &Default::default(),
+        &source,
+        &crate::tir::TargetInfo::native_release_fast(),
+    );
     refine_types(&mut typed);
     let plan = ProducerCarrierPlan::build(&typed);
     let ops = &typed.block(typed.entry_block).ops;

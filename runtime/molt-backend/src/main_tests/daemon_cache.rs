@@ -26,7 +26,7 @@ fn seed_daemon_cache(cache: &DaemonCache, kind: &str, source: &str, bytes: &[u8]
     });
     let mut job = DaemonJobRequest::from_json_value(&value, "fixture").unwrap();
     let key = job
-        .take_artifact_cache_keys()
+        .take_artifact_cache_keys(&Default::default())
         .expect("fixture cache identity")
         .module;
     cache.insert(
@@ -68,9 +68,6 @@ fn daemon_non_unicode_stdlib_request_cannot_bypass_admission_on_any_native_trans
                 if warm {
                     // The warm entry belongs to an earlier valid request. An
                     // invalid process setting cannot be used to construct it.
-                    let _scope = molt_ir::backend_environment::enter(Arc::new(
-                        molt_ir::backend_environment::BackendEnvironment::default(),
-                    ));
                     seed_daemon_cache(&cache, kind, "same", b"cached");
                 }
                 let output = root.join(format!("{kind}-{probe}-{warm}"));
@@ -89,6 +86,7 @@ fn daemon_non_unicode_stdlib_request_cannot_bypass_admission_on_any_native_trans
                         .into();
                 }
                 let result = compile_single_job(
+                    &Arc::new(molt_ir::backend_environment::BackendEnvironment::capture()),
                     DaemonJobRequest::from_json_value(&value, "job").expect("parse job"),
                     &cache,
                 );
@@ -174,7 +172,11 @@ fn daemon_native_object_contract_is_checked_before_cached_or_probe_admission() {
                     .into();
             }
             let job = DaemonJobRequest::from_json_value(&value, "job").expect("parse job");
-            let result = compile_single_job(job, &cache);
+            let result = compile_single_job(
+                &Arc::new(molt_ir::backend_environment::BackendEnvironment::capture()),
+                job,
+                &cache,
+            );
             assert!(
                 !result.ok
                     && !result.cached
@@ -215,14 +217,14 @@ fn daemon_cache_artifact_kinds_cannot_alias_even_for_equal_caller_keys() {
         let output = root.join(kind);
         let request = serde_json::json!({"id":kind, "native_output_kind":kind, "output":output.to_string_lossy(), "cache_key":"same", "function_cache_key":"same-functions", "probe_cache_only":true, "function_digests": ""});
         let job = DaemonJobRequest::from_json_value(&request, "job").expect("parse job");
-        let miss = compile_single_job(job, &cache);
+        let miss = compile_single_job(&Default::default(), job, &cache);
         assert!(
             miss.missing_functions.is_some(),
             "other artifact kinds cannot satisfy this cache probe"
         );
         seed_daemon_cache(&cache, kind, "same-functions", expected);
         let job = DaemonJobRequest::from_json_value(&request, "job").expect("parse replay job");
-        let hit = compile_single_job(job, &cache);
+        let hit = compile_single_job(&Default::default(), job, &cache);
         assert!(hit.cached && hit.output_written);
         assert_eq!(std::fs::read(&output).expect("read replay"), expected);
     }
@@ -235,9 +237,10 @@ fn assert_compiled_cache_target_isolation(
     target_fields: serde_json::Value,
     alternatives: &[(&str, serde_json::Value)],
 ) {
-    let root = molt_ir::debug_artifacts::prepare_unique_debug_artifact_path("daemon-target-cache")
+    let root = molt_ir::backend_environment::BackendEnvironment::default()
+        .debug_artifacts()
+        .reserve_directory("daemon-target-cache")
         .expect("unique fixture path");
-    std::fs::create_dir(&root).expect("create fixture");
     for tier in ["module", "function"] {
         let cache = DaemonCache::new(None);
         let original = root.join(format!("{tier}-original"));
@@ -261,7 +264,7 @@ fn assert_compiled_cache_target_isolation(
         let compile = |value: &serde_json::Value| {
             let mut job = DaemonJobRequest::from_json_value(value, "job").expect("parse job");
             job.config_namespace = Some("same-config".to_string());
-            compile_single_job(job, &cache)
+            compile_single_job(&Default::default(), job, &cache)
         };
         let built = compile(&request);
         assert!(
@@ -324,9 +327,10 @@ fn daemon_compiled_native_cache_isolates_every_target_option_and_lookup_tier() {
 #[test]
 fn daemon_cache_hit_does_not_retag_the_original_emitter() {
     use crate::backend_process::origin::CodegenOrigin;
-    let _scope = molt_backend::backend_environment::enter(Arc::default());
-    let root =
-        molt_ir::debug_artifacts::prepare_unique_debug_artifact_path("daemon-origin-hit").unwrap();
+    let root = molt_ir::backend_environment::BackendEnvironment::default()
+        .debug_artifacts()
+        .reserve_directory("daemon-origin-hit")
+        .unwrap();
     std::fs::create_dir(&root).unwrap();
     for tier in ["module", "function"] {
         let output = root.join(tier);
@@ -339,7 +343,9 @@ fn daemon_cache_hit_does_not_retag_the_original_emitter() {
             job.output = output.to_str().unwrap().to_owned();
             job
         };
-        let keys = make_job().take_artifact_cache_keys().unwrap();
+        let keys = make_job()
+            .take_artifact_cache_keys(&Default::default())
+            .unwrap();
         let key = keys.module.or(keys.function).unwrap();
         let mut entry = DaemonCacheEntry::fixture(b"original output");
         let original = Arc::get_mut(&mut entry).unwrap();
@@ -351,7 +357,7 @@ fn daemon_cache_hit_does_not_retag_the_original_emitter() {
         let expected = original.origin.clone();
         let cache = DaemonCache::new(None);
         cache.insert(key, entry);
-        let hit = compile_single_job(make_job(), &cache);
+        let hit = compile_single_job(&Default::default(), make_job(), &cache);
         assert!(hit.ok && hit.cached && hit.output_written, "{hit:?}");
         assert_eq!(hit.cache_tier.as_deref(), Some(tier));
         assert_eq!(hit.origin, Some(expected));
@@ -362,10 +368,9 @@ fn daemon_cache_hit_does_not_retag_the_original_emitter() {
 
 #[test]
 fn daemon_cache_get_entry_updates_lru_without_cloning() {
-    let _scope = molt_backend::backend_environment::enter(Arc::default());
     let mut cache = DaemonLru::new(None);
     let key = cache_fixture_job(served_target(), "module")
-        .take_artifact_cache_keys()
+        .take_artifact_cache_keys(&Default::default())
         .expect("fixture cache identity")
         .module;
     let key = key.unwrap();
@@ -386,15 +391,14 @@ fn daemon_cache_get_entry_updates_lru_without_cloning() {
 
 #[test]
 fn daemon_cache_can_share_bytes_across_keys() {
-    let _scope = molt_backend::backend_environment::enter(Arc::default());
     let mut cache = DaemonLru::new(None);
     let shared = DaemonCacheEntry::fixture(vec![9, 8, 7, 6]);
     let module_key = cache_fixture_job(served_target(), "module")
-        .take_artifact_cache_keys()
+        .take_artifact_cache_keys(&Default::default())
         .expect("fixture cache identity")
         .module;
     let function_key = cache_fixture_job(served_target(), "function")
-        .take_artifact_cache_keys()
+        .take_artifact_cache_keys(&Default::default())
         .expect("fixture cache identity")
         .module;
     let module_key = module_key.unwrap();
@@ -408,17 +412,16 @@ fn daemon_cache_can_share_bytes_across_keys() {
 
 #[test]
 fn daemon_hit_only_cache_bounds_order_memory_and_preserves_eviction() {
-    let _scope = molt_backend::backend_environment::enter(Arc::default());
     let first = cache_fixture_job(served_target(), "first1")
-        .take_artifact_cache_keys()
+        .take_artifact_cache_keys(&Default::default())
         .expect("fixture cache identity")
         .module;
     let second = cache_fixture_job(served_target(), "second")
-        .take_artifact_cache_keys()
+        .take_artifact_cache_keys(&Default::default())
         .expect("fixture cache identity")
         .module;
     let third = cache_fixture_job(served_target(), "third3")
-        .take_artifact_cache_keys()
+        .take_artifact_cache_keys(&Default::default())
         .expect("fixture cache identity")
         .module;
     let (first, second, third) = (first.unwrap(), second.unwrap(), third.unwrap());
@@ -457,10 +460,9 @@ fn daemon_hit_only_cache_bounds_order_memory_and_preserves_eviction() {
 
 #[test]
 fn daemon_tiny_outputs_cannot_hide_large_request_metadata() {
-    use molt_ir::backend_environment::{BackendEnvironment, enter};
     for dimension in ["source", "source-capacity", "namespace"] {
         let large = "x".repeat(16 * 1024);
-        let _scope = enter(Arc::new(BackendEnvironment::default()));
+
         let mut job = cache_fixture_job(served_target(), "small");
         match dimension {
             "source" => job.cache_key = large,
@@ -471,7 +473,11 @@ fn daemon_tiny_outputs_cannot_hide_large_request_metadata() {
             "namespace" => job.config_namespace = Some(large),
             _ => {}
         }
-        let key = job.take_artifact_cache_keys().unwrap().module.unwrap();
+        let key = job
+            .take_artifact_cache_keys(&Default::default())
+            .unwrap()
+            .module
+            .unwrap();
         let weak = Arc::downgrade(&key);
         let mut cache = DaemonLru::new(Some(1024));
         cache.insert(key, DaemonCacheEntry::fixture([1].as_slice()));
@@ -485,9 +491,8 @@ fn daemon_tiny_outputs_cannot_hide_large_request_metadata() {
 
 #[test]
 fn daemon_tiny_output_charges_retained_assembly_origin_capacity() {
-    let _scope = molt_backend::backend_environment::enter(Arc::default());
     let key = cache_fixture_job(served_target(), "small")
-        .take_artifact_cache_keys()
+        .take_artifact_cache_keys(&Default::default())
         .unwrap()
         .module
         .unwrap();
@@ -511,17 +516,19 @@ fn daemon_tiny_output_charges_retained_assembly_origin_capacity() {
 
 #[test]
 fn daemon_semantic_metadata_has_fixed_charge_and_retains_no_request() {
-    use molt_ir::backend_environment::{BackendEnvironment, enter};
+    use molt_ir::backend_environment::BackendEnvironment;
     let mut keys = Vec::new();
     for value in ["1".to_owned(), "1".repeat(16 * 1024)] {
         let object = serde_json::json!({"MOLT_MAX_FUNCTION_OPS": value});
-        let environment =
-            Arc::new(BackendEnvironment::from_request(object.as_object().unwrap()).unwrap());
+        let environment = Arc::new(
+            BackendEnvironment::default()
+                .from_request(object.as_object().unwrap())
+                .unwrap(),
+        );
         let weak = Arc::downgrade(&environment);
         let key = {
-            let _scope = enter(Arc::clone(&environment));
             cache_fixture_job(served_target(), "small")
-                .take_artifact_cache_keys()
+                .take_artifact_cache_keys(&environment)
                 .unwrap()
                 .module
                 .unwrap()
@@ -553,13 +560,12 @@ fn daemon_semantic_metadata_has_fixed_charge_and_retains_no_request() {
 #[test]
 #[cfg(feature = "native-backend")]
 fn daemon_tiny_outputs_charge_native_target_storage() {
-    let _scope = molt_backend::backend_environment::enter(Arc::default());
     let target = DaemonJobTarget::Native(NativeTargetOptions {
         target_triple: Some("x".repeat(16 * 1024)),
         ..NativeTargetOptions::default()
     });
     let key = cache_fixture_job(target, "small")
-        .take_artifact_cache_keys()
+        .take_artifact_cache_keys(&Default::default())
         .unwrap()
         .module
         .unwrap();
@@ -570,10 +576,9 @@ fn daemon_tiny_outputs_charge_native_target_storage() {
 
 #[test]
 fn daemon_eviction_drops_the_actual_typed_key_immediately() {
-    let _scope = molt_backend::backend_environment::enter(Arc::default());
     let mut cache = DaemonLru::new(None);
     let key = cache_fixture_job(served_target(), "first1")
-        .take_artifact_cache_keys()
+        .take_artifact_cache_keys(&Default::default())
         .unwrap()
         .module
         .unwrap();
@@ -583,14 +588,14 @@ fn daemon_eviction_drops_the_actual_typed_key_immediately() {
     // Move the populated owner into the exact budget, without cloning its key.
     let mut bounded = DaemonLru::new(Some(budget));
     let first = cache_fixture_job(served_target(), "first1")
-        .take_artifact_cache_keys()
+        .take_artifact_cache_keys(&Default::default())
         .unwrap()
         .module
         .unwrap();
     let first_weak = Arc::downgrade(&first);
     bounded.insert(first, DaemonCacheEntry::fixture([1].as_slice()));
     let second = cache_fixture_job(served_target(), "second")
-        .take_artifact_cache_keys()
+        .take_artifact_cache_keys(&Default::default())
         .unwrap()
         .module
         .unwrap();
@@ -606,17 +611,20 @@ fn daemon_eviction_drops_the_actual_typed_key_immediately() {
 
 #[test]
 fn daemon_replacement_releases_equal_keys_with_different_allocation_capacity() {
-    let _scope = molt_backend::backend_environment::enter(Arc::default());
     let mut cache = DaemonLru::new(None);
     let mut job = cache_fixture_job(served_target(), "same");
     job.cache_key = String::with_capacity(16 * 1024);
     job.cache_key.push_str("same");
-    let old = job.take_artifact_cache_keys().unwrap().module.unwrap();
+    let old = job
+        .take_artifact_cache_keys(&Default::default())
+        .unwrap()
+        .module
+        .unwrap();
     let weak = Arc::downgrade(&old);
     cache.insert(old, DaemonCacheEntry::fixture([1].as_slice()));
     let charged_before = cache.usage().1;
     let replacement = cache_fixture_job(served_target(), "same")
-        .take_artifact_cache_keys()
+        .take_artifact_cache_keys(&Default::default())
         .unwrap()
         .module
         .unwrap();
@@ -667,6 +675,7 @@ fn daemon_probe_cache_only_returns_needs_ir_on_miss() {
     let _env_guard = TestEnvGuard::clear(&DAEMON_REQUEST_ENV_KEYS);
     let cache = DaemonCache::new(None);
     let result = compile_single_job(
+        &Default::default(),
         DaemonJobRequest {
             id: "job0".to_string(),
             target: served_target(),
@@ -692,7 +701,7 @@ fn daemon_probes_and_full_cache_hits_do_not_open_ir() {
     let _env_guard = TestEnvGuard::clear(&DAEMON_REQUEST_ENV_KEYS);
     let cache = DaemonCache::new(None);
     let key = cache_fixture_job(served_target(), "module")
-        .take_artifact_cache_keys()
+        .take_artifact_cache_keys(&Default::default())
         .expect("fixture cache identity")
         .module;
     cache.insert(key.unwrap(), DaemonCacheEntry::fixture(vec![1_u8, 2, 3]));
@@ -709,6 +718,7 @@ fn daemon_probes_and_full_cache_hits_do_not_open_ir() {
         DaemonIrSource::Lease(missing_lease.to_string_lossy().into_owned()),
     ] {
         let result = compile_single_job(
+            &Default::default(),
             DaemonJobRequest {
                 id: "job0".to_string(),
                 target: served_target(),
@@ -753,6 +763,7 @@ fn daemon_cache_hit_requires_matching_shared_stdlib_artifact() {
     }
 
     let result = compile_single_job(
+        &Arc::new(molt_ir::backend_environment::BackendEnvironment::capture()),
         DaemonJobRequest {
             id: "job0".to_string(),
             target: DaemonJobTarget::Native(NativeTargetOptions {
@@ -821,6 +832,7 @@ fn daemon_diagnostics_bypass_warm_module_and_function_cache_entries() {
                     "native_output_kind": kind,
                 });
                 let result = compile_single_job(
+                    &Arc::new(molt_ir::backend_environment::BackendEnvironment::capture()),
                     DaemonJobRequest::from_json_value(&request, "job").expect("parse probe"),
                     &cache,
                 );
@@ -891,15 +903,15 @@ fn concurrent_requests_for_one_artifact_compile_it_once() {
         .map(|index| {
             let output = root.join(format!("app-{index}.a"));
             let parsed = DaemonRequest::from_json_bytes(
+                &molt_ir::backend_environment::BackendEnvironment::capture(),
                 &serde_json::to_vec(&request(&output)).expect("serialize request"),
             )
             .expect("parse request");
             let (cache, start) = (Arc::clone(&cache), Arc::clone(&start));
             std::thread::spawn(move || {
-                let _scope = molt_ir::backend_environment::enter(parsed.environment);
                 let job = parsed.jobs.expect("jobs").pop().expect("job");
                 start.wait();
-                let response = compile_single_job(job, &cache);
+                let response = compile_single_job(&parsed.environment, job, &cache);
                 (response, std::fs::read(&output).expect("read build output"))
             })
         })
@@ -974,7 +986,7 @@ fn daemon_messagepack_lease_rejects_suffix_before_output_publication() {
             "job",
         )
         .unwrap();
-        let response = compile_single_job(job, &DaemonCache::new(None));
+        let response = compile_single_job(&Default::default(), job, &DaemonCache::new(None));
         assert!(!response.ok && !response.cached && !response.output_written);
         let error = response.message.expect("lease error");
         assert!(error.contains("trailing"), "{error}");
@@ -987,9 +999,10 @@ fn daemon_messagepack_lease_rejects_suffix_before_output_publication() {
 #[test]
 fn daemon_rejects_retired_json_lease_without_replacing_output() {
     let _env_guard = TestEnvGuard::clear(&DAEMON_REQUEST_ENV_KEYS);
-    let root = molt_ir::debug_artifacts::prepare_unique_debug_artifact_path("daemon-retired-json")
+    let root = molt_ir::backend_environment::BackendEnvironment::default()
+        .debug_artifacts()
+        .reserve_directory("daemon-retired-json")
         .expect("unique fixture path");
-    std::fs::create_dir(&root).unwrap();
     let lease = root.join("input.json");
     let output = root.join("output.o");
     std::fs::write(&lease, b"{\"functions\":[]}").unwrap();
@@ -1002,7 +1015,7 @@ fn daemon_rejects_retired_json_lease_without_replacing_output() {
         "job",
     )
     .unwrap();
-    let response = compile_single_job(job, &DaemonCache::new(None));
+    let response = compile_single_job(&Default::default(), job, &DaemonCache::new(None));
     assert!(!response.ok && !response.cached && !response.output_written);
     let error = response.message.expect("invalid MessagePack diagnostic");
     assert!(error.contains("msgpack IR"), "{error}");
@@ -1044,23 +1057,24 @@ fn content_addressed_request(
         "version": BACKEND_DAEMON_PROTOCOL_VERSION, "config_digest": "store", "env": {},
         "jobs": [job],
     });
-    DaemonRequest::from_json_bytes(&serde_json::to_vec(&request).unwrap()).unwrap()
+    DaemonRequest::from_json_bytes(&Default::default(), &serde_json::to_vec(&request).unwrap())
+        .unwrap()
 }
 
 #[cfg(all(molt_backend_daemon, feature = "native-backend"))]
 fn run_content_addressed(cache: &DaemonCache, request: DaemonRequest) -> DaemonJobResponse {
-    let _scope = molt_ir::backend_environment::enter(request.environment);
     let job = request.jobs.expect("jobs").pop().expect("job");
-    compile_single_job(job, cache)
+    compile_single_job(&request.environment, job, cache)
 }
 
 #[test]
 #[cfg(all(molt_backend_daemon, feature = "native-backend"))]
 fn the_function_store_ships_each_body_once_and_asks_again_after_eviction() {
     let _env_guard = TestEnvGuard::clear(&DAEMON_REQUEST_ENV_KEYS);
-    let root = molt_ir::debug_artifacts::prepare_unique_debug_artifact_path("daemon-store")
+    let root = molt_ir::backend_environment::BackendEnvironment::default()
+        .debug_artifacts()
+        .reserve_directory("daemon-store")
         .expect("unique fixture path");
-    std::fs::create_dir(&root).unwrap();
     let program = |extra_op: bool| {
         let mut main_ops = vec![
             serde_json::json!({"kind": "call", "s_value": "helper"}),

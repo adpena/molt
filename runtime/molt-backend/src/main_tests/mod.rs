@@ -82,22 +82,21 @@ static DAEMON_REQUEST_ENV_KEYS: std::sync::LazyLock<Vec<&'static str>> =
             .collect()
     });
 
-/// Install a request scope so batch workers receive this fixture's exact runtime and budget.
+/// Admit the fixture’s exact runtime and worker budget.
 #[cfg(feature = "native-backend")]
-fn calling_program_scope(
+fn calling_program_environment(
     directory: &std::path::Path,
     mut settings: serde_json::Value,
-) -> molt_ir::backend_environment::ScopeGuard {
-    use molt_ir::backend_environment::{BackendEnvironment, enter};
+) -> std::sync::Arc<molt_ir::backend_environment::BackendEnvironment> {
+    use molt_ir::backend_environment::BackendEnvironment;
     let symbols = directory.join("runtime_callable_symbols.txt");
     settings["MOLT_RUNTIME_CALLABLE_SYMBOLS_SHA256"] =
         calling_program::write_symbols(&symbols, &[]).into();
     settings["MOLT_RUNTIME_CALLABLE_SYMBOLS"] = serde_json::json!(symbols);
-    enter(
-        BackendEnvironment::from_request(settings.as_object().unwrap())
-            .unwrap()
-            .into(),
-    )
+    BackendEnvironment::capture()
+        .from_request(settings.as_object().unwrap())
+        .unwrap()
+        .into()
 }
 
 struct TestEnvGuard {

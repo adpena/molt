@@ -6,6 +6,7 @@
 use crate::ir::{FunctionIR, ModuleRegistryIR, SimpleIR};
 #[cfg(test)]
 use molt_ir::OpKind;
+use molt_ir::backend_environment::BackendEnvironment;
 use molt_ir::code_slots::CodeSlotBindings;
 use molt_ir::ir_schema::FunctionOpShapeDiagnostic;
 
@@ -26,6 +27,7 @@ use molt_ir::ir_schema::FunctionOpShapeDiagnostic;
 /// A split application keeps its shared-stdlib declarations for the
 /// partition, which prunes them itself.
 pub fn prepare_native_application_ir(
+    environment: &BackendEnvironment,
     ir: &mut SimpleIR,
     module_registry: Option<&ModuleRegistryIR>,
     code_slots: &CodeSlotBindings,
@@ -44,7 +46,7 @@ pub fn prepare_native_application_ir(
                 registry.initializer_roots(|symbol| ids.get(symbol).copied())
             })
             .unwrap_or_default();
-        crate::passes::eliminate_dead_functions_with_roots(ir, &module_registry_roots);
+        crate::passes::eliminate_dead_functions_with_roots(environment, ir, &module_registry_roots);
     }
     deduplicate_functions_by_name(&mut ir.functions);
     Ok(())
@@ -106,9 +108,14 @@ mod tests {
     #[test]
     fn admission_sees_the_program_before_pruning() {
         let mut ir = program_with_an_unreached_unbound_slot();
-        let diagnostic =
-            prepare_native_application_ir(&mut ir, None, &CodeSlotBindings::default(), false)
-                .expect_err("an unbound code slot is refused");
+        let diagnostic = prepare_native_application_ir(
+            &Default::default(),
+            &mut ir,
+            None,
+            &CodeSlotBindings::default(),
+            false,
+        )
+        .expect_err("an unbound code slot is refused");
         assert_eq!(diagnostic.function, "unreached");
         // Nothing was pruned: the refusal left the program as it was.
         assert_eq!(ir.functions.len(), 2);

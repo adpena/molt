@@ -6,8 +6,7 @@
 //! Linux GNU and macOS can establish the loaded images; other hosts keep the
 //! per-installation identity.
 
-use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 mod linux;
@@ -54,11 +53,29 @@ impl LoadedBackendProduct {
     }
 }
 
-/// The loaded product, or why this host could not establish one.
-static PRODUCT: OnceLock<Result<LoadedBackendProduct, String>> = OnceLock::new();
+/// The identity of the images used by one backend service or invocation.
+/// The parent retains cache custody when it supplies a proved worker image.
+#[derive(Default)]
+pub struct BackendProductContext {
+    observed: OnceLock<Result<Arc<LoadedBackendProduct>, ProductRefusal>>,
+    cache_ownership: ConstituentCacheOwnership,
+}
 
-/// Reuse the digest during the process lifetime. Recheck the observation at
-/// the operation boundary before returning a persistent content identity.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum ConstituentCacheOwnership {
+    #[default]
+    Backend,
+    Parent,
+}
+
+enum ProductRefusal {
+    #[cfg(any(target_os = "macos", all(target_os = "linux", target_env = "gnu")))]
+    Observation(std::io::Error),
+    #[cfg(not(any(target_os = "macos", all(target_os = "linux", target_env = "gnu"))))]
+    InstallationOnly,
+}
+
+/// An admitted image must still be the one the compiler is executing.
 #[derive(Debug)]
 pub struct RevokedBackendProduct {
     pub reason: &'static str,
@@ -74,47 +91,49 @@ impl std::fmt::Display for RevokedBackendProduct {
     }
 }
 
-fn product() -> &'static Result<LoadedBackendProduct, String> {
-    PRODUCT.get_or_init(|| {
+impl BackendProductContext {
+    pub fn new(cache_ownership: ConstituentCacheOwnership) -> Self {
+        Self {
+            cache_ownership,
+            ..Self::default()
+        }
+    }
+
+    fn product(&self) -> &Result<Arc<LoadedBackendProduct>, ProductRefusal> {
+        self.observed.get_or_init(|| {
+            #[cfg(any(target_os = "macos", all(target_os = "linux", target_env = "gnu")))]
+            return platform::Images::capture()
+                .and_then(platform::Images::verify_content)
+                .map(Arc::new)
+                .map_err(ProductRefusal::Observation);
+            #[cfg(not(any(target_os = "macos", all(target_os = "linux", target_env = "gnu"))))]
+            Err(ProductRefusal::InstallationOnly)
+        })
+    }
+
+    pub fn loaded(&self) -> Result<Option<Arc<LoadedBackendProduct>>, RevokedBackendProduct> {
+        let Ok(product) = self.product() else {
+            return Ok(None);
+        };
         #[cfg(any(target_os = "macos", all(target_os = "linux", target_env = "gnu")))]
-        return platform::Images::capture()
-            .and_then(platform::Images::verify_content)
-            .map_err(|error| error.to_string());
-        #[cfg(not(any(target_os = "macos", all(target_os = "linux", target_env = "gnu"))))]
-        Err("this host keeps the per-installation identity".to_owned())
-    })
-}
+        product
+            .observation
+            .current()
+            .map_err(|reason| RevokedBackendProduct { reason })?;
+        Ok(Some(Arc::clone(product)))
+    }
 
-pub fn loaded_product() -> Result<Option<&'static LoadedBackendProduct>, RevokedBackendProduct> {
-    let Ok(product) = product() else {
-        return Ok(None);
-    };
-    #[cfg(any(target_os = "macos", all(target_os = "linux", target_env = "gnu")))]
-    product
-        .observation
-        .current()
-        .map_err(|reason| RevokedBackendProduct { reason })?;
-    Ok(Some(product))
-}
+    pub fn observation_refusal(&self) -> Option<&std::io::Error> {
+        #[cfg(any(target_os = "macos", all(target_os = "linux", target_env = "gnu")))]
+        if let Err(ProductRefusal::Observation(error)) = self.product() {
+            return Some(error);
+        }
+        None
+    }
 
-/// Why a host that can identify its loaded images did not, for diagnostics.
-pub fn loaded_product_refusal() -> Option<&'static str> {
-    #[cfg(any(target_os = "macos", all(target_os = "linux", target_env = "gnu")))]
-    return product().as_ref().err().map(String::as_str);
-    #[cfg(not(any(target_os = "macos", all(target_os = "linux", target_env = "gnu"))))]
-    None
-}
-
-static CONSTITUENT_CACHE_OWNED_BY_PARENT: AtomicBool = AtomicBool::new(false);
-
-/// A proved constituent's persistent cache belongs to its parent. Letting its
-/// nested passes open the legacy namespace could admit a different product.
-pub fn use_parent_constituent_cache() {
-    CONSTITUENT_CACHE_OWNED_BY_PARENT.store(true, Ordering::Release);
-}
-
-pub fn parent_owns_constituent_cache() -> bool {
-    CONSTITUENT_CACHE_OWNED_BY_PARENT.load(Ordering::Acquire)
+    pub fn cache_ownership(&self) -> ConstituentCacheOwnership {
+        self.cache_ownership
+    }
 }
 
 pub fn loaded_image_observation() -> Option<[u8; 32]> {

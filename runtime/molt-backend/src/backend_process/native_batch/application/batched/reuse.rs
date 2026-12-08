@@ -1,3 +1,4 @@
+use molt_ir::backend_environment::BackendEnvironment;
 use std::io;
 use std::path::Path;
 
@@ -50,6 +51,7 @@ impl ApplicationPlanRecord {
         // request to the batch archive producer. The store and log sink cannot
         // affect that producer's objects.
         let NativeApplicationArtifactOptions {
+            environment: _,
             resources: _,
             #[cfg(molt_backend_daemon)]
                 terminal_batch_cache: _,
@@ -95,12 +97,13 @@ impl ApplicationPlanRecord {
         })?;
         Ok(Self {
             key,
-            store: cache.application_plan_store(),
+            store: cache.application_plan_store(options.environment, &options.resources.product),
         })
     }
 
     pub(super) fn reuse(
         &mut self,
+        environment: &BackendEnvironment,
         pools: &molt_backend::tir::pipeline_cache::CompileThreadPools,
         cache: &NativeObjectCache,
         output_path: &Path,
@@ -115,7 +118,7 @@ impl ApplicationPlanRecord {
             return Err(io::Error::other("invalid native application archive plan"));
         }
         let objects = pools
-            .map(keys, |key| cache.admit(key))
+            .map(environment, keys, |key| cache.admit(key))
             .into_iter()
             .collect::<io::Result<Option<Vec<_>>>>()?;
         let Some(objects) = objects else {

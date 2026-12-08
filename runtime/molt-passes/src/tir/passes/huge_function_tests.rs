@@ -79,7 +79,7 @@ fn twenty_thousand_block_function_compiles_on_a_default_thread() {
     std::thread::Builder::new()
         .stack_size(DEFAULT_THREAD_STACK)
         .spawn(|| {
-            let mut tir = lower_to_tir(&huge_function());
+            let mut tir = lower_to_tir(&Default::default(), &huge_function());
             assert!(tir.block_count() > 20_000, "{} blocks", tir.block_count());
             let handler = tir
                 .label_id_map
@@ -101,9 +101,9 @@ fn twenty_thousand_block_function_compiles_on_a_default_thread() {
             assert_eq!(versions.len(), STATEMENTS as usize);
 
             let target = TargetInfo::llvm_release_fast();
-            super::run_pipeline(&mut tir, &target);
-            super::run_drop_phase(&mut tir, &target);
-            let lowered = lower_to_simple_ir(&tir);
+            super::run_pipeline(&Default::default(), &mut tir, &target);
+            super::run_drop_phase(&Default::default(), &mut tir, &target);
+            let lowered = lower_to_simple_ir(&Default::default(), &tir);
             let checks = lowered
                 .iter()
                 .filter(|op| op.kind == molt_ir::OpKind::CheckException)

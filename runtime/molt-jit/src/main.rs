@@ -44,7 +44,7 @@ mod runtime_image;
 
 use compiler_output::CapturedStderr;
 use image::JitImage;
-use molt_ir::backend_environment::{self, BackendEnv, BackendEnvironment};
+use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
 use runtime_image::{ImageVisibility, RuntimeImage, RuntimeLaunchApi};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -351,50 +351,18 @@ fn usage() -> i32 {
     EXIT_USAGE
 }
 
-/// Snapshot of the request-scoped backend settings that `serve_requests`
-/// removes from the process environment, restored before the program runs so
-/// it sees the environment an AOT executable would see.
-struct RemovedBackendEnvironment(Vec<(&'static str, OsString)>);
-
-impl RemovedBackendEnvironment {
-    fn capture() -> Self {
-        Self(
-            backend_environment::daemon_request_env_keys()
-                .filter_map(|key| {
-                    #[expect(
-                        clippy::disallowed_methods,
-                        reason = "the runner snapshots the program's own environment"
-                    )]
-                    let value = std::env::var_os(key.name());
-                    value.map(|value| (key.name(), value))
-                })
-                .collect(),
-        )
-    }
-
-    /// # Safety
-    /// No other thread may read or write the process environment.
-    unsafe fn restore(self) {
-        for (name, value) in self.0 {
-            // SAFETY: the caller guarantees exclusive environment access.
-            unsafe { std::env::set_var(name, value) };
-        }
-    }
-}
-
 fn run(image_path: &Path, start_receipt: Option<&Path>, argv: &[OsString]) -> Result<!, String> {
     // SAFETY: the runner has started no thread yet.
     let signals = unsafe { RunnerSignals::ignore() };
     let image = JitImage::read(image_path)?;
     let request = Arc::new(
-        BackendEnvironment::from_request(&image.header.backend_environment)
+        BackendEnvironment::capture()
+            .from_request(&image.header.backend_environment)
             .map_err(|error| format!("JIT image backend environment: {error}"))?,
     );
-    let timing = {
-        let _scope = backend_environment::enter(Arc::clone(&request));
-        backend_environment::var(BackendEnv::MOLT_BACKEND_TIMING)
-            .is_ok_and(|value| !value.is_empty() && value != "0")
-    };
+    let timing = request
+        .get(BackendEnv::MOLT_BACKEND_TIMING)
+        .is_some_and(|value| !value.is_empty() && value != "0");
     // SAFETY: the runner has started no thread yet.
     let capture = match unsafe { CapturedStderr::begin(image.header.compiler_diagnostics) } {
         Ok(capture) => Some(capture),
@@ -406,10 +374,6 @@ fn run(image_path: &Path, start_receipt: Option<&Path>, argv: &[OsString]) -> Re
             None
         }
     };
-    let removed = RemovedBackendEnvironment::capture();
-    // SAFETY: the runner is still single-threaded. Backend settings now come
-    // only from this compilation's request scope.
-    unsafe { backend_environment::serve_requests() };
     let compiled = load_and_compile(&image, request, timing);
     // Every compiler thread has exited; `finish` joins the capture's thread,
     // so the process then holds only this thread.
@@ -428,7 +392,6 @@ fn run(image_path: &Path, start_receipt: Option<&Path>, argv: &[OsString]) -> Re
     // SAFETY: compilation is over and no other thread exists; the runtime
     // starts below, on this thread.
     unsafe {
-        removed.restore();
         signals.restore();
     }
     PROGRAM_ISOLATE_BOOTSTRAP.store(entry.isolate_bootstrap as usize, Ordering::Release);
@@ -502,7 +465,6 @@ fn load_and_compile(
         .name("molt-jit-compile".to_string())
         .stack_size(molt_backend_native::tir::pipeline_cache::COMPILE_THREAD_STACK_BYTES)
         .spawn(move || {
-            let _scope = backend_environment::enter(request);
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 compile(
                     document,
@@ -511,6 +473,7 @@ fn load_and_compile(
                     code,
                     tir_cache_root,
                     worker_pools,
+                    request,
                 )
             }))
         })
@@ -563,8 +526,10 @@ fn compile(
     code: RuntimeImage,
     tir_cache_root: PathBuf,
     pools: Arc<molt_backend_native::tir::pipeline_cache::CompileThreadPools>,
+    environment: Arc<BackendEnvironment>,
 ) -> Result<molt_backend_native::JitProgram, String> {
     let mut backend = molt_backend_native::SimpleBackend::new_jit(
+        environment,
         pools,
         Arc::new(move |name| {
             storage

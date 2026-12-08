@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use crate::backend_environment::{self as backend_env, BackendEnv};
+use crate::backend_environment::{BackendEnv, BackendEnvironment};
 
 const STDLIB_MODULES_ENV: &str = BackendEnv::MOLT_STDLIB_MODULES.name();
 
@@ -92,8 +92,10 @@ pub fn parse_stdlib_modules(raw: &str) -> Result<StdlibModules, StdlibModulesErr
     })
 }
 
-pub fn stdlib_modules_from_env() -> Result<Option<StdlibModules>, StdlibModulesError> {
-    match backend_env::var(BackendEnv::MOLT_STDLIB_MODULES) {
+pub fn stdlib_modules_from_env(
+    environment: &BackendEnvironment,
+) -> Result<Option<StdlibModules>, StdlibModulesError> {
+    match environment.var(BackendEnv::MOLT_STDLIB_MODULES) {
         Ok(raw) => parse_stdlib_modules(&raw).map(Some),
         Err(std::env::VarError::NotPresent) => Ok(None),
         Err(error) => Err(StdlibModulesError::Environment(error)),
@@ -101,8 +103,8 @@ pub fn stdlib_modules_from_env() -> Result<Option<StdlibModules>, StdlibModulesE
 }
 
 #[cfg(feature = "native-backend")]
-pub fn stdlib_modules_from_env_or_panic() -> Option<StdlibModules> {
-    stdlib_modules_from_env().unwrap_or_else(|err| panic!("{err}"))
+pub fn stdlib_modules_from_env_or_panic(environment: &BackendEnvironment) -> Option<StdlibModules> {
+    stdlib_modules_from_env(environment).unwrap_or_else(|err| panic!("{err}"))
 }
 
 /// Bind module ownership to the admitted function table. Names belong to

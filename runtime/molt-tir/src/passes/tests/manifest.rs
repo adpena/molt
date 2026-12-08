@@ -248,13 +248,13 @@ fn app_callable_manifest_captures_wrapper_indirected_intrinsic_name() {
 #[test]
 fn app_callable_manifest_checked_empty_module_needs_no_symbol_set() {
     // The empty probe module.
-    assert!(compute_app_callable_manifest_checked(&[]).is_empty());
+    assert!(compute_app_callable_manifest_checked(&[], &Default::default()).is_empty());
     // A module with ops but no molt_-prefixed const_str.
     let func = manifest_func(vec![
         make_const_str("s", "hello world"),
         make_call_func("res", "print", &["s"]),
     ]);
-    assert!(compute_app_callable_manifest_checked(&[func]).is_empty());
+    assert!(compute_app_callable_manifest_checked(&[func], &Default::default()).is_empty());
 }
 
 /// A const-string that names a symbol absent from the linked staticlib (e.g.

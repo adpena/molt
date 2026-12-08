@@ -75,6 +75,7 @@
 //! so `frame_home_store` is a nothrow carrier and check elimination deletes
 //! the check after it.
 
+use molt_ir::backend_environment::BackendEnvironment;
 use std::collections::{BTreeMap, BTreeSet};
 
 use molt_ir::deterministic_hash::{HashMap, HashSet};
@@ -180,6 +181,7 @@ fn is_home_load(op: &TirOp) -> bool {
 /// `split_polls`: the target lowers `AsyncWorkPending`, so a poll can move to
 /// a cold block.
 pub fn run(
+    environment: &BackendEnvironment,
     func: &mut TirFunction,
     am: &mut AnalysisManager,
     split_polls: bool,
@@ -210,7 +212,16 @@ pub fn run(
     let doms = am
         .cached::<ImmediateDoms>()
         .expect("prepared dominator tree");
-    let Some(plan) = Planner::new(func, forest, doms, &repr, split_polls, bindings).plan() else {
+    let Some(plan) = Planner::new(
+        environment,
+        func,
+        forest,
+        doms,
+        &repr,
+        split_polls,
+        bindings,
+    )
+    .plan() else {
         return stats;
     };
     let snapshot = func.clone();
@@ -452,7 +463,11 @@ impl HomeBindings {
     /// Requires: `func` links its own record (`ExecutionContextPolicy::Local`,
     /// no state machine). Ensures: a reachable block has an entry per op and
     /// one for its terminator; `Bound` names a value that dominates its point.
-    pub(crate) fn analyze(func: &TirFunction, policy: JoinPolicy) -> Option<Self> {
+    pub(crate) fn analyze(
+        environment: &BackendEnvironment,
+        func: &TirFunction,
+        policy: JoinPolicy,
+    ) -> Option<Self> {
         let mut am = AnalysisManager::new();
         am.get::<LoopForest>(func);
         am.get::<ImmediateDoms>(func);
@@ -461,7 +476,15 @@ impl HomeBindings {
             .cached::<ImmediateDoms>()
             .expect("prepared dominator tree");
         let repr = representation(func);
-        let mut planner = Planner::new(func, forest, doms, &repr, false, Bindings::Unowned);
+        let mut planner = Planner::new(
+            environment,
+            func,
+            forest,
+            doms,
+            &repr,
+            false,
+            Bindings::Unowned,
+        );
         if policy == JoinPolicy::Materialize {
             let mut structural: HashMap<BlockId, usize> = HashMap::default();
             for block in func.blocks() {
@@ -795,6 +818,7 @@ struct Planner<'a> {
 
 impl<'a> Planner<'a> {
     fn new(
+        environment: &BackendEnvironment,
         func: &'a TirFunction,
         forest: &LoopForestResult,
         doms: &dominators::DominatorTree,
@@ -961,7 +985,7 @@ impl<'a> Planner<'a> {
             canon,
             region,
             every_iteration,
-            trace: crate::tir::pass_manager::trace_func_enabled(&func.name),
+            trace: crate::tir::pass_manager::trace_func_enabled(environment, &func.name),
             slots,
             excluded_slots,
             order,

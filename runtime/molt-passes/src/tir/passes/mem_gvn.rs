@@ -106,7 +106,7 @@
 //! [`AliasAnalysisResult::region_of`]: super::alias_analysis::AliasAnalysisResult::region_of
 //! [`MemRegion::GenericHeap`]: super::alias_analysis::MemRegion::GenericHeap
 
-use molt_ir::backend_environment::{self as backend_env, BackendEnv};
+use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
 use molt_ir::deterministic_hash::HashMap;
 
 use super::PassStats;
@@ -130,7 +130,11 @@ struct Forward {
     source: ValueId,
 }
 
-pub fn run(func: &mut TirFunction, am: &mut AnalysisManager) -> PassStats {
+pub fn run(
+    environment: &BackendEnvironment,
+    func: &mut TirFunction,
+    am: &mut AnalysisManager,
+) -> PassStats {
     let mut stats = PassStats {
         name: "mem_gvn",
         ..Default::default()
@@ -138,7 +142,7 @@ pub fn run(func: &mut TirFunction, am: &mut AnalysisManager) -> PassStats {
 
     // Only direct typed-slot loads can consume the reaching definitions here.
     // The diagnostic also inspects other memory operations.
-    let diag = backend_env::var(BackendEnv::MOLT_MEMGVN_DIAG).as_deref() == Ok("1");
+    let diag = environment.enabled(BackendEnv::MOLT_MEMGVN_DIAG);
     if !func
         .blocks()
         .flat_map(|b| &b.ops)
@@ -221,7 +225,8 @@ pub fn run(func: &mut TirFunction, am: &mut AnalysisManager) -> PassStats {
                 kinds,
             );
         }
-        if backend_env::var(BackendEnv::MOLT_MEMGVN_DUMP)
+        if environment
+            .var(BackendEnv::MOLT_MEMGVN_DUMP)
             .map(|p| func.name.contains(&p))
             .unwrap_or(false)
         {

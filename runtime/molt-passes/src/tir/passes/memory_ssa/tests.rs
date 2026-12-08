@@ -136,7 +136,7 @@ fn packed_accesses_keep_their_cell_dependence_and_leave_inline_fields_available(
     );
 
     let mut analysis = crate::tir::analysis::AnalysisManager::new();
-    super::super::mem_gvn::run(&mut func, &mut analysis);
+    super::super::mem_gvn::run(&Default::default(), &mut func, &mut analysis);
     assert_eq!(func.block(block).ops[5].opcode, OpCode::Copy);
     assert_eq!(func.block(block).ops[5].operands, vec![zero]);
 }

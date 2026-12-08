@@ -1,4 +1,4 @@
-use molt_ir::backend_environment::{self as backend_env, BackendEnv};
+use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
 use std::fmt::Write as _;
 
 use crate::FunctionIR;
@@ -8,8 +8,8 @@ pub struct DumpIrConfig {
     filter: Option<String>,
 }
 
-pub fn should_dump_ir() -> Option<DumpIrConfig> {
-    let raw = backend_env::var(BackendEnv::MOLT_DUMP_IR).ok()?;
+pub fn should_dump_ir(environment: &BackendEnvironment) -> Option<DumpIrConfig> {
+    let raw = environment.var(BackendEnv::MOLT_DUMP_IR).ok()?;
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
@@ -48,7 +48,7 @@ pub fn dump_ir_matches(config: &DumpIrConfig, func_name: &str) -> bool {
     func_name == filter || func_name.contains(filter)
 }
 
-pub fn dump_ir_ops(func_ir: &FunctionIR, mode: &str) {
+pub fn dump_ir_ops(environment: &BackendEnvironment, func_ir: &FunctionIR, mode: &str) {
     let mut out = String::new();
     let full = mode.eq_ignore_ascii_case("full");
     let mut last_written = 0usize;
@@ -107,7 +107,7 @@ pub fn dump_ir_ops(func_ir: &FunctionIR, mode: &str) {
         return;
     }
     eprintln!("IR ops for {} (mode={}):\n{}", func_ir.name, mode, out);
-    if backend_env::var(BackendEnv::MOLT_DUMP_IR_FILE).as_deref() == Ok("1") {
+    if environment.enabled(BackendEnv::MOLT_DUMP_IR_FILE) {
         let sanitized = func_ir
             .name
             .chars()
@@ -116,9 +116,8 @@ pub fn dump_ir_ops(func_ir: &FunctionIR, mode: &str) {
                 _ => '_',
             })
             .collect::<String>();
-        let _ = crate::debug_artifacts::write_debug_artifact(
-            format!("simpleir/final/{sanitized}.log"),
-            &out,
-        );
+        let _ = environment
+            .debug_artifacts()
+            .write(format!("simpleir/final/{sanitized}.log"), &out);
     }
 }

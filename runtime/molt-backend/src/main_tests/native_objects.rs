@@ -2,11 +2,12 @@ use super::*;
 
 #[test]
 fn application_body_edit_reuses_independent_objects_and_matches_fresh_archive() {
-    let resources = crate::BackendResources::default();
     use crate::NativeObjectCache;
     let _env = TestEnvGuard::clear(&["MOLT_BACKEND_BATCH_SIZE", "MOLT_BACKEND_BATCH_OP_BUDGET"]);
     let directory = native_artifact_test_directory("object-edit-reuse");
-    let _scope = calling_program_scope(&directory, serde_json::json!({}));
+    let environment = calling_program_environment(&directory, serde_json::json!({}));
+    let mut resources = crate::BackendResources::default();
+    resources.environment = environment;
     let options = |root: &std::path::Path, program| {
         let manifest = serde_json::json!({
             "schema":"stdlib-manifest-v2-archive", "artifact_kind":"archive",
@@ -16,7 +17,8 @@ fn application_body_edit_reuses_independent_objects_and_matches_fresh_archive() 
         .to_string();
         let mut options = native_artifact_test_options(&resources, NativeArtifactKind::Archive);
         options.object_cache = NativeObjectCache::for_archive(
-            &resources.executable_identity,
+            &resources.environment,
+            &resources,
             &root.join("stdlib.a"),
             Some(program),
             Some(&manifest),
@@ -102,7 +104,7 @@ fn application_body_edit_reuses_independent_objects_and_matches_fresh_archive() 
 
 #[test]
 fn native_application_archive_publication_failure_cleans_batches() {
-    let resources = crate::BackendResources::default();
+    let mut resources = crate::BackendResources::default();
     let _env = TestEnvGuard::clear(&["MOLT_BACKEND_BATCH_SIZE", "MOLT_BACKEND_BATCH_OP_BUDGET"]);
     let temp_root = std::env::temp_dir();
     let prefix = format!("molt_batch_{}_", std::process::id());
@@ -115,10 +117,11 @@ fn native_application_archive_publication_failure_cleans_batches() {
     };
     let before = batch_dirs();
     let directory = native_artifact_test_directory("publication-failure");
-    let _scope = calling_program_scope(
+    let environment = calling_program_environment(
         &directory,
         serde_json::json!({"MOLT_BACKEND_BATCH_SIZE": "1"}),
     );
+    resources.environment = environment;
     let output = directory.join("blocked.a");
     std::fs::create_dir(&output).expect("create blocking directory");
     let error = compile_native_application_artifact_to_path(
@@ -145,13 +148,14 @@ fn native_application_archive_publication_failure_cleans_batches() {
 
 #[test]
 fn native_archive_honors_batch_budget_while_object_is_one_relocatable() {
-    let resources = crate::BackendResources::default();
+    let mut resources = crate::BackendResources::default();
     let _env = TestEnvGuard::clear(&["MOLT_BACKEND_BATCH_SIZE", "MOLT_BACKEND_BATCH_OP_BUDGET"]);
     let directory = native_artifact_test_directory("output-kinds");
-    let _scope = calling_program_scope(
+    let environment = calling_program_environment(
         &directory,
         serde_json::json!({"MOLT_BACKEND_BATCH_SIZE": "64", "MOLT_BACKEND_BATCH_OP_BUDGET": "1"}),
     );
+    resources.environment = environment;
     for kind in [NativeArtifactKind::Object, NativeArtifactKind::Archive] {
         let output = directory.join(if kind == NativeArtifactKind::Object {
             "output.o"
@@ -236,6 +240,7 @@ fn native_artifact_test_options(
     kind: NativeArtifactKind,
 ) -> NativeApplicationArtifactOptions<'_> {
     NativeApplicationArtifactOptions {
+        environment: &resources.environment,
         resources,
         #[cfg(molt_backend_daemon)]
         terminal_batch_cache: None,
@@ -306,15 +311,15 @@ fn resolved_batch_size_and_op_budget_limits_default_and_zero_disable_caps() {
     let _env_guard =
         TestEnvGuard::clear(&["MOLT_BACKEND_BATCH_SIZE", "MOLT_BACKEND_BATCH_OP_BUDGET"]);
     assert_eq!(
-        resolved_batch_size_limit(DEFAULT_BACKEND_BATCH_SIZE),
+        resolved_batch_size_limit(&Default::default(), DEFAULT_BACKEND_BATCH_SIZE),
         DEFAULT_BACKEND_BATCH_SIZE
     );
     assert_eq!(
-        resolved_batch_size_limit(DEFAULT_STDLIB_BATCH_SIZE),
+        resolved_batch_size_limit(&Default::default(), DEFAULT_STDLIB_BATCH_SIZE),
         DEFAULT_STDLIB_BATCH_SIZE
     );
     assert_eq!(
-        resolved_batch_op_budget_limit(DEFAULT_BACKEND_BATCH_OP_BUDGET),
+        resolved_batch_op_budget_limit(&Default::default(), DEFAULT_BACKEND_BATCH_OP_BUDGET),
         DEFAULT_BACKEND_BATCH_OP_BUDGET
     );
 
@@ -323,15 +328,15 @@ fn resolved_batch_size_and_op_budget_limits_default_and_zero_disable_caps() {
         std::env::set_var("MOLT_BACKEND_BATCH_OP_BUDGET", "0");
     }
     assert_eq!(
-        resolved_batch_size_limit(DEFAULT_BACKEND_BATCH_SIZE),
+        resolved_batch_size_limit(&Default::default(), DEFAULT_BACKEND_BATCH_SIZE),
         usize::MAX
     );
     assert_eq!(
-        resolved_batch_size_limit(DEFAULT_STDLIB_BATCH_SIZE),
+        resolved_batch_size_limit(&Default::default(), DEFAULT_STDLIB_BATCH_SIZE),
         usize::MAX
     );
     assert_eq!(
-        resolved_batch_op_budget_limit(DEFAULT_BACKEND_BATCH_OP_BUDGET),
+        resolved_batch_op_budget_limit(&Default::default(), DEFAULT_BACKEND_BATCH_OP_BUDGET),
         usize::MAX
     );
 }

@@ -10,8 +10,9 @@ mod calling_program;
 /// The CLI selects the linked runtime's entries before codegen. A compiled
 /// Python call reaches its recursion refusal, which `calling_program` selects;
 /// the request keeps the admitted set, so the file is gone before codegen.
-fn enter_selected_runtime() -> molt_ir::backend_environment::ScopeGuard {
-    use molt_ir::backend_environment::{self, BackendEnvironment};
+fn selected_runtime_environment() -> std::sync::Arc<molt_ir::backend_environment::BackendEnvironment>
+{
+    use molt_ir::backend_environment::BackendEnvironment;
     let path = std::env::temp_dir().join(format!(
         "molt-extern-linkage-{}-{:?}",
         std::process::id(),
@@ -23,13 +24,13 @@ fn enter_selected_runtime() -> molt_ir::backend_environment::ScopeGuard {
         "MOLT_RUNTIME_CALLABLE_SYMBOLS_SHA256": digest,
     });
     let environment = std::sync::Arc::new(
-        BackendEnvironment::from_request(request.as_object().expect("request object"))
+        BackendEnvironment::default()
+            .from_request(request.as_object().expect("request object"))
             .expect("admitted request environment"),
     );
-    let scope = backend_environment::enter(environment);
-    molt_ir::runtime_callable_symbols::RuntimeCallableSymbols::capture();
+    molt_ir::runtime_callable_symbols::RuntimeCallableSymbols::capture(&environment);
     std::fs::remove_file(&path).expect("remove selected runtime exports");
-    scope
+    environment
 }
 
 fn op(kind: molt_ir::OpKind) -> OpIR {
@@ -103,6 +104,8 @@ fn mixed_void_and_value_extern_fixture() -> (SimpleIR, molt_backend::NativeBacke
     let void_provider = provider_function("stdlib_void_helper", &[], false);
     let value_provider = provider_function("stdlib_value_helper", &[], true);
     let module_context = SimpleBackend::prepare_module_context(
+        &Default::default(),
+        &Default::default(),
         &Default::default(),
         &mut vec![main.clone(), void_provider.clone(), value_provider.clone()],
     );
@@ -204,6 +207,8 @@ fn extern_call_mismatch_fixture(
         declaration_returns_value,
     );
     let module_context = SimpleBackend::prepare_module_context(
+        &Default::default(),
+        &Default::default(),
         &Default::default(),
         &mut vec![caller.clone(), provider],
     );
@@ -478,7 +483,7 @@ fn cross_format_objects_retain_generated_object_abi_anchor() {
 
 #[test]
 fn extern_calls_compile_without_exporting_undefined_stdlib_symbols() {
-    let _runtime = enter_selected_runtime();
+    let environment = selected_runtime_environment();
     let mut init_sys = op(molt_ir::OpKind::Call);
     init_sys.s_value = Some("molt_init_sys".to_string());
 
@@ -504,6 +509,8 @@ fn extern_calls_compile_without_exporting_undefined_stdlib_symbols() {
     // in `prepare_module_context`); an extern row has no local linkage.
     let module_context = SimpleBackend::prepare_module_context(
         &Default::default(),
+        &Default::default(),
+        &Default::default(),
         &mut vec![main.clone(), provider_function("molt_init_sys", &[], false)],
     );
     let ir = SimpleIR {
@@ -518,7 +525,12 @@ fn extern_calls_compile_without_exporting_undefined_stdlib_symbols() {
     // non-primary object; integration tests cannot rely on the `cfg(test)`
     // carve-out in `RuntimeCallableSymbols::required_symbols` because they link
     // `molt-backend` as a non-test library.
-    let mut backend = SimpleBackend::new();
+    let mut backend = SimpleBackend::with_compiler_resources(
+        None,
+        std::sync::Arc::clone(&environment),
+        Default::default(),
+        Default::default(),
+    );
     backend.emit_app_callable_resolver = false;
     backend.set_module_context(module_context);
     let output = backend.compile(ir);
@@ -535,9 +547,14 @@ fn extern_calls_compile_without_exporting_undefined_stdlib_symbols() {
 
 #[test]
 fn cranelift_declares_mixed_void_and_value_externs_without_bodies() {
-    let _runtime = enter_selected_runtime();
+    let environment = selected_runtime_environment();
     let (ir, module_context) = mixed_void_and_value_extern_fixture();
-    let mut backend = SimpleBackend::new();
+    let mut backend = SimpleBackend::with_compiler_resources(
+        None,
+        std::sync::Arc::clone(&environment),
+        Default::default(),
+        Default::default(),
+    );
     backend.emit_app_callable_resolver = false;
     backend.set_module_context(module_context);
     let output = backend.compile(ir);
@@ -557,9 +574,14 @@ fn cranelift_rejects_exact_extern_arity_mismatch() {
 
 #[test]
 fn cranelift_void_extern_call_may_bind_boxed_none() {
-    let _runtime = enter_selected_runtime();
+    let environment = selected_runtime_environment();
     let (ir, module_context) = extern_call_mismatch_fixture(&[], false, &[], true);
-    let mut backend = SimpleBackend::new();
+    let mut backend = SimpleBackend::with_compiler_resources(
+        None,
+        std::sync::Arc::clone(&environment),
+        Default::default(),
+        Default::default(),
+    );
     backend.emit_app_callable_resolver = false;
     backend.set_module_context(module_context);
     let output = backend.compile(ir);

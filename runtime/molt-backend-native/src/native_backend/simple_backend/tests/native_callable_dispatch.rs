@@ -2485,7 +2485,7 @@ fn main() {
 
 #[test]
 fn native_direct_symbol_forward_f32_emits_relocation_and_bytes_bridge() {
-    let _runtime = super::enter_full_runtime_fixture();
+    let environment = super::full_runtime_fixture();
     let symbol = "molt_native_forward_f32_probe";
     let ir = native_callable_program(
         "scipy.ndimage.distance_transform_edt",
@@ -2495,7 +2495,13 @@ fn native_direct_symbol_forward_f32_emits_relocation_and_bytes_bridge() {
         &["payload"],
     );
 
-    let output = SimpleBackend::new().compile(ir);
+    let output = SimpleBackend::with_compiler_resources(
+        None,
+        std::sync::Arc::clone(&environment),
+        Default::default(),
+        Default::default(),
+    )
+    .compile(ir);
     for expected in [symbol.as_bytes(), b"molt_native_forward_f32"] {
         assert!(
             object_contains(&output.bytes, expected),
@@ -2507,7 +2513,7 @@ fn native_direct_symbol_forward_f32_emits_relocation_and_bytes_bridge() {
 
 #[test]
 fn native_direct_symbol_pyinit_emits_address_relocation_and_runtime_transaction() {
-    let _runtime = super::enter_full_runtime_fixture();
+    let environment = super::full_runtime_fixture();
     let symbol = "PyInit__native_probe";
     let ir = native_callable_program(
         "native_probe._native_probe",
@@ -2517,7 +2523,13 @@ fn native_direct_symbol_pyinit_emits_address_relocation_and_runtime_transaction(
         &["module_name", "spec", "module"],
     );
 
-    let output = SimpleBackend::new().compile(ir);
+    let output = SimpleBackend::with_compiler_resources(
+        None,
+        std::sync::Arc::clone(&environment),
+        Default::default(),
+        Default::default(),
+    )
+    .compile(ir);
     for expected in [
         symbol.as_bytes(),
         b"molt_cpython_abi_run_static_extension_init".as_slice(),
@@ -2532,7 +2544,7 @@ fn native_direct_symbol_pyinit_emits_address_relocation_and_runtime_transaction(
 
 #[test]
 fn native_pyinit_transfers_initializer_address_and_operands_to_runtime_transaction() {
-    let _runtime = super::enter_full_runtime_fixture();
+    let environment = super::full_runtime_fixture();
     const SYMBOL: &str = "PyInit__native_execution_probe";
     const RAW_MODULE_POINTER: usize = 0x5EED_0040;
     const OWNED_MODULE: u64 = 0x45A1_7E57_D15C_A11E;
@@ -2544,7 +2556,13 @@ fn native_pyinit_transfers_initializer_address_and_operands_to_runtime_transacti
         Some(SYMBOL),
         &["module_name", "spec", "module"],
     );
-    let output = SimpleBackend::new().compile(ir);
+    let output = SimpleBackend::with_compiler_resources(
+        None,
+        std::sync::Arc::clone(&environment),
+        Default::default(),
+        Default::default(),
+    )
+    .compile(ir);
     // Independently recognizable payloads witness each argument position.
     let module_name_bits = molt_codegen_abi::box_int_bits(1) as u64;
     let spec_bits = molt_codegen_abi::box_int_bits(2) as u64;

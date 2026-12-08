@@ -104,7 +104,11 @@ fn a_leaf_over_exact_ints_links_no_record() {
     assert!(!has_frame_op(&f), "record, homes and locations are gone");
     assert_eq!(count(&f, OpCode::CheckException), 0);
     assert_eq!(count(&f, OpCode::Add), 1, "the body itself stays");
-    let _ = crate::tir::passes::reoptimize(&mut f, &TargetInfo::from_llvm_feature_string(""));
+    let _ = crate::tir::passes::reoptimize(
+        &Default::default(),
+        &mut f,
+        &TargetInfo::from_llvm_feature_string(""),
+    );
     crate::tir::verify::verify_function(&f).expect("an elided body verifies");
     assert_eq!(
         f.block_count(),

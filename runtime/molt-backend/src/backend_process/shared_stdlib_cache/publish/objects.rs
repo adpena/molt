@@ -3,6 +3,7 @@
 //! executing backend bytes and effective ISA. One atomic envelope owns both
 //! output digest and object bytes; there is no mixed object/sidecar generation.
 
+use molt_ir::backend_environment::BackendEnvironment;
 use std::fs::File;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -35,7 +36,7 @@ pub(crate) struct NativeObjectCache {
     /// key (HF-852), so publication re-checks the stamp first.
     executable: PathBuf,
     stamp: ExecutableStamp,
-    product: Option<&'static molt_ir::backend_product::LoadedBackendProduct>,
+    product: Option<std::sync::Arc<molt_ir::backend_product::LoadedBackendProduct>>,
 }
 
 /// The admitted manifest and the exact wire prefix of its action fingerprint.
@@ -150,7 +151,8 @@ impl Write for DigestWriter<'_> {
 
 impl NativeObjectCache {
     pub(crate) fn for_archive(
-        executables: &ExecutableIdentityCache,
+        environment: &std::sync::Arc<BackendEnvironment>,
+        resources: &crate::backend_process::BackendResources,
         archive: &Path,
         cache_key: Option<&str>,
         manifest: Option<&str>,
@@ -161,7 +163,7 @@ impl NativeObjectCache {
             // authority still compile through the same path, without reuse.
             return Ok(None);
         };
-        let _admitted_callables = molt_backend::RuntimeCallableSymbols::capture();
+        let _admitted_callables = molt_backend::RuntimeCallableSymbols::capture(environment);
         let mut authority: serde_json::Value = serde_json::from_str(manifest)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
         let fields = authority
@@ -188,7 +190,7 @@ impl NativeObjectCache {
                 )));
             }
         }
-        if molt_ir::backend_environment::compilation_diagnostics_requested() {
+        if environment.compilation_diagnostics_requested() {
             eprintln!(
                 "MOLT_BACKEND: stdlib object reuse disabled for requested compilation diagnostics"
             );
@@ -200,14 +202,14 @@ impl NativeObjectCache {
         // part of the contract.
         fields.remove("cache_key");
         let executable = std::env::current_exe()?;
-        let product = match molt_ir::backend_product::loaded_product() {
+        let product = match resources.product.loaded() {
             Ok(product) => product,
             Err(revoked) => {
                 eprintln!("MOLT_BACKEND: native object reuse disabled: {revoked}");
                 return Ok(None);
             }
         };
-        let stamp = if let Some(product) = product {
+        let stamp = if let Some(product) = &product {
             if !product.matches_executable(&executable) {
                 eprintln!(
                     "MOLT_BACKEND: native object reuse disabled: the executable is not the loaded image"
@@ -228,16 +230,19 @@ impl NativeObjectCache {
             }
             stamp
         } else {
-            if let Some(reason) = molt_ir::backend_product::loaded_product_refusal() {
+            if let Some(reason) = resources.product.observation_refusal() {
                 eprintln!("MOLT_BACKEND: native objects keyed by the executable digest: {reason}");
             }
-            let (digest, stamp) = executables.admit(&executable)?;
+            let (digest, stamp) = resources.executable_identity.admit(&executable)?;
             fields.insert("executing_backend_sha256".into(), serde_json::json!(digest));
             stamp
         };
         fields.insert(
             "effective_codegen".into(),
-            molt_backend::SimpleBackend::object_codegen_identity(target),
+            molt_backend::SimpleBackend::object_codegen_identity(
+                std::sync::Arc::clone(environment),
+                target,
+            ),
         );
         // Every object key binds this identity, so two builds that print
         // different lines here share no object; the line makes such a miss
@@ -262,6 +267,7 @@ impl NativeObjectCache {
 
     pub(crate) fn worker_observation(&self) -> Option<[u8; 32]> {
         self.product
+            .as_ref()
             .and_then(|product| product.worker_observation())
     }
 
@@ -276,7 +282,7 @@ impl NativeObjectCache {
     /// build whose binary was replaced keeps its outputs but caches none.
     pub(crate) fn executable_unchanged(&self) -> io::Result<bool> {
         let unchanged = ExecutableStamp::of(&self.executable)? == self.stamp
-            && self.product.is_none_or(|product| {
+            && self.product.as_ref().is_none_or(|product| {
                 product.matches_executable(&self.executable) && product.still_current()
             });
         if !unchanged {
@@ -350,8 +356,14 @@ impl NativeObjectCache {
         Ok(digest.finalize().into())
     }
 
-    pub(crate) fn application_plan_store(&self) -> molt_backend::tir::cache::CompilationCache {
+    pub(crate) fn application_plan_store(
+        &self,
+        environment: &BackendEnvironment,
+        product: &molt_ir::backend_product::BackendProductContext,
+    ) -> molt_backend::tir::cache::CompilationCache {
         molt_backend::tir::cache::CompilationCache::open_backend_namespace_under(
+            environment,
+            product,
             self.cache_root.clone(),
         )
     }

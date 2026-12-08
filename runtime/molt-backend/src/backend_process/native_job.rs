@@ -1,5 +1,5 @@
 #[cfg(feature = "native-backend")]
-use molt_ir::backend_environment::{self as backend_env, BackendEnv};
+use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
 #[cfg(feature = "native-backend")]
 use std::path::Path;
 
@@ -37,12 +37,15 @@ pub(crate) enum ResolvedJobTarget {
 }
 
 impl ResolvedJobTarget {
-    pub(crate) fn resolve(job: &DaemonJobRequest) -> Result<Self, String> {
+    pub(crate) fn resolve(
+        environment: &BackendEnvironment,
+        job: &DaemonJobRequest,
+    ) -> Result<Self, String> {
         match &job.target {
             #[cfg(feature = "native-backend")]
             DaemonJobTarget::Native(options) => {
-                let stdlib_archive_path =
-                    shared_stdlib_archive_path_from_env().map_err(|error| error.to_string())?;
+                let stdlib_archive_path = shared_stdlib_archive_path_from_env(environment)
+                    .map_err(|error| error.to_string())?;
                 options.output_kind.validate_shared_stdlib(
                     stdlib_archive_path.is_some(),
                     options.target_triple.as_deref(),
@@ -60,8 +63,8 @@ impl ResolvedJobTarget {
     /// output. Requested compilation diagnostics must run the compiler, and a
     /// shared stdlib archive must still match the cache key it was built for.
     #[cfg(molt_backend_daemon)]
-    pub(crate) fn memory_cache_allowed(&self) -> bool {
-        if molt_ir::backend_environment::compilation_diagnostics_requested() {
+    pub(crate) fn memory_cache_allowed(&self, environment: &BackendEnvironment) -> bool {
+        if environment.compilation_diagnostics_requested() {
             return false;
         }
         match self {
@@ -71,10 +74,12 @@ impl ResolvedJobTarget {
                 ..
             } => super::shared_stdlib_cache::shared_stdlib_cache_matches(
                 Path::new(stdlib_archive_path),
-                backend_env::var(BackendEnv::MOLT_STDLIB_CACHE_KEY)
+                environment
+                    .var(BackendEnv::MOLT_STDLIB_CACHE_KEY)
                     .ok()
                     .as_deref(),
-                backend_env::var(BackendEnv::MOLT_STDLIB_CACHE_MANIFEST)
+                environment
+                    .var(BackendEnv::MOLT_STDLIB_CACHE_MANIFEST)
                     .ok()
                     .as_deref(),
                 None,
@@ -90,11 +95,13 @@ impl ResolvedJobTarget {
     #[cfg(feature = "native-backend")]
     pub(crate) fn compile(
         self,
+        environment: &std::sync::Arc<BackendEnvironment>,
         document: molt_backend::BackendIrDocument,
         log_prefix: &str,
         resources: &super::BackendResources,
     ) -> Result<CompiledJobOutput, String> {
         self.compile_program(
+            environment,
             PreparedProgram::Materialized(Box::new(document)),
             log_prefix,
             resources,
@@ -106,6 +113,7 @@ impl ResolvedJobTarget {
     #[cfg(molt_backend_daemon)]
     pub(crate) fn compile_prepared(
         self,
+        environment: &std::sync::Arc<BackendEnvironment>,
         document: PreparedProgram,
         log_prefix: &str,
         resources: &super::BackendResources,
@@ -113,6 +121,7 @@ impl ResolvedJobTarget {
         retained_stdlib: &mut RetainedStdlibSource,
     ) -> Result<CompiledJobOutput, String> {
         self.compile_program(
+            environment,
             document,
             log_prefix,
             resources,
@@ -123,6 +132,7 @@ impl ResolvedJobTarget {
     #[cfg(feature = "native-backend")]
     fn compile_program(
         self,
+        environment: &std::sync::Arc<BackendEnvironment>,
         document: PreparedProgram,
         log_prefix: &str,
         resources: &super::BackendResources,
@@ -139,15 +149,17 @@ impl ResolvedJobTarget {
                 output_path,
             } => {
                 let expected_stdlib_cache_key =
-                    backend_env::var(BackendEnv::MOLT_STDLIB_CACHE_KEY).ok();
+                    environment.var(BackendEnv::MOLT_STDLIB_CACHE_KEY).ok();
                 let expected_stdlib_cache_manifest =
-                    backend_env::var(BackendEnv::MOLT_STDLIB_CACHE_MANIFEST).ok();
-                let entry_module = backend_env::var(BackendEnv::MOLT_ENTRY_MODULE)
+                    environment.var(BackendEnv::MOLT_STDLIB_CACHE_MANIFEST).ok();
+                let entry_module = environment
+                    .var(BackendEnv::MOLT_ENTRY_MODULE)
                     .unwrap_or_else(|_| "__main__".to_string());
-                let have_entry_module = backend_env::var(BackendEnv::MOLT_ENTRY_MODULE).is_ok();
-                let explicit_stdlib_modules =
-                    molt_backend::stdlib_modules_from_env().map_err(|error| error.to_string())?;
+                let have_entry_module = environment.get(BackendEnv::MOLT_ENTRY_MODULE).is_some();
+                let explicit_stdlib_modules = molt_backend::stdlib_modules_from_env(environment)
+                    .map_err(|error| error.to_string())?;
                 let mut request = NativeStdlibCachePrepare {
+                    environment,
                     resources,
                     native_output_kind: options.output_kind,
                     target_triple: options.target_triple.as_deref(),

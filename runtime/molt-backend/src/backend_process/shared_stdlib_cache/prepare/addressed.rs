@@ -14,7 +14,7 @@ use molt_backend::{
 use molt_ir::addressed_program::{
     BodyOrigin, FunctionDeclaration, FunctionDigest, ResolvedBody, ResolvedProgram,
 };
-use molt_ir::backend_environment::{self as backend_env, BackendEnv};
+use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
 use molt_ir::call_binding::PythonSignature;
 use molt_ir::content_digest::CompilationCacheKey;
 use molt_ir::function_table::project_document_rows;
@@ -89,7 +89,7 @@ fn source_keys(
     request: &NativeStdlibCachePrepare<'_>,
 ) -> BTreeMap<String, ApplicationSourceKey> {
     if request.native_output_kind != crate::backend_process::NativeArtifactKind::Archive
-        || backend_env::compilation_diagnostics_requested()
+        || request.environment.compilation_diagnostics_requested()
     {
         return BTreeMap::new();
     }
@@ -181,6 +181,7 @@ impl Selection {
             .map(|registry| registry.initializer_roots(|symbol| ids.get(symbol).copied()))
             .unwrap_or_default();
         let reached = molt_backend::passes::reachable_with_symbols(
+            request.environment,
             functions.iter().map(FunctionDeclaration::symbol),
             &roots,
             |id, visit| {
@@ -252,6 +253,7 @@ impl Selection {
 
     fn callable_manifest(
         &self,
+        environment: &BackendEnvironment,
         program: &ResolvedProgram,
     ) -> io::Result<molt_backend::passes::AppCallableManifest> {
         let defined = |name: &str| self.occupied.contains(name);
@@ -271,6 +273,7 @@ impl Selection {
         }
         Ok(molt_backend::passes::admit_app_callable_requirements(
             requirements,
+            environment,
         ))
     }
 }
@@ -462,11 +465,11 @@ pub(crate) fn prepare_addressed_native_application<'a>(
     );
     authority.field(
         b"codegen",
-        backend_env::current_codegen_environment()?.as_bytes(),
+        request.environment.codegen_identity()?.as_bytes(),
     );
     authority.field(
         b"split-limit",
-        &molt_backend::passes::max_function_ops().to_be_bytes(),
+        &molt_backend::passes::max_function_ops(request.environment).to_be_bytes(),
     );
     authority.field(
         b"profile",
@@ -487,7 +490,8 @@ pub(crate) fn prepare_addressed_native_application<'a>(
         Some(lease) if lease.plan().matches(&selection) => {
             let retained = lease.plan();
             if let Some(object_cache) = NativeObjectCache::for_archive(
-                &request.resources.executable_identity,
+                request.environment,
+                request.resources,
                 archive,
                 request.expected_cache_key,
                 request.expected_cache_manifest,
@@ -502,6 +506,7 @@ pub(crate) fn prepare_addressed_native_application<'a>(
                     request.log_prefix,
                 )?
             {
+                let timing = timing_enabled(request.environment);
                 let application = prepare_application(
                     program,
                     request,
@@ -510,7 +515,7 @@ pub(crate) fn prepare_addressed_native_application<'a>(
                     object_cache,
                     resident,
                 )?;
-                if timing_enabled() {
+                if timing {
                     eprintln!(
                         "MOLT_BACKEND_TIMING: addressed stdlib admission retained elapsed_us={}",
                         started.elapsed().as_micros()
@@ -523,7 +528,7 @@ pub(crate) fn prepare_addressed_native_application<'a>(
         Some(_) => "source_dependencies_changed",
     };
     *retained = None;
-    if timing_enabled() {
+    if timing_enabled(request.environment) {
         eprintln!(
             "MOLT_BACKEND_TIMING: addressed stdlib admission materialize reason={disposition}"
         );
@@ -536,7 +541,7 @@ pub(crate) fn prepare_addressed_native_application<'a>(
     let app_keys = source_keys(
         &program,
         &selection.application,
-        molt_backend::passes::max_function_ops(),
+        molt_backend::passes::max_function_ops(request.environment),
         &request,
     );
     let mut inputs = Some(selection.inputs);
@@ -561,8 +566,8 @@ pub(crate) fn prepare_addressed_native_application<'a>(
     Ok(result)
 }
 
-fn timing_enabled() -> bool {
-    backend_env::var(BackendEnv::MOLT_BACKEND_TIMING).as_deref() == Ok("1")
+fn timing_enabled(environment: &BackendEnvironment) -> bool {
+    environment.enabled(BackendEnv::MOLT_BACKEND_TIMING)
 }
 
 fn materialize_and_prepare<'a>(
@@ -571,7 +576,7 @@ fn materialize_and_prepare<'a>(
     observe: Option<StdlibPartitionObserver<'_>>,
 ) -> io::Result<(SimpleIR, NativeApplicationArtifactOptions<'a>)> {
     let started = Instant::now();
-    let timing = timing_enabled();
+    let timing = timing_enabled(request.environment);
     let mut resident_decodes = [0; 2];
     let owners = timing.then(|| {
         bind_stdlib_functions(
@@ -588,7 +593,7 @@ fn materialize_and_prepare<'a>(
             request
                 .resources
                 .thread_pools
-                .map(bodies, ResolvedBody::materialize)
+                .map(request.environment, bodies, ResolvedBody::materialize)
                 .into_iter()
                 .enumerate()
                 .map(|(index, body)| {
@@ -632,9 +637,9 @@ fn prepare_application<'a>(
         retained: Option<(ResolvedBody, Arc<RetainedApplicationSource>)>,
     }
 
-    let callable_manifest = selection.callable_manifest(&program)?;
+    let callable_manifest = selection.callable_manifest(request.environment, &program)?;
     let archive = Path::new(request.stdlib_archive_path.expect("admitted archive"));
-    let limit = molt_backend::passes::max_function_ops();
+    let limit = molt_backend::passes::max_function_ops(request.environment);
     let original_len = program.declarations().len();
     let mut occupied = selection.occupied;
     let mut keys = source_keys(&program, &selection.application, limit, &request);
@@ -671,10 +676,14 @@ fn prepare_application<'a>(
         }
     }
     let opened = misses.len();
-    let app_bodies = request.resources.thread_pools.map(misses, |(id, body)| {
-        body.materialize()
-            .map(|(function, origin)| (id, function, origin))
-    });
+    let app_bodies =
+        request
+            .resources
+            .thread_pools
+            .map(request.environment, misses, |(id, body)| {
+                body.materialize()
+                    .map(|(function, origin)| (id, function, origin))
+            });
     for body in app_bodies {
         let (id, body, origin) = body.map_err(io::Error::other)?;
         resident_decodes += usize::from(origin == BodyOrigin::ResidentWire);
@@ -757,10 +766,12 @@ fn prepare_application<'a>(
         .filter(|row| !retained_rows.contains_key(&row.name))
         .collect();
     let (link, carriers_reused) = NativeBackendModuleContext::prepare_linkage_sources(
+        request.environment,
         &request.resources.thread_pools,
         &fresh_definitions,
         &table,
-        CompilationCache::open_backend_namespace().as_mut(),
+        CompilationCache::open_backend_namespace(request.environment, &request.resources.product)
+            .as_mut(),
     );
     for (facts, source) in body_facts
         .iter_mut()
@@ -820,7 +831,7 @@ fn prepare_application<'a>(
         functions.len() - definitions.len(),
         archive.display()
     );
-    if timing_enabled() {
+    if timing_enabled(request.environment) {
         let (unopened_library, unopened_ops) = selection
             .library
             .iter()
@@ -841,6 +852,7 @@ fn prepare_application<'a>(
         profile: program.profile,
     };
     let mut options = NativeApplicationArtifactOptions {
+        environment: request.environment,
         resources: request.resources,
         terminal_batch_cache: None,
         object_cache: Some(object_cache),

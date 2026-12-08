@@ -242,7 +242,7 @@ fn the_exit_test_carries_the_poll() {
         latch,
         exit,
     } = counted_loop(Variant::Canonical);
-    let stats = run(&mut func, &mut AnalysisManager::new());
+    let stats = run(&Default::default(), &mut func, &mut AnalysisManager::new());
     assert_eq!(stats.attrs_changed, 1, "one loop rewritten");
     crate::tir::verify::verify_function(&func).expect("rewritten loop verifies");
 
@@ -259,7 +259,12 @@ fn the_exit_test_carries_the_poll() {
     // The split `while` shape is rewritten the same way.
     let mut split = counted_loop(Variant::SplitTest);
     assert_eq!(
-        run(&mut split.func, &mut AnalysisManager::new()).attrs_changed,
+        run(
+            &Default::default(),
+            &mut split.func,
+            &mut AnalysisManager::new()
+        )
+        .attrs_changed,
         1
     );
     crate::tir::verify::verify_function(&split.func).expect("rewritten while loop verifies");
@@ -295,7 +300,10 @@ fn the_limit_is_a_raw_int_through_its_own_back_edge() {
     let Fixture {
         mut func, header, ..
     } = counted_loop(Variant::Canonical);
-    assert_eq!(run(&mut func, &mut AnalysisManager::new()).attrs_changed, 1);
+    assert_eq!(
+        run(&Default::default(), &mut func, &mut AnalysisManager::new()).attrs_changed,
+        1
+    );
     let limit = func.block(header).args.last().unwrap().id;
     let raw = crate::representation_facts::non_heap_values_for(
         &func,
@@ -308,7 +316,7 @@ fn the_limit_is_a_raw_int_through_its_own_back_edge() {
 }
 
 fn verdicts(func: &TirFunction) -> Vec<Result<(), Refusal>> {
-    plans(func, &mut AnalysisManager::new())
+    plans(&Default::default(), func, &mut AnalysisManager::new())
         .into_iter()
         .map(|(_, plan)| plan.map(|_| ()))
         .collect()
@@ -335,7 +343,7 @@ fn loops_outside_the_contract_keep_their_poll() {
         } = counted_loop(variant);
         assert_eq!(verdicts(&func), [Err(refusal)]);
         let before = polls(&func);
-        let stats = run(&mut func, &mut AnalysisManager::new());
+        let stats = run(&Default::default(), &mut func, &mut AnalysisManager::new());
         assert_eq!(stats.total_changes(), 0);
         assert_eq!(polls(&func), before);
         assert!(before.contains(&latch));

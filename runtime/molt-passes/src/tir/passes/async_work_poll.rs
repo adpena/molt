@@ -5,7 +5,7 @@
 //! existing authority at every generated call-return site and every canonical
 //! loop backedge. `check_exception_elim` must preserve marked observations.
 
-use molt_ir::backend_environment::{self as backend_env, BackendEnv};
+use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
 use molt_ir::deterministic_hash::HashMap;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -188,10 +188,12 @@ pub(crate) fn latch_check_site(
     }
 }
 
-fn dump_lexical_custody_failure(func: &TirFunction, position: ExceptionOpPosition) {
-    if backend_env::var_os(BackendEnv::MOLT_DUMP_IR).is_none()
-        && backend_env::var_os(BackendEnv::TIR_DUMP).is_none()
-    {
+fn dump_lexical_custody_failure(
+    environment: &BackendEnvironment,
+    func: &TirFunction,
+    position: ExceptionOpPosition,
+) {
+    if !environment.is_set(BackendEnv::MOLT_DUMP_IR) && !environment.is_set(BackendEnv::TIR_DUMP) {
         return;
     }
     eprintln!(
@@ -263,6 +265,7 @@ fn dump_lexical_custody_failure(func: &TirFunction, position: ExceptionOpPositio
 /// Resolve a reachable insertion boundary. The outer `Option` is reachability;
 /// the inner `Option` is depth zero versus a labeled lexical handler.
 pub(crate) fn reachable_lexical_handler(
+    environment: &BackendEnvironment,
     facts: &ExceptionRegionFacts,
     func: &TirFunction,
     position: ExceptionOpPosition,
@@ -273,7 +276,7 @@ pub(crate) fn reachable_lexical_handler(
         Ok(ExceptionBoundaryHandler::Labeled(label)) => Some(Some(label)),
         Ok(ExceptionBoundaryHandler::Anonymous { destination, .. }) => Some(Some(destination)),
         Err(error) => {
-            dump_lexical_custody_failure(func, position);
+            dump_lexical_custody_failure(environment, func, position);
             panic!(
                 "async-work poll boundary in function {:?} has invalid lexical custody: {error:?}",
                 func.name,
@@ -453,7 +456,10 @@ pub(crate) fn retire_inlined_call_polls(
 /// the taken edge of an `AsyncWorkPending` test) or inside a spliced frame's
 /// bracket are never candidates. If the retirement would
 /// leave any boundary uncovered, nothing is retired.
-pub(crate) fn retire_spliced_polls(func: &mut TirFunction) -> usize {
+pub(crate) fn retire_spliced_polls(
+    environment: &BackendEnvironment,
+    func: &mut TirFunction,
+) -> usize {
     let serviced: BTreeSet<BlockId> = func
         .blocks()
         .filter_map(|block| match &block.terminator {
@@ -495,17 +501,17 @@ pub(crate) fn retire_spliced_polls(func: &mut TirFunction) -> usize {
     if polls.is_empty() {
         return 0;
     }
-    if check_coverage(func).is_err() {
+    if check_coverage(environment, func).is_err() {
         return 0;
     }
     let before = func.clone();
     let retired = retire_inlined_call_polls(func, &polls);
     let coverage = if retired > 0 {
-        check_coverage(func)
+        check_coverage(environment, func)
     } else {
         Ok(())
     };
-    if crate::tir::pass_manager::trace_func_enabled(&func.name) {
+    if crate::tir::pass_manager::trace_func_enabled(environment, &func.name) {
         eprintln!(
             "[async-work-poll] {}: {} unconditional poll(s), {retired} retired, coverage {coverage:?}",
             func.name,
@@ -540,20 +546,25 @@ fn in_frame_bracket(ops: &[TirOp], index: usize) -> bool {
             .is_some_and(|op| op.runtime == Some(RuntimeFn::SplicedFramePop))
 }
 
-fn placement_plan(func: &TirFunction, am: &mut AnalysisManager) -> PollPlacementPlan {
+fn placement_plan(
+    environment: &BackendEnvironment,
+    func: &TirFunction,
+    am: &mut AnalysisManager,
+) -> PollPlacementPlan {
     let region_facts = am.get::<ExceptionRegions>(func).clone();
     let predecessors = crate::tir::dominators::build_pred_map(func);
     let raise = RaiseFacts::of(func);
     let latches = polled_latches(func, &predecessors);
 
-    let call_sites = call_poll_boundaries(func, &region_facts);
+    let call_sites = call_poll_boundaries(environment, func, &region_facts);
     let mut latch_sites_by_block: BTreeMap<_, (BTreeSet<_>, Option<i64>)> = BTreeMap::new();
     for (latch, header) in latches {
         let position = ExceptionOpPosition {
             block: latch,
             op_index: func.block(latch).ops.len(),
         };
-        let Some(target) = reachable_lexical_handler(&region_facts, func, position) else {
+        let Some(target) = reachable_lexical_handler(environment, &region_facts, func, position)
+        else {
             continue;
         };
         let entry = latch_sites_by_block
@@ -580,6 +591,7 @@ fn placement_plan(func: &TirFunction, am: &mut AnalysisManager) -> PollPlacement
 
 /// One lexical authority for authored call-return checks and the verifier.
 fn call_poll_boundaries(
+    environment: &BackendEnvironment,
     func: &TirFunction,
     region_facts: &ExceptionRegionFacts,
 ) -> Vec<(BlockId, usize, Option<i64>)> {
@@ -593,7 +605,9 @@ fn call_poll_boundaries(
                         block: block_id,
                         op_index: index + 1,
                     };
-                    if let Some(target) = reachable_lexical_handler(region_facts, func, position) {
+                    if let Some(target) =
+                        reachable_lexical_handler(environment, region_facts, func, position)
+                    {
                         call_sites.push((block_id, index, target));
                     }
                 }
@@ -636,10 +650,13 @@ pub(crate) enum UncoveredPoll {
 /// (HF-1045). The cycle half reads the CFG only, never placement's latches, so
 /// it checks placement independently. A rejected rewrite retains the exact
 /// producer or edge whose async-work proof is missing.
-pub(crate) fn check_coverage(func: &TirFunction) -> Result<(), UncoveredPoll> {
+pub(crate) fn check_coverage(
+    environment: &BackendEnvironment,
+    func: &TirFunction,
+) -> Result<(), UncoveredPoll> {
     if func.execution_kind.polls_call_returns() {
         let mut analyses = AnalysisManager::new();
-        let sites = call_poll_boundaries(func, analyses.get::<ExceptionRegions>(func));
+        let sites = call_poll_boundaries(environment, func, analyses.get::<ExceptionRegions>(func));
         if !sites.is_empty() {
             let predecessors = crate::tir::dominators::build_pred_map(func);
             let raise = RaiseFacts::of(func);
@@ -721,9 +738,12 @@ fn services_pending_before_join(
 /// A fused generator must also preserve the authored resume observations.
 /// Other polls in its loop may precede the resume, so cycle coverage alone
 /// cannot prove that the splice preserved the observable generator boundary.
-pub(super) fn check_fused_coverage(func: &TirFunction) -> Result<(), UncoveredPoll> {
-    check_coverage(func)?;
-    let plan = placement_plan(func, &mut AnalysisManager::new());
+pub(super) fn check_fused_coverage(
+    environment: &BackendEnvironment,
+    func: &TirFunction,
+) -> Result<(), UncoveredPoll> {
+    check_coverage(environment, func)?;
+    let plan = placement_plan(environment, func, &mut AnalysisManager::new());
     for (latch, headers, _) in &plan.latch_sites {
         if latch_check_site(func, *latch, &plan.predecessors, &plan.raise)
             .is_some_and(|(block, index)| func.block(block).ops[index].is_async_work_poll())
@@ -851,6 +871,7 @@ fn preserve_resumed_latch_checks(
 /// positions in this exact `ir` stream. Durable transported source provenance
 /// is restored by the owning lowerer after materialization.
 pub(crate) fn materialize_before_ssa(
+    environment: &BackendEnvironment,
     ir: &mut FunctionIR,
     preview: &mut TirFunction,
     stateful: bool,
@@ -862,7 +883,7 @@ pub(crate) fn materialize_before_ssa(
     }
 
     let mut am = AnalysisManager::new();
-    let plan = placement_plan(preview, &mut am);
+    let plan = placement_plan(environment, preview, &mut am);
     let simple_cfg = CFG::build(&ir.ops);
     let mut insertions: BTreeMap<usize, Target> = BTreeMap::new();
     let mut markers_changed = 0;
@@ -982,13 +1003,17 @@ pub(crate) fn materialize_before_ssa(
     }
 }
 
-pub fn run(func: &mut TirFunction, am: &mut AnalysisManager) -> PassStats {
+pub fn run(
+    environment: &BackendEnvironment,
+    func: &mut TirFunction,
+    am: &mut AnalysisManager,
+) -> PassStats {
     let mut stats = PassStats {
         name: "async_work_poll",
         ..Default::default()
     };
 
-    let plan = placement_plan(func, am);
+    let plan = placement_plan(environment, func, am);
     for (block_id, index, _) in plan.call_sites {
         let observation =
             post_operation_observation(func, block_id, index, &plan.predecessors, &plan.raise);
@@ -1090,7 +1115,7 @@ mod tests {
 
     fn run_verified(func: &mut TirFunction) -> PassStats {
         assert_valid(func);
-        let stats = run(func, &mut AnalysisManager::new());
+        let stats = run(&Default::default(), func, &mut AnalysisManager::new());
         assert_valid(func);
         stats
     }
@@ -1232,9 +1257,10 @@ mod tests {
     fn deferred_finally_poll_preserves_one_observer_and_four_value_handler_payload() {
         let mut ir = deferred_finally_payload_ir();
 
-        let mut preview = crate::tir::lower_from_simple::lower_to_tir(&ir);
+        let mut preview = crate::tir::lower_from_simple::lower_to_tir(&Default::default(), &ir);
         assert_valid(&preview);
-        let materialized = materialize_before_ssa(&mut ir, &mut preview, false);
+        let materialized =
+            materialize_before_ssa(&Default::default(), &mut ir, &mut preview, false);
         assert_valid(&preview);
         assert_eq!(materialized.markers_changed, 1);
         assert_eq!(
@@ -1290,7 +1316,8 @@ mod tests {
             "poll materialization preserves the actual parameter identities and order"
         );
 
-        let round_trip = crate::tir::lower_to_simple::lower_to_simple_ir(&preview);
+        let round_trip =
+            crate::tir::lower_to_simple::lower_to_simple_ir(&Default::default(), &preview);
         let observer = round_trip
             .iter()
             .find(|op| op.kind == FINALLY_PENDING_OBSERVER)
@@ -1310,6 +1337,7 @@ mod tests {
         assert_ne!(ir.ops[0].kind, FINALLY_PENDING_OBSERVER);
 
         let tir = crate::tir::lower_from_simple::lower_to_tir_for_target(
+            &Default::default(),
             &ir,
             &crate::tir::target_info::TargetInfo::native_release_fast(),
         );
@@ -1322,7 +1350,7 @@ mod tests {
         assert!(observer.is_async_work_poll());
         assert_eq!(observer.source_op_index(), Some(0));
 
-        let round_trip = crate::tir::lower_to_simple::lower_to_simple_ir(&tir);
+        let round_trip = crate::tir::lower_to_simple::lower_to_simple_ir(&Default::default(), &tir);
         let observer = round_trip
             .iter()
             .find(|op| op.kind == FINALLY_PENDING_OBSERVER)
@@ -1391,11 +1419,12 @@ mod tests {
         };
 
         let tir = crate::tir::lower_from_simple::lower_to_tir_for_target(
+            &Default::default(),
             &ir,
             &crate::tir::target_info::TargetInfo::native_release_fast(),
         );
         assert_valid(&tir);
-        let round_trip = crate::tir::lower_to_simple::lower_to_simple_ir(&tir);
+        let round_trip = crate::tir::lower_to_simple::lower_to_simple_ir(&Default::default(), &tir);
         let call_index = round_trip
             .iter()
             .position(|op| op.kind == molt_ir::OpKind::Call)
@@ -1465,9 +1494,10 @@ mod tests {
             ..Default::default()
         };
 
-        let mut preview = crate::tir::lower_from_simple::lower_to_tir(&ir);
+        let mut preview = crate::tir::lower_from_simple::lower_to_tir(&Default::default(), &ir);
         assert_valid(&preview);
-        let materialized = materialize_before_ssa(&mut ir, &mut preview, false);
+        let materialized =
+            materialize_before_ssa(&Default::default(), &mut ir, &mut preview, false);
         assert_valid(&preview);
         assert_eq!(materialized.markers_changed, 0);
         assert_eq!(materialized.transfers_inserted, 1);
@@ -1480,7 +1510,7 @@ mod tests {
         assert_eq!(inserted.kind, molt_ir::OpKind::AsyncWorkPoll);
         assert_eq!(inserted.value, Some(40));
 
-        let mut lowered = crate::tir::lower_from_simple::lower_to_tir(&ir);
+        let mut lowered = crate::tir::lower_from_simple::lower_to_tir(&Default::default(), &ir);
         let poll = lowered
             .blocks()
             .flat_map(|block| block.ops.iter())
@@ -1543,6 +1573,7 @@ mod tests {
         }))
         .unwrap();
         let tir = crate::tir::lower_from_simple::lower_to_tir_for_target(
+            &Default::default(),
             &ir,
             &crate::tir::target_info::TargetInfo::native_release_fast(),
         );
@@ -1657,10 +1688,14 @@ mod tests {
             crate::tir::target_info::TargetInfo::native_release_fast(),
             crate::tir::target_info::TargetInfo::llvm_release_fast(),
         ] {
-            let mut func = crate::tir::lower_from_simple::lower_to_tir_for_target(&ir, &target);
+            let mut func = crate::tir::lower_from_simple::lower_to_tir_for_target(
+                &Default::default(),
+                &ir,
+                &target,
+            );
             assert_publication_reaches_matcher(&func);
             let mut am = AnalysisManager::new();
-            let plan = placement_plan(&func, &mut am);
+            let plan = placement_plan(&Default::default(), &func, &mut am);
             assert_eq!(
                 plan.call_sites.len(),
                 1,
@@ -1672,7 +1707,7 @@ mod tests {
             );
             run_verified(&mut func);
             crate::tir::type_refine::refine_types(&mut func);
-            crate::tir::passes::run_pipeline(&mut func, &target);
+            crate::tir::passes::run_pipeline(&Default::default(), &mut func, &target);
             assert_publication_reaches_matcher(&func);
             assert!(
                 func.blocks()
@@ -1739,7 +1774,7 @@ mod tests {
         poll.mark_async_work_poll();
         func.block_mut(first).ops.clear();
         func.block_mut(second).ops = vec![poll];
-        assert_eq!(check_coverage(&func), Ok(()));
+        assert_eq!(check_coverage(&Default::default(), &func), Ok(()));
 
         let mut registration = TirOp::new(OpCode::TryStart, vec![], vec![]);
         registration
@@ -1760,7 +1795,7 @@ mod tests {
         func.block_mut(second).ops.remove(0);
         func.block_mut(second).ops[0].clear_async_work_poll();
         assert!(matches!(
-            check_coverage(&func),
+            check_coverage(&Default::default(), &func),
             Err(UncoveredPoll::Cycle { .. })
         ));
     }
@@ -1819,9 +1854,14 @@ mod tests {
                     ],
                     ..FunctionIR::default()
                 };
-                let tir = crate::tir::lower_from_simple::lower_to_tir_for_target(&ir, &target);
+                let tir = crate::tir::lower_from_simple::lower_to_tir_for_target(
+                    &Default::default(),
+                    &ir,
+                    &target,
+                );
                 assert_valid(&tir);
-                let lowered = crate::tir::lower_to_simple::lower_to_simple_ir(&tir);
+                let lowered =
+                    crate::tir::lower_to_simple::lower_to_simple_ir(&Default::default(), &tir);
                 let polls = lowered
                     .iter()
                     .filter(|op| op.kind == molt_ir::OpKind::AsyncWorkPoll || op.async_work_poll)
@@ -1831,7 +1871,7 @@ mod tests {
                     usize::from(execution_kind.polls_call_returns()),
                     "{execution_kind:?}"
                 );
-                assert_eq!(check_coverage(&tir), Ok(()));
+                assert_eq!(check_coverage(&Default::default(), &tir), Ok(()));
             }
         }
     }
@@ -1875,7 +1915,7 @@ mod tests {
                 assert!(check.is_async_work_poll());
             }
         }
-        let simple = crate::tir::lower_to_simple::lower_to_simple_ir(&func);
+        let simple = crate::tir::lower_to_simple::lower_to_simple_ir(&Default::default(), &func);
         assert_eq!(
             simple
                 .iter()
@@ -1929,7 +1969,7 @@ mod tests {
         let poll = &func.block(entry).ops[2];
         assert!(poll.is_async_work_poll());
         assert_eq!(poll.operands, [ValueId(0)]);
-        let simple = crate::tir::lower_to_simple::lower_to_simple_ir(&func);
+        let simple = crate::tir::lower_to_simple::lower_to_simple_ir(&Default::default(), &func);
         let poll_index = simple
             .iter()
             .position(|op| op.kind == molt_ir::OpKind::AsyncWorkPoll && op.value == Some(70))
@@ -2093,7 +2133,7 @@ mod tests {
             },
         });
 
-        run(&mut func, &mut AnalysisManager::new());
+        run(&Default::default(), &mut func, &mut AnalysisManager::new());
     }
 
     #[test]
@@ -2242,7 +2282,7 @@ mod tests {
             .find(|op| op.is_async_work_poll())
             .expect("anonymous-region call poll");
         assert_eq!(check_label(poll), Some(73));
-        let simple = crate::tir::lower_to_simple::lower_to_simple_ir(&func);
+        let simple = crate::tir::lower_to_simple::lower_to_simple_ir(&Default::default(), &func);
         assert!(crate::tir::lower_to_simple::validate_labels(&simple));
         assert!(
             simple
@@ -2349,10 +2389,10 @@ mod tests {
     #[test]
     fn placement_polls_the_back_edge_of_a_two_entry_loop() {
         let (mut func, _, _) = two_entry_loop("two_entry_placed");
-        assert!(check_coverage(&func).is_err());
+        assert!(check_coverage(&Default::default(), &func).is_err());
         let stats = run_verified(&mut func);
         assert_eq!(stats.attrs_changed, 1);
-        assert_eq!(check_coverage(&func), Ok(()));
+        assert_eq!(check_coverage(&Default::default(), &func), Ok(()));
     }
 
     #[test]
@@ -2412,8 +2452,12 @@ mod tests {
                 terminator: Terminator::Return { values: vec![] },
             });
             let mut am = AnalysisManager::new();
-            assert!(placement_plan(&func, &mut am).latch_sites.is_empty());
-            run(&mut func, &mut am);
+            assert!(
+                placement_plan(&Default::default(), &func, &mut am)
+                    .latch_sites
+                    .is_empty()
+            );
+            run(&Default::default(), &mut func, &mut am);
             assert!(
                 func.blocks()
                     .flat_map(|block| &block.ops)
@@ -2421,7 +2465,7 @@ mod tests {
                 "empty_back_block={empty_back_block}"
             );
             assert_eq!(
-                check_coverage(&func),
+                check_coverage(&Default::default(), &func),
                 Ok(()),
                 "empty_back_block={empty_back_block}"
             );
@@ -2639,7 +2683,7 @@ mod tests {
             values: vec![value],
         };
         run_verified(&mut func);
-        let simple = crate::tir::lower_to_simple::lower_to_simple_ir(&func);
+        let simple = crate::tir::lower_to_simple::lower_to_simple_ir(&Default::default(), &func);
         assert!(
             simple
                 .iter()

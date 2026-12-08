@@ -7,7 +7,7 @@
 //! optimized [`TirFunction`] afterward, but it must not open `CompilationCache`
 //! directly for this pipeline.
 
-use molt_ir::backend_environment::{self as backend_env, BackendEnv};
+use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
 use molt_ir::deterministic_hash::HashSet;
 use rayon::prelude::*;
 use std::borrow::{Borrow, Cow};
@@ -69,6 +69,7 @@ pub struct CachedTirCustody {
     // All bodies in this result were optimized under these conditions.
     // Partitioning and module passes use the same authority.
     target_info: TargetInfo,
+    pub environment: Arc<BackendEnvironment>,
     target_contract: String,
     optimized_tir_by_name: BTreeMap<String, TirFunction>,
     archive_local_inputs: Option<BTreeMap<String, LocalTirAnswer>>,
@@ -87,10 +88,11 @@ impl std::fmt::Debug for CachedTirCustody {
 }
 
 impl CachedTirCustody {
-    fn new(target_info: TargetInfo) -> Self {
+    fn new(target_info: TargetInfo, environment: Arc<BackendEnvironment>) -> Self {
         let target_contract = tir_pipeline_target_fingerprint(&target_info);
         Self {
             target_info,
+            environment,
             target_contract,
             optimized_tir_by_name: BTreeMap::new(),
             archive_local_inputs: None,
@@ -163,7 +165,9 @@ pub enum TirCacheLocation {
 }
 
 pub struct TirPipelineRunOptions<'a> {
+    pub environment: Arc<BackendEnvironment>,
     pub thread_pools: Arc<CompileThreadPools>,
+    pub product: Arc<molt_ir::backend_product::BackendProductContext>,
     /// Known contracts in the input document's row order. A prepared key
     /// recomputes the contract if its preparation rewrites the input.
     pub source_contracts: Option<&'a [Option<ResolvedFunctionIrContract>]>,
@@ -207,6 +211,7 @@ struct PreparedTirFunction<'a> {
 
 impl<'a> PreparedTirFunction<'a> {
     fn new<F>(
+        environment: &BackendEnvironment,
         source: &'a FunctionIR,
         table: &molt_ir::FunctionTable,
         cache_prefix: &CompilationCacheKey,
@@ -219,7 +224,7 @@ impl<'a> PreparedTirFunction<'a> {
         // Most preparations only inspect the source. Retain its admitted body
         // on cache hits (and misses), copying only if preparation writes it.
         let mut function = Cow::Borrowed(source);
-        trace_tir_function_stage(&function.name, "start", function.ops.len());
+        trace_tir_function_stage(environment, &function.name, "start", function.ops.len());
         preprocess_before_lowering(&mut function);
         let content_hash = if let (Cow::Borrowed(borrowed), Some(contract)) =
             (&function, source_contract)
@@ -529,40 +534,47 @@ impl CompileThreadPools {
         }
     }
 
-    pub fn request_pool(&self) -> Arc<rayon::ThreadPool> {
-        self.pool(tir_optimization_cpu_thread_limit())
+    pub fn request_pool(&self, environment: &BackendEnvironment) -> Arc<rayon::ThreadPool> {
+        self.pool(tir_optimization_cpu_thread_limit(environment))
     }
 
     /// Map independently on the owner's compiler pool, keeping input order.
     /// A blocking item holds one slot of the current request's CPU limit.
-    pub fn map<I, O>(&self, items: I, work: impl Fn(I::Item) -> O + Sync + Send) -> Vec<O>
+    pub fn map<I, O>(
+        &self,
+        environment: &BackendEnvironment,
+        items: I,
+        work: impl Fn(I::Item) -> O + Sync + Send,
+    ) -> Vec<O>
     where
         I: rayon::iter::IntoParallelIterator + Send,
         I::Iter: rayon::iter::IndexedParallelIterator,
         O: Send,
     {
-        let request = molt_ir::backend_environment::carry();
-        self.request_pool().install(|| {
-            items
-                .into_par_iter()
-                .map(|item| request.enter(|| work(item)))
-                .collect()
-        })
+        self.request_pool(environment)
+            .install(|| items.into_par_iter().map(work).collect())
     }
 }
 
-fn parse_positive_usize_env(key: molt_ir::backend_environment::BackendEnv) -> Option<usize> {
-    molt_ir::backend_environment::var(key)
+fn parse_positive_usize_env(
+    environment: &BackendEnvironment,
+    key: molt_ir::backend_environment::BackendEnv,
+) -> Option<usize> {
+    environment
+        .var(key)
         .ok()
         .and_then(|raw| raw.trim().parse::<usize>().ok())
         .filter(|value| *value > 0)
 }
 
-pub fn tir_optimization_cpu_thread_limit() -> usize {
-    parse_positive_usize_env(molt_ir::backend_environment::BackendEnv::RAYON_NUM_THREADS)
-        .or_else(|| std::thread::available_parallelism().ok().map(usize::from))
-        .unwrap_or(1)
-        .max(1)
+pub fn tir_optimization_cpu_thread_limit(environment: &BackendEnvironment) -> usize {
+    parse_positive_usize_env(
+        environment,
+        molt_ir::backend_environment::BackendEnv::RAYON_NUM_THREADS,
+    )
+    .or_else(|| std::thread::available_parallelism().ok().map(usize::from))
+    .unwrap_or(1)
+    .max(1)
 }
 
 pub fn tir_optimization_resource_plan_from_limits(
@@ -594,35 +606,51 @@ pub fn tir_optimization_resource_plan_from_limits(
     }
 }
 
-pub fn tir_optimization_resource_plan() -> TirOptimizationResourcePlan {
+pub fn tir_optimization_resource_plan(
+    environment: &BackendEnvironment,
+) -> TirOptimizationResourcePlan {
     tir_optimization_resource_plan_from_limits(
-        tir_optimization_cpu_thread_limit(),
-        molt_passes::memory_budget::backend_memory_limit_bytes(),
+        tir_optimization_cpu_thread_limit(environment),
+        molt_passes::memory_budget::backend_memory_limit_bytes(environment),
     )
 }
 
-pub fn trace_tir_function_enabled(name: &str) -> bool {
-    backend_env::var(BackendEnv::MOLT_TIR_TRACE_FUNC)
+pub fn trace_tir_function_enabled(environment: &BackendEnvironment, name: &str) -> bool {
+    environment
+        .var(BackendEnv::MOLT_TIR_TRACE_FUNC)
         .ok()
         .is_some_and(|filter| filter == "1" || name.contains(&filter))
 }
 
-pub fn trace_tir_function_stage(name: &str, stage: &str, simple_ops: usize) {
-    if trace_tir_function_enabled(name) {
+pub fn trace_tir_function_stage(
+    environment: &BackendEnvironment,
+    name: &str,
+    stage: &str,
+    simple_ops: usize,
+) {
+    if trace_tir_function_enabled(environment, name) {
         eprintln!("[TIR-TRACE] {name} {stage}: simple_ops={simple_ops}");
     }
 }
 
 /// Native local preparation has no program reads. In particular, it cannot
 /// observe whether a referenced provider is a body or an external declaration.
-pub fn preprocess_native_tir_input(function: &mut Cow<'_, FunctionIR>) {
+pub fn preprocess_native_tir_input(
+    environment: &BackendEnvironment,
+    function: &mut Cow<'_, FunctionIR>,
+) {
     if function
         .ops
         .iter()
         .any(|op| op.kind == molt_ir::OpKind::Phi)
     {
         crate::ir_rewrites::rewrite_phi_to_store_load(&mut function.to_mut().ops);
-        trace_tir_function_stage(&function.name, "after_phi_rewrite", function.ops.len());
+        trace_tir_function_stage(
+            environment,
+            &function.name,
+            "after_phi_rewrite",
+            function.ops.len(),
+        );
     }
 }
 
@@ -658,10 +686,11 @@ pub fn run_cached_addressed_native_archive_tir_pipeline(
     options: TirPipelineRunOptions<'_>,
     bodies: &BTreeMap<String, Arc<molt_ir::addressed_program::ResolvedBody>>,
 ) -> TirPipelineRun {
+    let environment = Arc::clone(&options.environment);
     run_cached_tir_pipeline_with_preparation(
         functions,
         options,
-        preprocess_native_tir_input,
+        |function| preprocess_native_tir_input(&environment, function),
         PreparationKey::NativeAuthored,
         bodies,
     )
@@ -683,17 +712,24 @@ fn run_cached_tir_pipeline_with_preparation<F>(
 where
     F: Fn(&mut Cow<'_, FunctionIR>) + Sync,
 {
+    let environment = options.environment.as_ref();
     // Reusing optimized TIR would suppress pass dumps, audits and instruments.
-    let cache_reuse_allowed = !options.tir_dump
-        && !options.tir_stats
-        && !molt_ir::backend_environment::compilation_diagnostics_requested();
-    let mut cached_tir_custody = CachedTirCustody::new(options.target_info);
+    let cache_reuse_allowed =
+        !options.tir_dump && !options.tir_stats && !environment.compilation_diagnostics_requested();
+    let mut cached_tir_custody =
+        CachedTirCustody::new(options.target_info, Arc::clone(&options.environment));
     let mut tir_cache = match &options.cache {
-        TirCacheLocation::ProcessRoot => CompilationCache::open_backend_namespace(),
-        TirCacheLocation::Root(root) => {
-            Some(CompilationCache::open_backend_namespace_under(root.clone()))
+        TirCacheLocation::ProcessRoot => {
+            CompilationCache::open_backend_namespace(environment, &options.product)
         }
-        TirCacheLocation::Directory(directory) => Some(CompilationCache::open(directory.clone())),
+        TirCacheLocation::Root(root) => Some(CompilationCache::open_backend_namespace_under(
+            environment,
+            &options.product,
+            root.clone(),
+        )),
+        TirCacheLocation::Directory(directory) => {
+            Some(CompilationCache::open(environment, directory.clone()))
+        }
     };
     let retain_local_inputs =
         options.retain_archive_local_inputs && cache_reuse_allowed && tir_cache.is_some();
@@ -757,8 +793,8 @@ where
         };
         let ordinary_batch_count = ordinary_batches.len();
         let tir_start = std::time::Instant::now();
-        let report_admission = batch_native_admission
-            && backend_env::var(BackendEnv::MOLT_BACKEND_TIMING).as_deref() == Ok("1");
+        let report_admission =
+            batch_native_admission && environment.enabled(BackendEnv::MOLT_BACKEND_TIMING);
         let mut admission_time = std::time::Duration::ZERO;
         let mut optimization_time = std::time::Duration::ZERO;
         let mut largest_read_rows = 0usize;
@@ -782,9 +818,6 @@ where
             } else {
                 &preprocess_before_lowering
             };
-        // Pool workers serve concurrent compiles, so each work item runs
-        // under its own compile's backend request scope.
-        let request = backend_env::carry();
         let tir_pool = options.thread_pools.pool(plan.threads);
         for (batch_index, batch_items) in
             ordinary_batches.into_iter().chain(work_batches).enumerate()
@@ -794,6 +827,7 @@ where
                 index: work_item.index,
                 authored_ops: work_item.op_count,
                 prepared_function: PreparedTirFunction::new(
+                    environment,
                     &functions[work_item.index],
                     &table,
                     &cache_prefix,
@@ -805,12 +839,9 @@ where
             };
             let inputs: Vec<_> = tir_pool.install(|| {
                 if batch_native_admission && plan.threads == 1 {
-                    return request.enter(|| batch_items.iter().map(prepare).collect());
+                    return batch_items.iter().map(prepare).collect();
                 }
-                batch_items
-                    .par_iter()
-                    .map(|item| request.enter(|| prepare(item)))
-                    .collect()
+                batch_items.par_iter().map(prepare).collect()
             });
             let ordinary_prepared = (!batch_native_admission).then(|| {
                 let ops = inputs
@@ -864,12 +895,9 @@ where
                             }
                             tir_pool.install(|| {
                                 if batch_native_admission && plan.threads == 1 {
-                                    return request.enter(|| indices.map(read).collect());
+                                    return indices.map(read).collect();
                                 }
-                                indices
-                                    .into_par_iter()
-                                    .map(|index| request.enter(|| read(index)))
-                                    .collect()
+                                indices.into_par_iter().map(read).collect()
                             })
                         },
                     )
@@ -970,32 +998,32 @@ where
                     misses
                         .into_par_iter()
                         .map(|mut input| {
-                            request.enter(|| {
-                                let prepared = &mut input.prepared_function.function;
-                                let addressed = addressed_bodies.get(&prepared.name);
-                                if let Some(body) = addressed {
-                                    let (source, _) =
-                                        body.as_ref().clone().materialize().expect(
-                                            "resolved addressed source remains materializable",
-                                        );
-                                    *prepared = Cow::Owned(source);
-                                }
-                                if defer_native_preparation || addressed.is_some() {
-                                    preprocess_native_tir_input(
-                                        &mut input.prepared_function.function,
-                                    );
-                                }
-                                let output = optimize_tir_input(
-                                    input,
-                                    &cached_tir_custody.target_info,
-                                    options.tir_dump,
-                                    options.tir_stats,
+                            let prepared = &mut input.prepared_function.function;
+                            let addressed = addressed_bodies.get(&prepared.name);
+                            if let Some(body) = addressed {
+                                let (source, _) = body
+                                    .as_ref()
+                                    .clone()
+                                    .materialize()
+                                    .expect("resolved addressed source remains materializable");
+                                *prepared = Cow::Owned(source);
+                            }
+                            if defer_native_preparation || addressed.is_some() {
+                                preprocess_native_tir_input(
+                                    environment,
+                                    &mut input.prepared_function.function,
                                 );
-                                let summary = retain_local_inputs.then(|| {
-                                    LocalFunctionSummary::of_body(&output.tir_func, &table)
-                                });
-                                (output, summary)
-                            })
+                            }
+                            let output = optimize_tir_input(
+                                environment,
+                                input,
+                                &cached_tir_custody.target_info,
+                                options.tir_dump,
+                                options.tir_stats,
+                            );
+                            let summary = retain_local_inputs
+                                .then(|| LocalFunctionSummary::of_body(&output.tir_func, &table));
+                            (output, summary)
                         })
                         .collect()
                 });
@@ -1107,6 +1135,8 @@ pub fn partition_cached_functions_before_drops(
     cached_tir: &mut CachedTirCustody,
     max_ops: usize,
 ) -> BTreeMap<String, String> {
+    let environment = Arc::clone(&cached_tir.environment);
+    let environment = environment.as_ref();
     // Final-TIR consumers never project ordinary functions. Only the structural
     // splitter still consumes SimpleIR, before terminal drops and late expansions.
     let mut needs_split = false;
@@ -1126,13 +1156,14 @@ pub fn partition_cached_functions_before_drops(
             // as a refused split does, and the build records why.
             if has_final_tir_operations(body) {
                 trace_tir_function_stage(
+                    environment,
                     &function.name,
                     "split_refused_final_tir_operations",
                     body.operation_count(),
                 );
                 continue;
             }
-            let projection = super::lower_to_simple::lower_to_simple_ir(body);
+            let projection = super::lower_to_simple::lower_to_simple_ir(environment, body);
             if projection.len() > max_ops {
                 function.ops = projection;
                 needs_split = true;
@@ -1153,9 +1184,13 @@ pub fn partition_cached_functions_before_drops(
             // Only stubs and chunks acquired new SSA boundaries. Use their
             // new parameter and dominance facts before terminal drop insertion.
             let target_info = &cached_tir.target_info;
-            let mut tir = super::lower_from_simple::lower_to_tir_for_target(function, target_info);
+            let mut tir = super::lower_from_simple::lower_to_tir_for_target(
+                environment,
+                function,
+                target_info,
+            );
             super::type_refine::refine_types(&mut tir);
-            super::passes::run_pipeline(&mut tir, target_info);
+            super::passes::run_pipeline(environment, &mut tir, target_info);
             super::type_refine::refine_types(&mut tir);
             cached_tir.insert(function.name.clone(), tir, None);
         }
@@ -1204,13 +1239,16 @@ pub fn run_owned_module_pipeline_from_cached_tir<F: Borrow<FunctionIR>>(
     cached_tir: &mut CachedTirCustody,
     options: TirOwnedModulePipelineOptions<'_>,
 ) -> TirOwnedModule {
+    let environment = Arc::clone(&cached_tir.environment);
+    let environment = environment.as_ref();
     let mut clones = Vec::new();
     let mut tir_functions = take_ordered_tir_functions_from_cached_tir(
         functions,
         cached_tir,
         options.missing_tir_context,
     );
-    let captured_writes = super::passes::call_binding::bind_captured_calls(&mut tir_functions);
+    let captured_writes =
+        super::passes::call_binding::bind_captured_calls(environment, &mut tir_functions);
     let archive_inputs = cached_tir.archive_local_inputs.take();
     assert!(archive_inputs.is_none() || options.mode == TirOwnedModulePipelineMode::ModulePhase);
     let target_info = &cached_tir.target_info;
@@ -1219,6 +1257,7 @@ pub fn run_owned_module_pipeline_from_cached_tir<F: Borrow<FunctionIR>>(
     let mut finalization_store = cached_tir.finalization_cache.take();
     let mut finalization_cache = finalization_store.as_mut().map(|store| {
         let mut cache = super::drop_phase::FinalizationCache::with_inputs(
+            environment,
             store,
             &cached_tir.target_contract,
             archive_inputs,
@@ -1253,6 +1292,7 @@ pub fn run_owned_module_pipeline_from_cached_tir<F: Borrow<FunctionIR>>(
     match options.mode {
         TirOwnedModulePipelineMode::ModulePhase => {
             let outcome = super::module_phase::run_module_pipeline(
+                environment,
                 &mut module,
                 target_info,
                 options.non_inlinable,
@@ -1267,8 +1307,9 @@ pub fn run_owned_module_pipeline_from_cached_tir<F: Borrow<FunctionIR>>(
         TirOwnedModulePipelineMode::ObjectConstituent => {
             // Publication supplies the signature and the declaration supplies
             // the physical entry. Neither requires the callee's body here.
-            super::module_phase::bind_module_calls(&mut module, options.linkage);
+            super::module_phase::bind_module_calls(environment, &mut module, options.linkage);
             super::drop_phase::finalize_module_drops(
+                environment,
                 &mut module,
                 target_info,
                 options.linkage,
@@ -1297,12 +1338,14 @@ fn take_ordered_tir_functions_from_cached_tir<F: Borrow<FunctionIR>>(
     cached_tir: &mut CachedTirCustody,
     missing_tir_context: &str,
 ) -> Vec<(bool, TirFunction)> {
+    let environment = Arc::clone(&cached_tir.environment);
+    let environment = environment.as_ref();
     functions
         .into_iter()
         .map(|source| {
             let func_ir = source.borrow();
             let tir_func = if func_ir.is_extern {
-                super::lower_from_simple::lower_to_tir(func_ir)
+                super::lower_from_simple::lower_to_tir(environment, func_ir)
             } else {
                 cached_tir.remove_required(&func_ir.name, missing_tir_context)
             };
@@ -1312,6 +1355,7 @@ fn take_ordered_tir_functions_from_cached_tir<F: Borrow<FunctionIR>>(
 }
 
 fn optimize_tir_input(
+    environment: &BackendEnvironment,
     input: TirOptimizationInput,
     target_info: &TargetInfo,
     tir_dump: bool,
@@ -1324,21 +1368,22 @@ fn optimize_tir_input(
     } = input.prepared_function;
 
     let func_name = tmp_func.name.clone();
-    let mut tir_func = super::lower_from_simple::lower_to_tir_for_target(&tmp_func, target_info);
+    let mut tir_func =
+        super::lower_from_simple::lower_to_tir_for_target(environment, &tmp_func, target_info);
     drop(tmp_func);
-    if trace_tir_function_enabled(&func_name) {
+    if trace_tir_function_enabled(environment, &func_name) {
         trace_tir_blocks(&func_name, "after_lower_to_tir", &tir_func);
     }
     super::type_refine::refine_types(&mut tir_func);
-    if trace_tir_function_enabled(&func_name) {
+    if trace_tir_function_enabled(environment, &func_name) {
         trace_tir_blocks(&func_name, "after_refine_1", &tir_func);
     }
-    let stats = super::passes::run_pipeline(&mut tir_func, target_info);
-    if trace_tir_function_enabled(&func_name) {
+    let stats = super::passes::run_pipeline(environment, &mut tir_func, target_info);
+    if trace_tir_function_enabled(environment, &func_name) {
         trace_tir_blocks(&func_name, "after_pipeline", &tir_func);
     }
     super::type_refine::refine_types(&mut tir_func);
-    if trace_tir_function_enabled(&func_name) {
+    if trace_tir_function_enabled(environment, &func_name) {
         trace_tir_blocks(&func_name, "after_refine_2", &tir_func);
     }
     if tir_dump {
@@ -1410,7 +1455,9 @@ mod tests {
 
     fn projection_test_options<'a>(cache_dir: &std::path::Path) -> TirPipelineRunOptions<'a> {
         TirPipelineRunOptions {
+            environment: Default::default(),
             thread_pools: Arc::default(),
+            product: Default::default(),
             source_contracts: None,
             target_info: TargetInfo::native_release_fast(),
             cache_flavor: TirPipelineCacheFlavor::FactGraph,
@@ -1636,10 +1683,10 @@ mod tests {
                     ops: vec![call, ret],
                     ..Default::default()
                 };
-                let mut cache = CachedTirCustody::new(target.clone());
+                let mut cache = CachedTirCustody::new(target.clone(), Default::default());
                 cache.insert(
                     caller.name.clone(),
-                    super::super::lower_from_simple::lower_to_tir(&caller),
+                    super::super::lower_from_simple::lower_to_tir(&Default::default(), &caller),
                     None,
                 );
                 let functions = vec![external.clone(), caller];
@@ -1755,7 +1802,9 @@ mod tests {
             let _ = std::fs::remove_dir_all(&fresh_dir);
             let mut options = projection_test_options(&fresh_dir);
             options.cache_flavor = TirPipelineCacheFlavor::Native;
-            let fresh = run_cached_tir_pipeline(&functions, options, preprocess_native_tir_input);
+            let fresh = run_cached_tir_pipeline(&functions, options, |function| {
+                preprocess_native_tir_input(&Default::default(), function)
+            });
             assert_eq!(fresh.uncached_count, functions.len());
             for (name, warm_body) in &warm.cached_tir.optimized_tir_by_name {
                 let fresh_body = &fresh.cached_tir.optimized_tir_by_name[name];
@@ -1962,8 +2011,11 @@ mod tests {
                 );
                 let mut other_source = projection_fixture().remove(0);
                 other_source.name = source[0].name.clone();
-                let wrong = super::super::lower_from_simple::lower_to_tir(&other_source);
-                let mut cache = CompilationCache::open(cache_dir.clone());
+                let wrong = super::super::lower_from_simple::lower_to_tir(
+                    &Default::default(),
+                    &other_source,
+                );
+                let mut cache = CompilationCache::open(&Default::default(), cache_dir.clone());
                 cache
                     .put(
                         &key,
@@ -2027,11 +2079,11 @@ mod tests {
         let target_info = TargetInfo::native_release_fast();
         let non_inlinable = HashSet::default();
         let cache = || {
-            let mut cache = CachedTirCustody::new(target_info.clone());
+            let mut cache = CachedTirCustody::new(target_info.clone(), Default::default());
             for f in functions.iter().filter(|f| !f.is_extern) {
                 cache.insert(
                     f.name.clone(),
-                    super::super::lower_from_simple::lower_to_tir(f),
+                    super::super::lower_from_simple::lower_to_tir(&Default::default(), f),
                     None,
                 );
             }
@@ -2160,11 +2212,15 @@ mod tests {
                 profile: None,
             };
             crate::validate_simple_ir(&ir).expect("valid source before outlining");
-            let mut cache = CachedTirCustody::new(target.clone());
+            let mut cache = CachedTirCustody::new(target.clone(), Default::default());
             for function in &ir.functions {
                 cache.insert(
                     function.name.clone(),
-                    super::super::lower_from_simple::lower_to_tir_for_target(function, &target),
+                    super::super::lower_from_simple::lower_to_tir_for_target(
+                        &Default::default(),
+                        function,
+                        &target,
+                    ),
                     None,
                 );
             }
@@ -2257,8 +2313,11 @@ mod tests {
             functions: vec![function],
             profile: None,
         };
-        let mut body =
-            super::super::lower_from_simple::lower_to_tir_for_target(&ir.functions[0], &target);
+        let mut body = super::super::lower_from_simple::lower_to_tir_for_target(
+            &Default::default(),
+            &ir.functions[0],
+            &target,
+        );
         let entry = body.entry_block;
         let input = body.block(entry).args[0].id;
         let guard = body.fresh_value();
@@ -2272,7 +2331,7 @@ mod tests {
         );
         assert!(has_final_tir_operations(&body));
         let before = body.operation_count();
-        let mut cache = CachedTirCustody::new(target);
+        let mut cache = CachedTirCustody::new(target, Default::default());
         cache.insert("guarded_megafunction".into(), body, None);
         let sources = partition_cached_functions_before_drops(&mut ir, &mut cache, 1);
         assert!(
@@ -2609,7 +2668,9 @@ mod tests {
             execution_context: crate::ExecutionContextPolicy::None,
         };
         let options = |cache_dir: &std::path::Path| TirPipelineRunOptions {
+            environment: Default::default(),
             thread_pools: Arc::default(),
+            product: Default::default(),
             source_contracts: None,
             target_info: target_info.clone(),
             cache_flavor: TirPipelineCacheFlavor::FactGraph,
@@ -2747,7 +2808,9 @@ mod tests {
         );
 
         let options = |cache_dir: &std::path::Path| TirPipelineRunOptions {
+            environment: Default::default(),
             thread_pools: Arc::default(),
+            product: Default::default(),
             source_contracts: None,
             target_info: target_info.clone(),
             cache_flavor: TirPipelineCacheFlavor::FactGraph,
@@ -2804,14 +2867,26 @@ mod tests {
         let table = FunctionTable::of(&[callee, relocated.clone()]);
         let prefix = preparation_key_prefix(TirPipelineCacheFlavor::Llvm, "test-target");
         let original_key = function_content_hash(&relocated, &table, &prefix);
-        let borrowed =
-            PreparedTirFunction::new(&relocated, &table, &prefix, Some(contract), &|_| {});
+        let borrowed = PreparedTirFunction::new(
+            &Default::default(),
+            &relocated,
+            &table,
+            &prefix,
+            Some(contract),
+            &|_| {},
+        );
         assert_eq!(borrowed.content_hash, original_key);
 
-        let rewritten =
-            PreparedTirFunction::new(&relocated, &table, &prefix, Some(contract), &|row| {
+        let rewritten = PreparedTirFunction::new(
+            &Default::default(),
+            &relocated,
+            &table,
+            &prefix,
+            Some(contract),
+            &|row| {
                 row.to_mut().frame_locals_exposed = true;
-            });
+            },
+        );
         assert_ne!(rewritten.content_hash, original_key);
         assert_eq!(
             rewritten.content_hash,
@@ -2848,7 +2923,9 @@ mod tests {
         let mut run = run_cached_tir_pipeline(
             &functions,
             TirPipelineRunOptions {
+                environment: Default::default(),
                 thread_pools: Arc::default(),
+                product: Default::default(),
                 source_contracts: None,
                 target_info: target_info.clone(),
                 cache_flavor: TirPipelineCacheFlavor::FactGraph,

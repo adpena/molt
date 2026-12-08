@@ -12,7 +12,8 @@ mod numeric_family_tests {
     fn float_divrem_preserves_zero_dispatch_and_python_remainder_sign() {
         for (opcode, runtime) in [(OpCode::Div, RuntimeFn::Div), (OpCode::Mod, RuntimeFn::Mod)] {
             let context = inkwell::context::Context::create();
-            let mut backend = LlvmBackend::new(&context, "float_divrem_semantics");
+            let mut backend =
+                LlvmBackend::new(Default::default(), &context, "float_divrem_semantics");
             let mut func = TirFunction::new(
                 "float_divrem".into(),
                 vec![TirType::F64, TirType::F64],

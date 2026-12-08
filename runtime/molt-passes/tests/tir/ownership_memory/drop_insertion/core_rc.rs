@@ -15,7 +15,7 @@ fn borrowed_parameter_return_publishes_one_owned_result() {
     };
 
     let mut am = AnalysisManager::new();
-    run(&mut func, &mut am);
+    run(&Default::default(), &mut func, &mut am);
     let ops = &func.block(entry).ops;
     assert_eq!(
         ops.iter()
@@ -55,7 +55,7 @@ fn transparent_parameter_alias_return_publishes_once_and_deduplicates_root() {
     };
 
     let mut am = AnalysisManager::new();
-    run(&mut func, &mut am);
+    run(&Default::default(), &mut func, &mut am);
     let ops = &func.block(entry).ops;
     assert_eq!(
         ops.iter()
@@ -86,7 +86,7 @@ fn fresh_and_raw_returns_do_not_gain_publication_retains() {
         values: vec![fresh],
     };
     let mut am = AnalysisManager::new();
-    run(&mut fresh_func, &mut am);
+    run(&Default::default(), &mut fresh_func, &mut am);
     assert!(
         !fresh_func
             .block(fresh_entry)
@@ -112,7 +112,7 @@ fn fresh_and_raw_returns_do_not_gain_publication_retains() {
         .push(TirOp::new(OpCode::ConstInt, vec![], vec![raw]).with_attrs(const_attrs));
     raw_func.block_mut(raw_entry).terminator = Terminator::Return { values: vec![raw] };
     let mut am = AnalysisManager::new();
-    run(&mut raw_func, &mut am);
+    run(&Default::default(), &mut raw_func, &mut am);
     assert!(
         !raw_func
             .block(raw_entry)
@@ -150,7 +150,7 @@ fn borrowed_branch_input_is_owned_at_phi_edge_not_republished_at_return() {
     });
 
     let mut am = AnalysisManager::new();
-    run(&mut func, &mut am);
+    run(&Default::default(), &mut func, &mut am);
     assert_eq!(
         func.block(entry)
             .ops
@@ -407,6 +407,7 @@ fn loop_slot_accumulator_no_double_drop() {
     };
 
     let mut tir_func = molt_passes::tir::lower_from_simple::lower_to_tir_for_target(
+        &Default::default(),
         &func_ir,
         &molt_passes::tir::target_info::TargetInfo::native_release_fast(),
     );
@@ -419,12 +420,13 @@ fn loop_slot_accumulator_no_double_drop() {
     // note), so we invoke it explicitly here to exercise the alias-root
     // placement on the production-shaped IR.
     run_pipeline(
+        &Default::default(),
         &mut tir_func,
         &molt_passes::tir::target_info::TargetInfo::native_release_fast(),
     );
     {
         let mut am = AnalysisManager::new();
-        run(&mut tir_func, &mut am);
+        run(&Default::default(), &mut tir_func, &mut am);
     }
 
     // Invariant: within any block, no two DecRefs share an alias root — a
@@ -496,7 +498,7 @@ fn branch_arg_transfer_not_edge_dropped() {
         terminator: Terminator::Return { values: vec![p] },
     });
     let mut am = AnalysisManager::new();
-    run(&mut func, &mut am);
+    run(&Default::default(), &mut func, &mut am);
     // No DecRef of `v` (transferred to `p`), and none of `p` (returned).
     let dropped: Vec<ValueId> = func
         .blocks()
@@ -559,7 +561,7 @@ fn a_discarded_iterator_item_is_released_after_its_step() {
             ops: vec![],
             terminator: Terminator::Return { values: vec![] },
         });
-        run(&mut func, &mut AnalysisManager::new());
+        run(&Default::default(), &mut func, &mut AnalysisManager::new());
         let ops = &func.block(entry).ops;
         let step = ops.iter().position(|o| o.opcode == opcode).unwrap();
         for &item in &items {
@@ -656,7 +658,7 @@ fn iter_next_unboxed_value_not_return_boundary_dropped_on_exhaustion_edge() {
     func.loop_roles.insert(header, LoopRole::LoopHeader);
 
     let mut am = AnalysisManager::new();
-    run(&mut func, &mut am);
+    run(&Default::default(), &mut func, &mut am);
 
     let exit_drops: Vec<ValueId> = func
         .block(exit)
@@ -811,7 +813,7 @@ fn mutually_exclusive_loop_iterators_drop_on_their_own_exit_edges() {
     func.loop_roles.insert(right_header, LoopRole::LoopHeader);
 
     let mut am = AnalysisManager::new();
-    run(&mut func, &mut am);
+    run(&Default::default(), &mut func, &mut am);
 
     let exit_target = |header: BlockId| match &func.block(header).terminator {
         Terminator::CondBranch {
@@ -883,7 +885,7 @@ fn straight_line_temp_dropped_once() {
         b.terminator = Terminator::Return { values: vec![v2] };
     }
     let mut am = AnalysisManager::new();
-    let stats = run(&mut func, &mut am);
+    let stats = run(&Default::default(), &mut func, &mut am);
     assert!(stats.ops_added >= 1);
     // a dies after op 1; v1 dies after op 2; v2 is returned. So DecRef(a) and
     // DecRef(v1), not DecRef(v2).
@@ -937,7 +939,7 @@ fn unused_list_pop_result_is_dropped_at_pop_boundary() {
         b.terminator = Terminator::Return { values: vec![ret] };
     }
     let mut am = AnalysisManager::new();
-    run(&mut func, &mut am);
+    run(&Default::default(), &mut func, &mut am);
     let ops = &func.block(entry).ops;
     let pop_idx = ops
         .iter()
@@ -1000,7 +1002,7 @@ fn call_bind_callargs_operand_not_dropped() {
         };
     }
     let mut am = AnalysisManager::new();
-    run(&mut func, &mut am);
+    run(&Default::default(), &mut func, &mut am);
     let decrefs: Vec<ValueId> = func
         .block(entry)
         .ops
@@ -1127,7 +1129,7 @@ fn raw_i64_gets_no_drops() {
         b.terminator = Terminator::Return { values: vec![s] };
     }
     let mut am = AnalysisManager::new();
-    run(&mut func, &mut am);
+    run(&Default::default(), &mut func, &mut am);
     assert_eq!(count_decrefs(&func), 0, "raw i64 lane must get zero drops");
 }
 
@@ -1152,7 +1154,7 @@ fn unsupported_stack_alloc_keeps_owned_drop_obligation() {
         b.terminator = Terminator::Return { values: vec![used] };
     }
     let mut am = AnalysisManager::new();
-    run(&mut func, &mut am);
+    run(&Default::default(), &mut func, &mut am);
     let decrefs: Vec<ValueId> = func
         .block(entry)
         .ops
@@ -1188,7 +1190,7 @@ fn class_allocation_keeps_final_drop() {
     entry.terminator = Terminator::Return {
         values: vec![loaded],
     };
-    run(&mut func, &mut AnalysisManager::new());
+    run(&Default::default(), &mut func, &mut AnalysisManager::new());
     assert!(
         func.blocks()
             .flat_map(|block| &block.ops)
@@ -1224,7 +1226,7 @@ fn state_machine_function_releases_invocation_local_temporary() {
         "fixture must look like a lowered state machine",
     );
     let mut am = AnalysisManager::new();
-    run(&mut func, &mut am);
+    run(&Default::default(), &mut func, &mut am);
     assert_eq!(
         count_decrefs(&func),
         1,
@@ -1275,7 +1277,7 @@ fn generator_construction_does_not_disable_later_owned_temporary_drops() {
         "constructing a generator must not classify its ordinary caller as a re-entrant body",
     );
     let mut am = AnalysisManager::new();
-    run(&mut func, &mut am);
+    run(&Default::default(), &mut func, &mut am);
     let dropped: Vec<ValueId> = func
         .block(entry)
         .ops
@@ -1411,7 +1413,7 @@ fn loop_carried_phi_dropped_on_backedge() {
     func.loop_roles.insert(header, LoopRole::LoopHeader);
 
     let mut am = AnalysisManager::new();
-    run(&mut func, &mut am);
+    run(&Default::default(), &mut func, &mut am);
 
     // The header phi `s_phi` (and the literal `lit`) are owned heap values that
     // die — `s_phi` on the back-edge body path and on the exit path, `lit`
@@ -1577,7 +1579,7 @@ fn dead_loop_phi_sources_are_released_without_transport() {
 #[test]
 fn dead_loop_phi_source_releases_survive_refcount_elim_post() {
     let (mut func, header, _) = dead_loop_phi_function();
-    run(&mut func, &mut AnalysisManager::new());
+    run(&Default::default(), &mut func, &mut AnalysisManager::new());
     assert!(func.block(header).args.is_empty());
     let paths: [&[bool]; 3] = [&[], &[true], &[true, true]];
     let before: Vec<_> = paths.iter().map(|path| trace(&func, 0, path)).collect();
@@ -1674,7 +1676,7 @@ fn iter_next_unboxed_del_boundary_not_dropped_on_done_return_boundary() {
     func.loop_roles.insert(header, LoopRole::LoopHeader);
 
     let mut am = AnalysisManager::new();
-    run(&mut func, &mut am);
+    run(&Default::default(), &mut func, &mut am);
 
     let exit_decrefs: Vec<ValueId> = func
         .block(exit)
@@ -1716,7 +1718,7 @@ fn params_not_dropped() {
         b.terminator = Terminator::Return { values: vec![r] };
     }
     let mut am = AnalysisManager::new();
-    run(&mut func, &mut am);
+    run(&Default::default(), &mut func, &mut am);
     let decrefs: Vec<ValueId> = func
         .block(entry)
         .ops
@@ -1754,7 +1756,7 @@ fn borrow_into_call_dropped_after() {
         b.terminator = Terminator::Return { values: vec![out] };
     }
     let mut am = AnalysisManager::new();
-    run(&mut func, &mut am);
+    run(&Default::default(), &mut func, &mut am);
     // x's last use is op 1 (the call). DecRef(x) must come AFTER op 1, before
     // the next op. Find the index of DecRef(x) and assert it follows the call.
     let ops = &func.block(entry).ops;
@@ -1784,7 +1786,7 @@ fn high_level_suspension_requires_explicit_frame_lowering() {
             .ops
             .push(op(opcode, vec![frame], vec![]));
         let error = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            run(&mut func, &mut AnalysisManager::new());
+            run(&Default::default(), &mut func, &mut AnalysisManager::new());
         }))
         .expect_err("an unlowered suspension must fail at the ownership boundary");
         let message = error
@@ -1870,7 +1872,7 @@ fn loop_accumulator_dropped() {
     });
     func.loop_roles.insert(header, LoopRole::LoopHeader);
     let mut am = AnalysisManager::new();
-    run(&mut func, &mut am);
+    run(&Default::default(), &mut func, &mut am);
     // The loop-exit value (acc_phi, live-out of header into exit but dead in
     // exit) must be dropped at the exit block entry (edge-dying rule).
     let exit_decrefs: Vec<ValueId> = func
@@ -1974,7 +1976,7 @@ fn explicit_del_boundary_root_not_edge_dropped_at_loop_exit() {
     func.loop_roles.insert(header, LoopRole::LoopHeader);
 
     let mut am = AnalysisManager::new();
-    run(&mut func, &mut am);
+    run(&Default::default(), &mut func, &mut am);
 
     let body_drops: Vec<ValueId> = func
         .block(body)
@@ -2064,7 +2066,7 @@ fn explicit_del_boundary_splits_shared_return_keep_path_release() {
     });
 
     let mut am = AnalysisManager::new();
-    run(&mut func, &mut am);
+    run(&Default::default(), &mut func, &mut am);
 
     let del_drops: Vec<ValueId> = func
         .block(del_path)
@@ -2185,7 +2187,7 @@ fn explicit_del_boundary_join_before_return_splits_keep_edge() {
     });
 
     let mut am = AnalysisManager::new();
-    run(&mut func, &mut am);
+    run(&Default::default(), &mut func, &mut am);
 
     let del_drops: Vec<ValueId> = func
         .block(del_path)
@@ -2328,7 +2330,7 @@ fn mixed_phi_borrowed_param_retained_on_entry_edge() {
     });
     func.loop_roles.insert(header, LoopRole::LoopHeader);
     let mut am = AnalysisManager::new();
-    run(&mut func, &mut am);
+    run(&Default::default(), &mut func, &mut am);
     // The preheader must IncRef the borrowed `x0` (alias of the param) before
     // its terminator — the entry-edge retain.
     let pre_increfs: Vec<ValueId> = func
@@ -2418,7 +2420,7 @@ fn forwarded_owned_value_not_edge_dropped_at_join() {
         terminator: Terminator::Return { values: vec![used] },
     });
     let mut am = AnalysisManager::new();
-    run(&mut func, &mut am);
+    run(&Default::default(), &mut func, &mut am);
     // The forwarded owned value (`fwd`, alias root `owned`) must NOT be dropped
     // at the join entry — it transferred into the phi. The phi's own last-use
     // drop (after the Call) releases the object exactly once.
@@ -2518,7 +2520,7 @@ fn phi_edge_clean_transfer_ignores_release_on_other_branch() {
     });
 
     let mut am = AnalysisManager::new();
-    run(&mut func, &mut am);
+    run(&Default::default(), &mut func, &mut am);
 
     let then_increfs: Vec<ValueId> = func
         .block(then_block)
@@ -2612,7 +2614,7 @@ fn mixed_phi_critical_edge_split_inserts_fresh_incref_block() {
     });
     let n_blocks_before = func.block_count();
     let mut am = AnalysisManager::new();
-    run(&mut func, &mut am);
+    run(&Default::default(), &mut func, &mut am);
 
     // A fresh block must have been inserted by the critical-edge split.
     assert!(
@@ -2784,7 +2786,7 @@ fn forwarded_into_phi_on_every_edge_releases_exactly_once() {
         terminator: Terminator::Return { values: vec![] },
     });
     let mut am = AnalysisManager::new();
-    run(&mut func, &mut am);
+    run(&Default::default(), &mut func, &mut am);
     // The single owned object (`r`'s alias group: r, r_alias, phi) is released
     // exactly once by the phi after its last use.
     let group_decrefs = func
@@ -2903,7 +2905,7 @@ fn forwarded_into_phi_on_one_edge_drops_on_the_asymmetric_sibling_arc() {
     });
 
     let mut am = AnalysisManager::new();
-    run(&mut func, &mut am);
+    run(&Default::default(), &mut func, &mut am);
 
     let p2_join_arc = match &func.block(p2).terminator {
         Terminator::CondBranch {
@@ -3101,7 +3103,11 @@ fn builtin_reference_result_releases_or_transfers_its_independent_owner() {
             function.block_mut(entry).terminator = Terminator::Return {
                 values: if returned { vec![result] } else { vec![] },
             };
-            run(&mut function, &mut AnalysisManager::new());
+            run(
+                &Default::default(),
+                &mut function,
+                &mut AnalysisManager::new(),
+            );
             let ops = &function.block(entry).ops;
             assert_eq!(
                 ops.iter()
@@ -3173,7 +3179,11 @@ fn runtime_copy_results_release_or_transfer_only_their_own_reference() {
             function.block_mut(entry).terminator = Terminator::Return {
                 values: if returned { vec![result] } else { vec![] },
             };
-            run(&mut function, &mut AnalysisManager::new());
+            run(
+                &Default::default(),
+                &mut function,
+                &mut AnalysisManager::new(),
+            );
             let ops = &function.block(entry).ops;
             assert_eq!(
                 ops.iter()
@@ -3214,7 +3224,11 @@ fn runtime_nonowning_copy_results_do_not_release_borrowed_storage() {
         operation.operands = vec![operand; arity];
         function.block_mut(entry).ops.push(operation);
         function.block_mut(entry).terminator = Terminator::Return { values: vec![] };
-        run(&mut function, &mut AnalysisManager::new());
+        run(
+            &Default::default(),
+            &mut function,
+            &mut AnalysisManager::new(),
+        );
         assert!(
             !function
                 .block(entry)

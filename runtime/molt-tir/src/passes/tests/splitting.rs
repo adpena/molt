@@ -1217,8 +1217,8 @@ fn split_local_execution_frame_keeps_lifecycle_in_stub_and_threads_inherited_chu
 #[test]
 fn split_checked_entry_preserves_value_return_before_ownership_lowering() {
     let mut original = checked_local_split_fixture(true);
-    let typed = crate::tir::lower_from_simple::lower_to_tir(&original);
-    original.ops = crate::tir::lower_to_simple::lower_to_simple_ir(&typed);
+    let typed = crate::tir::lower_from_simple::lower_to_tir(&Default::default(), &original);
+    original.ops = crate::tir::lower_to_simple::lower_to_simple_ir(&Default::default(), &typed);
     assert_eq!(typed.return_abi, original.return_abi);
     let original_entry = original.ops[..2].to_vec();
     let entry_failure_label = original_entry[1].value.expect("checked entry target");
@@ -1331,8 +1331,10 @@ fn split_chunk_protocol_owns_abi_independently_of_owner_payload_and_roundtrip() 
                     .retain(|op| op.kind != molt_ir::OpKind::TraceExit);
             }
             if roundtrip {
-                let typed = crate::tir::lower_from_simple::lower_to_tir(&original);
-                original.ops = crate::tir::lower_to_simple::lower_to_simple_ir(&typed);
+                let typed =
+                    crate::tir::lower_from_simple::lower_to_tir(&Default::default(), &original);
+                original.ops =
+                    crate::tir::lower_to_simple::lower_to_simple_ir(&Default::default(), &typed);
             }
             let (stub, chunks) = split_for_test(original, 3)
                 .expect("checked entry must survive both source and SSA roundtrip");
@@ -1927,7 +1929,7 @@ fn status_chunks_freeze_a_boxed_return_so_they_may_unwind() {
     };
     assert!(chunks.iter().any(stops), "the early return is a stop path");
     for chunk in chunks.iter().filter(|chunk| stops(chunk)) {
-        let tir = crate::tir::lower_from_simple::lower_to_tir(chunk);
+        let tir = crate::tir::lower_from_simple::lower_to_tir(&Default::default(), chunk);
         let (_, return_type) = crate::representation_plan::native_linkage_types(&tir);
         assert!(
             !return_type.is_numeric() && return_type != crate::tir::types::TirType::Bool,

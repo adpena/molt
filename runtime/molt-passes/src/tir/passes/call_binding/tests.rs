@@ -368,20 +368,22 @@ fn captured_fixed_entry_reads_the_live_default_and_preserves_the_original_refusa
     let mut open = rows.clone();
     slot.init_once = false;
     open[1].1.block_mut(entry).ops[0].set_global_slot(Some(&slot));
-    assert!(bind_captured_calls(&mut open).is_empty());
+    assert!(bind_captured_calls(&Default::default(), &mut open).is_empty());
     let mut different_custody = rows.clone();
     different_custody[0]
         .1
         .set_parameter_custody(&[Borrowed, Transferred]);
-    assert!(bind_captured_calls(&mut different_custody).is_empty());
+    assert!(bind_captured_calls(&Default::default(), &mut different_custody).is_empty());
     let mut guarded = rows.clone();
     let guarded_call = &mut guarded[1].1.block_mut(entry).ops[1];
     guarded_call.origin = Some(OpKind::CallGuarded);
     guarded_call.callee = Some(FunctionId(1));
-    assert!(bind_captured_calls(&mut guarded).is_empty());
+    assert!(bind_captured_calls(&Default::default(), &mut guarded).is_empty());
     guarded[1].1.block_mut(entry).ops[1].callee = Some(FunctionId(0));
     assert_eq!(
-        bind_captured_calls(&mut guarded).iter().collect::<Vec<_>>(),
+        bind_captured_calls(&Default::default(), &mut guarded)
+            .iter()
+            .collect::<Vec<_>>(),
         [FunctionId(1)]
     );
     let guarded_body = &guarded[1].1;
@@ -399,7 +401,9 @@ fn captured_fixed_entry_reads_the_live_default_and_preserves_the_original_refusa
     );
 
     assert_eq!(
-        bind_captured_calls(&mut rows).iter().collect::<Vec<_>>(),
+        bind_captured_calls(&Default::default(), &mut rows)
+            .iter()
+            .collect::<Vec<_>>(),
         [FunctionId(1)]
     );
     let body = &rows[1].1;
@@ -502,7 +506,9 @@ fn observed_captured_call(observation_in_next_block: bool) -> Vec<(bool, TirFunc
 fn each_captured_call_arm_keeps_its_own_async_work_observation() {
     let mut rows = observed_captured_call(false);
     assert_eq!(
-        bind_captured_calls(&mut rows).iter().collect::<Vec<_>>(),
+        bind_captured_calls(&Default::default(), &mut rows)
+            .iter()
+            .collect::<Vec<_>>(),
         [FunctionId(1)]
     );
     let body = &rows[1].1;
@@ -539,6 +545,6 @@ fn each_captured_call_arm_keeps_its_own_async_work_observation() {
 fn a_captured_call_whose_observation_lies_past_its_block_stays_generic() {
     let mut rows = observed_captured_call(true);
     let before = rows[1].1.clone();
-    assert!(bind_captured_calls(&mut rows).is_empty());
+    assert!(bind_captured_calls(&Default::default(), &mut rows).is_empty());
     assert_eq!(rows[1].1.block_count(), before.block_count());
 }

@@ -25,7 +25,7 @@ fn target_lift_exposes_only_initialized_immutable_cells() {
         TargetInfo::native_release_fast(),
         TargetInfo::from_llvm_feature_string(""),
     ] {
-        let tir = lower_to_tir_for_target(&input, &target);
+        let tir = lower_to_tir_for_target(&Default::default(), &input, &target);
         for op in tir.blocks().flat_map(|block| &block.ops) {
             let Some(slot) = op.global_slot() else {
                 continue;
@@ -78,7 +78,7 @@ fn extern_declarations_keep_authored_return_contract_without_a_body() {
         let mut ir = make_func("extern_declaration", &["argument"], vec![]);
         ir.is_extern = true;
         ir.return_abi = return_abi;
-        let tir = lower_to_tir(&ir);
+        let tir = lower_to_tir(&Default::default(), &ir);
         assert_eq!(tir.return_abi, return_abi);
         assert_eq!(tir.return_type, expected_type);
         assert_eq!(tir.param_names, ir.params);
@@ -103,7 +103,7 @@ fn lower_functions_to_tir_module_skips_externs_and_aligns_idx() {
         ext,
         make_func("b", &[], vec![op(molt_ir::OpKind::RetVoid)]),
     ];
-    let (module, idx_map) = lower_functions_to_tir_module(&funcs);
+    let (module, idx_map) = lower_functions_to_tir_module(&Default::default(), &funcs);
     assert_eq!(module.functions.len(), 2, "externs are skipped");
     assert_eq!(idx_map, vec![0, 2], "module position maps to source index");
     assert_eq!(module.functions[0].name, "a");
@@ -589,7 +589,7 @@ fn trivial_function_lowering() {
         ],
     );
 
-    let tir = lower_to_tir(&func_ir);
+    let tir = lower_to_tir(&Default::default(), &func_ir);
 
     assert_eq!(tir.name, "test_add");
     assert!(tir.block_count() != 0, "should have at least one block");
@@ -634,7 +634,7 @@ fn if_else_control_flow() {
         ],
     );
 
-    let tir = lower_to_tir(&func_ir);
+    let tir = lower_to_tir(&Default::default(), &func_ir);
 
     assert_eq!(tir.name, "test_branch");
     assert!(
@@ -710,7 +710,7 @@ fn module_import_preserves_operand_through_lower_to_tir() {
         ],
     );
 
-    let tir = lower_to_tir(&func_ir);
+    let tir = lower_to_tir(&Default::default(), &func_ir);
     let import_op = tir
         .blocks()
         .flat_map(|block| block.ops.iter())
@@ -734,7 +734,7 @@ fn gpu_thread_id_lowers_to_runtime_backed_call_in_tir() {
         ],
     );
 
-    let tir = lower_to_tir(&func_ir);
+    let tir = lower_to_tir(&Default::default(), &func_ir);
     let call_op = tir
         .blocks()
         .flat_map(|block| block.ops.iter())
@@ -763,7 +763,7 @@ fn source_origins_survive_removed_markers_without_mutating_the_input() {
                 op_args(molt_ir::OpKind::Ret, &["value"]),
             ],
         );
-        let tir = lower_to_tir(&func);
+        let tir = lower_to_tir(&Default::default(), &func);
         let constant = tir
             .blocks()
             .flat_map(|block| &block.ops)
@@ -798,7 +798,7 @@ fn predicate_return_contracts_require_exact_not_annotated_operands() {
             ],
         );
         source.param_types = Some(vec!["int".into(), "int".into()]);
-        let mut tir = lower_to_tir(&source);
+        let mut tir = lower_to_tir(&Default::default(), &source);
         assert_eq!(
             tir.return_type,
             TirType::DynBox,
@@ -824,7 +824,10 @@ fn predicate_return_contracts_require_exact_not_annotated_operands() {
                 op_args(molt_ir::OpKind::Ret, &["copied"]),
             ],
         );
-        assert_eq!(lower_to_tir(&exact).return_type, TirType::Bool);
+        assert_eq!(
+            lower_to_tir(&Default::default(), &exact).return_type,
+            TirType::Bool
+        );
     }
 }
 
@@ -847,7 +850,7 @@ fn arithmetic_return_contracts_require_exact_not_annotated_operands() {
                 ],
             );
             source.param_types = Some(vec![annotation.into(), annotation.into()]);
-            let mut tir = lower_to_tir(&source);
+            let mut tir = lower_to_tir(&Default::default(), &source);
             assert_eq!(
                 tir.return_type,
                 TirType::DynBox,
@@ -872,7 +875,7 @@ fn arithmetic_return_contracts_require_exact_not_annotated_operands() {
                 op_args(molt_ir::OpKind::Ret, &["copied"]),
             ],
         );
-        let mut tir = lower_to_tir(&source);
+        let mut tir = lower_to_tir(&Default::default(), &source);
         assert_eq!(tir.return_type, exact_result, "{kind}: exact initial ABI");
         crate::tir::type_refine::refine_types(&mut tir);
         assert_eq!(tir.return_type, exact_result, "{kind}: exact refined ABI");
@@ -892,7 +895,7 @@ fn a_pending_exception_exit_does_not_widen_a_successful_return() {
         ]
     }))
     .unwrap();
-    let body = lower_to_tir(&ir);
+    let body = lower_to_tir(&Default::default(), &ir);
     assert_eq!(body.return_type, TirType::I64);
     assert!(
         body.blocks()
@@ -900,7 +903,7 @@ fn a_pending_exception_exit_does_not_widen_a_successful_return() {
     );
     ir.ops.last_mut().unwrap().unwind = false;
     assert_eq!(
-        lower_to_tir(&ir).return_type,
+        lower_to_tir(&Default::default(), &ir).return_type,
         TirType::I64.meet(&TirType::None)
     );
 }
@@ -917,7 +920,7 @@ fn annotated_parameter_returns_do_not_promise_exact_scalar_abi() {
             ],
         );
         source.param_types = Some(vec![annotation.into()]);
-        let mut tir = lower_to_tir(&source);
+        let mut tir = lower_to_tir(&Default::default(), &source);
         assert_eq!(
             tir.return_type,
             TirType::DynBox,
@@ -938,7 +941,7 @@ fn annotated_parameter_returns_do_not_promise_exact_scalar_abi() {
 #[test]
 fn empty_function() {
     let func_ir = make_func("empty", &[], vec![]);
-    let tir = lower_to_tir(&func_ir);
+    let tir = lower_to_tir(&Default::default(), &func_ir);
 
     assert_eq!(tir.name, "empty");
     // Empty ops → empty CFG → no blocks from SSA.
@@ -971,7 +974,7 @@ fn phase_only_functions_preserve_markers_without_phantom_exact_facts() {
             &[],
             markers.iter().map(|(kind, _)| op(*kind)).collect(),
         );
-        let tir = lower_to_tir(&func_ir);
+        let tir = lower_to_tir(&Default::default(), &func_ir);
         assert!(tir.block_count() == 0);
         assert!(crate::tir::type_refine::extract_exact_scalar_map(&tir).is_empty());
         assert!(crate::tir::type_refine::extract_proven_map(&tir).is_empty());
@@ -1010,7 +1013,7 @@ fn param_types_from_annotation() {
         execution_context: Default::default(),
     };
 
-    let tir = lower_to_tir(&func_ir);
+    let tir = lower_to_tir(&Default::default(), &func_ir);
 
     assert_eq!(tir.param_types.len(), 2);
     assert_eq!(tir.param_types[0], TirType::I64);
@@ -1061,7 +1064,7 @@ fn compound_param_types_from_annotation() {
         execution_context: Default::default(),
     };
 
-    let tir = lower_to_tir(&func_ir);
+    let tir = lower_to_tir(&Default::default(), &func_ir);
     let expected = TirType::List(Box::new(TirType::I64));
 
     assert_eq!(tir.param_types, vec![expected.clone()]);
@@ -1097,7 +1100,7 @@ fn abi_i64_param_type_is_not_a_semantic_int_fact() {
         execution_context: Default::default(),
     };
 
-    let tir = lower_to_tir(&func_ir);
+    let tir = lower_to_tir(&Default::default(), &func_ir);
 
     assert_eq!(tir.param_types, vec![TirType::DynBox]);
     let entry = tir.block(tir.entry_block);
@@ -1131,7 +1134,7 @@ fn exception_region_drop_marker_round_trips_without_full_drop_gate() {
         execution_context: Default::default(),
     };
 
-    let tir = lower_to_tir(&func_ir);
+    let tir = lower_to_tir(&Default::default(), &func_ir);
 
     assert!(matches!(
         tir.attrs
@@ -1189,7 +1192,7 @@ fn function_flags_survive_tir_artifact_roundtrip() {
         );
         input.codegen_partition = partitioned;
         input.frame_locals_exposed = exposed;
-        let tir = lower_to_tir(&input);
+        let tir = lower_to_tir(&Default::default(), &input);
         assert_eq!(tir.is_codegen_partition(), partitioned);
         assert_eq!(tir.frame_locals_exposed(), exposed);
         assert_eq!(
@@ -1224,7 +1227,7 @@ fn parameter_custody_survives_tir_artifact_roundtrip() {
     declaration.ops.clear();
     declaration.is_extern = true;
     for source in [&body, &declaration] {
-        let tir = lower_to_tir(source);
+        let tir = lower_to_tir(&Default::default(), source);
         assert_eq!(
             [tir.parameter_custody(0), tir.parameter_custody(1)],
             [Borrowed, Transferred],
@@ -1261,9 +1264,9 @@ fn parameter_custody_survives_tir_artifact_roundtrip() {
         }
     }
     let mut borrowed_source = make_func("borrows", &["only"], vec![op(molt_ir::OpKind::RetVoid)]);
-    let borrowed = lower_to_tir(&borrowed_source);
+    let borrowed = lower_to_tir(&Default::default(), &borrowed_source);
     borrowed_source.parameter_custody = vec![Borrowed];
-    let explicit_borrowed = lower_to_tir(&borrowed_source);
+    let explicit_borrowed = lower_to_tir(&Default::default(), &borrowed_source);
     assert_eq!(
         crate::tir::serialize::serialize_tir_function(&borrowed, &Default::default()).unwrap(),
         crate::tir::serialize::serialize_tir_function(&explicit_borrowed, &Default::default())
@@ -1304,7 +1307,7 @@ fn tir_lift_sets_the_typed_runtime_field() {
         ],
         ..molt_ir::FunctionIR::default()
     };
-    let lifted = crate::tir::lower_from_simple::lower_to_tir(&function);
+    let lifted = crate::tir::lower_from_simple::lower_to_tir(&Default::default(), &function);
     let runtimes: Vec<_> = lifted
         .blocks()
         .flat_map(|block| &block.ops)
@@ -1338,7 +1341,7 @@ fn a_spilled_int_reloads_as_an_int_after_the_split() {
         op_args_out(molt_ir::OpKind::Add, &["a", "c"], "b"),
         op_args(molt_ir::OpKind::Ret, &["b"]),
     ];
-    let mut tir = lower_to_tir(&make_func("poll", &["self"], ops));
+    let mut tir = lower_to_tir(&Default::default(), &make_func("poll", &["self"], ops));
     crate::tir::type_refine::refine_types(&mut tir);
     let reloads: Vec<_> = tir
         .blocks()

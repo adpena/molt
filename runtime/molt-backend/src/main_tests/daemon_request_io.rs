@@ -31,7 +31,8 @@ fn daemon_request_parse_applies_boolean_defaults() {
         }],
     }))
     .unwrap();
-    let request = DaemonRequest::from_json_bytes(&frame).expect("request parse");
+    let request =
+        DaemonRequest::from_json_bytes(&Default::default(), &frame).expect("request parse");
     let job = request.jobs.expect("job list").pop().expect("job");
     assert_eq!(
         job.target,
@@ -54,7 +55,8 @@ fn daemon_request_parse_accepts_a_probe_without_ir_custody() {
         }],
     }))
     .unwrap();
-    let request = DaemonRequest::from_json_bytes(&frame).expect("probe request");
+    let request =
+        DaemonRequest::from_json_bytes(&Default::default(), &frame).expect("probe request");
     assert_eq!(
         request.jobs.unwrap()[0].ir_source,
         DaemonIrSource::Probe(Vec::new())
@@ -108,7 +110,8 @@ fn daemon_control_requires_a_complete_request_frame() {
     .unwrap();
     let mut whitespace = frame.clone();
     whitespace.extend_from_slice(b" \t\r\n");
-    let request = DaemonRequest::from_json_bytes(&whitespace).expect("complete control request");
+    let request = DaemonRequest::from_json_bytes(&Default::default(), &whitespace)
+        .expect("complete control request");
     assert_eq!(
         request.jobs.unwrap()[0].ir_source,
         DaemonIrSource::Lease("unopened.msgpack".to_owned())
@@ -116,7 +119,8 @@ fn daemon_control_requires_a_complete_request_frame() {
     for suffix in [b"{}".as_slice(), b"!".as_slice(), frame.as_slice()] {
         let mut bytes = frame.clone();
         bytes.extend_from_slice(suffix);
-        let error = DaemonRequest::from_json_bytes(&bytes).expect_err("request suffix");
+        let error = DaemonRequest::from_json_bytes(&Default::default(), &bytes)
+            .expect_err("request suffix");
         assert!(error.contains("trailing"), "{error}");
     }
 }

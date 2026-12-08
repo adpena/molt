@@ -391,7 +391,11 @@ fn mid_block_exception_exit_keeps_stores_visible_to_handler() {
         "the handler can observe the first store"
     );
     let mut forwarded = func.clone();
-    let stats = crate::tir::passes::mem_gvn::run(&mut forwarded, &mut AnalysisManager::new());
+    let stats = crate::tir::passes::mem_gvn::run(
+        &Default::default(),
+        &mut forwarded,
+        &mut AnalysisManager::new(),
+    );
     assert_eq!(
         stats.values_changed, 1,
         "only the normal-path read forwards"

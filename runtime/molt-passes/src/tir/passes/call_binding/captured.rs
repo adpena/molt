@@ -1,6 +1,6 @@
 //! Bind fixed positional calls of an actual captured function object.
 
-use molt_ir::backend_environment::{self as backend_env, BackendEnv};
+use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
 use molt_ir::call_binding::{KeywordNames, ParameterSource, PythonSignature, bind_static_call};
 use molt_ir::deterministic_hash::HashMap;
 use molt_ir::ir::ParameterCustody;
@@ -90,9 +90,11 @@ fn fixed_entry(
     Ok((sources, custody))
 }
 
-pub fn bind_captured_calls(rows: &mut [(bool, TirFunction)]) -> FunctionSet {
-    let mut report =
-        (backend_env::var(BackendEnv::MOLT_INLINE_STATS).as_deref() == Ok("1")).then(String::new);
+pub fn bind_captured_calls(
+    environment: &BackendEnvironment,
+    rows: &mut [(bool, TirFunction)],
+) -> FunctionSet {
+    let mut report = (environment.enabled(BackendEnv::MOLT_INLINE_STATS)).then(String::new);
     let mut planned = Vec::new();
     for (caller, (external, body)) in rows.iter().enumerate() {
         if *external {
@@ -214,7 +216,9 @@ pub fn bind_captured_calls(rows: &mut [(bool, TirFunction)]) -> FunctionSet {
     }
     if let Some(report) = report.filter(|text| !text.is_empty()) {
         eprint!("{report}");
-        let _ = crate::debug_artifacts::append_debug_artifact("tir/call_binding.txt", report);
+        let _ = environment
+            .debug_artifacts()
+            .append("tir/call_binding.txt", report);
     }
     let mut written = FunctionSet::default();
     for Binding {

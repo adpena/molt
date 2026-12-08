@@ -12,8 +12,12 @@ fn batch_declarations_preserve_provider_and_local_closure_signatures() {
         ..Default::default()
     };
     let provider = closure("stdlib__inner");
-    let context =
-        SimpleBackend::prepare_module_context(&Default::default(), &mut vec![provider.clone()]);
+    let context = SimpleBackend::prepare_module_context(
+        &Default::default(),
+        &Default::default(),
+        &Default::default(),
+        &mut vec![provider.clone()],
+    );
     let functions = NativeFinalFunctions::from_codegen_fixtures(SimpleIR {
         functions: vec![
             provider.extern_declaration().unwrap(),
@@ -74,7 +78,12 @@ fn native_backend_module_context_preserves_cross_batch_function_metadata() {
         },
     ];
 
-    let context = SimpleBackend::prepare_module_context(&Default::default(), &mut functions);
+    let context = SimpleBackend::prepare_module_context(
+        &Default::default(),
+        &Default::default(),
+        &Default::default(),
+        &mut functions,
+    );
 
     let abi = context.function_linkage_abi("helper").unwrap();
     assert_eq!(abi.source_signature.arity, 2);
@@ -132,7 +141,12 @@ fn native_backend_module_context_preserves_cross_batch_void_return_metadata() {
         },
     ];
 
-    let context = SimpleBackend::prepare_module_context(&Default::default(), &mut functions);
+    let context = SimpleBackend::prepare_module_context(
+        &Default::default(),
+        &Default::default(),
+        &Default::default(),
+        &mut functions,
+    );
 
     assert!(
         context
@@ -177,7 +191,12 @@ fn prepare_module_context_bounds_bodies_before_freezing_added_linkage_rows() {
         ops,
         ..FunctionIR::default()
     }];
-    let context = SimpleBackend::prepare_module_context(&Default::default(), &mut functions);
+    let context = SimpleBackend::prepare_module_context(
+        &Default::default(),
+        &Default::default(),
+        &Default::default(),
+        &mut functions,
+    );
     assert!(
         functions.len() > 1,
         "production preparation must split before TIR"
@@ -205,7 +224,12 @@ fn shared_context_cannot_override_final_lifetime_callback_facts() {
         ..Default::default()
     };
     let mut early = vec![provider.clone()];
-    let context = SimpleBackend::prepare_module_context(&Default::default(), &mut early);
+    let context = SimpleBackend::prepare_module_context(
+        &Default::default(),
+        &Default::default(),
+        &Default::default(),
+        &mut early,
+    );
     assert!(
         serde_json::to_value(&context)
             .unwrap()
@@ -297,8 +321,9 @@ fn assert_callback_rewrite_preserves_oracle(mut function: FunctionIR) -> Functio
         .ops
         .insert(0, callback_op(OpKind::DropInserted, &[], None));
     let before = final_leaf_oracle(std::slice::from_ref(&function));
-    let mut typed = crate::tir::lower_from_simple::lower_to_tir(&function);
+    let mut typed = crate::tir::lower_from_simple::lower_to_tir(&Default::default(), &function);
     crate::tir::drop_phase::prepare_final_backend_lowering(
+        &Default::default(),
         &mut typed,
         &crate::tir::target_info::TargetInfo::native_release_fast(),
     );
@@ -318,8 +343,10 @@ fn assert_callback_rewrite_preserves_oracle(mut function: FunctionIR) -> Functio
     // These source rewrite fixtures intentionally run before final-only expansion.
     // Re-emit just this fixture to check its source-level rewrites below.
     let mut source = finalized.ir().functions[0].clone();
-    source.ops =
-        crate::tir::lower_to_simple::lower_to_simple_ir(finalized.bodies().next().unwrap());
+    source.ops = crate::tir::lower_to_simple::lower_to_simple_ir(
+        &Default::default(),
+        finalized.bodies().next().unwrap(),
+    );
     source
 }
 
@@ -475,7 +502,7 @@ fn final_bridge_rewrites_preserve_typed_callback_eligibility() {
 fn native_final_custody_requires_every_local_and_rejects_wrong_identity() {
     let pure = callback_function("pure", &[], vec![callback_op(OpKind::RetVoid, &[], None)]);
     for mode in ["missing", "duplicate", "wrong_name", "wrong_params"] {
-        let mut typed = crate::tir::lower_from_simple::lower_to_tir(&pure);
+        let mut typed = crate::tir::lower_from_simple::lower_to_tir(&Default::default(), &pure);
         if mode == "wrong_name" {
             typed.name = "other".into();
         }
@@ -589,7 +616,10 @@ fn final_function_custody_retires_dead_bodies_and_preserves_externs() {
     let mut sources = functions.clone();
     sources[2] = sources[2].extern_declaration().unwrap();
     let mut finalized = final_functions_for_test(&sources);
-    finalized.retain_reachable(&[molt_ir::FunctionId(2)].into_iter().collect());
+    finalized.retain_reachable(
+        &Default::default(),
+        &[molt_ir::FunctionId(2)].into_iter().collect(),
+    );
     let leaves = terminal_leaf_oracle(&finalized);
     assert_eq!(leaves, BTreeSet::from(["local".into()]));
 
@@ -618,13 +648,18 @@ fn terminal_call_retains_and_remaps_its_provider_after_source_calls_retire() {
     let typed = ir
         .functions
         .iter()
-        .map(|source| (false, crate::tir::lower_from_simple::lower_to_tir(source)))
+        .map(|source| {
+            (
+                false,
+                crate::tir::lower_from_simple::lower_to_tir(&Default::default(), source),
+            )
+        })
         .collect();
     // Optimizing away the source call to "dead" must allow that row to
     // disappear even though the terminal caller still needs "provider".
     ir.functions[0].ops[0].callee = Some(molt_ir::FunctionId(1));
     let mut finalized = NativeFinalFunctions::from_final_tir(ir, typed);
-    finalized.retain_reachable(&molt_ir::FunctionSet::default());
+    finalized.retain_reachable(&Default::default(), &molt_ir::FunctionSet::default());
     let table = molt_ir::FunctionTable::of(&finalized.ir().functions);
     let rows = finalized.into_local_functions().collect::<Vec<_>>();
     assert_eq!(rows.len(), 2);
@@ -668,7 +703,7 @@ fn externalized_calls_validate_the_terminal_arguments_after_source_retirement() 
             .map(|source| {
                 (
                     source.is_extern,
-                    crate::tir::lower_from_simple::lower_to_tir(source),
+                    crate::tir::lower_from_simple::lower_to_tir(&Default::default(), source),
                 )
             })
             .collect::<Vec<_>>();
@@ -741,7 +776,7 @@ fn final_partition_retires_body_facts_together_and_preserves_source_order() {
         let mut finalized = final_functions_for_test(&sources);
         assert!(terminal_leaf_oracle(&finalized).contains("stdlib__helper"));
         if !needs_reachability {
-            finalized.retain_reachable(&roots);
+            finalized.retain_reachable(&Default::default(), &roots);
         }
         let mut oracle = SimpleIR {
             functions: sources.clone(),
@@ -749,10 +784,11 @@ fn final_partition_retires_body_facts_together_and_preserves_source_order() {
         };
         oracle.resolve_function_references().unwrap();
         crate::native_backend::simple_backend::externalize_shared_stdlib_partition(
+            &Default::default(),
             &mut oracle,
             &roots,
         );
-        finalized.externalize_partition(needs_reachability, &roots);
+        finalized.externalize_partition(&Default::default(), needs_reachability, &roots);
         let rows = |functions: &[FunctionIR]| {
             functions
                 .iter()
@@ -829,7 +865,9 @@ fn final_function_custody_is_identical_after_cold_and_warm_cache_transport() {
             let mut run = run_cached_tir_pipeline(
                 &functions,
                 TirPipelineRunOptions {
+                    environment: Default::default(),
                     thread_pools: Default::default(),
+                    product: Default::default(),
                     source_contracts: None,
                     target_info: target.clone(),
                     cache_flavor: TirPipelineCacheFlavor::Native,
@@ -841,7 +879,9 @@ fn final_function_custody_is_identical_after_cold_and_warm_cache_transport() {
                     tir_dump: false,
                     tir_stats: false,
                     progress_prefix: None,
-                    resource_plan: crate::tir::pipeline_cache::tir_optimization_resource_plan(),
+                    resource_plan: crate::tir::pipeline_cache::tir_optimization_resource_plan(
+                        &Default::default(),
+                    ),
                 },
                 |_| {},
             );
@@ -911,7 +951,7 @@ fn rewritten_dump_can_show_a_final_only_operation() {
         .block_mut(function.entry_block)
         .ops
         .push(TirOp::new(OpCode::RecursionRelease, vec![], vec![]));
-    let text = super::super::program_pipeline::rewritten_ir_text(&function);
+    let text = super::super::program_pipeline::rewritten_ir_text(&Default::default(), &function);
     assert!(text.contains("recursion_release"), "{text}");
     assert!(text.contains("func @poll"), "{text}");
 }

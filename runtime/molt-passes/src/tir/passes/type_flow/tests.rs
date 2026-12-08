@@ -270,7 +270,13 @@ fn factory_result_specializes_a_field_only_clone() {
     };
 
     let mut module = TirModule::with_own_table("m", vec![factory, read, main]);
-    let outcome = run(&mut module, &llvm(), &HashSet::default(), true);
+    let outcome = run(
+        &Default::default(),
+        &mut module,
+        &llvm(),
+        &HashSet::default(),
+        true,
+    );
 
     let calls = calls(body(&module, "main"));
     assert_eq!(calls[0].exact_result_proof(), Some(class));
@@ -308,7 +314,13 @@ fn generic_contexts_include_resolved_leaf_results_and_skip_isolated_bodies() {
         ],
     );
 
-    let outcome = run(&mut module, &llvm(), &HashSet::default(), true);
+    let outcome = run(
+        &Default::default(),
+        &mut module,
+        &llvm(),
+        &HashSet::default(),
+        true,
+    );
 
     assert_eq!(outcome.contexts, 2);
     assert_eq!(
@@ -342,7 +354,13 @@ fn bounded_checked_returns_keep_the_python_hull_across_a_wrapper() {
     };
     let main = caller("driver", FunctionId(1), &[Literal::Int(-19)]);
     let mut module = TirModule::with_own_table("m", vec![leaf, wrapper, main]);
-    run(&mut module, &llvm(), &HashSet::default(), false);
+    run(
+        &Default::default(),
+        &mut module,
+        &llvm(),
+        &HashSet::default(),
+        false,
+    );
 
     let body = body(&module, "driver");
     let call = calls(body)[0];
@@ -353,6 +371,7 @@ fn bounded_checked_returns_keep_the_python_hull_across_a_wrapper() {
     assert_eq!(Some(range.lo), oracle.clone().min());
     assert_eq!(Some(range.hi), oracle.max());
     let value_ranges = crate::tir::passes::value_range::compute_with_scalar_facts(
+        None,
         &crate::tir::passes::value_identity::ScalarFacts::new(body),
     );
     assert_eq!(value_ranges.global_range_of(call.results[0]), Some(range));
@@ -404,6 +423,7 @@ fn checked_forwarders_preserve_each_actuals_range_on_success() {
     for target in [llvm(), cranelift()] {
         let mut module = TirModule::with_own_table("m", vec![identity.clone(), driver.clone()]);
         run(
+            &Default::default(),
             &mut module,
             &target,
             &HashSet::from_iter(["identity".into()]),
@@ -411,7 +431,7 @@ fn checked_forwarders_preserve_each_actuals_range_on_success() {
         );
         let driver = body(&module, "driver");
         let calls = calls(driver);
-        let ranges = compute_with_scalar_facts(&ScalarFacts::new(driver));
+        let ranges = compute_with_scalar_facts(None, &ScalarFacts::new(driver));
         let raw = crate::representation_facts::raw_i64_safe_values_for(driver, &ranges);
         assert_eq!(calls.len(), 5);
         for (call, expected) in calls
@@ -448,7 +468,7 @@ fn a_mixed_call_ranges_only_its_checked_success_value() {
     call.set_exact_result_range(Some(range));
     ops.last_mut().unwrap().operands.push(word);
 
-    let before = compute_with_scalar_facts(&ScalarFacts::new(&func));
+    let before = compute_with_scalar_facts(None, &ScalarFacts::new(&func));
     assert_eq!(before.global_range_of(word), None);
     assert!(crate::tir::type_refine::project_checked_call_results(
         &mut func,
@@ -457,7 +477,7 @@ fn a_mixed_call_ranges_only_its_checked_success_value() {
     let [success] = func.block(entry).ops.last().unwrap().results[..] else {
         unreachable!()
     };
-    let after = compute_with_scalar_facts(&ScalarFacts::new(&func));
+    let after = compute_with_scalar_facts(None, &ScalarFacts::new(&func));
     assert_eq!(after.global_range_of(success), Some(range));
     assert_eq!(after.global_range_of(word), None);
     assert_eq!(after.global_range_of(argument), None);
@@ -467,7 +487,7 @@ fn a_mixed_call_ranges_only_its_checked_success_value() {
     let ops = &mut func.block_mut(entry).ops;
     let last = ops.len() - 1;
     ops.swap(last, last - 1);
-    let early = compute_with_scalar_facts(&ScalarFacts::new(&func));
+    let early = compute_with_scalar_facts(None, &ScalarFacts::new(&func));
     assert_eq!(early.global_range_of(success), None);
     assert_eq!(early.global_range_of(word), None);
 }
@@ -482,7 +502,13 @@ fn a_discarded_result_still_specializes_its_call() {
     };
     let mut module = TirModule::with_own_table("m", vec![fib(), main]);
 
-    run(&mut module, &llvm(), &HashSet::default(), false);
+    run(
+        &Default::default(),
+        &mut module,
+        &llvm(),
+        &HashSet::default(),
+        false,
+    );
 
     let call = calls(body(&module, "main"))[0];
     assert_eq!(call.callee, Some(id_of(&module, "fib__tf_i")));
@@ -495,7 +521,13 @@ fn recursive_int_context_enters_its_own_clone() {
         "m",
         vec![fib(), caller("main", FunctionId(0), &[Literal::Int(30)])],
     );
-    let outcome = run(&mut module, &llvm(), &HashSet::default(), true);
+    let outcome = run(
+        &Default::default(),
+        &mut module,
+        &llvm(),
+        &HashSet::default(),
+        true,
+    );
 
     assert_eq!(outcome.clones.len(), 1, "{:#?}", outcome.report);
     let clone = id_of(&module, "fib__tf_i");
@@ -603,7 +635,13 @@ fn widened_call_does_not_emit_the_unreachable_specialization_tree() {
     }
     let bodies = vec![choose, main, forward, opaque, recursive];
     let mut module = TirModule::with_own_table("m", bodies.clone());
-    let outcome = run(&mut module, &llvm(), &HashSet::default(), true);
+    let outcome = run(
+        &Default::default(),
+        &mut module,
+        &llvm(),
+        &HashSet::default(),
+        true,
+    );
 
     assert!(
         outcome.contexts > bodies.len(),
@@ -618,7 +656,13 @@ fn widened_call_does_not_emit_the_unreachable_specialization_tree() {
     let mut bodies = bodies;
     bodies.push(caller("known_int", FunctionId(2), &[Literal::Int(8)]));
     let mut module = TirModule::with_own_table("m", bodies);
-    let outcome = run(&mut module, &llvm(), &HashSet::default(), true);
+    let outcome = run(
+        &Default::default(),
+        &mut module,
+        &llvm(),
+        &HashSet::default(),
+        true,
+    );
     let fib = id_of(&module, "fib__tf_i");
     assert!(outcome.clones.iter().any(|clone| clone.id == fib));
     assert!(
@@ -646,7 +690,13 @@ fn each_argument_family_gets_its_own_context() {
             caller("floats", FunctionId(0), &[Literal::Float(2.5)]),
         ],
     );
-    let outcome = run(&mut module, &llvm(), &HashSet::default(), true);
+    let outcome = run(
+        &Default::default(),
+        &mut module,
+        &llvm(),
+        &HashSet::default(),
+        true,
+    );
     assert_eq!(outcome.clones.len(), 2, "{:#?}", outcome.report);
     let int_clone = id_of(&module, "area__tf_i");
     let float_clone = id_of(&module, "area__tf_f");
@@ -711,7 +761,13 @@ fn proven_closure_specializes_user_arguments_and_keeps_the_captured_callable() {
     let relevant = relevance::solve(&module, &mut sites, &body_index, &[true; 3]);
     assert_eq!(relevant[2], [true]);
 
-    let outcome = run(&mut module, &llvm(), &HashSet::default(), true);
+    let outcome = run(
+        &Default::default(),
+        &mut module,
+        &llvm(),
+        &HashSet::default(),
+        true,
+    );
     assert_eq!(outcome.clones.len(), 1, "{:#?}", outcome.report);
     let calls = calls(body(&module, "floats"));
     assert_eq!(calls.len(), owners.len());
@@ -742,7 +798,13 @@ fn an_irrelevant_parameter_never_splits_a_context() {
             caller("b", FunctionId(0), &[Literal::Int(1), Literal::Int(2)]),
         ],
     );
-    let outcome = run(&mut module, &llvm(), &HashSet::default(), true);
+    let outcome = run(
+        &Default::default(),
+        &mut module,
+        &llvm(),
+        &HashSet::default(),
+        true,
+    );
     // Both callers share the one context the relevant `y` selects.
     assert_eq!(outcome.clones.len(), 1, "{:#?}", outcome.report);
     let clone = id_of(&module, "pick__tf_di");
@@ -767,7 +829,13 @@ fn a_target_that_checks_guarded_code_gets_typed_results_but_no_clone() {
         "m",
         vec![three, caller("main", FunctionId(0), &[Literal::Int(1)])],
     );
-    let outcome = run(&mut module, &cranelift(), &HashSet::default(), true);
+    let outcome = run(
+        &Default::default(),
+        &mut module,
+        &cranelift(),
+        &HashSet::default(),
+        true,
+    );
     assert!(outcome.clones.is_empty());
     assert_eq!(module.functions.len(), 2);
     let call = calls(body(&module, "main"))[0];
@@ -794,7 +862,7 @@ fn shared_return_preserves_the_supplied_argument_type_without_a_clone() {
             {"kind":"ret_void","unwind":true}
         ]
     })).unwrap();
-    let validator = lower_to_tir(&validator);
+    let validator = lower_to_tir(&Default::default(), &validator);
     let mut driver = function("driver", 2);
     let entry = driver.entry_block;
     let cls = driver.block(entry).args[0].id;
@@ -865,6 +933,7 @@ fn shared_return_preserves_the_supplied_argument_type_without_a_clone() {
     for target in [llvm(), cranelift()] {
         let mut module = TirModule::with_own_table("m", vec![validator.clone(), driver.clone()]);
         let outcome = run(
+            &Default::default(),
             &mut module,
             &target,
             &HashSet::from_iter(["validate".into()]),
@@ -935,7 +1004,13 @@ fn shared_call_returns_the_same_formal_through_an_ssa_join_and_backedge() {
     let partitioned = HashSet::from_iter(["preserve".into()]);
     for target in [llvm(), cranelift()] {
         let mut module = TirModule::with_own_table("m", vec![callee.clone(), driver.clone()]);
-        let outcome = run(&mut module, &target, &partitioned, false);
+        let outcome = run(
+            &Default::default(),
+            &mut module,
+            &target,
+            &partitioned,
+            false,
+        );
         assert!(outcome.clones.is_empty());
         assert_eq!(
             calls(body(&module, "driver"))[0].exact_result_proof(),
@@ -1049,7 +1124,7 @@ fn successful_return_formal_composes_across_shared_calls() {
                 "m",
                 vec![leaf.clone(), inner, wrap.clone(), driver.clone()],
             );
-            let outcome = run(&mut module, &target, &shared, false);
+            let outcome = run(&Default::default(), &mut module, &target, &shared, false);
             assert!(outcome.clones.is_empty());
             let call = calls(body(&module, "driver"))[0];
             let proved = matches!(
@@ -1088,7 +1163,7 @@ fn an_unobserved_raise_can_be_cleared_before_an_empty_return() {
         ]
     }))
     .unwrap();
-    let body = lower_to_tir(&ir);
+    let body = lower_to_tir(&Default::default(), &ir);
     assert_eq!(
         crate::tir::type_refine::ExactScalarPlan::new(&body).forwarded_return_parameter(),
         None
@@ -1125,10 +1200,16 @@ fn clones_that_compile_alike_fold_into_their_origin() {
     // Every body arrives optimized, as the per-function pipeline leaves it.
     for func in &mut module.functions {
         crate::tir::type_refine::refine_types(func);
-        let _ = crate::tir::passes::run_pipeline(func, &llvm());
+        let _ = crate::tir::passes::run_pipeline(&Default::default(), func, &llvm());
         crate::tir::type_refine::refine_types(func);
     }
-    let outcome = run(&mut module, &llvm(), &HashSet::default(), true);
+    let outcome = run(
+        &Default::default(),
+        &mut module,
+        &llvm(),
+        &HashSet::default(),
+        true,
+    );
     assert!(outcome.clones.is_empty(), "{:#?}", outcome.report);
     assert_eq!(module.functions.len(), 3);
     assert_eq!(module.table.len(), 3);
@@ -1315,13 +1396,16 @@ fn relevance_depends_on_uses_past_the_sixty_fourth_parameter() {
 fn method_fixture_function(name: &str, params: &[&str], ops: serde_json::Value) -> TirFunction {
     use crate::tir::lower_from_simple::lower_to_tir;
     use molt_ir::FunctionIR;
-    lower_to_tir(&FunctionIR {
-        name: name.into(),
-        params: params.iter().map(|p| p.to_string()).collect(),
-        ops: serde_json::from_value(ops).unwrap(),
-        return_abi: molt_ir::FunctionReturnAbi::Value,
-        ..Default::default()
-    })
+    lower_to_tir(
+        &Default::default(),
+        &FunctionIR {
+            name: name.into(),
+            params: params.iter().map(|p| p.to_string()).collect(),
+            ops: serde_json::from_value(ops).unwrap(),
+            return_abi: molt_ir::FunctionReturnAbi::Value,
+            ..Default::default()
+        },
+    )
 }
 
 #[test]
@@ -1383,7 +1467,13 @@ fn exact_method_feeds_arguments_and_results_back_into_type_flow() {
     };
 
     let mut module = TirModule::with_own_table("m", vec![factory, read, wrapper, main]);
-    let flow = run(&mut module, &llvm(), &HashSet::default(), true);
+    let flow = run(
+        &Default::default(),
+        &mut module,
+        &llvm(),
+        &HashSet::default(),
+        true,
+    );
     let find_clone = |origin| {
         flow.clones
             .iter()
@@ -1432,7 +1522,7 @@ fn exact_method_uses_the_original_load_pair_and_checks_physical_binding() {
         .find(|op| op.origin == Some(OpKind::FuncNewClosure))
         .unwrap();
     creation.callee = Some(FunctionId(1));
-    let wire = lower_to_simple_ir(&factory);
+    let wire = lower_to_simple_ir(&Default::default(), &factory);
     let publication = wire
         .iter()
         .find(|op| op.kind == OpKind::FuncNewClosure)
@@ -1651,7 +1741,7 @@ fn late_exact_method_reads_its_published_object_before_arguments() {
                 [callable.results[0], receiver.results[0]]
             );
             assert_eq!(chosen.callee, Some(FunctionId(1)));
-            let emitted = lower_to_simple_ir(&caller);
+            let emitted = lower_to_simple_ir(&Default::default(), &caller);
             assert!(emitted.iter().any(|op| op.kind == OpKind::StaticCellLoad));
             assert!(!emitted.iter().any(|op| op.kind == OpKind::LoadMethod));
         }
@@ -1783,7 +1873,14 @@ fn late_method_cell_is_allocated_only_by_the_matching_storage_owner_and_use() {
         };
         let external = external.iter().map(|s| (*s).to_string()).collect();
         let admitted = (case != FrozenStorage).then_some(&mut registry);
-        run_with_registry(&mut module, &llvm(), &external, false, admitted);
+        run_with_registry(
+            &Default::default(),
+            &mut module,
+            &llvm(),
+            &external,
+            false,
+            admitted,
+        );
         let demanded = case == Demanded;
         assert_eq!(
             registry.static_cells(registry.module_id("m").unwrap()),
@@ -1880,19 +1977,22 @@ fn field_fact_module(entries_resolved: bool, extra: Option<serde_json::Value>) -
         .find(|op| op.origin == Some(OpKind::FuncNew))
         .unwrap()
         .callee = Some(FunctionId(1));
-    let mut init = lower_to_tir(&FunctionIR {
-        name: "init".into(),
-        params: vec!["self".into(), "x".into()],
-        ops: serde_json::from_value(json!([
-            {"kind":"store", "args":["self","x"], "value":8},
-            {"kind":"const_none", "out":"none"},
-            {"kind":"ret","args":["none"]}
-        ]))
-        .unwrap(),
-        return_abi: molt_ir::FunctionReturnAbi::Value,
-        entries_resolved,
-        ..Default::default()
-    });
+    let mut init = lower_to_tir(
+        &Default::default(),
+        &FunctionIR {
+            name: "init".into(),
+            params: vec!["self".into(), "x".into()],
+            ops: serde_json::from_value(json!([
+                {"kind":"store", "args":["self","x"], "value":8},
+                {"kind":"const_none", "out":"none"},
+                {"kind":"ret","args":["none"]}
+            ]))
+            .unwrap(),
+            return_abi: molt_ir::FunctionReturnAbi::Value,
+            entries_resolved,
+            ..Default::default()
+        },
+    );
     init.set_parameter_custody(&[ParameterCustody::Transferred, ParameterCustody::Transferred]);
     let mut functions = vec![make, init];
     if let Some(ops) = extra {
@@ -1913,7 +2013,13 @@ fn field_read_proof(module: &TirModule) -> Option<TirType> {
 #[test]
 fn a_field_whose_every_store_is_an_int_types_its_reads() {
     let mut module = field_fact_module(true, None);
-    let outcome = run(&mut module, &llvm(), &HashSet::default(), false);
+    let outcome = run(
+        &Default::default(),
+        &mut module,
+        &llvm(),
+        &HashSet::default(),
+        false,
+    );
     assert_eq!(
         field_read_proof(&module),
         Some(TirType::I64),
@@ -1935,7 +2041,13 @@ fn an_initializer_with_unseen_entries_joins_its_generic_store() {
     // Without the frontend's proof, the generic `__init__` may run for any
     // caller: its store of an unknown argument keeps the field generic.
     let mut module = field_fact_module(false, None);
-    let outcome = run(&mut module, &llvm(), &HashSet::default(), false);
+    let outcome = run(
+        &Default::default(),
+        &mut module,
+        &llvm(),
+        &HashSet::default(),
+        false,
+    );
     assert_eq!(field_read_proof(&module), None);
     assert!(
         outcome
@@ -1974,7 +2086,13 @@ fn every_other_writer_of_the_field_withdraws_the_fact() {
     ];
     for (ops, reason) in writers {
         let mut module = field_fact_module(true, Some(ops));
-        let outcome = run(&mut module, &llvm(), &HashSet::default(), false);
+        let outcome = run(
+            &Default::default(),
+            &mut module,
+            &llvm(),
+            &HashSet::default(),
+            false,
+        );
         assert_eq!(field_read_proof(&module), None, "{reason}");
         assert!(
             outcome.report.iter().any(|line| line
@@ -2000,7 +2118,13 @@ fn a_store_of_another_exact_type_joins_to_no_fact() {
             {"kind":"ret","args":["other"]}
         ])),
     );
-    let outcome = run(&mut module, &llvm(), &HashSet::default(), false);
+    let outcome = run(
+        &Default::default(),
+        &mut module,
+        &llvm(),
+        &HashSet::default(),
+        false,
+    );
     assert_eq!(field_read_proof(&module), None, "{:#?}", outcome.report);
 }
 
@@ -2081,7 +2205,13 @@ fn super_load_resolves_per_exact_receiver_clone() {
         };
 
         let mut module = TirModule::with_own_table("m", vec![factory, read, compute, main]);
-        let flow = run(&mut module, &llvm(), &HashSet::default(), true);
+        let flow = run(
+            &Default::default(),
+            &mut module,
+            &llvm(),
+            &HashSet::default(),
+            true,
+        );
         let clone_of = |origin| {
             flow.clones
                 .iter()

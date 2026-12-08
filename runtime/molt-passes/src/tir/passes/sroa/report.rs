@@ -1,7 +1,9 @@
 use crate::tir::function::TirFunction;
+use molt_ir::backend_environment::BackendEnvironment;
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn emit_report(
+    environment: &BackendEnvironment,
     report: bool,
     func: &TirFunction,
     fixed_layout_allocations: usize,
@@ -34,7 +36,7 @@ pub(super) fn emit_report(
             }
         })
         .collect();
-    let _ = crate::debug_artifacts::write_debug_artifact(
+    let _ = environment.debug_artifacts().write(
         format!("sroa_report/{sanitized}.txt"),
         lines.join("\n") + "\n",
     );

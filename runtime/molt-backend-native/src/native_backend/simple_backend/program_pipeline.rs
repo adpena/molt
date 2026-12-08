@@ -2,7 +2,7 @@ use super::backend_selection::NativeCodegenBackend;
 use super::compile_driver::{NativeCodegenProgram, backend_timing_enabled};
 use super::*;
 use molt_ir::OpKind;
-use molt_ir::backend_environment::{self as backend_env, BackendEnv};
+use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
 use molt_ir::ir::ResolvedFunctionIrContract;
 pub(super) use molt_tir::tir::pipeline_cache::preprocess_native_tir_input as preprocess_backend_tir_input;
 use std::collections::BTreeMap;
@@ -14,7 +14,10 @@ impl SimpleBackend {
     fn take_app_callable_manifest(&mut self, ir: &SimpleIR) -> crate::passes::AppCallableManifest {
         if self.emit_app_callable_resolver {
             self.app_callable_manifest.take().unwrap_or_else(|| {
-                crate::passes::compute_app_callable_manifest_checked(&ir.functions)
+                crate::passes::compute_app_callable_manifest_checked(
+                    &ir.functions,
+                    &self.environment,
+                )
             })
         } else {
             self.app_callable_manifest.take().unwrap_or_default()
@@ -60,7 +63,7 @@ impl SimpleBackend {
             ),
             #[cfg(feature = "llvm")]
             NativeCodegenBackend::Llvm => {
-                let (_, features) = self.llvm_target.cpu_features();
+                let (_, features) = self.llvm_target.cpu_features(&self.environment);
                 let target = TargetInfo::from_llvm_feature_string(&features);
                 (
                     target,
@@ -72,17 +75,20 @@ impl SimpleBackend {
         };
         let application_archive = self.program_scope == NativeProgramScope::ApplicationArchive;
         let options = TirPipelineRunOptions {
+            environment: std::sync::Arc::clone(&self.environment),
             thread_pools: Arc::clone(&self.compile_threads),
+            product: Arc::clone(&self.product),
             source_contracts,
             target_info: target,
             cache_flavor,
             cache: self.tir_cache.clone(),
             retain_archive_local_inputs: application_archive,
             process_externs: false,
-            tir_dump: env_setting(BackendEnv::TIR_DUMP).as_deref() == Some("1"),
-            tir_stats: env_setting(BackendEnv::TIR_OPT_STATS).as_deref() == Some("1"),
+            tir_dump: env_setting(&self.environment, BackendEnv::TIR_DUMP).as_deref() == Some("1"),
+            tir_stats: env_setting(&self.environment, BackendEnv::TIR_OPT_STATS).as_deref()
+                == Some("1"),
             progress_prefix: Some(progress),
-            resource_plan: tir_optimization_resource_plan(),
+            resource_plan: tir_optimization_resource_plan(&self.environment),
         };
         let run = if application_archive {
             run_cached_addressed_native_archive_tir_pipeline(
@@ -91,9 +97,11 @@ impl SimpleBackend {
                 addressed_bodies,
             )
         } else {
-            run_cached_tir_pipeline(&ir.functions, options, preprocess_backend_tir_input)
+            run_cached_tir_pipeline(&ir.functions, options, |function| {
+                preprocess_backend_tir_input(&self.environment, function)
+            })
         };
-        if application_archive && backend_timing_enabled() {
+        if application_archive && backend_timing_enabled(&self.environment) {
             eprintln!(
                 "MOLT_BACKEND_TIMING: native source preparation skipped for {} local TIR hits",
                 run.skipped_native_preparations
@@ -126,12 +134,14 @@ impl SimpleBackend {
             partition_cached_functions_before_drops(
                 ir,
                 &mut cached,
-                molt_tir::passes::max_function_ops(),
+                molt_tir::passes::max_function_ops(&self.environment),
             );
             if self.skip_shared_stdlib_partition {
                 HashSet::default()
             } else {
-                shared_stdlib_external_symbols(ir).into_iter().collect()
+                shared_stdlib_external_symbols(&self.environment, ir)
+                    .into_iter()
+                    .collect()
             }
         };
         mark("partition before drops", ir.functions.len());
@@ -162,7 +172,7 @@ impl SimpleBackend {
             typed.functions,
             typed.archive_bodies,
         );
-        finalized.admit_checked_clone_returns(&typed.clones);
+        finalized.admit_checked_clone_returns(&self.environment, &typed.clones);
         finalized
     }
 
@@ -236,7 +246,8 @@ impl SimpleBackend {
             step = std::time::Instant::now();
         };
         if self.program_scope == NativeProgramScope::WholeProgram {
-            let map = eliminate_dead_functions_with_roots(ir, &module_registry_roots);
+            let map =
+                eliminate_dead_functions_with_roots(&self.environment, ir, &module_registry_roots);
             module_registry_roots = module_registry_roots
                 .iter()
                 .filter_map(|id| map[id.index()])
@@ -289,7 +300,7 @@ impl SimpleBackend {
         mark("callable metadata", ir.functions.len());
         let source_contracts = if let Some(rows) = source_facts {
             assert_eq!(rows.len(), ir.functions.len(), "source preparation rows");
-            let max_ops = crate::passes::max_function_ops();
+            let max_ops = crate::passes::max_function_ops(&self.environment);
             let mut contracts: Vec<_> = rows.iter().map(|row| row.contract).collect();
             crate::passes::split_megafunctions_with_custody(
                 ir,
@@ -304,19 +315,20 @@ impl SimpleBackend {
             contracts.resize(ir.functions.len(), None);
             Some(contracts)
         } else {
-            split_megafunctions(ir);
+            split_megafunctions(&self.environment, ir);
             None
         };
         mark("megafunction split", ir.functions.len());
 
         detect_gpu_kernels(&ir.functions);
-        dump_raw_ir_if_requested(&ir.functions);
+        dump_raw_ir_if_requested(&self.environment, &ir.functions);
 
         // LLVM consumes the shared image's external declarations before its
         // target-specific module phase. Cranelift retains those bodies for
         // type flow until its terminal rows have been assembled.
         if use_llvm && self.program_scope == NativeProgramScope::WholeProgram {
-            let map = eliminate_dead_functions_with_roots(ir, &module_registry_roots);
+            let map =
+                eliminate_dead_functions_with_roots(&self.environment, ir, &module_registry_roots);
             module_registry_roots = module_registry_roots
                 .iter()
                 .filter_map(|id| map[id.index()])
@@ -326,7 +338,7 @@ impl SimpleBackend {
         let app_callable_manifest =
             native_manifest.unwrap_or_else(|| self.take_app_callable_manifest(ir));
         if use_llvm && !self.skip_shared_stdlib_partition {
-            externalize_shared_stdlib_partition(ir, &module_registry_roots);
+            externalize_shared_stdlib_partition(&self.environment, ir, &module_registry_roots);
         }
         let mut final_functions = self.prepare_final_tir(
             ir,
@@ -337,12 +349,13 @@ impl SimpleBackend {
             &mut mark,
         );
         if !use_llvm && self.program_scope == NativeProgramScope::WholeProgram {
-            final_functions.retain_reachable(&module_registry_roots);
+            final_functions.retain_reachable(&self.environment, &module_registry_roots);
         }
         mark("final functions", final_functions.ir().functions.len());
-        dump_rewritten_tir_if_requested(final_functions.bodies());
+        dump_rewritten_tir_if_requested(&self.environment, final_functions.bodies());
         if !use_llvm && !self.skip_shared_stdlib_partition {
             final_functions.externalize_partition(
+                &self.environment,
                 self.program_scope != NativeProgramScope::WholeProgram,
                 &module_registry_roots,
             );
@@ -387,8 +400,8 @@ fn detect_gpu_kernels(functions: &[FunctionIR]) {
     }
 }
 
-fn dump_raw_ir_if_requested(functions: &[FunctionIR]) {
-    let Some(pattern) = backend_env::var(BackendEnv::MOLT_DUMP_FUNC_IR).ok() else {
+fn dump_raw_ir_if_requested(environment: &BackendEnvironment, functions: &[FunctionIR]) {
+    let Some(pattern) = environment.var(BackendEnv::MOLT_DUMP_FUNC_IR).ok() else {
         return;
     };
     for func_ir in functions
@@ -426,22 +439,31 @@ fn dump_raw_ir_if_requested(functions: &[FunctionIR]) {
                 op.s_value
             ));
         }
-        let _ = crate::debug_artifacts::write_debug_artifact(format!("ir/{sanitized}.txt"), dump);
+        let _ = environment
+            .debug_artifacts()
+            .write(format!("ir/{sanitized}.txt"), dump);
     }
 }
 
 pub(super) fn dump_rewritten_tir_if_requested<'a>(
+    environment: &BackendEnvironment,
     mut bodies: impl Iterator<Item = &'a crate::tir::TirFunction>,
 ) {
-    let Ok(requested) = backend_env::var(BackendEnv::MOLT_DUMP_REWRITTEN_FUNC) else {
+    let Ok(requested) = environment.var(BackendEnv::MOLT_DUMP_REWRITTEN_FUNC) else {
         return;
     };
     if let Some(function) = bodies.find(|function| function.name == requested) {
-        let _ = std::fs::write("tmp/rewritten_func_ir.txt", rewritten_ir_text(function));
+        let _ = std::fs::write(
+            "tmp/rewritten_func_ir.txt",
+            rewritten_ir_text(environment, function),
+        );
     }
 }
 
-pub(super) fn rewritten_ir_text(function: &crate::tir::TirFunction) -> String {
+pub(super) fn rewritten_ir_text(
+    environment: &BackendEnvironment,
+    function: &crate::tir::TirFunction,
+) -> String {
     use molt_ir::tir::op_kinds_generated::opcode_canonical_kind_table;
     if function
         .blocks()
@@ -450,7 +472,7 @@ pub(super) fn rewritten_ir_text(function: &crate::tir::TirFunction) -> String {
     {
         return crate::tir::printer::print_function(function);
     }
-    let ops = crate::tir::lower_to_simple::lower_to_simple_ir(function);
+    let ops = crate::tir::lower_to_simple::lower_to_simple_ir(environment, function);
     let mut dump = String::new();
     for (idx, op) in ops.iter().enumerate() {
         let _ = writeln!(dump, "{idx:04}: {:?}", op);
@@ -471,7 +493,7 @@ mod preparation_tests {
             ..FunctionIR::default()
         };
         let mut prepared = Cow::Borrowed(&source);
-        preprocess_backend_tir_input(&mut prepared);
+        preprocess_backend_tir_input(&Default::default(), &mut prepared);
         assert!(std::ptr::eq(prepared.as_ref(), &source));
 
         let source = FunctionIR {
@@ -487,7 +509,7 @@ mod preparation_tests {
         };
         let source_bytes = serde_json::to_vec(&source).unwrap();
         let mut prepared = Cow::Borrowed(&source);
-        preprocess_backend_tir_input(&mut prepared);
+        preprocess_backend_tir_input(&Default::default(), &mut prepared);
         assert!(matches!(prepared, Cow::Owned(_)));
         assert!(prepared.ops.iter().all(|op| op.kind != OpKind::Phi));
         assert_eq!(

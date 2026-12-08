@@ -90,7 +90,7 @@ impl Body {
         let block = self.func.block_mut(entry);
         block.ops = self.ops;
         block.terminator = Terminator::Return { values: vec![none] };
-        let stats = super::run(&mut self.func);
+        let stats = super::run(&Default::default(), &mut self.func);
         crate::tir::verify::verify_function(&self.func).expect("rewritten function verifies");
         (stats.values_changed > 0, self.func)
     }

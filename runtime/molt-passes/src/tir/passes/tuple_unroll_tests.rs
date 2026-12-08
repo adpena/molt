@@ -209,7 +209,7 @@ fn a_tuple_loop_runs_one_copy_per_item_in_order() {
         items,
         acc0,
     } = tuple_loop(&[10, 20, 30], None);
-    let stats = run(&mut func);
+    let stats = run(&Default::default(), &mut func);
     assert!(stats.ops_added > 0, "the loop unrolls");
     crate::tir::verify::verify_function(&func).expect("unrolled body verifies");
     assert_eq!(count(&func, OpCode::IterNextUnboxed), 0, "no step remains");
@@ -226,7 +226,7 @@ fn a_tuple_loop_runs_one_copy_per_item_in_order() {
 #[test]
 fn a_break_reaches_the_exit_from_every_copy() {
     let Fixture { mut func, .. } = tuple_loop(&[10, 20, 30], Some(20));
-    let stats = run(&mut func);
+    let stats = run(&Default::default(), &mut func);
     assert!(stats.ops_added > 0, "the loop unrolls");
     crate::tir::verify::verify_function(&func).expect("joins repaired");
     assert_eq!(count(&func, OpCode::IterNextUnboxed), 0);
@@ -245,7 +245,7 @@ fn a_break_reaches_the_exit_from_every_copy() {
 fn a_long_tuple_keeps_its_loop() {
     let Fixture { mut func, .. } = tuple_loop(&[1, 2, 3, 4, 5], None);
     let before = crate::tir::printer::print_function(&func);
-    run(&mut func);
+    run(&Default::default(), &mut func);
     assert_eq!(crate::tir::printer::print_function(&func), before);
 }
 
@@ -268,7 +268,7 @@ fn a_second_reader_of_the_iterator_keeps_the_loop() {
         vec![item, done],
     ));
     let before = crate::tir::printer::print_function(&func);
-    run(&mut func);
+    run(&Default::default(), &mut func);
     assert_eq!(
         crate::tir::printer::print_function(&func),
         before,
@@ -289,7 +289,7 @@ fn a_tuple_the_function_does_not_build_keeps_its_loop() {
         }
     }
     let before = crate::tir::printer::print_function(&func);
-    run(&mut func);
+    run(&Default::default(), &mut func);
     assert_eq!(crate::tir::printer::print_function(&func), before);
 }
 
@@ -299,7 +299,7 @@ fn each_copy_reads_its_item_from_an_unpack_of_the_live_tuple() {
     // item from the tuple while the tuple lives, never from the builder's
     // operand after the tuple may be gone.
     let Fixture { mut func, .. } = tuple_loop(&[10, 20], None);
-    run(&mut func);
+    run(&Default::default(), &mut func);
     crate::tir::verify::verify_function(&func).expect("unrolled body verifies");
     let unpacks: Vec<&TirOp> = func
         .blocks()

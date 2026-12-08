@@ -15,14 +15,14 @@ fn call_argument_form_survives_tir_roundtrip() {
             ]
         }))
         .unwrap();
-        let tir = lower_to_tir(&simple);
+        let tir = lower_to_tir(&Default::default(), &simple);
         let builder = tir
             .blocks()
             .flat_map(|block| &block.ops)
             .find(|op| op.origin == Some(molt_ir::OpKind::CallargsNew))
             .expect("builder survives lifting");
         assert_eq!(builder.call_argument_form().unwrap(), expected);
-        let lowered = lower_to_simple_ir(&tir);
+        let lowered = lower_to_simple_ir(&Default::default(), &tir);
         let builder = lowered
             .iter()
             .find(|op| op.kind == molt_ir::OpKind::CallargsNew)
@@ -737,16 +737,18 @@ fn tir_round_trip_preserves_object_argument_call_sequence() {
 
     for func_ir in [callee_ir, caller_ir] {
         let mut tir_func = crate::tir::lower_from_simple::lower_to_tir_for_target(
+            &Default::default(),
             &func_ir,
             &crate::tir::target_info::TargetInfo::native_release_fast(),
         );
         refine_types(&mut tir_func);
         run_pipeline(
+            &Default::default(),
             &mut tir_func,
             &crate::tir::target_info::TargetInfo::native_release_fast(),
         );
         refine_types(&mut tir_func);
-        let round_tripped = lower_to_simple_ir(&tir_func);
+        let round_tripped = lower_to_simple_ir(&Default::default(), &tir_func);
 
         if func_ir.name == "func_objarg__g" {
             let type_of = round_tripped

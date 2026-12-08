@@ -8,20 +8,23 @@ use object::{Object, ObjectSection, ObjectSymbol};
 
 #[test]
 fn llvm_object_admission_binds_the_lowered_body_pipeline_and_target() {
-    use molt_ir::backend_environment::{self as backend_env, BackendEnvironment};
+    use molt_ir::backend_environment::BackendEnvironment;
     use std::sync::Arc;
 
     let artifacts = cargo_test_artifacts::CargoTestArtifacts::new("llvm-object-admission").unwrap();
     let root = TirCacheLocation::Root(artifacts.path().to_path_buf());
     let request = |settings: serde_json::Value| {
-        backend_env::enter(Arc::new(
-            BackendEnvironment::from_request(settings.as_object().unwrap()).unwrap(),
-        ))
+        Arc::new(
+            BackendEnvironment::default()
+                .from_request(settings.as_object().unwrap())
+                .unwrap(),
+        )
     };
-    let _request = request(serde_json::json!({}));
+    let environment = request(serde_json::json!({}));
     let ctx = Context::create();
-    let lower = |target, optimization, value| {
-        let llvm = LlvmBackend::new_for_target(&ctx, "cached_module", target, optimization);
+    let lower = |environment, target, optimization, value| {
+        let llvm =
+            LlvmBackend::new_for_target(environment, &ctx, "cached_module", target, optimization);
         let word = ctx.i32_type();
         let body = llvm
             .module
@@ -36,26 +39,45 @@ fn llvm_object_admission_binds_the_lowered_body_pipeline_and_target() {
     };
 
     for target in [CodegenTarget::Host, CodegenTarget::Wasm32Wasip1] {
-        let llvm = lower(target, MoltOptLevel::O3, 42);
-        let mut entry = llvm.object_artifact(&root).unwrap();
+        let llvm = lower(Arc::clone(&environment), target, MoltOptLevel::O3, 42);
+        let mut entry = llvm.object_artifact(&root, &Default::default()).unwrap();
         assert!(entry.restore().is_none());
         llvm.optimize().unwrap();
         let bytes = llvm.emit_object().unwrap();
         entry.publish(&bytes);
 
-        let ready = lower(target, MoltOptLevel::O3, 42);
+        let ready = lower(Arc::clone(&environment), target, MoltOptLevel::O3, 42);
         assert_eq!(
-            ready.object_artifact(&root).unwrap().restore().as_deref(),
+            ready
+                .object_artifact(&root, &Default::default())
+                .unwrap()
+                .restore()
+                .as_deref(),
             Some(bytes.as_slice()),
         );
         for (opt, value) in [(MoltOptLevel::O3, 43), (MoltOptLevel::O0, 42)] {
-            let changed = lower(target, opt, value);
-            assert!(changed.object_artifact(&root).unwrap().restore().is_none());
+            let changed = lower(Arc::clone(&environment), target, opt, value);
+            assert!(
+                changed
+                    .object_artifact(&root, &Default::default())
+                    .unwrap()
+                    .restore()
+                    .is_none()
+            );
         }
         let explicit_tir = TirCacheLocation::Directory(artifacts.path().join("tir-only"));
-        assert!(ready.object_artifact(&explicit_tir).is_none());
-        let _diagnostics = request(serde_json::json!({"MOLT_LLVM_DUMP_IR": "1"}));
-        assert!(ready.object_artifact(&root).is_none());
+        assert!(
+            ready
+                .object_artifact(&explicit_tir, &Default::default())
+                .is_none()
+        );
+        let diagnostics = request(serde_json::json!({"MOLT_LLVM_DUMP_IR": "1"}));
+        let inspected = lower(diagnostics, target, MoltOptLevel::O3, 42);
+        assert!(
+            inspected
+                .object_artifact(&root, &Default::default())
+                .is_none()
+        );
     }
 }
 
@@ -76,8 +98,13 @@ fn refcount_cfg_is_deterministic_and_inlined_at_every_optimization_level() {
         let mut first_object = None;
         for attempt in 0..8 {
             let ctx = Context::create();
-            let mut backend =
-                LlvmBackend::new_for_target(&ctx, "rc_determinism", CodegenTarget::Host, level);
+            let mut backend = LlvmBackend::new_for_target(
+                Default::default(),
+                &ctx,
+                "rc_determinism",
+                CodegenTarget::Host,
+                level,
+            );
             let mut func = TirFunction::new(
                 "rc_determinism".into(),
                 vec![TirType::Bool, TirType::DynBox],
@@ -172,7 +199,7 @@ fn refcount_sites_past_the_inline_budget_call_one_outlined_transition() {
     use crate::tir::types::TirType;
 
     let ctx = Context::create();
-    let mut backend = LlvmBackend::new(&ctx, "rc_budget");
+    let mut backend = LlvmBackend::new(Default::default(), &ctx, "rc_budget");
     let mut func = TirFunction::new(
         "rc_budget".into(),
         vec![TirType::DynBox],
@@ -223,7 +250,7 @@ fn refcount_sites_past_the_inline_budget_call_one_outlined_transition() {
 #[test]
 fn test_backend_module_name() {
     let ctx = Context::create();
-    let backend = LlvmBackend::new(&ctx, "test_module");
+    let backend = LlvmBackend::new(Default::default(), &ctx, "test_module");
     let ir = backend.dump_ir();
     assert!(
         ir.contains("test_module"),
@@ -235,6 +262,7 @@ fn test_backend_module_name() {
 fn direct_object_emitter_imports_exact_generated_object_abi_witness() {
     let ctx = Context::create();
     let backend = LlvmBackend::new_for_target(
+        Default::default(),
         &ctx,
         "direct_object_abi",
         CodegenTarget::Host,
@@ -276,6 +304,7 @@ fn direct_object_emitter_imports_exact_generated_object_abi_witness() {
 fn wasm32_target_emits_a_relocatable_wasm_object_with_32_bit_pointers() {
     let ctx = Context::create();
     let backend = LlvmBackend::new_for_target(
+        Default::default(),
         &ctx,
         "wasm32_object",
         CodegenTarget::Wasm32Wasip1,
@@ -308,17 +337,22 @@ fn wasm32_target_emits_a_relocatable_wasm_object_with_32_bit_pointers() {
 #[test]
 #[cfg(feature = "native-backend")]
 fn scoped_llvm_level_binds_the_effective_native_and_wasm_codegen_identity() {
-    use molt_ir::backend_environment::{self, BackendEnvironment};
+    use molt_ir::backend_environment::BackendEnvironment;
     for setting in [None, Some("O0"), Some("O1"), Some("O2"), Some("O3")] {
         let mut payload = serde_json::Map::new();
         if let Some(level) = setting {
             payload.insert("MOLT_LLVM_OPT_LEVEL".into(), serde_json::json!(level));
         }
-        let _scope = backend_environment::enter(std::sync::Arc::new(
-            BackendEnvironment::from_request(&payload).unwrap(),
-        ));
+        let environment = std::sync::Arc::new(
+            BackendEnvironment::default()
+                .from_request(&payload)
+                .unwrap(),
+        );
         for target in [None, Some("wasm32-wasip1")] {
-            let identity = crate::SimpleBackend::object_codegen_identity(target);
+            let identity = crate::SimpleBackend::object_codegen_identity(
+                std::sync::Arc::clone(&environment),
+                target,
+            );
             assert_eq!(
                 identity["llvm_target"]["optimization"],
                 setting.unwrap_or("O3")
@@ -333,7 +367,7 @@ fn scoped_llvm_level_binds_the_effective_native_and_wasm_codegen_identity() {
 #[test]
 fn test_create_target_machine_all_levels() {
     let ctx = Context::create();
-    let backend = LlvmBackend::new(&ctx, "tm_test");
+    let backend = LlvmBackend::new(Default::default(), &ctx, "tm_test");
     assert_eq!(
         backend.target.reloc_mode(),
         inkwell::targets::RelocMode::PIC,
@@ -351,15 +385,21 @@ fn test_create_target_machine_all_levels() {
     ] {
         assert_eq!(level.pipeline(), pipeline);
         assert_eq!(level.machine_level(), machine);
-        let _backend = LlvmBackend::new_for_target(&ctx, "tm_test", backend.target, level);
+        let _backend =
+            LlvmBackend::new_for_target(Default::default(), &ctx, "tm_test", backend.target, level);
     }
 }
 
 #[test]
 fn test_optimize_empty_module_smoke() {
     let ctx = Context::create();
-    let backend =
-        LlvmBackend::new_for_target(&ctx, "opt_smoke", CodegenTarget::Host, MoltOptLevel::O2);
+    let backend = LlvmBackend::new_for_target(
+        Default::default(),
+        &ctx,
+        "opt_smoke",
+        CodegenTarget::Host,
+        MoltOptLevel::O2,
+    );
     // Running passes on an empty module must not panic or error.
     backend
         .optimize()
@@ -370,6 +410,7 @@ fn test_optimize_empty_module_smoke() {
 fn test_optimize_invalid_pipeline_fails_closed_and_restores_linkage() {
     let ctx = Context::create();
     let backend = LlvmBackend::new_for_target(
+        Default::default(),
         &ctx,
         "opt_fail_closed",
         CodegenTarget::Host,
@@ -405,7 +446,7 @@ fn test_optimize_invalid_pipeline_fails_closed_and_restores_linkage() {
 #[test]
 fn test_dump_ir_contains_module_name() {
     let ctx = Context::create();
-    let backend = LlvmBackend::new(&ctx, "ir_dump_test");
+    let backend = LlvmBackend::new(Default::default(), &ctx, "ir_dump_test");
     let ir = backend.dump_ir();
     assert!(
         ir.contains("ir_dump_test"),
@@ -415,7 +456,7 @@ fn test_dump_ir_contains_module_name() {
 
 #[test]
 fn modules_in_one_request_decode_one_admitted_callable_buffer() {
-    use molt_ir::backend_environment::{self, BackendEnvironment};
+    use molt_ir::backend_environment::BackendEnvironment;
     use std::sync::Arc;
     let artifacts =
         cargo_test_artifacts::CargoTestArtifacts::new("llvm-callable-snapshot").unwrap();
@@ -425,13 +466,14 @@ fn modules_in_one_request_decode_one_admitted_callable_buffer() {
         "MOLT_RUNTIME_CALLABLE_SYMBOLS": path.to_str().unwrap(),
         "MOLT_RUNTIME_CALLABLE_SYMBOLS_SHA256": "48fdbb5063ff53d73dcb52df55844e0069a21e917c09efbd1fc277400623bea5",
     });
-    let environment =
-        Arc::new(BackendEnvironment::from_request(payload.as_object().unwrap()).unwrap());
-    let _scope = backend_environment::enter(environment);
+    let environment = Arc::new(
+        BackendEnvironment::from_request(&Default::default(), payload.as_object().unwrap())
+            .unwrap(),
+    );
     let context = Context::create();
-    let first = LlvmBackend::new(&context, "first");
+    let first = LlvmBackend::new(Arc::clone(&environment), &context, "first");
     std::fs::remove_file(&path).unwrap();
-    let second = LlvmBackend::new(&context, "second");
+    let second = LlvmBackend::new(environment, &context, "second");
     // The second module reads the request's admitted snapshot, not the file.
     assert_eq!(
         first.runtime_callable_symbols,

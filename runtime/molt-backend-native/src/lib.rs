@@ -122,8 +122,12 @@ pub(crate) use molt_codegen_abi::{
 pub use molt_ir::stdlib_modules::{parse_stdlib_modules, stdlib_modules_from_env};
 
 #[cfg(any(feature = "native-backend", feature = "llvm"))]
-pub(crate) fn env_setting(key: backend_environment::BackendEnv) -> Option<String> {
-    backend_environment::var(key)
+pub(crate) fn env_setting(
+    environment: &backend_environment::BackendEnvironment,
+    key: backend_environment::BackendEnv,
+) -> Option<String> {
+    environment
+        .var(key)
         .ok()
         .map(|raw| raw.trim().to_string())
         .filter(|raw| !raw.is_empty())
@@ -132,8 +136,10 @@ pub(crate) fn env_setting(key: backend_environment::BackendEnv) -> Option<String
 /// Standalone artifacts use the target baseline unless host specialization is
 /// explicitly requested. Both native backends consume this policy.
 #[cfg(any(feature = "native-backend", feature = "llvm"))]
-pub(crate) fn native_codegen_portable() -> bool {
-    let setting = env_setting(backend_environment::BackendEnv::MOLT_PORTABLE)
+pub(crate) fn native_codegen_portable(
+    environment: &backend_environment::BackendEnvironment,
+) -> bool {
+    let setting = env_setting(environment, backend_environment::BackendEnv::MOLT_PORTABLE)
         .map(|value| value.to_ascii_lowercase());
     match setting.as_deref() {
         None | Some("1") | Some("true") => true,

@@ -964,7 +964,7 @@ fn home_accesses_are_neither_numbered_nor_forwarded() {
     );
     let printed = molt_passes::tir::printer::print_function(&func);
     gvn::run(&mut func, &mut AnalysisManager::new());
-    mem_gvn::run(&mut func, &mut AnalysisManager::new());
+    mem_gvn::run(&Default::default(), &mut func, &mut AnalysisManager::new());
     copy_prop::run(&mut func);
     assert_eq!(molt_passes::tir::printer::print_function(&func), printed);
 }

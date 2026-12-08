@@ -66,7 +66,14 @@ fn run_inliner_inlines_const_call() {
     let mut m = module(vec![caller, callee]);
     let (cg, sm) = analysis(&m);
     let tti = TargetInfo::native_release_fast();
-    let stats = run_inliner(&mut m, &cg, &sm, &tti, &HashSet::default());
+    let stats = run_inliner(
+        &Default::default(),
+        &mut m,
+        &cg,
+        &sm,
+        &tti,
+        &HashSet::default(),
+    );
     assert_eq!(stats.sites_inlined, 1, "one site inlined");
     assert_eq!(stats.functions_changed, 1, "g changed");
     // No Call op remains in g.
@@ -97,6 +104,7 @@ fn run_inliner_preserves_typed_execution_context_boundaries() {
         let (call_graph, summaries) = analysis(&module);
 
         let stats = run_inliner(
+            &Default::default(),
             &mut module,
             &call_graph,
             &summaries,
@@ -153,7 +161,14 @@ fn run_inliner_preserves_generic_add_and_inlines_identity_with_args() {
         assert_eq!(cg.has_opaque_call(callee_name.as_str()), !inlines);
         let tti = TargetInfo::native_release_fast();
         assert_eq!(
-            classify_inline_eligibility(m.ids[1], &m.functions[1], &cg, &sm, &tti),
+            classify_inline_eligibility(
+                &Default::default(),
+                m.ids[1],
+                &m.functions[1],
+                &cg,
+                &sm,
+                &tti
+            ),
             if inlines {
                 crate::tir::call_facts::InlineEligibility::Eligible
             } else {
@@ -162,7 +177,14 @@ fn run_inliner_preserves_generic_add_and_inlines_identity_with_args() {
                 )
             }
         );
-        let stats = run_inliner(&mut m, &cg, &sm, &tti, &HashSet::default());
+        let stats = run_inliner(
+            &Default::default(),
+            &mut m,
+            &cg,
+            &sm,
+            &tti,
+            &HashSet::default(),
+        );
         assert_eq!(stats.sites_inlined, usize::from(inlines));
         assert_eq!(stats.functions_changed, usize::from(inlines));
         let g = m.functions.iter().find(|f| f.name == "g").unwrap();
@@ -249,7 +271,14 @@ fn run_inliner_uses_hot_budget_for_numeric_raw_lane_call_results() {
         "fixture must stay inside the targeted numeric hot-inline cap"
     );
 
-    let stats = run_inliner(&mut m, &cg, &sm, &tti, &HashSet::default());
+    let stats = run_inliner(
+        &Default::default(),
+        &mut m,
+        &cg,
+        &sm,
+        &tti,
+        &HashSet::default(),
+    );
     assert_eq!(
         stats.sites_inlined, 1,
         "only the call that feeds arithmetic should spend the numeric inline budget"
@@ -323,7 +352,14 @@ fn split_field_budget_is_local_to_the_consuming_call() {
     let mut module = module(vec![caller("field", true), caller("string", false), callee]);
     let (graph, summaries) = analysis(&module);
     let tti = TargetInfo::native_release_fast();
-    let stats = run_inliner(&mut module, &graph, &summaries, &tti, &HashSet::default());
+    let stats = run_inliner(
+        &Default::default(),
+        &mut module,
+        &graph,
+        &summaries,
+        &tti,
+        &HashSet::default(),
+    );
     assert_eq!(stats.changed_functions, vec![module.ids[0]]);
     crate::tir::verify::verify_function(&module.functions[0]).unwrap();
 }
@@ -348,7 +384,14 @@ fn run_inliner_uses_hot_budget_for_numeric_return_with_observation_exit() {
         "fixture must stay inside the targeted numeric hot-inline cap"
     );
 
-    let stats = run_inliner(&mut m, &cg, &sm, &tti, &HashSet::default());
+    let stats = run_inliner(
+        &Default::default(),
+        &mut m,
+        &cg,
+        &sm,
+        &tti,
+        &HashSet::default(),
+    );
     assert_eq!(
         stats.sites_inlined, 1,
         "numeric callee with a None observation-exit return should inline when its normal result feeds arithmetic"
@@ -401,7 +444,14 @@ fn run_inliner_two_sites_same_block_both_inlined() {
     let mut m = module(vec![g, callee]);
     let (cg, sm) = analysis(&m);
     let tti = TargetInfo::native_release_fast();
-    let stats = run_inliner(&mut m, &cg, &sm, &tti, &HashSet::default());
+    let stats = run_inliner(
+        &Default::default(),
+        &mut m,
+        &cg,
+        &sm,
+        &tti,
+        &HashSet::default(),
+    );
     assert_eq!(stats.sites_inlined, 2, "both call sites inlined");
     let g = m.functions.iter().find(|f| f.name == "g").unwrap();
     let calls: usize = g
@@ -428,7 +478,14 @@ fn run_inliner_inlines_observation_callee_end_to_end() {
     let mut m = module(vec![caller, callee]);
     let (cg, sm) = analysis(&m);
     let tti = TargetInfo::native_release_fast();
-    let stats = run_inliner(&mut m, &cg, &sm, &tti, &HashSet::default());
+    let stats = run_inliner(
+        &Default::default(),
+        &mut m,
+        &cg,
+        &sm,
+        &tti,
+        &HashSet::default(),
+    );
     assert_eq!(stats.sites_inlined, 1, "obs inlined into c");
     let c = m.functions.iter().find(|f| f.name == "c").unwrap();
     let calls: usize = c
@@ -462,7 +519,14 @@ fn run_inliner_preserves_tiny_codegen_partitions_on_every_target() {
             let caller = caller_calling_const(&callee.name);
             let mut m = module(vec![caller, callee]);
             let (cg, summaries) = analysis(&m);
-            let stats = run_inliner(&mut m, &cg, &summaries, &tti, &HashSet::default());
+            let stats = run_inliner(
+                &Default::default(),
+                &mut m,
+                &cg,
+                &summaries,
+                &tti,
+                &HashSet::default(),
+            );
             assert_eq!(stats.sites_inlined, usize::from(!partitioned));
             let calls = m.functions[0]
                 .blocks()
@@ -572,6 +636,7 @@ fn python_to_native_glue_keeps_its_call_return_observation() {
     let mut module = module(vec![caller, callee]);
     let (graph, summaries) = analysis(&module);
     let stats = run_inliner(
+        &Default::default(),
         &mut module,
         &graph,
         &summaries,
@@ -593,7 +658,14 @@ fn run_inliner_retires_an_inlined_calls_poll_and_keeps_the_back_edge_poll() {
         let mut m = module(vec![caller, const_callee()]);
         let (cg, sm) = analysis(&m);
         let tti = TargetInfo::native_release_fast();
-        let stats = run_inliner(&mut m, &cg, &sm, &tti, &HashSet::default());
+        let stats = run_inliner(
+            &Default::default(),
+            &mut m,
+            &cg,
+            &sm,
+            &tti,
+            &HashSet::default(),
+        );
         assert_eq!(stats.sites_inlined, 1, "shared={shared_latch_check}");
         let g = m.functions.iter().find(|f| f.name == "g").unwrap();
         crate::tir::verify::verify_function(g)
@@ -685,7 +757,14 @@ fn capture_budget_removes_call_and_local_allocation_only_for_noncapturing_formal
             let count = sm.get(id_of(&m, name)).unwrap().op_count;
             assert!(tti.inline_budget(name) < count && count <= tti.hot_inline_op_limit());
         }
-        let stats = run_inliner(&mut m, &cg, &sm, &tti, &HashSet::default());
+        let stats = run_inliner(
+            &Default::default(),
+            &mut m,
+            &cg,
+            &sm,
+            &tti,
+            &HashSet::default(),
+        );
         assert_eq!(stats.sites_inlined, 1);
         for (body, preserved) in m.functions.iter().take(3).zip([false, true, true]) {
             let has = |opcode| {
@@ -720,7 +799,7 @@ fn try_caller(callee: &str, in_try: bool) -> TirFunction {
     ]}}]}}"#
     ))
     .unwrap();
-    crate::tir::lower_from_simple::lower_to_tir(&program.functions[0])
+    crate::tir::lower_from_simple::lower_to_tir(&Default::default(), &program.functions[0])
 }
 
 fn simple_callee(name: &str, raises: bool) -> TirFunction {
@@ -734,7 +813,7 @@ fn simple_callee(name: &str, raises: bool) -> TirFunction {
         r#"{{"functions":[{{"name":"{name}", "execution_context":"inherited", "params":["p"], "return_abi":"value", "ops":[{tail}]}}]}}"#
     ))
     .unwrap();
-    crate::tir::lower_from_simple::lower_to_tir(&program.functions[0])
+    crate::tir::lower_from_simple::lower_to_tir(&Default::default(), &program.functions[0])
 }
 
 #[test]

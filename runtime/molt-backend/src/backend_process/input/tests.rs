@@ -14,13 +14,11 @@ const NDJSON: &[u8] = b"{\"kind\":\"ir_stream_start\"}\n{\"kind\":\"ir_stream_en
 struct InputFile(std::path::PathBuf);
 impl InputFile {
     fn new(bytes: &[u8]) -> Self {
-        let path = molt_ir::debug_artifacts::prepare_unique_debug_artifact_path("input-frame-test")
+        let path = molt_ir::backend_environment::BackendEnvironment::default()
+            .debug_artifacts()
+            .reserve_file("input-frame-test")
             .expect("prepare unique input fixture");
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .unwrap();
+        let mut file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
         let input = Self(path);
         std::io::Write::write_all(&mut file, bytes).unwrap();
         input
@@ -297,9 +295,10 @@ fn binary_decoders_handle_short_reads_and_do_not_mask_eof_errors() {
 #[cfg(any(unix, windows))]
 #[test]
 fn ir_file_receivers_reject_directories_before_decoding() {
-    let path = molt_ir::debug_artifacts::prepare_unique_debug_artifact_path("ir-directory-test")
+    let path = molt_ir::backend_environment::BackendEnvironment::default()
+        .debug_artifacts()
+        .reserve_directory("ir-directory-test")
         .expect("unique directory fixture");
-    std::fs::create_dir(&path).unwrap();
     for format in [
         IrFormat::Json,
         IrFormat::MessagePack,

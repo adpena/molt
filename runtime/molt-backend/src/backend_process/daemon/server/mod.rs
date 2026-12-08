@@ -57,12 +57,11 @@ pub(crate) fn run_daemon(
     let (wake, woken) = UnixStream::pair()?;
     let compile_slots = std::thread::available_parallelism().map_or(1, usize::from);
     // Read while the spawning build's budget is still in the environment.
-    widen_process_memory_guard(compile_slots);
-    // SAFETY: the daemon has not spawned a thread yet.
-    unsafe { molt_backend::backend_environment::serve_requests() };
+    widen_process_memory_guard(&resources.environment, compile_slots);
+    let cache_limit = daemon_cache_limit_bytes(&resources.environment);
     let state = Arc::new(DaemonState::new(
         resources,
-        DaemonCache::new(Some(daemon_cache_limit_bytes())),
+        DaemonCache::new(Some(cache_limit)),
         spawn_config_digest(),
         daemon_request_limit_bytes(),
         daemon_max_jobs(),

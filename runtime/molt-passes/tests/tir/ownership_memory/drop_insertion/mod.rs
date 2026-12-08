@@ -613,9 +613,9 @@ pub(super) fn insert(func: &mut TirFunction) {
             func.name
         )
     });
-    run(func, &mut AnalysisManager::new());
+    run(&Default::default(), func, &mut AnalysisManager::new());
     let printed = molt_passes::tir::printer::print_function(func);
-    run(func, &mut AnalysisManager::new());
+    run(&Default::default(), func, &mut AnalysisManager::new());
     assert_eq!(
         molt_passes::tir::printer::print_function(func),
         printed,

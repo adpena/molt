@@ -5,7 +5,7 @@
 //! The memory guard writes these values as fractional GB with six decimals,
 //! so every reader parses them as non-negative `f64` GB.
 
-use molt_ir::backend_environment::{self as backend_env, BackendEnv};
+use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
 
 use molt_host_process::{current_process_rss_bytes, parse_nonnegative_gb};
 
@@ -24,28 +24,30 @@ const RESERVE_GB_ENV: [BackendEnv; 3] = [
     BackendEnv::MOLT_MEMORY_RESERVE_GB,
 ];
 
-fn first_gb_env(keys: &[BackendEnv]) -> Option<u64> {
+fn first_gb_env(environment: &BackendEnvironment, keys: &[BackendEnv]) -> Option<u64> {
     keys.iter().find_map(|key| {
-        backend_env::var(*key)
+        environment
+            .var(*key)
             .ok()
             .and_then(|raw| parse_nonnegative_gb(&raw))
     })
 }
 
 /// Intersect raw availability after its reserve with the admitted process cap.
-pub fn env_memory_budget_bytes() -> Option<u64> {
-    let available = first_gb_env(&AVAILABLE_GB_ENV);
-    let reserve = first_gb_env(&RESERVE_GB_ENV).unwrap_or(0);
-    let process_cap = first_gb_env(&[BackendEnv::MOLT_BACKEND_MAX_PROCESS_RSS_GB]);
+pub fn env_memory_budget_bytes(environment: &BackendEnvironment) -> Option<u64> {
+    let available = first_gb_env(environment, &AVAILABLE_GB_ENV);
+    let reserve = first_gb_env(environment, &RESERVE_GB_ENV).unwrap_or(0);
+    let process_cap = first_gb_env(environment, &[BackendEnv::MOLT_BACKEND_MAX_PROCESS_RSS_GB]);
     memory_budget_bytes(available, reserve, process_cap)
 }
 
 /// Intersect raw host availability with the live remainder of the caller's
 /// guarded tree allocation. The per-process cap cannot bound several workers.
-pub fn worker_tree_budget_bytes() -> Option<u64> {
-    let available = first_gb_env(&AVAILABLE_GB_ENV);
-    let reserve = first_gb_env(&RESERVE_GB_ENV).unwrap_or(0);
-    let slice = backend_env::var(BackendEnv::MOLT_BACKEND_TREE_SLICE_BYTES)
+pub fn worker_tree_budget_bytes(environment: &BackendEnvironment) -> Option<u64> {
+    let available = first_gb_env(environment, &AVAILABLE_GB_ENV);
+    let reserve = first_gb_env(environment, &RESERVE_GB_ENV).unwrap_or(0);
+    let slice = environment
+        .var(BackendEnv::MOLT_BACKEND_TREE_SLICE_BYTES)
         .ok()
         .and_then(|value| value.parse::<u64>().ok());
     let remaining =
@@ -92,8 +94,11 @@ pub fn rlimit_committed_memory_bytes() -> Option<u64> {
 }
 
 /// The tighter of the environment budget and the committed-memory rlimit.
-pub fn backend_memory_limit_bytes() -> Option<u64> {
-    match (env_memory_budget_bytes(), rlimit_committed_memory_bytes()) {
+pub fn backend_memory_limit_bytes(environment: &BackendEnvironment) -> Option<u64> {
+    match (
+        env_memory_budget_bytes(environment),
+        rlimit_committed_memory_bytes(),
+    ) {
         (Some(env_limit), Some(rlimit)) => Some(env_limit.min(rlimit)),
         (env_limit, rlimit) => env_limit.or(rlimit),
     }
@@ -101,7 +106,7 @@ pub fn backend_memory_limit_bytes() -> Option<u64> {
 
 #[cfg(test)]
 mod tests {
-    use super::{backend_env, memory_budget_bytes, worker_tree_budget_bytes};
+    use super::{BackendEnvironment, memory_budget_bytes, worker_tree_budget_bytes};
 
     #[test]
     fn a_spent_tree_allocation_prevents_concurrent_workers_even_with_free_host_memory() {
@@ -110,10 +115,10 @@ mod tests {
             "MOLT_BACKEND_MEMORY_RESERVE_GB": "4",
             "MOLT_BACKEND_TREE_SLICE_BYTES": "1",
         });
-        let request = backend_env::BackendEnvironment::from_request(vars.as_object().unwrap())
+        let environment = BackendEnvironment::capture()
+            .from_request(vars.as_object().unwrap())
             .expect("valid worker resource request");
-        let _scope = backend_env::enter(std::sync::Arc::new(request));
-        assert_eq!(worker_tree_budget_bytes(), Some(0));
+        assert_eq!(worker_tree_budget_bytes(&environment), Some(0));
     }
 
     #[test]

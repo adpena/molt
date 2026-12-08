@@ -885,6 +885,7 @@ fn heap_literal_reuse_requires_no_reference_credit() {
                 assert_eq!(replacement.origin, None);
                 crate::tir::passes::copy_prop::run(&mut func);
                 crate::tir::passes::drop_insertion::run(
+                    &Default::default(),
                     &mut func,
                     &mut crate::tir::analysis::AnalysisManager::new(),
                 );

@@ -277,7 +277,10 @@ fn representation_conversions_require_one_operand_independent_of_result_use() {
                 assert!(error.contains(&expected), "{error}");
             }
             let isolated = std::panic::catch_unwind(|| {
-                molt_backend::tir::lower_from_simple::lower_to_tir(&ir.functions[0])
+                molt_backend::tir::lower_from_simple::lower_to_tir(
+                    &Default::default(),
+                    &ir.functions[0],
+                )
             })
             .expect_err("malformed conversion must fail before isolated SSA lowering");
             let message = isolated
@@ -306,9 +309,13 @@ fn representation_conversions_require_one_operand_independent_of_result_use() {
                 profile: None,
             };
             validate_simple_ir(&ir).expect("a discarded result does not change unary admission");
-            let tir = molt_backend::tir::lower_from_simple::lower_to_tir(&ir.functions[0]);
+            let tir = molt_backend::tir::lower_from_simple::lower_to_tir(
+                &Default::default(),
+                &ir.functions[0],
+            );
             molt_backend::tir::verify::verify_operation_shapes(&tir).unwrap();
-            let roundtrip = molt_backend::tir::lower_to_simple::lower_to_simple_ir(&tir);
+            let roundtrip =
+                molt_backend::tir::lower_to_simple::lower_to_simple_ir(&Default::default(), &tir);
             let conversions: Vec<_> = roundtrip
                 .iter()
                 .filter(|op| matches!(op.kind, molt_ir::OpKind::Box | molt_ir::OpKind::Unbox))
@@ -332,11 +339,17 @@ fn isolated_lowering_rejects_shapes_without_requiring_program_slot_closure() {
     let fragment = operation_shape_fixture(shape, 2, None);
     // No table-init or code-construction declaration: those are program/runtime
     // semantics, not the isolated function's operand transport contract.
-    let tir = molt_backend::tir::lower_from_simple::lower_to_tir(&fragment.functions[0]);
+    let tir = molt_backend::tir::lower_from_simple::lower_to_tir(
+        &Default::default(),
+        &fragment.functions[0],
+    );
     assert!(molt_backend::tir::verify::verify_operation_shapes(&tir).is_ok());
     let malformed = operation_shape_fixture(shape, 1, None);
     let error = std::panic::catch_unwind(|| {
-        molt_backend::tir::lower_from_simple::lower_to_tir(&malformed.functions[0])
+        molt_backend::tir::lower_from_simple::lower_to_tir(
+            &Default::default(),
+            &malformed.functions[0],
+        )
     })
     .expect_err("direct function lowering must reject old one-operand slots");
     let message = error

@@ -408,7 +408,7 @@ fn call_family_programs() -> Vec<(&'static str, SimpleIR)> {
 
 #[test]
 fn compiled_call_families_keep_their_providers_and_imports() {
-    let _runtime = super::enter_full_runtime_fixture();
+    let environment = super::full_runtime_fixture();
     for (name, mut ir) in call_family_programs() {
         // The first function is the canonical entry root. An object containing
         // only the callee is not a call-family consumer proof.
@@ -424,10 +424,19 @@ fn compiled_call_families_keep_their_providers_and_imports() {
                 ..crate::PgoProfileIR::default()
             });
         }
-        let mut backend = SimpleBackend::new();
+        let mut backend = SimpleBackend::with_compiler_resources(
+            None,
+            std::sync::Arc::clone(&environment),
+            Default::default(),
+            Default::default(),
+        );
         if name == "call_imported_outlined" {
-            let context =
-                SimpleBackend::prepare_module_context(&Default::default(), &mut ir.functions);
+            let context = SimpleBackend::prepare_module_context(
+                &Default::default(),
+                &Default::default(),
+                &Default::default(),
+                &mut ir.functions,
+            );
             ir.functions[1].externalize_with_signature().unwrap();
             backend.set_module_context(context);
         }
@@ -486,7 +495,7 @@ fn compiled_call_families_keep_their_providers_and_imports() {
 
 #[test]
 fn generated_runtime_call_agreement_imports_declared_native_function() {
-    let _runtime = super::enter_full_runtime_fixture();
+    let environment = super::full_runtime_fixture();
     use molt_ir::runtime_calls::RuntimeCall;
     for (&call, &kind) in RuntimeCall::ALL
         .iter()
@@ -526,7 +535,13 @@ fn generated_runtime_call_agreement_imports_declared_native_function() {
                 }],
                 profile: None,
             };
-            let object = SimpleBackend::new().compile(ir);
+            let object = SimpleBackend::with_compiler_resources(
+                None,
+                std::sync::Arc::clone(&environment),
+                Default::default(),
+                Default::default(),
+            )
+            .compile(ir);
             let symbols = native_object_symbols(&object.bytes).undefined;
             assert!(
                 symbols.contains(physical_runtime_symbol(abi.symbol())),
@@ -547,7 +562,7 @@ fn generated_runtime_call_agreement_imports_declared_native_function() {
 #[cfg(feature = "jit")]
 #[test]
 fn generated_runtime_call_agreement_jit_admits_declared_import_before_relocation() {
-    let _runtime = super::enter_full_runtime_fixture();
+    let environment = super::full_runtime_fixture();
     use molt_ir::runtime_calls::RuntimeCall;
     for (&call, &kind) in RuntimeCall::ALL
         .iter()
@@ -581,6 +596,7 @@ fn generated_runtime_call_agreement_jit_admits_declared_import_before_relocation
         // the generated declarations before it relocates the body.
         static ABI_WITNESS: u8 = 0;
         let result = SimpleBackend::new_jit(
+            std::sync::Arc::clone(&environment),
             Default::default(),
             std::sync::Arc::new(|name| {
                 (name == molt_codegen_abi::GENERATED_OBJECT_ABI_SYMBOL)

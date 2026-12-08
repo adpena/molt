@@ -41,7 +41,7 @@ impl SimpleBackend {
         &mut self,
         manifest: &AppCallableManifest,
     ) {
-        dump_app_callable_manifest(manifest);
+        dump_app_callable_manifest(&self.environment, manifest);
 
         // Declare the exported resolver: (i64 name_ptr, i64 name_len) -> i64.
         let mut sig = self.module.make_signature();

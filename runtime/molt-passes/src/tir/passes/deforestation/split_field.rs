@@ -4,7 +4,7 @@
 //! The replacement keeps the producer's observation edge, source site and runtime
 //! context. One runtime scan publishes the borrowed field's raw span and length.
 
-use molt_ir::backend_environment::{self as backend_env, BackendEnv};
+use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
 use molt_ir::deterministic_hash::{HashMap, HashSet};
 
 use super::super::PassStats;
@@ -47,12 +47,17 @@ fn replace_kind(op: &mut TirOp, name: molt_ir::OpKind, operands: Vec<ValueId>) {
     }
 }
 
-pub fn run_split_field_reads(func: &mut TirFunction) -> PassStats {
+pub fn run_split_field_reads(
+    environment: &BackendEnvironment,
+    func: &mut TirFunction,
+) -> PassStats {
     let mut stats = PassStats {
         name: "split_field_reads",
         ..Default::default()
     };
-    if backend_env::var(BackendEnv::MOLT_DISABLE_SPLIT_FIELD_DEFOREST).is_ok()
+    if environment
+        .get(BackendEnv::MOLT_DISABLE_SPLIT_FIELD_DEFOREST)
+        .is_some()
         || !func.blocks().any(|block| {
             block
                 .ops

@@ -2,6 +2,7 @@
 //! The original call is the residual on a guard miss. A cut reached after a
 //! successful access must resume with that result and the original frame state.
 
+use molt_ir::backend_environment::BackendEnvironment;
 use molt_ir::deterministic_hash::{HashMap, HashSet};
 use molt_ir::ir::GlobalSlotRef;
 use molt_ir::literal_payload::LiteralPayload;
@@ -121,6 +122,7 @@ fn snapshot(frame: &SyncFrame, site: Site, sources: &HashMap<ValueId, Source>) -
 /// symbol spellings and successful-return forwarding alone cannot establish
 /// this effect trace. All exceptional destinations remain in the original body.
 pub(super) fn extract<'a>(
+    environment: &BackendEnvironment,
     func: &TirFunction,
     resolve: impl Fn(FunctionId) -> Option<&'a TirFunction>,
 ) -> Option<PackedRead> {
@@ -137,7 +139,7 @@ pub(super) fn extract<'a>(
     {
         return None;
     }
-    let frame = SyncFrame::analyze(func).ok()?;
+    let frame = SyncFrame::analyze(environment, func).ok()?;
     let labels = exception_label_to_block(func);
     let entry = func.get_block(func.entry_block)?;
     if entry.args.len() != func.param_types.len() {
@@ -421,7 +423,7 @@ mod tests {
             ]
         }))
         .unwrap();
-        let mut func = crate::tir::lower_from_simple::lower_to_tir(&ir);
+        let mut func = crate::tir::lower_from_simple::lower_to_tir(&Default::default(), &ir);
         let class = ClassId(37);
         let ty = TirType::Class(class);
         let receiver = &mut func.block_mut(func.entry_block).args[1];
@@ -430,7 +432,8 @@ mod tests {
         func.value_types.insert(id, ty.clone());
         func.exact_param_types = vec![TirType::DynBox, ty, TirType::DynBox];
 
-        let plan = extract(&func, |_| None).expect("typed field and direct runtime read");
+        let plan = extract(&Default::default(), &func, |_| None)
+            .expect("typed field and direct runtime read");
         assert_eq!((plan.receiver, plan.row, plan.column), (1, 2, 0));
         assert_eq!((plan.class, plan.offset), (class, 16));
         assert_eq!(
@@ -455,6 +458,7 @@ mod tests {
         let summaries = crate::tir::passes::ip_summary::ModuleSummaries::compute(&module, &graph);
         assert_eq!(
             super::super::classify_inline_eligibility(
+                &Default::default(),
                 module.ids[0],
                 &module.functions[0],
                 &graph,
@@ -468,7 +472,7 @@ mod tests {
         annotated.param_types[1] = TirType::Class(class);
         annotated.exact_param_types.clear();
         assert!(
-            extract(&annotated, |_| None).is_none(),
+            extract(&Default::default(), &annotated, |_| None).is_none(),
             "an annotation is not layout proof"
         );
 
@@ -476,20 +480,20 @@ mod tests {
         let call = &mut changed.block_mut(plan.buffer_access.block).ops[plan.buffer_access.index];
         call.runtime = None;
         assert!(
-            extract(&changed, |_| None).is_none(),
+            extract(&Default::default(), &changed, |_| None).is_none(),
             "the printed name does not prove the target"
         );
         let mut changed = func.clone();
         let field = &mut changed.block_mut(plan.field_load.block).ops[plan.field_load.index];
         field.origin = None;
         assert!(
-            extract(&changed, |_| None).is_none(),
+            extract(&Default::default(), &changed, |_| None).is_none(),
             "a dynamic field may run Python"
         );
         let cut = plan.origins[1].site;
         func.block_mut(cut.block).ops[cut.index].mark_async_work_poll();
         assert!(
-            extract(&func, |_| None).is_none(),
+            extract(&Default::default(), &func, |_| None).is_none(),
             "an extra service may replace the field before use"
         );
     }

@@ -1,5 +1,6 @@
 use molt_backend::SimpleIR;
 use molt_backend::tir::target_info::TargetInfo;
+use molt_ir::backend_environment::BackendEnvironment;
 use molt_ir::deterministic_hash::HashSet;
 use std::fs::File;
 use std::io::{self, BufWriter};
@@ -25,12 +26,15 @@ fn write_json_artifact_path<T: serde::Serialize>(path: &Path, value: &T) -> io::
 
 pub(crate) fn emit_fact_graph_for_ir(
     ir: &SimpleIR,
+    environment: &std::sync::Arc<BackendEnvironment>,
     request: FactGraphEmitRequest<'_>,
 ) -> io::Result<()> {
     let mut tir_run = molt_backend::tir::pipeline_cache::run_cached_tir_pipeline(
         &ir.functions,
         molt_backend::tir::pipeline_cache::TirPipelineRunOptions {
+            environment: std::sync::Arc::clone(environment),
             thread_pools: Default::default(),
+            product: Default::default(),
             source_contracts: None,
             target_info: request.target_info.clone(),
             cache_flavor: molt_backend::tir::pipeline_cache::TirPipelineCacheFlavor::FactGraph,
@@ -40,7 +44,9 @@ pub(crate) fn emit_fact_graph_for_ir(
             tir_dump: false,
             tir_stats: false,
             progress_prefix: None,
-            resource_plan: molt_backend::tir::pipeline_cache::tir_optimization_resource_plan(),
+            resource_plan: molt_backend::tir::pipeline_cache::tir_optimization_resource_plan(
+                environment,
+            ),
         },
         |_| {},
     );
@@ -104,6 +110,7 @@ pub(crate) fn emit_fact_graph_for_ir(
     let summaries =
         molt_backend::tir::passes::ip_summary::ModuleSummaries::compute(&module, &call_graph);
     let call_facts = molt_backend::tir::call_facts::CallFactsTable::build_for_function(
+        environment,
         selected,
         &module,
         &call_graph,
@@ -176,6 +183,7 @@ mod tests {
         let original = serde_json::to_vec(&ir).expect("source IR");
         emit_fact_graph_for_ir(
             &ir,
+            &Default::default(),
             FactGraphEmitRequest {
                 output_path: &output,
                 function_name: "molt_main",
@@ -276,6 +284,7 @@ mod tests {
         let target_info = molt_backend::tir::target_info::TargetInfo::native_release_fast();
         emit_fact_graph_for_ir(
             &ir,
+            &Default::default(),
             FactGraphEmitRequest {
                 output_path: &output,
                 function_name: "selected",
@@ -344,6 +353,7 @@ mod tests {
 
         let err = emit_fact_graph_for_ir(
             &ir,
+            &Default::default(),
             FactGraphEmitRequest {
                 output_path: &output,
                 function_name: "missing",

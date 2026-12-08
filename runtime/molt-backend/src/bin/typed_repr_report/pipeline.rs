@@ -1,4 +1,5 @@
 use molt_backend::SimpleIR;
+use molt_ir::backend_environment::BackendEnvironment;
 use molt_tir::ir_rewrites::rewrite_phi_to_store_load;
 use serde_json::{Value, json};
 
@@ -19,11 +20,16 @@ pub(crate) fn run() -> Result<(Value, bool), String> {
 
         // The production sequence (pipeline_cache::optimize_tir_input), so the
         // counts are the carriers a native build's backend receives.
+        let environment = BackendEnvironment::capture();
         let target = molt_backend::tir::target_info::TargetInfo::native_release_fast();
-        let mut tir_func =
-            molt_backend::tir::lower_from_simple::lower_to_tir_for_target(func, &target);
+        let mut tir_func = molt_backend::tir::lower_from_simple::lower_to_tir_for_target(
+            &environment,
+            func,
+            &target,
+        );
         molt_backend::tir::type_refine::refine_types(&mut tir_func);
-        let pass_stats = molt_backend::tir::passes::run_pipeline(&mut tir_func, &target);
+        let pass_stats =
+            molt_backend::tir::passes::run_pipeline(&environment, &mut tir_func, &target);
         molt_backend::tir::type_refine::refine_types(&mut tir_func);
         let repr = molt_backend::representation_plan::analyze_representations(&tir_func);
         let tir_errors = molt_backend::tir::verify::verify_function(&tir_func)

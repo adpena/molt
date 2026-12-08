@@ -383,7 +383,10 @@ fn late_lowered_boxed_add_selects_the_inline_int_lane() {
     // Production order (finalize_function_drops): refine, then the stage.
     crate::tir::type_refine::refine_types(&mut func);
     assert!(crate::tir::pass_manager::run_late_lowering(
-        &mut func, &tti, None
+        &Default::default(),
+        &mut func,
+        &tti,
+        None
     ));
     backend.function_repr_facts.insert(
         func.name.clone(),
@@ -445,7 +448,10 @@ fn late_lowered_boxed_comparison_selects_a_signed_compare() {
     // Production order (finalize_function_drops): refine, then the stage.
     crate::tir::type_refine::refine_types(&mut func);
     assert!(crate::tir::pass_manager::run_late_lowering(
-        &mut func, &tti, None
+        &Default::default(),
+        &mut func,
+        &tti,
+        None
     ));
     backend.function_repr_facts.insert(
         func.name.clone(),
@@ -498,7 +504,10 @@ fn late_lowered_truthiness_tests_bool_and_int_words_inline() {
     // Production order (finalize_function_drops): refine, then the stage.
     crate::tir::type_refine::refine_types(&mut func);
     assert!(crate::tir::pass_manager::run_late_lowering(
-        &mut func, &tti, None
+        &Default::default(),
+        &mut func,
+        &tti,
+        None
     ));
     backend.function_repr_facts.insert(
         func.name.clone(),

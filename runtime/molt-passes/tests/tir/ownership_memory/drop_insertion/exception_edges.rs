@@ -83,7 +83,7 @@ fn exception_edges_release_only_prepared_unconsumed_owners() {
         terminator: Terminator::Return { values: vec![] },
     });
 
-    run(&mut func, &mut AnalysisManager::new());
+    run(&Default::default(), &mut func, &mut AnalysisManager::new());
     let checks: Vec<_> = func
         .block(func.entry_block)
         .ops
@@ -137,7 +137,7 @@ fn handler_live_owner_survives_normal_only_temporary_cleanup() {
         terminator: Terminator::Return { values: vec![] },
     });
 
-    run(&mut func, &mut AnalysisManager::new());
+    run(&Default::default(), &mut func, &mut AnalysisManager::new());
     let entry = func.block(func.entry_block);
     let at = entry
         .ops
@@ -196,7 +196,7 @@ fn owner_created_in_handler_is_released_on_later_exception() {
         ops: vec![],
         terminator: Terminator::Return { values: vec![] },
     });
-    run(&mut func, &mut AnalysisManager::new());
+    run(&Default::default(), &mut func, &mut AnalysisManager::new());
     let check = func
         .block(continuation)
         .ops
@@ -263,7 +263,7 @@ fn fallible_operation_cleanup_belongs_to_its_observed_continuation() {
                 ops: vec![],
                 terminator: Terminator::Return { values: vec![] },
             });
-            run(&mut func, &mut AnalysisManager::new());
+            run(&Default::default(), &mut func, &mut AnalysisManager::new());
             let success = super::execute(&func, 0, &[]).unwrap();
             let failure = super::execute(&func, 0, &[true]).unwrap();
             let successful_order = if discarded_result {

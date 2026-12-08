@@ -127,18 +127,26 @@ fn typed_float_function() -> FunctionIR {
     }
 }
 
-fn compile_arithmetic_object(function: FunctionIR) -> Vec<u8> {
-    SimpleBackend::new()
-        .compile(SimpleIR {
-            functions: vec![function],
-            profile: None,
-        })
-        .bytes
+fn compile_arithmetic_object(
+    environment: &std::sync::Arc<molt_ir::backend_environment::BackendEnvironment>,
+    function: FunctionIR,
+) -> Vec<u8> {
+    SimpleBackend::with_compiler_resources(
+        None,
+        std::sync::Arc::clone(environment),
+        Default::default(),
+        Default::default(),
+    )
+    .compile(SimpleIR {
+        functions: vec![function],
+        profile: None,
+    })
+    .bytes
 }
 
 #[test]
 fn arith_codegen_is_deterministic_and_size_bounded() {
-    let _runtime = super::enter_full_runtime_fixture();
+    let environment = super::full_runtime_fixture();
     // Build each family as the entry. Putting three unreferenced functions
     // in one document lets whole-program reachability discard two of them.
     for function in [
@@ -147,8 +155,8 @@ fn arith_codegen_is_deterministic_and_size_bounded() {
         typed_float_function(),
     ] {
         let name = function.name.clone();
-        let first = compile_arithmetic_object(function.clone());
-        let second = compile_arithmetic_object(function);
+        let first = compile_arithmetic_object(&environment, function.clone());
+        let second = compile_arithmetic_object(&environment, function);
         assert_eq!(
             first, second,
             "{name}: native arithmetic codegen changed bytes"
@@ -218,14 +226,14 @@ const ARITH_OBJECT_SIZE_CEILING: usize = {
 #[test]
 #[ignore = "capture-only: prints the golden digest, does not assert"]
 fn arith_codegen_golden_capture() {
-    let _runtime = super::enter_full_runtime_fixture();
+    let environment = super::full_runtime_fixture();
     for function in [
         typed_int_function(),
         generic_function(),
         typed_float_function(),
     ] {
         let name = function.name.clone();
-        let bytes = compile_arithmetic_object(function);
+        let bytes = compile_arithmetic_object(&environment, function);
         println!(
             "{name}: {} bytes, FNV-1a=0x{:016x}",
             bytes.len(),

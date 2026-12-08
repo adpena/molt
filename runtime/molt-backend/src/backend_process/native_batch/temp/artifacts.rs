@@ -2,7 +2,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use molt_ir::backend_environment::BackendEnv;
+use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
 use molt_ir::runtime_callable_symbols::read_selected_callable_input;
 
 use super::super::super::io_limits::write_json_artifact;
@@ -10,6 +10,7 @@ use super::super::batching::NativeBatchObjectJob;
 use super::sanitize::sanitize_debug_artifact_component;
 
 pub(crate) fn preserve_native_batch_worker_failure_artifacts(
+    environment: &BackendEnvironment,
     scope: &crate::backend_process::origin::EmissionScope,
     label: &str,
     job_bytes: &[u8],
@@ -32,7 +33,7 @@ pub(crate) fn preserve_native_batch_worker_failure_artifacts(
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
-    let manifest_marker = molt_backend::debug_artifacts::prepare_debug_artifact_path(format!(
+    let manifest_marker = environment.debug_artifacts().prepare_path(format!(
         "native-batch-failures/{label_component}/{}-{nonce}-{job_stem}/manifest.json",
         std::process::id()
     ))?;
@@ -45,7 +46,7 @@ pub(crate) fn preserve_native_batch_worker_failure_artifacts(
     let copied_job = artifact_dir.join(format!("{job_stem}.msgpack"));
     molt_artifact_publish::write_bytes_atomically(&copied_job, job_bytes)?;
 
-    let callable_input = preserve_runtime_callable_input(&job, &artifact_dir)?;
+    let callable_input = preserve_runtime_callable_input(environment, &job, &artifact_dir)?;
     let copied_object = preserve_partial_object(object_path, &artifact_dir)?;
     let replay_object = artifact_dir.join("replay.o");
     // Replay runs the executable that spawned the failed worker, with the
@@ -106,6 +107,7 @@ pub(crate) fn preserve_native_batch_worker_failure_artifacts(
 /// against the digest its job records. The worker read it from a path the
 /// build removes; without the copy a replay fails admission before codegen.
 fn preserve_runtime_callable_input(
+    environment: &BackendEnvironment,
     job: &NativeBatchObjectJob,
     artifact_dir: &Path,
 ) -> io::Result<Option<(PathBuf, String)>> {
@@ -115,7 +117,7 @@ fn preserve_runtime_callable_input(
         .get(&BackendEnv::MOLT_RUNTIME_CALLABLE_SYMBOLS_SHA256)
         .cloned()
         .flatten();
-    let selected = read_selected_callable_input().map_err(|err| {
+    let selected = read_selected_callable_input(environment).map_err(|err| {
         io::Error::new(
             io::ErrorKind::InvalidData,
             format!("failed to preserve the admitted runtime callable input: {err}"),

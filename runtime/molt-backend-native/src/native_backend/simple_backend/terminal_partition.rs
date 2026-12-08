@@ -344,7 +344,7 @@ impl SimpleBackend {
             source_facts,
             backend,
             true,
-            backend_timing_enabled(),
+            backend_timing_enabled(&self.environment),
             &std::time::Instant::now(),
         );
         let mut linkage = self
@@ -380,7 +380,7 @@ impl SimpleBackend {
                     .insert(declaration.name.clone(), abi.clone());
             }
         }
-        if backend_timing_enabled() {
+        if backend_timing_enabled(&self.environment) {
             let archived_bodies = functions.archive_body_count();
             eprintln!(
                 "MOLT_BACKEND_TIMING: archive parent analyzed carriers for {} of {} defined bodies; {archived_bodies} terminal wires retained without parent decoding",
@@ -391,7 +391,7 @@ impl SimpleBackend {
         let mut definitions = Vec::new();
         let mut checked = BTreeMap::new();
         let mut bodies: Vec<_> = (0..table.len()).map(|_| None).collect();
-        let timing = backend_timing_enabled();
+        let timing = backend_timing_enabled(&self.environment);
         let mut retained_referenced = 0usize;
         let mut retained_referenced_bytes = 0usize;
         for (id, body) in functions.into_archive_functions() {
@@ -537,6 +537,7 @@ impl SimpleBackend {
             return Err("terminal object has an uncertified checked entry".into());
         }
         let mut final_functions = NativeFinalFunctions::from_terminal_wire(
+            &self.environment,
             SimpleIR {
                 functions: object.declarations,
                 profile: None,
@@ -570,12 +571,8 @@ impl SimpleBackend {
             app_callable_manifest: self.app_callable_manifest.take().unwrap_or_default(),
             final_functions,
         };
-        Ok(self.emit_prepared_object(
-            program,
-            backend,
-            backend_timing_enabled(),
-            std::time::Instant::now(),
-        ))
+        let timing = backend_timing_enabled(&self.environment);
+        Ok(self.emit_prepared_object(program, backend, timing, std::time::Instant::now()))
     }
 }
 
@@ -604,7 +601,12 @@ mod tests {
         let prepare = |value, directory: &std::path::Path, frozen_linkage: bool| {
             let mut ir = fixture(value);
             let linkage = if frozen_linkage {
-                SimpleBackend::prepare_module_context(&Default::default(), &mut ir.functions)
+                SimpleBackend::prepare_module_context(
+                    &Default::default(),
+                    &Default::default(),
+                    &Default::default(),
+                    &mut ir.functions,
+                )
             } else {
                 NativeBackendModuleContext::default()
             };

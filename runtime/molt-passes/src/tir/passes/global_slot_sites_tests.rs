@@ -172,7 +172,9 @@ fn reads_of_one_module_share_one_base_after_the_cleanup_round() {
 
     let target = crate::tir::target_info::TargetInfo::native_release_fast();
     assert!(crate::tir::pass_manager::run_global_slot_sites(
-        &mut func, &target
+        &Default::default(),
+        &mut func,
+        &target
     ));
     verify(&func);
     let ops = entry_ops(&func);

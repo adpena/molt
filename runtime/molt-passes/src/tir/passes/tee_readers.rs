@@ -115,13 +115,16 @@ mod tests {
     use serde_json::json;
 
     fn function(ops: serde_json::Value) -> TirFunction {
-        lower_to_tir(&FunctionIR {
-            name: "f".into(),
-            params: vec!["it".into()],
-            ops: serde_json::from_value(ops).unwrap(),
-            return_abi: molt_ir::FunctionReturnAbi::Value,
-            ..Default::default()
-        })
+        lower_to_tir(
+            &Default::default(),
+            &FunctionIR {
+                name: "f".into(),
+                params: vec!["it".into()],
+                ops: serde_json::from_value(ops).unwrap(),
+                return_abi: molt_ir::FunctionReturnAbi::Value,
+                ..Default::default()
+            },
+        )
     }
 
     fn marked(func: &TirFunction) -> usize {

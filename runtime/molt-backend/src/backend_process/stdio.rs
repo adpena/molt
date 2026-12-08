@@ -6,6 +6,7 @@
 //! daemon state and for prepared link operations on the held program.
 //! Direct cache-addressed compile jobs stay with the daemon.
 
+use molt_ir::backend_environment::BackendEnvironment;
 use std::io::{self, Write};
 
 use super::config::BACKEND_DAEMON_PROTOCOL_VERSION;
@@ -75,6 +76,7 @@ struct StdioSession {
 impl StdioSession {
     fn prepare_link(
         &mut self,
+        environment: &BackendEnvironment,
         request: &super::protocol::schema_generated::LinkPrepareRequest,
     ) -> Result<super::protocol::schema_generated::LinkPrepareResponse, String> {
         let (document, input) =
@@ -89,6 +91,7 @@ impl StdioSession {
             })
             .map_err(|error| error.to_string())?;
         self.prepared.prepare(
+            environment,
             request,
             super::prepared_link::PreparedProgram::Materialized(Box::new(document)),
             input,
@@ -97,6 +100,7 @@ impl StdioSession {
 
     fn compile_link(
         &mut self,
+        environment: &std::sync::Arc<BackendEnvironment>,
         job: super::protocol::DaemonJobRequest,
     ) -> super::protocol::DaemonJobResponse {
         use super::job_response::{daemon_job_error_response, daemon_job_success_response};
@@ -106,14 +110,18 @@ impl StdioSession {
             let super::protocol::DaemonIrSource::Prepared(generation) = job.ir_source else {
                 return Err("stdio requires a prepared link generation".into());
             };
-            let target = ResolvedJobTarget::resolve(&job)?;
+            let target = ResolvedJobTarget::resolve(environment, &job)?;
             let held = self.prepared.take(generation, &job.target)?;
             let super::prepared_link::PreparedProgram::Materialized(document) = held.document
             else {
                 return Err("stdio link preparation requires a materialized lease".into());
             };
-            let CompiledJobOutput::WrittenToPath { codegen, output } =
-                target.compile(*document, "MOLT_BACKEND(stdio)", &self.resources)?;
+            let CompiledJobOutput::WrittenToPath { codegen, output } = target.compile(
+                environment,
+                *document,
+                "MOLT_BACKEND(stdio)",
+                &self.resources,
+            )?;
             Ok(EmissionOrigin::new(
                 &self.resources.emission_scope,
                 ProducerKind::OneShot,
@@ -141,7 +149,7 @@ fn handle_answer(
     raw: &[u8],
     session: &mut StdioSession,
 ) -> (DaemonResponse, Option<PendingRecords>) {
-    let request = match DaemonRequest::from_json_bytes(raw) {
+    let request = match DaemonRequest::from_json_bytes(&session.resources.environment, raw) {
         Ok(request) => request,
         Err(error) => {
             return (
@@ -201,10 +209,8 @@ fn handle_answer(
                 None,
             );
         }
-        let _scope =
-            molt_backend::backend_environment::enter(std::sync::Arc::clone(&request.environment));
         return (
-            match session.prepare_link(link) {
+            match session.prepare_link(&request.environment, link) {
                 Ok(report) => DaemonResponse {
                     link_prepare: Some(report),
                     ..response(None, false)
@@ -250,8 +256,7 @@ fn handle_answer(
             super::protocol::DaemonIrSource::Prepared(_)
         )
     {
-        let _scope = molt_backend::backend_environment::enter(request.environment);
-        let job = session.compile_link(jobs.pop().expect("one prepared job"));
+        let job = session.compile_link(&request.environment, jobs.pop().expect("one prepared job"));
         return (
             DaemonResponse {
                 jobs: vec![job],
@@ -272,9 +277,10 @@ fn handle_answer(
 }
 
 /// Serve requests until stdin closes.
-pub(crate) fn run_stdio() -> io::Result<()> {
+pub(crate) fn run_stdio(environment: std::sync::Arc<BackendEnvironment>) -> io::Result<()> {
     let limit = stdin_request_limit_bytes();
     let mut session = StdioSession::default();
+    session.resources.environment = environment;
     let stdin = io::stdin();
     let mut reader = stdin.lock();
     let mut out = io::stdout().lock();

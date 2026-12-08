@@ -2,7 +2,7 @@ use crate::backend_process::input::IrFormat;
 use molt_backend::BackendIrDocument;
 use molt_backend::tir::target_info::TargetInfo;
 #[cfg(feature = "native-backend")]
-use molt_ir::backend_environment::{self as backend_env, BackendEnv};
+use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
 use std::io;
 
 #[cfg(feature = "native-backend")]
@@ -96,11 +96,14 @@ impl BackendTarget {
     }
 
     /// The target description a fact graph is computed for.
-    pub(crate) fn fact_graph_target_info(&self) -> io::Result<TargetInfo> {
+    pub(crate) fn fact_graph_target_info(
+        &self,
+        environment: &BackendEnvironment,
+    ) -> io::Result<TargetInfo> {
         match self {
             #[cfg(feature = "native-backend")]
             Self::Native(_) => Ok(
-                match backend_env::var(BackendEnv::MOLT_BACKEND).ok().as_deref() {
+                match environment.var(BackendEnv::MOLT_BACKEND).ok().as_deref() {
                     Some("llvm") => TargetInfo::llvm_release_fast(),
                     _ => TargetInfo::native_release_fast(),
                 },

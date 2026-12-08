@@ -2,6 +2,7 @@
 use super::compile::NativeWorkerReceipt;
 use super::{admission::WorkerPermit, compile::NativeWorkerOrigin};
 use crate::backend_process::origin::EmissionScope;
+use molt_ir::backend_environment::BackendEnvironment;
 use std::{io, path::Path};
 
 #[cfg(test)]
@@ -11,6 +12,7 @@ use super::compile::compile_native_batch_object_job_bytes;
 /// written for a worker that succeeds.
 #[cfg(not(test))]
 pub(super) fn run_native_batch_worker(
+    environment: &std::sync::Arc<BackendEnvironment>,
     job: &[u8],
     object_path: &Path,
     permit: WorkerPermit<'_>,
@@ -46,7 +48,7 @@ pub(super) fn run_native_batch_worker(
         command.arg("--emission-scope").arg(scope);
     }
     // A daemon worker gets its request's settings, not the daemon's.
-    molt_backend::backend_environment::configure_child(&mut command);
+    environment.configure_child(&mut command);
     let mut child = command.spawn().map_err(|err| {
         io::Error::other(format!(
             "failed to spawn native batch worker '{}': {err}",
@@ -85,10 +87,7 @@ pub(super) fn run_native_batch_worker(
         .ok()
         .and_then(|receipt| receipt.resident_peak_bytes);
     if let Some(peak) = peak_bytes
-        && molt_ir::backend_environment::var(
-            molt_ir::backend_environment::BackendEnv::MOLT_BACKEND_TIMING,
-        )
-        .is_ok_and(|value| value == "1")
+        && environment.enabled(molt_ir::backend_environment::BackendEnv::MOLT_BACKEND_TIMING)
     {
         eprintln!(
             "MOLT_BACKEND_TIMING: native worker peak {peak} bytes for a {}-byte job",
@@ -136,13 +135,19 @@ pub(super) fn run_native_batch_worker(
 
 #[cfg(test)]
 pub(super) fn run_native_batch_worker(
+    environment: &std::sync::Arc<BackendEnvironment>,
     job: &[u8],
     object_path: &Path,
     permit: WorkerPermit<'_>,
     _expected_image: Option<[u8; 32]>,
     scope: &EmissionScope,
 ) -> io::Result<NativeWorkerOrigin> {
-    let origin = compile_native_batch_object_job_bytes(job, object_path, scope);
+    let origin = compile_native_batch_object_job_bytes(
+        job,
+        object_path,
+        scope,
+        std::sync::Arc::clone(environment),
+    );
     permit.finish(None);
     origin
 }

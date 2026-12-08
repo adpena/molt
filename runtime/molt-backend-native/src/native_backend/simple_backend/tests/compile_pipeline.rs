@@ -397,6 +397,8 @@ fn direct_and_dynamic_calls_release_only_discarded_owned_results() {
             };
             let context = SimpleBackend::prepare_module_context(
                 &Default::default(),
+                &Default::default(),
+                &Default::default(),
                 &mut vec![external_owned.clone(), external_void.clone()],
             );
             external_owned.externalize_with_signature().unwrap();
@@ -1465,7 +1467,7 @@ fn native_backend_preserves_semantic_frames_without_optional_tracing() {
 
 #[test]
 fn static_calls_preserve_void_abi_and_callee_owned_frames() {
-    let _runtime = super::enter_full_runtime_fixture();
+    let environment = super::full_runtime_fixture();
     let _guard = acquire_backend_env_lock();
     for setting in [None, Some("0"), Some("1")] {
         let _trace_env = ScopedEnvVar::set("MOLT_BACKEND_EMIT_TRACES", setting);
@@ -1519,12 +1521,17 @@ fn static_calls_preserve_void_abi_and_callee_owned_frames() {
             ],
             ..FunctionIR::default()
         };
-        let bytes = SimpleBackend::new()
-            .compile(SimpleIR {
-                functions: vec![caller, target],
-                profile: None,
-            })
-            .bytes;
+        let bytes = SimpleBackend::with_compiler_resources(
+            None,
+            std::sync::Arc::clone(&environment),
+            Default::default(),
+            Default::default(),
+        )
+        .compile(SimpleIR {
+            functions: vec![caller, target],
+            profile: None,
+        })
+        .bytes;
         for symbol in [
             "molt_print_newline",
             "molt_frame_record_enter",
@@ -1863,7 +1870,7 @@ fn check_exception_orphan_target_fails_closed_at_codegen() {
 
 #[test]
 fn native_backend_compiles_exception_label_guard_if_without_else() {
-    let _runtime = super::enter_full_runtime_fixture();
+    let environment = super::full_runtime_fixture();
     let ir = SimpleIR {
         functions: vec![FunctionIR {
             module: None,
@@ -1986,7 +1993,13 @@ fn native_backend_compiles_exception_label_guard_if_without_else() {
         profile: None,
     };
 
-    let output = SimpleBackend::new().compile(ir);
+    let output = SimpleBackend::with_compiler_resources(
+        None,
+        std::sync::Arc::clone(&environment),
+        Default::default(),
+        Default::default(),
+    )
+    .compile(ir);
 
     assert!(!output.bytes.is_empty());
 }

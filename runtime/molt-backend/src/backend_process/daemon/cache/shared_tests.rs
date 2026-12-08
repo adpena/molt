@@ -5,12 +5,19 @@ use std::sync::atomic::Ordering;
 use std::thread;
 
 fn key(source: &str) -> Arc<DaemonCacheKey> {
+    key_for(source, &Default::default())
+}
+
+fn key_for(
+    source: &str,
+    environment: &molt_backend::backend_environment::BackendEnvironment,
+) -> Arc<DaemonCacheKey> {
     let mut job = DaemonJobRequest::from_json_value(
         &serde_json::json!({"id":"flight", "output":"unused", "cache_key":source, "probe_cache_only":true, "function_digests": ""}),
         "job",
     )
     .expect("job");
-    job.take_artifact_cache_keys()
+    job.take_artifact_cache_keys(environment)
         .expect("cache identity")
         .module
         .expect("nonempty key")
@@ -25,7 +32,6 @@ fn await_waiters(flight: &InFlight, count: usize) {
 
 #[test]
 fn archive_aliases_share_the_payload_but_keep_independent_typed_lookups() {
-    let _scope = molt_backend::backend_environment::enter(Arc::default());
     let module = key("module");
     let function = key("function");
     let payload = DaemonCacheEntry::fixture(vec![11; 8192]);
@@ -46,7 +52,6 @@ fn archive_aliases_share_the_payload_but_keep_independent_typed_lookups() {
 
 #[test]
 fn archive_aliases_are_refused_when_their_metadata_exceeds_the_budget() {
-    let _scope = molt_backend::backend_environment::enter(Arc::default());
     let module = key("module");
     let function = key("function");
     let value = DaemonCacheEntry::fixture(vec![17; 8192]);
@@ -62,7 +67,6 @@ fn archive_aliases_are_refused_when_their_metadata_exceeds_the_budget() {
 
 #[test]
 fn overwriting_one_alias_cannot_retarget_or_retire_its_sibling() {
-    let _scope = molt_backend::backend_environment::enter(Arc::default());
     let module = key("old module");
     let shared_function_key = key("common function");
     let new_module = key("new module");
@@ -103,7 +107,6 @@ fn overwriting_one_alias_cannot_retarget_or_retire_its_sibling() {
 
 #[test]
 fn evicted_aliases_leave_concurrent_holders_of_the_original_generation_intact() {
-    let _scope = molt_backend::backend_environment::enter(Arc::default());
     let cache = Arc::new(DaemonCache::new(Some(12_000)));
     let module = key("module");
     let function = key("function");
@@ -139,7 +142,6 @@ fn evicted_aliases_leave_concurrent_holders_of_the_original_generation_intact() 
 
 #[test]
 fn one_caller_compiles_and_concurrent_callers_reuse_its_output() {
-    let _scope = molt_backend::backend_environment::enter(Arc::default());
     let cache = Arc::new(DaemonCache::new(None));
     let key = key("module");
     let Flight::Leader(guard) = cache.begin(&key) else {
@@ -177,7 +179,6 @@ fn one_caller_compiles_and_concurrent_callers_reuse_its_output() {
 
 #[test]
 fn a_leader_without_output_releases_its_followers() {
-    let _scope = molt_backend::backend_environment::enter(Arc::default());
     let cache = Arc::new(DaemonCache::new(None));
     let key = key("module");
     let Flight::Leader(guard) = cache.begin(&key) else {
@@ -199,7 +200,6 @@ fn a_leader_without_output_releases_its_followers() {
 
 #[test]
 fn flights_for_different_keys_do_not_block_each_other() {
-    let _scope = molt_backend::backend_environment::enter(Arc::default());
     let cache = DaemonCache::new(None);
     let first = cache.begin(&key("first"));
     let second = cache.begin(&key("second"));
@@ -209,7 +209,6 @@ fn flights_for_different_keys_do_not_block_each_other() {
 
 #[test]
 fn same_source_different_target_has_independent_flight_state() {
-    let _scope = molt_backend::backend_environment::enter(Arc::default());
     let cache = DaemonCache::new(None);
     let first = key("same");
     let mut changed = DaemonJobRequest::from_json_value(
@@ -219,7 +218,7 @@ fn same_source_different_target_has_independent_flight_state() {
     )
     .expect("changed target");
     let changed = changed
-        .take_artifact_cache_keys()
+        .take_artifact_cache_keys(&Default::default())
         .expect("cache identity")
         .module
         .unwrap();
@@ -240,16 +239,16 @@ fn same_source_different_target_has_independent_flight_state() {
 
 #[test]
 fn same_source_different_actual_semantics_has_independent_flight_state() {
-    use molt_backend::backend_environment::{BackendEnvironment, enter};
+    use molt_backend::backend_environment::BackendEnvironment;
     let scoped_key = |value: &str| {
-        let environment = BackendEnvironment::from_request(
-            serde_json::json!({"MOLT_DISABLE_SPLIT_FIELD_DEFOREST":value})
-                .as_object()
-                .unwrap(),
-        )
-        .unwrap();
-        let _scope = enter(Arc::new(environment));
-        key("same")
+        let environment = BackendEnvironment::default()
+            .from_request(
+                serde_json::json!({"MOLT_DISABLE_SPLIT_FIELD_DEFOREST":value})
+                    .as_object()
+                    .unwrap(),
+            )
+            .unwrap();
+        key_for("same", &environment)
     };
     let cache = DaemonCache::new(None);
     let first = scoped_key("");

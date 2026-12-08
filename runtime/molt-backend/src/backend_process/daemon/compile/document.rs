@@ -92,15 +92,11 @@ mod tests {
         cache: &DaemonCache,
         owners: Option<&mut OwnerSession>,
     ) -> Result<DaemonJobDocument, String> {
-        let path = molt_ir::debug_artifacts::prepare_unique_debug_artifact_path(
-            "daemon-compiler-input-test",
-        )
-        .expect("prepare unique input fixture");
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .unwrap();
+        let path = molt_ir::backend_environment::BackendEnvironment::default()
+            .debug_artifacts()
+            .reserve_file("daemon-compiler-input-test")
+            .expect("prepare unique input fixture");
+        let mut file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
         file.write_all(bytes).unwrap();
         drop(file);
         let source = DaemonIrSource::Lease(path.to_str().unwrap().to_owned());

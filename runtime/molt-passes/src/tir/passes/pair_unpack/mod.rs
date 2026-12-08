@@ -42,7 +42,7 @@ mod tests;
 
 use molt_ir::deterministic_hash::HashMap;
 
-use molt_ir::backend_environment::{self as backend_env, BackendEnv};
+use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
 
 use super::PassStats;
 use crate::tir::blocks::{BlockId, Terminator};
@@ -101,7 +101,7 @@ pub(crate) struct SiteOutcome {
     pub(crate) result: Result<(), Refusal>,
 }
 
-pub fn run(func: &mut TirFunction) -> PassStats {
+pub fn run(environment: &BackendEnvironment, func: &mut TirFunction) -> PassStats {
     let mut stats = PassStats {
         name: "pair_unpack",
         ..Default::default()
@@ -110,7 +110,7 @@ pub fn run(func: &mut TirFunction) -> PassStats {
     for plan in &plans {
         apply(func, plan, &mut stats);
     }
-    if !outcomes.is_empty() && backend_env::var(BackendEnv::TIR_OPT_STATS).as_deref() == Ok("1") {
+    if !outcomes.is_empty() && environment.enabled(BackendEnv::TIR_OPT_STATS) {
         report(&func.name, &outcomes);
     }
     stats

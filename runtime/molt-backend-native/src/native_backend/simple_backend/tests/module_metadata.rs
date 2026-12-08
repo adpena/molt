@@ -58,6 +58,7 @@ fn checked_private_entry_requires_every_incoming_reference_to_check_its_result()
             .repr_by_value
             .insert(result, molt_ir::repr::Repr::Bool);
         super::super::module_metadata::checked_private_returns(
+            &Default::default(),
             [Some(body), Some(&callee), Some(&callee)],
             |row| [&consumer, &provider][row],
             [id],
@@ -94,7 +95,12 @@ fn frozen_provider_linkage_leaves_local_carrier_analysis_unforced() {
         }],
         profile: None,
     };
-    let provider = SimpleBackend::prepare_module_context(&Default::default(), &mut ir.functions);
+    let provider = SimpleBackend::prepare_module_context(
+        &Default::default(),
+        &Default::default(),
+        &Default::default(),
+        &mut ir.functions,
+    );
     let eager = NativeFinalFunctions::from_codegen_fixtures(ir.clone());
     let abi = eager.linkage(id, None).clone();
     assert_eq!(eager.analyzed_carrier_count(), 1);
@@ -294,7 +300,7 @@ fn authored_return_abi_treats_extern_declarations_as_value_returning() {
         execution_context: Default::default(),
     };
     crate::externalize_function_with_signature(&mut func);
-    let tir = crate::tir::lower_from_simple::lower_to_tir(&func);
+    let tir = crate::tir::lower_from_simple::lower_to_tir(&Default::default(), &func);
     assert_eq!(
         tir.return_type,
         crate::tir::types::TirType::DynBox,
@@ -330,7 +336,7 @@ fn authored_return_abi_preserves_void_extern_declaration_signature() {
         execution_context: Default::default(),
     };
     crate::externalize_function_with_signature(&mut func);
-    let tir = crate::tir::lower_from_simple::lower_to_tir(&func);
+    let tir = crate::tir::lower_from_simple::lower_to_tir(&Default::default(), &func);
     assert_eq!(
         tir.return_type,
         crate::tir::types::TirType::None,
@@ -519,7 +525,12 @@ fn native_linkage_abi_freezes_entry_custody_for_consumer_declarations() {
         ..FunctionIR::default()
     };
     let mut functions = vec![provider.clone()];
-    let context = SimpleBackend::prepare_module_context(&Default::default(), &mut functions);
+    let context = SimpleBackend::prepare_module_context(
+        &Default::default(),
+        &Default::default(),
+        &Default::default(),
+        &mut functions,
+    );
     let declaration = provider.extern_declaration().unwrap();
     context
         .validate_function_linkage_abis(std::slice::from_ref(&declaration))
@@ -576,6 +587,7 @@ fn value_function(constant: bool) -> FunctionIR {
 fn computed_context(functions: &[FunctionIR]) -> NativeBackendModuleContext {
     NativeBackendModuleContext::from_functions_with_carrier_cache(
         &Default::default(),
+        &Default::default(),
         &mut functions.to_vec(),
         None,
     )
@@ -605,8 +617,10 @@ fn linkage_carriers_reuse_unchanged_bodies_and_rekey_changed_bodies() {
         // Same name, changed body: a new key, never the published row.
         (&passthrough, &passthrough_abi, 0, 1),
     ] {
-        let mut cache = crate::tir::cache::CompilationCache::open(store.clone());
+        let mut cache =
+            crate::tir::cache::CompilationCache::open(&Default::default(), store.clone());
         let context = NativeBackendModuleContext::from_functions_with_carrier_cache(
+            &Default::default(),
             &Default::default(),
             &mut vec![function.clone()],
             Some(&mut cache),
@@ -636,8 +650,10 @@ fn reused_linkage_carriers_freeze_the_computed_module_context() {
     let reference = serde_json::to_value(computed_context(&functions)).unwrap();
     let store = linkage_carrier_store("context");
     for warm in [false, true] {
-        let mut cache = crate::tir::cache::CompilationCache::open(store.clone());
+        let mut cache =
+            crate::tir::cache::CompilationCache::open(&Default::default(), store.clone());
         let context = NativeBackendModuleContext::from_functions_with_carrier_cache(
+            &Default::default(),
             &Default::default(),
             &mut functions.clone(),
             Some(&mut cache),
@@ -651,25 +667,25 @@ fn reused_linkage_carriers_freeze_the_computed_module_context() {
 
 #[test]
 fn compilation_diagnostics_compute_linkage_carriers_without_reuse() {
-    use molt_ir::backend_environment::{self, BackendEnv, BackendEnvironment};
-    use std::sync::Arc;
+    use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
 
-    let _request = backend_environment::enter(Arc::new(BackendEnvironment::default()));
     let store = linkage_carrier_store("diagnostics");
     let function = value_function(true);
-    let mut cache = crate::tir::cache::CompilationCache::open(store.clone());
+    let mut cache = crate::tir::cache::CompilationCache::open(&Default::default(), store.clone());
     NativeBackendModuleContext::from_functions_with_carrier_cache(
+        &Default::default(),
         &Default::default(),
         &mut vec![function.clone()],
         Some(&mut cache),
     );
     let diagnostic_settings =
         serde_json::Map::from_iter([(BackendEnv::MOLT_TIR_DUMP.name().into(), "1".into())]);
-    let _dump = backend_environment::enter(Arc::new(
-        BackendEnvironment::from_request(&diagnostic_settings).expect("admit TIR dump option"),
-    ));
-    let mut cache = crate::tir::cache::CompilationCache::open(store.clone());
+    let environment = BackendEnvironment::default()
+        .from_request(&diagnostic_settings)
+        .expect("admit TIR dump option");
+    let mut cache = crate::tir::cache::CompilationCache::open(&Default::default(), store.clone());
     NativeBackendModuleContext::from_functions_with_carrier_cache(
+        &environment,
         &Default::default(),
         &mut vec![function],
         Some(&mut cache),

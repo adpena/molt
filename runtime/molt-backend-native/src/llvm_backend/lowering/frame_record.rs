@@ -484,7 +484,7 @@ mod tests {
         let checked = FrameProbe::Entry(reservation);
         for [first, second] in [[admitted, checked], [checked, admitted]] {
             let context = inkwell::context::Context::create();
-            let backend = LlvmBackend::new(&context, "frame_probe_admission");
+            let backend = LlvmBackend::new(Default::default(), &context, "frame_probe_admission");
             let first_helper = backend.frame_probe_helper(first);
             let second_helper = backend.frame_probe_helper(second);
             assert_ne!(first_helper, second_helper);

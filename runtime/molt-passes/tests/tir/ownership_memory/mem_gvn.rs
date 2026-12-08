@@ -59,7 +59,7 @@ fn call(args: Vec<ValueId>, r: ValueId) -> TirOp {
 
 fn run_fresh(func: &mut TirFunction) -> PassStats {
     let mut am = AnalysisManager::new();
-    run(func, &mut am)
+    run(&Default::default(), func, &mut am)
 }
 
 /// Whether `operation` is an owned alias: a `Copy` whose result holds a
@@ -972,7 +972,7 @@ fn run_forwards_without_ambient_disable_path() {
         entry.terminator = Terminator::Return { values: vec![r] };
     }
     let mut am = AnalysisManager::new();
-    let stats = run(&mut func, &mut am);
+    let stats = run(&Default::default(), &mut func, &mut am);
     assert_eq!(stats.values_changed, 1, "production pass forwards the load");
     assert!(
         is_owned_alias(&func.block(func.entry_block).ops[3]),

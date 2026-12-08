@@ -87,7 +87,7 @@ fn suffix_first_exception_cleanup_is_forward_and_preserves_each_release_route() 
     ] {
         assert!(position(source) < position(target), "{order:?}");
     }
-    let ops = lower_to_simple_ir(&func);
+    let ops = lower_to_simple_ir(&Default::default(), &func);
     molt_ir::ir_schema::validate_normalized_simple_ir_ops(&func.name, &ops).unwrap();
     assert!(validate_labels(&ops));
     let flow = simple_ir_executable_flow(&ops);
@@ -153,7 +153,7 @@ fn ordinary_cycle_keeps_its_real_backward_transfer() {
         lowering_block_order(&func, &HashMap::default()),
         vec![entry, body]
     );
-    let ops = lower_to_simple_ir(&func);
+    let ops = lower_to_simple_ir(&Default::default(), &func);
     molt_ir::ir_schema::validate_normalized_simple_ir_ops(&func.name, &ops).unwrap();
     let entry_label = ops
         .iter()
@@ -236,7 +236,7 @@ fn suspension_chain(cyclic: bool) -> (TirFunction, Vec<BlockId>, HashMap<BlockId
 fn three_suspensions_keep_resume_adjacency_default_and_metadata() {
     let (func, expected, resumes) = suspension_chain(false);
     assert_eq!(lowering_block_order(&func, &resumes), expected);
-    let ops = lower_to_simple_ir(&func);
+    let ops = lower_to_simple_ir(&Default::default(), &func);
     molt_ir::ir_schema::validate_normalized_simple_ir_ops(&func.name, &ops).unwrap();
     molt_ir::ir_schema::validate_state_dispatch(&ops).unwrap();
     let switch = ops
@@ -268,7 +268,7 @@ fn shared_cyclic_resume_targets_keep_explicit_identity_without_duplicate_blocks(
         order.iter().copied().collect::<HashSet<_>>().len(),
         func.block_count()
     );
-    let ops = lower_to_simple_ir(&func);
+    let ops = lower_to_simple_ir(&Default::default(), &func);
     molt_ir::ir_schema::validate_state_dispatch(&ops).unwrap();
     let targets = ops
         .iter()

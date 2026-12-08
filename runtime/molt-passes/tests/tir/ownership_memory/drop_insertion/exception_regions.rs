@@ -31,7 +31,7 @@ fn retained_exception_alias_outlives_its_match_region() {
         terminator: Terminator::Return { values: vec![] },
     });
 
-    run(&mut func, &mut AnalysisManager::new());
+    run(&Default::default(), &mut func, &mut AnalysisManager::new());
 
     let ops = &func.block(handler).ops;
     let drop_at = |value| {
@@ -66,7 +66,7 @@ fn zero_insertion_borrowed_param_function_still_marks_drop_inserted() {
     }
 
     let mut am = AnalysisManager::new();
-    let stats = run(&mut func, &mut am);
+    let stats = run(&Default::default(), &mut func, &mut am);
 
     assert_eq!(
         stats.ops_added, 0,
@@ -128,7 +128,7 @@ fn exception_region_match_release_inserts_before_handler_full_drop() {
     });
 
     let mut am = AnalysisManager::new();
-    let stats = run(&mut func, &mut am);
+    let stats = run(&Default::default(), &mut func, &mut am);
 
     assert_eq!(stats.ops_added, 1);
     assert!(matches!(
@@ -156,7 +156,7 @@ fn exception_region_match_release_inserts_before_handler_full_drop() {
     assert_eq!(handler_ops[1].opcode, OpCode::DecRef);
     assert_eq!(handler_ops[1].operands, vec![exc]);
 
-    let stats = run(&mut func, &mut am);
+    let stats = run(&Default::default(), &mut func, &mut am);
     assert_eq!(stats.ops_added, 0);
     assert_eq!(
         func.block(handler_pop)
@@ -195,7 +195,7 @@ fn exception_creation_ref_releases_at_raise_with_handler_full_drop() {
     });
 
     let mut am = AnalysisManager::new();
-    let stats = run(&mut func, &mut am);
+    let stats = run(&Default::default(), &mut func, &mut am);
 
     assert_eq!(stats.ops_added, 1);
     assert!(matches!(
@@ -254,7 +254,7 @@ fn exception_edge_borrowed_payload_retains_for_owned_handler_arg() {
     });
 
     let mut am = AnalysisManager::new();
-    let stats = run(&mut func, &mut am);
+    let stats = run(&Default::default(), &mut func, &mut am);
 
     assert_eq!(
         stats.ops_added, 2,
@@ -346,7 +346,7 @@ fn try_start_registration_retains_nothing_for_its_payload() {
     });
 
     let mut am = AnalysisManager::new();
-    let stats = run(&mut func, &mut am);
+    let stats = run(&Default::default(), &mut func, &mut am);
 
     assert_eq!(
         stats.ops_added, 2,
@@ -404,7 +404,7 @@ fn exception_creation_ref_release_is_path_local_for_alternative_raises() {
     }
 
     let mut am = AnalysisManager::new();
-    let stats = run(&mut func, &mut am);
+    let stats = run(&Default::default(), &mut func, &mut am);
 
     assert_eq!(stats.ops_added, 2);
     for block in [then_raise, else_raise] {
@@ -446,7 +446,7 @@ fn handler_match_ref_is_not_released_at_reraise() {
     });
 
     let mut am = AnalysisManager::new();
-    let stats = run(&mut func, &mut am);
+    let stats = run(&Default::default(), &mut func, &mut am);
 
     assert_eq!(stats.ops_added, 1);
     let handler_ops = &func.block(handler).ops;
@@ -549,7 +549,7 @@ fn two_exception_region_releases_in_one_block_keep_carrier_indices() {
 
     let mut am = AnalysisManager::new();
     // Pre-fix, ascending processing panics here on the carrier-kind assertion.
-    let stats = run(&mut func, &mut am);
+    let stats = run(&Default::default(), &mut func, &mut am);
 
     // Both handler MatchRefs must be released at their region pops in the shared
     // block; the exact split shape is not asserted, only that the pass completes
@@ -644,7 +644,7 @@ fn exception_region_match_release_splits_shared_pop_by_dominating_edge() {
 
     let mut am = AnalysisManager::new();
     let before_blocks = func.block_count();
-    let stats = run(&mut func, &mut am);
+    let stats = run(&Default::default(), &mut func, &mut am);
 
     assert_eq!(stats.ops_added, 1);
     assert!(
@@ -747,7 +747,7 @@ fn exception_region_match_release_splits_shared_pop_with_block_args() {
 
     let mut am = AnalysisManager::new();
     let before_blocks = func.block_count();
-    let stats = run(&mut func, &mut am);
+    let stats = run(&Default::default(), &mut func, &mut am);
 
     assert_eq!(stats.ops_added, 1);
     assert_eq!(
@@ -919,7 +919,7 @@ fn exception_region_match_release_remaps_dominated_successor_uses() {
 
         let mut am = AnalysisManager::new();
         let before_blocks = func.block_count();
-        let stats = run(&mut func, &mut am);
+        let stats = run(&Default::default(), &mut func, &mut am);
 
         if !exceptional_entry {
             assert_eq!(stats.ops_added, 1);

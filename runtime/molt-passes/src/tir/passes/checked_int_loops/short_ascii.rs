@@ -2,6 +2,7 @@
 //! across a loop. No borrowed pointer escapes the one runtime read.
 use super::*;
 use crate::tir::ops::AttrValue;
+use molt_ir::backend_environment::BackendEnvironment;
 use molt_ir::runtime_fn_generated::RuntimeFn;
 
 pub(super) struct ShortAscii {
@@ -12,6 +13,7 @@ pub(super) struct ShortAscii {
 
 impl ShortAscii {
     pub(super) fn admit(
+        environment: &BackendEnvironment,
         facts: &LoopFacts<'_>,
         header: BlockId,
         body: &HashSet<BlockId>,
@@ -65,6 +67,7 @@ impl ShortAscii {
             return None;
         }
         let preview = super::super::value_range::under_length_guard(
+            Some(environment),
             &facts.scalar,
             &lengths,
             i64::from(u32::BITS / u8::BITS),

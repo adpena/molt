@@ -5,6 +5,7 @@ use cranelift_codegen::control::ControlPlane;
 use cranelift_codegen::incremental_cache::CacheKvStore;
 use cranelift_codegen::isa::TargetIsa;
 use cranelift_codegen::{CompileError, CompiledCode, Context};
+use molt_ir::backend_environment::BackendEnvironment;
 use molt_ir::content_digest::CompilationCacheKey;
 use molt_tir::tir::cache::{CompilationCache, CompilationCacheWriteError};
 use molt_tir::tir::pipeline_cache::TirCacheLocation;
@@ -39,8 +40,13 @@ fn artifact_key(placement: CodePlacement, native_abi: &str, clif_key: &[u8]) -> 
 }
 
 impl MachineCodeCache {
-    pub(super) fn open(location: &TirCacheLocation, placement: CodePlacement) -> Option<Self> {
-        if molt_ir::backend_environment::compilation_diagnostics_requested() {
+    pub(super) fn open(
+        environment: &BackendEnvironment,
+        location: &TirCacheLocation,
+        placement: CodePlacement,
+        product: &molt_ir::backend_product::BackendProductContext,
+    ) -> Option<Self> {
+        if environment.compilation_diagnostics_requested() {
             return None;
         }
         let root = match location {
@@ -50,6 +56,8 @@ impl MachineCodeCache {
             TirCacheLocation::Directory(_) => return None,
         };
         let artifacts = CompilationCache::open_shared_backend_namespace(
+            environment,
+            product,
             root,
             store_identity(cranelift_codegen::VERSION),
         )?;
@@ -171,13 +179,14 @@ mod tests {
 
     #[test]
     fn persisted_stencil_matches_a_forced_compile_and_keeps_the_relocation_kind() {
-        use molt_ir::backend_environment::{self, BackendEnvironment};
-        use std::sync::Arc;
-
-        let _request = backend_environment::enter(Arc::new(BackendEnvironment::default()));
+        let environment = BackendEnvironment::default();
         let directory = super::super::tests::test_tir_pipeline_cache_dir();
         let location = TirCacheLocation::Root(directory.clone());
-        let isa = super::super::SimpleBackend::native_isa(None, CodePlacement::Object);
+        let isa = super::super::SimpleBackend::native_isa(
+            &Default::default(),
+            None,
+            CodePlacement::Object,
+        );
         let body = function(&*isa, 42, 11);
         let rebound = function(&*isa, 42, 12);
         let forced_compile = |body: Function| {
@@ -189,7 +198,9 @@ mod tests {
         let fresh = forced_compile(body.clone());
         let fresh_rebound = forced_compile(rebound.clone());
         let compile = |placement, body: Function| {
-            let cache = MachineCodeCache::open(&location, placement).unwrap();
+            let cache =
+                MachineCodeCache::open(&environment, &location, placement, &Default::default())
+                    .unwrap();
             let mut context = Context::for_function(body);
             let code = cache
                 .compile(&mut context, &*isa, &mut ControlPlane::default())
@@ -246,7 +257,11 @@ mod tests {
             artifact_key(CodePlacement::Object, "abi_1", b"stencil"),
             artifact_key(CodePlacement::Object, "abi_2", b"stencil"),
         );
-        let isa = super::super::SimpleBackend::native_isa(None, CodePlacement::Object);
+        let isa = super::super::SimpleBackend::native_isa(
+            &Default::default(),
+            None,
+            CodePlacement::Object,
+        );
         let body = function(&*isa, 1, 0);
         let key = compute_cache_key(&*isa, &body);
         assert!(key != compute_cache_key(&*isa, &function(&*isa, 2, 0)));
@@ -286,8 +301,11 @@ mod tests {
         } else {
             "x86_64-apple-darwin"
         };
-        let alternate_isa =
-            super::super::SimpleBackend::native_isa(Some(target), CodePlacement::Object);
+        let alternate_isa = super::super::SimpleBackend::native_isa(
+            &Default::default(),
+            Some(target),
+            CodePlacement::Object,
+        );
         assert!(key != compute_cache_key(&*alternate_isa, &body));
 
         let different_opt = if isa.flags().opt_level() == settings::OptLevel::None {

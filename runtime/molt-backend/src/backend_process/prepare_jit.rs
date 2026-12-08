@@ -6,7 +6,7 @@ use crate::backend_process::shared_stdlib_cache::{
     read_stdlib_cache_partition_manifest,
 };
 use molt_backend::{BackendIrDocument, SimpleBackend};
-use molt_ir::backend_environment::{self as backend_env, BackendEnv};
+use molt_ir::backend_environment::BackendEnv;
 use std::io;
 use std::path::Path;
 
@@ -22,20 +22,24 @@ pub(crate) fn prepare(
         module_registry,
         code_slots,
     } = document;
-    let archive = super::shared_stdlib_archive_path_from_env()?
+    let environment = &resources.environment;
+    let archive = super::shared_stdlib_archive_path_from_env(environment)?
         .ok_or_else(|| io::Error::other("JIT preparation requires a shared stdlib archive"))?;
-    let key = backend_env::var(BackendEnv::MOLT_STDLIB_CACHE_KEY).ok();
-    let manifest = backend_env::var(BackendEnv::MOLT_STDLIB_CACHE_MANIFEST).ok();
-    let entry = backend_env::var(BackendEnv::MOLT_ENTRY_MODULE).map_err(|err| {
-        io::Error::other(format!("JIT preparation requires an entry module: {err}"))
-    })?;
-    let modules = molt_backend::stdlib_modules_from_env()
+    let key = environment.var(BackendEnv::MOLT_STDLIB_CACHE_KEY).ok();
+    let manifest = environment.var(BackendEnv::MOLT_STDLIB_CACHE_MANIFEST).ok();
+    let entry = environment
+        .var(BackendEnv::MOLT_ENTRY_MODULE)
+        .map_err(|err| {
+            io::Error::other(format!("JIT preparation requires an entry module: {err}"))
+        })?;
+    let modules = molt_backend::stdlib_modules_from_env(environment)
         .map_err(io::Error::other)?
         .ok_or_else(|| io::Error::other("JIT preparation requires explicit stdlib modules"))?;
     let mut complete = ir.clone();
     let options = prepare_native_application_artifact(
         &mut ir,
         NativeStdlibCachePrepare {
+            environment,
             resources,
             code_slots,
             native_output_kind: options.output_kind,
@@ -70,15 +74,18 @@ pub(crate) fn prepare(
         .map_err(io::Error::other)?
         .functions;
     molt_backend::prepare_native_application_ir(
+        environment,
         &mut complete,
         options.module_registry.as_ref(),
         &options.code_slots,
         true,
     )
     .map_err(|error| io::Error::other(error.to_string()))?;
-    let mut compiler = SimpleBackend::with_compile_threads(
+    let mut compiler = SimpleBackend::with_compiler_resources(
         options.target_triple,
+        std::sync::Arc::clone(environment),
         std::sync::Arc::clone(&resources.thread_pools),
+        std::sync::Arc::clone(&resources.product),
     );
     compiler.module_registry = options.module_registry;
     compiler.code_slots = Some(options.code_slots);

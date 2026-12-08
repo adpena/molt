@@ -16,7 +16,12 @@ fn plan(cache: &NativeObjectCache) -> PlannedStdlibArchive {
         .collect();
     plan_batched_stdlib_cache_archive(
         &Default::default(),
-        StdlibBatchPlan::from_functions(functions, NativeBackendModuleContext::default()),
+        &Default::default(),
+        StdlibBatchPlan::from_functions(
+            &Default::default(),
+            functions,
+            NativeBackendModuleContext::default(),
+        ),
         None,
         None,
         Some(cache),
@@ -63,7 +68,6 @@ fn emit(
 
 #[test]
 fn failed_archive_retains_verified_constituents_and_retry_compiles_only_the_missing_job() {
-    let _scope = molt_ir::backend_environment::enter(std::sync::Arc::default());
     let directory = std::env::temp_dir().join(format!(
         "molt-incremental-stdlib-publication-{}-{}",
         std::process::id(),
@@ -80,6 +84,7 @@ fn failed_archive_retains_verified_constituents_and_retry_compiles_only_the_miss
     })
     .to_string();
     let cache = NativeObjectCache::for_archive(
+        &Default::default(),
         &Default::default(),
         &archive,
         Some("program"),
@@ -98,6 +103,7 @@ fn failed_archive_retains_verified_constituents_and_retry_compiles_only_the_miss
     let published = AtomicBool::new(false);
     let error = planned
         .assemble_with_worker(
+            &Default::default(),
             &Default::default(),
             "test",
             Some(&cache),
@@ -123,6 +129,7 @@ fn failed_archive_retains_verified_constituents_and_retry_compiles_only_the_miss
     let emitted = AtomicU64::new(0);
     plan(&cache)
         .assemble_with_worker(
+            &Default::default(),
             &Default::default(),
             "retry",
             Some(&cache),

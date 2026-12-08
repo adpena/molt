@@ -1,7 +1,3 @@
-use std::sync::Arc;
-
-use molt_backend::backend_environment;
-
 use super::super::super::config::BACKEND_DAEMON_PROTOCOL_VERSION;
 use super::super::compile::{compile_contained_job, prepare_daemon_link};
 use super::super::{DaemonRequest, DaemonResponse};
@@ -26,7 +22,7 @@ pub(crate) fn handle_daemon_request_bytes(
         );
     }
 
-    let req = match DaemonRequest::from_json_bytes(raw_bytes) {
+    let req = match DaemonRequest::from_json_bytes(&state.resources.environment, raw_bytes) {
         Ok(req) => req,
         Err(err) => {
             return (
@@ -111,8 +107,7 @@ fn handle_versioned_request(
             return refuse("link preparation requires a separate request".into());
         }
         let _slot = state.compile_slot();
-        let _scope = backend_environment::enter(Arc::clone(&req.environment));
-        let report = prepare_daemon_link(prepared, request, &state.cache, owners);
+        let report = prepare_daemon_link(&req.environment, prepared, request, &state.cache, owners);
         return match report {
             Ok(report) => {
                 let mut response =
@@ -181,8 +176,8 @@ fn handle_versioned_request(
     for mut job in jobs {
         job.config_namespace = config_digest.clone();
         let result = {
-            let _scope = backend_environment::enter(Arc::clone(&environment));
             compile_contained_job(
+                &environment,
                 job,
                 &state.cache,
                 &state.resources,

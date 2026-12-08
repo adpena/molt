@@ -2,7 +2,7 @@ use super::GuardedTargets;
 use crate::tir::op_kinds_generated::ProofKind;
 
 fn run(func: &mut TirFunction) -> super::PassStats {
-    super::run(func, &GuardedTargets::new())
+    super::run(&Default::default(), func, &GuardedTargets::new())
 }
 use crate::tir::blocks::{BlockId, Terminator};
 use crate::tir::function::TirFunction;
@@ -466,7 +466,10 @@ fn cleanup_merges_a_values_repeated_tag_test() {
     };
     let tti = crate::tir::target_info::TargetInfo::llvm_release_fast();
     assert!(crate::tir::pass_manager::run_late_lowering(
-        &mut func, &tti, None
+        &Default::default(),
+        &mut func,
+        &tti,
+        None
     ));
     assert_valid(&func);
     let tests_of_a = ops(&func, OpCode::IsInlineInt)
@@ -487,7 +490,10 @@ fn identity_follows_a_forwarded_value_in_cold_and_hot_code() {
             let (mut func, _) = binary(predicate, [TirType::I64, TirType::I64]);
             func.code_temperature = temperature;
             assert!(!crate::tir::pass_manager::run_late_lowering(
-                &mut func, &tti, None
+                &Default::default(),
+                &mut func,
+                &tti,
+                None
             ));
             let alias = func.fresh_value();
             func.value_types.insert(alias, TirType::I64);
@@ -497,7 +503,10 @@ fn identity_follows_a_forwarded_value_in_cold_and_hot_code() {
                 .ops
                 .insert(0, TirOp::new(OpCode::Copy, vec![ValueId(0)], vec![alias]));
             assert!(crate::tir::pass_manager::run_late_lowering(
-                &mut func, &tti, None
+                &Default::default(),
+                &mut func,
+                &tti,
+                None
             ));
             let folded = &ops(&func, OpCode::ConstBool)[0].1;
             assert_eq!(folded.attrs.get("value"), Some(&AttrValue::Bool(expected)));
@@ -512,7 +521,10 @@ fn a_function_without_eligible_ops_is_left_untouched() {
     let before = crate::tir::printer::print_function(&func);
     let tti = crate::tir::target_info::TargetInfo::llvm_release_fast();
     assert!(!crate::tir::pass_manager::run_late_lowering(
-        &mut func, &tti, None
+        &Default::default(),
+        &mut func,
+        &tti,
+        None
     ));
     assert_eq!(crate::tir::printer::print_function(&func), before);
 }
@@ -524,13 +536,19 @@ fn a_cold_module_chunk_calls_the_runtime_instead_of_inlining_fast_paths() {
     let tti = crate::tir::target_info::TargetInfo::llvm_release_fast();
     let (mut hot, _) = binary(OpCode::Add, [TirType::DynBox, TirType::DynBox]);
     assert!(crate::tir::pass_manager::run_late_lowering(
-        &mut hot, &tti, None
+        &Default::default(),
+        &mut hot,
+        &tti,
+        None
     ));
     let (mut cold, _) = binary(OpCode::Add, [TirType::DynBox, TirType::DynBox]);
     cold.code_temperature = molt_ir::ir::CodeTemperature::Cold;
     let before = crate::tir::printer::print_function(&cold);
     assert!(!crate::tir::pass_manager::run_late_lowering(
-        &mut cold, &tti, None
+        &Default::default(),
+        &mut cold,
+        &tti,
+        None
     ));
     assert_eq!(crate::tir::printer::print_function(&cold), before);
 }
@@ -548,9 +566,15 @@ fn cold_call_legalization_honors_the_compiled_target_without_warming_the_block()
     block.terminator = Terminator::Return { values: vec![sum] };
 
     let linkage = targets(1, false);
-    assert_eq!(super::run(&mut func, &linkage).values_changed, 0);
+    assert_eq!(
+        super::run(&Default::default(), &mut func, &linkage).values_changed,
+        0
+    );
     func.block_mut(entry).ops[0].set_proven_target(true);
-    assert_eq!(super::run(&mut func, &linkage).values_changed, 1);
+    assert_eq!(
+        super::run(&Default::default(), &mut func, &linkage).values_changed,
+        1
+    );
     assert_eq!(ops(&func, OpCode::DirectCall).len(), 1);
     assert_eq!(ops(&func, OpCode::Add).len(), 1);
     assert!(ops(&func, OpCode::Call).is_empty());
@@ -710,7 +734,10 @@ fn truthiness_after_an_add_reuses_the_int_tag_test() {
     };
     let tti = crate::tir::target_info::TargetInfo::llvm_release_fast();
     assert!(crate::tir::pass_manager::run_late_lowering(
-        &mut func, &tti, None
+        &Default::default(),
+        &mut func,
+        &tti,
+        None
     ));
     assert_valid(&func);
     let tests_of_a = ops(&func, OpCode::IsInlineInt)
@@ -863,7 +890,7 @@ fn the_terminal_phase_keeps_the_expanded_results_type() {
     func.value_types.insert(result, TirType::I64);
     func.return_type = TirType::I64;
     let tti = crate::tir::target_info::TargetInfo::llvm_release_fast();
-    crate::tir::drop_phase::finalize_function_drops(&mut func, &tti, None);
+    crate::tir::drop_phase::finalize_function_drops(&Default::default(), &mut func, &tti, None);
     assert_eq!(ops(&func, OpCode::IsInlineInt).len(), 1, "the add expands");
     assert_eq!(func.value_types[&result], TirType::I64);
 }
@@ -909,7 +936,10 @@ fn targets(arity: usize, has_closure: bool) -> GuardedTargets {
 fn a_guarded_call_admits_then_calls_its_target_directly() {
     for adopts in [false, true] {
         let (mut func, _) = guarded_call(adopts);
-        assert_eq!(super::run(&mut func, &targets(1, false)).values_changed, 1);
+        assert_eq!(
+            super::run(&Default::default(), &mut func, &targets(1, false)).values_changed,
+            1
+        );
         assert_valid(&func);
         let runtimes: Vec<_> = ops(&func, OpCode::CallRuntime)
             .into_iter()
@@ -978,7 +1008,7 @@ fn guarded_call_admission_cannot_raise() {
     // Only the direct call, the slow call and the RecursionError raise may
     // raise; the join's check keeps the call's own exception source.
     let (mut func, _) = guarded_call(true);
-    super::run(&mut func, &targets(1, false));
+    super::run(&Default::default(), &mut func, &targets(1, false));
     let raise = crate::tir::passes::check_exception_elim::classify::RaiseFacts::of(&func);
     for op in func.blocks().flat_map(|block| &block.ops) {
         let raises = matches!(op.opcode, OpCode::Call | OpCode::DirectCall)
@@ -997,7 +1027,10 @@ fn guarded_call_admission_cannot_raise() {
 fn a_closure_target_or_an_arity_mismatch_keeps_the_runtime_lane() {
     for facts in [targets(1, true), targets(2, false), GuardedTargets::new()] {
         let (mut func, _) = guarded_call(true);
-        assert_eq!(super::run(&mut func, &facts).values_changed, 0);
+        assert_eq!(
+            super::run(&Default::default(), &mut func, &facts).values_changed,
+            0
+        );
         assert_eq!(func.block_count(), 1);
     }
 }
@@ -1591,7 +1624,10 @@ fn a_proven_call_skips_admission_and_the_code_guard() {
     let (mut func, result) = guarded_call(true);
     let entry = func.entry_block;
     func.block_mut(entry).ops[0].set_proven_target(true);
-    assert_eq!(super::run(&mut func, &targets(1, false)).values_changed, 1);
+    assert_eq!(
+        super::run(&Default::default(), &mut func, &targets(1, false)).values_changed,
+        1
+    );
     assert_valid(&func);
     let runtimes: Vec<_> = ops(&func, OpCode::CallRuntime)
         .into_iter()
@@ -1625,7 +1661,10 @@ fn captured_call_expansion_uses_executable_reachability() {
     func.insert_block(retained);
     func.loop_roles
         .insert(dead, crate::tir::blocks::LoopRole::LoopEnd);
-    assert_eq!(super::run(&mut func, &targets(1, false)).values_changed, 1);
+    assert_eq!(
+        super::run(&Default::default(), &mut func, &targets(1, false)).values_changed,
+        1
+    );
     assert_eq!(ops(&func, OpCode::DirectCall).len(), 1);
     assert_eq!(func.block(dead).ops[0].opcode, OpCode::Call);
     assert_valid(&func);
@@ -1653,7 +1692,10 @@ fn recursion_refusal_does_not_feed_the_proven_call_result() {
     check.set_exception_edge_kind(ExceptionEdgeKind::Origin);
     body.ops.push(check);
 
-    assert_eq!(super::run(&mut func, &targets(1, false)).values_changed, 1);
+    assert_eq!(
+        super::run(&Default::default(), &mut func, &targets(1, false)).values_changed,
+        1
+    );
     assert_valid(&func);
     let refusal = ops(&func, OpCode::CallRuntime)
         .into_iter()
@@ -1680,7 +1722,10 @@ fn a_proven_closure_call_passes_its_function_s_closure_tuple() {
     let entry = func.entry_block;
     func.block_mut(entry).ops[0].set_proven_target(true);
     // Arity 2: the environment and the one Python argument.
-    assert_eq!(super::run(&mut func, &targets(2, true)).values_changed, 1);
+    assert_eq!(
+        super::run(&Default::default(), &mut func, &targets(2, true)).values_changed,
+        1
+    );
     assert_valid(&func);
     let direct = ops(&func, OpCode::DirectCall);
     assert_eq!(direct.len(), 1);
@@ -2258,7 +2303,7 @@ fn exact_float_sqrt_uses_the_frontend_call_shape_and_keeps_domain_continuation()
         ],
         ..FunctionIR::default()
     };
-    let mut func = crate::tir::lower_from_simple::lower_to_tir(&source);
+    let mut func = crate::tir::lower_from_simple::lower_to_tir(&Default::default(), &source);
     let original = ops(&func, OpCode::Call)[0].1.clone();
     assert_eq!(original.runtime, Some(RuntimeFn::MathSqrt));
     assert_eq!(run(&mut func).values_changed, 1);
@@ -2367,7 +2412,7 @@ fn boxed_float_conversion_proves_the_sqrt_operand_without_reboxing_it() {
         ],
         ..FunctionIR::default()
     };
-    let mut func = crate::tir::lower_from_simple::lower_to_tir(&source);
+    let mut func = crate::tir::lower_from_simple::lower_to_tir(&Default::default(), &source);
     let input = ops(&func, OpCode::Call)[0].1.operands[0];
     assert_eq!(
         crate::tir::type_refine::extract_exact_scalar_map(&func)[&input],
@@ -2438,7 +2483,10 @@ fn recursion_refusal_defines_the_physical_word_for_a_direct_handler_read() {
         assert_valid(&func);
 
         if dispatch.is_some() {
-            assert_eq!(super::run(&mut func, &targets(1, false)).values_changed, 1);
+            assert_eq!(
+                super::run(&Default::default(), &mut func, &targets(1, false)).values_changed,
+                1
+            );
         } else {
             assert!(super::charge_static_calls(&mut func, |_| false));
         }
@@ -2534,7 +2582,7 @@ fn check_packed_continuation(
         ]
     }))
     .unwrap();
-    let mut func = crate::tir::lower_from_simple::lower_to_tir(&ir);
+    let mut func = crate::tir::lower_from_simple::lower_to_tir(&Default::default(), &ir);
     let (observer, original) = {
         let block = func.block(func.entry_block);
         (block.ops[1].clone(), block.ops[0].results[0])

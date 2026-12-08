@@ -333,7 +333,7 @@ fn transfer_family_keeps_point_specific_handler_values_and_join_arguments() {
         let handler = bid_at(6);
         let join = bid_at(8);
         let mut context = SsaContext::new("transfer_snapshots", &cfg, &ops, &[]);
-        context.run();
+        context.run(false);
         assert_ne!(first, second, "{kind}: distinct transfer program points");
         assert_ne!(
             second, success,

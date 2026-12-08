@@ -132,7 +132,7 @@ fn annotate_function_object_compiles_without_signature_mismatch() {
 
 #[test]
 fn guarded_void_function_object_compiles_without_result_panic() {
-    let _runtime = super::enter_full_runtime_fixture();
+    let environment = super::full_runtime_fixture();
     let ir = SimpleIR {
         functions: vec![
             FunctionIR {
@@ -192,7 +192,13 @@ fn guarded_void_function_object_compiles_without_result_panic() {
         profile: None,
     };
 
-    let output = SimpleBackend::new().compile(ir);
+    let output = SimpleBackend::with_compiler_resources(
+        None,
+        std::sync::Arc::clone(&environment),
+        Default::default(),
+        Default::default(),
+    )
+    .compile(ir);
 
     assert!(!output.bytes.is_empty());
 }

@@ -13,13 +13,6 @@ use super::types::{FuncSignature, TirType};
 // Public API
 // ---------------------------------------------------------------------------
 
-/// Returns true if `TIR_DUMP=1` is set in the environment.
-pub fn tir_dump_enabled() -> bool {
-    crate::backend_environment::var(crate::backend_environment::BackendEnv::TIR_DUMP)
-        .map(|v| v == "1")
-        .unwrap_or(false)
-}
-
 /// Print a TirModule in MLIR-like syntax.
 pub fn print_module(module: &TirModule) -> String {
     let mut out = String::new();

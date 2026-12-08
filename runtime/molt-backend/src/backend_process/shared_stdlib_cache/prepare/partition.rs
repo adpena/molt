@@ -4,7 +4,7 @@ use std::path::Path;
 use molt_backend::SimpleIR;
 
 use super::super::super::io_limits::ensure_output_parent_dir;
-use super::super::partition::prune_and_partition_recording;
+use super::super::partition::{PartitionSourcePreparation, prune_and_partition_recording};
 use super::super::{
     shared_stdlib_partition_manifest, shared_stdlib_split_function_names,
     validate_shared_stdlib_partition,
@@ -38,13 +38,20 @@ pub(crate) fn prepare_stdlib_partition(
             registry.initializer_roots(|symbol| ids.get(symbol).copied())
         })
         .unwrap_or_default();
+    let mut cache = molt_backend::tir::cache::CompilationCache::open_backend_namespace(
+        request.environment,
+        &request.resources.product,
+    );
     let partition = prune_and_partition_recording(
         ir,
-        &request.resources.thread_pools,
+        PartitionSourcePreparation {
+            environment: request.environment,
+            pools: &request.resources.thread_pools,
+            carrier_cache: cache.as_mut(),
+        },
         request.entry_module,
         request.explicit_stdlib_modules,
         &module_registry_roots,
-        molt_backend::tir::cache::CompilationCache::open_backend_namespace().as_mut(),
         split_names,
     );
     ensure_output_parent_dir(stdlib_path.to_str().unwrap_or(""))?;

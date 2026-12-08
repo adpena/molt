@@ -13,7 +13,7 @@ fn daemon_native_path_written_output_skips_oversized_memory_cache() {
             .as_nanos()
     ));
     std::fs::create_dir_all(&tmp_dir).expect("create temp dir");
-    let _scope = calling_program_scope(
+    let environment = calling_program_environment(
         &tmp_dir,
         serde_json::json!({"MOLT_BACKEND_BATCH_SIZE": "1"}),
     );
@@ -81,7 +81,7 @@ fn daemon_native_path_written_output_skips_oversized_memory_cache() {
     };
     let cache = DaemonCache::new(Some(1));
 
-    let result = compile_single_job(job, &cache);
+    let result = compile_single_job(&environment, job, &cache);
 
     assert!(result.ok, "daemon compile failed: {:?}", result.message);
     assert!(output.exists(), "path-written daemon output missing");
@@ -138,6 +138,7 @@ fn native_batch_failure_artifact_retains_closed_context_for_replay() {
     let debug_dir = root.join("debug");
     std::fs::create_dir_all(&source_dir).expect("create source batch dir");
     unsafe { std::env::set_var("MOLT_DEBUG_ARTIFACT_DIR", &debug_dir) };
+    let environment = molt_ir::backend_environment::BackendEnvironment::capture();
 
     let job = NativeBatchObjectJob {
         code_slots: None,
@@ -147,8 +148,10 @@ fn native_batch_failure_artifact_retains_closed_context_for_replay() {
         }
         .into(),
         module_context: molt_backend::NativeBackendModuleContext::default(),
-        codegen_environment: molt_ir::backend_environment::NativeCodegenEnvironment::capture()
-            .unwrap(),
+        codegen_environment: molt_ir::backend_environment::NativeCodegenEnvironment::capture(
+            &Default::default(),
+        )
+        .unwrap(),
         target_triple: None,
         emit_app_callable_resolver: false,
         app_callable_manifest: None,
@@ -160,6 +163,7 @@ fn native_batch_failure_artifact_retains_closed_context_for_replay() {
     let object_path = source_dir.join("batch_7.o");
 
     let artifact_dir = preserve_native_batch_worker_failure_artifacts(
+        &environment,
         &Default::default(),
         "native application batch worker",
         &job,
@@ -288,6 +292,7 @@ fn daemon_batch_compile_keeps_user_module_chunk_stub_defined() {
     });
 
     let request = DaemonRequest::from_json_bytes(
+        &Default::default(),
         serde_json::to_string(&request)
             .expect("serialize request")
             .as_bytes(),
@@ -295,10 +300,7 @@ fn daemon_batch_compile_keeps_user_module_chunk_stub_defined() {
     .expect("parse daemon request");
     let job = request.jobs.expect("jobs").into_iter().next().expect("job");
     let cache = DaemonCache::new(None);
-    let result = {
-        let _scope = molt_ir::backend_environment::enter(request.environment);
-        compile_single_job(job, &cache)
-    };
+    let result = { compile_single_job(&request.environment, job, &cache) };
 
     assert!(result.ok, "daemon compile failed: {:?}", result.message);
     assert!(output.exists(), "application archive missing");

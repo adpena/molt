@@ -53,6 +53,7 @@
 //! distinguished from the full-CFG `ExecReachable`
 //! that also follows implicit exception edges.
 
+use molt_ir::backend_environment::BackendEnvironment;
 use molt_ir::deterministic_hash::{HashMap, HashSet};
 use std::any::Any;
 
@@ -325,13 +326,25 @@ impl Analysis for DefMap {
 /// `Send`/`Sync`-shared — the parallel module compiles distinct functions on
 /// distinct threads, each with its own manager.
 #[derive(Default)]
-pub struct AnalysisManager {
+pub struct AnalysisManager<'env> {
+    environment: Option<&'env BackendEnvironment>,
     /// Cached results, type-erased behind `Any`. The concrete type stored under
     /// `AnalysisId::X` is always `X::Result`, as stored by `get` or `prepopulate`.
     cache: [Option<Box<dyn Any + Send + Sync>>; AnalysisId::COUNT],
 }
 
-impl AnalysisManager {
+impl<'env> AnalysisManager<'env> {
+    pub fn with_environment(environment: &'env BackendEnvironment) -> Self {
+        Self {
+            environment: Some(environment),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn environment(&self) -> Option<&'env BackendEnvironment> {
+        self.environment
+    }
+
     pub fn new() -> Self {
         Self::default()
     }

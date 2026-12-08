@@ -1,4 +1,4 @@
-use molt_ir::backend_environment::{self as backend_env, BackendEnv};
+use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
 use molt_ir::deterministic_hash::{HashMap, HashSet};
 
 use crate::tir::analysis::AnalysisManager;
@@ -13,7 +13,11 @@ use crate::tir::values::ValueId;
 use super::super::PassStats;
 use super::report::emit_report;
 
-pub fn run(func: &mut TirFunction, am: &mut AnalysisManager) -> PassStats {
+pub fn run(
+    environment: &BackendEnvironment,
+    func: &mut TirFunction,
+    am: &mut AnalysisManager,
+) -> PassStats {
     let mut stats = PassStats {
         name: "sroa",
         ..Default::default()
@@ -33,7 +37,7 @@ pub fn run(func: &mut TirFunction, am: &mut AnalysisManager) -> PassStats {
         .into_iter()
         .map(|value| alias.root(value))
         .collect();
-    let report = backend_env::var(BackendEnv::MOLT_SROA_REPORT).as_deref() == Ok("1");
+    let report = environment.enabled(BackendEnv::MOLT_SROA_REPORT);
     let mut diag: Vec<String> = Vec::new();
 
     let mut candidate_roots = HashMap::default();
@@ -64,7 +68,16 @@ pub fn run(func: &mut TirFunction, am: &mut AnalysisManager) -> PassStats {
         }
     }
     if candidate_roots.is_empty() {
-        emit_report(report, func, fixed_layout_allocations, 0, 0, 0, &diag);
+        emit_report(
+            environment,
+            report,
+            func,
+            fixed_layout_allocations,
+            0,
+            0,
+            0,
+            &diag,
+        );
         return stats;
     }
 
@@ -192,6 +205,7 @@ pub fn run(func: &mut TirFunction, am: &mut AnalysisManager) -> PassStats {
         .collect();
     if promotable.is_empty() {
         emit_report(
+            environment,
             report,
             func,
             fixed_layout_allocations,
@@ -225,6 +239,7 @@ pub fn run(func: &mut TirFunction, am: &mut AnalysisManager) -> PassStats {
     }
 
     emit_report(
+        environment,
         report,
         func,
         fixed_layout_allocations,

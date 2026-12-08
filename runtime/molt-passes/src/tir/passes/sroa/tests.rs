@@ -47,7 +47,7 @@ fn const_int(v: i64, r: ValueId) -> TirOp {
 
 fn run_fresh(func: &mut TirFunction) -> PassStats {
     let mut am = AnalysisManager::new();
-    run(func, &mut am)
+    run(&Default::default(), func, &mut am)
 }
 
 fn n_stores(func: &TirFunction) -> usize {
@@ -448,7 +448,7 @@ fn run_removes_raw_boxed_stores_without_ambient_disable_path() {
         entry.terminator = Terminator::Return { values: vec![] };
     }
     let mut am = AnalysisManager::new();
-    let stats = run(&mut func, &mut am);
+    let stats = run(&Default::default(), &mut func, &mut am);
     assert_eq!(
         stats.ops_removed, 2,
         "production SROA removes the dead object"

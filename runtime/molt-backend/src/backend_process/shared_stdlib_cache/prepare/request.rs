@@ -1,4 +1,5 @@
 pub(crate) struct NativeStdlibCachePrepare<'a> {
+    pub(crate) environment: &'a std::sync::Arc<molt_ir::backend_environment::BackendEnvironment>,
     pub(crate) resources: &'a crate::backend_process::BackendResources,
     pub(crate) code_slots: molt_ir::code_slots::CodeSlotBindings,
     pub(crate) native_output_kind: crate::backend_process::NativeArtifactKind,
@@ -21,6 +22,6 @@ impl NativeStdlibCachePrepare<'_> {
     /// without an entry module, or one that asks for compilation diagnostics,
     /// always compiles its stdlib.
     pub(crate) fn can_reuse_stdlib_cache(&self) -> bool {
-        self.have_entry_module && !molt_ir::backend_environment::compilation_diagnostics_requested()
+        self.have_entry_module && !self.environment.compilation_diagnostics_requested()
     }
 }

@@ -5,7 +5,7 @@
 //! one JSONL record per pass. Product IR, pass order, analysis invalidation, and
 //! verification behavior are unchanged when the observer is disabled or enabled.
 
-use molt_ir::backend_environment::{self as backend_env, BackendEnv};
+use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
 use molt_ir::deterministic_hash::HashMap;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
@@ -27,13 +27,12 @@ use super::target_info::TargetInfo;
 use super::translation_validator::TranslationValidation;
 use super::types::TirType;
 use super::values::ValueId;
-use crate::debug_artifacts;
 use crate::repr::Repr;
 
 pub(crate) const PASS_DELTA_SCHEMA_VERSION: u32 = 2;
 
-pub(crate) fn emit_enabled() -> bool {
-    backend_env::var(BackendEnv::MOLT_EMIT_PASS_DELTA).as_deref() == Ok("1")
+pub(crate) fn emit_enabled(environment: &BackendEnvironment) -> bool {
+    environment.enabled(BackendEnv::MOLT_EMIT_PASS_DELTA)
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -528,6 +527,7 @@ struct PassDeltaRecord<'a> {
 }
 
 pub(crate) fn emit_pass_delta(
+    environment: &BackendEnvironment,
     func: &TirFunction,
     pass_name: &'static str,
     mutation_class: Mutates,
@@ -555,7 +555,7 @@ pub(crate) fn emit_pass_delta(
     match serde_json::to_vec(&record) {
         Ok(mut line) => {
             line.push(b'\n');
-            if let Err(err) = append_delta_line(&line) {
+            if let Err(err) = append_delta_line(environment, &line) {
                 eprintln!("[MOLT_EMIT_PASS_DELTA] failed to write pass delta: {err}");
             }
         }
@@ -565,8 +565,8 @@ pub(crate) fn emit_pass_delta(
     }
 }
 
-fn append_delta_line(line: &[u8]) -> io::Result<()> {
-    if let Some(path) = backend_env::var_os(BackendEnv::MOLT_PASS_DELTA_PATH) {
+fn append_delta_line(environment: &BackendEnvironment, line: &[u8]) -> io::Result<()> {
+    if let Some(path) = environment.var_os(BackendEnv::MOLT_PASS_DELTA_PATH) {
         let path = PathBuf::from(path);
         if let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()
@@ -577,7 +577,10 @@ fn append_delta_line(line: &[u8]) -> io::Result<()> {
         file.write_all(line)?;
         return Ok(());
     }
-    debug_artifacts::append_debug_artifact("tir/pass_delta.jsonl", line).map(|_| ())
+    environment
+        .debug_artifacts()
+        .append("tir/pass_delta.jsonl", line)
+        .map(|_| ())
 }
 
 fn mutation_class_name(mutation_class: Mutates) -> &'static str {

@@ -427,7 +427,8 @@ fn canonical_value_range_matches_standalone_scev_composition() {
     for (start, stop) in [(0, 10), (-3, 7), (10, 0), (i64::MAX - 3, i64::MAX)] {
         let (function, _, _) = range_loop_tir(start, stop);
         let scev = crate::tir::passes::scev::compute_scev(&function);
-        let standalone = crate::tir::passes::value_range::compute_value_range(&function, &scev);
+        let standalone =
+            crate::tir::passes::value_range::compute_value_range(None, &function, &scev);
         assert_eq!(
             value_range_for(&function),
             standalone,

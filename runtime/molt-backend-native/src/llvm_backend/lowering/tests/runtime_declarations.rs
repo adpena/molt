@@ -252,6 +252,8 @@ fn provider_and_consumer_share_frozen_typed_and_void_linkage_abis() {
         };
         let context = crate::SimpleBackend::prepare_module_context(
             &Default::default(),
+            &Default::default(),
+            &Default::default(),
             &mut vec![typed_provider.clone(), void_provider.clone()],
         );
         let typed_abi = context
@@ -286,8 +288,10 @@ fn provider_and_consumer_share_frozen_typed_and_void_linkage_abis() {
         provider_backend
             .function_linkage_abis
             .insert("void_provider".to_string(), void_abi.clone());
-        let typed_provider_tir = crate::tir::lower_from_simple::lower_to_tir(&typed_provider);
-        let void_provider_tir = crate::tir::lower_from_simple::lower_to_tir(&void_provider);
+        let typed_provider_tir =
+            crate::tir::lower_from_simple::lower_to_tir(&Default::default(), &typed_provider);
+        let void_provider_tir =
+            crate::tir::lower_from_simple::lower_to_tir(&Default::default(), &void_provider);
         let typed_definition = declare_tir_function(&typed_provider_tir, &provider_backend);
         let void_definition = declare_tir_function(&void_provider_tir, &provider_backend);
         lower_tir_to_llvm(&typed_provider_tir, &provider_backend);

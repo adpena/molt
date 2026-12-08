@@ -13,12 +13,16 @@ use std::sync::Once;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::backend_environment::{self as backend_env, BackendEnv};
+use crate::backend_environment::{BackendEnv, BackendEnvironment};
 
 const DEFAULT_DIRNAME: &str = "molt-backend";
 
-static UNIQUE_ARTIFACT_COUNTER: AtomicU64 = AtomicU64::new(0);
-static ROOT_ANNOUNCED: Once = Once::new();
+/// Diagnostic output selected by one compiler invocation.
+pub struct DebugArtifacts {
+    root: PathBuf,
+    sequence: AtomicU64,
+    announced: Once,
+}
 
 /// The debug artifact root for a `MOLT_DEBUG_ARTIFACT_DIR` value: the value
 /// itself, or `<platform temp dir>/molt-backend` when it is unset or empty.
@@ -27,10 +31,6 @@ pub fn debug_artifact_root(explicit: Option<&OsStr>) -> PathBuf {
         Some(dir) if !dir.is_empty() => PathBuf::from(dir),
         _ => std::env::temp_dir().join(DEFAULT_DIRNAME),
     }
-}
-
-fn configured_debug_artifact_root() -> PathBuf {
-    debug_artifact_root(backend_env::var_os(BackendEnv::MOLT_DEBUG_ARTIFACT_DIR).as_deref())
 }
 
 fn ensure_parent(path: &Path) -> io::Result<()> {
@@ -48,76 +48,108 @@ fn prepare_under(root: &Path, relative_path: &Path) -> io::Result<PathBuf> {
     Ok(path)
 }
 
-/// A fresh sibling of `base` named `<stem>.<pid>.<nonce>.tmp[.<ext>]`.
-fn unique_sibling(base: &Path) -> PathBuf {
-    let unique = UNIQUE_ARTIFACT_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let stem = base
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("artifact");
-    let ext = base.extension().and_then(|s| s.to_str()).unwrap_or("");
-    let nonce = nanos ^ (unique as u128);
-    let file_name = if ext.is_empty() {
-        format!("{stem}.{}.{nonce}.tmp", std::process::id())
-    } else {
-        format!("{stem}.{}.{nonce}.tmp.{ext}", std::process::id())
-    };
-    base.with_file_name(file_name)
-}
-
-pub fn prepare_debug_artifact_path(relative_path: impl AsRef<Path>) -> io::Result<PathBuf> {
-    prepare_under(&configured_debug_artifact_root(), relative_path.as_ref())
-}
-
-pub fn prepare_unique_debug_artifact_path(relative_path: impl AsRef<Path>) -> io::Result<PathBuf> {
-    let base = prepare_under(&configured_debug_artifact_root(), relative_path.as_ref())?;
-    Ok(unique_sibling(&base))
-}
-
-/// A requested diagnostic is never silent: the first write names the root on
-/// stderr, and every failed write reports its path and error. Callers may then
-/// ignore the result.
-fn reported(relative_path: &Path, result: io::Result<PathBuf>) -> io::Result<PathBuf> {
-    match &result {
-        Ok(_) => ROOT_ANNOUNCED.call_once(|| {
-            eprintln!(
-                "molt-backend: debug artifacts under {}",
-                configured_debug_artifact_root().display()
-            );
-        }),
-        Err(err) => eprintln!(
-            "molt-backend: debug artifact {} not written: {err}",
-            relative_path.display()
-        ),
+impl DebugArtifacts {
+    pub(crate) fn for_environment(environment: &BackendEnvironment) -> Self {
+        Self::new(
+            environment
+                .var_os(BackendEnv::MOLT_DEBUG_ARTIFACT_DIR)
+                .as_deref(),
+        )
     }
-    result
-}
 
-pub fn write_debug_artifact(
-    relative_path: impl AsRef<Path>,
-    bytes: impl AsRef<[u8]>,
-) -> io::Result<PathBuf> {
-    let relative_path = relative_path.as_ref();
-    let written = prepare_debug_artifact_path(relative_path)
-        .and_then(|path| fs::write(&path, bytes).map(|()| path));
-    reported(relative_path, written)
-}
+    fn new(explicit: Option<&OsStr>) -> Self {
+        Self {
+            root: debug_artifact_root(explicit),
+            sequence: AtomicU64::new(0),
+            announced: Once::new(),
+        }
+    }
 
-pub fn append_debug_artifact(
-    relative_path: impl AsRef<Path>,
-    bytes: impl AsRef<[u8]>,
-) -> io::Result<PathBuf> {
-    let relative_path = relative_path.as_ref();
-    let appended = prepare_debug_artifact_path(relative_path).and_then(|path| {
-        let mut file = OpenOptions::new().create(true).append(true).open(&path)?;
-        file.write_all(bytes.as_ref())?;
-        Ok(path)
-    });
-    reported(relative_path, appended)
+    pub fn prepare_path(&self, relative_path: impl AsRef<Path>) -> io::Result<PathBuf> {
+        prepare_under(&self.root, relative_path.as_ref())
+    }
+
+    pub fn reserve_file(&self, relative_path: impl AsRef<Path>) -> io::Result<PathBuf> {
+        self.reserve(relative_path.as_ref(), |path| {
+            fs::File::create_new(path).map(drop)
+        })
+    }
+
+    pub fn reserve_directory(&self, relative_path: impl AsRef<Path>) -> io::Result<PathBuf> {
+        self.reserve(relative_path.as_ref(), |path| fs::create_dir(path))
+    }
+
+    fn reserve(
+        &self,
+        relative_path: &Path,
+        mut create: impl FnMut(&Path) -> io::Result<()>,
+    ) -> io::Result<PathBuf> {
+        let base = self.prepare_path(relative_path)?;
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let stem = base.file_stem().unwrap_or_else(|| OsStr::new("artifact"));
+        loop {
+            let sequence = self.sequence.fetch_add(1, Ordering::Relaxed);
+            let mut name = stem.to_owned();
+            name.push(format!(".{}.{nanos}-{sequence}.tmp", std::process::id()));
+            if let Some(extension) = base.extension() {
+                name.push(".");
+                name.push(extension);
+            }
+            let path = base.with_file_name(name);
+            match create(&path) {
+                Ok(()) => return Ok(path),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    /// An enabled diagnostic names this invocation's root once and reports
+    /// each failed artifact publication.
+    fn reported(&self, relative_path: &Path, result: io::Result<PathBuf>) -> io::Result<PathBuf> {
+        match &result {
+            Ok(_) => self.announced.call_once(|| {
+                eprintln!(
+                    "molt-backend: debug artifacts under {}",
+                    self.root.display()
+                );
+            }),
+            Err(err) => eprintln!(
+                "molt-backend: debug artifact {} not written: {err}",
+                relative_path.display()
+            ),
+        }
+        result
+    }
+
+    pub fn write(
+        &self,
+        relative_path: impl AsRef<Path>,
+        bytes: impl AsRef<[u8]>,
+    ) -> io::Result<PathBuf> {
+        let relative_path = relative_path.as_ref();
+        let written = self
+            .prepare_path(relative_path)
+            .and_then(|path| fs::write(&path, bytes).map(|()| path));
+        self.reported(relative_path, written)
+    }
+
+    pub fn append(
+        &self,
+        relative_path: impl AsRef<Path>,
+        bytes: impl AsRef<[u8]>,
+    ) -> io::Result<PathBuf> {
+        let relative_path = relative_path.as_ref();
+        let appended = self.prepare_path(relative_path).and_then(|path| {
+            let mut file = OpenOptions::new().create(true).append(true).open(&path)?;
+            file.write_all(bytes.as_ref())?;
+            Ok(path)
+        });
+        self.reported(relative_path, appended)
+    }
 }
 
 #[cfg(test)]
@@ -174,9 +206,9 @@ mod tests {
     #[test]
     fn unique_paths_are_distinct_siblings_of_the_base() {
         let root = ScratchRoot::new("unique");
-        let base = prepare_under(&root.0, Path::new("llvm/output.o")).unwrap();
-        let a = unique_sibling(&base);
-        let b = unique_sibling(&base);
+        let artifacts = DebugArtifacts::new(Some(root.0.as_os_str()));
+        let a = artifacts.reserve_file("llvm/output.o").unwrap();
+        let b = artifacts.reserve_file("llvm/output.o").unwrap();
         assert_ne!(a, b);
         for path in [&a, &b] {
             assert_eq!(path.parent(), Some(root.0.join("llvm").as_path()));

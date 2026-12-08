@@ -43,6 +43,7 @@
 //!   ops-sensitive (a removed block / rewritten op can delete a call), so it
 //!   invalidates with the same events as `DefMap` (see [`CallFactsAnalysis`]).
 
+use molt_ir::backend_environment::BackendEnvironment;
 use std::collections::BTreeMap;
 
 use super::analysis::{Analysis, AnalysisId};
@@ -103,6 +104,7 @@ impl CallFactsTable {
     /// `module`. The caller owns the module context and requests the table when
     /// it has a consumer; this read-only analysis does not transform any body.
     pub fn build_for_function(
+        environment: &BackendEnvironment,
         func: &TirFunction,
         module: &TirModule,
         call_graph: &CallGraph,
@@ -123,8 +125,16 @@ impl CallFactsTable {
             if let CallEvent::Operation { op, site, .. } = event
                 && let Some(result) = op.results.first()
             {
-                let facts =
-                    analyze_call_site_module(op, &site, func, call_graph, summaries, tti, &body_of);
+                let facts = analyze_call_site_module(
+                    environment,
+                    op,
+                    &site,
+                    func,
+                    call_graph,
+                    summaries,
+                    tti,
+                    &body_of,
+                );
                 table.facts.insert(result.0, facts);
             }
             false

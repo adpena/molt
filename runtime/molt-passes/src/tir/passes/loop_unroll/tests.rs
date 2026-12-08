@@ -158,7 +158,11 @@ fn unrolls_small_range_loop_into_four_body_copies() {
         ..
     } = build_test_loop(0, 4, 1, 1);
 
-    let stats = run(&mut func, &TargetInfo::native_release_fast());
+    let stats = run(
+        &Default::default(),
+        &mut func,
+        &TargetInfo::native_release_fast(),
+    );
 
     // 4 trips × (1 user Add + 1 increment Add) = 8 Adds plus 4 iter constants.
     // Stats add: 4 iter ConstInts are produced via fresh_value but accounted
@@ -225,7 +229,11 @@ fn unrolled_guarded_calls_keep_their_callee() {
         .insert("_simple_out".into(), AttrValue::Str("v9".into()));
     func.block_mut(body).ops.insert(0, call);
 
-    let stats = run(&mut func, &TargetInfo::native_release_fast());
+    let stats = run(
+        &Default::default(),
+        &mut func,
+        &TargetInfo::native_release_fast(),
+    );
     assert!(stats.ops_added > 0, "loop_unroll should fire");
 
     let calls: Vec<&TirOp> = func
@@ -248,7 +256,11 @@ fn unrolled_guarded_calls_keep_their_callee() {
 fn unrolls_loop_with_explicit_start_and_step() {
     // for i in range(2, 10, 2): body_op(i) -> trip count = 4 (2,4,6,8)
     let TestLoop { mut func, .. } = build_test_loop(2, 10, 2, 1);
-    let stats = run(&mut func, &TargetInfo::native_release_fast());
+    let stats = run(
+        &Default::default(),
+        &mut func,
+        &TargetInfo::native_release_fast(),
+    );
     assert!(stats.ops_added > 0);
 
     let landing = match &func.block(func.entry_block).terminator {
@@ -313,7 +325,11 @@ fn unrolling_scalar_binding_views_keeps_every_publication_effect() {
     exit_block.terminator = Terminator::Return {
         values: vec![exit_value],
     };
-    let stats = run(&mut func, &TargetInfo::native_release_fast());
+    let stats = run(
+        &Default::default(),
+        &mut func,
+        &TargetInfo::native_release_fast(),
+    );
     assert!(stats.ops_added > 0);
     let stores: Vec<_> = func
         .blocks()
@@ -349,7 +365,11 @@ fn unrolling_scalar_binding_views_keeps_every_publication_effect() {
 fn unrolls_loop_with_negative_step() {
     // for i in range(5, 0, -1): body_op(i) -> trip count = 5 (5,4,3,2,1)
     let TestLoop { mut func, .. } = build_test_loop(5, 0, -1, 1);
-    let stats = run(&mut func, &TargetInfo::native_release_fast());
+    let stats = run(
+        &Default::default(),
+        &mut func,
+        &TargetInfo::native_release_fast(),
+    );
     assert!(
         stats.ops_added > 0,
         "negative-step loop should still unroll"
@@ -394,7 +414,11 @@ fn does_not_unroll_body_larger_than_max_unroll_ops() {
         _ => panic!("entry should branch to header"),
     };
 
-    let stats = run(&mut func, &TargetInfo::native_release_fast());
+    let stats = run(
+        &Default::default(),
+        &mut func,
+        &TargetInfo::native_release_fast(),
+    );
 
     assert_eq!(stats.values_changed, 0);
     assert_eq!(stats.ops_added, 0);
@@ -416,7 +440,11 @@ fn does_not_unroll_when_trip_count_exceeds_limit() {
     let TestLoop {
         mut func, header, ..
     } = build_test_loop(0, 100, 1, 1);
-    let stats = run(&mut func, &TargetInfo::native_release_fast());
+    let stats = run(
+        &Default::default(),
+        &mut func,
+        &TargetInfo::native_release_fast(),
+    );
     assert_eq!(stats.ops_added, 0, "loop with 100 trips should not unroll");
     assert!(func.contains_block(header));
 }
@@ -483,7 +511,11 @@ fn does_not_unroll_when_step_is_zero_step_means_no_loop() {
     });
     func.loop_roles.insert(header, LoopRole::LoopHeader);
 
-    let stats = run(&mut func, &TargetInfo::native_release_fast());
+    let stats = run(
+        &Default::default(),
+        &mut func,
+        &TargetInfo::native_release_fast(),
+    );
     assert_eq!(stats.ops_added, 0, "step=0 loop must never unroll");
     assert!(func.contains_block(header));
 }
@@ -504,7 +536,11 @@ fn does_not_unroll_when_polarity_disagrees_with_step_sign() {
             op.opcode = OpCode::Lt;
         }
     }
-    let stats = run(&mut func, &TargetInfo::native_release_fast());
+    let stats = run(
+        &Default::default(),
+        &mut func,
+        &TargetInfo::native_release_fast(),
+    );
     assert_eq!(
         stats.ops_added, 0,
         "polarity/step mismatch must reject the loop"
@@ -545,7 +581,11 @@ fn unrolls_with_check_exception_observation_in_body() {
         !func.has_exception_handlers(),
         "CheckException alone is not a handler region"
     );
-    let stats = run(&mut func, &TargetInfo::native_release_fast());
+    let stats = run(
+        &Default::default(),
+        &mut func,
+        &TargetInfo::native_release_fast(),
+    );
     assert!(
         stats.ops_added > 0,
         "CheckException-only function must still unroll"
@@ -578,7 +618,11 @@ fn unroll_rejects_external_label_and_loop_metadata_obligations_before_mutation()
         }
         let before =
             crate::tir::serialize::serialize_tir_function(&func, &Default::default()).unwrap();
-        let stats = run(&mut func, &TargetInfo::native_release_fast());
+        let stats = run(
+            &Default::default(),
+            &mut func,
+            &TargetInfo::native_release_fast(),
+        );
         assert_eq!(stats.ops_added, 0);
         assert_eq!(stats.ops_removed, 0);
         assert_eq!(
@@ -605,7 +649,11 @@ fn does_not_unroll_with_try_handler_in_body() {
         .insert(0, TirOp::new(OpCode::TryStart, vec![], vec![]));
     func.has_exception_handling = true;
     assert!(func.has_exception_handlers());
-    let stats = run(&mut func, &TargetInfo::native_release_fast());
+    let stats = run(
+        &Default::default(),
+        &mut func,
+        &TargetInfo::native_release_fast(),
+    );
     assert_eq!(stats.ops_added, 0, "try-in-body must block unroll");
     assert!(func.contains_block(header));
 }
@@ -620,7 +668,11 @@ fn does_not_unroll_nested_loop_inner_when_body_is_a_header() {
         ..
     } = build_test_loop(0, 4, 1, 1);
     func.loop_roles.insert(body, LoopRole::LoopHeader);
-    let stats = run(&mut func, &TargetInfo::native_release_fast());
+    let stats = run(
+        &Default::default(),
+        &mut func,
+        &TargetInfo::native_release_fast(),
+    );
     assert_eq!(stats.ops_added, 0, "nested loop must be rejected");
     assert!(func.contains_block(header));
 }
@@ -643,7 +695,11 @@ fn rejects_loop_when_body_value_escapes_to_exit() {
         .ops
         .push(add_op(body_op_result, body_op_result, dummy));
 
-    let stats = run(&mut func, &TargetInfo::native_release_fast());
+    let stats = run(
+        &Default::default(),
+        &mut func,
+        &TargetInfo::native_release_fast(),
+    );
     assert_eq!(stats.ops_added, 0, "escaping body value must block unroll");
     assert!(func.contains_block(header));
 }
@@ -672,7 +728,11 @@ fn structural_detector_unrolls_real_range_devirt_shape() {
         }
     }
 
-    let stats = run(&mut func, &TargetInfo::native_release_fast());
+    let stats = run(
+        &Default::default(),
+        &mut func,
+        &TargetInfo::native_release_fast(),
+    );
     assert!(
         stats.ops_added > 0 && stats.values_changed > 0,
         "structural detector must fire on real range_devirt CFG shape"
@@ -895,7 +955,7 @@ fn counted_paths_preserve_split_comparison_body_latch_and_final_guard() {
     let update = split_with_observation(&mut func, body, 1);
     let latch = split_with_observation(&mut func, update, 1);
     crate::tir::verify::verify_function(&func).expect("valid typed observation boundaries");
-    let info = counted_loop::recognize_counted_loop(&func, header).unwrap();
+    let info = counted_loop::recognize_counted_loop(None, &func, header).unwrap();
     assert_eq!(info.cond_block, guard);
     assert_eq!(info.guard_path.len(), 12);
     assert_eq!(info.body_path, vec![body, update, latch]);
@@ -914,10 +974,14 @@ fn counted_paths_preserve_split_comparison_body_latch_and_final_guard() {
     success_blocks.sort_unstable_by_key(|bid| bid.0);
     assert_eq!(material.success_blocks, success_blocks);
     let scev = super::super::scev::compute_scev(&func);
-    let ranges = super::super::value_range::compute_value_range(&func, &scev);
+    let ranges = super::super::value_range::compute_value_range(None, &func, &scev);
     assert!(ranges.fits_inline_int47(info.induction_var));
     assert!(ranges.fits_inline_int47(info.back_args[info.iv_arg_index]));
-    let stats = run(&mut func, &TargetInfo::native_release_fast());
+    let stats = run(
+        &Default::default(),
+        &mut func,
+        &TargetInfo::native_release_fast(),
+    );
     assert!(stats.ops_added > 0);
     assert!(region.iter().all(|bid| !func.contains_block(*bid)));
     let polls = func
@@ -951,15 +1015,20 @@ fn counted_paths_recover_terminal_guard_across_observations() {
     func.loop_cond_blocks.insert(header, guard);
     func.loop_break_kinds
         .insert(header, crate::tir::blocks::LoopBreakKind::BreakIfFalse);
-    let info = counted_loop::recognize_counted_loop(&func, header).unwrap();
+    let info = counted_loop::recognize_counted_loop(None, &func, header).unwrap();
     assert_eq!(info.guard_path, vec![header, cond, guard]);
     assert_eq!(info.body_path, vec![body, latch]);
     assert!(!info.has_material_exit);
     let scev = super::super::scev::compute_scev(&func);
-    let ranges = super::super::value_range::compute_value_range(&func, &scev);
+    let ranges = super::super::value_range::compute_value_range(None, &func, &scev);
     assert!(ranges.fits_inline_int47(info.induction_var));
     assert_eq!(
-        run(&mut func, &TargetInfo::native_release_fast()).ops_added,
+        run(
+            &Default::default(),
+            &mut func,
+            &TargetInfo::native_release_fast()
+        )
+        .ops_added,
         0
     );
 }
@@ -988,13 +1057,18 @@ fn counted_side_exit_ranges_do_not_authorize_final_carried_state_rewrite() {
     check.attrs.insert("value".into(), AttrValue::Int(991));
     check.set_exception_edge_kind(crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin);
     crate::tir::verify::verify_function(&func).expect("valid explicit exceptional side exit");
-    let info = counted_loop::recognize_counted_loop(&func, header).unwrap();
+    let info = counted_loop::recognize_counted_loop(None, &func, header).unwrap();
     assert!(info.has_side_exits);
     let scev = super::super::scev::compute_scev(&func);
-    let ranges = super::super::value_range::compute_value_range(&func, &scev);
+    let ranges = super::super::value_range::compute_value_range(None, &func, &scev);
     assert!(ranges.fits_inline_int47(iv));
     assert_eq!(
-        run(&mut func, &TargetInfo::native_release_fast()).ops_added,
+        run(
+            &Default::default(),
+            &mut func,
+            &TargetInfo::native_release_fast()
+        )
+        .ops_added,
         0
     );
     assert!(matches!(&func.block(handler).terminator,
@@ -1004,7 +1078,7 @@ fn counted_side_exit_ranges_do_not_authorize_final_carried_state_rewrite() {
         target: body,
         args: vec![],
     };
-    assert!(counted_loop::recognize_counted_loop(&func, header).is_none());
+    assert!(counted_loop::recognize_counted_loop(None, &func, header).is_none());
 }
 
 #[test]
@@ -1041,9 +1115,14 @@ fn counted_paths_reject_side_entry_and_unmodeled_argument_transport() {
                 args: vec![iv],
             };
         }
-        assert!(counted_loop::recognize_counted_loop(&func, header).is_none());
+        assert!(counted_loop::recognize_counted_loop(None, &func, header).is_none());
         assert_eq!(
-            run(&mut func, &TargetInfo::native_release_fast()).ops_added,
+            run(
+                &Default::default(),
+                &mut func,
+                &TargetInfo::native_release_fast()
+            )
+            .ops_added,
             0
         );
     }
@@ -1054,21 +1133,34 @@ fn counted_unroll_checks_final_guard_domain_without_intermediate_overflow() {
     let MultiArgLoop {
         mut func, header, ..
     } = build_multiarg_counted_loop(i64::MAX - 1, i64::MAX, 2);
-    assert!(counted_loop::recognize_counted_loop(&func, header).is_some());
+    assert!(counted_loop::recognize_counted_loop(None, &func, header).is_some());
     assert_eq!(
-        run(&mut func, &TargetInfo::native_release_fast()).ops_added,
+        run(
+            &Default::default(),
+            &mut func,
+            &TargetInfo::native_release_fast()
+        )
+        .ops_added,
         0
     );
     let MultiArgLoop {
         mut func, header, ..
     } = build_multiarg_counted_loop(i64::MIN, 0, i64::MAX);
     assert_eq!(
-        counted_loop::recognize_counted_loop(&func, header)
+        counted_loop::recognize_counted_loop(None, &func, header)
             .unwrap()
             .trip_count,
         2
     );
-    assert!(run(&mut func, &TargetInfo::native_release_fast()).ops_added > 0);
+    assert!(
+        run(
+            &Default::default(),
+            &mut func,
+            &TargetInfo::native_release_fast()
+        )
+        .ops_added
+            > 0
+    );
     assert!(
         func.blocks()
             .flat_map(|block| &block.ops)
@@ -1091,7 +1183,7 @@ fn unrolls_real_multiarg_header_with_accumulator() {
     } = build_multiarg_counted_loop(0, 4, 1);
 
     // Recognizer must produce a 2-arg descriptor with the IV at index 0.
-    let info = counted_loop::recognize_counted_loop(&func, header)
+    let info = counted_loop::recognize_counted_loop(None, &func, header)
         .expect("multi-arg counted loop must be recognized");
     assert_eq!(info.cond_block, cond);
     assert_eq!(info.body, body);
@@ -1101,7 +1193,11 @@ fn unrolls_real_multiarg_header_with_accumulator() {
     assert_eq!(info.start, 0);
     assert_eq!(info.step, 1);
 
-    let stats = run(&mut func, &TargetInfo::native_release_fast());
+    let stats = run(
+        &Default::default(),
+        &mut func,
+        &TargetInfo::native_release_fast(),
+    );
     assert!(stats.ops_added > 0, "multi-arg loop must unroll");
     assert!(!func.contains_block(header), "header retired");
     assert!(!func.contains_block(cond), "cond block retired");
@@ -1156,7 +1252,7 @@ fn unrolls_real_multiarg_header_with_accumulator() {
     // away there is no structured loop region, and any leftover `LoopEnd`
     // marker (none here, but exercised by the dead-marker test) would make
     // the back-conversion abort.
-    let _simple = crate::tir::lower_to_simple::lower_to_simple_ir(&func);
+    let _simple = crate::tir::lower_to_simple::lower_to_simple_ir(&Default::default(), &func);
 }
 
 /// Negative step on the multi-arg shape: `for i in range(3,0,-1): total += i`
@@ -1166,10 +1262,14 @@ fn unrolls_real_multiarg_header_negative_step() {
     let MultiArgLoop {
         mut func, header, ..
     } = build_multiarg_counted_loop(3, 0, -1);
-    let info = counted_loop::recognize_counted_loop(&func, header).unwrap();
+    let info = counted_loop::recognize_counted_loop(None, &func, header).unwrap();
     assert_eq!(info.trip_count, 3);
     assert_eq!(info.step, -1);
-    let stats = run(&mut func, &TargetInfo::native_release_fast());
+    let stats = run(
+        &Default::default(),
+        &mut func,
+        &TargetInfo::native_release_fast(),
+    );
     assert!(stats.ops_added > 0);
     assert!(!func.contains_block(header));
 
@@ -1217,12 +1317,16 @@ fn dead_loop_end_block_is_not_a_second_preheader() {
 
     // Still recognized (dead block excluded from preheader counting), and the
     // descriptor carries the paired LoopEnd marker for cleanup.
-    let info = counted_loop::recognize_counted_loop(&func, header)
+    let info = counted_loop::recognize_counted_loop(None, &func, header)
         .expect("dead LoopEnd must not block recognition");
     assert_eq!(info.trip_count, 4);
     assert_eq!(info.loop_pairs_end, Some(dead));
 
-    let stats = run(&mut func, &TargetInfo::native_release_fast());
+    let stats = run(
+        &Default::default(),
+        &mut func,
+        &TargetInfo::native_release_fast(),
+    );
     assert!(stats.ops_added > 0, "must still unroll despite dead marker");
     assert!(!func.contains_block(header));
     // The orphaned, now-unreachable LoopEnd marker block and its role must be
@@ -1240,7 +1344,7 @@ fn dead_loop_end_block_is_not_a_second_preheader() {
         "no orphaned LoopEnd role may remain after the loop is unrolled away"
     );
     crate::tir::verify::verify_function(&func).expect("verifier");
-    let _simple = crate::tir::lower_to_simple::lower_to_simple_ir(&func);
+    let _simple = crate::tir::lower_to_simple::lower_to_simple_ir(&Default::default(), &func);
 }
 
 /// Recognizer refusal: a non-constant `stop` (not a ConstInt) yields `None`
@@ -1270,10 +1374,14 @@ fn refuses_non_constant_stop() {
         }
     }
     assert!(
-        counted_loop::recognize_counted_loop(&func, header).is_none(),
+        counted_loop::recognize_counted_loop(None, &func, header).is_none(),
         "runtime-bounded loop must be refused"
     );
-    let stats = run(&mut func, &TargetInfo::native_release_fast());
+    let stats = run(
+        &Default::default(),
+        &mut func,
+        &TargetInfo::native_release_fast(),
+    );
     assert_eq!(stats.ops_added, 0);
     assert!(func.contains_block(header));
 }
@@ -1447,10 +1555,14 @@ fn unrolled_inplace_add_shared_exit_round_trips_to_simple_ir() {
     func.loop_cond_blocks.insert(header, cond);
 
     // Recognized and unrolled (trip 8).
-    let info =
-        counted_loop::recognize_counted_loop(&func, header).expect("repro loop must be recognized");
+    let info = counted_loop::recognize_counted_loop(None, &func, header)
+        .expect("repro loop must be recognized");
     assert_eq!(info.trip_count, 8);
-    let stats = run(&mut func, &TargetInfo::native_release_fast());
+    let stats = run(
+        &Default::default(),
+        &mut func,
+        &TargetInfo::native_release_fast(),
+    );
     assert!(stats.ops_added > 0, "repro must unroll");
     assert!(!func.contains_block(header));
     assert!(
@@ -1463,7 +1575,7 @@ fn unrolled_inplace_add_shared_exit_round_trips_to_simple_ir() {
     // The back-conversion must terminate without panicking on the unrolled,
     // shared-exit, store-slot-bearing IR, and leave NO loop markers (a stray
     // loop_start/loop_end would make the native loop reconstruction hang).
-    let simple = crate::tir::lower_to_simple::lower_to_simple_ir(&func);
+    let simple = crate::tir::lower_to_simple::lower_to_simple_ir(&Default::default(), &func);
     for op in &simple {
         assert!(
             !matches!(
@@ -1509,7 +1621,11 @@ fn unroll_rejects_retained_region_entries_without_mutating_ids_or_metadata() {
             .expect("retained incoming-edge fixture must be valid before unrolling");
         let before =
             crate::tir::serialize::serialize_tir_function(&func, &Default::default()).unwrap();
-        let stats = run(&mut func, &TargetInfo::native_release_fast());
+        let stats = run(
+            &Default::default(),
+            &mut func,
+            &TargetInfo::native_release_fast(),
+        );
         assert_eq!(stats.total_changes(), 0);
         assert_eq!(
             crate::tir::serialize::serialize_tir_function(&func, &Default::default()).unwrap(),
@@ -1534,7 +1650,11 @@ fn unroll_rewires_unreachable_header_predecessor_without_losing_its_metadata() {
     func.loop_cond_blocks.insert(func.entry_block, outside);
     crate::tir::verify::verify_function(&func)
         .expect("metadata-retained unreachable header predecessor must be valid input");
-    let stats = run(&mut func, &TargetInfo::native_release_fast());
+    let stats = run(
+        &Default::default(),
+        &mut func,
+        &TargetInfo::native_release_fast(),
+    );
     assert!(stats.ops_added > 0);
     assert!(!func.contains_block(header));
     assert_eq!(func.loop_cond_blocks.get(&func.entry_block), Some(&outside));
@@ -1580,14 +1700,18 @@ fn does_not_unroll_a_body_with_a_conditional_exit() {
         ops: vec![],
         terminator: back,
     });
-    let recognized = counted_loop::recognize_counted_loop(&func, header)
+    let recognized = counted_loop::recognize_counted_loop(None, &func, header)
         .expect("a conditional exit keeps the loop counted");
     assert!(recognized.has_side_exits);
     assert_eq!(recognized.trip_count, 4);
     assert_eq!(recognized.body_path, vec![body, latch]);
 
     let before = format!("{func:?}");
-    let stats = run(&mut func, &TargetInfo::native_release_fast());
+    let stats = run(
+        &Default::default(),
+        &mut func,
+        &TargetInfo::native_release_fast(),
+    );
     assert_eq!(stats.total_changes(), 0, "the unroller refuses the loop");
     assert_eq!(format!("{func:?}"), before);
 }

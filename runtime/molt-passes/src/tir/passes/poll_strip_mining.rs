@@ -35,6 +35,7 @@
 //! one exit test and cannot express the boundary block.
 
 use crate::tir::op_kinds_generated::ProofKind;
+use molt_ir::backend_environment::BackendEnvironment;
 use molt_ir::deterministic_hash::{HashMap, HashSet};
 
 use crate::tir::analysis::{AnalysisManager, LoopForest, LoopForestResult};
@@ -97,7 +98,11 @@ pub enum Refusal {
 }
 
 /// Each loop header of `func` with its plan or the rule it broke.
-fn plans(func: &TirFunction, am: &mut AnalysisManager) -> Vec<(BlockId, Result<Plan, Refusal>)> {
+fn plans(
+    environment: &BackendEnvironment,
+    func: &TirFunction,
+    am: &mut AnalysisManager,
+) -> Vec<(BlockId, Result<Plan, Refusal>)> {
     let loops = am.get::<LoopForest>(func).clone();
     // A resumable body keeps a poll on every back edge: its loop state lives
     // in the frame across suspensions, and no measurement asks for more.
@@ -120,17 +125,26 @@ fn plans(func: &TirFunction, am: &mut AnalysisManager) -> Vec<(BlockId, Result<P
     loops
         .headers
         .iter()
-        .map(|&header| (header, context.plan(func, &loops, &scev, &regions, header)))
+        .map(|&header| {
+            (
+                header,
+                context.plan(environment, func, &loops, &scev, &regions, header),
+            )
+        })
         .collect()
 }
 
-pub fn run(func: &mut TirFunction, am: &mut AnalysisManager) -> PassStats {
+pub fn run(
+    environment: &BackendEnvironment,
+    func: &mut TirFunction,
+    am: &mut AnalysisManager,
+) -> PassStats {
     let mut stats = PassStats {
         name: "poll_strip_mining",
         ..Default::default()
     };
-    let trace = crate::tir::pass_manager::trace_func_enabled(&func.name);
-    for (header, plan) in plans(func, am) {
+    let trace = crate::tir::pass_manager::trace_func_enabled(environment, &func.name);
+    for (header, plan) in plans(environment, func, am) {
         if trace {
             eprintln!(
                 "[TIR-STRIP] {} loop {header}: {}",
@@ -187,6 +201,7 @@ impl Context {
 
     fn plan(
         &self,
+        environment: &BackendEnvironment,
         func: &TirFunction,
         loops: &LoopForestResult,
         scev: &ScevResult,
@@ -316,7 +331,12 @@ impl Context {
         }
         // The boundary sits in the poll's lexical region.
         let handler = |block, op_index| {
-            reachable_lexical_handler(regions, func, ExceptionOpPosition { block, op_index })
+            reachable_lexical_handler(
+                environment,
+                regions,
+                func,
+                ExceptionOpPosition { block, op_index },
+            )
         };
         let at_guard = handler(guard, func.block(guard).ops.len());
         if at_guard.is_none() || at_guard != handler(poll.0, poll.1) {

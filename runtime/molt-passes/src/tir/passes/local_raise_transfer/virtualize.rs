@@ -41,6 +41,7 @@
 //! no pop. Every exit edge leaves with the handled stack as the original
 //! leaves it: the bracket closed and the try's level cleared or popped.
 
+use molt_ir::backend_environment::BackendEnvironment;
 use std::collections::BTreeSet;
 
 use super::builtin_kinds_generated::{
@@ -185,7 +186,7 @@ struct Plan {
     virtuals: HashSet<ValueId>,
 }
 
-pub(super) fn run(func: &mut TirFunction, stats: &mut PassStats) {
+pub(super) fn run(environment: &BackendEnvironment, func: &mut TirFunction, stats: &mut PassStats) {
     // A suspension inside a handler carries the handled state across resumes
     // (per-resume exception state); a restartable clone cannot model it, so
     // generators and coroutines keep their eager handlers.
@@ -200,10 +201,10 @@ pub(super) fn run(func: &mut TirFunction, stats: &mut PassStats) {
         if budget == 0 {
             break;
         }
-        let plan = match plan_site(func, &site, budget) {
+        let plan = match plan_site(environment, func, &site, budget) {
             Ok(plan) => plan,
             Err(refusal) => {
-                if crate::tir::pass_manager::trace_func_enabled(&func.name) {
+                if crate::tir::pass_manager::trace_func_enabled(environment, &func.name) {
                     eprintln!(
                         "[TIR] local_raise_virtualize: {} keeps the raise in {:?}: {refusal:?}",
                         func.name, site.raise_block
@@ -535,7 +536,12 @@ enum Refusal {
     InconsistentJoin,
 }
 
-fn plan_site(func: &TirFunction, site: &VirtualSite, budget: usize) -> Result<Plan, Refusal> {
+fn plan_site(
+    environment: &BackendEnvironment,
+    func: &TirFunction,
+    site: &VirtualSite,
+    budget: usize,
+) -> Result<Plan, Refusal> {
     let preds = build_pred_map_with(func, CfgEdgePolicy::Full);
     let tree = compute_dominator_tree_with(func, &preds, CfgEdgePolicy::Full);
     let children = build_dom_children(&tree);
@@ -679,7 +685,7 @@ fn plan_site(func: &TirFunction, site: &VirtualSite, budget: usize) -> Result<Pl
             }
             block_roles.push(role);
             if role == OpRole::Observer {
-                if crate::tir::pass_manager::trace_func_enabled(&func.name) {
+                if crate::tir::pass_manager::trace_func_enabled(environment, &func.name) {
                     eprintln!(
                         "[TIR] local_raise_virtualize: {} restarts at {block_id:?}: {:?} {:?}",
                         func.name, op.opcode, op.origin

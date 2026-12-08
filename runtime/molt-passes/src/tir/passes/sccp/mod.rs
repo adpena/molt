@@ -12,6 +12,7 @@ mod eval;
 #[cfg(test)]
 mod tests;
 
+use molt_ir::backend_environment::BackendEnvironment;
 use molt_ir::deterministic_hash::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -970,7 +971,7 @@ fn build_uses(
 /// result verifies. Each value's state drops at most twice and each drop visits
 /// only that value's uses, so the solve is O(edges + uses) lattice steps, each
 /// costing at most one `ConstVal` comparison (bounded by MAX_COMPOUND_ELEMENTS).
-pub fn run(func: &mut TirFunction) -> PassStats {
+pub fn run(environment: &BackendEnvironment, func: &mut TirFunction) -> PassStats {
     let mut stats = PassStats {
         name: "sccp",
         ..Default::default()
@@ -979,7 +980,7 @@ pub fn run(func: &mut TirFunction) -> PassStats {
     let lattice = {
         let mut solver = Solver::new(func);
         solver.solve();
-        census::emit(&solver);
+        census::emit(environment, &solver);
         solver.lattice
     };
 

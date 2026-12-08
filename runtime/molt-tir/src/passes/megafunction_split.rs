@@ -1,4 +1,4 @@
-use molt_ir::backend_environment::{self as backend_env, BackendEnv};
+use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
 mod name_index;
 mod partition;
 use name_index::SplitNameIndex;
@@ -1238,19 +1238,24 @@ fn plan_large_function_split(
 ///
 /// Call this before the main compilation loop so that the chunk functions
 /// are present in `ir.functions` and will be compiled normally.
-pub fn split_megafunctions(ir: &mut SimpleIR) -> BTreeMap<String, String> {
-    split_megafunctions_with_filter(ir, |_| true)
+pub fn split_megafunctions(
+    environment: &BackendEnvironment,
+    ir: &mut SimpleIR,
+) -> BTreeMap<String, String> {
+    split_megafunctions_with_filter(environment, ir, |_| true)
 }
 
 pub fn split_megafunctions_with_filter(
+    environment: &BackendEnvironment,
     ir: &mut SimpleIR,
     should_split: impl Fn(&FunctionIR) -> bool,
 ) -> BTreeMap<String, String> {
-    split_megafunctions_at_limit(ir, max_function_ops(), should_split)
+    split_megafunctions_at_limit(ir, max_function_ops(environment), should_split)
 }
 
-pub fn max_function_ops() -> usize {
-    backend_env::var(BackendEnv::MOLT_MAX_FUNCTION_OPS)
+pub fn max_function_ops(environment: &BackendEnvironment) -> usize {
+    environment
+        .var(BackendEnv::MOLT_MAX_FUNCTION_OPS)
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(DEFAULT_MAX_FUNCTION_OPS)

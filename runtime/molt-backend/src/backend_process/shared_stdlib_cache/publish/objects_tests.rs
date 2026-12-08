@@ -187,7 +187,7 @@ fn complete_job_key_tracks_every_context_family_and_compilation_input() {
             authority: ObjectAuthority::from_manifest(&changed_authority).unwrap(),
             executable: cache.executable.clone(),
             stamp: cache.stamp,
-            product: cache.product,
+            product: cache.product.clone(),
         };
         assert_ne!(
             original_key,

@@ -4,6 +4,7 @@
 //! store. Only the entry can acquire a new view.
 
 use crate::tir::op_kinds_generated::ProofKind;
+use molt_ir::backend_environment::BackendEnvironment;
 use std::collections::BTreeMap;
 
 use molt_ir::deterministic_hash::{HashMap, HashSet};
@@ -65,7 +66,7 @@ fn packed_access(op: &TirOp) -> bool {
     )
 }
 
-pub(crate) fn run(func: &mut TirFunction) -> bool {
+pub(crate) fn run(environment: &BackendEnvironment, func: &mut TirFunction) -> bool {
     if func.execution_context != molt_ir::ExecutionContextPolicy::Local
         || func.has_state_machine()
         || func.frame_locals_exposed()
@@ -73,7 +74,7 @@ pub(crate) fn run(func: &mut TirFunction) -> bool {
     {
         return false;
     }
-    let trace = crate::tir::pass_manager::trace_func_enabled(&func.name);
+    let trace = crate::tir::pass_manager::trace_func_enabled(environment, &func.name);
     let containing = LoopForest::compute(func);
     let poll_blocks: HashSet<_> = containing
         .bodies
@@ -111,7 +112,7 @@ pub(crate) fn run(func: &mut TirFunction) -> bool {
             }
         }
     }
-    let Some(rewritten) = select(&candidate, trace, |plan| {
+    let Some(rewritten) = select(environment, &candidate, trace, |plan| {
         if trace {
             eprintln!(
                 "[packed-region] {} {}: {} blocks, {} owners, {} accesses",
@@ -123,7 +124,7 @@ pub(crate) fn run(func: &mut TirFunction) -> bool {
             );
         }
         let mut rewritten = candidate.clone();
-        if !apply(&mut rewritten, &candidate, plan) {
+        if !apply(environment, &mut rewritten, &candidate, plan) {
             return None;
         }
         if let Err(errors) = crate::tir::verify::verify_function(&rewritten) {
@@ -233,6 +234,7 @@ fn admits_edges(block: &TirBlock, func: &TirFunction, carriers: &HashMap<ValueId
 }
 
 fn select<T>(
+    environment: &BackendEnvironment,
     func: &TirFunction,
     trace: bool,
     mut attempt: impl FnMut(Plan) -> Option<T>,
@@ -242,7 +244,7 @@ fn select<T>(
     if loops.headers.is_empty() {
         return None;
     }
-    let ranges = super::value_range::compute_with_scalar_facts(&facts);
+    let ranges = super::value_range::compute_with_scalar_facts(Some(environment), &facts);
     let carriers = repr_by_value_from(&facts, Some(&ranges));
     let preds = build_pred_map(func);
     let dom = compute_dominator_tree(func, &preds);
@@ -740,7 +742,12 @@ fn entry_guard(
     id
 }
 
-fn apply(func: &mut TirFunction, original: &TirFunction, plan: Plan) -> bool {
+fn apply(
+    environment: &BackendEnvironment,
+    func: &mut TirFunction,
+    original: &TirFunction,
+    plan: Plan,
+) -> bool {
     let map = RegionClone::install(func, original, &plan.blocks);
     let Terminator::Branch { args, .. } = &original.block(plan.preheader).terminator else {
         return false;
@@ -977,7 +984,7 @@ fn apply(func: &mut TirFunction, original: &TirFunction, plan: Plan) -> bool {
         })
         .collect();
     if let Err(error) = ssa_update::repair_with_exception_payloads(func, &variables) {
-        if crate::tir::pass_manager::trace_func_enabled(&func.name) {
+        if crate::tir::pass_manager::trace_func_enabled(environment, &func.name) {
             eprintln!(
                 "[packed-region] {}: SSA repair failed: {error:?}",
                 func.name
@@ -985,7 +992,7 @@ fn apply(func: &mut TirFunction, original: &TirFunction, plan: Plan) -> bool {
         }
         return false;
     }
-    let trace = crate::tir::pass_manager::trace_func_enabled(&func.name);
+    let trace = crate::tir::pass_manager::trace_func_enabled(environment, &func.name);
     if trace && reused_fields != 0 {
         eprintln!(
             "[packed-region] {}: reused {reused_fields} acquired field reads",
@@ -1164,7 +1171,7 @@ mod tests {
     #[test]
     fn one_view_covers_both_accesses_and_service_resumes_original_loop() {
         let (mut func, latch, service) = guarded_loop(1);
-        assert!(run(&mut func));
+        assert!(run(&Default::default(), &mut func));
         let count = |opcode| {
             func.blocks()
                 .flat_map(|b| &b.ops)
@@ -1211,7 +1218,7 @@ mod tests {
         }
         func.block_mut(header).ops.insert(0, probe);
 
-        assert!(run(&mut func));
+        assert!(run(&Default::default(), &mut func));
         let ops = || func.blocks().flat_map(|block| &block.ops);
         let acquire = ops()
             .find(|op| op.opcode == OpCode::TryAcquirePackedBuffer2d)
@@ -1271,7 +1278,7 @@ mod tests {
             unreachable!();
         };
         *else_block = next;
-        assert!(run(&mut func));
+        assert!(run(&Default::default(), &mut func));
         let mut guards: Vec<_> = func
             .blocks()
             .filter_map(|block| {
@@ -1336,7 +1343,7 @@ mod tests {
                 unreachable!();
             };
             *else_block = guarded;
-            assert!(run(&mut func));
+            assert!(run(&Default::default(), &mut func));
             assert_eq!(func.block(guarded).ops[0].opcode, OpCode::FrameEntryAdmits);
             let added: Vec<_> = func
                 .block_entries()
@@ -1378,13 +1385,13 @@ mod tests {
 
     #[test]
     fn negative_coordinate_or_reentrant_latch_keeps_checked_accesses() {
-        assert!(!run(&mut guarded_loop(-1).0));
+        assert!(!run(&Default::default(), &mut guarded_loop(-1).0));
         let (mut func, latch, service) = guarded_loop(1);
         func.block_mut(latch).terminator = Terminator::Branch {
             target: service,
             args: vec![],
         };
-        assert!(!run(&mut func));
+        assert!(!run(&Default::default(), &mut func));
     }
 
     #[test]
@@ -1405,7 +1412,7 @@ mod tests {
         publish.attrs.insert("value".into(), AttrValue::Int(0));
         func.block_mut(entry).ops.push(publish);
 
-        assert!(run(&mut func));
+        assert!(run(&Default::default(), &mut func));
         let acquire = func
             .blocks()
             .flat_map(|block| &block.ops)

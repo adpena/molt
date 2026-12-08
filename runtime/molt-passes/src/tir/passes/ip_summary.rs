@@ -488,7 +488,7 @@ mod tests {
             ]
         }))
         .unwrap();
-        let func = crate::tir::lower_from_simple::lower_to_tir(&ir);
+        let func = crate::tir::lower_from_simple::lower_to_tir(&Default::default(), &ir);
         let total: usize = func.blocks().map(|block| block.ops.len()).sum();
         // The entry and exit markers and both publications go with the
         // frame record; the home store and the call reach the caller.

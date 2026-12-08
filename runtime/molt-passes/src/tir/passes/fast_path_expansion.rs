@@ -109,7 +109,7 @@
 use crate::tir::op_kinds_generated::ProofKind;
 use std::cell::OnceCell;
 
-use molt_ir::backend_environment::{self as backend_env, BackendEnv};
+use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
 use molt_ir::deterministic_hash::{HashMap, HashSet};
 
 use super::PassStats;
@@ -198,7 +198,7 @@ impl UnprovenIterable {
 /// unproven and whether the step was placed. A proven list or range loop never
 /// reaches here: `iter_devirt` and `range_devirt` already made it an index
 /// loop.
-pub fn mark_iter_steps(func: &mut TirFunction) -> PassStats {
+pub fn mark_iter_steps(environment: &BackendEnvironment, func: &mut TirFunction) -> PassStats {
     let mut stats = PassStats {
         name: "iter_step_placement",
         ..Default::default()
@@ -221,7 +221,7 @@ pub fn mark_iter_steps(func: &mut TirFunction) -> PassStats {
             <crate::tir::analysis::LoopForest as crate::tir::analysis::Analysis>::compute(func)
         })
     });
-    if backend_env::var(BackendEnv::TIR_OPT_STATS).as_deref() == Ok("1") {
+    if environment.enabled(BackendEnv::TIR_OPT_STATS) {
         report_iter_steps(func, &sites, &placement);
     }
     for (block, index) in sites {
@@ -314,17 +314,17 @@ fn report_iter_steps(func: &TirFunction, sites: &[(BlockId, usize)], placement: 
 /// inline-int arm. Without this the backend called the runtime add on every
 /// iteration (struct_point, 2026-11-29: two `molt_add` calls per iteration).
 /// `MOLT_CHECKED_INT_LOOPS_STATS=1` names each demoted site and its operand.
-fn demote_boxed_checked_ops(func: &mut TirFunction) -> usize {
+fn demote_boxed_checked_ops(environment: &BackendEnvironment, func: &mut TirFunction) -> usize {
     let checked =
         |op: &TirOp| opcode_checked_demotion_rule_table(op.opcode) != CheckedDemotionRule::None;
     if !func.blocks().flat_map(|block| &block.ops).any(checked) {
         return 0;
     }
     let facts = super::value_identity::ScalarFacts::new(func);
-    let vr = super::value_range::compute_with_scalar_facts(&facts);
+    let vr = super::value_range::compute_with_scalar_facts(Some(environment), &facts);
     let repr = crate::representation_facts::repr_by_value_from(&facts, Some(&vr));
     drop(facts);
-    let report = backend_env::var(BackendEnv::MOLT_CHECKED_INT_LOOPS_STATS).as_deref() == Ok("1");
+    let report = environment.enabled(BackendEnv::MOLT_CHECKED_INT_LOOPS_STATS);
     let function_name = report.then(|| func.name.clone());
     let mut demoted = 0;
     let mut text = String::new();
@@ -379,12 +379,16 @@ fn demote_boxed_checked_ops(func: &mut TirFunction) -> usize {
 /// Expand every eligible op of `func`. Requires: the module phase is complete
 /// and drops are not inserted; `func` belongs to a target whose backend
 /// consumes final TIR.
-pub fn run(func: &mut TirFunction, targets: &GuardedTargets) -> PassStats {
+pub fn run(
+    environment: &BackendEnvironment,
+    func: &mut TirFunction,
+    targets: &GuardedTargets,
+) -> PassStats {
     let mut stats = PassStats {
         name: "fast_path_expansion",
         ..Default::default()
     };
-    stats.values_changed += demote_boxed_checked_ops(func);
+    stats.values_changed += demote_boxed_checked_ops(environment, func);
     let hot = func.code_temperature.inline_fast_paths();
     // The verifier and both emitters admit executable blocks. Structural
     // loop or region labels can survive unreachable-code pruning along
@@ -429,7 +433,7 @@ pub fn run(func: &mut TirFunction, targets: &GuardedTargets) -> PassStats {
     if pending.is_empty() {
         return stats;
     }
-    let vr = super::value_range::compute_with_scalar_facts(&facts);
+    let vr = super::value_range::compute_with_scalar_facts(Some(environment), &facts);
     let repr = crate::representation_facts::repr_by_value_from(&facts, Some(&vr));
     let exact = facts.types();
     let unbased = unbased_int_flags(func);

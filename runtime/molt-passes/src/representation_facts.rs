@@ -138,7 +138,7 @@ pub fn packed_buffer_extents(tir_func: &TirFunction) -> HashMap<ValueId, [u64; 2
 }
 
 fn representations_from(facts: &ScalarFacts<'_>) -> HashMap<ValueId, Repr> {
-    let ranges = compute_with_scalar_facts(facts);
+    let ranges = compute_with_scalar_facts(None, facts);
     repr_by_value_from(facts, Some(&ranges))
 }
 

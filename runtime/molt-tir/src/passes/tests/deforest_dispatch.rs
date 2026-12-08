@@ -71,12 +71,13 @@ fn split_field_deforestation_preserves_source_site() {
         execution_context: Default::default(),
     };
 
-    let mut typed = crate::tir::lower_from_simple::lower_to_tir(&func);
+    let mut typed = crate::tir::lower_from_simple::lower_to_tir(&Default::default(), &func);
     crate::tir::drop_phase::prepare_final_backend_lowering(
+        &Default::default(),
         &mut typed,
         &crate::tir::target_info::TargetInfo::native_release_fast(),
     );
-    func.ops = crate::tir::lower_to_simple::lower_to_simple_ir(&typed);
+    func.ops = crate::tir::lower_to_simple::lower_to_simple_ir(&Default::default(), &typed);
 
     let start = func
         .ops

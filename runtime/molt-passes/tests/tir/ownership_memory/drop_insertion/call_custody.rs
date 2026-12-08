@@ -678,6 +678,7 @@ fn inline(caller: TirFunction, callee: TirFunction) -> TirFunction {
     let graph = CallGraph::build(&module);
     let summaries = ModuleSummaries::compute(&module, &graph);
     let stats = run_inliner(
+        &Default::default(),
         &mut module,
         &graph,
         &summaries,
@@ -706,7 +707,10 @@ fn inline_fixture_document(caller: &TirFunction, callee: &TirFunction) -> molt_i
                 name: func.name.clone(),
                 params: func.param_names.clone(),
                 param_types: None,
-                ops: molt_passes::tir::lower_to_simple::lower_to_simple_ir(func),
+                ops: molt_passes::tir::lower_to_simple::lower_to_simple_ir(
+                    &Default::default(),
+                    func,
+                ),
                 source_file: None,
                 is_extern: false,
                 codegen_partition: false,
@@ -753,6 +757,7 @@ fn inline_fixture_document(caller: &TirFunction, callee: &TirFunction) -> molt_i
 
 fn lift_inline_fixture(simple: &molt_ir::FunctionIR) -> TirFunction {
     let lifted = molt_passes::tir::lower_from_simple::lower_to_tir_for_target(
+        &Default::default(),
         simple,
         &TargetInfo::native_release_fast(),
     );
@@ -792,6 +797,7 @@ fn refused_opaque_inline(caller: TirFunction, callee: TirFunction) -> (TirFuncti
     let target = TargetInfo::native_release_fast();
     assert_eq!(
         classify_inline_eligibility(
+            &Default::default(),
             module.ids[1],
             &module.functions[1],
             &graph,
@@ -801,6 +807,7 @@ fn refused_opaque_inline(caller: TirFunction, callee: TirFunction) -> (TirFuncti
         InlineEligibility::WhyNot(InlineWhyNot::Recursive)
     );
     let stats = run_inliner(
+        &Default::default(),
         &mut module,
         &graph,
         &summaries,

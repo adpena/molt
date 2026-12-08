@@ -46,7 +46,7 @@ impl<'ctx> LlvmBackend<'ctx> {
     ///   `u64`, or 0 when the name is not in the manifest.
     #[cfg(feature = "llvm")]
     pub fn emit_app_resolver_function(&self, manifest: &AppCallableManifest) {
-        dump_app_callable_manifest(manifest);
+        dump_app_callable_manifest(&self.environment, manifest);
 
         let ctx = self.context;
         let module = &self.module;
@@ -409,7 +409,7 @@ mod tests {
     #[test]
     fn app_resolver_emits_symbol_and_data_tables() {
         let ctx = Context::create();
-        let backend = LlvmBackend::new(&ctx, "app_resolver_smoke");
+        let backend = LlvmBackend::new(Default::default(), &ctx, "app_resolver_smoke");
         let manifest = AppCallableManifest {
             runtime_callables: std::collections::BTreeSet::from([
                 molt_ir::runtime_fn_generated::RuntimeFn::Len,

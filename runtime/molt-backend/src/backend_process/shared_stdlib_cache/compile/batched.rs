@@ -1,3 +1,4 @@
+use molt_ir::backend_environment::BackendEnvironment;
 use std::io;
 use std::time::Instant;
 
@@ -30,6 +31,7 @@ pub(crate) struct PlannedStdlibArchive {
 }
 
 pub(super) fn plan_batched_stdlib_cache_archive(
+    environment: &BackendEnvironment,
     pools: &CompileThreadPools,
     plan: StdlibBatchPlan,
     profile: Option<molt_backend::PgoProfileIR>,
@@ -38,9 +40,10 @@ pub(super) fn plan_batched_stdlib_cache_archive(
 ) -> io::Result<PlannedStdlibArchive> {
     // Batches are independent. Each one closes its job and hashes it on the
     // request's pool; results keep batch order.
-    let codegen_environment = molt_ir::backend_environment::NativeCodegenEnvironment::capture()?;
+    let codegen_environment =
+        molt_ir::backend_environment::NativeCodegenEnvironment::capture(environment)?;
     let batches = pools
-        .map(plan.batches, |batch_funcs| {
+        .map(environment, plan.batches, |batch_funcs| {
             let functions = batch_funcs.len();
             let ops = batch_funcs.iter().map(|f| f.ops.len()).sum::<usize>();
             let mut ir = SimpleIR {
@@ -95,18 +98,21 @@ impl PlannedStdlibArchive {
     /// `publish`, which assembles the archive.
     pub(crate) fn assemble(
         self,
+        environment: &std::sync::Arc<BackendEnvironment>,
         resources: &crate::backend_process::BackendResources,
         log_prefix: &str,
         cache: Option<&NativeObjectCache>,
         publish: impl FnOnce(&[MappedObject], &StdlibArchiveProvenance) -> io::Result<()>,
     ) -> io::Result<()> {
         self.assemble_with_worker(
+            environment,
             resources,
             log_prefix,
             cache,
             publish,
             |job, name, output| {
                 run_native_batch_worker_with_failure_artifacts(
+                    environment,
                     resources,
                     "native stdlib batch worker",
                     job,
@@ -120,6 +126,7 @@ impl PlannedStdlibArchive {
 
     fn assemble_with_worker(
         self,
+        environment: &std::sync::Arc<BackendEnvironment>,
         resources: &crate::backend_process::BackendResources,
         log_prefix: &str,
         cache: Option<&NativeObjectCache>,
@@ -148,14 +155,14 @@ impl PlannedStdlibArchive {
                 self.batches.into_iter().enumerate().collect();
             let specs = resources
                 .thread_pools
-                .map(batches, |(index, batch)| {
+                .map(environment, batches, |(index, batch)| {
                     log_stdlib_batch(
                         log_prefix,
                         index,
                         total,
                         batch.functions,
                         batch.ops,
-                        stdlib_batch_ops_budget(),
+                        stdlib_batch_ops_budget(environment),
                     );
                     if let (Some(cache), Some(input)) = (cache, &batch.key)
                         && let Some((object, origin)) = cache.admit(input)?
@@ -212,7 +219,7 @@ impl PlannedStdlibArchive {
                 .sum::<io::Result<u64>>()?;
             let constituents = resources
                 .thread_pools
-                .map(specs, |spec| match spec {
+                .map(environment, specs, |spec| match spec {
                     Constituent::Reused(object, origin) => Ok((object, origin)),
                     Constituent::Emitted { path, origin } => {
                         Ok((MappedObject::file(&path)?, origin))

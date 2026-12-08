@@ -34,6 +34,7 @@
 //! normalized exception instance, exactly what `molt_raise` would publish.
 
 use molt_ir::OpKind;
+use molt_ir::backend_environment::BackendEnvironment;
 use molt_ir::deterministic_hash::{HashMap, HashSet};
 use molt_ir::runtime_fn_generated::RuntimeFn;
 
@@ -153,12 +154,15 @@ pub fn run(func: &mut TirFunction, target: &crate::tir::target_info::TargetInfo)
 /// The late-TIR half (HF-561): a local raise nobody observes allocates
 /// nothing. Runs after fast-path expansion and before drop insertion on every
 /// target that lowers final TIR (`local_raise_transfer/virtualize.rs`).
-pub fn virtualize_local_raises(func: &mut TirFunction) -> PassStats {
+pub fn virtualize_local_raises(
+    environment: &BackendEnvironment,
+    func: &mut TirFunction,
+) -> PassStats {
     let mut stats = PassStats {
         name: "local_raise_virtualize",
         ..Default::default()
     };
-    virtualize::run(func, &mut stats);
+    virtualize::run(environment, func, &mut stats);
     stats
 }
 

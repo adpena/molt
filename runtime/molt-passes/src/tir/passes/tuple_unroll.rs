@@ -36,7 +36,7 @@
 //! code size grows by at most the copies of one bounded body.
 
 use crate::tir::op_kinds_generated::ProofKind;
-use molt_ir::backend_environment::{self as backend_env, BackendEnv};
+use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
 use molt_ir::deterministic_hash::HashSet;
 
 use super::PassStats;
@@ -98,7 +98,7 @@ struct Plan {
     end_marker: Option<BlockId>,
 }
 
-pub fn run(func: &mut TirFunction) -> PassStats {
+pub fn run(environment: &BackendEnvironment, func: &mut TirFunction) -> PassStats {
     let mut stats = PassStats {
         name: "tuple_unroll",
         ..Default::default()
@@ -110,7 +110,7 @@ pub fn run(func: &mut TirFunction) -> PassStats {
     {
         return stats;
     }
-    let report = backend_env::var(BackendEnv::TIR_OPT_STATS).as_deref() == Ok("1");
+    let report = environment.enabled(BackendEnv::TIR_OPT_STATS);
     let mut lines: Vec<String> = Vec::new();
     let mut refusals: Vec<String> = Vec::new();
     for _ in 0..MAX_UNROLLS {

@@ -166,6 +166,7 @@ mod tests {
             {"kind":"exception_clear"},{"kind":"ret","args":["arg"]}
         ]}]}"#).unwrap();
         crate::tir::lower_from_simple::lower_to_tir_for_target(
+            &Default::default(),
             &program.functions[0],
             &crate::tir::target_info::TargetInfo::llvm_release_fast(),
         )
@@ -270,8 +271,10 @@ mod tests {
         molt_ir::tir::verify::verify_function(&f).unwrap();
         crate::tir::exception_regions::verify_exception_regions(&f).unwrap();
         let mut am = crate::tir::analysis::AnalysisManager::new();
-        super::super::super::async_work_poll::run(&mut f, &mut am);
-        assert!(super::super::super::async_work_poll::check_coverage(&f).is_ok());
+        super::super::super::async_work_poll::run(&Default::default(), &mut f, &mut am);
+        assert!(
+            super::super::super::async_work_poll::check_coverage(&Default::default(), &f).is_ok()
+        );
         let mut synchronous = base.clone();
         let mut no_poll_boundary = native.clone();
         no_poll_boundary.supported_runtime_semantics =

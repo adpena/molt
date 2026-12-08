@@ -127,7 +127,7 @@ mod tests {
             });
             ir.resolve_function_references().unwrap();
             apply_profile_order(&mut ir);
-            super::super::dead_functions::eliminate_dead_functions(&mut ir);
+            super::super::dead_functions::eliminate_dead_functions(&Default::default(), &mut ir);
             assert_eq!(
                 ir.functions
                     .iter()

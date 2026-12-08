@@ -14,7 +14,7 @@ use super::call_graph::CallGraph;
 use super::function::TirModule;
 use super::passes::ip_summary::ModuleSummaries;
 use super::target_info::TargetInfo;
-use molt_ir::backend_environment::{self as backend_env, BackendEnv};
+use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
 use std::collections::BTreeSet;
 use std::time::Instant;
 
@@ -27,8 +27,8 @@ struct ModuleStageAuditShape {
     largest_ops: usize,
 }
 
-fn module_stage_audit_enabled() -> bool {
-    molt_ir::stage_audit::stage_audit_enabled(molt_ir::stage_audit::AuditStage::Module)
+fn module_stage_audit_enabled(environment: &BackendEnvironment) -> bool {
+    environment.stage_audit_enabled(molt_ir::stage_audit::AuditStage::Module)
 }
 
 fn module_stage_shape(module: &TirModule) -> ModuleStageAuditShape {
@@ -65,13 +65,15 @@ fn module_stage_shape(module: &TirModule) -> ModuleStageAuditShape {
 struct CoverageWitness(Option<Vec<bool>>);
 
 impl CoverageWitness {
-    fn record(module: &TirModule, tti: &TargetInfo) -> Self {
+    fn record(environment: &BackendEnvironment, module: &TirModule, tti: &TargetInfo) -> Self {
         Self(
             (cfg!(debug_assertions) && tti.supports_pending_call_eval_breaker_poll()).then(|| {
                 module
                     .functions
                     .iter()
-                    .map(|func| super::passes::async_work_poll::check_coverage(func).is_ok())
+                    .map(|func| {
+                        super::passes::async_work_poll::check_coverage(environment, func).is_ok()
+                    })
                     .collect()
             }),
         )
@@ -79,17 +81,19 @@ impl CoverageWitness {
 
     /// Clones a transform appends are new rows: only rows that existed and
     /// met the contract are checked.
-    fn check(&self, module: &TirModule, transform: &str) {
+    fn check(&self, environment: &BackendEnvironment, module: &TirModule, transform: &str) {
         let Some(held) = &self.0 else { return };
         for (func, held) in module.functions.iter().zip(held) {
-            if super::pass_manager::trace_func_enabled(&func.name) {
+            if super::pass_manager::trace_func_enabled(environment, &func.name) {
                 eprintln!(
                     "[TIR-CONTRACT] {} after module transform {transform}: async_work_coverage before={held} now={:?}",
                     func.name,
-                    super::passes::async_work_poll::check_coverage(func)
+                    super::passes::async_work_poll::check_coverage(environment, func)
                 );
             }
-            if *held && let Err(site) = super::passes::async_work_poll::check_coverage(func) {
+            if *held
+                && let Err(site) = super::passes::async_work_poll::check_coverage(environment, func)
+            {
                 panic!(
                     "[TIR] module transform '{transform}' broke async-work coverage of {:?}: {}",
                     func.name,
@@ -101,12 +105,13 @@ impl CoverageWitness {
 }
 
 fn emit_module_stage_audit(
+    environment: &BackendEnvironment,
     stage: &str,
     module: &TirModule,
     changed_functions: Option<usize>,
     elapsed_ms: u128,
 ) {
-    if !module_stage_audit_enabled() {
+    if !module_stage_audit_enabled(environment) {
         return;
     }
     let shape = module_stage_shape(module);
@@ -140,11 +145,12 @@ pub struct ModulePhaseOutcome {
 /// Bind calls against the declarations in this document. This also applies
 /// to an object constituent whose callee is declared in another object.
 pub fn bind_module_calls(
+    environment: &BackendEnvironment,
     module: &mut TirModule,
     linkage: Option<&molt_ir::linkage_abi::FunctionSignatures>,
 ) -> super::passes::call_binding::CallBindingReport {
     let binding = super::passes::call_binding::run(module, linkage);
-    if backend_env::var(BackendEnv::MOLT_INLINE_STATS).as_deref() == Ok("1")
+    if environment.enabled(BackendEnv::MOLT_INLINE_STATS)
         && (binding.keyword_calls != 0 || binding.builder_keyword_calls != 0)
     {
         let mut text = binding.summary(&module.name);
@@ -154,7 +160,9 @@ pub fn bind_module_calls(
             text.push('\n');
         }
         eprint!("{text}");
-        let _ = crate::debug_artifacts::append_debug_artifact("tir/call_binding.txt", text);
+        let _ = environment
+            .debug_artifacts()
+            .append("tir/call_binding.txt", text);
     }
     binding
 }
@@ -171,6 +179,7 @@ pub fn bind_module_calls(
 /// the external reference. Pass an empty set when every body in the module is
 /// locally owned (the common, non-partitioned build).
 pub fn run_module_pipeline(
+    environment: &BackendEnvironment,
     module: &mut TirModule,
     tti: &TargetInfo,
     non_inlinable: &molt_ir::deterministic_hash::HashSet<String>,
@@ -179,32 +188,40 @@ pub fn run_module_pipeline(
     mut finalization_cache: Option<&mut super::drop_phase::FinalizationCache<'_>>,
 ) -> ModulePhaseOutcome {
     let audit_start = Instant::now();
-    emit_module_stage_audit("start", module, None, audit_start.elapsed().as_millis());
-    let coverage = CoverageWitness::record(module, tti);
+    emit_module_stage_audit(
+        environment,
+        "start",
+        module,
+        None,
+        audit_start.elapsed().as_millis(),
+    );
+    let coverage = CoverageWitness::record(environment, module, tti);
 
     // Bind keyword calls of proven callees at compile time (HF-670) before
     // any whole-program consumer reads a call's shape: a bound call is an
     // ordinary proven positional call for type flow, the call graph and the
     // inliner alike. A refused call keeps its keyword form and says why.
-    let binding = bind_module_calls(module, linkage);
+    let binding = bind_module_calls(environment, module, linkage);
     let bound_functions: Vec<String> = binding
         .changed
         .iter()
         .map(|&index| module.table.symbol(module.ids[index]).to_string())
         .collect();
     emit_module_stage_audit(
+        environment,
         "after-call-binding",
         module,
         Some(binding.changed.len()),
         audit_start.elapsed().as_millis(),
     );
-    coverage.check(module, "call_binding");
+    coverage.check(environment, module, "call_binding");
 
     // Whole-program type flow (design 78, slice 3): specialize each proven
     // call's callee per exact argument context before the call graph, so the
     // inliner and every later analysis see the clones as ordinary rows.
-    let report_type_flow = backend_env::var(BackendEnv::MOLT_INLINE_STATS).as_deref() == Ok("1");
+    let report_type_flow = environment.enabled(BackendEnv::MOLT_INLINE_STATS);
     let flow = super::passes::type_flow::run_with_registry(
+        environment,
         module,
         tti,
         non_inlinable,
@@ -212,12 +229,13 @@ pub fn run_module_pipeline(
         cell_registry.as_deref_mut(),
     );
     emit_module_stage_audit(
+        environment,
         "after-type-flow",
         module,
         Some(flow.changed.len()),
         audit_start.elapsed().as_millis(),
     );
-    coverage.check(module, "type_flow");
+    coverage.check(environment, module, "type_flow");
     if report_type_flow {
         let mut text = format!(
             "[type-flow] module '{}': {} context(s), {} clone(s), {} site(s) specialized, {} result(s) typed, {} integer result(s) bounded\n",
@@ -233,7 +251,9 @@ pub fn run_module_pipeline(
             text.push('\n');
         }
         eprint!("{text}");
-        let _ = crate::debug_artifacts::append_debug_artifact("tir/type_flow.txt", text);
+        let _ = environment
+            .debug_artifacts()
+            .append("tir/type_flow.txt", text);
     }
     // Which classes' releases the closed program can observe (design 79,
     // fact 1): recorded on each planned allocation of a quiet class, after
@@ -254,7 +274,9 @@ pub fn run_module_pipeline(
             text.push('\n');
         }
         eprint!("{text}");
-        let _ = crate::debug_artifacts::append_debug_artifact("tir/type_flow.txt", text);
+        let _ = environment
+            .debug_artifacts()
+            .append("tir/type_flow.txt", text);
     }
     // A `next` of a proven tee reader steps inline (call_anatomy.md 4.5a,
     // "Tee readers"); the proof reads the whole program's static cells.
@@ -289,17 +311,19 @@ pub fn run_module_pipeline(
     // A body no observer can reach links no frame record (call_anatomy.md
     // 4.3): a clone the type flow made nothrow becomes an ordinary leaf the
     // inliner may splice.
-    let elided = super::passes::frame_elision::run_module(module, tti);
+    let elided = super::passes::frame_elision::run_module(environment, module, tti);
     emit_module_stage_audit(
+        environment,
         "after-frame-elision",
         module,
         Some(elided.len()),
         audit_start.elapsed().as_millis(),
     );
-    coverage.check(module, "frame_elision");
+    coverage.check(environment, module, "frame_elision");
 
     let call_graph = CallGraph::build(module);
     emit_module_stage_audit(
+        environment,
         "after-initial-call-graph",
         module,
         None,
@@ -326,9 +350,7 @@ pub fn run_module_pipeline(
             local_summaries += usize::from(summary.is_some());
             summary
         });
-        if local_summaries != 0
-            && backend_env::var(BackendEnv::MOLT_BACKEND_TIMING).as_deref() == Ok("1")
-        {
+        if local_summaries != 0 && environment.enabled(BackendEnv::MOLT_BACKEND_TIMING) {
             eprintln!(
                 "MOLT_BACKEND_TIMING: IP summaries used {local_summaries} local body facts for {} functions",
                 module.functions.len()
@@ -339,6 +361,7 @@ pub fn run_module_pipeline(
         ModuleSummaries::compute(module, &call_graph)
     };
     emit_module_stage_audit(
+        environment,
         "after-initial-summaries",
         module,
         None,
@@ -350,18 +373,25 @@ pub fn run_module_pipeline(
     // externally (shared-stdlib-partition symbols the native/wasm driver will
     // externalize): the inliner refuses them so the app keeps the external
     // reference instead of forking a private copy of a body it does not own.
-    let inline_stats =
-        super::passes::inliner::run_inliner(module, &call_graph, &summaries, tti, non_inlinable);
+    let inline_stats = super::passes::inliner::run_inliner(
+        environment,
+        module,
+        &call_graph,
+        &summaries,
+        tti,
+        non_inlinable,
+    );
     emit_module_stage_audit(
+        environment,
         "after-inliner",
         module,
         Some(inline_stats.changed_functions.len()),
         audit_start.elapsed().as_millis(),
     );
-    coverage.check(module, "inliner");
+    coverage.check(environment, module, "inliner");
     // Observability (mirrors TIR_OPT_STATS): the per-module inliner outcome, so
     // an unexpectedly-inert activation is visible instead of silently zero.
-    if backend_env::var(BackendEnv::MOLT_INLINE_STATS).as_deref() == Ok("1") {
+    if environment.enabled(BackendEnv::MOLT_INLINE_STATS) {
         eprintln!(
             "[E1] module '{}': {} call sites inlined into {} functions {:?}",
             module.name,
@@ -379,15 +409,20 @@ pub fn run_module_pipeline(
     // The pass re-runs the per-function pipeline on each fused caller itself, so
     // its changed set is folded into `changed_functions` for the native
     // back-conversion + the LLVM/WASM direct lowering.
-    let fusion_stats =
-        super::passes::generator_fusion::run_generator_fusion(module, &call_graph, tti);
+    let fusion_stats = super::passes::generator_fusion::run_generator_fusion(
+        environment,
+        module,
+        &call_graph,
+        tti,
+    );
     emit_module_stage_audit(
+        environment,
         "after-generator-fusion",
         module,
         Some(fusion_stats.changed_functions.len()),
         audit_start.elapsed().as_millis(),
     );
-    if backend_env::var(BackendEnv::MOLT_INLINE_STATS).as_deref() == Ok("1") {
+    if environment.enabled(BackendEnv::MOLT_INLINE_STATS) {
         eprintln!(
             "[Tier-B] module '{}': generator fusion elided {} frame(s), spliced {} yield site(s)",
             module.name, fusion_stats.frames_elided, fusion_stats.yield_sites_spliced,
@@ -406,14 +441,15 @@ pub fn run_module_pipeline(
     // uses, so the value-range/RawI64Safe machinery proves the now-SSA loop
     // phis and the backends receive fully-refined bodies.
     let (promo_stats, promo_changed) =
-        super::passes::module_slot_promotion::run_module_slot_promotion(module);
+        super::passes::module_slot_promotion::run_module_slot_promotion(environment, module);
     emit_module_stage_audit(
+        environment,
         "after-module-slot-promotion",
         module,
         Some(promo_changed.len()),
         audit_start.elapsed().as_millis(),
     );
-    if backend_env::var(BackendEnv::MOLT_INLINE_STATS).as_deref() == Ok("1") {
+    if environment.enabled(BackendEnv::MOLT_INLINE_STATS) {
         eprintln!(
             "[E1] module '{}': slot-promotion {} slots / {} ops eliminated in {} functions {:?}",
             module.name,
@@ -428,11 +464,12 @@ pub fn run_module_pipeline(
             promo_changed.iter().map(String::as_str).collect();
         for func in &mut module.functions {
             if changed_set.contains(func.name.as_str()) {
-                let _ = super::passes::reoptimize(func, tti);
+                let _ = super::passes::reoptimize(environment, func, tti);
             }
         }
     }
     emit_module_stage_audit(
+        environment,
         "after-module-slot-promotion-reopt",
         module,
         Some(promo_changed.len()),
@@ -476,6 +513,7 @@ pub fn run_module_pipeline(
     // flag. A function with no drop-phase fact or op changes reports unchanged
     // and is left out — no wasted back-conversion.
     emit_module_stage_audit(
+        environment,
         "before-drop-finalize",
         module,
         Some(changed_functions.len()),
@@ -485,9 +523,15 @@ pub fn run_module_pipeline(
     if let Some(cache) = finalization_cache.as_deref_mut() {
         cache.record_preterminal_writes(changed_functions.iter().map(String::as_str));
     }
-    let drop_changed =
-        super::drop_phase::finalize_module_drops(module, tti, linkage, finalization_cache);
+    let drop_changed = super::drop_phase::finalize_module_drops(
+        environment,
+        module,
+        tti,
+        linkage,
+        finalization_cache,
+    );
     emit_module_stage_audit(
+        environment,
         "after-drop-finalize",
         module,
         Some(drop_changed.len()),
@@ -495,6 +539,7 @@ pub fn run_module_pipeline(
     );
     changed_functions.extend(drop_changed);
     emit_module_stage_audit(
+        environment,
         "after-drop-change-merge",
         module,
         Some(changed_functions.len()),
@@ -505,8 +550,8 @@ pub fn run_module_pipeline(
     // MemGVN-forwardable typed-slot load pair (two loads with the same reaching
     // memory version, object root, and field offset). Gated on
     // `MOLT_MEMGVN_REPORT=1` so it never costs a production build.
-    if backend_env::var(BackendEnv::MOLT_MEMGVN_REPORT).as_deref() == Ok("1") {
-        report_memgvn_producer_effect(module);
+    if environment.enabled(BackendEnv::MOLT_MEMGVN_REPORT) {
+        report_memgvn_producer_effect(environment, module);
     }
 
     ModulePhaseOutcome {
@@ -524,7 +569,7 @@ pub fn run_module_pipeline(
 /// Also reports the denominator (functions with ≥2 typed-slot loads at all) so a
 /// zero numerator is diagnosable. Writes to stderr (the `MOLT_INLINE_STATS`
 /// channel convention).
-fn report_memgvn_producer_effect(module: &TirModule) {
+fn report_memgvn_producer_effect(environment: &BackendEnvironment, module: &TirModule) {
     use crate::tir::ops::{AttrValue, OpCode};
     use crate::tir::passes::alias_analysis::{AliasAnalysisResult, MemRegion};
     use crate::tir::passes::memory_ssa::{MemAccess, compute_standalone};
@@ -648,7 +693,7 @@ fn report_memgvn_producer_effect(module: &TirModule) {
             }
         })
         .collect();
-    let _ = crate::debug_artifacts::write_debug_artifact(
+    let _ = environment.debug_artifacts().write(
         format!("memgvn_report/{sanitized}.txt"),
         report_lines.join("\n") + "\n",
     );
@@ -709,6 +754,7 @@ mod tests {
         let mut m = module(vec![a, b]);
         let tti = TargetInfo::native_release_fast();
         let changed = run_module_pipeline(
+            &Default::default(),
             &mut m,
             &tti,
             &molt_ir::deterministic_hash::HashSet::default(),
@@ -788,7 +834,7 @@ mod tests {
         let llvm = TargetInfo::from_llvm_feature_string("");
         for func in &mut module.functions {
             crate::tir::type_refine::refine_types(func);
-            let _ = crate::tir::passes::run_pipeline(func, &llvm);
+            let _ = crate::tir::passes::run_pipeline(&Default::default(), func, &llvm);
             crate::tir::type_refine::refine_types(func);
         }
         module
@@ -805,8 +851,15 @@ mod tests {
     fn a_proven_call_inlines_its_frameless_clone() {
         let mut module = proven_add_module();
         let llvm = TargetInfo::from_llvm_feature_string("");
-        let outcome =
-            run_module_pipeline(&mut module, &llvm, &Default::default(), None, None, None);
+        let outcome = run_module_pipeline(
+            &Default::default(),
+            &mut module,
+            &llvm,
+            &Default::default(),
+            None,
+            None,
+            None,
+        );
         assert_eq!(outcome.clones.len(), 1, "add(int, int) gets one clone");
         let clone = &module.functions[outcome.clones[0].id.index()];
         assert_eq!(
@@ -838,7 +891,15 @@ mod tests {
         ] {
             let leaf = crate::tir::passes::frame_elision::tests::framed_add("leaf", true);
             let mut module = TirModule::with_own_table("m", vec![leaf]);
-            let _ = run_module_pipeline(&mut module, &tti, &Default::default(), None, None, None);
+            let _ = run_module_pipeline(
+                &Default::default(),
+                &mut module,
+                &tti,
+                &Default::default(),
+                None,
+                None,
+                None,
+            );
             assert_eq!(
                 module.functions[0].execution_context,
                 molt_ir::ExecutionContextPolicy::None

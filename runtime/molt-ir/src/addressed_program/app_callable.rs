@@ -290,17 +290,21 @@ impl AppCallableManifest {
 ///
 /// Empty requirements keep backend probes independent of a staged symbol file;
 /// nonempty requirements are collected once and then admitted once.
-pub fn compute_app_callable_manifest_checked(functions: &[FunctionIR]) -> AppCallableManifest {
-    admit_app_callable_requirements(collect_app_callable_requirements(functions))
+pub fn compute_app_callable_manifest_checked(
+    functions: &[FunctionIR],
+    environment: &crate::backend_environment::BackendEnvironment,
+) -> AppCallableManifest {
+    admit_app_callable_requirements(collect_app_callable_requirements(functions), environment)
 }
 
 pub fn admit_app_callable_requirements(
     mut requirements: AppCallableRequirements,
+    environment: &crate::backend_environment::BackendEnvironment,
 ) -> AppCallableManifest {
     let compiled_bodies = std::mem::take(&mut requirements.compiled_body_symbols);
     let mut runtime_callables = requirements.into_entries();
     if !runtime_callables.is_empty() {
-        let binding = crate::runtime_callable_symbols::RuntimeCallableSymbols::capture();
+        let binding = crate::runtime_callable_symbols::RuntimeCallableSymbols::capture(environment);
         let symbols = binding.required_entries();
         runtime_callables.retain(|&entry| symbols.contains(entry));
     }

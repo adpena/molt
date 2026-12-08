@@ -62,13 +62,13 @@ pub struct SsaOutput {
 /// source block, with at most one authored transfer target per source. The
 /// parameter-aware entry points below use this same contract.
 pub fn convert_to_ssa(cfg: &CFG, ops: &[OpIR]) -> SsaOutput {
-    convert_to_ssa_with_name_and_params("<unknown>", cfg, ops, &[])
+    convert_to_ssa_with_name_and_params("<unknown>", cfg, ops, &[], false)
 }
 
 /// SSA conversion with explicit function parameter names.
 /// Parameters are treated as implicit definitions in the entry block.
 pub fn convert_to_ssa_with_params(cfg: &CFG, ops: &[OpIR], params: &[String]) -> SsaOutput {
-    convert_to_ssa_with_name_and_params("<unknown>", cfg, ops, params)
+    convert_to_ssa_with_name_and_params("<unknown>", cfg, ops, params, false)
 }
 
 pub fn convert_to_ssa_with_name_and_params(
@@ -76,6 +76,7 @@ pub fn convert_to_ssa_with_name_and_params(
     cfg: &CFG,
     ops: &[OpIR],
     params: &[String],
+    trace: bool,
 ) -> SsaOutput {
     // Source IR's resume edges leave the suspension; only the coroutine frame
     // split's dispatch form is re-entrant SSA.
@@ -88,7 +89,7 @@ pub fn convert_to_ssa_with_name_and_params(
         );
     }
     let mut ctx = SsaContext::new(func_name, cfg, ops, params);
-    ctx.run();
+    ctx.run(trace);
     ctx.into_output()
 }
 
@@ -238,16 +239,11 @@ impl<'a> SsaContext<'a> {
         id
     }
 
-    fn run(&mut self) {
+    fn run(&mut self, trace: bool) {
         if self.cfg.blocks.is_empty() {
             return;
         }
-        let traced_name = crate::backend_environment::var(
-            crate::backend_environment::BackendEnv::MOLT_TIR_TRACE_FUNC,
-        )
-        .ok()
-        .is_some_and(|filter| filter == "1" || self.func_name.contains(&filter))
-        .then(|| self.func_name.clone());
+        let traced_name = trace.then(|| self.func_name.clone());
         let trace_stage = |stage: &str| {
             if let Some(name) = traced_name.as_ref() {
                 eprintln!("[TIR-SSA] {name} {stage}");

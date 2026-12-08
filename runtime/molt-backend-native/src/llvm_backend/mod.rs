@@ -7,6 +7,9 @@
 
 mod app_resolver;
 #[cfg(feature = "llvm")]
+use molt_ir::backend_environment::BackendEnvironment;
+
+#[cfg(feature = "llvm")]
 mod execution_abi;
 pub mod lowering;
 mod module_registry;
@@ -68,6 +71,7 @@ impl LlvmObjectArtifact {
 }
 #[cfg(feature = "llvm")]
 pub struct LlvmBackend<'ctx> {
+    pub(super) environment: std::sync::Arc<BackendEnvironment>,
     pub context: &'ctx Context,
     pub module: Module<'ctx>,
     pub builder: Builder<'ctx>,
@@ -142,9 +146,9 @@ impl CodegenTarget {
     /// CPU name and feature string. WASM matches the runtime module's Rust
     /// codegen policy: the generic CPU without reference types
     /// (`.cargo/config.toml`, `runtime_wasm_build_support.py`).
-    pub(crate) fn cpu_features(self) -> (String, String) {
+    pub(crate) fn cpu_features(self, environment: &BackendEnvironment) -> (String, String) {
         match self {
-            Self::Host => native_cpu_features(),
+            Self::Host => native_cpu_features(environment),
             // A cross target runs on machines this compiler cannot inspect:
             // the architecture's baseline CPU, no extra features.
             Self::Native(native) => match native.arch() {
@@ -187,8 +191,8 @@ impl CodegenTarget {
 
 /// Exact LLVM CPU inputs shared by target-machine construction and cache identity.
 #[cfg(feature = "llvm")]
-pub(crate) fn native_cpu_features() -> (String, String) {
-    if crate::native_codegen_portable() {
+pub(crate) fn native_cpu_features(environment: &BackendEnvironment) -> (String, String) {
+    if crate::native_codegen_portable(environment) {
         ("generic".to_string(), String::new())
     } else {
         (
@@ -206,16 +210,23 @@ pub(crate) fn native_cpu_features() -> (String, String) {
 
 #[cfg(feature = "llvm")]
 impl<'ctx> LlvmBackend<'ctx> {
-    pub fn new(context: &'ctx Context, module_name: &str) -> Self {
+    pub fn new(
+        environment: std::sync::Arc<BackendEnvironment>,
+        context: &'ctx Context,
+        module_name: &str,
+    ) -> Self {
+        let optimization = MoltOptLevel::from_request(&environment);
         Self::new_for_target(
+            environment,
             context,
             module_name,
             CodegenTarget::Host,
-            MoltOptLevel::from_request(),
+            optimization,
         )
     }
 
     pub fn new_for_target(
+        environment: std::sync::Arc<BackendEnvironment>,
         context: &'ctx Context,
         module_name: &str,
         target: CodegenTarget,
@@ -223,13 +234,15 @@ impl<'ctx> LlvmBackend<'ctx> {
     ) -> Self {
         let module = context.create_module(module_name);
         let builder = context.create_builder();
-        let symbols = crate::runtime_callable_symbols::RuntimeCallableSymbols::capture();
+        let symbols =
+            crate::runtime_callable_symbols::RuntimeCallableSymbols::capture(&environment);
         target.initialize();
-        let (machine_cpu, machine_features) = target.cpu_features();
+        let (machine_cpu, machine_features) = target.cpu_features(&environment);
         let machine = target.create_target_machine(optimization, &machine_cpu, &machine_features);
         module.set_triple(&machine.get_triple());
         module.set_data_layout(&machine.get_target_data().get_data_layout());
         let backend = Self {
+            environment,
             context,
             module,
             builder,
@@ -307,11 +320,12 @@ pub enum MoltOptLevel {
 }
 
 impl MoltOptLevel {
-    pub(crate) fn from_request() -> Self {
-        use molt_ir::backend_environment::{BackendEnv, try_var};
+    pub(crate) fn from_request(environment: &BackendEnvironment) -> Self {
+        use molt_ir::backend_environment::BackendEnv;
         use serde::Deserialize;
-        let Some(value) =
-            try_var(BackendEnv::MOLT_LLVM_OPT_LEVEL).expect("read LLVM optimization level")
+        let Some(value) = environment
+            .try_var(BackendEnv::MOLT_LLVM_OPT_LEVEL)
+            .expect("read LLVM optimization level")
         else {
             return Self::default();
         };
@@ -452,15 +466,20 @@ impl<'ctx> LlvmBackend<'ctx> {
     pub(crate) fn object_artifact(
         &self,
         location: &TirCacheLocation,
+        product: &molt_ir::backend_product::BackendProductContext,
     ) -> Option<LlvmObjectArtifact> {
-        if molt_ir::backend_environment::compilation_diagnostics_requested() {
+        if self.environment.compilation_diagnostics_requested() {
             return None;
         }
         let store = match location {
-            TirCacheLocation::ProcessRoot => CompilationCache::open_backend_namespace()?,
-            TirCacheLocation::Root(root) => {
-                CompilationCache::open_backend_namespace_under(root.clone())
+            TirCacheLocation::ProcessRoot => {
+                CompilationCache::open_backend_namespace(&self.environment, product)?
             }
+            TirCacheLocation::Root(root) => CompilationCache::open_backend_namespace_under(
+                &self.environment,
+                product,
+                root.clone(),
+            ),
             TirCacheLocation::Directory(_) => return None,
         };
         // Emission also ensures this anchor. Include it in the cached input

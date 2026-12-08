@@ -60,7 +60,7 @@ fn entry_reentry_seeds_once_and_reloads_parallel_arguments_in_both_lowering_form
         }
         let names = SimpleValueNames::for_function(&func);
         let slots = names.block_arg_slots(entry);
-        let ops = lower_to_simple_ir(&func);
+        let ops = lower_to_simple_ir(&Default::default(), &func);
         assert!(validate_labels(&ops), "{ops:?}");
         let label = ops
             .iter()
@@ -161,7 +161,7 @@ fn implicit_invocation_prevents_consuming_entry_as_an_if_arm_or_loop_body() {
             func.loop_break_kinds
                 .insert(cond, LoopBreakKind::BreakIfFalse);
         }
-        let ops = lower_to_simple_ir(&func);
+        let ops = lower_to_simple_ir(&Default::default(), &func);
         assert!(validate_labels(&ops), "{ops:?}");
         assert!(
             ops.iter()
@@ -232,7 +232,7 @@ fn entry_join_and_structured_loop_exit_keep_explicit_backedges() {
                 ));
             }
         }
-        let ops = lower_to_simple_ir(&func);
+        let ops = lower_to_simple_ir(&Default::default(), &func);
         assert!(validate_labels(&ops), "{ops:?}");
         if structured_loop {
             let end = ops
@@ -303,7 +303,7 @@ fn inlined_if_arms_preserve_incoming_and_join_argument_transport() {
     });
     func.insert_block(join_block);
     let names = SimpleValueNames::for_function(&func);
-    let ops = lower_to_simple_ir(&func);
+    let ops = lower_to_simple_ir(&Default::default(), &func);
     let if_index = ops
         .iter()
         .position(|op| op.kind == molt_ir::OpKind::If)
@@ -388,5 +388,5 @@ fn missing_label_after_lowering_is_never_an_optional_warning() {
         TirOp::new(OpCode::CheckException, vec![], vec![])
             .with_attrs(AttrDict::from_iter([("value".into(), AttrValue::Int(999))])),
     );
-    lower_to_simple_ir(&func);
+    lower_to_simple_ir(&Default::default(), &func);
 }

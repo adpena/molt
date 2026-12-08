@@ -180,7 +180,7 @@ pub(crate) fn fixed_layout_inputs<'a>(
             .cached::<AliasAnalysis>()
             .expect("alias analysis is initialized");
         let facts = ScalarFacts::with_types(func, alias.exact_scalar_types());
-        am.prepopulate::<ValueRange>(compute_with_scalar_facts(&facts));
+        am.prepopulate::<ValueRange>(compute_with_scalar_facts(am.environment(), &facts));
     }
     let alias = am
         .cached::<AliasAnalysis>()
@@ -198,7 +198,7 @@ pub fn for_alias(func: &TirFunction, alias: &AliasAnalysisResult) -> TypedSlotAc
         return TypedSlotAccessPlan::default();
     }
     let facts = ScalarFacts::with_types(func, alias.exact_scalar_types());
-    let ranges = compute_with_scalar_facts(&facts);
+    let ranges = compute_with_scalar_facts(None, &facts);
     let boxed_neutral = crate::representation_facts::non_heap_boxed_values_from(&facts, &ranges);
     analyze(func, alias, &boxed_neutral)
 }

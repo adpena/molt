@@ -387,7 +387,8 @@ mod tests {
     fn loaded_product_ignores_the_installation_and_binds_image_bytes() {
         const CHILD: &str = "MOLT_TEST_LOADED_PRODUCT_CHILD";
         if std::env::var_os(CHILD).is_some() {
-            let product = crate::backend_product::loaded_product()
+            let product = crate::backend_product::BackendProductContext::default()
+                .loaded()
                 .unwrap()
                 .expect("running image custody");
             std::fs::write(std::env::var_os(CHILD).unwrap(), product.identity()).unwrap();
@@ -438,7 +439,8 @@ mod tests {
     fn loaded_product_binds_dependency_bytes_not_their_location() {
         const CHILD: &str = "MOLT_TEST_LOADED_DEPENDENCY_CHILD";
         if std::env::var_os(CHILD).is_some() {
-            let product = crate::backend_product::loaded_product()
+            let product = crate::backend_product::BackendProductContext::default()
+                .loaded()
                 .unwrap()
                 .expect("running image custody");
             std::fs::write(std::env::var_os(CHILD).unwrap(), product.identity()).unwrap();

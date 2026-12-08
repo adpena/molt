@@ -62,6 +62,7 @@
 //!
 //! Reference: Muchnick ch. 17, LLVM LoopUnrollPass.
 
+use molt_ir::backend_environment::BackendEnvironment;
 use molt_ir::deterministic_hash::{HashMap, HashSet};
 
 use super::PassStats;
@@ -168,7 +169,11 @@ fn side_exits_observe_carried_state(func: &TirFunction, c: &CountedLoop) -> bool
 /// Detect counted loops eligible for full unrolling. Each loop header is run
 /// through the canonical [`counted_loop`] recognizer; loops that pass the
 /// cost-model caps and the escape/handler checks are returned.
-fn find_unroll_candidates(func: &TirFunction, tti: &TargetInfo) -> Vec<CountedLoop> {
+fn find_unroll_candidates(
+    environment: &BackendEnvironment,
+    func: &TirFunction,
+    tti: &TargetInfo,
+) -> Vec<CountedLoop> {
     // No real exception HANDLER region (a `try:`/generator state region) may be
     // present. A bare `CheckException` observation op is fine — see the module
     // doc and the soundness note in `docs/design/foundation/04_L4-loops.md`.
@@ -181,9 +186,12 @@ fn find_unroll_candidates(func: &TirFunction, tti: &TargetInfo) -> Vec<CountedLo
     let facts = super::value_identity::ScalarFacts::new(func);
     let mut candidates = Vec::new();
     for &header_id in &loop_forest.headers {
-        let Some(loop_info) =
-            counted_loop::recognize_counted_loop_with_loop_forest(&facts, header_id, &loop_forest)
-        else {
+        let Some(loop_info) = counted_loop::recognize_counted_loop_with_loop_forest(
+            Some(environment),
+            &facts,
+            header_id,
+            &loop_forest,
+        ) else {
             continue;
         };
         if !loop_info.straight_body
@@ -248,13 +256,17 @@ fn find_unroll_candidates(func: &TirFunction, tti: &TargetInfo) -> Vec<CountedLo
     candidates
 }
 
-pub fn run(func: &mut TirFunction, tti: &TargetInfo) -> PassStats {
+pub fn run(
+    environment: &BackendEnvironment,
+    func: &mut TirFunction,
+    tti: &TargetInfo,
+) -> PassStats {
     let mut stats = PassStats {
         name: "loop_unroll",
         ..Default::default()
     };
 
-    let candidates = find_unroll_candidates(func, tti);
+    let candidates = find_unroll_candidates(environment, func, tti);
     if candidates.is_empty() {
         return stats;
     }

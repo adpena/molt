@@ -101,7 +101,7 @@ use crate::tir::passes::value_range::ValueRange;
 use crate::tir::ssa_update::{self, RepairRefusal, Variable};
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
-use molt_ir::backend_environment::{self as backend_env, BackendEnv};
+use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
 
 use super::PassStats;
 use super::fast_path_expansion::{PackedAccess, packed_access};
@@ -137,7 +137,11 @@ enum Refusal {
 /// Every backend consumes final TIR, so the fast loop may test and unbox an
 /// inline int (`IsInlineInt`, `UnboxInlineInt`) and carry an op whose exact
 /// result is proven in i64 as a plain machine op.
-pub fn run(func: &mut TirFunction, am: &mut AnalysisManager) -> PassStats {
+pub fn run(
+    environment: &BackendEnvironment,
+    func: &mut TirFunction,
+    am: &mut AnalysisManager,
+) -> PassStats {
     let mut stats = PassStats {
         name: "checked_int_loops",
         ..PassStats::default()
@@ -150,7 +154,7 @@ pub fn run(func: &mut TirFunction, am: &mut AnalysisManager) -> PassStats {
     if forest.headers.is_empty() {
         return stats;
     }
-    let debug = backend_env::var(BackendEnv::MOLT_CHECKED_INT_LOOPS_STATS).as_deref() == Ok("1");
+    let debug = environment.enabled(BackendEnv::MOLT_CHECKED_INT_LOOPS_STATS);
     let mut report: Vec<(BlockId, Result<usize, Refusal>)> = Vec::new();
 
     // Outermost loops first: a versioned loop's inner loops are versioned
@@ -179,7 +183,7 @@ pub fn run(func: &mut TirFunction, am: &mut AnalysisManager) -> PassStats {
                     am.get::<PredMap>(func);
                     let entry = facts.guarded_entry(header, body, am);
                     let ranges = am.cached::<ValueRange>().expect("value ranges cached");
-                    plan_version(&facts, header, body, ranges, entry)
+                    plan_version(environment, &facts, header, body, ranges, entry)
                 });
                 match result {
                     Ok(rewrite) => Some((header, body, rewrite)),
@@ -208,7 +212,7 @@ pub fn run(func: &mut TirFunction, am: &mut AnalysisManager) -> PassStats {
         }
     }
     if debug {
-        write_report(func, &report);
+        write_report(environment, func, &report);
     }
     stats
 }
@@ -280,6 +284,7 @@ struct PreparedEntry {
 }
 
 fn plan_version(
+    environment: &BackendEnvironment,
     facts: &LoopFacts<'_>,
     header: BlockId,
     body: &HashSet<BlockId>,
@@ -289,7 +294,7 @@ fn plan_version(
     let func = facts.scalar.body();
     if let Some(entry) = entry
         && let Some(ascii) =
-            short_ascii::ShortAscii::admit(facts, header, body, vr, entry.preheader)
+            short_ascii::ShortAscii::admit(environment, facts, header, body, vr, entry.preheader)
     {
         return Ok(LoopRewrite::Ascii(ascii));
     }
@@ -306,8 +311,10 @@ fn plan_version(
         let original_len = preheader.len();
         preheader.extend(guard.unbox_ops());
         let fast_facts = LoopFacts::new(&candidate);
-        let fast_vr =
-            crate::tir::passes::value_range::compute_with_scalar_facts(&fast_facts.scalar);
+        let fast_vr = crate::tir::passes::value_range::compute_with_scalar_facts(
+            Some(environment),
+            &fast_facts.scalar,
+        );
         let selection = select(header, body, &fast_vr, &fast_facts)?;
         // The unboxes used by analysis become real definitions only after
         // the entry tests. Keep the proved operands and their reserved IDs.
@@ -1459,7 +1466,11 @@ fn version(
     Ok(added)
 }
 
-fn write_report(func: &TirFunction, report: &[(BlockId, Result<usize, Refusal>)]) {
+fn write_report(
+    environment: &BackendEnvironment,
+    func: &TirFunction,
+    report: &[(BlockId, Result<usize, Refusal>)],
+) {
     let versioned = report.iter().filter(|(_, outcome)| outcome.is_ok()).count();
     let mut text = format!(
         "[checked_int_loops] func '{}': {} versioned, {} refused\n",
@@ -1491,10 +1502,9 @@ fn write_report(func: &TirFunction, report: &[(BlockId, Result<usize, Refusal>)]
             }
         })
         .collect();
-    let _ = crate::debug_artifacts::write_debug_artifact(
-        format!("checked_int_loops/{sanitized}.txt"),
-        text,
-    );
+    let _ = environment
+        .debug_artifacts()
+        .write(format!("checked_int_loops/{sanitized}.txt"), text);
 }
 
 #[cfg(test)]

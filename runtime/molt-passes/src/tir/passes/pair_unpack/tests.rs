@@ -211,7 +211,7 @@ fn a_sole_use_pair_unpack_becomes_one_step_with_the_unpack_results() {
         header,
         ..
     } = fixture(Shape::default());
-    let stats = run(&mut func);
+    let stats = run(&Default::default(), &mut func);
     assert_eq!((stats.ops_removed, stats.values_changed), (2, 1));
     assert_eq!(count(&func, OpCode::UnpackSequence), 0);
     assert_eq!(count(&func, OpCode::IterNextUnboxed), 0);
@@ -242,7 +242,7 @@ fn a_held_pair_keeps_its_tuple() {
     };
     assert_eq!(refusal(shape), Some(Refusal::ItemHasOtherUses));
     let mut func = fixture(shape).func;
-    assert_eq!(run(&mut func).total_changes(), 0);
+    assert_eq!(run(&Default::default(), &mut func).total_changes(), 0);
     assert_eq!(count(&func, OpCode::IterNextUnboxed), 1);
     assert_eq!(count(&func, OpCode::UnpackSequence), 1);
 }
@@ -317,7 +317,7 @@ fn fused_targets_are_initialized_only_on_the_not_done_edge() {
         body,
         ..
     } = fixture(Shape::default());
-    run(&mut func);
+    run(&Default::default(), &mut func);
     // The region rule reads the CondBranch in the producer's block; merge the
     // header with its branch block as the pipeline's CFG cleanup does.
     let branch = func.remove_block(BlockId(header.0 + 1)).unwrap();

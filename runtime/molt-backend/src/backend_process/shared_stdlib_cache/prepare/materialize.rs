@@ -42,7 +42,8 @@ pub(crate) fn materialize_stdlib_cache(
         stdlib_path.display()
     );
     let object_cache = NativeObjectCache::for_archive(
-        &request.resources.executable_identity,
+        request.environment,
+        request.resources,
         stdlib_path,
         request.expected_cache_key,
         request.expected_cache_manifest,
@@ -50,6 +51,7 @@ pub(crate) fn materialize_stdlib_cache(
     )?;
     let started = Instant::now();
     let planned = plan_stdlib_cache_archive(
+        request.environment,
         &request.resources.thread_pools,
         std::mem::take(stdlib_funcs),
         ir.profile.clone(),
@@ -74,6 +76,7 @@ pub(crate) fn materialize_stdlib_cache(
     let transfer_started = Instant::now();
     let reused = match &content {
         Some(content) => hydrate_shared_stdlib_cache_archive(
+            request.environment,
             content_generation(content),
             build,
             current_partition_manifest,
@@ -97,6 +100,7 @@ pub(crate) fn materialize_stdlib_cache(
             let mut digest = None;
             let mut retained_origins = None;
             planned.assemble(
+                request.environment,
                 request.resources,
                 request.log_prefix,
                 object_cache.as_ref(),

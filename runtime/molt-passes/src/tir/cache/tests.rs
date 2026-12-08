@@ -73,11 +73,11 @@ fn tmp_cache_dir() -> PathBuf {
 }
 
 fn make_cache() -> CompilationCache {
-    CompilationCache::open(tmp_cache_dir())
+    CompilationCache::open(&Default::default(), tmp_cache_dir())
 }
 
 fn make_cache_with_memory_limit(max_memory_bytes: usize) -> CompilationCache {
-    CompilationCache::open_with_memory_limit(tmp_cache_dir(), max_memory_bytes)
+    CompilationCache::open_with_memory_limit(&Default::default(), tmp_cache_dir(), max_memory_bytes)
 }
 
 fn fixture_hash(func_name: &str, body: &[u8]) -> String {
@@ -197,7 +197,9 @@ fn explicit_memory_cache_env_overrides_adaptive_default() {
         ("MOLT_MEMORY_AVAILABLE_GB", "1"),
         ("MOLT_MEMORY_RESERVE_GB", "1"),
     ]);
-    let limit = default_memory_cache_limit_bytes();
+    let limit = default_memory_cache_limit_bytes(
+        &molt_ir::backend_environment::BackendEnvironment::capture(),
+    );
     assert_eq!(limit, 3 * 1024 * 1024);
 }
 
@@ -208,7 +210,9 @@ fn memory_cache_default_uses_available_memory_after_reserve() {
         ("MOLT_MEMORY_AVAILABLE_GB", "4"),
         ("MOLT_MEMORY_RESERVE_GB", "2"),
     ]);
-    let limit = default_memory_cache_limit_bytes();
+    let limit = default_memory_cache_limit_bytes(
+        &molt_ir::backend_environment::BackendEnvironment::capture(),
+    );
     assert_eq!(
         limit,
         16 * 1024 * 1024,
@@ -224,7 +228,12 @@ fn memory_cache_intersects_raw_allowance_with_the_admitted_process_cap() {
         ("MOLT_BACKEND_MEMORY_RESERVE_GB", "1"),
         ("MOLT_BACKEND_MAX_PROCESS_RSS_GB", "2"),
     ]);
-    assert_eq!(default_memory_cache_limit_bytes(), 16 * 1024 * 1024);
+    assert_eq!(
+        default_memory_cache_limit_bytes(
+            &molt_ir::backend_environment::BackendEnvironment::capture()
+        ),
+        16 * 1024 * 1024
+    );
 }
 
 #[test]
@@ -234,7 +243,12 @@ fn memory_cache_keeps_reserve_out_of_the_already_admitted_cap() {
         ("MOLT_BACKEND_MEMORY_RESERVE_GB", "1"),
         ("MOLT_BACKEND_MAX_PROCESS_RSS_GB", "2"),
     ]);
-    assert_eq!(default_memory_cache_limit_bytes(), 16 * 1024 * 1024);
+    assert_eq!(
+        default_memory_cache_limit_bytes(
+            &molt_ir::backend_environment::BackendEnvironment::capture()
+        ),
+        16 * 1024 * 1024
+    );
 }
 
 #[test]
@@ -242,7 +256,8 @@ fn backend_cache_dir_uses_env_root_and_version_namespace() {
     let _guard = env_lock().lock().expect("env lock");
     let root = tmp_cache_dir();
     unsafe { std::env::set_var("MOLT_CACHE", &root) };
-    let dir = backend_cache_dir().expect("MOLT_CACHE names a root");
+    let dir = backend_cache_dir(&BackendEnvironment::capture(), &Default::default())
+        .expect("MOLT_CACHE names a root");
     unsafe { std::env::remove_var("MOLT_CACHE") };
     assert!(
         dir.starts_with(&root),
@@ -260,10 +275,22 @@ fn without_molt_cache_the_backend_keeps_no_persistent_cache() {
     // directory: the compiler checkout for a daemon, the crate for a test.
     let _guard = env_lock().lock().expect("env lock");
     let _env = EnvRestore::apply(&[]);
-    assert_eq!(backend_cache_dir(), None);
-    assert!(CompilationCache::open_backend_namespace().is_none());
+    assert_eq!(
+        backend_cache_dir(&BackendEnvironment::capture(), &Default::default()),
+        None
+    );
+    assert!(
+        CompilationCache::open_backend_namespace(
+            &BackendEnvironment::capture(),
+            &Default::default()
+        )
+        .is_none()
+    );
     let _env = EnvRestore::apply(&[("MOLT_CACHE", "")]);
-    assert_eq!(backend_cache_dir(), None);
+    assert_eq!(
+        backend_cache_dir(&BackendEnvironment::capture(), &Default::default()),
+        None
+    );
 }
 
 const CACHEDIR_SIGNATURE: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55\n";
@@ -272,7 +299,11 @@ const CACHEDIR_SIGNATURE: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55\
 fn the_first_write_tags_the_cache_directory_never_the_root() {
     // https://bford.info/cachedir/: the signature line starts the file.
     let root = tmp_cache_dir();
-    let mut cache = CompilationCache::open_backend_namespace_under(root.clone());
+    let mut cache = CompilationCache::open_backend_namespace_under(
+        &molt_ir::backend_environment::BackendEnvironment::capture(),
+        &Default::default(),
+        root.clone(),
+    );
     assert!(!root.exists(), "opening a cache performs no I/O");
     cache
         .put(&fixture_hash("first", b"body"), b"artifact")
@@ -306,7 +337,11 @@ fn the_first_write_tags_the_cache_directory_never_the_root() {
     // A directory that already has a tag keeps it.
     let custom = b"Signature: 8a477f597d28d172789f06886806bc55\n# kept\n";
     std::fs::write(&tag, custom).expect("custom tag");
-    let mut again = CompilationCache::open_backend_namespace_under(root.clone());
+    let mut again = CompilationCache::open_backend_namespace_under(
+        &molt_ir::backend_environment::BackendEnvironment::capture(),
+        &Default::default(),
+        root.clone(),
+    );
     assert!(matches!(
         again.put(&fixture_hash("second", b"body"), b"artifact"),
         Err(CompilationCacheWriteError::Unavailable(_))
@@ -315,7 +350,7 @@ fn the_first_write_tags_the_cache_directory_never_the_root() {
 
     // An explicitly placed cache tags its own directory, not its parent.
     let parent = tmp_cache_dir();
-    let mut placed = CompilationCache::open(parent.join("placed"));
+    let mut placed = CompilationCache::open(&Default::default(), parent.join("placed"));
     placed
         .put(&fixture_hash("placed", b"body"), b"artifact")
         .expect("placed write");
@@ -332,7 +367,7 @@ fn the_first_write_tags_the_cache_directory_never_the_root() {
 #[test]
 fn a_trim_that_creates_the_namespace_tags_it() {
     let directory = tmp_cache_dir();
-    let mut cache = CompilationCache::open(directory.clone());
+    let mut cache = CompilationCache::open(&Default::default(), directory.clone());
     cache.trim().expect("trim");
     let tag = std::fs::read(directory.join("CACHEDIR.TAG")).expect("tag");
     assert!(tag.starts_with(CACHEDIR_SIGNATURE));
@@ -362,7 +397,7 @@ fn concurrent_first_writers_leave_one_whole_tag() {
         for writer in 0..8 {
             let directory = directory.clone();
             scope.spawn(move || {
-                let mut cache = CompilationCache::open(directory);
+                let mut cache = CompilationCache::open(&Default::default(), directory);
                 cache
                     .put(
                         &fixture_hash(&format!("writer-{writer}"), b"body"),
@@ -537,7 +572,7 @@ fn fixture_key_is_namespaced_sha256_and_process_deterministic() {
 #[test]
 fn test_get_missing_artifact_file() {
     let dir = tmp_cache_dir();
-    let mut cache = CompilationCache::open(dir);
+    let mut cache = CompilationCache::open(&Default::default(), dir);
     let hash = fixture_hash("missing", b"artifact");
     assert_eq!(cache.get(&hash), None);
 }
@@ -554,13 +589,13 @@ fn same_process_concurrent_writers_use_collision_free_temp_files() {
         ] {
             let dir = dir.clone();
             scope.spawn(move || {
-                let mut cache = CompilationCache::open(dir);
+                let mut cache = CompilationCache::open(&Default::default(), dir);
                 cache.put(&hash, artifact).unwrap();
             });
         }
     });
 
-    let mut reader = CompilationCache::open(dir.clone());
+    let mut reader = CompilationCache::open(&Default::default(), dir.clone());
     assert_eq!(reader.get(&h1).as_deref(), Some(b"artifact-a".as_slice()));
     assert_eq!(reader.get(&h2).as_deref(), Some(b"artifact-b".as_slice()));
     for directory in [dir.clone(), dir.join("functions")] {
@@ -578,8 +613,8 @@ fn same_process_concurrent_writers_use_collision_free_temp_files() {
 fn external_poison_invalidates_an_already_resident_hit_and_equal_put() {
     let dir = tmp_cache_dir();
     let hash = fixture_hash("resident-poison", b"semantic-contract");
-    let mut resident = CompilationCache::open(dir.clone());
-    let mut divergent_writer = CompilationCache::open(dir.clone());
+    let mut resident = CompilationCache::open(&Default::default(), dir.clone());
+    let mut divergent_writer = CompilationCache::open(&Default::default(), dir.clone());
     resident.put(&hash, b"first").unwrap();
     assert_eq!(resident.get(&hash).as_deref(), Some(b"first".as_slice()));
 
@@ -609,7 +644,7 @@ fn corrupt_artifact_repairs_then_same_key_divergence_is_immutably_poisoned() {
     let artifact_path = functions.join(format!("{hash}.bin"));
     std::fs::write(&artifact_path, b"truncated-poison").unwrap();
 
-    let mut repair = CompilationCache::open(dir.clone());
+    let mut repair = CompilationCache::open(&Default::default(), dir.clone());
     repair.put(&hash, b"rebuilt-artifact").unwrap();
     let repaired = std::fs::read(&artifact_path).unwrap();
     assert_eq!(
@@ -624,7 +659,7 @@ fn corrupt_artifact_repairs_then_same_key_divergence_is_immutably_poisoned() {
             let hash = hash.clone();
             let barrier = Arc::clone(&barrier);
             scope.spawn(move || {
-                let mut cache = CompilationCache::open(dir);
+                let mut cache = CompilationCache::open(&Default::default(), dir);
                 barrier.wait();
                 assert!(matches!(
                     cache.put(&hash, artifact),
@@ -640,7 +675,7 @@ fn corrupt_artifact_repairs_then_same_key_divergence_is_immutably_poisoned() {
         decode_cache_envelope(&hash, &std::fs::read(&poison_path).unwrap()),
         Ok((CacheEnvelopeKind::Poison, _))
     ));
-    let mut reopened = CompilationCache::open(dir);
+    let mut reopened = CompilationCache::open(&Default::default(), dir);
     assert!(reopened.get(&hash).is_none());
     assert!(matches!(
         reopened.put(&hash, b"rebuilt-artifact"),
@@ -742,7 +777,7 @@ fn zero_payload_budget_still_quarantines_all_resident_handles() {
 fn an_admission_budget_refusal_preserves_a_larger_immutable_incumbent() {
     let dir = tmp_cache_dir();
     let key = fixture_hash("mixed-budgets", b"same key");
-    let mut writer = CompilationCache::open(dir.clone());
+    let mut writer = CompilationCache::open(&Default::default(), dir.clone());
     writer.put(&key, &[42; 1024]).unwrap();
     let mut limited = CompilationCache::open_with_limits(dir.clone(), 0, 8, 256);
     assert!(limited.get(&key).is_none());
@@ -750,7 +785,7 @@ fn an_admission_budget_refusal_preserves_a_larger_immutable_incumbent() {
         limited.put(&key, b"small"),
         Err(CompilationCacheWriteError::Unavailable(_))
     ));
-    let mut reader = CompilationCache::open(dir.clone());
+    let mut reader = CompilationCache::open(&Default::default(), dir.clone());
     assert_eq!(reader.get(&key).as_deref(), Some([42; 1024].as_slice()));
     assert!(!reader.poison_path(&key).unwrap().exists());
     std::fs::remove_dir_all(dir).unwrap();
@@ -768,7 +803,7 @@ fn authenticated_envelope_cannot_be_replayed_under_a_different_key() {
         encode_cache_envelope(&key_a, CacheEnvelopeKind::Artifact, b"artifact"),
     )
     .unwrap();
-    let mut cache = CompilationCache::open(dir);
+    let mut cache = CompilationCache::open(&Default::default(), dir);
     assert!(cache.get(&key_b).is_none());
     assert!(cache.stats().telemetry.corruptions > 0);
 }
@@ -777,7 +812,7 @@ fn authenticated_envelope_cannot_be_replayed_under_a_different_key() {
 fn cache_directory_io_failure_is_typed_availability_not_integrity() {
     let cache_path = tmp_cache_dir();
     std::fs::write(&cache_path, b"not-a-directory").unwrap();
-    let mut cache = CompilationCache::open(cache_path);
+    let mut cache = CompilationCache::open(&Default::default(), cache_path);
     let hash = fixture_hash("unavailable", b"body");
     assert!(matches!(
         cache.put(&hash, b"artifact"),
@@ -788,7 +823,7 @@ fn cache_directory_io_failure_is_typed_availability_not_integrity() {
 #[test]
 fn invalid_hashes_cannot_escape_the_canonical_artifact_directory() {
     let dir = tmp_cache_dir();
-    let mut cache = CompilationCache::open(dir.clone());
+    let mut cache = CompilationCache::open(&Default::default(), dir.clone());
     assert!(cache.get("../escape").is_none());
     let rejected = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let _ = cache.put("../escape", b"artifact");
@@ -828,12 +863,13 @@ fn memory_eviction_keeps_artifacts_on_disk() {
     let h1 = fixture_hash("fn_1", b"body 1");
     let h2 = fixture_hash("fn_2", b"body 2");
     let h3 = fixture_hash("fn_3", b"body 3");
-    let mut probe = CompilationCache::open_with_memory_limit(dir.clone(), usize::MAX);
+    let mut probe =
+        CompilationCache::open_with_memory_limit(&Default::default(), dir.clone(), usize::MAX);
     probe.store_memory_data(&h1, Arc::from(b"1111".as_slice()));
     let entry_bytes = probe.stats().resident_bytes;
     assert!(entry_bytes > 4, "metadata participates in admission");
     let budget = 2 * entry_bytes;
-    let mut cache = CompilationCache::open_with_memory_limit(dir, budget);
+    let mut cache = CompilationCache::open_with_memory_limit(&Default::default(), dir, budget);
 
     cache.put(&h1, b"1111").unwrap();
     cache.put(&h2, b"2222").unwrap();
@@ -877,10 +913,15 @@ fn resident_lru_scales_with_many_entries_and_bounded_residency() {
 
     let dir = tmp_cache_dir();
     let artifact = Arc::<[u8]>::from(vec![0x6b; ENTRY_BYTES]);
-    let mut probe = CompilationCache::open_with_memory_limit(dir.clone(), usize::MAX);
+    let mut probe =
+        CompilationCache::open_with_memory_limit(&Default::default(), dir.clone(), usize::MAX);
     probe.store_memory_data(&format!("{:064x}", 0), Arc::clone(&artifact));
     let entry_bytes = probe.stats().resident_bytes;
-    let mut cache = CompilationCache::open_with_memory_limit(dir, entry_bytes * RESIDENT_ENTRIES);
+    let mut cache = CompilationCache::open_with_memory_limit(
+        &Default::default(),
+        dir,
+        entry_bytes * RESIDENT_ENTRIES,
+    );
     let start = std::time::Instant::now();
     for index in 0..TOTAL_ENTRIES {
         cache.store_memory_data(&format!("{index:064x}"), Arc::clone(&artifact));
@@ -932,7 +973,7 @@ fn tiny_artifacts_charge_long_quarantine_paths_before_retention() {
     // Exercise memory admission without requiring the host filesystem to admit
     // this path length. The quarantine path alone exceeds the memory budget.
     assert!(root.as_os_str().as_encoded_bytes().len() > 1024);
-    let mut cache = CompilationCache::open_with_memory_limit(root, 1024);
+    let mut cache = CompilationCache::open_with_memory_limit(&Default::default(), root, 1024);
     let hash = fixture_hash("path", b"body");
     cache.store_memory_data(&hash, Arc::from([1].as_slice()));
     assert_eq!(cache.stats().resident_entries, 0);
@@ -945,11 +986,11 @@ fn artifacts_survive_reopening() {
     let h1 = fixture_hash("fn_a", b"body a");
     let h2 = fixture_hash("fn_b", b"body b");
     {
-        let mut cache = CompilationCache::open(dir.clone());
+        let mut cache = CompilationCache::open(&Default::default(), dir.clone());
         cache.put(&h1, b"artifact a").unwrap();
         cache.put(&h2, b"artifact b").unwrap();
     }
-    let mut reopened = CompilationCache::open(dir);
+    let mut reopened = CompilationCache::open(&Default::default(), dir);
     assert_eq!(reopened.get(&h1).as_deref(), Some(b"artifact a".as_slice()));
     assert_eq!(reopened.get(&h2).as_deref(), Some(b"artifact b".as_slice()));
     assert_eq!(reopened.stats().telemetry.disk_hits, 2);
@@ -958,7 +999,7 @@ fn artifacts_survive_reopening() {
 #[test]
 fn opening_a_cache_performs_no_io() {
     let dir = tmp_cache_dir();
-    let mut cache = CompilationCache::open(dir.clone());
+    let mut cache = CompilationCache::open(&Default::default(), dir.clone());
     assert!(
         !dir.exists(),
         "open must not create, lock or scan the namespace"
@@ -980,7 +1021,7 @@ fn concurrent_identical_writers_publish_once_and_reuse() {
                 let hash = hash.clone();
                 let barrier = Arc::clone(&barrier);
                 scope.spawn(move || {
-                    let mut cache = CompilationCache::open(dir);
+                    let mut cache = CompilationCache::open(&Default::default(), dir);
                     barrier.wait();
                     cache.put(&hash, b"same payload").unwrap();
                     cache.stats().telemetry
@@ -999,7 +1040,7 @@ fn concurrent_identical_writers_publish_once_and_reuse() {
     );
     assert_eq!(telemetry.iter().map(|t| t.corruptions).sum::<u64>(), 0);
     assert_eq!(tracked_files(&dir).len(), 1);
-    let mut reader = CompilationCache::open(dir);
+    let mut reader = CompilationCache::open(&Default::default(), dir);
     assert_eq!(
         reader.get(&hash).as_deref(),
         Some(b"same payload".as_slice())
@@ -1014,9 +1055,9 @@ fn a_held_trim_lock_never_blocks_reads_writes_or_other_trims() {
     held.lock().unwrap();
 
     let hash = fixture_hash("unlocked", b"body");
-    let mut cache = CompilationCache::open(dir.clone());
+    let mut cache = CompilationCache::open(&Default::default(), dir.clone());
     cache.put(&hash, b"artifact").unwrap();
-    let mut reader = CompilationCache::open(dir.clone());
+    let mut reader = CompilationCache::open(&Default::default(), dir.clone());
     assert_eq!(reader.get(&hash).as_deref(), Some(b"artifact".as_slice()));
     cache.trim().unwrap();
     assert_eq!(
@@ -1087,7 +1128,7 @@ fn trim_evicts_least_recently_used_files_and_hits_refresh_recency() {
     set_mtime(&writer.artifact_path(&hot).unwrap(), now - 3 * hour);
 
     // A fresh process hits `hot`; its stale recency is refreshed on use.
-    let mut reader = CompilationCache::open(dir.clone());
+    let mut reader = CompilationCache::open(&Default::default(), dir.clone());
     assert!(reader.get(&hot).is_some());
     writer.trim().unwrap();
 
@@ -1101,7 +1142,7 @@ fn trim_evicts_least_recently_used_files_and_hits_refresh_recency() {
 fn trim_retires_only_identified_stale_producer_stages() {
     let dir = tmp_cache_dir();
     let hash = fixture_hash("tracked", b"body");
-    let mut cache = CompilationCache::open(dir.clone());
+    let mut cache = CompilationCache::open(&Default::default(), dir.clone());
     cache.put(&hash, b"artifact").unwrap();
     let functions = dir.join("functions");
     let stale_temp = functions.join(format!(".{hash}.bin.tmp.1.1"));
@@ -1128,7 +1169,7 @@ fn trim_retires_only_identified_stale_producer_stages() {
 #[test]
 fn capacity_trim_preserves_foreign_bytes_at_an_artifact_name() {
     let directory = tmp_cache_dir();
-    let mut cache = CompilationCache::open(directory.clone());
+    let mut cache = CompilationCache::open(&Default::default(), directory.clone());
     let real = fixture_hash("real", b"body");
     cache.put(&real, b"compiled bytes").unwrap();
     let foreign = cache
@@ -1145,7 +1186,11 @@ fn capacity_trim_preserves_foreign_bytes_at_an_artifact_name() {
 #[test]
 fn backend_startup_never_sweeps_cache_namespaces() {
     let root = tmp_cache_dir();
-    let mut managed = CompilationCache::open_backend_namespace_under(root.clone());
+    let mut managed = CompilationCache::open_backend_namespace_under(
+        &molt_ir::backend_environment::BackendEnvironment::capture(),
+        &Default::default(),
+        root.clone(),
+    );
     let old = UNIX_EPOCH + Duration::from_secs(1_000_000);
     let hash = fixture_hash("sibling", b"namespace");
     let key = fixture_hash("body", b"source");
@@ -1154,7 +1199,7 @@ fn backend_startup_never_sweeps_cache_namespaces() {
     let legacy = root.join(&hash);
     let current = root.join(&MANAGED_LAYOUT.directory).join(&hash);
     for sibling in [&legacy, &current] {
-        let mut writer = CompilationCache::open(sibling.clone());
+        let mut writer = CompilationCache::open(&Default::default(), sibling.clone());
         writer.put(&key, b"other producer").unwrap();
         writer.trim().unwrap();
         let tag = sibling.join(CACHEDIR_TAG_FILE);
@@ -1173,7 +1218,9 @@ fn backend_startup_never_sweeps_cache_namespaces() {
     );
     for sibling in [&legacy, &current] {
         assert_eq!(
-            CompilationCache::open(sibling.clone()).get(&key).as_deref(),
+            CompilationCache::open(&Default::default(), sibling.clone())
+                .get(&key)
+                .as_deref(),
             Some(b"other producer".as_slice())
         );
     }
@@ -1183,7 +1230,11 @@ fn backend_startup_never_sweeps_cache_namespaces() {
 #[test]
 fn managed_writes_never_adopt_an_existing_untagged_namespace() {
     let root = tmp_cache_dir();
-    let mut cache = CompilationCache::open_backend_namespace_under(root.clone());
+    let mut cache = CompilationCache::open_backend_namespace_under(
+        &molt_ir::backend_environment::BackendEnvironment::capture(),
+        &Default::default(),
+        root.clone(),
+    );
     std::fs::create_dir_all(&cache.functions_dir).unwrap();
     let foreign = cache.functions_dir.join("operator-data");
     std::fs::write(&foreign, b"preserve").unwrap();
@@ -1208,14 +1259,22 @@ fn simultaneous_first_writers_share_one_complete_namespace() {
             let root = &root;
             let start = &start;
             scope.spawn(move || {
-                let mut writer = CompilationCache::open_backend_namespace_under(root.clone());
+                let mut writer = CompilationCache::open_backend_namespace_under(
+                    &molt_ir::backend_environment::BackendEnvironment::capture(),
+                    &Default::default(),
+                    root.clone(),
+                );
                 let key = fixture_hash("parallel", &[index]);
                 start.wait();
                 writer.put(&key, &[index]).unwrap();
             });
         }
     });
-    let mut reader = CompilationCache::open_backend_namespace_under(root.clone());
+    let mut reader = CompilationCache::open_backend_namespace_under(
+        &molt_ir::backend_environment::BackendEnvironment::capture(),
+        &Default::default(),
+        root.clone(),
+    );
     for index in 0..4u8 {
         assert_eq!(
             reader.get(&fixture_hash("parallel", &[index])).as_deref(),
@@ -1234,7 +1293,11 @@ fn simultaneous_first_writers_share_one_complete_namespace() {
 #[test]
 fn staged_namespace_cannot_replace_an_empty_foreign_directory() {
     let root = tmp_cache_dir();
-    let cache = CompilationCache::open_backend_namespace_under(root.clone());
+    let cache = CompilationCache::open_backend_namespace_under(
+        &molt_ir::backend_environment::BackendEnvironment::capture(),
+        &Default::default(),
+        root.clone(),
+    );
     std::fs::create_dir_all(&cache.cache_dir).unwrap();
     publish_managed_namespace(
         &mut CacheStaging::default(),
@@ -1249,12 +1312,20 @@ fn staged_namespace_cannot_replace_an_empty_foreign_directory() {
 #[test]
 fn managed_activation_does_not_recreate_or_follow_replaced_lock() {
     let root = tmp_cache_dir();
-    let mut cache = CompilationCache::open_backend_namespace_under(root.clone());
+    let mut cache = CompilationCache::open_backend_namespace_under(
+        &molt_ir::backend_environment::BackendEnvironment::capture(),
+        &Default::default(),
+        root.clone(),
+    );
     cache.activate_managed(true).unwrap();
     let lock = cache.cache_dir.join(CACHE_TRIM_LOCK_FILE);
     drop(cache);
     std::fs::remove_file(&lock).unwrap();
-    let mut peer = CompilationCache::open_backend_namespace_under(root.clone());
+    let mut peer = CompilationCache::open_backend_namespace_under(
+        &molt_ir::backend_environment::BackendEnvironment::capture(),
+        &Default::default(),
+        root.clone(),
+    );
     assert!(peer.activate_managed(true).is_err());
     assert!(!lock.exists());
     #[cfg(unix)]
@@ -1271,7 +1342,11 @@ fn managed_activation_does_not_recreate_or_follow_replaced_lock() {
 fn idle_namespace_reactivation_obeys_the_collector_lock() {
     let root = tmp_cache_dir();
     let key = fixture_hash("key", b"body");
-    let mut writer = CompilationCache::open_backend_namespace_under(root.clone());
+    let mut writer = CompilationCache::open_backend_namespace_under(
+        &molt_ir::backend_environment::BackendEnvironment::capture(),
+        &Default::default(),
+        root.clone(),
+    );
     writer.put(&key, b"value").unwrap();
     let tag = writer.cache_dir.join(CACHEDIR_TAG_FILE);
     let old = SystemTime::now() - 7 * Duration::from_secs(86400);
@@ -1287,7 +1362,11 @@ fn idle_namespace_reactivation_obeys_the_collector_lock() {
     ));
     drop(writer);
     lock.try_lock().unwrap();
-    let mut reader = CompilationCache::open_backend_namespace_under(root.clone());
+    let mut reader = CompilationCache::open_backend_namespace_under(
+        &molt_ir::backend_environment::BackendEnvironment::capture(),
+        &Default::default(),
+        root.clone(),
+    );
     assert!(reader.get(&key).is_none());
     drop(lock);
     assert_eq!(reader.get(&key).as_deref(), Some(b"value".as_slice()));
@@ -1300,13 +1379,13 @@ fn idle_namespace_reactivation_obeys_the_collector_lock() {
 fn torn_artifacts_read_as_misses_and_are_retired() {
     let dir = tmp_cache_dir();
     let hash = fixture_hash("torn", b"body");
-    let mut writer = CompilationCache::open(dir.clone());
+    let mut writer = CompilationCache::open(&Default::default(), dir.clone());
     writer.put(&hash, b"complete artifact").unwrap();
     let path = writer.artifact_path(&hash).unwrap();
     let envelope = std::fs::read(&path).unwrap();
     std::fs::write(&path, &envelope[..envelope.len() - 1]).unwrap();
 
-    let mut reader = CompilationCache::open(dir);
+    let mut reader = CompilationCache::open(&Default::default(), dir);
     assert!(reader.get(&hash).is_none());
     assert_eq!(reader.stats().telemetry.corruptions, 1);
     assert!(!path.exists());
@@ -1335,7 +1414,7 @@ fn bounded_read_rejects_an_oversized_file_before_decode() {
         cache.put(&hash, b"repaired"),
         Err(CompilationCacheWriteError::Unavailable(_))
     ));
-    let mut admitted = CompilationCache::open(dir);
+    let mut admitted = CompilationCache::open(&Default::default(), dir);
     assert!(admitted.get(&hash).is_none());
     assert_eq!(admitted.stats().telemetry.corruptions, 1);
     assert!(!artifact.exists());

@@ -145,8 +145,8 @@ fn make_legacy_scalar_hint_ir() -> FunctionIR {
 }
 
 fn roundtrip(ir: &FunctionIR) -> Vec<OpIR> {
-    let tir_func = molt_backend::tir::lower_from_simple::lower_to_tir(ir);
-    molt_backend::tir::lower_to_simple::lower_to_simple_ir(&tir_func)
+    let tir_func = molt_backend::tir::lower_from_simple::lower_to_tir(&Default::default(), ir);
+    molt_backend::tir::lower_to_simple::lower_to_simple_ir(&Default::default(), &tir_func)
 }
 
 #[test]
@@ -265,7 +265,7 @@ fn roundtrip_preserves_structural_source_site() {
         execution_context: Default::default(),
     };
 
-    let tir_func = molt_backend::tir::lower_from_simple::lower_to_tir(&ir);
+    let tir_func = molt_backend::tir::lower_from_simple::lower_to_tir(&Default::default(), &ir);
     let mut sites = tir_func
         .blocks()
         .flat_map(|block| block.ops.iter())
@@ -276,7 +276,8 @@ fn roundtrip_preserves_structural_source_site() {
     assert_eq!(site.col, Some(4));
     assert_eq!(site.end_col, Some(18));
 
-    let roundtripped = molt_backend::tir::lower_to_simple::lower_to_simple_ir(&tir_func);
+    let roundtripped =
+        molt_backend::tir::lower_to_simple::lower_to_simple_ir(&Default::default(), &tir_func);
     let const_op = roundtripped
         .iter()
         .find(|op| op.kind == molt_ir::OpKind::Const && op.out.as_deref() == Some("x"))

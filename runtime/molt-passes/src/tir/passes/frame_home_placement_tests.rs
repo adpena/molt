@@ -56,7 +56,7 @@ fn optimize_forwarding_entry(ops: Vec<TirOp>) -> TirFunction {
         crate::tir::target_info::TargetInfo::native_release_fast(),
         crate::tir::pass_manager::PipelineEntry::Reoptimize,
     );
-    pipeline.run(&mut func);
+    pipeline.run(&Default::default(), &mut func);
     func
 }
 
@@ -156,13 +156,15 @@ fn frame_home_forwarding_follows_the_frame_entry_success_edge() {
     }))
     .expect("well-formed wire input");
     let target = crate::tir::target_info::TargetInfo::llvm_release_fast();
-    let mut func = crate::tir::lower_from_simple::lower_to_tir_for_target(&ir, &target);
+    let mut func =
+        crate::tir::lower_from_simple::lower_to_tir_for_target(&Default::default(), &ir, &target);
     let is_reload = |op: &TirOp| op.origin == Some(OpKind::FrameHomeLoad);
     assert!(
         func.block_entries()
             .any(|(id, block)| { id != func.entry_block && block.ops.iter().any(is_reload) })
     );
-    let stats = crate::tir::pass_manager::build_default_pipeline(target).run(&mut func);
+    let stats = crate::tir::pass_manager::build_default_pipeline(target)
+        .run(&Default::default(), &mut func);
     assert!(
         stats
             .iter()
@@ -292,7 +294,13 @@ fn loop_function(first: ValueId, body: Vec<TirOp>, next: ValueId) -> TirFunction
 
 /// The terminal phase's placement.
 fn place(func: &mut TirFunction) -> PassStats {
-    run(func, &mut AnalysisManager::new(), true, Bindings::Unowned)
+    run(
+        &Default::default(),
+        func,
+        &mut AnalysisManager::new(),
+        true,
+        Bindings::Unowned,
+    )
 }
 
 fn home_writes_in(func: &TirFunction, bid: BlockId) -> Vec<(i64, ValueId)> {
@@ -922,8 +930,8 @@ fn the_binding_query_names_the_value_or_parameter_each_home_holds() {
         ],
         ValueId(5),
     );
-    let bindings =
-        HomeBindings::analyze(&func, JoinPolicy::Materialize).expect("the solve settles");
+    let bindings = HomeBindings::analyze(&Default::default(), &func, JoinPolicy::Materialize)
+        .expect("the solve settles");
     let homes =
         |block: u32, index: usize| bindings.before(BlockId(block), index).map(<[_]>::to_vec);
     use HomeBinding::{Bound, Unbound};
@@ -1061,8 +1069,8 @@ fn a_versioned_loop_exit_joins_the_two_values_of_its_counter() {
         ),
         TirType::I64,
     );
-    let bindings =
-        HomeBindings::analyze(&func, JoinPolicy::Materialize).expect("the solve settles");
+    let bindings = HomeBindings::analyze(&Default::default(), &func, JoinPolicy::Materialize)
+        .expect("the solve settles");
     assert_eq!(
         bindings.before(BlockId(7), 0).map(<[_]>::to_vec),
         Some(vec![HomeBinding::Joined(BlockId(7))])
@@ -1101,8 +1109,8 @@ fn a_versioned_loop_exit_joins_the_two_values_of_its_counter() {
 #[test]
 fn a_reference_held_in_two_values_never_joins() {
     let func = versioned_loops(call(ValueId(23)), TirType::DynBox);
-    let bindings =
-        HomeBindings::analyze(&func, JoinPolicy::Materialize).expect("the solve settles");
+    let bindings = HomeBindings::analyze(&Default::default(), &func, JoinPolicy::Materialize)
+        .expect("the solve settles");
     assert_eq!(
         bindings.before(BlockId(7), 0).map(<[_]>::to_vec),
         Some(vec![HomeBinding::Unknown])
@@ -1161,8 +1169,8 @@ fn nested_frame_home_joins_require_one_scalar_type_on_every_edge() {
         ));
         func.insert_block(block(5, vec![], vec![], branch(6)));
         func.insert_block(exit_block(6));
-        let bindings =
-            HomeBindings::analyze(&func, JoinPolicy::Materialize).expect("the solve settles");
+        let bindings = HomeBindings::analyze(&Default::default(), &func, JoinPolicy::Materialize)
+            .expect("the solve settles");
         assert_eq!(
             bindings.before(BlockId(5), 0),
             Some([HomeBinding::Joined(BlockId(5))].as_slice())
@@ -1218,6 +1226,7 @@ fn a_quiet_owned_binding_is_written_on_poll_and_exit_paths_only() {
         .insert(2, op(OpCode::ConstNone, vec![], vec![ValueId(5)]));
     func.value_types.insert(object, TirType::DynBox);
     let stats = run(
+        &Default::default(),
         &mut func,
         &mut AnalysisManager::new(),
         true,
@@ -1282,6 +1291,7 @@ fn a_loop_with_an_unquiet_owned_value_keeps_its_owned_stores() {
         .insert(2, op(OpCode::ConstNone, vec![], vec![ValueId(5)]));
     func.value_types.insert(object, TirType::DynBox);
     run(
+        &Default::default(),
         &mut func,
         &mut AnalysisManager::new(),
         true,

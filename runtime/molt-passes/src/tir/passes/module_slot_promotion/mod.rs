@@ -65,7 +65,7 @@
 use crate::tir::dominators::{CfgEdgePolicy, build_pred_map_with, compute_dominator_tree_with};
 use crate::tir::function::{TirFunction, TirModule};
 use crate::tir::op_kinds_generated::{ModuleSlotAccessRole, opcode_module_slot_access_role_table};
-use molt_ir::backend_environment::{self as backend_env, BackendEnv};
+use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
 
 use super::alias_analysis::AliasAnalysisResult;
 
@@ -92,14 +92,17 @@ pub struct PromotionStats {
     pub ops_eliminated: usize,
 }
 
-pub fn run_module_slot_promotion(module: &mut TirModule) -> (PromotionStats, Vec<String>) {
+pub fn run_module_slot_promotion(
+    environment: &BackendEnvironment,
+    module: &mut TirModule,
+) -> (PromotionStats, Vec<String>) {
     let mut stats = PromotionStats::default();
     let mut changed_names = Vec::new();
-    let mut dbg = DebugLog::from_env();
+    let mut dbg = DebugLog::from_env(environment);
 
     if module_has_concurrency_markers(module) {
         dbg.note("module-wide refusal: concurrency markers (threading/_thread import or molt_thread_* call)");
-        dbg.flush(&module.name);
+        dbg.flush(environment, &module.name);
         return (stats, changed_names);
     }
 
@@ -110,7 +113,7 @@ pub fn run_module_slot_promotion(module: &mut TirModule) -> (PromotionStats, Vec
             changed_names.push(func.name.clone());
         }
     }
-    dbg.flush(&module.name);
+    dbg.flush(environment, &module.name);
     (stats, changed_names)
 }
 
@@ -124,10 +127,9 @@ pub(super) struct DebugLog {
 }
 
 impl DebugLog {
-    pub(super) fn from_env() -> Self {
+    pub(super) fn from_env(environment: &BackendEnvironment) -> Self {
         Self {
-            lines: (backend_env::var(BackendEnv::MOLT_PROMOTE_DEBUG).as_deref() == Ok("1"))
-                .then(Vec::new),
+            lines: (environment.enabled(BackendEnv::MOLT_PROMOTE_DEBUG)).then(Vec::new),
         }
     }
     pub(super) fn note(&mut self, msg: impl Into<String>) {
@@ -135,7 +137,7 @@ impl DebugLog {
             lines.push(msg.into());
         }
     }
-    pub(super) fn flush(&mut self, module_name: &str) {
+    pub(super) fn flush(&mut self, environment: &BackendEnvironment, module_name: &str) {
         if let Some(lines) = &self.lines {
             let sanitized: String = module_name
                 .chars()
@@ -147,7 +149,7 @@ impl DebugLog {
                     }
                 })
                 .collect();
-            let _ = crate::debug_artifacts::write_debug_artifact(
+            let _ = environment.debug_artifacts().write(
                 format!("promotion/{sanitized}.txt"),
                 lines.join("\n") + "\n",
             );

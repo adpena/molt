@@ -1,6 +1,8 @@
 //! TIR optimization passes.
 //! Each pass transforms a TirFunction in-place and returns statistics.
 
+use molt_ir::backend_environment::BackendEnvironment;
+
 pub mod alias_analysis;
 pub mod async_work_poll;
 pub mod bce;
@@ -130,10 +132,11 @@ pub const PIPELINE_PASS_CAPACITY_HINT: usize = 32;
 /// [`TargetInfo::native_release_fast`](crate::tir::target_info::TargetInfo::native_release_fast)
 /// reproduces every pre-S2 decision exactly.
 pub fn run_pipeline(
+    environment: &BackendEnvironment,
     func: &mut super::function::TirFunction,
     tti: &super::target_info::TargetInfo,
 ) -> Vec<PassStats> {
-    super::pass_manager::build_default_pipeline(tti.clone()).run(func)
+    super::pass_manager::build_default_pipeline(tti.clone()).run(environment, func)
 }
 
 /// Optimize again a body the pipeline already optimized, after a module
@@ -143,6 +146,7 @@ pub fn run_pipeline(
 /// Every module transform re-enters through here, so each changed body
 /// leaves the module phase fully refined and no first-entry pass runs twice.
 pub fn reoptimize(
+    environment: &BackendEnvironment,
     func: &mut super::function::TirFunction,
     tti: &super::target_info::TargetInfo,
 ) -> Vec<PassStats> {
@@ -151,7 +155,7 @@ pub fn reoptimize(
         tti.clone(),
         super::pass_manager::PipelineEntry::Reoptimize,
     )
-    .run(func);
+    .run(environment, func);
     super::type_refine::refine_types(func);
     stats
 }
@@ -160,10 +164,12 @@ pub fn reoptimize(
 /// forced on. This is the fuzzer/test entry point for the same invariant that
 /// `MOLT_CHECK_TIR_TRANSLATION=1` enables in env-driven `molt-check` runs.
 pub fn run_pipeline_with_translation_validation(
+    environment: &BackendEnvironment,
     func: &mut super::function::TirFunction,
     tti: &super::target_info::TargetInfo,
 ) -> Vec<PassStats> {
-    super::pass_manager::build_default_pipeline(tti.clone()).run_with_translation_validation(func)
+    super::pass_manager::build_default_pipeline(tti.clone())
+        .run_with_translation_validation(environment, func)
 }
 
 /// Run the RC drop-insertion phase (design 20) on a single function: the
@@ -184,10 +190,11 @@ pub fn run_pipeline_with_translation_validation(
 /// on an already-drop-processed function is a safe no-op; backends nonetheless
 /// run it exactly once per function (the module phase finalizer).
 pub fn run_drop_phase(
+    environment: &BackendEnvironment,
     func: &mut super::function::TirFunction,
     tti: &super::target_info::TargetInfo,
 ) -> Vec<PassStats> {
-    super::pass_manager::build_drop_pipeline(tti.clone()).run(func)
+    super::pass_manager::build_drop_pipeline(tti.clone()).run(environment, func)
 }
 
 #[cfg(test)]
@@ -237,7 +244,7 @@ mod tests {
     fn pipeline_records_every_pass_unconditionally() {
         let mut func = minimal_function();
         let target = crate::tir::target_info::TargetInfo::native_release_fast();
-        let stats = run_pipeline(&mut func, &target);
+        let stats = run_pipeline(&Default::default(), &mut func, &target);
         let names: Vec<_> = stats.iter().map(|stat| stat.name).collect();
         assert_eq!(
             names,

@@ -161,7 +161,7 @@ fn object_new_bound_class_statement_is_its_exact_result_type() {
     refine_types(&mut func);
     let type_map = extract_type_map(&func);
     assert!(
-        crate::tir::lower_to_simple::lower_to_simple_ir(&func)
+        crate::tir::lower_to_simple::lower_to_simple_ir(&Default::default(), &func)
             .iter()
             .any(|op| op.stable_instance_class)
     );

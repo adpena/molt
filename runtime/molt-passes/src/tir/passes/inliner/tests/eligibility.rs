@@ -20,7 +20,14 @@ fn recursive_not_inlined() {
     let m = module(vec![f]);
     let (cg, sm) = analysis(&m);
     let tti = TargetInfo::native_release_fast();
-    assert!(!is_inlineable(m.ids[0], &m.functions[0], &cg, &sm, &tti));
+    assert!(!is_inlineable(
+        &Default::default(),
+        m.ids[0],
+        &m.functions[0],
+        &cg,
+        &sm,
+        &tti
+    ));
 }
 
 #[test]
@@ -51,7 +58,14 @@ fn too_large_not_inlined() {
     let m = module(vec![f]);
     let (cg, sm) = analysis(&m);
     assert!(
-        !is_inlineable(m.ids[0], &m.functions[0], &cg, &sm, &tti),
+        !is_inlineable(
+            &Default::default(),
+            m.ids[0],
+            &m.functions[0],
+            &cg,
+            &sm,
+            &tti
+        ),
         "callee over budget is not inlinable"
     );
 }
@@ -71,7 +85,14 @@ fn generator_not_inlined() {
     let m = module(vec![f]);
     let (cg, sm) = analysis(&m);
     let tti = TargetInfo::native_release_fast();
-    assert!(!is_inlineable(m.ids[0], &m.functions[0], &cg, &sm, &tti));
+    assert!(!is_inlineable(
+        &Default::default(),
+        m.ids[0],
+        &m.functions[0],
+        &cg,
+        &sm,
+        &tti
+    ));
 }
 
 #[test]
@@ -104,7 +125,14 @@ fn entry_predecessor_callee_not_inlined() {
     let (cg, sm) = analysis(&m);
     let tti = TargetInfo::native_release_fast();
     assert!(
-        !is_inlineable(m.ids[0], &m.functions[0], &cg, &sm, &tti),
+        !is_inlineable(
+            &Default::default(),
+            m.ids[0],
+            &m.functions[0],
+            &cg,
+            &sm,
+            &tti
+        ),
         "callee with entry-block predecessor is not inlinable this arc"
     );
 }
@@ -132,7 +160,14 @@ fn handler_bearing_callee_not_inlined() {
     let m = module(vec![f]);
     let (cg, sm) = analysis(&m);
     let tti = TargetInfo::native_release_fast();
-    assert!(!is_inlineable(m.ids[0], &m.functions[0], &cg, &sm, &tti));
+    assert!(!is_inlineable(
+        &Default::default(),
+        m.ids[0],
+        &m.functions[0],
+        &cg,
+        &sm,
+        &tti
+    ));
 }
 
 #[test]
@@ -155,7 +190,7 @@ fn observation_only_callee_is_inlineable() {
     let tti = TargetInfo::native_release_fast();
     let obs = m.functions.iter().find(|f| f.name == "obs").unwrap();
     assert!(
-        is_inlineable(id_of(&m, "obs"), obs, &cg, &sm, &tti),
+        is_inlineable(&Default::default(), id_of(&m, "obs"), obs, &cg, &sm, &tti),
         "observation-only callee is inlinable"
     );
 }
@@ -170,6 +205,7 @@ fn a_closure_callee_requires_final_tir() {
     let m = module(vec![callee]);
     let (cg, sm) = analysis(&m);
     assert!(is_inlineable(
+        &Default::default(),
         m.ids[0],
         &m.functions[0],
         &cg,
@@ -178,6 +214,7 @@ fn a_closure_callee_requires_final_tir() {
     ));
     // Over budget, the conservative policy still refuses a closure callee.
     assert!(!super::super::eligibility::is_inline_safe(
+        &Default::default(),
         m.ids[0],
         &m.functions[0],
         &cg
@@ -199,7 +236,14 @@ fn non_closure_same_arity_still_inlineable() {
     let (cg, sm) = analysis(&m);
     let tti = TargetInfo::native_release_fast();
     assert!(
-        is_inlineable(m.ids[0], &m.functions[0], &cg, &sm, &tti),
+        is_inlineable(
+            &Default::default(),
+            m.ids[0],
+            &m.functions[0],
+            &cg,
+            &sm,
+            &tti
+        ),
         "non-closure same-arity callee stays inlinable (perf win preserved)"
     );
 }
@@ -243,8 +287,22 @@ fn run_inliner_refuses_a_closure_site_without_its_captured_callable() {
     let (cg, sm) = analysis(&m);
     assert_eq!(CallGraph::callees(&cg, m.ids[0]), &[m.ids[1]]);
     let tti = TargetInfo::native_release_fast();
-    assert!(is_inlineable(m.ids[1], &m.functions[1], &cg, &sm, &tti));
-    let stats = run_inliner(&mut m, &cg, &sm, &tti, &HashSet::default());
+    assert!(is_inlineable(
+        &Default::default(),
+        m.ids[1],
+        &m.functions[1],
+        &cg,
+        &sm,
+        &tti
+    ));
+    let stats = run_inliner(
+        &Default::default(),
+        &mut m,
+        &cg,
+        &sm,
+        &tti,
+        &HashSet::default(),
+    );
     assert_eq!(stats.sites_inlined, 0, "closure call site is NOT inlined");
     let g = m.functions.iter().find(|f| f.name == "g").unwrap();
     let calls: usize = g
@@ -295,6 +353,7 @@ fn inline_classification_owns_context_and_partition_restrictions() {
             let (cg, summaries) = analysis(&m);
             assert_eq!(
                 super::super::eligibility::classify_inline_eligibility(
+                    &Default::default(),
                     m.ids[0],
                     &m.functions[0],
                     &cg,
@@ -304,11 +363,23 @@ fn inline_classification_owns_context_and_partition_restrictions() {
                 expected
             );
             assert_eq!(
-                is_inlineable(m.ids[0], &m.functions[0], &cg, &summaries, &tti),
+                is_inlineable(
+                    &Default::default(),
+                    m.ids[0],
+                    &m.functions[0],
+                    &cg,
+                    &summaries,
+                    &tti
+                ),
                 expected.is_eligible()
             );
             assert_eq!(
-                super::super::eligibility::is_inline_safe(m.ids[0], &m.functions[0], &cg),
+                super::super::eligibility::is_inline_safe(
+                    &Default::default(),
+                    m.ids[0],
+                    &m.functions[0],
+                    &cg
+                ),
                 expected.is_eligible()
             );
         }
@@ -383,6 +454,7 @@ fn inline_classification_preserves_custody_and_callback_precedence() {
         };
         assert_eq!(
             super::super::eligibility::classify_inline_eligibility(
+                &Default::default(),
                 m.ids[0],
                 &m.functions[0],
                 &cg,
@@ -393,7 +465,12 @@ fn inline_classification_preserves_custody_and_callback_precedence() {
             "{custody:?} released by {release:?}"
         );
         assert_eq!(
-            super::super::eligibility::is_inline_safe(m.ids[0], &m.functions[0], &cg),
+            super::super::eligibility::is_inline_safe(
+                &Default::default(),
+                m.ids[0],
+                &m.functions[0],
+                &cg
+            ),
             expected.is_eligible()
         );
     }

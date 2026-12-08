@@ -12,6 +12,7 @@
 //! One worker always runs, so a budget smaller than one worker slows a build
 //! to one worker at a time; it never stalls it.
 
+use molt_ir::backend_environment::BackendEnvironment;
 use std::sync::{Condvar, Mutex};
 
 /// Expected peak of a worker before any has finished. Measured 2026-11-15
@@ -75,13 +76,13 @@ pub(super) struct WorkerPermit<'a> {
 
 impl WorkerAdmission {
     /// Block until a worker fits the current request's budget.
-    pub(super) fn acquire(&self) -> WorkerPermit<'_> {
+    pub(super) fn acquire(&self, environment: &BackendEnvironment) -> WorkerPermit<'_> {
         let mut state = self
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         loop {
-            let budget = molt_passes::memory_budget::worker_tree_budget_bytes();
+            let budget = molt_passes::memory_budget::worker_tree_budget_bytes(environment);
             if let Some(reservation) = state.try_admit(budget) {
                 return WorkerPermit {
                     admission: self,

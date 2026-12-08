@@ -57,6 +57,7 @@ fn native_request(
     resources: &crate::backend_process::BackendResources,
 ) -> NativeStdlibCachePrepare<'_> {
     NativeStdlibCachePrepare {
+        environment: &resources.environment,
         resources,
         code_slots: Default::default(),
         native_output_kind: NativeArtifactKind::Object,
@@ -292,6 +293,7 @@ fn prepared_generation_keeps_one_charged_plan_through_wire_cache_pressure() {
     session.pin_stdlib(&order, None, &cache);
     let report = session
         .prepare(
+            &Default::default(),
             &LinkPrepareRequest {
                 ir_path: "lease".into(),
                 target_triple: None,

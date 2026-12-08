@@ -122,7 +122,7 @@ fn guarded_and_builder_calls_do_not_become_static_edges_or_argument_facts() {
     };
     let mut document = vec![ir, candidate];
     molt_ir::function_table::resolve_function_references(&mut document).unwrap();
-    let func = crate::tir::lower_from_simple::lower_to_tir(&document[0]);
+    let func = crate::tir::lower_from_simple::lower_to_tir(&Default::default(), &document[0]);
     let mut solver = Solver::new(&func);
     solver.solve();
     let report = capture(&solver);

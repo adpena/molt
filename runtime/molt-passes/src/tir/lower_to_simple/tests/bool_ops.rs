@@ -61,7 +61,7 @@ fn bool_method_return_preserves_const_bool_value() {
             execution_context: Default::default(),
         };
 
-        let tir = lower_to_tir(&func);
+        let tir = lower_to_tir(&Default::default(), &func);
         // SSA lift must store ConstBool's value as AttrValue::Bool, not Int.
         let mut found_const_bool = false;
         for block in tir.blocks() {
@@ -88,7 +88,7 @@ fn bool_method_return_preserves_const_bool_value() {
         );
 
         // Roundtrip: TIR → SimpleIR.
-        let roundtripped = super::lower_to_simple_ir(&tir);
+        let roundtripped = super::lower_to_simple_ir(&Default::default(), &tir);
 
         // The roundtripped const_bool must carry value=0 for False, value=1
         // for True.  If the ssa lift stored AttrValue::Int(0) instead of
@@ -145,9 +145,9 @@ fn not_true_roundtrip_preserves_operand() {
         execution_context: Default::default(),
     };
 
-    let tir = lower_to_tir(&func);
+    let tir = lower_to_tir(&Default::default(), &func);
     // Roundtrip: TIR → SimpleIR
-    let roundtripped = super::lower_to_simple_ir(&tir);
+    let roundtripped = super::lower_to_simple_ir(&Default::default(), &tir);
 
     // Find the "not" op
     let not_op = roundtripped

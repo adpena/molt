@@ -111,7 +111,7 @@ mod tests {
             };
             func.next_value = 1;
             if sccp {
-                super::super::sccp::run(&mut func);
+                super::super::sccp::run(&Default::default(), &mut func);
                 assert!(!func.contains_block(BlockId(7)));
                 assert!(!func.label_id_map.contains_key(&7));
             } else {

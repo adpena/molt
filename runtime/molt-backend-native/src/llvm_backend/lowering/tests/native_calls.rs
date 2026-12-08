@@ -46,7 +46,10 @@ fn lower_native_call(abi: &str, symbol: &str, params: usize) -> String {
     let tti = crate::tir::target_info::TargetInfo::llvm_release_fast();
     crate::tir::type_refine::refine_types(&mut func);
     assert!(crate::tir::pass_manager::run_late_lowering(
-        &mut func, &tti, None
+        &Default::default(),
+        &mut func,
+        &tti,
+        None
     ));
     backend.function_repr_facts.insert(
         func.name.clone(),

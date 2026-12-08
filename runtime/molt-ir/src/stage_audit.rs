@@ -5,7 +5,7 @@
 //! module pipeline and drop insertion; `module` audits the last two; `drop`
 //! audits drop insertion alone.
 
-use std::sync::Once;
+use crate::backend_environment::{BackendEnv, BackendEnvironment};
 
 /// The audited compiler stages, innermost first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -29,32 +29,17 @@ impl AuditStage {
     }
 }
 
-static UNKNOWN_STAGE_WARNING: Once = Once::new();
-
-/// Whether `MOLT_STAGE_AUDIT` selects `stage` in this process.
-///
-/// Unset or empty audits nothing. An unknown value audits nothing and warns
-/// once, so a misspelled stage is not mistaken for a quiet run.
-pub fn stage_audit_enabled(stage: AuditStage) -> bool {
-    let Ok(raw) =
-        crate::backend_environment::var(crate::backend_environment::BackendEnv::MOLT_STAGE_AUDIT)
-    else {
-        return false;
-    };
-    if raw.trim().is_empty() {
-        return false;
+/// Admit the diagnostic selection once for this compiler environment.
+pub(crate) fn select(environment: &BackendEnvironment) -> Option<AuditStage> {
+    let raw = environment.get(BackendEnv::MOLT_STAGE_AUDIT)?.trim();
+    if raw.is_empty() {
+        return None;
     }
-    match AuditStage::parse(&raw) {
-        Some(selected) => stage <= selected,
-        None => {
-            UNKNOWN_STAGE_WARNING.call_once(|| {
-                eprintln!(
-                    "molt: MOLT_STAGE_AUDIT={raw:?} names no stage; use drop, module or wasm"
-                );
-            });
-            false
-        }
+    let selection = AuditStage::parse(raw);
+    if selection.is_none() {
+        eprintln!("molt: MOLT_STAGE_AUDIT={raw:?} names no stage; use drop, module or wasm");
     }
+    selection
 }
 
 #[cfg(test)]

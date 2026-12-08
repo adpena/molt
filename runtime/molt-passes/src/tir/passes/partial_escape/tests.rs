@@ -161,8 +161,14 @@ fn point_loop(extra: Vec<TirOp>) -> TirFunction {
 
 /// Owned placement, then this pass, as the drop phase runs them.
 fn place_and_virtualize(func: &mut TirFunction) -> PassStats {
-    frame_home_placement::run(func, &mut AnalysisManager::new(), true, Bindings::Owned);
-    run(func)
+    frame_home_placement::run(
+        &Default::default(),
+        func,
+        &mut AnalysisManager::new(),
+        true,
+        Bindings::Owned,
+    );
+    run(&Default::default(), func)
 }
 
 fn allocations(func: &TirFunction, bid: BlockId) -> usize {
@@ -385,7 +391,7 @@ fn a_write_after_a_publication_reuses_the_published_object() {
     func.block_mut(BlockId(1))
         .ops
         .push(home_store(ValueId(10), 1));
-    let stats = run(&mut func);
+    let stats = run(&Default::default(), &mut func);
     assert!(stats.ops_removed > 0, "{stats:?}");
     let allocations = all_allocations(&func);
     assert_eq!(allocations.len(), 1, "one object per path");
@@ -403,7 +409,7 @@ fn a_reused_object_written_to_two_slots_stays_on_the_heap() {
         vec![],
         vec![],
     ]);
-    let stats = run(&mut func);
+    let stats = run(&Default::default(), &mut func);
     assert_eq!(stats.ops_removed, 0, "{stats:?}");
     assert_eq!(all_allocations(&func), vec![(BlockId(0), ValueId(10))]);
 }
@@ -417,7 +423,7 @@ fn a_write_after_its_slot_held_another_value_writes_the_object_again() {
         vec![],
         vec![home_store(ValueId(10), 1)],
     ]);
-    let stats = run(&mut func);
+    let stats = run(&Default::default(), &mut func);
     assert!(stats.ops_removed > 0, "{stats:?}");
     // bb1 builds the object; bb3 builds it only on bb2's path and writes
     // bb1's object again, since its slot was rewritten.
@@ -486,7 +492,7 @@ fn a_write_after_a_mixed_merge_materializes_only_when_still_virtual() {
         vec![],
         vec![home_store(ValueId(10), 1)],
     ]);
-    let stats = run(&mut func);
+    let stats = run(&Default::default(), &mut func);
     assert!(stats.ops_removed > 0, "{stats:?}");
     let merge = &func.block(BlockId(3));
     let [carried] = merge.args.as_slice() else {
@@ -548,7 +554,7 @@ fn an_escape_after_a_mixed_merge_reads_the_merged_object() {
     call.attrs
         .insert("s_value".into(), AttrValue::Str("work".into()));
     let mut func = diamond([vec![home_store(ValueId(10), 1)], vec![], vec![call]]);
-    let stats = run(&mut func);
+    let stats = run(&Default::default(), &mut func);
     assert!(stats.ops_removed > 0, "{stats:?}");
     let [carried] = func.block(BlockId(3)).args.as_slice() else {
         panic!("bb3 carries the object");
@@ -651,7 +657,7 @@ fn tuple_loop_then(exit: Vec<TirOp>) -> TirFunction {
 #[test]
 fn an_object_returned_after_its_loop_is_built_once_after_it() {
     let mut func = tuple_loop_then(vec![]);
-    let stats = run(&mut func);
+    let stats = run(&Default::default(), &mut func);
     assert!(stats.ops_removed > 0, "{stats:?}");
     let is_tuple = |op: &TirOp| op.opcode == OpCode::Copy && op.origin == Some(OpKind::TupleNew);
     assert!(
@@ -718,7 +724,7 @@ fn a_field_access_after_a_publication_keeps_the_object_on_the_heap() {
 fn func_with_load_after_write(load: TirOp) {
     let mut func = diamond([vec![home_store(ValueId(10), 1)], vec![], vec![load]]);
     func.value_types.insert(ValueId(12), TirType::I64);
-    let stats = run(&mut func);
+    let stats = run(&Default::default(), &mut func);
     assert_eq!(stats.ops_removed, 0, "{stats:?}");
     assert_eq!(all_allocations(&func), vec![(BlockId(0), ValueId(10))]);
 }
@@ -844,7 +850,7 @@ fn a_single_predecessor_alias_reuses_the_materialized_object() {
     ));
     crate::tir::verify::verify_function(&func).unwrap();
 
-    let stats = run(&mut func);
+    let stats = run(&Default::default(), &mut func);
     assert!(stats.ops_removed > 0, "{stats:?}");
     crate::tir::verify::verify_function(&func).unwrap();
     let [built]: [_; 1] = func
@@ -877,7 +883,7 @@ fn a_guarded_escape_and_a_later_use_in_its_block_read_one_object() {
         .insert("s_value".into(), AttrValue::Str("keep".into()));
     let mut func = tuple_loop_then(vec![call]);
     func.value_types.insert(ValueId(30), TirType::DynBox);
-    let stats = run(&mut func);
+    let stats = run(&Default::default(), &mut func);
     assert!(stats.ops_removed > 0, "{stats:?}");
     let Terminator::CondBranch { else_block, .. } = &func.block(BlockId(4)).terminator else {
         panic!("the exit tests presence at the call");
@@ -937,7 +943,7 @@ fn a_lifetime_boundary_is_no_escape() {
     entry.terminator = Terminator::Return {
         values: vec![ValueId(5)],
     };
-    let stats = run(&mut func);
+    let stats = run(&Default::default(), &mut func);
     assert!(stats.ops_removed >= 2, "{stats:?}");
     let ops = &func.block(BlockId(0)).ops;
     assert!(

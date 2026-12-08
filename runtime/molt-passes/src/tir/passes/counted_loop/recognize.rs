@@ -1,4 +1,4 @@
-use molt_ir::backend_environment::{self as backend_env, BackendEnv};
+use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
 use molt_ir::deterministic_hash::HashSet;
 
 use crate::tir::analysis::{Analysis, LoopForest, LoopForestResult};
@@ -21,13 +21,23 @@ use super::paths::{loop_body_path, loop_guard_path};
 ///
 /// `header` must be a LoopForest header. The caller is responsible for
 /// iterating headers in a deterministic order.
-pub fn recognize_counted_loop(func: &TirFunction, header: BlockId) -> Option<CountedLoop> {
+pub fn recognize_counted_loop(
+    environment: Option<&BackendEnvironment>,
+    func: &TirFunction,
+    header: BlockId,
+) -> Option<CountedLoop> {
     let loop_forest = <LoopForest as Analysis>::compute(func);
-    recognize_counted_loop_with_loop_forest(&ScalarFacts::new(func), header, &loop_forest)
+    recognize_counted_loop_with_loop_forest(
+        environment,
+        &ScalarFacts::new(func),
+        header,
+        &loop_forest,
+    )
 }
 
 /// Recognize a counted loop using the caller-provided canonical LoopForest.
 pub(crate) fn recognize_counted_loop_with_loop_forest(
+    environment: Option<&BackendEnvironment>,
     facts: &ScalarFacts<'_>,
     header: BlockId,
     loop_forest: &LoopForestResult,
@@ -35,8 +45,8 @@ pub(crate) fn recognize_counted_loop_with_loop_forest(
     let func = facts.body();
     macro_rules! trace {
         ($($a:tt)*) => {
-            if backend_env::var(BackendEnv::MOLT_DEBUG_COUNTED_LOOP).is_ok() {
-                let _ = crate::debug_artifacts::append_debug_artifact(
+            if let Some(environment) = environment.filter(|env| env.get(BackendEnv::MOLT_DEBUG_COUNTED_LOOP).is_some()) {
+                let _ = environment.debug_artifacts().append(
                     "counted_loop_trace.txt",
                     format!("[counted_loop {:?} fn={}] {}\n", header, func.name, format!($($a)*)),
                 );

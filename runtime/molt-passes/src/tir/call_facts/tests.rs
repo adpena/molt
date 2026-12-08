@@ -83,7 +83,7 @@ fn module_table_for(m: &TirModule, caller: &str) -> CallFactsTable {
         .iter()
         .find(|func| func.name == caller)
         .expect("caller present");
-    CallFactsTable::build_for_function(func, m, &cg, &summaries, &tti)
+    CallFactsTable::build_for_function(&Default::default(), func, m, &cg, &summaries, &tti)
 }
 
 // -- target classification (the #71 typed fact) ---------------------------
@@ -241,14 +241,28 @@ fn inlinable_leaf_is_eligible_and_matches_is_inlineable() {
     let cg = crate::tir::call_graph::named::NamedCallGraph::build(&m);
     let summaries = ModuleSummaries::compute(&m, &cg);
     let tti = TargetInfo::native_release_fast();
-    let table = CallFactsTable::build_for_function(&m.functions[0], &m, &cg, &summaries, &tti);
+    let table = CallFactsTable::build_for_function(
+        &Default::default(),
+        &m.functions[0],
+        &m,
+        &cg,
+        &summaries,
+        &tti,
+    );
     let facts = table.get(res).unwrap();
     assert_eq!(facts.inlinable, InlineEligibility::Eligible);
     // EQUIVALENCE: the side-table eligibility bool == is_inlineable's bool.
     let b_body = m.functions.iter().find(|f| f.name == "b").unwrap();
     assert_eq!(
         facts.inlinable.is_eligible(),
-        is_inlineable(molt_ir::FunctionId(1), b_body, &cg, &summaries, &tti)
+        is_inlineable(
+            &Default::default(),
+            molt_ir::FunctionId(1),
+            b_body,
+            &cg,
+            &summaries,
+            &tti
+        )
     );
 }
 
@@ -446,7 +460,8 @@ fn local_floor_never_out_claims_module_table() {
     let summaries = ModuleSummaries::compute(&m, &cg);
     let tti = TargetInfo::native_release_fast();
     let a_body = m.functions.iter().find(|f| f.name == "a").unwrap();
-    let module_table = CallFactsTable::build_for_function(a_body, &m, &cg, &summaries, &tti);
+    let module_table =
+        CallFactsTable::build_for_function(&Default::default(), a_body, &m, &cg, &summaries, &tti);
     let local = CallFactsTable::build_local(a_body);
     for (res, mfacts) in module_table.iter() {
         let lfacts = local.get(res).expect("same call sites keyed");

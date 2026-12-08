@@ -1176,7 +1176,7 @@ mod tests {
         use molt_passes::tir::lower_from_simple::{
             STATEFUL_FRAME_SIZE_ATTR, STATEFUL_SPILL_BASE_ATTR, lower_to_tir,
         };
-        let lifted = lower_to_tir(executable);
+        let lifted = lower_to_tir(&Default::default(), executable);
         assert!(matches!(
             lifted.attrs.get(STATEFUL_SPILL_BASE_ATTR),
             Some(AttrValue::Int(32))
@@ -1342,7 +1342,7 @@ mod tests {
                     "normal and exceptional cleanup each own one copy"
                 );
             }
-            let lifted = lower_to_tir(executable);
+            let lifted = lower_to_tir(&Default::default(), executable);
             assert!(
                 matches!(lifted.attrs.get(STATEFUL_SPILL_BASE_ATTR), Some(AttrValue::Int(base)) if *base == frame_base)
             );

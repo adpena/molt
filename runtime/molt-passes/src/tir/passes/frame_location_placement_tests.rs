@@ -21,7 +21,7 @@ fn lift(context: &str, ops: serde_json::Value) -> TirFunction {
         "params": ["p"], "param_types": ["Any"], "ops": all,
     }))
     .unwrap();
-    crate::tir::lower_from_simple::lower_to_tir(&ir)
+    crate::tir::lower_from_simple::lower_to_tir(&Default::default(), &ir)
 }
 
 fn publications(func: &TirFunction) -> Vec<i64> {

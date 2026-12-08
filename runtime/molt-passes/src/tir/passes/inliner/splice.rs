@@ -6,6 +6,7 @@ use crate::tir::passes::ownership_lattice_min::owned_alias;
 use crate::tir::type_refine::checked_result_observer;
 use crate::tir::types::TirType;
 use crate::tir::values::{TirValue, ValueId};
+use molt_ir::backend_environment::BackendEnvironment;
 
 use super::activation::{Activations, Binding};
 use super::call_sites::call_site_has_arg_incref;
@@ -50,6 +51,7 @@ use crate::tir::call_graph::StaticCallSite;
 ///    Every exit keeps the frame clear that precedes its `Return`.
 /// 8. The original `Call` op is gone (it lived between `B_pre` and `B_cont`).
 pub(super) fn splice_call_site(
+    environment: &BackendEnvironment,
     caller: &mut TirFunction,
     callee: &TirFunction,
     site: &StaticCallSite,
@@ -104,12 +106,13 @@ pub(super) fn splice_call_site(
     let needs_callable_owner = captured_callable.is_some_and(|value| {
         !activations.caller_keeps_alive(site, value) && !activations.immutable_cell_holds(value)
     });
-    let callee = activations.prepare(site.callee, callee, &bindings)?;
+    let callee = activations.prepare(environment, site.callee, callee, &bindings)?;
     // A frame-entering callee stays observable: frame states at its observer
     // points, its entry charged and its exits retired (spliced_frames.md).
     let observable =
         (callee.execution_context == molt_ir::ExecutionContextPolicy::Local).then(|| {
             ObservableSite::prepare(
+                environment,
                 caller,
                 callee,
                 caller

@@ -377,8 +377,14 @@ fn program(extra_import: Option<&str>, filler: usize) -> Vec<u8> {
         profile: None,
     };
     let slots = Default::default();
-    molt_backend_native::prepare_native_application_ir(&mut ir, Some(&registry), &slots, false)
-        .expect("admit the fixture application");
+    molt_backend_native::prepare_native_application_ir(
+        &Default::default(),
+        &mut ir,
+        Some(&registry),
+        &slots,
+        false,
+    )
+    .expect("admit the fixture application");
     let mut compiler = SimpleBackend::new_with_target(None);
     compiler.module_registry = Some(registry);
     compiler.code_slots = Some(slots);

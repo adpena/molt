@@ -1,4 +1,5 @@
 use super::*;
+use crate::backend_environment as backend_env;
 
 // Independent SHA256 vectors for the literal bytes, not this loader's hash.
 const SYMBOLS: &[u8] = b"molt_len\nmolt_ord\n";
@@ -132,7 +133,9 @@ impl AdmittedFile {
             "MOLT_RUNTIME_CALLABLE_SYMBOLS_SHA256": DIGEST,
         });
         Arc::new(
-            backend_env::BackendEnvironment::from_request(payload.as_object().unwrap()).unwrap(),
+            backend_env::BackendEnvironment::capture()
+                .from_request(payload.as_object().unwrap())
+                .unwrap(),
         )
     }
 }
@@ -146,13 +149,12 @@ impl Drop for AdmittedFile {
 fn request_workers_share_admission_and_next_request_readmits_bytes() {
     let file = AdmittedFile::new();
     let environment = file.environment();
-    let scope = backend_env::enter(Arc::clone(&environment));
-    let first = RuntimeCallableSymbols::capture();
+    let first = RuntimeCallableSymbols::capture(&environment);
     let expected = [RuntimeFn::Len, RuntimeFn::Ord].into_iter().collect();
     assert_eq!(first.admitted(), Some(&expected));
     assert!(matches!(first.required_entries(), Cow::Borrowed(_)));
-    let carried = backend_env::carry();
-    let worker = std::thread::spawn(move || carried.enter(RuntimeCallableSymbols::capture))
+    let worker_environment = Arc::clone(&environment);
+    let worker = std::thread::spawn(move || RuntimeCallableSymbols::capture(&worker_environment))
         .join()
         .unwrap();
     assert!(Arc::ptr_eq(&first, &worker));
@@ -160,13 +162,12 @@ fn request_workers_share_admission_and_next_request_readmits_bytes() {
     // sharing the immutable buffer from repeated reads or a path-keyed cache.
     std::fs::remove_file(&file.0).unwrap();
     for _ in 0..64 {
-        let again = RuntimeCallableSymbols::capture();
+        let again = RuntimeCallableSymbols::capture(&environment);
         assert!(Arc::ptr_eq(&first, &again));
         assert_eq!(again.admitted(), Some(&expected));
     }
-    drop(scope);
-    let _next = backend_env::enter(file.environment());
-    assert!(std::panic::catch_unwind(RuntimeCallableSymbols::capture).is_err());
+    let next = file.environment();
+    assert!(std::panic::catch_unwind(|| RuntimeCallableSymbols::capture(&next)).is_err());
 }
 
 #[test]
@@ -175,16 +176,17 @@ fn nested_request_restores_snapshot_without_global_retention() {
     let weak;
     {
         let environment = file.environment();
-        let _scope = backend_env::enter(Arc::clone(&environment));
-        let outer = RuntimeCallableSymbols::capture();
+        let outer = RuntimeCallableSymbols::capture(&environment);
         weak = Arc::downgrade(&outer);
         {
-            let _inner = backend_env::enter(file.environment());
-            let inner = RuntimeCallableSymbols::capture();
+            let inner = RuntimeCallableSymbols::capture(&file.environment());
             assert!(!Arc::ptr_eq(&inner, &outer));
             assert_eq!(inner.admitted(), outer.admitted());
         }
-        assert!(Arc::ptr_eq(&outer, &RuntimeCallableSymbols::capture()));
+        assert!(Arc::ptr_eq(
+            &outer,
+            &RuntimeCallableSymbols::capture(&environment)
+        ));
     }
     assert!(
         weak.upgrade().is_none(),
@@ -208,18 +210,14 @@ fn optional_absence_is_distinct_from_invalid_selected_input() {
 fn racing_workers_receive_the_same_request_snapshot() {
     let file = AdmittedFile::new();
     let environment = file.environment();
-    let _scope = backend_env::enter(environment);
-    let carried = backend_env::carry();
     let barrier = Arc::new(std::sync::Barrier::new(3));
     let workers: Vec<_> = (0..2)
         .map(|_| {
-            let carried = carried.clone();
+            let environment = Arc::clone(&environment);
             let barrier = Arc::clone(&barrier);
             std::thread::spawn(move || {
-                carried.enter(|| {
-                    barrier.wait();
-                    RuntimeCallableSymbols::capture()
-                })
+                barrier.wait();
+                RuntimeCallableSymbols::capture(&environment)
             })
         })
         .collect();

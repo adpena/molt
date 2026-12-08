@@ -18,7 +18,7 @@ use molt_codegen_abi::boxed_word::{
 };
 use molt_codegen_abi::proof_witness::generate_signed_range_holds;
 use molt_codegen_abi::{INT_MAX_INLINE, INT_MIN_INLINE, THREAD_RECORD_PYTHON_ENTRY_COUNT_OFFSET};
-use molt_ir::backend_environment::{self, BackendEnv};
+use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
 use molt_ir::runtime_fn_generated::RuntimeFn;
 use molt_ir::tir::op_kinds_generated::ProofKind;
 #[cfg(test)]
@@ -34,8 +34,8 @@ use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
 
 /// Whether this compilation is the checked build. Read once per function.
-pub(crate) fn witnesses_enabled() -> bool {
-    backend_environment::var(BackendEnv::MOLT_PROOF_WITNESSES).as_deref() == Ok("1")
+pub(crate) fn witnesses_enabled(environment: &BackendEnvironment) -> bool {
+    environment.enabled(BackendEnv::MOLT_PROOF_WITNESSES)
 }
 
 /// The witnesses `witness_after` emits. A test holds this equal to the

@@ -1246,6 +1246,7 @@ fn replaced_results_keep_exactly_the_owners_they_had() {
     );
 
     crate::tir::passes::drop_insertion::run(
+        &Default::default(),
         &mut f,
         &mut crate::tir::analysis::AnalysisManager::new(),
     );
@@ -1357,6 +1358,7 @@ fn immortal_literals_keep_the_mortal_release_at_a_mixed_join() {
     });
 
     crate::tir::passes::drop_insertion::run(
+        &Default::default(),
         &mut f,
         &mut crate::tir::analysis::AnalysisManager::new(),
     );
@@ -1626,7 +1628,11 @@ fn static_cell_views_are_retained_at_each_escape() {
     }
 
     fn run(f: &mut TirFunction) -> (Vec<ValueId>, Vec<ValueId>) {
-        drop_insertion::run(f, &mut crate::tir::analysis::AnalysisManager::new());
+        drop_insertion::run(
+            &Default::default(),
+            f,
+            &mut crate::tir::analysis::AnalysisManager::new(),
+        );
         let ops: Vec<&TirOp> = f.blocks().flat_map(|block| &block.ops).collect();
         let of = |opcode: OpCode| -> Vec<ValueId> {
             ops.iter()

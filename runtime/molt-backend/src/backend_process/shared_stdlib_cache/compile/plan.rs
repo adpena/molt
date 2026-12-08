@@ -3,6 +3,7 @@ use super::super::super::native_batch::{
     ExternalFunctionDeclarations, external_function_declarations, resolved_batch_op_budget_limit,
     resolved_batch_size_limit,
 };
+use molt_ir::backend_environment::BackendEnvironment;
 
 pub(super) struct StdlibBatchPlan {
     pub(super) external_function_declarations: ExternalFunctionDeclarations,
@@ -12,6 +13,7 @@ pub(super) struct StdlibBatchPlan {
 
 impl StdlibBatchPlan {
     pub(super) fn from_functions(
+        environment: &BackendEnvironment,
         stdlib_funcs: Vec<molt_backend::FunctionIR>,
         module_context: molt_backend::NativeBackendModuleContext,
     ) -> Self {
@@ -22,8 +24,8 @@ impl StdlibBatchPlan {
             .collect();
         let batches = crate::backend_process::native_batch::stable_native_batches(
             body_functions,
-            stdlib_batch_size(),
-            stdlib_batch_ops_budget(),
+            stdlib_batch_size(environment),
+            stdlib_batch_ops_budget(environment),
         );
         Self {
             external_function_declarations,
@@ -33,12 +35,12 @@ impl StdlibBatchPlan {
     }
 }
 
-pub(super) fn stdlib_batch_ops_budget() -> usize {
-    resolved_batch_op_budget_limit(DEFAULT_BACKEND_BATCH_OP_BUDGET)
+pub(super) fn stdlib_batch_ops_budget(environment: &BackendEnvironment) -> usize {
+    resolved_batch_op_budget_limit(environment, DEFAULT_BACKEND_BATCH_OP_BUDGET)
 }
 
-fn stdlib_batch_size() -> usize {
-    resolved_batch_size_limit(DEFAULT_STDLIB_BATCH_SIZE)
+fn stdlib_batch_size(environment: &BackendEnvironment) -> usize {
+    resolved_batch_size_limit(environment, DEFAULT_STDLIB_BATCH_SIZE)
 }
 
 pub(super) fn log_stdlib_batch(

@@ -189,7 +189,7 @@ fn e2e_range_loop_iv_in_bounds() {
     // a has length 10, for i in range(10): i in [0,9] < 10 → in bounds.
     let (func, body, a, iv) = range_loop_vr(10, 10);
     let scev = compute_scev(&func);
-    let vr = compute_value_range(&func, &scev);
+    let vr = compute_value_range(None, &func, &scev);
     // The IV range over the body is [0, 9].
     assert_eq!(vr.range_at(body, iv), IntRange::new(0, 9));
     assert!(vr.proves_index_in_bounds(body, a, iv));
@@ -270,7 +270,7 @@ fn scalar_binding_views_preserve_recurrences_ranges_and_carriers() {
             if let Terminator::Branch { args, .. } = &mut func.block_mut(body).terminator {
                 args[0] = next_view;
             }
-            let vr = compute_value_range(&func, &compute_scev(&func));
+            let vr = compute_value_range(None, &func, &compute_scev(&func));
             assert_eq!(
                 vr.range_of(iv),
                 IntRange::new(start.min(stop), start.max(stop)),
@@ -314,7 +314,7 @@ fn effectful_binding_views_do_not_forward_container_lengths() {
         op(OpCode::BuildList, vec![element], vec![list]),
         store,
     ];
-    let vr = compute_value_range(&func, &compute_scev(&func));
+    let vr = compute_value_range(None, &func, &compute_scev(&func));
     assert!(vr.container_length_is_constant(list, 1));
     assert!(
         !vr.container_length_is_constant(view, 1),
@@ -347,7 +347,7 @@ fn recurrence_sites_keep_failed_guard_body_and_escaping_copy_facts_distinct() {
             body_block
                 .ops
                 .insert(1, op(OpCode::Add, vec![alias, zero], vec![body_result]));
-            let vr = compute_value_range(&func, &compute_scev(&func));
+            let vr = compute_value_range(None, &func, &compute_scev(&func));
             assert_eq!(vr.range_of(iv), global);
             assert_eq!(vr.range_at(header, iv), global);
             assert_eq!(vr.range_at(body, iv), local);
@@ -391,7 +391,7 @@ fn recurrence_exception_exits_do_not_transfer_guard_facts_to_bypasses() {
             let mut poll = op(OpCode::CheckException, vec![], vec![]);
             poll.attrs.insert("value".into(), AttrValue::Int(791));
             func.block_mut(header).ops.insert(0, poll);
-            let vr = compute_value_range(&func, &compute_scev(&func));
+            let vr = compute_value_range(None, &func, &compute_scev(&func));
             if target_kind == 0 {
                 assert_eq!(vr.range_of(iv), IntRange::new(0, 10));
                 assert_eq!(vr.range_at(target, iv), IntRange::new(0, 10));
@@ -423,14 +423,14 @@ fn recurrence_exception_exits_do_not_transfer_guard_facts_to_bypasses() {
 fn zero_trip_and_overflowing_final_guards_do_not_invent_body_hulls() {
     for nsw in [false, true] {
         let (func, header, body, array, iv) = ranged_counter(0, 0, 1, nsw);
-        let vr = compute_value_range(&func, &compute_scev(&func));
+        let vr = compute_value_range(None, &func, &compute_scev(&func));
         assert_eq!(vr.range_of(iv), IntRange::point(0));
         assert_eq!(vr.range_at(header, iv), IntRange::point(0));
         assert_eq!(vr.range_at(body, iv), IntRange::point(0));
         assert!(!vr.proves_index_lt_len_symbolically(body, array, iv));
 
         let (func, header, body, _, iv) = ranged_counter(i64::MAX - 1, i64::MAX, 2, nsw);
-        let vr = compute_value_range(&func, &compute_scev(&func));
+        let vr = compute_value_range(None, &func, &compute_scev(&func));
         assert!(vr.range_of(iv).is_full());
         assert!(vr.range_at(header, iv).is_full());
         assert_eq!(vr.range_at(body, iv), IntRange::point(i64::MAX - 1));
@@ -443,7 +443,7 @@ fn e2e_range_loop_container_too_small_not_proven() {
     // a has length 3, for i in range(10): i can reach 9 > 2 → NOT in bounds.
     let (func, body, a, iv) = range_loop_vr(3, 10);
     let scev = compute_scev(&func);
-    let vr = compute_value_range(&func, &scev);
+    let vr = compute_value_range(None, &func, &scev);
     assert!(
         !vr.proves_index_in_bounds(body, a, iv),
         "container shorter than the IV's max must NOT be provable in-bounds"
@@ -464,7 +464,7 @@ fn e2e_counted_loop_const_bound_proven_without_nsw() {
         }
     }
     let scev = compute_scev(&func);
-    let vr = compute_value_range(&func, &scev);
+    let vr = compute_value_range(None, &func, &scev);
     // SCEV gives no AddRec, but the counted-loop recognizer still proves it.
     assert_eq!(
         vr.range_at(body, iv),
@@ -488,7 +488,7 @@ fn counted_loop_fallback_uses_loopforest_without_loop_roles() {
     }
 
     let scev = compute_scev(&func);
-    let vr = compute_value_range(&func, &scev);
+    let vr = compute_value_range(None, &func, &scev);
 
     assert!(
         !scev.is_induction_var(iv),
@@ -525,7 +525,7 @@ fn e2e_nonconst_bound_no_nsw_not_proven() {
         }
     }
     let scev = compute_scev(&func);
-    let vr = compute_value_range(&func, &scev);
+    let vr = compute_value_range(None, &func, &scev);
     assert!(
         vr.range_of(iv).is_full(),
         "IV with neither a const bound nor nsw must have NO proven range"
@@ -574,7 +574,7 @@ fn e2e_derived_values_get_proven_ranges() {
     // derived store values that today block SROA's hot-loop promotion.
     let (func, iv, i_plus_1, i_and_15, i_mod_4, i_shl_30) = range_loop_with_derived(10);
     let scev = compute_scev(&func);
-    let vr = compute_value_range(&func, &scev);
+    let vr = compute_value_range(None, &func, &scev);
     assert_eq!(
         vr.range_of(iv),
         IntRange::new(0, 10),
@@ -617,7 +617,7 @@ fn e2e_shl_past_inline_window_not_proven_inline() {
         }
     }
     let scev = compute_scev(&func);
-    let vr = compute_value_range(&func, &scev);
+    let vr = compute_value_range(None, &func, &scev);
     // The Shl result is the value whose def op is Shl.
     let mut shl_res = None;
     for block in func.blocks() {
@@ -656,7 +656,7 @@ fn e2e_floordiv_const_proven_inline() {
     // perf unlock for the numeric-loop class.
     let (func, iv, q) = range_loop_with_floordiv(1000, 3);
     let scev = compute_scev(&func);
-    let vr = compute_value_range(&func, &scev);
+    let vr = compute_value_range(None, &func, &scev);
     assert_eq!(
         vr.range_of(iv),
         IntRange::new(0, 1000),
@@ -688,7 +688,7 @@ fn e2e_floordiv_negative_dividend_floor_exact() {
     new_ops.append(&mut block.ops);
     block.ops = new_ops;
     let scev = compute_scev(&func);
-    let vr = compute_value_range(&func, &scev);
+    let vr = compute_value_range(None, &func, &scev);
     assert_eq!(vr.range_of(neg), IntRange::new(-9, 0), "-i over i ∈ [0, 9]");
     assert_eq!(
         vr.range_of(q),
@@ -720,7 +720,7 @@ fn floordiv_by_a_constant_keeps_a_full_range_dividend_raw() {
         ];
         new_ops.append(&mut block.ops);
         block.ops = new_ops;
-        let vr = compute_value_range(&func, &compute_scev(&func));
+        let vr = compute_value_range(None, &func, &compute_scev(&func));
         let repr = crate::representation_facts::repr_by_value_for(&func, Some(&vr));
         assert_eq!(
             repr[&x],
@@ -752,7 +752,7 @@ fn e2e_floordiv_divisor_spanning_zero_not_proven() {
     new_ops.append(&mut block.ops);
     block.ops = new_ops;
     let scev = compute_scev(&func);
-    let vr = compute_value_range(&func, &scev);
+    let vr = compute_value_range(None, &func, &scev);
     assert!(
         vr.range_of(q).is_full(),
         "opaque (zero-spanning) divisor ⇒ no proof"
@@ -804,7 +804,7 @@ fn shl_count_outside_0_63_is_not_raw_i64_safe() {
         [zero, big_count, bad_res, five, small_count, good_res],
     );
     let scev = compute_scev(&func);
-    let vr = compute_value_range(&func, &scev);
+    let vr = compute_value_range(None, &func, &scev);
     // Both results are range-proven inside the inline window...
     assert_eq!(vr.range_of(bad_res), IntRange::point(0), "0<<70 == 0");
     assert!(vr.fits_inline_int47(bad_res));
@@ -951,7 +951,7 @@ fn e2e_unbounded_accumulator_stays_unranged() {
     func.loop_roles.insert(exit, LoopRole::LoopEnd);
 
     let scev = compute_scev(&func);
-    let vr = compute_value_range(&func, &scev);
+    let vr = compute_value_range(None, &func, &scev);
     // The IV is a proper AddRec and IS ranged.
     assert!(vr.fits_inline_int47(iv) || vr.range_of(iv).hi <= 999_999);
     // The accumulator phi and its update MUST stay un-proven (FULL).
@@ -1095,7 +1095,7 @@ fn masked_back_edge_phi_narrows_and_is_raw_safe() {
     let mask = (1i64 << 32) - 1;
     let (func, s_phi, s_next, shl_res) = masked_shift_loop(1, 1, Some(mask), 64);
     let scev = compute_scev(&func);
-    let vr = compute_value_range(&func, &scev);
+    let vr = compute_value_range(None, &func, &scev);
 
     // The back-edge masked value is bounded by the mask (phi-independent).
     assert_eq!(
@@ -1141,7 +1141,7 @@ fn non_masked_back_edge_phi_does_not_narrow() {
     use crate::representation_facts::raw_i64_safe_values_for;
     let (func, s_phi, s_next, shl_res) = masked_shift_loop(1, 1, None, 70);
     let scev = compute_scev(&func);
-    let vr = compute_value_range(&func, &scev);
+    let vr = compute_value_range(None, &func, &scev);
 
     assert!(
         vr.range_of(s_next).is_full(),
@@ -1179,7 +1179,7 @@ fn masked_back_edge_narrows_with_wider_shift() {
     let mask = (1i64 << 28) - 1;
     let (func, s_phi, s_next, shl_res) = masked_shift_loop(3, 4, Some(mask), 20);
     let scev = compute_scev(&func);
-    let vr = compute_value_range(&func, &scev);
+    let vr = compute_value_range(None, &func, &scev);
     assert_eq!(vr.range_of(s_next), IntRange::new(0, mask));
     assert_eq!(vr.range_of(s_phi), IntRange::new(0, mask));
     assert_eq!(vr.range_of(shl_res), IntRange::new(0, mask << 4));
@@ -1194,7 +1194,7 @@ fn masked_back_edge_does_not_narrow_when_mask_overflows_window() {
     let mask = (1i64 << 48) - 1;
     let (func, s_phi, _s_next, shl_res) = masked_shift_loop(1, 1, Some(mask), 100);
     let scev = compute_scev(&func);
-    let vr = compute_value_range(&func, &scev);
+    let vr = compute_value_range(None, &func, &scev);
     assert_eq!(
         vr.range_of(s_phi),
         IntRange::new(0, mask),
@@ -1345,7 +1345,7 @@ fn masked_back_edge_narrows_with_derived_mask_and_vestigial_loopend() {
     mark_bool_values(&mut func, [cond]);
 
     let scev = compute_scev(&func);
-    let vr = compute_value_range(&func, &scev);
+    let vr = compute_value_range(None, &func, &scev);
 
     let mask_val = (1i64 << 32) - 1;
     // The derived mask folded to a constant.
@@ -1442,7 +1442,7 @@ fn counted_loop_with_break(both_sides_stay: bool) -> (TirFunction, BlockId, Bloc
 fn a_conditional_exit_in_the_body_keeps_the_counted_recurrence() {
     let (func, body, latch, iv) = counted_loop_with_break(false);
     let scev = compute_scev(&func);
-    let vr = compute_value_range(&func, &scev);
+    let vr = compute_value_range(None, &func, &scev);
     assert!(
         !scev.is_induction_var(iv),
         "without nsw, the counted-loop recognizer must be the source"
@@ -1457,7 +1457,7 @@ fn a_conditional_exit_in_the_body_keeps_the_counted_recurrence() {
 fn a_branch_with_both_sides_in_the_loop_keeps_the_recurrence() {
     let (func, body, latch, iv) = counted_loop_with_break(true);
     let scev = compute_scev(&func);
-    let vr = compute_value_range(&func, &scev);
+    let vr = compute_value_range(None, &func, &scev);
     // An `if` inside the body does not stop the step, whose block dominates
     // the latch: the IV runs 0..10 and every body block sees 0..=9.
     assert_eq!(vr.range_of(iv), IntRange::new(0, 10));
@@ -1577,7 +1577,7 @@ fn masked_accumulator(unboxed_bound: bool) -> Accumulator {
 fn an_inline_bound_bounds_the_counter_and_a_masked_accumulator() {
     use crate::tir::numeric_facts::INLINE_INT47_HI;
     let acc = masked_accumulator(true);
-    let vr = compute_value_range(&acc.func, &compute_scev(&acc.func));
+    let vr = compute_value_range(None, &acc.func, &compute_scev(&acc.func));
     // At most 2**46 - 1 back edges: `i` takes 0 ..= 2**46 - 1 at the header
     // and at most 2**46 - 2 in the body, so `i + 1` is an inline int.
     assert_eq!(vr.range_of(acc.iv), IntRange::new(0, INLINE_INT47_HI));
@@ -1604,7 +1604,7 @@ fn an_unknown_bound_bounds_no_recurrence() {
     // Without a largest bound the trip count is unknown: a rising counter
     // and its accumulator may leave i64, so neither gets a range.
     let acc = masked_accumulator(false);
-    let vr = compute_value_range(&acc.func, &compute_scev(&acc.func));
+    let vr = compute_value_range(None, &acc.func, &compute_scev(&acc.func));
     assert!(vr.range_of(acc.iv).is_full());
     assert!(vr.range_of(acc.total).is_full());
     assert!(!vr.fits_inline_int47(acc.next_i));
@@ -1618,7 +1618,7 @@ fn a_step_that_reads_its_own_phi_proves_no_bound() {
     let body = acc.body;
     let block = acc.func.block_mut(body);
     block.ops[1].operands = vec![acc.total, acc.total];
-    let vr = compute_value_range(&acc.func, &compute_scev(&acc.func));
+    let vr = compute_value_range(None, &acc.func, &compute_scev(&acc.func));
     assert!(vr.range_of(acc.total).is_full());
     assert!(!vr.fits_inline_int47(acc.next_t));
 }
@@ -1658,7 +1658,7 @@ fn scaled_accumulator(trips: i64) -> (Accumulator, ValueId) {
 #[test]
 fn scaled_recurrence_bounds_every_digit_and_licenses_raw_arithmetic() {
     let (acc, product) = scaled_accumulator(12);
-    let ranges = compute_value_range(&acc.func, &compute_scev(&acc.func));
+    let ranges = compute_value_range(None, &acc.func, &compute_scev(&acc.func));
     let prefixes = 111_111_111_111_i64;
     assert_eq!(
         ranges.range_of(acc.total),
@@ -1678,7 +1678,7 @@ fn scaled_recurrence_bounds_every_digit_and_licenses_raw_arithmetic() {
 fn scaled_recurrence_refuses_wide_and_unbounded_products() {
     for trips in [13, 100, i64::MAX] {
         let (acc, product) = scaled_accumulator(trips);
-        let ranges = compute_value_range(&acc.func, &compute_scev(&acc.func));
+        let ranges = compute_value_range(None, &acc.func, &compute_scev(&acc.func));
         let raw = crate::representation_facts::raw_i64_safe_values_for(&acc.func, &ranges);
         assert!(!raw.contains(&acc.total));
         assert!(!raw.contains(&product));

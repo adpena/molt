@@ -4,7 +4,7 @@
 use molt_ir::deterministic_hash::HashSet;
 use std::collections::BTreeSet;
 
-use molt_ir::backend_environment::{self as backend_env, BackendEnv};
+use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
 use serde::Serialize;
 
 use super::{ConstVal, Lattice, Solver, Use, ValueFacts, decided_edge};
@@ -252,9 +252,9 @@ fn capture<'a>(solver: &Solver<'a>) -> CallCensus<'a> {
     }
 }
 
-pub(super) fn emit(solver: &Solver<'_>) {
-    if !crate::tir::pass_delta::emit_enabled()
-        && backend_env::var(BackendEnv::TIR_OPT_STATS).as_deref() != Ok("1")
+pub(super) fn emit(environment: &BackendEnvironment, solver: &Solver<'_>) {
+    if !crate::tir::pass_delta::emit_enabled(environment)
+        && !environment.enabled(BackendEnv::TIR_OPT_STATS)
     {
         return;
     }
@@ -262,7 +262,9 @@ pub(super) fn emit(solver: &Solver<'_>) {
         .map_err(std::io::Error::other)
         .and_then(|mut line| {
             line.push(b'\n');
-            crate::debug_artifacts::append_debug_artifact("tir/call_census.jsonl", line)
+            environment
+                .debug_artifacts()
+                .append("tir/call_census.jsonl", line)
         });
     if let Err(error) = result {
         eprintln!("[TIR] call census failed: {error}");

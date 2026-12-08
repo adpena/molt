@@ -1,4 +1,4 @@
-use molt_ir::backend_environment::{self as backend_env, BackendEnv};
+use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
 use molt_ir::deterministic_hash::{HashMap, HashSet};
 use std::collections::BTreeMap;
 
@@ -32,8 +32,12 @@ use super::{DROP_INSERTED_ATTR, EXCEPTION_REGION_DROPS_INSERTED_ATTR};
 use crate::tir::passes::PassStats;
 
 /// Run drop insertion. See module docs for the algorithm.
-pub fn run(func: &mut TirFunction, am: &mut AnalysisManager) -> PassStats {
-    run_planned(func, am, None)
+pub fn run(
+    environment: &BackendEnvironment,
+    func: &mut TirFunction,
+    am: &mut AnalysisManager,
+) -> PassStats {
+    run_planned(environment, func, am, None)
 }
 
 /// The frame clear DropInsertion plans before one `Return` (design 20 §1.6).
@@ -60,14 +64,23 @@ impl FrameClear {
 /// The frame clear of each reachable `Return` block of `func`, exactly as
 /// `run` places it. An inlined activation reproduces it at its exits. Plans a
 /// copy; `func` is unchanged.
-pub(crate) fn frame_clear(func: &TirFunction) -> BTreeMap<BlockId, FrameClear> {
+pub(crate) fn frame_clear(
+    environment: &BackendEnvironment,
+    func: &TirFunction,
+) -> BTreeMap<BlockId, FrameClear> {
     let mut probe = func.clone();
     let mut clears = BTreeMap::new();
-    run_planned(&mut probe, &mut AnalysisManager::new(), Some(&mut clears));
+    run_planned(
+        environment,
+        &mut probe,
+        &mut AnalysisManager::new(),
+        Some(&mut clears),
+    );
     clears
 }
 
 fn run_planned(
+    environment: &BackendEnvironment,
     func: &mut TirFunction,
     am: &mut AnalysisManager,
     frame_clears: Option<&mut BTreeMap<BlockId, FrameClear>>,
@@ -89,7 +102,8 @@ fn run_planned(
     // Skip a function whose full RC is already TIR-managed; for functions that
     // only carry the exception-region pre-bail marker, skip just that pre-bail
     // slice below and still attempt the full drop pass when the CFG permits it.
-    let debug_this = backend_env::var(BackendEnv::MOLT_DEBUG_DROP)
+    let debug_this = environment
+        .var(BackendEnv::MOLT_DEBUG_DROP)
         .map(|p| p == "ALL" || func.name.contains(&p))
         .unwrap_or(false);
     if attr_is_true(func, DROP_INSERTED_ATTR) {
@@ -97,6 +111,7 @@ fn run_planned(
     }
     let audit_start = std::time::Instant::now();
     emit_drop_inner_stage_audit(
+        environment,
         func,
         "start",
         None,
@@ -138,7 +153,7 @@ fn run_planned(
     let exception_region_inserted = if exception_region_drops_already_inserted {
         ExceptionRegionDropInsertion::default()
     } else {
-        insert_exception_region_match_drops(func, am)
+        insert_exception_region_match_drops(environment, func, am)
     };
     let pre_bail_drops = exception_creation_drops + exception_region_inserted.dec_refs_added;
     if pre_bail_drops > 0 {
@@ -154,6 +169,7 @@ fn run_planned(
         }
     }
     emit_drop_inner_stage_audit(
+        environment,
         func,
         "after-pre-bail-slice",
         None,
@@ -175,6 +191,7 @@ fn run_planned(
     let canon = |v: ValueId| -> ValueId { drop_eligibility.root(v) };
 
     emit_drop_inner_stage_audit(
+        environment,
         func,
         "after-value-classification",
         None,
@@ -195,6 +212,7 @@ fn run_planned(
     // accumulator). This is the SAME union-find the liveness analysis used, so the
     // live sets (in root space) line up with these canonicalized placements.
     emit_drop_inner_stage_audit(
+        environment,
         func,
         "after-alias",
         None,
@@ -280,6 +298,7 @@ fn run_planned(
     // so the established domain can be reused without repeating its analysis.
     let live = compute_liveness_in_domain(func, &aliases, &raw_scalars);
     emit_drop_inner_stage_audit(
+        environment,
         func,
         "after-liveness",
         None,
@@ -297,6 +316,7 @@ fn run_planned(
     let explicit_release_roots = python_lifetime_facts.explicit_release_roots();
     let boundary_release_roots = python_lifetime_facts.boundary_release_roots(&drop_eligibility);
     emit_drop_inner_stage_audit(
+        environment,
         func,
         "after-boundary-root-planning",
         None,
@@ -399,6 +419,7 @@ fn run_planned(
     );
     let (moves, canonical_arcs) = points.transport_counts();
     emit_drop_inner_stage_audit(
+        environment,
         func,
         "after-phi-transport",
         Some(plans.len()),
@@ -523,6 +544,7 @@ fn run_planned(
     // CPython's observed frame-teardown DEL order (finalizer_matrix `many`).
     deferred_return_placements.sort_unstable_by_key(|&(b, v)| (b.0, v.0));
     emit_drop_inner_stage_audit(
+        environment,
         func,
         "after-finalizer-deferral",
         Some(plans.len()),
@@ -598,6 +620,7 @@ fn run_planned(
     points.retire_adopted(transfers.moved());
     let (moved, retained) = transfers.counts();
     emit_drop_inner_stage_audit(
+        environment,
         func,
         "after-adopted-operands",
         Some(plans.len()),
@@ -857,6 +880,7 @@ fn run_planned(
         plans.insert(bid, plan);
     }
     emit_drop_inner_stage_audit(
+        environment,
         func,
         "after-block-plan-build",
         Some(plans.len()),
@@ -940,6 +964,7 @@ fn run_planned(
         }
     }
     emit_drop_inner_stage_audit(
+        environment,
         func,
         "after-lexical-custody",
         Some(plans.len()),
@@ -1052,6 +1077,7 @@ fn run_planned(
             .extend(retained_values);
     }
     emit_drop_inner_stage_audit(
+        environment,
         func,
         "after-owned-return-publication",
         Some(plans.len()),
@@ -1189,6 +1215,7 @@ fn run_planned(
         }
     }
     emit_drop_inner_stage_audit(
+        environment,
         func,
         "after-edge-dying",
         Some(plans.len()),
@@ -1318,6 +1345,7 @@ fn run_planned(
         }
     }
     emit_drop_inner_stage_audit(
+        environment,
         func,
         "after-path-specific-edge-dying",
         Some(plans.len()),
@@ -1437,6 +1465,7 @@ fn run_planned(
         }
     }
     emit_drop_inner_stage_audit(
+        environment,
         func,
         "after-mixed-phi-retain",
         Some(plans.len()),
@@ -1465,6 +1494,7 @@ fn run_planned(
             .push(v);
     }
     emit_drop_inner_stage_audit(
+        environment,
         func,
         "after-deferred-placement-merge",
         Some(plans.len()),
@@ -1475,6 +1505,7 @@ fn run_planned(
     );
     let (regions, region_blocks) = points.retirement_counts();
     emit_drop_inner_stage_audit(
+        environment,
         func,
         "after-retirement-regions",
         Some(plans.len()),
@@ -1606,6 +1637,7 @@ fn run_planned(
         "DropInsertion planned landing retains in a block it did not rebuild"
     );
     emit_drop_inner_stage_audit(
+        environment,
         func,
         "after-plan-apply",
         Some(plans.len()),
@@ -1645,6 +1677,7 @@ fn run_planned(
         }
     }
     emit_drop_inner_stage_audit(
+        environment,
         func,
         "after-edge-split-apply",
         Some(plans.len()),
@@ -1750,8 +1783,9 @@ fn run_planned(
                 ));
             }
         }
-        let _ =
-            crate::debug_artifacts::write_debug_artifact(format!("drop/{}.txt", func.name), out);
+        let _ = environment
+            .debug_artifacts()
+            .write(format!("drop/{}.txt", func.name), out);
     }
     stats.ops_added = inserted;
     stats

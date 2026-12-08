@@ -1,6 +1,7 @@
 use super::StdlibArchiveProvenance;
 #[cfg(test)]
 use crate::backend_process::native_batch::NativeWorkerOrigin;
+use molt_ir::backend_environment::BackendEnvironment;
 use std::{io, path::Path};
 
 use super::files::refresh_cache_entry_recency;
@@ -58,12 +59,17 @@ pub(crate) struct ArchiveGeneration<'a> {
 /// mismatched payload is a miss, as for the source's own admission. Downstream
 /// work never reopens the cache entry.
 pub(crate) fn hydrate_shared_stdlib_cache_archive(
+    environment: &BackendEnvironment,
     source: ArchiveGeneration<'_>,
     destination: ArchiveGeneration<'_>,
     partition: &str,
     stdlib_count: usize,
 ) -> io::Result<Option<(String, Option<StdlibArchiveProvenance>)>> {
-    super::paths::validate_required_stdlib_output(destination.path, Some(source.path))?;
+    super::paths::validate_required_stdlib_output(
+        environment,
+        destination.path,
+        Some(source.path),
+    )?;
     let selected_content_key = super::paths::native_stdlib_archive_content_key(source.path)?;
     let resolved_source = super::paths::resolved_archive_path(source.path)?;
     let source_path = resolved_source.as_path();
@@ -441,6 +447,7 @@ mod tests {
         let retained = read_shared_stdlib_cache_origins(&source).unwrap().unwrap();
         assert_eq!(retained, provenance);
         let published = hydrate_shared_stdlib_cache_archive(
+            &Default::default(),
             ArchiveGeneration {
                 path: &source,
                 key: Some("source-key"),
@@ -473,6 +480,7 @@ mod tests {
         // A bytes-only generation never borrows the receiver's current emitter.
         std::fs::remove_file(source.with_extension("origin.json")).unwrap();
         let published = hydrate_shared_stdlib_cache_archive(
+            &Default::default(),
             ArchiveGeneration {
                 path: &source,
                 key: Some("source-key"),
@@ -603,6 +611,7 @@ mod tests {
         let build = directory.0.join("build.a");
         let program_key = "e".repeat(64);
         let hydrated = hydrate_shared_stdlib_cache_archive(
+            &Default::default(),
             ArchiveGeneration {
                 path: &source,
                 key: Some(&key),
@@ -635,6 +644,7 @@ mod tests {
         )
         .unwrap();
         let hydrated = hydrate_shared_stdlib_cache_archive(
+            &Default::default(),
             ArchiveGeneration {
                 path: &program,
                 key: Some(&program_key),
@@ -670,6 +680,7 @@ mod tests {
             std::fs::write(&sidecar, serde_json::to_vec(&record).unwrap()).unwrap();
             assert!(
                 hydrate_shared_stdlib_cache_archive(
+                    &Default::default(),
                     ArchiveGeneration {
                         path: &source,
                         key: Some(&key),
@@ -696,6 +707,7 @@ mod tests {
         std::fs::remove_file(&sidecar).unwrap();
         assert!(
             hydrate_shared_stdlib_cache_archive(
+                &Default::default(),
                 ArchiveGeneration {
                     path: &source,
                     key: Some(&key),

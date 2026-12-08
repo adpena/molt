@@ -42,7 +42,7 @@ fn run_sccp_on_named_ops(
         entry.terminator = Terminator::Return { values: vec![] };
     }
     func.next_value = next_value;
-    run(&mut func);
+    run(&Default::default(), &mut func);
     let entry = func.block(func.entry_block);
     (entry.ops.clone(), entry.terminator.clone())
 }
@@ -154,7 +154,7 @@ fn fold_constant_cond_branch_true() {
         terminator: Terminator::Return { values: vec![] },
     });
 
-    let stats = run(&mut func);
+    let stats = run(&Default::default(), &mut func);
     let entry = func.block(func.entry_block);
     match &entry.terminator {
         Terminator::Branch { target, .. } => {
@@ -222,7 +222,7 @@ fn branch_fold_keeps_check_exception_handler_block_reachable() {
         terminator: Terminator::Return { values: vec![] },
     });
 
-    let stats = run(&mut func);
+    let stats = run(&Default::default(), &mut func);
 
     assert!(stats.ops_removed > 0);
     assert!(
@@ -258,7 +258,7 @@ fn no_fold_parameter_plus_const() {
         };
     }
 
-    let stats = run(&mut func);
+    let stats = run(&Default::default(), &mut func);
     let entry = func.block(func.entry_block);
     // The Add should remain an Add (not folded).
     assert_eq!(entry.ops[1].opcode, OpCode::Add);
@@ -723,7 +723,7 @@ fn malformed_producers_never_seed_rewrite_or_fold_downstream_control() {
                     else_args: vec![],
                 };
                 func.next_value = 32;
-                run(&mut func);
+                run(&Default::default(), &mut func);
                 let entry = func.block(func.entry_block);
                 assert_eq!(
                     entry.ops[1].opcode, producer.opcode,
@@ -1058,7 +1058,7 @@ fn builtin_dispatch_view_separates_name_and_arguments_and_rejects_conflicts() {
                 .any(|error| error.message.contains("CallBuiltin op has no callee")),
             "{key}: {errors:?}"
         );
-        run(&mut rejected);
+        run(&Default::default(), &mut rejected);
         let after = &rejected.block(rejected.entry_block).ops;
         assert_eq!(after[1].opcode, call.opcode, "{key}");
         assert_eq!(after[1].attrs, call.attrs);
@@ -1402,7 +1402,7 @@ fn join_of_equal_constants_folds_its_users() {
     ));
     func.next_value = 6;
 
-    run(&mut func);
+    run(&Default::default(), &mut func);
 
     let add = op_in(&func, join, 5);
     assert_eq!(add.opcode, OpCode::ConstInt, "5 + 1 on every path is 6");
@@ -1446,7 +1446,7 @@ fn unexecuted_predecessor_does_not_poison_the_join() {
     ));
     func.next_value = 6;
 
-    run(&mut func);
+    run(&Default::default(), &mut func);
 
     assert!(!func.contains_block(right), "the untaken arm is removed");
     let add = op_in(&func, join, 5);
@@ -1480,7 +1480,7 @@ fn exception_edge_value_reaches_the_join_after_try_except() {
     ));
     func.next_value = 5;
 
-    run(&mut func);
+    run(&Default::default(), &mut func);
 
     assert_eq!(
         op_in(&func, join, 4).opcode,
@@ -1511,7 +1511,7 @@ fn exception_edge_with_equal_value_still_folds_the_join() {
     ));
     func.next_value = 5;
 
-    run(&mut func);
+    run(&Default::default(), &mut func);
 
     assert_eq!(
         op_in(&func, join, 4).attrs.get("value"),
@@ -1541,7 +1541,7 @@ fn try_start_handler_arguments_are_overdefined() {
     ));
     func.next_value = 5;
 
-    run(&mut func);
+    run(&Default::default(), &mut func);
 
     assert_eq!(op_in(&func, join, 4).opcode, OpCode::Add);
 }
@@ -1575,7 +1575,7 @@ fn state_dispatch_edges_are_all_executable_and_never_folded() {
     ));
     func.next_value = 5;
 
-    run(&mut func);
+    run(&Default::default(), &mut func);
 
     assert!(matches!(
         func.block(entry).terminator,
@@ -1622,7 +1622,7 @@ fn edge_pair_to_one_target_keeps_each_edges_arguments() {
     ));
     func.next_value = 5;
 
-    run(&mut func);
+    run(&Default::default(), &mut func);
 
     assert_eq!(op_in(&func, join, 4).opcode, OpCode::Add);
 }
@@ -1656,7 +1656,7 @@ fn constant_predicate_on_an_edge_pair_takes_the_else_arguments() {
     ));
     func.next_value = 5;
 
-    run(&mut func);
+    run(&Default::default(), &mut func);
 
     assert_eq!(
         op_in(&func, join, 4).attrs.get("value"),
@@ -1712,7 +1712,7 @@ fn counting_loop(changing: bool) -> (TirFunction, BlockId) {
 #[test]
 fn changing_backedge_keeps_the_loop_condition_runtime() {
     let (mut func, header) = counting_loop(true);
-    run(&mut func);
+    run(&Default::default(), &mut func);
     assert_eq!(
         op_in(&func, header, 3).opcode,
         OpCode::Lt,
@@ -1723,7 +1723,7 @@ fn changing_backedge_keeps_the_loop_condition_runtime() {
 #[test]
 fn invariant_backedge_folds_the_loop_condition() {
     let (mut func, header) = counting_loop(false);
-    run(&mut func);
+    run(&Default::default(), &mut func);
     assert_eq!(
         op_in(&func, header, 3).attrs.get("value"),
         Some(&AttrValue::Bool(true))
@@ -1750,7 +1750,7 @@ fn constant_switch_folds_to_the_matching_case() {
     }
     func.next_value = 1;
 
-    run(&mut func);
+    run(&Default::default(), &mut func);
 
     assert!(matches!(
         func.block(entry).terminator,
@@ -1780,7 +1780,7 @@ fn non_int_switch_constant_keeps_every_case() {
     }
     func.next_value = 1;
 
-    run(&mut func);
+    run(&Default::default(), &mut func);
 
     assert!(matches!(
         func.block(entry).terminator,
@@ -1835,7 +1835,7 @@ fn copy_join(origin: Option<molt_ir::OpKind>) -> (TirFunction, BlockId, BlockId)
 #[test]
 fn a_join_through_plain_copies_folds() {
     let (mut func, left, join) = copy_join(Some(molt_ir::OpKind::CopyVar));
-    run(&mut func);
+    run(&Default::default(), &mut func);
     assert_eq!(
         op_in(&func, join, 7).attrs.get("value"),
         Some(&AttrValue::Int(6))
@@ -1848,7 +1848,7 @@ fn a_join_through_plain_copies_folds() {
 #[test]
 fn a_slot_store_copy_keeps_its_effect_but_folds_its_readers() {
     let (mut func, left, join) = copy_join(Some(molt_ir::OpKind::StoreVar));
-    run(&mut func);
+    run(&Default::default(), &mut func);
     assert_eq!(
         op_in(&func, join, 7).attrs.get("value"),
         Some(&AttrValue::Int(6))
@@ -1862,7 +1862,7 @@ fn a_slot_store_copy_keeps_its_effect_but_folds_its_readers() {
 fn an_opaque_copy_passthrough_stays_overdefined() {
     // A Copy carrying an unknown SimpleIR op is not a value copy.
     let (mut func, left, join) = copy_join(Some(molt_ir::OpKind::ExceptionPop));
-    run(&mut func);
+    run(&Default::default(), &mut func);
     assert_eq!(op_in(&func, join, 7).opcode, OpCode::Add);
     assert_eq!(op_in(&func, left, 2).opcode, OpCode::Copy);
 }
@@ -1870,7 +1870,7 @@ fn an_opaque_copy_passthrough_stays_overdefined() {
 #[test]
 fn a_frame_home_store_forwards_a_scalar_and_keeps_its_effect() {
     let (mut func, left, join) = copy_join(Some(molt_ir::OpKind::FrameHomeStore));
-    run(&mut func);
+    run(&Default::default(), &mut func);
     assert_eq!(
         op_in(&func, join, 7).attrs.get("value"),
         Some(&AttrValue::Int(6))
@@ -1896,7 +1896,7 @@ fn a_frame_home_store_does_not_forward_a_string() {
         entry.terminator = ret(&[]);
     }
     func.next_value = 4;
-    run(&mut func);
+    run(&Default::default(), &mut func);
     assert_eq!(op_in(&func, entry, 3).opcode, OpCode::Add);
 }
 
@@ -1944,7 +1944,7 @@ fn branch_on_class_predicate(
         });
     }
     func.next_value = 4;
-    run(&mut func);
+    run(&Default::default(), &mut func);
     let entry = func.block(func.entry_block).terminator.clone();
     (entry, then_id, else_id)
 }
@@ -2098,7 +2098,7 @@ fn default_none_idiom(default: TirOp) -> (Terminator, BlockId, BlockId) {
     func.insert_block(block(a, &[], vec![], returns()));
     func.insert_block(block(b, &[], vec![], returns()));
     func.next_value = 7;
-    run(&mut func);
+    run(&Default::default(), &mut func);
     (func.block(join).terminator.clone(), a, b)
 }
 
@@ -2152,7 +2152,7 @@ fn retest_in_dominated_block(wrap: Option<OpCode>) -> (Terminator, BlockId, Bloc
     func.insert_block(block(a, &[], vec![], returns()));
     func.insert_block(block(b, &[], vec![], returns()));
     func.next_value = 6;
-    run(&mut func);
+    run(&Default::default(), &mut func);
     (func.block(first_else).terminator.clone(), a, b)
 }
 
@@ -2195,7 +2195,7 @@ fn a_block_with_two_entries_takes_no_none_fact_from_either() {
     func.insert_block(block(a, &[], vec![], returns()));
     func.insert_block(block(b, &[], vec![], returns()));
     func.next_value = 5;
-    run(&mut func);
+    run(&Default::default(), &mut func);
     assert_eq!(decided_target(&func.block(join).terminator), None);
 }
 
@@ -2232,6 +2232,6 @@ fn a_tested_edge_back_into_the_entry_block_proves_nothing_there() {
     ));
     func.insert_block(block(exit, &[], vec![], returns()));
     func.next_value = 5;
-    run(&mut func);
+    run(&Default::default(), &mut func);
     assert_eq!(decided_target(&func.block(entry).terminator), None);
 }

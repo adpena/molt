@@ -30,8 +30,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use molt_ir::backend_environment::{self as backend_env, BackendEnv};
-use molt_ir::backend_product::LoadedBackendProduct;
+use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
+use molt_ir::backend_product::{
+    BackendProductContext, ConstituentCacheOwnership, LoadedBackendProduct,
+};
 use molt_ir::content_digest::CompilationCacheKey;
 use sha2::{Digest, Sha256};
 
@@ -91,7 +93,7 @@ enum NamespaceDisposition {
     Explicit,
     Managed {
         active: Option<File>,
-        product: Option<&'static LoadedBackendProduct>,
+        product: Option<Arc<LoadedBackendProduct>>,
     },
     Revoked,
 }
@@ -214,29 +216,37 @@ impl CacheEnvelopeKind {
 
 impl CompilationCache {
     /// Open the compilation cache rooted at `cache_dir` with default limits.
-    pub fn open(cache_dir: PathBuf) -> Self {
+    pub fn open(environment: &BackendEnvironment, cache_dir: PathBuf) -> Self {
         Self::open_with_limits(
             cache_dir,
-            default_memory_cache_limit_bytes(),
-            default_persistent_cache_max_entries(),
-            default_persistent_cache_max_bytes(),
+            default_memory_cache_limit_bytes(environment),
+            default_persistent_cache_max_entries(environment),
+            default_persistent_cache_max_bytes(environment),
         )
     }
 
     /// Open the namespace of the running backend binary under the process's
     /// cache root (see [`backend_cache_dir`]), or `None` when the process has no root.
-    pub fn open_backend_namespace() -> Option<Self> {
-        backend_cache_root().map(Self::open_backend_namespace_under)
+    pub fn open_backend_namespace(
+        environment: &BackendEnvironment,
+        product: &BackendProductContext,
+    ) -> Option<Self> {
+        backend_cache_root(environment, product)
+            .map(|root| Self::open_backend_namespace_under(environment, product, root))
     }
 
     /// Open the namespace of the running backend binary under `root`, for a
     /// process whose own environment and current directory do not name its
     /// cache (the JIT runner's are the program's).
-    pub fn open_backend_namespace_under(root: PathBuf) -> Self {
-        match backend_cache_namespace(&root) {
-            Some((directory, product)) => Self::open_managed(directory, product),
+    pub fn open_backend_namespace_under(
+        environment: &BackendEnvironment,
+        product: &BackendProductContext,
+        root: PathBuf,
+    ) -> Self {
+        match backend_cache_namespace(environment, product, &root) {
+            Some((directory, product)) => Self::open_managed(environment, directory, product),
             None => {
-                let mut cache = Self::open(root);
+                let mut cache = Self::open(environment, root);
                 cache.disposition = NamespaceDisposition::Revoked;
                 cache
             }
@@ -246,19 +256,26 @@ impl CompilationCache {
     /// Open artifacts keyed by a shared producer contract and an optional
     /// explicit root. The namespace participates in ordinary cache retention.
     pub fn open_shared_backend_namespace(
+        environment: &BackendEnvironment,
+        product: &BackendProductContext,
         root: Option<PathBuf>,
         identity: CompilationCacheKey,
     ) -> Option<Self> {
-        let root = root.or_else(backend_cache_root)?;
+        let root = root.or_else(|| backend_cache_root(environment, product))?;
         Some(Self::open_managed(
+            environment,
             root.join(&MANAGED_LAYOUT.directory)
                 .join(identity.finish_hex()),
             None,
         ))
     }
 
-    fn open_managed(directory: PathBuf, product: Option<&'static LoadedBackendProduct>) -> Self {
-        let mut cache = Self::open(directory);
+    fn open_managed(
+        environment: &BackendEnvironment,
+        directory: PathBuf,
+        product: Option<Arc<LoadedBackendProduct>>,
+    ) -> Self {
+        let mut cache = Self::open(environment, directory);
         cache.disposition = NamespaceDisposition::Managed {
             active: None,
             product,
@@ -267,12 +284,16 @@ impl CompilationCache {
     }
 
     /// Open a compilation cache with an explicit in-memory cap.
-    pub fn open_with_memory_limit(cache_dir: PathBuf, max_memory_bytes: usize) -> Self {
+    pub fn open_with_memory_limit(
+        environment: &BackendEnvironment,
+        cache_dir: PathBuf,
+        max_memory_bytes: usize,
+    ) -> Self {
         Self::open_with_limits(
             cache_dir,
             max_memory_bytes,
-            default_persistent_cache_max_entries(),
-            default_persistent_cache_max_bytes(),
+            default_persistent_cache_max_entries(environment),
+            default_persistent_cache_max_bytes(environment),
         )
     }
 
@@ -307,7 +328,11 @@ impl CompilationCache {
             NamespaceDisposition::Explicit => return Ok(()),
             NamespaceDisposition::Revoked => return Err(revoked_product()),
         };
-        if create && product.is_some_and(|product| !product.still_current()) {
+        if create
+            && product
+                .as_ref()
+                .is_some_and(|product| !product.still_current())
+        {
             self.disposition = NamespaceDisposition::Revoked;
             return Err(revoked_product());
         }
@@ -1363,11 +1388,15 @@ fn retire_cache_file(path: &std::path::Path) -> Result<(), String> {
 /// resolves and passes, absolute, to every backend process. Without it there
 /// is no persistent cache: the backend never falls back to its current
 /// directory, which for a daemon is the compiler checkout (HF-443).
-fn backend_cache_root() -> Option<PathBuf> {
-    if molt_ir::backend_product::parent_owns_constituent_cache() {
+fn backend_cache_root(
+    environment: &BackendEnvironment,
+    product: &BackendProductContext,
+) -> Option<PathBuf> {
+    if product.cache_ownership() == ConstituentCacheOwnership::Parent {
         return None;
     }
-    backend_env::var_os(BackendEnv::MOLT_CACHE)
+    environment
+        .var_os(BackendEnv::MOLT_CACHE)
         .filter(|root| !root.is_empty())
         .map(PathBuf::from)
 }
@@ -1376,8 +1405,12 @@ fn backend_cache_root() -> Option<PathBuf> {
 ///
 /// A verified loaded product can reuse optimized IR across installations.
 /// Unsupported hosts keep the existing per-installation namespace.
-pub fn backend_cache_dir() -> Option<PathBuf> {
-    backend_cache_root().and_then(|root| backend_cache_namespace(&root).map(|(path, _)| path))
+pub fn backend_cache_dir(
+    environment: &BackendEnvironment,
+    product: &BackendProductContext,
+) -> Option<PathBuf> {
+    backend_cache_root(environment, product)
+        .and_then(|root| backend_cache_namespace(environment, product, &root).map(|(path, _)| path))
 }
 
 fn revoked_product() -> std::io::Error {
@@ -1385,9 +1418,12 @@ fn revoked_product() -> std::io::Error {
 }
 
 fn backend_cache_namespace(
+    environment: &BackendEnvironment,
+    product: &BackendProductContext,
+
     root: &Path,
-) -> Option<(PathBuf, Option<&'static LoadedBackendProduct>)> {
-    let product = match molt_ir::backend_product::loaded_product() {
+) -> Option<(PathBuf, Option<Arc<LoadedBackendProduct>>)> {
+    let product = match product.loaded() {
         Ok(product) => product,
         Err(revoked) => {
             eprintln!("MOLT_BACKEND: TIR cache disabled: {revoked}");
@@ -1413,7 +1449,7 @@ fn backend_cache_namespace(
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    let build_identity = backend_build_identity(&exe);
+    let build_identity = backend_build_identity(environment, &exe);
     Some((
         backend_cache_dir_for(root, &exe, mtime, &build_identity),
         None,
@@ -1444,10 +1480,13 @@ pub(crate) fn backend_cache_dir_for(
     root.join(&MANAGED_LAYOUT.directory).join(key.finish_hex())
 }
 
-fn backend_build_identity(executable: &std::path::Path) -> Vec<u8> {
-    if let Some(provided) = molt_ir::backend_environment::var_os(
-        molt_ir::backend_environment::BackendEnv::MOLT_BACKEND_COMPILER_FINGERPRINT,
-    ) && !provided.is_empty()
+fn backend_build_identity(
+    environment: &BackendEnvironment,
+    executable: &std::path::Path,
+) -> Vec<u8> {
+    if let Some(provided) = environment
+        .var_os(molt_ir::backend_environment::BackendEnv::MOLT_BACKEND_COMPILER_FINGERPRINT)
+        && !provided.is_empty()
     {
         let (encoding, bytes) = platform_os_str_identity(&provided);
         let mut key = CompilationCacheKey::new(b"molt-provided-backend-build-identity-v1");
@@ -1506,11 +1545,13 @@ fn platform_os_str_identity(value: &OsStr) -> (&'static [u8], Vec<u8>) {
     )
 }
 
-fn default_memory_cache_limit_bytes() -> usize {
-    if let Some(mib) = env_cache_limit::<usize>(BackendEnv::MOLT_BACKEND_TIR_CACHE_MEMORY_MB) {
+fn default_memory_cache_limit_bytes(environment: &BackendEnvironment) -> usize {
+    if let Some(mib) =
+        env_cache_limit::<usize>(environment, BackendEnv::MOLT_BACKEND_TIR_CACHE_MEMORY_MB)
+    {
         return mib.saturating_mul(1024 * 1024);
     }
-    if let Some(bytes) = crate::memory_budget::backend_memory_limit_bytes()
+    if let Some(bytes) = crate::memory_budget::backend_memory_limit_bytes(environment)
         .map(|bytes| usize::try_from(bytes).unwrap_or(usize::MAX))
     {
         return (bytes / DEFAULT_MEMORY_CACHE_AVAILABLE_DIVISOR).clamp(
@@ -1528,21 +1569,25 @@ fn default_memory_cache_limit_bytes() -> usize {
         .unwrap_or(DEFAULT_MEMORY_CACHE_BYTES_FALLBACK)
 }
 
-fn default_persistent_cache_max_entries() -> usize {
-    env_cache_limit::<usize>(BackendEnv::MOLT_BACKEND_TIR_CACHE_MAX_ENTRIES)
+fn default_persistent_cache_max_entries(environment: &BackendEnvironment) -> usize {
+    env_cache_limit::<usize>(environment, BackendEnv::MOLT_BACKEND_TIR_CACHE_MAX_ENTRIES)
         .unwrap_or(MANAGED_LAYOUT.max_entries)
 }
 
-fn default_persistent_cache_max_bytes() -> u64 {
-    env_cache_limit::<u64>(BackendEnv::MOLT_BACKEND_TIR_CACHE_DISK_MB)
+fn default_persistent_cache_max_bytes(environment: &BackendEnvironment) -> u64 {
+    env_cache_limit::<u64>(environment, BackendEnv::MOLT_BACKEND_TIR_CACHE_DISK_MB)
         .and_then(|mib| mib.checked_mul(1024 * 1024))
         .unwrap_or(MANAGED_LAYOUT.disk_mib * 1024 * 1024)
 }
 
 /// A cache limit from the process-scoped `cache` catalog group: fixed for
 /// the process, so a daemon serves only builds that share it.
-fn env_cache_limit<T: std::str::FromStr>(key: BackendEnv) -> Option<T> {
-    backend_env::var(key)
+fn env_cache_limit<T: std::str::FromStr>(
+    environment: &BackendEnvironment,
+    key: BackendEnv,
+) -> Option<T> {
+    environment
+        .var(key)
         .ok()
         .and_then(|raw| raw.trim().parse::<T>().ok())
 }

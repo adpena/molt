@@ -4,7 +4,7 @@ use molt_ir::runtime_callable_abi_generated::compiled_execution_symbol;
 
 #[test]
 fn llvm_backend_keeps_shared_stdlib_partition_external() {
-    let _runtime = super::enter_full_runtime_fixture();
+    let environment = super::full_runtime_fixture();
     use object::{BinaryFormat, Object, ObjectSymbol};
 
     let caller = FunctionIR {
@@ -53,6 +53,8 @@ fn llvm_backend_keeps_shared_stdlib_partition_external() {
     };
     let module_context = SimpleBackend::prepare_module_context(
         &Default::default(),
+        &Default::default(),
+        &Default::default(),
         &mut vec![caller.clone(), provider.clone()],
     );
     let mut declaration = provider;
@@ -64,7 +66,12 @@ fn llvm_backend_keeps_shared_stdlib_partition_external() {
         profile: None,
     };
 
-    let mut backend = SimpleBackend::new();
+    let mut backend = SimpleBackend::with_compiler_resources(
+        None,
+        std::sync::Arc::clone(&environment),
+        Default::default(),
+        Default::default(),
+    );
     backend.set_module_context(module_context);
     let bytes = backend.compile_llvm(ir).bytes;
     let object = object::File::parse(bytes.as_slice()).expect("parse LLVM output object");

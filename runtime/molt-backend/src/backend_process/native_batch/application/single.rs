@@ -12,9 +12,11 @@ pub(crate) fn compile_single_native_application_artifact_to_path(
     mut options: NativeApplicationArtifactOptions<'_>,
     function_count: usize,
 ) -> io::Result<NativeApplicationArtifactResult> {
-    let mut backend = SimpleBackend::with_compile_threads(
+    let mut backend = SimpleBackend::with_compiler_resources(
         options.target_triple,
+        std::sync::Arc::clone(options.environment),
         std::sync::Arc::clone(&options.resources.thread_pools),
+        std::sync::Arc::clone(&options.resources.product),
     );
     backend.require_fresh_emission = options.resources.emission_scope.wire().is_some();
     if options.stdlib_split_enabled {

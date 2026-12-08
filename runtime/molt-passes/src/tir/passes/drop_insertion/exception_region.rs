@@ -1,3 +1,4 @@
+use molt_ir::backend_environment::BackendEnvironment;
 use molt_ir::deterministic_hash::HashMap;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -63,11 +64,13 @@ pub(super) fn insert_exception_creation_drops_at_raise(func: &mut TirFunction) -
 }
 
 pub(super) fn insert_exception_region_match_drops(
+    environment: &BackendEnvironment,
     func: &mut TirFunction,
     am: &mut AnalysisManager,
 ) -> ExceptionRegionDropInsertion {
     let audit_start = std::time::Instant::now();
     emit_drop_inner_stage_audit(
+        environment,
         func,
         "exception-region-before-analysis",
         None,
@@ -82,6 +85,7 @@ pub(super) fn insert_exception_region_match_drops(
         .clone();
     let release_fact_count: usize = release_to_matches.values().map(Vec::len).sum();
     emit_drop_inner_stage_audit(
+        environment,
         func,
         "exception-region-after-analysis",
         None,
@@ -102,6 +106,7 @@ pub(super) fn insert_exception_region_match_drops(
     let defs = value_definitions(func);
     let mut result = ExceptionRegionDropInsertion::default();
     emit_drop_inner_stage_audit(
+        environment,
         func,
         "exception-region-after-dominators",
         None,
@@ -132,6 +137,7 @@ pub(super) fn insert_exception_region_match_drops(
 
     for (position, release_facts) in ordered_positions {
         emit_drop_inner_stage_audit(
+            environment,
             func,
             "exception-region-position-start",
             None,
@@ -179,6 +185,7 @@ pub(super) fn insert_exception_region_match_drops(
             .collect();
         incoming_arcs.sort_by_key(|(pred, _, _)| pred.0);
         emit_drop_inner_stage_audit(
+            environment,
             func,
             "exception-region-after-incoming-arcs",
             None,
@@ -282,6 +289,7 @@ pub(super) fn insert_exception_region_match_drops(
             continue;
         }
         emit_drop_inner_stage_audit(
+            environment,
             func,
             "exception-region-before-split",
             None,
@@ -372,6 +380,7 @@ pub(super) fn insert_exception_region_match_drops(
             }
         }
         emit_drop_inner_stage_audit(
+            environment,
             func,
             "exception-region-before-remap",
             None,
@@ -382,6 +391,7 @@ pub(super) fn insert_exception_region_match_drops(
         );
         remap_uses_dominated_by_split_continuation(func, after_block, &tail_value_remap);
         emit_drop_inner_stage_audit(
+            environment,
             func,
             "exception-region-after-remap",
             None,
@@ -394,6 +404,7 @@ pub(super) fn insert_exception_region_match_drops(
     }
 
     emit_drop_inner_stage_audit(
+        environment,
         func,
         "exception-region-complete",
         None,

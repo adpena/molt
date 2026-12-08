@@ -723,7 +723,7 @@ fn split_properties_rewrite_exact_ssa_uses_and_keep_observation_and_metadata() {
         function.block_mut(function.entry_block).ops.push(marker);
     }
     let old_next = function.fresh_value();
-    let stats = super::run_split_field_reads(&mut function);
+    let stats = super::run_split_field_reads(&Default::default(), &mut function);
     assert_eq!(stats.values_changed, 1);
     let entry = function.block(function.entry_block);
     let kinds: Vec<_> = entry.ops.iter().filter_map(|op| op.origin).collect();
@@ -846,7 +846,7 @@ fn split_properties_refuse_escape_payload_release_and_custody_changes() {
         }
         let before = function.clone();
         assert_eq!(
-            super::run_split_field_reads(&mut function).total_changes(),
+            super::run_split_field_reads(&Default::default(), &mut function).total_changes(),
             0,
             "{case}"
         );
@@ -864,7 +864,11 @@ fn terminal_split_policy_is_shared_only_by_its_actual_native_and_llvm_consumers(
         let mut candidate = function.clone();
         let before = candidate.clone();
         assert_eq!(
-            crate::tir::drop_phase::prepare_final_backend_lowering(&mut candidate, &target),
+            crate::tir::drop_phase::prepare_final_backend_lowering(
+                &Default::default(),
+                &mut candidate,
+                &target
+            ),
             changes
         );
         if !changes {
@@ -928,6 +932,7 @@ fn direct_raise_projection_requires_identical_edge_payload_and_keeps_observers()
             args: vec![ValueId(1)],
         };
         crate::tir::drop_phase::prepare_final_backend_lowering(
+            &Default::default(),
             &mut function,
             &crate::tir::TargetInfo::native_release_fast(),
         );

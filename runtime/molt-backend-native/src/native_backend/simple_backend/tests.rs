@@ -142,8 +142,8 @@ fn trace_probe_ir(execution_context: crate::ir::ExecutionContextPolicy) -> Simpl
 /// A request from an object-code fixture whose runtime declares the full ABI.
 /// JIT relocation tests can independently withhold a symbol from the actual
 /// loader after codegen admits its signature.
-fn enter_full_runtime_fixture() -> molt_ir::backend_environment::ScopeGuard {
-    use molt_ir::backend_environment::{self, BackendEnvironment};
+fn full_runtime_fixture() -> std::sync::Arc<molt_ir::backend_environment::BackendEnvironment> {
+    use molt_ir::backend_environment::BackendEnvironment;
     use molt_ir::runtime_fn_generated::RuntimeFn;
     use sha2::{Digest, Sha256};
     use std::sync::{Arc, OnceLock};
@@ -158,15 +158,14 @@ fn enter_full_runtime_fixture() -> molt_ir::backend_environment::ScopeGuard {
             "MOLT_RUNTIME_CALLABLE_SYMBOLS": path,
             "MOLT_RUNTIME_CALLABLE_SYMBOLS_SHA256": molt_ir::content_digest::bytes_to_lower_hex(&Sha256::digest(symbols.as_bytes())),
         });
-        let environment = Arc::new(BackendEnvironment::from_request(request.as_object().unwrap()).unwrap());
-        let _scope = backend_environment::enter(Arc::clone(&environment));
-        let admitted = molt_ir::runtime_callable_symbols::RuntimeCallableSymbols::capture();
+        let environment = Arc::new(BackendEnvironment::from_request(&Default::default(), request.as_object().unwrap()).unwrap());
+        let admitted = molt_ir::runtime_callable_symbols::RuntimeCallableSymbols::capture(&Default::default());
         assert_eq!(admitted.admitted().unwrap().len(), RuntimeFn::ALL.len());
         std::fs::remove_file(path).unwrap();
         std::fs::remove_dir(directory).unwrap();
         environment
     });
-    backend_environment::enter(Arc::clone(environment))
+    Arc::clone(environment)
 }
 
 fn compile_function_to_clif(
@@ -588,6 +587,7 @@ fn direct_codegen_fixture_custody_preserves_authored_body_and_required_facts() {
         .iter()
         .map(|source| {
             crate::tir::printer::print_function(&crate::tir::lower_from_simple::lower_to_tir(
+                &Default::default(),
                 source,
             ))
         })
@@ -645,7 +645,7 @@ fn final_leaf_oracle(functions: &[FunctionIR]) -> BTreeSet<String> {
         .map(|(index, function)| {
             (
                 molt_ir::FunctionId::from_index(index),
-                crate::tir::lower_from_simple::lower_to_tir(function),
+                crate::tir::lower_from_simple::lower_to_tir(&Default::default(), function),
             )
         });
     graph_leaf_oracle(table, bodies)
@@ -743,7 +743,12 @@ fn compile_final_functions(
 /// Freeze the provider in the complete document, then compile the caller as a separate object.
 fn compile_with_provider(backend: &mut SimpleBackend, caller: FunctionIR, provider: FunctionIR) {
     let mut functions = vec![caller, provider];
-    let context = SimpleBackend::prepare_module_context(&Default::default(), &mut functions);
+    let context = SimpleBackend::prepare_module_context(
+        &Default::default(),
+        &Default::default(),
+        &Default::default(),
+        &mut functions,
+    );
     backend.set_module_context(context);
     crate::externalize_function_with_signature(&mut functions[1]);
     let finalized = NativeFinalFunctions::from_codegen_fixtures(SimpleIR {
@@ -995,7 +1000,9 @@ fn finalize_through_tir(mut functions: Vec<FunctionIR>) -> NativeFinalFunctions 
     let mut cached = crate::tir::pipeline_cache::run_cached_tir_pipeline(
         &functions,
         crate::tir::pipeline_cache::TirPipelineRunOptions {
+            environment: Default::default(),
             thread_pools: Default::default(),
+            product: Default::default(),
             source_contracts: None,
             target_info: target_info.clone(),
             cache_flavor: crate::tir::pipeline_cache::TirPipelineCacheFlavor::Native,
@@ -1009,7 +1016,7 @@ fn finalize_through_tir(mut functions: Vec<FunctionIR>) -> NativeFinalFunctions 
                 1, None,
             ),
         },
-        preprocess_backend_tir_input,
+        |function| preprocess_backend_tir_input(&Default::default(), function),
     )
     .cached_tir;
     let _ = std::fs::remove_dir_all(cache_dir);

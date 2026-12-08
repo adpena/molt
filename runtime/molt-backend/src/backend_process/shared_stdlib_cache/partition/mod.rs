@@ -10,4 +10,4 @@ pub(crate) use manifest::shared_stdlib_partition_manifest;
 pub(super) use manifest::stdlib_profile_identity;
 #[cfg(test)]
 pub(crate) use symbols::prune_and_partition_native_stdlib;
-pub(super) use symbols::prune_and_partition_recording;
+pub(super) use symbols::{PartitionSourcePreparation, prune_and_partition_recording};
