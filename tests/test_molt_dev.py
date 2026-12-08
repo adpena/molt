@@ -16876,3 +16876,43 @@ def test_terminal_exception_names_the_line_that_ends_the_last_traceback(
     )
     log.write_text("farm: no traceback here\n", encoding="utf-8")
     assert trunk_landing.terminal_exception(log) is None
+
+
+def test_named_node_collections_overlap_before_test_execution(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from dataclasses import replace
+    from threading import Barrier
+
+    both_collecting = Barrier(2, timeout=10)
+    collections: list[tuple[str, ...]] = []
+
+    def collect(command: tuple[str, ...], *_args: object) -> molt_dev_gates.GateOutcome:
+        assert "--collect-only" in command
+        both_collecting.wait()
+        collections.append(command)
+        return _gate_outcome(0, "", "", None)
+
+    def heavy(
+        gates: list[tuple[int, molt_dev_gates.Gate]], *_args: object
+    ) -> list[CandidateFailure]:
+        assert set(collections) == {gate.collection_command for _, gate in gates}
+        return []
+
+    monkeypatch.setattr(molt_dev_gates, "_run_heavy_batches", heavy)
+    runtime = replace(
+        _gate_runtime_fixture(
+            molt_dev_gates, tmp_path, {}, output_dir=tmp_path / "logs"
+        ),
+        run_captured_gate=collect,
+    )
+    gates = [
+        SelectedGate(
+            ("python", "-m", "pytest", node),
+            ("python",),
+            pytest=True,
+            collection_command=("python", "-m", "pytest", node, "--collect-only"),
+        )
+        for node in ("tests/test_a.py::test_a", "tests/test_b.py::test_b")
+    ]
+    molt_dev_gates.run_selected_gates(gates, runtime, [], host_limit=lambda: 2)

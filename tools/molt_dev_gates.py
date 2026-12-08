@@ -23,6 +23,7 @@ from tools.molt_dev_policy import Deferred, GateEnvironment, LandingMode
 from tools.proof_plan import CargoTargetAccess
 
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 import datetime as dt
@@ -969,17 +970,35 @@ def run_selected_gates(
         raise DriverError(f"cannot retain prerequisite evidence: {exc}") from exc
     ordered = list(enumerate(gates, start=1))
     failures: list[CandidateFailure] = []
-    for ordinal, gate in tuple(ordered):
+    collections = [
+        (ordinal, gate) for ordinal, gate in ordered if gate.collection_command
+    ]
+    if collections:
         _check_cancellation(runtime)
-        if gate.collection_command is not None:
-            try:
-                _run_serial_gate(ordinal, gate, runtime, gate_seconds, collection=True)
-            except GateFailure as failure:
-                if not keep_going:
-                    raise
-                # A gate whose tests do not collect cannot run them.
-                failures.append(failure)
-                ordered.remove((ordinal, gate))
+        workers = min(len(collections), host_limit())
+        with ThreadPoolExecutor(max_workers=workers) as executor:
+            pending = [
+                executor.submit(
+                    _run_serial_gate,
+                    ordinal,
+                    gate,
+                    runtime,
+                    gate_seconds,
+                    collection=True,
+                )
+                for ordinal, gate in collections
+            ]
+            for selection, result in zip(collections, pending, strict=True):
+                try:
+                    result.result()
+                except GateFailure as failure:
+                    if not keep_going:
+                        for future in pending:
+                            future.cancel()
+                        raise
+                    # A gate whose tests do not collect cannot run them.
+                    failures.append(failure)
+                    ordered.remove(selection)
     light = [
         (ordinal, gate)
         for ordinal, gate in ordered
