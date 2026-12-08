@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, replace
+from enum import StrEnum
 import functools
 import hashlib
 import json
@@ -29,7 +30,11 @@ from tools.import_file import bind_repository_imports  # noqa: E402
 bind_repository_imports(__file__)
 
 from tools.driver_errors import CandidateFailure, DriverError  # noqa: E402
-from tools.molt_dev_policy import GateConfig, SelectedGate  # noqa: E402
+from tools.molt_dev_policy import (  # noqa: E402
+    GateConfig,
+    LandingMode,
+    SelectedGate,
+)
 from tools.proof_plan import CargoTargetAccess  # noqa: E402
 from tools.proof_receipts import SourceTreeState  # noqa: E402
 
@@ -137,6 +142,42 @@ def decode_gates(records: list[dict]) -> tuple[SelectedGate, ...]:
     return tuple(gates)
 
 
+class FarmPurpose(StrEnum):
+    """Why a farm run exists; the host schedules it by this.
+
+    Every farm run held the host's exclusive integration slot, so three
+    worker slots ran one run at a time, and a queued landing held a worker
+    slot while it waited (2026-12-07). Only the integrator's landing takes
+    the integration slot; post-submit and lane work run as development work
+    beside it, within the host's memory budget.
+    """
+
+    LANDING = "landing"
+    POSTSUBMIT = "postsubmit"
+    # A lane's offloaded command: `trunk_landing.py exec`, the consumer gate.
+    EXEC = "exec"
+
+    @property
+    def slot_rank(self) -> int:
+        """The worker-slot queue order: landing, then post-submit, then exec."""
+        return (FarmPurpose.LANDING, FarmPurpose.POSTSUBMIT, FarmPurpose.EXEC).index(
+            self
+        )
+
+    @property
+    def integration(self) -> bool:
+        """Whether the run holds the host's integration slot."""
+        return self is FarmPurpose.LANDING
+
+    @property
+    def mode(self) -> LandingMode:
+        return (
+            LandingMode.POSTSUBMIT
+            if self is FarmPurpose.POSTSUBMIT
+            else LandingMode.PRESUBMIT
+        )
+
+
 def landing_request(
     commit: str,
     tree: str,
@@ -144,13 +185,14 @@ def landing_request(
     *,
     config: GateConfig,
     keep_going: bool,
+    purpose: FarmPurpose,
 ) -> dict[str, object]:
     """The selected gates of one exact commit, as the landing executor reads them.
 
     ``toolchains`` is the set the remote admission fingerprints (each gate's
     toolchain closure), the one rule both sides share. ``keep_going``
-    (postsubmit) runs every gate after a failure, so one run reports all of
-    main's failures; a landing stops at the first.
+    (postsubmit, the consumer gate) runs every gate after a failure, so one
+    run reports all of its failures; a landing stops at the first.
     """
     return {
         "commit": commit,
@@ -158,6 +200,7 @@ def landing_request(
         "gates": gate_records(gates),
         "toolchains": list(config.admitted_toolchain_names(gates)),
         "keep_going": keep_going,
+        "purpose": purpose.value,
     }
 
 
@@ -263,11 +306,14 @@ def run_remote(
     *,
     host: str,
     config: GateConfig,
+    purpose: FarmPurpose,
 ) -> "RemoteRun":
     """Run ``gates`` on ``host``, stopping at the first failure; the result
     holds each gate's seconds, the collected ``gate-NNN`` logs in request
     order, and the gates the host deferred to the caller."""
-    return _remote_run(repo, commit, gates, host=host, config=config, keep_going=False)
+    return _remote_run(
+        repo, commit, gates, host=host, config=config, keep_going=False, purpose=purpose
+    )
 
 
 class RemoteRun(NamedTuple):
@@ -293,10 +339,13 @@ def run_remote_keep_going(
     *,
     host: str,
     config: GateConfig,
+    purpose: FarmPurpose,
 ) -> RemoteRun:
     """Run every gate on ``host`` even after a failure (postsubmit): a red run
     returns its logs and failure so the caller attributes every failing test."""
-    return _remote_run(repo, commit, gates, host=host, config=config, keep_going=True)
+    return _remote_run(
+        repo, commit, gates, host=host, config=config, keep_going=True, purpose=purpose
+    )
 
 
 def _remote_run(
@@ -307,10 +356,17 @@ def _remote_run(
     host: str,
     config: GateConfig,
     keep_going: bool,
+    purpose: FarmPurpose,
 ) -> RemoteRun:
     try:
         return _run_remote(
-            repo, commit, gates, host=host, config=config, keep_going=keep_going
+            repo,
+            commit,
+            gates,
+            host=host,
+            config=config,
+            keep_going=keep_going,
+            purpose=purpose,
         )
     except DriverError:
         raise
@@ -328,11 +384,14 @@ def _run_remote(
     host: str,
     config: GateConfig,
     keep_going: bool,
+    purpose: FarmPurpose,
 ) -> RemoteRun:
     from tools import trunk_loop
 
     tree = trunk_loop.checked(["git", "-C", str(repo), "rev-parse", commit + "^{tree}"])
-    request = landing_request(commit, tree, gates, config=config, keep_going=keep_going)
+    request = landing_request(
+        commit, tree, gates, config=config, keep_going=keep_going, purpose=purpose
+    )
     args = SimpleNamespace(
         inventory=repo / "tools/cross_hosts.toml",
         host=host,
@@ -470,8 +529,13 @@ def execute(record: dict, output: Path) -> int:
             progress=drv._IntegrationProgress(),
             toolchains=prepared.fingerprints,
         )
+        purpose = FarmPurpose(request["purpose"])
         runtime = replace(
-            runtime, receipt_path=output / "proof.json", output_dir=output
+            runtime,
+            receipt_path=output / "proof.json",
+            output_dir=output,
+            mode=purpose.mode,
+            integration=purpose.integration,
         )
         result["toolchains"] = prepared.fingerprints
         if runnable:
@@ -549,7 +613,14 @@ def exec_remote(argv: Sequence[str]) -> int:
     gate = SelectedGate(shlex.join(command), tuple(args.toolchain))
     config = GateConfig.load(repo / "tools/proof_plan.toml")
     try:
-        run = run_remote(repo, commit, [gate], host=args.host, config=config)
+        run = run_remote(
+            repo,
+            commit,
+            [gate],
+            host=args.host,
+            config=config,
+            purpose=FarmPurpose.EXEC,
+        )
         seconds, logs = run.seconds, run.logs
         if run.deferred:
             print(

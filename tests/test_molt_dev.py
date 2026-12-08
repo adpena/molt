@@ -1113,6 +1113,7 @@ def test_postsubmit_overlaps_host_shares_and_replays_only_farm_deferrals(
         *,
         host: str,
         config: GateConfig,
+        purpose: trunk_landing.FarmPurpose,
     ) -> trunk_landing.RemoteRun:
         assert local_started.wait(3)
         sent.append((commit, [gate.command for gate in gates], host))
@@ -9181,6 +9182,7 @@ def test_land_fast_runs_its_try_run_on_the_farm_host_when_set(
         *,
         host: str,
         config: GateConfig,
+        purpose: trunk_landing.FarmPurpose,
     ) -> trunk_landing.RemoteRun:
         assert host == "molt-gate"
         assert commit == _git(lane, "rev-parse", "HEAD").stdout.strip()
@@ -9233,6 +9235,7 @@ def test_land_fast_runs_gates_bound_to_this_hosts_cells_here_not_on_the_farm(
         *,
         host: str,
         config: GateConfig,
+        purpose: trunk_landing.FarmPurpose,
     ) -> trunk_landing.RemoteRun:
         sent.extend(gates)
         raise AssertionError("no gate here is admissible on the farm")
@@ -11735,6 +11738,7 @@ def test_farm_exec_runs_one_command_at_the_exact_commit(
         *,
         host: str,
         config: GateConfig,
+        purpose: trunk_landing.FarmPurpose,
     ) -> trunk_landing.RemoteRun:
         (gate,) = gates
         sent.append((gate.command, gate.toolchains, commit, host))
@@ -11778,7 +11782,12 @@ def test_a_remote_landing_request_names_the_toolchains_admission_records() -> No
     config = GateConfig.load(REPO_ROOT / "tools" / "proof_plan.toml")
     gate = SelectedGate("echo crate tests", ("python", "rustc", "cargo"))
     request = trunk_landing.landing_request(
-        "a" * 40, "b" * 40, [gate], config=config, keep_going=False
+        "a" * 40,
+        "b" * 40,
+        [gate],
+        config=config,
+        keep_going=False,
+        purpose=trunk_landing.FarmPurpose.LANDING,
     )
     assert "git" in request["toolchains"]
     assert set(request["toolchains"]) == set(config.admitted_toolchain_names([gate]))
@@ -11834,6 +11843,7 @@ def test_remote_landing_executes_selected_gates_without_publishing(
         "gates": trunk_landing.gate_records([gate]),
         "toolchains": [],
         "keep_going": keep_going,
+        "purpose": "postsubmit" if keep_going else "landing",
     }
     output = tmp_path / "remote-output"
     output.mkdir()
@@ -12003,7 +12013,12 @@ def test_a_keep_going_remote_failure_is_admitted_with_its_passed_subset() -> Non
         }
 
     postsubmit = trunk_landing.landing_request(
-        "a" * 40, "b" * 40, gates, config=config, keep_going=True
+        "a" * 40,
+        "b" * 40,
+        gates,
+        config=config,
+        keep_going=True,
+        purpose=trunk_landing.FarmPurpose.POSTSUBMIT,
     )
     trunk_landing.admit_result(
         receipt_for(postsubmit), postsubmit, config=_gate_config()
@@ -12013,7 +12028,12 @@ def test_a_keep_going_remote_failure_is_admitted_with_its_passed_subset() -> Non
             receipt_for(postsubmit, passed=[0, 5]), postsubmit, config=_gate_config()
         )
     landing = trunk_landing.landing_request(
-        "a" * 40, "b" * 40, gates, config=config, keep_going=False
+        "a" * 40,
+        "b" * 40,
+        gates,
+        config=config,
+        keep_going=False,
+        purpose=trunk_landing.FarmPurpose.LANDING,
     )
     with pytest.raises(CandidateFailure):
         trunk_landing.admit_result(receipt_for(landing), landing, config=_gate_config())
@@ -12032,7 +12052,12 @@ def test_a_receipt_may_defer_gates_whose_toolchains_the_host_refused() -> None:
         SelectedGate("echo sdk", ("python", "llvm-sdk")),
     ]
     request = trunk_landing.landing_request(
-        "a" * 40, "b" * 40, gates, config=config, keep_going=False
+        "a" * 40,
+        "b" * 40,
+        gates,
+        config=config,
+        keep_going=False,
+        purpose=trunk_landing.FarmPurpose.LANDING,
     )
     refused = set(config.admitted_toolchain_names([gates[1]])) - set(
         config.admitted_toolchain_names([gates[0]])
@@ -12075,7 +12100,12 @@ def test_a_receipt_that_defers_every_gate_is_admitted() -> None:
     config = _gate_config()
     gate = SelectedGate("echo wasm", ("python", "cargo", "wasm-opt"))
     request = trunk_landing.landing_request(
-        "a" * 40, "b" * 40, [gate], config=config, keep_going=False
+        "a" * 40,
+        "b" * 40,
+        [gate],
+        config=config,
+        keep_going=False,
+        purpose=trunk_landing.FarmPurpose.LANDING,
     )
     assert {"git", "cargo", "wasm-opt"} <= set(request["toolchains"])
     receipt = {
@@ -12141,6 +12171,7 @@ def test_remote_landing_transport_failure_is_infrastructure(drv, tmp_path, monke
             [],
             host="molt-gate",
             config=GateConfig.load(REPO_ROOT / "tools" / "proof_plan.toml"),
+            purpose=trunk_landing.FarmPurpose.LANDING,
         )
     assert not isinstance(error.value, CandidateFailure)
 
@@ -12164,6 +12195,7 @@ def test_integrate_remote_gate_opt_in_keeps_mac_publication_boundary(
         *,
         host: str,
         config: GateConfig,
+        purpose: trunk_landing.FarmPurpose,
     ) -> trunk_landing.RemoteRun:
         assert repo == work and selected == commit and host == "molt-gate"
         assert [gate.command for gate in gates] == ["echo selected-on-mac"]

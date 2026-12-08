@@ -668,12 +668,13 @@ _REPORT_SECONDS = 60.0
 HOST_WORK_HELD_ENV = "MOLT_HOST_WORK_SLOT_HELD"
 
 
-def host_work_dir(repo_root: Path) -> Path:
+def host_work_dir(repo_root: Path, env: Mapping[str, str] | None = None) -> Path:
     """This host's work-slot directory: disk control state every checkout of
-    the install shares (``molt.dx.control_state_dir``)."""
+    the install shares (``molt.dx.control_state_dir``), as a process with
+    ``env`` (default: this one's) resolves it."""
     from molt.dx import control_state_dir
 
-    return control_state_dir(repo_root, HOST_WORK_DIRNAME)
+    return control_state_dir(repo_root, HOST_WORK_DIRNAME, env)
 
 
 # The slots this process holds. A nested request in the same process is admitted

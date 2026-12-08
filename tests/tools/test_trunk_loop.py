@@ -148,13 +148,14 @@ def test_a_busy_farm_host_queues_runs_across_its_worker_slots(
     """Each run takes a free worker slot; a second run takes the second slot
     while the first is held, and a run that finds every slot busy waits, then
     reports the host busy instead of refusing at once. A free slot goes to the
-    oldest waiting run, never to a younger poller."""
+    oldest waiting run of the highest rank (a landing before post-submit
+    before lane work), never to a younger poller."""
     from molt import host_capacity
     from molt.file_locks import FileLockTimeout, _release_file_lock
     from tools import trunk_loop
 
-    first = trunk_loop._acquire_worker_slot(tmp_path, 2, arrival_ns=10)
-    second = trunk_loop._acquire_worker_slot(tmp_path, 2, arrival_ns=20)
+    first = trunk_loop._acquire_worker_slot(tmp_path, 2, rank=2, arrival_ns=10)
+    second = trunk_loop._acquire_worker_slot(tmp_path, 2, rank=2, arrival_ns=20)
 
     def name(slot: trunk_loop.WorkerSlot) -> str:
         return Path(slot.lock.registry_key).name
@@ -174,7 +175,7 @@ def test_a_busy_farm_host_queues_runs_across_its_worker_slots(
     }
     monkeypatch.setattr(trunk_loop, "WORKER_SLOT_WAIT_S", 0)
     try:
-        trunk_loop._acquire_worker_slot(tmp_path, 2, arrival_ns=30)
+        trunk_loop._acquire_worker_slot(tmp_path, 2, rank=2, arrival_ns=30)
     except FileLockTimeout as exc:
         assert "2 trunk worker slot(s)" in str(exc)
     else:
@@ -184,9 +185,14 @@ def test_a_busy_farm_host_queues_runs_across_its_worker_slots(
     queue = tmp_path / "trunk-worker.queue"
     older, older_handle = host_capacity._take_ticket(queue, 0, arrival_ns=25)
     with pytest.raises(FileLockTimeout):
-        trunk_loop._acquire_worker_slot(tmp_path, 2, arrival_ns=30)
+        trunk_loop._acquire_worker_slot(tmp_path, 2, rank=2, arrival_ns=30)
     host_capacity._drop_ticket(older, older_handle)
-    third = trunk_loop._acquire_worker_slot(tmp_path, 2, arrival_ns=30)
+    # A younger landing outranks an older exec.
+    landing, landing_handle = host_capacity._take_ticket(queue, 0, arrival_ns=40)
+    with pytest.raises(FileLockTimeout):
+        trunk_loop._acquire_worker_slot(tmp_path, 2, rank=2, arrival_ns=30)
+    host_capacity._drop_ticket(landing, landing_handle)
+    third = trunk_loop._acquire_worker_slot(tmp_path, 2, rank=2, arrival_ns=30)
     assert name(third) == name(first)
     assert third.index == first.index
     _release_file_lock(second.lock)

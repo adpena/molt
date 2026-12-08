@@ -386,6 +386,9 @@ class GateRuntime:
     deferred: tuple[Deferred, ...] = ()
     host_grant: HostWorkGrant | None = None
     try_run: TryRunClock | None = None
+    # A presubmit run with no try-run clock holds the host's integration
+    # slot; a farm run for another purpose (`FarmPurpose`) does not.
+    integration: bool = True
     # Every gate that passed, in completion order: the typed outcome a caller
     # reads instead of matching rendered commands.
     passed: list[Gate] = field(default_factory=list)
@@ -792,7 +795,11 @@ def _heavy_gate_batches(
 ) -> Iterator[tuple[list[tuple[int, Gate]], HostWorkDemand | None]]:
     if not heavy:
         return
-    if runtime.mode is LandingMode.PRESUBMIT and runtime.try_run is None:
+    if (
+        runtime.mode is LandingMode.PRESUBMIT
+        and runtime.try_run is None
+        and runtime.integration
+    ):
         yield heavy, None
         return
 

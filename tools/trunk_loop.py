@@ -2403,7 +2403,7 @@ class WorkerSlot(NamedTuple):
 
 
 def _acquire_worker_slot(
-    stage_root: Path, slots: int, *, arrival_ns: int
+    stage_root: Path, slots: int, *, rank: int, arrival_ns: int
 ) -> WorkerSlot:
     """One of the host's ``slots`` worker locks; waits for a free one.
 
@@ -2411,9 +2411,9 @@ def _acquire_worker_slot(
     count bounds the host's concurrent memory (``max_workers`` in
     tools/cross_hosts.toml). A busy host queues the run, as a remote
     execution scheduler queues actions, instead of refusing it. Waiters take
-    slots in the order of ``arrival_ns``, the run's recorded creation time:
-    when the first poller won, a run waited 4,807 s while younger runs took
-    slots (2026-12-07). A dead waiter's ticket unlocks and leaves the queue.
+    slots by ``rank`` (``FarmPurpose.slot_rank``), then ``arrival_ns``, the
+    run's recorded creation time: when the first poller won, a run waited
+    4,807 s while younger runs took slots (2026-12-07). A dead waiter's ticket unlocks and leaves the queue.
     """
     from molt.file_locks import FileLockTimeout, _try_acquire_file_lock
     from molt.host_capacity import _drop_ticket, _first_in_line, _take_ticket
@@ -2424,7 +2424,7 @@ def _acquire_worker_slot(
         for slot in range(max(1, slots))
     ]
     queue = stage_root / "trunk-worker.queue"
-    ticket, held = _take_ticket(queue, 0, arrival_ns=arrival_ns)
+    ticket, held = _take_ticket(queue, rank, arrival_ns=arrival_ns)
     try:
         while True:
             if _first_in_line(queue, ticket):
@@ -2454,14 +2454,39 @@ def worker(record_path: Path) -> int:
     cells = []
     lock = None
     unresolved_child = False
+    # A landing waits for the host's integration slot before it takes a
+    # worker slot, so a queued landing holds no slot another run could use.
+    integration = contextlib.ExitStack()
+    held_work_dir = None
     try:
         if (stage / ".molt-owner").read_text(encoding="utf-8").strip() != record[
             "nonce"
         ]:
             raise ValueError("remote staging ownership changed")
+        from molt import host_capacity
+        from tools.trunk_landing import FarmPurpose
+
+        purpose = (
+            FarmPurpose(record["landing"]["purpose"])
+            if "landing" in record
+            else FarmPurpose.EXEC
+        )
+        if purpose.integration:
+            held_work_dir = host_capacity.host_work_dir(
+                Path(record["checkout"]), worker_environment(record, 0)
+            )
+            integration.enter_context(
+                host_capacity.host_work_slot(
+                    held_work_dir,
+                    label=f"farm landing {record['run_id']}",
+                    work=host_capacity.HostWorkClass.INTEGRATION,
+                    say=lambda line: print(line, flush=True),
+                )
+            )
         slot = _acquire_worker_slot(
             stage.parent,
             record_host(record).max_workers,
+            rank=purpose.slot_rank,
             arrival_ns=int(
                 datetime.fromisoformat(record["created_at"]).timestamp() * 1e9
             ),
@@ -2493,6 +2518,14 @@ def worker(record_path: Path) -> int:
             ):
                 raise ValueError("remote source has tracked edits")
         env = provision(record, stage, slot.index)
+        if held_work_dir is not None:
+            # The executor's own request must see this hold, or it would wait
+            # for its own worker forever.
+            if host_capacity.host_work_dir(Path(record["checkout"]), env) != (
+                held_work_dir
+            ):
+                raise ValueError("the executor resolves another host-work directory")
+            env.update(host_capacity.held_slot_environment())
         from tools.venv_exec import venv_python
 
         python = str(venv_python(Path(env["UV_PROJECT_ENVIRONMENT"])))
@@ -2596,6 +2629,7 @@ def worker(record_path: Path) -> int:
             if lock is not None:
                 atexit.unregister(release_host_lock)
                 release_host_lock()
+            integration.close()
     return 0 if status is TerminalStatus.SUCCESS else 1
 
 
