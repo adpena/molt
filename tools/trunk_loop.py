@@ -2485,6 +2485,30 @@ def wsl_host_room(
     return measure
 
 
+def require_worker_capacity(record: dict, stage: Path, env: Mapping[str, str]) -> None:
+    """The run's build capacity: its stage, checkout and toolchain volumes.
+
+    Measured before the worker queues for the integration slot, so a full
+    host refuses at once instead of after the wait, and again at provision,
+    since the wait can take the room. The volumes and the floor do not
+    depend on the worker slot.
+    """
+    from molt.disk_capacity import require_build_capacity
+    from molt.dx import canonical_toolchain_root
+
+    checkout = Path(record["checkout"])
+    paths = [
+        stage,
+        checkout,
+        canonical_toolchain_root(checkout, env, require_exists=False),
+    ]
+    measure = None
+    if record["host"].get("wsl_distribution"):
+        paths.append(Path("/mnt/c"))
+        measure = wsl_host_room(record["host"]["wsl_vhdx"])
+    require_build_capacity(tuple(paths), env=env, measure_free_bytes=measure)
+
+
 def provision(record: dict, stage: Path, slot: int) -> dict[str, str]:
     from molt import checkout_provisioning
     from molt.dx import canonical_toolchain_root
@@ -2501,14 +2525,7 @@ def provision(record: dict, stage: Path, slot: int) -> dict[str, str]:
     env = worker_environment(record, slot)
     roots = fixture_roots(record, env)
     tool_root = canonical_toolchain_root(checkout, env, require_exists=False)
-    from molt.disk_capacity import require_build_capacity
-
-    capacity_paths = [stage, checkout, tool_root]
-    measure = None
-    if record["host"].get("wsl_distribution"):
-        capacity_paths.append(Path("/mnt/c"))
-        measure = wsl_host_room(record["host"]["wsl_vhdx"])
-    require_build_capacity(tuple(capacity_paths), env=env, measure_free_bytes=measure)
+    require_worker_capacity(record, stage, env)
     for seed in record["seeds"]:
         release = tool_release(seed["name"], checkout)
         asset = host_asset(release)
@@ -2728,6 +2745,8 @@ def worker(record_path: Path) -> int:
             if "landing" in record
             else FarmPurpose.EXEC
         )
+        # Before any wait: a full host refuses now, not after the queue.
+        require_worker_capacity(record, stage, worker_environment(record, 0))
         if purpose.integration:
             held_work_dir = host_capacity.host_work_dir(
                 Path(record["checkout"]), worker_environment(record, 0)
