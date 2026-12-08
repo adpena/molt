@@ -24,6 +24,14 @@ attempt("list repeat", lambda: [0] * huge)
 attempt("tuple repeat", lambda: (0,) * huge)
 attempt("bytes repeat", lambda: b"x" * huge)
 attempt("str repeat", lambda: "x" * huge)
+# An empty source repeated by any count is empty at once: nothing to allocate.
+for label, empty in (("tuple", ()), ("list", []), ("bytearray", bytearray()),
+                     ("bytes", b""), ("str", "")):
+    print(label, "empty repeat", empty * huge == empty)
+grown_list, grown_bytes = [], bytearray()
+grown_list *= huge
+grown_bytes *= huge
+print("empty in-place repeat", len(grown_list), len(grown_bytes))
 # A fixed literal right after a failed sized one is an ordinary object.
 pair = (huge, None)
 print(pair[0] == huge, len([pair, pair]))
