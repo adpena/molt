@@ -344,6 +344,9 @@ class GateConfig:
     prerequisites: dict[str, LocalGateDeclaration] = field(default_factory=dict)
     prerequisite_policy: dict = field(default_factory=dict)
     root: Path = field(default_factory=lambda: Path(__file__).resolve().parents[1])
+    # The checkout's test harness registers --skip-slow. Standalone rule
+    # policies can also drive pytest projects without that harness.
+    pytest_skip_slow_available: bool = False
     # The proof executor's declared admission: its ceiling and resource classes.
     executor_max_workers: int | None = None
     resource_limits: dict[str, int] = field(default_factory=dict)
@@ -519,6 +522,7 @@ class GateConfig:
             prerequisites=commands,
             prerequisite_policy={"toolchain_policy": data.get("toolchain_policy", [])},
             root=_REPO_ROOT if root is None else root,
+            pytest_skip_slow_available=(root / "tests" / "conftest.py").is_file(),
             executor_max_workers=ceiling,
             resource_limits=resource_limits,
             commands=tuple(data.get("command", ())),
@@ -995,6 +999,12 @@ class GateConfig:
             else set()
         )
 
+        rule_options = (
+            ("--skip-slow",)
+            if mode is LandingMode.PRESUBMIT and self.pytest_skip_slow_available
+            else ()
+        )
+
         def split(targets) -> list[tuple[list[str], bool]]:
             direct = [t for t in targets if t.partition("::")[0] in readers]
             rest = [t for t in targets if t.partition("::")[0] not in readers]
@@ -1043,7 +1053,7 @@ class GateConfig:
                 for part, reads_change in split(cohort.targets):
                     command = local_pytest_argv(
                         part,
-                        cohort.select,
+                        (*cohort.select, *rule_options),
                         memory_units=self.pytest_memory_units,
                     )
                     pytest_commands.add(command_key(command))
@@ -1077,7 +1087,7 @@ class GateConfig:
                 )
             ]
         # Graph commands keep their failure-first order and fail-fast policy.
-        # Rule-owned pytest commands retain their exact declared invocation.
+        # Rule-owned pytest commands retain their selectors and prerequisites.
         filtered: dict[
             tuple[
                 tuple[bool, bool],
@@ -1249,7 +1259,7 @@ class GateConfig:
                 cohort_assets,
             ), targets, reads_change in parts:
                 command = local_pytest_argv(
-                    targets, memory_units=self.pytest_memory_units
+                    targets, rule_options, memory_units=self.pytest_memory_units
                 )
                 pytest_commands.add(command_key(command))
                 # Preserve each literal request; only explicit nodes collect early.
@@ -1264,7 +1274,9 @@ class GateConfig:
                     collection_command=(
                         local_pytest_collection_argv(
                             local_pytest_argv(
-                                named_targets, memory_units=self.pytest_memory_units
+                                named_targets,
+                                rule_options,
+                                memory_units=self.pytest_memory_units,
                             )
                         )
                         if named_targets

@@ -1551,36 +1551,54 @@ def test_skip_slow_skips_only_slow_cases_and_never_empties_the_session(
     """tests/conftest.py skips `slow` cases under --skip-slow. A session whose
     cases are all slow still exits 0, where -m "not slow" would exit 5."""
     project = tmp_path / "skip-slow-project"
-    project.mkdir()
+    tests = project / "tests"
+    tests.mkdir(parents=True)
     (project / "pytest.ini").write_text(
         "[pytest]\naddopts =\nmarkers =\n    slow: slow\n"
         "    flaky(finding_id): known random flake\n",
         encoding="utf-8",
     )
-    (project / "conftest.py").write_text(
+    (tests / "conftest.py").write_text(
         "from tests.conftest import pytest_addoption, pytest_collection_modifyitems\n",
         encoding="utf-8",
     )
     executed = project / "executed"
-    (project / "test_only_slow.py").write_text(
+    (tests / "test_only_slow.py").write_text(
         "import pytest\nfrom pathlib import Path\n"
         "@pytest.mark.slow\n"
         "def test_slow():\n"
         f"    Path({str(executed)!r}).touch()\n",
         encoding="utf-8",
     )
+    config = GateConfig.parse(
+        """
+[[rule]]
+name = "slow-test"
+globs = ["source.py"]
+gates = []
+pytest = ["tests/test_only_slow.py"]
+pytest_select = [{ k = "slow", targets = ["tests/test_only_slow.py::test_slow"] }]
+toolchains = ["python"]
+""",
+        "rule-owned slow tests",
+        root=project,
+    )
+    mode = LandingMode.PRESUBMIT if skip_slow else LandingMode.POSTSUBMIT
+    gates, _ = config.select(["source.py"], mode=mode)
+    whole_file, node = gates
+    assert ("--skip-slow" in whole_file.command) is skip_slow
+    assert node.collection_command is not None
+    assert ("--skip-slow" in node.collection_command) is skip_slow
     result = run_guarded_test_process(
         [
             sys.executable,
-            "-m",
-            "pytest",
-            "-q",
+            *whole_file.command[1:],
             "-n",
             "0",
             "-p",
             "no:cacheprovider",
-            *(["--skip-slow"] if skip_slow else []),
-            str(project / "test_only_slow.py"),
+            "-p",
+            "molt.pytest_capacity_plugin",
         ],
         cwd=project,
         env={
