@@ -27,7 +27,6 @@ use std::fs::{File, Metadata};
 use std::io::{Read, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -48,6 +47,8 @@ struct BackendCacheLayout {
     disk_mib: u64,
 }
 
+// Immutable package metadata. Lazy initialization parses only the embedded
+// distribution table and never consults a build, process setting, or file.
 // The installed retention reader consumes the same versioned wire layout.
 static MANAGED_LAYOUT: LazyLock<BackendCacheLayout> = LazyLock::new(|| {
     serde_json::from_str(include_str!(
@@ -106,6 +107,7 @@ pub struct CompilationCache {
     disposition: NamespaceDisposition,
     /// Whether the first write still has to tag `cache_dir`.
     tag_pending: bool,
+    staging: CacheStaging,
 
     /// Resident ownership: payloads, keys, quarantine paths and entry storage.
     resident: ResidentCache<Arc<str>, ResidentEntry>,
@@ -137,7 +139,18 @@ pub struct CompilationCacheRead<T> {
     lookup: DiskLookup<T>,
 }
 
-static CACHE_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+#[derive(Default)]
+struct CacheStaging {
+    next_sequence: u64,
+}
+
+impl CacheStaging {
+    fn sequence(&mut self) -> u64 {
+        let sequence = self.next_sequence;
+        self.next_sequence = sequence.wrapping_add(1);
+        sequence
+    }
+}
 
 #[derive(Debug, Clone, Copy, Default, Eq, PartialEq)]
 pub struct CompilationCacheTelemetry {
@@ -277,6 +290,7 @@ impl CompilationCache {
             functions_dir,
             disposition: NamespaceDisposition::Explicit,
             tag_pending: true,
+            staging: CacheStaging::default(),
             resident: ResidentCache::new(Some(max_memory_bytes)),
             max_entries,
             max_persistent_bytes,
@@ -314,7 +328,7 @@ impl CompilationCache {
         require_direct_directory(layout)?;
         match require_direct_directory(&self.cache_dir) {
             Err(error) if create && error.kind() == std::io::ErrorKind::NotFound => {
-                publish_managed_namespace(layout, &self.cache_dir)?;
+                publish_managed_namespace(&mut self.staging, layout, &self.cache_dir)?;
             }
             result => result?,
         }
@@ -543,6 +557,7 @@ impl CompilationCache {
             return Ok(());
         }
         let temp = write_unique_temp_file(
+            &mut self.staging,
             &self.functions_dir,
             &format!("{content_hash}.bin"),
             &envelope,
@@ -572,7 +587,9 @@ impl CompilationCache {
         {
             return;
         }
-        if let Err(error) = tag_cache_directory(&self.cache_dir, &self.functions_dir) {
+        if let Err(error) =
+            tag_cache_directory(&mut self.staging, &self.cache_dir, &self.functions_dir)
+        {
             eprintln!(
                 "MOLT_CACHE: cannot tag cache directory {}: {error}",
                 self.cache_dir.display()
@@ -666,14 +683,22 @@ impl CompilationCache {
             .expect("validated cache hash has a canonical poison path");
         let envelope =
             poison_envelope_for_limit(content_hash, existing, artifact, self.max_persistent_bytes);
-        let poison =
-            install_poison_sidecar(&self.functions_dir, &poison_path, content_hash, &envelope);
+        let poison = install_poison_sidecar(
+            &mut self.staging,
+            &self.functions_dir,
+            &poison_path,
+            content_hash,
+            &envelope,
+        );
         let retired = retire_cache_file(&artifact_path);
         match (poison, retired) {
             (Ok(()), Ok(())) => CompilationCacheWriteError::Integrity(detail),
             (poison, retired) => CompilationCacheWriteError::Integrity(format!(
                 "{detail}; quarantine incomplete (poison: {}; artifact retirement: {})",
-                poison.err().unwrap_or_else(|| "stored".to_string()),
+                poison
+                    .err()
+                    .map(|error| error.to_string())
+                    .unwrap_or_else(|| "stored".to_string()),
                 retired.err().unwrap_or_else(|| "done".to_string()),
             )),
         }
@@ -955,22 +980,36 @@ fn quarantine_probe(poison_path: &Path) -> std::io::Result<bool> {
 }
 
 fn install_poison_sidecar(
+    staging: &mut CacheStaging,
     functions_dir: &Path,
     poison_path: &Path,
     content_hash: &str,
     envelope: &[u8],
-) -> Result<(), String> {
-    let temp = write_unique_temp_file(functions_dir, &format!("{content_hash}.poison"), envelope)
-        .map_err(|error| format!("cannot stage cache poison sidecar: {error}"))?;
+) -> std::io::Result<()> {
+    let temp = write_unique_temp_file(
+        staging,
+        functions_dir,
+        &format!("{content_hash}.poison"),
+        envelope,
+    )
+    .map_err(|error| {
+        std::io::Error::new(
+            error.kind(),
+            format!("cannot stage cache poison sidecar: {error}"),
+        )
+    })?;
     let linked = std::fs::hard_link(&temp, poison_path);
     let _ = std::fs::remove_file(&temp);
     match linked {
         Ok(()) => Ok(()),
         // Another writer quarantined the key first; one sidecar suffices.
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
-        Err(error) => Err(format!(
-            "cannot install cache poison sidecar {}: {error}",
-            poison_path.display()
+        Err(error) => Err(std::io::Error::new(
+            error.kind(),
+            format!(
+                "cannot install cache poison sidecar {}: {error}",
+                poison_path.display()
+            ),
         )),
     }
 }
@@ -978,9 +1017,13 @@ fn install_poison_sidecar(
 /// Expose the functions directory, lock and disposition together. A crash
 /// before publication leaves only a private stage. A competitor observes the
 /// complete winning namespace and must validate its tag like any other reader.
-fn publish_managed_namespace(layout: &Path, destination: &Path) -> std::io::Result<()> {
+fn publish_managed_namespace(
+    staging: &mut CacheStaging,
+    layout: &Path,
+    destination: &Path,
+) -> std::io::Result<()> {
     let stage = loop {
-        let serial = CACHE_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let serial = staging.sequence();
         let stage = layout.join(format!(".namespace.tmp.{}.{}", std::process::id(), serial));
         match std::fs::create_dir(&stage) {
             Ok(()) => break stage,
@@ -1067,19 +1110,23 @@ fn open_regular_member(path: &Path, access: MemberAccess) -> std::io::Result<(Fi
 }
 
 /// Write `directory`'s `CACHEDIR.TAG` unless it has one.
-fn tag_cache_directory(directory: &Path, staging: &Path) -> std::io::Result<()> {
+fn tag_cache_directory(
+    staging: &mut CacheStaging,
+    directory: &Path,
+    staging_dir: &Path,
+) -> std::io::Result<()> {
     let tag = directory.join(CACHEDIR_TAG_FILE);
     if tag.is_file() {
         return Ok(());
     }
-    install_tag(staging, &tag)
+    install_tag(staging, staging_dir, &tag)
 }
 
 /// Install the tag without replacing one: a no-clobber hard link from a stage
 /// in `functions/` (whose trim retires a stage a crash leaves), as `publish`
 /// installs artifacts. A tag another writer installed first stays.
-fn install_tag(staging: &Path, tag: &Path) -> std::io::Result<()> {
-    let staged = write_unique_temp_file(staging, CACHEDIR_TAG_FILE, CACHEDIR_TAG)?;
+fn install_tag(staging: &mut CacheStaging, staging_dir: &Path, tag: &Path) -> std::io::Result<()> {
+    let staged = write_unique_temp_file(staging, staging_dir, CACHEDIR_TAG_FILE, CACHEDIR_TAG)?;
     let linked = match std::fs::hard_link(&staged, tag) {
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
         linked => linked,
@@ -1088,10 +1135,15 @@ fn install_tag(staging: &Path, tag: &Path) -> std::io::Result<()> {
     linked
 }
 
-fn write_unique_temp_file(directory: &Path, stem: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
+fn write_unique_temp_file(
+    staging: &mut CacheStaging,
+    directory: &Path,
+    stem: &str,
+    bytes: &[u8],
+) -> std::io::Result<PathBuf> {
     std::fs::create_dir_all(directory)?;
     loop {
-        let serial = CACHE_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let serial = staging.sequence();
         let path = directory.join(format!(".{stem}.tmp.{}.{}", std::process::id(), serial));
         let mut file = match std::fs::OpenOptions::new()
             .write(true)
@@ -1338,8 +1390,7 @@ fn backend_cache_namespace(
     let product = match molt_ir::backend_product::loaded_product() {
         Ok(product) => product,
         Err(revoked) => {
-            static REPORTED: std::sync::Once = std::sync::Once::new();
-            REPORTED.call_once(|| eprintln!("MOLT_BACKEND: TIR cache disabled: {revoked}"));
+            eprintln!("MOLT_BACKEND: TIR cache disabled: {revoked}");
             return None;
         }
     };

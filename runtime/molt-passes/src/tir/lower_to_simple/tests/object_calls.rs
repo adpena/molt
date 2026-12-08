@@ -66,12 +66,16 @@ fn builtin_roundtrip_uses_the_shared_named_and_dynamic_argument_contract() {
         .with_origin(origin);
         let mut names = molt_ir::tir::names::TirNameInterner::default();
         op.set_name(name.map(|name| names.intern(name)));
-        let simple = super::super::op_lowering::lower_op_many(&op, &names);
+        let simple =
+            super::super::op_lowering::lower_op_many(&op, &names, &SimpleValueNames::default());
         assert_eq!(simple.len(), 1);
         assert_eq!(simple[0].kind, expected_kind);
         assert_eq!(simple[0].s_value.as_deref(), expected_name);
         assert_eq!(simple[0].args.as_ref().unwrap().len(), count as usize);
-        assert_eq!(simple[0].args.as_ref().unwrap()[0], value_var(ValueId(0)));
+        assert_eq!(
+            simple[0].args.as_ref().unwrap()[0],
+            SimpleValueNames::canonical_value_name(ValueId(0))
+        );
     }
 }
 
@@ -82,7 +86,7 @@ fn conflicting_builtin_identity_never_silently_disappears_in_roundtrip() {
     let op = TirOp::new(OpCode::CallBuiltin, vec![ValueId(0)], vec![ValueId(1)])
         .with_origin(molt_ir::OpKind::Print)
         .with_name(names.intern("len"));
-    super::super::op_lowering::lower_op_many(&op, &names);
+    super::super::op_lowering::lower_op_many(&op, &names, &SimpleValueNames::default());
 }
 
 #[test]

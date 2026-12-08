@@ -59,7 +59,7 @@ fn entry_reentry_seeds_once_and_reloads_parallel_arguments_in_both_lowering_form
                 .insert(entry, LoopBreakKind::BreakIfFalse);
         }
         let names = SimpleValueNames::for_function(&func);
-        let slots = names.block_arg_slots(entry, args.len());
+        let slots = names.block_arg_slots(entry);
         let ops = lower_to_simple_ir(&func);
         assert!(validate_labels(&ops), "{ops:?}");
         let label = ops
@@ -340,7 +340,10 @@ fn block_argument_transport_rejects_missing_short_and_excess_vectors_before_emis
         id: value,
         ty: TirType::F64,
     });
-    let slots = HashMap::from_iter([(target, vec!["slot".to_string()])]);
+    let slots = SimpleValueNames::for_block_arg_slots(HashMap::from_iter([(
+        target,
+        vec!["slot".to_string()],
+    )]));
     for args in [vec![], vec![value, value]] {
         let mut out = Vec::new();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -357,6 +360,7 @@ fn block_argument_transport_rejects_missing_short_and_excess_vectors_before_emis
         HashMap::from_iter([(target, vec![])]),
         HashMap::from_iter([(target, vec!["first".to_string(), "second".to_string()])]),
     ] {
+        let invalid_slots = SimpleValueNames::for_block_arg_slots(invalid_slots);
         let mut out = Vec::new();
         let stores = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             emit_block_arg_stores(target, &[value], &invalid_slots, &mut out);

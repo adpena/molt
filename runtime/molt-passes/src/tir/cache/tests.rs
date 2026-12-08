@@ -349,7 +349,7 @@ fn installing_a_tag_never_replaces_one_already_there() {
     let tag = directory.join("CACHEDIR.TAG");
     let theirs = b"Signature: 8a477f597d28d172789f06886806bc55\n# theirs\n";
     std::fs::write(&tag, theirs).expect("their tag");
-    install_tag(&staging, &tag).expect("install");
+    install_tag(&mut CacheStaging::default(), &staging, &tag).expect("install");
     assert_eq!(std::fs::read(&tag).expect("tag"), theirs);
     assert_eq!(std::fs::read_dir(&staging).expect("staging").count(), 0);
     let _ = std::fs::remove_dir_all(&directory);
@@ -1236,7 +1236,12 @@ fn staged_namespace_cannot_replace_an_empty_foreign_directory() {
     let root = tmp_cache_dir();
     let cache = CompilationCache::open_backend_namespace_under(root.clone());
     std::fs::create_dir_all(&cache.cache_dir).unwrap();
-    publish_managed_namespace(cache.cache_dir.parent().unwrap(), &cache.cache_dir).unwrap();
+    publish_managed_namespace(
+        &mut CacheStaging::default(),
+        cache.cache_dir.parent().unwrap(),
+        &cache.cache_dir,
+    )
+    .unwrap();
     assert_eq!(std::fs::read_dir(&cache.cache_dir).unwrap().count(), 0);
     std::fs::remove_dir_all(root).unwrap();
 }

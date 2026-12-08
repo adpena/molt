@@ -1,5 +1,4 @@
 use molt_ir::deterministic_hash::{HashMap, HashSet};
-use std::cell::RefCell;
 use std::collections::BTreeSet;
 
 use crate::tir::blocks::BlockId;
@@ -19,8 +18,7 @@ pub struct SimpleValueNames {
     source_names: HashMap<ValueId, String>,
     ambiguous_source_names: HashSet<String>,
     local_slots: HashMap<String, String>,
-    block_arg_slots: HashMap<(BlockId, usize), String>,
-    reserved_names: HashSet<String>,
+    block_arg_slots: HashMap<BlockId, Vec<String>>,
 }
 
 impl SimpleValueNames {
@@ -102,7 +100,9 @@ impl SimpleValueNames {
             names.local_slots.insert(slot, transport);
         }
         for bid in blocks {
-            for index in 0..func.block(bid).args.len() {
+            let count = func.block(bid).args.len();
+            let mut slots = Vec::with_capacity(count);
+            for index in 0..count {
                 let preferred = Self::canonical_block_arg_slot(bid, index);
                 let transport = if reserved.insert(preferred.clone()) {
                     preferred
@@ -110,8 +110,9 @@ impl SimpleValueNames {
                     Self::allocate_fresh(&preferred, &mut reserved)
                 };
                 occupied.insert(transport.clone());
-                names.block_arg_slots.insert((bid, index), transport);
+                slots.push(transport);
             }
+            names.block_arg_slots.insert(bid, slots);
         }
         for id in values {
             if names.value_names.contains_key(&id) {
@@ -132,7 +133,6 @@ impl SimpleValueNames {
             reserved.insert(transport.clone());
             names.value_names.insert(id, transport);
         }
-        names.reserved_names = reserved;
         names
     }
 
@@ -183,27 +183,22 @@ impl SimpleValueNames {
             .unwrap_or_else(|| source.to_string())
     }
 
-    /// Allocate an emission-only value in the same namespace as authored
-    /// values, ABI parameters, and storage. These values have no source fact.
-    pub fn fresh_temporary(&mut self, preferred: &str) -> String {
-        if self.reserved_names.insert(preferred.to_string()) {
-            preferred.to_string()
-        } else {
-            Self::allocate_fresh(preferred, &mut self.reserved_names)
+    #[cfg(test)]
+    pub(super) fn for_block_arg_slots(block_arg_slots: HashMap<BlockId, Vec<String>>) -> Self {
+        Self {
+            block_arg_slots,
+            ..Self::default()
         }
     }
 
     pub fn block_arg_slot(&self, block: BlockId, index: usize) -> String {
-        self.block_arg_slots
-            .get(&(block, index))
-            .cloned()
-            .unwrap_or_else(|| Self::canonical_block_arg_slot(block, index))
+        self.block_arg_slots(block)[index].clone()
     }
 
-    pub fn block_arg_slots(&self, block: BlockId, arity: usize) -> Vec<String> {
-        (0..arity)
-            .map(|index| self.block_arg_slot(block, index))
-            .collect()
+    pub fn block_arg_slots(&self, block: BlockId) -> &[String] {
+        self.block_arg_slots
+            .get(&block)
+            .unwrap_or_else(|| panic!("missing block-argument slots for {block}"))
     }
 
     pub fn canonical_value_name(id: ValueId) -> String {
@@ -213,28 +208,4 @@ impl SimpleValueNames {
     pub fn canonical_block_arg_slot(block: BlockId, index: usize) -> String {
         format!("_bb{}_arg{}", block.0, index)
     }
-}
-
-thread_local! {
-    static VALUE_NAMES: RefCell<SimpleValueNames> = RefCell::new(SimpleValueNames::default());
-}
-
-pub fn set_value_names(names: SimpleValueNames) {
-    VALUE_NAMES.with(|slot| *slot.borrow_mut() = names);
-}
-
-pub fn reset_value_names() {
-    set_value_names(SimpleValueNames::default());
-}
-
-pub fn value_var(id: ValueId) -> String {
-    VALUE_NAMES.with(|names| names.borrow().value_name(id))
-}
-
-pub fn local_slot_var(source: &str) -> String {
-    VALUE_NAMES.with(|names| names.borrow().local_slot(source))
-}
-
-pub fn temporary_var(preferred: &str) -> String {
-    VALUE_NAMES.with(|names| names.borrow_mut().fresh_temporary(preferred))
 }

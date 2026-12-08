@@ -791,8 +791,8 @@ fn result_carrying_store_var_lowers_to_defined_alias_value() {
 
     let ops = lower_to_simple_ir(&func);
 
-    let source_name = value_var(source);
-    let stored_name = value_var(stored);
+    let source_name = SimpleValueNames::canonical_value_name(source);
+    let stored_name = SimpleValueNames::canonical_value_name(stored);
     let store = ops
         .iter()
         .find(|op| op.kind == molt_ir::OpKind::StoreVar && op.var.as_deref() == Some("slot"))
@@ -893,7 +893,7 @@ fn copy_var_reemission_uses_ssa_source_not_preserved_local_metadata() {
     }
 
     let ops = lower_to_simple_ir(&func);
-    let copied_name = value_var(copied);
+    let copied_name = SimpleValueNames::canonical_value_name(copied);
     let copy = ops
         .iter()
         .find(|op| {
@@ -901,7 +901,10 @@ fn copy_var_reemission_uses_ssa_source_not_preserved_local_metadata() {
         })
         .expect("copy_var must be re-emitted for the copied value");
 
-    assert_eq!(copy.var, Some(value_var(source)));
+    assert_eq!(
+        copy.var,
+        Some(SimpleValueNames::canonical_value_name(source))
+    );
     assert_eq!(
         copy.args, None,
         "the resolved SSA source must use the canonical single-operand copy encoding"
@@ -919,7 +922,7 @@ fn copy_source_substitution_never_revives_transport_metadata() {
         for metadata in [
             None,
             Some("stale_local".to_string()),
-            Some(value_var(ValueId(1))),
+            Some(SimpleValueNames::canonical_value_name(ValueId(1))),
         ] {
             let mut attrs = AttrDict::default();
             if let Some(metadata) = metadata {
@@ -930,11 +933,22 @@ fn copy_source_substitution_never_revives_transport_metadata() {
                 .with_attrs(attrs);
             for source in [ValueId(1), ValueId(3)] {
                 op.operands[0] = source;
-                let lowered = super::super::op_lowering::lower_op_many(&op, &Default::default());
+                let lowered = super::super::op_lowering::lower_op_many(
+                    &op,
+                    &Default::default(),
+                    &SimpleValueNames::default(),
+                );
                 assert_eq!(lowered.len(), 1, "{op:?}");
                 assert_eq!(lowered[0].kind, molt_ir::OpKind::CopyVar);
-                assert_eq!(lowered[0].var, Some(value_var(source)), "{op:?}");
-                assert_eq!(lowered[0].out, Some(value_var(ValueId(2))));
+                assert_eq!(
+                    lowered[0].var,
+                    Some(SimpleValueNames::canonical_value_name(source)),
+                    "{op:?}"
+                );
+                assert_eq!(
+                    lowered[0].out,
+                    Some(SimpleValueNames::canonical_value_name(ValueId(2)))
+                );
                 assert_eq!(lowered[0].args, None);
             }
         }
@@ -952,16 +966,29 @@ fn named_store_substitution_changes_source_but_not_destination() {
             )]));
         for source in [ValueId(1), ValueId(3)] {
             op.operands[0] = source;
-            let lowered = super::super::op_lowering::lower_op_many(&op, &Default::default());
+            let lowered = super::super::op_lowering::lower_op_many(
+                &op,
+                &Default::default(),
+                &SimpleValueNames::default(),
+            );
             assert_eq!(lowered.len(), 1 + op.results.len());
             assert_eq!(lowered[0].kind, molt_ir::OpKind::StoreVar);
-            assert_eq!(lowered[0].args, Some(vec![value_var(source)]));
+            assert_eq!(
+                lowered[0].args,
+                Some(vec![SimpleValueNames::canonical_value_name(source)])
+            );
             assert_eq!(lowered[0].var.as_deref(), Some("destination"));
             assert_eq!(lowered[0].out, None);
             if let Some(result) = op.results.first() {
                 assert_eq!(lowered[1].kind, molt_ir::OpKind::CopyVar);
-                assert_eq!(lowered[1].var, Some(value_var(source)));
-                assert_eq!(lowered[1].out, Some(value_var(*result)));
+                assert_eq!(
+                    lowered[1].var,
+                    Some(SimpleValueNames::canonical_value_name(source))
+                );
+                assert_eq!(
+                    lowered[1].out,
+                    Some(SimpleValueNames::canonical_value_name(*result))
+                );
                 assert_eq!(lowered[1].args, None);
             }
         }
@@ -976,6 +1003,7 @@ fn named_store_cannot_invent_a_destination_from_its_result() {
             .with_origin(molt_ir::OpKind::StoreVar)
             .with_attrs(AttrDict::from_iter([])),
         &Default::default(),
+        &SimpleValueNames::default(),
     );
 }
 
@@ -985,6 +1013,7 @@ fn named_delete_cannot_invent_a_destination_from_its_result() {
     super::super::op_lowering::lower_op_many(
         &TirOp::new(OpCode::DeleteVar, vec![], vec![ValueId(2)]),
         &Default::default(),
+        &SimpleValueNames::default(),
     );
 }
 

@@ -2,8 +2,8 @@ use super::*;
 
 #[test]
 fn value_var_naming() {
-    assert_eq!(value_var(ValueId(0)), "_v0");
-    assert_eq!(value_var(ValueId(42)), "_v42");
+    assert_eq!(SimpleValueNames::canonical_value_name(ValueId(0)), "_v0");
+    assert_eq!(SimpleValueNames::canonical_value_name(ValueId(42)), "_v42");
 }
 
 #[test]
@@ -51,7 +51,7 @@ fn simple_value_names_record_block_arg_slots_without_shadowing_values() {
     let names = SimpleValueNames::for_function(&func);
 
     assert_eq!(names.block_arg_slot(join, 0), "_bb1_arg0");
-    assert_eq!(names.block_arg_slots(join, 1), vec!["_bb1_arg0"]);
+    assert_eq!(names.block_arg_slots(join), vec!["_bb1_arg0"]);
     assert_eq!(
         names.value_name(arg_id),
         SimpleValueNames::canonical_value_name(arg_id),
@@ -755,16 +755,9 @@ fn empty_returns_do_not_allocate_transport_values() {
         molt_ir::FunctionReturnAbi::Value,
     );
     func.param_names = vec!["_ret_value_0".into()];
-    let mut names = SimpleValueNames::for_function(&func);
-    assert_ne!(names.fresh_temporary("_ret_value_0"), "_ret_value_0");
-    assert_ne!(
-        names.fresh_temporary("_ret_value_0"),
-        names.fresh_temporary("_ret_value_0")
-    );
-    crate::tir::simple_value_names::set_value_names(names);
+    let names = SimpleValueNames::for_function(&func);
     let mut out = Vec::new();
-    super::super::structured::emit_return_ops(&[], &mut out);
-    crate::tir::simple_value_names::reset_value_names();
+    super::super::structured::emit_return_ops(&[], &names, &mut out);
     assert_eq!(out.len(), 1);
     assert_eq!(out[0].kind, molt_ir::OpKind::RetVoid);
     assert!(out[0].out.is_none());

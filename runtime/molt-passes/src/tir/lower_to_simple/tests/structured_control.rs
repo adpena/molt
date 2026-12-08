@@ -319,8 +319,8 @@ fn check_exception_materializes_handler_arg_stores() {
 
     let ops = lower_to_simple_ir(&func);
     let handler_param = format!("_bb{}_arg0", handler_block.0);
-    let handler_value = value_var(handler_arg);
-    let entry_value = value_var(value);
+    let handler_value = SimpleValueNames::canonical_value_name(handler_arg);
+    let entry_value = SimpleValueNames::canonical_value_name(value);
 
     assert!(
         ops.iter().any(|op| {
@@ -398,8 +398,8 @@ fn try_start_materializes_handler_arg_stores() {
 
     let ops = lower_to_simple_ir(&func);
     let handler_param = format!("_bb{}_arg0", handler_block.0);
-    let handler_value = value_var(handler_arg);
-    let entry_value = value_var(value);
+    let handler_value = SimpleValueNames::canonical_value_name(handler_arg);
+    let entry_value = SimpleValueNames::canonical_value_name(value);
 
     assert!(
         ops.iter().any(|op| {

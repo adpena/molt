@@ -8,7 +8,7 @@ pub(super) use crate::tir::blocks::{BlockId, LoopBreakKind, LoopRole, Terminator
 pub(super) use crate::tir::function::TirFunction;
 pub(super) use crate::tir::lower_from_simple::lower_to_tir;
 pub(super) use crate::tir::ops::{AttrDict, AttrValue, Dialect, OpCode, TirOp};
-pub(super) use crate::tir::simple_value_names::{SimpleValueNames, value_var};
+pub(super) use crate::tir::simple_value_names::SimpleValueNames;
 pub(super) use crate::tir::types::TirType;
 pub(super) use crate::tir::values::{TirValue, ValueId};
 

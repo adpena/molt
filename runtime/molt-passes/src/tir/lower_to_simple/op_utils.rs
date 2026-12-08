@@ -2,7 +2,7 @@ use molt_ir::deterministic_hash::HashMap;
 
 use crate::ir::OpIR;
 use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
-use crate::tir::simple_value_names::value_var;
+use crate::tir::simple_value_names::SimpleValueNames;
 
 // ---------------------------------------------------------------------------
 // Structural annotation propagation
@@ -128,26 +128,25 @@ pub(super) fn annotate_lowered_op(
 // Helper utilities
 // ---------------------------------------------------------------------------
 
-pub(super) fn binary_op(kind: molt_ir::OpKind, op: &TirOp, out: Option<String>) -> OpIR {
+pub(super) fn operand_op(
+    kind: molt_ir::OpKind,
+    op: &TirOp,
+    out: Option<String>,
+    value_names: &SimpleValueNames,
+) -> OpIR {
     OpIR {
         kind,
-        args: Some(operand_args(op)),
+        args: Some(operand_args(op, value_names)),
         out,
         ..OpIR::new(kind)
     }
 }
 
-pub(super) fn unary_op(kind: molt_ir::OpKind, op: &TirOp, out: Option<String>) -> OpIR {
-    OpIR {
-        kind,
-        args: Some(operand_args(op)),
-        out,
-        ..OpIR::new(kind)
-    }
-}
-
-pub(super) fn operand_args(op: &TirOp) -> Vec<String> {
-    op.operands.iter().map(|v| value_var(*v)).collect()
+pub(super) fn operand_args(op: &TirOp, value_names: &SimpleValueNames) -> Vec<String> {
+    op.operands
+        .iter()
+        .map(|&id| value_names.value_name(id))
+        .collect()
 }
 
 pub(super) fn attr_int(attrs: &AttrDict, key: &str) -> Option<i64> {

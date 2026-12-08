@@ -18,24 +18,10 @@ use super::structured::{
     LoopRegion, emit_block_arg_loads, emit_block_arg_stores, emit_block_ops_inner, emit_return_ops,
     emit_structured_loop_region, emit_terminator,
 };
-use crate::tir::simple_value_names::{
-    SimpleValueNames, reset_value_names, set_value_names, value_var,
-};
+use crate::tir::simple_value_names::SimpleValueNames;
 
 pub fn lower_to_simple_ir(func: &TirFunction) -> Vec<OpIR> {
-    let simple_value_names = SimpleValueNames::for_function(func);
-    // Every block owns an exact argument-slot vector, including empty vectors.
-    // Predecessor stores and block-entry loads consume the same map.
-    let block_param_vars: HashMap<BlockId, Vec<String>> = func
-        .block_entries()
-        .map(|(bid, block)| {
-            (
-                bid,
-                simple_value_names.block_arg_slots(bid, block.args.len()),
-            )
-        })
-        .collect();
-    set_value_names(simple_value_names);
+    let value_names = SimpleValueNames::for_function(func);
 
     let mut out = Vec::new();
 
@@ -776,7 +762,7 @@ pub fn lower_to_simple_ir(func: &TirFunction) -> Vec<OpIR> {
             .get_block(func.entry_block)
             .expect("missing TIR entry block");
         let args: Vec<_> = entry.args.iter().map(|arg| arg.id).collect();
-        emit_block_arg_stores(func.entry_block, &args, &block_param_vars, &mut out);
+        emit_block_arg_stores(func.entry_block, &args, &value_names, &mut out);
     }
     for bid in &rpo {
         if debug_loop_if_return {
@@ -818,7 +804,7 @@ pub fn lower_to_simple_ir(func: &TirFunction) -> Vec<OpIR> {
                 func,
                 &loop_regions,
                 &rpo,
-                &block_param_vars,
+                &value_names,
                 &block_label_id,
                 &trampoline_label_id,
                 &if_inlined_blocks,
@@ -852,7 +838,7 @@ pub fn lower_to_simple_ir(func: &TirFunction) -> Vec<OpIR> {
                 ..OpIR::new(label_kind)
             });
 
-            emit_block_arg_loads(block, &block_param_vars, &mut out);
+            emit_block_arg_loads(block, &value_names, &mut out);
         }
 
         // Helper: emit a block's ops with type annotation.
@@ -862,7 +848,7 @@ pub fn lower_to_simple_ir(func: &TirFunction) -> Vec<OpIR> {
                 func.names(),
                 &original_to_new_label,
                 &original_label_to_block,
-                &block_param_vars,
+                &value_names,
                 out,
             );
         };
@@ -893,7 +879,7 @@ pub fn lower_to_simple_ir(func: &TirFunction) -> Vec<OpIR> {
             // Emit: if cond
             out.push(OpIR {
                 kind: molt_ir::OpKind::If,
-                args: Some(vec![value_var(*cond)]),
+                args: Some(vec![value_names.value_name(*cond)]),
                 ..OpIR::new(molt_ir::OpKind::If)
             });
 
@@ -908,19 +894,19 @@ pub fn lower_to_simple_ir(func: &TirFunction) -> Vec<OpIR> {
                     });
                 }
                 // Inlining removes labels, not predecessor value transport.
-                emit_block_arg_stores(arm.id, args, &block_param_vars, &mut out);
-                emit_block_arg_loads(arm, &block_param_vars, &mut out);
+                emit_block_arg_stores(arm.id, args, &value_names, &mut out);
+                emit_block_arg_loads(arm, &value_names, &mut out);
                 emit_block_ops(arm, &mut out);
                 match &arm.terminator {
                     Terminator::Return { values } => {
-                        emit_return_ops(values, &mut out);
+                        emit_return_ops(values, &value_names, &mut out);
                     }
                     Terminator::Branch { target, args } => {
-                        emit_block_arg_stores(*target, args, &block_param_vars, &mut out);
+                        emit_block_arg_stores(*target, args, &value_names, &mut out);
                     }
                     Terminator::Unwind | Terminator::Unreachable => emit_terminator(
                         arm,
-                        &block_param_vars,
+                        &value_names,
                         &block_label_id,
                         &trampoline_label_id,
                         &if_inlined_blocks,
@@ -941,7 +927,7 @@ pub fn lower_to_simple_ir(func: &TirFunction) -> Vec<OpIR> {
             emit_block_ops(block, &mut out);
             emit_terminator(
                 block,
-                &block_param_vars,
+                &value_names,
                 &block_label_id,
                 &trampoline_label_id,
                 &if_inlined_blocks,
@@ -950,8 +936,6 @@ pub fn lower_to_simple_ir(func: &TirFunction) -> Vec<OpIR> {
             );
         }
     }
-
-    reset_value_names();
 
     // The split frame's layout rides on the dispatch it belongs to, so a relift
     // keeps it without splitting again.

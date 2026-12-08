@@ -5,7 +5,7 @@ use crate::tir::blocks::{BlockId, LoopBreakKind, LoopRole, Terminator, TirBlock}
 use crate::tir::dominators;
 use crate::tir::function::TirFunction;
 use crate::tir::ops::OpCode;
-use crate::tir::simple_value_names::value_var;
+use crate::tir::simple_value_names::SimpleValueNames;
 use crate::tir::values::ValueId;
 
 use super::cfg::collect_guard_raise_path_blocks;
@@ -50,7 +50,7 @@ pub(super) fn emit_structured_loop_region(
     func: &TirFunction,
     loop_regions: &HashMap<BlockId, LoopRegion>,
     rpo: &[BlockId],
-    block_param_vars: &HashMap<BlockId, Vec<String>>,
+    value_names: &SimpleValueNames,
     block_label_id: &dyn Fn(&BlockId) -> i64,
     trampoline_label_id: &dyn Fn(&BlockId) -> i64,
     if_inlined_blocks: &HashSet<BlockId>,
@@ -88,7 +88,7 @@ pub(super) fn emit_structured_loop_region(
     });
 
     // 3. Header block argument loads (phi values from entry/back-edge).
-    emit_block_arg_loads(block, block_param_vars, out);
+    emit_block_arg_loads(block, value_names, out);
 
     // 4. Emit all header-region blocks' ops sequentially in CFG order.
     //    The header region = [header, chain blocks (guards + non-guards), cond_block].
@@ -159,7 +159,7 @@ pub(super) fn emit_structured_loop_region(
                 func.names(),
                 original_to_new_label,
                 label_to_block,
-                block_param_vars,
+                value_names,
                 out,
             );
 
@@ -170,9 +170,9 @@ pub(super) fn emit_structured_loop_region(
                     Terminator::Branch { target, args } => {
                         // Store args for the Branch target, load args for
                         // the next block in the emission sequence.
-                        emit_block_arg_stores(*target, args, block_param_vars, out);
+                        emit_block_arg_stores(*target, args, value_names, out);
                         if let Some(next_block) = func.get_block(next_bid) {
-                            emit_block_arg_loads(next_block, block_param_vars, out);
+                            emit_block_arg_loads(next_block, value_names, out);
                         }
                     }
                     Terminator::CondBranch {
@@ -193,7 +193,7 @@ pub(super) fn emit_structured_loop_region(
                             let raise_label = block_label_id(guard_then);
                             out.push(OpIR {
                                 kind: molt_ir::OpKind::BrIf,
-                                args: Some(vec![value_var(*guard_cond)]),
+                                args: Some(vec![value_names.value_name(*guard_cond)]),
                                 value: Some(raise_label),
                                 ..OpIR::new(molt_ir::OpKind::BrIf)
                             });
@@ -207,15 +207,10 @@ pub(super) fn emit_structured_loop_region(
                                     .collect(),
                             ));
                             // Store args for the non-raise continuation.
-                            emit_block_arg_stores(
-                                *guard_else,
-                                guard_else_args,
-                                block_param_vars,
-                                out,
-                            );
+                            emit_block_arg_stores(*guard_else, guard_else_args, value_names, out);
                             // Load args for next block in emission sequence.
                             if let Some(next_block) = func.get_block(next_bid) {
-                                emit_block_arg_loads(next_block, block_param_vars, out);
+                                emit_block_arg_loads(next_block, value_names, out);
                             }
                         } else {
                             // else = raise, then = continue.
@@ -224,7 +219,7 @@ pub(super) fn emit_structured_loop_region(
                             let continue_label = block_label_id(&next_bid);
                             out.push(OpIR {
                                 kind: molt_ir::OpKind::BrIf,
-                                args: Some(vec![value_var(*guard_cond)]),
+                                args: Some(vec![value_names.value_name(*guard_cond)]),
                                 value: Some(continue_label),
                                 ..OpIR::new(molt_ir::OpKind::BrIf)
                             });
@@ -238,7 +233,7 @@ pub(super) fn emit_structured_loop_region(
                                     .into_iter()
                                     .collect(),
                                 func,
-                                block_param_vars,
+                                value_names,
                                 block_label_id,
                                 trampoline_label_id,
                                 if_inlined_blocks,
@@ -252,14 +247,9 @@ pub(super) fn emit_structured_loop_region(
                                 value: Some(continue_label),
                                 ..OpIR::new(molt_ir::OpKind::Label)
                             });
-                            emit_block_arg_stores(
-                                *guard_then,
-                                guard_then_args,
-                                block_param_vars,
-                                out,
-                            );
+                            emit_block_arg_stores(*guard_then, guard_then_args, value_names, out);
                             if let Some(next_block) = func.get_block(next_bid) {
-                                emit_block_arg_loads(next_block, block_param_vars, out);
+                                emit_block_arg_loads(next_block, value_names, out);
                             }
                         }
                     }
@@ -275,8 +265,8 @@ pub(super) fn emit_structured_loop_region(
     }
 
     // 5. Store args for body entry and exit blocks (CondBranch phi values).
-    emit_block_arg_stores(region.body_entry, &region.body_args, block_param_vars, out);
-    emit_block_arg_stores(region.exit_block, &region.exit_args, block_param_vars, out);
+    emit_block_arg_stores(region.body_entry, &region.body_args, value_names, out);
+    emit_block_arg_stores(region.exit_block, &region.exit_args, value_names, out);
 
     // 6. loop_break_if_X(cond) — the native backend branches to body_block
     //    (continue) or cleanup→after_block (break) based on the condition.
@@ -286,7 +276,7 @@ pub(super) fn emit_structured_loop_region(
     };
     let break_op = OpIR {
         kind: break_kind_str,
-        args: Some(vec![value_var(region.cond)]),
+        args: Some(vec![value_names.value_name(region.cond)]),
         ..OpIR::new(break_kind_str)
     };
     out.push(break_op);
@@ -342,7 +332,7 @@ pub(super) fn emit_structured_loop_region(
                 func,
                 loop_regions,
                 rpo,
-                block_param_vars,
+                value_names,
                 block_label_id,
                 trampoline_label_id,
                 if_inlined_blocks,
@@ -433,7 +423,7 @@ pub(super) fn emit_structured_loop_region(
         is_first_body = false;
 
         // Load block args.
-        emit_block_arg_loads(body_block, block_param_vars, out);
+        emit_block_arg_loads(body_block, value_names, out);
 
         // Emit ops.
         emit_block_ops_inner(
@@ -441,7 +431,7 @@ pub(super) fn emit_structured_loop_region(
             func.names(),
             original_to_new_label,
             label_to_block,
-            block_param_vars,
+            value_names,
             out,
         );
 
@@ -450,7 +440,7 @@ pub(super) fn emit_structured_loop_region(
         match &body_block.terminator {
             Terminator::Branch { target, args } if *target == header => {
                 // Back-edge → store updated phi values, then loop_continue.
-                emit_block_arg_stores(*target, args, block_param_vars, out);
+                emit_block_arg_stores(*target, args, value_names, out);
                 out.push(OpIR {
                     kind: molt_ir::OpKind::LoopContinue,
                     ..OpIR::new(molt_ir::OpKind::LoopContinue)
@@ -458,7 +448,7 @@ pub(super) fn emit_structured_loop_region(
             }
             Terminator::Branch { target, args } if *target == region.exit_block => {
                 // Explicit break (jump to exit) → store exit args, loop_break.
-                emit_block_arg_stores(*target, args, block_param_vars, out);
+                emit_block_arg_stores(*target, args, value_names, out);
                 out.push(OpIR {
                     kind: molt_ir::OpKind::LoopBreak,
                     ..OpIR::new(molt_ir::OpKind::LoopBreak)
@@ -468,7 +458,7 @@ pub(super) fn emit_structured_loop_region(
                 // Internal control flow — emit normally.
                 emit_terminator(
                     body_block,
-                    block_param_vars,
+                    value_names,
                     block_label_id,
                     trampoline_label_id,
                     &loop_inline_blocks,
@@ -489,7 +479,7 @@ pub(super) fn emit_structured_loop_region(
             raise_args,
             raise_path_blocks,
             func,
-            block_param_vars,
+            value_names,
             block_label_id,
             trampoline_label_id,
             &loop_inline_blocks,
@@ -535,18 +525,18 @@ pub(super) fn emit_structured_loop_region(
             value: Some(block_label_id(&body_bid)),
             ..OpIR::new(molt_ir::OpKind::Label)
         });
-        emit_block_arg_loads(body_block, block_param_vars, out);
+        emit_block_arg_loads(body_block, value_names, out);
         emit_block_ops_inner(
             body_block,
             func.names(),
             original_to_new_label,
             label_to_block,
-            block_param_vars,
+            value_names,
             out,
         );
         emit_terminator(
             body_block,
-            block_param_vars,
+            value_names,
             block_label_id,
             trampoline_label_id,
             if_inlined_blocks,
@@ -566,7 +556,7 @@ pub(super) fn emit_guard_raise_path(
     start_args: &[ValueId],
     raise_path_blocks: &HashSet<BlockId>,
     func: &TirFunction,
-    block_param_vars: &HashMap<BlockId, Vec<String>>,
+    value_names: &SimpleValueNames,
     block_label_id: &dyn Fn(&BlockId) -> i64,
     trampoline_label_id: &dyn Fn(&BlockId) -> i64,
     if_inlined_blocks: &HashSet<BlockId>,
@@ -575,7 +565,7 @@ pub(super) fn emit_guard_raise_path(
     out: &mut Vec<OpIR>,
 ) {
     // Emit store_var for entry args before the first block label.
-    emit_block_arg_stores(start_bid, start_args, block_param_vars, out);
+    emit_block_arg_stores(start_bid, start_args, value_names, out);
 
     let mut cur = start_bid;
     let mut visited: HashSet<BlockId> = HashSet::default();
@@ -592,7 +582,7 @@ pub(super) fn emit_guard_raise_path(
         });
 
         // Load block args.
-        emit_block_arg_loads(blk, block_param_vars, out);
+        emit_block_arg_loads(blk, value_names, out);
 
         // Emit ops.
         emit_block_ops_inner(
@@ -600,7 +590,7 @@ pub(super) fn emit_guard_raise_path(
             func.names(),
             original_to_new_label,
             label_to_block,
-            block_param_vars,
+            value_names,
             out,
         );
 
@@ -614,7 +604,7 @@ pub(super) fn emit_guard_raise_path(
             {
                 emit_terminator(
                     blk,
-                    block_param_vars,
+                    value_names,
                     block_label_id,
                     trampoline_label_id,
                     if_inlined_blocks,
@@ -626,7 +616,7 @@ pub(super) fn emit_guard_raise_path(
             _ if has_raise => {
                 emit_terminator(
                     blk,
-                    block_param_vars,
+                    value_names,
                     block_label_id,
                     trampoline_label_id,
                     if_inlined_blocks,
@@ -636,14 +626,14 @@ pub(super) fn emit_guard_raise_path(
                 break;
             }
             Terminator::Branch { target, args } => {
-                emit_block_arg_stores(*target, args, block_param_vars, out);
+                emit_block_arg_stores(*target, args, value_names, out);
                 cur = *target;
             }
             _ => {
                 // Terminal block (raise, return, unreachable).
                 emit_terminator(
                     blk,
-                    block_param_vars,
+                    value_names,
                     block_label_id,
                     trampoline_label_id,
                     if_inlined_blocks,
@@ -663,7 +653,7 @@ pub(super) fn emit_block_ops_inner(
     names: &molt_ir::tir::names::TirNameInterner,
     original_to_new_label: &HashMap<i64, i64>,
     original_label_to_block: &HashMap<i64, BlockId>,
-    block_param_vars: &HashMap<BlockId, Vec<String>>,
+    value_names: &SimpleValueNames,
     out: &mut Vec<OpIR>,
 ) {
     for op in &block.ops {
@@ -671,9 +661,9 @@ pub(super) fn emit_block_ops_inner(
             && let Some(orig_id) = attr_int(&op.attrs, "value")
             && let Some(&handler_block) = original_label_to_block.get(&orig_id)
         {
-            emit_block_arg_stores(handler_block, op.exception_payload(), block_param_vars, out);
+            emit_block_arg_stores(handler_block, op.exception_payload(), value_names, out);
         }
-        for mut opir in lower_op_many(op, names) {
+        for mut opir in lower_op_many(op, names, value_names) {
             annotate_lowered_op(&mut opir, op, names, original_to_new_label);
             out.push(opir);
         }
@@ -683,7 +673,11 @@ pub(super) fn emit_block_ops_inner(
 // ---------------------------------------------------------------------------
 // Terminator emission
 /// Emit return ops for inlined if/else blocks.
-pub(super) fn emit_return_ops(values: &[ValueId], out: &mut Vec<OpIR>) {
+pub(super) fn emit_return_ops(
+    values: &[ValueId],
+    value_names: &SimpleValueNames,
+    out: &mut Vec<OpIR>,
+) {
     if values.is_empty() {
         out.push(OpIR {
             kind: molt_ir::OpKind::RetVoid,
@@ -698,7 +692,7 @@ pub(super) fn emit_return_ops(values: &[ValueId], out: &mut Vec<OpIR>) {
         };
         out.push(OpIR {
             kind: molt_ir::OpKind::Ret,
-            args: Some(vec![value_var(*value)]),
+            args: Some(vec![value_names.value_name(*value)]),
             ..OpIR::new(molt_ir::OpKind::Ret)
         });
     }
@@ -708,7 +702,7 @@ pub(super) fn emit_return_ops(values: &[ValueId], out: &mut Vec<OpIR>) {
 
 pub(super) fn emit_terminator(
     block: &TirBlock,
-    block_param_vars: &HashMap<BlockId, Vec<String>>,
+    value_names: &SimpleValueNames,
     block_label_id: &dyn Fn(&BlockId) -> i64,
     trampoline_label_id: &dyn Fn(&BlockId) -> i64,
     if_inlined_blocks: &HashSet<BlockId>,
@@ -717,7 +711,7 @@ pub(super) fn emit_terminator(
 ) {
     match &block.terminator {
         Terminator::Return { values } => {
-            emit_return_ops(values, out);
+            emit_return_ops(values, value_names, out);
         }
         Terminator::Unwind => {
             let mut exit = OpIR::new(molt_ir::OpKind::RetVoid);
@@ -726,7 +720,7 @@ pub(super) fn emit_terminator(
         }
 
         Terminator::Branch { target, args } => {
-            emit_block_arg_stores(*target, args, block_param_vars, out);
+            emit_block_arg_stores(*target, args, value_names, out);
 
             if if_inlined_blocks.contains(target) {
                 // The target block is emitted inline without its own label, so
@@ -761,11 +755,11 @@ pub(super) fn emit_terminator(
                 let trampoline_label = trampoline_label_id(&block.id);
                 out.push(OpIR {
                     kind: molt_ir::OpKind::BrIf,
-                    args: Some(vec![value_var(*cond)]),
+                    args: Some(vec![value_names.value_name(*cond)]),
                     value: Some(trampoline_label),
                     ..OpIR::new(molt_ir::OpKind::BrIf)
                 });
-                emit_block_arg_stores(*else_block, else_args, block_param_vars, out);
+                emit_block_arg_stores(*else_block, else_args, value_names, out);
                 out.push(OpIR {
                     kind: molt_ir::OpKind::Jump,
                     value: Some(block_label_id(else_block)),
@@ -776,7 +770,7 @@ pub(super) fn emit_terminator(
                     value: Some(trampoline_label),
                     ..OpIR::new(molt_ir::OpKind::Label)
                 });
-                emit_block_arg_stores(*then_block, then_args, block_param_vars, out);
+                emit_block_arg_stores(*then_block, then_args, value_names, out);
                 out.push(OpIR {
                     kind: molt_ir::OpKind::Jump,
                     value: Some(block_label_id(then_block)),
@@ -786,11 +780,11 @@ pub(super) fn emit_terminator(
                 // No then-args: original pattern is safe.
                 out.push(OpIR {
                     kind: molt_ir::OpKind::BrIf,
-                    args: Some(vec![value_var(*cond)]),
+                    args: Some(vec![value_names.value_name(*cond)]),
                     value: Some(block_label_id(then_block)),
                     ..OpIR::new(molt_ir::OpKind::BrIf)
                 });
-                emit_block_arg_stores(*else_block, else_args, block_param_vars, out);
+                emit_block_arg_stores(*else_block, else_args, value_names, out);
                 out.push(OpIR {
                     kind: molt_ir::OpKind::Jump,
                     value: Some(block_label_id(else_block)),
@@ -829,9 +823,9 @@ pub(super) fn emit_terminator(
             // resume blocks, supplying their phis); this path is exclusively for
             // the SimpleIR-consuming native/WASM state-machine lowering.
             for (_state_id, target, case_args) in cases {
-                emit_block_arg_stores(*target, case_args, block_param_vars, out);
+                emit_block_arg_stores(*target, case_args, value_names, out);
             }
-            emit_block_arg_stores(*default, default_args, block_param_vars, out);
+            emit_block_arg_stores(*default, default_args, value_names, out);
             out.push(
                 OpIR {
                     kind: molt_ir::OpKind::StateSwitch,
@@ -871,12 +865,10 @@ pub(super) fn emit_terminator(
 /// consume this transport; none may substitute a previous lexical value.
 pub(super) fn emit_block_arg_loads(
     block: &TirBlock,
-    block_param_vars: &HashMap<BlockId, Vec<String>>,
+    value_names: &SimpleValueNames,
     out: &mut Vec<OpIR>,
 ) {
-    let param_vars = block_param_vars
-        .get(&block.id)
-        .unwrap_or_else(|| panic!("missing block-argument slots for {}", block.id));
+    let param_vars = value_names.block_arg_slots(block.id);
     assert_eq!(
         block.args.len(),
         param_vars.len(),
@@ -887,7 +879,7 @@ pub(super) fn emit_block_arg_loads(
         out.push(OpIR {
             kind: molt_ir::OpKind::LoadVar,
             var: Some(var_name.clone()),
-            out: Some(value_var(arg.id)),
+            out: Some(value_names.value_name(arg.id)),
             ..OpIR::new(molt_ir::OpKind::LoadVar)
         });
     }
@@ -897,12 +889,10 @@ pub(super) fn emit_block_arg_loads(
 pub(super) fn emit_block_arg_stores(
     target: BlockId,
     args: &[ValueId],
-    block_param_vars: &HashMap<BlockId, Vec<String>>,
+    value_names: &SimpleValueNames,
     out: &mut Vec<OpIR>,
 ) {
-    let param_vars = block_param_vars
-        .get(&target)
-        .unwrap_or_else(|| panic!("missing block-argument slots for {target}"));
+    let param_vars = value_names.block_arg_slots(target);
     assert_eq!(
         args.len(),
         param_vars.len(),
@@ -912,7 +902,7 @@ pub(super) fn emit_block_arg_stores(
         out.push(OpIR {
             kind: molt_ir::OpKind::StoreVar,
             var: Some(var_name.clone()),
-            args: Some(vec![value_var(*arg_val)]),
+            args: Some(vec![value_names.value_name(*arg_val)]),
             ..OpIR::new(molt_ir::OpKind::StoreVar)
         });
     }

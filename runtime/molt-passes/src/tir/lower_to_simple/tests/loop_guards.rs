@@ -221,8 +221,7 @@ fn emit_guard_raise_path_keeps_cleanup_blocks_after_raise() {
         },
     });
 
-    let block_param_vars =
-        HashMap::from_iter([(raise_block, Vec::new()), (cleanup_block, Vec::new())]);
+    let value_names = SimpleValueNames::for_function(&func);
     let mut out = Vec::new();
     let labels = HashMap::from_iter([(raise_block, 99_i64), (cleanup_block, 100_i64)]);
     let original_label_to_block =
@@ -237,7 +236,7 @@ fn emit_guard_raise_path_keeps_cleanup_blocks_after_raise() {
         &[],
         &HashSet::from_iter([raise_block, cleanup_block]),
         &func,
-        &block_param_vars,
+        &value_names,
         &block_label_id,
         &trampoline_label_id,
         &HashSet::default(),
