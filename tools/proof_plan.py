@@ -397,7 +397,9 @@ def pytest_declaration_errors(
 
 class LandingProducer(StrEnum):
     WASM_BACKEND = "wasm.build.backend"
+    WASM_HOST = "wasm.build.host"
     WASM_LINKED_RUNTIME = "wasm.build.linked-runtime"
+    WASM_SHARED_RUNTIME = "wasm.build.shared-runtime"
 
 
 @dataclass(frozen=True, slots=True)
@@ -837,6 +839,8 @@ _LOCAL_RULE_FIELDS = frozenset(
         # The rule's gates admit the Molt backend: they run after the backend
         # prebuild and never in the lane precheck.
         "backend",
+        # The rule's literal paths are data read by its declared pytest targets.
+        "data_inputs",
         # The landing modes whose selection includes the rule (default: both).
         # A postsubmit-only rule is a named deferred obligation (HF-1047).
         "modes",
@@ -1337,13 +1341,34 @@ def local_rule_field_error(rule: Mapping[str, Any]) -> str | None:
             f"{rule.get('name', 'local rule')}: unknown local rule fields: "
             + ", ".join(unknown)
         )
-    for flag in ("precheck", "commit", "backend"):
+    for flag in ("precheck", "commit", "backend", "data_inputs"):
         if type(rule.get(flag, False)) is not bool:
             return f"{rule.get('name', 'local rule')}: {flag} must be a boolean"
     try:
         modes = local_rule_modes(rule)
     except ValueError as exc:
         return f"{rule.get('name', 'local rule')}: {exc}"
+    if rule.get("data_inputs"):
+        name = rule.get("name", "local rule")
+        paths = rule.get("globs")
+        path_error = f"{name}: data_inputs requires literal repository paths in globs"
+        if not isinstance(paths, list) or not paths:
+            return path_error
+        try:
+            literal_paths = [portable_relative_path(path) for path in paths]
+        except ValueError:
+            return path_error
+        if any(
+            not path.parts or "[" in path.as_posix() or "]" in path.as_posix()
+            for path in literal_paths
+        ):
+            return path_error
+        if (
+            not rule.get("pytest")
+            or rule.get("pytest_select")
+            or "presubmit" not in modes
+        ):
+            return f"{name}: data_inputs requires unfiltered presubmit pytest targets"
     if "presubmit" not in modes and (rule.get("precheck") or rule.get("commit")):
         return (
             f"{rule.get('name', 'local rule')}: a postsubmit-only rule cannot "
