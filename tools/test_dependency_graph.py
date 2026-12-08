@@ -2373,6 +2373,16 @@ def graph_selection(
         else:
             other = _owned_by(test.partition("::")[0], others)
             deferred[test] = others[other] if other is not None else ()
+    # A whole-file presubmit already covered on the executing host has one
+    # execution. Hosted variants keep their own postsubmit proof, and
+    # named probes or tests owned only by other platforms keep their scope.
+    covered_files = {
+        target
+        for envelope in run.values()
+        if mode is LandingMode.PRESUBMIT
+        for target in envelope.targets
+        if "::" not in target
+    }
     foreign = []
     for command in commands:
         if command.get("cell") not in foreign_cells:
@@ -2385,6 +2395,7 @@ def graph_selection(
                 for test in selected
                 if (owner := _owned_by(test.partition("::")[0], eligible)) is not None
                 for target in ((test,) if owner != test else eligible[owner].targets)
+                if target not in covered_files
             )
         )
         if not targets:

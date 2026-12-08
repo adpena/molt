@@ -953,6 +953,52 @@ def test_foreign_commands_reach_prerequisite_resolution_with_their_exact_scope(
     assert selection.foreign[0].select == ("-m", "not slow")
 
 
+def test_presubmit_binds_shared_files_to_the_executing_hosts_cell(
+    landing_graph: DependencyGraph,
+) -> None:
+    shared = "tests/test_direct.py"
+    hosted = "tests/test_changed.py"
+    commands = [
+        {
+            "id": "general",
+            "cell": "linux-unit",
+            "tiers": ["main"],
+            "toolchains": ["python"],
+            "argv": ["python", "-m", "pytest", "-m", "not slow"],
+            "pytest": [shared],
+            "pytest_worker_memory_gb": 0.5,
+        },
+        {
+            "id": "hosted",
+            "cell": "other-os",
+            "tiers": ["main"],
+            "toolchains": ["python", "hosted-shell"],
+            "argv": ["python", "-m", "pytest"],
+            "pytest": [shared, hosted],
+            "pytest_worker_memory_gb": 2.5,
+        },
+    ]
+    cells = frozenset({"other-os"})
+    presubmit = graph_selection(
+        landing_graph,
+        [shared, hosted],
+        commands,
+        foreign_cells=cells,
+    )
+    assert presubmit.run[shared].cells == ("linux-unit",)
+    assert [(envelope.cells, envelope.targets) for envelope in presubmit.foreign] == [
+        (("other-os",), (hosted,))
+    ]
+    postsubmit = graph_selection(
+        landing_graph,
+        [shared, hosted],
+        commands,
+        mode=LandingMode.POSTSUBMIT,
+        foreign_cells=cells,
+    )
+    assert set(postsubmit.foreign[0].targets) == {shared, hosted}
+
+
 def test_presubmit_selects_direct_readers_while_postsubmit_closes_imports(
     landing_graph,
 ):

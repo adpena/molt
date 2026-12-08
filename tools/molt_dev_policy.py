@@ -32,6 +32,7 @@ from tools.proof_plan import CargoTargetAccess
 from tools.driver_errors import EXIT_USAGE, CandidateFailure, DriverError  # noqa: E402
 
 if TYPE_CHECKING:
+    from tools.cross_run import HostOS
     from tools.test_result_cache import PresubmitResultCache
     from tools.molt_dev import Git
     from tools.test_dependency_graph import (
@@ -354,6 +355,8 @@ class GateConfig:
     commands: tuple[Mapping, ...] = ()
     # The plan's matrix cells; a portability cell verifies one OS.
     matrix_cells: tuple[Mapping, ...] = ()
+    # The host that runs this selection, when it differs from the controller.
+    selection_os: HostOS | None = None
     pinned_assets: Mapping[str, Mapping] = field(default_factory=dict)
     # The graph that selects tests by what they read. Without one (a driver
     # test's synthetic policy), rules alone select.
@@ -548,6 +551,7 @@ class GateConfig:
             mode,
             tuple(recent_failures),
             self.change_base,
+            self.selection_os,
         )
         if key not in self._graph_selections:
             self._graph_selections[key] = self._compute_graph_selection(
@@ -579,7 +583,7 @@ class GateConfig:
             self.commands,
             mode=mode,
             recent_failures=recent_failures,
-            foreign_cells=self.foreign_cells(),
+            foreign_cells=self.foreign_cells(self.selection_os),
             base=self.change_base,
             observations=(
                 ObservedTestInputs(
@@ -859,7 +863,9 @@ class GateConfig:
 
         selected: list[SelectedGate] = []
         indices: dict[tuple[str, tuple[str, ...]], int] = {}
-        foreign = self.foreign_cells() if self.matrix_cells else frozenset()
+        foreign = (
+            self.foreign_cells(self.selection_os) if self.matrix_cells else frozenset()
+        )
         seen_pytest: set[str] = set()
         matched_rules: list[GateRule] = []
         pytest_targets: list[str] = []
@@ -1727,6 +1733,7 @@ def select_landing_gates(
     trigger_paths: list[str] | None = None,
     reuse_local_results: bool = True,
     fail_fast: bool = True,
+    execution_os: Callable[[], HostOS] | None = None,
 ) -> tuple[str, GateConfig, list[str], list[SelectedGate], list[GateRule]]:
     """The policy, touched paths and bound gates of ``commit`` over ``upstream``.
 
@@ -1752,6 +1759,8 @@ def select_landing_gates(
     except DriverError as exc:
         # The selected commit's own gate policy is invalid.
         raise CandidateFailure(str(exc), code=exc.code) from exc
+    if execution_os is not None and config.matrix_cells:
+        config.selection_os = execution_os()
     if trigger_paths is not None:
         touched = trigger_paths
     elif upstream is None:

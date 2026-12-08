@@ -1547,7 +1547,7 @@ def _integrate_exclusive(
     # --- step 5: gates (hazard 10) ------------------------------------------
     from tools.molt_dev_queue import queue_paths, recent_postsubmit_failures
     from tools.cross_run import FarmPurpose
-    from tools.trunk_landing import gate_host
+    from tools.trunk_landing import gate_host, host_os
 
     farm_host = gate_host(repo, FarmPurpose.LANDING) or ""
     recent_failures = live_red_tests(
@@ -1561,6 +1561,7 @@ def _integrate_exclusive(
         extra=list(args.extra_gate or []),
         recent_failures=recent_failures,
         reuse_local_results=not farm_host,
+        execution_os=(lambda: host_os(repo, farm_host)) if farm_host else None,
     )
     progress.source_commit = selected_commit
     progress.gate_total = len(gate_cmds)
@@ -1601,25 +1602,40 @@ def _integrate_exclusive(
     remote_ran: list[SelectedGate] = []
     remote_seconds: list[tuple[float, str]] = []
     if farm_host and not dry:
-        # The farm runs every gate it can admit; gates whose toolchains it
-        # refused come back and run here through the local path below.
         from tools.trunk_landing import run_remote
 
-        _assert_integration_source(git, selected_commit)
-        farm_run = run_remote(
-            repo,
-            selected_commit,
-            gate_cmds,
-            host=farm_host,
-            config=config,
-            purpose=FarmPurpose.LANDING,
-        )
-        remote_seconds = list(farm_run.seconds)
-        remote_ran = [g for o, g in enumerate(gate_cmds) if o not in farm_run.deferred]
-        gate_cmds = [gate_cmds[o] for o in farm_run.deferred]
+        # Resolve the farm's execution cells before entering its queue.
+        # Local admission records any cells neither of these hosts can run.
+        foreign = config.foreign_cells(config.selection_os)
+        remote_gates: list[SelectedGate] = []
+        local_gates: list[SelectedGate] = []
+        for gate in gate_cmds:
+            (remote_gates if config.runs_on(gate, foreign) else local_gates).append(gate)
+        gate_cmds = local_gates
         if gate_cmds:
-            _say(f"    {len(gate_cmds)} gate(s) {farm_host} cannot admit run here")
-            farm_host = ""  # The deferred gates run through the local path.
+            _say(
+                f"    {len(gate_cmds)} gate(s) outside {farm_host}'s cells "
+                "go to local admission"
+            )
+        if remote_gates:
+            _assert_integration_source(git, selected_commit)
+            farm_run = run_remote(
+                repo,
+                selected_commit,
+                remote_gates,
+                host=farm_host,
+                config=config,
+                purpose=FarmPurpose.LANDING,
+            )
+            remote_seconds = list(farm_run.seconds)
+            remote_ran = [
+                gate
+                for ordinal, gate in enumerate(remote_gates)
+                if ordinal not in farm_run.deferred
+            ]
+            gate_cmds.extend(remote_gates[ordinal] for ordinal in farm_run.deferred)
+        if gate_cmds:
+            farm_host = ""
     env = gate_environment(
         repo,
         session_id=args.session_id,
