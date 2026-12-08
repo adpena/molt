@@ -2615,7 +2615,11 @@ def require_worker_capacity(record: dict, stage: Path, env: Mapping[str, str]) -
     exits (``hold_artifact_use``); a raw cargo holds the build lock
     ``_retire`` also takes.
     """
-    from molt.disk_capacity import require_build_capacity
+    from molt.disk_capacity import (
+        DISK_GUARD_HIGH_WATER_ENV,
+        minimum_headroom_bytes,
+        require_build_capacity,
+    )
     from molt.dx import canonical_toolchain_root
 
     checkout = Path(record["checkout"])
@@ -2626,6 +2630,9 @@ def require_worker_capacity(record: dict, stage: Path, env: Mapping[str, str]) -
     ]
     measure = None
     if record["host"].get("wsl_distribution"):
+        proof_build_gb = record["host"]["proof_build_gb"]
+        if proof_build_gb * 1024**3 > minimum_headroom_bytes(env):
+            env = {**env, DISK_GUARD_HIGH_WATER_ENV: str(proof_build_gb)}
         paths.append(Path("/mnt/c"))
         measure = wsl_host_room(record["host"]["wsl_vhdx"])
     require_build_capacity(tuple(paths), env=env, measure_free_bytes=measure)
