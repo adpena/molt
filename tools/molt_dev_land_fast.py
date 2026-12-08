@@ -538,7 +538,12 @@ def cmd_land_fast(args: argparse.Namespace) -> int:
             if item.provisioned:
                 _ok(f"{item.name}: provisioned ({item.seconds:.2f} s)")
     from tools.molt_dev_policy import red_failure_gates, red_failures_left
-    from tools.molt_dev_queue import main_health_report, main_red_failures, queue_paths
+    from tools.molt_dev_queue import (
+        follow_main,
+        main_health_report,
+        main_red_failures,
+        queue_paths,
+    )
 
     health = main_health_report(queue_paths(repo))
     if health is not None:
@@ -749,7 +754,7 @@ def cmd_land_fast(args: argparse.Namespace) -> int:
         )
         if outcome is Publication.LANDED:
             _ok(f"landed in {time.monotonic() - started:.0f} s")
-            _sync_main_worktree(git, remote=args.remote, branch=args.branch)
+            follow_main(git, remote=args.remote, branch=args.branch)
             _start_postsubmit(git, args)
             _retire_landed(git, repo, lane, args)
             return EXIT_OK
@@ -800,39 +805,6 @@ def _start_postsubmit(git: Git, args: argparse.Namespace) -> None:
         queue._start_postsubmit(queue.queue_paths(main), main, args)
     except DriverError as exc:
         _warn(f"postsubmit was not started: {exc}")
-
-
-def _sync_main_worktree(git, *, remote: str, branch: str) -> None:
-    """Keep the main checkout a clean mirror of the branch just published.
-
-    Sessions start in the main worktree and read its AGENTS.md, and nothing
-    else moves it: it fell 2,446 commits behind (2026-11-07). A clean
-    checkout on the branch fast-forwards; anything else is reported, never
-    forced or reset.
-    """
-    main = git.worktree_paths()[0]
-    mirror = type(git)(main)
-    current = mirror._run(
-        ["symbolic-ref", "--quiet", "--short", "HEAD"], check=False
-    ).stdout.strip()
-    if current != branch:
-        _warn(
-            f"main checkout {main} is on {current or 'a detached HEAD'}, not {branch}; not updated"
-        )
-        return
-    if mirror._run(["status", "--porcelain", "--untracked-files=no"]).stdout.strip():
-        _warn(f"main checkout {main} has uncommitted changes; not updated")
-        return
-    merged = mirror._run(
-        ["merge", "--ff-only", "--quiet", f"{remote}/{branch}"], check=False
-    )
-    if merged.returncode != 0:
-        _warn(
-            f"main checkout {main} cannot fast-forward to {remote}/{branch}: "
-            f"{merged.stderr.strip()}"
-        )
-        return
-    _ok(f"main checkout {main} is at {remote}/{branch}")
 
 
 def _install_hooks(repo: Path) -> None:

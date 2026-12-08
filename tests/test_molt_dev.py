@@ -12175,6 +12175,27 @@ def test_remote_landing_transport_failure_is_infrastructure(drv, tmp_path, monke
         )
     assert not isinstance(error.value, CandidateFailure)
 
+    # A collector that fails after the launch abandons the run: it is
+    # cancelled, so it holds no farm worker slot (it stayed launched).
+    record = tmp_path / "run.json"
+    record.write_text(json.dumps({"state": "launched"}), encoding="utf-8")
+    cancelled: list[str] = []
+    monkeypatch.setattr(trunk_loop, "start", lambda *_a, **_k: record)
+    monkeypatch.setattr(trunk_loop, "collect", failed)
+    monkeypatch.setattr(
+        trunk_loop, "cancel", lambda path, *, reason: cancelled.append(reason)
+    )
+    with pytest.raises(DriverError, match="SSH unavailable"):
+        trunk_landing.run_remote(
+            tmp_path,
+            "1" * 40,
+            [],
+            host="molt-gate",
+            config=GateConfig.load(REPO_ROOT / "tools" / "proof_plan.toml"),
+            purpose=trunk_landing.FarmPurpose.LANDING,
+        )
+    assert len(cancelled) == 1 and "SSH unavailable" in cancelled[0]
+
 
 @pytest.mark.parametrize("farm_failure", [False, True])
 def test_integrate_remote_gate_opt_in_keeps_mac_publication_boundary(
@@ -16499,12 +16520,15 @@ def test_queue_request_closes_exactly_once_across_an_interrupted_close(
     assert queue.pending(paths) == []
 
 
-@pytest.mark.parametrize("state", ["clean", "dirty", "other-branch"])
+@pytest.mark.parametrize(
+    "state", ["clean", "detached", "dirty", "ahead", "other-branch"]
+)
 def test_land_fast_keeps_the_main_checkout_a_mirror_of_main(tmp_path, state):
-    """After a landing, a clean main checkout on main fast-forwards to the
-    published tip; a dirty or switched checkout is reported and left alone."""
+    """After main advances, a clean primary checkout on main or on a detached
+    HEAD fast-forwards to it; a dirty, ahead or switched checkout is reported
+    and left alone (destroying its work is the defect)."""
     from tools import molt_dev as drv
-    from tools.molt_dev_land_fast import _sync_main_worktree
+    from tools.molt_dev_queue import follow_main
 
     main = tmp_path / "main"
     _init_repo(main)
@@ -16518,11 +16542,15 @@ def test_land_fast_keeps_the_main_checkout_a_mirror_of_main(tmp_path, state):
         (main / "a.txt").write_text("local edit\n", encoding="utf-8")
     elif state == "other-branch":
         _git(main, "switch", "-q", "-c", "elsewhere")
+    elif state == "detached":
+        _git(main, "switch", "-q", "--detach")
+    elif state == "ahead":
+        base = _commit_file(main, "b.txt", "local\n", "local commit")
 
-    _sync_main_worktree(drv.Git(lane), remote="origin", branch="main")
+    follow_main(drv.Git(lane), remote="origin", branch="main")
 
     head = _git(main, "rev-parse", "HEAD").stdout.strip()
-    assert head == (published if state == "clean" else base)
+    assert head == (published if state in {"clean", "detached"} else base)
     if state == "dirty":
         assert (main / "a.txt").read_text(encoding="utf-8") == "local edit\n"
 

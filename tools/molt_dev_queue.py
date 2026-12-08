@@ -232,6 +232,47 @@ def main_health_report(paths: QueuePaths) -> str | None:
     )
 
 
+def follow_main(git: Git, *, remote: str, branch: str) -> None:
+    """Move the primary checkout to ``remote/branch`` after main advances.
+
+    Sessions start in the primary checkout (the Git common directory's main
+    worktree) and run its hooks and queue tools; nothing else moves it. It
+    fell 2,446 commits behind (2026-11-07) and 651 behind (2026-12-07).
+    Only a clean checkout on a detached HEAD or on ``branch``, with no
+    commit that ``remote/branch`` lacks, moves, and only by fast-forward;
+    a dirty, ahead or switched checkout is left untouched, with one line.
+    """
+    primary = git.worktree_paths()[0]
+    mirror = type(git)(primary)
+    target = mirror.rev_parse(f"{remote}/{branch}")
+    current = mirror._run(
+        ["symbolic-ref", "--quiet", "--short", "HEAD"], check=False
+    ).stdout.strip()
+    head = mirror.head_sha()
+    if current not in ("", branch):
+        reason = f"is on {current}, not {branch}"
+    elif mirror._run(["status", "--porcelain", "--untracked-files=no"]).stdout.strip():
+        reason = "has uncommitted changes"
+    elif head == target:
+        return
+    elif not mirror.is_ancestor(head, target):
+        reason = f"has commits {remote}/{branch} lacks"
+    else:
+        moved = mirror._run(
+            ["merge", "--ff-only", "--quiet", target]
+            if current
+            else ["checkout", "--quiet", "--detach", target],
+            check=False,
+        )
+        if moved.returncode == 0:
+            _ok(
+                f"primary checkout {primary} follows {remote}/{branch} at {target[:12]}"
+            )
+            return
+        reason = f"did not fast-forward: {moved.stderr.strip()}"
+    _warn(f"primary checkout {primary} {reason}; not moved")
+
+
 def recent_postsubmit_failures(
     paths: QueuePaths, *, now: float | None = None
 ) -> tuple[str, ...]:
@@ -998,6 +1039,8 @@ def _postsubmit(args: argparse.Namespace, git, paths: QueuePaths) -> PostsubmitS
         git.rev_parse(upstream_ref), label="postsubmit main"
     )
     _request_instruction_signal(git.repo)
+    # A direct push advances main with no landing step; the pass start sees it.
+    follow_main(git, remote=args.remote, branch=args.branch)
     green = last_green(git)
     if green == head:
         return PostsubmitStatus.GREEN
@@ -2350,6 +2393,7 @@ def _after_landing(
             provisioning.ensure_input(hooks)
     except provisioning.ProvisioningError as exc:
         _warn(f"managed hooks not refreshed after the landing: {exc}")
+    follow_main(_driver().Git(sandbox), remote=args.remote, branch=args.branch)
     from tools import molt_dev_lanes
 
     for request in requests:
