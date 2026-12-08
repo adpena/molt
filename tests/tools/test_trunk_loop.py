@@ -231,7 +231,9 @@ def test_the_retirement_sweep_resolves_runs_that_lost_their_collector(
     held lease is left alone. A run whose collector predates the lease is
     collected once without waiting after ORPHANED_RUN_AGE, and left alone
     before it (2026-11-29: 39 orphaned worktrees filled the farm's disk;
-    2026-11-30: an orphan held a farm worker slot for 90 minutes)."""
+    2026-11-30: an orphan held a farm worker slot for 90 minutes). A
+    preparing run whose starter lease is free and that never tried a launch
+    is abandoned and retired; a live starter or a tried launch keeps it."""
     from datetime import UTC, datetime, timedelta
 
     from molt import dx
@@ -245,24 +247,31 @@ def test_the_retirement_sweep_resolves_runs_that_lost_their_collector(
         "done": ("collected", now - timedelta(hours=30)),
         "leased": ("launched", now - timedelta(minutes=5)),
         "orphan": ("launched", now - timedelta(minutes=5)),
+        "stillborn": ("preparing", now - timedelta(minutes=5)),
+        "starting": ("preparing", now - timedelta(minutes=5)),
+        "launching": ("preparing", now - timedelta(minutes=5)),
     }
     for run_id, (state, created) in states.items():
         (runs / run_id).mkdir(parents=True)
-        (runs / run_id / "run.json").write_text(
-            json.dumps(
-                {
-                    "schema": trunk_loop.SCHEMA,
-                    "run_id": run_id,
-                    "state": state,
-                    "created_at": created.isoformat(),
-                }
-            ),
-            encoding="utf-8",
-        )
+        record = {
+            "schema": trunk_loop.SCHEMA,
+            "run_id": run_id,
+            "state": state,
+            "created_at": created.isoformat(),
+        }
+        if run_id == "launching":
+            record["launch_attempted_at"] = created.isoformat()
+        (runs / run_id / "run.json").write_text(json.dumps(record), encoding="utf-8")
     collected: list[str] = []
     cancelled: list[str] = []
     retired: list[str] = []
-    leases = {"leased": True, "orphan": False}
+    leases = {
+        ("leased", trunk_loop.COLLECTOR_LEASE): True,
+        ("orphan", trunk_loop.COLLECTOR_LEASE): False,
+        ("stillborn", trunk_loop.STARTER_LEASE): False,
+        ("starting", trunk_loop.STARTER_LEASE): True,
+        ("launching", trunk_loop.STARTER_LEASE): False,
+    }
 
     def cancel(record_path: Path, *, reason: str) -> str:
         record = json.loads(record_path.read_text(encoding="utf-8"))
@@ -289,14 +298,21 @@ def test_the_retirement_sweep_resolves_runs_that_lost_their_collector(
     monkeypatch.setattr(
         trunk_loop,
         "collector_alive",
-        lambda record_path: leases.get(record_path.parent.name),
+        lambda record_path, lease=trunk_loop.COLLECTOR_LEASE: leases.get(
+            (record_path.parent.name, lease)
+        ),
     )
     monkeypatch.setattr(trunk_loop, "retire_remote_run", retire)
     trunk_loop.retire_terminal_runs("farm", repo=tmp_path, now=now)
 
     assert collected == ["old"]
     assert cancelled == ["orphan"]
-    assert sorted(retired) == ["done", "old", "orphan"]
+    assert sorted(retired) == ["done", "old", "orphan", "stillborn"]
+    stillborn = json.loads((runs / "stillborn" / "run.json").read_text("utf-8"))
+    assert stillborn["state"] == "abandoned"
+    for kept in ("starting", "launching"):
+        record = json.loads((runs / kept / "run.json").read_text("utf-8"))
+        assert record["state"] == "preparing"
 
 
 def test_cancel_closes_a_run_whose_finished_result_is_refused(
@@ -615,7 +631,7 @@ def test_a_collector_lease_dies_with_its_holder(tmp_path: Path) -> None:
     try:
         assert holder.stdout.readline().strip() == "held"
         assert trunk_loop.collector_alive(record) is True
-        with pytest.raises(RuntimeError, match="another collector"):
+        with pytest.raises(RuntimeError, match="another process holds"):
             with trunk_loop.collector_lease(record):
                 pass
         close_owned_test_process(holder)

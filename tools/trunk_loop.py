@@ -1406,69 +1406,76 @@ def start(args, *, landing: dict | None = None, repo: Path = _REPO_ROOT) -> Path
     from molt.disk_capacity import require_build_capacity
 
     require_build_capacity((run_root,))
-    record = {
-        "schema": SCHEMA,
-        "commit": subject,
-        "controller_commit": controller,
-        "host": asdict(host),
-        "nonce": transport._nonce,
-        "stage": transport.execution_dir,
-        "checkout": checkout,
-        "controller": control,
-        "cells": args.cell,
-        "run_id": run_id,
-        "created_at": datetime.now(UTC).isoformat(),
-        "state": RunState.PREPARING.value,
-    }
-    record_path = run_root / "run.json"
-    if landing is not None:
-        record["landing"] = landing
-    write_json(record_path, record)
-    print(f"trunk-loop: recovery record {record_path}", flush=True)
-    try:
-        script = _prepare_launch(
-            args, host, transport, record, record_path, run_root, repo, landing
-        )
-    except BaseException as exc:
-        # No worker was launched: the run is over, with its reason.
+    # The starter holds this lease until the launch is recorded; the OS frees
+    # it when the starter exits by any path, so the sweep can close a run
+    # whose starter died before any launch (`retire_terminal_runs`).
+    with collector_lease(run_root / "run.json", lease=STARTER_LEASE):
+        record = {
+            "schema": SCHEMA,
+            "commit": subject,
+            "controller_commit": controller,
+            "host": asdict(host),
+            "nonce": transport._nonce,
+            "stage": transport.execution_dir,
+            "checkout": checkout,
+            "controller": control,
+            "cells": args.cell,
+            "run_id": run_id,
+            "created_at": datetime.now(UTC).isoformat(),
+            "state": RunState.PREPARING.value,
+        }
+        record_path = run_root / "run.json"
+        if landing is not None:
+            record["landing"] = landing
+        write_json(record_path, record)
+        print(f"trunk-loop: recovery record {record_path}", flush=True)
+        try:
+            script = _prepare_launch(
+                args, host, transport, record, record_path, run_root, repo, landing
+            )
+        except BaseException as exc:
+            # No worker was launched: the run is over, with its reason.
+            transition(
+                record,
+                RunState.ABANDONED,
+                abandoned={
+                    "observed_at": datetime.now(UTC).isoformat(),
+                    "error": failure_text(exc),
+                },
+            )
+            write_json(record_path, record)
+            raise
+        # From here a worker may exist, so a dead starter no longer abandons.
+        record["launch_attempted_at"] = datetime.now(UTC).isoformat()
+        write_json(record_path, record)
+        try:
+            if host.launcher == cross.DetachedLauncher.WSL_SESSION:
+                # A distro that must boot first delays the identity by seconds.
+                raw = transport.windows_command(script, timeout=180)
+            else:
+                raw = transport.shell_command(script)
+            pid, worker = acknowledge(raw)
+        except BaseException as exc:
+            # The launch command may have started a worker; collect can still
+            # find its terminal receipt, so the run stays PREPARING.
+            record["launch_error"] = failure_text(exc)
+            write_json(record_path, record)
+            raise
         transition(
             record,
-            RunState.ABANDONED,
-            abandoned={
-                "observed_at": datetime.now(UTC).isoformat(),
-                "error": failure_text(exc),
-            },
+            RunState.LAUNCHED,
+            launcher_pid=pid,
+            worker=asdict(worker) if worker is not None else None,
+            launched_at=datetime.now(UTC).isoformat(),
         )
         write_json(record_path, record)
-        raise
-    try:
-        if host.launcher == cross.DetachedLauncher.WSL_SESSION:
-            # A distro that must boot first delays the identity by seconds.
-            raw = transport.windows_command(script, timeout=180)
-        else:
-            raw = transport.shell_command(script)
-        pid, worker = acknowledge(raw)
-    except BaseException as exc:
-        # The launch command may have started a worker; collect can still
-        # find its terminal receipt, so the run stays PREPARING.
-        record["launch_error"] = failure_text(exc)
-        write_json(record_path, record)
-        raise
-    transition(
-        record,
-        RunState.LAUNCHED,
-        launcher_pid=pid,
-        worker=asdict(worker) if worker is not None else None,
-        launched_at=datetime.now(UTC).isoformat(),
-    )
-    write_json(record_path, record)
-    print(
-        f"trunk-loop: launched {host.name} pid={pid} "
-        f"worker={worker.pid if worker is not None else 'exited'}; "
-        f"collect --record {record_path}",
-        flush=True,
-    )
-    return record_path
+        print(
+            f"trunk-loop: launched {host.name} pid={pid} "
+            f"worker={worker.pid if worker is not None else 'exited'}; "
+            f"collect --record {record_path}",
+            flush=True,
+        )
+        return record_path
 
 
 def source_bundle_base(
@@ -1656,36 +1663,40 @@ class NoDescription(RuntimeError):
 
 
 COLLECTOR_LEASE = "collector.lock"
+# Held by `start` from the record's first write until the launch is recorded.
+STARTER_LEASE = "starter.lock"
 
 
 @contextlib.contextmanager
-def collector_lease(record_path: Path) -> Iterator[None]:
-    """Hold the run's collector lease while this process waits on the run.
+def collector_lease(
+    record_path: Path, *, lease: str = COLLECTOR_LEASE
+) -> Iterator[None]:
+    """Hold one of the run's leases while this process acts on the run.
 
     The OS releases the lock when the holder exits by any path, SIGKILL
-    included, so a free lease on a launched run proves its collector is gone
-    (`collector_alive`). Two collectors of one run refuse each other.
+    included, so a free lease proves its holder is gone (`collector_alive`).
+    Two holders of one lease refuse each other.
     """
     from molt.file_locks import _release_file_lock, _try_acquire_file_lock
 
-    handle = _try_acquire_file_lock(record_path.parent / COLLECTOR_LEASE)
+    handle = _try_acquire_file_lock(record_path.parent / lease)
     if handle is None:
-        raise RuntimeError(f"another collector holds {record_path}")
+        raise RuntimeError(f"another process holds {lease} of {record_path}")
     try:
         yield
     finally:
         _release_file_lock(handle)
 
 
-def collector_alive(record_path: Path) -> bool | None:
-    """Whether a live process holds the run's collector lease; None for a run
-    whose collector predates the lease."""
+def collector_alive(record_path: Path, *, lease: str = COLLECTOR_LEASE) -> bool | None:
+    """Whether a live process holds the run's ``lease``; None for a run whose
+    holder predates the lease."""
     from molt.file_locks import _release_file_lock, _try_acquire_file_lock
 
-    lease = record_path.parent / COLLECTOR_LEASE
-    if not lease.exists():
+    path = record_path.parent / lease
+    if not path.exists():
         return None
-    handle = _try_acquire_file_lock(lease, create=False)
+    handle = _try_acquire_file_lock(path, create=False)
     if handle is None:
         return True
     _release_file_lock(handle)
@@ -2317,8 +2328,10 @@ def retire_terminal_runs(
     minutes while nine runs queued). A run whose collector predates the lease
     is judged by age: after ``ORPHANED_RUN_AGE`` the sweep collects it once
     without waiting (2026-11-29: a session restart left 39 run worktrees on
-    the farm, which then refused every run for disk). Every terminal state
-    retires below.
+    the farm, which then refused every run for disk). A preparing run whose
+    starter lease is free and that never tried a launch lost its starter
+    before any worker could exist: the sweep abandons it. Every terminal
+    state retires below.
     """
     from molt.dx import artifact_root
 
@@ -2329,8 +2342,22 @@ def retire_terminal_runs(
         record = json.loads(record_path.read_text(encoding="utf-8"))
         if record.get("schema") != SCHEMA:
             continue
-        if record.get("state") == RunState.LAUNCHED:
-            alive = collector_alive(record_path)
+        state = record.get("state")
+        alive = None
+        if state in {RunState.LAUNCHED, RunState.PREPARING}:
+            lease = COLLECTOR_LEASE if state == RunState.LAUNCHED else STARTER_LEASE
+            try:
+                alive = collector_alive(record_path, lease=lease)
+            except OSError as exc:
+                # A lease that cannot be probed (no flock on the volume) is
+                # unknown: leave the run open rather than fail every start.
+                print(
+                    f"trunk-loop: {record_path}: cannot probe {lease} ({exc}); "
+                    "left open",
+                    file=sys.stderr,
+                )
+                continue
+        if state == RunState.LAUNCHED:
             aged = now - datetime.fromisoformat(record["created_at"]) > ORPHANED_RUN_AGE
             try:
                 if alive is False:
@@ -2342,6 +2369,24 @@ def retire_terminal_runs(
                     f"trunk-loop: orphaned {record['run_id']}: {exc}", file=sys.stderr
                 )
             record = json.loads(record_path.read_text(encoding="utf-8"))
+        elif state == RunState.PREPARING and alive is False:
+            # The starter writes the record before the OS frees its lease, so
+            # this read is its last word.
+            record = json.loads(record_path.read_text(encoding="utf-8"))
+            if (
+                record["state"] == RunState.PREPARING
+                and "launch_attempted_at" not in record
+            ):
+                # Its starter died before any launch: no worker can exist.
+                transition(
+                    record,
+                    RunState.ABANDONED,
+                    abandoned={
+                        "observed_at": now.isoformat(),
+                        "error": "its starter exited before any launch",
+                    },
+                )
+                write_json(record_path, record)
         try:
             terminal = RunState(record["state"]) in _TERMINAL_RUN_STATES
         except ValueError:
