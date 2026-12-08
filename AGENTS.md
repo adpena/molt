@@ -193,6 +193,14 @@ by distance to them.
   suites, cold targets and competing Cargo writers. Measure before changing concurrency/coverage.
   Stop dependent batches at first failure; retain/classify product/harness/artifact drift/unknown before
   retry. Silent/frozen processes remain unknown until live process/log/artifact/guard evidence resolves them.
+- Apparatus (landing, gates, farm, queue) is proved by use (owner, 2026-12-08). Where the cause
+  is known and the fix is small, implement, gate and land it the same hour, one fix per stack, by
+  the direct path in `docs/ops/INTEGRATION.md`; a census or design never blocks it. Every
+  landing-path step over 1 s needs a stated cause. A file scan that takes seconds is a defect: do
+  not scan, key on what changed, or use a walker the lock files already hold. Each gate is a keyed
+  action with declared inputs and a receipt that binds them; an undeclared input is a failure. The
+  part that finds an answer is untrusted; a small listed checker decides. Compiler stacks keep the
+  full landing.
 - Keep implementation, verified cells and release acceptance distinct. Align `README.md`/onboarding,
   then owning contracts/status projections; link canonical matrices. Keep raw proof logs private.
 
@@ -232,6 +240,9 @@ by distance to them.
 - Stop only live-proved Molt-owned children/workers; test observers use `tests/process_guard_common.py`.
   Never stop Codex, Claude, app/renderer/server helpers, MCP/plugins, shell hosts, Git pollers,
   ancestors or ambiguous control-plane processes; preserve evidence and repair custody.
+- Install and configuration go only through `molt setup` and `molt doctor`, with explicit user
+  opt-in and full transparency (owner, 2026-12-08). No tool installs, downloads or changes a
+  system silently; one approval covers the named command only.
 - Dependencies/toolchains/Actions use the newest release >=7 days old; advisory fixes need dated
   exemptions. No AI attribution in commits/PRs (`tools/check_commit_attribution.py`).
 - Keep procedures/history in owning runbooks/designs, per-run logs/plans/handoffs outside tracked
