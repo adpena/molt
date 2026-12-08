@@ -293,7 +293,6 @@ def test_commit_message_is_projected_from_the_receipt_alone() -> None:
         "  bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb: 618 passed, 4 skipped.\n"
         "Waived to postsubmit: cargo test --locked --profile release-fast -p\n"
         "  molt-backend --lib.\n"
-
         "Receipt: landing-receipts/" + "a" * 40 + "." + "b" * 40 + ".json\n"
     )
     with pytest.raises(ValueError):

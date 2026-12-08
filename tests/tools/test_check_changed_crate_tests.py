@@ -516,10 +516,7 @@ def test_build_failure_stops_queued_cells_by_default(
     monkeypatch.setattr(gate, "cell_workers", lambda _count: 1)
     monkeypatch.setattr(gate, "run_cell", run)
 
-    assert (
-        gate.main(["--keep-going"] if keep_going else [])
-        == 1
-    )
+    assert gate.main(["--keep-going"] if keep_going else []) == 1
 
     expected = [first.label, second.label] if keep_going else [first.label]
     assert ran == expected
