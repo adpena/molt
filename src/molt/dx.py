@@ -2415,19 +2415,23 @@ PRODUCT_STORE_DIRNAME = ".molt-products"
 def product_store_dir(project_root: Path, env: Mapping[str, str]) -> Path:
     """Return the store of Rust build products a build of ``project_root`` uses.
 
-    Every checkout target and pinned session target in one shared ``target``
-    directory (`project_cargo_target_base`) uses that directory's store, as
-    every checkout of a user shares Go's build cache (``molt.cli.product_store``,
-    design 56 section 2.8). An explicit ``CARGO_TARGET_DIR`` outside it is
-    operator-owned, so it keeps a store of its own. It creates nothing.
+    Every Cargo target under one artifact root (`project_cargo_target_base`)
+    uses the store in that root's ``target`` directory, as every checkout of a
+    user shares Go's build cache (``molt.cli.product_store``, design 56
+    section 2.8). That covers checkout and session targets, and the farm's
+    per-slot targets (``trunk_loop.slot_cargo_target``): the store keys
+    entries by input identity and admits one builder per identity, so slots
+    reuse one another's products. An explicit ``CARGO_TARGET_DIR`` outside
+    the artifact root is operator-owned, so it keeps a store of its own. It
+    creates nothing.
     """
 
     project = Path(project_root)
-    shared = project_cargo_target_base(project, env) / "target"
+    base = project_cargo_target_base(project, env)
     explicit = _explicit_cargo_target_dir(env)
-    if explicit is not None and not host_path_is_within(explicit, shared):
+    if explicit is not None and not host_path_is_within(explicit, base):
         return explicit / PRODUCT_STORE_DIRNAME
-    return shared / PRODUCT_STORE_DIRNAME
+    return base / "target" / PRODUCT_STORE_DIRNAME
 
 
 @dataclass(frozen=True, slots=True)
