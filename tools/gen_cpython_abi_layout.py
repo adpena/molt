@@ -66,6 +66,7 @@ Usage
 from __future__ import annotations
 
 import re
+import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -80,6 +81,7 @@ from tools.import_file import bind_repository_imports  # noqa: E402
 bind_repository_imports(__file__)
 
 from tools.generator_io import generator_main  # noqa: E402
+from tools.wasm_abi_gen.object_layout import render_c_heap_header  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 AUTHORITY_RS = REPO_ROOT / "runtime/molt-cpython-abi/src/abi_types.rs"
@@ -89,6 +91,8 @@ GENERATED_H = (
 )
 
 TYPE_LAYOUT_H = REPO_ROOT / "include/molt/shared/_molt_type_layout.generated.h"
+C_HEAP_LAYOUT_H = REPO_ROOT / "include/molt/shared/_molt_c_heap.generated.h"
+ABI_MANIFEST = REPO_ROOT / "runtime/runtime_abi.toml"
 
 # Complete type shell and its by-value protocol allocation dependencies.
 TYPE_LAYOUT_STRUCTS = (
@@ -706,9 +710,12 @@ def build() -> str:
 def generated_outputs() -> dict[Path, str]:
     """Each output path mapped to its exact generated text."""
     authority = parse_rust_authority(AUTHORITY_RS.read_text(encoding="utf-8"))
+    with ABI_MANIFEST.open("rb") as manifest:
+        runtime_abi = tomllib.load(manifest)
     return {
         GENERATED_H: emit_header(authority),
         TYPE_LAYOUT_H: emit_header(authority, type_shell=True),
+        C_HEAP_LAYOUT_H: render_c_heap_header(runtime_abi),
     }
 
 

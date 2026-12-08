@@ -27,6 +27,7 @@ docs/agent/V1_HANDOFF_FINDINGS.md merge=molt-ledger
 "/docs/spec/areas/compat/surfaces/cpython_abi_coverage.generated.md" merge=binary
 "/docs/spec/areas/security/host_capabilities.generated.md" merge=binary
 "/formal/lean/MoltTIR/Runtime/NanBoxFacts.lean" merge=binary
+"/include/molt/shared/_molt_c_heap.generated.h" merge=binary
 "/include/molt/shared/_molt_type_layout.generated.h" merge=binary
 "/include/molt/shared/_molt_typeslots.generated.h" merge=binary
 "/runtime/molt-backend/src/backend_process/protocol/schema_generated.rs" merge=binary

@@ -572,11 +572,12 @@ pub struct GeneratedObjectAbiFacts {
     pub iterator_payload_abi: u64,
     pub buffer2d_storage_abi: u64,
     pub header_layout_fingerprint: u64,
+    pub c_heap_header_abi: u64,
     pub value_boxing_fingerprint: u64,
 }
 
 impl GeneratedObjectAbiFacts {
-    pub const fn words(self) -> [u64; 99] {
+    pub const fn words(self) -> [u64; 100] {
         [
             self.header_size as i64 as u64,
             self.header_align as u64,
@@ -676,6 +677,7 @@ impl GeneratedObjectAbiFacts {
             self.iterator_payload_abi,
             self.buffer2d_storage_abi,
             self.header_layout_fingerprint,
+            self.c_heap_header_abi,
             self.value_boxing_fingerprint,
         ]
     }
@@ -799,6 +801,7 @@ pub const GENERATED_OBJECT_ABI_FACTS: GeneratedObjectAbiFacts = GeneratedObjectA
     iterator_payload_abi: ITERATOR_PAYLOAD_ABI,
     buffer2d_storage_abi: BUFFER2D_STORAGE_ABI,
     header_layout_fingerprint: HEADER_LAYOUT_FINGERPRINT,
+    c_heap_header_abi: C_HEAP_HEADER_ABI,
     value_boxing_fingerprint: fingerprint_words([
         QNAN,
         TAG_MASK,
@@ -868,6 +871,7 @@ pub const RUNTIME_CALLABLE_KEY_SCHEME: u64 = runtime_callable_key("molt_func_new
 /// sequence layout and its shared word width.
 /// Revision 24 binds the range and iterator layouts for both pointer widths.
 /// Revision 25 binds the Buffer2D storage layout and tags.
+/// Revision 26 binds the separately owned direct C heap prefix.
 const _: () = assert!(
     GENERATED_OBJECT_ABI_FACTS.fingerprint() == GENERATED_OBJECT_ABI_FINGERPRINT,
     "native generated-object ABI changed: update generated_object_identity",

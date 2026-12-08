@@ -480,3 +480,146 @@ def render_rust_buffer2d_layout(data: dict) -> str:
         ]
     )
     return "\n".join(lines) + "\n"
+
+
+def _c_heap_header(data: dict) -> dict:
+    layout = data["c_heap_header"]
+    fields = layout["fields"]
+    shift = layout["kind_tag_shift"]
+    width = layout["kind_tag_width"]
+    if (
+        len(fields) != 5
+        or {row["rust"] for row in fields} != {"magic", "refcnt", "kind", "type_ptr", "dealloc"}
+        or len({row["c"] for row in fields}) != len(fields)
+        or not 0 <= shift < shift + width <= 32
+        or not 0 < layout["object_tag"] < 1 << width
+        or not 0 < layout["type_tag"] < 1 << width
+        or layout["object_tag"] == layout["type_tag"]
+        or not 0 < layout["magic"] < 1 << 64
+        or not 0 < layout["immortal"] < 1 << 32
+    ):
+        raise WasmAbiManifestError("invalid direct C-heap layout")
+    return layout
+
+
+def render_rust_c_heap_header(data: dict) -> str:
+    layout = _c_heap_header(data)
+    shift = layout["kind_tag_shift"]
+    width = layout["kind_tag_width"]
+    rust_types = {
+        "u64": "u64",
+        "u32": "u32",
+        "kind": "u32",
+        "type_pointer": "*mut ::core::ffi::c_void",
+        "destructor": "*const ::core::ffi::c_void",
+    }
+    fields = layout["fields"]
+    offsets_by_pointer_size: dict[int, list[int]] = {}
+    extent_by_pointer_size: dict[int, int] = {}
+    for pointer in (4, 8):
+        sizes = {"u64": 8, "u32": 4, "kind": 4, "type_pointer": pointer, "destructor": pointer}
+        end = 0
+        offsets: dict[str, int] = {}
+        for row in fields:
+            size = sizes[row["carrier"]]
+            end = _align(end, size)
+            offsets[row["rust"]] = end
+            end += size
+        offsets_by_pointer_size[pointer] = [offsets[field] for field in sorted(offsets)]
+        extent_by_pointer_size[pointer] = _align(end, 8)
+    lines = [
+        f"pub const C_HEAP_MAGIC: u64 = 0x{layout['magic']:016x};",
+        f"pub const C_HEAP_REFCNT_IMMORTAL: u32 = 0x{layout['immortal']:08x};",
+        f"const C_HEAP_KIND_TAG_MASK: u32 = 0x{((1 << width) - 1) << shift:08x};",
+        f"const C_HEAP_OBJECT_KIND_TAG: u32 = 0x{layout['object_tag'] << shift:08x};",
+        f"const C_HEAP_TYPE_KIND_TAG: u32 = 0x{layout['type_tag'] << shift:08x};",
+        "",
+        "/// A nonzero extension-owned kind word, admitted at the C boundary.",
+        "#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]",
+        "#[repr(transparent)]",
+        "pub struct CHeapKind(::core::num::NonZeroU32);",
+        "impl CHeapKind {",
+        "    pub fn decode(bits: u32) -> Option<Self> {",
+        "        ::core::num::NonZeroU32::new(bits).map(Self)",
+        "    }",
+        "    pub const fn is_type(self) -> bool {",
+        "        self.0.get() & C_HEAP_KIND_TAG_MASK == C_HEAP_TYPE_KIND_TAG",
+        "    }",
+        "    pub const fn matches_type(self, ty: Self) -> bool {",
+        "        let bits = self.0.get();",
+        "        bits & C_HEAP_KIND_TAG_MASK == C_HEAP_OBJECT_KIND_TAG",
+        "            && ty.0.get() == ((bits & !C_HEAP_KIND_TAG_MASK) | C_HEAP_TYPE_KIND_TAG)",
+        "    }",
+        "}",
+        "",
+        "/// The direct C heap header. The raw kind must be admitted before use.",
+        "#[repr(C)]",
+        "pub struct CHeapHeader {",
+        *(
+            f"    pub {row['rust']}: {rust_types[row['carrier']]},"
+            for row in layout["fields"]
+        ),
+        "}",
+        "",
+        "const _: () = {",
+        "    use ::core::mem::{offset_of, size_of};",
+        "    const PTR: usize = size_of::<usize>();",
+        *(
+            f"    assert!(offset_of!(CHeapHeader, {name}) == "
+            + (
+                str(small)
+                if small == large
+                else f"if PTR == 4 {{ {small} }} else {{ {large} }}"
+            )
+            + ");"
+            for name, small, large in zip(
+                sorted(row["rust"] for row in fields),
+                offsets_by_pointer_size[4],
+                offsets_by_pointer_size[8],
+                strict=True,
+            )
+        ),
+        f"    assert!(size_of::<CHeapHeader>() == if PTR == 4 "
+        f"{{ {extent_by_pointer_size[4]} }} else {{ {extent_by_pointer_size[8]} }});",
+        "};",
+        "",
+        "pub const C_HEAP_HEADER_ABI: u64 = crate::fingerprint_words([",
+        "    C_HEAP_MAGIC,",
+        "    C_HEAP_REFCNT_IMMORTAL as u64,",
+        "    C_HEAP_KIND_TAG_MASK as u64,",
+        "    C_HEAP_OBJECT_KIND_TAG as u64,",
+        "    C_HEAP_TYPE_KIND_TAG as u64,",
+        *(f"    {offset}," for offsets in offsets_by_pointer_size.values() for offset in offsets),
+        *(f"    {extent}," for extent in extent_by_pointer_size.values()),
+        "]);",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def render_c_heap_header(data: dict) -> str:
+    layout = _c_heap_header(data)
+    c_types = {
+        "u64": "uint64_t",
+        "u32": "uint32_t",
+        "kind": "uint32_t",
+        "type_pointer": "PyTypeObject *",
+        "destructor": "_MoltCHeapDealloc",
+    }
+    return "\n".join(
+        [
+            "/* @generated by tools/gen_cpython_abi_layout.py from runtime/runtime_abi.toml. */",
+            "#ifndef MOLT_C_HEAP_HEADER_H",
+            "#define MOLT_C_HEAP_HEADER_H",
+            "",
+            "typedef void (*_MoltCHeapDealloc)(PyObject *);",
+            "typedef struct _MoltCHeapObject {",
+            *(f"    {c_types[row['carrier']]} {row['c']};" for row in layout["fields"]),
+            "} _MoltCHeapObject;",
+            "",
+            f"#define _MOLT_C_HEAP_MAGIC UINT64_C(0x{layout['magic']:016x})",
+            f"#define _MOLT_C_HEAP_REFCNT_IMMORTAL UINT32_C(0x{layout['immortal']:08x})",
+            "",
+            "#endif /* MOLT_C_HEAP_HEADER_H */",
+            "",
+        ]
+    )

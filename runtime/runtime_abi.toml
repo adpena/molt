@@ -176,9 +176,25 @@ dimension_words = ["rows", "cols"]
 boxed_tag = 1
 packed_tag = 2
 
+[c_heap_header]
+# Source-recompiled extension objects have a separate count and kind domain.
+fields = [
+  { rust = "magic", c = "magic", carrier = "u64" },
+  { rust = "refcnt", c = "refcnt", carrier = "u32" },
+  { rust = "kind", c = "kind", carrier = "kind" },
+  { rust = "type_ptr", c = "type", carrier = "type_pointer" },
+  { rust = "dealloc", c = "dealloc", carrier = "destructor" },
+]
+magic = 0x4d4f4c54434f424a
+immortal = 0xffffffff
+kind_tag_shift = 8
+kind_tag_width = 8
+object_tag = 0x41
+type_tag = 0x54
+
 [generated_object_identity]
-revision = 26
-fingerprint = "a2e6403bf9809f09"
+revision = 27
+fingerprint = "557d66e35a7a1bdd"
 
 [[import]]
 name = "type_call"

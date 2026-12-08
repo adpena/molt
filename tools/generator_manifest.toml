@@ -1005,8 +1005,9 @@ tool = "tools/gen_cpython_abi_layout.py"
 outputs = [
   "runtime/molt-cpython-abi/include/_molt_abi_layout.generated.h",
   "include/molt/shared/_molt_type_layout.generated.h",
+  "include/molt/shared/_molt_c_heap.generated.h",
 ]
-source = "runtime/molt-cpython-abi/src/abi_types.rs + tools/generator_io.py"
+source = "runtime/molt-cpython-abi/src/abi_types.rs + runtime/runtime_abi.toml + tools/wasm_abi_gen/object_layout.py + tools/generator_io.py"
 check_mode = true
 toolchains = []
 check_command = "tools/gen_cpython_abi_layout.py --check"

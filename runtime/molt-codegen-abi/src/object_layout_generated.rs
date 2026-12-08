@@ -319,13 +319,78 @@ macro_rules! define_buffer2d {
     };
 }
 
-pub const GENERATED_OBJECT_ABI_FINGERPRINT: u64 = 0xa2e6403bf9809f09;
-pub const GENERATED_OBJECT_ABI_REVISION: u32 = 26;
+pub const C_HEAP_MAGIC: u64 = 0x4d4f4c54434f424a;
+pub const C_HEAP_REFCNT_IMMORTAL: u32 = 0xffffffff;
+const C_HEAP_KIND_TAG_MASK: u32 = 0x0000ff00;
+const C_HEAP_OBJECT_KIND_TAG: u32 = 0x00004100;
+const C_HEAP_TYPE_KIND_TAG: u32 = 0x00005400;
+
+/// A nonzero extension-owned kind word, admitted at the C boundary.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[repr(transparent)]
+pub struct CHeapKind(::core::num::NonZeroU32);
+impl CHeapKind {
+    pub fn decode(bits: u32) -> Option<Self> {
+        ::core::num::NonZeroU32::new(bits).map(Self)
+    }
+    pub const fn is_type(self) -> bool {
+        self.0.get() & C_HEAP_KIND_TAG_MASK == C_HEAP_TYPE_KIND_TAG
+    }
+    pub const fn matches_type(self, ty: Self) -> bool {
+        let bits = self.0.get();
+        bits & C_HEAP_KIND_TAG_MASK == C_HEAP_OBJECT_KIND_TAG
+            && ty.0.get() == ((bits & !C_HEAP_KIND_TAG_MASK) | C_HEAP_TYPE_KIND_TAG)
+    }
+}
+
+/// The direct C heap header. The raw kind must be admitted before use.
+#[repr(C)]
+pub struct CHeapHeader {
+    pub magic: u64,
+    pub refcnt: u32,
+    pub kind: u32,
+    pub type_ptr: *mut ::core::ffi::c_void,
+    pub dealloc: *const ::core::ffi::c_void,
+}
+
+const _: () = {
+    use ::core::mem::{offset_of, size_of};
+    const PTR: usize = size_of::<usize>();
+    assert!(offset_of!(CHeapHeader, dealloc) == if PTR == 4 { 20 } else { 24 });
+    assert!(offset_of!(CHeapHeader, kind) == 12);
+    assert!(offset_of!(CHeapHeader, magic) == 0);
+    assert!(offset_of!(CHeapHeader, refcnt) == 8);
+    assert!(offset_of!(CHeapHeader, type_ptr) == 16);
+    assert!(size_of::<CHeapHeader>() == if PTR == 4 { 24 } else { 32 });
+};
+
+pub const C_HEAP_HEADER_ABI: u64 = crate::fingerprint_words([
+    C_HEAP_MAGIC,
+    C_HEAP_REFCNT_IMMORTAL as u64,
+    C_HEAP_KIND_TAG_MASK as u64,
+    C_HEAP_OBJECT_KIND_TAG as u64,
+    C_HEAP_TYPE_KIND_TAG as u64,
+    20,
+    12,
+    0,
+    8,
+    16,
+    24,
+    12,
+    0,
+    8,
+    16,
+    24,
+    32,
+]);
+
+pub const GENERATED_OBJECT_ABI_FINGERPRINT: u64 = 0x557d66e35a7a1bdd;
+pub const GENERATED_OBJECT_ABI_REVISION: u32 = 27;
 
 /// Name the link witness shared by compiled code and its runtime.
 #[macro_export]
 macro_rules! generated_object_abi_link_symbol {
     ($mode:literal) => {
-        concat!("molt_generated_object_abi_a2e6403bf9809f09_", $mode, "_v26")
+        concat!("molt_generated_object_abi_557d66e35a7a1bdd_", $mode, "_v27")
     };
 }
