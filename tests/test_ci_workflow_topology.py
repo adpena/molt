@@ -2790,7 +2790,7 @@ def test_ci_push_path_is_cheap_only() -> None:
     assert "proof-receipts/evidence/cargo-test-truth.json" in ci_text
     assert "proof-receipts/evidence/llvm-differential-truth.json" in ci_text
     assert "target/**/.molt_state/build_failures/*.json" not in ci_text
-    llvm_upload = ci_text.split("- name: Upload LLVM/MLIR/linker receipt", 1)[1].split(
+    llvm_upload = ci_text.split("- name: Upload LLVM/linker receipt", 1)[1].split(
         "- name: Summarize guarded command hotspots", 1
     )[0]
     assert "include-hidden-files: true" in llvm_upload
@@ -2807,7 +2807,7 @@ def test_ci_push_path_is_cheap_only() -> None:
 @pytest.mark.parametrize(
     ("workflow", "job", "upload_name"),
     [
-        (".github/workflows/ci.yml", "llvm-backend", "Upload LLVM/MLIR/linker receipt"),
+        (".github/workflows/ci.yml", "llvm-backend", "Upload LLVM/linker receipt"),
         (".github/workflows/molt-wasm-ci.yml", "wasm-build", "Upload WASM receipt"),
     ],
 )
