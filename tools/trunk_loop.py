@@ -2605,10 +2605,8 @@ def wsl_host_room(
 def require_worker_capacity(record: dict, stage: Path, env: Mapping[str, str]) -> None:
     """The run's build capacity: its stage, checkout and toolchain volumes.
 
-    Measured before the worker queues for the integration slot, so a full
-    host refuses at once instead of after the wait, and again at provision,
-    since the wait can take the room. The volumes and the floor do not
-    depend on the worker slot.
+    Admit once after the worker takes its slot and before provisioning. A
+    capacity observation before slot acquisition can expire while waiting.
 
     A shortfall runs the Cargo target collector in APPLY mode while other
     runs build. It cannot retire a target in use: ``artifact_index._retire``
@@ -2869,8 +2867,6 @@ def worker(record_path: Path) -> int:
             if "landing" in record
             else FarmPurpose.EXEC
         )
-        # Before any wait: a full host refuses now, not after the queue.
-        require_worker_capacity(record, stage, worker_environment(record, 0))
         if purpose.integration:
             held_work_dir = host_capacity.host_work_dir(
                 Path(record["checkout"]), worker_environment(record, 0)
