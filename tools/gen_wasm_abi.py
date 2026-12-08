@@ -854,13 +854,14 @@ def render_python_builtin_callables_rs(data: dict) -> str:
             "    pub python_name: &'static str,\n",
             "    pub python_module: &'static str,\n",
             "    pub runtime: crate::runtime_fn_generated::RuntimeFn,\n",
-
             "}\n\n",
             "pub const PYTHON_BUILTIN_CALLABLES: &[PythonBuiltinCallableSpec] = &[\n",
         ]
     )
     variants = {
-        spec["runtime_name"]: _wire_kind_variant(spec["runtime_name"].removeprefix("molt_"))
+        spec["runtime_name"]: _wire_kind_variant(
+            spec["runtime_name"].removeprefix("molt_")
+        )
         for spec in runtime_fn_specs(data)
     }
     for entry in sorted(
