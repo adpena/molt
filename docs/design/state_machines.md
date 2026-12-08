@@ -102,9 +102,17 @@ writes `run.json` before any remote work; `collect` reads the worker's
 2. Terminal states never change. `collect` answers a `COLLECTED` run from its
    record and its digest-checked `results.zip`, and never contacts the remote.
 3. `ABANDONED` means no launch command ran; the record holds the error.
+   `start` holds the run's `starter.lock` from the record's first write until
+   the launch is recorded, and records `launch_attempted_at` before the launch
+   command. The sweep abandons a `PREPARING` run whose starter lease is free
+   and that has no `launch_attempted_at`: its starter died, SIGKILL included,
+   before any worker could exist.
 4. A failure at or after the launch command keeps `PREPARING` and records
    `launch_error`: the worker may exist, and `collect` can still find its
-   terminal receipt (`PREPARING -> COLLECTED`).
+   terminal receipt (`PREPARING -> COLLECTED`). Limit: such a run that has
+   no acknowledgement and never publishes a terminal receipt keeps its stage
+   until someone acts; a remote probe of the stage for a worker, or an age
+   rule, would close it. No such run has been observed.
 5. `TerminalStatus` (`success`, `failure`, `infrastructure`) is the one
    vocabulary of `terminal.json` and the remote landing `receipt.json`.
 6. A collector holds the run's `collector.lock` while it waits; the OS frees

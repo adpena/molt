@@ -1035,42 +1035,102 @@ def test_source_bundle_reuses_objects_uploaded_to_an_older_checkout(
         assert trunk_loop.source_bundle_base(repo, host, transport, fourth) == expected
 
 
-def test_prepare_checkouts_uploads_only_a_selected_bundle(tmp_path: Path) -> None:
-    second = "2" * 40
-    host = host_named("macmini")
+@pytest.mark.skipif(os.name == "nt", reason="POSIX farm shell")
+def test_prepare_checkouts_adds_both_worktrees_and_returns_the_description(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import shlex
+    import shutil
+
+    from tests.process_guard_common import run_custody_subject_process
+
+    # The host's global Git config (signing, hooks) is not the subject.
+    env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull}
+
+    def run(
+        argv: list[str], *, check: bool = False, timeout: float | None = None
+    ) -> subprocess.CompletedProcess:
+        return run_custody_subject_process(
+            argv,
+            check=check,
+            timeout=timeout,
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+
+    repo, worker, stage = (tmp_path / name for name in ("repo", "worker", "stage"))
+    stage.mkdir()
+    git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t"]
+    run(["git", "init", "-q", str(repo)], check=True)
+    run([*git, "commit", "-q", "--allow-empty", "-m", "old"], check=True)
+    run(["git", "clone", "-q", "--no-local", str(repo), str(worker)], check=True)
+    run([*git, "commit", "-q", "--allow-empty", "-m", "new"], check=True)
+    old, new = (
+        run([*git, "rev-parse", ref], check=True).stdout.strip()
+        for ref in ("HEAD~1", "HEAD")
+    )
+    bundle = tmp_path / "source.bundle"
+    run([*git, "bundle", "create", str(bundle), "HEAD", "^" + old], check=True)
 
     class Transport:
-        def __init__(self):
-            self.pushed, self.commands = [], []
-
         def push(self, paths):
-            self.pushed.extend(paths)
+            for path in paths:
+                shutil.copy(path, stage / path.name)
 
         def remote_path(self, name):
-            return "/stage/" + name
+            return str(stage / name)
 
         def shell_command(self, script, *, timeout=60):
-            self.commands.append(script)
-            return ""
+            proc = run(["bash", "-c", script], timeout=timeout)
+            if proc.returncode:
+                raise RuntimeError(proc.stderr)
+            return proc.stdout
 
-    without = Transport()
-    trunk_loop.prepare_checkouts(host, without, None, second, second, "/w/s", "/w/c")
-    assert without.pushed == []
-    assert not any("bundle" in command for command in without.commands)
-    assert len(without.commands) == 1
-    assert without.commands[0].count("worktree add --detach") == 2
-    bundle = tmp_path / "source.bundle"
-    shipped = Transport()
-    trunk_loop.prepare_checkouts(host, shipped, bundle, second, second, "/w/s", "/w/c")
-    assert shipped.pushed == [bundle]
-    assert len(shipped.commands) == 1
-    script = shipped.commands[0]
-    assert script.count("worktree add --detach") == 2
-    assert (
-        script.index("bundle verify")
-        < script.index("bundle unbundle")
-        < script.index("worktree add --detach")
+    monkeypatch.setattr(trunk_loop, "remote_argv", lambda _host, argv: shlex.join(argv))
+    host = replace(host_named("macmini"), checkout=str(worker))
+    subject, control = tmp_path / "s", tmp_path / "c"
+    # The bundle brings the commit the host lacks; both worktrees are added
+    # concurrently, and the last line ``then`` prints is the answer.
+    described = trunk_loop.prepare_checkouts(
+        host,
+        Transport(),
+        bundle,
+        new,
+        old,
+        str(subject),
+        str(control),
+        then="echo noise; git -C {} rev-parse HEAD".format(shlex.quote(str(subject))),
     )
+    assert described == new
+    for path, commit in ((subject, new), (control, old)):
+        head = run(["git", "-C", str(path), "rev-parse", "HEAD"], check=True)
+        assert head.stdout.strip() == commit
+    # A failed add stops the script before ``then``, even with the other
+    # add still running: the run never starts on a missing checkout.
+    with pytest.raises(RuntimeError):
+        trunk_loop.prepare_checkouts(
+            host,
+            Transport(),
+            None,
+            new,
+            "0" * 40,
+            str(tmp_path / "s2"),
+            str(tmp_path / "c2"),
+            then="echo started",
+        )
+    with pytest.raises(trunk_loop.NoDescription):
+        trunk_loop.prepare_checkouts(
+            host,
+            Transport(),
+            None,
+            new,
+            old,
+            str(tmp_path / "s3"),
+            str(tmp_path / "c3"),
+            then="true",
+        )
 
 
 def test_farm_hosts_run_no_command_that_needs_a_runner_image_toolchain():

@@ -1080,22 +1080,17 @@ print(json.dumps({'toolchains':names,'releases':tools,'commands':{k:dict(v.data)
 """
 
 
-def describe(
-    host, transport, checkout: str, cells: list[str], *, toolchains=None
-) -> dict:
-    raw = transport.shell_command(
-        remote_argv(
-            host,
-            checkout_python(
-                host_uv(host),
-                "-c",
-                DESCRIBE,
-                *(cells if toolchains is None else ["--toolchains", *toolchains]),
-            ),
-            cwd=checkout,
-        ),
-        timeout=180,
-    )
+def describe_argv(cells: list[str], toolchains: list[str] | None) -> list[str]:
+    """The subject checkout's own description of the selected commands and the
+    tool releases they need, printed as one JSON line."""
+    return [
+        "-c",
+        DESCRIBE,
+        *(cells if toolchains is None else ["--toolchains", *toolchains]),
+    ]
+
+
+def parse_description(raw: str, cells: list[str], toolchains: list[str] | None) -> dict:
     result = json.loads(raw)
     if toolchains is None and set(cells) - set(result["commands"]):
         raise ValueError("subject policy omitted a selected command")
@@ -1163,11 +1158,16 @@ def prepare_checkouts(
     controller: str,
     checkout: str,
     control: str,
-) -> None:
-    """Add the run's subject and controller worktrees on the host.
+    *,
+    then: str,
+) -> str:
+    """Add the run's subject and controller worktrees on the host, then run
+    the remote command ``then``; returns the last line it prints.
 
     ``bundle`` carries the commits the host lacks; ``None`` when its checkout
     already contains both (provision checks out the commit it provisions).
+    The checkouts and ``then`` take one remote call (about 0.8 s on the
+    farm); a shipped bundle adds one push before it.
     """
     imports: list[list[str]] = []
     if bundle is not None:
@@ -1179,26 +1179,34 @@ def prepare_checkouts(
         ]
     # These are local object reads/imports, not network Git transfers. SSH/SCP
     # use cross_run's guarded transport; no unattended Git credentials are used.
-    commands = (
-        *imports,
-        ["git", "-C", host.checkout, "worktree", "add", "--detach", checkout, subject],
-        [
-            "git",
-            "-C",
-            host.checkout,
-            "worktree",
-            "add",
-            "--detach",
-            control,
-            controller,
-        ],
-    )
-    script = "\n".join(remote_argv(host, argv) for argv in commands)
-    # PowerShell's argv wrapper already exits on the first command failure.
-    transport.shell_command(
-        script if host.is_windows else "set -e\n" + script,
-        timeout=180 * len(commands),
-    )
+    adds = [
+        ["git", "-C", host.checkout, "worktree", "add", "--detach", path, commit]
+        for path, commit in ((checkout, subject), (control, controller))
+    ]
+    if host.is_windows:
+        # PowerShell's argv wrapper already exits on the first command failure.
+        script = "\n".join(
+            [*(remote_argv(host, argv) for argv in (*imports, *adds)), then]
+        )
+    else:
+        # The two worktrees are independent checkouts: add them together.
+        script = "\n".join(
+            [
+                "set -e",
+                *(remote_argv(host, argv) for argv in imports),
+                *(
+                    f"({remote_argv(host, argv)}) >&2 & a{i}=$!"
+                    for i, argv in enumerate(adds)
+                ),
+                "r=0; wait $a0 || r=$?; wait $a1 || r=$?; test $r -eq 0",
+                then,
+            ]
+        )
+    raw = transport.shell_command(script, timeout=180 * (len(imports) + 3))
+    lines = raw.splitlines()
+    if not lines:
+        raise NoDescription(f"subject checkout {checkout} printed no description")
+    return lines[-1]
 
 
 def host_busy(host: "cross_run.Host", transport: "cross_run.Transport") -> bool:
@@ -1396,69 +1404,76 @@ def start(args, *, landing: dict | None = None, repo: Path = _REPO_ROOT) -> Path
     from molt.disk_capacity import require_build_capacity
 
     require_build_capacity((run_root,))
-    record = {
-        "schema": SCHEMA,
-        "commit": subject,
-        "controller_commit": controller,
-        "host": asdict(host),
-        "nonce": transport._nonce,
-        "stage": transport.execution_dir,
-        "checkout": checkout,
-        "controller": control,
-        "cells": args.cell,
-        "run_id": run_id,
-        "created_at": datetime.now(UTC).isoformat(),
-        "state": RunState.PREPARING.value,
-    }
-    record_path = run_root / "run.json"
-    if landing is not None:
-        record["landing"] = landing
-    write_json(record_path, record)
-    print(f"trunk-loop: recovery record {record_path}", flush=True)
-    try:
-        script = _prepare_launch(
-            args, host, transport, record, record_path, run_root, repo, landing
-        )
-    except BaseException as exc:
-        # No worker was launched: the run is over, with its reason.
+    # The starter holds this lease until the launch is recorded; the OS frees
+    # it when the starter exits by any path, so the sweep can close a run
+    # whose starter died before any launch (`retire_terminal_runs`).
+    with collector_lease(run_root / "run.json", lease=STARTER_LEASE):
+        record = {
+            "schema": SCHEMA,
+            "commit": subject,
+            "controller_commit": controller,
+            "host": asdict(host),
+            "nonce": transport._nonce,
+            "stage": transport.execution_dir,
+            "checkout": checkout,
+            "controller": control,
+            "cells": args.cell,
+            "run_id": run_id,
+            "created_at": datetime.now(UTC).isoformat(),
+            "state": RunState.PREPARING.value,
+        }
+        record_path = run_root / "run.json"
+        if landing is not None:
+            record["landing"] = landing
+        write_json(record_path, record)
+        print(f"trunk-loop: recovery record {record_path}", flush=True)
+        try:
+            script = _prepare_launch(
+                args, host, transport, record, record_path, run_root, repo, landing
+            )
+        except BaseException as exc:
+            # No worker was launched: the run is over, with its reason.
+            transition(
+                record,
+                RunState.ABANDONED,
+                abandoned={
+                    "observed_at": datetime.now(UTC).isoformat(),
+                    "error": failure_text(exc),
+                },
+            )
+            write_json(record_path, record)
+            raise
+        # From here a worker may exist, so a dead starter no longer abandons.
+        record["launch_attempted_at"] = datetime.now(UTC).isoformat()
+        write_json(record_path, record)
+        try:
+            if host.launcher == cross.DetachedLauncher.WSL_SESSION:
+                # A distro that must boot first delays the identity by seconds.
+                raw = transport.windows_command(script, timeout=180)
+            else:
+                raw = transport.shell_command(script)
+            pid, worker = acknowledge(raw)
+        except BaseException as exc:
+            # The launch command may have started a worker; collect can still
+            # find its terminal receipt, so the run stays PREPARING.
+            record["launch_error"] = failure_text(exc)
+            write_json(record_path, record)
+            raise
         transition(
             record,
-            RunState.ABANDONED,
-            abandoned={
-                "observed_at": datetime.now(UTC).isoformat(),
-                "error": failure_text(exc),
-            },
+            RunState.LAUNCHED,
+            launcher_pid=pid,
+            worker=asdict(worker) if worker is not None else None,
+            launched_at=datetime.now(UTC).isoformat(),
         )
         write_json(record_path, record)
-        raise
-    try:
-        if host.launcher == cross.DetachedLauncher.WSL_SESSION:
-            # A distro that must boot first delays the identity by seconds.
-            raw = transport.windows_command(script, timeout=180)
-        else:
-            raw = transport.shell_command(script)
-        pid, worker = acknowledge(raw)
-    except BaseException as exc:
-        # The launch command may have started a worker; collect can still
-        # find its terminal receipt, so the run stays PREPARING.
-        record["launch_error"] = failure_text(exc)
-        write_json(record_path, record)
-        raise
-    transition(
-        record,
-        RunState.LAUNCHED,
-        launcher_pid=pid,
-        worker=asdict(worker) if worker is not None else None,
-        launched_at=datetime.now(UTC).isoformat(),
-    )
-    write_json(record_path, record)
-    print(
-        f"trunk-loop: launched {host.name} pid={pid} "
-        f"worker={worker.pid if worker is not None else 'exited'}; "
-        f"collect --record {record_path}",
-        flush=True,
-    )
-    return record_path
+        print(
+            f"trunk-loop: launched {host.name} pid={pid} "
+            f"worker={worker.pid if worker is not None else 'exited'}; "
+            f"collect --record {record_path}",
+            flush=True,
+        )
+        return record_path
 
 
 def source_bundle_base(
@@ -1523,11 +1538,17 @@ def _prepare_launch(
     landing,
 ) -> str:
     """Everything before the launch command; returns the launch script."""
+    from concurrent.futures import ThreadPoolExecutor
+
     cross = authorities()
     subject, controller = record["commit"], record["controller_commit"]
     checkout, control = record["checkout"], record["controller"]
-    transport.prepare()
-    base = source_bundle_base(repo, host, transport, controller)
+    # Independent remote calls (the stage, the host's Git donor) run together.
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        stage = pool.submit(transport.prepare)
+        donor = pool.submit(source_bundle_base, repo, host, transport, controller)
+        stage.result()
+        base = donor.result()
     bundle: Path | None = None
     if base is not None:
         bundle = run_root / "source.bundle"
@@ -1544,16 +1565,26 @@ def _prepare_launch(
             ],
             timeout=600,
         )
-    prepare_checkouts(host, transport, bundle, subject, controller, checkout, control)
-    descriptor = (
-        describe(host, transport, checkout, args.cell, toolchains=landing["toolchains"])
-        if landing is not None
-        else describe(host, transport, checkout, args.cell)
+    toolchains = landing["toolchains"] if landing is not None else None
+    raw = prepare_checkouts(
+        host,
+        transport,
+        bundle,
+        subject,
+        controller,
+        checkout,
+        control,
+        then=remote_argv(
+            host,
+            checkout_python(host_uv(host), *describe_argv(args.cell, toolchains)),
+            cwd=checkout,
+        ),
     )
+    descriptor = parse_description(raw, args.cell, toolchains)
     record["selection"] = descriptor
     record["seeds"] = seed_inputs(descriptor, transport, run_root)
     write_json(record_path, record)
-    transport.push([record_path])
+    pushed = [record_path]
     path_type = PureWindowsPath if host.is_windows else PurePosixPath
     argv = checkout_python(
         host_uv(host),
@@ -1570,7 +1601,8 @@ def _prepare_launch(
             encoding="utf-8",
             newline="\n",
         )
-        transport.push([launch])
+        pushed.append(launch)
+    transport.push(pushed)
     return script
 
 
@@ -1614,37 +1646,55 @@ class RunCancelled(RuntimeError):
     """The run's owner cancelled it; no verdict exists."""
 
 
+class ResultRefused(ValueError):
+    """A finished result that will never be admitted.
+
+    The rule: a fault a retry can change (remote output, a fresh pull and
+    its digest) is a plain ValueError, and the run stays collectable. A
+    fault on bytes already digest-verified, or on retained local state that
+    no retry rewrites, is ResultRefused: collecting again fails the same way.
+    """
+
+
+class NoDescription(RuntimeError):
+    """The subject checkout printed no description of its commands."""
+
+
 COLLECTOR_LEASE = "collector.lock"
+# Held by `start` from the record's first write until the launch is recorded.
+STARTER_LEASE = "starter.lock"
 
 
 @contextlib.contextmanager
-def collector_lease(record_path: Path) -> Iterator[None]:
-    """Hold the run's collector lease while this process waits on the run.
+def collector_lease(
+    record_path: Path, *, lease: str = COLLECTOR_LEASE
+) -> Iterator[None]:
+    """Hold one of the run's leases while this process acts on the run.
 
     The OS releases the lock when the holder exits by any path, SIGKILL
-    included, so a free lease on a launched run proves its collector is gone
-    (`collector_alive`). Two collectors of one run refuse each other.
+    included, so a free lease proves its holder is gone (`collector_alive`).
+    Two holders of one lease refuse each other.
     """
     from molt.file_locks import _release_file_lock, _try_acquire_file_lock
 
-    handle = _try_acquire_file_lock(record_path.parent / COLLECTOR_LEASE)
+    handle = _try_acquire_file_lock(record_path.parent / lease)
     if handle is None:
-        raise RuntimeError(f"another collector holds {record_path}")
+        raise RuntimeError(f"another process holds {lease} of {record_path}")
     try:
         yield
     finally:
         _release_file_lock(handle)
 
 
-def collector_alive(record_path: Path) -> bool | None:
-    """Whether a live process holds the run's collector lease; None for a run
-    whose collector predates the lease."""
+def collector_alive(record_path: Path, *, lease: str = COLLECTOR_LEASE) -> bool | None:
+    """Whether a live process holds the run's ``lease``; None for a run whose
+    holder predates the lease."""
     from molt.file_locks import _release_file_lock, _try_acquire_file_lock
 
-    lease = record_path.parent / COLLECTOR_LEASE
-    if not lease.exists():
+    path = record_path.parent / lease
+    if not path.exists():
         return None
-    handle = _try_acquire_file_lock(lease, create=False)
+    handle = _try_acquire_file_lock(path, create=False)
     if handle is None:
         return True
     _release_file_lock(handle)
@@ -1733,7 +1783,9 @@ def cancel(record_path: Path, *, reason: str) -> RunState:
     """Stop a launched run's worker tree and close the run as CANCELLED.
 
     A run that published its terminal receipt first is collected instead; the
-    answer is the state the record ends in. Only the recorded worker and its
+    answer is the state the record ends in. A refused result (ResultRefused)
+    still ends the run as CANCELLED, with the refusal recorded; any other
+    collection fault raises and leaves the run LAUNCHED. Only the recorded worker and its
     descendants, each matched to its start stamp, are signalled. Cancelling
     takes the collector lease, so a run with a live collector is refused: stop
     the collector, which cancels its run.
@@ -1754,12 +1806,21 @@ def _cancel_leased(record_path: Path, *, reason: str) -> RunState:
         ProcessProbe(**record["worker"]) if record.get("worker") is not None else None
     )
     current, terminal = observe(host, transport, launched)
+    refused = None
     if terminal is not None:
-        _collect_live(record_path, record)
-        return RunState(json.loads(record_path.read_text(encoding="utf-8"))["state"])
+        try:
+            _collect_live(record_path, record)
+            return RunState(
+                json.loads(record_path.read_text(encoding="utf-8"))["state"]
+            )
+        except ResultRefused as exc:
+            # The caller abandons this run, and its worker is done: a refused
+            # result still closes the run, or every later start collects it.
+            refused = failure_text(exc)
     stopped = None
     if (
-        launched is not None
+        refused is None
+        and launched is not None
         and launched.identity is not None
         and current is not None
         and current.identity == launched.identity
@@ -1778,10 +1839,15 @@ def _cancel_leased(record_path: Path, *, reason: str) -> RunState:
             "observed_at": datetime.now(UTC).isoformat(),
             "reason": reason,
             "stopped": stopped,
+            "result_refused": refused,
         },
     )
     write_json(record_path, record)
-    print(f"trunk-loop: cancelled {record['run_id']}: {reason}; {stopped}", flush=True)
+    print(
+        f"trunk-loop: cancelled {record['run_id']}: {reason}; {stopped}"
+        + (f"; result refused: {refused}" if refused else ""),
+        flush=True,
+    )
     retire_remote_run(record_path, record)
     return RunState.CANCELLED
 
@@ -1814,6 +1880,10 @@ def interrupt_on_termination() -> Iterator[None]:
 # the wait costs one SSH round trip per REMOTE_WAIT_S. The 20 s host-side poll
 # it replaces added up to 20 s to every exec (10 s on average).
 REMOTE_WAIT_S = 50
+# A waiting collector keeps its run this long without one completed round
+# trip, then stops and the landing cancels the run.
+UNREACHABLE_LIMIT_S = 600
+UNREACHABLE_POLL_S = 10
 
 
 def observe(
@@ -1968,10 +2038,27 @@ def _collect_live(record_path: Path, record: dict, *, wait: bool = False) -> int
     launched = (
         ProcessProbe(**record["worker"]) if record.get("worker") is not None else None
     )
+    blind_since: float | None = None
     while True:
-        current, terminal = observe(
-            host, transport, launched, wait_s=REMOTE_WAIT_S if wait else 0
-        )
+        try:
+            current, terminal = observe(
+                host, transport, launched, wait_s=REMOTE_WAIT_S if wait else 0
+            )
+        except (authorities().HostUnreachable, subprocess.TimeoutExpired) as exc:
+            # An observation only reads, and the run is detached: a failed
+            # round trip says nothing about it (2026-12-08: one dropped SSH
+            # read cancelled a landing 18 minutes into its gates).
+            blind_since = time.monotonic() if blind_since is None else blind_since
+            if not wait or time.monotonic() - blind_since > UNREACHABLE_LIMIT_S:
+                raise
+            print(
+                f"trunk-loop: {record['run_id']} host unreachable "
+                f"({failure_text(exc)[:200]}); the run continues there",
+                flush=True,
+            )
+            time.sleep(UNREACHABLE_POLL_S)
+            continue
+        blind_since = None
         if terminal is not None:
             break
         if "launcher_pid" not in record:
@@ -1999,11 +2086,14 @@ def _collect_live(record_path: Path, record: dict, *, wait: bool = False) -> int
         terminal.get("commit") != record["commit"]
         or terminal.get("run_id") != record["run_id"]
     ):
-        raise ValueError("terminal result does not bind this run")
+        raise ResultRefused("terminal result does not bind this run")
     destination = record_path.parent / "results.zip"
     if destination.exists():
         if digest(destination) != terminal["archive_sha256"]:
-            raise ValueError("retained result archive differs from terminal identity")
+            # Retained: nothing re-pulls it while it exists.
+            raise ResultRefused(
+                "retained result archive differs from terminal identity"
+            )
     else:
         partial = record_path.parent / "results.zip.partial"
         transport.pull("results.zip", partial)
@@ -2019,13 +2109,32 @@ def _collect_live(record_path: Path, record: dict, *, wait: bool = False) -> int
     try:
         status = TerminalStatus(terminal.get("status"))
     except ValueError as exc:
-        raise ValueError("unknown terminal status") from exc
+        raise ResultRefused("unknown terminal status") from exc
     if status is not TerminalStatus.INFRASTRUCTURE and (
         {cell["id"] for cell in terminal["cells"]} != set(record["cells"])
         or not all(cell.get("receipt") is True for cell in terminal["cells"])
     ):
-        raise ValueError("terminal result omits selected proof receipts")
+        raise ResultRefused("terminal result omits selected proof receipts")
     root = record_path.parents[2]
+    try:
+        _admit_verified_archive(destination, record, terminal, root)
+    except ResultRefused:
+        raise
+    except (ValueError, KeyError, zipfile.BadZipFile) as exc:
+        # The archive passed its digest: a retry reads the same bytes.
+        raise ResultRefused(f"verified result archive refused: {exc}") from exc
+    transition(record, RunState.COLLECTED, terminal=terminal)
+    write_json(record_path, record)
+    retire_remote_run(record_path, record)
+    print(f"trunk-loop: collected {root}; status={status}", flush=True)
+    return 0 if status is TerminalStatus.SUCCESS else 1
+
+
+def _admit_verified_archive(
+    destination: Path, record: dict, terminal: dict, root: Path
+) -> None:
+    """Check each cell's receipt in the digest-verified archive, then extract
+    its members under the run's evidence directories."""
     with zipfile.ZipFile(destination) as archive:
         for cell in terminal["cells"]:
             receipt = json.loads(archive.read(cell["id"] + "/receipt.json"))
@@ -2039,7 +2148,7 @@ def _collect_live(record_path: Path, record: dict, *, wait: bool = False) -> int
                 not stopped
                 and receipt.get("source_tree_state") != SourceTreeState.CLEAN
             ):
-                raise ValueError(
+                raise ResultRefused(
                     "collected proof receipt has different or dirty source"
                 )
         for item in archive.infolist():
@@ -2049,16 +2158,11 @@ def _collect_live(record_path: Path, record: dict, *, wait: bool = False) -> int
             content = archive.read(item)
             if target.exists():
                 if target.read_bytes() != content:
-                    raise ValueError(f"retained evidence changed: {target}")
+                    raise ResultRefused(f"retained evidence changed: {target}")
             else:
                 from molt.file_publication import atomic_write_bytes
 
                 atomic_write_bytes(target, content, exclusive=True)
-    transition(record, RunState.COLLECTED, terminal=terminal)
-    write_json(record_path, record)
-    retire_remote_run(record_path, record)
-    print(f"trunk-loop: collected {root}; status={status}", flush=True)
-    return 0 if status is TerminalStatus.SUCCESS else 1
 
 
 def _recorded_collection(record_path: Path, record: dict) -> int:
@@ -2243,8 +2347,10 @@ def retire_terminal_runs(
     minutes while nine runs queued). A run whose collector predates the lease
     is judged by age: after ``ORPHANED_RUN_AGE`` the sweep collects it once
     without waiting (2026-11-29: a session restart left 39 run worktrees on
-    the farm, which then refused every run for disk). Every terminal state
-    retires below.
+    the farm, which then refused every run for disk). A preparing run whose
+    starter lease is free and that never tried a launch lost its starter
+    before any worker could exist: the sweep abandons it. Every terminal
+    state retires below.
     """
     from molt.dx import artifact_root
 
@@ -2255,8 +2361,22 @@ def retire_terminal_runs(
         record = json.loads(record_path.read_text(encoding="utf-8"))
         if record.get("schema") != SCHEMA:
             continue
-        if record.get("state") == RunState.LAUNCHED:
-            alive = collector_alive(record_path)
+        state = record.get("state")
+        alive = None
+        if state in {RunState.LAUNCHED, RunState.PREPARING}:
+            lease = COLLECTOR_LEASE if state == RunState.LAUNCHED else STARTER_LEASE
+            try:
+                alive = collector_alive(record_path, lease=lease)
+            except OSError as exc:
+                # A lease that cannot be probed (no flock on the volume) is
+                # unknown: leave the run open rather than fail every start.
+                print(
+                    f"trunk-loop: {record_path}: cannot probe {lease} ({exc}); "
+                    "left open",
+                    file=sys.stderr,
+                )
+                continue
+        if state == RunState.LAUNCHED:
             aged = now - datetime.fromisoformat(record["created_at"]) > ORPHANED_RUN_AGE
             try:
                 if alive is False:
@@ -2268,6 +2388,24 @@ def retire_terminal_runs(
                     f"trunk-loop: orphaned {record['run_id']}: {exc}", file=sys.stderr
                 )
             record = json.loads(record_path.read_text(encoding="utf-8"))
+        elif state == RunState.PREPARING and alive is False:
+            # The starter writes the record before the OS frees its lease, so
+            # this read is its last word.
+            record = json.loads(record_path.read_text(encoding="utf-8"))
+            if (
+                record["state"] == RunState.PREPARING
+                and "launch_attempted_at" not in record
+            ):
+                # Its starter died before any launch: no worker can exist.
+                transition(
+                    record,
+                    RunState.ABANDONED,
+                    abandoned={
+                        "observed_at": now.isoformat(),
+                        "error": "its starter exited before any launch",
+                    },
+                )
+                write_json(record_path, record)
         try:
             terminal = RunState(record["state"]) in _TERMINAL_RUN_STATES
         except ValueError:
@@ -2286,10 +2424,11 @@ def slot_cargo_target(custody_root: Path, slot: int) -> Path:
     artifact names. Two concurrent workers sharing one target therefore
     overwrite each other's crates between a build and the link that uses it
     (2026-11-29: a run linked another commit's molt-codegen-abi and failed
-    with E0432). Each slot keeps its own reusable target.
+    with E0432). Each slot keeps its own reusable target, at a coordinate of
+    the host's storage record (``artifact_index.indexed_target``): every
+    canonical Cargo launch leases it, and the collector can retire it.
     """
-    base = custody_root / "cache" / "cargo-workspace"
-    return base if slot == 0 else base.with_name(f"cargo-workspace.{slot}")
+    return custody_root / "target" / f"farm-slot-{slot}"
 
 
 def worker_environment(record: dict, slot: int) -> dict[str, str]:
@@ -2322,6 +2461,9 @@ def worker_environment(record: dict, slot: int) -> dict[str, str]:
     # worktree; concurrent slots never share a target.
     baseline["CARGO_TARGET_DIR"] = str(slot_cargo_target(root, slot))
     baseline["MOLT_DIFF_CARGO_TARGET_DIR"] = baseline["CARGO_TARGET_DIR"]
+    # Each run builds a different commit, so incremental state is rarely
+    # reused; it held 2.7 GB of a 47 GB slot target (2026-12-08).
+    baseline["CARGO_INCREMENTAL"] = "0"
     baseline["RUSTUP_AUTO_INSTALL"] = "0"
     # The same PATH head as every farm shell (posix_path_head): the pinned uv,
     # because proof commands run `uv` by name, then rustup's Cargo, which a CIM
@@ -2411,6 +2553,37 @@ def wsl_host_room(
     return measure
 
 
+def require_worker_capacity(record: dict, stage: Path, env: Mapping[str, str]) -> None:
+    """The run's build capacity: its stage, checkout and toolchain volumes.
+
+    Measured before the worker queues for the integration slot, so a full
+    host refuses at once instead of after the wait, and again at provision,
+    since the wait can take the room. The volumes and the floor do not
+    depend on the worker slot.
+
+    A shortfall runs the Cargo target collector in APPLY mode while other
+    runs build. It cannot retire a target in use: ``artifact_index._retire``
+    takes the target's record lock exclusively and without waiting, and
+    every canonical Cargo launch holds that lock shared until its process
+    exits (``hold_artifact_use``); a raw cargo holds the build lock
+    ``_retire`` also takes.
+    """
+    from molt.disk_capacity import require_build_capacity
+    from molt.dx import canonical_toolchain_root
+
+    checkout = Path(record["checkout"])
+    paths = [
+        stage,
+        checkout,
+        canonical_toolchain_root(checkout, env, require_exists=False),
+    ]
+    measure = None
+    if record["host"].get("wsl_distribution"):
+        paths.append(Path("/mnt/c"))
+        measure = wsl_host_room(record["host"]["wsl_vhdx"])
+    require_build_capacity(tuple(paths), env=env, measure_free_bytes=measure)
+
+
 def provision(record: dict, stage: Path, slot: int) -> dict[str, str]:
     from molt import checkout_provisioning
     from molt.dx import canonical_toolchain_root
@@ -2427,14 +2600,7 @@ def provision(record: dict, stage: Path, slot: int) -> dict[str, str]:
     env = worker_environment(record, slot)
     roots = fixture_roots(record, env)
     tool_root = canonical_toolchain_root(checkout, env, require_exists=False)
-    from molt.disk_capacity import require_build_capacity
-
-    capacity_paths = [stage, checkout, tool_root]
-    measure = None
-    if record["host"].get("wsl_distribution"):
-        capacity_paths.append(Path("/mnt/c"))
-        measure = wsl_host_room(record["host"]["wsl_vhdx"])
-    require_build_capacity(tuple(capacity_paths), env=env, measure_free_bytes=measure)
+    require_worker_capacity(record, stage, env)
     for seed in record["seeds"]:
         release = tool_release(seed["name"], checkout)
         asset = host_asset(release)
@@ -2654,6 +2820,8 @@ def worker(record_path: Path) -> int:
             if "landing" in record
             else FarmPurpose.EXEC
         )
+        # Before any wait: a full host refuses now, not after the queue.
+        require_worker_capacity(record, stage, worker_environment(record, 0))
         if purpose.integration:
             held_work_dir = host_capacity.host_work_dir(
                 Path(record["checkout"]), worker_environment(record, 0)

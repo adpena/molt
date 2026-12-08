@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from molt.cargo_workspace import CargoProfileRoot, cargo_profile_root
 from tools import check_changed_crate_tests as gate
 from tools.proof_plan import excluded_backend_crates, excluded_backends
 from tools.cargo_reach import Reach, Workspace, reach
@@ -59,28 +60,6 @@ def test_a_native_backend_source_reaches_its_reverse_dependencies() -> None:
     )
     assert {"molt-backend-native", "molt-backend", "molt-jit"} <= change.packages
     assert not change.whole_workspace
-
-
-def test_presubmit_tests_only_the_crates_a_path_lies_in() -> None:
-    """Presubmit tests only the members a changed path lies in; reverse
-    dependencies and members reached through root Cargo or toolchain inputs
-    run at postsubmit (HF-986: a whole-workspace run lost three fast
-    landings in a row to a moving main; gate yield, 2026-12-07)."""
-    workspace = Workspace.load(ROOT)
-    member = "runtime/molt-backend-native/src/simple_backend/tests/trampolines.rs"
-    whole = reach(workspace, ["Cargo.lock", member])
-    assert whole.whole_workspace
-    narrowed = gate.presubmit_reach(workspace, ["Cargo.lock", member], whole)
-    assert not narrowed.whole_workspace
-    assert narrowed.packages == {"molt-backend-native"}
-    dependents = reach(workspace, [member])
-    assert {"molt-backend", "molt-jit"} <= dependents.packages
-    direct = gate.presubmit_reach(workspace, [member], dependents)
-    assert direct.packages == {"molt-backend-native"}
-    lock_only = gate.presubmit_reach(
-        workspace, ["Cargo.lock"], reach(workspace, ["Cargo.lock"])
-    )
-    assert lock_only.packages == frozenset()
 
 
 def test_hf205_cell_is_compiler_authorities_dev_fast_with_its_config(
@@ -533,14 +512,11 @@ def test_build_failure_stops_queued_cells_by_default(
             return gate.CellResult((), 101, {}, ["cell exited 101"])
         return gate.CellResult((), 0, {}, [])
 
-    monkeypatch.setattr(gate, "selection_for", lambda _base, *, mode: selection)
+    monkeypatch.setattr(gate, "selection_for", lambda _base: selection)
     monkeypatch.setattr(gate, "cell_workers", lambda _count: 1)
     monkeypatch.setattr(gate, "run_cell", run)
 
-    assert (
-        gate.main(["--mode", "presubmit", *(["--keep-going"] if keep_going else [])])
-        == 1
-    )
+    assert gate.main(["--keep-going"] if keep_going else []) == 1
 
     expected = [first.label, second.label] if keep_going else [first.label]
     assert ran == expected
@@ -674,8 +650,8 @@ FBFB_REACH = (
 )
 
 
-def _root(profile: str) -> gate.CargoProfileRoot:
-    return gate.cargo_profile_root(ROOT, profile)
+def _root(profile: str) -> CargoProfileRoot:
+    return cargo_profile_root(ROOT, profile)
 
 
 def test_profile_roots_follow_the_manifest_inheritance() -> None:
@@ -685,138 +661,3 @@ def test_profile_roots_follow_the_manifest_inheritance() -> None:
         "release",
     ]
     assert _root("release-size") == "release"  # release-size -> release-output
-
-
-def test_presubmit_defers_release_cells_and_keeps_the_rest_byte_equal(
-    plan: dict, libs: dict[str, gate.Library]
-) -> None:
-    selection = _select(plan, libs, *FBFB_REACH)
-    kept, deferred = gate.presubmit_cells(selection.cells, libs, _root)
-    before = {cell.label: cell.argv() for cell in selection.cells}
-    # A kept cell is today's cell: same argv, so the same features (I1).
-    assert all(before[cell.label] == cell.argv() for cell in kept)
-    assert not any(_root(gate.cell_profile(cell)) == "release" for cell in kept)
-    released = [line for line in deferred if gate.Deferral.RELEASE_PROFILE in line]
-    for source in (
-        "rule:backend-native",
-        "rule:backend-llvm",
-        "command:llvm.test.lowering",
-        "command:linker.test.generated-object-admission",
-    ):
-        assert any(source in line for line in released), source
-    # The no-default regex cell repeats the runtime-authorities cell's
-    # molt-runtime-regex build, which also runs its lib.
-    labels = {cell.label for cell in kept}
-    assert not any(label == "rule:runtime-regex" for label in labels)
-    assert any(
-        "[rule:runtime-regex]: covered by [command:rust.test.ir-wasm-runtime-authorities]"
-        in line
-        for line in deferred
-    )
-    # compiler-authorities skips tests the daemon cell runs (its object
-    # crate and golden-capture filters), so it is no cover: the cell stays.
-    assert any("rule:backend-daemon-cache" in label for label in labels)
-    assert any("command:rust.test.compiler-authorities" in label for label in labels)
-    # molt-backend-native with llvm and the all-features midend are not
-    # covered by any dev cell without those features: they stay.
-    assert any("rule:native-callable-abi" in label for label in labels)
-    assert any("rule:tir-midend" in label for label in labels)
-    assert len(kept) < len(selection.cells)
-
-
-def _lib(**features: tuple[str, ...]) -> gate.Library:
-    return gate.Library(
-        present=True,
-        harnessed=True,
-        tests=frozenset({"it"}),
-        features={name: frozenset(implied) for name, implied in features.items()},
-    )
-
-
-def _dev_cell(
-    label: str,
-    *,
-    features: tuple[str, ...] = (),
-    build: tuple[str, ...] = ("--locked", "--profile", "dev-fast"),
-    libtest: tuple[str, ...] = (),
-    skips: frozenset[str] = frozenset(),
-    tests: frozenset[str] = frozenset({"it"}),
-) -> gate.Cell:
-    cell = gate.Cell(gate.CellKey(build, features, libtest))
-    cell.packages["a"] = "a"
-    cell.declared.add("a")
-    cell.sources.append(label)
-    cell.skips.update(skips)
-    cell.tests.update(tests)
-    return cell
-
-
-def test_a_cell_is_dropped_only_when_a_kept_cell_runs_all_of_it() -> None:
-    libs = {"a": _lib(x=("y",), y=(), z=())}
-    wide = _dev_cell(
-        "rule:wide", features=("a/x", "a/z"), libtest=("--include-ignored",)
-    )
-    # Same units, fewer features (x implies y), an opt-level override and
-    # another profile of the dev root: covered.
-    narrow = _dev_cell(
-        "rule:narrow",
-        features=("a/y",),
-        build=(
-            "--locked",
-            "--profile",
-            "test",
-            "--config",
-            "profile.dev-fast.package.cranelift-codegen.opt-level=0",
-        ),
-        skips=frozenset({"slow"}),
-    )
-    kept, deferred = gate.presubmit_cells([wide, narrow], libs, _root)
-    assert [cell.label for cell in kept] == ["rule:wide"]
-    assert deferred == ("[rule:narrow]: covered by [rule:wide]; postsubmit runs it",)
-
-
-@pytest.mark.parametrize(
-    "other",
-    [
-        # The would-be cover lacks a feature the cell tests with.
-        {"features": ("a/x",)},
-        # It skips a test the cell runs.
-        {"features": ("a/x", "a/z"), "skips": frozenset({"t"})},
-        # It does not run the cell's ignored tests.
-        {"features": ("a/x", "a/z"), "libtest": ()},
-        # It does not run the cell's integration target.
-        {"features": ("a/x", "a/z"), "tests": frozenset()},
-        # It builds for another target.
-        {
-            "features": ("a/x", "a/z"),
-            "build": ("--locked", "--profile", "dev-fast", "--target", "t"),
-        },
-    ],
-)
-def test_a_cell_stays_when_no_kept_cell_covers_a_unit(other: dict) -> None:
-    libs = {"a": _lib(x=(), z=())}
-    cell = _dev_cell("rule:cell", features=("a/z",), libtest=("--include-ignored",))
-    options = {"libtest": ("--include-ignored",), **other}
-    cover = _dev_cell("rule:bigger", **options)
-    cover.packages["b"] = "b"  # larger, so the smaller cell is tried first
-    libs["b"] = _lib()
-    kept, _deferred = gate.presubmit_cells([cell, cover], libs, _root)
-    assert "rule:cell" in {kept_cell.label for kept_cell in kept}
-
-
-def test_a_release_profile_cell_is_deferred_by_name() -> None:
-    libs = {"a": _lib()}
-    cell = _dev_cell("rule:fast", build=("--locked", "--profile", "release-fast"))
-    kept, deferred = gate.presubmit_cells([cell], libs, _root)
-    assert kept == ()
-    assert deferred == (
-        "[rule:fast]: release profile (release-fast); postsubmit runs it",
-    )
-
-
-def test_library_features_close_over_same_package_implications(
-    libs: dict[str, gate.Library],
-) -> None:
-    backend = libs["molt-backend"]
-    assert "native-backend" in backend.default_features
-    assert backend.closure({"llvm"}) >= {"llvm", "native-backend"}

@@ -6644,6 +6644,10 @@ def _execute_synthetic_policy_commands(
         _required_toolchains=lambda command: command.toolchains,
         _run_command=run_command,
         _cache_disposition=lambda _command: "none",
+        _pytest_worker_bytes=execution_options.pop(
+            "_pytest_worker_bytes",
+            lambda command: pytest.fail(f"{command.id} declares no pytest demand"),
+        ),
         **execution_options,
     )
 
@@ -11094,6 +11098,67 @@ def test_executor_charges_live_memory_and_reuses_the_whole_budget_when_alone(
     assert receipt["commands"][2]["memory_slice_bytes"] == budget
 
 
+def test_executor_grants_a_pytest_command_its_demand_or_waits_for_it(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # 2026-12-08, molt-gate gate-028: an even split of the remaining memory
+    # gave a 4-CPU pytest gate 4.83 GiB at 2.5 GiB per worker, so -n 1.
+    worker = int(2.5 * 1024**3)
+    budget = 5_181_656_064
+    peer = _synthetic_executor_command("synthetic.peer")
+    declared = _synthetic_executor_command("synthetic.wide")
+    wide = replace(declared, data={**declared.data, "pytest": ["t.py"]})
+    plan = _synthetic_executor_plan(
+        (peer, wide), limits={"resource-a": 2}, max_workers=2
+    )
+    wide_started = threading.Event()
+    allocations: dict[str, proof_executor.CommandAllocation] = {}
+
+    def run(
+        _plan: proof_plan.ProofPlan,
+        command: proof_receipts.ReceiptCommand,
+        _event: threading.Event | None,
+        allocation: proof_executor.CommandAllocation,
+    ) -> dict[str, object]:
+        allocations[command.id] = allocation
+        if command.id == wide.id:
+            wide_started.set()
+        else:
+            assert not wide_started.wait(timeout=0.2), "wide launched beside peer"
+        return _successful_synthetic_record(command)
+
+    assert (
+        _execute_synthetic_policy_commands(
+            plan,
+            (peer, wide),
+            tmp_path / "receipt.json",
+            run,
+            granted_cpus=4,
+            granted_memory_bytes=budget,
+            _pytest_worker_bytes=lambda _command: worker,
+        )
+        == 0
+    )
+    granted = allocations[wide.id]
+    assert granted.memory_bytes == budget
+    cpus = granted.pytest_cpus
+    assert cpus is not None and cpus > 1
+    assert (
+        f"synthetic.wide launches alone with {budget} bytes, below its demand "
+        f"of {worker * cpus} bytes" in capsys.readouterr().err
+    )
+    assert (
+        proof_plan.host_capacity.worker_count_from_samples(
+            bytes_per_worker=worker,
+            headroom_bytes=0,
+            total_memory_bytes=budget,
+            available_memory_bytes=budget,
+            cpus=cpus,
+        )
+        == 1
+    )
+
+
 def test_execution_memory_budget_preserves_the_parent_slice(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -12618,13 +12683,13 @@ def test_a_gate_binds_its_landing_mode_only_when_one_is_given() -> None:
     """`{landing_mode}` lets a gate narrow presubmit; postsubmit binds the
     other mode, and a binding without a mode refuses rather than guessing."""
     upstream = "a" * 40
-    command = "python tools/check_changed_crate_tests.py --base {integration_upstream_commit} --mode {landing_mode}"
+    command = "python tools/check_changed_clippy.py --base {integration_upstream_commit} --mode {landing_mode}"
     for mode in proof_plan.LANDING_MODES:
         assert (
             proof_plan.bind_local_gate_command(
                 command, upstream_commit=upstream, landing_mode=mode
             )
-            == f"python tools/check_changed_crate_tests.py --base {upstream} --mode {mode}"
+            == f"python tools/check_changed_clippy.py --base {upstream} --mode {mode}"
         )
     with pytest.raises(ValueError, match="no landing mode"):
         proof_plan.bind_local_gate_command(command, upstream_commit=upstream)

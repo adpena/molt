@@ -170,8 +170,8 @@ def test_a_busy_farm_host_queues_runs_across_its_worker_slots(
         trunk_loop.slot_cargo_target(tmp_path, slot.index) for slot in (first, second)
     }
     assert targets == {
-        tmp_path / "cache" / "cargo-workspace",
-        tmp_path / "cache" / "cargo-workspace.1",
+        tmp_path / "target" / "farm-slot-0",
+        tmp_path / "target" / "farm-slot-1",
     }
     monkeypatch.setattr(trunk_loop, "WORKER_SLOT_WAIT_S", 0)
     try:
@@ -231,7 +231,9 @@ def test_the_retirement_sweep_resolves_runs_that_lost_their_collector(
     held lease is left alone. A run whose collector predates the lease is
     collected once without waiting after ORPHANED_RUN_AGE, and left alone
     before it (2026-11-29: 39 orphaned worktrees filled the farm's disk;
-    2026-11-30: an orphan held a farm worker slot for 90 minutes)."""
+    2026-11-30: an orphan held a farm worker slot for 90 minutes). A
+    preparing run whose starter lease is free and that never tried a launch
+    is abandoned and retired; a live starter or a tried launch keeps it."""
     from datetime import UTC, datetime, timedelta
 
     from molt import dx
@@ -245,24 +247,31 @@ def test_the_retirement_sweep_resolves_runs_that_lost_their_collector(
         "done": ("collected", now - timedelta(hours=30)),
         "leased": ("launched", now - timedelta(minutes=5)),
         "orphan": ("launched", now - timedelta(minutes=5)),
+        "stillborn": ("preparing", now - timedelta(minutes=5)),
+        "starting": ("preparing", now - timedelta(minutes=5)),
+        "launching": ("preparing", now - timedelta(minutes=5)),
     }
     for run_id, (state, created) in states.items():
         (runs / run_id).mkdir(parents=True)
-        (runs / run_id / "run.json").write_text(
-            json.dumps(
-                {
-                    "schema": trunk_loop.SCHEMA,
-                    "run_id": run_id,
-                    "state": state,
-                    "created_at": created.isoformat(),
-                }
-            ),
-            encoding="utf-8",
-        )
+        record = {
+            "schema": trunk_loop.SCHEMA,
+            "run_id": run_id,
+            "state": state,
+            "created_at": created.isoformat(),
+        }
+        if run_id == "launching":
+            record["launch_attempted_at"] = created.isoformat()
+        (runs / run_id / "run.json").write_text(json.dumps(record), encoding="utf-8")
     collected: list[str] = []
     cancelled: list[str] = []
     retired: list[str] = []
-    leases = {"leased": True, "orphan": False}
+    leases = {
+        ("leased", trunk_loop.COLLECTOR_LEASE): True,
+        ("orphan", trunk_loop.COLLECTOR_LEASE): False,
+        ("stillborn", trunk_loop.STARTER_LEASE): False,
+        ("starting", trunk_loop.STARTER_LEASE): True,
+        ("launching", trunk_loop.STARTER_LEASE): False,
+    }
 
     def cancel(record_path: Path, *, reason: str) -> str:
         record = json.loads(record_path.read_text(encoding="utf-8"))
@@ -289,14 +298,134 @@ def test_the_retirement_sweep_resolves_runs_that_lost_their_collector(
     monkeypatch.setattr(
         trunk_loop,
         "collector_alive",
-        lambda record_path: leases.get(record_path.parent.name),
+        lambda record_path, lease=trunk_loop.COLLECTOR_LEASE: leases.get(
+            (record_path.parent.name, lease)
+        ),
     )
     monkeypatch.setattr(trunk_loop, "retire_remote_run", retire)
     trunk_loop.retire_terminal_runs("farm", repo=tmp_path, now=now)
 
     assert collected == ["old"]
     assert cancelled == ["orphan"]
-    assert sorted(retired) == ["done", "old", "orphan"]
+    assert sorted(retired) == ["done", "old", "orphan", "stillborn"]
+    stillborn = json.loads((runs / "stillborn" / "run.json").read_text("utf-8"))
+    assert stillborn["state"] == "abandoned"
+    for kept in ("starting", "launching"):
+        record = json.loads((runs / kept / "run.json").read_text("utf-8"))
+        assert record["state"] == "preparing"
+
+
+def test_a_waiting_collector_survives_an_unreachable_host(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failed observation says nothing about a detached run. 2026-12-08: one
+    dropped SSH read cancelled a landing 18 minutes into its farm gates."""
+    from tools import cross_run
+
+    calls: list[int] = []
+
+    def observe(*_args: object, **_kwargs: object) -> tuple[None, dict[str, str]]:
+        calls.append(1)
+        if len(calls) == 1:
+            raise cross_run.HostUnreachable("fixture: Read from remote host")
+        return None, {"commit": "other", "run_id": "r"}
+
+    monkeypatch.setattr(trunk_loop, "transfer_for_record", lambda record: (None, None))
+    monkeypatch.setattr(trunk_loop, "observe", observe)
+    monkeypatch.setattr(trunk_loop, "UNREACHABLE_POLL_S", 0)
+    record = {"run_id": "r", "commit": "c", "worker": None}
+    with pytest.raises(trunk_loop.ResultRefused, match="does not bind this run"):
+        trunk_loop._collect_live(Path("unused"), record, wait=True)
+    assert len(calls) == 2
+
+
+def test_cancel_closes_a_run_whose_finished_result_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stopped landing cancels its run; when the worker already finished
+    and collection refuses its result, the run still closes and retires.
+    2026-12-07: two such runs stayed launched, and later starts spent 35 s
+    and 36 s collecting them."""
+    record_path = tmp_path / "run.json"
+    record_path.write_text(
+        json.dumps({"run_id": "r", "state": "launched", "worker": None}),
+        encoding="utf-8",
+    )
+    retired: list[str] = []
+    collect_live = trunk_loop._collect_live
+
+    def refuse(record_path: Path, record: dict) -> int:
+        raise trunk_loop.ResultRefused(
+            "collected proof receipt has different or dirty source"
+        )
+
+    monkeypatch.setattr(trunk_loop, "transfer_for_record", lambda record: (None, None))
+    monkeypatch.setattr(trunk_loop, "observe", lambda *_a: (None, {"status": "x"}))
+    monkeypatch.setattr(trunk_loop, "_collect_live", refuse)
+    monkeypatch.setattr(
+        trunk_loop,
+        "retire_remote_run",
+        lambda record_path, record: retired.append(record["run_id"]),
+    )
+
+    state = trunk_loop._cancel_leased(record_path, reason="landing stopped")
+
+    record = json.loads(record_path.read_text(encoding="utf-8"))
+    assert state is trunk_loop.RunState.CANCELLED
+    assert record["state"] == "cancelled"
+    assert record["cancelled"]["stopped"] is None
+    assert "dirty source" in record["cancelled"]["result_refused"]
+    assert retired == ["r"]
+
+    # A transport fault is no refusal: the run stays launched to be retried.
+    record_path.write_text(
+        json.dumps({"run_id": "t", "state": "launched", "worker": None}),
+        encoding="utf-8",
+    )
+
+    def short_pull(record_path: Path, record: dict) -> int:
+        raise ValueError("collected result archive digest mismatch")
+
+    monkeypatch.setattr(trunk_loop, "_collect_live", short_pull)
+    with pytest.raises(ValueError, match="digest mismatch"):
+        trunk_loop._cancel_leased(record_path, reason="landing stopped")
+    assert json.loads(record_path.read_text(encoding="utf-8"))["state"] == "launched"
+    assert retired == ["r"]
+
+    # A corrupt receipt inside a digest-verified archive never changes on a
+    # retry: the real collection refuses it, and the run closes.
+    run_dir = tmp_path / "evidence" / "runs" / "v"
+    run_dir.mkdir(parents=True)
+    archive = run_dir / "results.zip"
+    with zipfile.ZipFile(archive, "w") as payload:
+        payload.writestr("landing/receipt.json", "{corrupt")
+    terminal = {
+        "commit": "c",
+        "run_id": "v",
+        "archive_sha256": trunk_loop.digest(archive),
+        "status": "success",
+        "cells": [{"id": "landing", "receipt": True}],
+    }
+    record_path = run_dir / "run.json"
+    record_path.write_text(
+        json.dumps(
+            {
+                "run_id": "v",
+                "commit": "c",
+                "cells": ["landing"],
+                "state": "launched",
+                "worker": None,
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(trunk_loop, "observe", lambda *_a, **_k: (None, terminal))
+    monkeypatch.setattr(trunk_loop, "_collect_live", collect_live)
+    state = trunk_loop._cancel_leased(record_path, reason="landing stopped")
+    record = json.loads(record_path.read_text(encoding="utf-8"))
+    assert state is trunk_loop.RunState.CANCELLED
+    assert "verified result archive refused" in record["cancelled"]["result_refused"]
+    assert retired == ["r", "v"]
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX farm shell")
@@ -356,15 +485,30 @@ def test_prepare_checkouts_batches_git_and_stops_on_failure(
         push=transfers.extend,
     )
     if valid_bundle:
-        trunk_loop.prepare_checkouts(
-            host, transport, bundle, commit, commit, str(subject), str(controller)
+        described = trunk_loop.prepare_checkouts(
+            host,
+            transport,
+            bundle,
+            commit,
+            commit,
+            str(subject),
+            str(controller),
+            then="echo described",
         )
+        assert described == "described"
         assert git("-C", str(subject), "rev-parse", "HEAD") == commit
         assert git("-C", str(controller), "rev-parse", "HEAD") == commit
     else:
         with pytest.raises(subprocess.CalledProcessError):
             trunk_loop.prepare_checkouts(
-                host, transport, bundle, commit, commit, str(subject), str(controller)
+                host,
+                transport,
+                bundle,
+                commit,
+                commit,
+                str(subject),
+                str(controller),
+                then="echo described",
             )
         assert not subject.exists()
         assert not controller.exists()
@@ -383,6 +527,7 @@ def test_prepare_checkouts_batches_git_and_stops_on_failure(
             commit,
             str(later_subject),
             str(later_controller),
+            then="echo described",
         )
         assert git("-C", str(later_subject), "rev-parse", "HEAD") == commit
         assert git("-C", str(later_controller), "rev-parse", "HEAD") == commit
@@ -515,7 +660,7 @@ def test_a_collector_lease_dies_with_its_holder(tmp_path: Path) -> None:
     try:
         assert holder.stdout.readline().strip() == "held"
         assert trunk_loop.collector_alive(record) is True
-        with pytest.raises(RuntimeError, match="another collector"):
+        with pytest.raises(RuntimeError, match="another process holds"):
             with trunk_loop.collector_lease(record):
                 pass
         close_owned_test_process(holder)

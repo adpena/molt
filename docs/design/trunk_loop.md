@@ -225,8 +225,10 @@ Mac share finishes. Measured motivation (2026-11-29): one postsubmit of 3952c10d
 spent 23,156 gate-seconds (about 4 hours wall) on the CPU-saturated Mac while
 molt-gate's 24 cores were idle.
 
-Proof workers select one host-owned `cache/cargo-workspace` Cargo target across
-run worktrees. Existing guarded-controller cache retention remains enabled;
+Each farm worker slot builds into its own Cargo target,
+`<custody_root>/target/farm-slot-<N>`, across run worktrees. It is a
+coordinate of the host's storage record, so launches lease it and the
+collector can retire it. Existing guarded-controller cache retention remains enabled;
 its budgets cover classified evictable entries, not a hard quota on all Cargo
 outputs. Reuse and retention qualification on the live hosts remain separate
 from this path selection. Existing hand-made environments remain in custody
@@ -377,7 +379,12 @@ the collector lease (refused while a collector lives), signals the recorded
 worker and every descendant that still bears its snapshot start stamp with
 SIGTERM, then SIGKILL after `CANCEL_GRACE_S`, records `state = "cancelled"`
 with the summary, and retires the run's allocations. A run that published its
-receipt first is collected instead. A stopped landing driver cancels its own
+receipt first is collected instead; if collection refuses that result
+(`ResultRefused`: it does not bind the run, or a receipt has another or dirty
+source), the run is still cancelled, with the refusal recorded as
+`result_refused`, and retired. A transport or archive fault during that
+collection raises and leaves the run launched and collectable (2026-12-07: two refused runs stayed launched, and later starts
+collected each again for 35 s). A stopped landing driver cancels its own
 run, and the sweep cancels a run whose collector lease is free, so a dead
 collector never holds a worker slot (2026-11-30: an orphan held one of the two
 molt-gate slots for 90 minutes while nine runs queued).

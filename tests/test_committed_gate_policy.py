@@ -836,16 +836,16 @@ def test_committed_gate_manifest_selects_tir_midend_ratchet(path):
     shared = [
         *(["op-kind-registry"] if reads_op_kind_sources else []),
         "rust-clippy-changed",
-        "rust-test-changed",
     ]
-    # Gate yield moved tir-midend and pending-call-source-authority to
-    # postsubmit (no candidate failure recorded at presubmit).
+    # Gate yield moved tir-midend, pending-call-source-authority and the
+    # changed-crate lib tests to postsubmit (no real presubmit catch).
     _, presubmit = cfg.select([path])
     assert [r.name for r in presubmit] == shared
     gates, matched = cfg.select([path], mode=LandingMode.POSTSUBMIT)
     gates = [gate.command for gate in gates]
     assert [r.name for r in matched if r.name != "backend-native"] == [
         *shared,
+        "rust-test-changed",
         "tir-midend",
         # The pending-call authority test reads ops.rs (21c55b2710).
         *(
@@ -981,7 +981,6 @@ def test_committed_source_checks_precede_complete_native_build_selection():
     lint_gate = "python tools/check_changed_clippy.py --base {integration_upstream_commit} --mode {landing_mode}"
     assert {rule.name for rule in matched} == source_names | set(build_names) | {
         "rust-clippy-changed",
-        "rust-test-changed",
     }
     source_rules = [rule for rule in matched if rule.name in source_names]
     build_rules = [rule for rule in matched if rule.name in build_names]
@@ -1023,7 +1022,6 @@ def test_committed_gate_manifest_selects_molt_ir_op_kind_registry():
     assert [r.name for r in matched] == [
         "op-kind-registry",
         "rust-clippy-changed",
-        "rust-test-changed",
     ]
     assert "python tools/generators.py check" not in gates
     post, _ = cfg.select(
@@ -1043,7 +1041,6 @@ def test_committed_gate_manifest_selects_backend_native_llvm():
     assert [r.name for r in presubmit] == [
         "op-kind-registry",
         "rust-clippy-changed",
-        "rust-test-changed",
     ]
     # backend-llvm's release-fast tests are postsubmit-only (HF-1047).
     gates, matched = cfg.select([path], mode=LandingMode.POSTSUBMIT)
@@ -1104,7 +1101,7 @@ def test_committed_gate_manifest_selects_wasm_host_ratchet():
     cfg = GateConfig.load(COMMITTED_GATES)
     _, presubmit = cfg.select(["runtime/molt-wasm-host/src/main.rs"])
     # Gate yield moved wasm-host to postsubmit.
-    assert [r.name for r in presubmit] == ["rust-clippy-changed", "rust-test-changed"]
+    assert [r.name for r in presubmit] == ["rust-clippy-changed"]
     gates, matched = cfg.select(
         ["runtime/molt-wasm-host/src/main.rs"], mode=LandingMode.POSTSUBMIT
     )
@@ -1146,25 +1143,26 @@ def test_land_precheck_runs_static_gates_and_the_lane_try_run():
     # Every always gate and the frontend type check read files only.
     assert {display(command) for command in _presubmit_always(cfg)} <= pre
     assert "python -m ty check src" in pre
-    # Changed-crate Clippy, whole-crate lib tests and the runtime gate run in
-    # the lane: their rules declare `precheck` (the runtime gate since HF-937,
-    # when a fast landing had waived it to a batch that never ran).
+    # Changed-crate Clippy and the runtime gate run in the lane: their rules
+    # declare `precheck` (the runtime gate since HF-937, when a fast landing
+    # had waived it to a batch that never ran). The whole-crate lib tests run
+    # at postsubmit only (gate yield, 2026-12-07).
     clippy = "python tools/check_changed_clippy.py --base {integration_upstream_commit} --mode {landing_mode}"
     crate_tests = (
         "python tools/check_changed_crate_tests.py --base {integration_upstream_commit}"
-        " --mode {landing_mode}"
     )
+    assert crate_tests not in shown
     runtime = (
         "python tools/run_runtime_test_gate.py --profile dev-fast "
         "--build-timeout-seconds 6300 --child-timeout-seconds 120"
     )
-    lane_gates = {clippy, crate_tests, runtime}
+    lane_gates = {clippy, runtime}
     for lane_gate in lane_gates:
         assert lane_gate in pre and "cargo" in shown[lane_gate].toolchains
-    # Clippy and the lib tests also run before each commit, so a lint fails
+    # Clippy and the runtime gate also run before each commit, so a lint fails
     # there, not in a landing attempt; the landing reuses that receipt.
     assert shown[clippy].commit
-    assert shown[crate_tests].commit and shown[runtime].commit
+    assert shown[runtime].commit
     for name, gate in shown.items():
         args = _gate_args(gate.command)
         tests = {arg for arg in args if arg.startswith("tests/")}

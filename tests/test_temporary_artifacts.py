@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import shutil
 import sys
 from contextlib import contextmanager
@@ -2574,6 +2575,7 @@ def test_an_old_adopters_block_on_a_new_lease_yields_to_explicit_cleanup(
         "errors": [],
         "deferred": [],
         "held": [],
+        "awaiting_cleanup": [],
     }
     # The terminal receipt, payload identity and allocation receipt decide,
     # not the owner's schema; an absent-source receipt had no payload.
@@ -2747,7 +2749,7 @@ def test_a_removal_that_keeps_failing_becomes_a_loud_error_and_stops(
         assert len(attempts) == number
     third = scratch.reclaim_terminal_scratch(root, retention=bound)
     # The third failure is an error that names every attempt, and the
-    # guard prints it; later guard exits report without retrying.
+    # guard prints it; later guard exits print only a count, unretried.
     assert third["deferred"] == [] and len(third["errors"]) == 1, third
     for number in (1, 2, 3):
         assert f"fixture ACL deny {number}" in third["errors"][0]
@@ -2760,7 +2762,13 @@ def test_a_removal_that_keeps_failing_becomes_a_loud_error_and_stops(
     assert owner["removal_errors"] == [f"fixture ACL deny {n}" for n in (1, 2, 3)]
     assert scratch._index_path(lease.generation).is_file()
     later = scratch.reclaim_terminal_scratch(root, retention=bound)
-    assert len(attempts) == 3 and len(later["errors"]) == 1, later
+    assert len(attempts) == 3 and later["errors"] == [], later
+    assert later["awaiting_cleanup"] == [str(lease.generation)]
+    assert reporting.retention_warning({"retention": later}) == (
+        "memory_guard: 1 failed scratch payload(s) await explicit cleanup: "
+        "uv run --no-project python -B tools/venv_exec.py python -m "
+        f"molt.temporary_artifacts --root {shlex.quote(str(root))} --dry-run"
+    )
     # Explicit cleanup still retries it once the cause is fixed.
     monkeypatch.undo()
     applied = scratch.reclaim_terminal_scratch(

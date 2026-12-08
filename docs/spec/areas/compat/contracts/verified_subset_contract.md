@@ -124,6 +124,36 @@ An allocation never runs Python code or a collection inline. Crossing a
 collection threshold only schedules the collection, which runs at the next
 async-work poll.
 
+### Class of an object
+
+An object's class is fixed unless the program contains an assignment that can
+change it (owner decision 2026-12-08). The compiler finds every
+`__class__` assignment in the whole program, including
+`object.__setattr__(x, "__class__", C)` with a literal name, and gives each
+one of these meanings:
+
+- **No writer.** No assignment can reach an instance of the class. Its
+  instances keep their class for life, as a compile-time fact.
+- **Construction.** The receiver is a new object that nothing else can yet
+  observe (`obj = Empty(); obj.__class__ = self.__class__`). The pair means
+  "allocate an instance of the target class without running `__init__`", as
+  `object.__new__(target)` does. It makes no class changeable.
+- **Retype family.** Any other accepted assignment joins the receiver's
+  possible classes and the target's possible classes into one family. Both
+  sets must be bounded by classes the compiler can name. Members of a family
+  have layouts under which the assignment is valid; a program observes the
+  new class from the assignment on, as in CPython. CPython's own layout
+  check still applies: an assignment CPython rejects raises the same
+  `TypeError`.
+- **Refused.** If the compiler cannot bound the receiver's classes or the
+  target's classes, compilation fails with a diagnostic that names the site.
+  A module object whose class is assigned is a family of module classes
+  under the same rule.
+
+A census on 2026-12-08 found 4 such sites outside tests in CPython's `Lib`
+(755 files) and 11 in Django 6.1.2 (907 files), at least 5 of them the
+construction form.
+
 ## Test projection
 
 `tools/compat/test_policy.py` is the sole authority for differential-test

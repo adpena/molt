@@ -706,6 +706,23 @@ class Transport(ABC):
         pass
 
 
+# ssh(1) exits 255 when the connection itself fails; any other status is the
+# remote command's own. It exits 255 too when a signal stops the client
+# ("Killed by signal N."): then someone is stopping this process tree, and
+# the caller must not wait.
+SSH_TRANSPORT_FAILURE = 255
+
+
+class HostUnreachable(RuntimeError):
+    """SSH completed no round trip, so the remote command's outcome is unknown."""
+
+
+def refuse_lost_connection(host: str, result: subprocess.CompletedProcess) -> None:
+    detail = wsl_text(result.stderr) + wsl_text(result.stdout)
+    if result.returncode == SSH_TRANSPORT_FAILURE and "Killed by signal" not in detail:
+        raise HostUnreachable(f"{host}: {detail.strip()[-500:]}")
+
+
 class SSHTransport(Transport):
     """Run commands and copy files via ssh + scp."""
 
@@ -841,6 +858,7 @@ class SSHTransport(Transport):
         if self.host.wsl_distribution:
             # Windows command-line quoting must never carry a POSIX script.
             result = self._wsl_run("bash", "-s", input=script + "\n", timeout=timeout)
+            refuse_lost_connection(self.host.name, result)
             if result.returncode:
                 raise RuntimeError(
                     f"{self.host.name}: WSL command failed: {wsl_text(result.stderr)} {wsl_text(result.stdout)}"
@@ -850,6 +868,7 @@ class SSHTransport(Transport):
             return self.windows_command(script, timeout=timeout)
         command = self._ssh_base() + ["sh -c " + shlex.quote(script)]
         result = _guarded_run(command, timeout=timeout)
+        refuse_lost_connection(self.host.name, result)
         if result.returncode:
             raise RuntimeError(
                 f"{self.host.name}: remote command exited {result.returncode}: {result.stderr[-2000:]} {result.stdout[-2000:]}"
@@ -935,39 +954,43 @@ class SSHTransport(Transport):
     def push(self, local_files: list[Path]) -> None:
         if not local_files:
             return
-        # scp each file individually so a single bad path doesn't sink the
-        # whole batch; this keeps error reporting per-file.
-        for src in local_files:
-            if self.host.wsl_distribution:
-                import io
-                import tarfile
+        # One transfer for all files: each remote call costs about 0.8 s on
+        # the farm (2026-12-07), and the files of one push are one step.
+        names = ", ".join(src.name for src in local_files)
+        # 60 s for the round trip, then the bytes at a floor of 1 MiB/s. The
+        # floor is far below any LAN or tailnet link to a farm host; a push
+        # slower than that is a fault to diagnose, not to wait out.
+        timeout = 60 + sum(src.stat().st_size for src in local_files) / (1 << 20)
+        if self.host.wsl_distribution:
+            import io
+            import tarfile
 
-                payload = io.BytesIO()
-                with tarfile.open(
-                    fileobj=payload, mode="w", dereference=True
-                ) as archive:
+            payload = io.BytesIO()
+            with tarfile.open(fileobj=payload, mode="w", dereference=True) as archive:
+                for src in local_files:
                     archive.add(src, arcname=src.name, recursive=False)
-                result = self._wsl_run(
-                    "tar",
-                    "-xC",
-                    self.execution_dir,
-                    input=payload.getvalue(),
-                    text=False,
-                    timeout=180,
-                )
-                if result.returncode:
-                    raise RuntimeError(
-                        f"WSL transfer failed: {wsl_text(result.stderr)}"
-                    )
-                continue
-            dest = f"{self.host.user}@{self.host.hostname}:{self._scp_remote_path(self.execution_dir)}/"
-            cmd = self._scp_base() + [str(src), dest]
-            proc = _guarded_run(cmd, capture_output=True, text=True, timeout=180)
-            if proc.returncode != 0:
+            result = self._wsl_run(
+                "tar",
+                "-xC",
+                self.execution_dir,
+                input=payload.getvalue(),
+                text=False,
+                # wsl.exe may boot the distro first; launch allows it 180 s.
+                timeout=max(180, timeout),
+            )
+            if result.returncode:
                 raise RuntimeError(
-                    f"scp {src.name} -> {self.host.name} failed: "
-                    f"exit={proc.returncode} stderr={proc.stderr[:300]}"
+                    f"WSL transfer of {names} failed: {wsl_text(result.stderr)}"
                 )
+            return
+        dest = f"{self.host.user}@{self.host.hostname}:{self._scp_remote_path(self.execution_dir)}/"
+        cmd = self._scp_base() + [*map(str, local_files), dest]
+        proc = _guarded_run(cmd, capture_output=True, text=True, timeout=timeout)
+        if proc.returncode != 0:
+            raise RuntimeError(
+                f"scp {names} -> {self.host.name} failed: "
+                f"exit={proc.returncode} stderr={proc.stderr[:300]}"
+            )
 
     def run(self, remote_argv: list[str], *, timeout: int) -> tuple[int, str, str]:
         if self.host.wsl_distribution:

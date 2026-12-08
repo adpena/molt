@@ -108,8 +108,10 @@ _RECORDS = PublicationDurability.RECONSTRUCTIBLE
 # Only explicit cleanup reads them (``_legacy_blocked_failure``); no current
 # producer writes them.
 _LEGACY_ARCHIVE_AWAITED = "failure evidence awaits archive"
-# Guard exits retry a failed payload removal this many times; then sweeps
-# report it as an error and only explicit cleanup retries it.
+# Guard exits retry a failed payload removal this many times. The sweep whose
+# attempt exhausts them reports it as an error; later sweeps list it under
+# ``awaiting_cleanup``, printed as one count line, and only explicit
+# cleanup retries it.
 _REMOVAL_ATTEMPTS = 3
 # The owner keeps the first and the last few removal errors, each cut to a
 # bound, so repeated explicit retries cannot outgrow the receipt reader.
@@ -2026,10 +2028,12 @@ def reclaim_terminal_scratch(
             "errors": [f"{Path(root) / 'pending'}: {error}"],
             "deferred": [],
             "held": [],
+            "awaiting_cleanup": [],
         }
     candidates: list[tuple[int, int, Path, str, bool]] = []
     errors: list[str] = []
     deferred: list[str] = []
+    awaiting_cleanup: list[str] = []
     removals: list[Path] = []
     protected_count = 0
     for entry in entries:
@@ -2145,9 +2149,11 @@ def reclaim_terminal_scratch(
                     continue
                 attempts = _RemovalAttempts.of(owner)
                 if attempts.count >= _REMOVAL_ATTEMPTS and not resolve_legacy_archives:
-                    raise ValueError(
-                        attempts.summary() + "; only explicit cleanup retries it"
-                    )
+                    # Reported as an error once, by the sweep that exhausted
+                    # its attempts. Every guard exit repeating it printed 14
+                    # root-owned paths on each gate line (2026-12-07).
+                    awaiting_cleanup.append(str(generation))
+                    continue
                 archive_paths = _legacy_archive_paths(generation, owner)
                 if archive_paths and not resolve_legacy_archives:
                     raise ValueError(
@@ -2229,6 +2235,7 @@ def reclaim_terminal_scratch(
         "errors": errors,
         "deferred": deferred,
         "held": held,
+        "awaiting_cleanup": awaiting_cleanup,
     }
 
 

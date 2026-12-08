@@ -54,6 +54,7 @@ from tools.bench_evidence import (  # noqa: E402
 )
 from tools.bench_metadata import benchmark_reference_contract  # noqa: E402
 from tools.bench_suites import (  # noqa: E402
+    APPLICATION_BENCHMARKS,
     BENCHMARKS,
     application_run_args,
     molt_args_for_benchmark,
@@ -182,6 +183,8 @@ class Unmeasured(StrEnum):
     BUILD_FAILED = "build_failed"
     RUN_FAILED = "run_failed"  # after one rerun
     OUTPUT_DIFFERS = "output_differs"
+    # CPython could not produce the semantic oracle, for example missing data.
+    REFERENCE_FAILED = "reference_failed"
 
 
 class AxisVerdict(StrEnum):
@@ -318,8 +321,11 @@ def workloads(tier: Tier) -> tuple[Workload, ...]:
     """The one registry (design invariant 1)."""
     rows = [Workload(p.name, Tier.HOURLY, primitive=p) for p in (EMPTY, *PRIMITIVES)]
     rows.extend(Workload(p.name, Tier.NIGHTLY, primitive=p) for p in STDLIB_PRIMITIVES)
+    # Applications (SQLGlot, html5lib) run through the same admitted
+    # invocation as benchmarks, with their declared data and arguments.
     rows.extend(
-        Workload(Path(script).stem, Tier.NIGHTLY, bench=script) for script in BENCHMARKS
+        Workload(Path(script).stem, Tier.NIGHTLY, bench=script)
+        for script in (*BENCHMARKS, *APPLICATION_BENCHMARKS)
     )
     return tuple(row for row in rows if row.tier is tier)
 
@@ -865,13 +871,19 @@ def compare(
     head: Mapping[str, Any],
     bounds: Mapping[str, float],
     declared: Mapping[str, Declaration] | None = None,
+    base_commits: Mapping[str, str] | None = None,
 ) -> dict[str, list[dict[str, Any]]]:
     """Classify every head axis against the base (design section 3.4).
+
+    Each compared row names `base_commit`, the commit its base value came from
+    (`base_commits`, else the base record's commit).
 
     Requires equal run identities. An axis compares only when its admitted
     workload identities are comparable; otherwise, or when the base did not
     measure it, it is NEW. A measured base axis that the head could not
-    measure is LOST. Reference axes (C, CPython) are never classified
+    measure is LOST. A head axis whose CPython reference failed is skipped
+    (verdict lists it as unmeasured); `RecordStore.comparison_base` keeps such
+    a base axis comparable. Reference axes (C, CPython) are never classified
     (invariant 8). A regression a suspect declared is DECLARED, not REGRESSED.
     """
     declared = declared or {}
@@ -886,6 +898,10 @@ def compare(
         parsed = AxisId.parse(name)
         if parsed.subject.reference:
             continue
+        if axis.get("unmeasured") == Unmeasured.REFERENCE_FAILED:
+            # A missing oracle directs diagnosis; it is no compiler fault.
+            # The verdict lists the axis once, as unmeasured, and counts it.
+            continue
         if parsed.phase in COMPILE_PHASES and axis_key(axis) not in bounds:
             # Not armed until two records measured it (compile_bounds).
             result[AxisVerdict.NEW].append({"axis": name})
@@ -898,10 +914,12 @@ def compare(
         ):
             result[AxisVerdict.NEW].append({"axis": name})
             continue
+        base_commit = (base_commits or {}).get(name, base["commit"])
         if "samples" not in axis:
             result[AxisVerdict.LOST].append(
                 {
                     "axis": name,
+                    "base_commit": base_commit,
                     "reason": axis["unmeasured"],
                     "detail": axis.get("detail", ""),
                 }
@@ -918,6 +936,7 @@ def compare(
         )
         row = {
             "axis": name,
+            "base_commit": base_commit,
             "base": old,
             "head": new,
             "change": new / old - 1,
@@ -994,6 +1013,28 @@ def _validate_record(
         )
 
 
+@dataclass(frozen=True)
+class Base:
+    """A comparison base: the nearest record, and per axis the commit whose
+    measurement it holds (an older one where the record's reference failed)."""
+
+    record: dict[str, Any]
+    commits: Mapping[str, str]
+
+
+def _ancestors(repo: Path, head: str, window: int = BASE_WINDOW) -> list[str]:
+    """Head's ancestors, nearest first, excluding head, within the window."""
+    return _git(repo, "rev-list", f"--max-count={window + 1}", head).split()[1:]
+
+
+def _creep_ancestors(repo: Path, head: str, days: int = CREEP_DAYS) -> list[str]:
+    """Head's ancestors from `days` before its commit time, nearest first."""
+    stamp = int(_git(repo, "show", "-s", "--format=%ct", head)) - days * 86400
+    return _git(
+        repo, "rev-list", f"--until={stamp}", f"--max-count={BASE_WINDOW}", head
+    ).split()
+
+
 class RecordStore:
     """The farm store, the one authority: write-once records by (commit, identity)."""
 
@@ -1067,29 +1108,38 @@ class RecordStore:
         follows lane history and skips earlier landings (a measured c810510a5
         was 8 commits behind bffc381541 yet off its first-parent chain).
         """
-        commits = _git(repo, "rev-list", f"--max-count={window + 1}", head).split()
-        for commit in commits[1:]:
-            record = self.get(commit, digest)
-            if record is not None:
-                return record
-        return None
+        base = self.comparison_base(_ancestors(repo, head, window), digest)
+        return None if base is None else base.record
 
-    def nearest_before(
-        self, repo: Path, head: str, digest: str, *, days: int = CREEP_DAYS
-    ) -> dict[str, Any] | None:
-        """The record nearest to `days` before head's commit time (creep)."""
-        stamp = int(_git(repo, "show", "-s", "--format=%ct", head)) - days * 86400
-        commits = _git(
-            repo,
-            "rev-list",
-            f"--until={stamp}",
-            f"--max-count={BASE_WINDOW}",
-            head,
-        ).split()
-        for commit in commits:
+    def comparison_base(self, commits: Sequence[str], digest: str) -> Base | None:
+        """The first record in `commits` (nearest first). Each axis its CPython
+        reference left unmeasured comes from the next record in `commits` that
+        measured it, so a failed oracle never resets a base; the walk stays
+        inside `commits`, which bounds it to the caller's window. A record that
+        left the axis unmeasured for another reason (a build or run failure) is
+        passed over too, so the base is the last record that measured it.
+        """
+        for index, commit in enumerate(commits):
             record = self.get(commit, digest)
-            if record is not None:
-                return record
+            if record is None:
+                continue
+            axes = {axis["axis"]: axis for axis in record["axes"]}
+            origins = dict.fromkeys(axes, commit)
+            gaps = {
+                name
+                for name, axis in axes.items()
+                if axis.get("unmeasured") == Unmeasured.REFERENCE_FAILED
+            }
+            for older_commit in commits[index + 1 :]:
+                if not gaps:
+                    break
+                older = self.get(older_commit, digest)
+                for axis in older["axes"] if older is not None else ():
+                    if axis["axis"] in gaps and "samples" in axis:
+                        axes[axis["axis"]] = axis
+                        origins[axis["axis"]] = older_commit
+                        gaps.discard(axis["axis"])
+            return Base({**record, "axes": list(axes.values())}, origins)
         return None
 
     def first_bounds(self, digest: str) -> dict[str, float]:
@@ -1152,9 +1202,14 @@ class _Git:
 
 
 def verdict(store: RecordStore, repo: Path, head: Mapping[str, Any]) -> dict[str, Any]:
-    """The verdict of one record against the nearest measured ancestor."""
+    """The verdict of one record against the nearest measured ancestor.
+
+    The base is per axis (`comparison_base`): each row names the commit its
+    base value came from, and a RED row implicates the commits after that one.
+    A head that measured no axis is unarmed, never green.
+    """
     digest = head["identity_digest"]
-    base = store.nearest_measured_ancestor(repo, head["commit"], digest)
+    base = store.comparison_base(_ancestors(repo, head["commit"]), digest)
     prior = [r for r in store.of_identity(digest) if r["commit"] != head["commit"]]
     bounds = {**store.first_bounds(digest), **compile_bounds(prior)}
     unmeasured = [
@@ -1162,6 +1217,12 @@ def verdict(store: RecordStore, repo: Path, head: Mapping[str, Any]) -> dict[str
         for a in head["axes"]
         if "samples" not in a
     ]
+    # A compiler failure is a measurement (LOST, RED); only a failed oracle is not.
+    measured = any(
+        not AxisId.parse(a["axis"]).subject.reference
+        and a.get("unmeasured") != Unmeasured.REFERENCE_FAILED
+        for a in head["axes"]
+    )
     payload: dict[str, Any] = {
         "schema": VERDICT_SCHEMA,
         "commit": head["commit"],
@@ -1176,15 +1237,28 @@ def verdict(store: RecordStore, repo: Path, head: Mapping[str, Any]) -> dict[str
         "creep": None,
         "malformed_declarations": [],
     }
-    if base is not None:
-        notes = declarations(repo, base["commit"], head["commit"])
-        payload["malformed_declarations"] = [
-            {"commit": n.commit, "trailer": n.reason}
-            for key, n in notes.items()
+    if base is not None and measured:
+        notes = {
+            origin: declarations(repo, origin, head["commit"])
+            for origin in dict.fromkeys(base.commits.values())
+        }
+        declared = {
+            axis: notes[origin][axis]
+            for axis, origin in base.commits.items()
+            if axis in notes[origin]
+        }
+        malformed = {
+            key: note
+            for found in notes.values()
+            for key, note in found.items()
             if key.startswith("malformed:")
+        }
+        payload["malformed_declarations"] = [
+            {"commit": note.commit, "trailer": note.reason}
+            for note in malformed.values()
         ]
-        comparison = compare(base, head, bounds, notes)
-        red = bool(comparison[AxisVerdict.REGRESSED] or comparison[AxisVerdict.LOST])
+        comparison = compare(base.record, head, bounds, declared, base.commits)
+        red_rows = comparison[AxisVerdict.REGRESSED] + comparison[AxisVerdict.LOST]
         payload.update(
             {
                 kind: rows
@@ -1192,22 +1266,33 @@ def verdict(store: RecordStore, repo: Path, head: Mapping[str, Any]) -> dict[str
                 if kind != AxisVerdict.SAME
             }
         )
-        payload["base"] = base["commit"]
-        payload["status"] = (PerfStatus.RED if red else PerfStatus.GREEN).value
-        if red:
-            # Only a RED verdict implicates commits, as postsubmit does.
+        payload["base"] = base.record["commit"]
+        payload["status"] = (PerfStatus.RED if red_rows else PerfStatus.GREEN).value
+        if red_rows:
+            # Only a RED verdict implicates commits, as postsubmit does: those
+            # after each RED row's own base commit, the widest range first.
             from tools.molt_dev_queue import _postsubmit_reverts
 
-            suspects, reverts = _postsubmit_reverts(
-                _Git(repo), head["commit"], base["commit"]
+            # Main is linear, so the ranges nest: the widest lists them newest first.
+            ranges = sorted(
+                (
+                    _postsubmit_reverts(_Git(repo), head["commit"], origin)
+                    for origin in dict.fromkeys(row["base_commit"] for row in red_rows)
+                ),
+                key=lambda found: len(found[0]),
+                reverse=True,
             )
-            payload["suspects"] = suspects
-            payload["revert_commands"] = reverts
-    creep = store.nearest_before(repo, head["commit"], digest)
-    if creep is not None and creep["commit"] != head["commit"]:
-        comparison = compare(creep, head, bounds)
+            payload["suspects"] = list(
+                dict.fromkeys(c for suspects, _ in ranges for c in suspects)
+            )
+            payload["revert_commands"] = list(
+                dict.fromkeys(c for _, reverts in ranges for c in reverts)
+            )
+    creep = store.comparison_base(_creep_ancestors(repo, head["commit"]), digest)
+    if creep is not None and creep.record["commit"] != head["commit"]:
+        comparison = compare(creep.record, head, bounds, base_commits=creep.commits)
         payload["creep"] = {
-            "base": creep["commit"],
+            "base": creep.record["commit"],
             "regressed": comparison[AxisVerdict.REGRESSED],
             "improved": comparison[AxisVerdict.IMPROVED],
         }
@@ -1247,8 +1332,12 @@ def _reference(
     n: int | None,
     env: Mapping[str, str],
     timeout: float,
-) -> Outputs:
-    """Declared semantic oracle; its count is not taken (design invariant 8)."""
+) -> Outputs | CountFailure:
+    """Declared semantic oracle; its count is not taken (design invariant 8).
+
+    A CPython failure is evidence about the workload's inputs, not about the
+    compiler: the workload's axes go unmeasured and the run continues.
+    """
     contract = benchmark_reference_contract(str(admitted.script))
     if not contract.external_baselines:
         if contract.expected_stdout is None:
@@ -1276,9 +1365,15 @@ def _reference(
         errors="surrogateescape",
     )
     outcome = observed_run_outcome(result, captured_stderr=result.child_stderr)
+    if outcome.status == "nonzero":
+        return CountFailure(
+            Unmeasured.REFERENCE_FAILED,
+            f"exit_code={outcome.exit_code}: {outcome.stderr or ''}",
+        )
     if not outcome.ok or outcome.exit_code != 0:
+        # A guard, timeout or memory stop is host evidence (invariant 5).
         raise RuntimeError(
-            f"{workload.name}: CPython reference failed before semantic comparison: "
+            f"{workload.name}: CPython reference stopped: "
             f"{outcome.status}, exit_code={outcome.exit_code}"
         )
     return Outputs(outcome.stdout or "", outcome.stderr or "", 0)
@@ -1350,7 +1445,7 @@ def _count_subject(
     workload: Workload,
     argv: Mapping[int | None, Argv],
     *,
-    reference: Callable[[int | None], Outputs],
+    reference: Callable[[int | None], Outputs | CountFailure],
     repeats: int,
     timeout: float,
     cwd: Path | None,
@@ -1359,6 +1454,11 @@ def _count_subject(
     """Count successful launches whose stdout and stderr match the oracle."""
     samples: dict[int | None, list[int]] = {}
     for n in workload.arguments():
+        # The oracle first: a workload CPython cannot run (missing input data)
+        # would fail the subject too, and that failure is not the subject's.
+        expected = reference(n)
+        if isinstance(expected, CountFailure):
+            return expected
         for attempt in range(2):
             outcomes = runner.count(
                 argv[n], launches=repeats, timeout=timeout, cwd=cwd, env=env
@@ -1368,7 +1468,6 @@ def _count_subject(
                 break
             if attempt:
                 return CountFailure(Unmeasured.RUN_FAILED, failed.detail)
-        expected = reference(n)
         samples[n] = []
         for index, result in enumerate(outcomes, start=1):
             assert isinstance(result, Measured)
@@ -1443,9 +1542,9 @@ def _measure(
         identity = admitted.record
         local_cwd = None if host is not None else admitted.source_cwd
         env = _run_env()
-        references: dict[int | None, Outputs] = {}
+        references: dict[int | None, Outputs | CountFailure] = {}
 
-        def reference(n: int | None) -> Outputs:
+        def reference(n: int | None) -> Outputs | CountFailure:
             if n not in references:
                 references[n] = _reference(
                     workload, admitted, ctx["cpython"], n, env, timeout
@@ -1653,7 +1752,10 @@ def _measure(
             if subject is Subject.IMRE:
                 entry["run_s"] += round(time.monotonic() - started, 3)
             if isinstance(counted, CountFailure):
-                if subject is Subject.IMRE:
+                if (
+                    subject is Subject.IMRE
+                    or counted.reason is Unmeasured.REFERENCE_FAILED
+                ):
                     unmeasured(subject, counted.reason, counted.detail)
                     continue
                 raise RuntimeError(
@@ -2016,6 +2118,15 @@ def _select(tier: Tier, programs: Sequence[str] | None) -> tuple[Workload, ...]:
 
 def _summary(payload: Mapping[str, Any]) -> str:
     lines = [verdict_headline(payload)]
+    failed = sum(
+        row["reason"] == Unmeasured.REFERENCE_FAILED
+        and not AxisId.parse(row["axis"]).subject.reference
+        for row in payload["unmeasured"]
+    )
+    if failed:
+        lines.append(
+            f"  CPython REFERENCE FAILED on {failed} axes: unmeasured, not RED; diagnose"
+        )
     for kind in ("regressed", "lost", "declared", "improved"):
         for row in payload.get(kind, ()):
             change = (

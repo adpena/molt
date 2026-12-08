@@ -23,6 +23,10 @@ selected cells succeeded, 1 means collected red/infrastructure evidence, and 2
 means the controller refused or could not finish an operation. A launch PID is
 not completion proof. Preserve the printed record after an SSH/controller error.
 
+If every farm call takes about 5.5 s (ssh with `ConnectTimeout`), ssh is
+waiting on an IPv6 mDNS lookup: `ssh -G <host>` shows `hostname <name>.local`.
+Add `AddressFamily inet` under that `Host` in `~/.ssh/config` (0.5 s a call).
+
 The canonical host checkout donates Git objects; the runner never moves its
 branch. Separate nonce-owned worktrees bind the committed controller and tested
 source. Pinned host archives are downloaded on the controller into SHA-256/size
@@ -697,8 +701,9 @@ without archiving. Every deletion first checks the payload's identity and
 its allocation receipt; a payload without its receipt is blocked and reported
 once. A deletion that fails leaves the payload retained and indexed; the owner
 records the attempt count and the first and last three errors, each cut to 512
-characters. Guard exits retry it up to three times; after that each sweep
-reports it as an error, and only explicit cleanup retries it. Active,
+characters. Guard exits retry it up to three times. The sweep whose attempt
+fails the third time reports it as an error; later sweeps list it under
+`awaiting_cleanup` without printing it, and only explicit cleanup retries it. Active,
 indeterminate, foreign and malformed custody stays protected. Errors in the
 namespaces every run shares (the root, `pending/` and `removing/`) are
 diagnostics, raised or returned: they never change the child exit or create

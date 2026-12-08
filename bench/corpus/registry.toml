@@ -242,8 +242,8 @@ category = "float-kernel"
 semantic_tier = { cpython = "runs_unmodified", pypy = "equivalent", codon = "equivalent" }
 version_gates = []
 parametrized_sizes = ["pyperf", "clbg"]   # pyperf ~100ms; clbg N=50M scalar FP loop
-# Codon FP bake-off kernel. pyperformance 1.12 also added an nbody Barnes-Hut
-# quadtree variant — see `nbody_barnes_hut` below (distinct algorithm).
+# Codon FP bake-off kernel. The Barnes-Hut quadtree variant is `barnes_hut`
+# below (distinct algorithm).
 
 [[benchmark]]
 id = "spectral_norm"
@@ -767,25 +767,15 @@ parametrized_sizes = ["stress"]
 
 [[benchmark]]
 id = "barnes_hut"
-source_suites = ["pyperformance"]        # the pyperf nbody Barnes-Hut quadtree variant context (§A.9 GC/alloc)
-origin = "hard-microbench"
+source_suites = ["pyperformance"]        # pyperformance 1.14.0 wheel member data-files/benchmarks/bm_barnes_hut/run_benchmark.py
+origin = "pyperformance"
 category = "gc-alloc"
-# Quadtree alloc/traversal — alloc-heavy tree structure (distinct from binary_trees).
+# Barnes-Hut quadtree n-body: alloc-heavy tree build and traversal (distinct from
+# binary_trees and from the all-pairs `nbody`).
 semantic_tier = { cpython = "runs_unmodified", pypy = "equivalent", codon = "equivalent" }
 non_equivalent_reason = "codon: numeric/tree semantics equivalent in principle; comparison via adapter (not in Codon bench/)"
 version_gates = []
 parametrized_sizes = ["pyperf", "stress"]
-
-[[benchmark]]
-id = "nbody_barnes_hut"
-source_suites = ["pyperformance"]
-origin = "pyperformance"                 # NEW in pyperformance 1.12 — distinct algorithm from `nbody`
-category = "float-kernel"
-# Barnes-Hut quadtree n-body — registered separately from the all-pairs `nbody`.
-semantic_tier = { cpython = "runs_unmodified", pypy = "equivalent", codon = "equivalent" }
-non_equivalent_reason = "codon: FP+tree semantics equivalent in principle; not in Codon bench/, adapter comparison only"
-version_gates = ["py>=3.12"]             # added with pyperformance 1.12 era
-parametrized_sizes = ["pyperf"]
 
 # --- Megamorphic dispatch (richards/deltablue are in section 2) ---
 
