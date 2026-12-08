@@ -2403,10 +2403,11 @@ def slot_cargo_target(custody_root: Path, slot: int) -> Path:
     artifact names. Two concurrent workers sharing one target therefore
     overwrite each other's crates between a build and the link that uses it
     (2026-11-29: a run linked another commit's molt-codegen-abi and failed
-    with E0432). Each slot keeps its own reusable target.
+    with E0432). Each slot keeps its own reusable target, at a coordinate of
+    the host's storage record (``artifact_index.indexed_target``): every
+    canonical Cargo launch leases it, and the collector can retire it.
     """
-    base = custody_root / "cache" / "cargo-workspace"
-    return base if slot == 0 else base.with_name(f"cargo-workspace.{slot}")
+    return custody_root / "target" / f"farm-slot-{slot}"
 
 
 def worker_environment(record: dict, slot: int) -> dict[str, str]:
