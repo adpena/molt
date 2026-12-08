@@ -1215,6 +1215,99 @@ def host_busy(host: "cross_run.Host", transport: "cross_run.Transport") -> bool:
     return state == "busy"
 
 
+# One read of a POSIX host's work state. A lock's holder is the process with
+# the lock file open: the lock helpers close a file they fail to lock. A
+# ticket names its waiter's pid. Durations streams log finished tests, so a
+# running stage shows each worker's last finished test and its age.
+_STATUS_SCRIPT = r"""set -u
+R=$1 W=$2 now=$(date +%s) tab=$(printf '\t')
+proc() { ps -o etimes= -o args= -p "$1" 2>/dev/null | sed 's/^ *//'; }
+for f in "$R"/trunk-worker*.lock "$W"/*.lock; do
+  test -e "$f" && printf 'lock\t%s\n' "$f"
+done
+find /proc -maxdepth 3 -path '/proc/[0-9]*/fd/*' \( -lname "$R/*.lock" -o -lname "$W/*.lock" \) \
+  -printf '%h\t%l\n' 2>/dev/null | while IFS=$tab read -r fd target; do
+  pid=${fd#/proc/}; pid=${pid%/fd}
+  printf 'holder\t%s\t%s\t%s\n' "$target" "$pid" "$(proc "$pid")"
+done
+for t in "$R"/*.queue/*.ticket "$W"/*.queue/*.ticket; do
+  test -e "$t" || continue
+  printf 'ticket\t%s\t%s\n' "$t" "$(proc "$(basename "$t" | cut -d- -f3)")"
+done
+for s in "$R"/*/*/durations-*.jsonl; do
+  test -e "$s" && ! test -e "${s%/*/*}/terminal.json" || continue
+  printf 'stream\t%s\t%s\t%s\n' "$s" $((now - $(stat -c %Y "$s"))) "$(tail -n 1 "$s")"
+done
+"""
+
+
+def host_status(
+    inventory: Path, name: str, *, transport: "cross_run.Transport | None" = None
+) -> str:
+    """Report a farm host's slots, queues and running tests, and how far
+    origin/main is past the last green postsubmit; reads, never changes."""
+    from molt.custody_layout import SCRATCH_DIRNAME
+    from molt.host_capacity import HOST_WORK_DIRNAME
+    from tools.molt_dev_queue import LAST_GREEN_REF
+
+    cross = authorities()
+    host = next((h for h in cross.parse_inventory(inventory) if h.name == name), None)
+    if (
+        host is None
+        or host.transport != "ssh"
+        or host.is_windows
+        or not host.custody_root
+    ):
+        raise ValueError(f"status reads /proc: {name!r} is no POSIX SSH farm host")
+    # The worker resolves host-work through the artifact root, which a farm
+    # binds to its custody root (molt.dx.control_state_dir).
+    work = PurePosixPath(host.custody_root) / SCRATCH_DIRNAME / HOST_WORK_DIRNAME
+    transport = transport or cross.SSHTransport(host)
+    output = transport.shell_command(
+        "set -- " + shlex.join([host.remote_dir, str(work)]) + "\n" + _STATUS_SCRIPT
+    )
+    holders: dict[str, list[str]] = {}
+    tickets: list[tuple[str, str]] = []
+    streams: list[str] = []
+    for line in output.splitlines():
+        kind, _, rest = line.partition("\t")
+        fields_ = rest.split("\t")
+        if kind == "lock":
+            holders.setdefault(fields_[0], [])
+        elif kind == "holder":
+            holders.setdefault(fields_[0], []).append(
+                f"pid {fields_[1]}: {fields_[2] if len(fields_) > 2 else 'gone'}"
+            )
+        elif kind == "ticket":
+            tickets.append((fields_[0], fields_[1] if len(fields_) > 1 else ""))
+        elif kind == "stream":
+            row = json.loads(fields_[2]) if len(fields_) > 2 and fields_[2] else {}
+            streams.append(
+                f"{fields_[0].removeprefix(host.remote_dir + '/')}: "
+                f"{row.get('nodeid', '-')} {row.get('phase', '')} "
+                f"{row.get('outcome', '')}, {fields_[1]} s ago"
+            )
+    lines = [f"{host.name} (max_workers {host.max_workers})"]
+    for lock, held in sorted(holders.items()):
+        lines.append(f"  {lock}: " + ("; ".join(sorted(set(held))) or "free"))
+    # Ticket names sort by rank, then arrival: the order waiters admit in.
+    for ticket, process in sorted(tickets, key=lambda item: Path(item[0]).name):
+        lines.append(f"  queued {ticket}: {process or 'dead waiter'}")
+    lines += [f"  last finished {stream}" for stream in streams]
+    git = ["git", "-C", str(_REPO_ROOT)]
+    green = cross._guarded_run(
+        [*git, "rev-parse", "--verify", "--quiet", LAST_GREEN_REF], cwd=_REPO_ROOT
+    ).stdout.strip()
+    if green:
+        ahead = checked([*git, "rev-list", "--count", f"{green}..origin/main"])
+        lines.append(
+            f"  origin/main is {ahead} commit(s) past {LAST_GREEN_REF} {green[:10]}"
+        )
+    else:
+        lines.append(f"  {LAST_GREEN_REF} is absent")
+    return "\n".join(lines)
+
+
 def windows_worker_slots_probe(remote_dir: str) -> str:
     """Probe the same byte zero that the native worker holds with msvcrt."""
     return rf"""
@@ -2854,6 +2947,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     stop.add_argument("--record", type=Path, required=True)
     stop.add_argument("--reason", required=True)
+    show = sub.add_parser("status", help="read a POSIX farm host's slots and queues")
+    show.add_argument(
+        "--inventory", type=Path, default=_REPO_ROOT / "tools/cross_hosts.toml"
+    )
+    show.add_argument("--host", required=True)
     internal = sub.add_parser("_worker", help=argparse.SUPPRESS)
     internal.add_argument("--record", type=Path, required=True)
     args = parser.parse_args(argv)
@@ -2863,6 +2961,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.action == "provision":
             provision_host(args)
+            return 0
+        if args.action == "status":
+            print(host_status(args.inventory, args.host))
             return 0
         if args.action == "collect":
             return collect(args.record, wait=not args.no_wait)
