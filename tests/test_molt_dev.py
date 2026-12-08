@@ -6356,6 +6356,30 @@ def test_a_building_pytest_session_counts_as_a_session_and_waits_for_earlier_bui
     assert peak == {"pytest": 2, "cargo": 2}
 
 
+def test_the_stdlib_intrinsic_audit_runs_after_the_backend_prebuild() -> None:
+    # HF-1096: the audit's classification admits the syntax facts backend. As
+    # a static gate it built that backend cold in the lane precheck (241 s).
+    from tools.molt_dev_gates import _local_command, _shared_target_order
+    from tools.molt_dev_policy import backend_prebuild_command, with_backend_prebuild
+
+    config = GateConfig.load(REPO_ROOT / "tools/proof_plan.toml")
+    config.rules = [
+        rule for rule in config.rules if rule.name == "stdlib-intrinsic-contracts"
+    ]
+    config.always = {}
+    config.dependency_graph = None
+    gates, _ = config.select(["src/molt/stdlib/json/__init__.py"])
+    prebuild, audit = _shared_target_order(
+        [
+            _local_command(index, gate, "local", repo=REPO_ROOT)
+            for index, gate in enumerate(with_backend_prebuild(gates))
+        ]
+    )
+    assert prebuild.gate.command == backend_prebuild_command()
+    assert not audit.gate.static
+    assert audit.dependencies == (prebuild.id,)
+
+
 @pytest.mark.usefixtures("ample_host_memory")
 def test_python_selector_overlaps_its_rules_cargo_writer_without_overlapping_writers(
     tmp_path,

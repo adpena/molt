@@ -4599,12 +4599,16 @@ pytest = [
 
 # --- Stdlib intrinsic contracts ------------------------------------------
 # The audit checks every stdlib and moltlib module against the intrinsic
-# manifest and the full-coverage contracts, so any of its inputs selects it
-# (about 10 s locally). A narrower glob let a retired `_asyncio` intrinsic
-# stay in the contract on main.
+# manifest and the full-coverage contracts, so any of its inputs selects it.
+# A narrower glob let a retired `_asyncio` intrinsic stay in the contract on
+# main. Its module classification admits the syntax facts backend, so the
+# gate runs after the backend prebuild, never cold in the lane precheck
+# (2026-12-08, darwin arm64: 186 s cold, 10.0 s warm; 9.4 s of the warm run
+# reads 950 cached per-module source facts).
 [[rule]]
 name = "stdlib-intrinsic-contracts"
 toolchains = ["python"]
+backend = true
 description = "Every stdlib module's intrinsic reads match the manifest and its full-coverage contract."
 globs = [
   "src/molt/stdlib/**/*.py",

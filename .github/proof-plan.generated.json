@@ -10405,6 +10405,7 @@
         ]
       },
       {
+        "backend": true,
         "command_ids": [
           "local.stdlib-intrinsic-contracts.0"
         ],
