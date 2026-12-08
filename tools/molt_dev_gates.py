@@ -1830,6 +1830,15 @@ def _local_plan(
     def limit(name: str) -> int:
         if name == CARGO_GATE_RESOURCE_CLASS:
             return min(ceiling, _local_cargo_gates())
+        if (
+            name == PYTEST_GATE_RESOURCE_CLASS
+            and runtime.integration
+            and runtime.mode is LandingMode.PRESUBMIT
+        ):
+            # The landing already owns this host's grant. Its Python sessions
+            # share that grant through the executor's CPU and memory admission.
+            # The proof plan's Python slot count still models CI.
+            return ceiling
         return min(ceiling, runtime.resource_limits.get(name, ceiling))
 
     return _LocalGatePlan(
