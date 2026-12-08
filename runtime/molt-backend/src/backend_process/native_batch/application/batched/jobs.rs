@@ -75,7 +75,9 @@ pub(super) fn materialize_native_application_batch_jobs(
             .archive
             .project(batch_funcs)
             .map_err(io::Error::other)?;
-        batch.role.validate_definitions(&terminal.declarations)?;
+        batch
+            .role
+            .validate_definitions(|entry| terminal.defines_entry(entry))?;
         let external_function_names = batch_external_function_names(&terminal.declarations);
         let batch_path = tmp_dir.join(format!("batch_{batch_idx}.o"));
         let job = NativeBatchObjectJob {

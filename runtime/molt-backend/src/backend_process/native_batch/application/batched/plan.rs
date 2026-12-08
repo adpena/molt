@@ -33,15 +33,12 @@ impl NativeApplicationBatchRole {
 
     pub(super) fn validate_definitions(
         &self,
-        declarations: &[molt_ir::FunctionIR],
+        defines: impl Fn(CompiledExecutionEntry) -> bool,
     ) -> io::Result<()> {
         if let Self::Metadata(entries) = self {
-            for entry in entries {
-                let name = entry.logical_symbol();
-                if !declarations
-                    .iter()
-                    .any(|row| row.name == name && !row.is_extern)
-                {
+            for &entry in entries {
+                if !defines(entry) {
+                    let name = entry.logical_symbol();
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
                         format!("Wasm application metadata must define `{name}` locally"),
@@ -94,10 +91,8 @@ fn application_batches(
     let wrappers = target.wrapped_application_entries();
     if !wrappers.is_empty() {
         let owns_wrapped_entry = |row: &TerminalObjectRow| {
-            !row.declaration.is_extern
-                && wrappers
-                    .iter()
-                    .any(|(entry, _)| entry.logical_symbol() == row.declaration.name)
+            row.entry()
+                .is_some_and(|entry| wrappers.iter().any(|&(wrapped, _)| wrapped == entry))
         };
         let mut rows: Vec<_> = ordinary
             .extract_if(.., |row| owns_wrapped_entry(row))
@@ -109,13 +104,10 @@ fn application_batches(
         }
         let mut entries = Vec::new();
         for &(entry, required) in wrappers {
-            let name = entry.logical_symbol();
-            if rows
-                .iter()
-                .any(|row| row.declaration.name == name && !row.declaration.is_extern)
-            {
+            if rows.iter().any(|row| row.entry() == Some(entry)) {
                 entries.push(entry);
             } else if required {
+                let name = entry.logical_symbol();
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     format!("Wasm application lacks the definition of required entry `{name}`"),
@@ -210,19 +202,25 @@ mod tests {
                 .iter()
                 .map(|row| row.declaration.clone())
                 .collect();
-            metadata.role.validate_definitions(&declarations).unwrap();
+            metadata
+                .role
+                .validate_definitions(|entry| {
+                    metadata.rows.iter().any(|row| row.entry() == Some(entry))
+                })
+                .unwrap();
             assert_eq!(declarations.len(), 3);
             assert!(declarations.iter().any(|row| row.name == "small"));
             assert_eq!(ordinary.rows[0].declaration.name, "unrelated");
             assert!(
                 metadata
                     .role
-                    .validate_definitions(
-                        &declarations
-                            .into_iter()
-                            .filter(|row| row.name != "molt_host_init")
-                            .collect::<Vec<_>>()
-                    )
+                    .validate_definitions(|entry| {
+                        metadata
+                            .rows
+                            .iter()
+                            .filter(|row| row.entry() != Some(CompiledExecutionEntry::MoltHostInit))
+                            .any(|row| row.entry() == Some(entry))
+                    })
                     .is_err()
             );
         }

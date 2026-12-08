@@ -2,7 +2,7 @@
 
 use super::task::{TaskLayout, TaskLocal};
 use super::{
-    BodyRefusal, Emitter, FrameLocations, Lowered, ModuleCallableDeclaration,
+    BodyRefusal, Emitter, FrameLocations, Lowered, ModuleCallableDeclaration, ModuleCallableEntry,
     ModuleInitializerInput, Operand, located_operations,
 };
 use crate::source_bodies::ModuleCallableContext;
@@ -22,6 +22,7 @@ use molt_ir::{
 };
 
 struct CallablePublication<'a> {
+    entry: ModuleCallableEntry,
     symbol: &'a str,
     signature: PythonSignature,
     vararg: Option<&'a str>,
@@ -53,6 +54,7 @@ pub struct CallableFrameContract {
 
 #[derive(Clone)]
 pub struct RequestedCallableBody {
+    pub(super) entry: ModuleCallableEntry,
     pub source: SourceKey,
     pub contract: CallableFrameContract,
     pub refusal: BodyRefusal,
@@ -386,7 +388,9 @@ impl Emitter<'_> {
         }
         .encode()
         .map_err(|_| BodyRefusal::DeclarationLayout)?;
+        let entry = ModuleCallableEntry::Body(plan.owner);
         let mut publication = CallablePublication {
+            entry,
             symbol,
             signature: shape,
             vararg: vararg_name,
@@ -434,6 +438,7 @@ impl Emitter<'_> {
                 declarations.requested.insert(
                     owner,
                     RequestedCallableBody {
+                        entry,
                         source: owner,
                         contract,
                         refusal,
@@ -544,6 +549,7 @@ impl Emitter<'_> {
         let annotations = self.publish_function_annotations(
             source,
             input,
+            plan.owner,
             symbol,
             qualname,
             &function,
@@ -685,6 +691,7 @@ impl Emitter<'_> {
         declarations: &mut super::class::NamespaceDeclarations,
     ) -> Lowered<String> {
         let CallablePublication {
+            entry,
             symbol,
             signature,
             vararg,
@@ -719,20 +726,17 @@ impl Emitter<'_> {
         }
         if declarations
             .published
+            .0
             .insert(
-                symbol.to_owned(),
+                entry,
                 ModuleCallableDeclaration {
+                    symbol: symbol.to_owned(),
                     signature,
                     vararg: vararg.map(str::to_owned),
                     varkw: varkw.map(str::to_owned),
                     class_cell: make.kind == OpKind::FuncNewClosure,
                     python_body,
-                    execution_kind: match execution {
-                        CodeExecutionKind::Direct => "sync",
-                        CodeExecutionKind::Generator => "gen",
-                        CodeExecutionKind::Coroutine => "async",
-                        CodeExecutionKind::AsyncGenerator => "asyncgen",
-                    },
+                    execution_kind: execution,
                 },
             )
             .is_some()
@@ -795,6 +799,7 @@ impl Emitter<'_> {
         &mut self,
         source: &ProgramSource,
         input: &ModuleInitializerInput<'_>,
+        syntax_owner: NodeId,
         symbol: &str,
         qualname: &str,
         function: &str,
@@ -915,6 +920,7 @@ impl Emitter<'_> {
         };
         let annotate = self.publish_source_callable(
             CallablePublication {
+                entry: ModuleCallableEntry::Annotation(syntax_owner),
                 symbol: &symbol,
                 signature,
                 vararg: None,

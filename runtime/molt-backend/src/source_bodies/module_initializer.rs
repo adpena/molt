@@ -88,7 +88,7 @@ pub struct ModuleInitializer {
     pub publication_index: usize,
     pub failure_label: i64,
     /// Callable shapes issued by class and callable frames of this source.
-    pub callable_declarations: BTreeMap<String, ModuleCallableDeclaration>,
+    pub callable_declarations: ModuleCallableDeclarations,
 }
 
 /// Separates one complete initializer from its unfilled physical code slots.
@@ -183,22 +183,72 @@ impl ModuleInitializerPlan {
     }
 }
 
+/// Identity within a source revision. The annotation body and the callable
+/// body can share a syntax owner but occupy distinct execution entries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum ModuleCallableEntry {
+    Body(NodeId),
+    Annotation(NodeId),
+}
+
+#[derive(Clone, Default)]
+pub struct ModuleCallableDeclarations(BTreeMap<ModuleCallableEntry, ModuleCallableDeclaration>);
+
+impl ModuleCallableDeclarations {
+    fn ordered_bindings(&self) -> Vec<(&str, ModuleCallableEntry)> {
+        let mut rows: Vec<_> = self
+            .0
+            .iter()
+            .map(|(&entry, row)| (row.symbol.as_str(), entry))
+            .collect();
+        rows.sort_unstable();
+        rows
+    }
+}
+
+impl Serialize for ModuleCallableDeclarations {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_map(
+            self.ordered_bindings()
+                .into_iter()
+                .map(|(symbol, entry)| (symbol, &self.0[&entry])),
+        )
+    }
+}
+
 #[derive(Clone, Serialize)]
-pub struct ModuleCallableDeclaration {
+struct ModuleCallableDeclaration {
+    #[serde(skip)]
+    symbol: String,
     signature: PythonSignature,
     #[serde(skip_serializing_if = "Option::is_none")]
     vararg: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     varkw: Option<String>,
     class_cell: bool,
-    #[serde(skip_serializing_if = "is_synchronous")]
-    execution_kind: &'static str,
+    #[serde(
+        serialize_with = "serialize_execution_kind",
+        skip_serializing_if = "is_synchronous"
+    )]
+    execution_kind: CodeExecutionKind,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     python_body: bool,
 }
 
-fn is_synchronous(kind: &&str) -> bool {
-    *kind == "sync"
+fn is_synchronous(kind: &CodeExecutionKind) -> bool {
+    *kind == CodeExecutionKind::Direct
+}
+
+fn serialize_execution_kind<S: serde::Serializer>(
+    kind: &CodeExecutionKind,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(match kind {
+        CodeExecutionKind::Direct => "sync",
+        CodeExecutionKind::Generator => "gen",
+        CodeExecutionKind::Coroutine => "async",
+        CodeExecutionKind::AsyncGenerator => "asyncgen",
+    })
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -233,7 +283,7 @@ impl ModuleInitializer {
                 .task_locals
                 .take()
                 .map(|slots| {
-                    let signature = &self.callable_declarations[&request.contract.symbol].signature;
+                    let signature = &self.callable_declarations.0[&request.entry].signature;
                     TaskLayout::admit(
                         request.contract.execution,
                         &request.contract.parameters,
@@ -246,7 +296,7 @@ impl ModuleInitializer {
                 })
                 .transpose()
                 .map_err(|_| ModulePublicationRefusal::CallableBodyChanged(owner))?;
-            ready.insert(request.contract.symbol, (owner, executable, task));
+            ready.insert(request.entry, (owner, executable, task));
         }
         if let Some((&owner, _)) = supplied.first_key_value() {
             return Err(ModulePublicationRefusal::CallableBodyChanged(owner));
@@ -255,6 +305,15 @@ impl ModuleInitializer {
             return Ok(());
         }
 
+        // SimpleIR operations still carry their transport symbols. Resolve
+        // those operands at attachment, and join the supplied bodies by entry.
+        let bindings = self.callable_declarations.ordered_bindings();
+        let bind = |symbol: &str| {
+            bindings
+                .binary_search_by_key(&symbol, |&(name, _)| name)
+                .ok()
+                .map(|index| bindings[index].1)
+        };
         let mut bodies = Vec::with_capacity(ready.len());
         for owner in std::iter::once(&mut self.function).chain(&mut self.declared_functions) {
             let mut locations = BTreeMap::new();
@@ -263,11 +322,10 @@ impl ModuleInitializer {
                 if op.kind != OpKind::FunctionInitCompiled {
                     continue;
                 }
-                let Some((source, executable, task)) = op
-                    .s_value
-                    .as_deref()
-                    .and_then(|symbol| ready.remove(symbol))
-                else {
+                let Some(entry) = op.s_value.as_deref().and_then(bind) else {
+                    continue;
+                };
+                let Some((source, executable, task)) = ready.remove(&entry) else {
                     continue;
                 };
                 let Some([_, _, _, _, _, location]) = op.args.as_deref() else {
@@ -280,7 +338,7 @@ impl ModuleInitializer {
                     return Err(ModulePublicationRefusal::CallableBodyChanged(source));
                 }
                 if let Some(task) = task {
-                    tasks.insert(executable.body.name.clone(), (source, task));
+                    tasks.insert(entry, (source, task));
                 }
                 bodies.push(executable.body);
             }
@@ -305,7 +363,7 @@ impl ModuleInitializer {
                 return Err(ModulePublicationRefusal::CallableBodyChanged(source));
             }
             if !tasks.is_empty() {
-                Self::attach_task_layouts(&mut owner.ops, tasks)?;
+                Self::attach_task_layouts(&mut owner.ops, tasks, bind)?;
             }
         }
         if let Some((_, &(source, _, _))) = ready.first_key_value() {
@@ -317,27 +375,28 @@ impl ModuleInitializer {
 
     fn attach_task_layouts(
         ops: &mut Vec<OpIR>,
-        mut tasks: BTreeMap<String, (SourceKey, TaskLayout)>,
+        mut tasks: BTreeMap<ModuleCallableEntry, (SourceKey, TaskLayout)>,
+        bind: impl Fn(&str) -> Option<ModuleCallableEntry>,
     ) -> Result<(), ModulePublicationRefusal> {
         let prior = std::mem::take(ops);
-        let mut unstamped: BTreeSet<_> = tasks.keys().cloned().collect();
+        let mut unstamped: BTreeSet<_> = tasks.keys().copied().collect();
         let mut placeholders = BTreeSet::new();
         let mut prior = prior.into_iter().peekable();
         while let Some(mut op) = prior.next() {
             if matches!(op.kind, OpKind::FuncNew | OpKind::FuncNewClosure)
-                && let Some(symbol) = op.s_value.as_deref()
-                && let Some((source, task)) = tasks.get(symbol)
+                && let Some(entry) = op.s_value.as_deref().and_then(&bind)
+                && let Some((source, task)) = tasks.get(&entry)
             {
-                if !unstamped.remove(symbol) {
+                if !unstamped.remove(&entry) {
                     return Err(ModulePublicationRefusal::CallableBodyChanged(*source));
                 }
                 task.stamp_constructor(&mut op);
             }
             if op.kind == OpKind::StatefulLocalsRegister
-                && let Some(symbol) = op.s_value.as_deref()
-                && let Some((source, task)) = tasks.remove(symbol)
+                && let Some(entry) = op.s_value.as_deref().and_then(&bind)
+                && let Some((source, task)) = tasks.remove(&entry)
             {
-                if unstamped.contains(symbol) {
+                if unstamped.contains(&entry) {
                     return Err(ModulePublicationRefusal::CallableBodyChanged(source));
                 }
                 let failure = prior
@@ -635,6 +694,13 @@ fn lower_initializer(
         published: callable_declarations,
         ..
     } = declarations;
+    if callable_declarations
+        .ordered_bindings()
+        .windows(2)
+        .any(|pair| pair[0].0 == pair[1].0)
+    {
+        return Err(refused(Tree::ROOT, BodyRefusal::DeclarationLayout));
+    }
     let (ops, _) =
         class::publish_locations(emit.ops, class_regions, Some(location_index), first_line);
     let used_frame_locals_writer =
@@ -1048,7 +1114,10 @@ mod tests {
         let plan = plan_module_initializer(source.clone(), input).unwrap();
         assert_eq!(plan.requested_bodies().count(), 0);
         let initializer = plan.finish(None).unwrap();
-        assert!(!initializer.callable_declarations[poll].python_body);
+        assert!(
+            !initializer.callable_declarations.0[&ModuleCallableEntry::Body(class.statements[1])]
+                .python_body
+        );
         let executable = initializer
             .declared_functions
             .iter()
@@ -1184,18 +1253,22 @@ mod tests {
             global_layout: &[],
             frame_locals_may_be_written: true,
         };
+        let declarations = [body[0], owner.statements[0], owner.statements[1]];
         let direct = lower_module_initializer(&source, ModuleInitializerInput { ..input })
             .expect("Rust-owned polls do not require a callable supplier");
         let plan = plan_module_initializer(source, input).unwrap();
         assert_eq!(plan.requested_bodies().count(), 0);
         let initializer = plan.finish(None).unwrap();
-        for (suffix, awaits, yields, frame_base) in [
-            ("read_poll", true, false, 24),
-            ("Owner_walk_poll", false, true, 88),
-            ("Owner_stream_poll", true, true, 72),
+        for (syntax, suffix, awaits, yields, frame_base) in [
+            (declarations[0], "read_poll", true, false, 24),
+            (declarations[1], "Owner_walk_poll", false, true, 88),
+            (declarations[2], "Owner_stream_poll", true, true, 72),
         ] {
             let symbol = format!("py.provider.{suffix}");
-            assert!(!initializer.callable_declarations[&symbol].python_body);
+            assert!(
+                !initializer.callable_declarations.0[&ModuleCallableEntry::Body(syntax)]
+                    .python_body
+            );
             let executable = initializer
                 .declared_functions
                 .iter()
@@ -2227,7 +2300,10 @@ mod tests {
             rmp_serde::to_vec_named(&resolved.declared_functions[0]).unwrap(),
             rmp_serde::to_vec_named(&physical).unwrap()
         );
-        assert!(resolved.callable_declarations[method].python_body);
+        assert!(
+            resolved.callable_declarations.0[&retained.requested_bodies().next().unwrap().entry]
+                .python_body
+        );
         assert!(resolved.into_document(OPEN_IMPORTS, &[], true).is_ok());
     }
 

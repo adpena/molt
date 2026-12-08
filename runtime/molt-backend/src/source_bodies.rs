@@ -5,7 +5,7 @@ mod module_initializer;
 mod publication;
 use module_initializer::ImportDependency;
 pub use module_initializer::{
-    CallableFrameContract, FixedImportRow, ImportHook, ModuleCallableDeclaration,
+    CallableFrameContract, FixedImportRow, ImportHook, ModuleCallableDeclarations,
     ModuleImportPolicy, ModuleInitializer, ModuleInitializerInput, ModuleInitializerPlan,
     ModuleInitializerRefusal, ModuleInvocation, ModulePublicationRefusal, NamedEntry,
     RequestedCallableBody, SourceCallableExecutables, TaskLocal, lower_module_initializer,

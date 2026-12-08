@@ -9,6 +9,7 @@ use crate::tir::drop_phase::{
 use molt_ir::FunctionId;
 use molt_ir::content_digest::{CompilationCacheKey, bytes_to_lower_hex};
 use molt_ir::linkage_abi::{NativeFunctionLinkageAbi, ReturnAvailability};
+use molt_ir::runtime_callable_abi_generated::CompiledExecutionEntry;
 
 /// The same commitment names the provider's hidden definition and every import.
 /// Its fields are in the independently content-addressed object inputs.
@@ -53,9 +54,17 @@ impl CheckedProvider {
 
 pub struct TerminalObjectRow {
     id: FunctionId,
+    entry: Option<CompiledExecutionEntry>,
     pub declaration: FunctionIR,
     pub operations: usize,
 }
+
+impl TerminalObjectRow {
+    pub fn entry(&self) -> Option<CompiledExecutionEntry> {
+        self.entry
+    }
+}
+
 struct TerminalBody {
     references: BTreeSet<FunctionId>,
     literal_cell_providers: Vec<FunctionId>,
@@ -114,8 +123,17 @@ pub struct NativeTerminalArchive {
 pub struct NativeTerminalObject {
     target: Vec<u8>,
     pub declarations: Vec<FunctionIR>,
+    #[serde(skip)]
+    local_entries: Vec<CompiledExecutionEntry>,
     checked: Vec<(FunctionId, CheckedProvider)>,
     bodies: Vec<Option<TerminalWire>>,
+}
+
+impl NativeTerminalObject {
+    /// Typed definitions carried from the archive until the job is encoded.
+    pub fn defines_entry(&self, entry: CompiledExecutionEntry) -> bool {
+        self.local_entries.contains(&entry)
+    }
 }
 
 impl NativeTerminalArchive {
@@ -264,6 +282,10 @@ impl NativeTerminalArchive {
         definitions: Vec<TerminalObjectRow>,
     ) -> Result<NativeTerminalObject, String> {
         let imports = self.imports(&definitions)?;
+        let local_entries = definitions
+            .iter()
+            .filter_map(TerminalObjectRow::entry)
+            .collect();
         let mut declarations = Vec::with_capacity(definitions.len() + imports.len());
         let mut bodies = Vec::with_capacity(definitions.len() + imports.len());
         let mut checked = Vec::new();
@@ -295,6 +317,7 @@ impl NativeTerminalArchive {
             target: self.target.clone(),
             checked,
             declarations,
+            local_entries,
             bodies,
         })
     }
@@ -429,6 +452,7 @@ impl SimpleBackend {
             });
             definitions.push(TerminalObjectRow {
                 id,
+                entry: CompiledExecutionEntry::from_logical(&declaration.name),
                 declaration,
                 operations,
             });
@@ -655,6 +679,7 @@ mod tests {
             .enumerate()
             .map(|(index, declaration)| TerminalObjectRow {
                 id: FunctionId::from_index(index),
+                entry: CompiledExecutionEntry::from_logical(&declaration.name),
                 declaration: declaration.clone(),
                 operations: 1,
             })
@@ -686,6 +711,7 @@ mod tests {
         };
         let mispartitioned = TerminalObjectRow {
             id: caller,
+            entry: None,
             declaration: archive.externs[caller.index()].clone(),
             operations: 1,
         };

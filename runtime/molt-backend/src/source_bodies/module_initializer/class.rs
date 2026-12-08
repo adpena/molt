@@ -1,7 +1,7 @@
 //! Ordered class statements using the live namespace and existing frame protocol.
 
 use super::{
-    BodyRefusal, Emitter, FrameLocations, Lowered, ModuleCallableDeclaration,
+    BodyRefusal, Emitter, FrameLocations, Lowered, ModuleCallableDeclarations,
     ModuleInitializerInput, NO_FRAME_FAILURE, Operand, RequestedCallableBody, SourceOp,
 };
 use crate::source_bodies::ClassNamespace;
@@ -19,7 +19,7 @@ use std::ops::Range;
 pub(super) struct NamespaceDeclarations {
     pub(super) functions: Vec<FunctionIR>,
     pub(super) regions: Vec<ClassRegion>,
-    pub(super) published: BTreeMap<String, ModuleCallableDeclaration>,
+    pub(super) published: ModuleCallableDeclarations,
     pub(super) request_callable_bodies: bool,
     pub(super) requested: BTreeMap<SourceKey, RequestedCallableBody>,
 }

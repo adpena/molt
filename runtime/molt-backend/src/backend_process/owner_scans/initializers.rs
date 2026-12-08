@@ -4,7 +4,7 @@ use super::{OwnerSession, activation_key, wire};
 use crate::backend_process::input::open_ir_file;
 use crate::backend_process::syntax_facts::{is_sha256, text_key, write_record_bytes};
 use molt_backend::source_bodies::{
-    ImportHook, ModuleCallableDeclaration, ModuleImportPolicy, ModuleInitializer,
+    ImportHook, ModuleCallableDeclarations, ModuleImportPolicy, ModuleInitializer,
     ModuleInitializerInput, ModuleInitializerPlan, ModuleInvocation, NamedEntry,
     SourceCallableExecutables, SourceOperationFacts, TaskLocal, lower_module_initializer,
     plan_module_initializer,
@@ -39,7 +39,7 @@ struct InitializerStore<'a> {
 struct InitializerAssembly<'a> {
     module_object_index: usize,
     stores: Vec<InitializerStore<'a>>,
-    declarations: &'a BTreeMap<String, ModuleCallableDeclaration>,
+    declarations: &'a ModuleCallableDeclarations,
 }
 
 /// This destination consumes the initializer's original body, so these
@@ -48,7 +48,7 @@ fn initializer_assembly<'a>(
     function: &'a FunctionIR,
     namespace: &str,
     dominance: &SimpleExecutionDominance,
-    declarations: &'a BTreeMap<String, ModuleCallableDeclaration>,
+    declarations: &'a ModuleCallableDeclarations,
 ) -> Result<(SourceOperationFacts, InitializerAssembly<'a>), String> {
     let ops = &function.ops;
     let module_object_index = ops
@@ -125,11 +125,7 @@ pub(super) fn publish_body(
 pub(super) fn project_body(
     function: &FunctionIR,
     digest: FunctionDigest,
-    initializer: Option<(
-        &str,
-        &SimpleExecutionDominance,
-        &BTreeMap<String, ModuleCallableDeclaration>,
-    )>,
+    initializer: Option<(&str, &SimpleExecutionDominance, &ModuleCallableDeclarations)>,
     header: Option<&FunctionIR>,
 ) -> Result<wire::ProgramInitializerBody, String> {
     let count = function.ops.len();
