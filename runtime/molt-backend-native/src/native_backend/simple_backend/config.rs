@@ -46,6 +46,13 @@ impl SimpleBackend {
     }
 
     pub fn new_with_target(target: Option<&str>) -> Self {
+        Self::with_compile_threads(target, Default::default())
+    }
+
+    pub fn with_compile_threads(
+        target: Option<&str>,
+        compile_threads: std::sync::Arc<molt_tir::tir::pipeline_cache::CompileThreadPools>,
+    ) -> Self {
         // A wasm32 triple selects LLVM's wasm32 target, the only producer of
         // WebAssembly objects. The object code owner stays the host's and
         // holds no code: the LLVM lane emits the whole object.
@@ -64,8 +71,10 @@ impl SimpleBackend {
         // discard unreferenced runtime functions via -dead_strip / --gc-sections.
         builder.per_function_section(true);
         #[allow(unused_mut)]
-        let mut backend =
-            Self::with_code_owner(CodeOwner::Object(Box::new(ObjectModule::new(builder))));
+        let mut backend = Self::with_code_owner(
+            CodeOwner::Object(Box::new(ObjectModule::new(builder))),
+            compile_threads,
+        );
         #[cfg(feature = "llvm")]
         {
             backend.llvm_target = llvm_target;
@@ -247,8 +256,12 @@ impl SimpleBackend {
             .unwrap()
     }
 
-    pub(in crate::native_backend::simple_backend) fn with_code_owner(module: CodeOwner) -> Self {
+    pub(in crate::native_backend::simple_backend) fn with_code_owner(
+        module: CodeOwner,
+        compile_threads: std::sync::Arc<molt_tir::tir::pipeline_cache::CompileThreadPools>,
+    ) -> Self {
         Self {
+            compile_threads,
             module,
             import_ids: RuntimeImportIds::default(),
             program_scope: NativeProgramScope::WholeProgram,
@@ -281,7 +294,7 @@ impl SimpleBackend {
     /// differ from the host object owner's only in the relocation model.
     #[cfg(feature = "jit")]
     pub fn jit_codegen_identity() -> serde_json::Value {
-        Self::new_jit(std::sync::Arc::new(|_| None)).codegen_identity()
+        Self::new_jit(Default::default(), std::sync::Arc::new(|_| None)).codegen_identity()
     }
 
     pub(super) fn codegen_identity(&self) -> serde_json::Value {
@@ -339,22 +352,27 @@ impl SimpleBackend {
         }
     }
 
-    pub fn prepare_module_context(functions: &mut Vec<FunctionIR>) -> NativeBackendModuleContext {
-        NativeBackendModuleContext::from_functions(functions)
+    pub fn prepare_module_context(
+        pools: &molt_tir::tir::pipeline_cache::CompileThreadPools,
+        functions: &mut Vec<FunctionIR>,
+    ) -> NativeBackendModuleContext {
+        NativeBackendModuleContext::from_functions(pools, functions)
     }
 
     /// Freeze linkage and return the proved source facts in FunctionId order.
     pub fn prepare_module_context_with_source_facts(
+        pools: &molt_tir::tir::pipeline_cache::CompileThreadPools,
         functions: &mut Vec<FunctionIR>,
         carrier_cache: Option<&mut crate::tir::cache::CompilationCache>,
     ) -> (
         NativeBackendModuleContext,
         Option<Vec<NativeSourceFunction>>,
     ) {
-        NativeBackendModuleContext::with_source_facts(functions, carrier_cache, true, None)
+        NativeBackendModuleContext::with_source_facts(pools, functions, carrier_cache, true, None)
     }
 
     pub fn prepare_module_context_observing_splits(
+        pools: &molt_tir::tir::pipeline_cache::CompileThreadPools,
         functions: &mut Vec<FunctionIR>,
         carrier_cache: Option<&mut crate::tir::cache::CompilationCache>,
         names: &mut std::collections::BTreeMap<String, crate::passes::SourceSplitNames>,
@@ -362,7 +380,13 @@ impl SimpleBackend {
         NativeBackendModuleContext,
         Option<Vec<NativeSourceFunction>>,
     ) {
-        NativeBackendModuleContext::with_source_facts(functions, carrier_cache, true, Some(names))
+        NativeBackendModuleContext::with_source_facts(
+            pools,
+            functions,
+            carrier_cache,
+            true,
+            Some(names),
+        )
     }
 
     pub fn set_module_context(&mut self, context: NativeBackendModuleContext) {

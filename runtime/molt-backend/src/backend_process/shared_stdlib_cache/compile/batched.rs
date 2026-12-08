@@ -1,7 +1,7 @@
 use std::io;
 use std::time::Instant;
 
-use molt_backend::tir::pipeline_cache::request_parallel_map;
+use molt_backend::tir::pipeline_cache::CompileThreadPools;
 use molt_backend::{NativeBackendModuleContext, SimpleIR};
 
 use super::super::super::native_batch::{
@@ -30,6 +30,7 @@ pub(crate) struct PlannedStdlibArchive {
 }
 
 pub(super) fn plan_batched_stdlib_cache_archive(
+    pools: &CompileThreadPools,
     plan: StdlibBatchPlan,
     profile: Option<molt_backend::PgoProfileIR>,
     target_triple: Option<&str>,
@@ -38,40 +39,41 @@ pub(super) fn plan_batched_stdlib_cache_archive(
     // Batches are independent. Each one closes its job and hashes it on the
     // request's pool; results keep batch order.
     let codegen_environment = molt_ir::backend_environment::NativeCodegenEnvironment::capture()?;
-    let batches = request_parallel_map(plan.batches, |batch_funcs| {
-        let functions = batch_funcs.len();
-        let ops = batch_funcs.iter().map(|f| f.ops.len()).sum::<usize>();
-        let mut ir = SimpleIR {
-            functions: batch_funcs,
-            profile: profile.clone(),
-        };
-        append_referenced_external_declarations(
-            &mut ir.functions,
-            &plan.external_function_declarations,
-        );
-        let external_function_names = batch_external_function_names(&ir.functions);
-        let job = NativeBatchObjectJob {
-            ir: ir.into(),
-            code_slots: None,
-            module_context: NativeBackendModuleContext::default(),
-            codegen_environment: codegen_environment.clone(),
-            target_triple: target_triple.map(str::to_owned),
-            emit_app_callable_resolver: false,
-            app_callable_manifest: None,
-            external_function_names,
-            module_registry: None,
-        }
-        .close_dependencies(&plan.module_context);
-        let key = cache.map(|cache| cache.input_key(&job)).transpose()?;
-        Ok::<_, io::Error>(PlannedBatch {
-            job,
-            key,
-            functions,
-            ops,
+    let batches = pools
+        .map(plan.batches, |batch_funcs| {
+            let functions = batch_funcs.len();
+            let ops = batch_funcs.iter().map(|f| f.ops.len()).sum::<usize>();
+            let mut ir = SimpleIR {
+                functions: batch_funcs,
+                profile: profile.clone(),
+            };
+            append_referenced_external_declarations(
+                &mut ir.functions,
+                &plan.external_function_declarations,
+            );
+            let external_function_names = batch_external_function_names(&ir.functions);
+            let job = NativeBatchObjectJob {
+                ir: ir.into(),
+                code_slots: None,
+                module_context: NativeBackendModuleContext::default(),
+                codegen_environment: codegen_environment.clone(),
+                target_triple: target_triple.map(str::to_owned),
+                emit_app_callable_resolver: false,
+                app_callable_manifest: None,
+                external_function_names,
+                module_registry: None,
+            }
+            .close_dependencies(&plan.module_context);
+            let key = cache.map(|cache| cache.input_key(&job)).transpose()?;
+            Ok::<_, io::Error>(PlannedBatch {
+                job,
+                key,
+                functions,
+                ops,
+            })
         })
-    })
-    .into_iter()
-    .collect::<io::Result<Vec<_>>>()?;
+        .into_iter()
+        .collect::<io::Result<Vec<_>>>()?;
     drop(plan.module_context);
     drop(plan.external_function_declarations);
     Ok(PlannedStdlibArchive { batches })
@@ -144,44 +146,47 @@ impl PlannedStdlibArchive {
             // lowest-index failure is reported.
             let batches: Vec<(usize, PlannedBatch)> =
                 self.batches.into_iter().enumerate().collect();
-            let specs = request_parallel_map(batches, |(index, batch)| {
-                log_stdlib_batch(
-                    log_prefix,
-                    index,
-                    total,
-                    batch.functions,
-                    batch.ops,
-                    stdlib_batch_ops_budget(),
-                );
-                if let (Some(cache), Some(input)) = (cache, &batch.key)
-                    && let Some((object, origin)) = cache.admit(input)?
-                {
-                    return Ok(Constituent::Reused(object, origin));
-                }
-                // The job is self-contained and hashed above; the worker reads
-                // it from stdin, and only a failure writes it to disk for replay.
-                let object_path = stdlib_tmp_dir.join(format!("batch_{index}.o"));
-                eprintln!(
-                    "{log_prefix}: compiling stdlib object miss {}/{}",
-                    index + 1,
-                    total
-                );
-                let origin = worker(batch.job, &format!("batch_{index}.msgpack"), &object_path)?;
-                // A constituent is independently closed and verified. Publish
-                // it before waiting for sibling jobs, so a failed or cancelled
-                // archive build retains completed work for the next request.
-                // Only the complete ordered collection can publish an archive.
-                let origin = match (cache, batch.key) {
-                    (Some(cache), Some(key)) => cache.publish(&key, &object_path, &origin)?,
-                    _ => origin,
-                };
-                Ok::<_, io::Error>(Constituent::Emitted {
-                    path: object_path,
-                    origin,
+            let specs = resources
+                .thread_pools
+                .map(batches, |(index, batch)| {
+                    log_stdlib_batch(
+                        log_prefix,
+                        index,
+                        total,
+                        batch.functions,
+                        batch.ops,
+                        stdlib_batch_ops_budget(),
+                    );
+                    if let (Some(cache), Some(input)) = (cache, &batch.key)
+                        && let Some((object, origin)) = cache.admit(input)?
+                    {
+                        return Ok(Constituent::Reused(object, origin));
+                    }
+                    // The job is self-contained and hashed above; the worker reads
+                    // it from stdin, and only a failure writes it to disk for replay.
+                    let object_path = stdlib_tmp_dir.join(format!("batch_{index}.o"));
+                    eprintln!(
+                        "{log_prefix}: compiling stdlib object miss {}/{}",
+                        index + 1,
+                        total
+                    );
+                    let origin =
+                        worker(batch.job, &format!("batch_{index}.msgpack"), &object_path)?;
+                    // A constituent is independently closed and verified. Publish
+                    // it before waiting for sibling jobs, so a failed or cancelled
+                    // archive build retains completed work for the next request.
+                    // Only the complete ordered collection can publish an archive.
+                    let origin = match (cache, batch.key) {
+                        (Some(cache), Some(key)) => cache.publish(&key, &object_path, &origin)?,
+                        _ => origin,
+                    };
+                    Ok::<_, io::Error>(Constituent::Emitted {
+                        path: object_path,
+                        origin,
+                    })
                 })
-            })
-            .into_iter()
-            .collect::<io::Result<Vec<_>>>()?;
+                .into_iter()
+                .collect::<io::Result<Vec<_>>>()?;
             release_native_backend_batch_memory_to_os();
             let hits = specs
                 .iter()
@@ -205,12 +210,16 @@ impl PlannedStdlibArchive {
                     Constituent::Emitted { path, .. } => Ok(std::fs::metadata(path)?.len()),
                 })
                 .sum::<io::Result<u64>>()?;
-            let constituents = request_parallel_map(specs, |spec| match spec {
-                Constituent::Reused(object, origin) => Ok((object, origin)),
-                Constituent::Emitted { path, origin } => Ok((MappedObject::file(&path)?, origin)),
-            })
-            .into_iter()
-            .collect::<io::Result<Vec<_>>>()?;
+            let constituents = resources
+                .thread_pools
+                .map(specs, |spec| match spec {
+                    Constituent::Reused(object, origin) => Ok((object, origin)),
+                    Constituent::Emitted { path, origin } => {
+                        Ok((MappedObject::file(&path)?, origin))
+                    }
+                })
+                .into_iter()
+                .collect::<io::Result<Vec<_>>>()?;
             let (objects, origins): (Vec<_>, Vec<_>) = constituents.into_iter().unzip();
             let cache_elapsed = cache_started.elapsed();
             let publication_started = Instant::now();

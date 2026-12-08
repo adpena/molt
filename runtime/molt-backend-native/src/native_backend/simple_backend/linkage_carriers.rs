@@ -15,7 +15,7 @@
 
 use super::*;
 use crate::tir::cache::{CompilationCache, CompilationCacheWriteError};
-use crate::tir::pipeline_cache::request_parallel_map;
+use crate::tir::pipeline_cache::CompileThreadPools;
 use molt_ir::backend_environment as backend_env;
 use molt_ir::ir::ResolvedFunctionIrContract;
 
@@ -69,6 +69,7 @@ fn cache_key(contract: &ResolvedFunctionIrContract) -> String {
 /// Carrier rows for `functions`: verified cache rows for unchanged bodies,
 /// rows computed on the request's compiler pool (and published) for the rest.
 pub(in crate::native_backend::simple_backend) fn linkage_carriers(
+    pools: &CompileThreadPools,
     functions: &[&FunctionIR],
     table: &molt_ir::FunctionTable,
     cache: Option<&mut CompilationCache>,
@@ -76,19 +77,19 @@ pub(in crate::native_backend::simple_backend) fn linkage_carriers(
     let cache = cache.filter(|_| !backend_env::compilation_diagnostics_requested());
     let Some(cache) = cache else {
         return LinkageCarrierRows {
-            rows: request_parallel_map(functions, |function| LinkageCarriers::compute(function)),
+            rows: pools.map(functions, |function| LinkageCarriers::compute(function)),
             reused: 0,
             contracts: None,
         };
     };
-    let contracts = request_parallel_map(functions, |function| {
+    let contracts = pools.map(functions, |function| {
         ResolvedFunctionIrContract::of(function, table)
             .expect("digest-backed FunctionIR contract serialization cannot fail")
     });
     let keys = contracts.iter().map(cache_key).collect::<Vec<_>>();
     let mut rows: Vec<Option<LinkageCarriers>> = cache
         .read_many(&keys, LinkageCarriers::decode, |indices, read| {
-            request_parallel_map(indices, read)
+            pools.map(indices, read)
         })
         .into_iter()
         .map(Option::flatten)
@@ -97,8 +98,7 @@ pub(in crate::native_backend::simple_backend) fn linkage_carriers(
         .filter(|index| rows[*index].is_none())
         .collect();
     let reused = rows.len() - misses.len();
-    let computed =
-        request_parallel_map(&misses, |index| LinkageCarriers::compute(functions[*index]));
+    let computed = pools.map(&misses, |index| LinkageCarriers::compute(functions[*index]));
     for (index, row) in misses.into_iter().zip(computed) {
         match cache.put(&keys[index], &row.encode()) {
             Ok(()) => {}

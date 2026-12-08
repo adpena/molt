@@ -50,6 +50,7 @@ pub(crate) fn materialize_stdlib_cache(
     )?;
     let started = Instant::now();
     let planned = plan_stdlib_cache_archive(
+        &request.resources.thread_pools,
         std::mem::take(stdlib_funcs),
         ir.profile.clone(),
         request.target_triple,

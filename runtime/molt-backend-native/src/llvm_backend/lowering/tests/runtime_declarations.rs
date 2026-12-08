@@ -250,10 +250,10 @@ fn provider_and_consumer_share_frozen_typed_and_void_linkage_abis() {
             code_temperature: Default::default(),
             execution_kind: Default::default(),
         };
-        let context = crate::SimpleBackend::prepare_module_context(&mut vec![
-            typed_provider.clone(),
-            void_provider.clone(),
-        ]);
+        let context = crate::SimpleBackend::prepare_module_context(
+            &Default::default(),
+            &mut vec![typed_provider.clone(), void_provider.clone()],
+        );
         let typed_abi = context
             .function_linkage_abi("typed_provider")
             .expect("typed provider linkage ABI")

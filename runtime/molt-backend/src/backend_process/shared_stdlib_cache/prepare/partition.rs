@@ -40,6 +40,7 @@ pub(crate) fn prepare_stdlib_partition(
         .unwrap_or_default();
     let partition = prune_and_partition_recording(
         ir,
+        &request.resources.thread_pools,
         request.entry_module,
         request.explicit_stdlib_modules,
         &module_registry_roots,

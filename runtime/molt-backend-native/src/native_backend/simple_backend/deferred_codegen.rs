@@ -195,7 +195,7 @@ impl SimpleBackend {
             let request = crate::backend_environment::carry();
             // The request's pool honors its CPU limit and keeps concurrent
             // compiles within one shared set of threads.
-            let pool = molt_tir::tir::pipeline_cache::request_thread_pool();
+            let pool = self.compile_threads.request_pool();
             let mut indexed: Vec<(usize, CompiledDefinition)> = pool.install(|| {
                 deferred
                     .into_par_iter()

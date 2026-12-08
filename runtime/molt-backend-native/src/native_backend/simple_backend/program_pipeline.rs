@@ -72,6 +72,7 @@ impl SimpleBackend {
         };
         let application_archive = self.program_scope == NativeProgramScope::ApplicationArchive;
         let options = TirPipelineRunOptions {
+            thread_pools: Arc::clone(&self.compile_threads),
             source_contracts,
             target_info: target,
             cache_flavor,

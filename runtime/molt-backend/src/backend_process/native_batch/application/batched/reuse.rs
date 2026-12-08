@@ -101,6 +101,7 @@ impl ApplicationPlanRecord {
 
     pub(super) fn reuse(
         &mut self,
+        pools: &molt_backend::tir::pipeline_cache::CompileThreadPools,
         cache: &NativeObjectCache,
         output_path: &Path,
         function_count: usize,
@@ -113,10 +114,10 @@ impl ApplicationPlanRecord {
         if keys.is_empty() || !remainder.is_empty() {
             return Err(io::Error::other("invalid native application archive plan"));
         }
-        let objects =
-            molt_backend::tir::pipeline_cache::request_parallel_map(keys, |key| cache.admit(key))
-                .into_iter()
-                .collect::<io::Result<Option<Vec<_>>>>()?;
+        let objects = pools
+            .map(keys, |key| cache.admit(key))
+            .into_iter()
+            .collect::<io::Result<Option<Vec<_>>>>()?;
         let Some(objects) = objects else {
             return Ok(None);
         };

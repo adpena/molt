@@ -207,9 +207,10 @@ fn program() -> SimpleIR {
 }
 
 fn backend(symbols: BTreeMap<&'static str, usize>) -> SimpleBackend {
-    SimpleBackend::new_jit(Arc::new(move |name| {
-        symbols.get(name).map(|&address| address as *const u8)
-    }))
+    SimpleBackend::new_jit(
+        Default::default(),
+        Arc::new(move |name| symbols.get(name).map(|&address| address as *const u8)),
+    )
 }
 
 #[test]

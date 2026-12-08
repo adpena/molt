@@ -30,16 +30,23 @@ pub(crate) fn compile_batched_native_application_archive_to_path(
             batch_size,
             batch_ops_budget,
         )?;
-        if let Some(artifact) =
-            record.reuse(cache, output_path, function_count, options.log_prefix)?
-        {
+        if let Some(artifact) = record.reuse(
+            &options.resources.thread_pools,
+            cache,
+            output_path,
+            function_count,
+            options.log_prefix,
+        )? {
             return Ok(artifact);
         }
         Some(record)
     } else {
         None
     };
-    let mut backend = molt_backend::SimpleBackend::new_with_target(options.target_triple);
+    let mut backend = molt_backend::SimpleBackend::with_compile_threads(
+        options.target_triple,
+        std::sync::Arc::clone(&options.resources.thread_pools),
+    );
     backend.code_slots = Some(std::mem::take(&mut options.code_slots));
     backend.module_registry = options.module_registry.take();
     let mut plan = NativeApplicationBatchPlan::from_ir(

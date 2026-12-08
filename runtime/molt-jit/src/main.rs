@@ -496,18 +496,27 @@ fn load_and_compile(
     let document = image.program()?;
     let tir_cache_root = image.header.tir_cache_root.clone();
     let decoded = started.elapsed();
+    let pools = Arc::new(molt_backend_native::tir::pipeline_cache::CompileThreadPools::default());
+    let worker_pools = Arc::clone(&pools);
     let compiler = std::thread::Builder::new()
         .name("molt-jit-compile".to_string())
         .stack_size(molt_backend_native::tir::pipeline_cache::COMPILE_THREAD_STACK_BYTES)
         .spawn(move || {
             let _scope = backend_environment::enter(request);
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                compile(document, runtime, storage, code, tir_cache_root)
+                compile(
+                    document,
+                    runtime,
+                    storage,
+                    code,
+                    tir_cache_root,
+                    worker_pools,
+                )
             }))
         })
         .map_err(|error| format!("cannot start the compiler thread: {error}"))?;
     let compiled = compiler.join();
-    molt_backend_native::tir::pipeline_cache::retire_compile_thread_pools();
+    pools.retire();
     let program = compiled.ok().and_then(Result::ok).ok_or_else(|| {
         "compilation panicked; the message above names the construct".to_string()
     })??;
@@ -553,13 +562,17 @@ fn compile(
     storage: RuntimeImage,
     code: RuntimeImage,
     tir_cache_root: PathBuf,
+    pools: Arc<molt_backend_native::tir::pipeline_cache::CompileThreadPools>,
 ) -> Result<molt_backend_native::JitProgram, String> {
-    let mut backend = molt_backend_native::SimpleBackend::new_jit(Arc::new(move |name| {
-        storage
-            .symbol(name)
-            .or_else(|| code.symbol(name))
-            .or_else(|| runtime.symbol(name))
-    }));
+    let mut backend = molt_backend_native::SimpleBackend::new_jit(
+        pools,
+        Arc::new(move |name| {
+            storage
+                .symbol(name)
+                .or_else(|| code.symbol(name))
+                .or_else(|| runtime.symbol(name))
+        }),
+    );
 
     backend.tir_cache =
         molt_backend_native::tir::pipeline_cache::TirCacheLocation::Root(tir_cache_root);

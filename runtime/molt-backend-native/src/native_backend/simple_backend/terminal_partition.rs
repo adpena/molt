@@ -604,7 +604,7 @@ mod tests {
         let prepare = |value, directory: &std::path::Path, frozen_linkage: bool| {
             let mut ir = fixture(value);
             let linkage = if frozen_linkage {
-                SimpleBackend::prepare_module_context(&mut ir.functions)
+                SimpleBackend::prepare_module_context(&Default::default(), &mut ir.functions)
             } else {
                 NativeBackendModuleContext::default()
             };

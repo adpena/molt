@@ -60,8 +60,9 @@ impl NativeApplicationBatchPlan {
         app_callable_manifest: Option<molt_backend::passes::AppCallableManifest>,
         backend: &mut SimpleBackend,
     ) -> std::io::Result<Self> {
-        let linkage = module_context
-            .unwrap_or_else(|| SimpleBackend::prepare_module_context(&mut ir.functions));
+        let linkage = module_context.unwrap_or_else(|| {
+            SimpleBackend::prepare_module_context(&backend.compile_threads, &mut ir.functions)
+        });
         backend.app_callable_manifest = app_callable_manifest;
         backend.program_scope = molt_backend::NativeProgramScope::ApplicationArchive;
         backend.skip_shared_stdlib_partition = true;
@@ -172,7 +173,7 @@ mod tests {
             profile: None,
         };
         ir.resolve_function_references().unwrap();
-        let linkage = SimpleBackend::prepare_module_context(&mut ir.functions);
+        let linkage = SimpleBackend::prepare_module_context(&Default::default(), &mut ir.functions);
         let mut backend = SimpleBackend::new();
         backend.program_scope = molt_backend::NativeProgramScope::ApplicationArchive;
         backend
@@ -354,6 +355,7 @@ mod tests {
             ir.resolve_function_references().unwrap();
             let mut carriers = CompilationCache::open(directory.join("carriers"));
             let (context, facts) = SimpleBackend::prepare_module_context_with_source_facts(
+                &Default::default(),
                 &mut ir.functions,
                 Some(&mut carriers),
             );
@@ -557,7 +559,8 @@ mod tests {
         .expect("valid full-program IR");
         let manifest = molt_backend::compute_app_callable_manifest_checked(&full.functions);
         assert!(manifest.compiled_bodies.contains("shared_buffer_get"));
-        let context = SimpleBackend::prepare_module_context(&mut full.functions);
+        let context =
+            SimpleBackend::prepare_module_context(&Default::default(), &mut full.functions);
         full.functions.retain(|function| function.name == "app");
         let plan = NativeApplicationBatchPlan::from_ir(
             full,

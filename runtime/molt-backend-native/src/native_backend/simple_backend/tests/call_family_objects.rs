@@ -426,7 +426,8 @@ fn compiled_call_families_keep_their_providers_and_imports() {
         }
         let mut backend = SimpleBackend::new();
         if name == "call_imported_outlined" {
-            let context = SimpleBackend::prepare_module_context(&mut ir.functions);
+            let context =
+                SimpleBackend::prepare_module_context(&Default::default(), &mut ir.functions);
             ir.functions[1].externalize_with_signature().unwrap();
             backend.set_module_context(context);
         }
@@ -579,10 +580,13 @@ fn generated_runtime_call_agreement_jit_admits_declared_import_before_relocation
         // Deliberately absent provider: the first-call compiler must check
         // the generated declarations before it relocates the body.
         static ABI_WITNESS: u8 = 0;
-        let result = SimpleBackend::new_jit(std::sync::Arc::new(|name| {
-            (name == molt_codegen_abi::GENERATED_OBJECT_ABI_SYMBOL)
-                .then_some(std::ptr::from_ref(&ABI_WITNESS))
-        }))
+        let result = SimpleBackend::new_jit(
+            Default::default(),
+            std::sync::Arc::new(|name| {
+                (name == molt_codegen_abi::GENERATED_OBJECT_ABI_SYMBOL)
+                    .then_some(std::ptr::from_ref(&ABI_WITNESS))
+            }),
+        )
         .compile_jit(ir)
         .and_then(|program| program.validate_body_relocations());
         let Err(crate::native_backend::simple_backend::JitCompileError::UnresolvedImports(symbols)) =

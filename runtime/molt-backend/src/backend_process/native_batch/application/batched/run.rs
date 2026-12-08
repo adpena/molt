@@ -42,8 +42,9 @@ pub(super) fn run_native_application_batches(
     // archive keeps batch order.
     let total = batch_specs.len();
     let jobs: Vec<_> = batch_specs.into_iter().enumerate().collect();
-    let constituents =
-        molt_backend::tir::pipeline_cache::request_parallel_map(jobs, |(batch_idx, spec)| {
+    let constituents = resources
+        .thread_pools
+        .map(jobs, |(batch_idx, spec)| {
             let spec = match spec {
                 ApplicationBatchJob::Build(spec) => *spec,
                 #[cfg(molt_backend_daemon)]

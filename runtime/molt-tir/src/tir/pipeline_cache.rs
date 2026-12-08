@@ -12,7 +12,7 @@ use molt_ir::deterministic_hash::HashSet;
 use rayon::prelude::*;
 use std::borrow::{Borrow, Cow};
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
 use crate::FunctionIR;
 
@@ -163,6 +163,7 @@ pub enum TirCacheLocation {
 }
 
 pub struct TirPipelineRunOptions<'a> {
+    pub thread_pools: Arc<CompileThreadPools>,
     /// Known contracts in the input document's row order. A prepared key
     /// recomputes the contract if its preparation rewrites the input.
     pub source_contracts: Option<&'a [Option<ResolvedFunctionIrContract>]>,
@@ -441,105 +442,113 @@ pub const COMPILE_THREAD_STACK_BYTES: usize = 64 << 20;
 /// concurrent requests plan different thread counts.
 const MAX_COMPILE_THREAD_POOLS: usize = 4;
 
-static COMPILE_THREAD_POOLS: std::sync::Mutex<Vec<(usize, std::sync::Arc<rayon::ThreadPool>)>> =
-    std::sync::Mutex::new(Vec::new());
-
-/// Compiler pool threads that have not exited yet. A pool counts its threads
-/// when it is built; each thread uncounts itself on its way out.
-static LIVE_COMPILE_THREADS: (std::sync::Mutex<usize>, std::sync::Condvar) =
-    (std::sync::Mutex::new(0), std::sync::Condvar::new());
-
-fn compile_thread_exited(_index: usize) {
-    let (count, exited) = &LIVE_COMPILE_THREADS;
-    let mut count = count
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    *count = count.saturating_sub(1);
-    exited.notify_all();
+/// Compiler workers owned by one daemon service or backend invocation.
+/// Compiles share the pool of their chosen width within that owner only.
+#[derive(Default)]
+pub struct CompileThreadPools {
+    pools: Mutex<Vec<(usize, Arc<rayon::ThreadPool>)>>,
+    live: Arc<CompileThreadLifecycle>,
 }
 
-/// The compiler pool with exactly `threads` workers, shared by every compile
-/// in this process. A daemon running several compiles at once then keeps one
-/// thread per planned worker instead of one pool per compile: the bound that
-/// the make/Cargo jobserver gives concurrent rustc processes. The least
-/// recently used pool leaves when a new width needs a slot; its threads exit
-/// once the compiles that hold it finish.
-pub fn compile_thread_pool(threads: usize) -> std::sync::Arc<rayon::ThreadPool> {
-    let threads = threads.max(1);
-    let mut pools = COMPILE_THREAD_POOLS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let pool = match pools.iter().position(|(width, _)| *width == threads) {
-        Some(index) => pools.remove(index).1,
-        None => {
-            if pools.len() == MAX_COMPILE_THREAD_POOLS {
-                pools.remove(0);
-            }
-            let pool = rayon::ThreadPoolBuilder::new()
-                .num_threads(threads)
-                .stack_size(COMPILE_THREAD_STACK_BYTES)
-                .thread_name(|index| format!("molt-compile-{index}"))
-                .exit_handler(compile_thread_exited)
-                .build()
-                .expect("Failed to build compiler thread pool");
-            *LIVE_COMPILE_THREADS
-                .0
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) += threads;
-            std::sync::Arc::new(pool)
-        }
-    };
-    pools.push((threads, std::sync::Arc::clone(&pool)));
-    pool
+#[derive(Default)]
+struct CompileThreadLifecycle {
+    count: Mutex<usize>,
+    exited: Condvar,
 }
 
-/// Drop every compiler pool and wait until each of their threads has exited.
-///
-/// A process that compiles and then runs other code in itself (the JIT
-/// runner, `runtime/molt-jit`) calls this between the two, so the code it
-/// runs starts with no compiler threads beside it, as an AOT executable does.
-/// The caller must hold no pool: a held pool keeps its threads alive and this
-/// call would wait for them forever.
-pub fn retire_compile_thread_pools() {
-    COMPILE_THREAD_POOLS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clear();
-    let (count, exited) = &LIVE_COMPILE_THREADS;
-    let mut count = count
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    while *count > 0 {
-        count = exited
-            .wait(count)
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+struct CompileThreadLifetime(Arc<CompileThreadLifecycle>);
+
+impl CompileThreadLifetime {
+    fn reserve(live: &Arc<CompileThreadLifecycle>) -> Self {
+        *live.count.lock().unwrap_or_else(PoisonError::into_inner) += 1;
+        Self(Arc::clone(live))
     }
 }
 
-/// The compiler pool for the current request's CPU limit
-/// (`RAYON_NUM_THREADS`, else the core count).
-pub fn request_thread_pool() -> std::sync::Arc<rayon::ThreadPool> {
-    compile_thread_pool(tir_optimization_cpu_thread_limit())
+impl Drop for CompileThreadLifetime {
+    fn drop(&mut self) {
+        let mut count = self.0.count.lock().unwrap_or_else(PoisonError::into_inner);
+        *count -= 1;
+        self.0.exited.notify_all();
+    }
 }
 
-/// Map `work` over `items` (a slice, by reference, or a `Vec`, by value) on
-/// the request's compiler pool, each item inside the request's settings scope.
-/// Results keep `items` order. Concurrent compiles share the pool's threads,
-/// so a blocking item (a worker process) holds one slot of the request's CPU
-/// limit, as a jobserver token would.
-pub fn request_parallel_map<I, O>(items: I, work: impl Fn(I::Item) -> O + Sync + Send) -> Vec<O>
-where
-    I: rayon::iter::IntoParallelIterator + Send,
-    I::Iter: rayon::iter::IndexedParallelIterator,
-    O: Send,
-{
-    let request = molt_ir::backend_environment::carry();
-    request_thread_pool().install(|| {
-        items
-            .into_par_iter()
-            .map(|item| request.enter(|| work(item)))
-            .collect()
-    })
+impl CompileThreadPools {
+    /// A least-recently-used pool leaves when a new width needs a slot. Its
+    /// workers drain when in-flight compiles release the last pool reference.
+    fn pool(&self, threads: usize) -> Arc<rayon::ThreadPool> {
+        let threads = threads.max(1);
+        let mut pools = self.pools.lock().unwrap_or_else(PoisonError::into_inner);
+        let pool = match pools.iter().position(|(width, _)| *width == threads) {
+            Some(index) => pools.remove(index).1,
+            None => {
+                if pools.len() == MAX_COMPILE_THREAD_POOLS {
+                    pools.remove(0);
+                }
+                let live = Arc::clone(&self.live);
+                let pool = rayon::ThreadPoolBuilder::new()
+                    .num_threads(threads)
+                    .spawn_handler(move |worker| {
+                        let lifetime = CompileThreadLifetime::reserve(&live);
+                        std::thread::Builder::new()
+                            .name(format!("molt-compile-{}", worker.index()))
+                            .stack_size(COMPILE_THREAD_STACK_BYTES)
+                            .spawn(move || {
+                                let _lifetime = lifetime;
+                                worker.run();
+                            })?;
+                        Ok(())
+                    })
+                    .build()
+                    .expect("Failed to build compiler thread pool");
+                Arc::new(pool)
+            }
+        };
+        pools.push((threads, Arc::clone(&pool)));
+        pool
+    }
+
+    /// Drop every pool owned here and wait for every worker to exit.
+    /// Call only when no more compilation can start and no pool is borrowed.
+    pub fn retire(&self) {
+        self.pools
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        let mut count = self
+            .live
+            .count
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        while *count > 0 {
+            count = self
+                .live
+                .exited
+                .wait(count)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    pub fn request_pool(&self) -> Arc<rayon::ThreadPool> {
+        self.pool(tir_optimization_cpu_thread_limit())
+    }
+
+    /// Map independently on the owner's compiler pool, keeping input order.
+    /// A blocking item holds one slot of the current request's CPU limit.
+    pub fn map<I, O>(&self, items: I, work: impl Fn(I::Item) -> O + Sync + Send) -> Vec<O>
+    where
+        I: rayon::iter::IntoParallelIterator + Send,
+        I::Iter: rayon::iter::IndexedParallelIterator,
+        O: Send,
+    {
+        let request = molt_ir::backend_environment::carry();
+        self.request_pool().install(|| {
+            items
+                .into_par_iter()
+                .map(|item| request.enter(|| work(item)))
+                .collect()
+        })
+    }
 }
 
 fn parse_positive_usize_env(key: molt_ir::backend_environment::BackendEnv) -> Option<usize> {
@@ -776,7 +785,7 @@ where
         // Pool workers serve concurrent compiles, so each work item runs
         // under its own compile's backend request scope.
         let request = backend_env::carry();
-        let tir_pool = compile_thread_pool(plan.threads);
+        let tir_pool = options.thread_pools.pool(plan.threads);
         for (batch_index, batch_items) in
             ordinary_batches.into_iter().chain(work_batches).enumerate()
         {
@@ -1401,6 +1410,7 @@ mod tests {
 
     fn projection_test_options<'a>(cache_dir: &std::path::Path) -> TirPipelineRunOptions<'a> {
         TirPipelineRunOptions {
+            thread_pools: Arc::default(),
             source_contracts: None,
             target_info: TargetInfo::native_release_fast(),
             cache_flavor: TirPipelineCacheFlavor::FactGraph,
@@ -2599,6 +2609,7 @@ mod tests {
             execution_context: crate::ExecutionContextPolicy::None,
         };
         let options = |cache_dir: &std::path::Path| TirPipelineRunOptions {
+            thread_pools: Arc::default(),
             source_contracts: None,
             target_info: target_info.clone(),
             cache_flavor: TirPipelineCacheFlavor::FactGraph,
@@ -2736,6 +2747,7 @@ mod tests {
         );
 
         let options = |cache_dir: &std::path::Path| TirPipelineRunOptions {
+            thread_pools: Arc::default(),
             source_contracts: None,
             target_info: target_info.clone(),
             cache_flavor: TirPipelineCacheFlavor::FactGraph,
@@ -2836,6 +2848,7 @@ mod tests {
         let mut run = run_cached_tir_pipeline(
             &functions,
             TirPipelineRunOptions {
+                thread_pools: Arc::default(),
                 source_contracts: None,
                 target_info: target_info.clone(),
                 cache_flavor: TirPipelineCacheFlavor::FactGraph,

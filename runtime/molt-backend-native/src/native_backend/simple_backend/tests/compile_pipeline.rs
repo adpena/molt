@@ -395,10 +395,10 @@ fn direct_and_dynamic_calls_release_only_discarded_owned_results() {
                 }],
                 ..FunctionIR::default()
             };
-            let context = SimpleBackend::prepare_module_context(&mut vec![
-                external_owned.clone(),
-                external_void.clone(),
-            ]);
+            let context = SimpleBackend::prepare_module_context(
+                &Default::default(),
+                &mut vec![external_owned.clone(), external_void.clone()],
+            );
             external_owned.externalize_with_signature().unwrap();
             external_void.externalize_with_signature().unwrap();
             let functions = vec![

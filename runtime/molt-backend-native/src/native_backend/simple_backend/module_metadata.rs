@@ -801,11 +801,13 @@ impl NativeBackendModuleContext {
     /// enclosing declaration table. Retained providers use their earlier rows
     /// only when their current resolved input is independently admitted.
     pub fn prepare_linkage_sources(
+        pools: &molt_tir::tir::pipeline_cache::CompileThreadPools,
         defined: &[&FunctionIR],
         table: &molt_ir::FunctionTable,
         carrier_cache: Option<&mut crate::tir::cache::CompilationCache>,
     ) -> (Vec<NativePreparedSource>, usize) {
-        let carriers = super::linkage_carriers::linkage_carriers(defined, table, carrier_cache);
+        let carriers =
+            super::linkage_carriers::linkage_carriers(pools, defined, table, carrier_cache);
         let contracts = carriers
             .contracts
             .map(|items| items.into_iter().map(Some).collect())
@@ -939,9 +941,11 @@ impl NativeBackendModuleContext {
     }
 
     pub(in crate::native_backend::simple_backend) fn from_functions(
+        pools: &molt_tir::tir::pipeline_cache::CompileThreadPools,
         functions: &mut Vec<FunctionIR>,
     ) -> Self {
         Self::from_functions_with_carrier_cache(
+            pools,
             functions,
             crate::tir::cache::CompilationCache::open_backend_namespace().as_mut(),
         )
@@ -950,13 +954,15 @@ impl NativeBackendModuleContext {
     /// `carrier_cache` serves unchanged bodies' linkage carriers by content
     /// (`linkage_carriers`); `None` computes every row.
     pub(in crate::native_backend::simple_backend) fn from_functions_with_carrier_cache(
+        pools: &molt_tir::tir::pipeline_cache::CompileThreadPools,
         functions: &mut Vec<FunctionIR>,
         carrier_cache: Option<&mut crate::tir::cache::CompilationCache>,
     ) -> Self {
-        Self::with_source_facts(functions, carrier_cache, false, None).0
+        Self::with_source_facts(pools, functions, carrier_cache, false, None).0
     }
 
     pub(in crate::native_backend::simple_backend) fn with_source_facts(
+        pools: &molt_tir::tir::pipeline_cache::CompileThreadPools,
         functions: &mut Vec<FunctionIR>,
         carrier_cache: Option<&mut crate::tir::cache::CompilationCache>,
         retain_source_facts: bool,
@@ -1011,7 +1017,7 @@ impl NativeBackendModuleContext {
             .collect();
         let table = molt_ir::FunctionTable::of(functions);
         let (sources, reused_carriers) =
-            Self::prepare_linkage_sources(&defined, &table, carrier_cache);
+            Self::prepare_linkage_sources(pools, &defined, &table, carrier_cache);
         if let Some(rows) = preparation.as_mut() {
             rows.resize(functions.len(), NativeSourceFunction::default());
             for (row, source) in rows

@@ -8,7 +8,6 @@ use std::time::Instant;
 
 use molt_backend::passes::{AppCallableRequirements, SourceSplitNames};
 use molt_backend::tir::cache::CompilationCache;
-use molt_backend::tir::pipeline_cache::request_parallel_map;
 use molt_backend::{
     FunctionIR, NativeBackendModuleContext, NativePreparedSource, NativeSourceFunction, SimpleIR,
 };
@@ -586,7 +585,10 @@ fn materialize_and_prepare<'a>(
     });
     let mut ir = program
         .into_document(|bodies| {
-            request_parallel_map(bodies, ResolvedBody::materialize)
+            request
+                .resources
+                .thread_pools
+                .map(bodies, ResolvedBody::materialize)
                 .into_iter()
                 .enumerate()
                 .map(|(index, body)| {
@@ -669,7 +671,7 @@ fn prepare_application<'a>(
         }
     }
     let opened = misses.len();
-    let app_bodies = request_parallel_map(misses, |(id, body)| {
+    let app_bodies = request.resources.thread_pools.map(misses, |(id, body)| {
         body.materialize()
             .map(|(function, origin)| (id, function, origin))
     });
@@ -755,6 +757,7 @@ fn prepare_application<'a>(
         .filter(|row| !retained_rows.contains_key(&row.name))
         .collect();
     let (link, carriers_reused) = NativeBackendModuleContext::prepare_linkage_sources(
+        &request.resources.thread_pools,
         &fresh_definitions,
         &table,
         CompilationCache::open_backend_namespace().as_mut(),

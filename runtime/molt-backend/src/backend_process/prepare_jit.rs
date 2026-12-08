@@ -76,7 +76,10 @@ pub(crate) fn prepare(
         true,
     )
     .map_err(|error| io::Error::other(error.to_string()))?;
-    let mut compiler = SimpleBackend::new_with_target(options.target_triple);
+    let mut compiler = SimpleBackend::with_compile_threads(
+        options.target_triple,
+        std::sync::Arc::clone(&resources.thread_pools),
+    );
     compiler.module_registry = options.module_registry;
     compiler.code_slots = Some(options.code_slots);
     compiler.app_callable_manifest = options.app_callable_manifest;

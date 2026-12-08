@@ -94,7 +94,7 @@ fn frozen_provider_linkage_leaves_local_carrier_analysis_unforced() {
         }],
         profile: None,
     };
-    let provider = SimpleBackend::prepare_module_context(&mut ir.functions);
+    let provider = SimpleBackend::prepare_module_context(&Default::default(), &mut ir.functions);
     let eager = NativeFinalFunctions::from_codegen_fixtures(ir.clone());
     let abi = eager.linkage(id, None).clone();
     assert_eq!(eager.analyzed_carrier_count(), 1);
@@ -519,7 +519,7 @@ fn native_linkage_abi_freezes_entry_custody_for_consumer_declarations() {
         ..FunctionIR::default()
     };
     let mut functions = vec![provider.clone()];
-    let context = SimpleBackend::prepare_module_context(&mut functions);
+    let context = SimpleBackend::prepare_module_context(&Default::default(), &mut functions);
     let declaration = provider.extern_declaration().unwrap();
     context
         .validate_function_linkage_abis(std::slice::from_ref(&declaration))
@@ -574,7 +574,11 @@ fn value_function(constant: bool) -> FunctionIR {
 }
 
 fn computed_context(functions: &[FunctionIR]) -> NativeBackendModuleContext {
-    NativeBackendModuleContext::from_functions_with_carrier_cache(&mut functions.to_vec(), None)
+    NativeBackendModuleContext::from_functions_with_carrier_cache(
+        &Default::default(),
+        &mut functions.to_vec(),
+        None,
+    )
 }
 
 #[test]
@@ -603,6 +607,7 @@ fn linkage_carriers_reuse_unchanged_bodies_and_rekey_changed_bodies() {
     ] {
         let mut cache = crate::tir::cache::CompilationCache::open(store.clone());
         let context = NativeBackendModuleContext::from_functions_with_carrier_cache(
+            &Default::default(),
             &mut vec![function.clone()],
             Some(&mut cache),
         );
@@ -633,6 +638,7 @@ fn reused_linkage_carriers_freeze_the_computed_module_context() {
     for warm in [false, true] {
         let mut cache = crate::tir::cache::CompilationCache::open(store.clone());
         let context = NativeBackendModuleContext::from_functions_with_carrier_cache(
+            &Default::default(),
             &mut functions.clone(),
             Some(&mut cache),
         );
@@ -653,6 +659,7 @@ fn compilation_diagnostics_compute_linkage_carriers_without_reuse() {
     let function = value_function(true);
     let mut cache = crate::tir::cache::CompilationCache::open(store.clone());
     NativeBackendModuleContext::from_functions_with_carrier_cache(
+        &Default::default(),
         &mut vec![function.clone()],
         Some(&mut cache),
     );
@@ -663,6 +670,7 @@ fn compilation_diagnostics_compute_linkage_carriers_without_reuse() {
     ));
     let mut cache = crate::tir::cache::CompilationCache::open(store.clone());
     NativeBackendModuleContext::from_functions_with_carrier_cache(
+        &Default::default(),
         &mut vec![function],
         Some(&mut cache),
     );

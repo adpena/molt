@@ -197,7 +197,10 @@ impl std::error::Error for JitCompileError {}
 impl SimpleBackend {
     /// A backend whose code owner is executable memory in this process, for
     /// the host target. `lookup` resolves every imported symbol.
-    pub fn new_jit(lookup: JitSymbolLookup) -> Self {
+    pub fn new_jit(
+        compile_threads: Arc<molt_tir::tir::pipeline_cache::CompileThreadPools>,
+        lookup: JitSymbolLookup,
+    ) -> Self {
         let isa = Self::native_isa(None, CodePlacement::ProcessMemory);
         let mut builder = JITBuilder::with_isa(isa, cranelift_module::default_libcall_names());
         builder.symbol(lazy::MATERIALIZE_SYMBOL, lazy::materializer_address());
@@ -209,13 +212,16 @@ impl SimpleBackend {
             },
         );
         builder.memory_provider(Box::new(arena));
-        Self::with_code_owner(CodeOwner::ProcessMemory(Box::new(JitCodeOwner {
-            module: JITModule::new(builder),
-            machine_cache: None,
-            lookup,
-            code: Box::default(),
-            deferred: BTreeMap::new(),
-        })))
+        Self::with_code_owner(
+            CodeOwner::ProcessMemory(Box::new(JitCodeOwner {
+                module: JITModule::new(builder),
+                machine_cache: None,
+                lookup,
+                code: Box::default(),
+                deferred: BTreeMap::new(),
+            })),
+            compile_threads,
+        )
     }
 
     /// Prepare declarations, executable entries and application metadata.
@@ -458,7 +464,7 @@ fn validate_imports(
 pub fn probe_jit_execution() -> Result<(), JitCompileError> {
     const PROBE_SYMBOL: &str = "molt_jit_probe";
     const PROBE_VALUE: i64 = i64::from_be_bytes(*b"MoltJIT!");
-    let backend = SimpleBackend::new_jit(Arc::new(|_| None));
+    let backend = SimpleBackend::new_jit(Default::default(), Arc::new(|_| None));
     let CodeOwner::ProcessMemory(owner) = backend.module else {
         panic!("the JIT probe requires a process-memory code owner");
     };

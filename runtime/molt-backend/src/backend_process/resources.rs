@@ -8,6 +8,7 @@ use super::shared_stdlib_cache::ExecutableIdentityCache;
 
 #[derive(Default)]
 pub(crate) struct BackendResources {
+    pub(crate) thread_pools: std::sync::Arc<molt_backend::tir::pipeline_cache::CompileThreadPools>,
     pub(crate) emission_scope: EmissionScope,
     pub(crate) workers: WorkerAdmission,
     pub(crate) executable_identity: ExecutableIdentityCache,

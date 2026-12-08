@@ -102,11 +102,10 @@ fn mixed_void_and_value_extern_fixture() -> (SimpleIR, molt_backend::NativeBacke
     };
     let void_provider = provider_function("stdlib_void_helper", &[], false);
     let value_provider = provider_function("stdlib_value_helper", &[], true);
-    let module_context = SimpleBackend::prepare_module_context(&mut vec![
-        main.clone(),
-        void_provider.clone(),
-        value_provider.clone(),
-    ]);
+    let module_context = SimpleBackend::prepare_module_context(
+        &Default::default(),
+        &mut vec![main.clone(), void_provider.clone(), value_provider.clone()],
+    );
     (
         SimpleIR {
             functions: vec![
@@ -204,7 +203,10 @@ fn extern_call_mismatch_fixture(
         declaration_params,
         declaration_returns_value,
     );
-    let module_context = SimpleBackend::prepare_module_context(&mut vec![caller.clone(), provider]);
+    let module_context = SimpleBackend::prepare_module_context(
+        &Default::default(),
+        &mut vec![caller.clone(), provider],
+    );
     (
         SimpleIR {
             functions: vec![
@@ -500,10 +502,10 @@ fn extern_calls_compile_without_exporting_undefined_stdlib_symbols() {
     // A declaration's linkage is its independently compiled provider's
     // frozen signature, carried by the module context (production builds it
     // in `prepare_module_context`); an extern row has no local linkage.
-    let module_context = SimpleBackend::prepare_module_context(&mut vec![
-        main.clone(),
-        provider_function("molt_init_sys", &[], false),
-    ]);
+    let module_context = SimpleBackend::prepare_module_context(
+        &Default::default(),
+        &mut vec![main.clone(), provider_function("molt_init_sys", &[], false)],
+    );
     let ir = SimpleIR {
         functions: vec![main, externalized_function("molt_init_sys", &[], false)],
         profile: None,

@@ -82,6 +82,7 @@ pub struct CompileOutput {
 
 #[cfg(feature = "native-backend")]
 pub struct SimpleBackend {
+    pub compile_threads: std::sync::Arc<molt_tir::tir::pipeline_cache::CompileThreadPools>,
     pub(crate) module: CodeOwner,
     // DETERMINISM: BTreeMap ensures iteration order is independent of hash seed
     pub(crate) import_ids: RuntimeImportIds,

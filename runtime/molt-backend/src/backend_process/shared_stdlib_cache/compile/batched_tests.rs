@@ -15,6 +15,7 @@ fn plan(cache: &NativeObjectCache) -> PlannedStdlibArchive {
         })
         .collect();
     plan_batched_stdlib_cache_archive(
+        &Default::default(),
         StdlibBatchPlan::from_functions(functions, NativeBackendModuleContext::default()),
         None,
         None,

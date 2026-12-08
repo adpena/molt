@@ -743,7 +743,7 @@ fn compile_final_functions(
 /// Freeze the provider in the complete document, then compile the caller as a separate object.
 fn compile_with_provider(backend: &mut SimpleBackend, caller: FunctionIR, provider: FunctionIR) {
     let mut functions = vec![caller, provider];
-    let context = SimpleBackend::prepare_module_context(&mut functions);
+    let context = SimpleBackend::prepare_module_context(&Default::default(), &mut functions);
     backend.set_module_context(context);
     crate::externalize_function_with_signature(&mut functions[1]);
     let finalized = NativeFinalFunctions::from_codegen_fixtures(SimpleIR {
@@ -995,6 +995,7 @@ fn finalize_through_tir(mut functions: Vec<FunctionIR>) -> NativeFinalFunctions 
     let mut cached = crate::tir::pipeline_cache::run_cached_tir_pipeline(
         &functions,
         crate::tir::pipeline_cache::TirPipelineRunOptions {
+            thread_pools: Default::default(),
             source_contracts: None,
             target_info: target_info.clone(),
             cache_flavor: crate::tir::pipeline_cache::TirPipelineCacheFlavor::Native,

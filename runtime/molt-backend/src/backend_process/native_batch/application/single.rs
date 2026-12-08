@@ -12,7 +12,10 @@ pub(crate) fn compile_single_native_application_artifact_to_path(
     mut options: NativeApplicationArtifactOptions<'_>,
     function_count: usize,
 ) -> io::Result<NativeApplicationArtifactResult> {
-    let mut backend = SimpleBackend::new_with_target(options.target_triple);
+    let mut backend = SimpleBackend::with_compile_threads(
+        options.target_triple,
+        std::sync::Arc::clone(&options.resources.thread_pools),
+    );
     backend.require_fresh_emission = options.resources.emission_scope.wire().is_some();
     if options.stdlib_split_enabled {
         backend.skip_shared_stdlib_partition = true;

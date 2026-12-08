@@ -12,7 +12,8 @@ fn batch_declarations_preserve_provider_and_local_closure_signatures() {
         ..Default::default()
     };
     let provider = closure("stdlib__inner");
-    let context = SimpleBackend::prepare_module_context(&mut vec![provider.clone()]);
+    let context =
+        SimpleBackend::prepare_module_context(&Default::default(), &mut vec![provider.clone()]);
     let functions = NativeFinalFunctions::from_codegen_fixtures(SimpleIR {
         functions: vec![
             provider.extern_declaration().unwrap(),
@@ -73,7 +74,7 @@ fn native_backend_module_context_preserves_cross_batch_function_metadata() {
         },
     ];
 
-    let context = SimpleBackend::prepare_module_context(&mut functions);
+    let context = SimpleBackend::prepare_module_context(&Default::default(), &mut functions);
 
     let abi = context.function_linkage_abi("helper").unwrap();
     assert_eq!(abi.source_signature.arity, 2);
@@ -131,7 +132,7 @@ fn native_backend_module_context_preserves_cross_batch_void_return_metadata() {
         },
     ];
 
-    let context = SimpleBackend::prepare_module_context(&mut functions);
+    let context = SimpleBackend::prepare_module_context(&Default::default(), &mut functions);
 
     assert!(
         context
@@ -176,7 +177,7 @@ fn prepare_module_context_bounds_bodies_before_freezing_added_linkage_rows() {
         ops,
         ..FunctionIR::default()
     }];
-    let context = SimpleBackend::prepare_module_context(&mut functions);
+    let context = SimpleBackend::prepare_module_context(&Default::default(), &mut functions);
     assert!(
         functions.len() > 1,
         "production preparation must split before TIR"
@@ -204,7 +205,7 @@ fn shared_context_cannot_override_final_lifetime_callback_facts() {
         ..Default::default()
     };
     let mut early = vec![provider.clone()];
-    let context = SimpleBackend::prepare_module_context(&mut early);
+    let context = SimpleBackend::prepare_module_context(&Default::default(), &mut early);
     assert!(
         serde_json::to_value(&context)
             .unwrap()
@@ -828,6 +829,7 @@ fn final_function_custody_is_identical_after_cold_and_warm_cache_transport() {
             let mut run = run_cached_tir_pipeline(
                 &functions,
                 TirPipelineRunOptions {
+                    thread_pools: Default::default(),
                     source_contracts: None,
                     target_info: target.clone(),
                     cache_flavor: TirPipelineCacheFlavor::Native,

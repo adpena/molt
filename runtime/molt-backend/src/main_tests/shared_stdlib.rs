@@ -241,14 +241,22 @@ fn shared_stdlib_partition_manifest_tracks_names_and_bodies() {
     let mut context_changed_functions = ordered_functions.clone();
     context_changed_functions[0].execution_context =
         molt_backend::ir::ExecutionContextPolicy::Local;
-    let ordered_context =
-        molt_backend::SimpleBackend::prepare_module_context(&mut ordered_functions);
-    let reordered_context =
-        molt_backend::SimpleBackend::prepare_module_context(&mut reordered_functions);
-    let changed_context =
-        molt_backend::SimpleBackend::prepare_module_context(&mut changed_functions);
-    let context_changed_context =
-        molt_backend::SimpleBackend::prepare_module_context(&mut context_changed_functions);
+    let ordered_context = molt_backend::SimpleBackend::prepare_module_context(
+        &Default::default(),
+        &mut ordered_functions,
+    );
+    let reordered_context = molt_backend::SimpleBackend::prepare_module_context(
+        &Default::default(),
+        &mut reordered_functions,
+    );
+    let changed_context = molt_backend::SimpleBackend::prepare_module_context(
+        &Default::default(),
+        &mut changed_functions,
+    );
+    let context_changed_context = molt_backend::SimpleBackend::prepare_module_context(
+        &Default::default(),
+        &mut context_changed_functions,
+    );
     let ordered =
         shared_stdlib_partition_manifest(&ordered_functions, None, &ordered_context, None)
             .expect("partition manifest");
@@ -942,6 +950,7 @@ fn compile_stdlib_cache_archive_emits_parseable_empty_member() {
     let stdlib = tmp_dir.join("empty-stdlib.a");
 
     let planned = plan_stdlib_cache_archive(
+        &Default::default(),
         Vec::new(),
         None,
         None,

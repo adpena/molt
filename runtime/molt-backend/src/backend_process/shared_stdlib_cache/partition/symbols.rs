@@ -26,6 +26,7 @@ pub(crate) fn prune_and_partition_native_stdlib(
 ) -> ReachableStdlibPartition {
     prune_and_partition_recording(
         ir,
+        &Default::default(),
         entry_module,
         stdlib_modules,
         module_registry_roots,
@@ -36,6 +37,7 @@ pub(crate) fn prune_and_partition_native_stdlib(
 
 pub(crate) fn prune_and_partition_recording(
     ir: &mut SimpleIR,
+    pools: &molt_backend::tir::pipeline_cache::CompileThreadPools,
     entry_module: &str,
     stdlib_modules: Option<&StdlibModules>,
     module_registry_roots: &molt_ir::FunctionSet,
@@ -60,12 +62,14 @@ pub(crate) fn prune_and_partition_recording(
     let app_callable_manifest = molt_backend::compute_app_callable_manifest_checked(&ir.functions);
     let (module_context, source_facts) = if let Some(names) = split_names {
         molt_backend::SimpleBackend::prepare_module_context_observing_splits(
+            pools,
             &mut ir.functions,
             carrier_cache,
             names,
         )
     } else {
         molt_backend::SimpleBackend::prepare_module_context_with_source_facts(
+            pools,
             &mut ir.functions,
             carrier_cache,
         )
