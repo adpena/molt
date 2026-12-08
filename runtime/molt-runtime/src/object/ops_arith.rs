@@ -692,7 +692,18 @@ pub(crate) fn sequence_repeat_count(py: &PyToken<'_>, bits: u64) -> Option<i64> 
 pub(crate) fn repeat_sequence(_py: &PyToken<'_>, ptr: *mut u8, count: i64) -> Option<u64> {
     unsafe {
         let type_id = object_type_id(ptr);
-        if count <= 0 {
+        // The result is empty when the count or the source is: CPython returns
+        // it at once however large the count, so no kind below repeats an
+        // empty source `count` times.
+        let source_len = match type_id {
+            TYPE_ID_LIST | TYPE_ID_TUPLE => crate::object::seq_access::len(ptr),
+            TYPE_ID_LIST_BOOL => crate::object::layout::list_bool_vec_ref(ptr).len(),
+            TYPE_ID_LIST_INT => crate::object::layout::list_int_vec_ref(ptr).len(),
+            TYPE_ID_STRING => string_len(ptr),
+            TYPE_ID_BYTES | TYPE_ID_BYTEARRAY => bytes_len(ptr),
+            _ => return None,
+        };
+        if count <= 0 || source_len == 0 {
             if type_id == TYPE_ID_LIST_INT {
                 return crate::object::builders::alloc_list_int_from_raw_slice(_py, &[])
                     .ok()
