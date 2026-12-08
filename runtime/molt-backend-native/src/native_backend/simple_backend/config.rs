@@ -2,13 +2,6 @@ use super::*;
 use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
 
 #[cfg(feature = "native-backend")]
-impl Default for SimpleBackend {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-#[cfg(feature = "native-backend")]
 impl SimpleBackend {
     pub(in crate::native_backend::simple_backend) fn cloned_shared_flags(
         flags: &settings::Flags,
@@ -41,17 +34,8 @@ impl SimpleBackend {
             .map_err(|err| format!("TargetIsa finish: {err}"))
     }
 
-    pub fn new() -> Self {
-        Self::new_with_target(None)
-    }
-
-    pub fn new_with_target(target: Option<&str>) -> Self {
-        Self::with_compiler_resources(
-            target,
-            std::sync::Arc::new(BackendEnvironment::capture()),
-            Default::default(),
-            Default::default(),
-        )
+    pub fn new(target: Option<&str>, environment: std::sync::Arc<BackendEnvironment>) -> Self {
+        Self::with_compiler_resources(target, environment, Default::default(), Default::default())
     }
 
     pub fn with_compiler_resources(
@@ -320,9 +304,11 @@ impl SimpleBackend {
     /// The effective target inputs of the JIT code owner on this host. They
     /// differ from the host object owner's only in the relocation model.
     #[cfg(feature = "jit")]
-    pub fn jit_codegen_identity() -> serde_json::Value {
+    pub fn jit_codegen_identity(
+        environment: std::sync::Arc<BackendEnvironment>,
+    ) -> serde_json::Value {
         Self::new_jit(
-            std::sync::Arc::new(BackendEnvironment::capture()),
+            environment,
             Default::default(),
             std::sync::Arc::new(|_| None),
         )
@@ -461,7 +447,7 @@ mod host_target_identity_tests {
             ("x86_64-pc-windows-msvc", false),
             ("aarch64-pc-windows-msvc", false),
         ] {
-            let backend = SimpleBackend::new_with_target(Some(target));
+            let backend = SimpleBackend::new(Some(target), Default::default());
             let original = backend.module.isa();
             assert_eq!(original.flags().is_pic(), expected_pic, "{target}");
             let shared_flags = |isa: &dyn isa::TargetIsa| {

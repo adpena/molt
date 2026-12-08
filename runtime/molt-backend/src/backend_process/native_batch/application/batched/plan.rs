@@ -184,7 +184,7 @@ mod tests {
             &Default::default(),
             &mut ir.functions,
         );
-        let mut backend = SimpleBackend::new();
+        let mut backend = SimpleBackend::new(None, Default::default());
         backend.program_scope = molt_backend::NativeProgramScope::ApplicationArchive;
         backend
             .prepare_terminal_archive(ir, linkage, None)
@@ -372,7 +372,7 @@ mod tests {
                 &mut ir.functions,
                 Some(&mut carriers),
             );
-            let mut backend = SimpleBackend::new();
+            let mut backend = SimpleBackend::new(None, Default::default());
             backend.tir_cache = TirCacheLocation::Directory(directory.join("tir"));
             let mut plan = NativeApplicationBatchPlan::from_ir(
                 ir,
@@ -511,7 +511,7 @@ mod tests {
             None,
             None,
             None,
-            &mut SimpleBackend::new(),
+            &mut SimpleBackend::new(None, Default::default()),
         )
         .unwrap();
         let mut seen = Vec::new();
@@ -541,7 +541,7 @@ mod tests {
                 let byte = wire["bodies"][id][0].as_u64().unwrap();
                 wire["bodies"][id][0] = serde_json::json!(byte ^ 1);
             }
-            let mut backend = SimpleBackend::new();
+            let mut backend = SimpleBackend::new(None, Default::default());
             backend.set_module_context(context);
             assert!(
                 backend
@@ -590,7 +590,7 @@ mod tests {
             Some(context),
             None,
             Some(manifest),
-            &mut SimpleBackend::new(),
+            &mut SimpleBackend::new(None, Default::default()),
         )
         .unwrap();
         assert!(

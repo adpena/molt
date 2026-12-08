@@ -529,7 +529,7 @@ fn native_final_custody_requires_every_local_and_rejects_wrong_identity() {
 
 #[test]
 fn native_preparation_only_resizes_its_own_cell_storage() {
-    let mut backend = SimpleBackend::new();
+    let mut backend = SimpleBackend::new(None, Default::default());
     backend.module_registry = Some(Default::default());
     backend.emit_app_callable_resolver = true;
     assert!(backend.mutable_cell_layout(true).is_some());
@@ -566,7 +566,7 @@ fn native_preparation_streams_final_callbacks_for_module_and_batch_paths() {
                     functions: vec![callback_function("molt_main", &["owned"], ops)],
                     profile: None,
                 };
-                let mut backend = SimpleBackend::new();
+                let mut backend = SimpleBackend::new(None, Default::default());
                 backend.program_scope = if skip_ir_passes {
                     NativeProgramScope::ObjectConstituent
                 } else {
@@ -634,8 +634,6 @@ fn final_function_custody_retires_dead_bodies_and_preserves_externs() {
 
 #[test]
 fn terminal_call_retains_and_remaps_its_provider_after_source_calls_retire() {
-    let _guard = acquire_backend_env_lock();
-    let _dfe = ScopedEnvVar::set("MOLT_DISABLE_DEAD_FUNC_ELIM", None);
     let mut call = callback_op(OpKind::CallInternal, &[], None);
     call.callee = Some(molt_ir::FunctionId(2));
     let ret = callback_op(OpKind::RetVoid, &[], None);

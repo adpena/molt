@@ -402,7 +402,7 @@ fn program(extra_import: Option<&str>, filler: usize) -> Vec<u8> {
         false,
     )
     .expect("admit the fixture application");
-    let mut compiler = SimpleBackend::new_with_target(None);
+    let mut compiler = SimpleBackend::new(None, Default::default());
     compiler.module_registry = Some(registry);
     compiler.code_slots = Some(slots);
     compiler.set_module_context(Default::default());

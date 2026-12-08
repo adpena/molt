@@ -5,7 +5,7 @@ use crate::backend_process::shared_stdlib_cache::{
     NativeStdlibCachePrepare, prepare_native_application_artifact,
     read_stdlib_cache_partition_manifest,
 };
-use molt_backend::{BackendIrDocument, SimpleBackend};
+use molt_backend::BackendIrDocument;
 use molt_ir::backend_environment::BackendEnv;
 use std::io;
 use std::path::Path;
@@ -58,11 +58,9 @@ pub(crate) fn prepare(
         .module_registry
         .as_ref()
         .ok_or_else(|| io::Error::other("JIT application has no module registry"))?;
-    let storage = SimpleBackend::emit_native_program_storage(
-        options.target_triple,
-        &options.code_slots,
-        registry,
-    );
+    let storage = resources
+        .object_compiler(environment, options.target_triple)
+        .emit_native_program_storage(&options.code_slots, registry);
     molt_artifact_publish::write_bytes_atomically(program_storage, &storage)?;
     let partition = read_stdlib_cache_partition_manifest(Path::new(&archive))
         .ok_or_else(|| io::Error::other("missing admitted JIT stdlib partition"))?;

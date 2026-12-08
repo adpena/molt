@@ -10,14 +10,13 @@ impl SimpleBackend {
     /// The JIT launcher links this into the program's data image and opens it
     /// before loading compiled stdlib code. AOT emits it into the app object.
     pub fn emit_native_program_storage(
-        target_triple: Option<&str>,
+        mut self,
         code_slots: &CodeSlotBindings,
         registry: &molt_ir::ModuleRegistryIR,
     ) -> Vec<u8> {
-        let mut backend = Self::new_with_target(target_triple);
-        backend.emit_module_ready_binding(registry);
-        backend.emit_program_slot_bindings(Some(code_slots), Some(registry));
-        super::super::finalize_native_object(backend.module.into_object().finish())
+        self.emit_module_ready_binding(registry);
+        self.emit_program_slot_bindings(Some(code_slots), Some(registry));
+        super::super::finalize_native_object(self.module.into_object().finish())
             .emit()
             .expect("emit native program storage")
     }

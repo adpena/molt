@@ -250,7 +250,7 @@ fn native_object_retains_exact_generated_object_abi_import() {
         }],
         profile: None,
     };
-    let mut backend = SimpleBackend::new();
+    let mut backend = SimpleBackend::new(None, Default::default());
     backend.emit_app_callable_resolver = false;
     let output = backend.compile(ir);
     generated_object_abi::assert_exact_import_and_dead_strip_link(&output.bytes, "Cranelift");
@@ -381,7 +381,7 @@ fn cross_format_objects_retain_generated_object_abi_anchor() {
             ],
             profile: None,
         };
-        let mut backend = SimpleBackend::new_with_target(Some(target));
+        let mut backend = SimpleBackend::new(Some(target), Default::default());
         backend.app_callable_manifest = Some(molt_backend::passes::AppCallableManifest {
             runtime_callables: std::collections::BTreeSet::from([
                 molt_ir::runtime_fn_generated::RuntimeFn::SysVersion,
@@ -567,7 +567,7 @@ fn cranelift_declares_mixed_void_and_value_externs_without_bodies() {
     expected = "native extern call ABI mismatch: caller `molt_main` supplies 0 parameter(s) to declaration `extern_helper`, which requires 1"
 )]
 fn cranelift_rejects_exact_extern_arity_mismatch() {
-    let mut backend = SimpleBackend::new();
+    let mut backend = SimpleBackend::new(None, Default::default());
     backend.emit_app_callable_resolver = false;
     let _ = backend.compile(extern_call_mismatch_ir(&["arg"], true, &[], true));
 }
@@ -630,7 +630,7 @@ fn native_module_context_rejects_corrupt_logical_and_machine_linkage_contracts()
 #[test]
 fn llvm_declares_mixed_void_and_value_externs_without_bodies() {
     let (ir, module_context) = mixed_void_and_value_extern_fixture();
-    let mut backend = SimpleBackend::new();
+    let mut backend = SimpleBackend::new(None, Default::default());
     backend.emit_app_callable_resolver = false;
     backend.set_module_context(module_context);
     let output = backend.compile_llvm(ir);
@@ -644,7 +644,7 @@ fn llvm_declares_mixed_void_and_value_externs_without_bodies() {
     expected = "native extern call ABI mismatch: caller `molt_main` supplies 0 parameter(s) to declaration `extern_helper`, which requires 1"
 )]
 fn llvm_rejects_exact_extern_arity_mismatch() {
-    let mut backend = SimpleBackend::new();
+    let mut backend = SimpleBackend::new(None, Default::default());
     backend.emit_app_callable_resolver = false;
     let _ = backend.compile_llvm(extern_call_mismatch_ir(&["arg"], true, &[], true));
 }
@@ -653,7 +653,7 @@ fn llvm_rejects_exact_extern_arity_mismatch() {
 #[test]
 fn llvm_void_extern_call_may_bind_boxed_none() {
     let (ir, module_context) = extern_call_mismatch_fixture(&[], false, &[], true);
-    let mut backend = SimpleBackend::new();
+    let mut backend = SimpleBackend::new(None, Default::default());
     backend.emit_app_callable_resolver = false;
     backend.set_module_context(module_context);
     let output = backend.compile_llvm(ir);

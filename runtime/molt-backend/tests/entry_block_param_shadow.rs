@@ -19,7 +19,7 @@ fn op(kind: molt_ir::OpKind) -> OpIR {
 /// integration tests link `molt-backend` as a non-test library, so they take
 /// the canonical `emit_app_callable_resolver = false` path instead.
 fn compile_standalone(ir: SimpleIR) -> molt_backend::CompileOutput {
-    let mut backend = SimpleBackend::new();
+    let mut backend = SimpleBackend::new(None, Default::default());
     backend.emit_app_callable_resolver = false;
     backend.compile(ir)
 }

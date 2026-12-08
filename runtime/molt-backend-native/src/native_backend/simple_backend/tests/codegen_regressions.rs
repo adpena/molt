@@ -4,7 +4,7 @@ use molt_ir::OpKind;
 
 #[test]
 fn native_completion_retires_dead_builder_components_without_traps() {
-    let backend = SimpleBackend::new();
+    let backend = SimpleBackend::new(None, Default::default());
     let mut context = cranelift_codegen::Context::new();
     context.func.signature.call_conv = backend.module.isa().default_call_conv();
     let mut builder_context = cranelift_frontend::FunctionBuilderContext::new();
@@ -49,7 +49,7 @@ fn native_completion_retires_dead_builder_components_without_traps() {
 #[test]
 #[should_panic(expected = "native codegen left REACHABLE block")]
 fn native_completion_rejects_reachable_empty_builder_blocks() {
-    let backend = SimpleBackend::new();
+    let backend = SimpleBackend::new(None, Default::default());
     let mut context = cranelift_codegen::Context::new();
     context.func.signature.call_conv = backend.module.isa().default_call_conv();
     let mut builder_context = cranelift_frontend::FunctionBuilderContext::new();
@@ -125,7 +125,7 @@ fn annotate_function_object_compiles_without_signature_mismatch() {
         profile: None,
     };
 
-    let output = SimpleBackend::new().compile(ir);
+    let output = SimpleBackend::new(None, Default::default()).compile(ir);
 
     assert!(!output.bytes.is_empty());
 }

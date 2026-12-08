@@ -62,7 +62,7 @@ fn loop_start_after_unreachable_code() {
         // must not emit the per-app callable resolver (which would require the
         // runtime staticlib's callable-symbol set and panic without it,
         // masking the control-flow behavior this test actually exercises).
-        let mut backend = SimpleBackend::new();
+        let mut backend = SimpleBackend::new(None, Default::default());
         backend.emit_app_callable_resolver = false;
         let _ = backend.compile(ir);
     });
@@ -109,7 +109,7 @@ fn loop_index_start_after_unreachable_code() {
         // must not emit the per-app callable resolver (which would require the
         // runtime staticlib's callable-symbol set and panic without it,
         // masking the control-flow behavior this test actually exercises).
-        let mut backend = SimpleBackend::new();
+        let mut backend = SimpleBackend::new(None, Default::default());
         backend.emit_app_callable_resolver = false;
         let _ = backend.compile(ir);
     });
@@ -165,7 +165,7 @@ fn loop_start_in_reachable_code_still_works() {
         // must not emit the per-app callable resolver (which would require the
         // runtime staticlib's callable-symbol set and panic without it,
         // masking the control-flow behavior this test actually exercises).
-        let mut backend = SimpleBackend::new();
+        let mut backend = SimpleBackend::new(None, Default::default());
         backend.emit_app_callable_resolver = false;
         let _ = backend.compile(ir);
     });

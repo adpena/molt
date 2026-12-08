@@ -143,7 +143,7 @@ fn compile_alias_owner_transfer(alias_kind: OpKind, release_source: bool) {
         profile: None,
     };
 
-    let output = SimpleBackend::new().compile(ir);
+    let output = SimpleBackend::new(None, Default::default()).compile(ir);
 
     assert!(!output.bytes.is_empty());
 }

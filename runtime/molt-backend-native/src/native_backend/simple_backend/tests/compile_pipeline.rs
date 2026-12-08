@@ -68,7 +68,7 @@ fn closed_refcount_cfg_emits_identical_object_bytes() {
     };
     let mut first = None;
     for attempt in 0..8 {
-        let mut backend = SimpleBackend::new();
+        let mut backend = SimpleBackend::new(None, Default::default());
         // Reusable stdlib workers consume an already-owned body through this
         // path. Fresh backend/fact maps must not change its object identity.
         backend.program_scope = NativeProgramScope::ObjectConstituent;
@@ -1468,103 +1468,97 @@ fn nonleading_module_frame_materializes_only_the_literal_used_on_each_edge() {
 
 #[test]
 fn native_backend_preserves_semantic_frames_without_optional_tracing() {
-    for setting in [None, Some("0"), Some("1")] {
-        let bytes = compile_trace_probe_object(setting, crate::ir::ExecutionContextPolicy::Local);
-        for symbol in [
-            b"molt_frame_record_enter".as_slice(),
-            b"molt_frame_record_exit".as_slice(),
-        ] {
-            assert!(bytes.windows(symbol.len()).any(|window| window == symbol));
-        }
+    let bytes = compile_trace_probe_object(crate::ir::ExecutionContextPolicy::Local);
+    for symbol in [
+        b"molt_frame_record_enter".as_slice(),
+        b"molt_frame_record_exit".as_slice(),
+    ] {
+        assert!(bytes.windows(symbol.len()).any(|window| window == symbol));
     }
 }
 
 #[test]
 fn static_calls_preserve_void_abi_and_callee_owned_frames() {
     let environment = super::full_runtime_fixture();
-    let _guard = acquire_backend_env_lock();
-    for setting in [None, Some("0"), Some("1")] {
-        let _trace_env = ScopedEnvVar::set("MOLT_BACKEND_EMIT_TRACES", setting);
-        let target = FunctionIR {
-            return_abi: molt_ir::FunctionReturnAbi::Void,
-            name: "void_target".into(),
-            execution_context: crate::ir::ExecutionContextPolicy::Local,
-            ops: vec![
-                OpIR {
-                    s_value: Some("void_target".into()),
-                    ..OpIR::new(OpKind::TraceEnterSlot)
-                },
-                OpIR {
-                    value: Some(1),
-                    ..OpIR::new(OpKind::CheckException)
-                },
-                OpIR {
-                    s_value: Some("molt_print_newline".into()),
-                    ..OpIR::new(OpKind::Call)
-                },
-                OpIR {
-                    ..OpIR::new(OpKind::TraceExit)
-                },
-                OpIR {
-                    ..OpIR::new(OpKind::RetVoid)
-                },
-                OpIR {
-                    value: Some(1),
-                    ..OpIR::new(OpKind::Label)
-                },
-                OpIR {
-                    ..OpIR::new(OpKind::TraceExit)
-                },
-                OpIR {
-                    ..OpIR::new(OpKind::RetVoid)
-                },
-            ],
-            ..FunctionIR::default()
-        };
-        let caller = FunctionIR {
-            return_abi: molt_ir::FunctionReturnAbi::Void,
-            name: "molt_main".into(),
-            ops: vec![
-                OpIR {
-                    s_value: Some(target.name.clone()),
-                    ..OpIR::new(OpKind::Call)
-                },
-                OpIR {
-                    ..OpIR::new(OpKind::RetVoid)
-                },
-            ],
-            ..FunctionIR::default()
-        };
-        let bytes = SimpleBackend::with_compiler_resources(
-            None,
-            std::sync::Arc::clone(&environment),
-            Default::default(),
-            Default::default(),
-        )
-        .compile(SimpleIR {
-            functions: vec![caller, target],
-            profile: None,
-        })
-        .bytes;
-        for symbol in [
-            "molt_print_newline",
-            "molt_frame_record_enter",
-            "molt_frame_record_exit",
-        ] {
-            assert!(
-                bytes
-                    .windows(symbol.len())
-                    .any(|window| window == symbol.as_bytes()),
-                "missing {symbol}"
-            );
-        }
-        let erased_dispatch = b"molt_guarded_call";
+    let target = FunctionIR {
+        return_abi: molt_ir::FunctionReturnAbi::Void,
+        name: "void_target".into(),
+        execution_context: crate::ir::ExecutionContextPolicy::Local,
+        ops: vec![
+            OpIR {
+                s_value: Some("void_target".into()),
+                ..OpIR::new(OpKind::TraceEnterSlot)
+            },
+            OpIR {
+                value: Some(1),
+                ..OpIR::new(OpKind::CheckException)
+            },
+            OpIR {
+                s_value: Some("molt_print_newline".into()),
+                ..OpIR::new(OpKind::Call)
+            },
+            OpIR {
+                ..OpIR::new(OpKind::TraceExit)
+            },
+            OpIR {
+                ..OpIR::new(OpKind::RetVoid)
+            },
+            OpIR {
+                value: Some(1),
+                ..OpIR::new(OpKind::Label)
+            },
+            OpIR {
+                ..OpIR::new(OpKind::TraceExit)
+            },
+            OpIR {
+                ..OpIR::new(OpKind::RetVoid)
+            },
+        ],
+        ..FunctionIR::default()
+    };
+    let caller = FunctionIR {
+        return_abi: molt_ir::FunctionReturnAbi::Void,
+        name: "molt_main".into(),
+        ops: vec![
+            OpIR {
+                s_value: Some(target.name.clone()),
+                ..OpIR::new(OpKind::Call)
+            },
+            OpIR {
+                ..OpIR::new(OpKind::RetVoid)
+            },
+        ],
+        ..FunctionIR::default()
+    };
+    let bytes = SimpleBackend::with_compiler_resources(
+        None,
+        std::sync::Arc::clone(&environment),
+        Default::default(),
+        Default::default(),
+    )
+    .compile(SimpleIR {
+        functions: vec![caller, target],
+        profile: None,
+    })
+    .bytes;
+    for symbol in [
+        "molt_print_newline",
+        "molt_frame_record_enter",
+        "molt_frame_record_exit",
+    ] {
         assert!(
-            !bytes
-                .windows(erased_dispatch.len())
-                .any(|window| window == erased_dispatch)
+            bytes
+                .windows(symbol.len())
+                .any(|window| window == symbol.as_bytes()),
+            "missing {symbol}"
         );
     }
+    let erased_dispatch = b"molt_guarded_call";
+    assert!(
+        !bytes
+            .windows(erased_dispatch.len())
+            .any(|window| window == erased_dispatch)
+    );
 }
 
 #[test]
@@ -1701,7 +1695,7 @@ fn native_backend_does_not_mint_frames_for_frameless_or_inherited_bodies() {
         crate::ir::ExecutionContextPolicy::None,
         crate::ir::ExecutionContextPolicy::Inherited,
     ] {
-        let bytes = compile_trace_probe_object(None, policy);
+        let bytes = compile_trace_probe_object(policy);
         for symbol in [
             b"molt_frame_record_enter".as_slice(),
             b"molt_frame_record_exit".as_slice(),
@@ -1713,7 +1707,7 @@ fn native_backend_does_not_mint_frames_for_frameless_or_inherited_bodies() {
 
 #[test]
 fn native_backend_reuses_each_runtime_entry_declaration() {
-    let mut backend = SimpleBackend::new();
+    let mut backend = SimpleBackend::new(None, Default::default());
 
     let first = backend
         .import_ids
@@ -1749,7 +1743,7 @@ fn marked_finally_observer_imports_both_edges_of_the_inline_work_gate() {
         profile: None,
     };
 
-    let output = SimpleBackend::new().compile(ir);
+    let output = SimpleBackend::new(None, Default::default()).compile(ir);
     let undefined = crate::test_support::native_object_symbols(&output.bytes).undefined;
 
     assert!(
@@ -1815,7 +1809,7 @@ fn native_backend_skips_profile_store_imports_when_function_has_no_store_ops() {
         profile: None,
     };
 
-    let output = SimpleBackend::new().compile(ir);
+    let output = SimpleBackend::new(None, Default::default()).compile(ir);
 
     assert!(
         !output
@@ -2402,7 +2396,7 @@ fn class_statement_identity_imports_its_stable_slot_binding() {
         #[cfg(feature = "llvm")]
         NativeCodegenBackend::Llvm,
     ] {
-        let mut application = SimpleBackend::new();
+        let mut application = SimpleBackend::new(None, Default::default());
         application.code_slots = Some(CodeSlotBindings::default());
         let Err(error) = compile(application, program(), kind) else {
             panic!("{kind:?}: an unbound class statement emitted an object");
@@ -2414,7 +2408,7 @@ fn class_statement_identity_imports_its_stable_slot_binding() {
             OpShapeViolation::UnboundClassDefinition
         );
 
-        let mut common_backend = SimpleBackend::new();
+        let mut common_backend = SimpleBackend::new(None, Default::default());
         common_backend.emit_app_callable_resolver = false;
         let bytes = compile(common_backend, program(), kind)
             .expect("reusable objects import class statement bindings")
@@ -2520,7 +2514,7 @@ fn program_slot_objects_import_stable_symbols_and_bind_program_owned_dense_value
                 },
             ),
         ] {
-            let mut application = SimpleBackend::new();
+            let mut application = SimpleBackend::new(None, Default::default());
             application.code_slots = Some(CodeSlotBindings::default());
             let Err(error) = compile(application, ir, kind) else {
                 panic!("{kind:?}: invalid {op_kind} bindings emitted an object");
@@ -2551,13 +2545,17 @@ fn program_slot_objects_import_stable_symbols_and_bind_program_owned_dense_value
         ];
         // An ordinary direct application API never treats missing registry
         // metadata as permission to leave a module binding unresolved.
-        let Err(error) = compile(SimpleBackend::new(), module_ir.clone(), kind) else {
+        let Err(error) = compile(
+            SimpleBackend::new(None, Default::default()),
+            module_ir.clone(),
+            kind,
+        ) else {
             panic!("a final application requires module bindings");
         };
         assert_eq!(error.shape.violation, OpShapeViolation::UnboundModuleSlot);
 
         // This reusable object has no final program binding values.
-        let mut common_backend = SimpleBackend::new();
+        let mut common_backend = SimpleBackend::new(None, Default::default());
         common_backend.emit_app_callable_resolver = false;
         assert!(common_backend.code_slots.is_none());
         let mut common_ir = trace_probe_ir(crate::ir::ExecutionContextPolicy::Local);
@@ -2644,7 +2642,7 @@ fn program_slot_objects_import_stable_symbols_and_bind_program_owned_dense_value
                 ("added_module".into(), 1 - slot),
             ]))
             .unwrap();
-            let mut application = SimpleBackend::new();
+            let mut application = SimpleBackend::new(None, Default::default());
             application.code_slots = Some(bindings);
             let mut names = vec!["molt_main", if slot == 0 { "z_added" } else { "a_added" }];
             names.sort();

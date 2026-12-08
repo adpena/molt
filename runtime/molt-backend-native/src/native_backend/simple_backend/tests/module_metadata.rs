@@ -405,7 +405,7 @@ fn cranelift_import_declaration_uses_externalized_value_return_signature() {
         parameter_custody: Vec::new(),
         execution_context: Default::default(),
     };
-    let mut backend = SimpleBackend::new();
+    let mut backend = SimpleBackend::new(None, Default::default());
     compile_with_provider(&mut backend, caller, provider);
     let declaration = backend
         .module

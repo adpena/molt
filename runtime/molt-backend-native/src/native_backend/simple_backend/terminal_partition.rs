@@ -612,7 +612,7 @@ mod tests {
             } else {
                 NativeBackendModuleContext::default()
             };
-            let mut backend = SimpleBackend::new();
+            let mut backend = SimpleBackend::new(None, Default::default());
             backend.program_scope = NativeProgramScope::ApplicationArchive;
             backend.skip_shared_stdlib_partition = true;
             backend.tir_cache =

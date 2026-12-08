@@ -310,7 +310,7 @@ mod header_flags_tests {
             "aarch64-pc-windows-msvc",
             "x86_64-pc-windows-msvc",
         ] {
-            let backend = SimpleBackend::new_with_target(Some(target));
+            let backend = SimpleBackend::new(Some(target), Default::default());
             let mut module = backend.module.into_object();
             emit_generated_object_abi_anchor(&mut module);
             let product = module.finish();
@@ -409,9 +409,10 @@ mod header_flags_tests {
             (elf::ELFOSABI_GNU, elf::ELFOSABI_GNU),
             (elf::ELFOSABI_FREEBSD, elf::ELFOSABI_FREEBSD),
         ] {
-            let mut module = SimpleBackend::new_with_target(Some("x86_64-unknown-linux-gnu"))
-                .module
-                .into_object();
+            let mut module =
+                SimpleBackend::new(Some("x86_64-unknown-linux-gnu"), Default::default())
+                    .module
+                    .into_object();
             emit_generated_object_abi_anchor(&mut module);
             let mut product = module.finish();
             product.object.flags = FileFlags::Elf {

@@ -327,7 +327,7 @@ fn resolved_batch_size_and_op_budget_limits_default_and_zero_disable_caps() {
         std::env::set_var("MOLT_BACKEND_BATCH_SIZE", "0");
         std::env::set_var("MOLT_BACKEND_BATCH_OP_BUDGET", "0");
     }
-    let environment = molt_ir::backend_environment::BackendEnvironment::capture();
+    let environment = molt_ir::backend_environment::BackendEnvironment::capture().unwrap();
     assert_eq!(
         resolved_batch_size_limit(&environment, DEFAULT_BACKEND_BATCH_SIZE),
         usize::MAX

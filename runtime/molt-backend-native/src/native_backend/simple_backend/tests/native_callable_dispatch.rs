@@ -8,7 +8,7 @@
 //! object). The native backend must route these through the runtime
 //! `molt_invoke_ffi_ic` object-call inline cache — exactly as the WASM backend
 //! does in `wasm/op_loop/call_ops/dynamic.rs` — instead of panicking. These
-//! tests compile end-to-end via `SimpleBackend::new().compile(ir)` (real
+//! tests compile end-to-end via `SimpleBackend::new(None, Default::default()).compile(ir)` (real
 //! Cranelift object bytes) and prove:
 //!   1. module_attr object_call / object_callargs exports compile and emit a
 //!      `molt_invoke_ffi_ic` relocation (the executable dispatch symbol);
@@ -265,7 +265,7 @@ fn native_module_attr_object_call_dispatches_through_runtime_ffi() {
         &["callable_obj", "mask"],
     );
 
-    let output = SimpleBackend::new().compile(ir);
+    let output = SimpleBackend::new(None, Default::default()).compile(ir);
 
     assert!(
         !output.bytes.is_empty(),
@@ -291,7 +291,7 @@ fn native_module_attr_object_callargs_dispatches_through_runtime_ffi() {
         &["callable_obj", "callargs_payload"],
     );
 
-    let output = SimpleBackend::new().compile(ir);
+    let output = SimpleBackend::new(None, Default::default()).compile(ir);
 
     assert!(
         !output.bytes.is_empty(),
@@ -321,7 +321,7 @@ fn native_module_attr_object_callargs_rejects_extra_payload() {
         None,
         &["callable_obj", "callargs_payload", "stray_extra"],
     );
-    let _ = SimpleBackend::new().compile(ir);
+    let _ = SimpleBackend::new(None, Default::default()).compile(ir);
 }
 
 #[test]
@@ -335,7 +335,7 @@ fn native_direct_symbol_object_call_emits_relocation() {
         &["payload"],
     );
 
-    let output = SimpleBackend::new().compile(ir);
+    let output = SimpleBackend::new(None, Default::default()).compile(ir);
     assert!(object_contains(&output.bytes, symbol.as_bytes()));
 }
 
@@ -351,7 +351,7 @@ fn native_direct_symbol_object_call_links_provider_archive_and_executes() {
         Some(SYMBOL),
         &["payload"],
     );
-    let output = SimpleBackend::new().compile(ir);
+    let output = SimpleBackend::new(None, Default::default()).compile(ir);
     let provider_source = format!(
         r#"#![no_std]
 #[export_name = "{generated_object_abi_symbol}"]
@@ -2715,7 +2715,7 @@ fn native_direct_symbol_forward_f32_rejects_arity_drift() {
         Some("molt_native_forward_f32_probe"),
         &["payload", "extra"],
     );
-    let _ = SimpleBackend::new().compile(ir);
+    let _ = SimpleBackend::new(None, Default::default()).compile(ir);
 }
 
 #[test]
@@ -2728,7 +2728,7 @@ fn native_direct_symbol_rejects_missing_symbol() {
         None,
         &["module_name", "spec", "module"],
     );
-    let _ = SimpleBackend::new().compile(ir);
+    let _ = SimpleBackend::new(None, Default::default()).compile(ir);
 }
 
 #[test]
@@ -2741,7 +2741,7 @@ fn native_direct_symbol_rejects_empty_symbol() {
         Some(""),
         &["module_name", "spec", "module"],
     );
-    let _ = SimpleBackend::new().compile(ir);
+    let _ = SimpleBackend::new(None, Default::default()).compile(ir);
 }
 
 #[test]

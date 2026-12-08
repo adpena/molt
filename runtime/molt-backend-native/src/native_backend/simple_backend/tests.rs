@@ -42,42 +42,8 @@ fn acquire_backend_env_lock() -> std::sync::MutexGuard<'static, ()> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-struct ScopedEnvVar {
-    name: &'static str,
-    previous: Option<std::ffi::OsString>,
-}
-
-impl ScopedEnvVar {
-    fn set(name: &'static str, value: Option<&str>) -> Self {
-        let previous = std::env::var_os(name);
-        unsafe {
-            match value {
-                Some(value) => std::env::set_var(name, value),
-                None => std::env::remove_var(name),
-            }
-        }
-        Self { name, previous }
-    }
-}
-
-impl Drop for ScopedEnvVar {
-    fn drop(&mut self) {
-        unsafe {
-            match self.previous.take() {
-                Some(value) => std::env::set_var(self.name, value),
-                None => std::env::remove_var(self.name),
-            }
-        }
-    }
-}
-
-fn compile_trace_probe_object(
-    emit_traces_env: Option<&str>,
-    execution_context: crate::ir::ExecutionContextPolicy,
-) -> Vec<u8> {
-    let _guard = acquire_backend_env_lock();
-    let _trace_env = ScopedEnvVar::set("MOLT_BACKEND_EMIT_TRACES", emit_traces_env);
-    SimpleBackend::new()
+fn compile_trace_probe_object(execution_context: crate::ir::ExecutionContextPolicy) -> Vec<u8> {
+    SimpleBackend::new(None, Default::default())
         .compile(trace_probe_ir(execution_context))
         .bytes
 }
@@ -699,7 +665,7 @@ fn compile_final_functions(
     context: Option<NativeBackendModuleContext>,
 ) -> SimpleBackend {
     let ir = finalized.ir();
-    let mut backend = SimpleBackend::new();
+    let mut backend = SimpleBackend::new(None, Default::default());
     if let Some(context) = context {
         context
             .validate_function_linkage_abis(&ir.functions)
@@ -787,7 +753,7 @@ impl SimpleBackend {
         table: &molt_ir::FunctionTable,
         linkage: &BTreeMap<String, molt_ir::linkage_abi::NativeFunctionLinkageAbi>,
     ) -> Vec<u8> {
-        let mut backend = Self::new();
+        let mut backend = Self::new(None, Default::default());
         let runtime = crate::codegen_ssa::differential::every_runtime_entry();
         for tir in bodies {
             let signature = crate::native_backend::codegen_builder::linkage_signature(

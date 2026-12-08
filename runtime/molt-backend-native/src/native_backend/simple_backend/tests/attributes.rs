@@ -46,13 +46,14 @@ fn attr_program(kind: OpKind) -> SimpleIR {
 
 #[test]
 fn native_attribute_lanes_keep_one_owned_boxed_result_protocol() {
-    let direct = SimpleBackend::new().compile(attr_program(OpKind::GetAttr));
+    let direct =
+        SimpleBackend::new(None, Default::default()).compile(attr_program(OpKind::GetAttr));
     let direct_imports = native_object_symbols(&direct.bytes).undefined;
     assert!(direct_imports.contains(physical_runtime_symbol(BOXED_ATTR_SYMBOL)));
     assert!(!direct_imports.contains(physical_runtime_symbol(BOXED_ATTR_IC_SYMBOL)));
 
     for kind in [OpKind::GetAttrGenericPtr, OpKind::GetAttrGenericObj] {
-        let output = SimpleBackend::new().compile(attr_program(kind));
+        let output = SimpleBackend::new(None, Default::default()).compile(attr_program(kind));
         let imports = native_object_symbols(&output.bytes).undefined;
         assert!(
             imports.contains(physical_runtime_symbol(BOXED_ATTR_IC_SYMBOL)),
@@ -88,15 +89,22 @@ fn structural_nop_keeps_emitted_attribute_site_and_object() {
     let mut edited = source.clone();
     edited.functions[0].ops.insert(0, OpIR::new(OpKind::Nop));
 
-    let cranelift = SimpleBackend::new().compile(source.clone());
+    let cranelift = SimpleBackend::new(None, Default::default()).compile(source.clone());
     assert_eq!(
         cranelift.bytes,
-        SimpleBackend::new().compile(edited.clone()).bytes
+        SimpleBackend::new(None, Default::default())
+            .compile(edited.clone())
+            .bytes
     );
 
     #[cfg(feature = "llvm")]
     {
-        let llvm = SimpleBackend::new().compile_llvm(source);
-        assert_eq!(llvm.bytes, SimpleBackend::new().compile_llvm(edited).bytes);
+        let llvm = SimpleBackend::new(None, Default::default()).compile_llvm(source);
+        assert_eq!(
+            llvm.bytes,
+            SimpleBackend::new(None, Default::default())
+                .compile_llvm(edited)
+                .bytes
+        );
     }
 }

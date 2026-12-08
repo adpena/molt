@@ -3,7 +3,7 @@ use molt_ir::OpKind;
 use molt_ir::runtime_callable_abi_generated::compiled_execution_symbol;
 
 fn compile_exact_target_reference(kind: OpKind, target: &str, arity: usize, returns_value: bool) {
-    let mut backend = SimpleBackend::new();
+    let mut backend = SimpleBackend::new(None, Default::default());
     let mut signature = backend.module.make_signature();
     signature
         .params
@@ -125,7 +125,7 @@ fn call_async_rejects_poll_spelling_with_wrong_signature() {
 }
 
 fn compile_caller_with_predeclared_helper(physical_params: usize, caller: FunctionIR) {
-    let mut backend = SimpleBackend::new();
+    let mut backend = SimpleBackend::new(None, Default::default());
     let mut predeclared_sig = backend.module.make_signature();
     predeclared_sig
         .params

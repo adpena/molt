@@ -183,16 +183,12 @@ fn native_backend_compiles_split_local_frame_with_inherited_chunks() {
         profile: None,
     })
     .unwrap();
-    let object = {
-        let _guard = acquire_backend_env_lock();
-        let _trace_env = ScopedEnvVar::set("MOLT_BACKEND_EMIT_TRACES", Some("0"));
-        SimpleBackend::new()
-            .compile(SimpleIR {
-                functions: functions.clone(),
-                profile: None,
-            })
-            .bytes
-    };
+    let object = SimpleBackend::new(None, Default::default())
+        .compile(SimpleIR {
+            functions: functions.clone(),
+            profile: None,
+        })
+        .bytes;
     for symbol in [
         b"molt_frame_record_enter".as_slice(),
         b"molt_frame_record_exit".as_slice(),

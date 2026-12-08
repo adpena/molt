@@ -401,7 +401,7 @@ fn assert_checked_shape_rejection(ir: &SimpleIR) {
     #[cfg(feature = "native-backend")]
     {
         let Err(molt_backend::NativeApplicationError::Admission(error)) =
-            molt_backend::SimpleBackend::new().compile_checked(ir.clone())
+            molt_backend::SimpleBackend::new(None, Default::default()).compile_checked(ir.clone())
         else {
             panic!("native checked admission");
         };
@@ -410,7 +410,8 @@ fn assert_checked_shape_rejection(ir: &SimpleIR) {
     #[cfg(all(feature = "native-backend", feature = "llvm"))]
     {
         let Err(molt_backend::NativeApplicationError::Admission(error)) =
-            molt_backend::SimpleBackend::new().compile_llvm_checked(ir.clone())
+            molt_backend::SimpleBackend::new(None, Default::default())
+                .compile_llvm_checked(ir.clone())
         else {
             panic!("LLVM checked admission");
         };
