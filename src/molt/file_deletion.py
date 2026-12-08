@@ -172,6 +172,23 @@ def _unseal_owned_directories(path: Path, metadata: os.stat_result) -> None:
         os.close(descriptor)
 
 
+def owned_leaf(path: Path, owning_root: Path) -> Path:
+    """Return ``path`` as a strict physical descendant of ``owning_root``.
+
+    A leaf link may be unlinked, but neither it nor any ancestor may redirect
+    a deletion or a move into another tree. Raises ``ValueError`` otherwise.
+    """
+    from molt.file_publication import resolve_owned_path
+
+    owner = resolve_owned_path(owning_root)
+    if path.name in {"", ".", ".."}:
+        raise ValueError(f"deletion requires an owned leaf: {path}")
+    leaf = resolve_owned_path(path.parent) / path.name
+    if leaf == owner or not leaf.is_relative_to(owner):
+        raise ValueError(f"deletion outside owning root: {leaf}")
+    return leaf
+
+
 def delete_path(path: Path, *, owning_root: Path | None = None) -> tuple[bool, str]:
     """Delete an authorized path; unseal directories only with explicit custody.
 
@@ -181,16 +198,7 @@ def delete_path(path: Path, *, owning_root: Path | None = None) -> tuple[bool, s
     """
     try:
         if owning_root is not None:
-            from molt.file_publication import resolve_owned_path
-
-            owner = resolve_owned_path(owning_root)
-            if path.name in {"", ".", ".."}:
-                raise ValueError(f"deletion requires an owned leaf: {path}")
-            # A leaf link may be unlinked, but neither it nor any ancestor may
-            # redirect the permission changes into another tree.
-            path = resolve_owned_path(path.parent) / path.name
-            if path == owner or not path.is_relative_to(owner):
-                raise ValueError(f"deletion outside owning root: {path}")
+            path = owned_leaf(path, owning_root)
         try:
             metadata = path.lstat()
         except FileNotFoundError:

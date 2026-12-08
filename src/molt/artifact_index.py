@@ -7,8 +7,8 @@ Its file mtime is the last use, which only producers move (I4).
 
 One lock per record serializes use against retirement. Every canonical Cargo
 admission holds it shared until its process exits; the collector takes it
-exclusive and keeps it through the deletion of the target and its record
-(I3). A queue run also holds the target's run-owner lock exclusive for its
+exclusive and keeps it while it moves the target to a tombstone and removes
+the record (I3); it deletes the tombstone after it releases the locks. A queue run also holds the target's run-owner lock exclusive for its
 whole life (``hold_run``); the collector skips a target a run owns. Lock files
 are never removed: unlinking a held lock would let a second holder lock a
 fresh inode. The collector renames a target to a tombstone before deleting
@@ -1287,7 +1287,7 @@ def _retire(
         exists = os.path.lexists(target)
         with ExitStack() as build_locks:
             # Hold every build lock the target and its build control carry
-            # through the deletion: a canonical launch waits on the record
+            # through the rename: a canonical launch waits on the record
             # lock, and a raw cargo that starts now waits on its own lock.
             if exists and not _hold_build_locks(build_locks, target, (candidate.root,)):
                 return keep(KeepReason.BUILD_LOCK_HELD)
@@ -1296,30 +1296,41 @@ def _retire(
             size = allocated_bytes(target) if exists else 0
             if exists:
                 # Rename first: a crash mid-delete leaves a tombstone, never a
-                # partial tree at the coordinate a later run would reuse.
+                # partial tree at the coordinate a later run would reuse. Check
+                # custody before the move: the tombstone lies inside the root
+                # even when a linked ancestor put the target outside it.
                 tombstone = (
                     record.index.tombstones / f"{record.key}-{secrets.token_hex(4)}"
                 )
+                from molt.file_deletion import owned_leaf
+
+                try:
+                    owned_leaf(target, candidate.root)
+                except (OSError, ValueError) as error:
+                    return keep(KeepReason.DELETE_FAILED, size, str(error))
                 try:
                     tombstone.parent.mkdir(parents=True, exist_ok=True)
                     os.rename(target, tombstone)
                 except OSError as error:
                     return keep(KeepReason.DELETE_FAILED, size, str(error))
-        if exists:
-            # A tombstone this cannot delete stays for the next sweep, and its
-            # record, now a ghost, for the next collection.
-            ok, error = delete(tombstone, candidate.root, target)
-            if not ok:
-                return keep(KeepReason.DELETE_FAILED, size, error or "delete failed")
+        # The coordinate is empty now: drop the record under the locks, so a
+        # run that holds them next records afresh, never under a stale record.
         record.index.record_path(record.key).unlink(missing_ok=True)
-        return (
-            Decision(
-                record,
-                candidate.last_use,
-                size,
-                candidate.reason,
-                None,
-                candidate.adopted,
-            ),
-            measure(record.index.anchor),
-        )
+    if exists:
+        # Delete outside the locks: a waiting ``hold_run`` gets the coordinate
+        # at once, not after the tree. A tombstone this cannot delete stays
+        # for the next collection's sweep; nothing names it.
+        ok, error = delete(tombstone, candidate.root, target)
+        if not ok:
+            return keep(KeepReason.DELETE_FAILED, size, error or "delete failed")
+    return (
+        Decision(
+            record,
+            candidate.last_use,
+            size,
+            candidate.reason,
+            None,
+            candidate.adopted,
+        ),
+        measure(record.index.anchor),
+    )

@@ -409,13 +409,6 @@ def acquire(
     )
     if outputs.external_placement != (cargo_output_root is not None):
         raise ValueError("Cargo output roles differ from admitted placement")
-    # A shortfall runs the one collector on the output root, whose targets
-    # are storage-record coordinates (``layout.targets_root``).
-    capacity_admission = admit_build_capacity(
-        layout.capacity_paths(),
-        env=env,
-        artifact_root=layout.targets_root.parent,
-    ).as_dict()
     cas_root = result_root / "custody-cas"
     source_path = source_root.resolve(strict=True)
     source_manifest = _source_descriptor(
@@ -443,6 +436,14 @@ def acquire(
     if hold is None:
         raise ValueError(f"proof Cargo target {target} is not a storage coordinate")
     try:
+        # A shortfall runs the one collector on the output root, whose targets
+        # are storage-record coordinates (``layout.targets_root``). It runs
+        # after the hold, so it keeps this run's own target (RUN_OWNED).
+        capacity_admission = admit_build_capacity(
+            layout.capacity_paths(),
+            env=env,
+            artifact_root=layout.targets_root.parent,
+        ).as_dict()
         reused = workspace is not None and hold.existed
         if not reused:
             custody_cas._durable_makedirs(target.parent)
