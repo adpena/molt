@@ -177,7 +177,7 @@ impl NativeBatchObjectJob {
     ) -> BTreeSet<String> {
         let mut names = NativeBackendModuleContext::object_dependencies(declarations);
         if let Some(manifest) = app_callable_manifest {
-            names.extend(manifest.names().cloned());
+            names.extend(manifest.names().map(str::to_owned));
         }
         if let Some(registry) = module_registry {
             names.extend(registry.relocation_roots().map(str::to_owned));

@@ -126,7 +126,11 @@ impl PreparedLinkSession {
         let mut response = LinkPrepareResponse {
             generation: None,
             missing_functions: Vec::new(),
-            runtime_symbols: projection.runtime_symbols.into_iter().collect(),
+            runtime_symbols: projection
+                .runtime_entries
+                .into_iter()
+                .map(|entry| entry.symbol().to_owned())
+                .collect(),
             compiled_call_issue: projection.compiled_call_issue,
             stdlib_body_positions: projection
                 .stdlib_body_positions

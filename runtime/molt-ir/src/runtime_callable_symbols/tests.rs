@@ -1,12 +1,12 @@
 use super::*;
 
 // Independent SHA256 vectors for the literal bytes, not this loader's hash.
-const SYMBOLS: &[u8] = b"molt_init_sys\nmolt_main\n";
-const DIGEST: &str = "cd85e5b7627ffa5a6821fde44e31407d23a4d3da80a6e07a5b675af8d0925784";
+const SYMBOLS: &[u8] = b"molt_len\nmolt_ord\n";
+const DIGEST: &str = "d0179fbe85fa9e3f577ce0497d0b16c89ca158af17a060eaeb1cb1adb01172cb";
 
 #[test]
 fn admits_exact_bytes_before_parsing() {
-    let expected = BTreeSet::from(["molt_init_sys".to_string(), "molt_main".to_string()]);
+    let expected = [RuntimeFn::Len, RuntimeFn::Ord].into_iter().collect();
     assert_eq!(
         parse_admitted_callable_symbols(SYMBOLS, DIGEST).unwrap(),
         expected
@@ -15,20 +15,22 @@ fn admits_exact_bytes_before_parsing() {
     assert!(
         parse_admitted_callable_symbols(&SYMBOLS[..SYMBOLS.len() - 1], DIGEST)
             .unwrap_err()
+            .to_string()
             .contains("SHA256 mismatch")
     );
     assert!(
         parse_admitted_callable_symbols(b"molt_changed\nmolt_main\n", DIGEST)
             .unwrap_err()
+            .to_string()
             .contains("SHA256 mismatch")
     );
 }
 
 #[test]
 fn rejects_incomplete_or_malformed_admission() {
-    assert!(load_runtime_callable_symbols(None, None).unwrap().is_none());
-    assert!(load_runtime_callable_symbols(Some(OsStr::new("runtime.txt")), None).is_err());
-    assert!(load_runtime_callable_symbols(None, Some(OsStr::new(DIGEST))).is_err());
+    assert!(read_admitted_input(None, None).unwrap().is_none());
+    assert!(read_admitted_input(Some(OsStr::new("runtime.txt")), None).is_err());
+    assert!(read_admitted_input(None, Some(OsStr::new(DIGEST))).is_err());
     for digest in [
         String::new(),
         "abc".to_string(),
@@ -38,6 +40,7 @@ fn rejects_incomplete_or_malformed_admission() {
         assert!(
             parse_admitted_callable_symbols(SYMBOLS, &digest)
                 .unwrap_err()
+                .to_string()
                 .contains("lowercase SHA256")
         );
     }
@@ -51,6 +54,7 @@ fn rejects_verified_empty_or_invalid_utf8_input() {
             "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         )
         .unwrap_err()
+        .to_string()
         .contains("empty")
     );
     assert!(
@@ -59,6 +63,7 @@ fn rejects_verified_empty_or_invalid_utf8_input() {
             "a8100ae6aa1940d0b663bb31cd466142ebbdbd5187131b92d93818987832eb89"
         )
         .unwrap_err()
+        .to_string()
         .contains("UTF-8")
     );
 }
@@ -75,21 +80,24 @@ fn selected_path_never_falls_back_after_replacement_or_removal() {
     ));
     std::fs::write(&path, SYMBOLS).unwrap();
     assert!(
-        load_runtime_callable_symbols(Some(path.as_os_str()), Some(OsStr::new(DIGEST)))
+        read_admitted_input(Some(path.as_os_str()), Some(OsStr::new(DIGEST)))
             .unwrap()
             .unwrap()
-            .contains("molt_main")
+            .1
+            .contains(RuntimeFn::Len)
     );
     std::fs::write(&path, b"molt_changed\n").unwrap();
     assert!(
-        load_runtime_callable_symbols(Some(path.as_os_str()), Some(OsStr::new(DIGEST)))
+        read_admitted_input(Some(path.as_os_str()), Some(OsStr::new(DIGEST)))
             .unwrap_err()
+            .to_string()
             .contains("SHA256 mismatch")
     );
     std::fs::remove_file(&path).unwrap();
     assert!(
-        load_runtime_callable_symbols(Some(path.as_os_str()), Some(OsStr::new(DIGEST)))
+        read_admitted_input(Some(path.as_os_str()), Some(OsStr::new(DIGEST)))
             .unwrap_err()
+            .to_string()
             .contains("cannot read")
     );
 }
@@ -140,25 +148,21 @@ fn request_workers_share_admission_and_next_request_readmits_bytes() {
     let environment = file.environment();
     let scope = backend_env::enter(Arc::clone(&environment));
     let first = RuntimeCallableSymbols::capture();
-    let expected = BTreeSet::from(["molt_init_sys".to_owned(), "molt_main".to_owned()]);
-    assert_eq!(first.symbols(), Some(&expected));
-    assert!(matches!(first.required_symbols(), Cow::Borrowed(_)));
+    let expected = [RuntimeFn::Len, RuntimeFn::Ord].into_iter().collect();
+    assert_eq!(first.admitted(), Some(&expected));
+    assert!(matches!(first.required_entries(), Cow::Borrowed(_)));
     let carried = backend_env::carry();
     let worker = std::thread::spawn(move || carried.enter(RuntimeCallableSymbols::capture))
         .join()
         .unwrap();
     assert!(Arc::ptr_eq(&first, &worker));
-    assert!(Arc::ptr_eq(
-        &first.shared_symbols().unwrap(),
-        &worker.shared_symbols().unwrap()
-    ));
     // Already-admitted bytes remain usable without a path. This distinguishes
     // sharing the immutable buffer from repeated reads or a path-keyed cache.
     std::fs::remove_file(&file.0).unwrap();
     for _ in 0..64 {
         let again = RuntimeCallableSymbols::capture();
         assert!(Arc::ptr_eq(&first, &again));
-        assert_eq!(again.symbols(), Some(&expected));
+        assert_eq!(again.admitted(), Some(&expected));
     }
     drop(scope);
     let _next = backend_env::enter(file.environment());
@@ -178,7 +182,7 @@ fn nested_request_restores_snapshot_without_global_retention() {
             let _inner = backend_env::enter(file.environment());
             let inner = RuntimeCallableSymbols::capture();
             assert!(!Arc::ptr_eq(&inner, &outer));
-            assert_eq!(inner.symbols(), outer.symbols());
+            assert_eq!(inner.admitted(), outer.admitted());
         }
         assert!(Arc::ptr_eq(&outer, &RuntimeCallableSymbols::capture()));
     }
@@ -191,10 +195,9 @@ fn nested_request_restores_snapshot_without_global_retention() {
 #[test]
 fn optional_absence_is_distinct_from_invalid_selected_input() {
     let absent = RuntimeCallableSymbols::load(|_| None).unwrap();
-    assert!(absent.symbols().is_none());
-    assert!(absent.shared_symbols().is_none());
+    assert!(absent.admitted().is_none());
     // Preserve the existing molt-ir-only cfg(test) empty resolver contract.
-    assert!(absent.required_symbols().is_empty());
+    assert!(absent.required_entries().is_empty());
     let invalid = RuntimeCallableSymbols::load(|key| {
         (key == BackendEnv::MOLT_RUNTIME_CALLABLE_SYMBOLS).then(|| "missing.txt".into())
     });
@@ -226,5 +229,5 @@ fn racing_workers_receive_the_same_request_snapshot() {
         .map(|worker| worker.join().unwrap())
         .collect();
     assert!(Arc::ptr_eq(&snapshots[0], &snapshots[1]));
-    assert!(snapshots[0].symbols().unwrap().contains("molt_main"));
+    assert!(snapshots[0].admitted().unwrap().contains(RuntimeFn::Len));
 }

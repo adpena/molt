@@ -584,13 +584,11 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
             return;
         }
         // Source functions use exact native linkage. Only the external or
-        // runtime CALL role, or a first-class TIR `Call` whose own identity
-        // names the target (`runtime_call_symbol`), may use a classified
-        // runtime ABI; neither a symbol prefix nor an operand count invents a
-        // signature.
+        // runtime CALL role, or an admitted first-class TIR Call, may use a
+        // classified runtime ABI.
         let runtime_role = match origin {
             Some(kind) => kind == OpKind::Call,
-            None => crate::tir::call_targets::runtime_call_symbol(op) == Some(target.as_str()),
+            None => op.callee.is_none(),
         };
         // The runtime entry decoded at TIR ingest (HF-821 B1), admitted only
         // at its exact arity.
@@ -692,6 +690,9 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
     pub(crate) fn call_target(&self, op: &TirOp) -> Option<String> {
         if let Some(callee) = op.callee {
             return Some(self.functions.symbol(callee).to_owned());
+        }
+        if let Some(runtime) = op.runtime {
+            return Some(runtime.symbol().to_owned());
         }
         ["s_value", "_var"]
             .iter()

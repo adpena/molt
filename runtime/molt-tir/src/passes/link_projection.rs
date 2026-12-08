@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 
 use molt_ir::addressed_program::{FunctionLinkFacts, ResolvedProgram};
 use molt_ir::deterministic_hash::HashMap;
+use molt_ir::runtime_fn_generated::RuntimeFn;
 use molt_ir::{BackendIrDocument, FunctionId, FunctionReferenceRole, ModuleRegistryIR};
 
 use super::dead_functions::reachable_from_symbols;
@@ -13,7 +14,7 @@ pub struct StdlibProjectionRoots<'a> {
 }
 
 pub struct LinkProjection {
-    pub runtime_symbols: BTreeSet<String>,
+    pub runtime_entries: BTreeSet<RuntimeFn>,
     pub compiled_call_issue: Option<String>,
     pub stdlib_body_positions: Vec<usize>,
 }
@@ -93,7 +94,7 @@ fn project_links<'a>(
     let mut missing_names = BTreeSet::new();
     for (function, row) in functions.iter().zip(rows) {
         let mut edges = Vec::new();
-        let mut intrinsic_symbols = row.runtime_symbols.clone();
+        let mut intrinsic_symbols = row.runtime_entries.clone();
         for site in &row.sites {
             let name = site.symbol.as_ref();
             let definition = site.callee.or_else(|| defined.get(name).copied());
@@ -141,10 +142,9 @@ fn project_links<'a>(
             },
         )
     };
-    let runtime_symbols = closure(&registry_roots)
+    let runtime_entries = closure(&registry_roots)
         .iter()
         .flat_map(|id| references[id.index()].1.iter().copied())
-        .map(str::to_owned)
         .collect();
     let mut stdlib_body_positions = Vec::new();
     if let Some(stdlib) = stdlib {
@@ -169,7 +169,7 @@ fn project_links<'a>(
         )
     });
     LinkProjection {
-        runtime_symbols,
+        runtime_entries,
         compiled_call_issue,
         stdlib_body_positions,
     }

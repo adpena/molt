@@ -412,12 +412,8 @@ mod tests {
         let backend = LlvmBackend::new(&ctx, "app_resolver_smoke");
         let manifest = AppCallableManifest {
             runtime_callables: std::collections::BTreeSet::from([
-                molt_ir::runtime_fn_generated::RuntimeFn::Len
-                    .symbol()
-                    .to_string(),
-                molt_ir::runtime_fn_generated::RuntimeFn::PrintObj
-                    .symbol()
-                    .to_string(),
+                molt_ir::runtime_fn_generated::RuntimeFn::Len,
+                molt_ir::runtime_fn_generated::RuntimeFn::PrintObj,
             ]),
             compiled_bodies: Default::default(),
         };

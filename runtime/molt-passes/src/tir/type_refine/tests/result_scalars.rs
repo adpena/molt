@@ -1531,38 +1531,41 @@ fn dynamic_operand_selects_do_not_inherit_stale_bool_representations() {
 
 #[test]
 fn gpu_intrinsic_shapes_are_producer_facts_not_return_hints() {
-    for (kind, symbol, expected) in [
+    use molt_ir::runtime_fn_generated::RuntimeFn;
+
+    for (kind, runtime, expected) in [
         (
             molt_ir::OpKind::GpuThreadId,
-            "molt_gpu_thread_id",
+            RuntimeFn::GpuThreadId,
             TirType::I64,
         ),
         (
             molt_ir::OpKind::GpuBlockId,
-            "molt_gpu_block_id",
+            RuntimeFn::GpuBlockId,
             TirType::I64,
         ),
         (
             molt_ir::OpKind::GpuBlockDim,
-            "molt_gpu_block_dim",
+            RuntimeFn::GpuBlockDim,
             TirType::I64,
         ),
         (
             molt_ir::OpKind::GpuGridDim,
-            "molt_gpu_grid_dim",
+            RuntimeFn::GpuGridDim,
             TirType::I64,
         ),
         (
             molt_ir::OpKind::GpuBarrier,
-            "molt_gpu_barrier",
+            RuntimeFn::GpuBarrier,
             TirType::None,
         ),
     ] {
-        let mut attrs = AttrDict::default();
-        attrs.insert("s_value".into(), AttrValue::Str(symbol.into()));
-
         let mut func = single_block_func(
-            vec![make_op(OpCode::Call, vec![], vec![ValueId(0)], attrs).with_origin(kind)],
+            vec![
+                TirOp::new(OpCode::Call, vec![], vec![ValueId(0)])
+                    .with_origin(kind)
+                    .with_runtime(Some(runtime)),
+            ],
             1,
         );
         // A contradictory hint cannot replace the fixed intrinsic's ABI fact.

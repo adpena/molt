@@ -14,11 +14,11 @@ pub struct LinkSite {
     pub callee: Option<FunctionId>,
     pub role: FunctionReferenceRole,
     pub direct_call: bool,
-    pub shadowable_intrinsic: Option<&'static str>,
+    pub shadowable_intrinsic: Option<RuntimeFn>,
 }
 
 pub struct FunctionLinkFacts {
-    pub runtime_symbols: BTreeSet<&'static str>,
+    pub runtime_entries: BTreeSet<RuntimeFn>,
     pub sites: Vec<LinkSite>,
     gpu_bodies: Result<BTreeSet<Box<str>>, String>,
     builtin_callable_symbols: BTreeSet<Box<str>>,
@@ -26,17 +26,17 @@ pub struct FunctionLinkFacts {
 
 const GPU_DESCRIPTOR_PUBLISHER: &str = RuntimeFn::GpuKernelDescriptorSet.symbol();
 
-fn intrinsic(name: &str) -> Option<&'static str> {
+fn intrinsic(name: &str) -> Option<RuntimeFn> {
     let canonical = canonical_intrinsic_name(name);
     INTRINSIC_SYMBOLS
         .binary_search(&canonical)
         .ok()
-        .map(|index| INTRINSIC_SYMBOLS[index])
+        .and_then(|index| RuntimeFn::from_symbol(INTRINSIC_SYMBOLS[index]))
 }
 
 impl FunctionLinkFacts {
     pub fn of(function: &FunctionIR, symbol_of: impl Fn(FunctionId) -> Box<str>) -> Self {
-        let mut runtime_symbols = BTreeSet::new();
+        let mut runtime_entries = BTreeSet::new();
         let mut sites = Vec::new();
         let mut builtin_callable_symbols = BTreeSet::new();
         for (position, op) in function.ops.iter().enumerate() {
@@ -44,9 +44,10 @@ impl FunctionLinkFacts {
                 builtin_callable_symbols.insert(symbol.into());
             }
             if let Some(symbol) = op.cold().runtime_symbol.as_deref()
-                && let Ok(index) = INTRINSIC_SYMBOLS.binary_search(&symbol)
+                && INTRINSIC_SYMBOLS.binary_search(&symbol).is_ok()
+                && let Some(runtime) = RuntimeFn::from_symbol(symbol)
             {
-                runtime_symbols.insert(INTRINSIC_SYMBOLS[index]);
+                runtime_entries.insert(runtime);
             }
             let role = op.kind.function_reference_role();
             let direct_call = op.kind == OpKind::Call;
@@ -71,7 +72,7 @@ impl FunctionLinkFacts {
             };
             let candidate = intrinsic(&symbol);
             if literal {
-                runtime_symbols.extend(candidate);
+                runtime_entries.extend(candidate);
             }
             let shadowable_intrinsic = if shadowable && !literal {
                 candidate
@@ -94,7 +95,7 @@ impl FunctionLinkFacts {
             gpu_bodies.insert(Box::from(symbol));
         });
         Self {
-            runtime_symbols,
+            runtime_entries,
             sites,
             gpu_bodies: result.map(|()| gpu_bodies),
             builtin_callable_symbols,
@@ -125,7 +126,7 @@ impl FunctionLinkFacts {
 
     pub(super) fn retained_bytes(&self) -> usize {
         // Each ordered tree entry owns its symbol and tree node storage.
-        self.runtime_symbols.len() * (size_of::<&str>() + 3 * size_of::<usize>())
+        self.runtime_entries.len() * (size_of::<RuntimeFn>() + 3 * size_of::<usize>())
             + self.sites.capacity() * size_of::<LinkSite>()
             + self
                 .sites

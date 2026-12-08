@@ -5963,6 +5963,17 @@ impl RuntimeFn {
             .ok()
             .map(|index| Self::ALL[index])
     }
+
+    /// Admit a physical name supplied by the object linker.
+    pub fn from_linker_symbol(symbol: &str) -> Option<Self> {
+        let logical = symbol
+            .strip_suffix(
+                crate::runtime_callable_abi_generated::ATTACHED_EXECUTION_CONTEXT_ABI_SUFFIX,
+            )
+            .unwrap_or(symbol);
+        let entry = Self::from_symbol(logical)?;
+        (entry.linker_symbol() == symbol).then_some(entry)
+    }
 }
 
 /// Serialized by symbol, the identity the runtime exports, so a cached

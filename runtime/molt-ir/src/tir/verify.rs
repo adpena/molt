@@ -1493,9 +1493,9 @@ fn verify_ssa(func: &TirFunction, errors: &mut Vec<VerifyError>) {
 // Tests
 // ---------------------------------------------------------------------------
 
-/// A call op carries the runtime entry its own target names: its `s_value` is
-/// the entry's symbol and the op is a direct call or a `builtin_func`. Any
-/// other op holding a runtime identity is a lost or forged fact (HF-821 B1).
+/// The operation's call target must authorize its runtime entry. Fixed GPU
+/// calls carry their entry directly. Other calls use the existing name and ABI
+/// admission rules (HF-821 B1).
 fn names_runtime_target(
     op: &TirOp,
     names: &TirNameInterner,
@@ -1506,11 +1506,18 @@ fn names_runtime_target(
             && matches!(op.name(names), Some(hint)
             if super::call_targets::bound_builtin_method(hint, op.operands.len()) == Some(runtime));
     }
+    if op
+        .origin
+        .and_then(super::call_targets::gpu_runtime_fn_for_simple_kind)
+        .is_some()
+    {
+        return super::call_targets::runtime_call_symbol(op).is_some();
+    }
     let target = match op.attrs.get("s_value") {
         Some(AttrValue::Str(symbol)) => symbol.as_str(),
         _ => return false,
     };
-    target == runtime.symbol()
+    crate::runtime_fn_generated::RuntimeFn::from_symbol(target) == Some(runtime)
         && op.callee.is_none()
         && ((op.opcode == OpCode::AllocTask && runtime.poll_key().is_some())
             || super::call_targets::runtime_call_symbol(op).is_some()
@@ -1925,10 +1932,12 @@ mod tests {
     fn call_target_roles_require_transportable_identity() {
         use super::super::ops::{AttrDict, OpCode, TirOp};
         use super::super::types::TirType;
+        use crate::runtime_fn_generated::RuntimeFn;
 
         let check = |opcode,
                      original: Option<crate::OpKind>,
-                     target: Option<(&str, AttrValue)>,
+                     target: Option<AttrValue>,
+                     runtime,
                      operands,
                      valid| {
             let mut func = TirFunction::new(
@@ -1939,13 +1948,13 @@ mod tests {
             );
             let mut attrs = AttrDict::default();
             let name = match &target {
-                Some(("s_value", AttrValue::Str(text))) if opcode == OpCode::CallBuiltin => {
+                Some(AttrValue::Str(text)) if opcode == OpCode::CallBuiltin => {
                     Some(func.intern_name(text))
                 }
                 _ => None,
             };
-            if let Some((key, value)) = target {
-                attrs.insert(key.into(), value);
+            if let Some(value) = target {
+                attrs.insert("s_value".into(), value);
             }
             let block = func.blocks.get_mut(&func.entry_block).unwrap();
             let mut op = TirOp::new(
@@ -1954,6 +1963,7 @@ mod tests {
                 vec![],
             )
             .with_origin(original)
+            .with_runtime(runtime)
             .with_attrs(attrs);
             op.set_name(name);
             block.ops.push(op);
@@ -1981,17 +1991,17 @@ mod tests {
                 check(
                     OpCode::Call,
                     original,
-                    Some(("s_value", AttrValue::Str("fixture_target".into()))),
+                    Some(AttrValue::Str("fixture_target".into())),
+                    None,
                     operands,
                     true,
                 );
                 for target in [
                     None,
-                    Some(("callee", AttrValue::Str("fixture_target".into()))),
-                    Some(("s_value", AttrValue::Str(String::new()))),
-                    Some(("s_value", AttrValue::Int(1))),
+                    Some(AttrValue::Str(String::new())),
+                    Some(AttrValue::Int(1)),
                 ] {
-                    check(OpCode::Call, original, target, operands, false);
+                    check(OpCode::Call, original, target, None, operands, false);
                 }
             }
         }
@@ -2002,45 +2012,44 @@ mod tests {
             crate::OpKind::CallBind,
             crate::OpKind::InvokeFfi,
         ] {
-            for target in [
-                None,
-                Some(("s_value", AttrValue::Str("incidental".into()))),
-                Some(("callee", AttrValue::Str("incidental".into()))),
-            ] {
+            for target in [None, Some(AttrValue::Str("incidental".into()))] {
                 for operands in [false, true] {
-                    check(OpCode::Call, Some(kind), target.clone(), operands, operands);
+                    check(
+                        OpCode::Call,
+                        Some(kind),
+                        target.clone(),
+                        None,
+                        operands,
+                        operands,
+                    );
                 }
             }
         }
-        for kind in [crate::OpKind::GpuThreadId, crate::OpKind::GpuBarrier] {
-            let symbol = super::super::call_targets::gpu_runtime_fn_for_simple_kind(kind)
-                .unwrap()
-                .symbol();
+        for (kind, runtime) in [
+            (crate::OpKind::GpuThreadId, RuntimeFn::GpuThreadId),
+            (crate::OpKind::GpuBarrier, RuntimeFn::GpuBarrier),
+        ] {
+            check(OpCode::Call, Some(kind), None, Some(runtime), false, true);
             check(
                 OpCode::Call,
                 Some(kind),
-                Some(("s_value", AttrValue::Str(symbol.into()))),
-                false,
-                true,
-            );
-            check(
-                OpCode::Call,
-                Some(kind),
-                Some(("s_value", AttrValue::Str("wrong_symbol".into()))),
+                None,
+                Some(RuntimeFn::GpuBlockId),
                 true,
                 false,
             );
         }
         // Dedicated builtin dispatch retains its separate admission contract.
-        check(OpCode::CallBuiltin, None, None, true, true);
+        check(OpCode::CallBuiltin, None, None, None, true, true);
         check(
             OpCode::CallBuiltin,
             None,
-            Some(("s_value", AttrValue::Str("len".into()))),
+            Some(AttrValue::Str("len".into())),
+            None,
             false,
             true,
         );
-        check(OpCode::CallBuiltin, None, None, false, false);
+        check(OpCode::CallBuiltin, None, None, None, false, false);
     }
 
     /// HF-874: a guarded call names its function. The callable operand is

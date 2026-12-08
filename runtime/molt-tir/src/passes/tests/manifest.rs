@@ -1,11 +1,13 @@
 use super::*;
 use molt_ir::python_builtin_callables_generated::PYTHON_BUILTIN_CALLABLES;
+use molt_ir::runtime_callable_symbols::RuntimeFnSet;
+use molt_ir::runtime_fn_generated::RuntimeFn;
 
 #[test]
 fn app_callable_manifest_publication_retains_the_supported_builtin_namespace() {
-    let symbols: BTreeSet<String> = PYTHON_BUILTIN_CALLABLES
+    let symbols: BTreeSet<RuntimeFn> = PYTHON_BUILTIN_CALLABLES
         .iter()
-        .map(|spec| spec.runtime_name.to_owned())
+        .map(|spec| spec.runtime)
         .collect();
     for target in [
         None,
@@ -32,7 +34,7 @@ fn app_callable_manifest_publication_retains_the_supported_builtin_namespace() {
                 })
             });
             let expected = match name {
-                Some("_io") => BTreeSet::from(["molt_open_builtin".to_owned()]),
+                Some("_io") => BTreeSet::from([RuntimeFn::OpenBuiltin]),
                 Some("other") => BTreeSet::new(),
                 _ => symbols.clone(),
             };
@@ -42,15 +44,13 @@ fn app_callable_manifest_publication_retains_the_supported_builtin_namespace() {
                 requirements.builtin_trampolines.is_empty(),
                 "publication must not add mandatory capability roots"
             );
+            assert_eq!(requirements.builtin_namespace_trampolines, expected);
             assert_eq!(
-                requirements
-                    .builtin_namespace_trampolines
-                    .into_keys()
-                    .collect::<BTreeSet<_>>(),
-                expected
-            );
-            assert_eq!(
-                compute_app_callable_manifest(&functions, &symbols).runtime_callables,
+                compute_app_callable_manifest(
+                    &functions,
+                    &symbols.iter().copied().collect::<RuntimeFnSet>()
+                )
+                .runtime_callables,
                 expected
             );
         }
@@ -64,18 +64,22 @@ fn app_callable_manifest_canonicalizes_explicit_intrinsic_alias_candidates() {
         make_const_str("primary", "molt_time_time"),
         make_const_str("not_an_alias", "__molt_getframe"),
     ]);
-    let symbols = BTreeSet::from(["molt_time_time".into(), "molt_getframe".into()]);
+    let symbols = BTreeSet::from([RuntimeFn::TimeTime, RuntimeFn::Getframe]);
     assert_eq!(
-        compute_app_callable_manifest(&[function], &symbols).runtime_callables,
-        BTreeSet::from(["molt_time_time".into()])
+        compute_app_callable_manifest(
+            &[function],
+            &symbols.iter().copied().collect::<RuntimeFnSet>()
+        )
+        .runtime_callables,
+        BTreeSet::from([RuntimeFn::TimeTime])
     );
 }
 
 #[test]
 fn app_callable_manifest_retains_every_named_builtin_without_specializing_lookup() {
-    let symbols = PYTHON_BUILTIN_CALLABLES
+    let symbols: BTreeSet<RuntimeFn> = PYTHON_BUILTIN_CALLABLES
         .iter()
-        .map(|spec| spec.runtime_name.to_owned())
+        .map(|spec| spec.runtime)
         .collect();
     for spec in PYTHON_BUILTIN_CALLABLES {
         for target in [
@@ -99,11 +103,14 @@ fn app_callable_manifest_retains_every_named_builtin_without_specializing_lookup
                 })
             };
             let function = manifest_func(vec![make_const_str("name", spec.python_name), lookup]);
-            let result = compute_app_callable_manifest(std::slice::from_ref(&function), &symbols)
-                .runtime_callables;
+            let result = compute_app_callable_manifest(
+                std::slice::from_ref(&function),
+                &symbols.iter().copied().collect::<RuntimeFnSet>(),
+            )
+            .runtime_callables;
             assert_eq!(
                 result,
-                BTreeSet::from([spec.runtime_name.to_owned()]),
+                BTreeSet::from([spec.runtime]),
                 "{}",
                 spec.python_name
             );
@@ -114,12 +121,12 @@ fn app_callable_manifest_retains_every_named_builtin_without_specializing_lookup
 
 #[test]
 fn app_callable_manifest_computed_or_redefined_names_retain_only_generated_builtins() {
-    let expected: BTreeSet<String> = PYTHON_BUILTIN_CALLABLES
+    let expected: BTreeSet<RuntimeFn> = PYTHON_BUILTIN_CALLABLES
         .iter()
-        .map(|spec| spec.runtime_name.to_owned())
+        .map(|spec| spec.runtime)
         .collect();
     let mut symbols = expected.clone();
-    symbols.insert("molt_unreachable_intrinsic".into());
+    symbols.insert(RuntimeFn::GcCollect);
     for redefinition in [
         None,
         Some(make_store_var("name", "dynamic")),
@@ -137,7 +144,11 @@ fn app_callable_manifest_computed_or_redefined_names_retain_only_generated_built
             ..OpIR::new(molt_ir::OpKind::ModuleGetGlobal)
         });
         assert_eq!(
-            compute_app_callable_manifest(&[function], &symbols).runtime_callables,
+            compute_app_callable_manifest(
+                &[function],
+                &symbols.iter().copied().collect::<RuntimeFnSet>()
+            )
+            .runtime_callables,
             expected
         );
     }
@@ -145,9 +156,9 @@ fn app_callable_manifest_computed_or_redefined_names_retain_only_generated_built
 
 #[test]
 fn app_callable_manifest_unrelated_names_and_shadowed_runtime_calls_add_no_builtin_roots() {
-    let symbols = PYTHON_BUILTIN_CALLABLES
+    let symbols: BTreeSet<RuntimeFn> = PYTHON_BUILTIN_CALLABLES
         .iter()
-        .map(|spec| spec.runtime_name.to_owned())
+        .map(|spec| spec.runtime)
         .collect();
     let function = manifest_func(vec![
         make_const_str("name", "application_global"),
@@ -157,7 +168,13 @@ fn app_callable_manifest_unrelated_names_and_shadowed_runtime_calls_add_no_built
             ..OpIR::new(molt_ir::OpKind::ModuleGetGlobal)
         },
     ]);
-    assert!(compute_app_callable_manifest(&[function], &symbols).is_empty());
+    assert!(
+        compute_app_callable_manifest(
+            &[function],
+            &symbols.iter().copied().collect::<RuntimeFnSet>()
+        )
+        .is_empty()
+    );
     let mut shadow = manifest_func(vec![
         make_const_str("name", "globals"),
         OpIR {
@@ -168,7 +185,13 @@ fn app_callable_manifest_unrelated_names_and_shadowed_runtime_calls_add_no_built
         },
     ]);
     shadow.name = "molt_module_get_global".into();
-    assert!(compute_app_callable_manifest(&[shadow], &symbols).is_empty());
+    assert!(
+        compute_app_callable_manifest(
+            &[shadow],
+            &symbols.iter().copied().collect::<RuntimeFnSet>()
+        )
+        .is_empty()
+    );
 }
 
 #[test]
@@ -184,9 +207,14 @@ fn app_callable_manifest_retains_qualified_acquisitions_without_literal_symbol_o
         }),
     ]);
     assert_eq!(
-        compute_app_callable_manifest(&[function], &BTreeSet::from([symbol.into()]))
-            .runtime_callables,
-        BTreeSet::from([symbol.into()])
+        compute_app_callable_manifest(
+            &[function],
+            &[RuntimeFn::SysGettrace]
+                .into_iter()
+                .collect::<RuntimeFnSet>()
+        )
+        .runtime_callables,
+        BTreeSet::from([RuntimeFn::SysGettrace])
     );
 }
 
@@ -196,15 +224,15 @@ fn app_callable_manifest_retains_qualified_acquisitions_without_literal_symbol_o
 /// This is the regression the broadened scan fixes (`gc.collect()` etc.).
 #[test]
 fn app_callable_manifest_captures_wrapper_indirected_intrinsic_name() {
-    let symbols: BTreeSet<String> = ["molt_gc_collect".to_string()].into_iter().collect();
+    let entries: RuntimeFnSet = [RuntimeFn::GcCollect].into_iter().collect();
     let func = manifest_func(vec![
         make_const_str("name", "molt_gc_collect"),
         // `_require_callable_intrinsic(name)` — a user wrapper call.
         make_call_func("res", "wrapper", &["name"]),
     ]);
-    let manifest = compute_app_callable_manifest(&[func], &symbols).runtime_callables;
+    let manifest = compute_app_callable_manifest(&[func], &entries).runtime_callables;
     assert!(
-        manifest.contains("molt_gc_collect"),
+        manifest.contains(&RuntimeFn::GcCollect),
         "wrapper-indirected intrinsic name must be in the manifest"
     );
 }
@@ -234,14 +262,14 @@ fn app_callable_manifest_checked_empty_module_needs_no_symbol_set() {
 /// address would leave an unresolvable relocation.
 #[test]
 fn app_callable_manifest_excludes_intrinsic_absent_from_staticlib() {
-    let symbols: BTreeSet<String> = ["molt_gc_collect".to_string()].into_iter().collect();
+    let entries: RuntimeFnSet = [RuntimeFn::GcCollect].into_iter().collect();
     let func = manifest_func(vec![
         make_const_str("name", "molt_pbkdf2_hmac"), // not in `symbols`
         make_call_func("res", "wrapper", &["name"]),
     ]);
-    let manifest = compute_app_callable_manifest(&[func], &symbols).runtime_callables;
+    let manifest = compute_app_callable_manifest(&[func], &entries).runtime_callables;
     assert!(
-        !manifest.contains("molt_pbkdf2_hmac"),
+        !manifest.contains(&RuntimeFn::Pbkdf2Hmac),
         "an intrinsic absent from the staticlib must never be address-taken"
     );
 }
@@ -250,12 +278,12 @@ fn app_callable_manifest_excludes_intrinsic_absent_from_staticlib() {
 /// diagnostic message, not a symbol) must not be captured.
 #[test]
 fn app_callable_manifest_excludes_non_symbol_molt_strings() {
-    let symbols: BTreeSet<String> = ["molt_gc_collect".to_string()].into_iter().collect();
+    let entries: RuntimeFnSet = [RuntimeFn::GcCollect].into_iter().collect();
     let func = manifest_func(vec![
         make_const_str("msg", "molt_sys_platform intrinsic unavailable"),
         make_call_func("res", "panic", &["msg"]),
     ]);
-    let manifest = compute_app_callable_manifest(&[func], &symbols).runtime_callables;
+    let manifest = compute_app_callable_manifest(&[func], &entries).runtime_callables;
     assert!(
         manifest.is_empty(),
         "free-text molt_ strings must not enter the manifest"
@@ -270,16 +298,16 @@ fn app_callable_manifest_excludes_non_symbol_molt_strings() {
 /// const_str.
 #[test]
 fn app_callable_manifest_captures_stored_intrinsic_name() {
-    let symbols: BTreeSet<String> = ["molt_gc_collect".to_string()].into_iter().collect();
+    let entries: RuntimeFnSet = [RuntimeFn::GcCollect].into_iter().collect();
     let func = manifest_func(vec![
         make_const_str("name", "molt_gc_collect"),
         // `name` is stored in an object field, not passed directly to a call —
         // it is still resolved later via `_require_intrinsic(self._name)`.
         make_store_var("slot", "name"),
     ]);
-    let manifest = compute_app_callable_manifest(&[func], &symbols).runtime_callables;
+    let manifest = compute_app_callable_manifest(&[func], &entries).runtime_callables;
     assert!(
-        manifest.contains("molt_gc_collect"),
+        manifest.contains(&RuntimeFn::GcCollect),
         "an intrinsic name stored for later resolution must be captured"
     );
 }
@@ -294,7 +322,7 @@ fn app_callable_manifest_captures_stored_intrinsic_name() {
 #[test]
 fn app_callable_manifest_excludes_well_formed_name_absent_from_symbol_set() {
     // Only `molt_gc_collect` is defined by the (simulated) staticlib.
-    let symbols: BTreeSet<String> = ["molt_gc_collect".to_string()].into_iter().collect();
+    let entries: RuntimeFnSet = [RuntimeFn::GcCollect].into_iter().collect();
     let func = manifest_func(vec![
         make_const_str("present", "molt_gc_collect"),
         make_call_func("r1", "wrapper", &["present"]),
@@ -303,54 +331,50 @@ fn app_callable_manifest_excludes_well_formed_name_absent_from_symbol_set() {
         make_const_str("absent", "molt_pbkdf2_hmac"),
         make_call_func("r2", "wrapper", &["absent"]),
     ]);
-    let manifest = compute_app_callable_manifest(&[func], &symbols).runtime_callables;
-    assert!(manifest.contains("molt_gc_collect"));
+    let manifest = compute_app_callable_manifest(&[func], &entries).runtime_callables;
+    assert!(manifest.contains(&RuntimeFn::GcCollect));
     assert!(
-        !manifest.contains("molt_pbkdf2_hmac"),
+        !manifest.contains(&RuntimeFn::Pbkdf2Hmac),
         "a well-formed molt_ identifier absent from the staticlib must be excluded"
     );
 }
 
 #[test]
 fn app_callable_manifest_captures_async_sleep_public_symbol_directly() {
-    let symbols: BTreeSet<String> = ["molt_async_sleep".to_string()].into_iter().collect();
+    let entries: RuntimeFnSet = [RuntimeFn::AsyncSleep].into_iter().collect();
     let func = manifest_func(vec![
         make_const_str("nm", "molt_async_sleep"),
         make_call_func("res", "require_intrinsic", &["nm"]),
     ]);
-    let manifest = compute_app_callable_manifest(&[func], &symbols).runtime_callables;
-    assert!(manifest.contains("molt_async_sleep"));
-    assert!(!manifest.contains("molt_async_sleep_new"));
+    let manifest = compute_app_callable_manifest(&[func], &entries).runtime_callables;
+    assert_eq!(manifest, BTreeSet::from([RuntimeFn::AsyncSleep]));
 }
 
 /// A non-override intrinsic name is captured verbatim (the common case must be
 /// untouched by the override remapping).
 #[test]
 fn app_callable_manifest_keeps_non_override_name_verbatim() {
-    let symbols: BTreeSet<String> = ["molt_gc_collect".to_string()].into_iter().collect();
+    let entries: RuntimeFnSet = [RuntimeFn::GcCollect].into_iter().collect();
     let func = manifest_func(vec![
         make_const_str("nm", "molt_gc_collect"),
         make_call_func("res", "require_intrinsic", &["nm"]),
     ]);
-    let manifest = compute_app_callable_manifest(&[func], &symbols).runtime_callables;
-    assert!(manifest.contains("molt_gc_collect"));
+    let manifest = compute_app_callable_manifest(&[func], &entries).runtime_callables;
+    assert!(manifest.contains(&RuntimeFn::GcCollect));
 }
 
 #[test]
 fn app_callable_manifest_captures_reachable_builtin_function_runtime_name() {
-    let symbols: BTreeSet<String> = ["molt_len".to_string(), "molt_ord".to_string()]
-        .into_iter()
-        .collect();
+    let symbols: BTreeSet<RuntimeFn> = [RuntimeFn::Len, RuntimeFn::Ord].into_iter().collect();
     let func = manifest_func(vec![
         make_builtin_func("len_func", "molt_len", 1),
         make_builtin_func("ord_func", "molt_ord", 1),
     ]);
-    let manifest = compute_app_callable_manifest(&[func], &symbols).runtime_callables;
+    let manifest =
+        compute_app_callable_manifest(&[func], &symbols.iter().copied().collect::<RuntimeFnSet>())
+            .runtime_callables;
 
-    assert_eq!(
-        manifest,
-        BTreeSet::from(["molt_len".to_string(), "molt_ord".to_string()])
-    );
+    assert_eq!(manifest, BTreeSet::from([RuntimeFn::Len, RuntimeFn::Ord]));
 }
 
 #[test]
@@ -377,9 +401,9 @@ fn gpu_body_identity_retains_actual_application_target_without_runtime_import() 
         };
         let requirements = collect_app_callable_requirements(&functions);
         assert_eq!(requirements.compiled_body_symbols, expected);
-        assert!(requirements.intrinsic_names.is_empty());
+        assert!(requirements.intrinsic_entries.is_empty());
         assert!(requirements.builtin_trampolines.is_empty());
-        let manifest = compute_app_callable_manifest(&functions, &BTreeSet::new());
+        let manifest = compute_app_callable_manifest(&functions, &RuntimeFnSet::default());
         assert_eq!(manifest.compiled_bodies, expected);
         assert!(manifest.runtime_callables.is_empty());
     }
@@ -392,7 +416,7 @@ fn gpu_body_identity_retains_actual_application_target_without_runtime_import() 
 fn a_compiled_body_spelled_like_a_runtime_callable_keeps_its_kind() {
     use crate::passes::AppCallableKind;
     let manifest = crate::passes::AppCallableManifest {
-        runtime_callables: BTreeSet::from(["molt_len".to_owned()]),
+        runtime_callables: BTreeSet::from([RuntimeFn::Len]),
         compiled_bodies: BTreeSet::from(["molt_gpu__Buffer___getitem__".to_owned()]),
     };
     let entries: Vec<_> = manifest.entries().into_iter().collect();
@@ -416,7 +440,7 @@ fn a_compiled_body_spelled_like_a_runtime_callable_keeps_its_kind() {
 #[should_panic(expected = "is both a runtime callable and a compiled body")]
 fn a_name_of_both_kinds_is_a_compiler_defect() {
     let manifest = crate::passes::AppCallableManifest {
-        runtime_callables: BTreeSet::from(["molt_len".to_owned()]),
+        runtime_callables: BTreeSet::from([RuntimeFn::Len]),
         compiled_bodies: BTreeSet::from(["molt_len".to_owned()]),
     };
     let _ = manifest.entries();

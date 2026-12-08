@@ -2,6 +2,8 @@ use crate::FunctionIR;
 use crate::python_builtin_callables_generated::{
     PYTHON_BUILTIN_CALLABLES, python_builtin_callable,
 };
+use crate::runtime_callable_symbols::RuntimeFnSet;
+use crate::runtime_fn_generated::RuntimeFn;
 use crate::tir::simple_def_use::visit_simple_ir_defined_names;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -9,39 +11,36 @@ use std::collections::{BTreeMap, BTreeSet};
 /// retain targets; they never specialize a mutable Python binding.
 #[derive(Default)]
 pub struct AppCallableRequirements {
-    pub builtin_trampolines: BTreeMap<String, usize>,
+    pub builtin_trampolines: BTreeSet<RuntimeFn>,
     /// Namespace publication exposes only providers admitted by the target;
     /// unlike actual global lookups, these are not mandatory profile roots.
-    pub builtin_namespace_trampolines: BTreeMap<String, usize>,
-    pub intrinsic_names: BTreeSet<String>,
+    pub builtin_namespace_trampolines: BTreeSet<RuntimeFn>,
+    pub intrinsic_entries: BTreeSet<RuntimeFn>,
     /// Exact compiled Python bodies admitted by compiler-owned GPU metadata.
     /// These are application functions, never runtime/staticlib imports.
     pub compiled_body_symbols: BTreeSet<String>,
 }
 
-fn builtin_callable_family() -> impl Iterator<Item = (String, usize)> {
-    PYTHON_BUILTIN_CALLABLES
-        .iter()
-        .map(|spec| (spec.runtime_name.to_owned(), spec.arity))
+fn builtin_callable_family() -> impl Iterator<Item = RuntimeFn> {
+    PYTHON_BUILTIN_CALLABLES.iter().map(|spec| spec.runtime)
 }
 
 impl AppCallableRequirements {
     fn record_builtin_lookup(&mut self, name: Option<&str>) {
         if let Some(name) = name {
             if let Some(spec) = python_builtin_callable(name) {
-                self.builtin_trampolines
-                    .insert(spec.runtime_name.to_owned(), spec.arity);
+                self.builtin_trampolines.insert(spec.runtime);
             }
         } else {
             self.builtin_trampolines.extend(builtin_callable_family());
         }
     }
 
-    fn into_names(self) -> BTreeSet<String> {
-        let mut names = self.intrinsic_names;
-        names.extend(self.builtin_trampolines.into_keys());
-        names.extend(self.builtin_namespace_trampolines.into_keys());
-        names
+    fn into_entries(self) -> BTreeSet<RuntimeFn> {
+        let mut entries = self.intrinsic_entries;
+        entries.extend(self.builtin_trampolines);
+        entries.extend(self.builtin_namespace_trampolines);
+        entries
     }
 }
 
@@ -61,14 +60,14 @@ struct BuiltinSite {
 }
 
 pub struct FunctionCallableFacts {
-    intrinsic_names: BTreeSet<String>,
+    intrinsic_entries: BTreeSet<RuntimeFn>,
     builtins: Vec<BuiltinSite>,
 }
 
 impl FunctionCallableFacts {
     pub fn of(function: &FunctionIR) -> Self {
         use crate::OpKind;
-        let mut intrinsic_names = BTreeSet::new();
+        let mut intrinsic_entries = BTreeSet::new();
         let mut builtins = Vec::new();
         let mut definitions = BTreeMap::<&str, usize>::new();
         let needs_literals = function.ops.iter().any(|op| {
@@ -113,16 +112,22 @@ impl FunctionCallableFacts {
         };
         for op in &function.ops {
             if matches!(op.kind, OpKind::ConstStr | OpKind::BuiltinFunc)
-                && let Some(name) = op
-                    .s_value
-                    .as_deref()
-                    .map(|name| name.strip_prefix('_').unwrap_or(name))
-                    .filter(|name| name.starts_with("molt_"))
+                && let Some(entry) = op.s_value.as_deref().and_then(|name| {
+                    let name = name.strip_prefix('_').unwrap_or(name);
+                    name.starts_with("molt_")
+                        .then(|| RuntimeFn::from_symbol(name))
+                        .flatten()
+                })
             {
-                intrinsic_names.insert(name.to_owned());
+                intrinsic_entries.insert(entry);
             }
-            if let Some(name) = &op.cold().runtime_symbol {
-                intrinsic_names.insert(name.clone());
+            if let Some(entry) = op
+                .cold()
+                .runtime_symbol
+                .as_deref()
+                .and_then(RuntimeFn::from_symbol)
+            {
+                intrinsic_entries.insert(entry);
             }
             let (kind, runtime_spelling, argument) = match (op.kind, op.s_value.as_deref()) {
                 (OpKind::ModuleCacheSet, _) => (BuiltinUse::Publication, None, 0),
@@ -151,7 +156,7 @@ impl FunctionCallableFacts {
             });
         }
         Self {
-            intrinsic_names,
+            intrinsic_entries,
             builtins,
         }
     }
@@ -162,8 +167,8 @@ impl FunctionCallableFacts {
         defines: impl Fn(&str) -> bool,
     ) {
         requirements
-            .intrinsic_names
-            .extend(self.intrinsic_names.iter().cloned());
+            .intrinsic_entries
+            .extend(self.intrinsic_entries.iter().copied());
         for site in &self.builtins {
             if site.runtime_spelling.as_deref().is_some_and(&defines) {
                 continue;
@@ -179,19 +184,15 @@ impl FunctionCallableFacts {
                                 || name == Some("builtins")
                                 || name == Some(spec.python_module)
                         })
-                        .map(|spec| (spec.runtime_name.to_owned(), spec.arity)),
+                        .map(|spec| spec.runtime),
                 ),
             }
         }
     }
 
     pub(super) fn retained_bytes(&self) -> usize {
-        self.intrinsic_names
-            .iter()
-            .map(|name| {
-                name.capacity() + std::mem::size_of::<String>() + 3 * std::mem::size_of::<usize>()
-            })
-            .sum::<usize>()
+        self.intrinsic_entries.len()
+            * (std::mem::size_of::<RuntimeFn>() + 3 * std::mem::size_of::<usize>())
             + self.builtins.capacity() * std::mem::size_of::<BuiltinSite>()
             + self
                 .builtins
@@ -238,7 +239,7 @@ pub enum AppCallableKind {
 /// job transport read this one record.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AppCallableManifest {
-    pub runtime_callables: BTreeSet<String>,
+    pub runtime_callables: BTreeSet<RuntimeFn>,
     pub compiled_bodies: BTreeSet<String>,
 }
 
@@ -256,12 +257,8 @@ impl AppCallableManifest {
     /// defect and panics.
     pub fn entries(&self) -> BTreeMap<&str, AppCallableKind> {
         let mut entries = BTreeMap::new();
-        for name in &self.runtime_callables {
-            // The manifest's names come from the runtime callable surface, a
-            // subset of the generated RuntimeFn table: decoded here, once.
-            let function = crate::runtime_fn_generated::RuntimeFn::from_symbol(name)
-                .unwrap_or_else(|| panic!("app runtime callable `{name}` has no RuntimeFn"));
-            entries.insert(name.as_str(), AppCallableKind::RuntimeCallable(function));
+        for &entry in &self.runtime_callables {
+            entries.insert(entry.symbol(), AppCallableKind::RuntimeCallable(entry));
         }
         for name in &self.compiled_bodies {
             assert!(
@@ -275,8 +272,11 @@ impl AppCallableManifest {
     }
 
     /// Every name, of either kind.
-    pub fn names(&self) -> impl Iterator<Item = &String> {
-        self.runtime_callables.iter().chain(&self.compiled_bodies)
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.runtime_callables
+            .iter()
+            .map(|entry| entry.symbol())
+            .chain(self.compiled_bodies.iter().map(String::as_str))
     }
 }
 
@@ -298,11 +298,11 @@ pub fn admit_app_callable_requirements(
     mut requirements: AppCallableRequirements,
 ) -> AppCallableManifest {
     let compiled_bodies = std::mem::take(&mut requirements.compiled_body_symbols);
-    let mut runtime_callables = requirements.into_names();
+    let mut runtime_callables = requirements.into_entries();
     if !runtime_callables.is_empty() {
         let binding = crate::runtime_callable_symbols::RuntimeCallableSymbols::capture();
-        let symbols = binding.required_symbols();
-        runtime_callables.retain(|name| symbols.contains(name));
+        let symbols = binding.required_entries();
+        runtime_callables.retain(|&entry| symbols.contains(entry));
     }
     AppCallableManifest {
         runtime_callables,
@@ -312,12 +312,12 @@ pub fn admit_app_callable_requirements(
 
 pub fn compute_app_callable_manifest(
     functions: &[FunctionIR],
-    runtime_callable_symbols: &BTreeSet<String>,
+    runtime_callable_symbols: &RuntimeFnSet,
 ) -> AppCallableManifest {
     let mut requirements = collect_app_callable_requirements(functions);
     let compiled_bodies = std::mem::take(&mut requirements.compiled_body_symbols);
-    let mut runtime_callables = requirements.into_names();
-    runtime_callables.retain(|name| runtime_callable_symbols.contains(name));
+    let mut runtime_callables = requirements.into_entries();
+    runtime_callables.retain(|&entry| runtime_callable_symbols.contains(entry));
     AppCallableManifest {
         runtime_callables,
         compiled_bodies,

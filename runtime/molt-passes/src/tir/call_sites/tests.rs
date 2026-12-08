@@ -349,12 +349,9 @@ fn checked_boxed_callbacks_can_capture_operands() {
 fn fixed_gpu_primitive_is_a_site_without_a_python_callback() {
     let mut func = function();
     let result = func.fresh_value();
-    let mut gpu = op(OpCode::Call, &[], &[result]);
-    gpu.attrs.insert(
-        "s_value".into(),
-        AttrValue::Str("molt_gpu_thread_id".into()),
-    );
-    gpu.origin = Some(molt_ir::OpKind::GpuThreadId);
+    let gpu = op(OpCode::Call, &[], &[result])
+        .with_origin(molt_ir::OpKind::GpuThreadId)
+        .with_runtime(Some(molt_ir::runtime_fn_generated::RuntimeFn::GpuThreadId));
     let position = append(&mut func, gpu);
     let sites = FunctionCallSites::for_function(&func);
     assert_eq!(

@@ -286,6 +286,10 @@ pub fn runtime_call_symbol(op: &TirOp) -> Option<&str> {
     {
         return None;
     }
+    if let Some(expected) = op.origin.and_then(gpu_runtime_fn_for_simple_kind) {
+        return (op.opcode == OpCode::Call && op.runtime == Some(expected))
+            .then(|| expected.symbol());
+    }
     let AttrValue::Str(symbol) = op.attrs.get("s_value")? else {
         return None;
     };
@@ -300,10 +304,7 @@ pub fn runtime_call_symbol(op: &TirOp) -> Option<&str> {
                 | SimpleIrCallTargetRole::InternalRequired,
             ) => Some(symbol),
             Some(SimpleIrCallTargetRole::Opaque) => None,
-            None => (op.opcode == OpCode::Call
-                && gpu_runtime_fn_for_simple_kind(kind).map(RuntimeFn::symbol)
-                    == Some(symbol.as_str()))
-            .then_some(symbol.as_str()),
+            None => None,
         },
     }
 }
@@ -313,19 +314,21 @@ pub fn runtime_call_symbol(op: &TirOp) -> Option<&str> {
 /// admission alone cannot authorize extra slots. Opaque calls never gain
 /// intrinsic identity from their symbol spelling.
 pub fn gpu_runtime_result_type_for_op(op: &TirOp) -> Option<TirType> {
-    if op.opcode != OpCode::Call || op.results.len() > 1 {
+    if op.opcode != OpCode::Call
+        || op.callee.is_some()
+        || op.results.len() > 1
+        || !op.has_valid_shape()
+    {
         return None;
     }
     // Every genuine GPU lift preserves its source spelling. Requiring that
     // explicit provenance prevents an ordinary module call whose function name
     // happens to equal a runtime helper from minting a fixed scalar result.
     let kind = op.origin?;
-    let symbol = runtime_call_symbol(op)?;
+    let runtime = op.runtime?;
     GPU_RUNTIME_INTRINSICS
         .iter()
-        .find_map(|(source, runtime, ty)| {
-            (*source == kind && runtime.symbol() == symbol).then(|| ty.clone())
-        })
+        .find_map(|(source, entry, ty)| (*source == kind && *entry == runtime).then(|| ty.clone()))
 }
 
 #[cfg(test)]
@@ -339,6 +342,11 @@ mod tests {
         attrs.insert("s_value".into(), AttrValue::Str(symbol.into()));
         TirOp::new(OpCode::Call, vec![], vec![ValueId(0)])
             .with_origin(original)
+            .with_runtime(
+                original
+                    .and_then(gpu_runtime_fn_for_simple_kind)
+                    .and_then(|_| RuntimeFn::from_symbol(symbol)),
+            )
             .with_attrs(attrs)
     }
 

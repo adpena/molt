@@ -573,6 +573,12 @@ def render_runtime_fn_rs(data: dict) -> str:
             "            .ok()\n",
             "            .map(|index| Self::ALL[index])\n",
             "    }\n",
+            "\n    /// Admit a physical name supplied by the object linker.\n",
+            "    pub fn from_linker_symbol(symbol: &str) -> Option<Self> {\n",
+            "        let logical = symbol.strip_suffix(crate::runtime_callable_abi_generated::ATTACHED_EXECUTION_CONTEXT_ABI_SUFFIX).unwrap_or(symbol);\n",
+            "        let entry = Self::from_symbol(logical)?;\n",
+            "        (entry.linker_symbol() == symbol).then_some(entry)\n",
+            "    }\n",
             "}\n\n",
             "/// Serialized by symbol, the identity the runtime exports, so a cached\n",
             "/// TIR function stays valid while table order changes.\n",
@@ -847,12 +853,16 @@ def render_python_builtin_callables_rs(data: dict) -> str:
             "pub struct PythonBuiltinCallableSpec {\n",
             "    pub python_name: &'static str,\n",
             "    pub python_module: &'static str,\n",
-            "    pub runtime_name: &'static str,\n",
-            "    pub arity: usize,\n",
+            "    pub runtime: crate::runtime_fn_generated::RuntimeFn,\n",
+
             "}\n\n",
             "pub const PYTHON_BUILTIN_CALLABLES: &[PythonBuiltinCallableSpec] = &[\n",
         ]
     )
+    variants = {
+        spec["runtime_name"]: _wire_kind_variant(spec["runtime_name"].removeprefix("molt_"))
+        for spec in runtime_fn_specs(data)
+    }
     for entry in sorted(
         _python_builtin_global_callables(data), key=lambda entry: entry["python_name"]
     ):
@@ -861,8 +871,7 @@ def render_python_builtin_callables_rs(data: dict) -> str:
                 "    PythonBuiltinCallableSpec {\n",
                 f'        python_name: "{entry["python_name"]}",\n',
                 f"        python_module: {_rust_str_lit(entry['python_module'])},\n",
-                f'        runtime_name: "{entry["runtime_name"]}",\n',
-                f"        arity: {entry['arity']},\n",
+                f"        runtime: crate::runtime_fn_generated::RuntimeFn::{variants[entry['runtime_name']]},\n",
                 "    },\n",
             ]
         )

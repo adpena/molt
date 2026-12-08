@@ -681,15 +681,19 @@ mod tests {
 
     #[test]
     fn gpu_intrinsic_call_does_not_disqualify_leaf() {
-        for (kind, symbol) in [
-            (molt_ir::OpKind::GpuThreadId, "molt_gpu_thread_id"),
-            (molt_ir::OpKind::GpuBlockId, "molt_gpu_block_id"),
-            (molt_ir::OpKind::GpuBlockDim, "molt_gpu_block_dim"),
-            (molt_ir::OpKind::GpuGridDim, "molt_gpu_grid_dim"),
-            (molt_ir::OpKind::GpuBarrier, "molt_gpu_barrier"),
+        use molt_ir::runtime_fn_generated::RuntimeFn;
+
+        for (kind, runtime) in [
+            (molt_ir::OpKind::GpuThreadId, RuntimeFn::GpuThreadId),
+            (molt_ir::OpKind::GpuBlockId, RuntimeFn::GpuBlockId),
+            (molt_ir::OpKind::GpuBlockDim, RuntimeFn::GpuBlockDim),
+            (molt_ir::OpKind::GpuGridDim, RuntimeFn::GpuGridDim),
+            (molt_ir::OpKind::GpuBarrier, RuntimeFn::GpuBarrier),
         ] {
-            let mut f = func_calling("kernel", &[Some(symbol)]);
-            f.block_mut(f.entry_block).ops[0].origin = Some(kind);
+            let mut f = func_calling("kernel", &[None]);
+            let op = &mut f.block_mut(f.entry_block).ops[0];
+            op.origin = Some(kind);
+            op.runtime = Some(runtime);
             let cg = G::build(&module(vec![f]));
             assert!(
                 cg.leaf_functions().contains("kernel"),

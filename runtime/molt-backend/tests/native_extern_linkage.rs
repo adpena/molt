@@ -376,7 +376,9 @@ fn cross_format_objects_retain_generated_object_abi_anchor() {
         };
         let mut backend = SimpleBackend::new_with_target(Some(target));
         backend.app_callable_manifest = Some(molt_backend::passes::AppCallableManifest {
-            runtime_callables: std::collections::BTreeSet::from(["molt_sys_version".into()]),
+            runtime_callables: std::collections::BTreeSet::from([
+                molt_ir::runtime_fn_generated::RuntimeFn::SysVersion,
+            ]),
             compiled_bodies: Default::default(),
         });
         let output = backend.compile(ir);

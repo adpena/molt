@@ -316,14 +316,18 @@ fn code_identity(code: u64) -> u64 {
         "walker_compiled_handoff",
     ]
     .map(molt_ir::runtime_callable_abi_generated::compiled_execution_symbol);
-    let runtime = RuntimeFn::ALL
-        .iter()
-        .map(|function| function.linker_symbol().to_owned());
     compiled
-        .into_iter()
-        .chain(runtime)
+        .iter()
         .find(|symbol| lookup(symbol).is_some_and(|address| address as u64 == code))
-        .map(|symbol| program_slot_word(&symbol))
+        .map(String::as_str)
+        .or_else(|| {
+            RuntimeFn::ALL
+                .iter()
+                .copied()
+                .find(|&entry| lookup_runtime(entry).is_some_and(|address| address as u64 == code))
+                .map(RuntimeFn::linker_symbol)
+        })
+        .map(program_slot_word)
         .unwrap_or_else(|| panic!("code address {code:#x} is no stub"))
 }
 
@@ -516,10 +520,10 @@ pub(crate) fn lookup(name: &str) -> Option<*const u8> {
         let word: &'static u64 = Box::leak(Box::new(program_slot_word(name)));
         return Some(std::ptr::from_ref(word).cast());
     }
-    let function = RuntimeFn::ALL
-        .iter()
-        .copied()
-        .find(|function| function.linker_symbol() == name)?;
+    RuntimeFn::from_linker_symbol(name).and_then(lookup_runtime)
+}
+
+fn lookup_runtime(function: RuntimeFn) -> Option<*const u8> {
     Some(match function {
         RuntimeFn::ExceptionPending => exception_pending as *const u8,
         RuntimeFn::AsyncWorkPollAndExceptionPending => {

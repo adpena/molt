@@ -15,10 +15,7 @@ use molt_ir::runtime_fn_generated::RuntimeFn;
 /// Admit the runtime entry a test fixture names into the selected runtime
 /// set. Fixtures spell entries; the backend admits only typed identities.
 pub(super) fn admit_runtime_entry(backend: &mut LlvmBackend<'_>, symbol: &str) {
-    if let Some(&function) = RuntimeFn::ALL
-        .iter()
-        .find(|function| function.symbol() == symbol)
-    {
+    if let Some(function) = RuntimeFn::from_symbol(symbol) {
         backend.runtime_callable_symbols.insert(function);
     }
 }
@@ -36,10 +33,7 @@ fn with_typed_runtime_targets(func: &TirFunction) -> TirFunction {
             let names_target = crate::tir::call_targets::runtime_call_symbol(op).is_some()
                 || matches!(op.origin, Some(OpKind::BuiltinFunc | OpKind::CallAsync));
             if let (true, Some(AttrValue::Str(symbol))) = (names_target, op.attrs.get("s_value")) {
-                op.runtime = RuntimeFn::ALL
-                    .iter()
-                    .copied()
-                    .find(|function| function.symbol() == symbol);
+                op.runtime = RuntimeFn::from_symbol(symbol);
             }
         }
     }
@@ -64,10 +58,7 @@ fn try_lower_tir_to_llvm<'ctx>(
 
 /// Withdraw the runtime entry a test fixture names from the selected set.
 pub(super) fn retire_runtime_entry(backend: &mut LlvmBackend<'_>, symbol: &str) {
-    if let Some(&function) = RuntimeFn::ALL
-        .iter()
-        .find(|function| function.symbol() == symbol)
-    {
+    if let Some(function) = RuntimeFn::from_symbol(symbol) {
         backend.runtime_callable_symbols.remove(function);
     }
 }

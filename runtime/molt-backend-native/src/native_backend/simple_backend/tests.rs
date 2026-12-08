@@ -161,7 +161,7 @@ fn enter_full_runtime_fixture() -> molt_ir::backend_environment::ScopeGuard {
         let environment = Arc::new(BackendEnvironment::from_request(request.as_object().unwrap()).unwrap());
         let _scope = backend_environment::enter(Arc::clone(&environment));
         let admitted = molt_ir::runtime_callable_symbols::RuntimeCallableSymbols::capture();
-        assert_eq!(admitted.symbols().unwrap().len(), RuntimeFn::ALL.len());
+        assert_eq!(admitted.admitted().unwrap().len(), RuntimeFn::ALL.len());
         std::fs::remove_file(path).unwrap();
         std::fs::remove_dir(directory).unwrap();
         environment
