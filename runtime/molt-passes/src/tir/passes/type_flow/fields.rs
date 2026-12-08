@@ -157,7 +157,7 @@ impl Joins {
                     // instance it may reach (module docs).
                     continue;
                 }
-                let Some(name) = op.name() else {
+                let Some(name) = op.name(func.names()) else {
                     continue;
                 };
                 let receiver = op.operands.first().and_then(class_of);

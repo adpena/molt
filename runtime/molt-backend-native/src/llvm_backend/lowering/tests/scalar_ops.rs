@@ -524,6 +524,7 @@ fn synthesized_name_consumers_run_only_with_a_filled_name_cell() {
         let handler_id = func.fresh_block();
         func.has_exception_handling = true;
         func.label_id_map.insert(handler_id.0, 17);
+        let name = func.intern_name("same_name");
         let entry = func.block_mut(func.entry_block);
         entry
             .ops
@@ -534,7 +535,7 @@ fn synthesized_name_consumers_run_only_with_a_filled_name_cell() {
                 [first, second].into_iter().take(operands).collect(),
                 if has_result { vec![result_id] } else { vec![] },
             )
-            .with_name("same_name"),
+            .with_name(name),
         );
         // The enclosing operation, not a private return, owns exception routing.
         let mut check = TirOp::new(OpCode::CheckException, vec![], vec![])

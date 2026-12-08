@@ -9,7 +9,11 @@ fn make_op(opcode: OpCode, operands: Vec<ValueId>, results: Vec<ValueId>) -> Tir
     TirOp::new(opcode, operands, results)
 }
 
-fn make_call_builtin(name: &str, operand: ValueId, result: ValueId) -> TirOp {
+fn make_call_builtin(
+    name: molt_ir::tir::names::TirNameId,
+    operand: ValueId,
+    result: ValueId,
+) -> TirOp {
     TirOp::new(OpCode::CallBuiltin, vec![operand], vec![result]).with_name(name)
 }
 
@@ -82,10 +86,11 @@ fn build_iter_sum_function() -> TirFunction {
     });
 
     // bb3 (exit): CallBuiltin("sum", elem) → Return
+    let sum = func.intern_name("sum");
     func.insert_block(TirBlock {
         id: bb3,
         args: vec![],
-        ops: vec![make_call_builtin("sum", elem_val, result_val)],
+        ops: vec![make_call_builtin(sum, elem_val, result_val)],
         terminator: Terminator::Return {
             values: vec![result_val],
         },
@@ -105,10 +110,11 @@ fn tuple_scalarization_preserves_calls_on_individual_iterator_elements() {
         "len", "sum", "any", "all", "min", "max", "sorted", "reversed", "list", "set", "tuple",
     ] {
         let mut func = build_iter_sum_function();
+        let name_id = func.intern_name(name);
         for block in func.blocks_mut() {
             for op in &mut block.ops {
                 if op.opcode == OpCode::CallBuiltin {
-                    op.set_name(Some(name.into()));
+                    op.set_name(Some(name_id));
                 }
             }
         }
@@ -789,6 +795,7 @@ fn split_properties_refuse_escape_payload_release_and_custody_changes() {
     ] {
         let (mut function, field) = split_property_fixture();
         let observed = function.fresh_value();
+        let name_id = (case == "runtime_override").then(|| function.intern_name("custom_len"));
         let entry = function.block_mut(function.entry_block);
         match case {
             "return" => {
@@ -817,7 +824,7 @@ fn split_properties_refuse_escape_payload_release_and_custody_changes() {
             }
             "runtime_override" => {
                 entry.ops[3].set_routing(molt_ir::tir::op_routing::OpRouting {
-                    runtime_symbol: Some("custom_len".into()),
+                    runtime_symbol: name_id,
                     ..Default::default()
                 });
             }
@@ -837,13 +844,13 @@ fn split_properties_refuse_escape_payload_release_and_custody_changes() {
                 values: vec![observed],
             };
         }
-        let before = serde_json::to_vec(&function).unwrap();
+        let before = function.clone();
         assert_eq!(
             super::run_split_field_reads(&mut function).total_changes(),
             0,
             "{case}"
         );
-        assert_eq!(serde_json::to_vec(&function).unwrap(), before, "{case}");
+        assert_eq!(function, before, "{case}");
     }
 }
 
@@ -855,13 +862,13 @@ fn terminal_split_policy_is_shared_only_by_its_actual_native_and_llvm_consumers(
         (crate::tir::TargetInfo::llvm_release_fast(), true),
     ] {
         let mut candidate = function.clone();
-        let before = serde_json::to_vec(&candidate).unwrap();
+        let before = candidate.clone();
         assert_eq!(
             crate::tir::drop_phase::prepare_final_backend_lowering(&mut candidate, &target),
             changes
         );
         if !changes {
-            assert_eq!(serde_json::to_vec(&candidate).unwrap(), before);
+            assert_eq!(candidate, before);
         }
     }
 }

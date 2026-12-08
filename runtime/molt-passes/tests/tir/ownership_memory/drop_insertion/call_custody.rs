@@ -309,7 +309,7 @@ fn loaded_method_pair_moves_into_its_call_or_ends_at_a_raise() {
             vec![receiver],
             vec![callable, self_or_null],
         );
-        load.set_name(Some("m".into()));
+        load.set_name(Some(func.intern_name("m")));
         body(
             &mut func,
             vec![

@@ -238,7 +238,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
                 if op.operands.len() != 1 {
                     return false;
                 }
-                let slot = class_definition_slot(b, op);
+                let slot = class_definition_slot(b, op, self.func.names());
                 let slot = b.word_value(slot);
                 let callee = b.runtime_callee(RuntimeFn::ClassSetDefinition);
                 self.runtime_call(
@@ -257,7 +257,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
                 if op.operands.len() != 2 {
                     return false;
                 }
-                let slot = class_definition_slot(b, op);
+                let slot = class_definition_slot(b, op, self.func.names());
                 let slot = b.word_value(slot);
                 let callee = b.runtime_callee(RuntimeFn::GuardLayout);
                 self.runtime_call(

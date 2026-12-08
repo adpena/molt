@@ -51,12 +51,17 @@ fn field_store(object: ValueId, value: ValueId, offset: i64) -> TirOp {
     op
 }
 
-fn quiet_allocation(class: ValueId, result: ValueId) -> TirOp {
+fn quiet_allocation(
+    names: &mut molt_ir::tir::names::TirNameInterner,
+    class: ValueId,
+    result: ValueId,
+) -> TirOp {
     let mut op = op(OpCode::ObjectAllocPlanned, vec![class], vec![result]);
     op.attrs.insert("value".into(), AttrValue::Int(24));
     op.set_routing(molt_ir::tir::op_routing::OpRouting {
-        class_definition: Some(molt_ir::tir::op_routing::ClassDefinition::from(
+        class_definition: Some(molt_ir::tir::op_routing::ClassDefinition::intern(
             "class:m:Point",
+            names,
         )),
         ..Default::default()
     });
@@ -126,7 +131,7 @@ fn point_loop(extra: Vec<TirOp>) -> TirFunction {
     let mut body = vec![
         // A planned allocation is fixed-size: it raises nothing, so no
         // check follows it.
-        quiet_allocation(ValueId(5), ValueId(10)),
+        quiet_allocation(func.names_mut(), ValueId(5), ValueId(10)),
         const_int(7, ValueId(11)),
         field_store(ValueId(10), ValueId(11), 0),
         home_store(ValueId(10), 1),
@@ -302,12 +307,13 @@ fn diamond(writes: [Vec<TirOp>; 3]) -> TirFunction {
     condition
         .attrs
         .insert("value".into(), AttrValue::Bool(true));
+    let allocation = quiet_allocation(func.names_mut(), ValueId(5), ValueId(10));
     let entry = func.block_mut(BlockId(0));
     entry.ops = vec![
         copy(OpKind::TraceEnterSlot, vec![], vec![]),
         condition,
         op(OpCode::ConstNone, vec![], vec![ValueId(5)]),
-        quiet_allocation(ValueId(5), ValueId(10)),
+        allocation,
         const_int(7, ValueId(11)),
         field_store(ValueId(10), ValueId(11), 0),
     ];

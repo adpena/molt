@@ -32,11 +32,12 @@ pub(super) fn const_str(result: ValueId) -> TirOp {
     TirOp::new(OpCode::ConstStr, vec![], vec![result]).with_attrs(attrs)
 }
 
-pub(super) fn finalizer_object(result: ValueId) -> TirOp {
+pub(super) fn finalizer_object(func: &mut TirFunction, result: ValueId) -> TirOp {
     let mut op = TirOp::new(OpCode::ObjectNewBound, vec![], vec![result]).with_routing(
         molt_ir::tir::op_routing::OpRouting {
-            class_definition: Some(molt_ir::tir::op_routing::ClassDefinition::from(
+            class_definition: Some(molt_ir::tir::op_routing::ClassDefinition::intern(
                 "class:test:Fixture",
+                func.names_mut(),
             )),
             ..Default::default()
         },

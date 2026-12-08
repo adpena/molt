@@ -440,15 +440,19 @@ fn field_initialization_does_not_hide_allocation_or_old_value_callbacks() {
     for boundary in ["object_new_bound", "alloc_class", "guarded_field_set"] {
         let mut f = typed_field_initialization_loop();
         let class = crate::fixture_support::append_parameter(&mut f, TirType::DynBox);
+        let definition = match boundary {
+            "object_new_bound" => Some("class:test:Fixture"),
+            "guarded_field_set" => Some("class:m:Owner"),
+            _ => None,
+        }
+        .map(|symbol| molt_ir::tir::op_routing::ClassDefinition::intern(symbol, f.names_mut()));
         let body = f.block_mut(BlockId(2));
         match boundary {
             "object_new_bound" => {
                 body.ops[0].opcode = OpCode::ObjectNewBound;
                 body.ops[0].operands = vec![class];
                 body.ops[0].set_routing(molt_ir::tir::op_routing::OpRouting {
-                    class_definition: Some(molt_ir::tir::op_routing::ClassDefinition::from(
-                        "class:test:Fixture",
-                    )),
+                    class_definition: definition,
                     ..Default::default()
                 });
             }
@@ -461,9 +465,7 @@ fn field_initialization_does_not_hide_allocation_or_old_value_callbacks() {
                 let store = &mut body.ops[2];
                 store.origin = Some(molt_ir::OpKind::GuardedFieldSet);
                 store.set_routing(molt_ir::tir::op_routing::OpRouting {
-                    class_definition: Some(molt_ir::tir::op_routing::ClassDefinition::from(
-                        "class:m:Owner",
-                    )),
+                    class_definition: definition,
                     ..Default::default()
                 });
             }

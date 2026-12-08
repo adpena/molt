@@ -1177,12 +1177,17 @@ fn nested_frame_home_joins_require_one_scalar_type_on_every_edge() {
 }
 
 /// A planned allocation of a quiet class (design 79, fact 1).
-fn quiet_allocation(class: ValueId, result: ValueId) -> TirOp {
+fn quiet_allocation(
+    names: &mut molt_ir::tir::names::TirNameInterner,
+    class: ValueId,
+    result: ValueId,
+) -> TirOp {
     let mut op = op(OpCode::ObjectAllocPlanned, vec![class], vec![result]);
     op.attrs.insert("value".into(), AttrValue::Int(24));
     op.set_routing(molt_ir::tir::op_routing::OpRouting {
-        class_definition: Some(molt_ir::tir::op_routing::ClassDefinition::from(
+        class_definition: Some(molt_ir::tir::op_routing::ClassDefinition::intern(
             "class:m:Point",
+            names,
         )),
         ..Default::default()
     });
@@ -1196,16 +1201,18 @@ fn quiet_allocation(class: ValueId, result: ValueId) -> TirOp {
 /// poll's cold path and the loop's exit.
 #[test]
 fn a_quiet_owned_binding_is_written_on_poll_and_exit_paths_only() {
+    let mut names = molt_ir::tir::names::TirNameInterner::default();
     let object = ValueId(10);
     let mut func = loop_function(
         ValueId(1),
         vec![
-            quiet_allocation(ValueId(5), object),
+            quiet_allocation(&mut names, ValueId(5), object),
             store(object, None, 1),
             poll(),
         ],
         ValueId(2),
-    );
+    )
+    .with_name_table(names);
     func.block_mut(BlockId(0))
         .ops
         .insert(2, op(OpCode::ConstNone, vec![], vec![ValueId(5)]));
@@ -1258,8 +1265,9 @@ fn a_quiet_owned_binding_is_written_on_poll_and_exit_paths_only() {
 /// home.
 #[test]
 fn a_loop_with_an_unquiet_owned_value_keeps_its_owned_stores() {
+    let mut names = molt_ir::tir::names::TirNameInterner::default();
     let object = ValueId(10);
-    let mut allocation = quiet_allocation(ValueId(5), object);
+    let mut allocation = quiet_allocation(&mut names, ValueId(5), object);
     allocation
         .attrs
         .remove(ProofKind::ReleaseUnobservable.attr());
@@ -1267,7 +1275,8 @@ fn a_loop_with_an_unquiet_owned_value_keeps_its_owned_stores() {
         ValueId(1),
         vec![allocation, check(), store(object, None, 1), poll()],
         ValueId(2),
-    );
+    )
+    .with_name_table(names);
     func.block_mut(BlockId(0))
         .ops
         .insert(2, op(OpCode::ConstNone, vec![], vec![ValueId(5)]));

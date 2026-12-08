@@ -330,6 +330,7 @@ fn builtin_names_do_not_prove_argument_admission_or_effects() {
             );
             let operands: Vec<_> = (0..arity).map(|_| caller.fresh_value()).collect();
             let result = caller.fresh_value();
+            let name_id = caller.intern_name(name);
             let block = caller.block_mut(caller.entry_block);
             for &operand in &operands {
                 block
@@ -338,7 +339,7 @@ fn builtin_names_do_not_prove_argument_admission_or_effects() {
             }
             block
                 .ops
-                .push(TirOp::new(OpCode::CallBuiltin, operands, vec![result]).with_name(name));
+                .push(TirOp::new(OpCode::CallBuiltin, operands, vec![result]).with_name(name_id));
             block.terminator = Terminator::Return {
                 values: vec![result],
             };

@@ -588,10 +588,11 @@ fn chained_assignment_transfers_an_independent_expression() {
 fn walrus_expression_keeps_its_statement_reference_through_absorption() {
     let mut func = function("walrus_absorption", &[]);
     let (value, view, list) = (owned(&mut func), owned(&mut func), owned(&mut func));
+    let finalizer_value = finalizer_object(&mut func, value);
     body(
         &mut func,
         vec![
-            finalizer_object(value),
+            finalizer_value,
             store(0, value, view),
             original_copy_with_operands(molt_ir::OpKind::ListNew, vec![value], vec![list]),
             read(vec![list]),

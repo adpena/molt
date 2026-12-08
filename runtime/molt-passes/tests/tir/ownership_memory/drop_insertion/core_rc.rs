@@ -606,9 +606,10 @@ fn iter_next_unboxed_value_not_return_boundary_dropped_on_exhaustion_edge() {
     let exit = func.fresh_block();
     let entry = func.entry_block;
     {
+        let finalizer_initial_local = finalizer_object(&mut func, initial_local);
         let b = func.block_mut(entry);
         b.ops.push(const_str(iter));
-        b.ops.push(finalizer_object(initial_local));
+        b.ops.push(finalizer_initial_local);
         b.terminator = Terminator::Branch {
             target: header,
             args: vec![initial_local],
@@ -3092,7 +3093,7 @@ fn builtin_reference_result_releases_or_transfers_its_independent_owner() {
             if let Some(name) = name {
                 lookup.operands.push(name_value);
                 lookup.set_routing(molt_ir::tir::op_routing::OpRouting {
-                    builtin_name: Some(name.into()),
+                    builtin_name: Some(function.intern_name(name)),
                     ..Default::default()
                 });
             }

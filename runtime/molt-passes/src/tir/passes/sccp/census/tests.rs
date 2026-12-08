@@ -55,7 +55,7 @@ fn annotation_counterfactual_never_seeds_the_product_solve_or_changes_ir() {
         ),
     ] {
         let func = none_branch(annotation);
-        let before = serde_json::to_value(&func).unwrap();
+        let before = func.clone();
         let mut solver = Solver::new(&func);
         solver.solve();
         let report = capture(&solver);
@@ -64,7 +64,7 @@ fn annotation_counterfactual_never_seeds_the_product_solve_or_changes_ir() {
         assert_eq!(report.parameter_branches[0].annotation, expected);
         assert_eq!(*solver.state(ValueId(0)), Lattice::Overdefined);
         assert!(decided_edge(&func.block(func.entry_block).terminator, &solver.lattice).is_none());
-        assert_eq!(serde_json::to_value(&func).unwrap(), before);
+        assert_eq!(func, before);
     }
 }
 

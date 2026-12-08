@@ -28,13 +28,14 @@ fn assert_opaque_use_preserves_allocation(
     let operands: Vec<_> = (0..arity).map(|_| func.fresh_value()).collect();
     let results = (0..result_count).map(|_| func.fresh_value()).collect();
     let none = func.fresh_value();
+    let name = name.map(|name| func.intern_name(name));
     let entry = func.block_mut(func.entry_block);
     for &value in &operands {
         entry.ops.push(make_op(OpCode::Alloc, vec![], vec![value]));
         entry.ops.push(make_op(OpCode::IncRef, vec![value], vec![]));
     }
     let mut op = make_op_with_attrs(opcode, operands.clone(), results, attrs);
-    op.set_name(name.map(Into::into));
+    op.set_name(name);
     entry.ops.push(op);
     for &value in &operands {
         entry.ops.push(make_op(OpCode::DecRef, vec![value], vec![]));

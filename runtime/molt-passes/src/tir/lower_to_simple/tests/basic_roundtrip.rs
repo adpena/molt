@@ -930,7 +930,7 @@ fn copy_source_substitution_never_revives_transport_metadata() {
                 .with_attrs(attrs);
             for source in [ValueId(1), ValueId(3)] {
                 op.operands[0] = source;
-                let lowered = super::super::op_lowering::lower_op_many(&op);
+                let lowered = super::super::op_lowering::lower_op_many(&op, &Default::default());
                 assert_eq!(lowered.len(), 1, "{op:?}");
                 assert_eq!(lowered[0].kind, molt_ir::OpKind::CopyVar);
                 assert_eq!(lowered[0].var, Some(value_var(source)), "{op:?}");
@@ -952,7 +952,7 @@ fn named_store_substitution_changes_source_but_not_destination() {
             )]));
         for source in [ValueId(1), ValueId(3)] {
             op.operands[0] = source;
-            let lowered = super::super::op_lowering::lower_op_many(&op);
+            let lowered = super::super::op_lowering::lower_op_many(&op, &Default::default());
             assert_eq!(lowered.len(), 1 + op.results.len());
             assert_eq!(lowered[0].kind, molt_ir::OpKind::StoreVar);
             assert_eq!(lowered[0].args, Some(vec![value_var(source)]));
@@ -975,17 +975,17 @@ fn named_store_cannot_invent_a_destination_from_its_result() {
         &TirOp::new(OpCode::Copy, vec![ValueId(1)], vec![ValueId(2)])
             .with_origin(molt_ir::OpKind::StoreVar)
             .with_attrs(AttrDict::from_iter([])),
+        &Default::default(),
     );
 }
 
 #[test]
 #[should_panic(expected = "named-local mutation requires an explicit _var destination")]
 fn named_delete_cannot_invent_a_destination_from_its_result() {
-    super::super::op_lowering::lower_op_many(&TirOp::new(
-        OpCode::DeleteVar,
-        vec![],
-        vec![ValueId(2)],
-    ));
+    super::super::op_lowering::lower_op_many(
+        &TirOp::new(OpCode::DeleteVar, vec![], vec![ValueId(2)]),
+        &Default::default(),
+    );
 }
 
 #[test]

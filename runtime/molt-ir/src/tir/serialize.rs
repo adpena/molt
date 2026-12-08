@@ -6,9 +6,9 @@ use serde::{Deserialize, Serialize};
 
 use super::blocks::{BlockId, LoopBreakKind, LoopRole, Terminator, TirBlock};
 use super::function::TirFunction;
-use super::names::{TirNameId, TirNameInterner};
+use super::names::TirNameInterner;
 use super::op_flags::TirOpFlags;
-use super::op_routing::OpRouting;
+use super::op_routing::{ClassDefinition, OpRouting};
 use super::ops::{
     AttrDict, AttrValue, Dialect, ExceptionFrameMetadata, OpCode, OpDefinitionFacts, OpPayload,
     TirOp,
@@ -16,6 +16,7 @@ use super::ops::{
 use super::types::TirType;
 use super::values::{TirValue, ValueId};
 use crate::{ExecutionContextPolicy, FunctionReturnAbi};
+use std::sync::Arc;
 
 /// v12: operations carry a typed flag word.
 /// v11: routing fields use typed metadata.
@@ -80,11 +81,11 @@ struct TirOpArtifact {
     #[serde(default, skip_serializing_if = "TirOpFlags::is_empty")]
     flags: TirOpFlags,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    routing: Option<Box<OpRouting>>,
+    routing: Option<Box<OpRouting<String, String>>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     exception_frame: Option<Box<ExceptionFrameMetadata>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    name: Option<TirNameId>,
+    name: Option<String>,
     operands: Vec<ValueId>,
     results: Vec<ValueId>,
     #[serde(default, skip_serializing_if = "OpPayload::is_none")]
@@ -145,11 +146,11 @@ struct TirOpArtifactRef<'a> {
     #[serde(skip_serializing_if = "TirOpFlags::is_empty")]
     flags: TirOpFlags,
     #[serde(skip_serializing_if = "Option::is_none")]
-    routing: Option<&'a OpRouting>,
+    routing: Option<OpRouting<&'a str, &'a str>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     exception_frame: Option<&'a ExceptionFrameMetadata>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    name: Option<&'a TirNameId>,
+    name: Option<&'a str>,
     operands: &'a [ValueId],
     results: &'a [ValueId],
     #[serde(skip_serializing_if = "OpPayload::is_none")]
@@ -217,6 +218,7 @@ impl<'t> CalleeRelocations<'t> {
 
 fn artifact_op_ref<'a>(
     op: &'a TirOp,
+    names: &'a TirNameInterner,
     relocations: &mut CalleeRelocations<'_>,
 ) -> TirOpArtifactRef<'a> {
     TirOpArtifactRef {
@@ -227,9 +229,12 @@ fn artifact_op_ref<'a>(
         callee: op.callee.map(|id| relocations.slot(id)),
         definition_facts: op.definition_facts.as_deref(),
         flags: op.flags,
-        routing: op.routing.as_deref(),
+        routing: op
+            .routing
+            .as_deref()
+            .map(|routing| routing.by_content(names)),
         exception_frame: op.exception_frame.as_deref(),
-        name: op.name_id(),
+        name: op.name(names),
         operands: &op.operands,
         results: &op.results,
         payload: op.payload,
@@ -240,6 +245,7 @@ fn artifact_op_ref<'a>(
 
 fn artifact_block_ref<'a>(
     block: &'a TirBlock,
+    names: &'a TirNameInterner,
     relocations: &mut CalleeRelocations<'_>,
 ) -> TirBlockArtifactRef<'a> {
     TirBlockArtifactRef {
@@ -248,7 +254,7 @@ fn artifact_block_ref<'a>(
         ops: block
             .ops
             .iter()
-            .map(|op| artifact_op_ref(op, relocations))
+            .map(|op| artifact_op_ref(op, names, relocations))
             .collect(),
         terminator: &block.terminator,
     }
@@ -269,7 +275,7 @@ impl<'a> TirFunctionArtifactRef<'a> {
             .map(|id| {
                 (
                     id,
-                    artifact_block_ref(&function.blocks[&id], &mut relocations),
+                    artifact_block_ref(&function.blocks[&id], function.names(), &mut relocations),
                 )
             })
             .collect::<Vec<_>>();
@@ -314,9 +320,15 @@ impl TirOpArtifact {
             },
             definition_facts: op.definition_facts,
             flags: op.flags,
-            routing: op.routing.map(|mut routing| {
-                routing.reintern(names);
-                routing
+            routing: op.routing.map(|routing| {
+                let class = routing
+                    .class_definition
+                    .as_deref()
+                    .map(|symbol| ClassDefinition::intern(symbol, names));
+                Box::new(routing.map_names(
+                    |name| names.intern(name),
+                    |_| class.expect("class definition was interned"),
+                ))
             }),
             exception_frame: op.exception_frame,
             name: op.name.as_ref().map(|name| names.intern(name.as_str())),
@@ -367,6 +379,7 @@ impl TirFunctionArtifact {
                 .into_iter()
                 .map(|(id, block)| Some((id, block.into_block(callees, &mut names)?)))
                 .collect::<Option<_>>()?,
+            names: Arc::new(names),
             entry_block: function.entry_block,
             next_value: function.next_value,
             next_block: function.next_block,
@@ -619,15 +632,6 @@ mod tests {
             let mut poisoned_cache = TIR_FUNCTION_CACHE_MAGIC.to_vec();
             poisoned_cache.extend(rmp_serde::to_vec_named(&artifact).unwrap());
             assert!(deserialize(&poisoned_cache).is_none());
-
-            let mut operation =
-                serde_json::to_value(&function.blocks[&function.entry_block].ops[0]).unwrap();
-            operation["origin"] = invalid;
-            assert!(serde_json::from_value::<TirOp>(operation.clone()).is_err());
-            assert!(
-                rmp_serde::from_slice::<TirOp>(&rmp_serde::to_vec_named(&operation).unwrap())
-                    .is_err()
-            );
         }
         let mut old_version = b"MOLT:TIRFUNC:v4\0".to_vec();
         old_version.extend_from_slice(&encoded[TIR_FUNCTION_CACHE_MAGIC.len()..]);
@@ -668,15 +672,15 @@ mod tests {
         ] {
             let op = &mut function.blocks.get_mut(&function.entry_block).unwrap().ops[0];
             op.attrs.insert(key.into(), AttrValue::Str("len".into()));
-            let legacy = serde_json::to_vec(op).unwrap();
-            assert!(
-                serde_json::from_slice::<TirOp>(&legacy)
-                    .unwrap_err()
-                    .to_string()
-                    .contains(diagnostic)
-            );
+            let encoded = serialize(&function).unwrap();
+            let error = rmp_serde::from_slice::<TirFunctionArtifact>(
+                &encoded[TIR_FUNCTION_CACHE_MAGIC.len()..],
+            )
+            .err()
+            .expect("retired attribute is rejected by the cache decoder");
+            assert!(error.to_string().contains(diagnostic));
             assert!(super::super::verify::verify_function(&function).is_err());
-            assert!(deserialize(&serialize(&function).unwrap()).is_none());
+            assert!(deserialize(&encoded).is_none());
             function.blocks.get_mut(&function.entry_block).unwrap().ops[0]
                 .attrs
                 .remove(key);
@@ -771,12 +775,19 @@ mod tests {
         for (key, value) in ordered(attrs, reverse) {
             op_attrs.insert(key, value);
         }
+        for spelling in ordered(vec!["unused", "call"], reverse) {
+            function.intern_name(spelling);
+        }
+        let name = function.names().find("call").unwrap();
         let mut entry = function.blocks.remove(&function.entry_block).unwrap();
         entry.ops.push(
             TirOp::new(OpCode::ConstFloat, vec![], vec![ValueId(2)])
                 .with_attrs(op_attrs)
                 .with_span((4, 8)),
         );
+        entry
+            .ops
+            .push(TirOp::new(OpCode::CallBuiltin, vec![], vec![]).with_name(name));
         entry.terminator = Terminator::Return { values: vec![] };
         function.next_value = 3;
         let second = TirBlock {
@@ -843,10 +854,15 @@ mod tests {
     fn tir_artifacts_are_canonical_across_hash_seeds_and_insertion_orders() {
         let first = function_with_map_order(false);
         let second = function_with_map_order(true);
+        assert_ne!(first.names().find("call"), second.names().find("call"));
         let first_bytes = serialize(&first).unwrap();
         let second_bytes = serialize(&second).unwrap();
         assert_eq!(first_bytes, second_bytes);
         let restored = deserialize(&first_bytes).unwrap();
+        assert_eq!(
+            restored.block(BlockId(0)).ops[1].name(restored.names()),
+            Some("call")
+        );
         let AttrValue::Float(nan) = &restored.blocks[&BlockId(0)].ops[0].attrs["f_value"] else {
             panic!("missing float attr")
         };

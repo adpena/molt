@@ -26,6 +26,9 @@ fn guarded_fields_preserve_tagged_receivers_at_runtime_admission() {
             molt_ir::FunctionReturnAbi::Value,
         );
         let result = func.fresh_value();
+        let name = func.intern_name("x");
+        let class =
+            molt_ir::tir::op_routing::ClassDefinition::intern("class:m:C", func.names_mut());
         let entry = func.block_mut(func.entry_block);
         entry.ops.push(
             TirOp::new(
@@ -38,12 +41,10 @@ fn guarded_fields_preserve_tagged_receivers_at_runtime_admission() {
                 if read { vec![result] } else { vec![] },
             )
             .with_origin(kind)
-            .with_name("x")
+            .with_name(name)
             .with_attrs(AttrDict::from_iter([("value".into(), AttrValue::Int(0))]))
             .with_routing(molt_ir::tir::op_routing::OpRouting {
-                class_definition: Some(molt_ir::tir::op_routing::ClassDefinition::from(
-                    "class:m:C",
-                )),
+                class_definition: Some(class),
                 ..Default::default()
             }),
         );
@@ -194,7 +195,7 @@ fn lower_generic_get_attr_trusts_runtime_owned_result() {
     let result = func.fresh_value();
     let mut load = TirOp::new(OpCode::LoadAttr, vec![ValueId(0)], vec![result])
         .with_origin(OpKind::GetAttrGenericObj)
-        .with_name("items");
+        .with_name(func.intern_name("items"));
     load.set_source_op_index(17);
     let entry = func.block_mut(func.entry_block);
     entry.ops.push(load);
@@ -256,7 +257,7 @@ fn lower_generic_attribute_sites_follow_executable_order() {
             vec![result],
         )
         .with_origin(kind)
-        .with_name("field");
+        .with_name(func.intern_name("field"));
         access.set_source_op_index(17);
         let mut inlined_access = access.clone();
         let inlined_result = func.fresh_value();

@@ -191,6 +191,7 @@ pub(super) fn clone_and_rewrite_poll(
 ) -> Option<ClonedPoll> {
     // Fresh exception-label remap (mirrors the inliner): the poll body's
     // per-function SimpleIR labels must not collide with the caller's.
+    let name_remap = caller.import_names(poll);
     let label_remap = build_label_remap(poll, caller);
 
     // Value remap: poll ValueId -> caller ValueId. A frame read the plan does
@@ -503,6 +504,9 @@ pub(super) fn clone_and_rewrite_poll(
                 op.results.iter().map(|v| remap(*v, &value_map)).collect(),
                 attrs,
             );
+            if let Some(remap) = &name_remap {
+                cloned.remap_names(remap);
+            }
             // The generator's frame stays observable where an observer runs:
             // an Origin edge, an explicit raise, an operation that may run
             // Python code (spliced_frames.md 4.2-4.4).

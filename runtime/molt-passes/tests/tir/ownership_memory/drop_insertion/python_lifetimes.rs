@@ -57,8 +57,9 @@ fn getattr_default_result_and_default_temporary_are_independent_owned_roots() {
     }
     let entry = func.entry_block;
     {
+        let finalizer_default = finalizer_object(&mut func, default);
         let block = func.block_mut(entry);
-        block.ops.push(finalizer_object(default));
+        block.ops.push(finalizer_default);
         block.ops.push(original_copy_with_operands(
             molt_ir::OpKind::GetAttrNameDefault,
             vec![receiver, name, default],
@@ -133,8 +134,9 @@ fn finalizer_sensitive_container_releases_at_return_boundary() {
     }
     let entry = func.entry_block;
     {
+        let finalizer_item = finalizer_object(&mut func, item);
         let b = func.block_mut(entry);
-        b.ops.push(finalizer_object(item));
+        b.ops.push(finalizer_item);
         b.ops.push(op(OpCode::BuildList, vec![item], vec![list]));
         b.ops.push(python_local_store(vec![list], vec![]));
         b.ops.push(marker());
@@ -183,8 +185,9 @@ fn finalizer_value_in_compiler_slot_releases_at_last_use() {
     func.value_types.insert(carried, TirType::DynBox);
     let entry = func.entry_block;
     {
+        let finalizer_callable = finalizer_object(&mut func, callable);
         let b = func.block_mut(entry);
-        b.ops.push(finalizer_object(callable));
+        b.ops.push(finalizer_callable);
         b.ops.push(original_copy_with_operands(
             molt_ir::OpKind::StoreVar,
             vec![callable],
@@ -239,8 +242,9 @@ fn result_carrying_store_var_keeps_container_owner_to_return_boundary() {
     }
     let entry = func.entry_block;
     {
+        let finalizer_item = finalizer_object(&mut func, item);
         let b = func.block_mut(entry);
-        b.ops.push(finalizer_object(item));
+        b.ops.push(finalizer_item);
         b.ops.push(original_copy_with_operands(
             molt_ir::OpKind::ListNew,
             vec![item],
@@ -716,11 +720,12 @@ fn store_var_boundary_mixed_return_paths_split_non_transfer_release() {
     func.value_types.insert(cond, TirType::Bool);
     let entry = func.entry_block;
     {
+        let finalizer_fallback = finalizer_object(&mut func, fallback);
         let b = func.block_mut(entry);
         b.ops.push(finalizer_call(class_obj));
         b.ops
             .push(python_local_store(vec![class_obj], vec![stored]));
-        b.ops.push(finalizer_object(fallback));
+        b.ops.push(finalizer_fallback);
         b.ops.push(op(OpCode::Copy, vec![cond_input], vec![cond]));
         b.terminator = Terminator::CondBranch {
             cond,
@@ -1278,6 +1283,7 @@ fn result_carrying_store_var_later_container_absorb_keeps_owner_to_return_bounda
     }
     let entry = func.entry_block;
     {
+        let finalizer_item = finalizer_object(&mut func, item);
         let b = func.block_mut(entry);
         b.ops.push(original_copy_with_operands(
             molt_ir::OpKind::ListNew,
@@ -1285,7 +1291,7 @@ fn result_carrying_store_var_later_container_absorb_keeps_owner_to_return_bounda
             vec![list],
         ));
         b.ops.push(python_local_store(vec![list], vec![stored]));
-        b.ops.push(finalizer_object(item));
+        b.ops.push(finalizer_item);
         b.ops.push(original_copy_with_operands(
             molt_ir::OpKind::ListAppend,
             vec![stored, item],
@@ -1364,8 +1370,9 @@ fn copy_list_new_finalizer_sensitive_container_releases_at_return_boundary() {
     }
     let entry = func.entry_block;
     {
+        let finalizer_item = finalizer_object(&mut func, item);
         let b = func.block_mut(entry);
-        b.ops.push(finalizer_object(item));
+        b.ops.push(finalizer_item);
         b.ops.push(original_copy_with_operands(
             molt_ir::OpKind::ListNew,
             vec![item],
@@ -1420,9 +1427,10 @@ fn copy_class_def_descriptor_temp_releases_at_class_construction_boundary() {
     }
     let entry = func.entry_block;
     {
+        let finalizer_descriptor = finalizer_object(&mut func, descriptor);
         let b = func.block_mut(entry);
         b.ops.push(const_str(name));
-        b.ops.push(finalizer_object(descriptor));
+        b.ops.push(finalizer_descriptor);
         b.ops.push(original_copy_with_operands(
             molt_ir::OpKind::ClassDef,
             vec![name, descriptor],
@@ -1555,8 +1563,9 @@ fn unbound_finalizer_container_call_arg_releases_at_call_boundary() {
     }
     let entry = func.entry_block;
     {
+        let finalizer_item = finalizer_object(&mut func, item);
         let b = func.block_mut(entry);
-        b.ops.push(finalizer_object(item));
+        b.ops.push(finalizer_item);
         b.ops.push(original_copy_with_operands(
             molt_ir::OpKind::ListNew,
             vec![item],
@@ -1687,6 +1696,7 @@ fn list_append_absorbed_temp_releases_at_append_boundary() {
     }
     let entry = func.entry_block;
     {
+        let finalizer_item = finalizer_object(&mut func, item);
         let b = func.block_mut(entry);
         b.ops.push(original_copy_with_operands(
             molt_ir::OpKind::ListNew,
@@ -1694,7 +1704,7 @@ fn list_append_absorbed_temp_releases_at_append_boundary() {
             vec![list],
         ));
         b.ops.push(python_local_store(vec![list], vec![]));
-        b.ops.push(finalizer_object(item));
+        b.ops.push(finalizer_item);
         b.ops.push(original_copy_with_operands(
             molt_ir::OpKind::ListAppend,
             vec![list, item],
@@ -1750,8 +1760,9 @@ fn module_set_attr_releases_absorbed_value_before_later_borrowed_use() {
     }
     let entry = func.entry_block;
     {
+        let finalizer_item = finalizer_object(&mut func, item);
         let b = func.block_mut(entry);
-        b.ops.push(finalizer_object(item));
+        b.ops.push(finalizer_item);
         b.ops.push(original_copy_with_operands(
             molt_ir::OpKind::ListNew,
             vec![item],
@@ -1831,9 +1842,11 @@ fn generic_attr_store_releases_absorbed_defaults_tuple_before_later_borrowed_use
     }
     let entry = func.entry_block;
     {
+        let finalizer_item = finalizer_object(&mut func, item);
+        let finalizer_func_obj = finalizer_object(&mut func, func_obj);
         let b = func.block_mut(entry);
-        b.ops.push(finalizer_object(item));
-        b.ops.push(finalizer_object(func_obj));
+        b.ops.push(finalizer_item);
+        b.ops.push(finalizer_func_obj);
         b.ops.push(original_copy_with_operands(
             molt_ir::OpKind::TupleNew,
             vec![item],
@@ -1922,8 +1935,9 @@ fn discarded_list_pop_result_releases_at_pop_boundary() {
     }
     let entry = func.entry_block;
     {
+        let finalizer_item = finalizer_object(&mut func, item);
         let b = func.block_mut(entry);
-        b.ops.push(finalizer_object(item));
+        b.ops.push(finalizer_item);
         b.ops.push(original_copy_with_operands(
             molt_ir::OpKind::ListNew,
             vec![item],
@@ -1993,8 +2007,9 @@ fn named_local_absorbed_into_list_is_not_released_at_absorption_boundary() {
     }
     let entry = func.entry_block;
     {
+        let finalizer_item = finalizer_object(&mut func, item);
         let b = func.block_mut(entry);
-        b.ops.push(finalizer_object(item));
+        b.ops.push(finalizer_item);
         b.ops.push(python_local_store(vec![item], vec![]));
         b.ops.push(original_copy_with_operands(
             molt_ir::OpKind::ListNew,
@@ -2119,8 +2134,9 @@ fn edge_dying_skips_finalizer_boundary_owned_local_root() {
     }
     func.value_types.insert(cond, TirType::Bool);
     {
+        let finalizer_item = finalizer_object(&mut func, item);
         let b = func.block_mut(func.entry_block);
-        b.ops.push(finalizer_object(item));
+        b.ops.push(finalizer_item);
         b.ops.push(original_copy_with_operands(
             molt_ir::OpKind::ListNew,
             vec![item],
@@ -2193,8 +2209,9 @@ fn explicit_decref_is_the_finalizer_del_boundary() {
     func.value_types.insert(item, TirType::DynBox);
     let entry = func.entry_block;
     {
+        let finalizer_item = finalizer_object(&mut func, item);
         let b = func.block_mut(entry);
-        b.ops.push(finalizer_object(item));
+        b.ops.push(finalizer_item);
         b.ops.push(op(OpCode::DecRef, vec![item], vec![]));
         b.terminator = Terminator::Return { values: vec![] };
     }
@@ -2232,11 +2249,12 @@ fn delete_var_releases_old_slot_at_delete_boundary() {
     func.value_types.insert(deleted, TirType::None);
     let entry = func.entry_block;
     {
+        let finalizer_item = finalizer_object(&mut func, item);
         let b = func.block_mut(entry);
         let mut missing_op = op(OpCode::ConstNone, vec![], vec![missing]);
         missing_op.origin = Some(molt_ir::OpKind::Missing);
         b.ops.push(missing_op);
-        b.ops.push(finalizer_object(item));
+        b.ops.push(finalizer_item);
         let mut delete = op(OpCode::DeleteVar, vec![missing, item], vec![deleted]);
         delete
             .attrs

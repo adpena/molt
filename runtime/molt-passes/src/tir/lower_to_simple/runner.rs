@@ -859,6 +859,7 @@ pub fn lower_to_simple_ir(func: &TirFunction) -> Vec<OpIR> {
         let emit_block_ops = |block: &TirBlock, out: &mut Vec<OpIR>| {
             emit_block_ops_inner(
                 block,
+                func.names(),
                 &original_to_new_label,
                 &original_label_to_block,
                 &block_param_vars,

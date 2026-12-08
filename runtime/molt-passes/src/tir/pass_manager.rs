@@ -1086,14 +1086,16 @@ mod tests {
             molt_ir::FunctionReturnAbi::Void,
         );
         let result = func.fresh_value();
+        let definition = molt_ir::tir::op_routing::ClassDefinition::intern(
+            "class:test:Fixture",
+            func.names_mut(),
+        );
         let entry = func.block_mut(func.entry_block);
         entry.ops.push(
             TirOp::new(OpCode::ObjectNewBound, vec![ValueId(0)], vec![result])
                 .with_attrs(AttrDict::from_iter([("value".into(), AttrValue::Int(16))]))
                 .with_routing(molt_ir::tir::op_routing::OpRouting {
-                    class_definition: Some(molt_ir::tir::op_routing::ClassDefinition::from(
-                        "class:test:Fixture",
-                    )),
+                    class_definition: Some(definition),
                     ..Default::default()
                 }),
         );

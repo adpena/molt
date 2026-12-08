@@ -20,7 +20,7 @@ fn load(func: &mut TirFunction, opcode: OpCode, operands: Vec<ValueId>) -> (TirO
         func.value_types.insert(value, TirType::DynBox);
     }
     let mut op = TirOp::new(opcode, operands, pair.to_vec());
-    op.set_name(Some("m".into()));
+    op.set_name(Some(func.intern_name("m")));
     (op, pair)
 }
 

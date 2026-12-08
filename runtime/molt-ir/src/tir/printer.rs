@@ -5,6 +5,7 @@
 
 use super::blocks::{BlockId, Terminator, TirBlock};
 use super::function::{TirFunction, TirModule};
+use super::names::TirNameInterner;
 use super::ops::{AttrValue, Dialect, OpCode, TirOp};
 use super::types::{FuncSignature, TirType};
 
@@ -74,7 +75,7 @@ pub fn print_function(func: &TirFunction) -> String {
 
     for bid in block_ids {
         if let Some(block) = func.blocks.get(&bid) {
-            out.push_str(&print_block(block));
+            out.push_str(&print_block(block, func.names()));
         }
     }
 
@@ -83,7 +84,7 @@ pub fn print_function(func: &TirFunction) -> String {
 }
 
 /// Print a single basic block.
-fn print_block(block: &TirBlock) -> String {
+fn print_block(block: &TirBlock, names: &TirNameInterner) -> String {
     let mut out = String::new();
 
     // Block header: ^bb<id>(<args>):
@@ -101,7 +102,7 @@ fn print_block(block: &TirBlock) -> String {
 
     // Ops.
     for op in &block.ops {
-        out.push_str(&format!("    {}\n", print_op(op)));
+        out.push_str(&format!("    {}\n", print_op(op, names)));
     }
 
     // Terminator.
@@ -111,7 +112,7 @@ fn print_block(block: &TirBlock) -> String {
 }
 
 /// Print a single TirOp.
-fn print_op(op: &TirOp) -> String {
+fn print_op(op: &TirOp, names: &TirNameInterner) -> String {
     let dialect_prefix = print_dialect(op.dialect);
     let opcode_name = print_opcode(&op.opcode);
 
@@ -163,7 +164,7 @@ fn print_op(op: &TirOp) -> String {
         Some(metadata) => format!(" exception_frame={metadata:?}{attrs_str}"),
         None => attrs_str,
     };
-    let attrs_str = match op.name() {
+    let attrs_str = match op.name(names) {
         Some(name) => format!(" name={name:?}{attrs_str}"),
         None => attrs_str,
     };
@@ -739,7 +740,7 @@ mod tests {
             m.insert("value".into(), AttrValue::Int(42));
             m
         });
-        let s = print_op(&op);
+        let s = print_op(&op, &TirNameInterner::default());
         assert!(s.contains("%3"), "{}", s);
         assert!(s.contains("const_int"), "{}", s);
         assert!(s.contains("42"), "{}", s);

@@ -1830,10 +1830,12 @@ mod tests {
         );
         let object_id = func.fresh_value();
         func.value_types.insert(object_id, TirType::DynBox);
+        let definition =
+            molt_ir::tir::op_routing::ClassDefinition::intern("Point", func.names_mut());
         let entry = func.block_mut(func.entry_block);
         let mut new = op(OpCode::ObjectNewBound, &[0], &[object_id.0], None);
         new.set_routing(molt_ir::tir::op_routing::OpRouting {
-            class_definition: Some(molt_ir::tir::op_routing::ClassDefinition::from("Point")),
+            class_definition: Some(definition),
             ..Default::default()
         });
         entry.ops.push(new);

@@ -352,9 +352,9 @@ mod final_projection_tests {
         ] {
             let mut function =
                 function_with_copy(origin, AttrDict::from_iter([(key.into(), value)]));
-            let before = serde_json::to_vec(&function).unwrap();
+            let before = function.clone();
             assert_eq!(run(&mut function).total_changes(), 0, "{key}");
-            assert_eq!(serde_json::to_vec(&function).unwrap(), before, "{key}");
+            assert_eq!(function, before, "{key}");
         }
         for flag in [
             molt_ir::tir::op_flags::TirOpFlag::BoundLocal,
@@ -362,9 +362,9 @@ mod final_projection_tests {
         ] {
             let mut function = function_with_copy(None, AttrDict::default());
             function.block_mut(function.entry_block).ops[0].set_flag(flag, true);
-            let before = serde_json::to_vec(&function).unwrap();
+            let before = function.clone();
             assert_eq!(run(&mut function).total_changes(), 0, "{flag:?}");
-            assert_eq!(serde_json::to_vec(&function).unwrap(), before, "{flag:?}");
+            assert_eq!(function, before, "{flag:?}");
         }
         let mut function = function_with_copy(None, AttrDict::default());
         function.block_mut(function.entry_block).ops[0].set_exception_frame_metadata(
@@ -373,24 +373,25 @@ mod final_projection_tests {
                 ..Default::default()
             },
         );
-        let before = serde_json::to_vec(&function).unwrap();
+        let before = function.clone();
         assert_eq!(run(&mut function).total_changes(), 0);
-        assert_eq!(serde_json::to_vec(&function).unwrap(), before);
+        assert_eq!(function, before);
         let mut function = function_with_copy(None, AttrDict::default());
+        let name = function.intern_name("must_run");
         function.block_mut(function.entry_block).ops[0].set_routing(
             molt_ir::tir::op_routing::OpRouting {
-                runtime_symbol: Some("must_run".into()),
+                runtime_symbol: Some(name),
                 ..Default::default()
             },
         );
-        let before = serde_json::to_vec(&function).unwrap();
+        let before = function.clone();
         assert_eq!(run(&mut function).total_changes(), 0);
-        assert_eq!(serde_json::to_vec(&function).unwrap(), before);
+        assert_eq!(function, before);
         let mut function = function_with_copy(None, AttrDict::default());
         function.block_mut(function.entry_block).ops[0]
             .set_argument_custody(&[crate::ir::ParameterCustody::Transferred]);
-        let before = serde_json::to_vec(&function).unwrap();
+        let before = function.clone();
         assert_eq!(run(&mut function).total_changes(), 0);
-        assert_eq!(serde_json::to_vec(&function).unwrap(), before);
+        assert_eq!(function, before);
     }
 }

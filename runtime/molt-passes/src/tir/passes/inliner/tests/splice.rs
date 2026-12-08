@@ -722,15 +722,14 @@ fn refused_closure_splices_preserve_the_complete_caller() {
         assert_eq!(sites.len(), 1);
         // The serialized function includes its SSA allocator, type facts,
         // attributes and CFG, rather than only the surviving call instruction.
-        let before = rmp_serde::to_vec_named(&caller).unwrap();
+        let before = caller.clone();
         assert!(
             splice_call_site(&mut caller, &callee, &sites[0], &mut Activations::default())
                 .is_none(),
             "the {refusal:?} control must exercise a refusal"
         );
         assert_eq!(
-            rmp_serde::to_vec_named(&caller).unwrap(),
-            before,
+            caller, before,
             "{refusal:?} must preserve every field of the caller"
         );
     }

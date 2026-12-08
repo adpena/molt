@@ -156,6 +156,7 @@ mod tests {
     #[test]
     fn builtin_reference_lookup_keeps_opaque_effects_without_allocation_facts() {
         use crate::tir::ops::{AttrDict, AttrValue};
+        let mut names = molt_ir::tir::names::TirNameInterner::default();
         for named in [false, true] {
             let mut attrs = AttrDict::default();
 
@@ -169,7 +170,7 @@ mod tests {
             .with_origin(molt_ir::OpKind::BuiltinFunc)
             .with_attrs(attrs)
             .with_routing(molt_ir::tir::op_routing::OpRouting {
-                builtin_name: named.then(|| "len".into()),
+                builtin_name: named.then(|| names.intern("len")),
                 ..Default::default()
             });
             assert_eq!(

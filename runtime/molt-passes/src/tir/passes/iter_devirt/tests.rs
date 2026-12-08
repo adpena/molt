@@ -60,7 +60,7 @@ fn build_list_for_loop(use_build_list: bool) -> TirFunction {
         // remains the fact under test; admission needs no fabricated operand.
         entry_ops.push(
             TirOp::new(OpCode::CallBuiltin, vec![], vec![list_val])
-                .with_name("get_data")
+                .with_name(func.intern_name("get_data"))
                 .with_routing(OpRouting {
                     container_type: Some(ContainerType::List),
                     ..OpRouting::EMPTY

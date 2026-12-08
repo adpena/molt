@@ -27,7 +27,7 @@ pub(super) fn module_has_concurrency_markers(module: &TirModule) -> bool {
                     continue;
                 }
                 let name = if opcode_has_ssa_name_table(op.opcode) {
-                    op.name()
+                    op.name(func.names())
                 } else {
                     match op.attrs.get("s_value") {
                         Some(AttrValue::Str(name)) => Some(name.as_str()),

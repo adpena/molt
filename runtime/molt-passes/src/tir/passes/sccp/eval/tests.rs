@@ -59,13 +59,14 @@ fn s(v: &str) -> ConstVal {
 fn builtin(name: &str, args: &[ConstVal]) -> Option<ConstVal> {
     use crate::tir::ops::TirOp;
     use crate::tir::values::ValueId;
+    let mut names = molt_ir::tir::names::TirNameInterner::default();
     let op = TirOp::new(
         OpCode::CallBuiltin,
         (0..args.len()).map(|index| ValueId(index as u32)).collect(),
         vec![ValueId(args.len() as u32)],
     )
-    .with_name(name);
-    evaluate_builtin_call(&op, &args.iter().map(Some).collect::<Vec<_>>())
+    .with_name(names.intern(name));
+    evaluate_builtin_call(&op, &names, &args.iter().map(Some).collect::<Vec<_>>())
 }
 
 #[test]
@@ -347,6 +348,7 @@ fn explicit_range_primitive_retains_constant_domain_without_public_name_folding(
     use crate::tir::values::ValueId;
     for step in [-1, 0, 1] {
         let values = [ConstVal::Int(0), ConstVal::Int(3), ConstVal::Int(step)];
+        let mut names = molt_ir::tir::names::TirNameInterner::default();
         let mut op = TirOp::new(
             OpCode::CallBuiltin,
             vec![ValueId(0), ValueId(1), ValueId(2)],
@@ -354,17 +356,17 @@ fn explicit_range_primitive_retains_constant_domain_without_public_name_folding(
         )
         .with_origin(molt_ir::OpKind::RangeNew);
         assert_eq!(
-            evaluate_builtin_call(&op, &values.iter().map(Some).collect::<Vec<_>>()),
+            evaluate_builtin_call(&op, &names, &values.iter().map(Some).collect::<Vec<_>>()),
             (step != 0).then_some(ConstVal::Range {
                 start: 0,
                 stop: 3,
                 step
             })
         );
-        op.set_name(Some("range_new".into()));
+        op.set_name(Some(names.intern("range_new")));
         op.origin = None;
         assert_eq!(
-            evaluate_builtin_call(&op, &values.iter().map(Some).collect::<Vec<_>>()),
+            evaluate_builtin_call(&op, &names, &values.iter().map(Some).collect::<Vec<_>>()),
             None
         );
     }

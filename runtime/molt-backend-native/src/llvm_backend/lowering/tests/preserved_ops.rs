@@ -64,12 +64,13 @@ fn named_builtin_llvm_lowering_never_drops_the_first_argument() {
         );
         let operands: Vec<_> = (0..operand_count).map(|_| func.fresh_value()).collect();
         let result = func.fresh_value();
+        let name = named.then(|| func.intern_name("len"));
         let entry = func.block_mut(func.entry_block);
         for &operand in &operands {
             entry.ops.push(const_none_def(operand));
         }
         let mut call = TirOp::new(OpCode::CallBuiltin, operands, vec![result]);
-        call.set_name(named.then(|| "len".into()));
+        call.set_name(name);
         entry.ops.push(call);
         entry.terminator = Terminator::Return {
             values: vec![result],
@@ -1118,10 +1119,12 @@ fn layout_guards_pass_the_class_statement_slot_and_a_tagged_receiver() {
         molt_ir::FunctionReturnAbi::Value,
     );
     let result = func.fresh_value();
+    let definition =
+        molt_ir::tir::op_routing::ClassDefinition::intern("class:m:C", func.names_mut());
     let entry = func.block_mut(func.entry_block);
     let params: Vec<_> = entry.args.iter().map(|arg| arg.id).collect();
     let named = || molt_ir::tir::op_routing::OpRouting {
-        class_definition: Some(molt_ir::tir::op_routing::ClassDefinition::from("class:m:C")),
+        class_definition: Some(definition),
         ..Default::default()
     };
     entry.ops.push(

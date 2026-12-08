@@ -931,6 +931,7 @@ fn while_lt_len_container_index_marked_safe() {
     for primitive in [true, false] {
         let mut candidate = func.clone();
         if !primitive {
+            let name = candidate.intern_name("len");
             let lookup = candidate
                 .block_mut(entry_block)
                 .ops
@@ -938,7 +939,7 @@ fn while_lt_len_container_index_marked_safe() {
                 .find(|op| op.results == vec![len_val])
                 .unwrap();
             lookup.opcode = OpCode::CallBuiltin;
-            lookup.set_name(Some("len".into()));
+            lookup.set_name(Some(name));
             lookup.origin = None;
         }
         let stats = run_bce(&mut candidate);

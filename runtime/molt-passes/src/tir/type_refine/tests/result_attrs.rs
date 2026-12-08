@@ -26,14 +26,16 @@ fn attribute_overrides_cannot_bypass_snapshot_shape_admission() {
                     .map(|index| ValueId(8 + index as u32))
                     .collect();
                 let mut op = TirOp::new(opcode, operands.clone(), results.clone());
+                let mut names = molt_ir::tir::names::TirNameInterner::default();
                 if opcode == OpCode::Copy {
                     op.origin = Some(molt_ir::OpKind::Len);
                 } else if let Some(key) = key {
                     op.attrs.insert(key.into(), AttrValue::Str(value.into()));
                 } else {
-                    op.set_name(Some(value.into()));
+                    op.set_name(Some(names.intern(value)));
                 }
-                let mut func = single_block_func(vec![op], 8 + result_count as u32);
+                let mut func =
+                    single_block_func(vec![op], 8 + result_count as u32).with_name_table(names);
                 for operand in operands {
                     func.value_types.insert(operand, TirType::DynBox);
                 }
@@ -130,10 +132,12 @@ fn object_new_bound_class_statement_is_its_exact_result_type() {
     let mut attrs = AttrDict::default();
     // A spelled hint is inert; the stable class statement types the result.
     attrs.insert("_type_hint".into(), AttrValue::Str("Other".into()));
+    let mut names = molt_ir::tir::names::TirNameInterner::default();
     let mut allocation = make_op(OpCode::ObjectNewBound, vec![], vec![result], attrs).with_routing(
         molt_ir::tir::op_routing::OpRouting {
-            class_definition: Some(molt_ir::tir::op_routing::ClassDefinition::from(
+            class_definition: Some(molt_ir::tir::op_routing::ClassDefinition::intern(
                 "class:m:Point",
+                &mut names,
             )),
             ..Default::default()
         },
@@ -142,7 +146,7 @@ fn object_new_bound_class_statement_is_its_exact_result_type() {
         stable_instance_class: true,
         ..Default::default()
     });
-    let mut func = single_block_func(vec![allocation], 1);
+    let mut func = single_block_func(vec![allocation], 1).with_name_table(names);
     func.block_mut(BlockId(0)).terminator = Terminator::Return {
         values: vec![result],
     };
@@ -232,6 +236,7 @@ fn builtin_reference_results_are_dynamic_independent_of_name_operands() {
         } else {
             vec![]
         };
+        let mut names = molt_ir::tir::names::TirNameInterner::default();
         let mut function = single_block_func(
             vec![
                 make_op(
@@ -243,12 +248,13 @@ fn builtin_reference_results_are_dynamic_independent_of_name_operands() {
                 make_op(OpCode::Copy, operands, vec![result], attrs)
                     .with_origin(molt_ir::OpKind::BuiltinFunc)
                     .with_routing(molt_ir::tir::op_routing::OpRouting {
-                        builtin_name: name.map(Into::into),
+                        builtin_name: name.map(|name| names.intern(name)),
                         ..Default::default()
                     }),
             ],
             2,
-        );
+        )
+        .with_name_table(names);
         refine_types(&mut function);
         assert_eq!(
             extract_type_map(&function).get(&result),

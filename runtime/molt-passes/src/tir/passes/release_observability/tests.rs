@@ -20,7 +20,10 @@ fn planned(func: &mut TirFunction, definition: &str) -> ValueId {
     let object = func.fresh_value();
     let mut allocation = op(OpCode::ObjectAllocPlanned, vec![class], vec![object]);
     allocation.set_routing(molt_ir::tir::op_routing::OpRouting {
-        class_definition: Some(molt_ir::tir::op_routing::ClassDefinition::from(definition)),
+        class_definition: Some(molt_ir::tir::op_routing::ClassDefinition::intern(
+            definition,
+            func.names_mut(),
+        )),
         ..Default::default()
     });
     allocation.attrs.insert("value".into(), AttrValue::Int(24));

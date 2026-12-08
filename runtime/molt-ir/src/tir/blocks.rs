@@ -28,7 +28,7 @@ pub enum LoopBreakKind {
 }
 
 /// A basic block in SSA form with block arguments (MLIR-style, no phi nodes).
-#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TirBlock {
     pub id: BlockId,
     /// Block arguments — these replace phi nodes. Predecessor branches
@@ -88,7 +88,7 @@ pub enum TerminatorEdge {
 }
 
 /// Block terminator — controls transfer at the end of a basic block.
-#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize, PartialEq)]
 pub enum Terminator {
     /// Unconditional branch to a target block, passing arguments.
     Branch { target: BlockId, args: Vec<ValueId> },

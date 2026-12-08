@@ -32,6 +32,7 @@ pub(super) fn annotate_type_flags(opir: &mut OpIR, tir_op: &TirOp) {
 pub(super) fn annotate_lowered_op(
     opir: &mut OpIR,
     tir_op: &TirOp,
+    names: &molt_ir::tir::names::TirNameInterner,
     original_to_new_label: &HashMap<i64, i64>,
 ) {
     annotate_type_flags(opir, tir_op);
@@ -70,15 +71,15 @@ pub(super) fn annotate_lowered_op(
         cold.builtin_name = routing
             .builtin_name
             .as_ref()
-            .map(|name| name.as_str().to_owned());
+            .map(|&name| names.resolve(name).to_owned());
         cold.runtime_symbol = routing
             .runtime_symbol
             .as_ref()
-            .map(|name| name.as_str().to_owned());
+            .map(|&name| names.resolve(name).to_owned());
         cold.class_definition = routing
             .class_definition
             .as_ref()
-            .map(|name| name.symbol().to_owned());
+            .map(|name| name.symbol(names).to_owned());
         let facts = tir_op.definition_facts();
         cold.release_plan = facts.release_plan;
         cold.exact_method = facts.exact_method.clone();

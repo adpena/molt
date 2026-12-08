@@ -7,7 +7,7 @@ use super::types::TirType;
 pub struct ValueId(pub u32);
 
 /// A typed SSA value.
-#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize, PartialEq)]
 pub struct TirValue {
     pub id: ValueId,
     pub ty: TirType,

@@ -183,10 +183,11 @@ fn mixed_exit_releases_local_only_where_its_entry_defines_it() {
     func.label_id_map.insert(exit.0, 2);
     let entry = func.entry_block;
     {
+        let finalizer_local = finalizer_object(&mut func, local);
         let block = func.block_mut(entry);
         block.ops = vec![
             check(2),
-            finalizer_object(local),
+            finalizer_local,
             python_local_store(vec![local], vec![]),
             check(2),
             op(OpCode::Copy, vec![flag_input], vec![flag]),
@@ -261,10 +262,11 @@ fn mixed_handler_releases_explicit_local_only_where_its_entry_defines_it() {
     func.label_id_map.insert(exit.0, 2);
     let entry = func.entry_block;
     {
+        let finalizer_local = finalizer_object(&mut func, local);
         let block = func.block_mut(entry);
         block.ops = vec![
             check(90),
-            finalizer_object(local),
+            finalizer_local,
             original_copy_with_operands(molt_ir::OpKind::StoreVar, vec![local], vec![]),
             check(90),
             op(OpCode::Copy, vec![flag_input], vec![flag]),
@@ -462,9 +464,10 @@ fn loop_body_exception_releases_the_carried_binding() {
     let finished = func.fresh_block();
     let entry = func.entry_block;
     {
+        let finalizer_finalizer = finalizer_object(&mut func, finalizer);
         let block = func.block_mut(entry);
         block.ops = vec![
-            finalizer_object(finalizer),
+            finalizer_finalizer,
             named_call("fixture_new_iterator", vec![finalizer], vec![iterator]),
             original_copy(molt_ir::OpKind::Missing, vec![missing]),
             python_local_store(vec![missing], vec![placeholder]),

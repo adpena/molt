@@ -6,6 +6,8 @@
 
 use std::collections::BTreeSet;
 
+use super::names::TirNameInterner;
+
 use crate::deterministic_hash::{HashMap, HashSet};
 
 use crate::tir::op_routing::NativeCallableBinding;
@@ -281,7 +283,7 @@ pub fn verify_operation_shapes(func: &TirFunction) -> Result<(), Vec<VerifyError
                 .routing()
                 .class_definition
                 .as_ref()
-                .map(|definition| definition.symbol());
+                .map(|definition| definition.symbol(func.names()));
             if facts.stable_instance_class
                 && !matches!(
                     op.opcode,
@@ -429,8 +431,8 @@ fn verify_op_attributes(func: &TirFunction, errors: &mut Vec<VerifyError>) {
                         ));
                     }
                 }
-                (_, Some(runtime)) if !names_runtime_target(op, runtime) => {
-                    errors.push(VerifyError::op(
+                (_, Some(runtime)) if !names_runtime_target(op, func.names(), runtime) => errors
+                    .push(VerifyError::op(
                         *bid,
                         op_idx,
                         format!(
@@ -438,8 +440,7 @@ fn verify_op_attributes(func: &TirFunction, errors: &mut Vec<VerifyError>) {
                             op.opcode,
                             runtime.symbol()
                         ),
-                    ))
-                }
+                    )),
                 (_, Some(_)) => {}
                 (_, None) => {}
             }
@@ -526,7 +527,7 @@ fn verify_op_attributes(func: &TirFunction, errors: &mut Vec<VerifyError>) {
             // literal authority in verify_operation_shapes. Numeric constant
             // attribute handling remains separate from this generated table.
             match opcode_tir_verify_attr_rule_table(op.opcode) {
-                TirVerifyAttrRule::CallCallee if !op_has_call_callee(op) => {
+                TirVerifyAttrRule::CallCallee if !op_has_call_callee(op, func.names()) => {
                     // Direct calls carry a symbol; opaque calls carry a
                     // callable operand. Native direct symbols may have no
                     // operands, and builtins retain their own dispatch form.
@@ -548,7 +549,9 @@ fn verify_op_attributes(func: &TirFunction, errors: &mut Vec<VerifyError>) {
                         "CallMethod op has no method (attr or operand)",
                     ));
                 }
-                TirVerifyAttrRule::MethodLoad if op.name().is_none_or(str::is_empty) => {
+                TirVerifyAttrRule::MethodLoad
+                    if op.name(func.names()).is_none_or(str::is_empty) =>
+                {
                     errors.push(VerifyError::op(
                         *bid,
                         op_idx,
@@ -588,7 +591,7 @@ fn verify_op_attributes(func: &TirFunction, errors: &mut Vec<VerifyError>) {
                     format!("{:?} op cannot carry the async_work_poll marker", op.opcode),
                 ));
             }
-            verify_native_callable(*bid, op_idx, op, errors);
+            verify_native_callable(*bid, op_idx, op, func.names(), errors);
 
             // Semantic arity remains fixed for inference; binding admission also
             // accounts for the registry's explicitly discardable result family.
@@ -612,13 +615,13 @@ fn verify_op_attributes(func: &TirFunction, errors: &mut Vec<VerifyError>) {
     }
 }
 
-fn op_has_call_callee(op: &super::ops::TirOp) -> bool {
+fn op_has_call_callee(op: &super::ops::TirOp, names: &TirNameInterner) -> bool {
     use super::op_kinds_generated::{SimpleIrCallTargetRole, simpleir_call_target_role};
 
     // Admit exactly the builtin identity and argument convention consumed by
     // lowering and analysis; attribute or operand presence is not authority.
     if op.opcode == super::ops::OpCode::CallBuiltin {
-        return op.builtin_call().is_some();
+        return op.builtin_call(names).is_some();
     }
     if super::call_targets::direct_callee(op).is_some()
         || super::call_targets::runtime_call_symbol(op).is_some()
@@ -638,7 +641,7 @@ fn op_has_call_callee(op: &super::ops::TirOp) -> bool {
                 .routing()
                 .native_callable_symbol
                 .as_ref()
-                .is_some_and(|symbol| !symbol.as_str().is_empty()))
+                .is_some_and(|symbol| !names.resolve(*symbol).is_empty()))
 }
 
 fn push_native_callable_error(
@@ -654,6 +657,7 @@ fn verify_native_callable(
     bid: BlockId,
     op_idx: usize,
     op: &super::ops::TirOp,
+    names: &TirNameInterner,
     errors: &mut Vec<VerifyError>,
 ) {
     let routing = op.routing();
@@ -673,7 +677,7 @@ fn verify_native_callable(
     let Some(export_name) = routing
         .native_callable_export
         .as_ref()
-        .map(|name| name.as_str())
+        .map(|&name| names.resolve(name))
     else {
         push_native_callable_error(
             errors,
@@ -731,7 +735,7 @@ fn verify_native_callable(
         let Some(symbol) = routing
             .native_callable_symbol
             .as_ref()
-            .map(|name| name.as_str())
+            .map(|&name| names.resolve(name))
         else {
             push_native_callable_error(
                 errors,
@@ -1492,10 +1496,14 @@ fn verify_ssa(func: &TirFunction, errors: &mut Vec<VerifyError>) {
 /// A call op carries the runtime entry its own target names: its `s_value` is
 /// the entry's symbol and the op is a direct call or a `builtin_func`. Any
 /// other op holding a runtime identity is a lost or forged fact (HF-821 B1).
-fn names_runtime_target(op: &TirOp, runtime: crate::runtime_fn_generated::RuntimeFn) -> bool {
+fn names_runtime_target(
+    op: &TirOp,
+    names: &TirNameInterner,
+    runtime: crate::runtime_fn_generated::RuntimeFn,
+) -> bool {
     if op.opcode == OpCode::CallMethod {
         return op.callee.is_none()
-            && matches!(op.name(), Some(hint)
+            && matches!(op.name(names), Some(hint)
             if super::call_targets::bound_builtin_method(hint, op.operands.len()) == Some(runtime));
     }
     let target = match op.attrs.get("s_value") {
@@ -1549,9 +1557,12 @@ mod tests {
             SwappedOnEdge,
             LoopCarried,
         }
-        let op = |opcode, operands: Vec<ValueId>, results: Vec<ValueId>, name: Option<&str>| {
+        let op = |opcode,
+                  operands: Vec<ValueId>,
+                  results: Vec<ValueId>,
+                  name: Option<crate::tir::names::TirNameId>| {
             let mut op = TirOp::new(opcode, operands, results);
-            op.set_name(name.map(Into::into));
+            op.set_name(name);
             op
         };
         let build = |shape: &Shape| {
@@ -1565,7 +1576,7 @@ mod tests {
             let callable = func.fresh_value();
             let self_or_null = func.fresh_value();
             let result = func.fresh_value();
-            let name = (!matches!(shape, Shape::Nameless)).then_some("m");
+            let name = (!matches!(shape, Shape::Nameless)).then(|| func.intern_name("m"));
             let entry = func.entry_block;
             let load = op(
                 OpCode::LoadMethod,
@@ -1689,7 +1700,7 @@ mod tests {
                         OpCode::LoadMethod,
                         vec![receiver],
                         vec![other_callable, other_self],
-                        Some("other"),
+                        Some(func.intern_name("other")),
                     ));
                     entry_ops.push(call(callable, other_self));
                     entry_ops.push(op(OpCode::DecRef, vec![other_callable], vec![], None));
@@ -1724,7 +1735,7 @@ mod tests {
                         OpCode::LoadMethod,
                         vec![receiver],
                         vec![other_callable, other_self],
-                        Some("other"),
+                        Some(func.intern_name("other")),
                     ));
                     let join = func.fresh_block();
                     let ([joined_callable, joined_self], args) = pair_args(&mut func);
@@ -1929,7 +1940,7 @@ mod tests {
             let mut attrs = AttrDict::default();
             let name = match &target {
                 Some(("s_value", AttrValue::Str(text))) if opcode == OpCode::CallBuiltin => {
-                    Some(text.as_str().into())
+                    Some(func.intern_name(text))
                 }
                 _ => None,
             };
@@ -2092,6 +2103,7 @@ mod tests {
                 crate::FunctionReturnAbi::Void,
             );
             let results = (0..results).map(|_| func.fresh_value()).collect();
+            let name = name.map(|name| func.intern_name(name));
             let block = func.blocks.get_mut(&func.entry_block).unwrap();
             let mut op = TirOp::new(
                 OpCode::CallBuiltin,
@@ -2100,7 +2112,7 @@ mod tests {
             )
             .with_origin(origin)
             .with_attrs(attrs);
-            op.set_name(name.map(Into::into));
+            op.set_name(name);
             block.ops.push(op);
             block.terminator = Terminator::Return { values: vec![] };
             let result = verify_function(&func);
@@ -2179,24 +2191,26 @@ mod tests {
             let attrs = AttrDict::from_iter([("callee".into(), AttrValue::Str("len".into()))]);
             check(None, None, attrs.clone(), operands, 1, false);
             check(None, Some("len"), attrs, operands, 1, false);
+            let mut names = TirNameInterner::default();
+            let len = names.intern("len");
             for routing in [
                 crate::tir::op_routing::OpRouting {
-                    runtime_symbol: Some("len".into()),
+                    runtime_symbol: Some(len),
                     ..Default::default()
                 },
                 crate::tir::op_routing::OpRouting {
-                    native_callable_symbol: Some("len".into()),
+                    native_callable_symbol: Some(len),
                     ..Default::default()
                 },
                 crate::tir::op_routing::OpRouting {
-                    native_callable_export: Some("len".into()),
+                    native_callable_export: Some(len),
                     ..Default::default()
                 },
             ] {
                 let op = TirOp::new(OpCode::CallBuiltin, vec![ValueId(0); operands], vec![])
-                    .with_name("len")
+                    .with_name(len)
                     .with_routing(routing);
-                assert!(op.builtin_call().is_none());
+                assert!(op.builtin_call(&names).is_none());
             }
         }
         check(
@@ -2242,10 +2256,12 @@ mod tests {
                 attrs.insert("s_value".into(), AttrValue::Str(symbol.into()));
             }
             let routing = crate::tir::op_routing::OpRouting {
-                class_definition: shape
-                    .kind
-                    .carries_class_definition()
-                    .then(|| crate::tir::op_routing::ClassDefinition::from("class:fixture:Owner")),
+                class_definition: shape.kind.carries_class_definition().then(|| {
+                    crate::tir::op_routing::ClassDefinition::intern(
+                        "class:fixture:Owner",
+                        func.names_mut(),
+                    )
+                }),
                 ..Default::default()
             };
             func.blocks.get_mut(&func.entry_block).unwrap().ops.push(
@@ -2334,8 +2350,9 @@ mod tests {
             )
             .with_origin(original)
             .with_routing(crate::tir::op_routing::OpRouting {
-                class_definition: class_definition
-                    .map(crate::tir::op_routing::ClassDefinition::from),
+                class_definition: class_definition.map(|symbol| {
+                    crate::tir::op_routing::ClassDefinition::intern(symbol, func.names_mut())
+                }),
                 ..Default::default()
             });
             func.blocks.get_mut(&func.entry_block).unwrap().ops.push(op);
@@ -2369,9 +2386,11 @@ mod tests {
                 .ops
                 .push(TirOp::new(opcode, vec![], vec![]).with_dialect(Dialect::Scf));
             assert!(verify_operation_shapes(&func).is_ok());
+            let definition =
+                crate::tir::op_routing::ClassDefinition::intern("class:m:P", func.names_mut());
             let op = &mut func.blocks.get_mut(&func.entry_block).unwrap().ops[0];
             op.set_routing(crate::tir::op_routing::OpRouting {
-                class_definition: Some(crate::tir::op_routing::ClassDefinition::from("class:m:P")),
+                class_definition: Some(definition),
                 ..Default::default()
             });
             assert!(
@@ -2475,8 +2494,10 @@ mod tests {
             native_callable_binding: Some(
                 crate::tir::op_routing::NativeCallableBinding::DirectSymbol,
             ),
-            native_callable_export: Some("__molt_static_pyinit__.nativepkg._native".into()),
-            native_callable_symbol: Some("PyInit__native".into()),
+            native_callable_export: Some(
+                func.intern_name("__molt_static_pyinit__.nativepkg._native"),
+            ),
+            native_callable_symbol: Some(func.intern_name("PyInit__native")),
             native_callable_abi: Some(
                 crate::native_callable_abi::NativeCallableAbi::PyinitModuleV1,
             ),
@@ -2518,7 +2539,7 @@ mod tests {
             native_callable_binding: Some(
                 crate::tir::op_routing::NativeCallableBinding::ModuleAttr,
             ),
-            native_callable_export: Some("scipy.ndimage.gaussian_filter".into()),
+            native_callable_export: Some(func.intern_name("scipy.ndimage.gaussian_filter")),
             native_callable_abi: Some(
                 crate::native_callable_abi::NativeCallableAbi::ObjectCallargsV1,
             ),
@@ -2556,7 +2577,7 @@ mod tests {
             native_callable_binding: Some(
                 crate::tir::op_routing::NativeCallableBinding::ModuleAttr,
             ),
-            native_callable_export: Some("scipy.ndimage.distance_transform_edt".into()),
+            native_callable_export: Some(func.intern_name("scipy.ndimage.distance_transform_edt")),
             native_callable_abi: Some(crate::native_callable_abi::NativeCallableAbi::ForwardF32V1),
             ..Default::default()
         };
@@ -2597,7 +2618,7 @@ mod tests {
             native_callable_binding: Some(
                 crate::tir::op_routing::NativeCallableBinding::ModuleAttr,
             ),
-            native_callable_symbol: Some("scipy.ndimage.distance_transform_edt".into()),
+            native_callable_symbol: Some(func.intern_name("scipy.ndimage.distance_transform_edt")),
             ..Default::default()
         };
         let entry = func.blocks.get_mut(&func.entry_block).unwrap();

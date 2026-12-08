@@ -209,10 +209,7 @@ mod tests {
         let original = &base.block(target).ops[index];
         let mut f = base.clone();
         assert_eq!(super::super::run(&mut f, &native).ops_added, 5);
-        assert_eq!(
-            serde_json::to_value(f.block(ctor)).unwrap(),
-            serde_json::to_value(base.block(ctor)).unwrap()
-        );
+        assert_eq!(f.block(ctor), base.block(ctor));
         let mut block = target;
         let mut fallback = None;
         for operand in [exception, cause] {
@@ -245,10 +242,7 @@ mod tests {
         assert_eq!(owned.operands, [exception]);
         let mut slow = cold.ops[0].clone();
         slow.results.clone_from(&original.results);
-        assert_eq!(
-            serde_json::to_value(&slow).unwrap(),
-            serde_json::to_value(original).unwrap()
-        );
+        assert_eq!(&slow, original);
         let Terminator::Branch { target: join, args } = &fast.terminator else {
             panic!("fast join")
         };
@@ -267,20 +261,11 @@ mod tests {
         for arm in [fast, cold] {
             assert_eq!(arm.ops.len(), 2);
             *expected.operands.last_mut().unwrap() = arm.ops[0].results[0];
-            assert_eq!(
-                serde_json::to_value(&arm.ops[1]).unwrap(),
-                serde_json::to_value(&expected).unwrap()
-            );
+            assert_eq!(&arm.ops[1], &expected);
         }
         assert_eq!(f.block(*join).args[0].id, result);
-        assert_eq!(
-            serde_json::to_value(&f.block(*join).ops).unwrap(),
-            serde_json::to_value(&base.block(target).ops[index + 2..]).unwrap()
-        );
-        assert_eq!(
-            serde_json::to_value(&f.block(*join).terminator).unwrap(),
-            serde_json::to_value(&base.block(target).terminator).unwrap()
-        );
+        assert_eq!(&f.block(*join).ops, &base.block(target).ops[index + 2..]);
+        assert_eq!(&f.block(*join).terminator, &base.block(target).terminator);
         assert_eq!(super::super::run(&mut f, &native).ops_added, 0);
         molt_ir::tir::verify::verify_function(&f).unwrap();
         crate::tir::exception_regions::verify_exception_regions(&f).unwrap();

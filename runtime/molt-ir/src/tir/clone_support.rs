@@ -122,7 +122,7 @@ pub fn clone_op_with(
         flags: op.flags,
         routing: op.routing.clone(),
         exception_frame: op.exception_frame.clone(),
-        name: op.name.clone(),
+        name: op.name,
         dialect: op.dialect,
         opcode: op.opcode,
         operands,

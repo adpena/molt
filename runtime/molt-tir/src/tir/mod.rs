@@ -1,9 +1,9 @@
 pub mod pipeline_cache;
 pub mod tests_roundtrip;
 pub use molt_ir::tir::{
-    blocks, call_targets, cfg, cfg_liveness, clone_support, dominators, function, numeric_facts,
-    op_kinds_generated, op_semantics, ops, printer, serialize, simple_def_use, ssa, target_info,
-    types, value_range, values, verify,
+    blocks, call_targets, cfg, cfg_liveness, clone_support, dominators, function, names,
+    numeric_facts, op_kinds_generated, op_semantics, ops, printer, serialize, simple_def_use, ssa,
+    target_info, types, value_range, values, verify,
 };
 pub use molt_passes::tir::{
     analysis, cache, call_facts, call_graph, call_sites, drop_phase, exception_regions, fact_graph,

@@ -1,6 +1,9 @@
+use std::sync::Arc;
+
 use crate::deterministic_hash::HashMap;
 
 use super::blocks::{BlockId, LoopBreakKind, LoopRole, TirBlock};
+use super::names::{TirNameId, TirNameInterner, TirNameRemap};
 use super::op_kinds_generated::{
     opcode_is_exception_handler_region_table, opcode_is_lowered_state_machine_body_table,
 };
@@ -25,18 +28,17 @@ pub const ENTRIES_RESOLVED_ATTR: &str = "entries_resolved";
 pub const PARAMETER_CUSTODY_ATTR: &str = "parameter_custody";
 
 /// A function in TIR: a collection of basic blocks in SSA form.
-#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TirFunction {
     pub name: String,
+    pub(super) names: Arc<TirNameInterner>,
     /// Frozen callable ABI; type refinement and body optimization preserve it.
     pub return_abi: FunctionReturnAbi,
     /// Target-neutral execution-context ABI preserved through cached TIR and
     /// every SimpleIR relift.
-    #[serde(default)]
     pub execution_context: ExecutionContextPolicy,
     /// How much machine code the body is worth, carried from its `FunctionIR`
     /// through cached TIR and every relift.
-    #[serde(default)]
     pub code_temperature: crate::ir::CodeTemperature,
     /// Python code or C-module glue (HF-1035).
     pub execution_kind: crate::ir::ExecutionKind,
@@ -53,7 +55,6 @@ pub struct TirFunction {
     /// facts, and only proven call sites whose arguments have these types
     /// enter it (design 78, sections 3.3 and 3.7). An annotation admits
     /// subclasses, so it never produces one.
-    #[serde(default)]
     pub exact_param_types: Vec<TirType>,
     /// Return type of this function.
     pub return_type: TirType,
@@ -98,6 +99,32 @@ pub struct TirFunction {
 }
 
 impl TirFunction {
+    pub fn names(&self) -> &TirNameInterner {
+        &self.names
+    }
+
+    /// Extend the spelling table for this body, retaining the indices already
+    /// assigned to its operations.
+    pub fn names_mut(&mut self) -> &mut TirNameInterner {
+        Arc::make_mut(&mut self.names)
+    }
+
+    pub fn intern_name(&mut self, name: &str) -> TirNameId {
+        self.names_mut().intern(name)
+    }
+
+    /// Attach a construction pool to a new body before inserting its blocks.
+    pub fn with_name_table(mut self, names: TirNameInterner) -> Self {
+        assert!(self.names.is_empty(), "body already has a name table");
+        self.names = Arc::new(names);
+        self
+    }
+
+    /// Prepare one relocation table for a body from another name pool.
+    pub fn import_names(&mut self, source: &Self) -> Option<TirNameRemap> {
+        TirNameRemap::between(&source.names, &mut self.names)
+    }
+
     /// Iterate over the function's blocks. Sort by `BlockId` when order matters.
     pub fn blocks(&self) -> impl Iterator<Item = &TirBlock> + Clone {
         self.blocks.values()
@@ -118,6 +145,18 @@ impl TirFunction {
 
     pub fn block_entries(&self) -> impl Iterator<Item = (BlockId, &TirBlock)> {
         self.blocks.iter().map(|(&id, block)| (id, block))
+    }
+
+    pub fn block_entries_mut_with_names(
+        &mut self,
+    ) -> (
+        &TirNameInterner,
+        impl Iterator<Item = (BlockId, &mut TirBlock)>,
+    ) {
+        (
+            &self.names,
+            self.blocks.iter_mut().map(|(&id, block)| (id, block)),
+        )
     }
 
     pub fn block_entries_mut(&mut self) -> impl Iterator<Item = (BlockId, &mut TirBlock)> {
@@ -330,6 +369,7 @@ impl TirFunction {
         function.entry_block = entry;
         function.next_value = ssa.next_value;
         function.value_types = ssa.types;
+        function.names = Arc::new(ssa.names);
         function.has_exception_handling =
             ssa.blocks.iter().flat_map(|block| &block.ops).any(|op| {
                 super::op_kinds_generated::opcode_sets_exception_handling_table(op.opcode)
@@ -348,6 +388,7 @@ impl TirFunction {
     ) -> Self {
         Self {
             name,
+            names: Arc::default(),
             return_abi,
             execution_context: ExecutionContextPolicy::None,
             code_temperature: Default::default(),
@@ -493,6 +534,7 @@ impl TirFunction {
 /// (HF-847 slice 1). Call edges name callees by those ids.
 #[derive(Debug, Clone)]
 pub struct TirModule {
+    names: Arc<TirNameInterner>,
     pub name: String,
     pub functions: Vec<TirFunction>,
     pub table: crate::FunctionTable,
@@ -502,7 +544,7 @@ pub struct TirModule {
 impl TirModule {
     /// A module whose table is exactly its bodies, in order: `functions[i]`
     /// is row `i`. A document with extern rows uses [`Self::from_document`].
-    pub fn with_own_table(name: impl Into<String>, functions: Vec<TirFunction>) -> Self {
+    pub fn with_own_table(name: impl Into<String>, mut functions: Vec<TirFunction>) -> Self {
         let rows = functions
             .iter()
             .map(|function| crate::FunctionIR {
@@ -514,6 +556,7 @@ impl TirModule {
             .map(crate::FunctionId::from_index)
             .collect();
         Self {
+            names: Self::merge_names(&mut functions),
             name: name.into(),
             functions,
             table: crate::FunctionTable::of(&rows),
@@ -568,6 +611,7 @@ impl TirModule {
             .map(crate::FunctionId::from_index)
             .collect();
         Self {
+            names: Self::merge_names(&mut functions),
             name: name.into(),
             functions,
             table: crate::FunctionTable::of(&rows),
@@ -581,13 +625,44 @@ impl TirModule {
         table: crate::FunctionTable,
         functions: Vec<(crate::FunctionId, TirFunction)>,
     ) -> Self {
-        let (ids, functions) = functions.into_iter().unzip();
+        let (ids, mut functions): (Vec<_>, Vec<_>) = functions.into_iter().unzip();
         Self {
+            names: Self::merge_names(&mut functions),
             name: name.into(),
             functions,
             table,
             ids,
         }
+    }
+
+    pub fn names(&self) -> &TirNameInterner {
+        &self.names
+    }
+
+    fn merge_names(functions: &mut [TirFunction]) -> Arc<TirNameInterner> {
+        if let Some(first) = functions.first()
+            && functions
+                .iter()
+                .all(|body| Arc::ptr_eq(&first.names, &body.names))
+        {
+            return Arc::clone(&first.names);
+        }
+
+        let mut names = TirNameInterner::default();
+        let mut relocations = HashMap::default();
+        for body in functions.iter_mut().filter(|body| !body.names.is_empty()) {
+            let remap = relocations
+                .entry(Arc::as_ptr(&body.names))
+                .or_insert_with(|| names.import(&body.names));
+            for op in body.blocks_mut().flat_map(|block| &mut block.ops) {
+                op.remap_names(remap);
+            }
+        }
+        let names = Arc::new(names);
+        for body in functions {
+            body.names = Arc::clone(&names);
+        }
+        names
     }
 
     /// Row -> body index, for the rows that have a body in this module.

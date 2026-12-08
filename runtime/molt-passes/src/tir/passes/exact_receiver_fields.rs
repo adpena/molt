@@ -329,7 +329,7 @@ pub fn exact_members(module: &TirModule, bodies: &[Option<usize>]) -> ExactMembe
                     let class = definition.id();
                     table
                         .definitions
-                        .insert(class, definition.symbol().to_owned());
+                        .insert(class, definition.symbol(function.names()).to_owned());
                     stamps
                         .entry(class)
                         .and_modify(|unique| *unique = false)
@@ -354,7 +354,7 @@ pub fn exact_members(module: &TirModule, bodies: &[Option<usize>]) -> ExactMembe
                     }
                 } else if let Some(owners) = &op.definition_facts().super_owners
                     && owners.validate_tir(op).is_ok()
-                    && let Some(name) = op.name()
+                    && let Some(name) = op.name(function.names())
                 {
                     let pairs: Vec<(ClassId, ClassId)> = owners
                         .owners
@@ -577,11 +577,14 @@ fn field_rewrite(op: &TirOp) -> Option<(OpKind, bool)> {
 /// A `super()` load reads the `__class__` cell (operand 0) and binds its
 /// second operand; only a load whose selection the frontend resolved for
 /// exact receivers (`SuperOwners`) has a lookup here.
-pub(super) fn method_load(op: &TirOp) -> Option<((ValueId, ValueId), ValueId, Lookup<'_>)> {
+pub(super) fn method_load<'a>(
+    op: &TirOp,
+    names: &'a molt_ir::tir::names::TirNameInterner,
+) -> Option<((ValueId, ValueId), ValueId, Lookup<'a>)> {
     let [callable, bound_self] = op.results[..] else {
         return None;
     };
-    let name = op.name()?;
+    let name = op.name(names)?;
     match opcode_method_lookup_rule_table(op.opcode) {
         // On an exact, closed instance a candidate exists only where no
         // instance field shadows the name, so type-only special lookup
@@ -665,9 +668,10 @@ pub(super) fn run_with_cells(
         // `super` path), which a direct call cannot take. Its pair is
         // admitted only when the load becomes the function cell's read.
         let uses = (!table.supers.is_empty()).then(|| super::dce::build_use_counts(func));
-        for (block, body) in func.block_entries_mut() {
+        let (names, blocks) = func.block_entries_mut_with_names();
+        for (block, body) in blocks {
             for (index, op) in body.ops.iter_mut().enumerate() {
-                let Some((pair, receiver, lookup)) = method_load(op) else {
+                let Some((pair, receiver, lookup)) = method_load(op, names) else {
                     continue;
                 };
                 let Some(&TirType::Class(class)) = exact.get(&receiver) else {
@@ -719,7 +723,8 @@ pub(super) fn run_with_cells(
         }
     }
     let mut cell_reads = HashMap::default();
-    for (block_id, block) in func.block_entries_mut() {
+    let (names, blocks) = func.block_entries_mut_with_names();
+    for (block_id, block) in blocks {
         for (index, op) in block.ops.iter_mut().enumerate() {
             if let Some((pair, args)) = method_call(op)
                 && let Some(entry) = pairs.get(&pair)
@@ -751,7 +756,7 @@ pub(super) fn run_with_cells(
             let Some(TirType::Class(class)) = exact.get(&op.operands[0]) else {
                 continue;
             };
-            let Some(name) = op.name() else {
+            let Some(name) = op.name(names) else {
                 continue;
             };
             let Some(&offset) = table.fields.get(class).and_then(|slots| slots.get(name)) else {
@@ -790,7 +795,7 @@ fn replace_cell_loads(
         let ops = std::mem::take(&mut func.block_mut(block).ops);
         let mut result = Vec::with_capacity(ops.len());
         for op in ops {
-            if let Some(((callable, bound_self), receiver, _)) = method_load(&op)
+            if let Some(((callable, bound_self), receiver, _)) = method_load(&op, func.names())
                 && let Some(entry) = reads.get(&(callable, bound_self))
                 // Retain the pair protocol for builders, phi edges, and
                 // any additional consumer which still needs the loaded pair.

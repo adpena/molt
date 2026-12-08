@@ -469,9 +469,10 @@ fn callable_dispatch_retires_only_discarded_owned_results() {
                 // CPython's CALL takes the pair its method load produced;
                 // the method-site pass stamps both with one site.
                 let pair = vec![func.fresh_value(), func.fresh_value()];
+                let method = func.intern_name("m");
                 func.block_mut(func.entry_block).ops.push(
                     TirOp::new(OpCode::LoadMethod, vec![input], pair.clone())
-                        .with_name("m")
+                        .with_name(method)
                         .with_attrs(AttrDict::from_iter([(
                             "method_site".into(),
                             AttrValue::Int(0),
@@ -484,9 +485,9 @@ fn callable_dispatch_retires_only_discarded_owned_results() {
             let mut call = TirOp::new(opcode, operands, if bound { vec![result] } else { vec![] })
                 .with_origin(origin);
             if opcode == OpCode::CallMethod {
-                call.set_name(Some("m".into()));
+                call.set_name(Some(func.intern_name("m")));
             } else if result_name == "name_result" {
-                call.set_name(Some("len".into()));
+                call.set_name(Some(func.intern_name("len")));
             }
             if opcode == OpCode::CallLoadedMethod {
                 call.set_argument_custody(&[molt_ir::ParameterCustody::Transferred; 2]);
@@ -1539,11 +1540,12 @@ fn loaded_method_call_function(argc: usize) -> TirFunction {
     let pair = vec![func.fresh_value(), func.fresh_value()];
     let arguments: Vec<_> = (0..argc).map(|_| func.fresh_value()).collect();
     let result = func.fresh_value();
+    let method = func.intern_name("m");
     let entry = func.block_mut(func.entry_block);
     entry.ops.push(const_none_def(receiver));
     entry.ops.push(
         TirOp::new(OpCode::LoadMethod, vec![receiver], pair.clone())
-            .with_name("m")
+            .with_name(method)
             .with_attrs(AttrDict::from_iter([(
                 "method_site".into(),
                 AttrValue::Int(0),

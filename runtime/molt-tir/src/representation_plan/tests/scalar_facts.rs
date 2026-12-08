@@ -137,11 +137,10 @@ fn final_carriers_follow_ssa_identity_across_authored_name_collisions() {
             }
         }
         refine_types(&mut typed);
-        let before = serde_json::to_vec(&typed).unwrap();
+        let before = typed.clone();
         let plan = ProducerCarrierPlan::build(&typed);
         assert_eq!(
-            serde_json::to_vec(&typed).unwrap(),
-            before,
+            typed, before,
             "fact extraction must not mutate or optimize final SSA"
         );
         let parameter = typed.block(typed.entry_block).args[0].id;

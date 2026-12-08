@@ -46,7 +46,7 @@ fn assign_multi_result_transport(simple: &mut OpIR, op: &TirOp) {
 
 /// Convert a single TirOp to an OpIR. Returns None for ops that are
 /// dialect-internal and have no SimpleIR equivalent (yet).
-pub(super) fn lower_op_many(op: &TirOp) -> Vec<OpIR> {
+pub(super) fn lower_op_many(op: &TirOp, names: &molt_ir::tir::names::TirNameInterner) -> Vec<OpIR> {
     if op.opcode == OpCode::Copy && matches!(op.origin, Some(molt_ir::OpKind::StoreVar)) {
         assert_eq!(op.operands.len(), 1, "store_var requires one SSA source");
         assert!(
@@ -69,10 +69,10 @@ pub(super) fn lower_op_many(op: &TirOp) -> Vec<OpIR> {
         }
         return lowered;
     }
-    lower_op(op).into_iter().collect()
+    lower_op(op, names).into_iter().collect()
 }
 
-fn lower_op(op: &TirOp) -> Option<OpIR> {
+fn lower_op(op: &TirOp, names: &molt_ir::tir::names::TirNameInterner) -> Option<OpIR> {
     // Map result (if any) to output variable.
     let out_var = op.results.first().map(|v| value_var(*v));
 
@@ -220,7 +220,7 @@ fn lower_op(op: &TirOp) -> Option<OpIR> {
             Some(OpIR {
                 kind,
                 args: Some(operand_args(op)),
-                s_value: op.name().map(str::to_owned),
+                s_value: op.name(names).map(str::to_owned),
                 value: attr_int(&op.attrs, "value"),
                 out: out_var,
                 ..OpIR::new(kind)
@@ -237,7 +237,7 @@ fn lower_op(op: &TirOp) -> Option<OpIR> {
             let mut simple = OpIR {
                 kind,
                 args: Some(operand_args(op)),
-                s_value: op.name().map(str::to_owned),
+                s_value: op.name(names).map(str::to_owned),
                 ..OpIR::new(kind)
             };
             assign_multi_result_transport(&mut simple, op);
@@ -249,7 +249,7 @@ fn lower_op(op: &TirOp) -> Option<OpIR> {
             Some(OpIR {
                 kind,
                 args: Some(operand_args(op)),
-                s_value: op.name().map(str::to_owned),
+                s_value: op.name(names).map(str::to_owned),
                 value: attr_int(&op.attrs, "value"),
                 out,
                 ..OpIR::new(kind)
@@ -328,7 +328,7 @@ fn lower_op(op: &TirOp) -> Option<OpIR> {
                         .routing()
                         .native_callable_export
                         .as_ref()
-                        .map(|name| name.as_str().to_owned());
+                        .map(|&name| names.resolve(name).to_owned());
                     cold.native_callable_binding = op
                         .routing()
                         .native_callable_binding
@@ -337,7 +337,7 @@ fn lower_op(op: &TirOp) -> Option<OpIR> {
                         .routing()
                         .native_callable_symbol
                         .as_ref()
-                        .map(|name| name.as_str().to_owned());
+                        .map(|&name| names.resolve(name).to_owned());
                     cold.native_callable_abi = op
                         .routing()
                         .native_callable_abi
@@ -348,7 +348,7 @@ fn lower_op(op: &TirOp) -> Option<OpIR> {
         OpCode::CallMethod => Some(OpIR {
             kind: molt_ir::OpKind::CallMethod,
             args: Some(operand_args(op)),
-            s_value: op.name().map(str::to_owned),
+            s_value: op.name(names).map(str::to_owned),
             out: out_var,
             ..OpIR::new(molt_ir::OpKind::CallMethod)
         }),
@@ -365,7 +365,7 @@ fn lower_op(op: &TirOp) -> Option<OpIR> {
         }),
         OpCode::CallBuiltin => {
             let call = op
-                .builtin_call()
+                .builtin_call(names)
                 .expect("malformed CallBuiltin identity or argument contract");
             Some(OpIR {
                 kind: call.wire_kind,
@@ -797,7 +797,7 @@ fn lower_op(op: &TirOp) -> Option<OpIR> {
         }),
         OpCode::ImportFrom => Some(OpIR {
             kind: molt_ir::OpKind::ImportFrom,
-            s_value: op.name().map(str::to_owned),
+            s_value: op.name(names).map(str::to_owned),
             args: Some(operand_args(op)),
             out: out_var,
             ..OpIR::new(molt_ir::OpKind::ImportFrom)
@@ -984,7 +984,7 @@ fn lower_op(op: &TirOp) -> Option<OpIR> {
             Some(OpIR {
                 kind,
                 args: Some(operand_args(op)),
-                s_value: op.name().map(str::to_owned),
+                s_value: op.name(names).map(str::to_owned),
                 out,
                 ..OpIR::new(kind)
             })

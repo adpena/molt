@@ -37,6 +37,7 @@ enum Origin {
 }
 
 struct Sources<'a> {
+    names: &'a molt_ir::tir::names::TirNameInterner,
     ops: HashMap<ValueId, &'a TirOp>,
     joins: HashMap<ValueId, Vec<ValueId>>,
     non_none: HashMap<ValueId, Vec<BlockId>>,
@@ -101,6 +102,7 @@ impl<'a> Sources<'a> {
             }
         }
         Self {
+            names: func.names(),
             ops,
             joins,
             non_none,
@@ -172,7 +174,7 @@ impl<'a> Sources<'a> {
                     pending.push((*source, target));
                 }
                 Origin::Range => {
-                    if let Some(call) = op.builtin_call()
+                    if let Some(call) = op.builtin_call(self.names)
                         && call.wire_kind == OpKind::RangeNew
                         && op.results == [value]
                         && call.arguments.len() == 3
@@ -316,7 +318,7 @@ pub(super) fn callback_free_constructors(func: &TirFunction) -> HashSet<ValueId>
                 return false;
             }
             return op
-                .builtin_call()
+                .builtin_call(func.names())
                 .is_some_and(|call| call.wire_kind == OpKind::RangeNew)
                 || matches!(
                     op.fresh_container(),
@@ -522,7 +524,7 @@ mod tests {
         };
         let mut range_op = TirOp::new(OpCode::CallBuiltin, vec![start, stop, step], vec![range]);
         range_op.origin = Some(OpKind::RangeNew);
-        range_op.set_name(Some("range".into()));
+        range_op.set_name(Some(func.intern_name("range")));
         let entry = func.entry_block;
         let block = func.block_mut(entry);
         block.ops = vec![

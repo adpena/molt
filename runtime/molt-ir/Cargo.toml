@@ -22,6 +22,7 @@ build-inputs = [
 ]
 
 [dependencies]
+hashbrown = { version = "0.17", default-features = false, features = ["inline-more"] }
 molt-python-text = { path = "../molt-python-text" }
 libc = "0.2"
 rustc-hash = "2.1"

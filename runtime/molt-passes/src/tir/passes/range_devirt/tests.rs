@@ -11,7 +11,11 @@ fn make_op(opcode: OpCode, operands: Vec<ValueId>, results: Vec<ValueId>) -> Tir
     TirOp::new(opcode, operands, results)
 }
 
-fn make_call_builtin(name: &str, operands: Vec<ValueId>, results: Vec<ValueId>) -> TirOp {
+fn make_call_builtin(
+    name: molt_ir::tir::names::TirNameId,
+    operands: Vec<ValueId>,
+    results: Vec<ValueId>,
+) -> TirOp {
     TirOp::new(OpCode::CallBuiltin, operands, results)
         .with_origin(molt_ir::OpKind::RangeNew)
         .with_name(name)
@@ -47,7 +51,7 @@ fn build_range_for_loop(range_args: &[i64]) -> TirFunction {
 
     let range_obj = func.fresh_value();
     entry_ops.push(make_call_builtin(
-        "range",
+        func.intern_name("range"),
         range_arg_vals.clone(),
         vec![range_obj],
     ));
@@ -217,6 +221,7 @@ fn devirt_range_single_arg() {
 fn generic_range_lookup_is_not_the_range_new_primitive() {
     for name in ["range", "builtin_range", "molt_range"] {
         let mut func = build_range_for_loop(&[0, 10, 1]);
+        let name = func.intern_name(name);
         let call = func
             .block_mut(func.entry_block)
             .ops
@@ -224,7 +229,7 @@ fn generic_range_lookup_is_not_the_range_new_primitive() {
             .find(|op| op.opcode == OpCode::CallBuiltin)
             .unwrap();
         call.origin = None;
-        call.set_name(Some(name.into()));
+        call.set_name(Some(name));
         run(&mut func);
         assert!(
             func.block(func.entry_block)
@@ -458,13 +463,14 @@ fn build_carried_range_loop() -> (TirFunction, ValueId, ValueId) {
     let alias = func.fresh_value();
     let sum = func.fresh_value();
 
+    let name = func.intern_name("range");
     let entry = func.entry_block;
     let block = func.block_mut(entry);
     block.ops = vec![
         make_const(start, 0),
         make_const(stop, 10),
         make_const(step, 1),
-        make_call_builtin("range", vec![start, stop, step], vec![range_obj]),
+        make_call_builtin(name, vec![start, stop, step], vec![range_obj]),
         make_op(OpCode::BuildTuple, vec![range_obj], vec![keep]),
         make_op(OpCode::GetIter, vec![range_obj], vec![iter_val]),
     ];

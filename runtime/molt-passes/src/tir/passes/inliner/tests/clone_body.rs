@@ -35,6 +35,42 @@ fn clone_produces_disjoint_ids() {
 }
 
 #[test]
+fn clone_relocates_names_with_colliding_local_indices() {
+    let mut callee = add_callee();
+    let callee_name = callee.intern_name("callee_method");
+    let entry = callee.entry_block;
+    let callable = callee.fresh_value();
+    let receiver = callee.fresh_value();
+    let op = TirOp::new(
+        OpCode::LoadMethod,
+        vec![ValueId(0)],
+        vec![callable, receiver],
+    )
+    .with_name(callee_name);
+    callee.block_mut(entry).ops.push(op);
+
+    let mut caller = TirFunction::new(
+        "caller".into(),
+        vec![],
+        TirType::None,
+        molt_ir::FunctionReturnAbi::Void,
+    );
+    let caller_name = caller.intern_name("caller_method");
+    assert_eq!(
+        callee_name, caller_name,
+        "the source pools use the same index"
+    );
+    let a = caller.fresh_value();
+    let b = caller.fresh_value();
+    let cloned = clone_function_body_with_fresh_ids(&callee, &mut caller, &[a, b]);
+
+    let load = caller.block(cloned.entry).ops.last().unwrap();
+    assert_ne!(load.name_id(), Some(caller_name));
+    assert_eq!(load.name(caller.names()), Some("callee_method"));
+    assert_eq!(caller.names().resolve(caller_name), "caller_method");
+}
+
+#[test]
 fn clone_entry_has_empty_args() {
     let callee = add_callee();
     let mut caller = TirFunction::new(

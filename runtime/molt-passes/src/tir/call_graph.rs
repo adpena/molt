@@ -665,11 +665,11 @@ mod tests {
                 .with_origin(molt_ir::OpKind::BuiltinFunc);
             if opcode == OpCode::Copy {
                 op.set_routing(molt_ir::tir::op_routing::OpRouting {
-                    builtin_name: Some("len".into()),
+                    builtin_name: Some(function.intern_name("len")),
                     ..Default::default()
                 });
             } else {
-                op.set_name(Some("print".into()));
+                op.set_name(Some(function.intern_name("print")));
             }
             function.block_mut(function.entry_block).ops.push(op);
             let graph = G::build(&module(vec![function]));

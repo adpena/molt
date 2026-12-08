@@ -60,7 +60,7 @@ pub fn mark_function(func: &mut TirFunction) -> usize {
                     .and_then(producer)
                     .is_some_and(|source| {
                         source
-                            .builtin_call()
+                            .builtin_call(func.names())
                             .is_some_and(|call| call.wire_kind == molt_ir::OpKind::RangeNew)
                     });
                 Some(op.results.iter().map(move |&reader| (reader, over_range)))

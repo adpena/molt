@@ -63,11 +63,6 @@ pub(crate) fn with_name<B: CodegenBuilder>(
     b.expect_word(result)
 }
 
-/// The op's attribute name (`name`), or `<unknown>`.
-fn attr_name(op: &TirOp) -> &str {
-    op.name().unwrap_or("<unknown>")
-}
-
 /// The op's integer `value` attribute, or 0.
 fn int_attr(op: &TirOp) -> i64 {
     match op.attrs.get("value") {
@@ -77,13 +72,17 @@ fn int_attr(op: &TirOp) -> i64 {
 }
 
 /// The class statement's program slot a layout op names (HF-220).
-pub(crate) fn class_definition_slot<B: CodegenBuilder>(b: &mut B, op: &TirOp) -> B::Word {
+pub(crate) fn class_definition_slot<B: CodegenBuilder>(
+    b: &mut B,
+    op: &TirOp,
+    names: &molt_ir::tir::names::TirNameInterner,
+) -> B::Word {
     let owner = op
         .routing()
         .class_definition
         .as_ref()
         .expect("admitted class statement symbol")
-        .symbol();
+        .symbol(names);
     b.program_slot(molt_ir::code_slots::ProgramSlotKind::Code, owner)
 }
 
@@ -316,11 +315,11 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
             // operands = [obj, expected_version]; the class statement is the
             // op's `class_definition` (HF-220).
             assert_eq!(op.operands.len(), 2, "admitted guarded_field_get operands");
-            let name = attr_name(op);
+            let name = op.name(self.func.names()).unwrap_or("<unknown>");
             let (name_ptr, name_len) = raw_name(b, name);
             let callee = CallTarget::Callee(b.runtime_callee(RuntimeFn::GuardedFieldGet));
             let offset = b.constant(int_attr(op) as u64);
-            let slot = class_definition_slot(b, op);
+            let slot = class_definition_slot(b, op, self.func.names());
             let args = [
                 RuntimeArg::Operand(op.operands[0]),
                 RuntimeArg::Word(b.word_value(slot)),
@@ -340,7 +339,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
             self.bind_owned(b, op, b.word_value(word));
             return;
         }
-        let name = attr_name(op);
+        let name = op.name(self.func.names()).unwrap_or("<unknown>");
         let operands = self.operands();
         let mut custody = operands.begin(b, &op.operands[..1], "get_attr");
         let object = operands.operand(b, &mut custody, op.operands[0]);
@@ -423,11 +422,11 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
         if origin == Some(OpKind::GuardedFieldSet) {
             // operands = [obj, expected_version, value] (HF-220).
             assert_eq!(op.operands.len(), 3, "admitted guarded_field_set operands");
-            let name = attr_name(op);
+            let name = op.name(self.func.names()).unwrap_or("<unknown>");
             let (name_ptr, name_len) = raw_name(b, name);
             let callee = CallTarget::Callee(b.runtime_callee(RuntimeFn::GuardedFieldSet));
             let offset = b.constant(int_attr(op) as u64);
-            let slot = class_definition_slot(b, op);
+            let slot = class_definition_slot(b, op, self.func.names());
             let args = [
                 RuntimeArg::Operand(op.operands[0]),
                 RuntimeArg::Word(b.word_value(slot)),
@@ -448,7 +447,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
             );
             return;
         }
-        let name = attr_name(op);
+        let name = op.name(self.func.names()).unwrap_or("<unknown>");
         let operands = self.operands();
         let mut custody = operands.begin(b, &op.operands[..2], "set_attr");
         let object = operands.operand(b, &mut custody, op.operands[0]);
@@ -508,7 +507,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
             );
             return;
         }
-        let name = attr_name(op);
+        let name = op.name(self.func.names()).unwrap_or("<unknown>");
         let operands = self.operands();
         let mut custody = operands.begin(b, &op.operands[..1], "del_attr");
         let object = operands.operand(b, &mut custody, op.operands[0]);
@@ -789,14 +788,15 @@ mod tests {
         container: TirType,
         inputs: &[Value],
         on_machine_only: Option<bool>,
+        names: &molt_ir::tir::names::TirNameInterner,
     ) -> Run<()> {
-        let lower = kernel!(op: TirOp = op, container: TirType = container; |b, inputs| -> () {
+        let lower = kernel!(names: molt_ir::tir::names::TirNameInterner = names.clone(), op: TirOp = op, container: TirType = container; |b, inputs| -> () {
             let mut func = TirFunction::new(
                 "objects".into(),
                 vec![],
                 TirType::None,
                 molt_ir::FunctionReturnAbi::Value,
-            );
+            ).with_name_table(names.clone());
             func.value_types.insert(ValueId(0), container.clone());
             let plan = ProducerCarrierPlan::default();
             let mut values = ValueTable::with_capacity(4);
@@ -843,11 +843,6 @@ mod tests {
         op
     }
 
-    fn named(mut op: TirOp, name: &str) -> TirOp {
-        op.set_name(Some(name.into()));
-        op
-    }
-
     fn words(inputs: &[u64]) -> Vec<Value> {
         inputs.iter().copied().map(Value::Word).collect()
     }
@@ -859,9 +854,16 @@ mod tests {
             (OpCode::DelAttr, RuntimeFn::DelAttrName, 1),
             (OpCode::StoreAttr, RuntimeFn::SetAttrName, 2),
         ] {
-            let access = named(op(opcode, None, operands, true), "attr");
+            let mut names = molt_ir::tir::names::TirNameInterner::default();
+            let access = op(opcode, None, operands, true).with_name(names.intern("attr"));
             let inputs = words(&[RECEIVER, VALUE][..operands as usize]);
-            let run = object_op(access.clone(), TirType::DynBox, &inputs, Some(false));
+            let run = object_op(
+                access.clone(),
+                TirType::DynBox,
+                &inputs,
+                Some(false),
+                &names,
+            );
             let mut args = vec![RECEIVER, name_word("attr")];
             if operands == 2 {
                 args.push(VALUE);
@@ -877,7 +879,7 @@ mod tests {
             assert!(run.refcounts.is_empty(), "{opcode:?}: {:?}", run.refcounts);
             // A name is a fixed-size literal: building it never fails, even
             // where sized allocations do, so the access runs alike.
-            let run = object_op(access, TirType::DynBox, &inputs, Some(true));
+            let run = object_op(access, TirType::DynBox, &inputs, Some(true), &names);
             assert_eq!(
                 run.results,
                 [Value::Word(literal_word(entry, &key(&args)))],
@@ -891,11 +893,10 @@ mod tests {
     #[test]
     fn a_cached_or_guarded_access_passes_its_name_bytes_and_site() {
         let site = molt_codegen_abi::stable_ic_site_id("objects", 0, "get_attr_generic_obj");
-        let load = named(
-            op(OpCode::LoadAttr, Some(OpKind::GetAttrGenericObj), 1, true),
-            "field",
-        );
-        let run = object_op(load, TirType::DynBox, &words(&[RECEIVER]), None);
+        let mut names = molt_ir::tir::names::TirNameInterner::default();
+        let field = names.intern("field");
+        let load = op(OpCode::LoadAttr, Some(OpKind::GetAttrGenericObj), 1, true).with_name(field);
+        let run = object_op(load, TirType::DynBox, &words(&[RECEIVER]), None, &names);
         let mut expected = key(&[RECEIVER]);
         expected.extend(b"field");
         expected.extend(key(&[nanbox::box_int_bits(site) as u64]));
@@ -906,16 +907,22 @@ mod tests {
                 &expected
             ))]
         );
-        let mut guarded = named(
-            op(OpCode::LoadAttr, Some(OpKind::GuardedFieldGet), 2, true),
-            "field",
-        );
+        let mut guarded =
+            op(OpCode::LoadAttr, Some(OpKind::GuardedFieldGet), 2, true).with_name(field);
         guarded.attrs.insert("value".into(), AttrValue::Int(24));
         guarded.set_routing(molt_ir::tir::op_routing::OpRouting {
-            class_definition: Some(molt_ir::tir::op_routing::ClassDefinition::from("Point")),
+            class_definition: Some(molt_ir::tir::op_routing::ClassDefinition::intern(
+                "Point", &mut names,
+            )),
             ..Default::default()
         });
-        let run = object_op(guarded, TirType::DynBox, &words(&[RECEIVER, KEY]), None);
+        let run = object_op(
+            guarded,
+            TirType::DynBox,
+            &words(&[RECEIVER, KEY]),
+            None,
+            &names,
+        );
         let slot = super::super::scalar::tests::program_slot_word(
             &molt_ir::code_slots::program_slot_symbol(
                 molt_ir::code_slots::ProgramSlotKind::Code,
@@ -937,7 +944,13 @@ mod tests {
     fn a_site_body_takes_its_documented_arm_for_a_non_object() {
         let mut field = op(OpCode::LoadAttr, Some(OpKind::Load), 1, true);
         field.attrs.insert("value".into(), AttrValue::Int(16));
-        let run = object_op(field, TirType::DynBox, &words(&[RECEIVER]), None);
+        let run = object_op(
+            field,
+            TirType::DynBox,
+            &words(&[RECEIVER]),
+            None,
+            &Default::default(),
+        );
         assert_eq!(
             run.results,
             [Value::Word(NONE_WORD)],
@@ -953,7 +966,13 @@ mod tests {
             (TirType::Str, RuntimeFn::GetitemMethod),
         ] {
             let index = op(OpCode::Index, None, 2, true);
-            let run = object_op(index, container.clone(), &words(&[RECEIVER, KEY]), None);
+            let run = object_op(
+                index,
+                container.clone(),
+                &words(&[RECEIVER, KEY]),
+                None,
+                &Default::default(),
+            );
             assert_eq!(
                 run.results,
                 [Value::Word(literal_word(entry, &key(&[RECEIVER, KEY])))],
@@ -971,6 +990,7 @@ mod tests {
                 container.clone(),
                 &words(&[RECEIVER, KEY, VALUE]),
                 None,
+                &Default::default(),
             );
             assert_eq!(
                 run.runtime_calls,
@@ -979,7 +999,13 @@ mod tests {
             );
         }
         let delete = op(OpCode::DelIndex, None, 2, false);
-        let run = object_op(delete, TirType::DynBox, &words(&[RECEIVER, KEY]), None);
+        let run = object_op(
+            delete,
+            TirType::DynBox,
+            &words(&[RECEIVER, KEY]),
+            None,
+            &Default::default(),
+        );
         assert_eq!(run.runtime_calls, [RuntimeFn::DelitemMethod]);
     }
 }

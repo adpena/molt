@@ -1,54 +1,109 @@
-//! Interned names carried by named TIR operations.
+//! Module-local identity of Python names. Only content crosses artifact boundaries.
 
+use std::hash::BuildHasher;
+use std::num::NonZeroU32;
 use std::sync::Arc;
 
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use hashbrown::HashTable;
+use rustc_hash::FxBuildHasher;
 
-use crate::deterministic_hash::HashSet;
+/// Dense index in a TIR name interner. An optional ID uses the same four bytes.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct TirNameId(NonZeroU32);
 
-/// Identity of a Python spelling. Most handles share storage within a body.
-/// Equality also holds across bodies, whose names can meet during inlining,
-/// and across cache loads, whose serialized identity is the spelling.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct TirNameId(Arc<str>);
+const _: () = {
+    assert!(std::mem::size_of::<TirNameId>() == 4);
+    assert!(std::mem::size_of::<Option<TirNameId>>() == 4);
+};
 
 impl TirNameId {
-    pub fn as_str(&self) -> &str {
-        &self.0
+    fn from_index(index: usize) -> Self {
+        let raw = u32::try_from(index)
+            .ok()
+            .and_then(|index| index.checked_add(1))
+            .expect("TIR name table exhausted");
+        Self(NonZeroU32::new(raw).expect("TIR name index starts at one"))
+    }
+
+    fn index(self) -> usize {
+        (self.0.get() - 1) as usize
     }
 }
 
-impl From<&str> for TirNameId {
-    fn from(name: &str) -> Self {
-        Self(Arc::from(name))
-    }
+/// A dense spelling table with a hash index that stores only IDs. Spelling
+/// equality is used at the boundary from text to identity.
+#[derive(Clone, Debug, Default)]
+pub struct TirNameInterner {
+    spellings: Vec<Box<str>>,
+    index: HashTable<TirNameId>,
 }
 
-impl Serialize for TirNameId {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(self.as_str())
+impl PartialEq for TirNameInterner {
+    fn eq(&self, other: &Self) -> bool {
+        self.spellings == other.spellings
     }
 }
-
-impl<'de> Deserialize<'de> for TirNameId {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let name = String::deserialize(deserializer)?;
-        Ok(Self(Arc::from(name)))
-    }
-}
-
-/// Construction-time interning; operations keep their handles after the
-/// builder releases the lookup table.
-#[derive(Default)]
-pub(super) struct TirNameInterner(HashSet<Arc<str>>);
 
 impl TirNameInterner {
-    pub(super) fn intern(&mut self, name: &str) -> TirNameId {
-        let text = self.0.get(name).cloned().unwrap_or_else(|| {
-            let text: Arc<str> = Arc::from(name);
-            self.0.insert(text.clone());
-            text
-        });
-        TirNameId(text)
+    pub fn is_empty(&self) -> bool {
+        self.spellings.is_empty()
+    }
+
+    pub fn resolve(&self, id: TirNameId) -> &str {
+        &self.spellings[id.index()]
+    }
+
+    pub fn find(&self, name: &str) -> Option<TirNameId> {
+        self.index
+            .find(FxBuildHasher.hash_one(name), |&id| self.resolve(id) == name)
+            .copied()
+    }
+
+    pub fn intern(&mut self, name: &str) -> TirNameId {
+        let hash = FxBuildHasher.hash_one(name);
+        let spellings = &mut self.spellings;
+        *self
+            .index
+            .entry(
+                hash,
+                |&id| &*spellings[id.index()] == name,
+                |&id| FxBuildHasher.hash_one(&*spellings[id.index()]),
+            )
+            .or_insert_with(|| {
+                let id = TirNameId::from_index(spellings.len());
+                spellings.push(name.into());
+                id
+            })
+            .get()
+    }
+
+    pub(crate) fn import(&mut self, source: &Self) -> TirNameRemap {
+        TirNameRemap(
+            source
+                .spellings
+                .iter()
+                .map(|name| self.intern(name))
+                .collect(),
+        )
+    }
+}
+
+/// The single relocation table for a body crossing name interner boundaries.
+pub struct TirNameRemap(Vec<TirNameId>);
+
+impl TirNameRemap {
+    pub(crate) fn between(
+        source: &Arc<TirNameInterner>,
+        destination: &mut Arc<TirNameInterner>,
+    ) -> Option<Self> {
+        if Arc::ptr_eq(source, destination) || source.spellings.is_empty() {
+            return None;
+        }
+        Some(Arc::make_mut(destination).import(source))
+    }
+
+    pub(crate) fn resolve(&self, source: TirNameId) -> TirNameId {
+        self.0[source.index()]
     }
 }

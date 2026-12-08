@@ -338,6 +338,7 @@ fn object_new_bound_argument_to_method_call_is_global_escape() {
     let instance = func.fresh_value();
     let bound_callable = func.fresh_value();
     let call_result = func.fresh_value();
+    let name = func.intern_name("append");
     let entry = func.block_mut(func.entry_block);
     entry.ops.push(make_op(
         OpCode::ObjectNewBound,
@@ -353,7 +354,7 @@ fn object_new_bound_argument_to_method_call_is_global_escape() {
             vec![bound_callable, instance],
             vec![call_result],
         )
-        .with_name("append"),
+        .with_name(name),
     );
     entry.terminator = Terminator::Return { values: vec![] };
 
@@ -526,13 +527,14 @@ fn builtin_name_does_not_prove_noncapture() {
     let call_result = func.fresh_value();
     let const_result = func.fresh_value();
 
+    let name = func.intern_name("len");
     let entry = func.block_mut(func.entry_block);
     entry
         .ops
         .push(make_op(OpCode::Alloc, vec![], vec![alloc_val]));
     entry
         .ops
-        .push(TirOp::new(OpCode::CallBuiltin, vec![alloc_val], vec![call_result]).with_name("len"));
+        .push(TirOp::new(OpCode::CallBuiltin, vec![alloc_val], vec![call_result]).with_name(name));
     entry
         .ops
         .push(make_op(OpCode::ConstNone, vec![], vec![const_result]));
@@ -565,6 +567,7 @@ fn mutating_method_append_causes_escape() {
 
     attrs.insert("receiver_type".into(), AttrValue::Str("list".into()));
 
+    let name = func.intern_name("append");
     let entry = func.block_mut(func.entry_block);
     entry
         .ops
@@ -580,7 +583,7 @@ fn mutating_method_append_causes_escape() {
             vec![call_result],
             attrs,
         )
-        .with_name("append"),
+        .with_name(name),
     );
     entry
         .ops
@@ -612,6 +615,7 @@ fn frontend_canonical_form_list_append_still_escapes() {
     let call_result = func.fresh_value();
     let const_result = func.fresh_value();
 
+    let name = func.intern_name("BoundMethod:list:append");
     let entry = func.block_mut(func.entry_block);
     entry
         .ops
@@ -625,7 +629,7 @@ fn frontend_canonical_form_list_append_still_escapes() {
             vec![list_val, alloc_val],
             vec![call_result],
         )
-        .with_name("BoundMethod:list:append"),
+        .with_name(name),
     );
     entry
         .ops
@@ -655,14 +659,14 @@ fn bound_method_hint_does_not_prove_noncapture() {
     let call_result = func.fresh_value();
     let const_result = func.fresh_value();
 
+    let name = func.intern_name("BoundMethod:str:upper");
     let entry = func.block_mut(func.entry_block);
     entry
         .ops
         .push(make_op(OpCode::Alloc, vec![], vec![alloc_val]));
-    entry.ops.push(
-        TirOp::new(OpCode::CallMethod, vec![alloc_val], vec![call_result])
-            .with_name("BoundMethod:str:upper"),
-    );
+    entry
+        .ops
+        .push(TirOp::new(OpCode::CallMethod, vec![alloc_val], vec![call_result]).with_name(name));
     entry
         .ops
         .push(make_op(OpCode::ConstNone, vec![], vec![const_result]));
@@ -690,13 +694,14 @@ fn callback_capable_builtin_defaults_to_escape() {
     let call_result = func.fresh_value();
     let const_result = func.fresh_value();
 
+    let name = func.intern_name("print");
     let entry = func.block_mut(func.entry_block);
     entry
         .ops
         .push(make_op(OpCode::Alloc, vec![], vec![alloc_val]));
-    entry.ops.push(
-        TirOp::new(OpCode::CallBuiltin, vec![alloc_val], vec![call_result]).with_name("print"),
-    );
+    entry
+        .ops
+        .push(TirOp::new(OpCode::CallBuiltin, vec![alloc_val], vec![call_result]).with_name(name));
     entry
         .ops
         .push(make_op(OpCode::ConstNone, vec![], vec![const_result]));

@@ -91,8 +91,8 @@ pub fn stable_allocation_class(op: &TirOp) -> Option<ClassId> {
     let definition = op.routing().class_definition.as_ref()?;
     assert!(
         !op.has_flag(crate::tir::op_flags::TirOpFlag::DefinesDel),
-        "exact allocation of {}, whose MRO defines __del__: release observability has no per-class finalizer fact to refuse it",
-        definition.symbol()
+        "exact allocation of {:?}, whose MRO defines __del__: release observability has no per-class finalizer fact to refuse it",
+        definition.id()
     );
     Some(definition.id())
 }

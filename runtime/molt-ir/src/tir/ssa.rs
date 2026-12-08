@@ -42,6 +42,7 @@ use self::variables::{store_replaced_binding, visit_simple_ir_ssa_definitions};
 
 /// Result of SSA conversion.
 pub struct SsaOutput {
+    pub names: super::names::TirNameInterner,
     /// TIR blocks in SSA form, indexed by block ordinal.
     pub blocks: Vec<TirBlock>,
     /// Type of every SSA value produced.
@@ -525,6 +526,7 @@ impl<'a> SsaContext<'a> {
 
     fn into_output(self) -> SsaOutput {
         SsaOutput {
+            names: self.op_names,
             blocks: self.tir_blocks,
             types: self.value_types,
             next_value: self.next_value,

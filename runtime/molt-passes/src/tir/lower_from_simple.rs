@@ -250,6 +250,7 @@ fn lower_prepared_with_async_work_materialization(
 /// Assemble a `TirFunction` from a `FunctionIR`, its `CFG`, and the `SsaOutput`.
 fn assemble_function(ir: &FunctionIR, cfg: &CFG, ssa: SsaOutput) -> TirFunction {
     let SsaOutput {
+        names,
         blocks: mut tir_blocks,
         mut types,
         next_value,
@@ -319,6 +320,7 @@ fn assemble_function(ir: &FunctionIR, cfg: &CFG, ssa: SsaOutput) -> TirFunction 
     let mut function = TirFunction::from_ssa(
         ir,
         SsaOutput {
+            names,
             blocks: tir_blocks,
             types,
             next_value,

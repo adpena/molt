@@ -24,8 +24,9 @@ fn public_builtin_names_never_refine_replacement_results() {
             } else {
                 vec![argument]
             };
+            let mut names = molt_ir::tir::names::TirNameInterner::default();
             let mut call = make_op(OpCode::CallBuiltin, operands, vec![result], attrs);
-            call.set_name((!dynamic).then(|| name.into()));
+            call.set_name((!dynamic).then(|| names.intern(name)));
             let mut function = single_block_func(
                 vec![
                     make_op(OpCode::ConstStr, vec![], vec![name_value], str_attr(name)),
@@ -33,7 +34,8 @@ fn public_builtin_names_never_refine_replacement_results() {
                     call,
                 ],
                 3,
-            );
+            )
+            .with_name_table(names);
             refine_types(&mut function);
             assert_eq!(
                 extract_type_map(&function).get(&result),
@@ -70,10 +72,12 @@ fn ord_at_return_type_refines_to_i64() {
 fn unknown_builtin_return_stays_dynbox() {
     let value = ValueId(0);
     let result = ValueId(1);
+    let mut names = molt_ir::tir::names::TirNameInterner::default();
     let ops = vec![
-        TirOp::new(OpCode::CallBuiltin, vec![value], vec![result]).with_name("dynamic_builtin"),
+        TirOp::new(OpCode::CallBuiltin, vec![value], vec![result])
+            .with_name(names.intern("dynamic_builtin")),
     ];
-    let mut func = single_block_func(ops, 2);
+    let mut func = single_block_func(ops, 2).with_name_table(names);
     func.value_types.insert(value, TirType::DynBox);
 
     refine_types(&mut func);
@@ -87,6 +91,7 @@ fn mutable_builtin_names_and_conflicting_dispatch_do_not_prove_results() {
     for name in ["bool", "int", "float", "str", "range", "math.floor"] {
         let mut attrs = AttrDict::default();
         attrs.insert("return_type".into(), AttrValue::Str("bool".into()));
+        let mut names = molt_ir::tir::names::TirNameInterner::default();
         let mut func = single_block_func(
             vec![
                 make_op(
@@ -95,10 +100,11 @@ fn mutable_builtin_names_and_conflicting_dispatch_do_not_prove_results() {
                     vec![ValueId(1)],
                     attrs,
                 )
-                .with_name(name),
+                .with_name(names.intern(name)),
             ],
             2,
-        );
+        )
+        .with_name_table(names);
         func.value_types.insert(ValueId(0), TirType::DynBox);
         refine_types(&mut func);
         assert_eq!(
@@ -107,14 +113,16 @@ fn mutable_builtin_names_and_conflicting_dispatch_do_not_prove_results() {
             "{name}"
         );
     }
+    let mut names = molt_ir::tir::names::TirNameInterner::default();
     let mut func = single_block_func(
         vec![
             TirOp::new(OpCode::CallBuiltin, vec![ValueId(0)], vec![ValueId(1)])
-                .with_name("len")
+                .with_name(names.intern("len"))
                 .with_origin(molt_ir::OpKind::Print),
         ],
         2,
-    );
+    )
+    .with_name_table(names);
     func.value_types.insert(ValueId(0), TirType::DynBox);
     refine_types(&mut func);
     assert_eq!(

@@ -2011,14 +2011,15 @@ mod tests {
                         OpCode::CallBuiltin
                     });
                     if case == "callback_after_check" {
-                        operation.set_name(Some("user_callback".into()));
+                        operation.set_name(Some(typed.intern_name("user_callback")));
                     }
                     typed.block_mut(forwarding_block).ops.push(operation);
                 }
                 "constructor_override" => {
+                    let name = typed.intern_name("user_constructor");
                     typed.block_mut(entry).ops[0].set_routing(
                         molt_ir::tir::op_routing::OpRouting {
-                            runtime_symbol: Some("user_constructor".into()),
+                            runtime_symbol: Some(name),
                             ..Default::default()
                         },
                     );
@@ -2104,8 +2105,7 @@ mod tests {
                 block.ops.retain(|op| op.opcode != OpCode::CheckException);
             }
             assert_eq!(
-                serde_json::to_value(&typed).unwrap(),
-                serde_json::to_value(&expected_survivors).unwrap(),
+                typed, expected_survivors,
                 "{case}: only redundant checks may change; CFG payloads, types and operation metadata stay exact"
             );
         }

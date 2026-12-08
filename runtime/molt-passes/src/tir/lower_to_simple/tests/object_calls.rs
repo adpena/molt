@@ -64,8 +64,9 @@ fn builtin_roundtrip_uses_the_shared_named_and_dynamic_argument_contract() {
             vec![ValueId(4)],
         )
         .with_origin(origin);
-        op.set_name(name.map(Into::into));
-        let simple = super::super::op_lowering::lower_op_many(&op);
+        let mut names = molt_ir::tir::names::TirNameInterner::default();
+        op.set_name(name.map(|name| names.intern(name)));
+        let simple = super::super::op_lowering::lower_op_many(&op, &names);
         assert_eq!(simple.len(), 1);
         assert_eq!(simple[0].kind, expected_kind);
         assert_eq!(simple[0].s_value.as_deref(), expected_name);
@@ -77,10 +78,11 @@ fn builtin_roundtrip_uses_the_shared_named_and_dynamic_argument_contract() {
 #[test]
 #[should_panic(expected = "malformed CallBuiltin identity or argument contract")]
 fn conflicting_builtin_identity_never_silently_disappears_in_roundtrip() {
+    let mut names = molt_ir::tir::names::TirNameInterner::default();
     let op = TirOp::new(OpCode::CallBuiltin, vec![ValueId(0)], vec![ValueId(1)])
         .with_origin(molt_ir::OpKind::Print)
-        .with_name("len");
-    super::super::op_lowering::lower_op_many(&op);
+        .with_name(names.intern("len"));
+    super::super::op_lowering::lower_op_many(&op, &names);
 }
 
 #[test]

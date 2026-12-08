@@ -218,7 +218,10 @@ fn factory_result_specializes_a_field_only_clone() {
     let class_object = factory.block(entry).args[0].id;
     let mut stamp = field_op(OpKind::ClassSetDefinition, vec![class_object], vec![]);
     stamp.set_routing(molt_ir::tir::op_routing::OpRouting {
-        class_definition: Some(molt_ir::tir::op_routing::ClassDefinition::from(symbol)),
+        class_definition: Some(molt_ir::tir::op_routing::ClassDefinition::intern(
+            symbol,
+            factory.names_mut(),
+        )),
         ..Default::default()
     });
     stamp.set_definition_facts(OpDefinitionFacts {
@@ -229,7 +232,10 @@ fn factory_result_specializes_a_field_only_clone() {
     let allocated = factory.fresh_value();
     let mut new = field_op(OpKind::ObjectNewBound, vec![class_object], vec![allocated]);
     new.set_routing(molt_ir::tir::op_routing::OpRouting {
-        class_definition: Some(molt_ir::tir::op_routing::ClassDefinition::from(symbol)),
+        class_definition: Some(molt_ir::tir::op_routing::ClassDefinition::intern(
+            symbol,
+            factory.names_mut(),
+        )),
         ..Default::default()
     });
     new.set_definition_facts(molt_ir::tir::ops::OpDefinitionFacts {
@@ -247,7 +253,7 @@ fn factory_result_specializes_a_field_only_clone() {
     let point = read.block(entry).args[0].id;
     let result = read.fresh_value();
     let mut get = field_op(OpKind::GetAttrGenericObj, vec![point], vec![result]);
-    get.set_name(Some("x".into()));
+    get.set_name(Some(read.intern_name("x")));
     push(&mut read, entry, get);
     observe(&mut read, entry);
     read.block_mut(entry).terminator = Terminator::Return {
@@ -798,7 +804,10 @@ fn shared_return_preserves_the_supplied_argument_type_without_a_clone() {
     alloc.origin = Some(OpKind::ObjectNewBound);
     let symbol = "class:m:Child";
     alloc.set_routing(molt_ir::tir::op_routing::OpRouting {
-        class_definition: Some(molt_ir::tir::op_routing::ClassDefinition::from(symbol)),
+        class_definition: Some(molt_ir::tir::op_routing::ClassDefinition::intern(
+            symbol,
+            driver.names_mut(),
+        )),
         ..Default::default()
     });
     alloc.set_definition_facts(molt_ir::tir::ops::OpDefinitionFacts {
@@ -1477,10 +1486,7 @@ fn exact_method_uses_the_original_load_pair_and_checks_physical_binding() {
         .find(|op| op.opcode == OpCode::LoadMethod)
         .unwrap()
         .set_proven_target(true);
-    assert_eq!(
-        serde_json::to_value(&rewritten[..call_index]).unwrap(),
-        serde_json::to_value(&prefix).unwrap()
-    );
+    assert_eq!(&rewritten[..call_index], &prefix);
     let call = &rewritten[call_index];
     assert_eq!(call.operands, loaded.operands);
     assert_eq!(call.argument_custody(), loaded.argument_custody());
@@ -1490,10 +1496,7 @@ fn exact_method_uses_the_original_load_pair_and_checks_physical_binding() {
             .callee,
         FunctionId(1)
     );
-    assert_eq!(
-        serde_json::to_value(&rewritten[call_index + 1..]).unwrap(),
-        serde_json::to_value(&ops[call_index + 1..]).unwrap()
-    );
+    assert_eq!(&rewritten[call_index + 1..], &ops[call_index + 1..]);
     // Remove the intentionally crossed dynamic pair before whole-body verification.
     let block = selected.block_mut(selected.entry_block);
     block.ops.remove(call_index + 2);

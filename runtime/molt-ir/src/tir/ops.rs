@@ -1,4 +1,4 @@
-use super::names::TirNameId;
+use super::names::{TirNameId, TirNameInterner, TirNameRemap};
 use super::op_flags::{TirOpFlag, TirOpFlags};
 use super::op_kinds_generated::{ExceptionEdgeKind, ProofKind};
 use super::op_routing::OpRouting;
@@ -616,32 +616,24 @@ pub struct ExceptionFrameMetadata {
 }
 
 /// A single operation in the TIR.
-#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TirOp {
     /// Preserved wire identity, separate from untyped payload attributes.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<crate::OpKind>,
     /// The runtime entry a `CallRuntime` op calls. The verifier requires it on
     /// `CallRuntime` and forbids it on every other op.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime: Option<crate::runtime_fn_generated::RuntimeFn>,
     /// The compiled function a function-reference op names (HF-847 slice
     /// 1): an id in its module's function table, copied from
     /// `OpIR::callee`. The verifier forbids it on every other opcode and
     /// forbids a callee `s_value` beside it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub callee: Option<crate::FunctionId>,
     /// Kept separately while the opcode payload representation is migrated.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) definition_facts: Option<Box<OpDefinitionFacts>>,
-    #[serde(default, skip_serializing_if = "TirOpFlags::is_empty")]
     pub(crate) flags: TirOpFlags,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) routing: Option<Box<OpRouting>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) exception_frame: Option<Box<ExceptionFrameMetadata>>,
     /// Interned Python spelling on a named operation.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) name: Option<TirNameId>,
     /// Dialect this operation belongs to.
     pub dialect: Dialect,
@@ -653,10 +645,8 @@ pub struct TirOp {
     pub results: Vec<ValueId>,
     /// The typed payload the opcode needs, if any (HF-1068). New payloads
     /// go here, never into `attrs`.
-    #[serde(default, skip_serializing_if = "OpPayload::is_none")]
     pub payload: OpPayload,
     /// Metadata / immediate attributes.
-    #[serde(deserialize_with = "deserialize_op_attrs")]
     pub attrs: AttrDict,
     /// Source location for diagnostics (byte offset range).
     pub source_span: Option<(u32, u32)>,
@@ -753,14 +743,6 @@ pub(crate) fn validate_op_attr_keys<'a>(
     Ok(())
 }
 
-fn deserialize_op_attrs<'de, D: serde::Deserializer<'de>>(
-    decoder: D,
-) -> Result<AttrDict, D::Error> {
-    let attrs = <AttrDict as serde::Deserialize>::deserialize(decoder)?;
-    validate_op_attr_keys(attrs.keys().map(String::as_str)).map_err(serde::de::Error::custom)?;
-    Ok(attrs)
-}
-
 const CHECKED_CALL_RESULT_ATTR: &str = "checked_call_result";
 pub(super) const CHECKED_INVOCATION_ATTR: &str = "checked_invocation";
 /// The linker symbol of a `NativeSymbolAddr` or `CallNative`: a source
@@ -822,7 +804,8 @@ impl<'a, T> BuiltinCallView<'a, T> {
 /// zero. Only metadata-free dynamic lookup takes its name from operand zero.
 /// This generic projection also serves analyses over operand facts.
 pub fn builtin_call_view<'a, T>(
-    op: &'a TirOp,
+    op: &TirOp,
+    names: &'a TirNameInterner,
     operands: &'a [T],
 ) -> Option<BuiltinCallView<'a, T>> {
     if op.opcode != OpCode::CallBuiltin
@@ -833,18 +816,18 @@ pub fn builtin_call_view<'a, T>(
     {
         return None;
     }
-    let name = op.name();
-    if name == Some("")
-        || op
-            .attrs
-            .get("s_value")
-            .is_some_and(|spelling| !matches!(spelling, AttrValue::Str(text) if name == Some(text)))
+    let name = op.name_id();
+    if name.is_some_and(|id| names.resolve(id).is_empty())
+        || op.attrs.get("s_value").is_some_and(|spelling| {
+            !matches!(spelling, AttrValue::Str(text)
+                if name.is_some_and(|id| Some(id) == names.find(text)))
+        })
     {
         return None;
     }
     let (target, arguments, wire_kind) = match op.origin {
         Some(crate::OpKind::RangeNew)
-            if name.is_none_or(|name| name == "range") && operands.len() == 3 =>
+            if name.is_none_or(|id| Some(id) == names.find("range")) && operands.len() == 3 =>
         {
             (
                 BuiltinCallTarget::Named("range"),
@@ -853,8 +836,10 @@ pub fn builtin_call_view<'a, T>(
             )
         }
         Some(kind @ (crate::OpKind::Print | crate::OpKind::BuiltinPrint))
-            if name.is_none_or(|name| {
-                name == "print" || (kind == crate::OpKind::BuiltinPrint && name == "builtin_print")
+            if name.is_none_or(|id| {
+                Some(id) == names.find("print")
+                    || (kind == crate::OpKind::BuiltinPrint
+                        && Some(id) == names.find("builtin_print"))
             }) =>
         {
             (BuiltinCallTarget::Named("print"), operands, kind)
@@ -862,7 +847,7 @@ pub fn builtin_call_view<'a, T>(
         Some(_) => return None,
         None => match name {
             Some(name) => (
-                BuiltinCallTarget::Named(name),
+                BuiltinCallTarget::Named(names.resolve(name)),
                 operands,
                 crate::OpKind::CallBuiltin,
             ),
@@ -919,12 +904,12 @@ impl TirOp {
         self.flags.set_requirements(requirements);
     }
 
-    pub fn name_id(&self) -> Option<&TirNameId> {
-        self.name.as_ref()
+    pub fn name_id(&self) -> Option<TirNameId> {
+        self.name
     }
 
-    pub fn name(&self) -> Option<&str> {
-        self.name_id().map(TirNameId::as_str)
+    pub fn name<'a>(&self, names: &'a TirNameInterner) -> Option<&'a str> {
+        self.name.map(|id| names.resolve(id))
     }
 
     pub fn set_name(&mut self, name: Option<TirNameId>) {
@@ -932,9 +917,16 @@ impl TirOp {
     }
 
     #[must_use]
-    pub fn with_name(mut self, name: impl Into<TirNameId>) -> Self {
-        self.name = Some(name.into());
+    pub fn with_name(mut self, name: TirNameId) -> Self {
+        self.name = Some(name);
         self
+    }
+
+    pub fn remap_names(&mut self, remap: &TirNameRemap) {
+        self.name = self.name.map(|name| remap.resolve(name));
+        if let Some(routing) = &mut self.routing {
+            routing.remap_names(remap);
+        }
     }
 
     pub fn has_definition_facts(&self) -> bool {
@@ -1227,9 +1219,12 @@ impl TirOp {
         })
     }
 
-    pub fn builtin_call(&self) -> Option<BuiltinCallView<'_, ValueId>> {
+    pub fn builtin_call<'a>(
+        &'a self,
+        names: &'a TirNameInterner,
+    ) -> Option<BuiltinCallView<'a, ValueId>> {
         (self.has_valid_shape() && self.results.len() <= 1)
-            .then(|| builtin_call_view(self, &self.operands))
+            .then(|| builtin_call_view(self, names, &self.operands))
             .flatten()
     }
 
@@ -1755,10 +1750,11 @@ mod tests {
 
     #[test]
     fn builtin_call_has_one_identity_and_argument_authority() {
+        let mut names = TirNameInterner::default();
         let values = [ValueId(0), ValueId(1), ValueId(2)];
-        let named = TirOp::new(OpCode::CallBuiltin, vec![], vec![]).with_name("len");
+        let named = TirOp::new(OpCode::CallBuiltin, vec![], vec![]).with_name(names.intern("len"));
         for count in 0..=3 {
-            let call = builtin_call_view(&named, &values[..count]).unwrap();
+            let call = builtin_call_view(&named, &names, &values[..count]).unwrap();
             assert_eq!(call.named_target(), Some("len"));
             assert_eq!(
                 call.arguments,
@@ -1768,35 +1764,39 @@ mod tests {
             assert_eq!(call.wire_kind, crate::OpKind::CallBuiltin);
         }
         let dynamic = TirOp::new(OpCode::CallBuiltin, vec![], vec![]);
-        let call = builtin_call_view(&dynamic, &values).unwrap();
+        let call = builtin_call_view(&dynamic, &names, &values).unwrap();
         assert_eq!(call.target, BuiltinCallTarget::Dynamic(&values[0]));
         assert_eq!(call.arguments, &values[1..]);
-        assert!(builtin_call_view::<ValueId>(&dynamic, &[]).is_none());
+        assert!(builtin_call_view::<ValueId>(&dynamic, &names, &[]).is_none());
         let ordinary = TirOp::new(OpCode::Call, vec![], vec![]);
-        assert!(builtin_call_view(&ordinary, &values).is_none());
+        assert!(builtin_call_view(&ordinary, &names, &values).is_none());
         for (kind, name) in [
             (crate::OpKind::RangeNew, "range"),
             (crate::OpKind::Print, "print"),
             (crate::OpKind::BuiltinPrint, "print"),
         ] {
-            let op = dynamic.clone().with_origin(kind).with_name(name);
-            let call = builtin_call_view(&op, &values).unwrap();
+            let op = dynamic
+                .clone()
+                .with_origin(kind)
+                .with_name(names.intern(name));
+            let call = builtin_call_view(&op, &names, &values).unwrap();
             assert_eq!(call.named_target(), Some(name));
             assert_eq!(call.wire_kind, kind);
             assert_eq!(call.arguments, values);
         }
         let range = dynamic.with_origin(crate::OpKind::RangeNew);
         for count in 0..3 {
-            assert!(builtin_call_view(&range, &values[..count]).is_none());
+            assert!(builtin_call_view(&range, &names, &values[..count]).is_none());
         }
     }
 
     #[test]
     fn builtin_call_rejects_conflicting_or_foreign_dispatch_metadata() {
-        let op = TirOp::new(OpCode::CallBuiltin, vec![], vec![]).with_name("len");
+        let mut names = TirNameInterner::default();
+        let op = TirOp::new(OpCode::CallBuiltin, vec![], vec![]).with_name(names.intern("len"));
         let operands = [ValueId(1)];
         for malformed in [
-            op.clone().with_name(""),
+            op.clone().with_name(names.intern("")),
             op.clone().with_attrs(AttrDict::from_iter([(
                 "s_value".into(),
                 AttrValue::Str("print".into()),
@@ -1807,7 +1807,7 @@ mod tests {
             )])),
         ] {
             assert!(
-                builtin_call_view(&malformed, &operands).is_none(),
+                builtin_call_view(&malformed, &names, &operands).is_none(),
                 "{malformed:?}"
             );
         }
@@ -1815,6 +1815,7 @@ mod tests {
 
     #[test]
     fn unknown_and_retired_wire_spellings_fail_at_decode() {
+        let mut names = TirNameInterner::default();
         for spelling in [
             "unknown",
             "store_init",
@@ -1825,18 +1826,21 @@ mod tests {
                 serde_json::from_value::<crate::OpKind>(serde_json::json!(spelling)).unwrap_err();
             assert!(error.to_string().contains(spelling));
         }
-        let op = TirOp::new(OpCode::CallBuiltin, vec![], vec![]).with_name("len");
+        let op = TirOp::new(OpCode::CallBuiltin, vec![], vec![]).with_name(names.intern("len"));
         for origin in [crate::OpKind::Print, crate::OpKind::Store] {
-            assert!(builtin_call_view(&op.clone().with_origin(origin), &[ValueId(1)]).is_none());
+            assert!(
+                builtin_call_view(&op.clone().with_origin(origin), &names, &[ValueId(1)]).is_none()
+            );
         }
     }
 
     #[test]
     fn length_projection_uses_identity_not_an_annotation() {
+        let mut names = TirNameInterner::default();
         let mut op = dead_placeholder_const_for_type(&TirType::I64, ValueId(2));
         op.opcode = OpCode::CallBuiltin;
         op.operands = vec![ValueId(1)];
-        op.set_name(Some("len".into()));
+        op.set_name(Some(names.intern("len")));
         assert_eq!(op.length_argument(), None);
         op.origin = Some(OpKind::Print);
         assert_eq!(op.length_argument(), None);

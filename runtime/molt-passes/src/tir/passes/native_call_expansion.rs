@@ -39,19 +39,14 @@ use crate::tir::ops::{AttrValue, NATIVE_ABI_ATTR, NATIVE_SYMBOL_ATTR, OpCode, Ti
 use crate::tir::types::TirType;
 
 /// The direct-symbol native callable an op invokes, if it is one.
-fn direct_symbol(op: &TirOp) -> Option<(String, NativeCallableAbi)> {
+fn direct_symbol(op: &TirOp) -> Option<(molt_ir::tir::names::TirNameId, NativeCallableAbi)> {
     if op.opcode != OpCode::Call || op.origin != Some(molt_ir::OpKind::InvokeFfi) {
         return None;
     }
     if op.routing().native_callable_binding != Some(NativeCallableBinding::DirectSymbol) {
         return None;
     }
-    let symbol = op
-        .routing()
-        .native_callable_symbol
-        .as_ref()?
-        .as_str()
-        .to_owned();
+    let symbol = op.routing().native_callable_symbol?;
     let abi = op.routing().native_callable_abi?;
     Some((symbol, abi))
 }
@@ -79,6 +74,7 @@ pub fn run(func: &mut TirFunction) -> PassStats {
                 rewritten.push(op);
                 continue;
             };
+            let symbol = func.names().resolve(symbol).to_owned();
             let mut routing = op.routing().clone();
             routing.native_callable_export = None;
             routing.native_callable_binding = None;

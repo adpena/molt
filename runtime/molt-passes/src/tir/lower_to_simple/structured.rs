@@ -156,6 +156,7 @@ pub(super) fn emit_structured_loop_region(
             // Emit ops for this block.
             emit_block_ops_inner(
                 region_block,
+                func.names(),
                 original_to_new_label,
                 label_to_block,
                 block_param_vars,
@@ -437,6 +438,7 @@ pub(super) fn emit_structured_loop_region(
         // Emit ops.
         emit_block_ops_inner(
             body_block,
+            func.names(),
             original_to_new_label,
             label_to_block,
             block_param_vars,
@@ -536,6 +538,7 @@ pub(super) fn emit_structured_loop_region(
         emit_block_arg_loads(body_block, block_param_vars, out);
         emit_block_ops_inner(
             body_block,
+            func.names(),
             original_to_new_label,
             label_to_block,
             block_param_vars,
@@ -594,6 +597,7 @@ pub(super) fn emit_guard_raise_path(
         // Emit ops.
         emit_block_ops_inner(
             blk,
+            func.names(),
             original_to_new_label,
             label_to_block,
             block_param_vars,
@@ -656,6 +660,7 @@ pub(super) fn emit_guard_raise_path(
 /// Shared by both the main emission loop and structured loop emission.
 pub(super) fn emit_block_ops_inner(
     block: &TirBlock,
+    names: &molt_ir::tir::names::TirNameInterner,
     original_to_new_label: &HashMap<i64, i64>,
     original_label_to_block: &HashMap<i64, BlockId>,
     block_param_vars: &HashMap<BlockId, Vec<String>>,
@@ -668,8 +673,8 @@ pub(super) fn emit_block_ops_inner(
         {
             emit_block_arg_stores(handler_block, op.exception_payload(), block_param_vars, out);
         }
-        for mut opir in lower_op_many(op) {
-            annotate_lowered_op(&mut opir, op, original_to_new_label);
+        for mut opir in lower_op_many(op, names) {
+            annotate_lowered_op(&mut opir, op, names, original_to_new_label);
             out.push(opir);
         }
     }

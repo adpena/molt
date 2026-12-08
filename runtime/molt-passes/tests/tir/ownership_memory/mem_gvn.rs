@@ -860,13 +860,20 @@ fn guarded_field_get_is_not_a_typed_slot_load() {
 /// invoke generic attribute lookup and observe different state.
 #[test]
 fn guarded_field_get_fallback_blocks_forwarding() {
-    fn gget(obj: ValueId, ver: ValueId, offset: i64, r: ValueId) -> TirOp {
+    fn gget(
+        names: &mut molt_ir::tir::names::TirNameInterner,
+        obj: ValueId,
+        ver: ValueId,
+        offset: i64,
+        r: ValueId,
+    ) -> TirOp {
         let mut o = op(OpCode::LoadAttr, vec![obj, ver], vec![r]);
         o.attrs.insert("value".into(), AttrValue::Int(offset));
         o.origin = Some(molt_ir::OpKind::GuardedFieldGet);
         o.set_routing(molt_ir::tir::op_routing::OpRouting {
-            class_definition: Some(molt_ir::tir::op_routing::ClassDefinition::from(
+            class_definition: Some(molt_ir::tir::op_routing::ClassDefinition::intern(
                 "class:m:Point",
+                names,
             )),
             ..Default::default()
         });
@@ -882,11 +889,12 @@ fn guarded_field_get_fallback_blocks_forwarding() {
     let val = ValueId(2);
     let obj = func.fresh_value();
     let r = func.fresh_value();
+    let get = gget(func.names_mut(), obj, ver, 8, r);
     {
         let entry = func.block_mut(func.entry_block);
         entry.ops.push(fixed_boxed_alloc(obj));
         entry.ops.push(store(obj, val, 8));
-        entry.ops.push(gget(obj, ver, 8, r));
+        entry.ops.push(get);
         entry.terminator = Terminator::Return { values: vec![r] };
     }
     let aliases = AliasAnalysisResult::compute(&func);

@@ -403,7 +403,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
         let result = if let Some((target, abi)) = candidate {
             let init = b.function_callee(&target, &abi);
             let code = b.function_address(init);
-            let slot = super::object::class_definition_slot(b, op);
+            let slot = super::object::class_definition_slot(b, op, self.func.names());
             let slot = b.word_value(slot);
             let code = b.word_value(code);
             let entry = b.runtime_callee(RuntimeFn::CallClassCandidateOwned);
@@ -1128,7 +1128,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
             self.func
                 .blocks()
                 .flat_map(|block| &block.ops)
-                .find_map(|op| match op.name() {
+                .find_map(|op| match op.name(self.func.names()) {
                     Some(name) if op.method_site() == Some(site) => {
                         let lookup = match opcode_method_lookup_rule_table(op.opcode) {
                             MethodLookupRule::Own => MethodSiteLookup::Ordinary,
@@ -1167,7 +1167,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
         } else {
             ("load_method", 1)
         };
-        let Some(name) = op.name() else {
+        let Some(name) = op.name(self.func.names()) else {
             self.fatal(format!(
                 "malformed {op:?}: a method load names its attribute"
             ));
@@ -1281,7 +1281,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
     /// named call carries arguments only; dynamic lookup alone takes operand
     /// zero as the name.
     pub(crate) fn call_builtin_op(&mut self, b: &mut B, op: &TirOp) {
-        let Some(call) = op.builtin_call() else {
+        let Some(call) = op.builtin_call(self.func.names()) else {
             self.fatal("malformed CallBuiltin identity or argument contract");
             return;
         };
@@ -1575,21 +1575,13 @@ mod tests {
     /// The invocation word an enclosing call left in the thread record.
     const OUTER_INVOCATION: u64 = 0x5eed_0000_0001;
 
-    fn op(
-        opcode: OpCode,
-        origin: Option<OpKind>,
-        operands: &[u32],
-        results: &[u32],
-        name: Option<&str>,
-    ) -> TirOp {
-        let mut op = TirOp::new(
+    fn op(opcode: OpCode, origin: Option<OpKind>, operands: &[u32], results: &[u32]) -> TirOp {
+        TirOp::new(
             opcode,
             operands.iter().map(|&id| ValueId(id)).collect(),
             results.iter().map(|&id| ValueId(id)).collect(),
         )
-        .with_origin(origin);
-        op.set_name(name.map(Into::into));
-        op
+        .with_origin(origin)
     }
 
     /// Lower `op` by `family` over boxed inputs %0.. in a program whose
@@ -1602,14 +1594,15 @@ mod tests {
         linkage: BTreeMap<String, NativeFunctionLinkageAbi>,
         result_repr: Option<Repr>,
         machine_only: bool,
+        names: molt_ir::tir::names::TirNameInterner,
     ) -> Run<Vec<String>> {
-        let lowering = kernel!(family: Family = family, op: TirOp = op, linkage: BTreeMap<String, NativeFunctionLinkageAbi> = linkage, result_repr: Option<Repr> = result_repr; |b, inputs| -> Vec<String> {
+        let lowering = kernel!(names: molt_ir::tir::names::TirNameInterner = names, family: Family = family, op: TirOp = op, linkage: BTreeMap<String, NativeFunctionLinkageAbi> = linkage, result_repr: Option<Repr> = result_repr; |b, inputs| -> Vec<String> {
             let func = TirFunction::new(
                 "calls".into(),
                 vec![],
                 TirType::None,
                 molt_ir::FunctionReturnAbi::Value,
-            );
+            ).with_name_table(names.clone());
             let mut plan = ProducerCarrierPlan::default();
             if let (Some(&result), Some(repr)) = (op.results.first(), *result_repr) {
                 plan.repr_by_value.insert(result, repr);
@@ -1667,7 +1660,15 @@ mod tests {
 
     /// [`lower_linked`] in a program with no compiled functions.
     fn lower(family: Family, op: TirOp, inputs: &[u64], machine_only: bool) -> Run<Vec<String>> {
-        lower_linked(family, op, inputs, BTreeMap::new(), None, machine_only)
+        lower_linked(
+            family,
+            op,
+            inputs,
+            BTreeMap::new(),
+            None,
+            machine_only,
+            Default::default(),
+        )
     }
 
     /// The boxed id of the first inline-cache site of `lane` in `calls`.
@@ -1683,7 +1684,7 @@ mod tests {
 
     #[test]
     fn a_builder_consuming_call_passes_its_site_callable_and_builder() {
-        let call = op(OpCode::Call, Some(OpKind::CallBind), &[0, 1], &[2], None);
+        let call = op(OpCode::Call, Some(OpKind::CallBind), &[0, 1], &[2]);
         let run = lower(Family::Call, call, &[OBJECT, OTHER], false);
         assert!(run.fact.is_empty());
         assert_eq!(
@@ -1703,7 +1704,6 @@ mod tests {
             None,
             &(0..operands).collect::<Vec<_>>(),
             &[result],
-            None,
         );
         call.attrs
             .insert("_var".into(), AttrValue::Str(target.into()));
@@ -1740,7 +1740,15 @@ mod tests {
             .unwrap()
             .set_checked_raw_return(TirType::Bool);
         let call = direct_call(symbol, 0, 0);
-        let run = lower_linked(Family::Call, call, &[], program, Some(Repr::Bool), false);
+        let run = lower_linked(
+            Family::Call,
+            call,
+            &[],
+            program,
+            Some(Repr::Bool),
+            false,
+            Default::default(),
+        );
         assert!(
             run.fact
                 .iter()
@@ -1769,6 +1777,7 @@ mod tests {
             program,
             None,
             false,
+            Default::default(),
         );
         assert!(run.fact.is_empty(), "{:?}", run.fact);
         assert_eq!(
@@ -1791,6 +1800,7 @@ mod tests {
                 program.clone(),
                 repr,
                 false,
+                Default::default(),
             );
             assert!(run.fact.is_empty(), "{:?}", run.fact);
             assert_eq!(run.results, [Value::Word(expected)]);
@@ -1813,6 +1823,7 @@ mod tests {
             program,
             None,
             false,
+            Default::default(),
         );
         assert!(run.fact.is_empty(), "{:?}", run.fact);
         assert_eq!(
@@ -1839,7 +1850,7 @@ mod tests {
 
     #[test]
     fn a_method_call_binds_its_arguments_through_its_site() {
-        let call = op(OpCode::CallMethod, None, &[0, 1], &[2], None);
+        let call = op(OpCode::CallMethod, None, &[0, 1], &[2]);
         let run = lower(Family::CallMethod, call, &[OBJECT, inline(5)], false);
         let mut expected = key(&[site("call_method"), OBJECT, callargs(1)]);
         expected.extend(key(&[inline(5)]));
@@ -1859,8 +1870,17 @@ mod tests {
 
     #[test]
     fn a_super_method_load_answers_the_callable_and_writes_self() {
-        let load = op(OpCode::LoadSuperMethod, None, &[0, 1], &[2, 3], Some("m"));
-        let run = lower(Family::LoadMethod, load, &[OTHER, OBJECT], false);
+        let mut names = molt_ir::tir::names::TirNameInterner::default();
+        let load = op(OpCode::LoadSuperMethod, None, &[0, 1], &[2, 3]).with_name(names.intern("m"));
+        let run = lower_linked(
+            Family::LoadMethod,
+            load,
+            &[OTHER, OBJECT],
+            BTreeMap::new(),
+            None,
+            false,
+            names,
+        );
         let mut expected = key(&[site("load_super_method"), OTHER, OBJECT]);
         expected.extend(b"m");
         assert_eq!(
@@ -1875,7 +1895,7 @@ mod tests {
 
     #[test]
     fn only_a_present_receiver_is_pushed_and_its_credit_ended() {
-        let push = || op(OpCode::CallargsPushMethodReceiver, None, &[0, 1], &[], None);
+        let push = || op(OpCode::CallargsPushMethodReceiver, None, &[0, 1], &[]);
         let null = molt_codegen_abi::loaded_method_null_bits() as u64;
         let run = lower(Family::PushReceiver, push(), &[OTHER, null], true);
         assert!(run.runtime_calls.is_empty() && run.refcounts.is_empty());
@@ -1886,8 +1906,17 @@ mod tests {
 
     #[test]
     fn a_named_builtin_call_borrows_its_arguments_and_its_immortal_name() {
-        let call = op(OpCode::CallBuiltin, None, &[0], &[1], Some("len"));
-        let run = lower(Family::CallBuiltin, call, &[OBJECT], true);
+        let mut names = molt_ir::tir::names::TirNameInterner::default();
+        let call = op(OpCode::CallBuiltin, None, &[0], &[1]).with_name(names.intern("len"));
+        let run = lower_linked(
+            Family::CallBuiltin,
+            call,
+            &[OBJECT],
+            BTreeMap::new(),
+            None,
+            true,
+            names,
+        );
         let name = literal_word(RuntimeFn::StringFromBytes, b"len");
         let mut expected = key(&[name, callargs(1)]);
         expected.extend(key(&[OBJECT]));

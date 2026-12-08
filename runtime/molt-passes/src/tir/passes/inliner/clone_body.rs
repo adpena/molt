@@ -283,6 +283,8 @@ pub(super) fn clone_function_body_with_fresh_ids(
         })
     };
 
+    let name_remap = caller.import_names(callee);
+
     // Build the cloned blocks.
     let mut sources: HashMap<BlockId, Vec<usize>> = HashMap::default();
     for &bid in &callee_block_ids {
@@ -336,12 +338,16 @@ pub(super) fn clone_function_body_with_fresh_ids(
                     &inline_var_namespace,
                 );
                 remap_exception_label_attr(op.opcode, &mut attrs, &label_remap, &callee.name);
-                Some(clone_op_with(
+                let mut cloned = clone_op_with(
                     op,
                     op.operands.iter().map(|v| remap(*v, &value_map)).collect(),
                     op.results.iter().map(|v| remap(*v, &value_map)).collect(),
                     attrs,
-                ))
+                );
+                if let Some(remap) = &name_remap {
+                    cloned.remap_names(remap);
+                }
+                Some(cloned)
             })
             .collect();
 

@@ -6,6 +6,7 @@ use crate::tir::ops::{OpCode, builtin_call_view};
 /// namespace lookup and provide no proof about the callee or its result.
 pub(in crate::tir::passes::sccp) fn evaluate_builtin_call(
     op: &crate::tir::ops::TirOp,
+    names: &molt_ir::tir::names::TirNameInterner,
     operands: &[Option<&ConstVal>],
 ) -> Option<ConstVal> {
     if op.opcode != OpCode::CallBuiltin
@@ -14,7 +15,7 @@ pub(in crate::tir::passes::sccp) fn evaluate_builtin_call(
     {
         return None;
     }
-    let call = builtin_call_view(op, operands)?;
+    let call = builtin_call_view(op, names, operands)?;
     if call.wire_kind != molt_ir::OpKind::RangeNew {
         return None;
     }

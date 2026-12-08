@@ -834,7 +834,7 @@ impl<'f> Solver<'f> {
         // A single Unknown operand waits; reaching here means every operand is Constant.
         Some(
             evaluate_op(op.opcode, &operands)
-                .or_else(|| evaluate_builtin_call(op, &operands))
+                .or_else(|| evaluate_builtin_call(op, self.func.names(), &operands))
                 .map_or_else(not_constant, Lattice::Constant),
         )
     }

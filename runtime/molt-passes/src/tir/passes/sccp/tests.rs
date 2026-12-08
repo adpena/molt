@@ -3,6 +3,7 @@ use crate::tir::blocks::TirBlock;
 use crate::tir::numeric_facts::python_range_len;
 use crate::tir::ops::TirOp;
 use crate::tir::types::TirType;
+use molt_ir::tir::names::TirNameInterner;
 
 #[test]
 fn sccp_preserves_surrogate_literal_payload_without_rust_string_replacement() {
@@ -20,12 +21,21 @@ fn sccp_preserves_surrogate_literal_payload_without_rust_string_replacement() {
 
 /// Helper: create a function with a single block, apply SCCP, return the block's ops.
 fn run_sccp_on_ops(ops: Vec<TirOp>, next_value: u32) -> (Vec<TirOp>, Terminator) {
+    run_sccp_on_named_ops(ops, next_value, &TirNameInterner::default())
+}
+
+fn run_sccp_on_named_ops(
+    ops: Vec<TirOp>,
+    next_value: u32,
+    names: &TirNameInterner,
+) -> (Vec<TirOp>, Terminator) {
     let mut func = TirFunction::new(
         "test".into(),
         vec![],
         TirType::None,
         molt_ir::FunctionReturnAbi::Void,
-    );
+    )
+    .with_name_table(names.clone());
     {
         let entry = func.block_mut(func.entry_block);
         entry.ops = ops;
@@ -279,13 +289,18 @@ fn make_const_str(result: u32, value: &str) -> TirOp {
     TirOp::new(OpCode::ConstStr, vec![], vec![ValueId(result)]).with_attrs(attrs)
 }
 
-fn make_call_builtin(result: u32, name: &str, args: Vec<u32>) -> TirOp {
+fn make_call_builtin(
+    names: &mut TirNameInterner,
+    result: u32,
+    name: &str,
+    args: Vec<u32>,
+) -> TirOp {
     TirOp::new(
         OpCode::CallBuiltin,
         args.into_iter().map(ValueId).collect(),
         vec![ValueId(result)],
     )
-    .with_name(name)
+    .with_name(names.intern(name))
 }
 
 fn make_bool(result: u32, operand: u32) -> TirOp {
@@ -294,17 +309,23 @@ fn make_bool(result: u32, operand: u32) -> TirOp {
     op
 }
 
-fn make_call_method(result: u32, method: &str, args: Vec<u32>) -> TirOp {
+fn make_call_method(
+    names: &mut TirNameInterner,
+    result: u32,
+    method: &str,
+    args: Vec<u32>,
+) -> TirOp {
     TirOp::new(
         OpCode::CallMethod,
         args.into_iter().map(ValueId).collect(),
         vec![ValueId(result)],
     )
-    .with_name(method)
+    .with_name(names.intern(method))
 }
 
 #[test]
 fn defers_float_str_repr_constants_to_runtime_formatter() {
+    let mut names = TirNameInterner::default();
     // CPython 3.12 repr(f64::from_bits(0x4289368ec8725340)) is
     // "3465264303690.4062"; Rust Display rounds this exact value to
     // "...4063". SCCP must not rewrite either call unless it can use the same
@@ -312,85 +333,101 @@ fn defers_float_str_repr_constants_to_runtime_formatter() {
     let tricky = f64::from_bits(0x4289368ec8725340);
     let ops = vec![
         make_const_float(0, tricky),
-        make_call_builtin(1, "str", vec![0]),
-        make_call_builtin(2, "repr", vec![0]),
+        make_call_builtin(&mut names, 1, "str", vec![0]),
+        make_call_builtin(&mut names, 2, "repr", vec![0]),
     ];
-    let (result_ops, _) = run_sccp_on_ops(ops, 3);
+    let (result_ops, _) = run_sccp_on_named_ops(ops, 3, &names);
     assert_eq!(result_ops[1].opcode, OpCode::CallBuiltin);
     assert_eq!(result_ops[1].operands, vec![ValueId(0)]);
-    assert_eq!(result_ops[1].name(), Some("str"));
+    assert_eq!(result_ops[1].name(&names), Some("str"));
     assert_eq!(result_ops[2].opcode, OpCode::CallBuiltin);
     assert_eq!(result_ops[2].operands, vec![ValueId(0)]);
-    assert_eq!(result_ops[2].name(), Some("repr"));
+    assert_eq!(result_ops[2].name(&names), Some("repr"));
 }
 
 #[test]
 fn public_len_of_constant_string_retains_lookup() {
+    let mut names = TirNameInterner::default();
     // len("hello") => 5
     let ops = vec![
         make_const_str(0, "hello"),
-        make_call_builtin(1, "len", vec![0]),
+        make_call_builtin(&mut names, 1, "len", vec![0]),
     ];
-    let (result_ops, _) = run_sccp_on_ops(ops, 2);
+    let (result_ops, _) = run_sccp_on_named_ops(ops, 2, &names);
     assert_eq!(result_ops[1].opcode, OpCode::CallBuiltin);
 }
 
 #[test]
 fn public_abs_of_negative_int_retains_lookup() {
+    let mut names = TirNameInterner::default();
     // abs(-42) => 42
-    let ops = vec![make_const_int(0, -42), make_call_builtin(1, "abs", vec![0])];
-    let (result_ops, _) = run_sccp_on_ops(ops, 2);
+    let ops = vec![
+        make_const_int(0, -42),
+        make_call_builtin(&mut names, 1, "abs", vec![0]),
+    ];
+    let (result_ops, _) = run_sccp_on_named_ops(ops, 2, &names);
     assert_eq!(result_ops[1].opcode, OpCode::CallBuiltin);
 }
 
 #[test]
 fn math_sqrt_retains_target_runtime_evaluation() {
+    let mut names = TirNameInterner::default();
     // A builtin name and host libm result are not target-semantic admission.
     let ops = vec![
         make_const_float(0, 4.0),
-        make_call_builtin(1, "math.sqrt", vec![0]),
+        make_call_builtin(&mut names, 1, "math.sqrt", vec![0]),
     ];
-    let (result_ops, _) = run_sccp_on_ops(ops, 2);
+    let (result_ops, _) = run_sccp_on_named_ops(ops, 2, &names);
     assert_eq!(result_ops[1].opcode, OpCode::CallBuiltin);
     assert_eq!(result_ops[1].operands, vec![ValueId(0)]);
 }
 
 #[test]
 fn public_min_of_two_ints_retains_lookup() {
+    let mut names = TirNameInterner::default();
     // min(5, 3) => 3
     let ops = vec![
         make_const_int(0, 5),
         make_const_int(1, 3),
-        make_call_builtin(2, "min", vec![0, 1]),
+        make_call_builtin(&mut names, 2, "min", vec![0, 1]),
     ];
-    let (result_ops, _) = run_sccp_on_ops(ops, 3);
+    let (result_ops, _) = run_sccp_on_named_ops(ops, 3, &names);
     assert_eq!(result_ops[2].opcode, OpCode::CallBuiltin);
 }
 
 #[test]
 fn public_chr_ord_roundtrip_retains_lookup() {
+    let mut names = TirNameInterner::default();
     // chr(65) => "A"
-    let ops = vec![make_const_int(0, 65), make_call_builtin(1, "chr", vec![0])];
-    let (result_ops, _) = run_sccp_on_ops(ops, 2);
+    let ops = vec![
+        make_const_int(0, 65),
+        make_call_builtin(&mut names, 1, "chr", vec![0]),
+    ];
+    let (result_ops, _) = run_sccp_on_named_ops(ops, 2, &names);
     assert_eq!(result_ops[1].opcode, OpCode::CallBuiltin);
 }
 
 #[test]
 fn public_hex_of_int_retains_lookup() {
+    let mut names = TirNameInterner::default();
     // hex(255) => "0xff"
-    let ops = vec![make_const_int(0, 255), make_call_builtin(1, "hex", vec![0])];
-    let (result_ops, _) = run_sccp_on_ops(ops, 2);
+    let ops = vec![
+        make_const_int(0, 255),
+        make_call_builtin(&mut names, 1, "hex", vec![0]),
+    ];
+    let (result_ops, _) = run_sccp_on_named_ops(ops, 2, &names);
     assert_eq!(result_ops[1].opcode, OpCode::CallBuiltin);
 }
 
 #[test]
 fn no_fold_print_builtin() {
+    let mut names = TirNameInterner::default();
     // print("hello") should NOT be folded (I/O side effect)
     let ops = vec![
         make_const_str(0, "hello"),
-        make_call_builtin(1, "print", vec![0]),
+        make_call_builtin(&mut names, 1, "print", vec![0]),
     ];
-    let (result_ops, _) = run_sccp_on_ops(ops, 2);
+    let (result_ops, _) = run_sccp_on_named_ops(ops, 2, &names);
     assert_eq!(result_ops[1].opcode, OpCode::CallBuiltin);
 }
 
@@ -422,29 +459,31 @@ fn make_build_dict(result: u32, kv_pairs: Vec<u32>) -> TirOp {
 
 #[test]
 fn public_len_of_immutable_tuple_retains_lookup() {
+    let mut names = TirNameInterner::default();
     // len((1, 2, 3)) => 3
     let ops = vec![
         make_const_int(0, 1),
         make_const_int(1, 2),
         make_const_int(2, 3),
         make_build_tuple(3, vec![0, 1, 2]),
-        make_call_builtin(4, "len", vec![3]),
+        make_call_builtin(&mut names, 4, "len", vec![3]),
     ];
-    let (result_ops, _) = run_sccp_on_ops(ops, 5);
+    let (result_ops, _) = run_sccp_on_named_ops(ops, 5, &names);
     assert_eq!(result_ops[4].opcode, OpCode::CallBuiltin);
 }
 
 #[test]
 fn mutable_dict_contents_are_not_value_constants() {
+    let mut names = TirNameInterner::default();
     let ops = vec![
         make_const_str(0, "a"),
         make_const_int(1, 1),
         make_const_str(2, "b"),
         make_const_int(3, 2),
         make_build_dict(4, vec![0, 1, 2, 3]),
-        make_call_builtin(5, "len", vec![4]),
+        make_call_builtin(&mut names, 5, "len", vec![4]),
     ];
-    let (result_ops, _) = run_sccp_on_ops(ops, 6);
+    let (result_ops, _) = run_sccp_on_named_ops(ops, 6, &names);
     assert_eq!(result_ops[4].opcode, OpCode::BuildDict);
     assert_eq!(result_ops[5].opcode, OpCode::CallBuiltin);
 }
@@ -507,6 +546,7 @@ fn fold_string_repeat_zero() {
 
 #[test]
 fn public_sum_of_immutable_tuple_retains_lookup() {
+    let mut names = TirNameInterner::default();
     // sum((1, 2, 3, 4)) => 10
     let ops = vec![
         make_const_int(0, 1),
@@ -514,24 +554,25 @@ fn public_sum_of_immutable_tuple_retains_lookup() {
         make_const_int(2, 3),
         make_const_int(3, 4),
         make_build_tuple(4, vec![0, 1, 2, 3]),
-        make_call_builtin(5, "sum", vec![4]),
+        make_call_builtin(&mut names, 5, "sum", vec![4]),
     ];
-    let (result_ops, _) = run_sccp_on_ops(ops, 6);
+    let (result_ops, _) = run_sccp_on_named_ops(ops, 6, &names);
     assert_eq!(result_ops[5].opcode, OpCode::CallBuiltin);
 }
 
 #[test]
 fn builtin_mutable_results_are_not_value_constants() {
+    let mut names = TirNameInterner::default();
     // sorted returns a mutable list even when its input is immutable.
     let ops = vec![
         make_const_int(0, 3),
         make_const_int(1, 1),
         make_const_int(2, 2),
         make_build_tuple(3, vec![0, 1, 2]),
-        make_call_builtin(4, "sorted", vec![3]),
-        make_call_builtin(5, "len", vec![4]),
+        make_call_builtin(&mut names, 4, "sorted", vec![3]),
+        make_call_builtin(&mut names, 5, "len", vec![4]),
     ];
-    let (result_ops, _) = run_sccp_on_ops(ops, 6);
+    let (result_ops, _) = run_sccp_on_named_ops(ops, 6, &names);
     assert_eq!(result_ops[4].opcode, OpCode::CallBuiltin);
     assert_eq!(result_ops[5].opcode, OpCode::CallBuiltin);
 }
@@ -578,6 +619,7 @@ fn fold_tuple_repeat_truthiness() {
 
 #[test]
 fn no_fold_oversized_tuple() {
+    let mut names = TirNameInterner::default();
     // Building a tuple with > MAX_COMPOUND_ELEMENTS should not fold.
     // We test with 1001 elements (above the cap).
     let mut ops = Vec::new();
@@ -586,8 +628,8 @@ fn no_fold_oversized_tuple() {
     }
     let elem_ids: Vec<u32> = (0..1001).collect();
     ops.push(make_build_tuple(1001, elem_ids));
-    ops.push(make_call_builtin(1002, "len", vec![1001]));
-    let (result_ops, _) = run_sccp_on_ops(ops, 1003);
+    ops.push(make_call_builtin(&mut names, 1002, "len", vec![1001]));
+    let (result_ops, _) = run_sccp_on_named_ops(ops, 1003, &names);
     // The BuildTuple should NOT fold (too large), so len() can't fold either.
     let len_op = &result_ops[1002];
     assert_eq!(len_op.opcode, OpCode::CallBuiltin);
@@ -614,6 +656,7 @@ fn python_range_len_uses_canonical_numeric_fact() {
 
 #[test]
 fn malformed_producers_never_seed_rewrite_or_fold_downstream_control() {
+    let mut names = TirNameInterner::default();
     for (opcode, attrs) in [
         (OpCode::ConstInt, make_const_int(20, 7).attrs),
         (OpCode::ConstFloat, make_const_float(20, 1.0).attrs),
@@ -626,11 +669,11 @@ fn malformed_producers_never_seed_rewrite_or_fold_downstream_control() {
         (OpCode::BuildTuple, AttrDict::default()),
         (
             OpCode::CallBuiltin,
-            make_call_builtin(20, "len", vec![]).attrs,
+            make_call_builtin(&mut names, 20, "len", vec![]).attrs,
         ),
         (
             OpCode::CallMethod,
-            make_call_method(20, "upper", vec![]).attrs,
+            make_call_method(&mut names, 20, "upper", vec![]).attrs,
         ),
     ] {
         for operand_count in 0..=4 {
@@ -643,12 +686,14 @@ fn malformed_producers_never_seed_rewrite_or_fold_downstream_control() {
                 if admits_constant_result(&producer) {
                     continue;
                 }
+                let consumer = make_call_builtin(&mut names, 31, "len", vec![20]);
                 let mut func = TirFunction::new(
                     "invalid_producer".into(),
                     vec![],
                     TirType::None,
                     molt_ir::FunctionReturnAbi::Void,
-                );
+                )
+                .with_name_table(names.clone());
                 let then_block = func.fresh_block();
                 let else_block = func.fresh_block();
                 for id in [then_block, else_block] {
@@ -668,7 +713,7 @@ fn malformed_producers_never_seed_rewrite_or_fold_downstream_control() {
                     },
                     producer.clone(),
                     make_binop(OpCode::Add, 30, 20, 0),
-                    make_call_builtin(31, "len", vec![20]),
+                    consumer,
                 ];
                 entry.terminator = Terminator::CondBranch {
                     cond: ValueId(20),
@@ -698,11 +743,15 @@ fn malformed_producers_never_seed_rewrite_or_fold_downstream_control() {
 
 #[test]
 fn call_folding_preserves_unsupported_arguments_and_result_siblings() {
+    let mut names = TirNameInterner::default();
     for (mut call, valid_operand_count) in [
-        (make_call_builtin(20, "len", vec![0]), 1),
-        (make_call_method(20, "upper", vec![0]), 1),
-        (make_call_method(20, "find", vec![0, 1]), 2),
-        (make_call_method(20, "replace", vec![0, 1, 2]), 3),
+        (make_call_builtin(&mut names, 20, "len", vec![0]), 1),
+        (make_call_method(&mut names, 20, "upper", vec![0]), 1),
+        (make_call_method(&mut names, 20, "find", vec![0, 1]), 2),
+        (
+            make_call_method(&mut names, 20, "replace", vec![0, 1, 2]),
+            3,
+        ),
     ] {
         let opcode = call.opcode;
         let prefix = vec![
@@ -715,7 +764,7 @@ fn call_folding_preserves_unsupported_arguments_and_result_siblings() {
             call.results = (20..20 + results).map(ValueId).collect();
             let mut ops = prefix.clone();
             ops.push(call.clone());
-            let (after, _) = run_sccp_on_ops(ops, 24);
+            let (after, _) = run_sccp_on_named_ops(ops, 24, &names);
             assert_eq!(after[4].opcode, opcode);
             assert_eq!(after[4].results, call.results);
         }
@@ -723,15 +772,15 @@ fn call_folding_preserves_unsupported_arguments_and_result_siblings() {
         call.operands.push(ValueId(3));
         let mut ops = prefix.clone();
         ops.push(call.clone());
-        ops.push(make_call_builtin(21, "len", vec![20]));
-        let (after, _) = run_sccp_on_ops(ops, 24);
+        ops.push(make_call_builtin(&mut names, 21, "len", vec![20]));
+        let (after, _) = run_sccp_on_named_ops(ops, 24, &names);
         assert_eq!(after[4].opcode, opcode, "extra args {call:?}");
         assert_eq!(after[4].operands.len(), valid_operand_count + 1);
         assert_eq!(after[5].opcode, OpCode::CallBuiltin);
         call.operands.pop();
         let mut ops = prefix;
         ops.push(call);
-        let (after, _) = run_sccp_on_ops(ops, 24);
+        let (after, _) = run_sccp_on_named_ops(ops, 24, &names);
         assert_eq!(
             after[4].opcode, opcode,
             "call syntax does not prove a fixed callee"
@@ -741,6 +790,7 @@ fn call_folding_preserves_unsupported_arguments_and_result_siblings() {
 
 #[test]
 fn unproved_float_calls_and_operators_retain_runtime_evaluation() {
+    let mut names = TirNameInterner::default();
     for (name, values) in [
         ("int", vec![f64::INFINITY]),
         ("math.floor", vec![f64::NAN]),
@@ -758,10 +808,10 @@ fn unproved_float_calls_and_operators_retain_runtime_evaluation() {
             .enumerate()
             .map(|(index, &value)| make_const_float(index as u32, value))
             .collect();
-        let call = make_call_builtin(10, name, (0..values.len() as u32).collect());
+        let call = make_call_builtin(&mut names, 10, name, (0..values.len() as u32).collect());
         ops.push(call.clone());
-        ops.push(make_call_builtin(11, "bool", vec![10]));
-        let (after, _) = run_sccp_on_ops(ops, 12);
+        ops.push(make_call_builtin(&mut names, 11, "bool", vec![10]));
+        let (after, _) = run_sccp_on_named_ops(ops, 12, &names);
         let retained = &after[values.len()];
         assert_eq!(retained.opcode, call.opcode, "{name}/{values:?}");
         assert_eq!(retained.operands, call.operands);
@@ -771,28 +821,30 @@ fn unproved_float_calls_and_operators_retain_runtime_evaluation() {
     for opcode in [OpCode::Pow, OpCode::FloorDiv, OpCode::Mod] {
         for (left, right) in [(2.0, 3.0), (1.0, 0.1), (-0.0, 3.0), (0.0, -3.0), (1.0, 0.0)] {
             let operation = make_binop(opcode, 2, 0, 1);
-            let (after, _) = run_sccp_on_ops(
+            let (after, _) = run_sccp_on_named_ops(
                 vec![
                     make_const_float(0, left),
                     make_const_float(1, right),
                     operation.clone(),
-                    make_call_builtin(3, "bool", vec![2]),
+                    make_call_builtin(&mut names, 3, "bool", vec![2]),
                 ],
                 4,
+                &names,
             );
             assert_eq!(after[2].opcode, opcode);
             assert_eq!(after[2].operands, operation.operands);
             assert_eq!(after[3].opcode, OpCode::CallBuiltin);
         }
     }
-    let (after, _) = run_sccp_on_ops(
+    let (after, _) = run_sccp_on_named_ops(
         vec![
             make_const_int(0, 9_007_199_254_740_993),
             make_const_int(1, 3),
             make_binop(OpCode::Div, 2, 0, 1),
-            make_call_builtin(3, "bool", vec![2]),
+            make_call_builtin(&mut names, 3, "bool", vec![2]),
         ],
         4,
+        &names,
     );
     assert_eq!(after[2].opcode, OpCode::Div);
     assert_eq!(after[2].operands, vec![ValueId(0), ValueId(1)]);
@@ -801,6 +853,7 @@ fn unproved_float_calls_and_operators_retain_runtime_evaluation() {
 
 #[test]
 fn dedicated_range_does_not_fix_public_length_lookup() {
+    let mut names = TirNameInterner::default();
     for (start, stop, step, _expected) in [
         (0, 10, 1, Some(10)),
         (3, 10, 1, Some(7)),
@@ -810,17 +863,18 @@ fn dedicated_range_does_not_fix_public_length_lookup() {
         (0, 10, 0, None),
         (i64::MIN, i64::MAX, 1, None),
     ] {
-        let mut range = make_call_builtin(3, "range", vec![0, 1, 2]);
+        let mut range = make_call_builtin(&mut names, 3, "range", vec![0, 1, 2]);
         range.origin = Some(molt_ir::OpKind::RangeNew);
-        let (after, _) = run_sccp_on_ops(
+        let (after, _) = run_sccp_on_named_ops(
             vec![
                 make_const_int(0, start),
                 make_const_int(1, stop),
                 make_const_int(2, step),
                 range,
-                make_call_builtin(4, "len", vec![3]),
+                make_call_builtin(&mut names, 4, "len", vec![3]),
             ],
             5,
+            &names,
         );
         assert_eq!(
             after[3].opcode,
@@ -833,6 +887,7 @@ fn dedicated_range_does_not_fix_public_length_lookup() {
 
 #[test]
 fn callable_metadata_never_turns_a_receiver_into_a_bound_callable() {
+    let mut names = TirNameInterner::default();
     for method in [
         "upper",
         "lower",
@@ -862,16 +917,17 @@ fn callable_metadata_never_turns_a_receiver_into_a_bound_callable() {
         "is_integer",
     ] {
         for spelling in [method.to_string(), format!("BoundMethod:str:{method}")] {
-            let call = make_call_method(3, &spelling, vec![0, 1, 2]);
-            let (after, _) = run_sccp_on_ops(
+            let call = make_call_method(&mut names, 3, &spelling, vec![0, 1, 2]);
+            let (after, _) = run_sccp_on_named_ops(
                 vec![
                     make_const_str(0, "abc"),
                     make_const_str(1, "a"),
                     make_const_str(2, "b"),
                     call.clone(),
-                    make_call_builtin(4, "len", vec![3]),
+                    make_call_builtin(&mut names, 4, "len", vec![3]),
                 ],
                 5,
+                &names,
             );
             assert_eq!(after[3].opcode, call.opcode, "{spelling}");
             assert_eq!(after[3].operands, call.operands);
@@ -883,6 +939,7 @@ fn callable_metadata_never_turns_a_receiver_into_a_bound_callable() {
 
 #[test]
 fn mutable_lookup_names_do_not_establish_builtin_identity() {
+    let mut names = TirNameInterner::default();
     for name in [
         "len",
         "abs",
@@ -912,16 +969,17 @@ fn mutable_lookup_names_do_not_establish_builtin_identity() {
         "math.lcm",
     ] {
         for count in 0..=3 {
-            let call = make_call_builtin(3, name, (0..count).collect());
-            let (after, _) = run_sccp_on_ops(
+            let call = make_call_builtin(&mut names, 3, name, (0..count).collect());
+            let (after, _) = run_sccp_on_named_ops(
                 vec![
                     make_const_int(0, 1),
                     make_const_int(1, 2),
                     make_const_int(2, 3),
                     call.clone(),
-                    make_call_builtin(4, "len", vec![3]),
+                    make_call_builtin(&mut names, 4, "len", vec![3]),
                 ],
                 5,
+                &names,
             );
             assert_eq!(after[3].opcode, call.opcode, "{name}/{count}");
             assert_eq!(after[3].operands, call.operands);
@@ -933,30 +991,33 @@ fn mutable_lookup_names_do_not_establish_builtin_identity() {
 
 #[test]
 fn recursive_constant_payloads_and_long_literals_stop_before_copy_amplification() {
+    let mut names = TirNameInterner::default();
     let mut ops = vec![make_const_str(0, &"x".repeat(501))];
     ops.push(make_build_tuple(1, vec![0]));
     ops.push(make_build_tuple(2, vec![1, 1]));
-    ops.push(make_call_builtin(3, "len", vec![2]));
+    ops.push(make_call_builtin(&mut names, 3, "len", vec![2]));
     ops.push(make_const_str(4, &"x".repeat(1001)));
-    ops.push(make_call_builtin(5, "repr", vec![4]));
-    let (after, _) = run_sccp_on_ops(ops, 6);
+    ops.push(make_call_builtin(&mut names, 5, "repr", vec![4]));
+    let (after, _) = run_sccp_on_named_ops(ops, 6, &names);
     assert_eq!(after[3].opcode, OpCode::CallBuiltin);
     assert_eq!(after[5].opcode, OpCode::CallBuiltin);
 }
 
 #[test]
 fn builtin_dispatch_view_separates_name_and_arguments_and_rejects_conflicts() {
+    let mut names = TirNameInterner::default();
     for dynamic in [false, true] {
-        let mut call = make_call_builtin(2, "len", vec![1]);
+        let mut call = make_call_builtin(&mut names, 2, "len", vec![1]);
         if dynamic {
             call.attrs.clear();
             call.set_name(None);
             call.origin = None;
             call.operands.insert(0, ValueId(0));
         }
-        let (after, _) = run_sccp_on_ops(
+        let (after, _) = run_sccp_on_named_ops(
             vec![make_const_str(0, "len"), make_const_str(1, "payload"), call],
             3,
+            &names,
         );
         assert_eq!(after[2].opcode, OpCode::CallBuiltin);
     }
@@ -969,7 +1030,7 @@ fn builtin_dispatch_view_separates_name_and_arguments_and_rejects_conflicts() {
             Some(("callee", AttrValue::Str("molt_is_truthy".into()))),
         ),
     ] {
-        let mut call = make_call_builtin(1, "len", vec![0]);
+        let mut call = make_call_builtin(&mut names, 1, "len", vec![0]);
         call.origin = origin;
         let key = invalid_attr.as_ref().map_or("origin", |(key, _)| *key);
         if let Some((key, value)) = invalid_attr {
@@ -983,7 +1044,8 @@ fn builtin_dispatch_view_separates_name_and_arguments_and_rejects_conflicts() {
             vec![],
             TirType::None,
             molt_ir::FunctionReturnAbi::Void,
-        );
+        )
+        .with_name_table(names.clone());
         rejected.next_value = 2;
         let entry = rejected.block_mut(rejected.entry_block);
         entry.ops = vec![make_const_str(0, "abc"), call.clone()];
@@ -1141,6 +1203,7 @@ fn lattice_identity_does_not_replace_python_comparison_semantics() {
 
 #[test]
 fn mutable_list_observations_survive_direct_and_aliased_inplace_mutation() {
+    let mut names = TirNameInterner::default();
     for aliased in [false, true] {
         for observer in ["len", "bool", "sum"] {
             let mut alias = make_build_list(3, vec![2]);
@@ -1151,12 +1214,12 @@ fn mutable_list_observations_survive_direct_and_aliased_inplace_mutation() {
                 make_build_list(2, vec![0]),
                 alias,
                 make_build_list(4, vec![1]),
-                make_call_builtin(5, observer, vec![2]),
+                make_call_builtin(&mut names, 5, observer, vec![2]),
                 make_binop(OpCode::InplaceAdd, 6, if aliased { 3 } else { 2 }, 4),
-                make_call_builtin(7, observer, vec![2]),
+                make_call_builtin(&mut names, 7, observer, vec![2]),
             ];
             let expected = ops.clone();
-            let (result_ops, _) = run_sccp_on_ops(ops, 8);
+            let (result_ops, _) = run_sccp_on_named_ops(ops, 8, &names);
             for index in [2, 3, 4, 5, 6, 7] {
                 assert_eq!(
                     result_ops[index].opcode, expected[index].opcode,
@@ -1170,6 +1233,7 @@ fn mutable_list_observations_survive_direct_and_aliased_inplace_mutation() {
 
 #[test]
 fn callbacks_cannot_leave_mutable_or_nested_compound_value_facts() {
+    let mut names = TirNameInterner::default();
     for constructor in [OpCode::BuildList, OpCode::BuildDict, OpCode::BuildSet] {
         let mut container = make_build_list(2, vec![0, 1]);
         container.opcode = constructor;
@@ -1182,13 +1246,13 @@ fn callbacks_cannot_leave_mutable_or_nested_compound_value_facts() {
             // The callback can mutate captured state without receiving the
             // container as an explicit operand. Operand-local invalidation
             // would miss this ownership boundary.
-            make_call_builtin(5, "mutate_captured_state", vec![]),
-            make_call_builtin(6, "len", vec![2]),
-            make_call_builtin(7, "bool", vec![2]),
-            make_call_builtin(8, "len", vec![3]),
-            make_call_builtin(9, "bool", vec![4]),
+            make_call_builtin(&mut names, 5, "mutate_captured_state", vec![]),
+            make_call_builtin(&mut names, 6, "len", vec![2]),
+            make_call_builtin(&mut names, 7, "bool", vec![2]),
+            make_call_builtin(&mut names, 8, "len", vec![3]),
+            make_call_builtin(&mut names, 9, "bool", vec![4]),
         ];
-        let (result_ops, _) = run_sccp_on_ops(ops, 10);
+        let (result_ops, _) = run_sccp_on_named_ops(ops, 10, &names);
         assert_eq!(result_ops[2].opcode, constructor);
         assert_eq!(result_ops[3].opcode, OpCode::BuildTuple);
         assert_eq!(result_ops[4].opcode, OpCode::BuildTuple);
@@ -1200,17 +1264,23 @@ fn callbacks_cannot_leave_mutable_or_nested_compound_value_facts() {
 
 #[test]
 fn mutable_builtin_and_sequence_results_remain_runtime_values() {
+    let mut names = TirNameInterner::default();
     for builtin in ["sorted", "list", "dict", "set"] {
         let ops = vec![
             make_const_int(0, 1),
             make_build_tuple(1, vec![0]),
-            make_call_builtin(2, builtin, if builtin == "dict" { vec![] } else { vec![1] }),
-            make_call_builtin(3, "mutate_captured_state", vec![]),
-            make_call_builtin(4, "len", vec![2]),
+            make_call_builtin(
+                &mut names,
+                2,
+                builtin,
+                if builtin == "dict" { vec![] } else { vec![1] },
+            ),
+            make_call_builtin(&mut names, 3, "mutate_captured_state", vec![]),
+            make_call_builtin(&mut names, 4, "len", vec![2]),
             make_build_tuple(5, vec![2]),
-            make_call_builtin(6, "bool", vec![5]),
+            make_call_builtin(&mut names, 6, "bool", vec![5]),
         ];
-        let (result_ops, _) = run_sccp_on_ops(ops, 7);
+        let (result_ops, _) = run_sccp_on_named_ops(ops, 7, &names);
         for index in [2, 3, 4, 6] {
             assert_eq!(result_ops[index].opcode, OpCode::CallBuiltin, "{builtin}");
         }
@@ -1220,10 +1290,10 @@ fn mutable_builtin_and_sequence_results_remain_runtime_values() {
             make_const_int(0, 2),
             make_build_list(1, vec![0]),
             make_binop(opcode, 2, 1, if opcode == OpCode::Add { 1 } else { 0 }),
-            make_call_builtin(3, "mutate_captured_state", vec![]),
-            make_call_builtin(4, "len", vec![2]),
+            make_call_builtin(&mut names, 3, "mutate_captured_state", vec![]),
+            make_call_builtin(&mut names, 4, "len", vec![2]),
         ];
-        let (result_ops, _) = run_sccp_on_ops(ops, 5);
+        let (result_ops, _) = run_sccp_on_named_ops(ops, 5, &names);
         assert_eq!(result_ops[2].opcode, opcode);
         assert_eq!(result_ops[4].opcode, OpCode::CallBuiltin);
     }

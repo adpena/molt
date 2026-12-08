@@ -25,10 +25,10 @@ fn lower_native_call(abi: &str, symbol: &str, params: usize) -> String {
     );
     op.origin = Some(OpKind::InvokeFfi);
     op.set_routing(OpRouting {
-        native_callable_export: Some("ext.f".into()),
+        native_callable_export: Some(func.intern_name("ext.f")),
         native_callable_binding: Some(NativeCallableBinding::DirectSymbol),
         native_callable_abi: molt_ir::native_callable_abi::parse_native_callable_abi(abi),
-        native_callable_symbol: Some(symbol.into()),
+        native_callable_symbol: Some(func.intern_name(symbol)),
         ..OpRouting::EMPTY
     });
     let entry = func.entry_block;

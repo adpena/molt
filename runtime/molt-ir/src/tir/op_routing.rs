@@ -4,40 +4,26 @@ use crate::native_callable_abi::NativeCallableAbi;
 use crate::task_kind::TaskKind;
 
 /// A class statement's typed identity and its program-slot spelling.
-/// Deserialization recreates the identity from the same spelling as lift.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
-#[serde(from = "TirNameId", into = "TirNameId")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ClassDefinition {
     id: ClassId,
     name: TirNameId,
 }
 
 impl ClassDefinition {
+    pub fn intern(symbol: &str, names: &mut TirNameInterner) -> Self {
+        Self {
+            id: ClassId::of_definition(symbol),
+            name: names.intern(symbol),
+        }
+    }
+
     pub fn id(&self) -> ClassId {
         self.id
     }
 
-    pub fn symbol(&self) -> &str {
-        self.name.as_str()
-    }
-}
-
-impl From<TirNameId> for ClassDefinition {
-    fn from(name: TirNameId) -> Self {
-        let id = ClassId::of_definition(name.as_str());
-        Self { id, name }
-    }
-}
-
-impl From<&str> for ClassDefinition {
-    fn from(symbol: &str) -> Self {
-        Self::from(TirNameId::from(symbol))
-    }
-}
-
-impl From<ClassDefinition> for TirNameId {
-    fn from(definition: ClassDefinition) -> Self {
-        definition.name
+    pub fn symbol<'a>(&self, names: &'a TirNameInterner) -> &'a str {
+        names.resolve(self.name)
     }
 }
 
@@ -119,9 +105,9 @@ impl ContainerType {
 }
 
 /// Routing fields decoded once from their SimpleIR transport.
-#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(default, deny_unknown_fields)]
-pub struct OpRouting {
+pub struct OpRouting<N = TirNameId, C = ClassDefinition> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub task_kind: Option<TaskKind>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -129,35 +115,22 @@ pub struct OpRouting {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub container_type: Option<ContainerType>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub builtin_name: Option<TirNameId>,
+    pub builtin_name: Option<N>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub runtime_symbol: Option<TirNameId>,
+    pub runtime_symbol: Option<N>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub class_definition: Option<ClassDefinition>,
+    pub class_definition: Option<C>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub native_callable_export: Option<TirNameId>,
+    pub native_callable_export: Option<N>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native_callable_binding: Option<NativeCallableBinding>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub native_callable_symbol: Option<TirNameId>,
+    pub native_callable_symbol: Option<N>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native_callable_abi: Option<NativeCallableAbi>,
 }
 
 impl OpRouting {
-    pub const EMPTY: Self = Self {
-        task_kind: None,
-        task_closure_size: None,
-        container_type: None,
-        builtin_name: None,
-        runtime_symbol: None,
-        class_definition: None,
-        native_callable_export: None,
-        native_callable_binding: None,
-        native_callable_symbol: None,
-        native_callable_abi: None,
-    };
-
     pub fn has_native_callable(&self) -> bool {
         self.native_callable_export.is_some()
             || self.native_callable_binding.is_some()
@@ -165,7 +138,7 @@ impl OpRouting {
             || self.native_callable_abi.is_some()
     }
 
-    pub(super) fn reintern(&mut self, names: &mut TirNameInterner) {
+    pub(super) fn remap_names(&mut self, remap: &super::names::TirNameRemap) {
         for name in [
             &mut self.builtin_name,
             &mut self.runtime_symbol,
@@ -175,11 +148,15 @@ impl OpRouting {
         .into_iter()
         .filter_map(Option::as_mut)
         {
-            *name = names.intern(name.as_str());
+            *name = remap.resolve(*name);
         }
         if let Some(class) = &mut self.class_definition {
-            class.name = names.intern(class.name.as_str());
+            class.name = remap.resolve(class.name);
         }
+    }
+
+    pub fn by_content<'a>(&self, names: &'a TirNameInterner) -> OpRouting<&'a str, &'a str> {
+        self.map_names(|name| names.resolve(*name), |class| class.symbol(names))
     }
 
     pub(super) fn lift(op: &crate::OpIR, names: &mut TirNameInterner) -> Self {
@@ -201,7 +178,7 @@ impl OpRouting {
             class_definition: cold
                 .class_definition
                 .as_deref()
-                .map(|symbol| ClassDefinition::from(names.intern(symbol))),
+                .map(|symbol| ClassDefinition::intern(symbol, names)),
             native_callable_export: cold
                 .native_callable_export
                 .as_deref()
@@ -218,6 +195,46 @@ impl OpRouting {
                 crate::native_callable_abi::parse_native_callable_abi(abi)
                     .expect("SimpleIR admits callable ABI")
             }),
+        }
+    }
+}
+
+impl<N, C> Default for OpRouting<N, C> {
+    fn default() -> Self {
+        Self::EMPTY
+    }
+}
+
+impl<N, C> OpRouting<N, C> {
+    pub const EMPTY: Self = Self {
+        task_kind: None,
+        task_closure_size: None,
+        container_type: None,
+        builtin_name: None,
+        runtime_symbol: None,
+        class_definition: None,
+        native_callable_export: None,
+        native_callable_binding: None,
+        native_callable_symbol: None,
+        native_callable_abi: None,
+    };
+
+    pub(super) fn map_names<M, D>(
+        &self,
+        mut name: impl FnMut(&N) -> M,
+        class: impl FnOnce(&C) -> D,
+    ) -> OpRouting<M, D> {
+        OpRouting {
+            task_kind: self.task_kind,
+            task_closure_size: self.task_closure_size,
+            container_type: self.container_type,
+            builtin_name: self.builtin_name.as_ref().map(&mut name),
+            runtime_symbol: self.runtime_symbol.as_ref().map(&mut name),
+            class_definition: self.class_definition.as_ref().map(class),
+            native_callable_export: self.native_callable_export.as_ref().map(&mut name),
+            native_callable_binding: self.native_callable_binding,
+            native_callable_symbol: self.native_callable_symbol.as_ref().map(name),
+            native_callable_abi: self.native_callable_abi,
         }
     }
 }
