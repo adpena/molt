@@ -125,6 +125,9 @@ class LandingStatus(StrEnum):
     CONFLICT = "conflict"
     # The integrator withdrew it before any batch tested it (`queue withdraw`).
     WITHDRAWN = "withdrawn"
+    # A `land --fast` run stopped before it published. It was never queued;
+    # its result carries the stage and the reason class (``stop``).
+    STOPPED = "stopped"
 
 
 class PostsubmitStatus(StrEnum):
@@ -1385,12 +1388,17 @@ def record_result(
     status: LandingStatus,
     detail: str,
     landed: str | None = None,
+    stop: tuple[str, str] | None = None,
 ) -> None:
     """Close one request: its result first, then its removal from the queue.
 
     A request closes exactly once: the result is published without replacing
     an existing one, so a second close fails instead of rewriting history.
+    A STOPPED result, and only that one, names its ``stop``: (stage, reason).
     """
+
+    if (status is LandingStatus.STOPPED) != (stop is not None):
+        raise ValueError(f"only a stopped result names a stop: {status}, {stop}")
 
     from molt.file_publication import durable_publish_exclusive
 
@@ -1407,6 +1415,11 @@ def record_result(
                     "landed": landed,
                     "detail": detail,
                     "recorded_at": _now(),
+                    **(
+                        {"stop": {"stage": stop[0], "reason": stop[1]}}
+                        if stop is not None
+                        else {}
+                    ),
                 },
                 stream,
                 indent=2,
@@ -1559,7 +1572,12 @@ def _order_rank(order: RequestOrder) -> int:
 
 def _fresh_batch_limit(paths: QueuePaths) -> int:
     try:
-        recent = recorded_results(paths, limit=_BATCH_HEALTH_WINDOW)
+        # A fast landing's stop is not a queue batch.
+        recent = [
+            result
+            for result in recorded_results(paths)
+            if result["status"] != LandingStatus.STOPPED
+        ][-_BATCH_HEALTH_WINDOW:]
         cutoff = datetime.now(UTC) - _BATCH_HEALTH_MAX_AGE
         if (
             len(recent) == _BATCH_HEALTH_WINDOW

@@ -8525,18 +8525,6 @@ def test_land_no_precheck_queues_without_running_gates(
     assert [item.head for item in queue.pending(queue.queue_paths(lane))] == [head]
 
 
-def _declare_outputs(work: Path, *outputs: str) -> None:
-    """Stage a generator manifest whose one generator owns ``outputs``."""
-    (work / "tools").mkdir(exist_ok=True)
-    (work / "tools" / "generator_manifest.toml").write_text(
-        '[[generator]]\ntool = "tools/gen.py"\noutputs = '
-        + json.dumps(list(outputs))
-        + "\n",
-        encoding="utf-8",
-    )
-    _git(work, "add", "--", "tools/generator_manifest.toml")
-
-
 # Ledger lanes run first, one ledger writer in flight (HF-711).
 _LEDGER = "docs/agent/V1_HANDOFF_FINDINGS.md"
 
@@ -8784,7 +8772,6 @@ def test_land_commits_its_declared_repairs_before_the_precheck(
     seen = tmp_path / "gate-saw.txt"
     # The repair records what changed since the bound base; the gate sees
     # only what the repaired commit contains.
-    _declare_outputs(work, "repaired.txt")
     _publish_policy(
         work,
         "repair_toolchains = []\n"
@@ -8794,7 +8781,7 @@ def test_land_commits_its_declared_repairs_before_the_precheck(
         f"always = [{json.dumps(f'git show HEAD:repaired.txt > {shlex.quote(str(seen))}')}]\n",
     )
     lane = work.parent / "lane-repair"
-    _lane(work, "repair", {"a.py": "a = 1\n"})
+    _lane(work, "repair", {"a.py": "a = 1\n", "repaired.txt": "\n"})
     # main moves on after the lane branched: the base is the merge base.
     _commit_file(work, "late.txt", "late\n", "main moves")
     _git(work, "push", "-q", "origin", "HEAD:main")
@@ -8826,14 +8813,13 @@ def test_land_repair_commit_runs_the_installed_hooks(
 
     _, work = origin_and_clone
     counter = tmp_path / "gate-runs.txt"
-    _declare_outputs(work, "repaired.txt")
     _publish_policy(
         work,
         'repair_toolchains = []\nrepair = ["printf repaired > repaired.txt"]\n'
         f"always = [{json.dumps(f'echo run >> {shlex.quote(str(counter))}')}]\n",
     )
     lane = work.parent / "lane-hooked"
-    head = _lane(work, "hooked", {"a.py": "a = 1\n"})
+    head = _lane(work, "hooked", {"a.py": "a = 1\n", "repaired.txt": "\n"})
     # The lane shares its clone's hooks; this commit-msg hook refuses every
     # message and records that Git ran it.
     ran = tmp_path / "hook-ran.txt"
@@ -9402,6 +9388,15 @@ def test_land_fast_failing_try_run_pushes_nothing_and_writes_no_receipt(
     receipts = drv._git_common_directory(lane) / "molt" / "landing-receipts"
     assert not receipts.exists() or not any(receipts.iterdir())
     assert _postsubmit_starts == []
+    # The stop is one queue result: its stage and reason class.
+    from tools.molt_dev_queue import queue_paths, recorded_results
+
+    [stop] = recorded_results(queue_paths(lane))
+    assert (stop["status"], stop["stop"]) == (
+        "stopped",
+        {"stage": "precheck", "reason": "candidate"},
+    )
+    assert stop["request"]["branch"] == "codex/fast-broken"
 
 
 def test_land_fast_retests_when_main_moves_before_publication(
@@ -9891,15 +9886,17 @@ def test_land_names_a_disk_capacity_refusal_and_queues(
     assert [item.head for item in queue.pending(queue.queue_paths(lane))] == [head]
 
 
-def test_land_repair_refuses_paths_outside_the_lane_and_declared_outputs(
-    drv, origin_and_clone, tmp_path, monkeypatch
-):
+def test_land_repair_refuses_paths_outside_the_lane(
+    drv: ModuleType,
+    origin_and_clone: tuple[Path, Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     from tools import molt_dev_queue as queue
     from tools.molt_dev_precheck import RepairScopeRefusal
 
     _, work = origin_and_clone
-    _declare_outputs(work, "out/table.txt")
-    # The repair writes a declared output, and a concurrent writer drops its
+    # The repair writes a lane path, and a concurrent writer drops its
     # work-in-progress beside it while the repair runs.
     _publish_policy(
         work,
@@ -9909,7 +9906,7 @@ def test_land_repair_refuses_paths_outside_the_lane_and_declared_outputs(
         'always = ["true"]\n',
     )
     lane = work.parent / "lane-concurrent"
-    head = _lane(work, "concurrent", {"a.py": "a = 1\n"})
+    head = _lane(work, "concurrent", {"a.py": "a = 1\n", "out/table.txt": "\n"})
 
     with pytest.raises(RepairScopeRefusal) as refused:
         _land_without_runner(drv, monkeypatch, lane)
@@ -9919,11 +9916,12 @@ def test_land_repair_refuses_paths_outside_the_lane_and_declared_outputs(
     assert queue.pending(queue.queue_paths(lane)) == []
 
 
-def test_land_repair_writes_declared_outputs_and_lane_paths_only(
-    drv, origin_and_clone, monkeypatch
-):
+def test_land_repair_writes_lane_paths_only(
+    drv: ModuleType,
+    origin_and_clone: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     _, work = origin_and_clone
-    _declare_outputs(work, "out/table.txt")
     _publish_policy(
         work,
         "repair_toolchains = []\n"
@@ -9932,7 +9930,7 @@ def test_land_repair_writes_declared_outputs_and_lane_paths_only(
         'always = ["true"]\n',
     )
     lane = work.parent / "lane-in-scope"
-    head = _lane(work, "in-scope", {"a.py": "a = 1\n"})
+    head = _lane(work, "in-scope", {"a.py": "a = 1\n", "out/table.txt": "\n"})
 
     assert _land_without_runner(drv, monkeypatch, lane, "--precheck-only") == (EXIT_OK)
 

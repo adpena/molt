@@ -9862,7 +9862,6 @@
       "local.repair.0": "none",
       "local.repair.1": "none",
       "local.repair.2": "none",
-      "local.repair.3": "none",
       "local.repository-scan-records.pytest": "none",
       "local.runtime-cargo-input-custody.pytest-select-0": "shared",
       "local.runtime-cargo-input-custody.pytest-select-1": "shared",
@@ -10021,7 +10020,6 @@
       "local.repair.0": "python tools/encoding_gate.py --fix",
       "local.repair.1": "python -m ruff format .",
       "local.repair.2": "python tools/check_rustfmt.py --changed --base {integration_upstream_commit} --write",
-      "local.repair.3": "python tools/generators.py write --changed-since {integration_upstream_commit}",
       "local.repository-scan-records.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=1.75 tests/tools/test_encoding_gate.py tests/tools/test_signed_ratio.py tests/tools/test_subprocess_guard_coverage.py tests/tools/test_check_environment_registry.py tests/tools/test_gen_cpython_coverage.py tests/tools/test_structural_audit_records.py tests/test_structural_audit.py tests/test_generator_manifest.py tests/test_gen_stringprep_tables.py",
       "local.runtime-cargo-input-custody.pytest-select-0": "python -m pytest -q -n auto --molt-worker-memory-gb=1.75 -m 'not slow' tests/cli/test_cargo_build_reads.py tests/cli/test_cargo_environment_inputs.py tests/cli/test_cargo_search_path.py tests/cli/test_product_store.py tests/cli/test_runtime_source_identity.py tests/cli/test_runtime_c_resource_custody.py tests/cli/test_runtime_build_identity.py tests/cli/test_runtime_native_generation.py tests/cli/test_runtime_wasm_single_compile.py tests/test_wasm_link_runtime_generation.py tests/cli/test_compiler_identity.py tests/cli/test_wasm_facts_tool.py tests/cli/test_runtime_family_authority.py tests/cli/test_cargo_execution_failure_authority.py tests/test_toolchain_identity.py tests/test_runtime_build_python.py tests/test_toolchain_facts.py tests/tools/test_tool_identity_reuse.py",
       "local.runtime-cargo-input-custody.pytest-select-1": "python -m pytest -q -n auto --molt-worker-memory-gb=1.75 -k 'rustup or clippy or toolchain_fact or darwin or formatter or documenter or rust_proxy' tests/tools/test_toolchain_capture.py tests/tools/test_cargo_bindgen_toolchain.py tests/tools/test_proof_queue_execution_custody_p0.py tests/test_platform_toolchain.py",
@@ -10078,14 +10076,12 @@
     "repair": [
       "python tools/encoding_gate.py --fix",
       "python -m ruff format .",
-      "python tools/check_rustfmt.py --changed --base {integration_upstream_commit} --write",
-      "python tools/generators.py write --changed-since {integration_upstream_commit}"
+      "python tools/check_rustfmt.py --changed --base {integration_upstream_commit} --write"
     ],
     "repair_command_ids": [
       "local.repair.0",
       "local.repair.1",
-      "local.repair.2",
-      "local.repair.3"
+      "local.repair.2"
     ],
     "rules": [
       {
@@ -13907,27 +13903,15 @@
       ],
       "local.repair.0": [
         "python",
-        "rustfmt",
-        "browser-acorn",
-        "node"
+        "rustfmt"
       ],
       "local.repair.1": [
         "python",
-        "rustfmt",
-        "browser-acorn",
-        "node"
+        "rustfmt"
       ],
       "local.repair.2": [
         "python",
-        "rustfmt",
-        "browser-acorn",
-        "node"
-      ],
-      "local.repair.3": [
-        "python",
-        "rustfmt",
-        "browser-acorn",
-        "node"
+        "rustfmt"
       ],
       "local.repository-scan-records.pytest": [
         "python"

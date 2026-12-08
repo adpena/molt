@@ -28,12 +28,13 @@ from enum import StrEnum
 from functools import partial
 from pathlib import Path
 from types import ModuleType
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, assert_never
 from collections.abc import Callable
 
 from tools import landing_receipt
 from tools.cross_run import HostOS
-from tools.driver_errors import EXIT_FAIL, EXIT_OK, DriverError
+from tools.driver_errors import EXIT_FAIL, EXIT_OK, CandidateFailure, DriverError
 from tools.molt_dev_common import (
     COMMAND_TIMEOUT_EXIT,
     _fail,
@@ -66,6 +67,97 @@ def _driver() -> ModuleType:
 class Publication(StrEnum):
     LANDED = "landed"
     MAIN_MOVED = "main moved"
+
+
+class FastStage(StrEnum):
+    """Where a fast landing was when it stopped."""
+
+    VALIDATE = "validate"
+    PROBE = "probe"
+    MERGE = "merge"
+    REPAIR = "repair"
+    PRECHECK = "precheck"
+    CATCH_UP = "catch_up"
+    PUBLISH = "publish"
+
+
+class StopReason(StrEnum):
+    """Why a fast landing stopped: the candidate, a refusal, or a run that
+    could not finish."""
+
+    CANDIDATE = "candidate"  # a check the change's own commits decide
+    REFUSED = "refused"  # any other DriverError: a guard, Git, the host
+    INCOMPLETE = "incomplete"  # the try run did not run every gate
+    RED_MAIN = "red_main"  # main's post-submit failures did not all run
+    MAIN_MOVED = "main_moved"  # main moved during every attempt
+
+
+@dataclass
+class _Progress:
+    """The stage a fast landing has reached, and its stop once it stops."""
+
+    started_at: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
+    stage: FastStage = FastStage.VALIDATE
+    stop_reason: StopReason | None = None
+    detail: str = ""
+
+    def stop(self, reason: StopReason, message: str) -> int:
+        _fail(message)
+        self.stop_reason, self.detail = reason, message
+        return EXIT_FAIL
+
+
+def cmd_land_fast(args: argparse.Namespace) -> int:
+    """Land, and record a landing's stop in the queue's results: one row with
+    its time, stage and reason class. A report or a test run records nothing."""
+    progress = _Progress()
+    landing = not (args.no_push or args.dry_run or args.keep_going)
+    try:
+        code = _land_fast(args, progress)
+    except DriverError as exc:
+        if landing:
+            reason = (
+                StopReason.CANDIDATE
+                if isinstance(exc, CandidateFailure)
+                else StopReason.REFUSED
+            )
+            _record_stop(Path(args.repo), progress, reason, str(exc))
+        raise
+    if landing and progress.stop_reason is not None:
+        _record_stop(Path(args.repo), progress, progress.stop_reason, progress.detail)
+    return code
+
+
+def _record_stop(
+    repo: Path, progress: _Progress, reason: StopReason, detail: str
+) -> None:
+    from tools.molt_dev_queue import (
+        LandingRequest,
+        LandingStatus,
+        queue_paths,
+        record_result,
+    )
+
+    try:
+        git = _driver().Git(repo.resolve())
+        head = git.head_sha()
+        stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
+        request = LandingRequest(
+            id=f"{stamp}-{head[:12]}",
+            head=head,
+            worktree=str(repo.resolve()),
+            branch=git.symbolic_head(),
+            enqueued_at=progress.started_at,
+        )
+        record_result(
+            queue_paths(repo),
+            request,
+            status=LandingStatus.STOPPED,
+            detail=detail,
+            stop=(progress.stage, reason),
+        )
+    except (DriverError, OSError) as exc:
+        _warn(f"the stop ({progress.stage}, {reason}) was not recorded: {exc}")
 
 
 class FirstLaunchCheck(StrEnum):
@@ -498,7 +590,7 @@ def _publish(
         drv._release_file_lock(handle)
 
 
-def cmd_land_fast(args: argparse.Namespace) -> int:
+def _land_fast(args: argparse.Namespace, progress: _Progress) -> int:
     drv = _driver()
     from tools.molt_dev_controller import integration_controller
     from tools.molt_dev_lanes import validate_lane_handoff
@@ -556,6 +648,7 @@ def cmd_land_fast(args: argparse.Namespace) -> int:
         from tools.trunk_landing import gate_host, host_os
 
         farm_host = None if args.keep_going else gate_host(repo)
+        progress.stage = FastStage.PROBE
         refuse_first_launch_stall(
             host_first_launch_check(farm_host and host_os(repo, farm_host)),
             Path(sys.executable).resolve(),
@@ -565,6 +658,7 @@ def cmd_land_fast(args: argparse.Namespace) -> int:
     prior: dict | None = None
     for attempt in range(1, MAX_ATTEMPTS + 1):
         _step(f"land --fast attempt {attempt} of {MAX_ATTEMPTS} [{controller}]")
+        progress.stage = FastStage.MERGE
         git.fetch(args.remote, args.branch)
         base = drv.require_git_object_id(
             git.rev_parse(f"{args.remote}/{args.branch}"), label="landing base"
@@ -572,6 +666,7 @@ def cmd_land_fast(args: argparse.Namespace) -> int:
         if args.dry_run:
             return _dry_run(git, repo, head=git.head_sha(), base=base)
         head = _merge_main(git, repo, base)
+        progress.stage = FastStage.REPAIR
         head = repair_landing(
             git, repo, head=head, upstream=base, session_id=session_id
         )
@@ -667,6 +762,7 @@ def cmd_land_fast(args: argparse.Namespace) -> int:
                     )
                     return None
 
+            progress.stage = FastStage.PRECHECK
             precheck = gates_on_base(
                 carry_prior=carry_proven,
                 keep_going=args.keep_going,
@@ -683,10 +779,10 @@ def cmd_land_fast(args: argparse.Namespace) -> int:
                     _warn(precheck.report())
                 return EXIT_FAIL if failed or not precheck.complete else EXIT_OK
             if not precheck.complete:
-                _fail(
-                    f"land --fast pushes only a complete run; {git.short(head)} is not landed"
+                return progress.stop(
+                    StopReason.INCOMPLETE,
+                    f"land --fast pushes only a complete run; {git.short(head)} is not landed",
                 )
-                return EXIT_FAIL
             # Stop the line: on a red main only a landing that runs and passes
             # every red test and failed gate (a fix, a revert, or work on a
             # since-repaired main) is pushed. The try run selected every red
@@ -696,6 +792,7 @@ def cmd_land_fast(args: argparse.Namespace) -> int:
             red = main_red_failures(queue_paths(repo))
             if missing := red_failures_left(git, head, red, precheck.passed):
                 late = red_failure_gates(missing)
+                progress.stage = FastStage.CATCH_UP
                 _step(
                     f"main's post-submit turned red during the gates; running its "
                     f"{len(missing)} new failure(s) on {git.short(head)}"
@@ -707,19 +804,19 @@ def cmd_land_fast(args: argparse.Namespace) -> int:
                 precheck = merge_precheck(precheck, caught_up)
                 missing = red_failures_left(git, head, red, precheck.passed)
                 if not precheck.complete:
-                    _fail(
-                        f"land --fast pushes only a complete run; {git.short(head)} is not landed"
+                    return progress.stop(
+                        StopReason.INCOMPLETE,
+                        f"land --fast pushes only a complete run; {git.short(head)} is not landed",
                     )
-                    return EXIT_FAIL
             if missing:
                 shown = ", ".join(failure.name for failure in missing[:3])
                 more = f" and {len(missing) - 3} more" if len(missing) > 3 else ""
-                _fail(
+                return progress.stop(
+                    StopReason.RED_MAIN,
                     f"main's post-submit is red and this landing did not run "
                     f"{len(missing)} of its failure(s): {shown}{more}. Land a fix "
-                    "or a revert that runs them, then land this."
+                    "or a revert that runs them, then land this.",
                 )
-                return EXIT_FAIL
             if red:
                 _ok(f"main was red; this landing passed all {len(red)} failure(s)")
             drv._assert_integration_source(git, head)
@@ -740,6 +837,7 @@ def cmd_land_fast(args: argparse.Namespace) -> int:
                 f"{time.monotonic() - started:.0f} s; --no-push: nothing published"
             )
             return EXIT_OK
+        progress.stage = FastStage.PUBLISH
         outcome = _publish(
             git,
             repo,
@@ -759,8 +857,10 @@ def cmd_land_fast(args: argparse.Namespace) -> int:
             _retire_landed(git, repo, lane, args)
             return EXIT_OK
         head = git.head_sha()
-    _fail(f"main moved during each of {MAX_ATTEMPTS} attempts; nothing was published")
-    return EXIT_FAIL
+    return progress.stop(
+        StopReason.MAIN_MOVED,
+        f"main moved during each of {MAX_ATTEMPTS} attempts; nothing was published",
+    )
 
 
 def _retire_landed(git: Git, repo: Path, lane: str, args: argparse.Namespace) -> None:

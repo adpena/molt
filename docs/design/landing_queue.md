@@ -448,7 +448,9 @@ The driver creates, provisions and retires each lane.
   Publication and retirement are separate outcomes. A request reports `landed`
   only after its managed retirement completes; `landed_retirement_failed`
   retains the published SHA and instructs the integration owner to finish the
-  existing retirement command, without retesting publication. Failed receipts
+  existing retirement command, without retesting publication. A `land --fast`
+  landing that stops writes one `stopped` result with its stage and reason
+  class; batch health skips it. Failed receipts
   remain evidence even after the lane record records a later completion. V2
   requests remove the old opt-in; deployment drains old requests before the
   controller update, and any late v1 record is preserved and refused explicitly.

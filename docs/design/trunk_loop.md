@@ -253,6 +253,12 @@ or proof staging. The systemd/udev packages are host prerequisites; no UUID link
 is fabricated. The [durable-identity contract](durable_file_identity.md) retains
 udev as the persistent Linux custody prerequisite; HF-761's review rejected
 `O_PATH` ioctls and a truncated statfs ID as replacements for that authority.
+A proof run admits the WSL profile and guest once per guest state: one round
+trip reads the distro instance (boot id and PID 1's start), the root device's
+size, the change times of `/etc/wsl.conf` and dpkg's status, and the key the
+last admission stored under `remote_dir`. A key over those facts and the
+inventory row that matches skips the 20.7 s admission; any change re-admits.
+The disk-headroom check runs on every run (`trunk_loop.admit_wsl_host`).
 The inventory also selects the two short, disjoint fixture-output roles that
 `ci.yml`'s portability setup supplies. Each run exclusively claims a child and
 admits it through `proof_queue_pkg.cargo_output_layout.declare_root` before tests.

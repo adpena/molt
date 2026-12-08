@@ -553,17 +553,15 @@ executor and `integrate` provision it on demand.
 ### The landing queue (`land`, `queue run`)
 
 `land` checks that the checkout is clean, then repairs it: the lane's plan
-declares `repair` steps (encoding pins, formatting, and `tools/generators.py
-write --changed-since <merge base>`, which renders only the generators whose
-derived inputs or declared outputs the lane changed). What they change becomes
+declares `repair` steps (encoding pins and formatting). Generators are not a
+landing repair; `tools/generators.py check` runs at postsubmit, and a lane
+renders its own generated outputs (`tools/generators.py write`). What they change becomes
 one commit with exact paths, and the lane's tip moves to it; the installed
 Git hooks run on it. `land` refuses the commit when a path outside the lane's
-diff since the merge base and the generator manifest's declared outputs
-changed (another writer touched the checkout), and refuses to repair a branch
+diff since the merge base changed (another writer touched the checkout), and
+refuses to repair a branch
 that a pending landing request pins. Repairs have no deadline and sit outside
-the try-run budget: a full `generators.py write` of all 40
-reproducible generators took 16-25 s on the primary (2026-11-02), and one
-lane's whole repair took 43.5 s. Then `land` runs
+the try-run budget. Then `land` runs
 the precheck in the lane against its merge base with main, through the same
 selection, environment and executor as `integrate`: the static gates (linters,
 formatters, type checks, generators and policy audits) and the try run, which
