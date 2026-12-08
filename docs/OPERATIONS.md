@@ -23,6 +23,10 @@ selected cells succeeded, 1 means collected red/infrastructure evidence, and 2
 means the controller refused or could not finish an operation. A launch PID is
 not completion proof. Preserve the printed record after an SSH/controller error.
 
+If every farm call takes about 5.5 s (ssh with `ConnectTimeout`), ssh is
+waiting on an IPv6 mDNS lookup: `ssh -G <host>` shows `hostname <name>.local`.
+Add `AddressFamily inet` under that `Host` in `~/.ssh/config` (0.5 s a call).
+
 The canonical host checkout donates Git objects; the runner never moves its
 branch. Separate nonce-owned worktrees bind the committed controller and tested
 source. Pinned host archives are downloaded on the controller into SHA-256/size
