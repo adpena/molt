@@ -1035,10 +1035,17 @@ def host_paths(host, nonce: str) -> tuple[str, str]:
 
 
 def selected_host(
-    inventory: Path, name: str, cells: list[str], *, landing: bool = False
+    inventory: Path | tuple[cross_run.Host, ...],
+    name: str,
+    cells: list[str],
+    *,
+    landing: bool = False,
 ):
     cross = authorities()
-    host = next((h for h in cross.parse_inventory(inventory) if h.name == name), None)
+    hosts = (
+        cross.parse_inventory(inventory) if isinstance(inventory, Path) else inventory
+    )
+    host = next((h for h in hosts if h.name == name), None)
     if host is None:
         raise ValueError(f"unknown host {name!r}")
     if host.transport != "ssh" or not host.launcher or not host.proof_cells:
@@ -2032,12 +2039,17 @@ def admitted_result_member(item: zipfile.ZipInfo, cells) -> PurePosixPath:
     return path
 
 
-def collect(record_path: Path, *, wait: bool = True) -> int:
+def collect(
+    record_path: Path,
+    *,
+    wait: bool = True,
+    inventory: tuple[cross_run.Host, ...] | None = None,
+) -> int:
     record = json.loads(record_path.read_text(encoding="utf-8"))
     match RunState(record["state"]):
         case RunState.COLLECTED:
             # Terminal: answer from the record; the remote stage may be gone.
-            return _recorded_collection(record_path, record)
+            return _recorded_collection(record_path, record, inventory=inventory)
         case RunState.VANISHED:
             raise WorkerVanished(
                 f"{record['run_id']}: recorded vanished at "
@@ -2056,12 +2068,18 @@ def collect(record_path: Path, *, wait: bool = True) -> int:
         case RunState.PREPARING | RunState.LAUNCHED:
             pass
     if not wait:
-        return _collect_live(record_path, record)
+        return _collect_live(record_path, record, inventory=inventory)
     with collector_lease(record_path):
-        return _collect_live(record_path, record, wait=True)
+        return _collect_live(record_path, record, wait=True, inventory=inventory)
 
 
-def _collect_live(record_path: Path, record: dict, *, wait: bool = False) -> int:
+def _collect_live(
+    record_path: Path,
+    record: dict,
+    *,
+    wait: bool = False,
+    inventory: tuple[cross_run.Host, ...] | None = None,
+) -> int:
     host, transport = transfer_for_record(record)
     launched = (
         ProcessProbe(**record["worker"]) if record.get("worker") is not None else None
@@ -2153,7 +2171,7 @@ def _collect_live(record_path: Path, record: dict, *, wait: bool = False) -> int
         raise ResultRefused(f"verified result archive refused: {exc}") from exc
     transition(record, RunState.COLLECTED, terminal=terminal)
     write_json(record_path, record)
-    retire_remote_run(record_path, record)
+    retire_remote_run(record_path, record, inventory=inventory)
     print(f"trunk-loop: collected {root}; status={status}", flush=True)
     return 0 if status is TerminalStatus.SUCCESS else 1
 
@@ -2193,7 +2211,12 @@ def _admit_verified_archive(
                 atomic_write_bytes(target, content, exclusive=True)
 
 
-def _recorded_collection(record_path: Path, record: dict) -> int:
+def _recorded_collection(
+    record_path: Path,
+    record: dict,
+    *,
+    inventory: tuple[cross_run.Host, ...] | None = None,
+) -> int:
     """Re-read a collected run from its retained, digest-checked archive."""
     terminal = record["terminal"]
     archive = record_path.parent / "results.zip"
@@ -2205,7 +2228,7 @@ def _recorded_collection(record_path: Path, record: dict) -> int:
     print(
         f"trunk-loop: {record['run_id']} already collected; status={status}", flush=True
     )
-    retire_remote_run(record_path, record)
+    retire_remote_run(record_path, record, inventory=inventory)
     return 0 if status is TerminalStatus.SUCCESS else 1
 
 
@@ -2228,13 +2251,19 @@ _TERMINAL_RUN_STATES: Final = frozenset(
 _RETIREMENT_TIMEOUT_S: Final = 300.0
 
 
-def retire_remote_run(record_path: Path, record: dict) -> RemoteRetirement:
+def retire_remote_run(
+    record_path: Path,
+    record: dict,
+    *,
+    inventory: tuple[cross_run.Host, ...] | None = None,
+) -> RemoteRetirement:
     """Remove a terminal run's remote stage, worktrees and proof roots.
 
     The local record and evidence are complete before this runs; a failure is
     recorded and retried by the next sweep, never raised into a landing.
-    Allocations are named only by the record, after the record's host matches
-    the current inventory and its paths match the owned allocation rule.
+    Allocation paths must match the owned allocation rule and the request's
+    admitted host. A standalone recovery without that snapshot validates its
+    destructive retirement against the current local inventory.
     """
     if RunState(record["state"]) not in _TERMINAL_RUN_STATES:
         raise InvalidRunTransition(
@@ -2244,7 +2273,7 @@ def retire_remote_run(record_path: Path, record: dict) -> RemoteRetirement:
     if previous.get("status") == RemoteRetirement.RETIRED:
         return RemoteRetirement.RETIRED
     try:
-        status, detail = _retire_allocations(record_path, record)
+        status, detail = _retire_allocations(record_path, record, inventory=inventory)
     except Exception as exc:  # noqa: BLE001 - recorded, retried by the next sweep
         status, detail = RemoteRetirement.FAILED, failure_text(exc)
     record["remote_retirement"] = {
@@ -2261,10 +2290,26 @@ def retire_remote_run(record_path: Path, record: dict) -> RemoteRetirement:
 
 
 def _retire_allocations(
-    record_path: Path, record: dict
+    record_path: Path,
+    record: dict,
+    *,
+    inventory: tuple[cross_run.Host, ...] | None,
 ) -> tuple[RemoteRetirement, str]:
     host, transport = transfer_for_record(record)
-    _require_inventory_host(host)
+    hosts = (
+        authorities().parse_inventory(_REPO_ROOT / "tools/cross_hosts.toml")
+        if inventory is None
+        else inventory
+    )
+    trusted = next((item for item in hosts if item.name == host.name), None)
+    if trusted is None or (
+        trusted.custody_root,
+        trusted.checkout,
+        trusted.remote_dir,
+    ) != (host.custody_root, host.checkout, host.remote_dir):
+        raise ValueError(
+            f"{host.name}: the run record's custody paths differ from the inventory"
+        )
     for path in (record["stage"], record["checkout"], record["controller"]):
         parts = (PureWindowsPath if host.is_windows else PurePosixPath)(path).parts
         if ".." in parts:
@@ -2295,30 +2340,6 @@ def _retire_allocations(
         transport.shell_command(script, timeout=_RETIREMENT_TIMEOUT_S)
     transport.cleanup()
     return RemoteRetirement.RETIRED, "stage and worktrees removed"
-
-
-def _require_inventory_host(host) -> None:
-    cross = authorities()
-    current = next(
-        (
-            h
-            for h in cross.parse_inventory(_REPO_ROOT / "tools/cross_hosts.toml")
-            if h.name == host.name
-        ),
-        None,
-    )
-    if current is None or (
-        current.custody_root,
-        current.checkout,
-        current.remote_dir,
-    ) != (
-        host.custody_root,
-        host.checkout,
-        host.remote_dir,
-    ):
-        raise ValueError(
-            f"{host.name}: the run record's custody paths differ from the inventory"
-        )
 
 
 def worktree_retirement_script(host, allocations: list[tuple[str, str]]) -> str:
@@ -3180,6 +3201,7 @@ def main(argv: list[str] | None = None) -> int:
                 if all(s is RemoteRetirement.RETIRED for s in outcomes.values())
                 else 1
             )
+        args.inventory = tuple(authorities().parse_inventory(args.inventory))
         if args.if_idle:
             host = selected_host(args.inventory, args.host, args.cell)
             if host_busy(host, authorities().SSHTransport(host)):
@@ -3189,7 +3211,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"trunk-loop: {host.name} busy; nothing staged, not measured")
                 return 0
         record = start(args)
-        return 0 if args.no_wait else collect(record)
+        return 0 if args.no_wait else collect(record, inventory=args.inventory)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
         print(f"trunk-loop: {exc}", file=sys.stderr)
         return 2

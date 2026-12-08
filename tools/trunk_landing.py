@@ -28,7 +28,7 @@ from tools.import_file import bind_repository_imports  # noqa: E402
 
 bind_repository_imports(__file__)
 
-from tools.cross_run import FarmPurpose  # noqa: E402
+from tools.cross_run import FarmPurpose, Host, parse_inventory  # noqa: E402
 from tools.driver_errors import CandidateFailure, DriverError  # noqa: E402
 from tools.molt_dev_policy import (  # noqa: E402
     GateConfig,
@@ -48,6 +48,18 @@ LOCAL_GATES = "local"
 REACHABILITY_TIMEOUT_S = 5
 
 
+def _inventory_path(repo: Path) -> Path:
+    from tools.controller_source import controller_for_source
+
+    controller = controller_for_source(_REPO_ROOT)
+    return (controller.root if controller else repo) / "tools/cross_hosts.toml"
+
+
+@functools.cache
+def _pinned_hosts(inventory: Path) -> tuple[Host, ...]:
+    return tuple(parse_inventory(inventory)) if inventory.is_file() else ()
+
+
 def gate_host(
     repo: Path, purpose: FarmPurpose, environ: Mapping[str, str] | None = None
 ) -> str | None:
@@ -63,20 +75,21 @@ def gate_host(
     """
     env = os.environ if environ is None else environ
     explicit = env.get(HOST_SETTING, "").strip()
+    inventory = _inventory_path(repo)
     if explicit:
+        if explicit != LOCAL_GATES:
+            _pinned_hosts(inventory)
         return None if explicit == LOCAL_GATES else explicit
-    return _default_gate_host(repo / "tools/cross_hosts.toml", purpose)
+    return _default_gate_host(inventory, purpose)
 
 
 @functools.cache
 def _default_gate_host(inventory: Path, purpose: FarmPurpose) -> str | None:
     from tools import cross_run
 
-    if not inventory.is_file():
-        return None  # A checkout without a host inventory has no farm.
     # parse_inventory refuses two hosts for one purpose.
     host = next(
-        (h for h in cross_run.parse_inventory(inventory) if purpose in h.gate_purposes),
+        (h for h in _pinned_hosts(inventory) if purpose in h.gate_purposes),
         None,
     )
     if host is None:
@@ -173,15 +186,9 @@ def landing_request(
 
 
 def host_os(repo: Path, host: str) -> "HostOS":
-    """The farm host's OS (its execution platform) from tools/cross_hosts.toml."""
-    from tools import cross_run
-
+    """The farm host's OS from the pinned request inventory."""
     record = next(
-        (
-            item
-            for item in cross_run.parse_inventory(repo / "tools/cross_hosts.toml")
-            if item.name == host
-        ),
+        (item for item in _pinned_hosts(_inventory_path(repo)) if item.name == host),
         None,
     )
     if record is None or record.os is None:
@@ -405,6 +412,7 @@ def _run_remote(
         recorded_gate_seconds,
     )
 
+    inventory = _pinned_hosts(_inventory_path(repo))
     # The farm keeps no run history, so this Mac orders the request from the
     # host's collected receipts: cheap gates first, within each rule's order.
     # The farm keeps the order it is sent (an unseen gate counts as 0 s).
@@ -428,7 +436,7 @@ def _run_remote(
         commit, tree, gates, config=config, keep_going=keep_going, purpose=purpose
     )
     args = SimpleNamespace(
-        inventory=repo / "tools/cross_hosts.toml",
+        inventory=inventory,
         host=host,
         commit=commit,
         cell=["landing"],
@@ -436,7 +444,7 @@ def _run_remote(
     record_path = trunk_loop.start(args, landing=request, repo=repo)
     try:
         with trunk_loop.interrupt_on_termination():
-            rc = trunk_loop.collect(record_path)
+            rc = trunk_loop.collect(record_path, inventory=inventory)
     except BaseException as exc:
         # The landing stopped: no one will act on this run's verdict, so its
         # worker slot goes back to the farm now, not at the next sweep. A

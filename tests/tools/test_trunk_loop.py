@@ -669,3 +669,29 @@ def test_a_collector_lease_dies_with_its_holder(tmp_path: Path) -> None:
             pass
     finally:
         close_owned_test_process(holder)
+
+
+def test_farm_request_launch_uses_the_inventory_it_routed_with(tmp_path: Path) -> None:
+    from tools import trunk_landing
+    from tools.cross_run import FarmPurpose, HostOS
+
+    inventory = tmp_path / "tools" / "cross_hosts.toml"
+    inventory.parent.mkdir()
+    inventory.write_text(
+        '[[host]]\nname = "farm"\ntarget = "x86_64-unknown-linux-gnu"\n'
+        'hostname = "farm.example"\nuser = "u"\nos = "linux"\n'
+        'launcher = "posix-session"\nproof_cells = ["landing"]\n'
+        'checkout = "/proof/molt-src"\ncustody_root = "/proof"\n'
+        'remote_dir = "/proof/tmp"\n',
+        encoding="utf-8",
+    )
+    host = trunk_landing.gate_host(
+        tmp_path, FarmPurpose.LANDING, {trunk_landing.HOST_SETTING: "farm"}
+    )
+    assert host == "farm"
+    inventory.write_text("inventory changed during the run", encoding="utf-8")
+    assert trunk_landing.host_os(tmp_path, host) is HostOS.LINUX
+    pinned = trunk_landing._pinned_hosts(inventory)
+    assert trunk_loop.selected_host(
+        pinned, host, ["landing"], landing=True
+    ).checkout == ("/proof/molt-src")
