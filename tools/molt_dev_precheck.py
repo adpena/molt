@@ -628,7 +628,7 @@ def precheck_landing(
         trial = [gate for gate in trial if gate not in remote]
         if remote:
             drv._assert_integration_source(git, head)
-            run = run_remote(
+            farm = run_remote(
                 repo,
                 head,
                 remote,
@@ -636,12 +636,12 @@ def precheck_landing(
                 config=config,
                 purpose=FarmPurpose.LANDING,
             )
-            gate_seconds.extend(run.seconds)
-            ran = tuple(g for o, g in enumerate(remote) if o not in run.deferred)
-            runs.append(GateRun("try-run", run.logs, ran))
+            gate_seconds.extend(farm.seconds)
+            ran = tuple(g for o, g in enumerate(remote) if o not in farm.deferred)
+            runs.append(GateRun("try-run", farm.logs, ran))
             passed = (*passed, *ran)
             # Gates whose toolchains the farm could not admit run here.
-            trial = [*trial, *(remote[o] for o in run.deferred)]
+            trial = [*trial, *(remote[o] for o in farm.deferred)]
         if trial:
             import sys
 
