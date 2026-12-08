@@ -184,7 +184,7 @@ host whose `gate_purposes` hold it, when that host answers an SSH probe;
 `MOLT_LANDING_GATE_HOST` names a host or `local` for every purpose. Since 2026-12-07
 gates run on Linux (owner): Mac landings took 51-91 minutes, and the macOS first-launch
 assessment (HF-1059) refused three of them. molt-gate takes landings and postsubmit;
-since 2026-12-08 the Mac's Lima VM `molt-linux` takes worker prechecks, the consumer
+since 2026-12-08 the Mac's Lima VM `molt-linux` takes the consumer
 gate's importer run and `trunk_landing.py exec`, so lane work stops queueing behind
 landings. A Lima host's SSH route comes from Lima's own `ssh.config`, and its admission
 reads the Mac volume under the VM's sparse disk image (`require_lima_backing_room`),

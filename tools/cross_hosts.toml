@@ -175,7 +175,7 @@ max_workers = 2
 # refused three landings; Linux has no such check. A farm exec of one pytest
 # file took 2:39 (gate 5.2 s). An unreachable host (no SSH answer in 5 s)
 # runs the gates on the Mac, printed.
-gate_purposes = ["landing", "postsubmit"]
+gate_purposes = ["landing", "precheck", "postsubmit"]
 wsl_swap_gb = 4
 wsl_engine_version = "3.0.3"
 # Owner approval 2026-11-04: provision may apt-install the declared guest packages.
@@ -183,12 +183,12 @@ install_system_packages = true
 proof_build_gb = 20
 
 # The Lima VM on the primary Mac (tools/linux_vm.toml; owner 2026-12-08: "the
-# Mac has a Linux VM"). Worker prechecks, the consumer gate's importer run
-# and `trunk_landing.py exec` run here, so they stop queueing behind landings
-# on molt-gate. Prechecks run on aarch64 here while landings run on x86-64
-# on molt-gate, so a green precheck no longer proves the landing's
-# architecture cell; the landing does. Lima owns the SSH route (127.0.0.1 on a port it picks at each
-# start). Its disk is a sparse image on the Mac's internal disk, so admission
+# Mac has a Linux VM"). The consumer gate's importer run and
+# `trunk_landing.py exec` run here, so they stop queueing behind landings on
+# molt-gate. Prechecks stay on molt-gate: a landing's try run is a precheck,
+# and on 2026-12-08 one routed here stopped as infrastructure because this
+# host has no hosted-clang and no managed LLVM. Lima owns the SSH route
+# (127.0.0.1 on a port it picks at each start). Its disk is a sparse image on the Mac's internal disk, so admission
 # reads the Mac's free space (trunk_loop.require_lima_backing_room); guest
 # frees return to the Mac through discard (fstrim). One worker: on
 # 2026-12-08 the Mac volume had 106.5 GiB free after the owner's cleanup,
@@ -205,6 +205,6 @@ checkout = "/home/adpena.guest/Molt/molt-src"
 remote_dir = "/home/adpena.guest/Molt/tmp/trunk-loop"
 launcher = "posix-session"
 proof_cells = ["portability.cargo-custody.linux", "portability.queue.linux"]
-gate_purposes = ["precheck", "exec"]
+gate_purposes = ["exec"]
 max_workers = 1
 proof_build_gb = 20
