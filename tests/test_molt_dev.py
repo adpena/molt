@@ -17142,3 +17142,37 @@ def test_landing_backend_prebuild_and_readers_share_the_mode_profile(
             for argv, profile in observed.items()
             if argv[: len(gate.command)] == gate.command
         ]
+
+
+def test_postsubmit_keeps_main_owed_when_verdict_publication_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tools import molt_dev_queue as queue
+
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    base = _commit_file(repo, "value.py", "VALUE = 1\n", "known green")
+    head = _commit_file(repo, "value.py", "VALUE = 2\n", "landed")
+    _git(repo, "update-ref", queue.LAST_GREEN_REF, base)
+    _git(repo, "update-ref", "refs/remotes/origin/main", head)
+    git = molt_dev.Git(repo)
+    paths = queue.QueuePaths(tmp_path / "queue", repo, tmp_path / "evidence")
+    monkeypatch.setattr(molt_dev.Git, "fetch", lambda *_args: None)
+    monkeypatch.setattr(queue, "_sandbox_git", lambda *_args: git)
+    monkeypatch.setattr(queue, "_run_postsubmit_gates", lambda *_args: ())
+
+    def refuse_receipt(path: Path, _record: object) -> None:
+        assert path.name.endswith(".postsubmit-result.json")
+        raise OSError("verdict write failed")
+
+    args = argparse.Namespace(remote="origin", branch="main", pinned_controller=None)
+    with monkeypatch.context() as interrupted:
+        interrupted.setattr(queue, "write_exact", refuse_receipt)
+        with pytest.raises(OSError, match="verdict write failed"):
+            queue._postsubmit(args, git, paths)
+    assert queue.last_green(git) == base
+    assert queue.postsubmit_results(paths) == []
+    assert queue._postsubmit(args, git, paths) is queue.PostsubmitStatus.GREEN
+    assert queue.last_green(git) == head
+    (verdict,) = queue.postsubmit_results(paths)
+    assert verdict["status"] == "green" and verdict["commit"] == head

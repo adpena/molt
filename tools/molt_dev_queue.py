@@ -62,6 +62,7 @@ from tools.molt_dev_policy import (
 from molt.path_custody import host_path_is_within
 from molt.pytest_junit import PytestFailure
 from molt.dx import storage_path
+from molt.exact_json import write_exact
 from molt import process_model
 from molt.file_locks import FileLockTimeout
 from tools.driver_errors import (
@@ -1069,6 +1070,7 @@ def _postsubmit(args: argparse.Namespace, git, paths: QueuePaths) -> PostsubmitS
     failed: tuple[MainFailure, ...] = ()
     failed_gates: tuple[SelectedGate, ...] = ()
     deferred: list[dict] = []
+    previous = green or "0" * len(head)
 
     def run_failures() -> tuple[MainFailure, ...]:
         from tools.molt_dev_gates import gate_runs_pytest
@@ -1110,16 +1112,13 @@ def _postsubmit(args: argparse.Namespace, git, paths: QueuePaths) -> PostsubmitS
             # Main's history was rewritten under the run: no green to record.
             state = PostsubmitStatus.CANCELLED
         else:
-            # Forward publication preserves the proof of this immutable ancestor.
-            # Verify the observed tracking ref and update the proof baseline in
-            # one ref transaction. A race can neither qualify the new head nor
-            # overwrite a baseline another writer already advanced.
-            previous = green or "0" * len(head)
+            # Refuse a stale observation before recording the verdict. Publish
+            # the same ref conditions again when advancing its projection.
             git._run(
                 ["update-ref", "--stdin", "-z"],
                 input_text=(
                     f"verify {upstream_ref}\0{latest}\0"
-                    f"update {LAST_GREEN_REF}\0{head}\0{previous}\0"
+                    f"verify {LAST_GREEN_REF}\0{previous}\0"
                 ),
             )
             state = PostsubmitStatus.GREEN
@@ -1176,7 +1175,7 @@ def _postsubmit(args: argparse.Namespace, git, paths: QueuePaths) -> PostsubmitS
             }
         finally:
             sandbox._run(["switch", "--detach", "--quiet", head], check=False)
-    _write_json(
+    write_exact(
         receipt,
         {
             "schema": POSTSUBMIT_SCHEMA,
@@ -1204,9 +1203,24 @@ def _postsubmit(args: argparse.Namespace, git, paths: QueuePaths) -> PostsubmitS
     )
     match state:
         case PostsubmitStatus.GREEN:
-            _ok(
-                f"postsubmit runnable commands passed; {len(deferred)} deferred (unproven here); {LAST_GREEN_REF} advanced to {head}"
+            # A worker that loses its receipt write must leave main owing a
+            # verdict. Move the ref only after that exact verdict is visible.
+            advanced = git._run(
+                ["update-ref", "--stdin", "-z"],
+                input_text=(
+                    f"verify {upstream_ref}\0{latest}\0"
+                    f"update {LAST_GREEN_REF}\0{head}\0{previous}\0"
+                ),
+                check=False,
             )
+            if advanced.returncode:
+                _warn(
+                    f"postsubmit verdict retained at {receipt}; {advanced.stderr.strip()}"
+                )
+            else:
+                _ok(
+                    f"postsubmit runnable commands passed; {len(deferred)} deferred (unproven here); {LAST_GREEN_REF} advanced to {head}"
+                )
         case PostsubmitStatus.RED:
             _fail(
                 f"main red at {head}: {error}; failures: {', '.join(failure.name for failure in failed) or 'see gate receipts'}"
