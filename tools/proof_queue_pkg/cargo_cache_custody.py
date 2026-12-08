@@ -427,6 +427,13 @@ def acquire(
     target = layout.target(workspace or digest, generation_id)
     if target.is_relative_to(source_path) or source_path.is_relative_to(target):
         raise ValueError("Cargo cache output overlaps admitted source")
+    # Protect the selected workspace during reclaim, before opening its
+    # run-owner lock or publishing its record on the pressured volume.
+    capacity_admission = admit_build_capacity(
+        layout.capacity_paths(),
+        env=ProcessEnvironment(env).updated({"CARGO_TARGET_DIR": str(target)}),
+        artifact_root=layout.targets_root.parent,
+    ).as_dict()
     try:
         hold = artifact_index.hold_run(
             target, timeout_s=max(0.0, min(timeout_s, _HOLDER_WAIT_S))
@@ -436,14 +443,6 @@ def acquire(
     if hold is None:
         raise ValueError(f"proof Cargo target {target} is not a storage coordinate")
     try:
-        # A shortfall runs the one collector on the output root, whose targets
-        # are storage-record coordinates (``layout.targets_root``). It runs
-        # after the hold, so it keeps this run's own target (RUN_OWNED).
-        capacity_admission = admit_build_capacity(
-            layout.capacity_paths(),
-            env=env,
-            artifact_root=layout.targets_root.parent,
-        ).as_dict()
         reused = workspace is not None and hold.existed
         if not reused:
             custody_cas._durable_makedirs(target.parent)

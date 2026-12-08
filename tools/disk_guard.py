@@ -116,9 +116,9 @@ from molt.disk_capacity import (  # noqa: E402
     CapacityVolume,
     DiskCapacityError,
     DiskCapacityReceipt,
+    build_capacity_shortfall,
     minimum_headroom_bytes,
     reclaim_target_bytes,
-    require_build_capacity,
     volumes_under_pressure,
 )
 from molt.custody_layout import (  # noqa: E402
@@ -2842,21 +2842,21 @@ def admit_build_capacity(
     that kept a candidate.
     """
     outputs = tuple(paths)
-    try:
-        return require_build_capacity(outputs, env=env, artifact_root=artifact_root)
-    except DiskCapacityError as error:
-        shortfall = error.shortfall()
-        reclaimed = reclaim_for_refusal(
-            error, env, set() if attempted is None else attempted
-        )
-        if shortfall is None or reclaimed is None:
-            raise
-        if report is not None:
-            report(shortfall, reclaimed)
-    try:
-        return require_build_capacity(outputs, env=env, artifact_root=artifact_root)
-    except DiskCapacityError as error:
-        raise error.annotated("reclaim", reclaimed.outcome()) from error
+    first = build_capacity_shortfall(outputs, env=env, artifact_root=artifact_root)
+    if isinstance(first, DiskCapacityReceipt):
+        return first
+    shortfall = first.shortfall()
+    reclaimed = reclaim_for_refusal(
+        first, env, set() if attempted is None else attempted
+    )
+    if shortfall is None or reclaimed is None:
+        raise first
+    if report is not None:
+        report(shortfall, reclaimed)
+    second = build_capacity_shortfall(outputs, env=env, artifact_root=artifact_root)
+    if isinstance(second, DiskCapacityError):
+        raise second.annotated("reclaim", reclaimed.outcome()) from second
+    return second
 
 
 def admit_cargo_build_capacity(
