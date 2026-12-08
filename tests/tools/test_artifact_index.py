@@ -282,6 +282,11 @@ def test_admission_reclaims_then_names_each_lease_and_placement_stays_put(
 
     admitted = admit(lambda _p: 0 if orphan.exists() else 1 << 50)
     assert not isinstance(admitted, DiskCapacityError) and not orphan.exists()
+
+    def unexpected_target_walk(target: Path) -> int:
+        pytest.fail(f"walked {target} on an admission refusal or placement probe")
+
+    monkeypatch.setattr(ai, "allocated_bytes", unexpected_target_walk)
     refused = admit(lambda _p: 0)
     assert isinstance(refused, DiskCapacityError) and leased.is_dir()
     reclaim = refused.diagnostic["artifact_reclaim"]
@@ -290,8 +295,11 @@ def test_admission_reclaims_then_names_each_lease_and_placement_stays_put(
     assert [kept[k] for k in ("reason", "lease", "path")] == [
         *("live-lease", str(lease), str(leased))
     ]
-    # A preferred root full of leased targets: the target falls back and stays.
+    assert kept["bytes"] is None
+    # A full preferred root with reclaimable and leased targets: placement
+    # takes the already available volume without estimating reclaimed bytes.
     _record(_target(hot, "leased", 4 * MIB), hot, lease, time.time() - 9 * DAY)
+    _record(_target(hot, "idle", 4 * MIB), hot, None, time.time() - 9 * DAY)
     record = default_paths.HotState(hot, budget_bytes=1 << 40, reserve_bytes=0)
     monkeypatch.setattr(default_paths, "hot_state", lambda _root: record)
     fallback = root / "target/checkouts/mine2"

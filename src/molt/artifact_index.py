@@ -178,11 +178,12 @@ class CollectionReport:
         }
 
     def refusal(self) -> dict[str, object]:
-        """The outcome for a refused admission: free bytes, what retired, and
-        each kept target with its lease and size. Sizes of kept targets are
-        walked here, only when an admission refuses."""
+        """The outcome for a refused admission, including each blocking lease.
+
+        A kept target's size is unknown unless the collector measured it.
+        """
         held = [
-            {**d.row(), "bytes": d.size_bytes or allocated_bytes(d.record.path)}
+            {**d.row(), "bytes": d.size_bytes or None}
             for d in self.decisions
             if d.retire is None and d.keep not in _UNBLOCKING
         ]
