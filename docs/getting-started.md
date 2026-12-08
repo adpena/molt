@@ -79,8 +79,8 @@ remains an operator step, except on a WSL gate guest whose inventory record
 approves `install_system_packages`. See [farm provisioning](design/trunk_loop.md#provision-before-testing)
 for physical disk admission, Linux filesystem UUID prerequisites and the WSL
 settings boundary.
-The Mac landing runner can opt into Linux gate execution with
-`MOLT_LANDING_GATE_HOST=molt-gate`; see the
+Landing gates run on a Linux farm host by default; `MOLT_LANDING_GATE_HOST`
+names another host, or `local`. See the
 [remote landing contract](design/trunk_loop.md#remote-landing-gates).
 The Mac continues to own the queue, merge and push.
 

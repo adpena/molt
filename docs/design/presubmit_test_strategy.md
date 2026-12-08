@@ -43,7 +43,7 @@ linked module that a 30-line program pulls in.
    integration evidence store (`<tree>.consumer.d/junit.xml`), so its executed tests are
    counted like a landing's. Landing-built, Cargo and slow tests still run in the batch. A rebase onto a moved
    main is a new tree, so every gate runs again. Clippy and the lib tests a Rust change reaches
-   (`commit = true` rules: `rust-clippy-changed`, `rust-test-changed`, `runtime-lib`) also run in the consumer gate
+   (`commit = true` rules: `rust-clippy-changed`, `runtime-lib`) also run in the consumer gate
    before the commit and in the `land` try run, and its receipt proves them the same way
    (HF-937): the bounded bypass pushes on that receipt alone, and the runtime gate takes about
    3 minutes warm (188 s on a loaded host; 380 s cold with kache).
@@ -335,7 +335,7 @@ Bazel's action and test result cache (per-target keys, a remote cache shared acr
 executors); Buck2 `--skip-cached-tests`; Go's test cache; Cargo's per-unit fingerprints and
 rustc dep-info, which key on the files rustc read, features, profile and RUSTFLAGS.
 
-## Whole-selection gating (owner direction 2026-12-07; design, no code yet)
+## Whole-selection gating (owner direction 2026-12-07; design; built: the backend prebuild)
 
 The owner set this scope: "optimize not just to the test level, but across the whole
 corpus or selection." The unit is the selected set and the queue of stacks. Per-file keys
@@ -395,9 +395,12 @@ source nodes, and it caches its facts by blob id. This page proposes no second g
 
 ### 1. Build once per selection
 
-Today each gate builds what it needs inside its own process. host_syntax_facts builds the
-release backend (150-192 s) in any gate that loads it. On the farm, three processes
-compiled molt_tir at once: the landing's clippy and two test builds.
+Each gate builds what it needs inside its own process, with one exception. Since
+2026-12-08 (6dc1516a1c) a selection that holds any pytest gate builds the backend once, as
+its own gate, and every pytest gate depends on it. Before that, host_syntax_facts built the
+release backend (150-192 s) in any gate that loaded it, and xdist workers waited 624-753 s
+for one cold build inside a 600 s test timeout. On the farm, three processes compiled
+molt_tir at once: the landing's clippy and two test builds.
 
 Receipts do not record builds, so one receipt cannot give the distinct builds per
 landing. That count is the missing number, and it needs no new recorder: the build
@@ -405,7 +408,7 @@ record each gate already writes would give it.
 
 The mechanism is the shared product store, which is in review. It keeps one product per
 key: the first gate that needs a product builds it, and the others wait for it. Once the
-store dedupes, no separate pre-build phase is needed. Prior art: the Bazel and Buck2
+store dedupes, delete the backend prebuild gate. Prior art: the Bazel and Buck2
 action graphs with a shared action cache.
 
 ### 2. One schedule for the set
@@ -533,8 +536,22 @@ files.
    test_molt_dev.py. The three-definition harness move for dx.py goes with it.
 4. **Gate-level subsumption (section 3):** up to 506 s per landing that selects
    crate-tests-changed. The owner approved the move to post-submit on 2026-12-07.
-5. **Build once (section 1):** unmeasured; the shared store covers it.
+5. **Build once (section 1):** the backend prebuild landed (6dc1516a1c); the rest is
+   unmeasured, and the shared store covers it.
 6. **Batching (section 5):** about 15% fewer runs at today's failure rate.
+
+## Approved landing design (owner 2026-12-08)
+
+Approved, not built. The queue's state machine is in
+[INTEGRATION.md](../ops/INTEGRATION.md#the-landing-queue-land-queue-run).
+
+1. **Every gate is a keyed action.** A gate declares its inputs and caches its result. A
+   gate that uses an undeclared input fails.
+2. **Every gate result is a receipt.** The receipt binds all the gate's inputs. A later run
+   reuses it only on an exact match.
+3. **The finder is untrusted.** The part that finds an answer (selection, planning,
+   generated work) decides nothing. A small, listed checker decides.
+4. **Thin presubmit, strong post-submit.** Post-submit reverts a culprit automatically.
 
 ## Exit condition and apparatus freeze (owner directive 2026-11-07)
 
@@ -551,6 +568,16 @@ The apparatus work ends when all four hold; the integrator owns it until then.
    except one linked cell, a calibrated CPython differential smoke in presubmit, first-hop
    importers selected by changed function, and `tools/gate_yield.py` showing presubmit p90 at or
    under 10 minutes for compiler lanes.
+
+Landing-path exit (owner 2026-12-08). Work on the landing, gates, farm and queue ends when
+all four hold:
+
+1. Over ten landings: zero waits in which no gate runs, and zero hand cancels.
+2. No run fails for a missing toolchain.
+3. A tooling change lands in under 600 s.
+4. Every landed commit gets a post-submit verdict.
+
+Until then the apparatus rule in [AGENTS.md](../../AGENTS.md) says how these fixes land.
 
 After that the apparatus is frozen: no new runner, receipt, ledger, scanner, dashboard or
 generated projection; a change to the apparatus deletes something or fixes a demonstrated

@@ -106,8 +106,9 @@ only the targets a BUILD-file edit changes for the same reason.
    merges ready lanes onto main in its registered sandbox, invokes `integrate`
    for presubmit and confirmed publication, then finishes managed retirement.
 3. **One executor.** Both modes prepare toolchain closures and output capacity
-   through the same authorities. Cross-host farm scheduling remains future work;
-   local results do not qualify cells on other hosts.
+   through the same authorities. Since 2026-12-07 the gates run on a farm host
+   ([trunk_loop.md](trunk_loop.md#remote-landing-gates)); one host's results do
+   not qualify cells on other hosts.
 4. **Rollups and bisection.** The runner tests up to N ready lanes in one
    candidate, as bors rollups do. A failure tests the halves, so one bad lane
    costs O(log N) extra runs and the others still land.

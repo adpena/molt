@@ -205,6 +205,10 @@ controller  →  fetch  →  rebase  →  verify-commits  →  cite  →  marker
    target and releases it before tests run, so a landing runs different rules'
    Cargo gates at once (up to three, by host memory); each rule keeps its declared
    gate order, and a pytest session waits for every build declared before it.
+   A selection that holds any pytest gate first builds the backend once
+   (`molt_dev_policy.with_backend_prebuild`). Every pytest gate depends on that
+   build, and none starts when it fails. Among ready heavy gates the cheapest
+   starts first ([design](../design/landing_queue.md#design), item 5).
    Clippy commands declare `--config 'build.warnings="deny"'` before Cargo
    selectors. Cargo rejects emitted lint warnings, including cached diagnostics,
    without adding warning-level flags to Clippy compiler arguments. The CLI
@@ -294,7 +298,7 @@ integration speedup.
 | Subcommand | Purpose |
 |---|---|
 | `integrate` | controller → fetch → rebase → verify-commits → cite → markers → gates → push → confirm → cleanup. `--dry-run`, `--no-push`, `--cleanup-worktree`, `--marker`, `--extra-gate`, `--expected-upstream`, `--candidate-controller`, `--ignore` (cleanup only). |
-| `land` | Apply the plan's `repair` steps in the lane and commit what they change, run the lane's precheck (static gates plus the try run, within `PRECHECK_BUDGET`), then queue this checkout's committed HEAD for the landing runner and return; start a runner unless one holds the runner lock. `--wait` exits 0 only when the commit landed. `--no-precheck` queues without the repairs and the precheck. `--precheck-only` repairs and prechecks, then stops, queueing nothing (a worker's handoff check); it exits 1 when the budget refused a gate. `--static-only` repairs and runs only the static gates, then stops. `--fast` is the integrator's only push to main: it merges `origin/main` into the lane, repairs it, resolves change citations as a new commit, runs the static gates and the complete try run (direct-reader pytest cohorts, changed-crate Clippy, changed-crate lib tests in every declared cell; `FAST_LANDING_BUDGET`, and a refusal fails) on that exact merged tree, writes a landing receipt, then commits one empty landing commit whose text the receipt generates and pushes it with `--force-with-lease=refs/heads/main:<base>`; a moved main is merged and tested again (3 attempts). `--subject` names the landing commit; `--no-push` stops after the receipt; `--no-push --keep-going` writes no receipt: it runs every selected gate and test with no `--maxfail=1`, cancellation, isolate-and-retry or result cache, prints one table (gate, exit code, failed test count, failed node ids grouped by the first line of their error) and exits 1 if any gate failed; a change that adds enforcement (a guard, a write check, a conftest change) runs it once before landing; `--dry-run` prints the merge and the static, try-run and waived gates ([design](../design/landing_queue.md), section 9). |
+| `land` | Apply the plan's `repair` steps in the lane and commit what they change, run the lane's precheck (static gates plus the try run, within `PRECHECK_BUDGET`), then queue this checkout's committed HEAD for the landing runner and return; start a runner unless one holds the runner lock. `--wait` exits 0 only when the commit landed. `--no-precheck` queues without the repairs and the precheck. `--precheck-only` repairs and prechecks, then stops, queueing nothing (a worker's handoff check); it exits 1 when the budget refused a gate. `--static-only` repairs and runs only the static gates, then stops. `--fast` is the integrator's push to main for compiler stacks (apparatus stacks follow the apparatus rule in [AGENTS.md](../../AGENTS.md)): it merges `origin/main` into the lane, repairs it, resolves change citations as a new commit, runs the static gates and the complete try run (direct-reader pytest cohorts and changed-crate Clippy; changed-crate lib tests run at postsubmit only; `FAST_LANDING_BUDGET`, and a refusal fails) on that exact merged tree, writes a landing receipt, then commits one empty landing commit whose text the receipt generates and pushes it with `--force-with-lease=refs/heads/main:<base>`; a moved main is merged and tested again (3 attempts). `--subject` names the landing commit; `--no-push` stops after the receipt; `--no-push --keep-going` writes no receipt: it runs every selected gate and test with no `--maxfail=1`, cancellation, isolate-and-retry or result cache, prints one table (gate, exit code, failed test count, failed node ids grouped by the first line of their error) and exits 1 if any gate failed; a change that adds enforcement (a guard, a write check, a conftest change) runs it once before landing; `--dry-run` prints the merge and the static, try-run and waived gates ([design](../design/landing_queue.md), section 9). |
 | `queue run` | The runner (started by `land`): land queued commits in batches through `integrate`, bisecting failures. `--candidate-controller` for a controller repair. |
 | `queue postsubmit` | The postsubmit runner (started by each landing): qualify main's newest head in its own sandbox under its own lock, beside the landings, and search a RED range for its culprit. Exits 1 on a red or inconclusive main. |
 | `queue status` | Pending requests, the bisection plan and recent results as JSON. `--recent N`. |
@@ -551,6 +555,25 @@ tool's `checkout_input` (the Acorn tree), so `tools/generators.py`, the proof
 executor and `integrate` provision it on demand.
 
 ### The landing queue (`land`, `queue run`)
+
+Gates run on a Linux farm host by default. `tools/cross_hosts.toml` owns the
+hosts, their worker slots and the purposes each host takes.
+[trunk_loop.md](../design/trunk_loop.md#remote-landing-gates) owns the routing.
+
+Approved replacement (owner, 2026-12-08; not built): one lease-based queue as
+one closed typed state machine.
+
+- Each worker slot holds a lease with a heartbeat and an expiry.
+- There is no queue file.
+- The queue batches by default and bisects a failed batch.
+- A run goes to a host that advertises the capabilities it needs.
+- A run freezes all its inputs at the request.
+- A main that moved at submit is a named transition.
+- A push during a landing is safe.
+
+Gate keys, receipts and the presubmit/post-submit split:
+[presubmit test strategy](../design/presubmit_test_strategy.md#approved-landing-design-owner-2026-12-08).
+The rest of this section describes the queue that runs today.
 
 `land` checks that the checkout is clean, then repairs it: the lane's plan
 declares `repair` steps (encoding pins and formatting). Generators are not a

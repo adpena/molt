@@ -44,6 +44,11 @@ one shared Cargo writer and existing resource admission. Delegate substantial
 independent work when saved time or independent correctness insight justifies
 startup and context cost; do not create small agents to recheck passing evidence.
 
+Heavy commands run on the Linux farm. `tools/cross_hosts.toml` owns the hosts,
+their worker slots and the purposes each host takes;
+[trunk_loop.md](../design/trunk_loop.md#remote-landing-gates) owns the routing
+and `tools/trunk_landing.py exec`.
+
 This policy was reviewed against primary guidance on 2026-10-28:
 
 - [OpenAI's current model guide](https://developers.openai.com/api/docs/guides/latest-model)

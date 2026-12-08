@@ -183,7 +183,7 @@ supports shrinking, so no used-bytes-only substitute is needed.
 host whose `gate_purposes` hold it, when that host answers an SSH probe;
 `MOLT_LANDING_GATE_HOST` names a host or `local` for every purpose. Since 2026-12-07
 gates run on Linux (owner): Mac landings took 51-91 minutes, and the macOS first-launch
-assessment (HF-1059) refused three of them. molt-gate takes landings and postsubmit;
+assessment (HF-1059) refused three of them. molt-gate takes landings, prechecks and postsubmit;
 since 2026-12-08 the Mac's Lima VM `molt-linux` takes the consumer
 gate's importer run and `trunk_landing.py exec`, so lane work stops queueing behind
 landings. A Lima host's SSH route comes from Lima's own `ssh.config`, and its admission
@@ -396,8 +396,8 @@ collector never holds a worker slot (2026-11-30: an orphan held one of the two
 molt-gate slots for 90 minutes while nine runs queued).
 
 Each run's request names its `FarmPurpose`. Waiters take worker slots by
-purpose (landing, then post-submit, then exec), then by recorded creation
-time. Only a landing holds the host's integration slot, and it waits for that
+purpose (landing and precheck, then post-submit, then exec), then by recorded creation
+time. Only a landing or a precheck holds the host's integration slot, and it waits for that
 slot before it takes a worker slot; post-submit and exec runs are development
 work within the host's memory budget (2026-12-07: every run held the
 integration slot, so three worker slots ran one run at a time).

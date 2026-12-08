@@ -6,7 +6,8 @@ multi-agent workflow rules.
 ## Farm proofs at an exact commit
 
 `tools/cross_hosts.toml` owns host addresses, custody layout, bootstrap Python,
-detached launchers and admitted proof commands. The Stage 1 runner uses that same
+detached launchers, admitted proof commands, worker slots (`max_workers`) and
+the farm purposes each host takes (`gate_purposes`). The Stage 1 runner uses that same
 inventory and SSH staging owner as `cross_run.py`. From a clean, committed
 controller checkout and its managed Python image:
 
@@ -1117,7 +1118,9 @@ previous execution has unknown closure.
 
 On a macOS host, two Lima VMs reproduce Linux failures: `molt-linux`
 (aarch64) and `molt-x86` (x86_64 through Rosetta, with an x86_64 cross GCC and
-Lean). [`tools/linux_vm.toml`](../tools/linux_vm.toml) defines them; edit it,
+Lean). `molt-linux` is also a farm host
+([routing](design/trunk_loop.md#remote-landing-gates)).
+[`tools/linux_vm.toml`](../tools/linux_vm.toml) defines both VMs; edit it,
 never `~/.lima/<vm>/lima.yaml`. They mount no host path and forward no guest
 port to the host. Design, measurements and costs:
 [design/linux_vm_apparatus.md](design/linux_vm_apparatus.md).
