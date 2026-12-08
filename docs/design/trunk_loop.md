@@ -402,6 +402,18 @@ slot before it takes a worker slot; post-submit and exec runs are development
 work within the host's memory budget (2026-12-07: every run held the
 integration slot, so three worker slots ran one run at a time).
 
+Admission is cooperative: each run takes its slots with its own
+controller's code. A design that had main's code admit every run, from a
+worktree the run itself launched (shelved 2026-12-08, preserved at
+`b4bff9670e` on branch `host-admit-7d9`), failed four reviews. Each pass
+closed one run-supplied input and exposed the next: an unchecked nonce
+(`a/b`) moved the lock directory to a fresh one with every slot free; an
+unchecked host name gave a relative stage and the launch directory as the
+lock directory; and a landing on a host without its controller always
+refused, because admitter and controller were one commit. The root is that
+the run chooses which checkout's admitter it launches. Enforced admission
+needs a party the run does not start: an admitter resident on the host.
+
 ### Process and evidence custody
 
 The farm worker reuses `tools.detached_execution._exec_wait_rc` for proof-driver

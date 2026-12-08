@@ -18,7 +18,6 @@ from tools import proof_receipts
 from tools.proof_queue_pkg import (
     cargo_cache_custody,
     cargo_output_layout,
-    command_admission,
     diagnostic_engine,
     state,
     supervisor_custody,
@@ -248,6 +247,17 @@ def _validate_terminal_evidence(
         raise ValueError("terminal proof run terminal evidence digest mismatch")
 
 
+def cargo_custody_history(context: Mapping[str, Any]) -> str | None:
+    """The historical Cargo custody schema a run context carries, or None."""
+    derived = context.get("derived_root_custody")
+    prelaunch = derived.get("prelaunch", []) if isinstance(derived, dict) else []
+    for entry in prelaunch if isinstance(prelaunch, list) else []:
+        schema = entry.get("schema") if isinstance(entry, dict) else None
+        if schema in cargo_cache_custody.HISTORICAL_SCHEMAS:
+            return str(schema)
+    return None
+
+
 def _cargo_generation_terminal(
     row: sqlite3.Row | Mapping[str, Any],
     context: Mapping[str, Any],
@@ -282,11 +292,6 @@ def _cargo_generation_terminal(
     if len(generations) != 1 or not isinstance(lifecycle, dict):
         raise ValueError("Cargo proof has no unique terminal generation custody")
     provenance = generations[0]
-    lifetime = command_admission.validated_cargo_output_lifetime(
-        context["command_envelope"]
-    )
-    if provenance.get("cargo_output_lifetime", "retain") != lifetime:
-        raise ValueError("Cargo generation lifetime differs from immutable admission")
     if not cargo_output_layout.same_root(
         provenance.get("cargo_output_root"),
         context["command_envelope"].get("cargo_output_root"),
@@ -471,7 +476,15 @@ def _row_to_payload(
         ):
             payload["proof_receipt_state"] = receipt_context
         elif str(row["status"]) not in _NON_EXECUTED_RECEIPT_STATUSES:
-            payload["proof_receipt"] = _queue_proof_receipt(row)
+            history = (
+                cargo_custody_history(receipt_context)
+                if isinstance(receipt_context, dict)
+                else None
+            )
+            if history is not None:
+                payload["proof_receipt_history"] = history
+            else:
+                payload["proof_receipt"] = _queue_proof_receipt(row)
     return payload
 
 

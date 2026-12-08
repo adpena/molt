@@ -21,7 +21,6 @@ import subprocess
 import sys
 from typing import Any, BinaryIO, Iterable, Mapping, Sequence, cast
 
-from molt import file_publication
 from molt.process_environment import ProcessEnvironment
 from molt.toolchain_identity import (
     executable_environment_value,
@@ -61,17 +60,7 @@ def _hash_file(path: Path) -> str:
         return f"unavailable:{type(exc).__name__}"
 
 
-def _directory_manifest_identity(
-    path: Path,
-    *,
-    label: str,
-    strict_owned: bool = False,
-    directory_metadata: bool = False,
-) -> dict[str, object]:
-    if strict_owned:
-        return _owned_directory_manifest_identity(
-            path, label=label, directory_metadata=directory_metadata
-        )
+def _directory_manifest_identity(path: Path, *, label: str) -> dict[str, object]:
     root = path.resolve(strict=True)
     if not root.is_dir():
         raise ValueError(f"{label} is not a directory: {root}")
@@ -250,88 +239,6 @@ def _validate_node_package_identity(
     ):
         raise ValueError("node package finite selection changed before armed capture")
     return value["package"]
-
-
-def _owned_directory_manifest_identity(
-    path: Path, *, label: str, directory_metadata: bool = False
-) -> dict[str, object]:
-    """Project existing handle-bound file and no-follow topology custody."""
-    from molt.python_file_node_custody import (
-        PythonFileCaptureContext,
-        _tree_membership_snapshot,
-        _snapshot_fingerprint,
-        _snapshot_difference,
-    )
-
-    root = file_publication.resolve_owned_path(path)
-    before_root, before = _tree_membership_snapshot(root, label=label)
-    expected = _snapshot_fingerprint(before_root, before)
-    regular: list[tuple[Path, os.stat_result]] = []
-    directories: list[str] = []
-    directory_rows = [
-        {
-            "relative_path": ".",
-            "mode": stat.S_IMODE(before_root[0]),
-            "mtime_ns": before_root[4],
-        }
-    ]
-    hardlinks: dict[tuple[int, int], tuple[int, int]] = {}
-    for relative, candidate, metadata in before:
-        if stat.S_ISDIR(metadata.st_mode):
-            directories.append(relative)
-            if directory_metadata:
-                directory_rows.append(
-                    {
-                        "relative_path": relative,
-                        "mode": stat.S_IMODE(metadata.st_mode),
-                        "mtime_ns": metadata.st_mtime_ns,
-                    }
-                )
-        elif stat.S_ISREG(metadata.st_mode):
-            regular.append((candidate, metadata))
-            key = metadata.st_dev, metadata.st_ino
-            count, links = hardlinks.get(key, (0, metadata.st_nlink))
-            if links != metadata.st_nlink:
-                raise ValueError(f"{label} hard-link custody changed: {candidate}")
-            hardlinks[key] = count + 1, links
-        else:
-            raise ValueError(
-                f"{label} contains a link or junction or special entry: {candidate}"
-            )
-    if any(count != links for count, links in hardlinks.values()):
-        raise ValueError(f"{label} has hard links outside the owned root")
-    capture = PythonFileCaptureContext(hash_workers=1)
-    files: list[dict[str, object]] = []
-    identities = capture.bind_many(regular, label=label)
-    for (candidate, metadata), identity in zip(regular, identities, strict=True):
-        files.append(
-            {
-                "relative_path": candidate.relative_to(root).as_posix(),
-                "size": identity.size,
-                "sha256": identity.sha256,
-                "mode": stat.S_IMODE(metadata.st_mode),
-                "mtime_ns": metadata.st_mtime_ns,
-            }
-        )
-
-    def verify_membership() -> None:
-        actual = _snapshot_fingerprint(*_tree_membership_snapshot(root, label=label))
-        if expected != actual:
-            raise ValueError(
-                f"{label} changed during inventory: {_snapshot_difference(expected, actual)}"
-            )
-
-    capture.register_verification_fence(verify_membership)
-    capture.verify()
-    contents = {"files": files, "directories": directories}
-    if directory_metadata:
-        contents["directory_metadata"] = directory_rows
-    return {
-        "root": str(root),
-        "file_count": len(files),
-        **contents,
-        "manifest_sha256": canonical_json_sha256(contents),
-    }
 
 
 def _executable_identity(path: Path) -> dict[str, object]:

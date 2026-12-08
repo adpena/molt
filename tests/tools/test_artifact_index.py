@@ -259,6 +259,22 @@ def test_one_volume_retires_orphans_then_least_recent_and_never_a_live_lease(
     assert sorted(alive) == [False, True]  # One retirement, then the pass stops.
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX symlink oracle")
+def test_a_linked_ancestor_never_moves_another_tree_into_the_tombstones(
+    tmp_path: Path,
+) -> None:
+    root, elsewhere = tmp_path / "root", tmp_path / "elsewhere"
+    target = _target(root, "linked")
+    _record(target, root, None, time.time() - 30 * DAY)
+    # The container becomes a link to another tree on the same device.
+    (root / "target" / "checkouts").rename(elsewhere)
+    (root / "target" / "checkouts").symlink_to(elsewhere)
+    assert _collect(root, **FULL) == {"linked": "delete-failed"}
+    assert (elsewhere / "linked" / "debug" / "blob").stat().st_size == MIB
+    index = ai.index_for(root)
+    assert index is not None and not any(index.tombstones.glob("*"))
+
+
 def test_admission_reclaims_then_names_each_lease_and_placement_stays_put(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

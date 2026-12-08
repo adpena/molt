@@ -88,6 +88,7 @@ def _run_supervisor_with_transcripts(
     execution_deadline: float,
     timeout_seconds: float,
     shutdown_reserve: float,
+    pass_fds: Sequence[int] = (),
 ) -> int:
     """Publish opened output custody before launch and retain the owned wait."""
     from molt.process_spawn import ProcessStateUse
@@ -114,7 +115,12 @@ def _run_supervisor_with_transcripts(
         if remaining <= 0:
             raise subprocess.TimeoutExpired(command, timeout_seconds)
         process = admission._COMMANDS.start_owned(
-            command, cwd=cwd, env=env, stdout=stdout_handle, stderr=stderr_handle
+            command,
+            cwd=cwd,
+            env=env,
+            stdout=stdout_handle,
+            stderr=stderr_handle,
+            pass_fds=pass_fds,
         )
         state_owner.process = process
         result["command_started"] = True
@@ -805,9 +811,6 @@ def execute_guarded_request(request_path: Path) -> int:
             )
             cargo_cache = cargo_cache_custody.acquire(
                 cargo_output_root=output_layout.declaration,
-                cargo_output_lifetime=admission.validated_cargo_output_lifetime(
-                    envelope
-                ),
                 result_root=result_path.parent,
                 source_root=Path(source_root_raw),
                 toolchains=toolchains_full,
@@ -913,9 +916,6 @@ def execute_guarded_request(request_path: Path) -> int:
             cargo_cache_custody.validate_prelaunch(
                 cargo_cache.provenance,
                 cargo_output_root=output_layout.declaration,
-                cargo_output_lifetime=admission.validated_cargo_output_lifetime(
-                    envelope
-                ),
                 cas_root=cas_root,
                 command=execution_command,
                 outputs=cargo_outputs,
@@ -1149,6 +1149,7 @@ def execute_guarded_request(request_path: Path) -> int:
             execution_deadline=execution_deadline,
             timeout_seconds=float(timeout_seconds),
             shutdown_reserve=shutdown_reserve,
+            pass_fds=cargo_cache.inherited_fds if cargo_cache is not None else (),
         )
         supervisor_run_s = time.perf_counter() - supervisor_started
         capture_request = run_scratch / "terminal-capture.json"
@@ -1479,9 +1480,6 @@ def execute_guarded_request(request_path: Path) -> int:
         )
         result["phase"] = "complete"
         supervisor._atomic_json(result_path, result)
-        if cargo_cache is not None:
-            result["cargo_cache_publication"] = cargo_cache.publish(result)
-            supervisor._atomic_json(result_path, result)
         return int(completed.returncode)
     except BaseException as exc:
         if isinstance(exc, toolchain_capture.RustLinkCaptureError):
@@ -1522,8 +1520,8 @@ def execute_guarded_request(request_path: Path) -> int:
             result["supervisor_capability"] = exc.capability
         if isinstance(exc, disk_capacity.DiskCapacityError):
             result["disk_capacity_admission"] = dict(exc.diagnostic)
-        if isinstance(exc, cargo_cache_custody.CargoInputClosureUnproven):
-            result["cargo_cache_admission"] = exc.diagnostic
+        if isinstance(exc, cargo_cache_custody.TargetHeld):
+            result["cargo_target_held"] = {"target": str(exc.target)}
         if custody_session is not None and custody_session.state != "DRAINED":
             try:
                 custody_session.__exit__(type(exc), exc, exc.__traceback__)
@@ -1548,20 +1546,12 @@ def execute_guarded_request(request_path: Path) -> int:
                     cargo_cache.close()
                 except BaseException as exc:
                     result["cargo_cache_lifecycle_error"] = _exception_detail(exc)
+                    supervisor._atomic_json(result_path, result)
                     print(
-                        f"Cargo generation closure failed: {result['cargo_cache_lifecycle_error']}",
+                        f"Cargo target release failed: {result['cargo_cache_lifecycle_error']}",
                         file=sys.stderr,
                     )
                     raise
-                finally:
-                    outcome = cargo_cache.publication_outcome
-                    if (
-                        outcome != result.get("cargo_cache_publication")
-                        or "cargo_cache_lifecycle_error" in result
-                    ):
-                        if outcome is not None:
-                            result["cargo_cache_publication"] = dict(outcome)
-                        supervisor._atomic_json(result_path, result)
         finally:
             try:
                 storage_uses.close()

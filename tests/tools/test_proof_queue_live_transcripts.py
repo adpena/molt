@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import time
 from types import SimpleNamespace
+from typing import BinaryIO
 
 import pytest
 
@@ -246,9 +247,17 @@ def test_producer_publishes_only_opened_streams_before_start_and_keeps_owned_wai
             raise OSError("publication failure")
         original_publish(path, payload)
 
-    def start(command, *, cwd, env, stdout, stderr):
+    def start(
+        command: list[str],
+        *,
+        cwd: Path,
+        env: ProcessEnvironment,
+        stdout: BinaryIO,
+        stderr: BinaryIO,
+        pass_fds: tuple[int, ...],
+    ) -> SimpleNamespace:
         assert list(command) == json.loads(row["command_json"])
-        assert cwd == tmp_path and dict(env) == {}
+        assert cwd == tmp_path and dict(env) == {} and pass_fds == ()
         assert env.rule is NameRule.host()
         published = json.loads(result_path.read_text(encoding="utf-8"))
         assert published["phase"] == "command"

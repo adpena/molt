@@ -2375,7 +2375,6 @@ class ProofPlan:
                 - set(REQUIRED_NAMED_LANE_FIELDS)
                 - {
                     "id",
-                    "cargo_output_lifetime",
                     "cargo_native_units",
                     "differential_cases",
                     "pytest",
@@ -2417,12 +2416,6 @@ class ProofPlan:
                     "files and the tests/molt_diff.py command"
                 )
             argv = lane.argv
-            # Named recipes currently own Python payloads, whose downstream
-            # Cargo consumers are not statically closed by this declaration.
-            if lane.data.get("cargo_output_lifetime", "retain") != "retain":
-                errors.append(
-                    f"{lane.id}: Python named lanes must retain Cargo outputs"
-                )
             raw_argv = lane.data.get("argv")
             if (
                 not isinstance(raw_argv, list)

@@ -168,7 +168,6 @@ def assert_prelaunch_refusal(
         assert "receipt_context" not in record
     assert "command_returncode" not in record
     assert "live_command_transcript" not in record
-    assert "cargo_cache_publication" not in record
     for path in (
         *command_identity.execution_transcript_paths(result_path).values(),
         result_path.with_suffix(".supervisor-policy.json"),

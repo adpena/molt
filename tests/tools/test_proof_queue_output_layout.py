@@ -7,6 +7,7 @@ from contextlib import closing
 import json
 import os
 from pathlib import Path
+from typing import Literal
 import shlex
 import shutil
 import sqlite3
@@ -16,6 +17,7 @@ from types import SimpleNamespace
 import pytest
 
 from molt import disk_capacity
+from molt.artifact_index import indexed_target
 from tools import proof_command_argv
 from tools.proof_queue_pkg import supervisor_generation
 from tools.proof_queue_pkg import (
@@ -76,7 +78,9 @@ def test_compact_target_binds_full_identity_without_repeating_metadata(
     )
     root = Path(declaration["path"]) if declaration else metadata
     target = selected.target("a" * 64, "b" * 16)
-    assert target.parent == root / "cargo-target"
+    # A storage-record coordinate: launches lease it, the collector retires it.
+    assert target.parent == root / "target"
+    assert indexed_target(target) == (target, root.resolve())
     assert len(target.name) == 64
     assert target == selected.target("a" * 64, "b" * 16)
     assert target != selected.target("a" * 63 + "c", "b" * 16)
@@ -85,31 +89,8 @@ def test_compact_target_binds_full_identity_without_repeating_metadata(
         result_root=tmp_path / "other-receipts", declaration=declaration
     )
     assert target != other.target("a" * 64, "b" * 16)
-    legacy = selected.target(
-        "a" * 64, "b" * 16, version=layout.recorded_target_layout({})
-    )
-    assert (
-        legacy
-        == selected.payload_root / "cargo-cache" / ("a" * 64) / ("b" * 16) / "target"
-    )
-    assert target != legacy
     assert selected.targets_root in selected.capacity_paths()
-    assert selected.payload_root / "cargo-cache" in selected.capacity_paths()
-    assert not target.exists() and not legacy.exists()
-
-
-@pytest.mark.parametrize("version", [None, True, 2, "v2", "unknown", []])
-def test_target_layout_rejects_unknown_or_substituted_versions(version):
-    with pytest.raises(ValueError, match="layout version"):
-        layout.recorded_target_layout({"cargo_target_layout": version})
-
-
-def test_historical_projection_keeps_absent_discriminator():
-    assert layout.target_layout_fields({}) == {}
-    current = {"cargo_target_layout": layout.TARGET_LAYOUT}
-    assert layout.target_layout_fields(current) == current
-    with pytest.raises(ValueError, match="layout binding"):
-        layout.require_same_target_layout({}, current)
+    assert not target.exists()
 
 
 def test_windows_target_budget_counts_utf16_before_creating_outputs(tmp_path):
@@ -311,7 +292,7 @@ def test_current_target_namespace_cannot_be_redirected(tmp_path):
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
     try:
-        (selected.result_root / "cargo-target").symlink_to(
+        (selected.result_root / "target").symlink_to(
             elsewhere, target_is_directory=True
         )
     except OSError as exc:
@@ -329,22 +310,21 @@ def test_current_target_namespace_cannot_be_redirected(tmp_path):
         ["cargo", "build"],
     ],
 )
-def test_placement_is_independent_of_retention_and_preserves_historical_default(
-    tmp_path, command
-):
+def test_placement_preserves_the_default_envelope(
+    tmp_path: Path, command: list[str]
+) -> None:
     root = _root(tmp_path)
     old = admission.envelope_for_command(command)
     assert "cargo_output_root" not in old
     envelope = admission.envelope_for_command(command, cargo_output_root=str(root))
     admission.validate_envelope(envelope, command)
-    assert admission.validated_cargo_output_lifetime(envelope) == "retain"
     assert envelope["cargo_output_root"] == layout.declare_root(str(root))
 
 
 @pytest.mark.parametrize("delegated", [False, True])
-def test_registered_workspace_clippy_places_outputs_without_disposal_permission(
-    tmp_path, delegated
-):
+def test_registered_workspace_clippy_places_outputs(
+    tmp_path: Path, delegated: bool
+) -> None:
     command = list(
         next(
             row.argv
@@ -362,7 +342,6 @@ def test_registered_workspace_clippy_places_outputs_without_disposal_permission(
         admission.admission_envelope(command, cargo_output_root=str(root)) == envelope
     )
     admission.validate_envelope(envelope, command)
-    assert admission.validated_cargo_output_lifetime(envelope) == "retain"
     assert list(root.iterdir()) == []
 
     outputs = cargo_output_environment.CargoOutputEnvironment.for_envelope(envelope)
@@ -373,16 +352,6 @@ def test_registered_workspace_clippy_places_outputs_without_disposal_permission(
     outputs.validate(bound, target=target)
     with pytest.raises(ValueError, match="differs"):
         outputs.validate({**bound, "CARGO_TARGET_DIR": str(root)}, target=target)
-    with pytest.raises(ValueError, match="terminal-success"):
-        admission.envelope_for_command(
-            command,
-            cargo_output_root=str(root),
-            cargo_output_lifetime="terminal-success",
-        )
-    with pytest.raises(ValueError, match="terminal-success"):
-        admission.validate_envelope(
-            {**envelope, "cargo_output_lifetime": "terminal-success"}, command
-        )
 
 
 @pytest.mark.parametrize(
@@ -442,7 +411,6 @@ def test_registered_python_cargo_driver_places_retained_outputs(tmp_path, comman
     assert envelope == {**original, "cargo_output_root": layout.declare_root(str(root))}
     assert list(root.iterdir()) == []
     admission.validate_envelope(envelope, command)
-    assert admission.validated_cargo_output_lifetime(envelope) == "retain"
 
     outputs = cargo_output_environment.CargoOutputEnvironment.for_envelope(envelope)
     assert outputs.external_placement and outputs.documentation
@@ -479,16 +447,6 @@ def test_registered_python_cargo_driver_places_retained_outputs(tmp_path, comman
     outputs.validate(bound, target=target)
     with pytest.raises(ValueError, match="differs"):
         outputs.validate({**bound, "CARGO_TARGET_DIR": str(root)}, target=target)
-    with pytest.raises(ValueError, match="explicit Cargo"):
-        admission.envelope_for_command(
-            command,
-            cargo_output_root=str(root),
-            cargo_output_lifetime="terminal-success",
-        )
-    with pytest.raises(ValueError, match="explicit Cargo"):
-        admission.validate_envelope(
-            {**envelope, "cargo_output_lifetime": "terminal-success"}, command
-        )
 
 
 def test_typed_python_root_places_supervisor_without_granting_cargo_permissions(
@@ -501,14 +459,7 @@ def test_typed_python_root_places_supervisor_without_granting_cargo_permissions(
     assert envelope == {**original, "cargo_output_root": layout.declare_root(str(root))}
     assert "cargo" not in envelope["toolchains"]
     assert envelope["process_closure"]["descendants"] == "forbidden"
-    assert admission.validated_cargo_output_lifetime(envelope) == "retain"
     admission.validate_envelope(envelope, command)
-    with pytest.raises(ValueError, match="explicit Cargo"):
-        admission.envelope_for_command(
-            command,
-            cargo_output_root=str(root),
-            cargo_output_lifetime="terminal-success",
-        )
     forged = {**envelope, "toolchains": [*envelope["toolchains"], "cargo"]}
     with pytest.raises(ValueError):
         admission.validate_envelope(forged, command)
@@ -567,34 +518,6 @@ def test_remounted_or_forged_root_identity_is_not_current_custody(tmp_path):
         layout.declared_root(
             {**declaration, "identity": {**declaration["identity"], "file_id": True}}
         )
-
-
-@pytest.mark.parametrize("error", [PermissionError("denied"), OSError("I/O failure")])
-def test_terminal_absence_does_not_suppress_filesystem_errors(error):
-    def stat(**kwargs):
-        raise error
-
-    with pytest.raises(type(error)):
-        cache._terminal_target_present(SimpleNamespace(stat=stat), {})
-
-
-def test_terminal_absence_requires_selected_media_still_present(tmp_path, monkeypatch):
-    declaration = layout.declare_root(str(_root(tmp_path)))
-
-    def stat(**kwargs):
-        raise FileNotFoundError("missing target")
-
-    target = SimpleNamespace(stat=stat)
-    assert not cache._terminal_target_present(
-        target, {"cargo_output_root": declaration}
-    )
-
-    def absent(raw):
-        raise OSError("volume disappeared during terminal validation")
-
-    monkeypatch.setattr(layout, "declare_root", absent)
-    with pytest.raises(ValueError, match="unavailable"):
-        cache._terminal_target_present(target, {"cargo_output_root": declaration})
 
 
 @pytest.mark.parametrize("protected", ["metadata", "source", "toolchain"])
@@ -863,7 +786,6 @@ def test_root_identity_survives_immutable_queue_and_detached_request(tmp_path, i
             == json.loads(path.read_text(encoding="utf-8"))["envelope"]
         )
         assert envelope["cargo_output_root"] == layout.declare_root(str(root))
-        assert "cargo_output_lifetime" not in envelope
         with pytest.raises(sqlite3.IntegrityError):
             conn.execute(
                 "UPDATE proof_runs SET command_envelope_json='{}' WHERE run_id='placement'"
@@ -871,7 +793,9 @@ def test_root_identity_survives_immutable_queue_and_detached_request(tmp_path, i
 
 
 @pytest.mark.parametrize("detach", [False, True])
-def test_cli_propagates_root_without_opt_in_to_disposal(tmp_path, monkeypatch, detach):
+def test_cli_propagates_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, detach: bool
+) -> None:
     root = _root(tmp_path)
     captured = {}
 
@@ -896,7 +820,6 @@ def test_cli_propagates_root_without_opt_in_to_disposal(tmp_path, monkeypatch, d
         ]
     )
     assert captured["cargo_output_root"] == str(root)
-    assert captured["cargo_output_lifetime"] == "retain"
 
 
 @pytest.mark.parametrize("protected", ["source", "receipts"])
@@ -1226,13 +1149,6 @@ def test_cache_payload_capacity_and_roles_follow_root_but_identity_and_metadata_
                 path.is_relative_to(root) for path in probes[start:]
             )
             assert lease.target.is_relative_to(root)
-            owner = Path(lease.provenance["generation_owner"])
-            assert owner.is_relative_to(metadata / "cargo-cache")
-            assert (owner.parent.parent / "target.lock").exists()
-            pointer = json.loads(
-                (owner.parent.parent / "state.json").read_text(encoding="utf-8")
-            )
-            assert pointer["cargo_output_root"] == declaration
             assert Path(lease.provenance["inputs"]["path"]).is_relative_to(
                 metadata / "custody-cas"
             )
@@ -1262,9 +1178,12 @@ def test_cache_payload_capacity_and_roles_follow_root_but_identity_and_metadata_
 
 
 @pytest.mark.parametrize("mode", ["print", "queue", "run"])
-def test_named_spec_propagates_root_independently_of_retention(
-    tmp_path, monkeypatch, capsys, mode
-):
+def test_named_spec_propagates_root(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    mode: Literal["print", "queue", "run"],
+) -> None:
     root = _root(tmp_path)
     spec = {
         "logical_id": "external",
@@ -1280,7 +1199,6 @@ def test_named_spec_propagates_root_independently_of_retention(
     }
     args = argparse.Namespace(
         cargo_output_root=None,
-        cargo_output_lifetime=None,
         env=[],
         print_spec=mode == "print",
         queue_only=mode == "queue",
@@ -1296,29 +1214,25 @@ def test_named_spec_propagates_root_independently_of_retention(
     assert pact._run_named_spec(args, spec) == 0
     result = json.loads(capsys.readouterr().out) if mode == "print" else captured
     assert result["cargo_output_root"] == str(root)
-    assert result["cargo_output_lifetime"] == "retain"
 
 
 @pytest.mark.parametrize("submission", ["toml", "inline"])
-@pytest.mark.parametrize("lifetime", ["retain", "terminal-success"])
 def test_submission_log_projects_immutable_storage_contract(
-    tmp_path, monkeypatch, submission, lifetime
-):
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    submission: Literal["toml", "inline"],
+) -> None:
     root = _root(tmp_path)
     source = tmp_path / "source"
     source.mkdir()
     metadata = tmp_path / "receipts"
-    command = policy._canonical_cargo_proof_command(
-        ["test", "--lib", *(["--no-run"] if lifetime == "retain" else [])]
-    )
+    command = policy._canonical_cargo_proof_command(["test", "--lib", "--no-run"])
     dsl = tmp_path / "proof.toml"
     dsl.write_text(
         "[[proof]]\nid = 'retained'\nreason = 'retained producer'\ncommand = "
         + json.dumps(command)
         + "\ncargo_output_root = "
         + json.dumps(str(root))
-        + "\ncargo_output_lifetime = "
-        + json.dumps(lifetime)
         + "\n",
         encoding="utf-8",
     )
@@ -1344,9 +1258,8 @@ def test_submission_log_projects_immutable_storage_contract(
             contention_key="cargo:workspace",
             scopes=[],
             env_overrides={},
-            initial_notes=["declared output placement and lifetime"],
+            initial_notes=["declared output placement"],
             cargo_output_root=str(root),
-            cargo_output_lifetime=lifetime,
         )
         assert rc == 0 and run_id is not None
     with closing(state._connect(Path(args.db))) as conn:
@@ -1355,9 +1268,6 @@ def test_submission_log_projects_immutable_storage_contract(
         ).fetchone()
         envelope = json.loads(row[0])
     assert envelope["cargo_output_root"] == layout.declare_root(str(root))
-    assert envelope.get("cargo_output_lifetime", "retain") == lifetime
-    if lifetime == "retain":
-        assert "cargo_output_lifetime" not in envelope
     logged = next(
         line.removeprefix("command_envelope=")
         for line in Path(row[1]).read_text(encoding="utf-8").splitlines()
@@ -1377,10 +1287,7 @@ def test_consumed_cargo_templates_are_admitted_complete_crate_shards(template, c
     cargo_args = argv[argv.index("--") + 1 :]
     assert cargo_args == ["test", "-p", "molt-cpython-abi", "--lib"]
     assert policy._cold_single_lib_test_policy_error(cargo_args) is None
-    admission.envelope_for_command(
-        policy._canonical_cargo_proof_command(cargo_args),
-        cargo_output_lifetime="terminal-success",
-    )
+    admission.envelope_for_command(policy._canonical_cargo_proof_command(cargo_args))
 
 
 def test_queue_help_prints_the_uv_contract_the_queue_admits(capsys) -> None:

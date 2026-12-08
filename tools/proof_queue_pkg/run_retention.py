@@ -12,15 +12,16 @@ finishes the deletion. Each path is checked against the row's custody again
 before it is deleted.
 
 These runs keep all their files: unresolved rows, failed rows, runs pinned by a
-``retain`` note, parents of unresolved rows, runs whose Cargo generation target
-is still live without a verified closed successor workspace owner, and rows whose evidence custody cannot be proved. Of the other
+``retain`` note, parents of unresolved rows, and rows whose evidence custody
+cannot be proved. A run's Cargo target is not run evidence: the storage record
+owns it (``molt.artifact_index``). Of the other
 terminal runs, the newest runs that fit the count and byte bound stay. The
 newest such run always stays, so the run that just finished is inspectable.
 """
 
 from __future__ import annotations
 
-from contextlib import ExitStack, closing, contextmanager
+from contextlib import closing
 from dataclasses import dataclass, replace
 import hashlib
 import json
@@ -36,9 +37,7 @@ from molt.file_deletion import delete_path
 from molt.file_publication import metadata_is_link_like, resolve_owned_path
 from molt.temporary_artifacts import ScratchRetention, tree_bytes
 from tools.proof_queue_pkg import (
-    cargo_cache_custody,
     cargo_output_layout,
-    cargo_output_lifecycle,
     command_identity,
     evidence,
     state,
@@ -69,7 +68,6 @@ KEEP_FAILED = "failed"
 KEEP_UNKNOWN_STATUS = "unknown-status"
 KEEP_PINNED = "pinned"
 KEEP_ACTIVE_PARENT = "active-dependency"
-KEEP_CARGO = "cargo-generation-live"
 KEEP_UNVERIFIED = "custody-unverified"
 KEEP_WINDOW = "window"
 RECLAIM = "reclaim"
@@ -216,14 +214,12 @@ def _rows(
     conn.row_factory = sqlite3.Row
     prelaunch = _CONTEXT_FACT.format(path="$.derived_root_custody.prelaunch")
     nonce = _CONTEXT_FACT.format(path="$.execution_nonce_sha256")
-    lifecycle = _CONTEXT_FACT.format(path="$.cargo_generation_lifecycle")
     where = "" if run_id is None else "WHERE run_id = ?"
     yield from conn.execute(
         f"""
         SELECT rowid AS retention_rowid, run_id, status, returncode, finished_at, log_path,
                summary_json, command_envelope_json, evidence_retention_json,
-               {prelaunch} AS prelaunch_json, {nonce} AS nonce_sha256,
-               {lifecycle} AS cargo_lifecycle_json
+               {prelaunch} AS prelaunch_json, {nonce} AS nonce_sha256
         FROM proof_runs {where} ORDER BY rowid
         """,
         () if run_id is None else (run_id,),
@@ -241,47 +237,6 @@ def _prelaunch(row: sqlite3.Row) -> list[Mapping[str, object]]:
     if not isinstance(entries, list):
         return []
     return [entry for entry in entries if isinstance(entry, Mapping)]
-
-
-@contextmanager
-def _cargo_evidence_protected(row: sqlite3.Row, *, result_root: Path) -> Iterator[bool]:
-    """Keep live targets unless their old workspace evidence can retire safely."""
-    entries = [
-        entry
-        for entry in _prelaunch(row)
-        if entry.get("schema") == cargo_cache_custody.SCHEMA
-    ]
-    if len(entries) > 1:
-        raise CustodyUnverified("multiple Cargo generations in one run")
-    if not entries:
-        yield False
-        return
-    entry = entries[0]
-    target = entry.get("path")
-    if not isinstance(target, str):
-        raise CustodyUnverified("Cargo generation has no target path")
-    if not os.path.lexists(target):
-        yield False
-        return
-    if entry.get("workspace_sha256") is None or row["status"] not in {
-        "passed",
-        "non-evidence",
-    }:
-        yield True
-        return
-    projection = loads_exact(str(row["cargo_lifecycle_json"]))
-    if not isinstance(projection, Mapping):
-        raise CustodyUnverified("workspace run lacks terminal projection")
-    with cargo_cache_custody.superseded_workspace_evidence(
-        result_root=result_root,
-        provenance=entry,
-        projection=projection,
-        run_id=str(row["run_id"]),
-        execution_nonce_sha256=row["nonce_sha256"],
-        status=str(row["status"]),
-        returncode=row["returncode"],
-    ) as superseded:
-        yield not superseded
 
 
 def _layout(
@@ -436,10 +391,6 @@ def plan(
             f"WHERE c.status IN ({_sql_list(UNRESOLVED_STATUSES)})"
         )
     }
-    disposition_open = {
-        str(finding.get("run_id"))
-        for finding in cargo_output_lifecycle.unresolved_dispositions(conn, limit=100)
-    }
     entries = _scan_result_root(result_root)
     unowned = [
         entry
@@ -478,18 +429,6 @@ def plan(
             classified.append(replace(base, disposition=disposition))
             continue
         try:
-            if not disposition:
-                if run_id in disposition_open:
-                    disposition = KEEP_CARGO
-                else:
-                    with _cargo_evidence_protected(
-                        row, result_root=result_root
-                    ) as protected:
-                        if protected:
-                            disposition = KEEP_CARGO
-                if disposition and not measure_all:
-                    classified.append(replace(base, disposition=disposition))
-                    continue
             files, scratch = _evidence_paths(
                 row, result_root=result_root, entries=entries, owners=owners
             )
@@ -675,44 +614,35 @@ def _claim_and_reclaim(
     if not rows:
         return "skipped", 0, []
     row = rows[0]
-    with ExitStack() as lease:
-        try:
-            protected = lease.enter_context(
-                _cargo_evidence_protected(row, result_root=result_root)
-            )
-        except (CustodyUnverified, OSError, ValueError):
-            return "skipped", 0, []
-        if protected:
-            return "skipped", 0, []
-        size = run.bytes if run.bytes is not None else _paths_bytes(run.paths)
-        record = {
-            "schema": state.EVIDENCE_RETENTION_SCHEMA,
-            "state": RECLAIMING,
-            "reason": "outside-retention-window",
-            "policy": {"runs": policy.count, "bytes": policy.bytes},
-            "paths": [str(path) for path in run.paths],
-            "bytes": size,
-            # Saved before the guard summary goes, so the receipt stays identical.
-            "peak_rss_bytes": evidence._queue_peak_rss_bytes(row["summary_json"]),
-            "requested_at": state._utc_now(),
-            "reclaimed_at": None,
-            "error": None,
-        }
-        # One statement rechecks eligibility: a pin, a new unresolved child or
-        # another pass that got here first leaves the row untouched.
-        cursor = conn.execute(
-            _CLAIM_SQL,
-            (
-                json.dumps(record, sort_keys=True),
-                run.run_id,
-                state.RETAIN_NOTE_KIND,
-            ),
-        )
-        state._commit_with_locked_retry(conn)
-        if cursor.rowcount != 1:
-            return "skipped", 0, []
-        errors = _finish(conn, row, record, result_root=result_root)
-        return ("reclaiming" if errors else "reclaimed"), size, errors
+    size = run.bytes if run.bytes is not None else _paths_bytes(run.paths)
+    record = {
+        "schema": state.EVIDENCE_RETENTION_SCHEMA,
+        "state": RECLAIMING,
+        "reason": "outside-retention-window",
+        "policy": {"runs": policy.count, "bytes": policy.bytes},
+        "paths": [str(path) for path in run.paths],
+        "bytes": size,
+        # Saved before the guard summary goes, so the receipt stays identical.
+        "peak_rss_bytes": evidence._queue_peak_rss_bytes(row["summary_json"]),
+        "requested_at": state._utc_now(),
+        "reclaimed_at": None,
+        "error": None,
+    }
+    # One statement rechecks eligibility: a pin, a new unresolved child or
+    # another pass that got here first leaves the row untouched.
+    cursor = conn.execute(
+        _CLAIM_SQL,
+        (
+            json.dumps(record, sort_keys=True),
+            run.run_id,
+            state.RETAIN_NOTE_KIND,
+        ),
+    )
+    state._commit_with_locked_retry(conn)
+    if cursor.rowcount != 1:
+        return "skipped", 0, []
+    errors = _finish(conn, row, record, result_root=result_root)
+    return ("reclaiming" if errors else "reclaimed"), size, errors
 
 
 def run_pass(

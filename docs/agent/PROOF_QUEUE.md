@@ -399,17 +399,15 @@ path/free/required bytes. Tests inject measurements; pytest and cleanup-disable
 flags never waive admission. This is a launch floor, not a reservation or a
 promise that an arbitrarily large build will fit.
 
-Reclamation is separate: `tools/disk_guard.py` owns its existing narrow
-artifact allow-set. A reclaim plan or projected byte count is not admission.
-Environment selection and shell hooks do not launch an additional detached
-disk guard. Never broaden the generic allow-set to proof Cargo generations:
-their run ownership, exclusive lease, terminal receipts, and retained evidence
-belong to `cargo_cache_custody`. Disk failures are reported as
-`build-disk-capacity`, not requests to change compiler semantics. Inspect
-structured rejection evidence before reclaiming; source/WIP, active targets,
-uncertain owners, reusable sealed candidates, and prior policy-denied paths stay
-intact. Successful non-reusable candidates require the explicit terminal-sealed
-retention policy below; generic reclamation cannot adopt them.
+Reclamation is separate. A reclaim plan or projected byte count is not
+admission. Environment selection and shell hooks do not launch an additional
+detached disk guard. The storage record (`molt.artifact_index`,
+[storage authority](../design/storage_authority.md)) is the only owner of a
+proof Cargo target. Its one collector retires a target only under the record's
+exclusive lock, so it never retires a target that a run or a survivor of a run
+holds. Disk failures are reported as `build-disk-capacity`, not requests to
+change compiler semantics. Inspect structured rejection evidence before
+reclaiming.
 
 Registered development commands declaring `cache_domain = "cargo-workspace"`
 in the proof plan or named-lane registry reuse one leased Cargo target per source
@@ -422,15 +420,22 @@ and release producers retain their separate isolated roots and exact receivers.
 Unknown direct commands and other cache domains remain isolated. No command-line
 flag or caller target path grants workspace reuse.
 
-Reuse requires the existing terminal acknowledgement, complete stable process
-custody and the current generation owner under the same exclusive lease. Missing
-acknowledgements or unstable runs select a fresh generation; malformed or foreign
-ownership is refused. Old immutable terminal receipts remain readable but cannot
-mutate or delete a generation after ownership changes. Explicit terminal-success
-retirement still removes its target. Development publication skips whole-target
-sealing; sealed isolated candidates retain their existing rejection contract.
+A workspace target is one fixed coordinate per workspace identity, and a run
+reuses it whenever it exists. Every other command builds into a fresh target per
+run and never reuses one. Acquisition takes the target's run-owner lock,
+waiting up to 30 s, holds it for the whole run and passes the descriptor to the
+command, so Cargo, rustc and the linkers hold it too; the collector skips an
+owned target. A survivor of an earlier run, or a concurrent run of the same
+workspace, refuses the run with `TargetHeld`. The run's error names the owner:
+a run that is running now, or the last recorded run that built the target and
+its terminal state (`terminal-cleanup-unsafe` when a descendant could have
+survived). Terminal receipt v3 binds the run to its target; the lifecycle
+projection derives from the receipt alone. A row that carries Cargo custody
+schema v1 is history: no receipt and no Cargo evidence check. A queued row
+whose envelope carries `cargo_output_lifetime` refuses to run
+(`HistoricalEnvelope`).
 
-Tests execute original Cargo image paths under the exclusive lease. Binary
+Tests execute original Cargo image paths in the held target. Binary
 receipt v3 retains hash-bound evidence copies of the actually executed image and
 its typed self-image descendant logs/owner labels through the existing custody
 CAS before publication. Original argv, image paths and raw descendant records
@@ -505,78 +510,13 @@ does not admit a redirected or missing output variable. There is no post-identit
 temporary-directory rewrite. Input schema v2 makes the changed policy explicit;
 old receipts are not rewritten or retroactively made valid.
 
-Inspect one generation with `uv run python tools/proof_queue.py
-reclaim-cargo-generation --run-id RUN_ID`. This emits JSON and does not create
-queue state, hash build outputs, or delete files. Add `--apply` only for an
-authorized cleanup. The command requires a persisted terminal queue result,
-its terminal digest, and a matching immutable generation receipt. Missing
-legacy ownership is retained, never inferred or adopted by this command.
-Without the explicit archived-recovery admission below, unattested failures
-without a valid terminal queue digest remain outside cleanup authority. `inspection-failed` / `not-authorized` report
-that authority could not be established, not that artifact presence was proved.
-
-An explicitly retained full archive also permits physical reclamation of an
-unsealed, terminal-indeterminate generation with independently verified native
-process closure: add `--archive /absolute/retained.tar --archive-sha256 SHA256`
-to the same command. Inspection remains read-only and reports archive verification
-pending; `--apply` verifies the original retained supervisor image, policy, receipt
-and native `custody_closed` result under the existing target lease. The original terminal identity and admission remain required; a digest omitted
-by the failed producer is not synthesized. Any supplied digest must still match.
-An incomplete or failed proof stays incomplete or failed. This does not reseal output, authorize
-workspace reuse, rewrite any proof receipt, or relax ordinary reclamation.
-
-The archive must remain outside managed Cargo output and proof roots on retained
-storage. Supply a tar (optionally compressed) rooted at the target's contents,
-with regular file bytes, modes, PAX nanosecond mtimes and all directories
-(including root mode/mtime). Internal hardlinks are regularized as independent
-recoverable bytes; inode/link topology is not a replay claim. For
-GNU tar, `tar --format=pax --hard-dereference -C TARGET -cf - .` can be streamed
-to retained storage; no archive is staged inside the target. The owner verifies
-the supplied archive digest and every member against the canonical strict owned
-target manifest, without extraction, before removal. Missing, added, duplicated,
-linked, replaced or changed members refuse cleanup. Original proof references,
-the archive identity, complete output manifest and physical-closure evidence
-remain in the existing reclamation evidence/tombstone. Retaining the archive is
-an operator obligation; this command never prunes it. Failed preservation or
-interrupted removal retains the existing fail-closed recovery behavior.
-
-A sealed candidate is not part of unsealed reclamation. Inspect one with
-`uv run python tools/proof_queue.py
-retire-terminal-sealed-generation --run-id RUN_ID`. It becomes eligible only
-when the persisted terminal row, digest, immutable Cargo lifecycle receipt,
-owner binding, process closure, and the existing per-identity lease all agree;
-the publication must be the non-reusable
-`cargo-input-closure-unproven` preserved-candidate form. The default policy admits
-only failed terminal runs. An explicitly audited older successful run may be
-selected with `--allow-passed`; this does not admit reusable output or weaken any
-custody check. Select exact run IDs, preserve current proof/replay artifacts, and
-inspect the complete cohort before applying it. There is no age/LRU sweep;
-[run evidence retention](#run-evidence-retention) keeps the current Cargo owner and never reclaims a generation. A superseded,
-physically closed development-workspace run may enter the ordinary whole-run
-window after its original terminal custody and later owner are verified.
-Retained generations require explicit release; an admitted `terminal-success`
-output lifetime uses this same retirement authority after successful proof.
-`--apply` first
-records append-only intent, then under the same `target.lock` captures the
-output manifest and timings into custody CAS before retiring only the target.
-It preserves the source/toolchain inputs, terminal receipt, publication seal,
-owner tombstone, and outcome note. The selected status policy is recorded with
-the inspection, intent, and retirement evidence and is revalidated under the
-identity lock on apply. Successful targets without the opt-in, reusable, active,
-linked, ambiguous, legacy, indeterminate, and prior-blocked targets are retained. A
-failed deletion or interrupted retirement is `retire-blocked` and is never
-automatically retried. The original immutable lifecycle projection remains
-`terminal-sealed-retained`; `retired-sealed` is a later observed owner/pointer
-lifecycle, not a rewrite of the proof result.
-
 For diagnostic replay, execute a hash-verified retained copy in a directory owned
 by the diagnostic run. Record its relationship to the original build receipt and
 retain any required runtime companions. Do not execute the original image from a
-sealed generation: runtime test helpers place their artifacts beside
+Cargo target: runtime test helpers place their artifacts beside
 `current_exe`, so a replay can add files even when the executable bytes stay
 unchanged. A runner's `--receipt-dir` redirects its streams, not those test-owned
-artifacts. Preserve an altered generation and diagnose its manifest difference;
-do not reseal it or weaken the retirement comparison to permit cleanup.
+artifacts.
 
 ### Cargo output placement
 
@@ -627,7 +567,7 @@ they do not reconstruct an incomplete envelope from command-line arguments.
 
 The selected tier holds Cargo target bytes, temporary outputs, run scratch,
 selection scratch and native-supervisor build intermediates. Queue state,
-generation owners and locks, immutable receipts, content-addressed evidence,
+immutable receipts, content-addressed evidence,
 source and toolchain custody remain at their existing canonical locations.
 The supervisor executable is copied into the existing evidence CAS before
 execution; relocating its intermediate build does not relocate that authority.
@@ -672,15 +612,15 @@ link or conflicting output override cannot authorize writes or retirement.
 Selection does not move existing artifacts or adopt unknown generations.
 
 New Cargo generations have one compact physical address:
-`<output root>/cargo-target/<full SHA-256>`. Without a selected tier, the output
-root is the result root. The digest binds the target-layout domain, canonical
-result-root spelling, full input or workspace digest and generation identity. It does not
-truncate identifiers. Explicit input/generation directories, owners and locks
-remain in the metadata tree. Provenance, seals, pointers, terminal receipts and
-lifecycle projections bind `cargo_target_layout`; unknown or mismatched versions
-fail closed. Historical records without that field retain their original nested
-address for validation and retirement only. No old receipt or payload is moved,
-rewritten or adopted for warm execution.
+`<output root>/target/<full SHA-256>`. Without a selected tier, the output
+root is the result root. The address is a storage-record coordinate
+(`molt.artifact_index.indexed_target`): every guarded launch holds the
+target's record, and a capacity shortfall on the output root runs the one
+collector there. The digest binds the target-layout domain, canonical
+result-root spelling, full input or workspace digest and, for a non-workspace
+target, its per-run generation identity. It does not truncate identifiers.
+Provenance, terminal receipts and lifecycle projections bind
+`cargo_target_layout` (v4); any other version fails closed.
 
 On Windows, new proof launch reserves 128 UTF-16 code units below the physical
 target for tool-generated descendants within the 259-unit relative-tool path
@@ -691,9 +631,7 @@ MSVC can reject relative and verbatim paths even when the ordinary absolute
 spelling is readable; changing filesystem identity or blindly stripping prefixes
 is not a repair. Final-link execution remains the consumer proof.
 
-Placement is independent of lifetime: a `test --no-run` producer can retain its
-images on the selected tier, while a proof-only test can declare
-`terminal-success`. Cargo target retirement does not imply that supervisor
+Cargo target retirement does not imply that supervisor
 intermediates or every other scratch namespace has been retired.
 In particular, guard-owned helper scratch remains under its existing custody
 and retention authority; relocating Cargo temporary paths does not move guard
@@ -708,51 +646,6 @@ proofs when the fast tier lacks headroom. Record actual build, publication and
 retirement timings before making a speed claim. Changing the selected volume
 does not grant workspace admission or source-exact artifact reconstruction.
 
-### Cargo output lifetime
-
-Declare physical output consumption before launching a proof with
-`--cargo-output-lifetime retain|terminal-success`, or `cargo_output_lifetime`
-in a submission specification or named recipe. The default is `retain`.
-This declaration belongs to the immutable admitted command, not mutable cleanup
-configuration; queued and detached execution must preserve the same contract.
-
-`terminal-success` declares that no later consumer needs the Cargo target after
-this proof completes. It is admitted only for a parsed `cargo check` or actual
-`cargo test` execution. Build-only `test --no-run`, queries, builds, documentation,
-run commands and unknown operations do not qualify. Keep `retain` for standalone
-test-image producers, symbolization, deferred execution and replay artifacts.
-Command arguments forwarded to a test harness cannot change Cargo semantics.
-
-Only after the parent commits a passing queue outcome does finalization reload
-and validate the persisted proof, then retire its sealed non-reusable target
-through the existing exclusive lease and evidence-preservation transaction.
-A zero child exit alone is insufficient: failed, non-evidence, incomplete or
-ambiguous outcomes keep their outputs. Retirement intent and outcome are separate
-append-only records; they never rewrite the command result or proof digest.
-Cleanup failure must remain visible even when the proof itself passed.
-An interrupted finalization that has not begun disposal may resume from its
-exact admitted contract; `retire-blocked` is not an automatic retry.
-Recovery selects a bounded pending cohort before the next proof, not every
-historical artifact. Queue status exposes unresolved dispositions. An old
-cleanup failure does not block unrelated work; capacity admission still checks
-real free bytes and never credits planned reclamation. The originating command
-reports a disposal failure separately from its unchanged persisted proof result.
-Disposition findings include `disposition_elapsed_s` for the locked preservation
-and retirement work, separate from the immutable proof duration, so a slower
-storage tier cannot hide its cleanup cost inside an unrelated timing claim.
-
-For example, use `proof_queue.py cargo --id check --reason "type-check only"
---cargo-output-lifetime terminal-success -- check -p molt-ir` when no later
-consumer needs the target. Use the normal retaining lifetime for a standalone
-`test --no-run` producer whose images will be executed later.
-
-This lifetime prevents successful disposable proofs from accumulating full
-targets indefinitely. It is not a disk reservation, a bound on retained failures,
-or permission to bypass the registered cache-domain admission. Existing
-generations and unknown legacy owners are not retroactively opted in. Source,
-toolchains, terminal receipts, output inventories and timing evidence are retained.
-Capacity admission still measures actual free space against its unchanged floor.
-
 Guard markers are custody metadata, not disposable build payloads. A new guard
 never prunes another execution's marker by age or count. A marker leaves
 `active/` only through its own guard's retirement or through evidence-based
@@ -761,32 +654,14 @@ guard-marker custody). Unreadable markers remain conservative protection, not a
 license to infer process death or artifact ownership from their age, PID or
 command text.
 
-Each Cargo generation owns an `owner.json` under its exclusive identity lease;
-`state.json` is only a latest-generation navigation pointer. Closing a lease
-records publication but does not authorize reclamation. The parent validates
-guard and execution custody before binding terminal generation evidence.
-Reclamation revalidates the exact persisted terminal reference under the same
-identity lock, accepts only terminal-unsealed output with proven process
-closure, and preserves output manifests, timing files, terminal receipts, and
-an owner tombstone. Sealed candidates remain retained, without warm reuse until
-complete Cargo input closure is enforced, except for an explicitly applied
-terminal-sealed retirement that revalidates terminal custody and preserves its
-receipt and output inventory first. Interrupted or failed reclamation becomes
-`reclaim-blocked`, and interrupted or failed sealed retirement becomes
-`retire-blocked`; neither is an automatic retry. Inspecting an owner is an
-observation; apply always revalidates. Queue notes preserve cleanup intent and
-outcome without rewriting the original proof receipt.
-
 The actual command result and the final queue outcome are distinct authorities:
 a command can exit zero while dirty source makes the proof `non-evidence` with
 queue return code 2. Decide that final outcome before binding the parent terminal
-digest or Cargo generation receipt. Generation terminal schema v2 binds both
-facts, including the typed `molt.proof-queue-terminal.v1` outcome; reclamation
+digest or Cargo generation receipt. Generation terminal schema v3 binds both
+facts, including the typed `molt.proof-queue-terminal.v1` outcome; evidence
 checks the final outcome against the persisted queue row without replacing the
 actual command return code. Parent-added outcome data participates in the parent
-terminal digest, not the already-sealed child execution digest. Old terminal
-schemas remain retained rather than inferring new outcome fields or rewriting
-their original receipts.
+terminal digest, not the already-sealed child execution digest.
 
 Process launch options come from the typed `src/molt/process_spawn.py` authority,
 shared by queue custody, the memory guard, and pytest bootstrap. Keep explicit
@@ -2000,8 +1875,11 @@ cache, a broad selector, or a stale generated file.
 
 ## TOML DSL
 
-For multi-run submissions, use a TOML file. `note` accepts one string and
-`notes` accepts a list of strings.
+For multi-run submissions, use a TOML file. A `[[proof]]` table carries only
+`id`, `command`, `cargo_output_root`, `reason`, `resource_family`,
+`contention_key`, `scope`, `env`, `notes` (a list of strings), `depends_on`,
+`edge_kind` and `edge_note`; `submit` refuses any other key, naming it and the
+proof.
 
 ```toml
 [[proof]]
@@ -2011,8 +1889,10 @@ resource_family = "wasm-run"
 contention_key = "wasm:pact-field-solve"
 scope = ["collab/pact", "wasm/run_wasm.js"]
 depends_on = ["previous-run-id-or-logical-id"]
-note = "Testing whether relative import canonicalization moved the failure past import_transaction."
-notes = ["Expect candidate_outputs.npz or a precise next ABI primitive failure."]
+notes = [
+  "Testing whether relative import canonicalization moved the failure past import_transaction.",
+  "Expect candidate_outputs.npz or a precise next ABI primitive failure.",
+]
 edge_kind = "derives_from"
 edge_note = "Narrows the previous failure to the import transaction path."
 command = [
@@ -2320,22 +2200,14 @@ Retention keeps all files of these runs:
 - `failed` rows, whose logs diagnosis and `tools/apparatus_ledger.py` read;
 - runs pinned by a `retain` note;
 - parents of an unresolved row;
-- runs whose Cargo generation target still exists without a verified closed
-  successor workspace owner, or whose Cargo output
-  disposition is unresolved. The Cargo authority decides about those first;
 - rows whose custody retention cannot prove: a log or summary outside this
   result root, a file stem that another row also names, a directory or link
   where a file belongs, or an unavailable payload root.
 
-A historical development-workspace run can enter this window only when its
-immutable terminal CAS binds the exact run, nonce, inputs and target with safe
-physical closure, and the same workspace target has a distinct, coherent,
-closed successor owner. Admission is rechecked at the DB claim under the
-existing nonblocking Cargo target lease. Current, busy, isolated, ambiguous or
-blocked generations stay protected. Retention removes the old run's complete
-evidence set through the existing reclamation record; it never removes Cargo
-target bytes or immutable custody CAS. Failed and explicitly pinned runs retain
-their existing protection, so this window is not a total-disk usage cap.
+A run's Cargo target is not run evidence: the storage record owns it, and
+retention never removes Cargo target bytes or immutable custody CAS. Failed and
+explicitly pinned runs retain their protection, so this window is not a
+total-disk usage cap.
 
 Of the other terminal runs (`passed`, `non-evidence` and `blocked`), retention
 keeps the newest runs that fit the bound and reclaims the rest. The bound is a

@@ -510,7 +510,6 @@ def test_generation_terminal_projection_binds_only_validated_output(
     }
     record = {
         "cargo_cache": provenance,
-        "cargo_cache_publication": {"state": "unsealed", "reason": "unit"},
         "command_started": True,
         "command_returncode": 101,
     }
@@ -541,7 +540,6 @@ def test_generation_terminal_projection_binds_only_validated_output(
     terminal = captured[0]["terminal_receipt"]
     assert terminal["execution_nonce_sha256"] == nonce_hash
     assert terminal["process_cleanup_safe"] is safe
-    assert terminal["cargo_cache_publication"] == record["cargo_cache_publication"]
     assert terminal["process_supervisor"] == (
         context["process_supervisor"] if safe else None
     )

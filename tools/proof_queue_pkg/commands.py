@@ -15,8 +15,6 @@ from pathlib import Path
 
 from molt import process_model
 from tools.proof_queue_pkg import (
-    cargo_cache_custody,
-    cargo_output_lifecycle,
     command_admission,
     custody,
     evidence,
@@ -45,7 +43,6 @@ def _cmd_exec(args: argparse.Namespace) -> int:
             logical_id=args.id,
             reason=args.reason,
             command=command,
-            cargo_output_lifetime=getattr(args, "cargo_output_lifetime", "retain"),
             cargo_output_root=getattr(args, "cargo_output_root", None),
             resource_family=args.resource_family,
             contention_key=contention_key,
@@ -76,7 +73,6 @@ def _cmd_exec(args: argparse.Namespace) -> int:
         logical_id=args.id,
         reason=args.reason,
         command=command,
-        cargo_output_lifetime=getattr(args, "cargo_output_lifetime", "retain"),
         cargo_output_root=getattr(args, "cargo_output_root", None),
         resource_family=args.resource_family,
         contention_key=contention_key,
@@ -117,7 +113,6 @@ def _cmd_cargo(args: argparse.Namespace) -> int:
             logical_id=args.id,
             reason=args.reason,
             command=command,
-            cargo_output_lifetime=getattr(args, "cargo_output_lifetime", "retain"),
             cargo_output_root=getattr(args, "cargo_output_root", None),
             resource_family="rust",
             contention_key=contention_key,
@@ -149,7 +144,6 @@ def _cmd_cargo(args: argparse.Namespace) -> int:
         logical_id=args.id,
         reason=args.reason,
         command=command,
-        cargo_output_lifetime=getattr(args, "cargo_output_lifetime", "retain"),
         cargo_output_root=getattr(args, "cargo_output_root", None),
         resource_family="rust",
         contention_key=contention_key,
@@ -164,6 +158,38 @@ def _cmd_cargo(args: argparse.Namespace) -> int:
     )
 
 
+# The keys a [[proof]] table may carry; ``_cmd_submit`` reads each.
+PROOF_SPEC_KEYS = frozenset(
+    {
+        "id",
+        "command",
+        "cargo_output_root",
+        "reason",
+        "resource_family",
+        "contention_key",
+        "scope",
+        "env",
+        "notes",
+        "depends_on",
+        "edge_kind",
+        "edge_note",
+    }
+)
+
+
+class ProofSpecError(ValueError):
+    """A [[proof]] table carries a key no submission reads."""
+
+    def __init__(self, spec: str, key: str) -> None:
+        self.spec = spec
+        self.key = key
+        allowed = ", ".join(sorted(PROOF_SPEC_KEYS))
+        super().__init__(
+            f"proof {spec!r}: unknown key {key!r}; a proof table carries only: "
+            f"{allowed}"
+        )
+
+
 def _load_specs(path: Path) -> list[dict[str, object]]:
     with path.open("rb") as handle:
         payload = tomllib.load(handle)
@@ -173,19 +199,24 @@ def _load_specs(path: Path) -> list[dict[str, object]]:
     if not isinstance(raw, list):
         raise SystemExit("proof DSL must contain [[proof]] tables")
     specs: list[dict[str, object]] = []
-    for entry in raw:
+    for index, entry in enumerate(raw):
         if not isinstance(entry, dict):
             raise SystemExit("each proof entry must be a table")
+        for key in sorted(entry.keys() - PROOF_SPEC_KEYS):
+            raise ProofSpecError(str(entry.get("id") or f"#{index + 1}"), key)
         specs.append(entry)
     return specs
 
 
 def _cmd_submit(args: argparse.Namespace) -> int:
-    specs = _load_specs(Path(args.dsl))
+    try:
+        specs = _load_specs(Path(args.dsl))
+    except ProofSpecError as exc:
+        raise SystemExit(str(exc)) from exc
     prepared: list[dict[str, object]] = []
     logical_to_run: dict[str, str] = {}
     for spec in specs:
-        logical_id = str(spec.get("id") or spec.get("logical_id") or "proof")
+        logical_id = str(spec.get("id") or "proof")
         if logical_id in logical_to_run:
             raise SystemExit(f"duplicate proof logical id {logical_id!r}")
         command = spec.get("command")
@@ -196,10 +227,9 @@ def _cmd_submit(args: argparse.Namespace) -> int:
         policy_error = policy._proof_command_policy_error(list(command))
         if policy_error is not None:
             raise SystemExit(f"proof {logical_id!r}: {policy_error}")
-        lifetime = spec.get("cargo_output_lifetime", "retain")
         output_root = spec.get("cargo_output_root")
         envelope = command_admission.envelope_for_command(
-            command, cargo_output_lifetime=lifetime, cargo_output_root=output_root
+            command, cargo_output_root=output_root
         )
         output_error = runner._submission_output_error(
             command=command,
@@ -228,10 +258,8 @@ def _cmd_submit(args: argparse.Namespace) -> int:
         env_policy_error = policy._proof_env_policy_error(env_overrides)
         if env_policy_error is not None:
             raise SystemExit(f"proof {logical_id!r}: {env_policy_error}")
-        initial_notes = state._notes_from_raw(spec.get("note"))
-        initial_notes.extend(state._notes_from_raw(spec.get("notes")))
+        initial_notes = state._notes_from_raw(spec.get("notes"))
         depends_on = state._dependencies_from_raw(spec.get("depends_on"))
-        depends_on.extend(state._dependencies_from_raw(spec.get("after")))
         run_id = (
             f"{state._compact_utc()}-{state._slug(logical_id)}-{uuid.uuid4().hex[:16]}"
         )
@@ -240,7 +268,6 @@ def _cmd_submit(args: argparse.Namespace) -> int:
             {
                 "logical_id": logical_id,
                 "command": list(command),
-                "cargo_output_lifetime": lifetime,
                 "cargo_output_root": output_root,
                 "reason": str(spec.get("reason") or logical_id),
                 "resource_family": str(spec.get("resource_family") or "generic"),
@@ -293,9 +320,6 @@ def _cmd_submit(args: argparse.Namespace) -> int:
                 reason=str(item["reason"]),
                 command=list(item["command"]),
                 cargo_output_root=item["cargo_output_root"],
-                cargo_output_lifetime=command_admission.parse_cargo_output_lifetime(
-                    item["cargo_output_lifetime"]
-                ),
                 cwd=state._repo_root(args),
                 resource_family=str(item["resource_family"]),
                 contention_key=str(item["contention_key"]),
@@ -533,12 +557,7 @@ def _cmd_status(args: argparse.Namespace) -> int:
         edges_by_run = state._edges_for_run_ids(
             conn, [row["run_id"] for row in [*active, *recent]]
         )
-        unresolved = cargo_output_lifecycle.unresolved_dispositions(conn)
     print("proof queue")
-    if unresolved:
-        print("Cargo output finalization unresolved (proof results unchanged):")
-        for finding in unresolved:
-            print("- " + json.dumps(finding, sort_keys=True))
     print("active:")
     if not active:
         print("- none")
@@ -575,106 +594,6 @@ def _cmd_status(args: argparse.Namespace) -> int:
             print(dag_summary)
         diagnostic_reporting._print_status_diagnostics(row)
     return 0
-
-
-def _load_terminal_cargo_generation(
-    args: argparse.Namespace,
-) -> tuple[Path, dict[str, object], dict[str, object], Path, dict[str, object]]:
-    """Load one exact terminal generation without provisioning queue state."""
-    db = state._db_path(args).resolve()
-    _row, context, provenance, projection, result_root = (
-        cargo_output_lifecycle.load_terminal_generation(
-            db, args.run_id, archived_reclaim=getattr(args, "archive", None) is not None
-        )
-    )
-    return db, provenance, projection, result_root, context
-
-
-def _cmd_terminal_cargo_disposition(args: argparse.Namespace, *, retire: bool) -> int:
-    """One CLI custody/notes boundary for the two explicit owner policies."""
-    archive = getattr(args, "archive", None)
-    archive_sha256 = getattr(args, "archive_sha256", None)
-    action = "retirement" if retire else "reclamation"
-    schema = "sealed-retirement" if retire else "reclamation"
-    inspect = (
-        cargo_cache_custody.inspect_terminal_sealed_retirement
-        if retire
-        else cargo_cache_custody.inspect_terminal_generation
-    )
-    allow_passed = args.allow_passed if retire else False
-    payload: dict[str, object] = {
-        "schema": f"molt.proof-cargo-generation-{schema}.v1",
-        "run_id": args.run_id,
-        "apply": args.apply,
-        "state": "not-authorized" if args.apply else "inspection-failed",
-    }
-    if retire:
-        payload["retirement_policy"] = cargo_cache_custody.sealed_retirement_policy(
-            allow_passed=allow_passed
-        )
-    try:
-        cargo_cache_custody.validate_reclaim_archive_arguments(archive, archive_sha256)
-        db, provenance, projection, result_root, context = (
-            _load_terminal_cargo_generation(args)
-        )
-        if (
-            retire
-            and allow_passed
-            and provenance.get("cargo_output_lifetime") == "terminal-success"
-        ):
-            # Manual disposition can close a previously unresolved declaration;
-            # eligibility still comes from exact persisted receipt validation.
-            payload["cargo_output_lifetime"] = "terminal-success"
-        if args.apply:
-            cargo_output_lifecycle.apply_disposition(
-                db=db,
-                run_id=args.run_id,
-                provenance=provenance,
-                projection=projection,
-                result_root=result_root,
-                payload=payload,
-                retire=retire,
-                allow_passed=allow_passed,
-                archive=archive,
-                archive_sha256=archive_sha256,
-                archival_process=context.get("process_supervisor")
-                if archive is not None
-                else None,
-            )
-        else:
-            payload.update(
-                inspect(
-                    result_root=result_root,
-                    provenance=provenance,
-                    projection=projection,
-                    **({"allow_passed": allow_passed} if retire else {}),
-                )
-            )
-            if archive is not None:
-                payload["archive_verification"] = "pending-apply"
-                payload["archive"] = str(archive)
-                payload["archive_sha256"] = archive_sha256
-    except (OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
-        if payload["state"] == f"{action}-in-progress":
-            payload["state"] = f"{action}-indeterminate"
-        payload["error"] = f"{type(exc).__name__}: {exc}"
-        print(json.dumps(payload, sort_keys=True))
-        return 2
-    print(json.dumps(payload, sort_keys=True))
-    return (
-        2
-        if payload["state"]
-        in {"not-reclaimable", "reclaim-blocked", "not-retirable", "retire-blocked"}
-        else 0
-    )
-
-
-def _cmd_reclaim_cargo_generation(args: argparse.Namespace) -> int:
-    return _cmd_terminal_cargo_disposition(args, retire=False)
-
-
-def _cmd_retire_terminal_sealed_generation(args: argparse.Namespace) -> int:
-    return _cmd_terminal_cargo_disposition(args, retire=True)
 
 
 def _cmd_prune_stale(args: argparse.Namespace) -> int:
