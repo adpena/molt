@@ -1931,9 +1931,15 @@ def _collect_live(record_path: Path, record: dict, *, wait: bool = False) -> int
     with zipfile.ZipFile(destination) as archive:
         for cell in terminal["cells"]:
             receipt = json.loads(archive.read(cell["id"] + "/receipt.json"))
-            if (
-                receipt.get("source_commit") != record["commit"]
-                or receipt.get("source_tree_state") != SourceTreeState.CLEAN
+            # A landing executor that stopped before a clean run never bound
+            # its tree (the worker's same rule); its error is the verdict.
+            stopped = (
+                "landing" in record
+                and receipt.get("status") == TerminalStatus.INFRASTRUCTURE
+            )
+            if receipt.get("source_commit") != record["commit"] or (
+                not stopped
+                and receipt.get("source_tree_state") != SourceTreeState.CLEAN
             ):
                 raise ValueError(
                     "collected proof receipt has different or dirty source"
