@@ -56,9 +56,18 @@ def _inventory_path(repo: Path) -> Path:
     return (controller.root if controller else repo) / "tools/cross_hosts.toml"
 
 
-@functools.cache
+_HOST_SNAPSHOTS: dict[Path, tuple[Host, ...]] = {}
+
+
+def _pin_hosts(inventory: Path) -> tuple[Host, ...]:
+    hosts = tuple(parse_inventory(inventory)) if inventory.is_file() else ()
+    _HOST_SNAPSHOTS[inventory] = hosts
+    return hosts
+
+
 def _pinned_hosts(inventory: Path) -> tuple[Host, ...]:
-    return tuple(parse_inventory(inventory)) if inventory.is_file() else ()
+    hosts = _HOST_SNAPSHOTS.get(inventory)
+    return _pin_hosts(inventory) if hosts is None else hosts
 
 
 def gate_host(
@@ -77,20 +86,23 @@ def gate_host(
     env = os.environ if environ is None else environ
     explicit = env.get(HOST_SETTING, "").strip()
     inventory = _inventory_path(repo)
-    if explicit:
-        if explicit != LOCAL_GATES:
-            _pinned_hosts(inventory)
-        return None if explicit == LOCAL_GATES else explicit
-    return _default_gate_host(inventory, purpose)
+    if explicit == LOCAL_GATES:
+        return None
+    return _default_gate_host(inventory, purpose, explicit)
 
 
 @functools.cache
-def _default_gate_host(inventory: Path, purpose: FarmPurpose) -> str | None:
+def _default_gate_host(
+    inventory: Path, purpose: FarmPurpose, explicit: str
+) -> str | None:
     from tools import cross_run
 
+    hosts = _pin_hosts(inventory)
+    if explicit:
+        return explicit
     # parse_inventory refuses two hosts for one purpose.
     host = next(
-        (h for h in _pinned_hosts(inventory) if purpose in h.gate_purposes),
+        (h for h in hosts if purpose in h.gate_purposes),
         None,
     )
     if host is None:

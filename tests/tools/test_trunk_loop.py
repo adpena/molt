@@ -788,6 +788,8 @@ def test_a_collector_lease_dies_with_its_holder(tmp_path: Path) -> None:
 
 
 def test_farm_request_launch_uses_the_inventory_it_routed_with(tmp_path: Path) -> None:
+    from tomllib import TOMLDecodeError
+
     from tools import trunk_landing
     from tools.cross_run import FarmPurpose, HostOS
 
@@ -811,3 +813,9 @@ def test_farm_request_launch_uses_the_inventory_it_routed_with(tmp_path: Path) -
     assert trunk_loop.selected_host(
         pinned, host, ["landing"], landing=True
     ).checkout == ("/proof/molt-src")
+
+    trunk_landing._default_gate_host.cache_clear()
+    with pytest.raises(TOMLDecodeError):
+        trunk_landing.gate_host(
+            tmp_path, FarmPurpose.LANDING, {trunk_landing.HOST_SETTING: "farm"}
+        )
