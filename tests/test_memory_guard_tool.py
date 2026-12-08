@@ -11495,6 +11495,37 @@ def test_deadline_holds_while_the_guard_thread_is_blocked_sampling() -> None:
 @pytest.mark.skipif(
     os.name != "posix", reason="the POSIX enforcer signals the child's own group"
 )
+def test_a_root_that_outlives_the_dump_wait_is_closed_after_sigkill() -> None:
+    # HF-743: a root still alive after the dump wait and SIGTERM grace is
+    # killed. Its sent abort had no terminal action on that branch, so the
+    # closure read the reaped root as indeterminate.
+    blocked = (
+        "import signal, threading\n"
+        "signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGABRT, signal.SIGTERM})\n"
+        + _ENFORCED_CHILD
+    )
+    guard = _GuardThread(
+        [sys.executable, "-c", blocked],
+        max_rss_kb=4_000_000,
+        poll_interval=0.02,
+        timeout=0.5,
+        stall_samples=True,
+    )
+    try:
+        pid = guard.start()
+        bound = 0.5 + memory_guard.ENFORCEMENT_SLACK_SEC + 120
+        assert _wait_until(_root_signalled(pid), bound)
+    finally:
+        result = guard.finish()
+    (report,) = _enforcer_reports(result, "timeout")
+    signals = [action.signal_name for action in report.actions]
+    assert signals[0] == "SIGABRT" and "SIGKILL" in signals
+    assert result.descendants_closed, result.termination_reports
+
+
+@pytest.mark.skipif(
+    os.name != "posix", reason="the POSIX enforcer signals the child's own group"
+)
 def test_owner_cancellation_holds_while_the_guard_thread_is_blocked_sampling() -> None:
     cancel = threading.Event()
     guard = _GuardThread(
