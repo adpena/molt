@@ -140,7 +140,8 @@ class RepairScopeRefusal(RepairRefusal):
     def __init__(self, paths: tuple[str, ...]) -> None:
         super().__init__(
             "the checkout changed paths outside the lane's diff since its merge "
-            "base (another writer); nothing was committed:\n" + "\n".join(f"      {path}" for path in paths)
+            "base (another writer); nothing was committed:\n"
+            + "\n".join(f"      {path}" for path in paths)
         )
         self.paths = paths
 
