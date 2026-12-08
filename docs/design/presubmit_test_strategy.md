@@ -335,6 +335,207 @@ Bazel's action and test result cache (per-target keys, a remote cache shared acr
 executors); Buck2 `--skip-cached-tests`; Go's test cache; Cargo's per-unit fingerprints and
 rustc dep-info, which key on the files rustc read, features, profile and RUSTFLAGS.
 
+## Whole-selection gating (owner direction 2026-12-07; design, no code yet)
+
+The owner set this scope: "optimize not just to the test level, but across the whole
+corpus or selection." The unit is the selected set and the queue of stacks. Per-file keys
+stay the first slice. Every number below comes from existing receipts, gate_yield,
+landing results, or read-only runs of `tools/test_dependency_graph.py` at 98c5eccdc6.
+
+### 0. The existing graph, measured
+
+`tools/test_dependency_graph.py` (2,498 lines) is the selection authority. It reads
+imports, path literals, conftest and fixture edges, generator edges and function-level
+source nodes, and it caches its facts by blob id. This page proposes no second graph.
+
+1. **Why 677 tests run for a one-file change to consumer_gate.py.** The selection unit is
+   the test file, and one large file dominates. The graph selects 2 importer files:
+   tests/test_molt_dev.py (about 570 items, 244 s in landing adc37cd733) and
+   tests/tools/test_consumer_gate.py.
+   - The change touched one definition, `run`.
+   - The refinement closes over callers. The `if __name__ == "__main__"` block calls
+     `main`, which calls `run`, so the module node becomes touched (`changed_nodes`,
+     test_dependency_graph.py:1584).
+   - Both tests depend on the module node only. The graph records
+     `import tools.consumer_gate` but not the attribute calls made through it: both files
+     show "module-node only".
+
+   So the edge that pulls them is a plain import edge on a module node, made "touched" by
+   the `__main__` guard. It is not path literals or conftest. The trunk_loop change
+   selected 3 files and 243 items the same way. There are two causes, so two cuts:
+   (a) record `module.attr` uses as definition edges;
+   (b) treat the `__main__` block as an entry point, not as a caller that touches the
+   module node.
+   Test functions are not nodes either: roots are per test file (`direct_readers`,
+   :1633), so a 570-item file runs whole.
+2. **Why 0 of 899 files reuse after a rebase.** The cache key (`file_key` in
+   test_result_cache.py) covers two things:
+   - the whole compiler surface: every blob under `src/`, `runtime/`, `vendor/rust/` and
+     `config/`, plus the lock files;
+   - `graph.dependencies(test)`, a transitive closure in which a directory read expands
+     to every blob under that directory (:1783-1803). The median closure is 387 files.
+     tests/tools/test_cross_run_memory_guard.py reaches 5,414.
+
+   A rebase over any `src/` commit changes the surface digest, so every key changes. The
+   cache is also local only: the farm neither reads nor writes it.
+3. **What the graph costs.** Cold, with no fact cache: 8.94 s. Cache fill: 2.34 s. Warm:
+   1.68 s. Of the warm time, parsing takes 0.0005 s and graph assembly takes 1.54 s
+   (`graph_seconds`). Each process that selects loads the graph once: consumer gate,
+   precheck, landing, postsubmit.
+   Ruff's `analyze graph` (0.23 s, 2,311 files) would replace only the import scan,
+   which the blob-id cache already skips. So Ruff saves cold parse time (about 7 s per
+   new set of blobs), not the warm 1.5 s.
+4. **Function nodes.** They exist for source definitions, and presubmit uses them through
+   `changed_nodes` to narrow a changed module (HF-623). They do not cut the dx.py hub,
+   because that hub is a harness edge. All 972 test files reach the same three dx.py
+   definitions at their first hop, through the root conftest:
+   `backend_daemon_socket_dir`, `project_cargo_target_dir` and `storage_write_check`.
+   Only 26 test files use more of dx.py. Test files use 23 of dx.py's 114 top-level
+   definitions, in 22 distinct use-sets.
+
+### 1. Build once per selection
+
+Today each gate builds what it needs inside its own process. host_syntax_facts builds the
+release backend (150-192 s) in any gate that loads it. On the farm, three processes
+compiled molt_tir at once: the landing's clippy and two test builds.
+
+Receipts do not record builds, so one receipt cannot give the distinct builds per
+landing. That count is the missing number, and it needs no new recorder: the build
+record each gate already writes would give it.
+
+The mechanism is the shared product store, which is in review. It keeps one product per
+key: the first gate that needs a product builds it, and the others wait for it. Once the
+store dedupes, no separate pre-build phase is needed. Prior art: the Bazel and Buck2
+action graphs with a shared action cache.
+
+### 2. One schedule for the set
+
+Landing adc37cd733 had a 2,805 s wall, a 909 s gate sum and a 244 s longest gate. On two
+farm slots the ideal is about max(244, 909/2) = 455 s. So about 2,350 s of the wall is
+not gate work: queue waits, staging (the 95 s breakdown) and orphan collection (71 s on
+2026-12-08).
+
+Ordering by expected time to first failure helps only a red landing. Since 12-01, 58 of
+218 finished landings failed. Cohorts already shard by measured duration. Most of the
+gain here comes from removing the non-gate wall, which the landing-path table owns.
+Prior art: TAP's failure-ordered scheduling, and Graham's LPT rule (already in
+pytest_capacity_plugin).
+
+### 3. Subsumption across the corpus
+
+gate_yield measures gates, not tests. Over 88.1 gate-hours:
+- crate-tests-changed: 20.8 h (23.7%) over 148 runs, 5 candidate catches;
+- clippy-changed: 12.4 h, 25 catches;
+- `generators.py check`, `structural_audit.py --check` and
+  `check_generator_manifest.py --check`: 258 runs each, 0 catches.
+
+No record ties a catch to a test, so test-level subsumption ("caught nothing that
+another selected test did not also catch") cannot be computed from today's data.
+Gate-level candidates for post-submit:
+- the zero-catch static gates (under 1 s each, so they save little);
+- by cost, crate-tests-changed: 506 s per run and 0 code catches in 148 runs (its 5
+  recorded catches were disk-floor refusals). The owner moved it to post-submit on
+  2026-12-07.
+
+### 4. Selection by what a test reads
+
+The mechanism exists: the graph's first hop, the function-level refinement, and the
+observed-inputs recorder (`ObservedTestInputs`, `TestInputRecorder`). It lacks three
+things:
+- test-function roots;
+- `module.attr` use edges;
+- an entry-point rule for `__main__`.
+The 677 against 238 contrast is file size: test_molt_dev.py against three small files.
+
+### 5. Across stacks: batch, bisect on failure
+
+Since 12-01, 160 landings landed and 58 failed: 27%, an upper bound because some
+failures are infrastructure. At 27% per stack:
+- a 2-stack batch passes 53% of the time, and bisection costs about 1.7 candidate runs
+  per 2 stacks, about 15% fewer runs;
+- a 3-stack batch passes 39% of the time, and the gain falls.
+Batching pays only after the failure rate drops. Prior art: bors and merge-queue
+batching, and rustc's rollups, which batch only pre-reviewed, low-risk PRs. That is the
+same precondition.
+
+### 6. Reuse the compiler's own machinery
+
+- **Ruff, the owner's simplest candidate.** It fits the import scan only.
+  - The pinned 0.17.1 warns that "`ruff analyze graph` is experimental" even with
+    `--no-preview`.
+  - The newest release at least 7 days old is 0.17.6 (2026-11-19), so the pin is five
+    patch releases behind the newest-at-7-days rule. Whether 0.17.6 drops the warning
+    is unchecked, because checking needs a download.
+  - Against the graph, Ruff's per-test closure differs for all 972 tests, in both
+    directions. The graph holds .py files that Ruff lacks: directory reads, path literals
+    and conftests (956 conftest entries). Ruff holds files the graph lacks for 843
+    tests: TYPE_CHECKING imports, which the graph excludes by design.
+  - With `--detect-string-imports` Ruff finds 2,316 files and 12,695 edges.
+
+  So Ruff can feed the import edges. The harness, path and generator edges stay, and the
+  warm cost does not change (see 0.3).
+- **molt-discovery: does not fit as the driver.** It admits target-minor source under
+  the verified subset, for programs being compiled (lib.rs:1-8; filesystem.rs search
+  paths). The repo's tools and tests are not such programs. It does fit as the parser
+  source: molt-discovery re-exports `ruff_python_ast`, which the workspace already
+  builds.
+- **molt-build-record: fits for the keys.** It already owns request keys. Measured on the
+  Mac with an empty target: 3.36 s cold build, 0.40 s rebuild after a touch, 132 MB.
+- **The HF-1076 solver: fits in form, not in need.** Selection is reachability over
+  (changed inputs → readers), which is a monotone set client. But it is one backward
+  search over a static graph, with nothing to iterate to a fixed point. It is not worth
+  the coupling as a second client until the graph gains a real fixpoint. Fixture
+  parameter closure is the nearest candidate.
+- **rustc dep-info: fits for crate units**, as the reuse draft says.
+- **Must not be built:** a second Python graph, a Python key authority, a selection
+  database. The graph's facts move to Rust; nothing new appears beside them.
+
+**Hubs.** Test files reached through Ruff's graph, by file-level transitive closure:
+dx.py reaches 807-810. A count of 859 also includes helper files.
+The top 25 non-test modules each reach 807-837 test files. They are all low-level
+`src/molt` modules, such as target_python_policy, file_publication and
+process_environment. Splitting any one of them changes little, because the reach runs
+through strongly connected components:
+- 119 files, 114 of them in src/molt/cli: the Python CLI. The Rust CLI port deletes it
+  this month, so do not split it.
+- 65 files containing dx.py: 40 in src/molt and 25 in tools, because tools and src/molt
+  import each other. Breaking the src → tools edges is the cut that removes the most
+  reach.
+
+At presubmit, the dx.py hub is the three harness definitions named in 0.4. Moving them
+into the module the conftest needs removes dx.py from the first hop of 946 of 972 test
+files.
+
+**Language for the moved parts: Rust.**
+- Rust reuses the parser crates the workspace already builds, and molt-build-record's
+  key code.
+- A small crate builds in 3.4 s cold and 0.4 s warm.
+- Zig's cost: a second toolchain to pin and provision on every farm host. Zig also has no
+  Python parser, so the import, fixture and path scans would be rewritten on a new
+  parser.
+- The graph's scans are Python AST visitors (`_FactCollector`, :776). Ruff's AST in Rust
+  is the nearest port.
+
+**What moves and what goes:**
+- The scan (`_FactCollector`, `scan_source`) moves to Rust, on `ruff_python_ast`.
+- Graph assembly and `direct_readers` move with it: this is the 1.54 s.
+- Keys move to molt-build-record.
+- The compiler-surface digest is deleted, replaced by the reuse draft's spawn closure.
+- The observation recorder stays a pytest plugin, because it observes Python.
+
+### Ranking by gate-seconds saved per landing
+
+1. **Non-gate wall (section 2):** about 2,350 s on adc37cd733. The landing-path table and
+   its commits own this.
+2. **Reuse after rebase (reuse draft):** up to 4,453 farm gate-seconds on a rebased
+   landing. It needs the surface digest gone and farm records.
+3. **Selection precision (sections 0.1 and 4):** 244 s whenever a module node pulls
+   test_molt_dev.py. The three-definition harness move for dx.py goes with it.
+4. **Gate-level subsumption (section 3):** up to 506 s per landing that selects
+   crate-tests-changed. The owner approved the move to post-submit on 2026-12-07.
+5. **Build once (section 1):** unmeasured; the shared store covers it.
+6. **Batching (section 5):** about 15% fewer runs at today's failure rate.
+
 ## Exit condition and apparatus freeze (owner directive 2026-11-07)
 
 The apparatus work ends when all four hold; the integrator owns it until then.
