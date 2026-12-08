@@ -396,8 +396,33 @@ def _run_remote(
     keep_going: bool,
     purpose: FarmPurpose,
 ) -> RemoteRun:
+    from molt.dx import artifact_root
     from tools import trunk_loop
+    from tools.molt_dev_gates import (
+        _local_command,
+        cost_order,
+        gate_cost_key,
+        recorded_gate_seconds,
+    )
 
+    # The farm keeps no run history, so this Mac orders the request from the
+    # host's collected receipts: cheap gates first, within each rule's order.
+    # The farm keeps the order it is sent (an unseen gate counts as 0 s).
+    history = recorded_gate_seconds(
+        (artifact_root(repo) / "evidence" / "trunk-loop").glob(
+            f"*/{host}/landing/*/proof.heavy.json"
+        )
+    )
+    order = [
+        ordinal
+        for ordinal, _gate in cost_order(
+            list(enumerate(gates)),
+            lambda gate: history.get(
+                gate_cost_key(_local_command(0, gate, "", repo=repo).argv), 0.0
+            ),
+        )
+    ]
+    gates = [gates[ordinal] for ordinal in order]
     tree = trunk_loop.checked(["git", "-C", str(repo), "rev-parse", commit + "^{tree}"])
     request = landing_request(
         commit, tree, gates, config=config, keep_going=keep_going, purpose=purpose
@@ -461,8 +486,8 @@ def _run_remote(
         [(float(seconds), str(command)) for seconds, command in receipt["seconds"]],
         result.parent,
         failure,
-        tuple(int(ordinal) for ordinal in receipt.get("deferred", [])),
-        tuple(int(ordinal) for ordinal in receipt.get("passed", [])),
+        tuple(order[int(ordinal)] for ordinal in receipt.get("deferred", [])),
+        tuple(order[int(ordinal)] for ordinal in receipt.get("passed", [])),
     )
 
 

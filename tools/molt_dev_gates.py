@@ -22,7 +22,7 @@ from __future__ import annotations
 from tools.molt_dev_policy import Deferred, GateEnvironment, LandingMode
 from tools.proof_plan import CargoTargetAccess
 
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 import datetime as dt
@@ -853,18 +853,16 @@ def gate_cost_key(argv: Sequence[str]) -> str:
     return _COMMIT_ID.sub("{commit}", "\0".join(words))
 
 
-def recorded_gate_seconds(evidence: Path) -> dict[str, float]:
+def recorded_gate_seconds(candidates: Iterable[Path]) -> dict[str, float]:
     """Expected seconds per gate key: its newest successful duration in the
-    newest ``GATE_COST_RECEIPTS`` heavy-block receipts of the evidence store.
+    newest ``GATE_COST_RECEIPTS`` of the heavy-block receipts ``candidates``.
 
     The receipts are the one authority; a gate they never saw has no entry.
     """
     seconds: dict[str, float] = {}
     try:
         receipts = sorted(
-            evidence.glob("*.heavy.json"),
-            key=lambda path: path.stat().st_mtime,
-            reverse=True,
+            candidates, key=lambda path: path.stat().st_mtime, reverse=True
         )[:GATE_COST_RECEIPTS]
     except OSError:
         return seconds
@@ -992,7 +990,7 @@ def run_selected_gates(
         for ordinal, gate in ordered
         if gate_resource_class(gate) != GATE_RESOURCE_CLASS
     ]
-    history = recorded_gate_seconds(runtime.receipt_path.parent)
+    history = recorded_gate_seconds(runtime.receipt_path.parent.glob("*.heavy.json"))
     heavy = cost_order(
         heavy,
         lambda gate: history.get(

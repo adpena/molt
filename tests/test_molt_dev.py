@@ -5131,7 +5131,7 @@ def test_a_cheap_failing_gate_runs_first_and_stops_the_expensive_ones(
         ),
         encoding="utf-8",
     )
-    history = molt_dev_gates.recorded_gate_seconds(tmp_path)
+    history = molt_dev_gates.recorded_gate_seconds(tmp_path.glob("*.heavy.json"))
     declared = list(enumerate((crate_tests, clippy, consumer, op_kinds), start=1))
     assert [
         g
@@ -5166,6 +5166,62 @@ def test_a_cheap_failing_gate_runs_first_and_stops_the_expensive_ones(
         message for message in said if "not run after the first failure" in message
     ]
     assert "tests/crate_tests.py" in line and "tests/clippy.py" in line
+
+
+def test_a_farm_landing_is_sent_cheapest_first_from_collected_receipts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """HF-1092: the farm keeps no run history, so rollup 9f5b5cb3 ran 48
+    gates in declared order and a 7.5 s failing gate ran 47th."""
+    from molt import dx
+    from tools import trunk_landing, trunk_loop
+    from tools.proof_plan import CargoTargetAccess
+
+    def gate(name: str) -> SelectedGate:
+        return SelectedGate(
+            ("python", "-m", "pytest", f"tests/{name}.py"),
+            ("python",),
+            pytest=True,
+            rules=(name,),
+            cargo_target_access=CargoTargetAccess.NONE,
+        )
+
+    run = tmp_path / "evidence/trunk-loop" / ("e" * 40) / "molt-gate/landing/r1"
+    run.mkdir(parents=True)
+    (run / "proof.heavy.json").write_text(
+        json.dumps(
+            {
+                "commands": [
+                    {
+                        "argv": ["python", "-m", "pytest", f"tests/{name}.py"],
+                        "status": "success",
+                        "duration_seconds": seconds,
+                    }
+                    for name, seconds in (("slow", 418.2), ("fast", 7.5))
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(dx, "artifact_root", lambda _repo: tmp_path)
+    monkeypatch.setattr(trunk_loop, "checked", lambda *_a, **_k: "2" * 40)
+    sent: list[list[str]] = []
+
+    def start(_args, *, landing, repo):  # noqa: ANN001, ANN202
+        sent.append([record["command"][-1] for record in landing["gates"]])
+        raise RuntimeError("stop after the request")
+
+    monkeypatch.setattr(trunk_loop, "start", start)
+    with pytest.raises(DriverError, match="stop after the request"):
+        trunk_landing.run_remote(
+            tmp_path,
+            "1" * 40,
+            [gate("slow"), gate("fast")],
+            host="molt-gate",
+            config=GateConfig.load(REPO_ROOT / "tools" / "proof_plan.toml"),
+            purpose=trunk_landing.FarmPurpose.LANDING,
+        )
+    assert sent == [["tests/fast.py", "tests/slow.py"]]
 
 
 @pytest.mark.parametrize("parallel", [False, True])
