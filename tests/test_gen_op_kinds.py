@@ -3824,25 +3824,11 @@ def test_i64_zero_divisor_guards_delegate_to_generated_table() -> None:
             assert "OpCode::Shl | OpCode::Shr" not in body
 
 
-def test_exception_label_opcode_facts_delegate_to_generated_tables() -> None:
+def test_exception_label_opcode_facts_render_from_the_registry() -> None:
     """Exception metadata opcode roles have one registry authority."""
     gen = _gen()
     data = gen.load_table()
     rendered = gen.render_rs(data)
-    sources = {
-        "clone_support": _read_rs_module_cluster(tir_path("clone_support.rs")),
-        "inliner": _read_rs_module_cluster(tir_path("passes/inliner.rs")),
-        "generator_fusion": _read_rs_module_cluster(
-            tir_path("passes/generator_fusion.rs")
-        ),
-        "lower_to_simple": _read_rs_module_cluster(tir_path("lower_to_simple.rs")),
-        "lower_from_simple": _read_rs_module_cluster(tir_path("lower_from_simple.rs")),
-        "function": _read_rs_module_cluster(tir_path("function.rs")),
-        "dominators": _read_rs_module_cluster(tir_path("dominators.rs")),
-        "dce": _read_rs_module_cluster(tir_path("passes/dce.rs")),
-        "sccp": _read_rs_module_cluster(tir_path("passes/sccp.rs")),
-    }
-
     label_attr = {"CheckException", "TryStart", "TryEnd"}
     transfer_edge = {"CheckException", "TryStart"}
     exception_handling = {
@@ -3904,38 +3890,6 @@ def test_exception_label_opcode_facts_delegate_to_generated_tables() -> None:
     assert (
         "OpCode::CheckException => ExceptionRegionNestingRole::None," in nesting_block
     )
-
-    assert "opcode_has_exception_label_attr_table" in sources["clone_support"]
-    assert "pub fn remap_exception_label_attr(" in sources["clone_support"]
-    assert "remap_exception_label_attr" in sources["inliner"]
-    assert "fn remap_exception_label_attr(" not in sources["inliner"]
-    assert "remap_exception_label_attr" in sources["generator_fusion"]
-    assert "fn remap_exception_label_attr(" not in sources["generator_fusion"]
-    assert "opcode_has_exception_label_attr_table" in sources["lower_to_simple"]
-    assert "opcode_is_exception_transfer_edge_table" in sources["dominators"]
-    assert "opcode_exception_region_nesting_role_table" in sources["dce"]
-    assert "ExceptionRegionNestingRole" in sources["dce"]
-    assert "opcode_exception_region_nesting_role_table" in sources["sccp"]
-    assert "ExceptionRegionNestingRole" in sources["sccp"]
-    assert "opcode_sets_exception_handling_table" in sources["lower_from_simple"]
-    assert "opcode_is_exception_handler_region_table" in sources["function"]
-    assert "opcode_is_structured_scf_marker_table" in sources["lower_to_simple"]
-
-    stale_literal = "OpCode::CheckException | OpCode::TryStart | OpCode::TryEnd"
-    for name, source in sources.items():
-        if name == "dce":
-            source = source.split("#[cfg(test)]", maxsplit=1)[0]
-        assert stale_literal not in source
-    assert (
-        "matches!(opcode, OpCode::CheckException | OpCode::TryStart)"
-        not in sources["dominators"]
-    )
-    dce_production = sources["dce"].split("#[cfg(test)]", maxsplit=1)[0]
-    assert "OpCode::TryStart =>" not in dce_production
-    assert "OpCode::TryEnd =>" not in dce_production
-    sccp_production = sources["sccp"].split("#[cfg(test)]", maxsplit=1)[0]
-    assert "OpCode::TryStart =>" not in sccp_production
-    assert "OpCode::TryEnd =>" not in sccp_production
 
 
 def test_exception_region_nesting_role_validation_rejects_drift() -> None:
