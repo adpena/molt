@@ -16916,3 +16916,40 @@ def test_named_node_collections_overlap_before_test_execution(
         for node in ("tests/test_a.py::test_a", "tests/test_b.py::test_b")
     ]
     molt_dev_gates.run_selected_gates(gates, runtime, [], host_limit=lambda: 2)
+
+
+def test_fast_submit_checks_the_remote_base_while_integration_gates_hold_the_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tools.molt_dev_land_fast import Publication, _publish
+
+    _init_repo(tmp_path)
+    base = _commit_file(tmp_path, "README", "base\n", "base")
+    moved = _commit_file(tmp_path, "README", "new\n", "main advanced")
+    _git(tmp_path, "update-ref", "refs/remotes/origin/main", moved)
+    monkeypatch.setattr(molt_dev.Git, "fetch", lambda *_args: None)
+    handle = molt_dev._try_acquire_file_lock(molt_dev._integration_lock_path(tmp_path))
+    assert handle is not None
+
+    def would_wait(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("publication waited behind another integration's gates")
+
+    monkeypatch.setattr(molt_dev, "_acquire_file_lock", would_wait)
+    git = molt_dev.Git(tmp_path)
+    try:
+        assert (
+            _publish(
+                git,
+                remote="origin",
+                branch="main",
+                base=base,
+                head=moved,
+                tree=git.rev_parse("HEAD^{tree}"),
+                receipt={},
+                subject="land",
+                common_dir=tmp_path / ".git",
+            )
+            is Publication.MAIN_MOVED
+        )
+    finally:
+        molt_dev._release_file_lock(handle)

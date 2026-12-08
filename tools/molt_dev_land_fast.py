@@ -51,9 +51,6 @@ if TYPE_CHECKING:
 # A move of main between test and publication costs one more full test; three
 # attempts bound a run while another actor keeps publishing.
 MAX_ATTEMPTS = 3
-# The queue runner holds the integration lock for one batch; publication waits
-# for it rather than racing it.
-LOCK_WAIT_SECONDS = 3600.0
 MAIN_REF = "refs/heads/main"
 
 
@@ -455,7 +452,6 @@ def split_carried(
 
 def _publish(
     git,
-    repo: Path,
     *,
     remote: str,
     branch: str,
@@ -466,92 +462,80 @@ def _publish(
     subject: str,
     common_dir: Path,
 ) -> Publication:
-    """Commit the landing commit and push it with the lease, under the
-    repository integration lock. Returns LANDED or MAIN_MOVED; raises when the
-    outcome cannot be established (nothing is reset then)."""
-    drv = _driver()
-    lock_path = drv._integration_lock_path(repo)
-    _step("publish under the repository integration lock")
-    handle = drv._try_acquire_file_lock(lock_path)
-    if handle is None:
-        _say("    waiting for the repository integration lock (a queue landing)")
-        handle = drv._acquire_file_lock(
-            lock_path,
-            timeout_s=LOCK_WAIT_SECONDS,
-            timeout_message="the integration lock stayed held; nothing was published",
-            poll_s=2.0,
-        )
-    try:
-        git.fetch(remote, branch)
-        current = git.rev_parse(f"{remote}/{branch}")
-        if current != base:
-            _warn(f"{remote}/{branch} moved {git.short(base)} -> {git.short(current)}")
-            return Publication.MAIN_MOVED
-        if head != receipt["tested_commit"] and head in receipt["commits"]:
-            landing = head  # an earlier run's unpublished landing commit
-        else:
-            message = landing_receipt.commit_message(subject, receipt)
-            committed = git._run(
-                ["commit", "--quiet", "--allow-empty", "-F", "-"],
-                check=False,
-                input_text=message,
-            )
-            landing = git.head_sha()
-            shape = git._run(
-                ["rev-parse", "HEAD^{tree}", "HEAD^@"], check=False
-            ).stdout.split()
-            if committed.returncode != 0 or shape != [tree, head]:
-                if landing != head:
-                    git._run(["reset", "--quiet", "--keep", head])
-                raise DriverError(
-                    "the landing commit failed or changed the tested tree or parent; "
-                    f"the lane is back at {git.short(head)}:\n"
-                    f"{committed.stdout.strip()}\n{committed.stderr.strip()}"
-                )
-            landing_receipt.add_commit(common_dir, tree=tree, base=base, commit=landing)
-        _step(
-            f"push {git.short(landing)} to {remote}/{branch} with the lease on {git.short(base)}"
-        )
-        pushed = git._run(
-            [
-                "push",
-                f"--force-with-lease={MAIN_REF}:{base}",
-                remote,
-                f"{landing}:{MAIN_REF}",
-            ],
-            check=False,
-        )
-        if pushed.returncode != 0:
-            _warn(
-                f"git push exited {pushed.returncode}; reading the remote instead "
-                f"(hazard 2)\n{pushed.stdout.strip()}\n{pushed.stderr.strip()}"
-            )
-        observed = git.remote_head(remote, branch)
-        if observed == landing:
-            git.fetch(remote, branch)
-            if not git.is_ancestor(landing, git.rev_parse(f"{remote}/{branch}")):
-                raise DriverError(
-                    f"{remote} reports {MAIN_REF} = {landing}, but the fetched "
-                    f"{remote}/{branch} does not contain it; investigate before landing again"
-                )
-            _ok(f"confirmed: {remote}/{branch} is {git.short(landing)}")
-            return Publication.LANDED
-        if observed is None:
-            raise DriverError(
-                f"cannot read {remote} {MAIN_REF} after the push; the landing commit "
-                f"{git.short(landing)} is kept; run land --fast again"
-            )
-        if observed == base:
-            raise DriverError(
-                f"{remote} still holds {git.short(base)}: the push was refused "
-                f"(lease or hook); the landing commit {git.short(landing)} is kept"
-            )
-        if git.head_sha() == landing:
-            git._run(["reset", "--quiet", "--keep", head])
-        _warn(f"main moved to {observed[:12]} during the push")
+    """Publish this exact candidate against the tested base using Git's lease.
+
+    The local checkout belongs to this landing. Other checkouts can test or
+    submit concurrently because the lease and the hook bind the remote base.
+    """
+    _driver()._assert_integration_source(git, head)
+    git.fetch(remote, branch)
+    current = git.rev_parse(f"{remote}/{branch}")
+    if current != base:
+        _warn(f"{remote}/{branch} moved {git.short(base)} -> {git.short(current)}")
         return Publication.MAIN_MOVED
-    finally:
-        drv._release_file_lock(handle)
+    if head != receipt["tested_commit"] and head in receipt["commits"]:
+        landing = head  # an earlier run's unpublished landing commit
+    else:
+        message = landing_receipt.commit_message(subject, receipt)
+        committed = git._run(
+            ["commit", "--quiet", "--allow-empty", "-F", "-"],
+            check=False,
+            input_text=message,
+        )
+        landing = git.head_sha()
+        shape = git._run(
+            ["rev-parse", "HEAD^{tree}", "HEAD^@"], check=False
+        ).stdout.split()
+        if committed.returncode != 0 or shape != [tree, head]:
+            if landing != head:
+                git._run(["reset", "--quiet", "--keep", head])
+            raise DriverError(
+                "the landing commit failed or changed the tested tree or parent; "
+                f"the lane is back at {git.short(head)}:\n"
+                f"{committed.stdout.strip()}\n{committed.stderr.strip()}"
+            )
+        landing_receipt.add_commit(common_dir, tree=tree, base=base, commit=landing)
+    _step(
+        f"push {git.short(landing)} to {remote}/{branch} with the lease on {git.short(base)}"
+    )
+    pushed = git._run(
+        [
+            "push",
+            f"--force-with-lease={MAIN_REF}:{base}",
+            remote,
+            f"{landing}:{MAIN_REF}",
+        ],
+        check=False,
+    )
+    if pushed.returncode != 0:
+        _warn(
+            f"git push exited {pushed.returncode}; reading the remote instead "
+            f"(hazard 2)\n{pushed.stdout.strip()}\n{pushed.stderr.strip()}"
+        )
+    observed = git.remote_head(remote, branch)
+    if observed == landing:
+        git.fetch(remote, branch)
+        if not git.is_ancestor(landing, git.rev_parse(f"{remote}/{branch}")):
+            raise DriverError(
+                f"{remote} reports {MAIN_REF} = {landing}, but the fetched "
+                f"{remote}/{branch} does not contain it; investigate before landing again"
+            )
+        _ok(f"confirmed: {remote}/{branch} is {git.short(landing)}")
+        return Publication.LANDED
+    if observed is None:
+        raise DriverError(
+            f"cannot read {remote} {MAIN_REF} after the push; the landing commit "
+            f"{git.short(landing)} is kept; run land --fast again"
+        )
+    if observed == base:
+        raise DriverError(
+            f"{remote} still holds {git.short(base)}: the push was refused "
+            f"(lease or hook); the landing commit {git.short(landing)} is kept"
+        )
+    if git.head_sha() == landing:
+        git._run(["reset", "--quiet", "--keep", head])
+    _warn(f"main moved to {observed[:12]} during the push")
+    return Publication.MAIN_MOVED
 
 
 def _land_fast(args: argparse.Namespace, progress: _Progress) -> int:
@@ -807,7 +791,6 @@ def _land_fast(args: argparse.Namespace, progress: _Progress) -> int:
         progress.stage = FastStage.PUBLISH
         outcome = _publish(
             git,
-            repo,
             remote=args.remote,
             branch=args.branch,
             base=base,
