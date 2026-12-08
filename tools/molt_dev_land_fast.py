@@ -513,15 +513,18 @@ def _publish(
             f"(hazard 2)\n{pushed.stdout.strip()}\n{pushed.stderr.strip()}"
         )
     observed = git.remote_head(remote, branch)
-    if observed == landing:
+    if observed is not None and observed != base:
         git.fetch(remote, branch)
-        if not git.is_ancestor(landing, git.rev_parse(f"{remote}/{branch}")):
+        current = git.rev_parse(f"{remote}/{branch}")
+        if git.is_ancestor(landing, current):
+            _ok(f"confirmed: {remote}/{branch} contains {git.short(landing)}")
+            return Publication.LANDED
+        if observed == landing or pushed.returncode == 0:
             raise DriverError(
-                f"{remote} reports {MAIN_REF} = {landing}, but the fetched "
-                f"{remote}/{branch} does not contain it; investigate before landing again"
+                f"the push reported {git.short(landing)} published, but the "
+                f"fetched {remote}/{branch} does not contain it; "
+                "investigate before landing again"
             )
-        _ok(f"confirmed: {remote}/{branch} is {git.short(landing)}")
-        return Publication.LANDED
     if observed is None:
         raise DriverError(
             f"cannot read {remote} {MAIN_REF} after the push; the landing commit "

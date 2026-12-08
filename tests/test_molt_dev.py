@@ -17022,3 +17022,48 @@ def test_queue_carries_the_tested_tree_when_main_moves_at_submit(
     assert receipt is not None
     carried = [gate for gate in receipt["gates"] if gate.get("carried_from_base")]
     assert [record["carried_from_base"] for record in carried] == [base, base]
+
+
+def test_fast_submit_confirms_landing_when_main_advances_after_push(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tools.molt_dev_land_fast import Publication, _publish
+
+    _init_repo(tmp_path)
+    base = _commit_file(tmp_path, "README", "base\n", "base")
+    landing = _commit_file(tmp_path, "README", "landed\n", "landing")
+    git = molt_dev.Git(tmp_path)
+    tree = git.rev_parse("HEAD^{tree}")
+    later = _git(
+        tmp_path, "commit-tree", tree, "-p", landing, "-m", "next landing"
+    ).stdout.strip()
+    tracking = "refs/remotes/origin/main"
+    _git(tmp_path, "update-ref", tracking, base)
+    run_git = git._run
+
+    def push_then_advance(
+        args: list[str], **kwargs: object
+    ) -> subprocess.CompletedProcess[str]:
+        if args[0] == "push":
+            _git(tmp_path, "update-ref", tracking, later)
+            return subprocess.CompletedProcess(args, 0, "", "")
+        return run_git(args, **kwargs)
+
+    monkeypatch.setattr(git, "_run", push_then_advance)
+    monkeypatch.setattr(git, "fetch", lambda *_args: None)
+    monkeypatch.setattr(git, "remote_head", lambda *_args: later)
+    assert (
+        _publish(
+            git,
+            remote="origin",
+            branch="main",
+            base=base,
+            head=landing,
+            tree=tree,
+            receipt={"tested_commit": base, "commits": [landing]},
+            subject="land",
+            common_dir=tmp_path / ".git",
+        )
+        is Publication.LANDED
+    )
+    assert git.head_sha() == landing
