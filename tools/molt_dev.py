@@ -1602,11 +1602,16 @@ def _integrate_exclusive(
     if farm_host and not dry:
         # The farm runs every gate it can admit; gates whose toolchains it
         # refused come back and run here through the local path below.
-        from tools.trunk_landing import run_remote
+        from tools.trunk_landing import FarmPurpose, run_remote
 
         _assert_integration_source(git, selected_commit)
         farm_run = run_remote(
-            repo, selected_commit, gate_cmds, host=farm_host, config=config
+            repo,
+            selected_commit,
+            gate_cmds,
+            host=farm_host,
+            config=config,
+            purpose=FarmPurpose.LANDING,
         )
         remote_seconds = list(farm_run.seconds)
         remote_ran = [g for o, g in enumerate(gate_cmds) if o not in farm_run.deferred]

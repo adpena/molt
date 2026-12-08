@@ -393,7 +393,7 @@ def _write_refused_record(
     config: GateConfig,
 ) -> Path:
     """Write ``refused`` as a landing executor record beside the try run's logs."""
-    from tools.trunk_landing import landing_request
+    from tools.trunk_landing import FarmPurpose, landing_request
 
     record = output / "refused-gates.json"
     request = landing_request(
@@ -402,6 +402,7 @@ def _write_refused_record(
         refused,
         config=config,
         keep_going=False,
+        purpose=FarmPurpose.LANDING,
     )
     payload = {"landing": request, "checkout": str(repo)}
     record.parent.mkdir(parents=True, exist_ok=True)
@@ -628,14 +629,21 @@ def precheck_landing(
         # an execution platform routes each action (Bazel). Merge, receipt and
         # push stay here (docs/design/trunk_loop.md, "Opt-in remote landing
         # gates").
-        from tools.trunk_landing import host_os, run_remote
+        from tools.trunk_landing import FarmPurpose, host_os, run_remote
 
         farm_foreign = config.foreign_cells(host_os(repo, farm_host))
         remote = [gate for gate in trial if config.runs_on(gate, farm_foreign)]
         trial = [gate for gate in trial if gate not in remote]
         if remote:
             drv._assert_integration_source(git, head)
-            run = run_remote(repo, head, remote, host=farm_host, config=config)
+            run = run_remote(
+                repo,
+                head,
+                remote,
+                host=farm_host,
+                config=config,
+                purpose=FarmPurpose.LANDING,
+            )
             gate_seconds.extend(run.seconds)
             ran = tuple(g for o, g in enumerate(remote) if o not in run.deferred)
             runs.append(GateRun("try-run", run.logs, ran))

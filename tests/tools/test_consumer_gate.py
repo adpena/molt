@@ -912,8 +912,16 @@ def test_the_farm_runs_the_presubmit_importer_session_at_head(
     logs.mkdir()
 
     def remote(
-        root: Path, head: str, gates: list[SelectedGate], *, host: str, config: object
+        root: Path,
+        head: str,
+        gates: list[SelectedGate],
+        *,
+        host: str,
+        config: object,
+        purpose: trunk_landing.FarmPurpose,
     ) -> trunk_landing.RemoteRun:
+        # Lane work, not a landing: it never takes the integration slot.
+        assert purpose is trunk_landing.FarmPurpose.EXEC
         sent.append((head, gates, host))
         return trunk_landing.RemoteRun([(1.0, "pytest")], logs, "gate 1 failed")
 

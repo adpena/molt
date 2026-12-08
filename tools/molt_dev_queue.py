@@ -919,9 +919,11 @@ def _run_postsubmit_farm_share(
     ``output/farm``, an evidence root every postsubmit reader inventories.
     """
     from tools.molt_dev_gates import FARM_EVIDENCE_DIRECTORY, display, gate_time_summary
-    from tools.trunk_landing import run_remote_keep_going
+    from tools.trunk_landing import FarmPurpose, run_remote_keep_going
 
-    run = run_remote_keep_going(repo, head, gates, host=host, config=config)
+    run = run_remote_keep_going(
+        repo, head, gates, host=host, config=config, purpose=FarmPurpose.POSTSUBMIT
+    )
     shutil.copytree(run.logs, output / FARM_EVIDENCE_DIRECTORY)
     _step(gate_time_summary(run.seconds))
     if run.deferred:
