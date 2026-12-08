@@ -176,7 +176,6 @@ pub unsafe extern "C" fn process_entry(
         arguments.remove(0);
         // SAFETY: the process is single-threaded; this restart set it.
         unsafe { std::env::remove_var(LARGE_BLOCK_CACHE) };
-        LARGE_BLOCK_CACHE_OFF.store(true, Ordering::Relaxed);
     }
     let Some(invocation) = parse_invocation(arguments) else {
         return usage();
@@ -189,17 +188,14 @@ pub unsafe extern "C" fn process_entry(
             return fail(message);
         }
     }
-    runner_main(invocation)
+    #[cfg(not(target_os = "macos"))]
+    let restarted = false;
+    runner_main(invocation, restarted)
 }
 
 /// libmalloc's setting the runner restarts itself with.
 #[cfg(target_os = "macos")]
 const LARGE_BLOCK_CACHE: &str = "MallocLargeCache";
-
-/// Whether this process runs with the large-block cache off, for the timing
-/// line (`MOLT_BACKEND_TIMING`).
-static LARGE_BLOCK_CACHE_OFF: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
 
 /// Give the program a process without the compiler's freed heap.
 ///
@@ -324,7 +320,7 @@ fn parse_invocation(arguments: Vec<OsString>) -> Option<Invocation> {
     }
 }
 
-fn runner_main(invocation: Invocation) -> i32 {
+fn runner_main(invocation: Invocation, large_block_cache_off: bool) -> i32 {
     match invocation {
         Invocation::Probe => match molt_backend_native::probe_jit_execution() {
             Ok(()) => {
@@ -338,7 +334,12 @@ fn runner_main(invocation: Invocation) -> i32 {
             start_receipt,
             argv,
         } => {
-            let Err(message) = run(&image, start_receipt.as_deref(), &argv);
+            let Err(message) = run(
+                &image,
+                start_receipt.as_deref(),
+                &argv,
+                large_block_cache_off,
+            );
             fail(message)
         }
     }
@@ -351,7 +352,12 @@ fn usage() -> i32 {
     EXIT_USAGE
 }
 
-fn run(image_path: &Path, start_receipt: Option<&Path>, argv: &[OsString]) -> Result<!, String> {
+fn run(
+    image_path: &Path,
+    start_receipt: Option<&Path>,
+    argv: &[OsString],
+    large_block_cache_off: bool,
+) -> Result<!, String> {
     // SAFETY: the runner has started no thread yet.
     let signals = unsafe { RunnerSignals::ignore() };
     let image = JitImage::read(image_path)?;
@@ -374,7 +380,7 @@ fn run(image_path: &Path, start_receipt: Option<&Path>, argv: &[OsString]) -> Re
             None
         }
     };
-    let compiled = load_and_compile(&image, request, timing);
+    let compiled = load_and_compile(&image, request, timing, large_block_cache_off);
     // Every compiler thread has exited; `finish` joins the capture's thread,
     // so the process then holds only this thread.
     if let Some(capture) = capture {
@@ -423,6 +429,7 @@ fn load_and_compile(
     image: &JitImage,
     request: Arc<BackendEnvironment>,
     timing: bool,
+    large_block_cache_off: bool,
 ) -> Result<
     (
         RuntimeLaunchApi,
@@ -490,11 +497,7 @@ fn load_and_compile(
             loaded,
             decoded - loaded,
             compiled - decoded,
-            if LARGE_BLOCK_CACHE_OFF.load(Ordering::Relaxed) {
-                "off"
-            } else {
-                "on"
-            }
+            if large_block_cache_off { "off" } else { "on" }
         ));
     }
     let entry = program
