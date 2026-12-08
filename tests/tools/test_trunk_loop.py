@@ -170,8 +170,8 @@ def test_a_busy_farm_host_queues_runs_across_its_worker_slots(
         trunk_loop.slot_cargo_target(tmp_path, slot.index) for slot in (first, second)
     }
     assert targets == {
-        tmp_path / "cache" / "cargo-workspace",
-        tmp_path / "cache" / "cargo-workspace.1",
+        tmp_path / "target" / "farm-slot-0",
+        tmp_path / "target" / "farm-slot-1",
     }
     monkeypatch.setattr(trunk_loop, "WORKER_SLOT_WAIT_S", 0)
     try:

@@ -6,6 +6,9 @@ human Rust source is checked with file-local rustfmt, while checked-in generated
 Rust is left to its generator sync gate. Write mode formats through stdout and
 rewrites only files whose normalized contents really changed, which prevents
 Windows line-ending-only churn from cooling later Cargo proof lanes.
+
+``rustfmt --check`` on stdin always exits 0, so a hand check of piped source
+proves nothing: check files, as this gate does.
 """
 
 from __future__ import annotations

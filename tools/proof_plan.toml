@@ -7131,11 +7131,16 @@ cell = "linux-x86_64-py312-queue-portability"
 tiers = ["pr", "main"]
 resource_class = "python-tests"
 # Complete image-custody consumers retain their prior queue-family envelope.
+# Worker unit: these files ran in one process with a 0.38 GiB tree peak
+# (403 MB, macOS arm64, 2026-12-08); a 7-worker landing cohort holding
+# test_target_derived_toolchains.py peaked at 2.64 GB in all. 0.75 GiB is
+# about twice the per-worker peak, as tooling-tests declares.
 timeout_seconds = 1800
 cache_domain = "pytest"
 dependencies = []
 argv = ["uv", "run", "--active", "--project", ".", "--no-sync", "python", "-u", "-m", "pytest", "-q"]
 pytest = ["tests/test_cargo_quarantine_custody.py", "tests/test_child_clock_custody.py", "tests/test_perf_calibration.py", "tests/test_exception_diagnostics.py", "tests/tools/test_memory_guard_windows_sampling.py", "tests/tools/test_proof_supervisor_inventory.py", "tests/tools/test_target_derived_toolchains.py", "tests/tools/test_tool_identity_reuse.py"]
+pytest_worker_memory_gb = 0.75
 toolchains = ["python", "uv", "rustc", "cargo"]
 
 [[command]]
@@ -7150,6 +7155,7 @@ cache_domain = "pytest"
 dependencies = []
 argv = ["uv", "run", "--active", "--project", ".", "--no-sync", "python", "-u", "-m", "pytest", "-q"]
 pytest = ["tests/test_cargo_quarantine_custody.py", "tests/test_child_clock_custody.py", "tests/test_perf_calibration.py", "tests/test_exception_diagnostics.py", "tests/tools/test_memory_guard_windows_sampling.py", "tests/tools/test_proof_supervisor_inventory.py", "tests/tools/test_target_derived_toolchains.py", "tests/tools/test_tool_identity_reuse.py"]
+pytest_worker_memory_gb = 0.75
 toolchains = ["python", "uv", "rustc", "cargo"]
 
 [[command]]
@@ -7164,6 +7170,7 @@ cache_domain = "pytest"
 dependencies = []
 argv = ["uv", "run", "--active", "--project", ".", "--no-sync", "python", "-u", "-m", "pytest", "-q"]
 pytest = ["tests/test_cargo_quarantine_custody.py", "tests/test_child_clock_custody.py", "tests/test_perf_calibration.py", "tests/test_exception_diagnostics.py", "tests/tools/test_memory_guard_windows_sampling.py", "tests/tools/test_proof_supervisor_inventory.py", "tests/tools/test_target_derived_toolchains.py", "tests/tools/test_tool_identity_reuse.py", "tests/tools/test_toolchain_capture.py"]
+pytest_worker_memory_gb = 0.75
 toolchains = ["python", "uv", "rustc", "cargo"]
 
 [[command]]

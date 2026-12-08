@@ -2403,10 +2403,11 @@ def slot_cargo_target(custody_root: Path, slot: int) -> Path:
     artifact names. Two concurrent workers sharing one target therefore
     overwrite each other's crates between a build and the link that uses it
     (2026-11-29: a run linked another commit's molt-codegen-abi and failed
-    with E0432). Each slot keeps its own reusable target.
+    with E0432). Each slot keeps its own reusable target, at a coordinate of
+    the host's storage record (``artifact_index.indexed_target``): every
+    canonical Cargo launch leases it, and the collector can retire it.
     """
-    base = custody_root / "cache" / "cargo-workspace"
-    return base if slot == 0 else base.with_name(f"cargo-workspace.{slot}")
+    return custody_root / "target" / f"farm-slot-{slot}"
 
 
 def worker_environment(record: dict, slot: int) -> dict[str, str]:
@@ -2439,6 +2440,9 @@ def worker_environment(record: dict, slot: int) -> dict[str, str]:
     # worktree; concurrent slots never share a target.
     baseline["CARGO_TARGET_DIR"] = str(slot_cargo_target(root, slot))
     baseline["MOLT_DIFF_CARGO_TARGET_DIR"] = baseline["CARGO_TARGET_DIR"]
+    # Each run builds a different commit, so incremental state is rarely
+    # reused; it held 2.7 GB of a 47 GB slot target (2026-12-08).
+    baseline["CARGO_INCREMENTAL"] = "0"
     baseline["RUSTUP_AUTO_INSTALL"] = "0"
     # The same PATH head as every farm shell (posix_path_head): the pinned uv,
     # because proof commands run `uv` by name, then rustup's Cargo, which a CIM
