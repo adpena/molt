@@ -75,6 +75,69 @@ def run_coro(coro):
             return stop.value
 
 
+none = "global-none"
+
+
+class Holder:
+    pass
+
+
+def none_local():
+    none = None
+    return none
+
+
+def none_param(none=2):
+    return none
+
+
+def none_rebound(none):
+    none = none + 1
+    for none in range(none, none + 2):
+        pass
+    try:
+        raise ValueError(none)
+    except ValueError as none:
+        caught = none.args
+    return caught
+
+
+def none_cell():
+    none = 1
+
+    def bump():
+        nonlocal none
+        none += 1
+        return none
+
+    return bump(), none
+
+
+def none_generator(none):
+    yield none
+    none = "after-yield"
+    yield none
+
+
+def none_keywords(**kwargs):
+    return sorted(kwargs.items())
+
+
+holder = Holder()
+holder.none = "attribute-none"
+print(
+    "none",
+    none,
+    none_local(),
+    none_param(),
+    none_param(none=4),
+    none_rebound(5),
+    none_cell(),
+    list(none_generator("before-yield")),
+    none_keywords(none=6),
+    holder.none,
+    (lambda none: none)(7),
+)
 print("sync", sys.version_info[:2], outer("user-closure", "user-v0"))
 print("collision", collision_factory("captured")("public-param"))
 print("async", run_coro(async_probe("user-self", "user-async")))
