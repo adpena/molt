@@ -1035,6 +1035,7 @@ def test_source_bundle_reuses_objects_uploaded_to_an_older_checkout(
         assert trunk_loop.source_bundle_base(repo, host, transport, fourth) == expected
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX farm shell")
 def test_prepare_checkouts_adds_both_worktrees_and_returns_the_description(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1043,6 +1044,9 @@ def test_prepare_checkouts_adds_both_worktrees_and_returns_the_description(
 
     from tests.process_guard_common import run_custody_subject_process
 
+    # The host's global Git config (signing, hooks) is not the subject.
+    env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull}
+
     def run(
         argv: list[str], *, check: bool = False, timeout: float | None = None
     ) -> subprocess.CompletedProcess:
@@ -1050,6 +1054,7 @@ def test_prepare_checkouts_adds_both_worktrees_and_returns_the_description(
             argv,
             check=check,
             timeout=timeout,
+            env=env,
             capture_output=True,
             text=True,
             encoding="utf-8",

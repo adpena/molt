@@ -956,7 +956,8 @@ class SSHTransport(Transport):
                 self.execution_dir,
                 input=payload.getvalue(),
                 text=False,
-                timeout=timeout,
+                # wsl.exe may boot the distro first; launch allows it 180 s.
+                timeout=max(180, timeout),
             )
             if result.returncode:
                 raise RuntimeError(

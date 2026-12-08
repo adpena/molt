@@ -312,6 +312,7 @@ def test_cancel_closes_a_run_whose_finished_result_is_refused(
         encoding="utf-8",
     )
     retired: list[str] = []
+    collect_live = trunk_loop._collect_live
 
     def refuse(record_path: Path, record: dict) -> int:
         raise trunk_loop.ResultRefused(
@@ -350,6 +351,36 @@ def test_cancel_closes_a_run_whose_finished_result_is_refused(
         trunk_loop._cancel_leased(record_path, reason="landing stopped")
     assert json.loads(record_path.read_text(encoding="utf-8"))["state"] == "launched"
     assert retired == ["r"]
+
+    # A corrupt receipt inside a digest-verified archive never changes on a
+    # retry: the real collection refuses it, and the run closes.
+    run_dir = tmp_path / "evidence" / "runs" / "v"
+    run_dir.mkdir(parents=True)
+    archive = run_dir / "results.zip"
+    with zipfile.ZipFile(archive, "w") as payload:
+        payload.writestr("landing/receipt.json", "{corrupt")
+    terminal = {
+        "commit": "c",
+        "run_id": "v",
+        "archive_sha256": trunk_loop.digest(archive),
+        "status": "success",
+        "cells": [{"id": "landing", "receipt": True}],
+    }
+    record_path = run_dir / "run.json"
+    record_path.write_text(
+        json.dumps(
+            {"run_id": "v", "commit": "c", "cells": ["landing"],
+             "state": "launched", "worker": None}
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(trunk_loop, "observe", lambda *_a, **_k: (None, terminal))
+    monkeypatch.setattr(trunk_loop, "_collect_live", collect_live)
+    state = trunk_loop._cancel_leased(record_path, reason="landing stopped")
+    record = json.loads(record_path.read_text(encoding="utf-8"))
+    assert state is trunk_loop.RunState.CANCELLED
+    assert "verified result archive refused" in record["cancelled"]["result_refused"]
+    assert retired == ["r", "v"]
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX farm shell")

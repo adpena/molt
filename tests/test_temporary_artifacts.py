@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import shutil
 import sys
 from contextlib import contextmanager
@@ -2765,7 +2766,8 @@ def test_a_removal_that_keeps_failing_becomes_a_loud_error_and_stops(
     assert later["awaiting_cleanup"] == [str(lease.generation)]
     assert reporting.retention_warning({"retention": later}) == (
         "memory_guard: 1 failed scratch payload(s) await explicit cleanup: "
-        f"python -m molt.temporary_artifacts --root {root} --dry-run"
+        "uv run --no-project python -B tools/venv_exec.py python -m "
+        f"molt.temporary_artifacts --root {shlex.quote(str(root))} --dry-run"
     )
     # Explicit cleanup still retries it once the cause is fixed.
     monkeypatch.undo()

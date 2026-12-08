@@ -5,6 +5,7 @@ import contextlib
 import json
 import os
 from pathlib import Path
+import shlex
 import signal
 import sys
 import threading
@@ -161,11 +162,11 @@ def retention_warning(artifacts: Mapping[str, object] | None) -> str | None:
         )
     if awaiting := _listed(retention, "awaiting_cleanup"):
         # Every generation lives directly under the scratch root.
-        root = Path(awaiting[0]).parent
+        root = shlex.quote(str(Path(awaiting[0]).parent))
         lines.append(
             f"memory_guard: {len(awaiting)} failed scratch payload(s) await "
-            f"explicit cleanup: python -m molt.temporary_artifacts --root {root} "
-            "--dry-run"
+            "explicit cleanup: uv run --no-project python -B tools/venv_exec.py "
+            f"python -m molt.temporary_artifacts --root {root} --dry-run"
         )
     return "\n".join(lines) or None
 

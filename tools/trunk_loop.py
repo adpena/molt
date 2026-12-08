@@ -1642,9 +1642,13 @@ class RunCancelled(RuntimeError):
 
 
 class ResultRefused(ValueError):
-    """The run's terminal result does not bind this run or its receipts: a
-    finished result that will never be admitted. A transport or archive
-    fault is a plain ValueError and the run stays collectable."""
+    """A finished result that will never be admitted.
+
+    The rule: a fault a retry can change (remote output, a fresh pull and
+    its digest) is a plain ValueError, and the run stays collectable. A
+    fault on bytes already digest-verified, or on retained local state that
+    no retry rewrites, is ResultRefused: collecting again fails the same way.
+    """
 
 
 class NoDescription(RuntimeError):
@@ -2056,7 +2060,10 @@ def _collect_live(record_path: Path, record: dict, *, wait: bool = False) -> int
     destination = record_path.parent / "results.zip"
     if destination.exists():
         if digest(destination) != terminal["archive_sha256"]:
-            raise ValueError("retained result archive differs from terminal identity")
+            # Retained: nothing re-pulls it while it exists.
+            raise ResultRefused(
+                "retained result archive differs from terminal identity"
+            )
     else:
         partial = record_path.parent / "results.zip.partial"
         transport.pull("results.zip", partial)
@@ -2079,6 +2086,25 @@ def _collect_live(record_path: Path, record: dict, *, wait: bool = False) -> int
     ):
         raise ResultRefused("terminal result omits selected proof receipts")
     root = record_path.parents[2]
+    try:
+        _admit_verified_archive(destination, record, terminal, root)
+    except ResultRefused:
+        raise
+    except (ValueError, KeyError, zipfile.BadZipFile) as exc:
+        # The archive passed its digest: a retry reads the same bytes.
+        raise ResultRefused(f"verified result archive refused: {exc}") from exc
+    transition(record, RunState.COLLECTED, terminal=terminal)
+    write_json(record_path, record)
+    retire_remote_run(record_path, record)
+    print(f"trunk-loop: collected {root}; status={status}", flush=True)
+    return 0 if status is TerminalStatus.SUCCESS else 1
+
+
+def _admit_verified_archive(
+    destination: Path, record: dict, terminal: dict, root: Path
+) -> None:
+    """Check each cell's receipt in the digest-verified archive, then extract
+    its members under the run's evidence directories."""
     with zipfile.ZipFile(destination) as archive:
         for cell in terminal["cells"]:
             receipt = json.loads(archive.read(cell["id"] + "/receipt.json"))
@@ -2102,16 +2128,11 @@ def _collect_live(record_path: Path, record: dict, *, wait: bool = False) -> int
             content = archive.read(item)
             if target.exists():
                 if target.read_bytes() != content:
-                    raise ValueError(f"retained evidence changed: {target}")
+                    raise ResultRefused(f"retained evidence changed: {target}")
             else:
                 from molt.file_publication import atomic_write_bytes
 
                 atomic_write_bytes(target, content, exclusive=True)
-    transition(record, RunState.COLLECTED, terminal=terminal)
-    write_json(record_path, record)
-    retire_remote_run(record_path, record)
-    print(f"trunk-loop: collected {root}; status={status}", flush=True)
-    return 0 if status is TerminalStatus.SUCCESS else 1
 
 
 def _recorded_collection(record_path: Path, record: dict) -> int:
