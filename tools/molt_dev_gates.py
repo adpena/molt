@@ -1873,6 +1873,7 @@ def _run_executor_block(
     raised names each failed gate.
     """
     log_dir = runtime.output_dir if log_dir is None else log_dir
+    from tools.proof_command_argv import pytest_allocation_request
     from tools.proof_plan import _normalized_arch, _normalized_os
 
     classes: dict[str, int] = {}
@@ -1946,9 +1947,6 @@ def _run_executor_block(
                 "status": "skipped",
                 "skip_reason": "executor global stop before launch",
             }
-        runtime.progress.emit(
-            "gate_started", **gate_details(command.ordinal, command.gate)
-        )
         shown = display(command.gate.command)
         paths = (
             runtime.cargo_outputs.get(command.gate.toolchains, ())
@@ -2003,6 +2001,13 @@ def _run_executor_block(
             )
             record["launch_argv"] = (
                 list(argv) if not isinstance(argv, str) else ["/bin/sh", "-c", argv]
+            )
+            # The declared `-n auto` hides the bound count and grant.
+            runtime.progress.emit(
+                "gate_started",
+                **gate_details(command.ordinal, command.gate),
+                launch_argv=record["launch_argv"],
+                memory_slice_bytes=allocation.memory_bytes,
             )
             before = _admit_gate_launch_capacity(runtime, paths, environment, shown)
             outcome = runtime.run_captured_gate(
@@ -2081,6 +2086,9 @@ def _run_executor_block(
         _required_toolchains=lambda command: command.gate.toolchains,
         _run_command=run_command,
         _cache_disposition=lambda _command: "none",
+        _pytest_worker_bytes=lambda command: pytest_allocation_request(
+            command.argv, root=runtime.repo
+        )[1],
     )
     wall = time.monotonic() - block_started
     receipt = json.loads(receipt_path.read_text(encoding="utf-8"))

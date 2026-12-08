@@ -4774,6 +4774,7 @@ def _option_value(command: Sequence[object], prefix: str) -> str | None:
     )
 
 
+@pytest.mark.usefixtures("ample_host_memory")
 @pytest.mark.parametrize("named", [True, False])
 def test_a_stop_cancelled_cargo_cleanup_permits_only_a_test_level_rerun(
     drv: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, named: bool
@@ -5492,6 +5493,7 @@ def _run_block_beside_cancelled_sibling(
         ("custody", "none", "guard infrastructure or ownership failure"),
     ],
 )
+@pytest.mark.usefixtures("ample_host_memory")
 def test_cancelled_sibling_leaves_the_candidate_failure_to_the_queue(
     tmp_path, monkeypatch, cleanup, access, evidence
 ):
@@ -5523,6 +5525,7 @@ def test_cancelled_sibling_leaves_the_candidate_failure_to_the_queue(
     )
 
 
+@pytest.mark.usefixtures("ample_host_memory")
 def test_global_failure_without_a_candidate_trigger_stops_the_block(
     tmp_path, monkeypatch
 ):
@@ -5546,6 +5549,7 @@ def test_global_failure_without_a_candidate_trigger_stops_the_block(
 
 
 @pytest.mark.parametrize("trigger", ["candidate", "infrastructure"])
+@pytest.mark.usefixtures("ample_host_memory")
 def test_queue_bisects_a_candidate_failure_beside_a_cancelled_sibling(
     drv, origin_and_clone, tmp_path, monkeypatch, trigger
 ):
@@ -6000,13 +6004,14 @@ def test_the_keepalive_label_names_only_the_gate_commands_first_words(drv, monke
     assert seen == ["gate python tools/a.py --one --two ...", "gate cargo test"]
 
 
+@pytest.mark.usefixtures("ample_host_memory")
 def test_gates_overlap_across_classes_and_rules_cargo_gates_overlap(
     drv: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Read-only checks run first; then the heavy gates share one executor: a
     # pytest session and a Cargo gate overlap, two rules' Cargo gates overlap
     # (Cargo's build lock serializes their builds on the shared target), and
-    # each gate gets the memory slice its pytest -n auto sizes within.
+    # each gate gets a memory slice.
     import threading
 
     from molt import host_capacity
@@ -6106,10 +6111,9 @@ def test_gates_overlap_across_classes_and_rules_cargo_gates_overlap(
         "local.gate.5",
         "local.gate.6",
     ]
-    # Each block exports one slice to its gates: the read-only block's two
-    # gates first, then the heavy block's four.
+    # Every gate gets a slice; the read-only block's two gates share one.
     assert len(slices) == len(gates) and all(int(value) > 0 for value in slices)
-    assert len(set(slices[:2])) == 1 and len(set(slices[2:])) == 1
+    assert len(set(slices[:2])) == 1
 
 
 def test_landing_gate_memory_uses_its_own_envelope(tmp_path: Path) -> None:
@@ -6192,6 +6196,18 @@ def test_landing_gate_executor_projects_the_live_host_grant(
     assert molt_dev_gates.cargo_jobs_per_gate(1, 3) == 1
 
 
+@pytest.fixture
+def ample_host_memory(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Schedule gates on a fixed roomy host, not the one running the test: a
+    pytest gate's grant is its declared demand, so overlap depends on memory."""
+    from molt import host_capacity
+
+    monkeypatch.delenv(host_capacity.MEMORY_SLICE_ENV, raising=False)
+    monkeypatch.setattr(
+        host_capacity, "_probe_memory_bytes", lambda: (256 << 30, 256 << 30)
+    )
+
+
 def _heavy_runtime(molt_dev_gates, tmp_path, gates, run_captured_gate):
     class Progress:
         def emit(self, event, **details):
@@ -6228,6 +6244,7 @@ def _heavy_runtime(molt_dev_gates, tmp_path, gates, run_captured_gate):
     )
 
 
+@pytest.mark.usefixtures("ample_host_memory")
 def test_a_building_pytest_session_counts_as_a_session_and_waits_for_earlier_builds(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -6283,6 +6300,7 @@ def test_a_building_pytest_session_counts_as_a_session_and_waits_for_earlier_bui
     assert peak == {"pytest": 2, "cargo": 2}
 
 
+@pytest.mark.usefixtures("ample_host_memory")
 def test_python_selector_overlaps_its_rules_cargo_writer_without_overlapping_writers(
     tmp_path,
 ):
@@ -15251,6 +15269,7 @@ def test_detached_missing_published_entry_refuses_before_state_mutation(
     assert set(tmp_path.rglob("*")) == before, "refusal created state or a launch lock"
 
 
+@pytest.mark.usefixtures("ample_host_memory")
 @pytest.mark.parametrize("cancel", [False, True], ids=["overlap", "cancel"])
 def test_cargo_effects_overlap_private_work_and_preserve_writer_exclusion(
     tmp_path, cancel
