@@ -190,10 +190,13 @@ proof_build_gb = 20
 # host has no hosted-clang and no managed LLVM. Lima owns the SSH route
 # (127.0.0.1 on a port it picks at each start). Its disk is a sparse image on the Mac's internal disk, so admission
 # reads the Mac's free space (trunk_loop.require_lima_backing_room); guest
-# frees return to the Mac through discard (fstrim). One worker: on
-# 2026-12-08 the Mac volume had 106.5 GiB free after the owner's cleanup,
-# room for one ~40 GB slot target above the 25 GiB floor and the Mac's own
-# builds.
+# frees return to the Mac through discard (fstrim). Two workers (owner,
+# 2026-12-08: "We should add another slot."): that day both molt-gate slots
+# and this host's one slot were held while load averages were 5.6 and 1.4 on
+# 12 CPUs, so slots limited the farm, not CPU. The Mac volume had 92 GiB
+# free; a slot target settles near 40 GB, so the second slot leaves about
+# 52 GiB, above the 25 GiB floor, and admission refuses a run that would
+# cross it.
 [[host]]
 name = "molt-linux"
 lima_vm = "molt-linux"
@@ -206,5 +209,5 @@ remote_dir = "/home/adpena.guest/Molt/tmp/trunk-loop"
 launcher = "posix-session"
 proof_cells = ["portability.cargo-custody.linux", "portability.queue.linux"]
 gate_purposes = ["exec"]
-max_workers = 1
+max_workers = 2
 proof_build_gb = 20
