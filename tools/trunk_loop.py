@@ -2689,8 +2689,22 @@ def publish_worker_result(
             "cells": cells,
             "archive_sha256": digest(archive),
             "finished_at": datetime.now(UTC).isoformat(),
+            "largest_process_peak_rss_kb": _largest_child_peak_rss_kb(),
         },
     )
+
+
+def _largest_child_peak_rss_kb() -> int | None:
+    """The peak RSS of the largest process this worker's executor tree ran
+    (``getrusage(RUSAGE_CHILDREN)``), a lower bound on the run's tree peak;
+    it sizes the host's worker slots. Windows has no rusage: None."""
+    try:
+        import resource
+    except ImportError:
+        return None
+    peak = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+    # Linux reports KiB, macOS bytes.
+    return peak // 1024 if sys.platform == "darwin" else peak
 
 
 # Diagnostic duration stream survives an interrupted pytest session that never
