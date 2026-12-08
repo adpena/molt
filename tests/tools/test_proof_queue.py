@@ -12836,8 +12836,8 @@ def test_proof_queue_submit_records_initial_notes_and_marimo_projection(
                 'reason = "capture proof intent"',
                 'resource_family = "python"',
                 'contention_key = "python:queued-notebook"',
-                'note = "changed typed-buffer descriptor authority"',
-                'notes = ["testing queue-owned lab notebook projection"]',
+                'notes = ["changed typed-buffer descriptor authority",',
+                '         "testing queue-owned lab notebook projection"]',
                 f'command = [{sys.executable!r}, "-c", "print(\'queued\')"]',
             ]
         ),

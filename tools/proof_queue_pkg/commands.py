@@ -158,6 +158,38 @@ def _cmd_cargo(args: argparse.Namespace) -> int:
     )
 
 
+# The keys a [[proof]] table may carry; ``_cmd_submit`` reads each.
+PROOF_SPEC_KEYS = frozenset(
+    {
+        "id",
+        "command",
+        "cargo_output_root",
+        "reason",
+        "resource_family",
+        "contention_key",
+        "scope",
+        "env",
+        "notes",
+        "depends_on",
+        "edge_kind",
+        "edge_note",
+    }
+)
+
+
+class ProofSpecError(ValueError):
+    """A [[proof]] table carries a key no submission reads."""
+
+    def __init__(self, spec: str, key: str) -> None:
+        self.spec = spec
+        self.key = key
+        allowed = ", ".join(sorted(PROOF_SPEC_KEYS))
+        super().__init__(
+            f"proof {spec!r}: unknown key {key!r}; a proof table carries only: "
+            f"{allowed}"
+        )
+
+
 def _load_specs(path: Path) -> list[dict[str, object]]:
     with path.open("rb") as handle:
         payload = tomllib.load(handle)
@@ -167,19 +199,24 @@ def _load_specs(path: Path) -> list[dict[str, object]]:
     if not isinstance(raw, list):
         raise SystemExit("proof DSL must contain [[proof]] tables")
     specs: list[dict[str, object]] = []
-    for entry in raw:
+    for index, entry in enumerate(raw):
         if not isinstance(entry, dict):
             raise SystemExit("each proof entry must be a table")
+        for key in sorted(entry.keys() - PROOF_SPEC_KEYS):
+            raise ProofSpecError(str(entry.get("id") or f"#{index + 1}"), key)
         specs.append(entry)
     return specs
 
 
 def _cmd_submit(args: argparse.Namespace) -> int:
-    specs = _load_specs(Path(args.dsl))
+    try:
+        specs = _load_specs(Path(args.dsl))
+    except ProofSpecError as exc:
+        raise SystemExit(str(exc)) from exc
     prepared: list[dict[str, object]] = []
     logical_to_run: dict[str, str] = {}
     for spec in specs:
-        logical_id = str(spec.get("id") or spec.get("logical_id") or "proof")
+        logical_id = str(spec.get("id") or "proof")
         if logical_id in logical_to_run:
             raise SystemExit(f"duplicate proof logical id {logical_id!r}")
         command = spec.get("command")
@@ -221,10 +258,8 @@ def _cmd_submit(args: argparse.Namespace) -> int:
         env_policy_error = policy._proof_env_policy_error(env_overrides)
         if env_policy_error is not None:
             raise SystemExit(f"proof {logical_id!r}: {env_policy_error}")
-        initial_notes = state._notes_from_raw(spec.get("note"))
-        initial_notes.extend(state._notes_from_raw(spec.get("notes")))
+        initial_notes = state._notes_from_raw(spec.get("notes"))
         depends_on = state._dependencies_from_raw(spec.get("depends_on"))
-        depends_on.extend(state._dependencies_from_raw(spec.get("after")))
         run_id = (
             f"{state._compact_utc()}-{state._slug(logical_id)}-{uuid.uuid4().hex[:16]}"
         )

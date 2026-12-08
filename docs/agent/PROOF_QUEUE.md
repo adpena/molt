@@ -1875,8 +1875,11 @@ cache, a broad selector, or a stale generated file.
 
 ## TOML DSL
 
-For multi-run submissions, use a TOML file. `note` accepts one string and
-`notes` accepts a list of strings.
+For multi-run submissions, use a TOML file. A `[[proof]]` table carries only
+`id`, `command`, `cargo_output_root`, `reason`, `resource_family`,
+`contention_key`, `scope`, `env`, `notes` (a list of strings), `depends_on`,
+`edge_kind` and `edge_note`; `submit` refuses any other key, naming it and the
+proof.
 
 ```toml
 [[proof]]
@@ -1886,8 +1889,10 @@ resource_family = "wasm-run"
 contention_key = "wasm:pact-field-solve"
 scope = ["collab/pact", "wasm/run_wasm.js"]
 depends_on = ["previous-run-id-or-logical-id"]
-note = "Testing whether relative import canonicalization moved the failure past import_transaction."
-notes = ["Expect candidate_outputs.npz or a precise next ABI primitive failure."]
+notes = [
+  "Testing whether relative import canonicalization moved the failure past import_transaction.",
+  "Expect candidate_outputs.npz or a precise next ABI primitive failure.",
+]
 edge_kind = "derives_from"
 edge_note = "Narrows the previous failure to the import transaction path."
 command = [

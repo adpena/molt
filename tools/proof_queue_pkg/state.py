@@ -748,11 +748,9 @@ def _insert_note(
 def _strings_from_raw(raw: object, *, field_name: str) -> list[str]:
     if raw is None:
         return []
-    if isinstance(raw, str):
-        return [raw]
     if isinstance(raw, list) and all(isinstance(item, str) for item in raw):
         return list(raw)
-    raise SystemExit(f"{field_name} must be a string or list of strings")
+    raise SystemExit(f"{field_name} must be a list of strings")
 
 
 def _notes_from_raw(raw: object) -> list[str]:
