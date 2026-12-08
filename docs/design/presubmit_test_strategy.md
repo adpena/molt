@@ -243,6 +243,98 @@ Bazel's action and test result cache (content-keyed, hermetic actions), Buck2's
 `--skip-cached-tests`, pytest-testmon (dependency-keyed), Go's `go test` cache (keyed on the
 package's build inputs plus the files and environment variables the test read).
 
+## Gate result reuse across a rebase (approved 2026-12-08)
+
+### Problem (measured 2026-12-07)
+
+The precheck of 939b26bda4 (base bbfe0ffb4f) passed 83 gates in 4,501 s. 15 static gates ran
+on the Mac. 59 ran on molt-gate (run 20261207T221128Z-3aa940): 56 pytest cohorts took 4,197
+gate-seconds, clippy-changed 228 s and crate-tests-changed 7 s. The stack was then rebased
+(tip 058e0d7f55), and the landing ran all 83 gates again. It reused nothing, for four reasons:
+
+1. The test result cache above is local only. A farm run neither reads nor records it, and
+   every gate host is now the farm.
+2. Every key covers the whole compiler surface. Between the two bases exactly one surface path
+   changed, `runtime/molt-tir/src/tir/tests_roundtrip.rs`, a TIR test module. That one file
+   invalidated every record.
+3. Rule-owned commands (clippy-changed, crate tests) are never reused. They select crates by a
+   diff against the base, and the base changes in a rebase.
+4. The 56 farm cohorts (8-60 files each) produce JUnit, but no records.
+
+A replay of the keys with the existing graph code (`load_graph` at both commits, the run's
+JUnit for 899 files and 13,196 test-seconds) gives:
+
+| Key | Files reused | Share of test-seconds |
+| --- | --- | --- |
+| Today's key (closure + whole compiler surface) | 0 of 899 | 0% |
+| Closure key (graph closure; spawn closure below for files that spawn Molt or Cargo) | 891 of 899 | 95.9% (12,655 s), about 4,025 of the 4,197 gate-seconds |
+
+A second cost sits beside this one: a farm slot whose target last held other Rust rebuilds the
+release `molt-backend` before the first syntax-facts test, about 190 s per run, because every
+slot has its own product store (`dx.product_store_dir`). The shared host product store removes
+it for every run, reused or not, so it lands first.
+
+### Mechanism
+
+There is one reuse authority, keyed per execution unit. The executor that ran the unit
+records it (Mac or farm), the landing receipt carries the record, and the next selection reads
+it.
+
+| Unit | Key inputs (SHA-256 over the schema and these) |
+| --- | --- |
+| pytest file | executing cell (OS, arch, the admitted toolchain fingerprints in `provision.json`); cohort options; Git blob ids of the file's closure in `tools/test_dependency_graph`; spawn closure (below) |
+| clippy, one crate | cell; clippy, rustc and cargo fingerprints; `Cargo.lock`, `rust-toolchain.toml`, `.cargo/config.toml`; the crate's rustc dep-info closure for its selected features and target; the gate's RUSTFLAGS and lint configuration |
+| crate tests, one crate | the clippy inputs, plus the test target's dep-info closure and the crate's declared fixture paths |
+| static gate | not reused: the 15 static gates take about one minute in total |
+
+- **Spawn closure.** A file that spawns Molt or Cargo (seen in its recorded observation) keys
+  on the files rustc read to build the spawned binaries: the union of the non-test dep-info
+  (`.d`) files Cargo writes for the CLI and backend builds, plus `src/molt`. A file with no
+  spawn observation keys on its graph closure alone. This replaces the whole compiler surface.
+- **Test-only modules.** rustc reads every file a `mod` declaration names, whatever `cfg`
+  the file's items carry. The non-test `libmolt_tir-*.rmeta` dep-info on molt-gate lists
+  `tests_roundtrip.rs`, because `runtime/molt-tir/src/tir/mod.rs` declares
+  `pub mod tests_roundtrip;` without `#[cfg(test)]` and the file holds only a
+  `#[cfg(test)] mod tests`. So the file is in the binary's closure, and today it would still
+  invalidate the spawn key. The unit stays the file. The declaration changes:
+  a test-only module is declared `#[cfg(test)] mod`, so the non-test build never reads it. A
+  census of the 1,623 module files that `runtime/` declares without a `cfg` finds two whose
+  whole body is `#[cfg(test)]`: `molt-tir/src/tir/tests_roundtrip.rs` and
+  `molt-backend-native/src/llvm_backend/lowering/numeric_ops.rs`. Both declarations change
+  in the first slice.
+- **Farm records.** The farm executor writes each whole-file pass (from JUnit) and each crate
+  pass, with its key, into `receipt.json`. Primary admits them at collection, after
+  `admit_result` binds the source, tree and request. Records are per cell: a molt-gate record
+  never satisfies a molt-linux or Mac selection.
+- **Crate units.** clippy-changed and crate-tests-changed split their selection into
+  per-crate units, so a rebase that leaves a crate's closure unchanged reuses its pass.
+- **Use.** Presubmit drops a unit whose current key has a record, and prints it with the key
+  and the run that produced it.
+
+### Soundness
+
+A pytest file can also read what no closure sees (environment variables outside the cell
+key, host files outside the repository, the network and the clock), so a reused pass is
+honest only because post-submit never reuses and reruns every unit, and a post-submit failure
+of a reused unit names the missing input, which joins the key before reuse resumes.
+
+Only passes are reused, and red always reruns. A unit that the landing itself changed, and a
+red main's failing test, always run.
+
+### Decision: keys are computed in Rust
+
+Key computation does real work: closure hashing over the test graph and rustc dep-info. New
+real work goes to Rust, so `molt-build-record`, which already owns request keys, computes
+every unit key. Python only reads and writes records. Order: the shared host product store
+first, then the first reuse slice: pytest file keys in `molt-build-record`, farm records in
+`receipt.json`, and the two `#[cfg(test)] mod` declarations. Crate units follow.
+
+### Prior art
+
+Bazel's action and test result cache (per-target keys, a remote cache shared across
+executors); Buck2 `--skip-cached-tests`; Go's test cache; Cargo's per-unit fingerprints and
+rustc dep-info, which key on the files rustc read, features, profile and RUSTFLAGS.
+
 ## Exit condition and apparatus freeze (owner directive 2026-11-07)
 
 The apparatus work ends when all four hold; the integrator owns it until then.
