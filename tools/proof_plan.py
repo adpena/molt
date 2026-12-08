@@ -20,7 +20,7 @@ import platform
 import re
 import shlex
 from dataclasses import dataclass, field as dataclass_field
-from enum import Enum
+from enum import Enum, StrEnum
 from pathlib import Path, PurePosixPath
 import subprocess
 import sys
@@ -166,6 +166,7 @@ COMMAND_FIELDS = frozenset(REQUIRED_COMMAND_FIELDS) | {
     "cwd",
     "env",
     "evidence_outputs",
+    "landing_producers",
     "pytest",
     "pytest_worker_memory_gb",
     "pytest_observed_inputs",
@@ -394,6 +395,11 @@ def pytest_declaration_errors(
     return errors
 
 
+class LandingProducer(StrEnum):
+    WASM_BACKEND = "wasm.build.backend"
+    WASM_LINKED_RUNTIME = "wasm.build.linked-runtime"
+
+
 @dataclass(frozen=True, slots=True)
 class ProofCommand:
     id: str
@@ -416,6 +422,25 @@ class ProofCommand:
     def pytest_targets(self) -> tuple[str, ...]:
         """The declared test targets of a pytest row; empty for other tools."""
         return pytest_declaration_argv({"pytest": self.data.get("pytest", [])})
+
+    @property
+    def landing_producers(self) -> tuple[LandingProducer, ...]:
+        if "landing_producers" not in self.data:
+            return ()
+        values = self.data["landing_producers"]
+        if (
+            not isinstance(values, list)
+            or not values
+            or not all(isinstance(value, str) for value in values)
+            or not self.pytest_targets
+        ):
+            raise ValueError(
+                "landing_producers requires a pytest row and a non-empty string list"
+            )
+        producers = tuple(LandingProducer(value) for value in values)
+        if len(set(producers)) != len(producers):
+            raise ValueError("landing_producers must be unique")
+        return producers
 
     @property
     def toolchains(self) -> tuple[str, ...]:
@@ -3313,6 +3338,14 @@ class ProofPlan:
             extra = set(command.data) - COMMAND_FIELDS
             if extra:
                 errors.append(f"{command.id}: unknown command fields {sorted(extra)!r}")
+            try:
+                missing_producers = set(command.landing_producers) - known_commands
+                if missing_producers:
+                    errors.append(
+                        f"{command.id}: unknown landing producers {sorted(missing_producers)!r}"
+                    )
+            except ValueError as exc:
+                errors.append(f"{command.id}: {exc}")
             if re.fullmatch(r"[a-z0-9]+(?:[.-][a-z0-9]+)*", command.id) is None:
                 errors.append(f"{command.id}: command ID is not canonical")
             for field in REQUIRED_COMMAND_FIELDS:
