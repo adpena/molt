@@ -573,6 +573,7 @@ def test_worker_capacity_boundary_precedes_tool_installation(
         "host": {
             "wsl_distribution": "molt-gate" if wsl else None,
             "wsl_vhdx": r"C:\Molt\wsl\molt-gate\ext4.vhdx" if wsl else None,
+            "proof_build_gb": 40,
         },
         "seeds": [],
     }
@@ -585,6 +586,8 @@ def test_worker_capacity_boundary_precedes_tool_installation(
         )
         # The Windows drive's room credits the WSL image's own slack.
         assert (kwargs["measure_free_bytes"] is not None) is wsl
+        if wsl:
+            assert disk_capacity.minimum_headroom_bytes(kwargs["env"]) == 40 * 1024**3
         raise RuntimeError("physical capacity refused")
 
     monkeypatch.setattr(disk_capacity, "require_build_capacity", capacity)
