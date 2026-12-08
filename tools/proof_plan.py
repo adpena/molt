@@ -60,7 +60,10 @@ from tools.command_execution import (  # noqa: E402
     GUARD_CANCELLATION_OBSERVATION_SECONDS,
 )
 from tools import proof_receipts, toolchain_probe  # noqa: E402
-from tools.proof_command_argv import is_python_command  # noqa: E402
+from tools.proof_command_argv import (  # noqa: E402
+    is_python_command,
+    pytest_allocation_request,
+)
 from molt import python_environment_contract as _contract  # noqa: E402
 from molt import host_capacity  # noqa: E402
 from molt.memory_guard_paths import harness_guard_artifact_dir  # noqa: E402
@@ -5951,6 +5954,9 @@ def execute_commands(
             allocation=allocation,
         ),
         _cache_disposition=_cache_disposition,
+        _pytest_worker_bytes=lambda command: pytest_allocation_request(
+            command.argv, root=ROOT / str(command.data.get("cwd", "."))
+        )[1],
     )
 
 

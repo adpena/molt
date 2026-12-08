@@ -102,6 +102,7 @@ def execute_commands(
         dict[str, Any],
     ],
     _cache_disposition: Callable[[ReceiptCommand], str],
+    _pytest_worker_bytes: Callable[[ReceiptCommand], int],
 ) -> int:
     if not isinstance(failure_policy, FailurePolicy):
         raise ValueError("receipt execution requires a typed failure policy")
@@ -378,11 +379,13 @@ def execute_commands(
                     changed = source_change()
                     if changed is not None:
                         stop_all(f"{changed} before executable scheduling wave")
+                    waiting: set[str] = set()
                     while not global_stop and len(active) < plan.executor_max_workers:
                         available_resources = tuple(
                             resource
                             for resource, ready in ready_by_resource.items()
                             if ready
+                            and resource not in waiting
                             and active_by_resource[resource] < resource_limits[resource]
                             and (
                                 available_shares
@@ -391,8 +394,42 @@ def execute_commands(
                         )
                         if not available_resources or available_memory == 0:
                             break
+                        resource = min(
+                            available_resources,
+                            key=lambda name: ready_by_resource[name][0][0],
+                        )
+                        _, command_id = ready_by_resource[resource][0]
+                        if command_id not in pending_ids:
+                            heapq.heappop(ready_by_resource[resource])
+                            continue
+                        command = command_by_id[command_id]
+                        cpus = (
+                            available_shares[0] if command.data.get("pytest") else None
+                        )
                         memory_bytes = None
-                        if available_memory is not None:
+                        if available_memory is not None and cpus is not None:
+                            # A pytest command's grant is its declared demand.
+                            # Each resource class offers only its first ready
+                            # command. One that does not fit waits, and its
+                            # class launches nothing more until a running
+                            # command ends, so no command of its own class
+                            # passes it. The first ready command of another
+                            # class may pass it if that command fits; the
+                            # block's work is finite, so the wait ends.
+                            demand = _pytest_worker_bytes(command) * cpus
+                            if demand > available_memory:
+                                if active:
+                                    waiting.add(resource)
+                                    continue
+                                print(
+                                    f"proof-plan: {command.id} launches alone with "
+                                    f"{available_memory} bytes, below its demand "
+                                    f"of {demand} bytes",
+                                    file=sys.stderr,
+                                )
+                            memory_bytes = min(demand, available_memory)
+                        elif available_memory is not None:
+                            # Commands with no declared demand split the rest.
                             ready_slots = sum(
                                 min(
                                     len(ready_by_resource[name]),
@@ -404,21 +441,12 @@ def execute_commands(
                                 plan.executor_max_workers - len(active), ready_slots
                             )
                             memory_bytes = max(1, available_memory // slots)
-                        resource = min(
-                            available_resources,
-                            key=lambda name: ready_by_resource[name][0][0],
-                        )
-                        _, command_id = heapq.heappop(ready_by_resource[resource])
-                        if command_id not in pending_ids:
-                            continue
-                        command = command_by_id[command_id]
+                        heapq.heappop(ready_by_resource[resource])
                         pending_ids.remove(command.id)
                         allocation = CommandAllocation(
-                            pytest_cpus=(
-                                available_shares.pop(0)
-                                if command.data.get("pytest")
-                                else None
-                            ),
+                            pytest_cpus=None
+                            if cpus is None
+                            else available_shares.pop(0),
                             memory_bytes=memory_bytes,
                         )
                         if available_memory is not None and memory_bytes is not None:
