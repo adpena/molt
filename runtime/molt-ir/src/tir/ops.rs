@@ -579,21 +579,63 @@ impl SourceSite {
 
 /// Facts about definitions, allocations and eligible runtime call targets.
 /// The backing storage is allocated only for operations with one of these facts.
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(default, deny_unknown_fields)]
-pub struct OpDefinitionFacts {
+pub struct OpDefinitionFacts<N = TirNameId> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exact_method: Option<crate::class_identity::ExactMethod>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub super_owners: Option<crate::class_identity::SuperOwners>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub exact_field_slots: Option<Vec<(String, i64)>>,
+    pub exact_field_slots: Option<Vec<(N, i64)>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub release_plan: Option<u16>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub stable_instance_class: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub runtime_candidate: Option<crate::runtime_fn_generated::RuntimeFn>,
+}
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<(TirNameId, i64)>() == 16);
+
+impl<N> Default for OpDefinitionFacts<N> {
+    fn default() -> Self {
+        Self::EMPTY
+    }
+}
+
+impl<N> OpDefinitionFacts<N> {
+    const EMPTY: Self = Self {
+        exact_method: None,
+        super_owners: None,
+        exact_field_slots: None,
+        release_plan: None,
+        stable_instance_class: false,
+        runtime_candidate: None,
+    };
+
+    pub(super) fn map_field_names<M>(&self, mut name: impl FnMut(&N) -> M) -> OpDefinitionFacts<M> {
+        OpDefinitionFacts {
+            exact_method: self.exact_method.clone(),
+            super_owners: self.super_owners.clone(),
+            exact_field_slots: self.exact_field_slots.as_ref().map(|slots| {
+                slots
+                    .iter()
+                    .map(|(id, offset)| (name(id), *offset))
+                    .collect()
+            }),
+            release_plan: self.release_plan,
+            stable_instance_class: self.stable_instance_class,
+            runtime_candidate: self.runtime_candidate,
+        }
+    }
+}
+
+impl OpDefinitionFacts {
+    pub fn by_content<'a>(&self, names: &'a TirNameInterner) -> OpDefinitionFacts<&'a str> {
+        self.map_field_names(|&name| names.resolve(name))
+    }
 }
 
 /// Handler, pending-work and frame-slot facts left by source lowering and
@@ -927,6 +969,15 @@ impl TirOp {
         if let Some(routing) = &mut self.routing {
             routing.remap_names(remap);
         }
+        if let Some(slots) = self
+            .definition_facts
+            .as_mut()
+            .and_then(|facts| facts.exact_field_slots.as_mut())
+        {
+            for (field, _) in slots {
+                *field = remap.resolve(*field);
+            }
+        }
     }
 
     pub fn has_definition_facts(&self) -> bool {
@@ -934,14 +985,7 @@ impl TirOp {
     }
 
     pub fn definition_facts(&self) -> &OpDefinitionFacts {
-        static EMPTY: OpDefinitionFacts = OpDefinitionFacts {
-            exact_method: None,
-            super_owners: None,
-            exact_field_slots: None,
-            release_plan: None,
-            stable_instance_class: false,
-            runtime_candidate: None,
-        };
+        const EMPTY: OpDefinitionFacts = OpDefinitionFacts::EMPTY;
         self.definition_facts.as_deref().unwrap_or(&EMPTY)
     }
 

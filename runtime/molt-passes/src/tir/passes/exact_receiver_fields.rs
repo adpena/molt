@@ -29,11 +29,12 @@ use crate::tir::function::{TirFunction, TirModule};
 use crate::tir::op_kinds_generated::{MethodLookupRule, opcode_method_lookup_rule_table};
 use crate::tir::ops::{AttrValue, OpCode, TirOp};
 use crate::tir::types::TirType;
+use molt_ir::tir::names::TirNameId;
 
 /// The members whose lookup on an exact instance has a closed source proof.
 #[derive(Default)]
 pub struct ExactMembers {
-    fields: HashMap<ClassId, HashMap<String, i64>>,
+    fields: HashMap<ClassId, HashMap<TirNameId, i64>>,
     /// The class statement each stamp names, for diagnostics.
     definitions: HashMap<ClassId, String>,
     methods: HashMap<String, MethodCandidates>,
@@ -204,7 +205,7 @@ impl ExactMembers {
     }
 
     /// Each class statement's fixed field offsets by attribute name.
-    pub(super) fn field_slots(&self) -> &HashMap<ClassId, HashMap<String, i64>> {
+    pub(super) fn field_slots(&self) -> &HashMap<ClassId, HashMap<TirNameId, i64>> {
         &self.fields
     }
 
@@ -336,7 +337,7 @@ pub fn exact_members(module: &TirModule, bodies: &[Option<usize>]) -> ExactMembe
                         .or_insert(true);
                     class_points.insert(class, (block, index));
                     if let Some(slots) = &op.definition_facts().exact_field_slots {
-                        table.fields.insert(class, slots.iter().cloned().collect());
+                        table.fields.insert(class, slots.iter().copied().collect());
                     }
                 } else if (op.opcode == OpCode::StaticCellSet
                     || matches!(op.origin, Some(OpKind::ModuleSetAttr | OpKind::DictSet)))
@@ -723,8 +724,7 @@ pub(super) fn run_with_cells(
         }
     }
     let mut cell_reads = HashMap::default();
-    let (names, blocks) = func.block_entries_mut_with_names();
-    for (block_id, block) in blocks {
+    for (block_id, block) in func.block_entries_mut() {
         for (index, op) in block.ops.iter_mut().enumerate() {
             if let Some((pair, args)) = method_call(op)
                 && let Some(entry) = pairs.get(&pair)
@@ -756,10 +756,10 @@ pub(super) fn run_with_cells(
             let Some(TirType::Class(class)) = exact.get(&op.operands[0]) else {
                 continue;
             };
-            let Some(name) = op.name(names) else {
+            let Some(name) = op.name_id() else {
                 continue;
             };
-            let Some(&offset) = table.fields.get(class).and_then(|slots| slots.get(name)) else {
+            let Some(&offset) = table.fields.get(class).and_then(|slots| slots.get(&name)) else {
                 continue;
             };
             if discard_layout {

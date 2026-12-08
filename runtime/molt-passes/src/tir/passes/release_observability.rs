@@ -45,9 +45,7 @@ use crate::tir::ops::{FreshContainer, OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
 
-/// Per class statement, the exact type of each field's values (`None`: never
-/// written), or why some field keeps no fact: `TypeFlowOutcome::class_fields`.
-pub type ClassFields = HashMap<ClassId, Result<Vec<Option<TirType>>, String>>;
+use super::type_flow::{ClassFields, FieldRefusal};
 
 /// Why releasing an instance can be observed.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -246,19 +244,42 @@ pub struct ReleaseObservabilityOutcome {
     pub refusals: Vec<String>,
 }
 
+#[derive(Debug)]
+enum QuietClassRefusal<'a> {
+    ReleaseObserved(&'a ReleaseRefusal),
+    FieldUnknown(&'a FieldRefusal),
+    HoldsObservableClass,
+    HoldsInexactValue,
+}
+
+impl std::fmt::Display for QuietClassRefusal<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ReleaseObserved(reason) => reason.fmt(f),
+            Self::FieldUnknown(reason) => write!(f, "a field keeps no fact: {reason}"),
+            Self::HoldsObservableClass => {
+                f.write_str("a field holds an instance of an observable class")
+            }
+            Self::HoldsInexactValue => {
+                f.write_str("a field holds a value of no exact builtin type")
+            }
+        }
+    }
+}
+
 /// The classes whose release no code observes, or why each other one is
 /// observable: no observer names it and every field holds an exact builtin
 /// scalar or an instance of such a class (greatest fixed point).
-fn quiet_classes(
-    facts: &ReleaseObservability,
-    class_fields: &ClassFields,
-) -> HashMap<ClassId, Result<(), String>> {
-    let mut verdicts: HashMap<ClassId, Result<(), String>> = class_fields
+fn quiet_classes<'a>(
+    facts: &'a ReleaseObservability,
+    class_fields: &'a ClassFields,
+) -> HashMap<ClassId, Result<(), QuietClassRefusal<'a>>> {
+    let mut verdicts: HashMap<ClassId, _> = class_fields
         .iter()
         .map(|(&class, fields)| {
             let verdict = match (facts.refusal(class), fields) {
-                (Some(refusal), _) => Err(refusal.to_string()),
-                (None, Err(reason)) => Err(format!("a field keeps no fact: {reason}")),
+                (Some(refusal), _) => Err(QuietClassRefusal::ReleaseObserved(refusal)),
+                (None, Err(reason)) => Err(QuietClassRefusal::FieldUnknown(reason)),
                 (None, Ok(_)) => Ok(()),
             };
             (class, verdict)
@@ -272,14 +293,14 @@ fn quiet_classes(
             };
             let held = fields.iter().flatten().find_map(|ty| match ty {
                 TirType::Class(held) if verdicts.get(held).is_some_and(Result::is_ok) => None,
-                TirType::Class(_) => Some("a field holds an instance of an observable class"),
+                TirType::Class(_) => Some(QuietClassRefusal::HoldsObservableClass),
                 TirType::I64
                 | TirType::BigInt
                 | TirType::Bool
                 | TirType::F64
                 | TirType::Str
                 | TirType::None => None,
-                _ => Some("a field holds a value of no exact builtin type"),
+                _ => Some(QuietClassRefusal::HoldsInexactValue),
             });
             if let Some(reason) = held {
                 refuted.push((class, reason));
@@ -289,7 +310,7 @@ fn quiet_classes(
             return verdicts;
         }
         for (class, reason) in refuted {
-            verdicts.insert(class, Err(reason.to_owned()));
+            verdicts.insert(class, Err(reason));
         }
     }
 }

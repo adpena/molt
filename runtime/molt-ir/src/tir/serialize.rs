@@ -77,7 +77,7 @@ struct TirOpArtifact {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     callee: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    definition_facts: Option<Box<OpDefinitionFacts>>,
+    definition_facts: Option<Box<OpDefinitionFacts<String>>>,
     #[serde(default, skip_serializing_if = "TirOpFlags::is_empty")]
     flags: TirOpFlags,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -142,7 +142,7 @@ struct TirOpArtifactRef<'a> {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     callee: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    definition_facts: Option<&'a OpDefinitionFacts>,
+    definition_facts: Option<OpDefinitionFacts<&'a str>>,
     #[serde(skip_serializing_if = "TirOpFlags::is_empty")]
     flags: TirOpFlags,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -227,7 +227,10 @@ fn artifact_op_ref<'a>(
         origin: op.origin,
         runtime: op.runtime,
         callee: op.callee.map(|id| relocations.slot(id)),
-        definition_facts: op.definition_facts.as_deref(),
+        definition_facts: op
+            .definition_facts
+            .as_deref()
+            .map(|facts| facts.by_content(names)),
         flags: op.flags,
         routing: op
             .routing
@@ -318,7 +321,9 @@ impl TirOpArtifact {
                 Some(slot) => Some(*callees.get(slot as usize)?),
                 None => None,
             },
-            definition_facts: op.definition_facts,
+            definition_facts: op
+                .definition_facts
+                .map(|facts| Box::new(facts.map_field_names(|name| names.intern(name)))),
             flags: op.flags,
             routing: op.routing.map(|routing| {
                 let class = routing
@@ -403,14 +408,12 @@ impl TirFunctionArtifact {
 pub fn serialize_tir_function(
     func: &TirFunction,
     table: &crate::FunctionTable,
-) -> Result<Vec<u8>, String> {
+) -> Result<Vec<u8>, rmp_serde::encode::Error> {
     let artifact = TirFunctionArtifactRef::new(func, table);
     let mut out = Vec::with_capacity(TIR_FUNCTION_CACHE_MAGIC.len() + 1024);
     out.extend_from_slice(TIR_FUNCTION_CACHE_MAGIC);
     let mut serializer = rmp_serde::Serializer::new(&mut out).with_struct_map();
-    artifact
-        .serialize(&mut serializer)
-        .map_err(|error| format!("TIR function artifact serialization failed: {error}"))?;
+    artifact.serialize(&mut serializer)?;
     Ok(out)
 }
 
@@ -444,7 +447,7 @@ pub fn deserialize_tir_function(
 mod tests {
     use super::*;
 
-    fn serialize(function: &TirFunction) -> Result<Vec<u8>, String> {
+    fn serialize(function: &TirFunction) -> Result<Vec<u8>, rmp_serde::encode::Error> {
         serialize_tir_function(function, &crate::FunctionTable::default())
     }
 

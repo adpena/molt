@@ -315,7 +315,12 @@ impl<'a> SsaContext<'a> {
         tir_op.set_definition_facts(OpDefinitionFacts {
             exact_method: cold.exact_method.clone(),
             super_owners: cold.super_owners.clone(),
-            exact_field_slots: cold.exact_field_slots.clone(),
+            exact_field_slots: cold.exact_field_slots.as_ref().map(|slots| {
+                slots
+                    .iter()
+                    .map(|(name, offset)| (self.op_names.intern(name), *offset))
+                    .collect()
+            }),
             release_plan: cold.release_plan,
             stable_instance_class: op.stable_instance_class,
             runtime_candidate,

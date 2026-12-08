@@ -51,7 +51,7 @@ fn runtime_call(func: &mut TirFunction, runtime: RuntimeFn, operands: Vec<ValueI
     push(func, call);
 }
 
-fn fields(entries: &[(&str, Result<Vec<Option<TirType>>, String>)]) -> ClassFields {
+fn fields(entries: &[(&str, Result<Vec<Option<TirType>>, FieldRefusal>)]) -> ClassFields {
     entries
         .iter()
         .map(|(definition, fields)| (ClassId::of_definition(definition), fields.clone()))
@@ -76,10 +76,7 @@ fn quiet_fields_hold_builtin_scalars_or_quiet_instances() {
         (POINT, Ok(vec![Some(TirType::I64), None])),
         ("class:m:Line", Ok(vec![Some(class(POINT))])),
         ("class:m:Node", Ok(vec![Some(class("class:m:Node"))])),
-        (
-            "class:m:Opaque",
-            Err("a writer stores a value of no exact type".into()),
-        ),
+        ("class:m:Opaque", Err(FieldRefusal::InexactStore)),
         ("class:m:Holder", Ok(vec![Some(class("class:m:Opaque"))])),
         ("class:m:Boxed", Ok(vec![Some(TirType::DynBox)])),
     ]);

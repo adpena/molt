@@ -225,7 +225,7 @@ fn factory_result_specializes_a_field_only_clone() {
         ..Default::default()
     });
     stamp.set_definition_facts(OpDefinitionFacts {
-        exact_field_slots: Some(vec![("x".into(), 8)]),
+        exact_field_slots: Some(vec![(factory.intern_name("x"), 8)]),
         ..Default::default()
     });
     push(&mut factory, entry, stamp);

@@ -33,6 +33,7 @@
 mod analysis;
 mod class_tests;
 mod fields;
+pub use fields::{ClassFields, FieldRefusal};
 mod ranges;
 mod relevance;
 mod sites;
@@ -87,7 +88,7 @@ pub struct TypeFlowOutcome {
     /// Per class statement, the exact type of the values each field holds
     /// (`None`: never written), or why some field keeps no fact (design 78,
     /// 3.3). Release observability reads it (design 79, fact 1).
-    pub class_fields: HashMap<molt_ir::ClassId, Result<Vec<Option<TirType>>, String>>,
+    pub class_fields: ClassFields,
 }
 
 /// Run the type flow over `module`.

@@ -374,7 +374,10 @@ impl SimpleBackend {
         for (id, body) in functions.into_archive_functions() {
             let (wire, operations, dependencies) = match body {
                 NativeFinalBody::Materialized(body) => {
-                    let bytes = molt_ir::tir::serialize::serialize_tir_function(&body.tir, &table)?;
+                    let bytes = molt_ir::tir::serialize::serialize_tir_function(&body.tir, &table)
+                        .map_err(|error| {
+                            format!("TIR function artifact serialization failed: {error}")
+                        })?;
                     (
                         TerminalWire::Encoded(bytes),
                         body.tir.operation_count(),

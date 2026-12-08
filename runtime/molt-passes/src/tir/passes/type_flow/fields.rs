@@ -36,6 +36,7 @@
 use std::collections::BTreeSet;
 
 use molt_ir::deterministic_hash::{HashMap, HashSet};
+use molt_ir::tir::names::TirNameId;
 use molt_ir::{ClassId, FunctionId, OpKind};
 
 use crate::tir::function::{TirFunction, TirModule};
@@ -47,6 +48,55 @@ use crate::tir::values::ValueId;
 use super::super::exact_receiver_fields::ExactMembers;
 
 type Field = (ClassId, i64);
+
+/// Per class, the exact types of values its fields hold and the first refusal
+/// that prevents a class-wide proof. A field with no writer holds None here.
+pub type ClassFields = HashMap<ClassId, Result<Vec<Option<TirType>>, FieldRefusal>>;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FieldRefusal {
+    UnattributedStore { site: String },
+    NamedWriter { site: String },
+    UnattributedNamedWriter { site: String, name: String },
+    ConflictingStoreType { site: String },
+    DifferentInitializers,
+    ConstructionWithoutInitializer,
+    MissingInitializer,
+    ExternalInitializer,
+    UnresolvedInitializerEntries,
+    MissingField,
+    MissingSlots,
+    InexactStore,
+    NoWriter,
+}
+
+impl std::fmt::Display for FieldRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::UnattributedStore { site } => write!(
+                f, "{site} stores at this offset of an instance of no proven class"
+            ),
+            Self::NamedWriter { site } => write!(f, "{site} writes the attribute by name"),
+            Self::UnattributedNamedWriter { site, name } => write!(
+                f, "{site} writes `{name}` on an instance of no proven class"
+            ),
+            Self::ConflictingStoreType { site } => {
+                write!(f, "{site} stores a value of another type")
+            }
+            Self::DifferentInitializers => f.write_str("the class's constructions name different initializers"),
+            Self::ConstructionWithoutInitializer => f.write_str("a construction of the class names no initializer"),
+            Self::MissingInitializer => f.write_str("no `__init__` an exact instance selects records its entries"),
+            Self::ExternalInitializer => f.write_str("the initializer links from another object"),
+            Self::UnresolvedInitializerEntries => f.write_str(
+                "a writer or entry the backend cannot see refused the initializer (see the constructor diagnostics)"
+            ),
+            Self::MissingField => f.write_str("the class statement records no such field"),
+            Self::MissingSlots => f.write_str("the class statement records no field slots"),
+            Self::InexactStore => f.write_str("a writer stores a value of no exact type"),
+            Self::NoWriter => f.write_str("no store writes the field"),
+        }
+    }
+}
 
 /// Whether `ty` names one exact Python type a field read may carry.
 fn exact_field_type(ty: &TirType) -> bool {
@@ -91,9 +141,9 @@ fn offset(op: &TirOp) -> Option<i64> {
 #[derive(Default)]
 struct Joins {
     facts: HashMap<Field, TirType>,
-    lost: HashMap<Field, String>,
-    lost_offsets: HashMap<i64, String>,
-    lost_names: HashMap<String, String>,
+    lost: HashMap<Field, FieldRefusal>,
+    lost_offsets: HashMap<i64, FieldRefusal>,
+    lost_names: HashMap<TirNameId, FieldRefusal>,
 }
 
 impl Joins {
@@ -110,7 +160,7 @@ impl Joins {
         if !exact_field_type(&joined) {
             self.lost
                 .entry(field)
-                .or_insert_with(|| format!("{} stores a value of another type", writer()));
+                .or_insert_with(|| FieldRefusal::ConflictingStoreType { site: writer() });
         }
         self.facts.insert(field, joined);
     }
@@ -143,10 +193,9 @@ impl Joins {
                         }
                         None => {
                             self.lost_offsets.entry(offset).or_insert_with(|| {
-                                format!(
-                                    "{} stores at this offset of an instance of no proven class",
-                                    site(func, op)
-                                )
+                                FieldRefusal::UnattributedStore {
+                                    site: site(func, op),
+                                }
                             });
                         }
                     }
@@ -157,24 +206,26 @@ impl Joins {
                     // instance it may reach (module docs).
                     continue;
                 }
-                let Some(name) = op.name(func.names()) else {
+                let Some(name) = op.name_id() else {
                     continue;
                 };
                 let receiver = op.operands.first().and_then(class_of);
-                match receiver
-                    .and_then(|class| Some((class, *members.field_slots().get(&class)?.get(name)?)))
-                {
+                match receiver.and_then(|class| {
+                    Some((class, *members.field_slots().get(&class)?.get(&name)?))
+                }) {
                     Some(field) => {
-                        self.lost.entry(field).or_insert_with(|| {
-                            format!("{} writes the attribute by name", site(func, op))
-                        });
+                        self.lost
+                            .entry(field)
+                            .or_insert_with(|| FieldRefusal::NamedWriter {
+                                site: site(func, op),
+                            });
                     }
                     None if receiver.is_none() => {
-                        self.lost_names.entry(name.to_owned()).or_insert_with(|| {
-                            format!(
-                                "{} writes `{name}` on an instance of no proven class",
-                                site(func, op)
-                            )
+                        self.lost_names.entry(name).or_insert_with(|| {
+                            FieldRefusal::UnattributedNamedWriter {
+                                site: site(func, op),
+                                name: func.names().resolve(name).to_owned(),
+                            }
                         });
                     }
                     None => {}
@@ -187,9 +238,9 @@ impl Joins {
 /// Every field's fact over the closed world: the join of its writers, or the
 /// first writer or entry that lost it.
 pub(in crate::tir) struct FieldFacts {
-    closed: HashMap<ClassId, Result<(), &'static str>>,
+    closed: HashMap<ClassId, Result<(), FieldRefusal>>,
     joins: Joins,
-    names: HashMap<Field, String>,
+    names: HashMap<Field, TirNameId>,
 }
 
 impl FieldFacts {
@@ -218,7 +269,7 @@ impl FieldFacts {
         // A class whose methods publish no exact `__init__` entry still names
         // its initializer at every inline construction (the allocation's
         // callee); the sites must agree.
-        let mut constructed: HashMap<ClassId, Result<FunctionId, &'static str>> =
+        let mut constructed: HashMap<ClassId, Result<FunctionId, FieldRefusal>> =
             HashMap::default();
         for op in module
             .functions
@@ -236,38 +287,36 @@ impl FieldFacts {
             };
             let site = op
                 .callee
-                .ok_or("a construction of the class names no initializer");
+                .ok_or(FieldRefusal::ConstructionWithoutInitializer);
             constructed
                 .entry(definition.id())
                 .and_modify(|agreed| {
                     if *agreed != site {
-                        *agreed = Err("the class's constructions name different initializers");
+                        *agreed = Err(FieldRefusal::DifferentInitializers);
                     }
                 })
                 .or_insert(site);
         }
-        let closed = |class: ClassId| -> Result<(), &'static str> {
+        let closed = |class: ClassId| -> Result<(), FieldRefusal> {
             let initializer = match members.initializer(class) {
                 Some(initializer) => initializer,
-                None => constructed.get(&class).copied().unwrap_or(Err(
-                    "no `__init__` an exact instance selects records its entries",
-                ))?,
+                None => constructed
+                    .get(&class)
+                    .cloned()
+                    .unwrap_or(Err(FieldRefusal::MissingInitializer))?,
             };
             let body = body_index
                 .get(initializer.index())
                 .copied()
                 .flatten()
-                .ok_or("the initializer links from another object")?;
+                .ok_or(FieldRefusal::ExternalInitializer)?;
             if module.functions[body].entries_resolved() {
                 Ok(())
             } else {
-                Err(
-                    "a writer or entry the backend cannot see refused the initializer \
-                     (see the constructor diagnostics)",
-                )
+                Err(FieldRefusal::UnresolvedInitializerEntries)
             }
         };
-        let closed: HashMap<ClassId, Result<(), &'static str>> =
+        let closed: HashMap<ClassId, Result<(), FieldRefusal>> =
             slots.keys().map(|&class| (class, closed(class))).collect();
         let mut joins = Joins::default();
         if !slots.is_empty() {
@@ -283,7 +332,7 @@ impl FieldFacts {
             .flat_map(|(&class, fields)| {
                 fields
                     .iter()
-                    .map(move |(name, &offset)| ((class, offset), name.clone()))
+                    .map(move |(&name, &offset)| ((class, offset), name))
             })
             .collect();
         Self {
@@ -295,16 +344,12 @@ impl FieldFacts {
 
     /// The exact type every value stored into `field` has: `Ok(None)` when no
     /// writer stores one, so the field only ever holds the missing word.
-    fn stored_type(&self, field: Field) -> Result<Option<TirType>, String> {
-        let name = self
-            .names
-            .get(&field)
-            .ok_or_else(|| "the class statement records no such field".to_owned())?;
+    fn stored_type(&self, field: Field) -> Result<Option<TirType>, FieldRefusal> {
+        let name = self.names.get(&field).ok_or(FieldRefusal::MissingField)?;
         self.closed
             .get(&field.0)
-            .copied()
-            .unwrap_or(Err("the class statement records no field slots"))
-            .map_err(str::to_owned)?;
+            .cloned()
+            .unwrap_or(Err(FieldRefusal::MissingSlots))?;
         if let Some(reason) = [
             self.joins.lost_names.get(name),
             self.joins.lost_offsets.get(&field.1),
@@ -319,20 +364,17 @@ impl FieldFacts {
         match self.joins.facts.get(&field) {
             None => Ok(None),
             Some(ty) if exact_field_type(ty) => Ok(Some(ty.clone())),
-            Some(_) => Err("a writer stores a value of no exact type".to_owned()),
+            Some(_) => Err(FieldRefusal::InexactStore),
         }
     }
 
-    fn fact(&self, field: Field) -> Result<TirType, String> {
-        self.stored_type(field)?
-            .ok_or_else(|| "no store writes the field".to_owned())
+    fn fact(&self, field: Field) -> Result<TirType, FieldRefusal> {
+        self.stored_type(field)?.ok_or(FieldRefusal::NoWriter)
     }
 
     /// Per class statement, the exact type of each field's stored values
     /// (`None`: never written), or why some field keeps no fact.
-    pub(in crate::tir) fn class_fields(
-        &self,
-    ) -> HashMap<ClassId, Result<Vec<Option<TirType>>, String>> {
+    pub(in crate::tir) fn class_fields(&self) -> ClassFields {
         let mut fields: HashMap<ClassId, Vec<i64>> = HashMap::default();
         for &(class, offset) in self.names.keys() {
             fields.entry(class).or_default().push(offset);
@@ -376,7 +418,7 @@ pub(super) fn type_field_loads(
         return;
     }
     let names = &facts.names;
-    let mut outcomes: HashMap<Field, Result<TirType, String>> = HashMap::default();
+    let mut outcomes: HashMap<Field, Result<TirType, FieldRefusal>> = HashMap::default();
     for (func, &id) in module.functions.iter_mut().zip(&module.ids) {
         if !func.blocks().flat_map(|b| &b.ops).any(reads) {
             continue;
@@ -413,7 +455,9 @@ pub(super) fn type_field_loads(
             let field = format!(
                 "{}.{}",
                 members.definition(class),
-                names.get(&(class, offset)).map_or("?", String::as_str)
+                names
+                    .get(&(class, offset))
+                    .map_or("?", |&name| module.names().resolve(name))
             );
             match outcome {
                 Ok(ty) => format!("[field_facts] {field}: {ty:?}"),

@@ -605,7 +605,8 @@ impl NativeFinalFunctions {
                     .map(|body| molt_ir::tir::serialize::serialize_tir_function(&body.tir, &table))
                     .transpose()
             })
-            .collect::<Result<Vec<_>, _>>()?;
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| format!("TIR function artifact serialization failed: {error}"))?;
         Ok(PreparedJitApplication {
             declarations: self.ir.functions,
             bodies,
