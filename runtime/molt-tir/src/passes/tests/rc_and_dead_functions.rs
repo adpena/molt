@@ -266,6 +266,7 @@ fn eliminate_dead_functions_retains_molt_host_init_and_transitive_refs() {
 #[test]
 fn eliminate_dead_functions_does_not_root_stdlib_from_partition_env() {
     let prior = backend_env::BackendEnvironment::capture()
+        .unwrap()
         .var(BackendEnv::MOLT_STDLIB_MODULES)
         .ok();
     unsafe {

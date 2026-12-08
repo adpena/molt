@@ -120,7 +120,7 @@ mod tests {
                 "output":output.to_string_lossy(), "cache_key":"captured-output", "probe_cache_only":true,
                 "function_digests":""}), "job"
         ).unwrap();
-        let keys = job.take_artifact_cache_keys(&Default::default()).unwrap();
+        let keys = job.take_artifact_cache_keys(&Default::default());
         let key = keys.module.as_ref().unwrap();
         let positive_cache = DaemonCache::new(None);
         let cache = DaemonCache::new(None);

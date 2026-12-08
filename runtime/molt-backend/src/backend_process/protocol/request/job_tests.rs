@@ -15,7 +15,6 @@ fn native_artifact_job_contract_defaults_and_rejects_unknown_kinds() {
     );
     let object_key = job
         .take_artifact_cache_keys(&Default::default())
-        .unwrap()
         .module
         .unwrap();
     value["native_output_kind"] = "archive".into();
@@ -23,7 +22,6 @@ fn native_artifact_job_contract_defaults_and_rejects_unknown_kinds() {
     assert_ne!(
         object_key,
         job.take_artifact_cache_keys(&Default::default())
-            .unwrap()
             .module
             .unwrap()
     );

@@ -2,6 +2,7 @@ use super::*;
 
 fn env(value: serde_json::Value) -> BackendEnvironment {
     BackendEnvironment::capture()
+        .unwrap()
         .from_request(value.as_object().unwrap())
         .expect("valid request environment")
 }
@@ -11,47 +12,35 @@ fn actual_semantics_keep_absent_empty_distinct() {
     let base = BackendEnvironment::default();
     for value in ["", "0", "1"] {
         let changed = env(serde_json::json!({"MOLT_DISABLE_SPLIT_FIELD_DEFOREST":value}));
-        assert_ne!(
-            base.semantic_identity().unwrap(),
-            changed.semantic_identity().unwrap()
-        );
+        assert_ne!(base.semantic_identity(), changed.semantic_identity());
     }
     let entry = env(serde_json::json!({"MOLT_ENTRY_MODULE":"app"}));
-    assert_ne!(
-        base.semantic_identity().unwrap(),
-        entry.semantic_identity().unwrap()
-    );
+    assert_ne!(base.semantic_identity(), entry.semantic_identity());
 }
 
 #[test]
 fn request_reuse_values_and_partition_presence_are_not_output_path_identity() {
-    let base = BackendEnvironment::default().semantic_identity().unwrap();
+    let base = BackendEnvironment::default().semantic_identity();
     let first = env(serde_json::json!({"MOLT_STDLIB_OBJ":"/first/stdlib.a"}));
     let relocated = env(serde_json::json!({"MOLT_STDLIB_OBJ":"/other/stdlib.a"}));
     let empty = env(serde_json::json!({"MOLT_STDLIB_OBJ":""}));
-    assert_ne!(base, first.semantic_identity().unwrap());
-    assert_eq!(
-        first.semantic_identity().unwrap(),
-        relocated.semantic_identity().unwrap()
-    );
-    assert_eq!(
-        first.semantic_identity().unwrap(),
-        empty.semantic_identity().unwrap()
-    );
+    assert_ne!(base, first.semantic_identity());
+    assert_eq!(first.semantic_identity(), relocated.semantic_identity());
+    assert_eq!(first.semantic_identity(), empty.semantic_identity());
     for value in [
         serde_json::json!({"MOLT_STDLIB_CACHE_KEY":"selected"}),
         serde_json::json!({"MOLT_STDLIB_CACHE_MANIFEST":"{}"}),
         serde_json::json!({"MOLT_STDLIB_MODULES":"[]"}),
         serde_json::json!({"MOLT_RUNTIME_CALLABLE_SYMBOLS_SHA256":"selected"}),
     ] {
-        assert_ne!(base, env(value).semantic_identity().unwrap());
+        assert_ne!(base, env(value).semantic_identity());
     }
     let transport = env(serde_json::json!({
         "MOLT_RUNTIME_CALLABLE_SYMBOLS":"/input",
         "MOLT_DEBUG_ARTIFACT_DIR":"/scratch", "MOLT_BACKEND_TIMING":"1",
         "RAYON_NUM_THREADS":"7", "MOLT_BACKEND_MEMORY_AVAILABLE_GB":"16", "MOLT_DUMP_IR":""
     }));
-    assert_eq!(base, transport.semantic_identity().unwrap());
+    assert_eq!(base, transport.semantic_identity());
     assert!(
         transport.compilation_diagnostics_requested(),
         "excluded diagnostic still requires execution"
@@ -60,8 +49,8 @@ fn request_reuse_values_and_partition_presence_are_not_output_path_identity() {
 
 #[test]
 fn codegen_identity_excludes_only_the_reuse_entry() {
-    let codegen = |value| env(value).codegen_identity().unwrap();
-    let base = BackendEnvironment::default().codegen_identity().unwrap();
+    let codegen = |value| env(value).codegen_identity();
+    let base = BackendEnvironment::default().codegen_identity();
     // A refreshed compiler renames the shared stdlib entry, not one body.
     for value in [
         serde_json::json!({"MOLT_STDLIB_CACHE_KEY":"before"}),
@@ -69,8 +58,8 @@ fn codegen_identity_excludes_only_the_reuse_entry() {
     ] {
         assert_eq!(base, codegen(value.clone()));
         assert_ne!(
-            BackendEnvironment::default().semantic_identity().unwrap(),
-            env(value).semantic_identity().unwrap(),
+            BackendEnvironment::default().semantic_identity(),
+            env(value).semantic_identity(),
             "a whole artifact still binds its reuse entry"
         );
     }
@@ -87,10 +76,7 @@ fn codegen_identity_excludes_only_the_reuse_entry() {
         assert_ne!(base, codegen(value));
     }
     // Distinct domains: an empty request never aliases across projections.
-    assert_ne!(
-        base,
-        BackendEnvironment::default().semantic_identity().unwrap()
-    );
+    assert_ne!(base, BackendEnvironment::default().semantic_identity());
 }
 
 #[test]
@@ -98,8 +84,8 @@ fn semantic_identity_is_lazy_cached_and_does_not_change_environment_equality() {
     let admitted = Arc::new(env(serde_json::json!({"MOLT_ENTRY_MODULE":"app"})));
     let same = env(serde_json::json!({"MOLT_ENTRY_MODULE":"app"}));
     assert!(admitted.semantics.get().is_none());
-    let first = admitted.semantic_identity().unwrap();
-    let second = admitted.semantic_identity().unwrap();
+    let first = admitted.semantic_identity();
+    let second = admitted.semantic_identity();
     assert_eq!(first, second);
     assert_eq!(
         admitted
@@ -109,7 +95,7 @@ fn semantic_identity_is_lazy_cached_and_does_not_change_environment_equality() {
         Some(&first)
     );
     assert_eq!(*admitted, same);
-    let thread_identity = std::thread::spawn(move || admitted.semantic_identity().unwrap())
+    let thread_identity = std::thread::spawn(move || admitted.semantic_identity())
         .join()
         .unwrap();
     assert_eq!(first, thread_identity);
@@ -206,7 +192,7 @@ fn semantic_identity_has_independent_domain_and_projection_vectors() {
     for (values, expected) in cases {
         // Independent hashlib vectors pin domain, target, key and value tags.
         assert_eq!(
-            bytes_to_lower_hex(&env(values).semantic_identity().unwrap().0),
+            bytes_to_lower_hex(&env(values).semantic_identity().0),
             expected
         );
     }
@@ -218,17 +204,10 @@ fn semantic_identity_has_independent_domain_and_projection_vectors() {
         r#"{"MOLT_MAX_FUNCTION_OPS":"π","MOLT_ENTRY_MODULE":"app"}"#,
     )
     .unwrap());
-    assert_eq!(
-        first.semantic_identity().unwrap(),
-        reordered.semantic_identity().unwrap()
-    );
+    assert_eq!(first.semantic_identity(), reordered.semantic_identity());
     assert_ne!(
-        env(serde_json::json!({"MOLT_MAX_FUNCTION_OPS":"a\0bc"}))
-            .semantic_identity()
-            .unwrap(),
-        env(serde_json::json!({"MOLT_MAX_FUNCTION_OPS":"ab\0c"}))
-            .semantic_identity()
-            .unwrap(),
+        env(serde_json::json!({"MOLT_MAX_FUNCTION_OPS":"a\0bc"})).semantic_identity(),
+        env(serde_json::json!({"MOLT_MAX_FUNCTION_OPS":"ab\0c"})).semantic_identity(),
     );
     assert_eq!(std::mem::size_of::<SemanticBackendIdentity>(), 32);
 }
@@ -266,7 +245,7 @@ fn semantic_identity_process_probe() {
         );
         return;
     }
-    let process = BackendEnvironment::capture().semantic_identity().unwrap();
+    let process = BackendEnvironment::capture().unwrap().semantic_identity();
     assert_eq!(
         crate::content_digest::bytes_to_lower_hex(&process.0),
         "5e846a7edf5f43542310ee005189c602882785566af35c82f1cbcc96ab6d6c6e"
@@ -274,6 +253,6 @@ fn semantic_identity_process_probe() {
     let request = env(
         serde_json::json!({"MOLT_MAX_FUNCTION_OPS":"π", "MOLT_ENTRY_MODULE":"app", "MOLT_STDLIB_OBJ":""}),
     );
-    assert_eq!(process, request.semantic_identity().unwrap());
+    assert_eq!(process, request.semantic_identity());
     println!("{SUCCESS}");
 }

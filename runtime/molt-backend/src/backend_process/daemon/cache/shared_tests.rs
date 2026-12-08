@@ -18,7 +18,6 @@ fn key_for(
     )
     .expect("job");
     job.take_artifact_cache_keys(environment)
-        .expect("cache identity")
         .module
         .expect("nonempty key")
 }
@@ -219,7 +218,6 @@ fn same_source_different_target_has_independent_flight_state() {
     .expect("changed target");
     let changed = changed
         .take_artifact_cache_keys(&Default::default())
-        .expect("cache identity")
         .module
         .unwrap();
     let Flight::Leader(first_guard) = cache.begin(&first) else {

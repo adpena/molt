@@ -322,13 +322,19 @@ fn parse_invocation(arguments: Vec<OsString>) -> Option<Invocation> {
 
 fn runner_main(invocation: Invocation, large_block_cache_off: bool) -> i32 {
     match invocation {
-        Invocation::Probe => match molt_backend_native::probe_jit_execution() {
-            Ok(()) => {
-                report(format_args!("molt-jit: executable memory probe passed"));
-                0
+        Invocation::Probe => {
+            let environment = match BackendEnvironment::capture() {
+                Ok(environment) => Arc::new(environment),
+                Err(error) => return fail(format_args!("{error}")),
+            };
+            match molt_backend_native::probe_jit_execution(environment) {
+                Ok(()) => {
+                    report(format_args!("molt-jit: executable memory probe passed"));
+                    0
+                }
+                Err(error) => fail(format_args!("executable memory probe failed: {error}")),
             }
-            Err(error) => fail(format_args!("executable memory probe failed: {error}")),
-        },
+        }
         Invocation::Run {
             image,
             start_receipt,
@@ -363,6 +369,7 @@ fn run(
     let image = JitImage::read(image_path)?;
     let request = Arc::new(
         BackendEnvironment::capture()
+            .map_err(|error| error.to_string())?
             .from_request(&image.header.backend_environment)
             .map_err(|error| format!("JIT image backend environment: {error}"))?,
     );

@@ -17,9 +17,8 @@ fn key_take_moves_buffers_and_shares_context_without_opening_ir() {
     let module_buffer = job.cache_key.as_ptr();
     let function_buffer = job.function_cache_key.as_ref().unwrap().as_ptr();
     let namespace_buffer = job.config_namespace.as_ref().unwrap().as_ptr();
-    let DaemonArtifactCacheKeys { module, function } = job
-        .take_artifact_cache_keys(&Default::default())
-        .expect("cache identity");
+    let DaemonArtifactCacheKeys { module, function } =
+        job.take_artifact_cache_keys(&Default::default());
     let module = module.unwrap();
     let function = function.unwrap();
     assert_eq!(module.source.as_ptr(), module_buffer);
@@ -38,8 +37,7 @@ fn key_take_moves_buffers_and_shares_context_without_opening_ir() {
         DaemonIrSource::Lease("absent-input-must-not-be-opened".to_owned())
     );
     assert_eq!(
-        job.take_artifact_cache_keys(&Default::default())
-            .expect("cache identity"),
+        job.take_artifact_cache_keys(&Default::default()),
         DaemonArtifactCacheKeys::default()
     );
 }
@@ -48,22 +46,18 @@ fn key_take_moves_buffers_and_shares_context_without_opening_ir() {
 fn blank_tiers_disable_caching_and_equal_normalized_tiers_share_one_key() {
     for function in [None, Some("\t\u{2003}")] {
         assert_eq!(
-            job(" \u{2003}\n", function)
-                .take_artifact_cache_keys(&Default::default())
-                .expect("cache identity"),
+            job(" \u{2003}\n", function).take_artifact_cache_keys(&Default::default()),
             DaemonArtifactCacheKeys::default()
         );
     }
-    let DaemonArtifactCacheKeys { module, function } = job("\u{2003}same \n", Some(" same\t"))
-        .take_artifact_cache_keys(&Default::default())
-        .expect("cache identity");
+    let DaemonArtifactCacheKeys { module, function } =
+        job("\u{2003}same \n", Some(" same\t")).take_artifact_cache_keys(&Default::default());
     let module = module.unwrap();
     let function = function.unwrap();
     assert_eq!(module.source, "same");
     assert!(Arc::ptr_eq(&module, &function));
-    let DaemonArtifactCacheKeys { module, function } = job("", Some("function"))
-        .take_artifact_cache_keys(&Default::default())
-        .expect("cache identity");
+    let DaemonArtifactCacheKeys { module, function } =
+        job("", Some("function")).take_artifact_cache_keys(&Default::default());
     assert!(module.is_none());
     assert_eq!(function.unwrap().source, "function");
 }
@@ -75,23 +69,15 @@ fn namespace_is_structural_and_transport_fields_do_not_change_identity() {
     let mut second = job("c", None);
     second.config_namespace = Some("a:b".to_owned());
     assert_ne!(
-        first
-            .take_artifact_cache_keys(&Default::default())
-            .expect("cache identity"),
-        second
-            .take_artifact_cache_keys(&Default::default())
-            .expect("cache identity")
+        first.take_artifact_cache_keys(&Default::default()),
+        second.take_artifact_cache_keys(&Default::default())
     );
-    let plain = job("same", None)
-        .take_artifact_cache_keys(&Default::default())
-        .expect("cache identity");
+    let plain = job("same", None).take_artifact_cache_keys(&Default::default());
     let mut empty_namespace = job("same", None);
     empty_namespace.config_namespace = Some(String::new());
     assert_ne!(
         plain,
-        empty_namespace
-            .take_artifact_cache_keys(&Default::default())
-            .expect("cache identity")
+        empty_namespace.take_artifact_cache_keys(&Default::default())
     );
     let mut transport = job("same", None);
     transport.id = "other-id".to_owned();
@@ -101,9 +87,7 @@ fn namespace_is_structural_and_transport_fields_do_not_change_identity() {
     transport.skip_function_output_if_synced = true;
     assert_eq!(
         plain,
-        transport
-            .take_artifact_cache_keys(&Default::default())
-            .expect("cache identity")
+        transport.take_artifact_cache_keys(&Default::default())
     );
 }
 
@@ -113,8 +97,7 @@ fn native_target_and_output_kind_both_scope_identity() {
     let base = serde_json::json!({"id":"job", "output":"unused", "cache_key":"same", "probe_cache_only":true, "function_digests": ""});
     let expected = DaemonJobRequest::from_json_value(&base, "job")
         .unwrap()
-        .take_artifact_cache_keys(&Default::default())
-        .expect("cache identity");
+        .take_artifact_cache_keys(&Default::default());
     for (field, value) in [
         ("target_triple", "aarch64-unknown-linux-gnu"),
         ("native_output_kind", "archive"),
@@ -125,8 +108,7 @@ fn native_target_and_output_kind_both_scope_identity() {
             expected,
             DaemonJobRequest::from_json_value(&changed, "job")
                 .unwrap()
-                .take_artifact_cache_keys(&Default::default())
-                .expect("cache identity"),
+                .take_artifact_cache_keys(&Default::default()),
             "{field}"
         );
     }
@@ -151,27 +133,17 @@ fn cache_context_binds_the_active_environment_not_the_asserted_namespace() {
         let environment = Arc::clone(&one);
         let mut job = job("same", None);
         job.config_namespace = Some("asserted-unchanged".to_owned());
-        job.take_artifact_cache_keys(&environment)
-            .unwrap()
-            .module
-            .unwrap()
+        job.take_artifact_cache_keys(&environment).module.unwrap()
     };
     let second = {
         let environment = request("1");
         let mut job = job("same", None);
         job.config_namespace = Some("asserted-unchanged".to_owned());
-        job.take_artifact_cache_keys(&environment)
-            .unwrap()
-            .module
-            .unwrap()
+        job.take_artifact_cache_keys(&environment).module.unwrap()
     };
     assert_ne!(first, second);
     let environment = one;
     let mut job = job("another", None);
-    let third = job
-        .take_artifact_cache_keys(&environment)
-        .unwrap()
-        .module
-        .unwrap();
+    let third = job.take_artifact_cache_keys(&environment).module.unwrap();
     assert_eq!(first.context.environment, third.context.environment);
 }

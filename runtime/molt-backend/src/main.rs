@@ -20,7 +20,10 @@ fn main() -> io::Result<()> {
     // TIR optimization is mandatory. Invalid roundtrips are fatal compiler
     // bugs and must be debugged through dumps/verifier evidence, not by
     // bypassing typed IR.
-    let environment = std::sync::Arc::new(BackendEnvironment::capture());
+    let environment = std::sync::Arc::new(
+        BackendEnvironment::capture()
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?,
+    );
     install_process_memory_guard(&environment);
 
     let args: Vec<String> = env::args().collect();

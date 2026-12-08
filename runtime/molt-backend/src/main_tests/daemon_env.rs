@@ -63,7 +63,7 @@ fn daemon_request_with_env_preserves_user_entry_archive() {
     });
 
     let request = DaemonRequest::from_json_bytes(
-        &backend_env::BackendEnvironment::capture(),
+        &backend_env::BackendEnvironment::capture().unwrap(),
         serde_json::to_string(&request_json)
             .expect("serialize request")
             .as_bytes(),
@@ -233,7 +233,7 @@ fn daemon_request_with_env_preserves_user_entry_archive() {
     request_json["jobs"][0]["output"] = warm_output.to_string_lossy().as_ref().into();
     let run_request = |value: &serde_json::Value, cache: &DaemonCache| {
         let parsed = DaemonRequest::from_json_bytes(
-            &backend_env::BackendEnvironment::capture(),
+            &backend_env::BackendEnvironment::capture().unwrap(),
             &serde_json::to_vec(value).unwrap(),
         )
         .expect("parse repeated daemon request");
@@ -279,7 +279,7 @@ fn daemon_request_with_env_preserves_user_entry_archive() {
 /// Parses `request` the way the daemon does.
 fn parse_request(request: serde_json::Value) -> Result<DaemonRequest, String> {
     DaemonRequest::from_json_bytes(
-        &backend_env::BackendEnvironment::capture(),
+        &backend_env::BackendEnvironment::capture().unwrap(),
         &serde_json::to_vec(&request).expect("serialize request"),
     )
 }
@@ -482,7 +482,7 @@ fn concurrent_builds_of_one_shared_stdlib_entry_compile_it_once() {
     let builds: Vec<_> = (0..BUILDS)
         .map(|index| {
             let parsed = DaemonRequest::from_json_bytes(
-                &backend_env::BackendEnvironment::capture(),
+                &backend_env::BackendEnvironment::capture().unwrap(),
                 &serde_json::to_vec(&request(index)).expect("serialize request"),
             )
             .expect("parse request");

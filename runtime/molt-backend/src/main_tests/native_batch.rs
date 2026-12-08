@@ -138,7 +138,7 @@ fn native_batch_failure_artifact_retains_closed_context_for_replay() {
     let debug_dir = root.join("debug");
     std::fs::create_dir_all(&source_dir).expect("create source batch dir");
     unsafe { std::env::set_var("MOLT_DEBUG_ARTIFACT_DIR", &debug_dir) };
-    let environment = molt_ir::backend_environment::BackendEnvironment::capture();
+    let environment = molt_ir::backend_environment::BackendEnvironment::capture().unwrap();
 
     let job = NativeBatchObjectJob {
         code_slots: None,

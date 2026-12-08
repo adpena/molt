@@ -364,13 +364,10 @@ impl MoltOptLevel {
     pub(crate) fn from_request(environment: &BackendEnvironment) -> Self {
         use molt_ir::backend_environment::BackendEnv;
         use serde::Deserialize;
-        let Some(value) = environment
-            .try_var(BackendEnv::MOLT_LLVM_OPT_LEVEL)
-            .expect("read LLVM optimization level")
-        else {
+        let Some(value) = environment.get(BackendEnv::MOLT_LLVM_OPT_LEVEL) else {
             return Self::default();
         };
-        Self::deserialize(serde::de::value::StrDeserializer::<serde::de::value::Error>::new(&value))
+        Self::deserialize(serde::de::value::StrDeserializer::<serde::de::value::Error>::new(value))
             .unwrap_or_else(|error| panic!("invalid MOLT_LLVM_OPT_LEVEL={value:?}: {error}"))
     }
 

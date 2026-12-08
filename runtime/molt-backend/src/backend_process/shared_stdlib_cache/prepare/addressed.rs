@@ -465,7 +465,7 @@ pub(crate) fn prepare_addressed_native_application<'a>(
     );
     authority.field(
         b"codegen",
-        request.environment.codegen_identity()?.as_bytes(),
+        request.environment.codegen_identity().as_bytes(),
     );
     authority.field(
         b"split-limit",

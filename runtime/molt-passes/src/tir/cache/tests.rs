@@ -198,7 +198,7 @@ fn explicit_memory_cache_env_overrides_adaptive_default() {
         ("MOLT_MEMORY_RESERVE_GB", "1"),
     ]);
     let limit = default_memory_cache_limit_bytes(
-        &molt_ir::backend_environment::BackendEnvironment::capture(),
+        &molt_ir::backend_environment::BackendEnvironment::capture().unwrap(),
     );
     assert_eq!(limit, 3 * 1024 * 1024);
 }
@@ -211,7 +211,7 @@ fn memory_cache_default_uses_available_memory_after_reserve() {
         ("MOLT_MEMORY_RESERVE_GB", "2"),
     ]);
     let limit = default_memory_cache_limit_bytes(
-        &molt_ir::backend_environment::BackendEnvironment::capture(),
+        &molt_ir::backend_environment::BackendEnvironment::capture().unwrap(),
     );
     assert_eq!(
         limit,
@@ -230,7 +230,7 @@ fn memory_cache_intersects_raw_allowance_with_the_admitted_process_cap() {
     ]);
     assert_eq!(
         default_memory_cache_limit_bytes(
-            &molt_ir::backend_environment::BackendEnvironment::capture()
+            &molt_ir::backend_environment::BackendEnvironment::capture().unwrap()
         ),
         16 * 1024 * 1024
     );
@@ -245,7 +245,7 @@ fn memory_cache_keeps_reserve_out_of_the_already_admitted_cap() {
     ]);
     assert_eq!(
         default_memory_cache_limit_bytes(
-            &molt_ir::backend_environment::BackendEnvironment::capture()
+            &molt_ir::backend_environment::BackendEnvironment::capture().unwrap()
         ),
         16 * 1024 * 1024
     );
@@ -256,7 +256,7 @@ fn backend_cache_dir_uses_env_root_and_version_namespace() {
     let _guard = env_lock().lock().expect("env lock");
     let root = tmp_cache_dir();
     unsafe { std::env::set_var("MOLT_CACHE", &root) };
-    let dir = backend_cache_dir(&BackendEnvironment::capture(), &Default::default())
+    let dir = backend_cache_dir(&BackendEnvironment::capture().unwrap(), &Default::default())
         .expect("MOLT_CACHE names a root");
     unsafe { std::env::remove_var("MOLT_CACHE") };
     assert!(
@@ -276,19 +276,19 @@ fn without_molt_cache_the_backend_keeps_no_persistent_cache() {
     let _guard = env_lock().lock().expect("env lock");
     let _env = EnvRestore::apply(&[]);
     assert_eq!(
-        backend_cache_dir(&BackendEnvironment::capture(), &Default::default()),
+        backend_cache_dir(&BackendEnvironment::capture().unwrap(), &Default::default()),
         None
     );
     assert!(
         CompilationCache::open_backend_namespace(
-            &BackendEnvironment::capture(),
+            &BackendEnvironment::capture().unwrap(),
             &Default::default()
         )
         .is_none()
     );
     let _env = EnvRestore::apply(&[("MOLT_CACHE", "")]);
     assert_eq!(
-        backend_cache_dir(&BackendEnvironment::capture(), &Default::default()),
+        backend_cache_dir(&BackendEnvironment::capture().unwrap(), &Default::default()),
         None
     );
 }
@@ -300,7 +300,7 @@ fn the_first_write_tags_the_cache_directory_never_the_root() {
     // https://bford.info/cachedir/: the signature line starts the file.
     let root = tmp_cache_dir();
     let mut cache = CompilationCache::open_backend_namespace_under(
-        &molt_ir::backend_environment::BackendEnvironment::capture(),
+        &molt_ir::backend_environment::BackendEnvironment::capture().unwrap(),
         &Default::default(),
         root.clone(),
     );
@@ -338,7 +338,7 @@ fn the_first_write_tags_the_cache_directory_never_the_root() {
     let custom = b"Signature: 8a477f597d28d172789f06886806bc55\n# kept\n";
     std::fs::write(&tag, custom).expect("custom tag");
     let mut again = CompilationCache::open_backend_namespace_under(
-        &molt_ir::backend_environment::BackendEnvironment::capture(),
+        &molt_ir::backend_environment::BackendEnvironment::capture().unwrap(),
         &Default::default(),
         root.clone(),
     );
@@ -1187,7 +1187,7 @@ fn capacity_trim_preserves_foreign_bytes_at_an_artifact_name() {
 fn backend_startup_never_sweeps_cache_namespaces() {
     let root = tmp_cache_dir();
     let mut managed = CompilationCache::open_backend_namespace_under(
-        &molt_ir::backend_environment::BackendEnvironment::capture(),
+        &molt_ir::backend_environment::BackendEnvironment::capture().unwrap(),
         &Default::default(),
         root.clone(),
     );
@@ -1231,7 +1231,7 @@ fn backend_startup_never_sweeps_cache_namespaces() {
 fn managed_writes_never_adopt_an_existing_untagged_namespace() {
     let root = tmp_cache_dir();
     let mut cache = CompilationCache::open_backend_namespace_under(
-        &molt_ir::backend_environment::BackendEnvironment::capture(),
+        &molt_ir::backend_environment::BackendEnvironment::capture().unwrap(),
         &Default::default(),
         root.clone(),
     );
@@ -1260,7 +1260,7 @@ fn simultaneous_first_writers_share_one_complete_namespace() {
             let start = &start;
             scope.spawn(move || {
                 let mut writer = CompilationCache::open_backend_namespace_under(
-                    &molt_ir::backend_environment::BackendEnvironment::capture(),
+                    &molt_ir::backend_environment::BackendEnvironment::capture().unwrap(),
                     &Default::default(),
                     root.clone(),
                 );
@@ -1271,7 +1271,7 @@ fn simultaneous_first_writers_share_one_complete_namespace() {
         }
     });
     let mut reader = CompilationCache::open_backend_namespace_under(
-        &molt_ir::backend_environment::BackendEnvironment::capture(),
+        &molt_ir::backend_environment::BackendEnvironment::capture().unwrap(),
         &Default::default(),
         root.clone(),
     );
@@ -1294,7 +1294,7 @@ fn simultaneous_first_writers_share_one_complete_namespace() {
 fn staged_namespace_cannot_replace_an_empty_foreign_directory() {
     let root = tmp_cache_dir();
     let cache = CompilationCache::open_backend_namespace_under(
-        &molt_ir::backend_environment::BackendEnvironment::capture(),
+        &molt_ir::backend_environment::BackendEnvironment::capture().unwrap(),
         &Default::default(),
         root.clone(),
     );
@@ -1313,7 +1313,7 @@ fn staged_namespace_cannot_replace_an_empty_foreign_directory() {
 fn managed_activation_does_not_recreate_or_follow_replaced_lock() {
     let root = tmp_cache_dir();
     let mut cache = CompilationCache::open_backend_namespace_under(
-        &molt_ir::backend_environment::BackendEnvironment::capture(),
+        &molt_ir::backend_environment::BackendEnvironment::capture().unwrap(),
         &Default::default(),
         root.clone(),
     );
@@ -1322,7 +1322,7 @@ fn managed_activation_does_not_recreate_or_follow_replaced_lock() {
     drop(cache);
     std::fs::remove_file(&lock).unwrap();
     let mut peer = CompilationCache::open_backend_namespace_under(
-        &molt_ir::backend_environment::BackendEnvironment::capture(),
+        &molt_ir::backend_environment::BackendEnvironment::capture().unwrap(),
         &Default::default(),
         root.clone(),
     );
@@ -1343,7 +1343,7 @@ fn idle_namespace_reactivation_obeys_the_collector_lock() {
     let root = tmp_cache_dir();
     let key = fixture_hash("key", b"body");
     let mut writer = CompilationCache::open_backend_namespace_under(
-        &molt_ir::backend_environment::BackendEnvironment::capture(),
+        &molt_ir::backend_environment::BackendEnvironment::capture().unwrap(),
         &Default::default(),
         root.clone(),
     );
@@ -1363,7 +1363,7 @@ fn idle_namespace_reactivation_obeys_the_collector_lock() {
     drop(writer);
     lock.try_lock().unwrap();
     let mut reader = CompilationCache::open_backend_namespace_under(
-        &molt_ir::backend_environment::BackendEnvironment::capture(),
+        &molt_ir::backend_environment::BackendEnvironment::capture().unwrap(),
         &Default::default(),
         root.clone(),
     );

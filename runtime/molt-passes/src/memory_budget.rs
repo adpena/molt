@@ -116,6 +116,7 @@ mod tests {
             "MOLT_BACKEND_TREE_SLICE_BYTES": "1",
         });
         let environment = BackendEnvironment::capture()
+            .unwrap()
             .from_request(vars.as_object().unwrap())
             .expect("valid worker resource request");
         assert_eq!(worker_tree_budget_bytes(&environment), Some(0));

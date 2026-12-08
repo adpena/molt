@@ -134,6 +134,7 @@ impl AdmittedFile {
         });
         Arc::new(
             backend_env::BackendEnvironment::capture()
+                .unwrap()
                 .from_request(payload.as_object().unwrap())
                 .unwrap(),
         )

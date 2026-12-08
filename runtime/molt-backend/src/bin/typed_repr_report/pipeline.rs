@@ -13,6 +13,7 @@ pub(crate) fn run() -> Result<(Value, bool), String> {
         serde_json::from_str(&input).map_err(|err| format!("invalid SimpleIR JSON: {err}"))?;
     let mut function_reports = Vec::with_capacity(ir.functions.len());
     let mut verified = true;
+    let environment = BackendEnvironment::capture().map_err(|error| error.to_string())?;
     for func in &mut ir.functions {
         if func.ops.iter().any(|op| op.kind == molt_ir::OpKind::Phi) {
             rewrite_phi(func);
@@ -20,7 +21,6 @@ pub(crate) fn run() -> Result<(Value, bool), String> {
 
         // The production sequence (pipeline_cache::optimize_tir_input), so the
         // counts are the carriers a native build's backend receives.
-        let environment = BackendEnvironment::capture();
         let target = molt_backend::tir::target_info::TargetInfo::native_release_fast();
         let mut tir_func = molt_backend::tir::lower_from_simple::lower_to_tir_for_target(
             &environment,

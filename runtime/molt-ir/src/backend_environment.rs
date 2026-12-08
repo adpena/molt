@@ -48,11 +48,10 @@ impl SemanticBackendIdentity {
         &self.0
     }
 
-    fn from_lookup<S: AsRef<str>, E>(
+    fn from_request_settings(
         projection: SemanticProjection,
-        keys: impl IntoIterator<Item = BackendEnv>,
-        mut lookup: impl FnMut(BackendEnv) -> Result<Option<S>, E>,
-    ) -> Result<Self, E> {
+        environment: &BackendEnvironment,
+    ) -> Self {
         let mut digest = CompilationCacheKey::new(match projection {
             SemanticProjection::Request => b"molt-backend-semantic-environment-v1".as_slice(),
             SemanticProjection::Codegen => b"molt-backend-codegen-environment-v1".as_slice(),
@@ -60,23 +59,20 @@ impl SemanticBackendIdentity {
         // The one code generator target; kept in the digest so native cache
         // identities stay stable.
         digest.field(b"target", b"native");
-        for key in keys.into_iter().filter(|key| {
+        for key in daemon_request_env_keys().filter(|key| {
             let group = key.group();
-            group.request_scoped()
-                && group.semantic_target().is_semantic()
+            group.semantic_target().is_semantic()
                 && (projection == SemanticProjection::Request || !group.request_reuse_only())
         }) {
-            if let Some(value) = lookup(key)? {
+            if let Some(value) = environment.get(key) {
                 digest.field(b"name", key.name().as_bytes());
                 match key.group().projection() {
-                    BackendIdentityProjection::Raw => {
-                        digest.field(b"raw", value.as_ref().as_bytes())
-                    }
+                    BackendIdentityProjection::Raw => digest.field(b"raw", value.as_bytes()),
                     BackendIdentityProjection::Presence => digest.field(b"present", b""),
                 }
             }
         }
-        Ok(Self(digest.finish_bytes()))
+        Self(digest.finish_bytes())
     }
 }
 
@@ -92,10 +88,10 @@ pub fn daemon_request_env_keys() -> impl Iterator<Item = BackendEnv> {
 /// are distinct. Read-only facts are shared by all of the request's workers.
 #[derive(Default)]
 pub struct BackendEnvironment {
-    values: BTreeMap<BackendEnv, OsString>,
+    values: BTreeMap<BackendEnv, String>,
     transport: EnvironmentTransport,
-    semantics: OnceLock<Result<SemanticBackendIdentity, NonUnicodeSetting>>,
-    codegen: OnceLock<Result<SemanticBackendIdentity, NonUnicodeSetting>>,
+    semantics: OnceLock<SemanticBackendIdentity>,
+    codegen: OnceLock<SemanticBackendIdentity>,
     runtime_callable_symbols:
         OnceLock<Arc<crate::runtime_callable_symbols::RuntimeCallableSymbols>>,
     debug_artifacts: OnceLock<DebugArtifacts>,
@@ -109,23 +105,12 @@ enum EnvironmentTransport {
     Request,
 }
 
-#[derive(Clone, Copy)]
-struct NonUnicodeSetting(BackendEnv);
-
-impl From<NonUnicodeSetting> for io::Error {
-    fn from(error: NonUnicodeSetting) -> Self {
-        Self::new(
-            io::ErrorKind::InvalidInput,
-            format!("non-Unicode backend setting {}", error.0.name()),
-        )
-    }
-}
-
 #[derive(Debug)]
 pub enum BackendEnvironmentRefusal {
     UnknownKey(String),
     FixedForService(BackendEnv),
     ExpectedString(BackendEnv),
+    NonUnicode(BackendEnv),
 }
 
 impl std::fmt::Display for BackendEnvironmentRefusal {
@@ -142,6 +127,13 @@ impl std::fmt::Display for BackendEnvironmentRefusal {
                 "backend environment variable {} must be a string",
                 key.name()
             ),
+            Self::NonUnicode(key) => {
+                write!(
+                    f,
+                    "backend environment variable {} must be UTF-8",
+                    key.name()
+                )
+            }
         }
     }
 }
@@ -166,13 +158,26 @@ impl Eq for BackendEnvironment {}
 
 impl BackendEnvironment {
     /// Capture a standalone command's settings and paths before compilation.
-    pub fn capture() -> Self {
-        Self {
-            values: std::env::vars_os()
+    pub fn capture() -> Result<Self, BackendEnvironmentRefusal> {
+        Self::from_process_settings(std::env::vars_os())
+    }
+
+    fn from_process_settings(
+        settings: impl IntoIterator<Item = (OsString, OsString)>,
+    ) -> Result<Self, BackendEnvironmentRefusal> {
+        Ok(Self {
+            values: settings
+                .into_iter()
                 .filter_map(|(name, value)| Some((BackendEnv::from_name(name.to_str()?)?, value)))
-                .collect(),
+                .map(|(key, value)| {
+                    value
+                        .into_string()
+                        .map(|value| (key, value))
+                        .map_err(|_| BackendEnvironmentRefusal::NonUnicode(key))
+                })
+                .collect::<Result<_, _>>()?,
             ..Self::default()
-        }
+        })
     }
 
     /// Only service-owned settings are inherited on a request carrier.
@@ -223,7 +228,7 @@ impl BackendEnvironment {
     }
 
     pub fn get(&self, key: BackendEnv) -> Option<&str> {
-        self.values.get(&key).and_then(|value| value.to_str())
+        self.values.get(&key).map(String::as_str)
     }
 
     pub fn enabled(&self, key: BackendEnv) -> bool {
@@ -231,53 +236,28 @@ impl BackendEnvironment {
     }
 
     pub fn var(&self, key: BackendEnv) -> Result<String, std::env::VarError> {
-        self.var_os(key)
-            .ok_or(std::env::VarError::NotPresent)?
-            .into_string()
-            .map_err(std::env::VarError::NotUnicode)
+        self.get(key)
+            .map(str::to_owned)
+            .ok_or(std::env::VarError::NotPresent)
     }
 
     pub fn var_os(&self, key: BackendEnv) -> Option<OsString> {
-        self.values.get(&key).cloned()
+        self.get(key).map(OsString::from)
     }
 
     pub fn is_set(&self, key: BackendEnv) -> bool {
         self.values.contains_key(&key)
     }
 
-    fn unicode_value(&self, key: BackendEnv) -> Result<Option<&str>, NonUnicodeSetting> {
-        self.values
-            .get(&key)
-            .map(|value| value.to_str().ok_or(NonUnicodeSetting(key)))
-            .transpose()
+    pub fn semantic_identity(&self) -> SemanticBackendIdentity {
+        *self.semantics.get_or_init(|| {
+            SemanticBackendIdentity::from_request_settings(SemanticProjection::Request, self)
+        })
     }
 
-    pub fn try_var(&self, key: BackendEnv) -> io::Result<Option<String>> {
-        Ok(self.unicode_value(key)?.map(str::to_owned))
-    }
-
-    pub fn semantic_identity(&self) -> io::Result<SemanticBackendIdentity> {
-        self.semantics
-            .get_or_init(|| self.identity(SemanticProjection::Request))
-            .as_ref()
-            .copied()
-            .map_err(|&error| error.into())
-    }
-
-    pub fn codegen_identity(&self) -> io::Result<SemanticBackendIdentity> {
-        self.codegen
-            .get_or_init(|| self.identity(SemanticProjection::Codegen))
-            .as_ref()
-            .copied()
-            .map_err(|&error| error.into())
-    }
-
-    fn identity(
-        &self,
-        projection: SemanticProjection,
-    ) -> Result<SemanticBackendIdentity, NonUnicodeSetting> {
-        SemanticBackendIdentity::from_lookup(projection, daemon_request_env_keys(), |key| {
-            self.unicode_value(key)
+    pub fn codegen_identity(&self) -> SemanticBackendIdentity {
+        *self.codegen.get_or_init(|| {
+            SemanticBackendIdentity::from_request_settings(SemanticProjection::Codegen, self)
         })
     }
 
@@ -338,7 +318,7 @@ const NATIVE_CODEGEN_ENVIRONMENT_SCHEMA: u32 = 2;
 
 impl NativeCodegenEnvironment {
     pub fn capture(environment: &BackendEnvironment) -> io::Result<Self> {
-        Self::from_lookup(|key| environment.try_var(key))
+        Self::from_lookup(|key| Ok(environment.get(key).map(str::to_owned)))
     }
 
     pub fn from_lookup(
@@ -412,7 +392,9 @@ mod tests {
     #[test]
     fn requests_admit_only_request_scoped_catalog_strings() {
         let parse = |value: serde_json::Value| {
-            BackendEnvironment::capture().from_request(value.as_object().expect("object"))
+            BackendEnvironment::capture()
+                .unwrap()
+                .from_request(value.as_object().expect("object"))
         };
         let env =
             parse(serde_json::json!({"MOLT_ENTRY_MODULE": "app", "MOLT_DISABLE_SPLIT_FIELD_DEFOREST": ""}))
@@ -426,6 +408,21 @@ mod tests {
         assert!(parse(serde_json::json!({"MOLT_NOT_A_SETTING": "1"})).is_err());
         assert!(parse(serde_json::json!({"MOLT_ENTRY_MODULE": 1})).is_err());
         assert!(parse(serde_json::json!({"MOLT_BACKEND_COMPILER_FINGERPRINT": "x"})).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn process_capture_refuses_non_utf8_for_presence_only_settings() {
+        use std::os::unix::ffi::OsStringExt;
+
+        let key = BackendEnv::MOLT_DEBUG_LOWER_FUNC;
+        let error = BackendEnvironment::from_process_settings([(
+            key.name().into(),
+            OsString::from_vec(vec![0xff]),
+        )])
+        .unwrap_err();
+        assert!(matches!(&error, BackendEnvironmentRefusal::NonUnicode(actual) if *actual == key));
+        assert!(error.to_string().contains(key.name()));
     }
 
     #[test]
@@ -468,7 +465,9 @@ mod tests {
         };
         // Outside a request the child inherits this process's settings.
         let mut command = Command::new("molt-backend");
-        BackendEnvironment::capture().configure_child(&mut command);
+        BackendEnvironment::capture()
+            .unwrap()
+            .configure_child(&mut command);
         assert!(envs(&command).is_empty());
 
         let environment = BackendEnvironment::from_values([(BackendEnv::MOLT_ENTRY_MODULE, "app")]);
@@ -493,7 +492,7 @@ mod tests {
 
     #[test]
     fn process_snapshot_does_not_inherit_another_request() {
-        let process = BackendEnvironment::capture();
+        let process = BackendEnvironment::capture().unwrap();
         let original = process.var(BackendEnv::MOLT_ENTRY_MODULE);
         let other = BackendEnvironment::from_values([(BackendEnv::MOLT_ENTRY_MODULE, "other")]);
         assert_eq!(
@@ -505,7 +504,7 @@ mod tests {
 
     #[test]
     fn an_absent_request_key_stays_absent() {
-        let request = BackendEnvironment::capture().empty_request();
+        let request = BackendEnvironment::capture().unwrap().empty_request();
         assert!(!request.is_set(BackendEnv::MOLT_ENTRY_MODULE));
         assert!(request.var(BackendEnv::MOLT_ENTRY_MODULE).is_err());
     }

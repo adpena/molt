@@ -61,9 +61,8 @@ mod tests {
             "job",
         )
         .unwrap();
-        let DaemonArtifactCacheKeys { module, .. } = request
-            .take_artifact_cache_keys(&Default::default())
-            .unwrap();
+        let DaemonArtifactCacheKeys { module, .. } =
+            request.take_artifact_cache_keys(&Default::default());
         module.unwrap()
     }
 

@@ -475,14 +475,10 @@ fn validate_imports(
 /// Apple Silicon, icache coherence everywhere) with the ISA and memory owner a
 /// program uses. The runner's build admission runs it once per binary.
 #[cfg(feature = "native-backend")]
-pub fn probe_jit_execution() -> Result<(), JitCompileError> {
+pub fn probe_jit_execution(environment: Arc<BackendEnvironment>) -> Result<(), JitCompileError> {
     const PROBE_SYMBOL: &str = "molt_jit_probe";
     const PROBE_VALUE: i64 = i64::from_be_bytes(*b"MoltJIT!");
-    let backend = SimpleBackend::new_jit(
-        Arc::new(BackendEnvironment::capture()),
-        Default::default(),
-        Arc::new(|_| None),
-    );
+    let backend = SimpleBackend::new_jit(environment, Default::default(), Arc::new(|_| None));
     let CodeOwner::ProcessMemory(owner) = backend.module else {
         panic!("the JIT probe requires a process-memory code owner");
     };

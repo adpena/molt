@@ -341,16 +341,25 @@ mod tests {
             .join("aa".repeat(32))
             .join("stdlib.a");
         // A canonical store entry is linked in place; it is never its own source.
-        validate_required_stdlib_output(&BackendEnvironment::capture(), &source, None).unwrap();
+        validate_required_stdlib_output(&BackendEnvironment::capture().unwrap(), &source, None)
+            .unwrap();
         let other = PathBuf::from("cache/shared-stdlib")
             .join("bb".repeat(32))
             .join("stdlib.a");
-        validate_required_stdlib_output(&BackendEnvironment::capture(), &other, Some(&source))
-            .unwrap();
+        validate_required_stdlib_output(
+            &BackendEnvironment::capture().unwrap(),
+            &other,
+            Some(&source),
+        )
+        .unwrap();
         assert_eq!(
-            validate_required_stdlib_output(&BackendEnvironment::capture(), &source, Some(&source))
-                .unwrap_err()
-                .kind(),
+            validate_required_stdlib_output(
+                &BackendEnvironment::capture().unwrap(),
+                &source,
+                Some(&source)
+            )
+            .unwrap_err()
+            .kind(),
             io::ErrorKind::InvalidInput
         );
         for prefix in ["aa", "bb"] {
@@ -360,7 +369,7 @@ mod tests {
                     .join(leaf);
                 assert_eq!(
                     validate_required_stdlib_output(
-                        &BackendEnvironment::capture(),
+                        &BackendEnvironment::capture().unwrap(),
                         &output,
                         Some(&source)
                     )
@@ -371,14 +380,14 @@ mod tests {
             }
         }
         validate_required_stdlib_output(
-            &BackendEnvironment::capture(),
+            &BackendEnvironment::capture().unwrap(),
             Path::new("build/owned.a"),
             Some(&source),
         )
         .unwrap();
         let root = Path::new("cache");
         validate_required_stdlib_output(
-            &BackendEnvironment::capture(),
+            &BackendEnvironment::capture().unwrap(),
             &root.join("home/build/app/stdlib.a"),
             Some(&source),
         )
@@ -386,7 +395,7 @@ mod tests {
         // HF-970: a --no-cache build keeps its archive in its own claimed
         // build-artifacts root (<root>/build/<entry>-<identity>, HF-923).
         validate_required_stdlib_output(
-            &BackendEnvironment::capture(),
+            &BackendEnvironment::capture().unwrap(),
             &root.join(format!(
                 "build/app-{}/shared-stdlib-link/{}/stdlib.a",
                 "0123456789abcdef",
@@ -409,7 +418,7 @@ mod tests {
         ] {
             assert_eq!(
                 validate_required_stdlib_output(
-                    &BackendEnvironment::capture(),
+                    &BackendEnvironment::capture().unwrap(),
                     &root.join(relative),
                     Some(&source)
                 )
@@ -441,14 +450,14 @@ mod tests {
             .join("a".repeat(64))
             .join("stdlib.a");
         validate_required_stdlib_output(
-            &BackendEnvironment::capture(),
+            &BackendEnvironment::capture().unwrap(),
             &target.join("required.a"),
             Some(&source),
         )
         .unwrap();
         assert_eq!(
             validate_required_stdlib_output(
-                &BackendEnvironment::capture(),
+                &BackendEnvironment::capture().unwrap(),
                 &root.join("other/required.a"),
                 Some(&source)
             )

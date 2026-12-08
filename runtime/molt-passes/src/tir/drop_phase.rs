@@ -411,9 +411,7 @@ impl<'a> FinalizationCache<'a> {
         key_prefix.field(b"target-contract", target_contract.as_bytes());
         // One body's finalization reads codegen settings, never the reuse entry
         // a whole artifact embeds; a compiler refresh renames that entry.
-        let codegen_environment = environment
-            .codegen_identity()
-            .expect("terminal TIR cache requires valid backend settings");
+        let codegen_environment = environment.codegen_identity();
         key_prefix.field(b"codegen-environment", codegen_environment.as_bytes());
         let archive_wire_budget = if archive_inputs.is_some() {
             store.stats().max_resident_bytes

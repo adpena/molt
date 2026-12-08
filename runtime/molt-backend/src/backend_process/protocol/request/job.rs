@@ -15,13 +15,13 @@ impl DaemonJobRequest {
     pub(crate) fn take_artifact_cache_keys(
         &mut self,
         environment: &BackendEnvironment,
-    ) -> std::io::Result<DaemonArtifactCacheKeys> {
+    ) -> DaemonArtifactCacheKeys {
         let module = nonempty_key(std::mem::take(&mut self.cache_key));
         let function = self.function_cache_key.take().and_then(nonempty_key);
         if module.is_none() && function.is_none() {
-            return Ok(DaemonArtifactCacheKeys::default());
+            return DaemonArtifactCacheKeys::default();
         }
-        let environment = environment.semantic_identity()?;
+        let environment = environment.semantic_identity();
         let context = Arc::new(DaemonCacheContext {
             config_namespace: self.config_namespace.take(),
             target: self.target.clone(),
@@ -39,7 +39,7 @@ impl DaemonJobRequest {
         } else {
             function.map(|source| Arc::new(DaemonCacheKey { context, source }))
         };
-        Ok(DaemonArtifactCacheKeys { module, function })
+        DaemonArtifactCacheKeys { module, function }
     }
 
     pub(crate) fn from_json_value(value: &JsonValue, ctx: &str) -> Result<Self, String> {

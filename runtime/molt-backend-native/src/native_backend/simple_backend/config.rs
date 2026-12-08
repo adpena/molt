@@ -487,7 +487,7 @@ mod host_target_identity_tests {
                 assert_eq!(shared_flags(rebuilt.as_ref()), expected, "{target}");
             }
             let identity = SimpleBackend::object_codegen_identity(
-                std::sync::Arc::new(BackendEnvironment::capture()),
+                std::sync::Arc::new(BackendEnvironment::capture().unwrap()),
                 Some(target),
             );
             assert_eq!(

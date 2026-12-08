@@ -112,15 +112,7 @@ fn compile_job<Slot>(
         Err(error) => return response::daemon_job_error_response(job.id, error),
     };
     let keys = if target.memory_cache_allowed(environment) {
-        match job.take_artifact_cache_keys(environment) {
-            Ok(keys) => keys,
-            Err(error) => {
-                return response::daemon_job_error_response(
-                    job.id,
-                    format!("invalid backend semantic environment: {error}"),
-                );
-            }
-        }
+        job.take_artifact_cache_keys(environment)
     } else {
         DaemonArtifactCacheKeys::default()
     };

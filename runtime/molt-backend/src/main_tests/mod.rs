@@ -94,6 +94,7 @@ fn calling_program_environment(
         calling_program::write_symbols(&symbols, &[]).into();
     settings["MOLT_RUNTIME_CALLABLE_SYMBOLS"] = serde_json::json!(symbols);
     BackendEnvironment::capture()
+        .unwrap()
         .from_request(settings.as_object().unwrap())
         .unwrap()
         .into()

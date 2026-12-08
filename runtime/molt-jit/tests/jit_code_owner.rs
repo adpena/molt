@@ -218,7 +218,7 @@ fn backend(symbols: BTreeMap<&'static str, usize>) -> SimpleBackend {
 
 #[test]
 fn executable_memory_probe_runs_generated_code() {
-    molt_backend_native::probe_jit_execution().expect("host admits JIT code");
+    molt_backend_native::probe_jit_execution(Default::default()).expect("host admits JIT code");
 }
 
 #[test]
