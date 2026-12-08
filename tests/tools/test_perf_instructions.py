@@ -22,6 +22,7 @@ from tests.tools.perf_scoreboard_fixtures import benchmark_oracle_metadata
 from tools import perf_instructions as pi
 from tools.bench_evidence import BenchmarkWorkloadRecord
 from tools.bench_suites import APPLICATION_BENCHMARKS, BENCHMARKS
+from tools.benchmark_applications import applications
 from tools.perf_primitives import per_op_axes
 
 pytestmark = pytest.mark.usefixtures("host_syntax_facts")
@@ -128,10 +129,10 @@ def test_registry_partitions_every_program_into_one_tier() -> None:
     hourly, nightly = pi.workloads(pi.Tier.HOURLY), pi.workloads(pi.Tier.NIGHTLY)
     # Decision 4: the primitives fit an hourly cold run; benchmarks run nightly.
     assert {w.name for w in hourly} == {"empty", *(p.name for p in pi.PRIMITIVES)}
-    assert [w.bench for w in nightly if w.bench] == [
-        *BENCHMARKS,
-        *APPLICATION_BENCHMARKS,
-    ]
+    assert [w.bench for w in nightly if w.bench][: len(BENCHMARKS)] == list(BENCHMARKS)
+    for app in applications():
+        (selected,) = pi._select(pi.Tier.NIGHTLY, [Path(app.driver).stem])
+        assert selected.bench == app.driver
     assert [w.primitive for w in nightly if w.primitive] == list(pi.STDLIB_PRIMITIVES)
     names = [w.name for w in (*hourly, *nightly)]
     assert (
@@ -467,8 +468,8 @@ def test_instruction_store_refuses_forged_or_obsolete_reference_protocol(
             read()
 
 
-def test_failed_cpython_reference_stops_before_a_compiler_verdict(
-    tmp_path: Path,
+def test_failed_cpython_reference_leaves_the_workload_unmeasured(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from tools.bench_evidence import admit_benchmark_workload
 
@@ -481,10 +482,27 @@ def test_failed_cpython_reference_stops_before_a_compiler_verdict(
         run_args=[],
         molt_args=[],
     ) as admitted:
-        with pytest.raises(
-            RuntimeError, match="CPython reference failed before semantic comparison"
-        ):
-            pi._reference(workload, admitted, sys.executable, None, os.environ, 20)
+        failed = pi._reference(workload, admitted, sys.executable, None, os.environ, 20)
+    assert isinstance(failed, pi.CountFailure)
+    assert failed.reason is pi.Unmeasured.REFERENCE_FAILED
+    # A subject that fails on the same missing input is never charged with it:
+    # the oracle is asked first, and the subject does not run.
+    launches: list[object] = []
+    monkeypatch.setattr(
+        pi.LocalRunner,
+        "count",
+        lambda *a, **kw: launches.append(a) or [pi.ProgramFailed(7, False, "no data")],
+    )
+    counted = pi._count_subject(
+        pi.LocalRunner(pi.Counter.MACOS, tmp_path, {}),
+        workload,
+        {None: ["broken"]},
+        reference=lambda n: failed,
+        repeats=1,
+        timeout=10,
+        cwd=tmp_path,
+    )
+    assert (counted, launches) == (failed, [])
 
 
 @pytest.mark.parametrize(
@@ -600,7 +618,11 @@ def test_an_axis_the_head_cannot_measure_is_lost(reason: pi.Unmeasured) -> None:
         [_axis("x/cranelift/whole", (1000,) * 5)],
         [_axis("x/cranelift/whole", unmeasured=reason.value)],
     )
-    assert verdicts["lost"] == ["x/cranelift/whole"]
+    # A failed CPython reference is a missing measurement, never a compiler fault:
+    # the axis is in no verdict list, only in the verdict's unmeasured rows.
+    faulted = reason is not pi.Unmeasured.REFERENCE_FAILED
+    listed = [kind for kind, axes in verdicts.items() if "x/cranelift/whole" in axes]
+    assert listed == ["lost"] * faulted
 
 
 def test_incomparable_or_unmeasured_base_axes_are_new() -> None:
@@ -612,6 +634,7 @@ def test_incomparable_or_unmeasured_base_axes_are_new() -> None:
         _axis("changed/cranelift/whole", (2000,) * 5, run_args=("2",)),
         _axis("broken/cranelift/whole", (1000,) * 5),
         _axis("added/cranelift/whole", (1000,) * 5),
+        _axis("oracle/cranelift/whole", unmeasured="reference_failed"),  # not NEW
     ]
     assert sorted(_verdicts(base, head)["new"]) == [
         "added/cranelift/whole",
@@ -709,14 +732,32 @@ def test_verdicts_against_the_nearest_measured_ancestor(
         f"git revert --no-edit {c3}",
         f"git revert --no-edit {c2}",
     ]
-    # A nearer measured ancestor becomes the base; the window bounds the walk.
-    store.put(_record(c2, [_axis("x/cranelift/whole", (1100,) * 5)]))
-    assert (
-        pi.verdict(store, repo, _record(c3, [_axis("x/cranelift/whole", (1100,) * 5)]))[
-            "base"
-        ]
-        == c2
+    # A nearer record becomes the base. An axis its reference left unmeasured
+    # compares with the nearest older record that measured it, so a regression
+    # cannot become the baseline behind a failed oracle.
+    store.put(_record(c2, [_axis("x/cranelift/whole", unmeasured="reference_failed")]))
+    gap = pi.verdict(
+        store, repo, _record(c3, [_axis("x/cranelift/whole", (1100,) * 5)])
     )
+    assert (gap["status"], gap["base"]) == ("red", c2)
+    [row] = gap["regressed"]
+    assert (row["base_commit"], row["base"]) == (c1, 1000)
+    # The regression may sit in c2 itself, so the suspects run from c1.
+    assert gap["suspects"] == [c3, c2]
+    # A head that measured nothing is unarmed, never green.
+    blind = pi.verdict(
+        store,
+        repo,
+        _record(c3, [_axis("x/cranelift/whole", unmeasured="reference_failed")]),
+    )
+    assert (blind["status"], blind["suspects"]) == ("unarmed", [])
+    # A compiler failure against that base is LOST and RED, suspects from c1.
+    broken = pi.verdict(
+        store,
+        repo,
+        _record(c3, [_axis("x/cranelift/whole", unmeasured="build_failed")]),
+    )
+    assert (broken["status"], broken["suspects"]) == ("red", [c3, c2])
     assert store.nearest_measured_ancestor(repo, c3, DIGEST, window=0) is None
 
 
@@ -727,7 +768,6 @@ def test_creep_compares_with_the_record_nearest_a_week_before(
     store = pi.RecordStore(tmp_path / "store")
     for commit in (c0, c1, c2):
         store.put(_record(commit, [_axis("x/cranelift/whole", (1000,) * 5)]))
-    assert store.nearest_before(repo, c3, DIGEST)["commit"] == c1
     payload = pi.verdict(
         store, repo, _record(c3, [_axis("x/cranelift/whole", (1050,) * 5)])
     )

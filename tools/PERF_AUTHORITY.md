@@ -129,8 +129,8 @@ uv run --no-project python tools/venv_exec.py python tools/trunk_loop.py run \
 **One run.** The cell (`[[scheduled_family]] instruction_signal`, executor
 `farm`) runs `perf_scoreboard.py instructions run --tier hourly|nightly`. The
 registry `workloads()` holds the empty witness and the 16 primitives hourly
-(33 axes), and nightly the 62 core benchmarks plus the declared applications
-(`sqlglot_pipeline`, `html5_document`). An hourly run must fit 10
+(33 axes), and nightly the 62 core benchmarks plus the applications with an
+execution recipe in `bench/corpus/registry.toml`. An hourly run must fit 10
 minutes through trunk_loop's real path; on molt-gate the path costs 287 s and
 a compiler change rebuilds the runtime crates in 229 s, so the full 79-program
 set took 875 s cold and only the primitives fit (measured 2026-11-10, recorded
@@ -145,8 +145,9 @@ K/10 operations and recursion K/100 depth-100 traversals. CPython 3.12.16
 the channel-throughput and pointer-registry intrinsic workloads use their
 declared exact output oracle. `compat.comparison.
 compare_outputs` (exact stdout, stderr and exit) decides `OUTPUT_DIFFERS` after
-successful reference admission and execution. Reference or guard failure stops
-measurement before a compiler verdict; raw capture preserves line endings and
+successful reference admission and execution. A failed CPython reference run
+records the workload's axes as `REFERENCE_FAILED` and the run continues; a guard
+failure or an absent intrinsic oracle stops measurement; raw capture preserves line endings and
 invalid UTF-8 through lossless decoding. The
 measured program's exit, signal or timeout is rerun once and then
 `RUN_FAILED`. A compile error or compiler crash is `BUILD_FAILED`; a build the
@@ -178,7 +179,15 @@ a change beyond max(3 x the calibrated bound, 2 x the head's spread, 1%); the
 bound comes from the first record that measured the axis (2 x its largest
 deviation from the median, rounded up to 0.001). An axis the base measured and
 the head could not (`BUILD_FAILED`, `RUN_FAILED`, `OUTPUT_DIFFERS`) is LOST, which
-is RED. `verdict.json` (`molt.perf-verdict.v1`) is `green`, `red` or `unarmed`
+is RED. A `REFERENCE_FAILED` axis is a missing measurement, not a compiler fault: it
+stays unmeasured, is not RED, names no suspect, and the summary counts it. A base
+axis left `REFERENCE_FAILED` compares from the nearest older record in head's
+window that measured it (base and creep), so a regression cannot hide behind a
+failed oracle. Each compared row names its `base_commit`; a RED row's suspects
+are the commits after that row's base commit. A head whose every Molt axis lost
+only its CPython reference is `unarmed`, never `green`; a compiler failure still
+counts as measured, so it is LOST and RED. The oracle runs before the subject, so a subject failing on the same
+missing input is not charged with it. `verdict.json` (`molt.perf-verdict.v1`) is `green`, `red` or `unarmed`
 (no base); a RED verdict names `suspects` and `revert_commands` as postsubmit
 does. It also compares with the record nearest 7 days earlier (creep, reported,
 not a status). The cell exits 0 whenever it wrote a verdict, so trunk_loop's

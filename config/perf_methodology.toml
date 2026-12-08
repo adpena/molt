@@ -124,8 +124,10 @@ schema = "molt-perf-methodology-v1"
 # v218 removes unused resolver traffic from the compiler request schema.
 # v219 allows admitted Windows executables with long paths to run.
 # v221 counts the catalog's declared applications in the nightly tier.
-version = 221
-content_sha256 = "98b5967416e933d901f3dc16712139054fd1eee13fa160a5e52b85218b5713b5"
+# v222 leaves an axis whose CPython reference failed unmeasured, never RED, and
+# compares each axis from the commit that last measured it.
+version = 222
+content_sha256 = "7dacf9b1685ec9fb6556faefb47d1a76e088690f5ff84d0e27a1343ecdfa8ccd"
 
 [[methodology]]
 path = "tools/safe_run.py"
