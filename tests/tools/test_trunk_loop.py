@@ -315,6 +315,30 @@ def test_the_retirement_sweep_resolves_runs_that_lost_their_collector(
         assert record["state"] == "preparing"
 
 
+def test_a_waiting_collector_survives_an_unreachable_host(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failed observation says nothing about a detached run. 2026-12-08: one
+    dropped SSH read cancelled a landing 18 minutes into its farm gates."""
+    from tools import cross_run
+
+    calls: list[int] = []
+
+    def observe(*_args: object, **_kwargs: object) -> tuple[None, dict[str, str]]:
+        calls.append(1)
+        if len(calls) == 1:
+            raise cross_run.HostUnreachable("fixture: Read from remote host")
+        return None, {"commit": "other", "run_id": "r"}
+
+    monkeypatch.setattr(trunk_loop, "transfer_for_record", lambda record: (None, None))
+    monkeypatch.setattr(trunk_loop, "observe", observe)
+    monkeypatch.setattr(trunk_loop, "UNREACHABLE_POLL_S", 0)
+    record = {"run_id": "r", "commit": "c", "worker": None}
+    with pytest.raises(trunk_loop.ResultRefused, match="does not bind this run"):
+        trunk_loop._collect_live(Path("unused"), record, wait=True)
+    assert len(calls) == 2
+
+
 def test_cancel_closes_a_run_whose_finished_result_is_refused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

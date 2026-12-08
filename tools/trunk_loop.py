@@ -1880,6 +1880,10 @@ def interrupt_on_termination() -> Iterator[None]:
 # the wait costs one SSH round trip per REMOTE_WAIT_S. The 20 s host-side poll
 # it replaces added up to 20 s to every exec (10 s on average).
 REMOTE_WAIT_S = 50
+# A waiting collector keeps its run this long without one completed round
+# trip, then stops and the landing cancels the run.
+UNREACHABLE_LIMIT_S = 600
+UNREACHABLE_POLL_S = 10
 
 
 def observe(
@@ -2034,10 +2038,27 @@ def _collect_live(record_path: Path, record: dict, *, wait: bool = False) -> int
     launched = (
         ProcessProbe(**record["worker"]) if record.get("worker") is not None else None
     )
+    blind_since: float | None = None
     while True:
-        current, terminal = observe(
-            host, transport, launched, wait_s=REMOTE_WAIT_S if wait else 0
-        )
+        try:
+            current, terminal = observe(
+                host, transport, launched, wait_s=REMOTE_WAIT_S if wait else 0
+            )
+        except (authorities().HostUnreachable, subprocess.TimeoutExpired) as exc:
+            # An observation only reads, and the run is detached: a failed
+            # round trip says nothing about it (2026-12-08: one dropped SSH
+            # read cancelled a landing 18 minutes into its gates).
+            blind_since = time.monotonic() if blind_since is None else blind_since
+            if not wait or time.monotonic() - blind_since > UNREACHABLE_LIMIT_S:
+                raise
+            print(
+                f"trunk-loop: {record['run_id']} host unreachable "
+                f"({failure_text(exc)[:200]}); the run continues there",
+                flush=True,
+            )
+            time.sleep(UNREACHABLE_POLL_S)
+            continue
+        blind_since = None
         if terminal is not None:
             break
         if "launcher_pid" not in record:

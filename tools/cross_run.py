@@ -706,6 +706,23 @@ class Transport(ABC):
         pass
 
 
+# ssh(1) exits 255 when the connection itself fails; any other status is the
+# remote command's own. It exits 255 too when a signal stops the client
+# ("Killed by signal N."): then someone is stopping this process tree, and
+# the caller must not wait.
+SSH_TRANSPORT_FAILURE = 255
+
+
+class HostUnreachable(RuntimeError):
+    """SSH completed no round trip, so the remote command's outcome is unknown."""
+
+
+def refuse_lost_connection(host: str, result: subprocess.CompletedProcess) -> None:
+    detail = wsl_text(result.stderr) + wsl_text(result.stdout)
+    if result.returncode == SSH_TRANSPORT_FAILURE and "Killed by signal" not in detail:
+        raise HostUnreachable(f"{host}: {detail.strip()[-500:]}")
+
+
 class SSHTransport(Transport):
     """Run commands and copy files via ssh + scp."""
 
@@ -841,6 +858,7 @@ class SSHTransport(Transport):
         if self.host.wsl_distribution:
             # Windows command-line quoting must never carry a POSIX script.
             result = self._wsl_run("bash", "-s", input=script + "\n", timeout=timeout)
+            refuse_lost_connection(self.host.name, result)
             if result.returncode:
                 raise RuntimeError(
                     f"{self.host.name}: WSL command failed: {wsl_text(result.stderr)} {wsl_text(result.stdout)}"
@@ -850,6 +868,7 @@ class SSHTransport(Transport):
             return self.windows_command(script, timeout=timeout)
         command = self._ssh_base() + ["sh -c " + shlex.quote(script)]
         result = _guarded_run(command, timeout=timeout)
+        refuse_lost_connection(self.host.name, result)
         if result.returncode:
             raise RuntimeError(
                 f"{self.host.name}: remote command exited {result.returncode}: {result.stderr[-2000:]} {result.stdout[-2000:]}"
