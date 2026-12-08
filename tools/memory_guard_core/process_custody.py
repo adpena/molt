@@ -1032,15 +1032,6 @@ def owned_root_group_signal(
                 actions.append(
                     _send_process_group_signal_action(pgid, fallback_kill_signal())
                 )
-            elif clock.error is None and diagnostic:
-                actions.append(
-                    _termination_action(
-                        target_kind="owned_child_handle",
-                        target_id=proc.pid,
-                        signum=None,
-                        result="completed_or_missing",
-                    )
-                )
         return True, GuardTerminationReport(
             reason=reason,
             started_at=started_at,
@@ -1202,12 +1193,16 @@ def completed_enforcement_report(
     identities: Mapping[int, ProcessIdentity],
     sampler: Callable[[], Mapping[int, ProcessSample]],
     grace: float,
+    root_reaped: bool,
 ) -> GuardTerminationReport:
     """Add the terminal observation the enforcer could not make itself.
 
     The enforcer signals without observing; closure accepts a signal only
     with a later observed exit of the same target. The run loop observes
     once the child has exited, when observation can no longer delay a signal.
+    This is the one writer of terminal actions: a signal sent to the owned
+    child handle ends when its sole reaper has reaped the root, whichever
+    signal ended it (the abort, SIGTERM or SIGKILL).
     """
     groups = sorted(
         {
@@ -1222,6 +1217,17 @@ def completed_enforcement_report(
         )
         for pgid in groups
     )
+    if root_reaped and any(
+        action.target_kind == "owned_child_handle" for action in report.actions
+    ):
+        observations += (
+            _termination_action(
+                target_kind="owned_child_handle",
+                target_id=report.root_pid,
+                signum=None,
+                result="completed_or_missing",
+            ),
+        )
     return GuardTerminationReport(
         reason=report.reason,
         started_at=report.started_at,

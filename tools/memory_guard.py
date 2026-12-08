@@ -1237,13 +1237,22 @@ def run_guarded(
         if dump_python_timeout:
             import resource
 
-            # Preserve the no-preexec spawn path when the parent already
-            # forbids cores. Only a different inherited policy needs changing.
-            if resource.getrlimit(resource.RLIMIT_CORE)[0] != 0:
+            # The abort must end the child at once. A core limit of 0 does not
+            # stop a piped core_pattern handler (WSL's `|/wsl-capture-crash`;
+            # the likely cause of aborts past the 2 s dump wait on molt-gate,
+            # not reproduced). Linux skips both kinds at
+            # a limit of 1: fs/coredump.c `coredump_pipe` aborts a piped dump
+            # when `cprm->limit == 1`, and `coredump_file` skips a file below
+            # `binfmt->min_coredump` (one page for ELF). An inherited hard
+            # limit of 0 cannot be raised, and is kept. Only a different
+            # inherited policy needs the preexec spawn path.
+            inherited = resource.getrlimit(resource.RLIMIT_CORE)
+            limit = 0 if inherited[1] == 0 else 1
+            if inherited != (limit, limit):
                 prior_limits = launch.preexec_fn
 
                 def timeout_child_limits() -> None:
-                    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+                    resource.setrlimit(resource.RLIMIT_CORE, (limit, limit))
                     if prior_limits is not None:
                         prior_limits()
 
@@ -2781,6 +2790,7 @@ def run_guarded(
                     ),
                     sampler=sampler,
                     grace=termination_wait_s,
+                    root_reaped=proc.returncode is not None,
                 )
             )
         progressed("descendant_closure_started")
