@@ -120,6 +120,7 @@ def string_expressions(draw: st.DrawFn) -> str:
 class TestArithmeticExpressionGeneration:
     """Verify that generated arithmetic expressions are valid Python."""
 
+    @pytest.mark.slow
     @given(expr=arithmetic_expressions())
     @settings(
         max_examples=200,
@@ -138,6 +139,7 @@ class TestArithmeticExpressionGeneration:
         assert result.stderr == ""
         assert result.stdout not in (None, "")
 
+    @pytest.mark.slow
     @given(expr=safe_divmod_expressions())
     @settings(
         max_examples=200,
@@ -155,6 +157,7 @@ class TestArithmeticExpressionGeneration:
         assert result.stderr == ""
         assert result.stdout not in (None, "")
 
+    @pytest.mark.slow
     @given(expr=string_expressions())
     @settings(
         max_examples=200,
