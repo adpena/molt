@@ -17,7 +17,7 @@ import shutil
 import stat
 import sys
 import threading
-from typing import TYPE_CHECKING, Literal, Protocol
+from typing import TYPE_CHECKING, Literal, Protocol, assert_never
 
 if TYPE_CHECKING:
     import ctypes
@@ -35,6 +35,11 @@ _POSITIVE_DECIMAL = re.compile(
 )
 
 DEFAULT_MINIMUM_HEADROOM_BYTES = 25 * _GIB
+# A "declared-write" storage class needs its declared bytes plus this reserve.
+# The reserve covers what other writers (guard logs, receipts, records) append
+# to the same volume during one admission window; it is far above any single
+# evidence index and 25x below the build floor.
+DECLARED_WRITE_RESERVE_BYTES = 1 * _GIB
 DISK_GUARD_HIGH_WATER_ENV = "MOLT_DISK_GUARD_HIGH_WATER_GB"
 # Reclaim runs to this free space once it starts: the gap above the build
 # floor is the hysteresis that keeps a reclaim from freeing just enough to
@@ -862,16 +867,28 @@ def require_storage_capacity(
 ) -> DiskCapacityReceipt:
     """Admit a typed state writer on its actual destination volume.
 
-    Reuse the existing capacity floor; evidence compaction additionally needs
-    space for the complete source before it may release any source bytes.
-    This is an observation, not a reservation against concurrent allocators.
+    The class's admission floor (``StorageRule.admission``) selects the base:
+    the build headroom for classes that grow without a declared bound, or a
+    small fixed reserve for classes whose writer declares its bytes. Evidence
+    compaction declares the complete source before it may release any source
+    bytes. This is an observation, not a reservation against concurrent
+    allocators.
     """
-    storage_rule(kind)  # Closed identity admission before any output mutation.
+    admission = storage_rule(kind).admission
     if additional_bytes < 0:
         raise ValueError("storage admission requires nonnegative payload bytes")
+    match admission:
+        case "build-headroom":
+            floor = minimum_headroom_bytes(env)
+        case "declared-write":
+            floor = DECLARED_WRITE_RESERVE_BYTES
+        case "never":
+            raise ValueError(f"Molt never writes storage class {kind!r}")
+        case _:
+            assert_never(admission)
     return _require_capacity(
         paths,
-        required_bytes=minimum_headroom_bytes(env) + additional_bytes,
+        required_bytes=floor + additional_bytes,
         purpose=f"storage:{kind}",
         remedy=_BUILD_REMEDY,
         measure_free_bytes=measure_free_bytes,
