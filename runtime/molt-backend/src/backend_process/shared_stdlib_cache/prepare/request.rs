@@ -1,4 +1,5 @@
 pub(crate) struct NativeStdlibCachePrepare<'a> {
+    pub(crate) resources: &'a crate::backend_process::BackendResources,
     pub(crate) code_slots: molt_ir::code_slots::CodeSlotBindings,
     pub(crate) native_output_kind: crate::backend_process::NativeArtifactKind,
     pub(crate) target_triple: Option<&'a str>,

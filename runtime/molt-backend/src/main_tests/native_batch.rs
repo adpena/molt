@@ -160,6 +160,7 @@ fn native_batch_failure_artifact_retains_closed_context_for_replay() {
     let object_path = source_dir.join("batch_7.o");
 
     let artifact_dir = preserve_native_batch_worker_failure_artifacts(
+        &Default::default(),
         "native application batch worker",
         &job,
         "batch_7.msgpack",

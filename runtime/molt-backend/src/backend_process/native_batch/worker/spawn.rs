@@ -1,6 +1,7 @@
 #[cfg(not(test))]
 use super::compile::NativeWorkerReceipt;
 use super::{admission::WorkerPermit, compile::NativeWorkerOrigin};
+use crate::backend_process::origin::EmissionScope;
 use std::{io, path::Path};
 
 #[cfg(test)]
@@ -12,8 +13,9 @@ use super::compile::compile_native_batch_object_job_bytes;
 pub(super) fn run_native_batch_worker(
     job: &[u8],
     object_path: &Path,
-    permit: WorkerPermit,
+    permit: WorkerPermit<'_>,
     expected_image: Option<[u8; 32]>,
+    scope: &EmissionScope,
 ) -> io::Result<NativeWorkerOrigin> {
     use crate::backend_process::input::ContentIdentity;
     use std::io::{Read as _, Write as _};
@@ -40,7 +42,7 @@ pub(super) fn run_native_batch_worker(
             .arg("--expected-worker-image")
             .arg(molt_ir::content_digest::bytes_to_lower_hex(&expected));
     }
-    if let Some(scope) = crate::backend_process::origin::current_scope() {
+    if let Some(scope) = scope.wire() {
         command.arg("--emission-scope").arg(scope);
     }
     // A daemon worker gets its request's settings, not the daemon's.
@@ -108,7 +110,7 @@ pub(super) fn run_native_batch_worker(
         .map_err(|e| io::Error::other(format!("invalid native worker origin: {e}")))?
         .origin;
     origin.validate()?;
-    if origin.scope.as_deref() != crate::backend_process::origin::current_scope()
+    if origin.scope.as_deref() != scope.wire()
         || origin.process_id != process_id
         || origin.input != ContentIdentity::of_bytes(job)
     {
@@ -136,10 +138,11 @@ pub(super) fn run_native_batch_worker(
 pub(super) fn run_native_batch_worker(
     job: &[u8],
     object_path: &Path,
-    permit: WorkerPermit,
+    permit: WorkerPermit<'_>,
     _expected_image: Option<[u8; 32]>,
+    scope: &EmissionScope,
 ) -> io::Result<NativeWorkerOrigin> {
-    let origin = compile_native_batch_object_job_bytes(job, object_path);
+    let origin = compile_native_batch_object_job_bytes(job, object_path, scope);
     permit.finish(None);
     origin
 }

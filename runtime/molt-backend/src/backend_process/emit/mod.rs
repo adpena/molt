@@ -26,6 +26,7 @@ type EmissionResult = ();
 
 pub(crate) fn emit_backend_target(
     request: BackendTargetEmitRequest<'_>,
+    resources: &super::BackendResources,
 ) -> io::Result<EmissionResult> {
     let BackendTargetEmitRequest {
         document,
@@ -51,6 +52,7 @@ pub(crate) fn emit_backend_target(
             output_file,
             options.target_triple.as_deref(),
             options.output_kind,
+            resources,
         )
         .map(Some),
     }

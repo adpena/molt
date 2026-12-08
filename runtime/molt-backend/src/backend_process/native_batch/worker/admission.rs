@@ -20,7 +20,7 @@ use std::sync::{Condvar, Mutex};
 /// replaces it.
 const PRIOR_WORKER_PEAK_BYTES: u64 = 512 * 1024 * 1024;
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct AdmissionState {
     running: usize,
     reserved_bytes: u64,
@@ -60,47 +60,43 @@ impl AdmissionState {
     }
 }
 
-struct WorkerAdmission {
+#[derive(Default)]
+pub(crate) struct WorkerAdmission {
     state: Mutex<AdmissionState>,
     released: Condvar,
 }
 
-static ADMISSION: WorkerAdmission = WorkerAdmission {
-    state: Mutex::new(AdmissionState {
-        running: 0,
-        reserved_bytes: 0,
-        measured_peak_bytes: None,
-    }),
-    released: Condvar::new(),
-};
-
 /// One admitted worker's reservation; [`WorkerPermit::finish`] returns it with
 /// the worker's measured peak, and dropping it unfinished returns it alone.
-pub(super) struct WorkerPermit {
+pub(super) struct WorkerPermit<'a> {
+    admission: &'a WorkerAdmission,
     reservation: Option<u64>,
 }
 
-impl WorkerPermit {
+impl WorkerAdmission {
     /// Block until a worker fits the current request's budget.
-    pub(super) fn acquire() -> Self {
-        let mut state = ADMISSION
+    pub(super) fn acquire(&self) -> WorkerPermit<'_> {
+        let mut state = self
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         loop {
             let budget = molt_passes::memory_budget::worker_tree_budget_bytes();
             if let Some(reservation) = state.try_admit(budget) {
-                return Self {
+                return WorkerPermit {
+                    admission: self,
                     reservation: Some(reservation),
                 };
             }
-            state = ADMISSION
+            state = self
                 .released
                 .wait(state)
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
         }
     }
+}
 
+impl WorkerPermit<'_> {
     /// Release the reservation, recording the worker's resident peak.
     pub(super) fn finish(mut self, measured_peak_bytes: Option<u64>) {
         self.release(measured_peak_bytes);
@@ -110,16 +106,16 @@ impl WorkerPermit {
         let Some(reservation) = self.reservation.take() else {
             return;
         };
-        ADMISSION
+        self.admission
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .release(reservation, measured_peak_bytes);
-        ADMISSION.released.notify_all();
+        self.admission.released.notify_all();
     }
 }
 
-impl Drop for WorkerPermit {
+impl Drop for WorkerPermit<'_> {
     fn drop(&mut self) {
         self.release(None);
     }

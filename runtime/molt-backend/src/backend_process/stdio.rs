@@ -65,6 +65,7 @@ pub(super) fn serve_protocol_syntax_facts(
 
 #[derive(Default)]
 struct StdioSession {
+    resources: super::BackendResources,
     owners: OwnerSession,
     #[cfg(feature = "native-backend")]
     prepared: super::prepared_link::PreparedLinkSession,
@@ -112,8 +113,9 @@ impl StdioSession {
                 return Err("stdio link preparation requires a materialized lease".into());
             };
             let CompiledJobOutput::WrittenToPath { codegen, output } =
-                target.compile(*document, "MOLT_BACKEND(stdio)")?;
+                target.compile(*document, "MOLT_BACKEND(stdio)", &self.resources)?;
             Ok(EmissionOrigin::new(
+                &self.resources.emission_scope,
                 ProducerKind::OneShot,
                 held.input,
                 output,

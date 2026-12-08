@@ -92,10 +92,12 @@ impl ResolvedJobTarget {
         self,
         document: molt_backend::BackendIrDocument,
         log_prefix: &str,
+        resources: &super::BackendResources,
     ) -> Result<CompiledJobOutput, String> {
         self.compile_program(
             PreparedProgram::Materialized(Box::new(document)),
             log_prefix,
+            resources,
             #[cfg(molt_backend_daemon)]
             None,
         )
@@ -106,10 +108,16 @@ impl ResolvedJobTarget {
         self,
         document: PreparedProgram,
         log_prefix: &str,
+        resources: &super::BackendResources,
         resident: &super::daemon::DaemonCache,
         retained_stdlib: &mut RetainedStdlibSource,
     ) -> Result<CompiledJobOutput, String> {
-        self.compile_program(document, log_prefix, Some((resident, retained_stdlib)))
+        self.compile_program(
+            document,
+            log_prefix,
+            resources,
+            Some((resident, retained_stdlib)),
+        )
     }
 
     #[cfg(feature = "native-backend")]
@@ -117,6 +125,7 @@ impl ResolvedJobTarget {
         self,
         document: PreparedProgram,
         log_prefix: &str,
+        resources: &super::BackendResources,
         #[cfg(molt_backend_daemon)] resident: Option<(
             &super::daemon::DaemonCache,
             &mut RetainedStdlibSource,
@@ -139,6 +148,7 @@ impl ResolvedJobTarget {
                 let explicit_stdlib_modules =
                     molt_backend::stdlib_modules_from_env().map_err(|error| error.to_string())?;
                 let mut request = NativeStdlibCachePrepare {
+                    resources,
                     native_output_kind: options.output_kind,
                     target_triple: options.target_triple.as_deref(),
                     stdlib_archive_path: stdlib_archive_path.as_deref(),

@@ -2,11 +2,12 @@ use std::{io, path::Path};
 
 use super::super::NativeBatchObjectJob;
 use super::super::temp::preserve_native_batch_worker_failure_artifacts;
-use super::admission::WorkerPermit;
 use super::compile::NativeWorkerOrigin;
 use super::spawn::run_native_batch_worker;
+use crate::backend_process::BackendResources;
 
 pub(crate) fn run_native_batch_worker_with_failure_artifacts(
+    resources: &BackendResources,
     label: &str,
     job: NativeBatchObjectJob,
     job_name: &str,
@@ -15,14 +16,21 @@ pub(crate) fn run_native_batch_worker_with_failure_artifacts(
 ) -> io::Result<NativeWorkerOrigin> {
     // Queued batches hold only their typed job until admission. The same
     // reservation covers serialization, transfer and the worker itself.
-    let permit = WorkerPermit::acquire();
+    let permit = resources.workers.acquire();
     let encoded = job.encode()?;
     drop(job);
-    match run_native_batch_worker(&encoded, object_path, permit, expected_image) {
+    match run_native_batch_worker(
+        &encoded,
+        object_path,
+        permit,
+        expected_image,
+        &resources.emission_scope,
+    ) {
         Ok(origin) => Ok(origin),
         Err(err) => {
             let original_error = format!("{label} job '{job_name}': {err}");
             match preserve_native_batch_worker_failure_artifacts(
+                &resources.emission_scope,
                 label,
                 &encoded,
                 job_name,

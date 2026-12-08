@@ -13,7 +13,9 @@ pub(crate) use cleanup::remove_native_batch_temp_dir;
     clippy::disallowed_methods,
     reason = "the guard scratch root belongs to the process, never to a request"
 )]
-pub(crate) fn create_native_batch_temp_dir() -> std::io::Result<std::path::PathBuf> {
+pub(crate) fn create_native_batch_temp_dir(
+    resources: &crate::backend_process::BackendResources,
+) -> std::io::Result<std::path::PathBuf> {
     // One-shot and non-exported daemons inherit their guard's allocation. A
     // suite-owned daemon removes that variable and binds its platform temp
     // variables to the suite lease's scratch at spawn. Never take requester's
@@ -37,16 +39,20 @@ pub(crate) fn create_native_batch_temp_dir() -> std::io::Result<std::path::PathB
         }
         None => std::env::temp_dir(),
     };
-    static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let path = root.join(format!(
-        "molt_batch_{}_{}_{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos(),
-        NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
-    std::fs::create_dir(&path)?;
-    Ok(path)
+    let timestamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    loop {
+        let path = root.join(format!(
+            "molt_batch_{}_{timestamp}_{}",
+            std::process::id(),
+            resources.next_scratch_sequence()
+        ));
+        match std::fs::create_dir(&path) {
+            Ok(()) => return Ok(path),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
 }

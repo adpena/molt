@@ -27,6 +27,7 @@ impl ApplicationBatchJob {
 }
 
 pub(super) fn run_native_application_batches(
+    resources: &crate::backend_process::BackendResources,
     output_path: &Path,
     batch_specs: Vec<ApplicationBatchJob>,
     log_prefix: &str,
@@ -60,6 +61,7 @@ pub(super) fn run_native_application_batches(
                 batch_idx + 1
             );
             let origin = run_native_batch_worker_with_failure_artifacts(
+                resources,
                 "native application batch worker",
                 spec.job,
                 &spec.job_name,
@@ -128,8 +130,14 @@ mod tests {
                 .collect()
         };
         for _ in 0..4 {
-            let error = run_native_application_batches(&dir.join("out.a"), specs(), "test", None)
-                .expect_err("every job is invalid");
+            let error = run_native_application_batches(
+                &Default::default(),
+                &dir.join("out.a"),
+                specs(),
+                "test",
+                None,
+            )
+            .expect_err("every job is invalid");
             assert!(
                 error.to_string().contains("invalid-job-0.msgpack"),
                 "reported {error}"

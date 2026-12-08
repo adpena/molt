@@ -10,7 +10,7 @@
 
 use std::borrow::Cow;
 use std::fs;
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -103,7 +103,7 @@ pub(crate) fn serve_syntax_facts(
         let slots: Vec<Mutex<Option<Described>>> =
             request.sources.iter().map(|_| Mutex::new(None)).collect();
         let next = AtomicUsize::new(0);
-        let workers = parallelism().min(request.sources.len());
+        let workers = owners.syntax_parallelism().min(request.sources.len());
         std::thread::scope(|scope| {
             for _ in 0..workers {
                 scope.spawn(|| {
@@ -163,11 +163,6 @@ pub(crate) fn serve_syntax_facts(
         bodies,
         PendingRecords(records),
     ))
-}
-
-fn parallelism() -> usize {
-    static CORES: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    *CORES.get_or_init(|| std::thread::available_parallelism().map_or(1, usize::from))
 }
 
 /// One source's answer and, when it was computed, the record to persist.
@@ -605,25 +600,7 @@ fn write_record(path: &Path, facts: &PersistedSyntaxFacts) -> io::Result<()> {
 }
 
 pub(super) fn write_record_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let parent = path.parent().expect("records live in a shard directory");
-    fs::create_dir_all(parent)?;
-    static WRITES: AtomicUsize = AtomicUsize::new(0);
-    let temporary = parent.join(format!(
-        ".{}.{}.{}.tmp",
-        path.file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or("record"),
-        std::process::id(),
-        WRITES.fetch_add(1, Ordering::Relaxed)
-    ));
-    let mut file = fs::File::create(&temporary)?;
-    let written = file.write_all(bytes);
-    drop(file);
-    let published = written.and_then(|()| fs::rename(&temporary, path));
-    if published.is_err() {
-        let _ = fs::remove_file(&temporary);
-    }
-    published
+    molt_artifact_publish::write_bytes_atomically(path, bytes)
 }
 
 #[cfg(test)]

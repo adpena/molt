@@ -6,31 +6,25 @@ use crate::backend_process::input::content::AddressedInputIdentity;
 use std::io;
 #[cfg(all(test, molt_backend_daemon))]
 use std::sync::Arc;
-use std::sync::OnceLock;
 
-static EMISSION_SCOPE: OnceLock<String> = OnceLock::new();
+/// Validated wire identity of one producer command.
+#[derive(Default)]
+pub(crate) struct EmissionScope(Option<Box<str>>);
 
-pub(crate) fn initialize_scope(scope: Option<&str>) -> io::Result<()> {
-    if let Some(scope) = scope {
-        if scope.len() != 64
-            || !scope
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        {
+impl EmissionScope {
+    pub(crate) fn parse(scope: Option<&str>) -> io::Result<Self> {
+        if scope.is_some_and(|text| !super::syntax_facts::is_sha256(text)) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "emission scope must be 64 lowercase hexadecimal characters",
             ));
         }
-        EMISSION_SCOPE
-            .set(scope.to_owned())
-            .map_err(|_| io::Error::other("emission scope initialized twice"))?;
+        Ok(Self(scope.map(Box::from)))
     }
-    Ok(())
-}
 
-pub(crate) fn current_scope() -> Option<&'static str> {
-    EMISSION_SCOPE.get().map(String::as_str)
+    pub(crate) fn wire(&self) -> Option<&str> {
+        self.0.as_deref()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -99,6 +93,7 @@ pub(crate) struct EmissionOrigin {
 }
 impl EmissionOrigin {
     pub(crate) fn new(
+        scope: &EmissionScope,
         kind: ProducerKind,
         input: AddressedInputIdentity,
         output: ContentIdentity,
@@ -109,7 +104,7 @@ impl EmissionOrigin {
             producer: EmissionProducer {
                 kind,
                 process_id: std::process::id(),
-                scope: current_scope().map(str::to_owned),
+                scope: scope.wire().map(str::to_owned),
             },
             input,
             output,
@@ -118,11 +113,12 @@ impl EmissionOrigin {
     }
     #[cfg(molt_backend_daemon)]
     pub(crate) fn daemon(
+        scope: &EmissionScope,
         input: AddressedInputIdentity,
         output: ContentIdentity,
         codegen: CodegenOrigin,
     ) -> Self {
-        Self::new(ProducerKind::Daemon, input, output, codegen)
+        Self::new(scope, ProducerKind::Daemon, input, output, codegen)
     }
     #[cfg(molt_backend_daemon)]
     pub(crate) fn retained_bytes(&self) -> usize {
@@ -157,6 +153,7 @@ impl DaemonCacheEntry {
     pub(crate) fn fixture(bytes: impl AsRef<[u8]>) -> Arc<Self> {
         let bytes = Box::<[u8]>::from(bytes.as_ref());
         let origin = EmissionOrigin::daemon(
+            &EmissionScope::default(),
             AddressedInputIdentity::fixture(),
             ContentIdentity::of_bytes(&bytes),
             CodegenOrigin::in_process(),

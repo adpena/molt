@@ -33,6 +33,7 @@ rustc-demangle = "0.1.28"
 object = { version = "0.40", default-features = false, features = ["read", "std"] }
 ar_archive_writer = { version = "0.5.2", optional = true }
 memmap2 = { version = "0.9", optional = true }
+rmp = "0.8"
 rmp-serde = "1"
 ciborium = { version = "0.2", optional = true }
 

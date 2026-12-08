@@ -42,6 +42,7 @@ pub(crate) fn materialize_stdlib_cache(
         stdlib_path.display()
     );
     let object_cache = NativeObjectCache::for_archive(
+        &request.resources.executable_identity,
         stdlib_path,
         request.expected_cache_key,
         request.expected_cache_manifest,
@@ -95,6 +96,7 @@ pub(crate) fn materialize_stdlib_cache(
             let mut digest = None;
             let mut retained_origins = None;
             planned.assemble(
+                request.resources,
                 request.log_prefix,
                 object_cache.as_ref(),
                 |objects, origins| {

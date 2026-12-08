@@ -4,10 +4,7 @@ use std::path::Path;
 use molt_backend::{SimpleBackend, SimpleIR};
 
 use super::super::{NativeApplicationArtifactOptions, NativeApplicationArtifactResult};
-use crate::backend_process::{
-    io_limits::write_output_path,
-    origin::{self, CodegenOrigin},
-};
+use crate::backend_process::{io_limits::write_output_path, origin::CodegenOrigin};
 
 pub(crate) fn compile_single_native_application_artifact_to_path(
     ir: SimpleIR,
@@ -16,7 +13,7 @@ pub(crate) fn compile_single_native_application_artifact_to_path(
     function_count: usize,
 ) -> io::Result<NativeApplicationArtifactResult> {
     let mut backend = SimpleBackend::new_with_target(options.target_triple);
-    backend.require_fresh_emission = origin::current_scope().is_some();
+    backend.require_fresh_emission = options.resources.emission_scope.wire().is_some();
     if options.stdlib_split_enabled {
         backend.skip_shared_stdlib_partition = true;
     }

@@ -182,7 +182,13 @@ fn handle_versioned_request(
         job.config_namespace = config_digest.clone();
         let result = {
             let _scope = backend_environment::enter(Arc::clone(&environment));
-            compile_contained_job(job, &state.cache, || state.compile_slot(), prepared)
+            compile_contained_job(
+                job,
+                &state.cache,
+                &state.resources,
+                || state.compile_slot(),
+                prepared,
+            )
         };
         let mut stats = state.stats();
         if result.ok && result.cached {

@@ -78,9 +78,15 @@ fn failed_archive_retains_verified_constituents_and_retry_compiles_only_the_miss
         "compiler_fingerprint": "test-compiler",
     })
     .to_string();
-    let cache = NativeObjectCache::for_archive(&archive, Some("program"), Some(&manifest), None)
-        .unwrap()
-        .unwrap();
+    let cache = NativeObjectCache::for_archive(
+        &Default::default(),
+        &archive,
+        Some("program"),
+        Some(&manifest),
+        None,
+    )
+    .unwrap()
+    .unwrap();
     let planned = plan(&cache);
     assert_eq!(planned.batches.len(), 2);
     let keys: Vec<_> = planned
@@ -91,6 +97,7 @@ fn failed_archive_retains_verified_constituents_and_retry_compiles_only_the_miss
     let published = AtomicBool::new(false);
     let error = planned
         .assemble_with_worker(
+            &Default::default(),
             "test",
             Some(&cache),
             |_, _| {
@@ -115,6 +122,7 @@ fn failed_archive_retains_verified_constituents_and_retry_compiles_only_the_miss
     let emitted = AtomicU64::new(0);
     plan(&cache)
         .assemble_with_worker(
+            &Default::default(),
             "retry",
             Some(&cache),
             |objects, provenance| {

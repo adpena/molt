@@ -93,23 +93,32 @@ impl PlannedStdlibArchive {
     /// `publish`, which assembles the archive.
     pub(crate) fn assemble(
         self,
+        resources: &crate::backend_process::BackendResources,
         log_prefix: &str,
         cache: Option<&NativeObjectCache>,
         publish: impl FnOnce(&[MappedObject], &StdlibArchiveProvenance) -> io::Result<()>,
     ) -> io::Result<()> {
-        self.assemble_with_worker(log_prefix, cache, publish, |job, name, output| {
-            run_native_batch_worker_with_failure_artifacts(
-                "native stdlib batch worker",
-                job,
-                name,
-                output,
-                cache.and_then(NativeObjectCache::worker_observation),
-            )
-        })
+        self.assemble_with_worker(
+            resources,
+            log_prefix,
+            cache,
+            publish,
+            |job, name, output| {
+                run_native_batch_worker_with_failure_artifacts(
+                    resources,
+                    "native stdlib batch worker",
+                    job,
+                    name,
+                    output,
+                    cache.and_then(NativeObjectCache::worker_observation),
+                )
+            },
+        )
     }
 
     fn assemble_with_worker(
         self,
+        resources: &crate::backend_process::BackendResources,
         log_prefix: &str,
         cache: Option<&NativeObjectCache>,
         publish: impl FnOnce(&[MappedObject], &StdlibArchiveProvenance) -> io::Result<()>,
@@ -126,7 +135,7 @@ impl PlannedStdlibArchive {
             .and_then(|_| self.archive_key())
             .map(|key| bytes_to_lower_hex(&key));
         release_native_backend_batch_memory_to_os();
-        let stdlib_tmp_dir = create_native_batch_temp_dir()?;
+        let stdlib_tmp_dir = create_native_batch_temp_dir(resources)?;
         let compile_result = (|| -> io::Result<()> {
             let total = self.batches.len();
             let started = Instant::now();

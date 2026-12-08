@@ -12,7 +12,7 @@ fn cache() -> NativeObjectCache {
             std::process::id(),
             NONCE.fetch_add(1, Ordering::Relaxed)
         )),
-        authority: serde_json::json!({"compiler_fingerprint": "compiler-a", "cache_variant": "profile=dev;codegen_env=a", "executing_backend_sha256": "binary-a", "effective_codegen": "isa-a"}),
+        authority: ObjectAuthority::from_manifest(&serde_json::json!({"compiler_fingerprint": "compiler-a", "cache_variant": "profile=dev;codegen_env=a", "executing_backend_sha256": "binary-a", "effective_codegen": "isa-a"})).unwrap(),
         executable: std::env::current_exe().unwrap(),
         stamp: ExecutableStamp::of(&std::env::current_exe().unwrap()).unwrap(),
         product: None,
@@ -179,11 +179,12 @@ fn complete_job_key_tracks_every_context_family_and_compilation_input() {
         "executing_backend_sha256",
         "effective_codegen",
     ] {
-        let mut changed_authority = cache.authority.clone();
+        let mut changed_authority: serde_json::Value =
+            serde_json::from_str(&cache.authority.manifest).unwrap();
         changed_authority[field] = serde_json::json!("changed");
         let other = NativeObjectCache {
             cache_root: cache.cache_root.clone(),
-            authority: changed_authority,
+            authority: ObjectAuthority::from_manifest(&changed_authority).unwrap(),
             executable: cache.executable.clone(),
             stamp: cache.stamp,
             product: cache.product,
@@ -354,9 +355,18 @@ fn archive_key_binds_every_ordered_constituent_input() {
         )
     );
     // The manifest is the program-independent constituent authority.
+    assert_eq!(content.manifest, cache.authority.manifest);
+    // Existing disk keys bind the complete tuple, including its MessagePack
+    // array header and the manifest's values and extension fields.
+    let wire: serde_json::Value = serde_json::from_str(&content.manifest).unwrap();
+    let input = [("signed_zero", -0.0_f64)];
+    let mut original = Sha256::new();
+    let domain = b"native-application-archive-plan-v2\0";
+    original.update(domain);
+    original.update(rmp_serde::to_vec_named(&(wire, &input)).unwrap());
     assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&content.manifest).unwrap(),
-        cache.authority
+        cache.application_plan_key(&input).unwrap(),
+        bytes_to_lower_hex(&original.finalize())
     );
 }
 

@@ -10,6 +10,7 @@ use super::super::batching::NativeBatchObjectJob;
 use super::sanitize::sanitize_debug_artifact_component;
 
 pub(crate) fn preserve_native_batch_worker_failure_artifacts(
+    scope: &crate::backend_process::origin::EmissionScope,
     label: &str,
     job_bytes: &[u8],
     job_name: &str,
@@ -62,7 +63,7 @@ pub(crate) fn preserve_native_batch_worker_failure_artifacts(
         "--output".to_string(),
         replay_object.display().to_string(),
     ];
-    if let Some(scope) = crate::backend_process::origin::current_scope() {
+    if let Some(scope) = scope.wire() {
         argv.push("--emission-scope".to_string());
         argv.push(scope.to_string());
     }

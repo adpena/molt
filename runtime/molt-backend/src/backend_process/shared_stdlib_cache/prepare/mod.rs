@@ -59,6 +59,7 @@ fn prepare_native_application_recording<'a>(
     if let Some(stdlib_path_str) = request.stdlib_archive_path {
         let stdlib_path = Path::new(stdlib_path_str);
         object_cache = super::NativeObjectCache::for_archive(
+            &request.resources.executable_identity,
             stdlib_path,
             request.expected_cache_key,
             request.expected_cache_manifest,
@@ -151,6 +152,7 @@ fn prepare_native_application_recording<'a>(
     }
 
     Ok(NativeApplicationArtifactOptions {
+        resources: request.resources,
         #[cfg(molt_backend_daemon)]
         terminal_batch_cache: None,
         object_cache,

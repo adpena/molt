@@ -2,6 +2,7 @@ use super::*;
 
 #[test]
 fn application_body_edit_reuses_independent_objects_and_matches_fresh_archive() {
+    let resources = crate::BackendResources::default();
     use crate::NativeObjectCache;
     let _env = TestEnvGuard::clear(&["MOLT_BACKEND_BATCH_SIZE", "MOLT_BACKEND_BATCH_OP_BUDGET"]);
     let directory = native_artifact_test_directory("object-edit-reuse");
@@ -13,8 +14,9 @@ fn application_body_edit_reuses_independent_objects_and_matches_fresh_archive() 
             "target_triple":null
         })
         .to_string();
-        let mut options = native_artifact_test_options(NativeArtifactKind::Archive);
+        let mut options = native_artifact_test_options(&resources, NativeArtifactKind::Archive);
         options.object_cache = NativeObjectCache::for_archive(
+            &resources.executable_identity,
             &root.join("stdlib.a"),
             Some(program),
             Some(&manifest),
@@ -100,6 +102,7 @@ fn application_body_edit_reuses_independent_objects_and_matches_fresh_archive() 
 
 #[test]
 fn native_application_archive_publication_failure_cleans_batches() {
+    let resources = crate::BackendResources::default();
     let _env = TestEnvGuard::clear(&["MOLT_BACKEND_BATCH_SIZE", "MOLT_BACKEND_BATCH_OP_BUDGET"]);
     let temp_root = std::env::temp_dir();
     let prefix = format!("molt_batch_{}_", std::process::id());
@@ -121,7 +124,7 @@ fn native_application_archive_publication_failure_cleans_batches() {
     let error = compile_native_application_artifact_to_path(
         native_artifact_test_ir(),
         &output,
-        native_artifact_test_options(NativeArtifactKind::Archive),
+        native_artifact_test_options(&resources, NativeArtifactKind::Archive),
     )
     .expect_err("archive publication into a directory must fail");
     assert!(
@@ -142,6 +145,7 @@ fn native_application_archive_publication_failure_cleans_batches() {
 
 #[test]
 fn native_archive_honors_batch_budget_while_object_is_one_relocatable() {
+    let resources = crate::BackendResources::default();
     let _env = TestEnvGuard::clear(&["MOLT_BACKEND_BATCH_SIZE", "MOLT_BACKEND_BATCH_OP_BUDGET"]);
     let directory = native_artifact_test_directory("output-kinds");
     let _scope = calling_program_scope(
@@ -157,7 +161,7 @@ fn native_archive_honors_batch_budget_while_object_is_one_relocatable() {
         let result = compile_native_application_artifact_to_path(
             native_artifact_test_ir(),
             &output,
-            native_artifact_test_options(kind),
+            native_artifact_test_options(&resources, kind),
         )
         .expect("compile typed native artifact");
         let bytes = std::fs::read(&output).expect("read native artifact");
@@ -181,7 +185,8 @@ fn native_archive_honors_batch_budget_while_object_is_one_relocatable() {
 
 #[test]
 fn native_object_refuses_split_graph_before_emission() {
-    let mut options = native_artifact_test_options(NativeArtifactKind::Object);
+    let resources = crate::BackendResources::default();
+    let mut options = native_artifact_test_options(&resources, NativeArtifactKind::Object);
     options.stdlib_split_enabled = true;
     let error = compile_native_application_artifact_to_path(
         native_artifact_test_ir(),
@@ -198,6 +203,7 @@ fn native_object_refuses_split_graph_before_emission() {
 
 #[test]
 fn native_application_refuses_unbound_program_slots_before_batching() {
+    let resources = crate::BackendResources::default();
     let _env = TestEnvGuard::clear(&["MOLT_BACKEND_BATCH_SIZE"]);
     unsafe { std::env::set_var("MOLT_BACKEND_BATCH_SIZE", "1") };
     let directory = native_artifact_test_directory("unbound-program-slots");
@@ -215,7 +221,7 @@ fn native_application_refuses_unbound_program_slots_before_batching() {
         let error = compile_native_application_artifact_to_path(
             ir,
             &output,
-            native_artifact_test_options(NativeArtifactKind::Archive),
+            native_artifact_test_options(&resources, NativeArtifactKind::Archive),
         )
         .expect_err("a later batch must not bypass full-program admission");
         assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
@@ -226,9 +232,11 @@ fn native_application_refuses_unbound_program_slots_before_batching() {
 }
 
 fn native_artifact_test_options(
+    resources: &crate::BackendResources,
     kind: NativeArtifactKind,
-) -> NativeApplicationArtifactOptions<'static> {
+) -> NativeApplicationArtifactOptions<'_> {
     NativeApplicationArtifactOptions {
+        resources,
         #[cfg(molt_backend_daemon)]
         terminal_batch_cache: None,
         object_cache: None,

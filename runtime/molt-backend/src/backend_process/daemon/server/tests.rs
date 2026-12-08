@@ -116,6 +116,7 @@ impl TestDaemon {
         let (wake, woken) = UnixStream::pair().expect("wake pair");
         let retirement = Retirement::new(socket.clone(), wake).expect("record the socket");
         let state = Arc::new(DaemonState::new(
+            Default::default(),
             DaemonCache::new(Some(1024 * 1024)),
             None,
             1024 * 1024,

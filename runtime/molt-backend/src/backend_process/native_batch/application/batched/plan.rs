@@ -392,7 +392,9 @@ mod tests {
                     })
                 })
                 .collect::<Vec<_>>();
+            let resources = crate::backend_process::BackendResources::default();
             let mut options = NativeApplicationArtifactOptions {
+                resources: &resources,
                 #[cfg(molt_backend_daemon)]
                 terminal_batch_cache: None,
                 object_cache: None,

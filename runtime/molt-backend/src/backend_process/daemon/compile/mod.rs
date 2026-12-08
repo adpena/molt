@@ -52,6 +52,7 @@ pub(crate) fn prepare_daemon_link(
 pub(crate) fn compile_contained_job<Slot>(
     job: DaemonJobRequest,
     cache: &DaemonCache,
+    resources: &crate::backend_process::BackendResources,
     compile_slot: impl FnOnce() -> Slot,
     prepared: &mut PreparedLinkSession,
 ) -> DaemonJobResponse {
@@ -64,7 +65,7 @@ pub(crate) fn compile_contained_job<Slot>(
             },
             _ => None,
         };
-        compile_job(job, cache, compile_slot, held)
+        compile_job(job, cache, resources, compile_slot, held)
     })
 }
 
@@ -85,12 +86,13 @@ fn contain_panic(id: String, compile: impl FnOnce() -> DaemonJobResponse) -> Dae
 /// Compiles one job without a compile-slot limit.
 #[cfg(test)]
 pub(crate) fn compile_single_job(job: DaemonJobRequest, cache: &DaemonCache) -> DaemonJobResponse {
-    compile_job(job, cache, || (), None)
+    compile_job(job, cache, &Default::default(), || (), None)
 }
 
 fn compile_job<Slot>(
     mut job: DaemonJobRequest,
     cache: &DaemonCache,
+    resources: &crate::backend_process::BackendResources,
     compile_slot: impl FnOnce() -> Slot,
     held: Option<PreparedLink>,
 ) -> DaemonJobResponse {
@@ -174,6 +176,7 @@ fn compile_job<Slot>(
     let compiled_output = match target.compile_prepared(
         document,
         "MOLT_BACKEND(daemon)",
+        resources,
         cache,
         &mut retained_stdlib,
     ) {
@@ -183,9 +186,9 @@ fn compile_job<Slot>(
 
     match output::write_daemon_compiled_output(
         cache,
+        &resources.emission_scope,
         &job.output,
-        keys.module.as_ref(),
-        keys.function.as_ref(),
+        &keys,
         compiled_output,
         input,
         retained_stdlib,

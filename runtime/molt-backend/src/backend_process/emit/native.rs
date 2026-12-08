@@ -15,6 +15,7 @@ pub(super) fn emit_native_target(
     output_file: &str,
     target_triple: Option<&str>,
     native_output_kind: super::super::NativeArtifactKind,
+    resources: &super::super::BackendResources,
 ) -> io::Result<crate::backend_process::origin::EmittedArtifact> {
     let stdlib_archive_path = super::super::shared_stdlib_archive_path_from_env()?;
     let expected_stdlib_cache_key = backend_env::var(BackendEnv::MOLT_STDLIB_CACHE_KEY).ok();
@@ -28,6 +29,7 @@ pub(super) fn emit_native_target(
     let compile_options = prepare_native_application_artifact(
         &mut ir,
         NativeStdlibCachePrepare {
+            resources,
             native_output_kind,
             target_triple,
             stdlib_archive_path: stdlib_archive_path.as_deref(),

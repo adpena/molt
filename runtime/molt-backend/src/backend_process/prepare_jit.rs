@@ -15,6 +15,7 @@ pub(crate) fn prepare(
     options: NativeTargetOptions,
     output: &Path,
     program_storage: &Path,
+    resources: &super::BackendResources,
 ) -> io::Result<()> {
     let BackendIrDocument {
         mut ir,
@@ -35,6 +36,7 @@ pub(crate) fn prepare(
     let options = prepare_native_application_artifact(
         &mut ir,
         NativeStdlibCachePrepare {
+            resources,
             code_slots,
             native_output_kind: options.output_kind,
             target_triple: options.target_triple.as_deref(),

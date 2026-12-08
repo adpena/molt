@@ -12,6 +12,7 @@ use crate::backend_process::protocol::DaemonHealthResponse;
 
 /// Everything concurrent connections share in one daemon process.
 pub(crate) struct DaemonState {
+    pub(crate) resources: crate::backend_process::BackendResources,
     pub(crate) cache: DaemonCache,
     pub(crate) stats: Mutex<DaemonStats>,
     pub(crate) spawn_config_digest: Option<String>,
@@ -189,6 +190,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl DaemonState {
     pub(crate) fn new(
+        resources: crate::backend_process::BackendResources,
         cache: DaemonCache,
         spawn_config_digest: Option<String>,
         request_limit_bytes: usize,
@@ -197,6 +199,7 @@ impl DaemonState {
         retirement: Retirement,
     ) -> Self {
         Self {
+            resources,
             cache,
             stats: Mutex::new(DaemonStats::default()),
             spawn_config_digest,

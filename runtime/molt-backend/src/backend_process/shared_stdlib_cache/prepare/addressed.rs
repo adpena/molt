@@ -488,6 +488,7 @@ pub(crate) fn prepare_addressed_native_application<'a>(
         Some(lease) if lease.plan().matches(&selection) => {
             let retained = lease.plan();
             if let Some(object_cache) = NativeObjectCache::for_archive(
+                &request.resources.executable_identity,
                 archive,
                 request.expected_cache_key,
                 request.expected_cache_manifest,
@@ -837,6 +838,7 @@ fn prepare_application<'a>(
         profile: program.profile,
     };
     let mut options = NativeApplicationArtifactOptions {
+        resources: request.resources,
         terminal_batch_cache: None,
         object_cache: Some(object_cache),
         native_output_kind: request.native_output_kind,

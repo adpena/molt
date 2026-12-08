@@ -60,7 +60,7 @@ pub(crate) fn compile_batched_native_application_archive_to_path(
     let total_batches = plan.batches.len();
     options.app_callable_manifest = Some(std::mem::take(&mut plan.archive.callables));
 
-    let tmp_dir = super::super::create_native_batch_temp_dir()?;
+    let tmp_dir = super::super::create_native_batch_temp_dir(options.resources)?;
     let compile_result = (|| {
         let prepared = jobs::materialize_native_application_batch_jobs(
             &tmp_dir,
@@ -78,6 +78,7 @@ pub(crate) fn compile_batched_native_application_archive_to_path(
                 .collect::<Vec<_>>()
         });
         let output = run::run_native_application_batches(
+            options.resources,
             output_path,
             prepared.batches,
             options.log_prefix,

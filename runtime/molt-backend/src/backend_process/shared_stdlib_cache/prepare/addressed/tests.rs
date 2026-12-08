@@ -53,8 +53,11 @@ fn program(with_provider: bool) -> BackendIrDocument {
     }
 }
 
-fn native_request() -> NativeStdlibCachePrepare<'static> {
+fn native_request(
+    resources: &crate::backend_process::BackendResources,
+) -> NativeStdlibCachePrepare<'_> {
     NativeStdlibCachePrepare {
+        resources,
         code_slots: Default::default(),
         native_output_kind: NativeArtifactKind::Object,
         target_triple: None,
@@ -80,7 +83,8 @@ fn current_provider_invalidates_closed_source_authority_without_opening_other_bo
         .map(|(digest, wire)| (digest, wire.clone()))
         .collect();
     let before = admitted.resolve(|_, _| unreachable!()).unwrap();
-    let request = native_request();
+    let resources = crate::backend_process::BackendResources::default();
+    let request = native_request(&resources);
     let baseline = Selection::build(&before, &request);
     assert!(baseline.library_is_closed);
     assert_eq!(baseline.library.len(), 2);
@@ -187,7 +191,8 @@ impl RetainedStdlibPartition {
         let admitted =
             AddressedProgram::from_msgpack_reader_keeping_wire(&mut wire.as_slice()).unwrap();
         let resolved = admitted.resolve(|_, _| unreachable!()).unwrap();
-        let request = native_request();
+        let resources = crate::backend_process::BackendResources::default();
+        let request = native_request(&resources);
         let selection = Selection::build(&resolved, &request);
         let partition = super::super::partition::prepare_stdlib_partition(
             &mut original.ir,
@@ -214,7 +219,8 @@ fn prepared_generation_keeps_one_charged_plan_through_wire_cache_pressure() {
         AddressedProgram::from_msgpack_reader_keeping_wire(&mut original_wire.as_slice()).unwrap();
     let order = addressed.digests().to_vec();
     let program = addressed.resolve(|_, _| unreachable!()).unwrap();
-    let request = native_request();
+    let resources = crate::backend_process::BackendResources::default();
+    let request = native_request(&resources);
     let selection = Selection::build(&program, &request);
     let mut eager = original.ir;
     let partition = super::super::partition::prepare_stdlib_partition(

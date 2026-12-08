@@ -2704,6 +2704,7 @@ dependencies = [
  "molt-source-capture",
  "molt-tir",
  "object 0.40.0",
+ "rmp",
  "rmp-serde",
  "rustc-demangle",
  "serde",

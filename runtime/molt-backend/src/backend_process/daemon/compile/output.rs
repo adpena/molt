@@ -7,9 +7,8 @@ use super::super::cache::capture_native_output;
 use crate::backend_process::input::content::AddressedInputIdentity;
 use crate::backend_process::native_job::CompiledJobOutput;
 use crate::backend_process::origin::EmissionOrigin;
-use crate::backend_process::protocol::DaemonCacheKey;
+use crate::backend_process::protocol::DaemonArtifactCacheKeys;
 use crate::backend_process::shared_stdlib_cache::RetainedStdlibSource;
-use std::sync::Arc;
 
 /// Publish a compiled artifact at `output` and, where the job's cache policy
 /// allows it, keep it in memory. The archive plan stays charged until this
@@ -17,9 +16,9 @@ use std::sync::Arc;
 /// library facts it just used. Returns the warnings the job reports.
 pub(super) fn write_daemon_compiled_output(
     cache: &DaemonCache,
+    scope: &crate::backend_process::origin::EmissionScope,
     output: &str,
-    cache_key: Option<&Arc<DaemonCacheKey>>,
-    function_cache_key: Option<&Arc<DaemonCacheKey>>,
+    keys: &DaemonArtifactCacheKeys,
     compiled_output: CompiledJobOutput,
     input: AddressedInputIdentity,
     _archive_plan: RetainedStdlibSource,
@@ -31,9 +30,9 @@ pub(super) fn write_daemon_compiled_output(
             output: emitted_output,
         } => capture_native_output(
             cache,
+            scope,
             Path::new(output),
-            cache_key,
-            function_cache_key,
+            keys,
             input,
             codegen,
             emitted_output,
@@ -46,8 +45,9 @@ mod tests {
     use super::*;
     use crate::backend_process::input::ContentIdentity;
     use crate::backend_process::origin::{CodegenOrigin, DaemonCacheEntry};
-    use crate::backend_process::protocol::{DaemonArtifactCacheKeys, DaemonJobRequest};
+    use crate::backend_process::protocol::{DaemonCacheKey, DaemonJobRequest};
     use crate::backend_process::shared_stdlib_cache::RetainedStdlibPartition;
+    use std::sync::Arc;
 
     fn output_key(source: &str) -> Arc<DaemonCacheKey> {
         let mut request = DaemonJobRequest::from_json_value(
@@ -111,9 +111,12 @@ mod tests {
             };
             write_daemon_compiled_output(
                 &cache,
+                &Default::default(),
                 path.to_str().unwrap(),
-                Some(&current),
-                None,
+                &DaemonArtifactCacheKeys {
+                    module: Some(Arc::clone(&current)),
+                    function: None,
+                },
                 CompiledJobOutput::WrittenToPath {
                     codegen: CodegenOrigin::in_process(),
                     output: ContentIdentity::of_bytes(&body),

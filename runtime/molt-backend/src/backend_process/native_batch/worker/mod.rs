@@ -3,6 +3,7 @@ mod compile;
 mod failure;
 mod spawn;
 
+pub(crate) use admission::WorkerAdmission;
 pub(crate) use compile::{
     NativeWorkerOrigin, NativeWorkerReceipt, compile_native_batch_object_job_file,
 };

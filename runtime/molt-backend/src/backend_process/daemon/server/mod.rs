@@ -38,7 +38,10 @@ fn spawn_config_digest() -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
-pub(crate) fn run_daemon(socket_path: &str) -> io::Result<()> {
+pub(crate) fn run_daemon(
+    socket_path: &str,
+    resources: crate::backend_process::BackendResources,
+) -> io::Result<()> {
     let socket = Path::new(socket_path);
     if socket.exists() {
         let _ = std::fs::remove_file(socket);
@@ -58,6 +61,7 @@ pub(crate) fn run_daemon(socket_path: &str) -> io::Result<()> {
     // SAFETY: the daemon has not spawned a thread yet.
     unsafe { molt_backend::backend_environment::serve_requests() };
     let state = Arc::new(DaemonState::new(
+        resources,
         DaemonCache::new(Some(daemon_cache_limit_bytes())),
         spawn_config_digest(),
         daemon_request_limit_bytes(),

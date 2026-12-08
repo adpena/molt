@@ -241,6 +241,7 @@ impl SourceRevisions {
 /// the source generations it uses, and replaces a changed path atomically.
 #[derive(Default)]
 pub(super) struct OwnerSession {
+    syntax_parallelism: Option<usize>,
     operation: Option<u64>,
     program: program::ProgramState,
     // The database remains warm when a new compiler operation replaces its
@@ -256,6 +257,12 @@ pub(super) struct OwnerSession {
 }
 
 impl OwnerSession {
+    pub(super) fn syntax_parallelism(&mut self) -> usize {
+        *self
+            .syntax_parallelism
+            .get_or_insert_with(|| std::thread::available_parallelism().map_or(1, usize::from))
+    }
+
     fn replace_initializers(
         &mut self,
         replaced: &BTreeSet<String>,

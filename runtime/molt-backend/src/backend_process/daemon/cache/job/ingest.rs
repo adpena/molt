@@ -3,7 +3,7 @@ use super::super::shared::DaemonCache;
 use crate::backend_process::input::ContentIdentity;
 use crate::backend_process::input::content::AddressedInputIdentity;
 use crate::backend_process::origin::{DaemonCacheEntry, EmissionOrigin};
-use crate::backend_process::protocol::DaemonCacheKey;
+use crate::backend_process::protocol::DaemonArtifactCacheKeys;
 use sha2::{Digest, Sha256};
 use std::io::Read;
 use std::path::Path;
@@ -11,9 +11,9 @@ use std::sync::Arc;
 
 pub(crate) fn capture_native_output(
     cache: &DaemonCache,
+    scope: &crate::backend_process::origin::EmissionScope,
     output_path: &Path,
-    cache_key: Option<&Arc<DaemonCacheKey>>,
-    function_cache_key: Option<&Arc<DaemonCacheKey>>,
+    keys: &DaemonArtifactCacheKeys,
     input: AddressedInputIdentity,
     codegen: crate::backend_process::origin::CodegenOrigin,
     emitted_output: ContentIdentity,
@@ -24,6 +24,8 @@ pub(crate) fn capture_native_output(
     if expected != emitted_output.size {
         return Err("daemon output changed after emission".into());
     }
+    let cache_key = keys.module.as_ref();
+    let function_cache_key = keys.function.as_ref();
     let budget = cache.max_bytes().unwrap_or(usize::MAX);
     let retain = (cache_key.is_some() || function_cache_key.is_some()) && expected <= budget as u64;
     let mut warnings = Vec::new();
@@ -75,7 +77,7 @@ pub(crate) fn capture_native_output(
     if observed_output != emitted_output {
         return Err("daemon output changed after emission".into());
     }
-    let origin = EmissionOrigin::daemon(input, emitted_output, codegen);
+    let origin = EmissionOrigin::daemon(scope, input, emitted_output, codegen);
     if let Some(bytes) = retained {
         insert_daemon_cache_entries(
             cache,
@@ -118,30 +120,31 @@ mod tests {
                 "output":output.to_string_lossy(), "cache_key":"captured-output", "probe_cache_only":true,
                 "function_digests":""}), "job"
         ).unwrap();
-        let key = job.take_artifact_cache_keys().unwrap().module.unwrap();
+        let keys = job.take_artifact_cache_keys().unwrap();
+        let key = keys.module.as_ref().unwrap();
         let positive_cache = DaemonCache::new(None);
         let cache = DaemonCache::new(None);
         let emitted = ContentIdentity::of_bytes(b"original");
         std::fs::write(&output, b"original").unwrap();
         let (_, origin) = capture_native_output(
             &positive_cache,
+            &Default::default(),
             &output,
-            Some(&key),
-            None,
+            &keys,
             AddressedInputIdentity::fixture(),
             CodegenOrigin::in_process(),
             emitted.clone(),
         )
         .unwrap();
         assert_eq!(origin.output, emitted);
-        assert_eq!(positive_cache.get_entry(&key).unwrap().origin, origin);
+        assert_eq!(positive_cache.get_entry(key).unwrap().origin, origin);
         // Same length defeats a mere metadata/size check at the actual consumer.
         std::fs::write(&output, b"replaced").unwrap();
         let error = capture_native_output(
             &cache,
+            &Default::default(),
             &output,
-            Some(&key),
-            None,
+            &keys,
             AddressedInputIdentity::fixture(),
             CodegenOrigin::in_process(),
             emitted,
@@ -149,7 +152,7 @@ mod tests {
         .unwrap_err();
         assert!(error.contains("changed after emission"));
         assert!(
-            cache.get_entry(&key).is_none(),
+            cache.get_entry(key).is_none(),
             "substitution cannot enter the cache"
         );
         assert_eq!(cache.usage(), (0, 0));

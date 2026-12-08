@@ -28,7 +28,7 @@ const MAX_ORIGIN_BYTES: usize = 16_384;
 pub(crate) struct NativeObjectCache {
     /// The cache root that holds both constituent and archive generations.
     cache_root: PathBuf,
-    authority: serde_json::Value,
+    authority: ObjectAuthority,
     /// The backend executable whose bytes the authority binds, and its file
     /// stamp when they were hashed. Workers run that path; a rebuild that
     /// replaces it mid-build would emit another binary's bytes under this
@@ -36,6 +36,38 @@ pub(crate) struct NativeObjectCache {
     executable: PathBuf,
     stamp: ExecutableStamp,
     product: Option<&'static molt_ir::backend_product::LoadedBackendProduct>,
+}
+
+/// The admitted manifest and the exact wire prefix of its action fingerprint.
+/// Open extension fields survive in both encodings, without exposing a second
+/// manifest representation to the cache's consumers.
+struct ObjectAuthority {
+    manifest: String,
+    tuple_prefix: Vec<u8>,
+}
+
+impl ObjectAuthority {
+    fn from_manifest(value: &serde_json::Value) -> io::Result<Self> {
+        let manifest = serde_json::to_string(value).map_err(io::Error::other)?;
+        let mut tuple_prefix = Vec::new();
+        // The existing key is the MessagePack tuple (authority, input). The
+        // immutable first element is encoded once, including its exact framing.
+        rmp::encode::write_array_len(&mut tuple_prefix, 2).map_err(io::Error::other)?;
+        value
+            .serialize(&mut rmp_serde::Serializer::new(&mut tuple_prefix).with_struct_map())
+            .map_err(io::Error::other)?;
+        Ok(Self {
+            manifest,
+            tuple_prefix,
+        })
+    }
+
+    fn hash_input(&self, digest: &mut Sha256, input: &impl Serialize) -> io::Result<()> {
+        digest.update(&self.tuple_prefix);
+        input
+            .serialize(&mut rmp_serde::Serializer::new(DigestWriter(digest)).with_struct_map())
+            .map_err(io::Error::other)
+    }
 }
 
 /// A file's identity cheap enough to compare on every publication: a rebuild
@@ -65,28 +97,34 @@ impl ExecutableStamp {
 
 /// The SHA-256 of the backend executable, hashed once per file stamp: a
 /// process serves many requests and the binary is large.
-fn executable_identity(path: &Path) -> io::Result<(String, ExecutableStamp)> {
-    static IDENTITY: std::sync::Mutex<Option<(PathBuf, ExecutableStamp, String)>> =
-        std::sync::Mutex::new(None);
-    let stamp = ExecutableStamp::of(path)?;
-    let mut cached = IDENTITY
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some((cached_path, cached_stamp, digest)) = cached.as_ref()
-        && cached_path == path
-        && *cached_stamp == stamp
-    {
-        return Ok((digest.clone(), stamp));
+#[derive(Default)]
+pub(crate) struct ExecutableIdentityCache(
+    std::sync::Mutex<Option<(PathBuf, ExecutableStamp, String)>>,
+);
+
+impl ExecutableIdentityCache {
+    fn admit(&self, path: &Path) -> io::Result<(String, ExecutableStamp)> {
+        let stamp = ExecutableStamp::of(path)?;
+        let mut cached = self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some((cached_path, cached_stamp, digest)) = cached.as_ref()
+            && cached_path == path
+            && *cached_stamp == stamp
+        {
+            return Ok((digest.clone(), stamp));
+        }
+        let digest = sha256_file_hex(path)?;
+        // A rebuild during hashing leaves no trustworthy identity.
+        if ExecutableStamp::of(path)? != stamp {
+            return Err(io::Error::other(
+                "backend executable changed while its identity was hashed",
+            ));
+        }
+        *cached = Some((path.to_path_buf(), stamp, digest.clone()));
+        Ok((digest, stamp))
     }
-    let digest = sha256_file_hex(path)?;
-    // A rebuild during hashing leaves no trustworthy identity.
-    if ExecutableStamp::of(path)? != stamp {
-        return Err(io::Error::other(
-            "backend executable changed while its identity was hashed",
-        ));
-    }
-    *cached = Some((path.to_path_buf(), stamp, digest.clone()));
-    Ok((digest, stamp))
 }
 
 /// A content-addressed archive generation: the archive assembled from one
@@ -112,6 +150,7 @@ impl Write for DigestWriter<'_> {
 
 impl NativeObjectCache {
     pub(crate) fn for_archive(
+        executables: &ExecutableIdentityCache,
         archive: &Path,
         cache_key: Option<&str>,
         manifest: Option<&str>,
@@ -192,7 +231,7 @@ impl NativeObjectCache {
             if let Some(reason) = molt_ir::backend_product::loaded_product_refusal() {
                 eprintln!("MOLT_BACKEND: native objects keyed by the executable digest: {reason}");
             }
-            let (digest, stamp) = executable_identity(&executable)?;
+            let (digest, stamp) = executables.admit(&executable)?;
             fields.insert("executing_backend_sha256".into(), serde_json::json!(digest));
             stamp
         };
@@ -214,7 +253,7 @@ impl NativeObjectCache {
         eprintln!("MOLT_BACKEND: native objects keyed by {basis}");
         Ok(Some(Self {
             cache_root: stdlib_archive_cache_root(archive)?,
-            authority,
+            authority: ObjectAuthority::from_manifest(&authority)?,
             executable,
             stamp,
             product,
@@ -264,7 +303,7 @@ impl NativeObjectCache {
         Ok(ContentArchive {
             path: native_stdlib_archive_entry_path(&self.cache_root, &key),
             key,
-            manifest: serde_json::to_string(&self.authority).map_err(io::Error::other)?,
+            manifest: self.authority.manifest.clone(),
         })
     }
 
@@ -273,11 +312,7 @@ impl NativeObjectCache {
         digest.update(b"native-stdlib-object-input-v1\0");
         // Named MessagePack is bit-preserving, ordered and includes all job
         // fields automatically. No path substitutes for semantic job content.
-        let mut serializer =
-            rmp_serde::Serializer::new(DigestWriter(&mut digest)).with_struct_map();
-        (&self.authority, job)
-            .serialize(&mut serializer)
-            .map_err(io::Error::other)?;
+        self.authority.hash_input(&mut digest, job)?;
         // Bind the existing FunctionIR contract's explicit version as well as
         // its entire ordered payload, never a hand-maintained field subset.
         let table = molt_ir::FunctionTable::of(job.ir.declarations());
@@ -311,11 +346,7 @@ impl NativeObjectCache {
     ) -> io::Result<[u8; 32]> {
         let mut digest = Sha256::new();
         digest.update(domain);
-        let mut serializer =
-            rmp_serde::Serializer::new(DigestWriter(&mut digest)).with_struct_map();
-        (&self.authority, input)
-            .serialize(&mut serializer)
-            .map_err(io::Error::other)?;
+        self.authority.hash_input(&mut digest, input)?;
         Ok(digest.finalize().into())
     }
 

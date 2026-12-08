@@ -6,6 +6,7 @@ use serde::de::value::{MapAccessDeserializer, StringDeserializer};
 use serde::de::{self, DeserializeSeed, MapAccess, Visitor};
 
 pub(crate) struct NativeApplicationArtifactOptions<'a> {
+    pub(crate) resources: &'a crate::backend_process::BackendResources,
     #[cfg(molt_backend_daemon)]
     pub(crate) terminal_batch_cache: Option<&'a crate::backend_process::daemon::DaemonCache>,
     pub(crate) object_cache: Option<crate::backend_process::shared_stdlib_cache::NativeObjectCache>,

@@ -106,18 +106,20 @@ fn compile_native_batch_object_job(
 pub(crate) fn compile_native_batch_object_job_file(
     job_path: &Path,
     output_path: &Path,
+    scope: &crate::backend_process::origin::EmissionScope,
 ) -> io::Result<NativeWorkerOrigin> {
     if job_path == Path::new("-") {
-        decode_compile_native_worker(io::stdin().lock(), output_path)
+        decode_compile_native_worker(io::stdin().lock(), output_path, scope)
     } else {
         let file = molt_artifact_publish::open_regular_artifact(job_path)?;
-        decode_compile_native_worker(file, output_path)
+        decode_compile_native_worker(file, output_path, scope)
     }
 }
 
 fn decode_compile_native_worker(
     reader: impl io::Read,
     output_path: &Path,
+    scope: &crate::backend_process::origin::EmissionScope,
 ) -> io::Result<NativeWorkerOrigin> {
     let mut reader = ContentReader::new(reader);
     // Decode owns the EOF check. Rejected suffixes never produce an origin.
@@ -131,7 +133,7 @@ fn decode_compile_native_worker(
     let output = compile_native_batch_object_job(job, output_path)?;
     Ok(NativeWorkerOrigin {
         schema: "molt.native-worker-origin.v2".into(),
-        scope: crate::backend_process::origin::current_scope().map(str::to_owned),
+        scope: scope.wire().map(str::to_owned),
         process_id: std::process::id(),
         input,
         output,
@@ -142,6 +144,7 @@ fn decode_compile_native_worker(
 pub(crate) fn compile_native_batch_object_job_bytes(
     job: &[u8],
     output_path: &Path,
+    scope: &crate::backend_process::origin::EmissionScope,
 ) -> io::Result<NativeWorkerOrigin> {
-    decode_compile_native_worker(job, output_path)
+    decode_compile_native_worker(job, output_path, scope)
 }

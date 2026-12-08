@@ -70,8 +70,8 @@ fn main() -> io::Result<()> {
             socket_path,
             emission_scope,
         } => {
-            backend_process::origin::initialize_scope(emission_scope)?;
-            run_daemon(socket_path)
+            let scope = backend_process::origin::EmissionScope::parse(emission_scope)?;
+            run_daemon(socket_path, BackendResources::new(scope))
         }
         #[cfg(feature = "native-backend")]
         BackendCommand::NativeBatchJob {
@@ -80,7 +80,7 @@ fn main() -> io::Result<()> {
             output_path,
             emission_scope,
         } => {
-            backend_process::origin::initialize_scope(emission_scope)?;
+            let scope = backend_process::origin::EmissionScope::parse(emission_scope)?;
             let verify_image = || {
                 if let Some(expected) = expected_image
                     && molt_ir::backend_product::loaded_image_observation().is_none_or(|actual| {
@@ -97,8 +97,11 @@ fn main() -> io::Result<()> {
             if expected_image.is_some() {
                 molt_ir::backend_product::use_parent_constituent_cache();
             }
-            let origin =
-                compile_native_batch_object_job_file(Path::new(job_file), Path::new(output_path))?;
+            let origin = compile_native_batch_object_job_file(
+                Path::new(job_file),
+                Path::new(output_path),
+                &scope,
+            )?;
             verify_image()?;
             serde_json::to_writer(io::stdout().lock(), &NativeWorkerReceipt::of(origin))
                 .map_err(io::Error::other)
@@ -116,7 +119,9 @@ fn compile_ir_document(request: BackendCompileArgs<'_>) -> io::Result<()> {
         })
         .transpose()?;
     #[cfg(feature = "native-backend")]
-    backend_process::origin::initialize_scope(request.emission_scope)?;
+    let resources = BackendResources::new(backend_process::origin::EmissionScope::parse(
+        request.emission_scope,
+    )?);
     #[cfg(feature = "native-backend")]
     let (document, captured_input) = if request.capture_origin.is_some() {
         let (document, input) =
@@ -156,6 +161,7 @@ fn compile_ir_document(request: BackendCompileArgs<'_>) -> io::Result<()> {
             options,
             Path::new(request.output_path.expect("JIT application output")),
             &Path::new(directory).join("program_storage.o"),
+            &resources,
         );
     }
     let emission = BackendTargetEmitRequest {
@@ -165,7 +171,7 @@ fn compile_ir_document(request: BackendCompileArgs<'_>) -> io::Result<()> {
         capture_origin: request.capture_origin.is_some(),
     };
     #[cfg(feature = "native-backend")]
-    let emitted = emit_backend_target(emission)?;
+    let emitted = emit_backend_target(emission, &resources)?;
     #[cfg(not(feature = "native-backend"))]
     emit_backend_target(emission)?;
     #[cfg(feature = "native-backend")]
@@ -173,6 +179,7 @@ fn compile_ir_document(request: BackendCompileArgs<'_>) -> io::Result<()> {
         let emitted =
             emitted.ok_or_else(|| io::Error::other("backend did not produce requested origin"))?;
         let origin = backend_process::origin::EmissionOrigin::new(
+            &resources.emission_scope,
             backend_process::origin::ProducerKind::OneShot,
             captured_input.expect("capture decoded its input"),
             emitted.output,

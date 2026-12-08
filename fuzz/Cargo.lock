@@ -563,6 +563,7 @@ dependencies = [
  "molt-python-codec",
  "molt-tir",
  "object",
+ "rmp",
  "rmp-serde",
  "rustc-demangle",
  "serde",
