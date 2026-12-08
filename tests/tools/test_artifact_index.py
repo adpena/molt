@@ -312,10 +312,8 @@ def test_admission_reclaims_then_names_each_lease_and_placement_stays_put(
         *("live-lease", str(lease), str(leased))
     ]
     assert kept["bytes"] is None
-    # A full preferred root with reclaimable and leased targets: placement
-    # takes the already available volume without estimating reclaimed bytes.
+    # Take the already available volume without estimating reclaimed bytes.
     _record(_target(hot, "leased", 4 * MIB), hot, lease, time.time() - 9 * DAY)
-    _record(_target(hot, "idle", 4 * MIB), hot, None, time.time() - 9 * DAY)
     record = default_paths.HotState(hot, budget_bytes=1 << 40, reserve_bytes=0)
     monkeypatch.setattr(default_paths, "hot_state", lambda _root: record)
     fallback = root / "target/checkouts/mine2"
@@ -327,6 +325,29 @@ def test_admission_reclaims_then_names_each_lease_and_placement_stays_put(
         )
 
     assert place(lambda p: 0 if p.is_relative_to(hot) else 1 << 50) == fallback
+    # Neither tier can admit immediately, but only the fallback can reclaim.
+    idle = _target(root, "idle", 4 * MIB)
+    _record(idle, root, None, time.time() - 9 * DAY)
+    assert place(lambda _p: 0) == fallback
+    assert idle.is_dir()
+    # An interrupted retirement can cover the shortfall on the preferred tier.
+    # Placement leaves the tree alone and admission sees the recovered bytes.
+    hot_index = ai.index_for(hot)
+    assert hot_index is not None
+    tombstone = hot_index.tombstones / "pending"
+    tombstone.mkdir(parents=True)
+    (tombstone / "payload").write_bytes(b"\0" * (8 * MIB))
+
+    def measure(path: Path) -> int:
+        return 1 << 50 if path.is_relative_to(hot) and not tombstone.exists() else 0
+
+    assert place(measure) == roots[0]
+    assert tombstone.is_dir() and idle.is_dir()
+    resumed = admit_build_capacity(
+        (roots[0],), env=env, artifact_root=root, measure_free_bytes=measure
+    )
+    assert not isinstance(resumed, DiskCapacityError)
+    assert not tombstone.exists() and idle.is_dir()
     fallback.mkdir(parents=True)
     _record(fallback, root, lease, time.time())
     assert place(lambda _p: 1 << 50) == fallback

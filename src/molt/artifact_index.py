@@ -95,6 +95,7 @@ _UNBLOCKING = frozenset({None, KeepReason.NOT_NEEDED, KeepReason.OTHER_DEVICE})
 
 
 class CollectMode(Enum):
+    ELIGIBILITY = "eligibility"
     DRY_RUN = "dry-run"
     APPLY = "apply"
 
@@ -175,6 +176,7 @@ class CollectionReport:
     # The retirement after which the LRU pass stopped because the measured
     # free space barely moved (APFS snapshots, clone-shared blocks).
     stall: Mapping[str, object] | None = None
+    pending_tombstones: bool = False
 
     @property
     def retired_bytes(self) -> int:
@@ -362,6 +364,28 @@ def _default_delete(path: Path, root: Path, _was: Path) -> tuple[bool, str | Non
     from molt.file_deletion import delete_path
 
     return delete_path(path, owning_root=root)
+
+
+def _has_pending_tombstones(index: ArtifactIndex) -> bool:
+    """Observe a sweepable directory on this volume without walking it."""
+    from molt.file_deletion import owned_leaf
+
+    try:
+        directory = owned_leaf(index.tombstones, index.anchor)
+        if directory.is_symlink():
+            return False
+        device = index.anchor.stat().st_dev
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                try:
+                    info = entry.stat(follow_symlinks=False)
+                except FileNotFoundError:
+                    continue
+                if info.st_dev == device and stat.S_ISDIR(info.st_mode):
+                    return True
+    except (OSError, ValueError):
+        pass
+    return False
 
 
 def _sweep_tombstones(index: ArtifactIndex, root: Path, delete: Deleter) -> None:
@@ -1062,7 +1086,8 @@ def collect_cargo_targets(
     targets until ``required_free_bytes`` is free on each index's volume.
 
     Requires: no caller waits on a build admission (I5).
-    Ensures: DRY_RUN writes and deletes nothing; adoption there is virtual.
+    Ensures: ELIGIBILITY and DRY_RUN are read-only. ELIGIBILITY reports
+    reclaimable targets without walking them to estimate their size.
     APPLY deletes only decided targets, each under its exclusive record lock,
     the target first and its record after. Free space is measured again after
     each retirement; the LRU pass stops once it reaches the requirement.
@@ -1091,10 +1116,13 @@ def collect_cargo_targets(
     blocking: Decision | None = None
     invalid: list[Path] = []
     stall: Mapping[str, object] | None = None
+    pending_tombstones = False
     for index in indexes.values():
         root = index.anchor
         if mode is CollectMode.APPLY:
             _sweep_tombstones(index, root, delete or _default_delete)
+        elif mode is CollectMode.ELIGIBILITY and not pending_tombstones:
+            pending_tombstones = _has_pending_tombstones(index)
         records: list[tuple[ArtifactRecord, Path, float, bool]] = []
         for target in _unrecorded_targets(root, index):
             relative = _relative(index, target)
@@ -1221,6 +1249,7 @@ def collect_cargo_targets(
         blocking,
         tuple(invalid),
         stall,
+        pending_tombstones,
     )
 
 
@@ -1252,8 +1281,8 @@ def _retire(
             free,
         )
 
-    if mode is CollectMode.DRY_RUN:
-        # Probe only: a dry run creates no lock file and takes no lock.
+    if mode is not CollectMode.APPLY:
+        # Read-only queries create no lock file and take no lock.
         if _lock_file_held(record.index.run_owner_lock_path(record.key)):
             return keep(KeepReason.RUN_OWNED)
         if _lock_file_held(record.index.lock_path(record.key)):
@@ -1263,7 +1292,18 @@ def _retire(
             return keep(KeepReason.BUILD_LOCK_HELD)
         if exists and protected is not None and protected(target, record.lease):
             return keep(KeepReason.PROTECTED)
-        size = allocated_bytes(target) if exists else 0
+        if mode is CollectMode.ELIGIBILITY:
+            if not exists:
+                return keep(KeepReason.NOT_NEEDED)
+            from molt.file_deletion import owned_leaf
+
+            try:
+                owned_leaf(target, candidate.root)
+            except (OSError, ValueError) as error:
+                return keep(KeepReason.DELETE_FAILED, error=str(error))
+            size = 0
+        else:
+            size = allocated_bytes(target) if exists else 0
         return (
             Decision(
                 record,

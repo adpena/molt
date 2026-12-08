@@ -734,23 +734,39 @@ def place_cargo_target(
     """The one placement of a checkout's Cargo target, in the namer's order.
 
     An existing target stays where it is. A new one takes the first candidate
-    with enough measured free space. With no such candidate, the preferred
-    root's admission attempts reclamation before deciding whether to build.
+    with enough measured free space, then the first tier with a pending
+    tombstone or eligible reclaimable target. Build admission measures the gain.
     """
     for candidate in candidates:
         if os.path.lexists(candidate):
             return candidate
+    pressure = []
     for candidate in candidates:
-        if isinstance(
-            build_capacity_shortfall(
-                (candidate,),
-                env=env,
-                artifact_root=artifact_root,
-                measure_free_bytes=measure_free_bytes,
-            ),
-            DiskCapacityReceipt,
-        ):
+        result = build_capacity_shortfall(
+            (candidate,),
+            env=env,
+            artifact_root=artifact_root,
+            measure_free_bytes=measure_free_bytes,
+        )
+        if isinstance(result, DiskCapacityReceipt):
             return candidate
+        if (request := _reclaim_request(result, env)) is not None:
+            shortfall, required = request
+            pressure.append((candidate, shortfall.pressure_root, required))
+    if pressure:
+        from molt.artifact_index import CollectMode, collect_cargo_targets
+
+        for candidate, root, required in pressure:
+            report = collect_cargo_targets(
+                (root,),
+                mode=CollectMode.ELIGIBILITY,
+                required_free_bytes=required,
+                measure_free=measure_free_bytes,
+            )
+            if report.pending_tombstones or any(
+                decision.retire is not None for decision in report.decisions
+            ):
+                return candidate
     return candidates[0]
 
 
