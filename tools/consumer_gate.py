@@ -489,6 +489,7 @@ def run(
     """
     from tools.test_dependency_graph import git_blob_reader, load_graph
 
+    stack_base = base != "HEAD"
     base = _git(root, "rev-parse", "--verify", f"{base}^{{commit}}")
     tree = commit_tree(root, paths)
     exact = checkout_matches(root, tree)
@@ -520,11 +521,17 @@ def run(
     if "tools/proof_plan.toml" in changed:
         from tools.molt_dev_controller import main_controller_plan_error
 
-        # ``base`` is the main this change lands on, admitted once above by
-        # the caller. A ref read here would be the host's own view: a farm
-        # guest never fetches, and its origin/main sat 4,201 commits behind
-        # (2026-12-08: two MLIR gates refused by a 2026-11-10 controller).
-        if error := main_controller_plan_error(root, base):
+        # A committed stack names the main it lands on; the check uses that
+        # admitted commit, because a farm guest never fetches and its own
+        # origin/main is stale. Work about to be committed has no such base
+        # (HEAD may carry the stack's own unlanded policy), so it reads the
+        # local view of main.
+        main = (
+            base
+            if stack_base
+            else _git(root, "rev-parse", "--verify", "origin/main^{commit}")
+        )
+        if error := main_controller_plan_error(root, main):
             return refuse(f"consumer-gate: {error}", failed_static_gates=[error])
     print(f"consumer-gate: {len(statics)} static gate(s) the landing selects")
     failed = run_static_gates(root, statics)

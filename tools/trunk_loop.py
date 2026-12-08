@@ -1255,10 +1255,10 @@ def host_status(
     if (
         host is None
         or host.transport != "ssh"
-        or host.is_windows
+        or host.os is not cross.HostOS.LINUX
         or not host.custody_root
     ):
-        raise ValueError(f"status reads /proc: {name!r} is no POSIX SSH farm host")
+        raise ValueError(f"status reads /proc: {name!r} is no Linux SSH farm host")
     # The worker resolves host-work through the artifact root, which a farm
     # binds to its custody root (molt.dx.control_state_dir).
     work = PurePosixPath(host.custody_root) / SCRATCH_DIRNAME / HOST_WORK_DIRNAME
@@ -1281,7 +1281,12 @@ def host_status(
         elif kind == "ticket":
             tickets.append((fields_[0], fields_[1] if len(fields_) > 1 else ""))
         elif kind == "stream":
-            row = json.loads(fields_[2]) if len(fields_) > 2 and fields_[2] else {}
+            # The stream's writer may be mid-line; an unfinished row has no
+            # test to report yet.
+            try:
+                row = json.loads(fields_[2]) if len(fields_) > 2 else {}
+            except json.JSONDecodeError:
+                row = {}
             streams.append(
                 f"{fields_[0].removeprefix(host.remote_dir + '/')}: "
                 f"{row.get('nodeid', '-')} {row.get('phase', '')} "
@@ -2947,7 +2952,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     stop.add_argument("--record", type=Path, required=True)
     stop.add_argument("--reason", required=True)
-    show = sub.add_parser("status", help="read a POSIX farm host's slots and queues")
+    show = sub.add_parser("status", help="read a Linux farm host's slots and queues")
     show.add_argument(
         "--inventory", type=Path, default=_REPO_ROOT / "tools/cross_hosts.toml"
     )
