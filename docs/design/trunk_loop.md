@@ -225,8 +225,10 @@ Mac share finishes. Measured motivation (2026-11-29): one postsubmit of 3952c10d
 spent 23,156 gate-seconds (about 4 hours wall) on the CPU-saturated Mac while
 molt-gate's 24 cores were idle.
 
-Proof workers select one host-owned `cache/cargo-workspace` Cargo target across
-run worktrees. Existing guarded-controller cache retention remains enabled;
+Each farm worker slot builds into its own Cargo target,
+`<custody_root>/target/farm-slot-<N>`, across run worktrees. It is a
+coordinate of the host's storage record, so launches lease it and the
+collector can retire it. Existing guarded-controller cache retention remains enabled;
 its budgets cover classified evictable entries, not a hard quota on all Cargo
 outputs. Reuse and retention qualification on the live hosts remain separate
 from this path selection. Existing hand-made environments remain in custody
