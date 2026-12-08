@@ -313,6 +313,8 @@ impl SimpleBackend {
         if backend.uses_llvm() {
             use crate::llvm_backend::LlvmBackend;
 
+            #[cfg(feature = "polly")]
+            let polly = self.polly.as_ref().map(|owner| owner.pipeline());
             let emit_resolver_here = program.emit_resolver_here;
             let app_callable_manifest = &program.app_callable_manifest;
 
@@ -325,6 +327,10 @@ impl SimpleBackend {
                 llvm_target,
                 self.llvm_optimization,
             );
+            #[cfg(feature = "polly")]
+            {
+                llvm.polly = polly;
+            }
 
             // Runtime functions are declared on first use by typed identity.
 

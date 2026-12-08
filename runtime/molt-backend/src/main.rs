@@ -69,14 +69,21 @@ fn main() -> io::Result<()> {
             println!("molt-backend features: {}", features.join(", "));
             Ok(())
         }
-        BackendCommand::Stdio => run_stdio(environment),
+        BackendCommand::Stdio => {
+            // SAFETY: this is the command entry and creates its only compiler owner.
+            let resources =
+                unsafe { BackendResources::at_process_entry(Default::default(), environment) };
+            run_stdio(resources)
+        }
         #[cfg(molt_backend_daemon)]
         BackendCommand::Daemon {
             socket_path,
             emission_scope,
         } => {
             let scope = backend_process::origin::EmissionScope::parse(emission_scope)?;
-            run_daemon(socket_path, BackendResources::new(scope, environment))
+            // SAFETY: this is the service entry and creates its only compiler owner.
+            let resources = unsafe { BackendResources::at_process_entry(scope, environment) };
+            run_daemon(socket_path, resources)
         }
         #[cfg(feature = "native-backend")]
         BackendCommand::NativeBatchJob {
@@ -105,13 +112,13 @@ fn main() -> io::Result<()> {
             } else {
                 ConstituentCacheOwnership::Backend
             };
-            let product = std::sync::Arc::new(BackendProductContext::new(cache_ownership));
+            // SAFETY: this is the worker entry and creates its only compiler owner.
+            let mut resources = unsafe { BackendResources::at_process_entry(scope, environment) };
+            resources.product = std::sync::Arc::new(BackendProductContext::new(cache_ownership));
             let origin = compile_native_batch_object_job_file(
                 Path::new(job_file),
                 Path::new(output_path),
-                &scope,
-                product,
-                environment,
+                &resources,
             )?;
             verify_image()?;
             serde_json::to_writer(io::stdout().lock(), &NativeWorkerReceipt::of(origin))
@@ -133,10 +140,11 @@ fn compile_ir_document(
         })
         .transpose()?;
     #[cfg(feature = "native-backend")]
-    let resources = BackendResources::new(
-        backend_process::origin::EmissionScope::parse(request.emission_scope)?,
-        environment,
-    );
+    let resources = {
+        let scope = backend_process::origin::EmissionScope::parse(request.emission_scope)?;
+        // SAFETY: the standalone command owns this process's only compiler.
+        unsafe { BackendResources::at_process_entry(scope, environment) }
+    };
     #[cfg(feature = "native-backend")]
     let (document, captured_input) = if request.capture_origin.is_some() {
         let (document, input) =

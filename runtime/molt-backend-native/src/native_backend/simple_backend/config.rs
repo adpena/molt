@@ -283,6 +283,8 @@ impl SimpleBackend {
             #[cfg(feature = "llvm")]
             llvm_optimization: crate::llvm_backend::MoltOptLevel::from_request(&environment),
             environment,
+            #[cfg(feature = "polly")]
+            polly: None,
             compile_threads,
             product,
             module,

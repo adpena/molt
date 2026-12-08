@@ -277,10 +277,12 @@ fn handle_answer(
 }
 
 /// Serve requests until stdin closes.
-pub(crate) fn run_stdio(environment: std::sync::Arc<BackendEnvironment>) -> io::Result<()> {
+pub(crate) fn run_stdio(resources: super::BackendResources) -> io::Result<()> {
     let limit = stdin_request_limit_bytes();
-    let mut session = StdioSession::default();
-    session.resources.environment = environment;
+    let mut session = StdioSession {
+        resources,
+        ..Default::default()
+    };
     let stdin = io::stdin();
     let mut reader = stdin.lock();
     let mut out = io::stdout().lock();

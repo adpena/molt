@@ -44,12 +44,9 @@ pub(crate) fn compile_batched_native_application_archive_to_path(
     } else {
         None
     };
-    let mut backend = molt_backend::SimpleBackend::with_compiler_resources(
-        options.target_triple,
-        std::sync::Arc::clone(options.environment),
-        std::sync::Arc::clone(&options.resources.thread_pools),
-        std::sync::Arc::clone(&options.resources.product),
-    );
+    let mut backend = options
+        .resources
+        .object_compiler(options.environment, options.target_triple);
     backend.code_slots = Some(std::mem::take(&mut options.code_slots));
     backend.module_registry = options.module_registry.take();
     let mut plan = NativeApplicationBatchPlan::from_ir(

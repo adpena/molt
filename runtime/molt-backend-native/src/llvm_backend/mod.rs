@@ -72,6 +72,8 @@ impl LlvmObjectArtifact {
 #[cfg(feature = "llvm")]
 pub struct LlvmBackend<'ctx> {
     pub(super) environment: std::sync::Arc<BackendEnvironment>,
+    #[cfg(feature = "polly")]
+    pub(crate) polly: Option<PollyPipeline>,
     pub context: &'ctx Context,
     pub module: Module<'ctx>,
     pub builder: Builder<'ctx>,
@@ -243,6 +245,8 @@ impl<'ctx> LlvmBackend<'ctx> {
         module.set_data_layout(&machine.get_target_data().get_data_layout());
         let backend = Self {
             environment,
+            #[cfg(feature = "polly")]
+            polly: None,
             context,
             module,
             builder,
@@ -352,54 +356,93 @@ impl MoltOptLevel {
     }
 }
 
-#[cfg(feature = "llvm")]
-impl<'ctx> LlvmBackend<'ctx> {
-    /// Initialize Polly polyhedral optimization via LLVM command-line flags.
+/// The compiler process owns LLVM's one Polly configuration. LLVM 22's
+/// early pipeline, parallel code generation and strip-mining options are
+/// library-wide. The same owner is shared by all daemon requests.
+#[cfg(feature = "polly")]
+pub struct PollyCompilerProcess {
+    pipeline: std::sync::OnceLock<Result<PollyPipeline, PollyUnavailable>>,
+}
+
+#[cfg(feature = "polly")]
+#[derive(Clone, Copy)]
+pub(crate) struct PollyPipeline;
+
+#[cfg(feature = "polly")]
+#[derive(Debug)]
+struct PollyUnavailable(Box<str>);
+
+#[cfg(feature = "polly")]
+impl std::fmt::Display for PollyUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "the linked LLVM SDK cannot run the requested Polly pipeline: {}",
+            self.0
+        )
+    }
+}
+
+#[cfg(feature = "polly")]
+impl PollyCompilerProcess {
+    /// Claim the process-wide LLVM options for this compiler process. The
+    /// first LLVM emission admits Polly before creating its target machine.
     ///
-    /// Polly is an LLVM plugin that performs polyhedral loop optimization:
-    /// dependence analysis, tiling, interchange, vectorization via strip-mining.
-    /// When the host LLVM is built with Polly support (`-DLLVM_ENABLE_PROJECTS=polly`),
-    /// these flags activate it for all subsequent `run_passes` invocations.
-    ///
-    /// Called once before any compilation via `std::sync::Once`. If Polly is not
-    /// available in the LLVM build, the flags are silently ignored — LLVM does not
-    /// error on unknown `-mllvm` flags passed through `LLVMParseCommandLineOptions`.
-    ///
-    /// Flags:
-    /// - `-polly`: enable polyhedral optimizer
-    /// - `-polly-vectorizer=stripmine`: use strip-mining vectorization (better for
-    ///   deep loop nests than the default polly vectorizer)
-    /// - `-polly-parallel`: emit parallel code for independent loop iterations
-    /// - `-polly-position=early`: run Polly early in the pipeline before LLVM's
-    ///   own loop transforms can obscure polyhedral structure
-    #[cfg(feature = "polly")]
-    fn init_polly_once() {
-        use std::sync::Once;
-        static POLLY_INIT: Once = Once::new();
-        POLLY_INIT.call_once(|| {
-            use std::ffi::CString;
-            let args: Vec<CString> = [
-                "molt-backend",
-                "-polly",
-                "-polly-vectorizer=stripmine",
-                "-polly-parallel",
-                "-polly-position=early",
-            ]
-            .iter()
-            .map(|s| CString::new(*s).unwrap())
-            .collect();
-            let ptrs: Vec<*const libc::c_char> = args.iter().map(|a| a.as_ptr()).collect();
-            let overview = CString::new("Molt LLVM backend with Polly").unwrap();
-            unsafe {
-                llvm_sys::support::LLVMParseCommandLineOptions(
-                    ptrs.len() as libc::c_int,
-                    ptrs.as_ptr(),
-                    overview.as_ptr(),
-                );
-            }
-        });
+    /// # Safety
+    /// The caller must create one owner at process start and share it with
+    /// every LLVM compilation in the process. No other caller may configure
+    /// LLVM's command-line options or run an independent LLVM pass pipeline.
+    pub unsafe fn at_process_entry() -> Self {
+        Self {
+            pipeline: std::sync::OnceLock::new(),
+        }
     }
 
+    pub(crate) fn pipeline(&self) -> PollyPipeline {
+        *self
+            .pipeline
+            .get_or_init(Self::initialize)
+            .as_ref()
+            .unwrap_or_else(|error| panic!("{error}"))
+    }
+
+    fn initialize() -> Result<PollyPipeline, PollyUnavailable> {
+        let target = CodegenTarget::Host;
+        target.initialize();
+        let machine = target.create_target_machine(MoltOptLevel::O0, "", "");
+        let context = Context::create();
+        let probe = context.create_module("polly_admission");
+        probe
+            .run_passes(
+                "polly",
+                &machine,
+                inkwell::passes::PassBuilderOptions::create(),
+            )
+            .map_err(|error| PollyUnavailable(error.to_string().into_boxed_str()))?;
+
+        let args = [
+            c"molt-backend".as_ptr(),
+            c"-polly".as_ptr(),
+            c"-polly-vectorizer=stripmine".as_ptr(),
+            c"-polly-parallel".as_ptr(),
+            c"-polly-position=early".as_ptr(),
+        ];
+        // SAFETY: The process has one owner and no competing pass pipeline.
+        // The registered LLVM plugin has just accepted its pipeline name,
+        // and the arguments are valid C strings for the pinned Polly options.
+        unsafe {
+            llvm_sys::support::LLVMParseCommandLineOptions(
+                args.len() as libc::c_int,
+                args.as_ptr(),
+                c"Molt LLVM backend with Polly".as_ptr(),
+            );
+        }
+        Ok(PollyPipeline)
+    }
+}
+
+#[cfg(feature = "llvm")]
+impl<'ctx> LlvmBackend<'ctx> {
     /// Run the FULL LLVM O2/O3 optimization pipeline on the module.
     ///
     /// Before running the pipeline, all user-defined functions are marked
@@ -409,15 +452,9 @@ impl<'ctx> LlvmBackend<'ctx> {
     /// inlining, GlobalDCE of unused helpers, SCCP, loop vectorization)
     /// while preserving all entry points the linker needs.
     ///
-    /// When the `polly` feature is enabled and the host LLVM includes Polly,
-    /// polyhedral loop optimizations (tiling, interchange, strip-mine
-    /// vectorization) are applied automatically after the standard O2/O3
-    /// pipeline, giving additional gains on loop-heavy numeric code.
+    /// A process with admitted Polly selects its early optimization stage
+    /// before this pipeline runs.
     pub fn optimize(&self) -> Result<(), String> {
-        // Activate Polly polyhedral optimizer (no-op if already initialized).
-        #[cfg(feature = "polly")]
-        Self::init_polly_once();
-
         self.run_optimization_passes(self.optimization.pipeline())
     }
 
@@ -495,6 +532,10 @@ impl<'ctx> LlvmBackend<'ctx> {
             b"optimization-pipeline",
             self.optimization.pipeline().as_bytes(),
         );
+        #[cfg(feature = "polly")]
+        if let Some(PollyPipeline) = self.polly {
+            key.field(b"polly", b"early-stripmine-parallel");
+        }
         key.field(b"triple", self.machine.get_triple().as_str().to_bytes());
         key.field(b"cpu", self.machine_cpu.as_bytes());
         key.field(b"cpu-features", self.machine_features.as_bytes());

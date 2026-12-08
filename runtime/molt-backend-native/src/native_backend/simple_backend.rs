@@ -83,6 +83,8 @@ pub struct CompileOutput {
 #[cfg(feature = "native-backend")]
 pub struct SimpleBackend {
     pub environment: std::sync::Arc<molt_ir::backend_environment::BackendEnvironment>,
+    #[cfg(feature = "polly")]
+    pub polly: Option<std::sync::Arc<crate::llvm_backend::PollyCompilerProcess>>,
     pub product: std::sync::Arc<molt_ir::backend_product::BackendProductContext>,
     pub compile_threads: std::sync::Arc<molt_tir::tir::pipeline_cache::CompileThreadPools>,
     pub(crate) module: CodeOwner,
