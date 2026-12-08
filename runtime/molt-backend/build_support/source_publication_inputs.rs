@@ -42,21 +42,35 @@ const SOURCE_BODY_INPUTS: &[&str] = &[
     "runtime/molt-ir/src/tir/op_kinds_generated.rs",
 ];
 
+/// The directories whose files ``producer_inputs`` enumerates, each with
+/// the extension it selects. A build script watches each directory too:
+/// watching only the files present would miss a file added later.
+pub fn enumerated_directories(backend: &Path) -> io::Result<[(PathBuf, &'static str); 4]> {
+    let names = workspace_root(backend)?.join("vendor/rust/ruff_unicode_names2");
+    Ok([
+        (backend.with_file_name("molt-discovery").join("src"), "rs"),
+        (backend.join("src/backend_process/owner_scans"), "rs"),
+        (names.join("src"), "rs"),
+        (names.join("data"), "txt"),
+    ])
+}
+
 /// Required source files in the order used by the publication digest.
 pub fn producer_inputs(backend: &Path) -> io::Result<Vec<PathBuf>> {
     let workspace = workspace_root(backend)?;
+    let [discovery_src, owner_scans, names_src, names_data] = enumerated_directories(backend)?;
     let discovery = backend.with_file_name("molt-discovery");
     let mut inputs = vec![
         discovery.join("Cargo.toml"),
         backend.join("build.rs"),
         backend.join("build_support/source_publication_inputs.rs"),
     ];
-    files_with_extension(&discovery.join("src"), "rs", &mut inputs)?;
+    files_with_extension(&discovery_src.0, discovery_src.1, &mut inputs)?;
     // These projections choose which Rust facts become public scan records.
     let carrier = backend.join("src/backend_process");
     inputs.push(carrier.join("protocol/schema_generated.rs"));
     inputs.push(carrier.join("syntax_facts.rs"));
-    files_with_extension(&carrier.join("owner_scans"), "rs", &mut inputs)?;
+    files_with_extension(&owner_scans.0, owner_scans.1, &mut inputs)?;
     inputs.extend(SOURCE_BODY_INPUTS.iter().map(|path| workspace.join(path)));
     let unicode = workspace.join("runtime/molt-obj-model/src");
     inputs.push(unicode.join("unicode.rs"));
@@ -64,8 +78,8 @@ pub fn producer_inputs(backend: &Path) -> io::Result<Vec<PathBuf>> {
     let names = workspace.join("vendor/rust/ruff_unicode_names2");
     inputs.push(names.join("Cargo.toml"));
     inputs.push(names.join("build.rs"));
-    files_with_extension(&names.join("src"), "rs", &mut inputs)?;
-    files_with_extension(&names.join("data"), "txt", &mut inputs)?;
+    files_with_extension(&names_src.0, names_src.1, &mut inputs)?;
+    files_with_extension(&names_data.0, names_data.1, &mut inputs)?;
     Ok(inputs)
 }
 
