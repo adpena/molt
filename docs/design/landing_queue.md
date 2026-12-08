@@ -193,23 +193,26 @@ Until 2026-12-07 a pending landing request cancelled postsubmit: all 54
 cancelled receipts named it, and the owed range waited for a run no landing
 interrupted. Now each run finishes. Only a controller mismatch or rewritten
 history cancels one. `prior_main` measures only from decisive (GREEN or RED)
-receipts, so the range a cancelled or inconclusive run left carries to the next
-head, and a CANCELLED receipt records it as `owed: {since, through}`. After
-each run the runner fetches main; while main moved (a landing, or a culprit's
-revert), it repins and qualifies the newest head.
+receipts. A cancelled or inconclusive run leaves its first-parent publication
+owed, and a CANCELLED receipt records its range as `owed: {since, through}`.
+After each run the runner fetches main, repins to its current controller, and
+qualifies the oldest first-parent publication that needs a verdict. Its
+ordinary diff starts at the last green publication, so a known red leaves its
+affected inputs in scope. Later publications wait their turn. Historical farm
+runs pin the published controller independently of the subject being tested.
 A passing run re-fetches main and checks that its tested revision is on
-the fetched history. One Git ref transaction verifies the observed remote-tracking
-tip and advances `refs/molt/last-green` to the tested revision. An absent baseline
-uses Git's zero object ID. If main advanced, the runner repins and qualifies the
-successor from that last green. A rewritten history rejects the result, and a
-failed ref transaction preserves the existing baseline.
+the fetched history. It verifies the tracking ref and baseline, durably
+publishes the exact-commit verdict, then advances `refs/molt/last-green` in
+a transaction that checks both refs again. An absent baseline uses Git's
+zero object ID. A rewritten history rejects qualification. A failed final
+ref transaction preserves the durable verdict and existing baseline.
 
 `PostsubmitStatus` is the verdict authority. RED requires a
 `CandidateFailure`: a gate failed for its own reason, this run's own JUnit lists
 a failing test (even when its gate's command passed), or main's own gate policy
 is invalid. Any other driver, guard or storage stop, with no evidence of a
 candidate failure, is INCONCLUSIVE, with its error in the receipt; so is a
-failed last-green compare-and-swap. CANCELLED
+failed pre-publication ref check. CANCELLED
 means the run's head was not main's to qualify. Only RED lists suspects and restoration
 commands, and only RED orders later presubmits. An inconclusive run exits
 unsuccessfully and waits for an explicit `queue postsubmit`. LUCI Buildbucket makes

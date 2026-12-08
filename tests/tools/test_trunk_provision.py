@@ -1076,20 +1076,20 @@ def test_prepare_checkouts_adds_both_worktrees_and_returns_the_description(
     monkeypatch.setattr(trunk_loop, "remote_argv", lambda _host, argv: shlex.join(argv))
     host = replace(host_named("macmini"), checkout=str(worker))
     subject, control = tmp_path / "s", tmp_path / "c"
-    # The bundle brings the commit the host lacks; both worktrees are added
-    # concurrently, and the last line ``then`` prints is the answer.
+    # A historical publication is the subject. The named controller is newer
+    # and only its bundle brings the commit the host lacks.
     described = trunk_loop.prepare_checkouts(
         host,
         Transport(),
         bundle,
-        new,
         old,
+        new,
         str(subject),
         str(control),
         then="echo noise; git -C {} rev-parse HEAD".format(shlex.quote(str(subject))),
     )
-    assert described == new
-    for path, commit in ((subject, new), (control, old)):
+    assert described == old
+    for path, commit in ((subject, old), (control, new)):
         head = run(["git", "-C", str(path), "rev-parse", "HEAD"], check=True)
         assert head.stdout.strip() == commit
     # A failed add stops the script before ``then``, even with the other

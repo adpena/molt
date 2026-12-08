@@ -40,6 +40,7 @@ from tools.proof_receipts import SourceTreeState  # noqa: E402
 
 if TYPE_CHECKING:
     from tools.cross_run import HostOS
+    from tools.trunk_loop import ControllerRef
 
 SCHEMA = "molt.remote-landing.v2"
 HOST_SETTING = "MOLT_LANDING_GATE_HOST"
@@ -319,11 +320,13 @@ def run_remote_keep_going(
     host: str,
     config: GateConfig,
     purpose: FarmPurpose,
+    controller_ref: ControllerRef | None = None,
 ) -> RemoteRun:
     """Run every gate on ``host`` even after a failure (postsubmit): a red run
     returns its logs and failure so the caller attributes every failing test."""
     return _remote_run(
-        repo, commit, gates, host=host, config=config, keep_going=True, purpose=purpose
+        repo, commit, gates, host=host, config=config, keep_going=True, purpose=purpose,
+        controller_ref=controller_ref,
     )
 
 
@@ -336,6 +339,7 @@ def _remote_run(
     config: GateConfig,
     keep_going: bool,
     purpose: FarmPurpose,
+    controller_ref: ControllerRef | None = None,
 ) -> RemoteRun:
     from molt.disk_capacity import DiskCapacityError
 
@@ -348,6 +352,7 @@ def _remote_run(
             config=config,
             keep_going=keep_going,
             purpose=purpose,
+            controller_ref=controller_ref,
         )
     except DiskCapacityError as exc:
         raise RemoteGateStopped(
@@ -418,6 +423,7 @@ def _run_remote(
     config: GateConfig,
     keep_going: bool,
     purpose: FarmPurpose,
+    controller_ref: ControllerRef | None = None,
 ) -> RemoteRun:
     from molt.dx import artifact_root
     from tools import trunk_loop
@@ -458,7 +464,12 @@ def _run_remote(
         commit=commit,
         cell=["landing"],
     )
-    record_path = trunk_loop.start(args, landing=request, repo=repo)
+    if controller_ref is None:
+        record_path = trunk_loop.start(args, landing=request, repo=repo)
+    else:
+        record_path = trunk_loop.start(
+            args, landing=request, repo=repo, controller_ref=controller_ref
+        )
     try:
         with trunk_loop.interrupt_on_termination():
             rc = trunk_loop.collect(record_path, inventory=inventory)
@@ -537,7 +548,7 @@ def execute(record: dict, output: Path) -> int:
     from tools import molt_dev as drv, trunk_loop
     from tools.molt_dev_gates import admit_selected_output_capacity, run_selected_gates
     from tools.trunk_loop import TerminalStatus
-    from molt.dx import RunContext
+    from molt.dx import RunContext, bind_repo_src_pythonpath
 
     request = record["landing"]
     repo = Path(record["checkout"])
@@ -571,6 +582,10 @@ def execute(record: dict, output: Path) -> int:
         result["refused_toolchains"] = refused_reasons(output)
         runnable = [g for ordinal, g in enumerate(gates) if ordinal not in deferred]
         env = dict(os.environ)
+        bind_repo_src_pythonpath(repo, env)
+        env["PYTHONPATH"] = os.pathsep.join(
+            (str(repo), env["PYTHONPATH"], str(output.parent))
+        )
         # The farm host runs its gates itself; it never routes them onward.
         env[HOST_SETTING] = LOCAL_GATES
         prepared = config.prepare(

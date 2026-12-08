@@ -32,6 +32,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple, assert_never
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
+from functools import partial
 from heapq import nlargest
 from pathlib import Path
 
@@ -82,6 +83,7 @@ if TYPE_CHECKING:
     # Imported for types only: tools.molt_dev imports this module.
     from tools.molt_dev import Git
     from tools.harness_memory_guard import GuardedCompletedProcess
+    from tools.trunk_loop import ControllerRef
 
 
 def _driver() -> ModuleType:
@@ -359,6 +361,24 @@ def prior_main(git: Git, paths: QueuePaths, head: str, green: str | None) -> str
         return observed
     parent = git._run(["rev-parse", "--verify", "--quiet", f"{head}^1"], check=False)
     return parent.stdout.strip() or None
+
+
+def _next_postsubmit_commit(
+    git: Git, paths: QueuePaths, tip: str, green: str | None
+) -> str:
+    """Serve main's publications in order, starting after the proven base."""
+    if green is None or green == tip:
+        return tip
+    publications = git._run(
+        ["rev-list", "--first-parent", "--reverse", "--ancestry-path", f"{green}..{tip}"]
+    ).stdout.splitlines()
+    if len(publications) <= 1:
+        return tip
+    decided = {
+        record["commit"]
+        for record in postsubmit_results(paths, statuses=DECISIVE_POSTSUBMIT)
+    }
+    return next((commit for commit in publications if commit not in decided), tip)
 
 
 def _postsubmit_reverts(
@@ -758,7 +778,12 @@ def find_and_revert_culprit(
 
 
 def _run_postsubmit_gates(
-    git: Git, head: str, green: str | None, output: Path
+    git: Git,
+    head: str,
+    green: str | None,
+    output: Path,
+    *,
+    controller_ref: ControllerRef | None = None,
 ) -> tuple[dict, ...]:
     """The ordinary selection, admission, executor and receipts, without publication."""
     from tools.molt_dev_policy import select_landing_gates
@@ -777,7 +802,9 @@ def _run_postsubmit_gates(
     )
     drv._assert_integration_source(git, head)
     try:
-        return _run_postsubmit_shares(git, head, gates, policy, config, output)
+        return _run_postsubmit_shares(
+            git, head, gates, policy, config, output, controller_ref=controller_ref
+        )
     except CandidateFailure as exc:
         # The RED record names each failed gate (molt_dev_policy.MainFailure).
         exc.failed_gates = tuple(
@@ -795,6 +822,8 @@ def _run_postsubmit_shares(
     policy: str,
     config: GateConfig,
     output: Path,
+    *,
+    controller_ref: ControllerRef | None = None,
 ) -> tuple[dict, ...]:
     """Run the selection here, or split it between this host and the farm."""
     from tools.molt_dev_gates import POSTSUBMIT_FALLBACK_EVIDENCE_DIRECTORY
@@ -833,7 +862,8 @@ def _run_postsubmit_shares(
         )
         try:
             farm = _run_postsubmit_farm_share(
-                repo, head, remote, config, output, host=host
+                repo, head, remote, config, output, host=host,
+                controller_ref=controller_ref,
             )
             if farm.failure is not None:
                 _warn(f"farm postsubmit gates failed: {farm.failure}")
@@ -955,6 +985,7 @@ def _run_postsubmit_farm_share(
     output: Path,
     *,
     host: str,
+    controller_ref: ControllerRef | None = None,
 ) -> _FarmShare:
     """Run every postsubmit gate the farm host's OS admits on that host.
 
@@ -968,7 +999,10 @@ def _run_postsubmit_farm_share(
     from tools.cross_run import FarmPurpose
     from tools.trunk_landing import run_remote_keep_going
 
-    run = run_remote_keep_going(
+    run_remote = run_remote_keep_going
+    if controller_ref is not None:
+        run_remote = partial(run_remote, controller_ref=controller_ref)
+    run = run_remote(
         repo, head, gates, host=host, config=config, purpose=FarmPurpose.POSTSUBMIT
     )
     shutil.copytree(run.logs, output / FARM_EVIDENCE_DIRECTORY)
@@ -1041,23 +1075,25 @@ def _postsubmit(args: argparse.Namespace, git, paths: QueuePaths) -> PostsubmitS
     drv = _driver()
     upstream_ref = f"refs/remotes/{args.remote}/{args.branch}"
     git.fetch(args.remote, args.branch)
-    head = drv.require_git_object_id(
+    tip = drv.require_git_object_id(
         git.rev_parse(upstream_ref), label="postsubmit main"
     )
     _request_instruction_signal(git.repo)
     # A direct push advances main with no landing step; the pass start sees it.
     follow_main(git, remote=args.remote, branch=args.branch)
     green = last_green(git)
-    if green == head:
+    if green == tip:
         return PostsubmitStatus.GREEN
     if args.pinned_controller is not None:
         from tools.controller_source import controller_key
 
-        if controller_key(git.repo, head) != args.pinned_controller:
+        if controller_key(git.repo, tip) != args.pinned_controller:
             # Main can move between controller admission and this fetch.
             return PostsubmitStatus.CANCELLED
+    head = _next_postsubmit_commit(git, paths, tip, green)
     owed_since = prior_main(git, paths, head, green)
-    _reconcile(args, git.repo)
+    if head == tip:
+        _reconcile(args, git.repo)
     sandbox = _sandbox_git(paths.postsubmit_sandbox, git, head)
     drv._assert_integration_source(sandbox, sandbox.head_sha())
     if sandbox.head_sha() != head:
@@ -1098,7 +1134,17 @@ def _postsubmit(args: argparse.Namespace, git, paths: QueuePaths) -> PostsubmitS
 
     try:
         _step(f"postsubmit main {head} since {green or 'no known green (full source)'}")
-        deferred = list(_run_postsubmit_gates(sandbox, head, green, output))
+        if head == tip:
+            deferred = list(_run_postsubmit_gates(sandbox, head, green, output))
+        else:
+            from tools.trunk_loop import ControllerRef
+
+            deferred = list(
+                _run_postsubmit_gates(
+                    sandbox, head, green, output,
+                    controller_ref=ControllerRef(upstream_ref, tip),
+                )
+            )
         failed = run_failures()
         if failed:
             # This run's own JUnit lists failing tests: a failing test is a
@@ -1154,8 +1200,31 @@ def _postsubmit(args: argparse.Namespace, git, paths: QueuePaths) -> PostsubmitS
     if state is not PostsubmitStatus.RED:
         # Only a candidate failure implicates commits or proposes reverts.
         suspects, reverts = [], []
-    culprit: dict[str, object] | None = None
-    if state is PostsubmitStatus.RED and green is not None and failed:
+    verdict = {
+        "schema": POSTSUBMIT_SCHEMA,
+        "mode": LandingMode.POSTSUBMIT.value,
+        "status": state.value,
+        "commit": head,
+        "last_green": green,
+        "finished_at": _now(),
+        "failures": [failure.record() for failure in failed],
+        "flaky_tests": sorted(recorded_flaky_tests(output)),
+        "suspects": suspects,
+        "revert_commands": reverts,
+        "culprit": None,
+        "error": error,
+        "receipt": str(receipt),
+        "gate_output": str(output),
+        "deferred": deferred,
+        # A cancelled run leaves its range to the next postsubmit.
+        "owed": (
+            {"since": owed_since, "through": head}
+            if state is PostsubmitStatus.CANCELLED
+            else None
+        ),
+    }
+    write_exact(receipt, verdict)
+    if state is PostsubmitStatus.RED and head == tip and green is not None and failed:
         try:
             culprit = find_and_revert_culprit(
                 git,
@@ -1175,32 +1244,7 @@ def _postsubmit(args: argparse.Namespace, git, paths: QueuePaths) -> PostsubmitS
             }
         finally:
             sandbox._run(["switch", "--detach", "--quiet", head], check=False)
-    write_exact(
-        receipt,
-        {
-            "schema": POSTSUBMIT_SCHEMA,
-            "mode": LandingMode.POSTSUBMIT.value,
-            "status": state.value,
-            "commit": head,
-            "last_green": green,
-            "finished_at": _now(),
-            "failures": [failure.record() for failure in failed],
-            "flaky_tests": sorted(recorded_flaky_tests(output)),
-            "suspects": suspects,
-            "revert_commands": reverts,
-            "culprit": culprit,
-            "error": error,
-            "receipt": str(receipt),
-            "gate_output": str(output),
-            "deferred": deferred,
-            # The range a cancelled run leaves to the next one (prior_main).
-            "owed": (
-                {"since": owed_since, "through": head}
-                if state is PostsubmitStatus.CANCELLED
-                else None
-            ),
-        },
-    )
+        write_exact(receipt, {**verdict, "culprit": culprit})
     match state:
         case PostsubmitStatus.GREEN:
             # A worker that loses its receipt write must leave main owing a
@@ -2566,11 +2610,11 @@ def _start_postsubmit(paths: QueuePaths, repo: Path, args: argparse.Namespace) -
 
 
 def cmd_queue_postsubmit(args: argparse.Namespace) -> int:
-    """Qualify main's newest head to completion, apart from the landings.
+    """Qualify main's publications in order, apart from the landings.
 
     Its own lock, sandbox and Cargo target: a landing never waits for it and
-    never cancels it. Each run executes the controller of the main it
-    qualifies; a newer main runs next under its own controller.
+    never cancels it. The published controller runs each exact subject's
+    commands, including when an older publication still owes a verdict.
     """
     drv = _driver()
     repo = Path(args.repo).resolve()
@@ -2582,7 +2626,7 @@ def cmd_queue_postsubmit(args: argparse.Namespace) -> int:
         os.environ.pop(key, None)
     handle = drv._try_acquire_file_lock(paths.postsubmit_lock)
     if handle is None:
-        _ok("a postsubmit runner is active; it qualifies main's newest head next")
+        _ok("a postsubmit runner is active; it qualifies the next owed publication")
         return EXIT_OK
     try:
         health = _postsubmit(args, git, paths)

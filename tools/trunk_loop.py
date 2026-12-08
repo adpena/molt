@@ -1421,7 +1421,18 @@ Write-Output 'idle'
 """
 
 
-def start(args, *, landing: dict | None = None, repo: Path = _REPO_ROOT) -> Path:
+class ControllerRef(NamedTuple):
+    ref: str
+    commit: str
+
+
+def start(
+    args,
+    *,
+    landing: dict | None = None,
+    repo: Path = _REPO_ROOT,
+    controller_ref: ControllerRef | None = None,
+) -> Path:
     cross = authorities()
     host = selected_host(
         args.inventory, args.host, args.cell, landing=landing is not None
@@ -1430,7 +1441,10 @@ def start(args, *, landing: dict | None = None, repo: Path = _REPO_ROOT) -> Path
     if landing is None and host.os is not cross.HostOS.LINUX:
         retire_terminal_runs(host.name, repo=repo)
     subject = exact_commit(args.commit, repo)
-    controller = exact_commit("HEAD", repo)
+    revision = "HEAD" if controller_ref is None else controller_ref.ref
+    controller = exact_commit(revision, repo)
+    if controller_ref is not None and controller_ref.commit != controller:
+        raise ValueError("published controller moved before farm launch")
     # The controller must be committed: copying dirty source would make the
     # worker identity fictional. Test the clean named controller, not a tar overlay.
     if checked(
@@ -1489,7 +1503,8 @@ def start(args, *, landing: dict | None = None, repo: Path = _REPO_ROOT) -> Path
         print(f"trunk-loop: recovery record {record_path}", flush=True)
         try:
             script = _prepare_launch(
-                args, host, transport, record, record_path, run_root, repo, landing
+                args, host, transport, record, record_path, run_root, repo, landing,
+                controller_revision=revision,
             )
         except BaseException as exc:
             # No worker was launched: the run is over, with its reason.
@@ -1596,6 +1611,8 @@ def _prepare_launch(
     run_root: Path,
     repo,
     landing,
+    *,
+    controller_revision: str = "HEAD",
 ) -> str:
     """Everything before the launch command; returns the launch script."""
     from concurrent.futures import ThreadPoolExecutor
@@ -1620,7 +1637,7 @@ def _prepare_launch(
                 "bundle",
                 "create",
                 str(bundle),
-                "HEAD",
+                controller_revision,
                 "^" + base,
             ],
             timeout=600,
@@ -3331,6 +3348,7 @@ def worker(record_path: Path) -> int:
             ):
                 raise ValueError("the executor resolves another host-work directory")
             env.update(host_capacity.held_slot_environment())
+        from molt.dx import bind_repo_src_pythonpath
         from tools.venv_exec import venv_python
 
         python = str(venv_python(Path(env["UV_PROJECT_ENVIRONMENT"])))
@@ -3340,6 +3358,7 @@ def worker(record_path: Path) -> int:
         for cell in record["cells"]:
             directory = stage / cell
             directory.mkdir(exist_ok=False)
+            child = dict(env)
             argv = [
                 python,
                 "-B",
@@ -3350,11 +3369,11 @@ def worker(record_path: Path) -> int:
                 str(directory / "receipt.json"),
             ]
             if "landing" in record:
+                bind_repo_src_pythonpath(_REPO_ROOT, child)
                 argv = [
                     python,
                     "-B",
-                    "-m",
-                    "tools.trunk_landing",
+                    str(_REPO_ROOT / "tools" / "trunk_landing.py"),
                     "--record",
                     str(record_path),
                     "--output",
@@ -3364,7 +3383,6 @@ def worker(record_path: Path) -> int:
                 directory / "cmd.json",
                 {"argv": argv, "commit": record["commit"], "cwd": record["checkout"]},
             )
-            child = dict(env)
             child["PYTEST_ADDOPTS"] = (
                 "--junitxml="
                 + shlex.quote(str(directory / "junit.xml"))
