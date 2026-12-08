@@ -938,8 +938,10 @@ def test_the_farm_runs_the_presubmit_importer_session_at_head(
         repo, ["tests/test_x.py"], "farm-a"
     )
     head = consumer_gate._git(repo, "rev-parse", "HEAD^{commit}")
-    assert failed and report == logs / "gate-001.junit.xml"
+    # The backend prebuild leads, so the session is the second gate.
+    assert failed and report == logs / "gate-002.junit.xml"
     assert command[:3] == ["python", "-m", "pytest"] and "tests/test_x.py" in command
     ((sent_head, gates, host),) = sent
     assert (sent_head, host) == (head, "farm-a")
-    assert len(gates) == 1 and gates[0].pytest and gates[0].toolchains == ("python",)
+    assert gates[0].command == molt_dev_policy.backend_prebuild_command()
+    assert len(gates) == 2 and gates[1].pytest and gates[1].toolchains == ("python",)

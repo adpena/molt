@@ -690,6 +690,21 @@ def run(
                     f"{admission.grant.memory_bytes / 1024**3:.1f} GiB; running {workers}",
                     flush=True,
                 )
+            # The backend the tests' fixtures admit builds first, as at landing
+            # (molt_dev_policy.with_backend_prebuild), outside any test timeout.
+            # Explicit pytest arguments are a caller's own session.
+            from tools.molt_dev_policy import backend_prebuild_command
+
+            prebuild = [sys.executable, *backend_prebuild_command()[1:]]
+            if (
+                pytest_args is None
+                and _COMMANDS.run(prebuild, cwd=root, env=env).returncode != 0
+            ):
+                return refuse(
+                    "consumer-gate: the backend prebuild failed: "
+                    + shlex.join(prebuild),
+                    failed_tests=[],
+                )
             report = junit_path(root, tree)
             report.parent.mkdir(parents=True, exist_ok=True)
             importer_argv = [*argv, f"--junitxml={report}"]
@@ -810,23 +825,40 @@ def _run_importers_on_farm(
     Returns whether it failed, its JUnit report and the command it ran. The
     farm's own interpreter runs it (``python``), so its paths are the farm's.
     """
-    from tools.molt_dev_policy import GateConfig, SelectedGate
+    from tools.molt_dev_policy import GateConfig, SelectedGate, with_backend_prebuild
     from tools.cross_run import FarmPurpose
     from tools.trunk_landing import run_remote_keep_going
 
     command = ["python", *presubmit_pytest_argv(root, tests)[1:]]
     head = _git(root, "rev-parse", "HEAD^{commit}")
     print(f"consumer-gate: importer tests run on {host} at {head[:12]}", flush=True)
+    gates = with_backend_prebuild(
+        [SelectedGate(shlex.join(command), ("python",), pytest=True)]
+    )
     run = run_remote_keep_going(
         root,
         head,
-        [SelectedGate(shlex.join(command), ("python",), pytest=True)],
+        gates,
         host=host,
         config=GateConfig.load(root / "tools" / "proof_plan.toml"),
         purpose=FarmPurpose.EXEC,
     )
     print(f"consumer-gate: {host} logs {run.logs}", flush=True)
-    return run.failure is not None, run.logs / "gate-001.junit.xml", command
+    # Gate logs are numbered from 1 in the order sent; the session is last.
+    # An exec run groups gates by memory demand, so the session's report can
+    # sit in a later group's directory (postsubmit-rest-1 on 2026-12-08).
+    from tools.molt_dev_gates import gate_evidence_directories
+
+    name = f"gate-{len(gates):03d}.junit.xml"
+    report = next(
+        (
+            directory / name
+            for directory in gate_evidence_directories(run.logs)
+            if (directory / name).is_file()
+        ),
+        run.logs / name,
+    )
+    return run.failure is not None, report, command
 
 
 # More failures than this are a broken change, not load: no rerun.

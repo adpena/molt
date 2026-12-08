@@ -20,7 +20,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from molt.backend_executable_names import CodegenBackend
+from molt.backend_executable_names import PREBUILD_ARGS, CodegenBackend
 from molt.cli import backend_binary as _backend_binary
 from molt.cli import backend_compile as _backend_compile
 from molt.cli.backend_artifact_contract import resolve_backend_artifact_contract
@@ -39,7 +39,7 @@ from molt.exact_json import read_exact
 from molt.source_root import compiler_source_root
 from molt.toolchain_identity import executable_content_identity
 
-_COMMAND = "internal-backend-build"
+_COMMAND = PREBUILD_ARGS[0]
 
 
 def _fail_prebuild(

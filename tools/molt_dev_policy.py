@@ -201,6 +201,36 @@ class SelectedGate:
         return self.static or self.try_run
 
 
+def backend_prebuild_command() -> tuple[str, ...]:
+    from molt.backend_executable_names import PREBUILD_ARGS
+
+    return ("python", "-m", "molt.cli", *PREBUILD_ARGS)
+
+
+def with_backend_prebuild(gates: Sequence[SelectedGate]) -> list[SelectedGate]:
+    """``gates`` with the backend prebuild first when any gate runs pytest.
+
+    Test fixtures admit the syntax facts producer, and a merge that changes
+    Rust made its first admission a cold backend build inside one test's
+    timeout (2026-12-08: gate-004 stopped at 600 s while its xdist workers
+    waited 624-753 s on the build lock). The prebuild runs that build as its
+    own gate, and every pytest gate waits for it (``_shared_target_order``).
+    xdist already serialized the build; the step makes the landing account
+    for it, not prevent double builds.
+    """
+    command = backend_prebuild_command()
+    pytest = [gate for gate in gates if gate.pytest]
+    if not pytest or any(gate.command == command for gate in gates):
+        return list(gates)
+    prebuild = SelectedGate(
+        command,
+        ("python", "rustc", "cargo"),
+        cargo_target_access=CargoTargetAccess.SHARED,
+        try_run=any(gate.try_run for gate in pytest),
+    )
+    return [prebuild, *gates]
+
+
 @dataclass(frozen=True)
 class GateEnvironment:
     """One operation's selection, not permission to reuse physical admission."""
@@ -1813,7 +1843,7 @@ def select_landing_gates(
         raise CandidateFailure(
             f"invalid local gate binding; executed=0: {exc}"
         ) from exc
-    return policy, config, touched, gates, matched_rules
+    return policy, config, touched, with_backend_prebuild(gates), matched_rules
 
 
 def _plan_changes(

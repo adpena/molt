@@ -29,6 +29,23 @@ def default_codegen_backend(*, wasm: bool, release: bool) -> CodegenBackend:
     return "llvm" if wasm or release else "cranelift"
 
 
+# `molt internal-backend-build` arguments that admit the backend the default
+# syntax facts producer selects (a native dev build, so Cranelift). Landings
+# and the consumer gate run it before pytest, so test fixtures find the backend
+# stored instead of building it inside a test's timeout. The only spelling:
+# molt.cli.backend_build names its command from it, and proof_plan.py refuses
+# a prebuild plan row whose argv does not end with it. It lives here, not in
+# molt.cli, because tools that load the plan must not import the CLI.
+PREBUILD_ARGS: tuple[str, ...] = (
+    "internal-backend-build",
+    "--target",
+    "native",
+    "--backend",
+    default_codegen_backend(wasm=False, release=False),
+    "--json",
+)
+
+
 DEFAULT_BACKEND_FEATURES: tuple[str, ...] = ("native-backend",)
 
 

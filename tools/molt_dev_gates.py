@@ -766,13 +766,25 @@ def _shared_target_order(commands: list[_LocalGateCommand]) -> list[_LocalGateCo
     (``runtime-wasm-signatures`` compares the runtime its first gate builds).
     A pytest session merges rules, so it waits for every shared-target build
     ordered before it (``cost_order`` puts cheap gates first). Isolated targets retain their child-owned admission;
-    failure cancellation still covers every gate of the block.
+    failure cancellation still covers every gate of the block. Every pytest
+    session waits for the backend prebuild (``with_backend_prebuild``), whatever
+    its own Cargo access: test fixtures admit that backend.
     """
+    from tools.molt_dev_policy import backend_prebuild_command
+
+    prebuild = backend_prebuild_command()
+    first = tuple(c.id for c in commands if c.gate.command == prebuild)
     ordered: list[_LocalGateCommand] = []
     builds: list[str] = []
     last: dict[str, str] = {}
     for command in commands:
-        if command.gate.cargo_target_access is CargoTargetAccess.SHARED:
+        if (
+            command.gate.pytest
+            and first
+            and (command.gate.cargo_target_access is not CargoTargetAccess.SHARED)
+        ):
+            command = replace(command, dependencies=first)
+        elif command.gate.cargo_target_access is CargoTargetAccess.SHARED:
             if command.gate.pytest:
                 after = tuple(builds)
             else:
@@ -986,6 +998,11 @@ def run_selected_gates(
             gate_cost_key(_local_command(0, gate, "", repo=runtime.repo).argv), 0.0
         ),
     )
+    # The backend prebuild leads: no pytest batch may start before it.
+    from tools.molt_dev_policy import backend_prebuild_command
+
+    prebuild = backend_prebuild_command()
+    heavy.sort(key=lambda entry: entry[1].command != prebuild)
     block = 0
     while block < len(light) and light[block][1].concurrent:
         block += 1
@@ -1052,7 +1069,9 @@ def _run_heavy_batches(
     keep_going: bool,
 ) -> list[CandidateFailure]:
     from molt import host_capacity
+    from tools.molt_dev_policy import backend_prebuild_command
 
+    prebuild = backend_prebuild_command()
     failures: list[CandidateFailure] = []
     continuation = 0
     try_run = runtime.try_run
@@ -1108,10 +1127,12 @@ def _run_heavy_batches(
                     _run_heavy_gates(remaining, attempt, gate_seconds, host_limit)
                     break
                 except GateFailure as failure:
+                    # Every pytest gate consumes the prebuild's backend.
                     if (
                         not keep_going
                         or runtime.cancelled()
                         or not failure.clean_closure
+                        or display(prebuild) in failure.shown
                     ):
                         raise
                     failed = {

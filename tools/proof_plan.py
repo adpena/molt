@@ -845,6 +845,9 @@ PLAN_SECTIONS: Mapping[str, str | None] = MappingProxyType(
     }
 )
 PLAN_PATH = "tools/proof_plan.toml"
+# The plan's backend prebuild: its argv ends with the one spelling,
+# molt.backend_executable_names.PREBUILD_ARGS, that landings run before pytest.
+BACKEND_PREBUILD_ROW = "wasm.build.native-backend"
 # (section, entry name); None names the whole section.
 PlanEntity = tuple[str, str | None]
 
@@ -3460,6 +3463,14 @@ class ProofPlan:
                     errors.append(f"{command.id}: tiers must be a non-empty list")
                 elif not set(tiers).issubset(set(family_data["tiers"])):
                     errors.append(f"{command.id}: command tiers escape family tiers")
+            if command.id == BACKEND_PREBUILD_ROW:
+                from molt.backend_executable_names import PREBUILD_ARGS
+
+                if tuple(argv or ())[-len(PREBUILD_ARGS) :] != PREBUILD_ARGS:
+                    errors.append(
+                        f"{command.id}: argv must end with "
+                        "molt.backend_executable_names.PREBUILD_ARGS, the landings' prebuild"
+                    )
             timeout_budget = command.data.get("timeout_budget")
             is_compiler_build = resource_class == "compiler-build-resource"
             if is_compiler_build and not isinstance(timeout_budget, str):
