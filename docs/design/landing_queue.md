@@ -895,19 +895,18 @@ dominant gate; there is no waiver flag (section 10).
 
 #### 4.2 Changed-crate lib tests: `tools/check_changed_crate_tests.py`
 
-A sibling of `check_changed_clippy.py`, run by a new `[[rule]]
-rust-test-changed` (`precheck = true`, the same globs as
+A sibling of `check_changed_clippy.py`, run by the `[[rule]]
+rust-test-changed` (`modes = ["postsubmit"]`, the same globs as
 `rust-clippy-changed`, gate `python tools/check_changed_crate_tests.py --base
-{integration_upstream_commit} --mode {landing_mode}`). It runs in `land --fast`,
-the canonical precheck and the queue batch (`presubmit`) and in postsubmit
-(`postsubmit`). Presubmit tests only the members a changed path lies in, and
-defers their reverse dependencies and members reached only through root Cargo
-or toolchain inputs to postsubmit, which runs every reached crate;
-changed-clippy still compiles every crate and its tests in presubmit. The
-defect this lets through to postsubmit: a change to crate A that compiles but
-breaks a test of a dependent crate B (owner-approved, gate yield, 2026-12-07). A whole-workspace run
-(30-47 min under load) lost three fast landings in a row to a moving main
-(HF-986, 2026-11-29).
+{integration_upstream_commit}`). It runs at postsubmit only, on every landed
+commit, over every reached crate and cell (owner approval, 2026-12-07): in
+148 presubmit runs (20.8 gate-hours, 506 s a run) it caught no defect; its
+five candidate failures were build capacity refusals. No worker-side run left
+a receipt, and none reported a catch, so the worker check went too: a worker
+runs the focused tests of what it changed. Changed-clippy still compiles
+every crate and its tests in presubmit. The defect this lets through to
+postsubmit: a change that compiles but breaks a test, in its own crate or a
+dependent one.
 
 **Reach.** `paths = check_changed_clippy.changed_paths(base)`;
 `reach = dependency_reach(Workspace.load(ROOT), paths, read_base)` with
@@ -1126,23 +1125,6 @@ lane lands `integrate`'s receipt writer, `land --fast` and the hook together.
 I1 takes effect when the hook is installed: `land --fast` installs it after
 a confirmed landing of a managed lane (step 12; the lane then equals main),
 and `lane start` provisions it for every later lane.
-
-#### 4.5 Worker contract
-
-`tools/subagent_contract.py` gains `WHOLE_CRATE_TESTS`:
-
-> WHOLE-CRATE TESTS: before reporting ready, run the whole library tests of
-> every touched Rust crate and its reverse dependencies, `--lib
-> --no-fail-fast`, in each cell the proof plan declares for it: `python -B
-> tools/check_changed_crate_tests.py --base origin/main --mode presubmit`
-> computes and runs them, and the handoff precheck runs it too. A focused
-> test filter is not this proof. Presubmit runs the touched crates only;
-> dependents and members reached only through root Cargo or toolchain inputs
-> are deferred to postsubmit, which runs every reached crate; say so in the
-> report.
-
-`check_subagent_contract.py` requires it with key phrase
-`--lib --no-fail-fast`; `MECHANIZES` anchors it to M05.
 
 ### 5. Invariants
 

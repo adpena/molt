@@ -45,6 +45,8 @@ def test_every_checkout_and_session_target_of_one_root_shares_one_store(
         for target in (
             root / "target" / "checkouts" / "lane-a-0123456789ab",
             root / "target" / "checkouts" / "lane-a-0123456789ab" / "sessions" / "s",
+            # A farm worker slot's target (trunk_loop.slot_cargo_target).
+            root / "cache" / "cargo-workspace.1",
         ):
             env = {**base, "CARGO_TARGET_DIR": str(target)}
             assert product_store_dir(project, env) == shared

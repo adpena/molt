@@ -820,10 +820,9 @@ authorities in this proposal. No reserved path or descendant is writable.
    legacy project-scoped uv selection with the canonical resolved interpreter
    before using it. Reserved compiler failures get a minimized input, exact
    source/tool/target identities and diagnostic; no stdlib workaround.
-6. Runtime changes select whole-library tests of touched crates and reverse
-   dependencies, Clippy and builds in their declared feature/profile cells.
-   Reuse matching receipts and `check_changed_crate_tests.py`; a focused filter
-   or a zero-test producer is insufficient. Include GC cycles, repeated loop
+6. Runtime changes select the focused tests of what changed, Clippy and
+   builds in their declared feature/profile cells; postsubmit runs every
+   reached crate's library tests. A zero-test producer is insufficient. Include GC cycles, repeated loop
    construction, cancellation races and shutdown/refcount behavior.
 7. Compare the same whole programs before/after and against CPython `-I`:
    retired instructions and sampled runtime calls per iteration for await,

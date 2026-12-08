@@ -58,7 +58,6 @@ REQUIRED_CONSTANTS: tuple[str, ...] = (
     "DESIGN_REVIEW",
     "TYPED_FACTS",
     "HANDOFF_PRECHECK",
-    "WHOLE_CRATE_TESTS",
 )
 
 #: The verbatim-grade fragment each required constant must still contain.
@@ -79,7 +78,6 @@ REQUIRED_KEY_PHRASES: dict[str, str] = {
     "DESIGN_REVIEW": "Elephant Goldfish",
     "TYPED_FACTS": "closed type generated from its one authority",
     "HANDOFF_PRECHECK": "--precheck-only",
-    "WHOLE_CRATE_TESTS": "--lib --no-fail-fast",
 }
 
 
