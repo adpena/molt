@@ -6281,11 +6281,8 @@ gates = [
 # crate and cell. Gate yield, 2026-12-07 (owner approval): 148 presubmit runs,
 # 20.8 gate-hours (506 s a run), 0 real catches; its five candidate failures
 # were all build capacity refusals (DiskCapacityError), not test failures.
-# changed-clippy still compiles every crate at presubmit.
-# `--mode presubmit` stays for a worker's own whole-crate check
-# (tools/subagent_contract.py): it tests only the members a changed path
-# lies in, defers release-profile and covered cells, and names each
-# deferral (HF-986, HF-1047).
+# changed-clippy still compiles every crate at presubmit; a worker runs the
+# focused tests of what it changed.
 [[rule]]
 name = "rust-test-changed"
 toolchains = ["python", "rustc", "cargo"]
@@ -6300,7 +6297,7 @@ globs = [
   ".cargo/**",
 ]
 gates = [
-  "python tools/check_changed_crate_tests.py --base {integration_upstream_commit} --mode {landing_mode}",
+  "python tools/check_changed_crate_tests.py --base {integration_upstream_commit}",
 ]
 
 [[rule]]

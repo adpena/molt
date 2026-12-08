@@ -12618,13 +12618,13 @@ def test_a_gate_binds_its_landing_mode_only_when_one_is_given() -> None:
     """`{landing_mode}` lets a gate narrow presubmit; postsubmit binds the
     other mode, and a binding without a mode refuses rather than guessing."""
     upstream = "a" * 40
-    command = "python tools/check_changed_crate_tests.py --base {integration_upstream_commit} --mode {landing_mode}"
+    command = "python tools/check_changed_clippy.py --base {integration_upstream_commit} --mode {landing_mode}"
     for mode in proof_plan.LANDING_MODES:
         assert (
             proof_plan.bind_local_gate_command(
                 command, upstream_commit=upstream, landing_mode=mode
             )
-            == f"python tools/check_changed_crate_tests.py --base {upstream} --mode {mode}"
+            == f"python tools/check_changed_clippy.py --base {upstream} --mode {mode}"
         )
     with pytest.raises(ValueError, match="no landing mode"):
         proof_plan.bind_local_gate_command(command, upstream_commit=upstream)

@@ -29,15 +29,8 @@ section 9.4.2):
   config/release_acceptance_matrix.toml) runs in no presubmit cell, as proof-plan
   validation requires of every static command; it is reported unverified and
   the schedule runs it;
-* presubmit tests only the members a changed path lies in; reverse
-  dependencies and members reached through root Cargo or toolchain inputs
-  are deferred to postsubmit, named in `unverified` (`presubmit_reach`);
-* presubmit (HF-1047): a cell built in a profile whose root is `release`
-  is deferred to postsubmit (`Deferral.RELEASE_PROFILE`), and a dev cell
-  whose every (package, target) another kept cell runs with at least its
-  features and libtest selection is dropped (`Deferral.COVERED`); kept cells
-  are unchanged, so each keeps today's per-package features. Each deferred
-  cell is printed and listed under `deferred`; postsubmit runs every cell;
+* when: postsubmit only, on every landed commit (tools/proof_plan.toml,
+  rule `rust-test-changed`); 148 presubmit runs caught nothing (2026-12-07);
 * accounting: each `Running unittests` binary is bound to its package through
   Cargo's compiler-artifact records, and its `test result:` line to that
   package; each declared integration binary must report a summary too. A cell that exits non-zero, a selected crate without a summary,
@@ -68,9 +61,8 @@ import threading
 import time
 import tomllib
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field, replace
-from enum import StrEnum
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -83,12 +75,9 @@ ROOT = bind_repository_imports(__file__)
 
 from molt.cargo_execution_policy import admit_cargo_build  # noqa: E402
 from molt.cargo_workspace import (  # noqa: E402
-    CargoProfileRoot,
-    cargo_profile_root,
     workspace_member_packages,
 )
 from tools.cargo_reach import (  # noqa: E402
-    Owner,
     Reach,
     Workspace,
     base_reader,
@@ -100,8 +89,6 @@ from tools.proof_queue_pkg.command_admission import parse_cargo_invocation  # no
 from tools.run_cargo_test_truth import compiler_artifact_record  # noqa: E402
 from tools.runtime_test_gate_plan import SEMANTIC_IMAGES  # noqa: E402
 from tools.proof_plan import (  # noqa: E402
-    LANDING_MODES,
-    LandingModeName,
     ProofPlan,
     excluded_backend_crates,
     excluded_backends,
@@ -182,22 +169,6 @@ class Library:
     # Its integration test targets: `[[test]]` names and, unless
     # `autotests = false`, each `tests/*.rs` file.
     tests: frozenset[str] = frozenset()
-    # `[features]`: each feature and the same-package features it enables
-    # (cross-package `dep/feature` and `dep:` entries are not followed).
-    features: Mapping[str, frozenset[str]] = field(default_factory=dict)
-    default_features: frozenset[str] = frozenset()
-
-    def closure(self, enabled: Iterable[str]) -> frozenset[str]:
-        """``enabled`` and every same-package feature it implies."""
-        seen: set[str] = set()
-        pending = list(enabled)
-        while pending:
-            name = pending.pop()
-            if name in seen:
-                continue
-            seen.add(name)
-            pending.extend(self.features.get(name, ()))
-        return frozenset(seen)
 
 
 @dataclass(frozen=True, slots=True)
@@ -273,8 +244,6 @@ class Selection:
     # The runtime gate's packages were reached, and a changed path selects the
     # gate's own rule, so the landing runs it as a gate of its own.
     runner_in_batch: bool = False
-    # Presubmit only: cells left to postsubmit (`Deferral`), each named.
-    deferred: tuple[str, ...] = ()
 
 
 def _libtest_options(
@@ -436,27 +405,11 @@ def libraries(root: Path) -> dict[str, Library]:
         }
         if data.get("package", {}).get("autotests", True) is not False:
             tests.update(path.stem for path in (manifest.parent / "tests").glob("*.rs"))
-        declared = data.get("features", {})
-        features = {
-            feature: frozenset(
-                entry
-                for entry in entries
-                if isinstance(entry, str) and "/" not in entry and ":" not in entry
-            )
-            for feature, entries in declared.items()
-            if feature != "default" and isinstance(entries, list)
-        }
         result[name] = Library(
             present=present,
             harnessed=lib.get("test", True) is not False
             and lib.get("harness", True) is not False,
             tests=frozenset(tests),
-            features=features,
-            default_features=frozenset(
-                entry
-                for entry in declared.get("default", ())
-                if isinstance(entry, str) and "/" not in entry and ":" not in entry
-            ),
         )
     return result
 
@@ -554,171 +507,6 @@ def select(
         runner_packages=frozenset(testable & runner_owned),
         unverified=tuple(unverified),
         runner_in_batch=reached_runner and runner_in_batch,
-    )
-
-
-class Deferral(StrEnum):
-    """Why presubmit leaves a declared cell to postsubmit (HF-1047)."""
-
-    # Built in a profile whose root is `release`: no debug assertions, so the
-    # code under test differs from the dev-fast cells (plain refcount
-    # storage, no Cranelift verifier). Postsubmit runs the cell as declared.
-    RELEASE_PROFILE = "release profile"
-    # Every (package, target) it runs, another kept cell runs with at least
-    # its features and libtest selection: the cell would build a second
-    # configuration to repeat those tests.
-    COVERED = "covered"
-
-
-@dataclass(frozen=True, slots=True)
-class TestTarget:
-    """A test executable of one package: its lib (``name`` None) or one
-    integration target."""
-
-    package: str
-    name: str | None = None
-
-
-def cell_profile(cell: Cell) -> str:
-    """The Cargo profile a cell's `cargo test` builds in."""
-    build = cell.key.build
-    for index, token in enumerate(build[:-1]):
-        if token == "--profile":
-            return build[index + 1]
-    return "release" if "--release" in build else "test"
-
-
-# Build tokens a covering cell may differ in: the profile (its root is
-# compared instead), feature switches (compared per package) and
-# `--config profile.*.package.*.opt-level=N` speed overrides.
-_COVER_NEUTRAL_FLAGS = frozenset({"--no-default-features", "--all-features"})
-_OPT_LEVEL_CONFIG = re.compile(r"^profile\.[^.]+\.package\.[^.]+\.opt-level=\d$")
-
-
-def _build_identity(cell: Cell) -> tuple[str, ...]:
-    build = cell.key.build
-    kept: list[str] = []
-    index = 0
-    while index < len(build):
-        token = build[index]
-        value = build[index + 1] if index + 1 < len(build) else None
-        if token == "--profile" or (
-            token == "--config" and value is not None and _OPT_LEVEL_CONFIG.match(value)
-        ):
-            index += 2
-            continue
-        if token not in _COVER_NEUTRAL_FLAGS:
-            kept.append(token)
-        index += 1
-    return tuple(kept)
-
-
-def package_features(cell: Cell, package: str, lib: Library) -> frozenset[str]:
-    """The features a cell requests for ``package`` itself, closed over the
-    package's own implications. Features other selected packages enable
-    through their dependency declarations are not counted, so a covering
-    cell is judged by at most what it gives (never more)."""
-    if "--all-features" in cell.key.build:
-        return lib.closure(lib.features)
-    requested = {
-        feature
-        for token in cell.key.features
-        for owner, _slash, feature in (token.partition("/"),)
-        if owner == package
-    }
-    if "--no-default-features" not in cell.key.build:
-        requested |= lib.default_features
-    return lib.closure(requested)
-
-
-def _units(cell: Cell, libs: Mapping[str, Library]) -> tuple[TestTarget, ...]:
-    units = [TestTarget(name) for name in sorted(cell.packages)]
-    for test in sorted(cell.tests):
-        owner = next(name for name in sorted(cell.packages) if test in libs[name].tests)
-        units.append(TestTarget(owner, test))
-    return tuple(units)
-
-
-def _covers(
-    cover: Cell, cell: Cell, unit: TestTarget, libs: Mapping[str, Library]
-) -> bool:
-    """Whether ``cover`` runs ``unit`` as ``cell`` does, or more of it."""
-    if unit.package not in cover.packages:
-        return False
-    if unit.name is not None and unit.name not in cover.tests:
-        return False
-    if _build_identity(cover) != _build_identity(cell):
-        return False
-    lib = libs[unit.package]
-    if not package_features(cover, unit.package, lib) >= package_features(
-        cell, unit.package, lib
-    ):
-        return False
-    if ("--ignored" in cover.key.libtest) != ("--ignored" in cell.key.libtest):
-        return False
-    if "--include-ignored" in cell.key.libtest and (
-        "--include-ignored" not in cover.key.libtest
-    ):
-        return False
-    return cover.skips <= cell.skips
-
-
-def presubmit_cells(
-    cells: Sequence[Cell],
-    libs: Mapping[str, Library],
-    profile_root: Callable[[str], CargoProfileRoot],
-) -> tuple[tuple[Cell, ...], tuple[str, ...]]:
-    """The cells presubmit runs, and one line per cell it leaves to postsubmit.
-
-    Requires: ``cells`` from `select` (today's per-source derivation).
-    Ensures: a kept cell is unchanged (same argv, so every package keeps
-    exactly its declared features and profile); a release-root cell is
-    deferred; a dev cell is dropped only when, for each of its units, a
-    kept cell of the same profile root covers it (`_covers`). Smaller cells
-    are tried first, so the cells that hold the dependency families stay.
-    """
-    deferred: list[str] = []
-    kept: list[Cell] = []
-    for cell in cells:
-        if profile_root(cell_profile(cell)) == "release":
-            deferred.append(
-                f"[{cell.label}]: {Deferral.RELEASE_PROFILE} "
-                f"({cell_profile(cell)}); postsubmit runs it"
-            )
-        else:
-            kept.append(cell)
-    order = sorted(
-        range(len(kept)),
-        key=lambda index: (len(kept[index].packages) + len(kept[index].tests), index),
-    )
-    dropped: set[int] = set()
-    for index in order:
-        cell = kept[index]
-        if not cell.declared:
-            continue  # the default-truth unit: no source names its packages
-        live = [
-            other
-            for position, other in enumerate(kept)
-            if position != index and position not in dropped
-        ]
-        covering: list[str] = []
-        for unit in _units(cell, libs):
-            cover = next(
-                (other for other in live if _covers(other, cell, unit, libs)), None
-            )
-            if cover is None:
-                break
-            covering.append(cover.label)
-        else:
-            dropped.add(index)
-            deferred.append(
-                f"[{cell.label}]: {Deferral.COVERED} by "
-                + ", ".join(f"[{label}]" for label in dict.fromkeys(covering))
-                + "; postsubmit runs it"
-            )
-    return (
-        tuple(cell for index, cell in enumerate(kept) if index not in dropped),
-        tuple(deferred),
     )
 
 
@@ -948,53 +736,17 @@ def host_triple() -> str:
     raise ValueError("rustc -vV reported no host triple")
 
 
-def presubmit_reach(workspace: Workspace, paths: Sequence[str], whole: Reach) -> Reach:
-    """The part of a reach presubmit tests: the members a changed path lies
-    in. Reverse dependencies and members reached only through root Cargo or
-    toolchain inputs are left to postsubmit, which runs every reached crate's
-    lib; changed-clippy still compiles every crate and its tests."""
-    touched = frozenset(
-        owner[1]
-        for path in paths
-        if (owner := workspace.owner_of(path)) is not None and owner[0] is Owner.MEMBER
-    )
-    return Reach(touched, False, whole.toolchain, whole.projects)
-
-
-def selection_for(base: str, *, mode: LandingModeName, root: Path = ROOT) -> Selection:
+def selection_for(base: str, *, root: Path = ROOT) -> Selection:
     plan = tomllib.loads((root / PLAN_PATH).read_text(encoding="utf-8"))
     paths = changed_paths(base)
-    workspace = Workspace.load(root)
-    reach = dependency_reach(workspace, paths, base_reader(base))
-    deferred: frozenset[str] = frozenset()
-    if mode == "presubmit":
-        narrowed = presubmit_reach(workspace, paths, reach)
-        deferred = reach.packages - narrowed.packages
-        reach = narrowed
-    libs = libraries(root)
-    selection = select(
+    reach = dependency_reach(Workspace.load(root), paths, base_reader(base))
+    return select(
         plan_sources(plan, host=host_triple()),
         reach,
-        libs,
+        libraries(root),
         runtime_gate(plan),
         experimental=excluded_backend_crates(excluded_backends(root)),
         runner_in_batch=runtime_rule_selected(plan, paths),
-    )
-    if mode == "presubmit":
-        cells, left = presubmit_cells(
-            selection.cells, libs, lambda profile: cargo_profile_root(root, profile)
-        )
-        selection = replace(selection, cells=cells, deferred=left)
-    if not deferred:
-        return selection
-    return replace(
-        selection,
-        unverified=(
-            *selection.unverified,
-            f"{len(deferred)} members reached only as dependents or through "
-            "root Cargo or toolchain inputs: presubmit defers their lib tests "
-            "to postsubmit: " + ", ".join(sorted(deferred)),
-        ),
     )
 
 
@@ -1031,10 +783,6 @@ def describe(selection: Selection) -> list[str]:
             + ": a changed path selects its own rule, so the landing runs it as "
             "a gate; not run again here"
         )
-    lines.extend(
-        f"changed-crate-tests: deferred to postsubmit: {item}"
-        for item in selection.deferred
-    )
     lines.extend(
         f"changed-crate-tests: unverified: {item}" for item in selection.unverified
     )
@@ -1196,12 +944,6 @@ def main(argv: list[str] | None = None) -> int:
         help="compare against the merge base with this ref (default: origin/main)",
     )
     parser.add_argument(
-        "--mode",
-        choices=LANDING_MODES,
-        help="presubmit defers members reached only through root Cargo or "
-        "toolchain inputs to postsubmit; postsubmit runs every reached crate",
-    )
-    parser.add_argument(
         "--dry-run", action="store_true", help="print the cells; run nothing"
     )
     parser.add_argument(
@@ -1222,9 +964,7 @@ def main(argv: list[str] | None = None) -> int:
         except ToolchainNotProvisioned as exc:
             print(f"changed-crate-tests: {exc}", file=sys.stderr)
             return 2
-    if args.mode is None:
-        parser.error("--mode is required unless --rerun-failed reruns a logged run")
-    selection = selection_for(args.base, mode=args.mode)
+    selection = selection_for(args.base)
     for line in describe(selection):
         print(line)
     if not selection.cells and selection.runner is None:
@@ -1235,7 +975,6 @@ def main(argv: list[str] | None = None) -> int:
                     "schema": SCHEMA,
                     "status": "passed",
                     "cells": [],
-                    "deferred": list(selection.deferred),
                     "unverified": list(selection.unverified),
                     "failures": [],
                 },
@@ -1374,7 +1113,6 @@ def main(argv: list[str] | None = None) -> int:
                 "schema": SCHEMA,
                 "status": "failed" if failures else "passed",
                 "cells": records,
-                "deferred": list(selection.deferred),
                 "unverified": [*selection.unverified, *skipped],
                 "failures": failures,
                 **({"failed_tests": reruns} if reruns else {}),

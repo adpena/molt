@@ -140,7 +140,7 @@ SECTIONS: dict[str, tuple[str, ...]] = {
     "preflight": ("PREMISE_VERIFICATION",),
     "egm": ("DESIGN_REVIEW", "TYPED_FACTS"),
     "typed": ("TYPED_FACTS",),
-    "handoff": ("HANDOFF_PRECHECK", "WHOLE_CRATE_TESTS"),
+    "handoff": ("HANDOFF_PRECHECK",),
 }
 
 

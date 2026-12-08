@@ -962,8 +962,8 @@ add a replacement runner. A producer test or
 implementation-pinning frontend test cannot prove the migration.
 
 Reuse matching receipts and one compiled producer per compatible proof cell.
-For changed Rust, run the selected build/Clippy and whole-crate plus reverse-
-dependency library obligations through `check_changed_crate_tests.py`. Run
+For changed Rust, run the selected build/Clippy and the focused tests of what
+changed; postsubmit runs every reached crate's library tests. Run
 changed readers with at most four pytest workers, source consumer gates and
 source generators write/check. Before a land-ready handoff, run the existing
 `molt_dev.py land --repo <checkout> --precheck-only` in the runner's plain
