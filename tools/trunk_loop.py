@@ -2440,6 +2440,9 @@ def worker_environment(record: dict, slot: int) -> dict[str, str]:
     # worktree; concurrent slots never share a target.
     baseline["CARGO_TARGET_DIR"] = str(slot_cargo_target(root, slot))
     baseline["MOLT_DIFF_CARGO_TARGET_DIR"] = baseline["CARGO_TARGET_DIR"]
+    # Each run builds a different commit, so incremental state is rarely
+    # reused; it held 2.7 GB of a 47 GB slot target (2026-12-08).
+    baseline["CARGO_INCREMENTAL"] = "0"
     baseline["RUSTUP_AUTO_INSTALL"] = "0"
     # The same PATH head as every farm shell (posix_path_head): the pinned uv,
     # because proof commands run `uv` by name, then rustup's Cargo, which a CIM
