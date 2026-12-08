@@ -732,12 +732,16 @@ fn externalized_calls_validate_the_terminal_arguments_after_source_retirement() 
 
 #[test]
 fn final_partition_retires_body_facts_together_and_preserves_source_order() {
-    let _guard = acquire_backend_env_lock();
-    let executable = std::env::current_exe().unwrap();
-    let _stdlib = ScopedEnvVar::set("MOLT_STDLIB_OBJ", executable.to_str());
-    let _entry = ScopedEnvVar::set("MOLT_ENTRY_MODULE", Some("application"));
-    let _symbols = ScopedEnvVar::set("MOLT_STDLIB_MODULES", Some("[\"stdlib\"]"));
-    let _dfe = ScopedEnvVar::set("MOLT_DISABLE_DEAD_FUNC_ELIM", None);
+    let request = serde_json::json!({
+        "MOLT_STDLIB_OBJ": std::env::current_exe().unwrap(),
+        "MOLT_ENTRY_MODULE": "application",
+        "MOLT_STDLIB_MODULES": "[\"stdlib\"]",
+    });
+    let environment = molt_ir::backend_environment::BackendEnvironment::from_request(
+        &Default::default(),
+        request.as_object().unwrap(),
+    )
+    .unwrap();
     let mut entry = callback_function(
         "molt_main",
         &[],
@@ -776,7 +780,7 @@ fn final_partition_retires_body_facts_together_and_preserves_source_order() {
         let mut finalized = final_functions_for_test(&sources);
         assert!(terminal_leaf_oracle(&finalized).contains("stdlib__helper"));
         if !needs_reachability {
-            finalized.retain_reachable(&Default::default(), &roots);
+            finalized.retain_reachable(&environment, &roots);
         }
         let mut oracle = SimpleIR {
             functions: sources.clone(),
@@ -784,11 +788,11 @@ fn final_partition_retires_body_facts_together_and_preserves_source_order() {
         };
         oracle.resolve_function_references().unwrap();
         crate::native_backend::simple_backend::externalize_shared_stdlib_partition(
-            &Default::default(),
+            &environment,
             &mut oracle,
             &roots,
         );
-        finalized.externalize_partition(&Default::default(), needs_reachability, &roots);
+        finalized.externalize_partition(&environment, needs_reachability, &roots);
         let rows = |functions: &[FunctionIR]| {
             functions
                 .iter()

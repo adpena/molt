@@ -159,7 +159,7 @@ fn full_runtime_fixture() -> std::sync::Arc<molt_ir::backend_environment::Backen
             "MOLT_RUNTIME_CALLABLE_SYMBOLS_SHA256": molt_ir::content_digest::bytes_to_lower_hex(&Sha256::digest(symbols.as_bytes())),
         });
         let environment = Arc::new(BackendEnvironment::from_request(&Default::default(), request.as_object().unwrap()).unwrap());
-        let admitted = molt_ir::runtime_callable_symbols::RuntimeCallableSymbols::capture(&Default::default());
+        let admitted = molt_ir::runtime_callable_symbols::RuntimeCallableSymbols::capture(&environment);
         assert_eq!(admitted.admitted().unwrap().len(), RuntimeFn::ALL.len());
         std::fs::remove_file(path).unwrap();
         std::fs::remove_dir(directory).unwrap();

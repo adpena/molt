@@ -1099,14 +1099,9 @@ fn gpu_index_intrinsics_are_pre_seeded_raw_i64_safe() {
     );
     let tid = func.fresh_value();
     func.value_types.insert(tid, TirType::I64);
-    let mut call = tir_op(TirOpCode::Call, vec![], vec![tid]);
-    call.attrs.insert(
-        "s_value".into(),
-        TirAttrValue::Str("molt_gpu_thread_id".into()),
-    );
-    // Only the lowered intrinsic carries exact source provenance; a callee
-    // spelling alone must not seed an ordinary call's scalar representation.
-    call.origin = Some(molt_ir::OpKind::GpuThreadId);
+    let call = tir_op(TirOpCode::Call, vec![], vec![tid])
+        .with_origin(molt_ir::OpKind::GpuThreadId)
+        .with_runtime(Some(molt_ir::runtime_fn_generated::RuntimeFn::GpuThreadId));
     {
         let entry = func.block_mut(func.entry_block);
         entry.ops = vec![call];
