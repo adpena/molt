@@ -51,9 +51,22 @@ _REPO_ROOT = Path(__file__).resolve().parents[1]
 GATES_CONFIG_NAME = "proof_plan.toml"
 
 
+class LandingBackendCargoProfile(StrEnum):
+    RELEASE_FAST = "release-fast"
+    RELEASE = "release"
+
+
 class LandingMode(StrEnum):
     PRESUBMIT = "presubmit"
     POSTSUBMIT = "postsubmit"
+
+    @property
+    def backend_cargo_profile(self) -> LandingBackendCargoProfile:
+        match self:
+            case LandingMode.PRESUBMIT:
+                return LandingBackendCargoProfile.RELEASE_FAST
+            case LandingMode.POSTSUBMIT:
+                return LandingBackendCargoProfile.RELEASE
 
     @property
     def gate_binding(self) -> LandingModeName:
@@ -1787,6 +1800,7 @@ def select_landing_gates(
 
         config.result_cache = PresubmitResultCache(
             config.dependency_graph(),
+            backend_cargo_profile=mode.backend_cargo_profile,
             always_run=frozenset(
                 path
                 for path in (*touched, *(t.partition("::")[0] for t in recent_failures))

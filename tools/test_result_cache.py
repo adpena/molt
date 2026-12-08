@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from tools.molt_dev_policy import LandingBackendCargoProfile
     from tools.test_dependency_graph import DependencyGraph
 
 SCHEMA = "molt.test-result-cache.v1"
@@ -63,6 +64,7 @@ def file_key(
     options: Sequence[str],
     surface: str,
     environment: str,
+    backend_cargo_profile: LandingBackendCargoProfile | None = None,
 ) -> str:
     blobs = graph.tree.blobs
     digest = hashlib.sha256()
@@ -74,6 +76,7 @@ def file_key(
                 "options": list(options),
                 "surface": surface,
                 "environment": environment,
+                "backend_cargo_profile": backend_cargo_profile,
             },
             sort_keys=True,
         ).encode()
@@ -145,6 +148,7 @@ class PresubmitResultCache:
     environment: str = ""
     keys: dict[tuple[str, tuple[str, ...]], str] = field(default_factory=dict)
     reused: dict[str, str] = field(default_factory=dict)
+    backend_cargo_profile: LandingBackendCargoProfile | None = None
 
     def __post_init__(self) -> None:
         self.surface = compiler_surface_digest(self.graph.tree.blobs)
@@ -161,6 +165,7 @@ class PresubmitResultCache:
                 options=options,
                 surface=self.surface,
                 environment=self.environment,
+                backend_cargo_profile=self.backend_cargo_profile,
             )
         return self.keys[slot]
 

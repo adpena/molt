@@ -17067,3 +17067,44 @@ def test_fast_submit_confirms_landing_when_main_advances_after_push(
         is Publication.LANDED
     )
     assert git.head_sha() == landing
+
+
+@pytest.mark.parametrize(
+    ("mode", "expected"),
+    [("presubmit", "release-fast"), ("postsubmit", "release")],
+)
+def test_landing_backend_prebuild_and_readers_share_the_mode_profile(
+    tmp_path: Path, mode: str, expected: str, ample_host_memory: None
+) -> None:
+    from dataclasses import replace
+
+    from tools.molt_dev_policy import LandingMode, with_backend_prebuild
+
+    observed: dict[tuple[str, ...], tuple[str, str]] = {}
+
+    def run(
+        command: tuple[str, ...],
+        repo: Path,
+        environment: GateEnvironment,
+        cancelled: Callable[[], bool],
+        streams: tuple[Path, Path] | None = None,
+    ) -> molt_dev_gates.GateOutcome:
+        observed[command] = (
+            environment.environment["MOLT_BACKEND_PROFILE"],
+            environment.environment["MOLT_RELEASE_BACKEND_CARGO_PROFILE"],
+        )
+        return _gate_outcome(0, "", "", None)
+
+    reader = SelectedGate(("pytest", "reader"), ("python",), pytest=True)
+    gates = with_backend_prebuild([reader])
+    runtime = replace(
+        _heavy_runtime(molt_dev_gates, tmp_path, gates, run), mode=LandingMode(mode)
+    )
+    molt_dev_gates.run_selected_gates(gates, runtime, [], host_limit=lambda: 2)
+    assert len(observed) == len(gates) == 2
+    for gate in gates:
+        assert ("release", expected) in [
+            profile
+            for argv, profile in observed.items()
+            if argv[: len(gate.command)] == gate.command
+        ]
