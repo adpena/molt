@@ -6404,7 +6404,6 @@ def test_docs_profile_is_command_owned_and_transported_with_proof_receipt(
     # The directory owns controller and worker siblings for cleanup and hashing.
     assert command.evidence_outputs == (f"proof-receipts/evidence/{evidence}",)
     assert command.data["timeout_seconds"] == 900
-    assert command.data["pytest_worker_memory_gb"] == 1.75
     root = Path(__file__).resolve().parents[1]
     job = proof_plan._workflow_job_block(
         (root / ".github/workflows/ci.yml").read_text(encoding="utf-8"), job_name

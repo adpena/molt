@@ -639,7 +639,7 @@ def test_landing_pytest_preserves_each_actual_owning_envelope():
         and "tests/cli/test_cli_import_collection.py" in gate
         and "-k" in gate
     )
-    assert "--molt-worker-memory-gb=6.25" in import_run
+    assert "--molt-worker-memory-gb=1.75" in import_run
     assert import_run[import_run.index("-k") + 1].startswith("backend_codegen or ")
     light = next(
         gate
