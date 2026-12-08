@@ -129,7 +129,8 @@ uv run --no-project python tools/venv_exec.py python tools/trunk_loop.py run \
 **One run.** The cell (`[[scheduled_family]] instruction_signal`, executor
 `farm`) runs `perf_scoreboard.py instructions run --tier hourly|nightly`. The
 registry `workloads()` holds the empty witness and the 16 primitives hourly
-(33 axes) and the 62 core benchmarks nightly. An hourly run must fit 10
+(33 axes), and nightly the 62 core benchmarks plus the declared applications
+(`sqlglot_pipeline`, `html5_document`). An hourly run must fit 10
 minutes through trunk_loop's real path; on molt-gate the path costs 287 s and
 a compiler change rebuilds the runtime crates in 229 s, so the full 79-program
 set took 875 s cold and only the primitives fit (measured 2026-11-10, recorded

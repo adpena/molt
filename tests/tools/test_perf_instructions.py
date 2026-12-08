@@ -21,7 +21,7 @@ from tests.tools.perf_scoreboard_fixtures import benchmark_oracle_metadata
 
 from tools import perf_instructions as pi
 from tools.bench_evidence import BenchmarkWorkloadRecord
-from tools.bench_suites import BENCHMARKS
+from tools.bench_suites import APPLICATION_BENCHMARKS, BENCHMARKS
 from tools.perf_primitives import per_op_axes
 
 pytestmark = pytest.mark.usefixtures("host_syntax_facts")
@@ -128,13 +128,22 @@ def test_registry_partitions_every_program_into_one_tier() -> None:
     hourly, nightly = pi.workloads(pi.Tier.HOURLY), pi.workloads(pi.Tier.NIGHTLY)
     # Decision 4: the primitives fit an hourly cold run; benchmarks run nightly.
     assert {w.name for w in hourly} == {"empty", *(p.name for p in pi.PRIMITIVES)}
-    assert [w.bench for w in nightly if w.bench] == list(BENCHMARKS)
+    assert [w.bench for w in nightly if w.bench] == [
+        *BENCHMARKS,
+        *APPLICATION_BENCHMARKS,
+    ]
     assert [w.primitive for w in nightly if w.primitive] == list(pi.STDLIB_PRIMITIVES)
     names = [w.name for w in (*hourly, *nightly)]
     assert (
         len(names)
         == len(set(names))
-        == 1 + len(pi.PRIMITIVES) + len(pi.STDLIB_PRIMITIVES) + len(BENCHMARKS)
+        == (
+            1
+            + len(pi.PRIMITIVES)
+            + len(pi.STDLIB_PRIMITIVES)
+            + len(BENCHMARKS)
+            + len(APPLICATION_BENCHMARKS)
+        )
     )
     assert per_op_axes() == tuple(
         f"{p.name}/per_op" for p in (*pi.PRIMITIVES, *pi.STDLIB_PRIMITIVES)

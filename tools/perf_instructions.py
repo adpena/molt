@@ -54,6 +54,7 @@ from tools.bench_evidence import (  # noqa: E402
 )
 from tools.bench_metadata import benchmark_reference_contract  # noqa: E402
 from tools.bench_suites import (  # noqa: E402
+    APPLICATION_BENCHMARKS,
     BENCHMARKS,
     application_run_args,
     molt_args_for_benchmark,
@@ -318,8 +319,11 @@ def workloads(tier: Tier) -> tuple[Workload, ...]:
     """The one registry (design invariant 1)."""
     rows = [Workload(p.name, Tier.HOURLY, primitive=p) for p in (EMPTY, *PRIMITIVES)]
     rows.extend(Workload(p.name, Tier.NIGHTLY, primitive=p) for p in STDLIB_PRIMITIVES)
+    # Applications (SQLGlot, html5lib) run through the same admitted
+    # invocation as benchmarks, with their declared data and arguments.
     rows.extend(
-        Workload(Path(script).stem, Tier.NIGHTLY, bench=script) for script in BENCHMARKS
+        Workload(Path(script).stem, Tier.NIGHTLY, bench=script)
+        for script in (*BENCHMARKS, *APPLICATION_BENCHMARKS)
     )
     return tuple(row for row in rows if row.tier is tier)
 

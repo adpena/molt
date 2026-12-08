@@ -123,8 +123,9 @@ schema = "molt-perf-methodology-v1"
 # process policy and incident redaction between guard consumers.
 # v218 removes unused resolver traffic from the compiler request schema.
 # v219 allows admitted Windows executables with long paths to run.
-version = 220
-content_sha256 = "5386f417fe204b141acd2a20c451a2fb550f51985651b5b8a619a06c5cd3e43a"
+# v221 counts the catalog's declared applications in the nightly tier.
+version = 221
+content_sha256 = "98b5967416e933d901f3dc16712139054fd1eee13fa160a5e52b85218b5713b5"
 
 [[methodology]]
 path = "tools/safe_run.py"
