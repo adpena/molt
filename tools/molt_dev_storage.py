@@ -511,22 +511,29 @@ def trim(
         # uv's objects and locks are its own protocol and its prune collects
         # them; Molt never walks the cache to size it (HF-942: that walk held
         # a dry-run trim on the saturated data volume for hours).
+        action = "provider-prune-planned"
         if apply:
             proc = _COMMANDS.run(
                 ["uv", "cache", "prune", "--cache-dir", str(uv_root)],
                 cwd=repo,
-                env=environment,
+                env={**environment, "UV_LOCK_TIMEOUT": "0"},
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
             )
+            action = "provider-prune"
             if proc.returncode:
-                raise DriverError(proc.stderr)
+                if not any(
+                    line.startswith("error: Timeout (0s) when waiting for lock on ")
+                    for line in proc.stderr.splitlines()
+                ):
+                    raise DriverError(proc.stderr)
+                action = "provider-cache-in-use"
         result.append(
             {
                 "class": "uv-cache",
                 "path": str(uv_root),
-                "action": "provider-prune" if apply else "provider-prune-planned",
+                "action": action,
             }
         )
     for kind in ("pip-cache", "ruff-cache"):

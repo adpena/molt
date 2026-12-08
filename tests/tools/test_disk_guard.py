@@ -190,6 +190,38 @@ def _registered_worktree_scope(
 # --- 1. ensure_free reclaims stale dirs and STOPS at the target -------------
 
 
+def test_capacity_admission_keeps_the_workspace_it_is_acquiring(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import time
+
+    from molt import artifact_index, disk_capacity
+
+    root = tmp_path.resolve()
+    active = root / "target" / "acquiring"
+    idle = root / "target" / "idle"
+    for target, age in ((active, 4), (idle, 3)):
+        target.mkdir(parents=True)
+        used_at = time.time() - age * 86400
+        artifact_index.record_artifact(target, root=root, lease=None, used_at=used_at)
+        os.utime(target, (used_at, used_at))
+
+    def free_bytes(_path: Path) -> int:
+        return 0 if active.exists() and idle.exists() else 100 * _GB
+
+    monkeypatch.setattr(disk_capacity, "_default_measure_free_bytes", free_bytes)
+    monkeypatch.setattr(disk_capacity, "_darwin_important_usage_bytes", free_bytes)
+    monkeypatch.setattr(dg, "_default_free_fn", lambda path: lambda: free_bytes(path))
+    dg.admit_build_capacity(
+        (root / "target",),
+        env={"CARGO_TARGET_DIR": str(active)},
+        artifact_root=root,
+    )
+
+    assert active.is_dir()
+    assert not idle.exists()
+
+
 def test_pressure_reclaims_free_database_pages_and_preserves_live_rows(
     tmp_path: Path,
 ) -> None:
