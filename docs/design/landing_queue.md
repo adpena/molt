@@ -895,13 +895,15 @@ dominant gate; there is no waiver flag (section 10).
 
 #### 4.2 Changed-crate lib tests: `tools/check_changed_crate_tests.py`
 
-A sibling of `check_changed_clippy.py`, run by a new `[[rule]]
-rust-test-changed` (`precheck = true`, the same globs as
+A sibling of `check_changed_clippy.py`, run by the `[[rule]]
+rust-test-changed` (`modes = ["postsubmit"]`, the same globs as
 `rust-clippy-changed`, gate `python tools/check_changed_crate_tests.py --base
-{integration_upstream_commit} --mode {landing_mode}`). It runs in `land --fast`,
-the canonical precheck and the queue batch (`presubmit`) and in postsubmit
-(`postsubmit`). Presubmit tests only the members a changed path lies in, and
-defers their reverse dependencies and members reached only through root Cargo
+{integration_upstream_commit} --mode {landing_mode}`). It runs at postsubmit
+only, on every landed commit (owner approval, 2026-12-07): in 148 presubmit
+runs (20.8 gate-hours, 506 s a run) it caught no defect; its five candidate
+failures were build capacity refusals. A worker runs `--mode presubmit` itself
+before handoff (`WHOLE_CRATE_TESTS` below). Presubmit mode tests only the
+members a changed path lies in, and defers their reverse dependencies and members reached only through root Cargo
 or toolchain inputs to postsubmit, which runs every reached crate;
 changed-clippy still compiles every crate and its tests in presubmit. The
 defect this lets through to postsubmit: a change to crate A that compiles but
@@ -1135,8 +1137,8 @@ and `lane start` provisions it for every later lane.
 > every touched Rust crate and its reverse dependencies, `--lib
 > --no-fail-fast`, in each cell the proof plan declares for it: `python -B
 > tools/check_changed_crate_tests.py --base origin/main --mode presubmit`
-> computes and runs them, and the handoff precheck runs it too. A focused
-> test filter is not this proof. Presubmit runs the touched crates only;
+> computes and runs them; landings run it only at postsubmit, so the handoff
+> relies on this run. A focused test filter is not this proof. Presubmit runs the touched crates only;
 > dependents and members reached only through root Cargo or toolchain inputs
 > are deferred to postsubmit, which runs every reached crate; say so in the
 > report.

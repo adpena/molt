@@ -281,9 +281,6 @@ def test_commit_message_is_projected_from_the_receipt_alone() -> None:
             },
         ],
         waived=["cargo test --locked --profile release-fast -p molt-backend --lib"],
-        narrowed=[
-            "features of unselected packages not applied: molt-wasm-facts/host-tool"
-        ],
     )
     message = lr.commit_message("Land the thing (HF-1)", receipt)
     assert message == (
@@ -296,8 +293,7 @@ def test_commit_message_is_projected_from_the_receipt_alone() -> None:
         "  bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb: 618 passed, 4 skipped.\n"
         "Waived to postsubmit: cargo test --locked --profile release-fast -p\n"
         "  molt-backend --lib.\n"
-        "Narrowed: features of unselected packages not applied:\n"
-        "  molt-wasm-facts/host-tool.\n"
+
         "Receipt: landing-receipts/" + "a" * 40 + "." + "b" * 40 + ".json\n"
     )
     with pytest.raises(ValueError):

@@ -120,8 +120,6 @@ def build_receipt(
     started_at: str,
     gates: Sequence[Mapping[str, object]],
     waived: Sequence[str] = (),
-    unverified: Sequence[str] = (),
-    narrowed: Sequence[str] = (),
     postsubmit_only: Sequence[str] = (),
     status: ReceiptStatus = ReceiptStatus.PASSED,
 ) -> dict[str, object]:
@@ -153,8 +151,6 @@ def build_receipt(
         "selection_sha256": hashlib.sha256(selection.encode()).hexdigest(),
         "gates": [dict(gate) for gate in gates],
         "waived": list(waived),
-        "unverified": list(unverified),
-        "narrowed": list(narrowed),
         "postsubmit_only": list(postsubmit_only),
     }
 
@@ -297,10 +293,6 @@ def commit_message(subject: str, receipt: Mapping[str, Any]) -> str:
     lines.append(
         "Waived to postsubmit: " + ("; ".join(waived) if waived else "none") + "."
     )
-    for label, key in (("Narrowed", "narrowed"), ("Unverified here", "unverified")):
-        items = list(receipt.get(key, ()))
-        if items:
-            lines.append(f"{label}: " + "; ".join(items) + ".")
     left = len(list(receipt.get("postsubmit_only", ())))
     if left:
         lines.append(

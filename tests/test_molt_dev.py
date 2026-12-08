@@ -9299,13 +9299,11 @@ id = "any-host"
     assert config.runs_on(mac_gate, config.foreign_cells("macos"))
 
 
-def test_land_fast_receipt_reads_counts_and_the_crate_gate_summary(tmp_path):
-    """Counts come from each gate's log; unverified and narrowed cells from the
-    crate-test gate's typed summary line, never from its human text."""
+def test_land_fast_receipt_reads_counts_from_each_gate_log(tmp_path: Path) -> None:
+    """Counts come from each gate's log."""
     from tools.molt_dev_land_fast import _receipt_for
     from tools.molt_dev_policy import PRECHECK_BUDGET, SelectedGate
     from tools.molt_dev_precheck import GateRun, PrecheckResult
-    from tools.check_changed_crate_tests import SCHEMA
 
     static = SelectedGate("python -m ruff check .", ("python",))
     crates = SelectedGate(
@@ -9320,19 +9318,9 @@ def test_land_fast_receipt_reads_counts_and_the_crate_gate_summary(tmp_path):
     (tmp_path / "s" / "gate-001.stdout.log").write_text(
         "All checks passed!\n", encoding="utf-8"
     )
-    summary = {
-        "schema": SCHEMA,
-        "status": "passed",
-        "cells": [
-            {"sources": ["rule:r"], "narrowed": ["b/f"], "argv": [], "counts": {}}
-        ],
-        "unverified": ["c: no lib target"],
-        "failures": [],
-    }
     (tmp_path / "t" / "gate-001.stdout.log").write_text(
-        "changed-crate-tests: unverified: decoy text\n"
         "test result: ok. 4 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; "
-        "finished in 0.01s\n" + json.dumps(summary, sort_keys=True) + "\n",
+        "finished in 0.01s\n",
         encoding="utf-8",
     )
     (tmp_path / "t" / "gate-002.stdout.log").write_text(
@@ -9363,8 +9351,6 @@ def test_land_fast_receipt_reads_counts_and_the_crate_gate_summary(tmp_path):
         ("try-run", {"passed": 3, "failed": 0, "skipped": 0}),
     ]
     assert receipt["gates"][0]["seconds"] == 1.5
-    assert receipt["unverified"] == ["c: no lib target"]
-    assert receipt["narrowed"] == ["[rule:r] b/f"]
     assert receipt["waived"] == ["cargo test -p a"]
 
 

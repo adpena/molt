@@ -12479,7 +12479,6 @@
         "command_ids": [
           "local.rust-test-changed.0"
         ],
-        "commit": true,
         "description": "Whole-crate lib tests, in every declared profile and feature cell, for every Cargo package a change reaches.",
         "gates": [
           "python tools/check_changed_crate_tests.py --base {integration_upstream_commit} --mode {landing_mode}"
@@ -12492,8 +12491,10 @@
           "rust-toolchain.toml",
           ".cargo/**"
         ],
+        "modes": [
+          "postsubmit"
+        ],
         "name": "rust-test-changed",
-        "precheck": true,
         "toolchains": [
           "python",
           "rustc",

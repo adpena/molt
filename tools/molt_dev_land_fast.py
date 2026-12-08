@@ -15,7 +15,6 @@ See docs/design/landing_queue.md, section 9.
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import shutil
 import sys
@@ -297,39 +296,6 @@ def _receipt_for(
         for gate in run.gates
     ]
     gates.extend(precheck.carried)
-    # The crate-test gate's typed summary line, never its human text.
-    from tools.check_changed_crate_tests import SCHEMA as CRATE_TESTS_SCHEMA
-
-    unverified: list[str] = []
-    narrowed: list[str] = []
-    for gate in gates:
-        log = gate["log"]
-        if not log or not Path(str(log)).is_file():
-            continue
-        for line in (
-            Path(str(log)).read_text(encoding="utf-8", errors="replace").splitlines()
-        ):
-            if not line.startswith("{"):
-                continue
-            try:
-                summary = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if (
-                not isinstance(summary, dict)
-                or summary.get("schema") != CRATE_TESTS_SCHEMA
-            ):
-                continue
-            unverified.extend(summary.get("unverified", ()))
-            unverified.extend(
-                f"deferred to postsubmit: {item}"
-                for item in summary.get("deferred", ())
-            )
-            narrowed.extend(
-                "[" + "+".join(cell["sources"]) + "] " + ", ".join(cell["narrowed"])
-                for cell in summary.get("cells", ())
-                if cell.get("narrowed")
-            )
     return landing_receipt.build_receipt(
         mode="fast",
         base=base,
@@ -339,8 +305,6 @@ def _receipt_for(
         started_at=started_at,
         gates=gates,
         waived=[display(gate.command) for gate in precheck.waived],
-        unverified=unverified,
-        narrowed=narrowed,
         postsubmit_only=precheck.postsubmit_only,
     )
 
