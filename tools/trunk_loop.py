@@ -2492,6 +2492,13 @@ def require_worker_capacity(record: dict, stage: Path, env: Mapping[str, str]) -
     host refuses at once instead of after the wait, and again at provision,
     since the wait can take the room. The volumes and the floor do not
     depend on the worker slot.
+
+    A shortfall runs the Cargo target collector in APPLY mode while other
+    runs build. It cannot retire a target in use: ``artifact_index._retire``
+    takes the target's record lock exclusively and without waiting, and
+    every canonical Cargo launch holds that lock shared until its process
+    exits (``hold_artifact_use``); a raw cargo holds the build lock
+    ``_retire`` also takes.
     """
     from molt.disk_capacity import require_build_capacity
     from molt.dx import canonical_toolchain_root

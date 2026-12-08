@@ -16721,3 +16721,29 @@ def test_only_a_decisive_postsubmit_verdict_changes_main_health(tmp_path: Path) 
     record("pending", "cancelled", "2026-11-30T02:10:00+00:00", [])
     assert queue.main_red_failures(paths) == ()
     assert queue.main_health_report(paths) is None
+
+
+def test_terminal_exception_names_the_line_that_ends_the_last_traceback(
+    tmp_path: Path,
+) -> None:
+    """A landing without a receipt reports the worker's own error."""
+    from tools import trunk_landing
+
+    log = tmp_path / "worker.log"
+    log.write_text(
+        "farm: waiting\n"
+        "Traceback (most recent call last):\n"
+        '  File "x", line 1\n'
+        "ValueError: first\n\n"
+        "During handling of the above exception, another exception occurred:\n\n"
+        "Traceback (most recent call last):\n"
+        '  File "y", line 2\n'
+        "molt.disk_capacity.DiskCapacityError: build capacity refused\n"
+        "later output\n",
+        encoding="utf-8",
+    )
+    assert trunk_landing.terminal_exception(log) == (
+        "molt.disk_capacity.DiskCapacityError: build capacity refused"
+    )
+    log.write_text("farm: no traceback here\n", encoding="utf-8")
+    assert trunk_landing.terminal_exception(log) is None

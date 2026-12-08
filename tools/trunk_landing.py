@@ -390,12 +390,25 @@ def _cancel_abandoned(record_path: Path, reason: str) -> None:
 
 
 def terminal_exception(log: Path) -> str | None:
-    """The exception line that ends the log's last Python traceback."""
-    lines = log.read_text(encoding="utf-8", errors="replace").splitlines()
+    """The exception line that ends the log's last Python traceback, or None.
+
+    An exception group prints its members indented under ``+``; its
+    traceback still ends with the group's own unindented line, which is the
+    one returned.
+    """
+    try:
+        lines = log.read_text(encoding="utf-8", errors="replace").splitlines()
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        return f"worker log unreadable ({exc})"
     starts = [
         index
         for index, line in enumerate(lines)
-        if line.startswith("Traceback (most recent call last):")
+        if line.startswith(
+            ("Traceback (most recent call last):", "Exception Group Traceback")
+        )
+        or line.lstrip().startswith("+ Exception Group Traceback")
     ]
     if not starts:
         return None
@@ -444,13 +457,16 @@ def _run_remote(
         raise DriverError(f"remote landing completion unknown: {record_path}")
     result = record_path.parents[2] / "landing" / record["run_id"] / "receipt.json"
     if not result.is_file():
-        # The worker failed before any gate ran (provision, capacity): its
-        # traceback is in the worker log every cell's results carry.
+        # No receipt: the worker failed before the landing cell (provision,
+        # capacity), or the cell itself crashed. The worker log every cell
+        # carries holds the first; the cell's run.log, when present, the second.
         log = result.parent / "worker.log"
-        error = terminal_exception(log) if log.is_file() else None
+        run_log = result.parent / "run.log"
         raise DriverError(
-            f"remote landing failed before its receipt: {error or 'no exception logged'}"
-            f"; worker log {log}"
+            "remote landing published no receipt: "
+            + (terminal_exception(log) or "no exception logged")
+            + f"; worker log {log}"
+            + (f"; landing log {run_log}" if run_log.is_file() else "")
         )
     receipt = json.loads(result.read_text(encoding="utf-8"))
     if "error" in receipt:
