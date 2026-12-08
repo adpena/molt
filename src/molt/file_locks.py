@@ -605,8 +605,13 @@ def _await_concurrent_release(handle: _FileLockHandle) -> None:
     )
 
 
-def _release_file_lock(handle: _FileLockHandle) -> None:
-    """Release ``handle``; on return the lock is free, whichever thread freed it."""
+def _release_file_lock(handle: _FileLockHandle, *, unlock: bool = True) -> None:
+    """Release ``handle``; on return the lock is free, whichever thread freed it.
+
+    ``unlock=False`` closes this process's descriptor without ``LOCK_UN``: a
+    child that inherited the open file description keeps the lock until it
+    exits, and the lock is free once no process holds that description.
+    """
     _require_file_lock_operation_admission()
     if handle.owner_process_id != os.getpid():
         return
@@ -634,7 +639,7 @@ def _release_file_lock(handle: _FileLockHandle) -> None:
             del _LIVE_FILE_LOCK_HANDLES[id(handle)]
             _RELEASING_FILE_LOCK_HANDLES[id(handle)] = handle
         try:
-            if not handle.file.closed:
+            if not handle.file.closed and unlock:
                 if handle.shared:
                     _unlock_file_handle(handle.file, handle.lock)
                 else:

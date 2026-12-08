@@ -5926,9 +5926,6 @@ def test_real_minimal_cargo_link_has_one_selection_per_unit_and_compact_custody(
         provenance["input_sha256"], provenance["generation_id"]
     )
     assert len(Path(derived_root["path"]).name) == 64
-    assert record["cargo_cache_publication"]["state"] == "sealed"
-    assert record["cargo_cache_publication"]["purpose"] == "preserved-candidate"
-    assert record["cargo_cache_publication"]["reusable"] is False
     full_capture = toolchain_capture.load_capture(
         context["toolchain_capture"]["artifact"],
         cas_root=execution_path.parent / "custody-cas",

@@ -23,47 +23,34 @@ executed from declared derived roots. Rebuilding a derived pathname is allowed:
 each execution binds its actual opened image, and every distinct full identity
 remains in the bounded inventory. Fixed input images remain immutable.
 
-### Cold Cargo custody and preserved candidates
+### Proof Cargo targets
 
 The Python proof queue owns prelaunch derived-root provenance through
-`proof_queue_pkg/cargo_cache_custody.py`. An admitted Cargo target is fresh,
-empty, and exclusively locked. Completed, drained, input-stable supervision can
-seal its output as a preserved candidate, including after completed test failures.
-Timeouts, incomplete process closure, or changed inputs never seal it. Unsealed
-generations remain evidence and the next attempt starts a distinct cold generation.
-
-Warm admission is not implemented: process supervision and Git source capture do
-not enforce all filesystem/environment inputs of build scripts or procedural
-macros. A seal proves captured output, not complete compilation-input closure.
-Encountering a sealed candidate rejects execution with the classified
-`cargo-input-closure-unproven` diagnostic, including its path and seal reference.
-The candidate and state pointer remain unchanged; rejection does not reread the
-large target or output manifest. The runner also rejects asserted reused custody.
-No warm-cache speed gain or rebuild-topology optimization is claimed by this lane.
+`proof_queue_pkg/cargo_cache_custody.py`. A `cargo-workspace` command reuses
+its workspace's one target, and Cargo's fingerprints own its freshness; every
+other command builds into a fresh, empty target per run. The storage record
+(`molt.artifact_index`) owns both ([storage authority](../../docs/design/storage_authority.md)).
 
 The consumer-neutral `molt.file_locks` module owns OS and in-process locking;
 compiler build-path policy remains in `molt.cli.build_locks`. Proof cache
 admission does not import the CLI or frontend merely to obtain a lock.
 
-Candidate identity binds independently captured Git-tracked and nonignored untracked
+Input identity binds independently captured Git-tracked and nonignored untracked
 source bytes/modes, explicit overlays, the Git revision, captured toolchain files,
 command/profile/target and deterministic semantic environment. Queue nonces and
 effective output paths are execution transport, not a proven compilation closure.
-Existing developer targets are not imported. Candidate output capture rejects
-links, junctions, special entries, external hard links and changes during inventory.
+Existing developer targets are not imported.
 
 Source capture never recursively inventories ignored local caches. Explicit
 overlays and toolchain inputs extend captured source, but no declaration alone
-proves the absence of undeclared reads. Future warm admission requires an enforced
-complete-input authority, not an allowlist promise or cached source assertion.
+proves the absence of undeclared reads.
 The current execution receipt independently owns the source-content CAS reference
 and its terminal handle/topology verification, so a seed cannot assert its own
-source identity. Output inventory uses the shared no-follow topology and
-handle-bound hashing authority with a closing membership fence. Work is linear
-in admitted source bytes and selected target bytes; source capture reports its
-file count, bytes hashed, and wall time separately from target selection.
+source identity. Work is linear in admitted source bytes; source capture
+reports its file count, bytes hashed, and wall time separately from target
+selection.
 
-`cargo_target_selection` records requested and effective target, cold state,
+`cargo_target_selection` records requested and effective target, cold or reused state,
 immutable input references, and selection wall time before the proof
 command starts. The runner validates that same custody authority against the
 native policy. The Rust supervisor continues to bind every actually executed
@@ -76,7 +63,7 @@ named directory beside the canonical running Cargo test image and never falls
 back to system TEMP. Cargo already resolved the invocation's selected target;
 the test must not reinterpret a relative `CARGO_TARGET_DIR` from its package cwd.
 The supervisor remains the authority for admission within the captured absolute,
-exclusive Cargo target. At launch it hashes the opened executable and binds its
+held Cargo target. At launch it hashes the opened executable and binds its
 OS file identity and mutation token; directory placement is not content proof.
 
 Generated inputs and images remain Cargo-owned after each test, preserving bytes

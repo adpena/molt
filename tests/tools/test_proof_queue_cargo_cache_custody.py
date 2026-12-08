@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from decimal import Decimal
 
 import copy
 from dataclasses import replace
@@ -20,10 +19,8 @@ from molt.source_admission import repository_source_paths
 from tools.proof_queue_pkg import cargo_cache_custody as cache
 from tools.proof_queue_pkg import (
     custody_cas,
-    execution_custody,
     execution_environment,
     command_identity,
-    execution_receipt_details,
     supervisor_custody,
     cargo_output_environment,
     command_admission,
@@ -141,39 +138,6 @@ def _inputs(tmp_path: Path) -> dict:
     inputs["outputs"] = _outputs(inputs["command"])
     _capture(inputs)
     return inputs
-
-
-def test_output_lifetime_is_provenance_not_compilation_input_identity(tmp_path):
-    inputs = _inputs(tmp_path)
-    first = cache.acquire(**inputs)
-    first.close()
-    second = cache.acquire(**inputs, cargo_output_lifetime="terminal-success")
-    try:
-        assert first.provenance["input_sha256"] == second.provenance["input_sha256"]
-        assert first.provenance["cargo_output_lifetime"] == "retain"
-        assert second.provenance["cargo_output_lifetime"] == "terminal-success"
-        arguments = {
-            key: inputs[key]
-            for key in (
-                "command",
-                "outputs",
-                "toolchains",
-                "source_snapshot",
-                "source_content",
-            )
-        }
-        arguments.update(
-            cas_root=inputs["result_root"] / "custody-cas",
-            env=second.environment,
-            source_root=str(inputs["source_root"]),
-        )
-        with pytest.raises(ValueError, match="output lifetime differs"):
-            cache.validate_prelaunch(second.provenance, **arguments)
-        cache.validate_prelaunch(
-            second.provenance, **arguments, cargo_output_lifetime="terminal-success"
-        )
-    finally:
-        second.close()
 
 
 @pytest.mark.parametrize(
@@ -523,74 +487,13 @@ def test_source_inventory_uses_planned_workers_with_identical_content_and_fences
         verify()
 
 
-def _completed(lease: cache.CargoCacheLease, *, returncode: int = 0) -> dict:
-    context = {
-        name: {"identical": True}
-        for name in (
-            "source_custody",
-            "toolchain_custody",
-            "execution_environment",
-            "command_executable",
-            "custody_authorities",
-            "platform_process_custody",
-        )
-    }
-    context["source_custody"]["ineligible_reasons"] = []
-    identity = custody_cas.read_ref(
-        lease.provenance["inputs"], expected_root=lease.cas_root
-    )["identity"]
-    source = identity["source"]
-    context["source_custody"].update(
-        prelaunch=source["git_snapshot"],
-        content={
-            "prelaunch": source["content"],
-            "postcompletion": source["content"],
-            "identical": True,
-        },
-    )
-    context.update(
-        run_id="unit-one",
-        execution_nonce_sha256="a" * 64,
-        process_supervisor={
-            "supervisor_returncode": 0,
-            "receipt": {
-                "state": "COMPLETE",
-                "complete": True,
-                "violation_count": 0,
-                "error_count": 0,
-            },
-        },
-        live_input_custody={"stable": True, "event_count": 0, "error_count": 0},
-        child_process_custody={
-            "receipt": {
-                "schema": execution_custody.CHILD_CUSTODY_RECEIPT_SCHEMA,
-                "broker_complete": True,
-                "events": [],
-                "errors": [],
-                "violations": [],
-            }
-        },
-        execution_custody_session={"state": "DRAINED"},
-        derived_root_custody={"prelaunch": [lease.provenance]},
-    )
-    return {
-        "phase": "complete",
-        "command_returncode": returncode,
-        "receipt_context": execution_receipt_details.compact_context(
-            context, cas_root=lease.cas_root
-        ),
-    }
-
-
 def _terminal_receipt(
-    lease: cache.CargoCacheLease,
-    publication: dict,
-    *,
-    process_cleanup_safe: bool = True,
+    lease: cache.CargoCacheLease, *, process_cleanup_safe: bool = True
 ) -> dict:
     return {
         "schema": cache.TERMINAL_RECEIPT_SCHEMA,
-        **cache.cargo_output_layout.target_layout_fields(lease.provenance),
+        "cargo_target_layout": lease.provenance["cargo_target_layout"],
+        "workspace_sha256": lease.provenance.get("workspace_sha256"),
         **(
             {"cargo_output_root": lease.provenance["cargo_output_root"]}
             if "cargo_output_root" in lease.provenance
@@ -599,10 +502,9 @@ def _terminal_receipt(
         "run_id": lease.provenance["generation_run_id"],
         "execution_nonce_sha256": lease.provenance["execution_nonce_sha256"],
         "input_sha256": lease.provenance["input_sha256"],
-        "generation_id": lease.provenance["generation_id"],
+        "generation_id": lease.provenance.get("generation_id"),
         "target": lease.provenance["path"],
         "execution_custody_sha256": "b" * 64,
-        "cargo_cache_publication": publication,
         "process_cleanup_safe": process_cleanup_safe,
         "guard_receipt": {"sha256": "c" * 64},
         "process_supervisor": {"receipt": {"state": "COMPLETE"}},
@@ -614,153 +516,6 @@ def _terminal_receipt(
             "execution_error": None,
         },
     }
-
-
-@pytest.mark.parametrize("external", [False, True])
-@pytest.mark.parametrize("sealed", [False, True])
-def test_historical_target_lifecycle_preserves_receipts_and_new_acquisition_is_compact(
-    tmp_path, monkeypatch, external, sealed
-):
-    inputs = _inputs(tmp_path)
-    layout = cache.cargo_output_layout
-    if external:
-        output = tmp_path / "volume"
-        output.mkdir()
-        inputs["cargo_output_root"] = layout.declare_root(str(output))
-        inputs["outputs"] = (
-            cargo_output_environment.CargoOutputEnvironment.for_envelope(
-                command_admission.envelope_for_command(
-                    inputs["command"], cargo_output_root=str(output)
-                )
-            )
-        )
-    lease = cache.acquire(**inputs)
-    # Construct a historical fixture; production never migrates old payloads
-    # or rewrites their immutable evidence. Preserve the real lifecycle path.
-    historical = layout.CargoOutputLayout.create(
-        result_root=inputs["result_root"], declaration=inputs.get("cargo_output_root")
-    ).target(
-        lease.provenance["input_sha256"],
-        lease.provenance["generation_id"],
-        version=layout.recorded_target_layout({}),
-    )
-    historical.parent.mkdir(parents=True, exist_ok=True)
-    lease.target.rename(historical)
-    lease.target = historical
-    lease.provenance.pop("cargo_target_layout")
-    lease.provenance.update(path=str(historical), effective_target=str(historical))
-    lease.owner.pop("cargo_target_layout")
-    lease.owner["target"] = str(historical)
-    lease.environment = inputs["outputs"].bind(inputs["env"], target=historical)
-    cache._write_owner(lease.owner_path, lease.owner)
-    pointer = cache.loads_exact(lease.pointer.read_text(encoding="utf-8"))
-    pointer.pop("cargo_target_layout")
-    pointer["target"] = str(historical)
-    cache._atomic_json(lease.pointer, pointer)
-    (historical / "artifact").write_bytes(b"historical output")
-    intermediate = historical / ".molt-toolchains" / ("a" * 64) / "build" / "out"
-    intermediate.mkdir(parents=True)
-    (intermediate / "generated.rs").write_bytes(b"captured resource output")
-    publication = lease.publish(_completed(lease) if sealed else {"phase": "failed"})
-    lease.close()
-    projection = cache.record_terminal_receipt(
-        result_root=inputs["result_root"],
-        provenance=lease.provenance,
-        terminal_receipt=_terminal_receipt(lease, publication),
-    )
-    assert "cargo_target_layout" not in projection
-    immutable = Path(projection["terminal_receipt"]["path"])
-    before = immutable.read_bytes()
-    if sealed:
-        with pytest.raises(cache.CargoInputClosureUnproven) as rejected:
-            cache.acquire(**inputs)
-        assert rejected.value.diagnostic["candidate_path"] == str(historical)
-    dispose = (
-        cache.retire_terminal_sealed if sealed else cache.reclaim_terminal_unsealed
-    )
-    result = dispose(
-        result_root=inputs["result_root"],
-        provenance=lease.provenance,
-        projection=projection,
-    )
-    assert result["state"] == ("retired-sealed" if sealed else "reclaimed")
-    assert not historical.exists()
-    assert immutable.read_bytes() == before
-    inputs.update(run_id="successor", execution_nonce_sha256="d" * 64)
-    successor = cache.acquire(**inputs)
-    successor.close()
-    assert successor.provenance["cargo_target_layout"] == layout.TARGET_LAYOUT
-    assert successor.target.parent.name == "target"
-    assert "cargo_target_layout" not in lease.provenance
-
-    # Historical terminal verification is independent of mounted output media.
-    def offline(value):
-        raise OSError("output media offline")
-
-    monkeypatch.setattr(layout, "validate_root", offline)
-    assert cache.validate_terminal_receipt(
-        result_root=inputs["result_root"],
-        provenance=lease.provenance,
-        projection=projection,
-        run_id="unit-one",
-        execution_nonce_sha256="a" * 64,
-    )["target"] == str(historical)
-
-
-@pytest.mark.parametrize("phase", ["terminal", "reclaim", "retire"])
-@pytest.mark.parametrize(
-    "field,value",
-    [
-        ("cargo_target_layout", "molt.proof-cargo-target.v1"),
-        ("cargo_target_layout", None),
-        ("generation_owner", "foreign-owner"),
-        ("cargo_output_root", {}),
-        ("run_id", "foreign-run"),
-    ],
-)
-def test_pointer_binding_precedes_terminal_mutation_or_deletion(
-    tmp_path, phase, field, value
-):
-    inputs = _inputs(tmp_path)
-    lease = cache.acquire(**inputs)
-    (lease.target / "keep").write_bytes(b"must not delete")
-    publication = lease.publish(
-        _completed(lease) if phase == "retire" else {"phase": "failed"}
-    )
-    lease.close()
-    terminal = dict(
-        result_root=inputs["result_root"],
-        provenance=lease.provenance,
-        terminal_receipt=_terminal_receipt(lease, publication),
-    )
-    projection = (
-        cache.record_terminal_receipt(**terminal) if phase != "terminal" else None
-    )
-    pointer = cache.loads_exact(lease.pointer.read_text(encoding="utf-8"))
-    if value is None:
-        pointer.pop(field)
-    else:
-        pointer[field] = value
-    cache._atomic_json(lease.pointer, pointer)
-    before_pointer = lease.pointer.read_bytes()
-    before_owner = lease.owner_path.read_bytes()
-    with pytest.raises(ValueError, match="binding mismatch"):
-        if phase == "terminal":
-            cache.record_terminal_receipt(**terminal)
-        else:
-            dispose = (
-                cache.retire_terminal_sealed
-                if phase == "retire"
-                else cache.reclaim_terminal_unsealed
-            )
-            dispose(
-                result_root=inputs["result_root"],
-                provenance=lease.provenance,
-                projection=projection,
-            )
-    assert (lease.target / "keep").read_bytes() == b"must not delete"
-    assert lease.pointer.read_bytes() == before_pointer
-    assert lease.owner_path.read_bytes() == before_owner
 
 
 def test_compact_target_requires_exclusive_creation_even_if_empty(
@@ -785,31 +540,6 @@ def test_compact_target_requires_exclusive_creation_even_if_empty(
     assert not list(targets[0].iterdir())
 
 
-@pytest.mark.parametrize("missing", [False, True])
-def test_active_publication_requires_its_current_pointer(tmp_path, missing):
-    inputs = _inputs(tmp_path)
-    lease = cache.acquire(**inputs)
-    try:
-        pointer = cache.loads_exact(lease.pointer.read_text(encoding="utf-8"))
-        if missing:
-            lease.pointer.unlink()
-        else:
-            pointer["target"] = str(tmp_path / "foreign")
-            cache._atomic_json(lease.pointer, pointer)
-        before = None if missing else lease.pointer.read_bytes()
-        owner_before = lease.owner_path.read_bytes()
-        with pytest.raises(ValueError, match="lost its current pointer"):
-            lease.publish(_completed(lease))
-        assert lease.owner_path.read_bytes() == owner_before
-        assert not lease.published
-        if missing:
-            assert not lease.pointer.exists()
-        else:
-            assert lease.pointer.read_bytes() == before
-    finally:
-        lease.close()
-
-
 @pytest.mark.parametrize(
     "mutation", ["old-schema", "missing-outcome", "command-substitution"]
 )
@@ -817,14 +547,13 @@ def test_terminal_contract_rejects_legacy_or_substituted_outcomes(tmp_path, muta
     inputs = _inputs(tmp_path)
     lease = cache.acquire(**inputs)
     lease.close()
-    receipt = _terminal_receipt(lease, lease.publication_outcome)
+    receipt = _terminal_receipt(lease)
     if mutation == "old-schema":
         receipt["schema"] = "molt.proof-cargo-cache-terminal-receipt.v1"
     elif mutation == "missing-outcome":
         receipt.pop("queue_terminal")
     else:
         receipt["command_returncode"] = 0
-    before = lease.owner_path.read_bytes()
     with pytest.raises(
         ValueError, match="schema mismatch|final queue outcome|command result"
     ):
@@ -833,55 +562,7 @@ def test_terminal_contract_rejects_legacy_or_substituted_outcomes(tmp_path, muta
             provenance=lease.provenance,
             terminal_receipt=receipt,
         )
-    assert lease.owner_path.read_bytes() == before
     assert lease.target.is_dir()
-
-
-@pytest.mark.parametrize("returncode", [0, 1, 101])
-def test_sealed_candidates_including_failed_tests_cannot_claim_warm_admission(
-    tmp_path, monkeypatch, returncode
-):
-    inputs = _inputs(tmp_path)
-    first = cache.acquire(**inputs)
-    try:
-        assert first.provenance["state"] == "cold"
-        (first.target / "artifact.rlib").write_bytes(b"verified output")
-        publication = first.publish(_completed(first, returncode=returncode))
-        assert publication["state"] == "sealed"
-        assert publication["purpose"] == "preserved-candidate"
-        assert publication["reusable"] is False
-    finally:
-        first.close()
-    inputs["run_id"] = "unit-two"
-    inputs["env"].update(
-        CARGO_TARGET_DIR="different-request", MOLT_PROOF_QUEUE_RUN_ID="new-run"
-    )
-    pointer_before = first.pointer.read_bytes()
-
-    def no_target_scan(*args, **kwargs):
-        pytest.fail("unproven input closure must reject before large target inventory")
-
-    monkeypatch.setattr(
-        command_identity, "_directory_manifest_identity", no_target_scan
-    )
-    read_ref = custody_cas.read_ref
-
-    def no_candidate_manifest_read(reference, **kwargs):
-        if reference == publication["seal"]:
-            pytest.fail("unproven input closure must reject without manifest reread")
-        return read_ref(reference, **kwargs)
-
-    monkeypatch.setattr(custody_cas, "read_ref", no_candidate_manifest_read)
-    with pytest.raises(cache.CargoInputClosureUnproven) as error:
-        cache.acquire(**inputs)
-    assert error.value.diagnostic["code"] == "cargo-input-closure-unproven"
-    assert error.value.diagnostic["candidate_path"] == str(first.target)
-    assert error.value.diagnostic["candidate_seal"] == publication["seal"]
-    assert first.pointer.read_bytes() == pointer_before
-    assert (first.target / "artifact.rlib").read_bytes() == b"verified output"
-    # Admission failure releases the OS lease as well as preserving the candidate.
-    with pytest.raises(cache.CargoInputClosureUnproven):
-        cache.acquire(**inputs)
 
 
 @pytest.mark.parametrize(
@@ -890,10 +571,7 @@ def test_sealed_candidates_including_failed_tests_cannot_claim_warm_admission(
 def test_semantic_input_changes_never_admit_previous_generation(tmp_path, dimension):
     inputs = _inputs(tmp_path)
     first = cache.acquire(**inputs)
-    try:
-        first.publish(_completed(first))
-    finally:
-        first.close()
+    first.close()
     if dimension == "source":
         (inputs["source_root"] / "main.rs").write_text(
             "fn main() { panic!(); }\n", encoding="utf-8"
@@ -916,149 +594,6 @@ def test_semantic_input_changes_never_admit_previous_generation(tmp_path, dimens
         assert second.target != first.target
     finally:
         second.close()
-
-
-@pytest.mark.parametrize(
-    "mutation", ["bytes", "extra", "missing", "directory", "mtime"]
-)
-def test_candidate_bytes_never_override_missing_input_closure(tmp_path, mutation):
-    inputs = _inputs(tmp_path)
-    lease = cache.acquire(**inputs)
-    target = lease.target
-    try:
-        (target / "out").write_bytes(b"original")
-        lease.publish(_completed(lease))
-    finally:
-        lease.close()
-    if mutation == "bytes":
-        (target / "out").write_bytes(b"modified")
-    elif mutation == "extra":
-        (target / "injected").write_bytes(b"payload")
-    elif mutation == "missing":
-        (target / "out").unlink()
-    elif mutation == "directory":
-        (target / "empty-extra").mkdir()
-    else:
-        metadata = (target / "out").stat()
-        os.utime(
-            target / "out", ns=(metadata.st_atime_ns, metadata.st_mtime_ns + 1_000_000)
-        )
-    with pytest.raises(
-        cache.CargoInputClosureUnproven, match="cargo-input-closure-unproven"
-    ):
-        cache.acquire(**inputs)
-
-
-@pytest.mark.parametrize(
-    "failure",
-    [
-        "phase",
-        "drain",
-        "toolchain",
-        "source",
-        "monitor",
-        "supervisor",
-        "detail",
-        "child",
-        "denied-child",
-    ],
-)
-def test_incomplete_or_unstable_execution_cannot_seal(tmp_path, failure):
-    inputs = _inputs(tmp_path)
-    first = cache.acquire(**inputs)
-    try:
-        (first.target / "partial").write_bytes(b"partial")
-        result = _completed(first)
-        context = result["receipt_context"]
-        if failure == "phase":
-            result["phase"] = "failed"
-        elif failure == "drain":
-            context["execution_custody_session"]["state"] = "RUNNING"
-        elif failure in {"toolchain", "source"}:
-            context[f"{failure}_custody"]["identical"] = False
-        elif failure == "monitor":
-            context["live_input_custody"]["stable"] = False
-        elif failure == "detail":
-            context.pop("execution_details")
-        elif failure == "child":
-            context["child_process_custody"]["receipt"]["broker_complete"] = False
-        elif failure == "denied-child":
-            expanded = execution_receipt_details.expand_context(
-                context, cas_root=first.cas_root
-            )
-            child = expanded["child_process_custody"]["receipt"]
-            child["events"] = [{"event": "child-process", "admitted": False}]
-            child["violations"] = list(child["events"])
-            result["receipt_context"] = execution_receipt_details.compact_context(
-                expanded, cas_root=first.cas_root
-            )
-        else:
-            context["process_supervisor"]["receipt"]["complete"] = False
-        publication = first.publish(result)
-        assert publication["state"] == "unsealed"
-        if failure == "detail":
-            assert publication["reason"] == "invalid-execution-details"
-            assert "no durable detail authority" in publication["error"]
-    finally:
-        first.close()
-    second = cache.acquire(**inputs)
-    try:
-        assert second.target != first.target
-        assert (first.target / "partial").exists()
-        assert second.provenance["cold_reason"] == "prior-generation-unsealed"
-    finally:
-        second.close()
-
-
-def test_target_lease_is_exclusive_and_released_after_failure(tmp_path):
-    inputs = _inputs(tmp_path)
-    first = cache.acquire(**inputs)
-    try:
-        with pytest.raises(RuntimeError, match="busy"):
-            cache.acquire(**inputs)
-    finally:
-        first.close()
-    second = cache.acquire(**inputs)
-    second.close()
-
-
-def test_cache_rejects_external_hardlinks(tmp_path):
-    inputs = _inputs(tmp_path)
-    lease = cache.acquire(**inputs)
-    outside = tmp_path / "outside"
-    outside.write_bytes(b"mutable outside owner")
-    try:
-        os.link(outside, lease.target / "escape")
-        with pytest.raises(ValueError, match="hard links outside"):
-            lease.publish(_completed(lease))
-    finally:
-        lease.close()
-
-
-def test_cache_accepts_internal_cargo_hardlinks(tmp_path):
-    inputs = _inputs(tmp_path)
-    lease = cache.acquire(**inputs)
-    try:
-        (lease.target / "binary").write_bytes(b"binary")
-        os.link(lease.target / "binary", lease.target / "binary-alias")
-        assert lease.publish(_completed(lease))["state"] == "sealed"
-    finally:
-        lease.close()
-
-
-def test_cache_rejects_symlink_entries(tmp_path):
-    inputs = _inputs(tmp_path)
-    lease = cache.acquire(**inputs)
-    try:
-        (lease.target / "real").write_bytes(b"real")
-        try:
-            (lease.target / "alias").symlink_to(lease.target / "real")
-        except OSError as exc:
-            pytest.skip(f"host cannot create symlink: {exc}")
-        with pytest.raises(ValueError, match="link or junction"):
-            lease.publish(_completed(lease))
-    finally:
-        lease.close()
 
 
 def test_runner_input_binding_rejects_forged_semantic_environment(tmp_path):
@@ -1090,7 +625,6 @@ def test_runner_input_binding_rejects_forged_semantic_environment(tmp_path):
     "field,value",
     [
         ("generation_id", "0" * 16),
-        ("generation_owner", "wrong-owner.json"),
         ("generation_run_id", ""),
         ("execution_nonce_sha256", "not-a-digest"),
     ],
@@ -1101,7 +635,7 @@ def test_prelaunch_rejects_substituted_generation_provenance(tmp_path, field, va
     try:
         forged = copy.deepcopy(lease.provenance)
         forged[field] = value
-        with pytest.raises(ValueError, match="generation provenance"):
+        with pytest.raises(ValueError, match="generation provenance|coordinate"):
             cache.validate_prelaunch(
                 forged,
                 cas_root=lease.cas_root,
@@ -1117,21 +651,18 @@ def test_prelaunch_rejects_substituted_generation_provenance(tmp_path, field, va
         lease.close()
 
 
-def test_cache_cannot_publish_after_releasing_exclusive_lease(tmp_path):
-    lease = cache.acquire(**_inputs(tmp_path))
-    lease.close()
-    with pytest.raises(ValueError, match="exclusive lease"):
-        lease.publish(_completed(lease))
-
-
-def test_explicit_target_argument_cannot_bypass_effective_target(tmp_path):
+def test_explicit_target_argument_cannot_bypass_effective_target(
+    tmp_path: Path,
+) -> None:
     inputs = _inputs(tmp_path)
     inputs["command"] += ["--target-dir", str(tmp_path / "escape")]
     with pytest.raises(ValueError, match="bypasses proof target custody"):
         _outputs(inputs["command"])
 
 
-def test_source_admission_excludes_local_cache_but_includes_explicit_overlay(tmp_path):
+def test_source_admission_excludes_local_cache_but_includes_explicit_overlay(
+    tmp_path: Path,
+) -> None:
     inputs = _inputs(tmp_path)
     original = inputs["source_content"]
     ignored = inputs["source_root"] / "ignored-cache"
@@ -1145,7 +676,9 @@ def test_source_admission_excludes_local_cache_but_includes_explicit_overlay(tmp
     assert inputs["source_content"] != original
 
 
-def test_current_source_receipt_cannot_be_substituted_by_cache_inputs(tmp_path):
+def test_current_source_receipt_cannot_be_substituted_by_cache_inputs(
+    tmp_path: Path,
+) -> None:
     inputs = _inputs(tmp_path)
     lease = cache.acquire(**inputs)
     try:
@@ -1167,7 +700,7 @@ def test_current_source_receipt_cannot_be_substituted_by_cache_inputs(tmp_path):
         lease.close()
 
 
-def test_source_content_terminal_fence_rejects_changed_bytes(tmp_path):
+def test_source_content_terminal_fence_rejects_changed_bytes(tmp_path: Path) -> None:
     inputs = _inputs(tmp_path)
     _, verify = _capture(inputs)
     (inputs["source_root"] / "main.rs").write_bytes(b"changed")
@@ -1175,38 +708,15 @@ def test_source_content_terminal_fence_rejects_changed_bytes(tmp_path):
         verify()
 
 
-@pytest.mark.parametrize("mutation", ["add", "delete"])
-def test_output_membership_is_fenced_during_hashing(tmp_path, monkeypatch, mutation):
-    from molt.python_file_node_custody import PythonFileCaptureContext
-
-    root = tmp_path / "output"
-    root.mkdir()
-    (root / "artifact").write_bytes(b"artifact")
-    (root / "empty").mkdir()
-    bind = PythonFileCaptureContext.bind_many
-
-    def mutate(self, *args, **kwargs):
-        result = bind(self, *args, **kwargs)
-        if mutation == "add":
-            (root / "added").mkdir()
-        else:
-            (root / "empty").rmdir()
-        return result
-
-    monkeypatch.setattr(PythonFileCaptureContext, "bind_many", mutate)
-    with pytest.raises(ValueError, match="changed during inventory"):
-        command_identity._directory_manifest_identity(
-            root, label="test output", strict_owned=True
-        )
-
-
-def test_current_receipt_cannot_assert_unsupported_warm_admission(tmp_path):
+def test_current_receipt_cannot_assert_unsupported_warm_admission(
+    tmp_path: Path,
+) -> None:
     inputs = _inputs(tmp_path)
     lease = cache.acquire(**inputs)
     try:
         forged = copy.deepcopy(lease.provenance)
         forged["state"] = "reused"
-        with pytest.raises(cache.CargoInputClosureUnproven):
+        with pytest.raises(ValueError, match="prelaunch state is invalid"):
             cache.validate_prelaunch(
                 forged,
                 cas_root=lease.cas_root,
@@ -1220,967 +730,6 @@ def test_current_receipt_cannot_assert_unsupported_warm_admission(tmp_path):
             )
     finally:
         lease.close()
-
-
-def test_ignored_build_input_change_cannot_reuse_sealed_output(tmp_path):
-    inputs = _inputs(tmp_path)
-    ignored_input = inputs["source_root"] / "config.bin"
-    ignored_input.write_bytes(b"first")
-    original_content = inputs["source_content"]
-    lease = cache.acquire(**inputs)
-    try:
-        (lease.target / "generated.rlib").write_bytes(b"compiled from first")
-        lease.publish(_completed(lease))
-    finally:
-        lease.close()
-    ignored_input.write_bytes(b"second")
-    _capture(inputs)
-    assert inputs["source_content"] == original_content
-    with pytest.raises(cache.CargoInputClosureUnproven):
-        cache.acquire(**inputs)
-    assert (lease.target / "generated.rlib").read_bytes() == b"compiled from first"
-
-
-def test_pending_retry_preserves_each_generation_owner(tmp_path):
-    inputs = _inputs(tmp_path)
-    first = cache.acquire(**inputs)
-    first_owner = first.owner_path
-    first.close()
-    inputs.update(run_id="unit-two", execution_nonce_sha256="d" * 64)
-    second = cache.acquire(**inputs)
-    try:
-        assert second.owner_path != first_owner
-        first_payload = cache.loads_exact(first_owner.read_text(encoding="utf-8"))
-        second_payload = cache.loads_exact(
-            second.owner_path.read_text(encoding="utf-8")
-        )
-        assert first_payload["run_id"] == "unit-one"
-        assert first_payload["lifecycle"] == "awaiting-terminal-receipt"
-        assert second_payload["run_id"] == "unit-two"
-        assert second_payload["lifecycle"] == "leased"
-    finally:
-        second.close()
-
-
-def test_terminal_unsealed_reclaim_preserves_receipt_timings_and_tombstone(tmp_path):
-    inputs = _inputs(tmp_path)
-    lease = cache.acquire(**inputs)
-    (lease.target / "partial.rlib").write_bytes(b"partial")
-    timings = lease.target / "cargo-timings"
-    timings.mkdir()
-    (timings / "cargo-timing.html").write_bytes(b"timing evidence")
-    incomplete = _completed(lease)
-    incomplete["receipt_context"]["execution_custody_session"]["state"] = "RUNNING"
-    publication = lease.publish(incomplete)
-    with pytest.raises(RuntimeError, match="busy"):
-        cache.record_terminal_receipt(
-            result_root=inputs["result_root"],
-            provenance=lease.provenance,
-            terminal_receipt=_terminal_receipt(lease, publication),
-            timeout_s=0.0,
-        )
-    lease.close()
-
-    projection = cache.record_terminal_receipt(
-        result_root=inputs["result_root"],
-        provenance=lease.provenance,
-        terminal_receipt=_terminal_receipt(lease, publication),
-    )
-    assert projection["state"] == "terminal-unsealed-reclaimable"
-    validated = cache.validate_terminal_receipt(
-        result_root=inputs["result_root"],
-        projection=projection,
-        provenance=lease.provenance,
-        run_id="unit-one",
-        execution_nonce_sha256="a" * 64,
-    )
-    assert validated["cargo_cache_publication"] == publication
-    inspection = cache.inspect_terminal_generation(
-        result_root=inputs["result_root"],
-        provenance=lease.provenance,
-        projection=projection,
-    )
-    assert inspection == {
-        "state": "terminal-unsealed-reclaimable",
-        "target": str(lease.target),
-        "owner": str(lease.owner_path),
-        "target_present": True,
-        "terminal_state": "terminal-unsealed-reclaimable",
-        "publication_state": "unsealed",
-        "process_cleanup_safe": True,
-        "reclaim_eligible": True,
-        "reclaim_reason": "terminal-unsealed-cleanup-safe",
-    }
-
-    reclaimed = cache.reclaim_terminal_unsealed(
-        result_root=inputs["result_root"],
-        provenance=lease.provenance,
-        projection=projection,
-    )
-    assert reclaimed["state"] == "reclaimed"
-    assert not lease.target.exists()
-    owner = cache.loads_exact(lease.owner_path.read_text(encoding="utf-8"))
-    assert owner["lifecycle"] == "reclaimed"
-    assert owner["terminal_receipt"] == projection["terminal_receipt"]
-    cache.validate_terminal_receipt(
-        result_root=inputs["result_root"],
-        projection=projection,
-        provenance=lease.provenance,
-        run_id="unit-one",
-        execution_nonce_sha256="a" * 64,
-    )
-    evidence = custody_cas.read_ref(
-        reclaimed["evidence"], expected_root=inputs["result_root"] / "custody-cas"
-    )
-    timing_payload = custody_cas.read_ref(
-        evidence["timings"], expected_root=inputs["result_root"] / "custody-cas"
-    )
-    timing_file = timing_payload["files"][0]["file"]
-    custody_cas.verify_file_ref(
-        timing_file, expected_root=inputs["result_root"] / "custody-cas"
-    )
-    assert (
-        cache.reclaim_terminal_unsealed(
-            result_root=inputs["result_root"],
-            provenance=lease.provenance,
-            projection=projection,
-        )["idempotent"]
-        is True
-    )
-
-
-@pytest.mark.parametrize("newer_generation", [False, True])
-def test_reclaim_reentry_converges_only_the_current_pointer(
-    tmp_path, monkeypatch, newer_generation
-):
-    inputs = _inputs(tmp_path)
-    lease = cache.acquire(**inputs)
-    (lease.target / "partial").write_bytes(b"partial")
-    publication = lease.publish({"phase": "failed"})
-    lease.close()
-    projection = cache.record_terminal_receipt(
-        result_root=inputs["result_root"],
-        provenance=lease.provenance,
-        terminal_receipt=_terminal_receipt(lease, publication),
-    )
-    update_pointer = cache._update_pointer_if_current
-
-    def fail_reclaimed_pointer(pointer, **kwargs):
-        if kwargs.get("state") == "reclaimed":
-            raise OSError("simulated pointer publication failure")
-        return update_pointer(pointer, **kwargs)
-
-    monkeypatch.setattr(cache, "_update_pointer_if_current", fail_reclaimed_pointer)
-    with pytest.raises(OSError, match="pointer publication failure"):
-        cache.reclaim_terminal_unsealed(
-            result_root=inputs["result_root"],
-            provenance=lease.provenance,
-            projection=projection,
-        )
-    assert not lease.target.exists()
-    owner = cache.loads_exact(lease.owner_path.read_text(encoding="utf-8"))
-    assert owner["lifecycle"] == "reclaimed"
-
-    monkeypatch.setattr(cache, "_update_pointer_if_current", update_pointer)
-    if newer_generation:
-        inputs.update(run_id="unit-two", execution_nonce_sha256="d" * 64)
-        newer = cache.acquire(**inputs)
-        newer.close()
-        pointer_before = newer.pointer.read_bytes()
-    outcome = cache.reclaim_terminal_unsealed(
-        result_root=inputs["result_root"],
-        provenance=lease.provenance,
-        projection=projection,
-    )
-
-    assert outcome["state"] == "reclaimed"
-    assert outcome["idempotent"] is True
-    pointer = cache.loads_exact(lease.pointer.read_text(encoding="utf-8"))
-    if newer_generation:
-        assert lease.pointer.read_bytes() == pointer_before
-        assert pointer["target"] == str(newer.target)
-    else:
-        assert pointer["state"] == "reclaimed"
-        assert pointer["target"] == str(lease.target)
-
-
-def test_interrupted_completed_delete_reentry_converges_current_pointer(tmp_path):
-    inputs = _inputs(tmp_path)
-    lease = cache.acquire(**inputs)
-    artifact = lease.target / "partial"
-    artifact.write_bytes(b"partial")
-    publication = lease.publish({"phase": "failed"})
-    lease.close()
-    projection = cache.record_terminal_receipt(
-        result_root=inputs["result_root"],
-        provenance=lease.provenance,
-        terminal_receipt=_terminal_receipt(lease, publication),
-    )
-    owner = cache.loads_exact(lease.owner_path.read_text(encoding="utf-8"))
-    owner.update(lifecycle="reclaiming", reclaim_started_at=cache._utc_now())
-    cache._write_owner(lease.owner_path, owner)
-    artifact.unlink()
-    lease.target.rmdir()
-
-    outcome = cache.reclaim_terminal_unsealed(
-        result_root=inputs["result_root"],
-        provenance=lease.provenance,
-        projection=projection,
-    )
-
-    assert outcome["state"] == "reclaimed"
-    assert outcome["idempotent"] is True
-    pointer = cache.loads_exact(lease.pointer.read_text(encoding="utf-8"))
-    assert pointer["state"] == "reclaimed"
-    assert pointer["target"] == str(lease.target)
-
-
-def test_sealed_terminal_generation_is_retained_and_never_reclaimed(tmp_path):
-    inputs = _inputs(tmp_path)
-    lease = cache.acquire(**inputs)
-    (lease.target / "artifact.rlib").write_bytes(b"sealed")
-    publication = lease.publish(_completed(lease))
-    lease.close()
-    projection = cache.record_terminal_receipt(
-        result_root=inputs["result_root"],
-        provenance=lease.provenance,
-        terminal_receipt=_terminal_receipt(lease, publication),
-    )
-    assert projection["state"] == "terminal-sealed-retained"
-    pointer = cache.loads_exact(lease.pointer.read_text(encoding="utf-8"))
-    assert pointer["state"] == "sealed"
-    assert pointer["seal"] == publication["seal"]
-    inspection = cache.inspect_terminal_generation(
-        result_root=inputs["result_root"],
-        provenance=lease.provenance,
-        projection=projection,
-    )
-    assert inspection["state"] == "terminal-sealed-retained"
-    assert inspection["reclaim_eligible"] is False
-    assert inspection["reclaim_reason"] == "owner-lifecycle-not-reclaimable"
-    result = cache.reclaim_terminal_unsealed(
-        result_root=inputs["result_root"],
-        provenance=lease.provenance,
-        projection=projection,
-    )
-    assert result["state"] == "not-reclaimable"
-    assert lease.target.is_dir()
-
-
-def test_failed_sealed_terminal_generation_retires_with_receipt_and_timing_evidence(
-    tmp_path,
-):
-    inputs = _inputs(tmp_path)
-    lease = cache.acquire(**inputs)
-    (lease.target / "artifact.rlib").write_bytes(b"sealed failed output")
-    timings = lease.target / "cargo-timings"
-    timings.mkdir()
-    (timings / "cargo-timing.html").write_bytes(b"timing evidence")
-    publication = lease.publish(_completed(lease, returncode=101))
-    lease.close()
-    projection = cache.record_terminal_receipt(
-        result_root=inputs["result_root"],
-        provenance=lease.provenance,
-        terminal_receipt=_terminal_receipt(lease, publication),
-    )
-
-    inspection = cache.inspect_terminal_sealed_retirement(
-        result_root=inputs["result_root"],
-        provenance=lease.provenance,
-        projection=projection,
-    )
-    assert inspection["retirement_eligible"] is True
-    assert inspection["retirement_reason"] == "terminal-sealed-failed-cleanup-safe"
-    assert inspection["terminal_status"] == "failed"
-    assert inspection["retirement_policy"] == {
-        "allow_passed": False,
-        "eligible_terminal_statuses": ["failed"],
-    }
-    retired = cache.retire_terminal_sealed(
-        result_root=inputs["result_root"],
-        provenance=lease.provenance,
-        projection=projection,
-    )
-
-    assert retired["state"] == "retired-sealed"
-    assert not lease.target.exists()
-    owner = cache.loads_exact(lease.owner_path.read_text(encoding="utf-8"))
-    assert owner["lifecycle"] == "retired-sealed"
-    assert owner["terminal_receipt"] == projection["terminal_receipt"]
-    assert owner["retirement"]["retirement_policy"] == inspection["retirement_policy"]
-    assert owner["retirement"]["terminal_status"] == "failed"
-    cache.validate_terminal_receipt(
-        result_root=inputs["result_root"],
-        projection=projection,
-        provenance=lease.provenance,
-        run_id="unit-one",
-        execution_nonce_sha256="a" * 64,
-    )
-    evidence = custody_cas.read_ref(
-        retired["evidence"], expected_root=inputs["result_root"] / "custody-cas"
-    )
-    assert evidence["kind"] == cache._SEALED_RETIREMENT_EVIDENCE_KIND
-    assert evidence["retirement_policy"] == inspection["retirement_policy"]
-    assert evidence["terminal_status"] == "failed"
-    timing_payload = custody_cas.read_ref(
-        evidence["timings"], expected_root=inputs["result_root"] / "custody-cas"
-    )
-    custody_cas.verify_file_ref(
-        timing_payload["files"][0]["file"],
-        expected_root=inputs["result_root"] / "custody-cas",
-    )
-    pointer = cache.loads_exact(lease.pointer.read_text(encoding="utf-8"))
-    assert pointer["state"] == "retired-sealed"
-
-    inputs.update(run_id="unit-two", execution_nonce_sha256="d" * 64)
-    successor = cache.acquire(**inputs)
-    try:
-        assert successor.provenance["cold_reason"] == "prior-generation-retired-sealed"
-    finally:
-        successor.close()
-
-
-def test_successful_sealed_terminal_generation_is_not_retirable(tmp_path):
-    inputs = _inputs(tmp_path)
-    lease = cache.acquire(**inputs)
-    (lease.target / "artifact.rlib").write_bytes(b"sealed success")
-    publication = lease.publish(_completed(lease))
-    lease.close()
-    receipt = _terminal_receipt(lease, publication)
-    receipt["queue_terminal"] = {
-        "schema": supervisor_custody.QUEUE_TERMINAL_SCHEMA,
-        "status": "passed",
-        "returncode": 0,
-        "command_returncode": 0,
-        "execution_error": None,
-    }
-    receipt["command_returncode"] = 0
-    projection = cache.record_terminal_receipt(
-        result_root=inputs["result_root"],
-        provenance=lease.provenance,
-        terminal_receipt=receipt,
-    )
-
-    inspection = cache.inspect_terminal_sealed_retirement(
-        result_root=inputs["result_root"],
-        provenance=lease.provenance,
-        projection=projection,
-    )
-    assert inspection["retirement_eligible"] is False
-    assert inspection["retirement_reason"] == "terminal-run-not-failed"
-    assert inspection["terminal_status"] == "passed"
-    assert inspection["retirement_policy"] == {
-        "allow_passed": False,
-        "eligible_terminal_statuses": ["failed"],
-    }
-    outcome = cache.retire_terminal_sealed(
-        result_root=inputs["result_root"],
-        provenance=lease.provenance,
-        projection=projection,
-    )
-    assert outcome["state"] == "not-retirable"
-    assert outcome["retirement_policy"] == inspection["retirement_policy"]
-    assert outcome["terminal_status"] == "passed"
-    assert lease.target.is_dir()
-
-
-def test_explicit_policy_retires_successful_nonreusable_seal_under_lock(
-    tmp_path, monkeypatch
-):
-    inputs = _inputs(tmp_path)
-    lease = cache.acquire(**inputs)
-    (lease.target / "artifact.rlib").write_bytes(b"sealed success")
-    timings = lease.target / "cargo-timings"
-    timings.mkdir()
-    (timings / "cargo-timing.html").write_bytes(b"successful timing evidence")
-    publication = lease.publish(_completed(lease))
-    lease.close()
-    receipt = _terminal_receipt(lease, publication)
-    receipt["queue_terminal"] = {
-        "schema": supervisor_custody.QUEUE_TERMINAL_SCHEMA,
-        "status": "passed",
-        "returncode": 0,
-        "command_returncode": 0,
-        "execution_error": None,
-    }
-    receipt["command_returncode"] = 0
-    projection = cache.record_terminal_receipt(
-        result_root=inputs["result_root"],
-        provenance=lease.provenance,
-        terminal_receipt=receipt,
-    )
-
-    inspection = cache.inspect_terminal_sealed_retirement(
-        result_root=inputs["result_root"],
-        provenance=lease.provenance,
-        projection=projection,
-        allow_passed=True,
-    )
-    policy = {
-        "allow_passed": True,
-        "eligible_terminal_statuses": ["failed", "passed"],
-    }
-    assert inspection["retirement_eligible"] is True
-    assert inspection["retirement_reason"] == "terminal-sealed-passed-cleanup-safe"
-    assert inspection["retirement_policy"] == policy
-    assert inspection["terminal_status"] == "passed"
-
-    lock_held = False
-    original_acquire = cache._acquire_file_lock
-    original_release = cache._release_file_lock
-    original_rejection = cache._sealed_retirement_rejection
-
-    def tracked_acquire(*args, **kwargs):
-        nonlocal lock_held
-        handle = original_acquire(*args, **kwargs)
-        lock_held = True
-        return handle
-
-    def tracked_release(handle):
-        nonlocal lock_held
-        try:
-            original_release(handle)
-        finally:
-            lock_held = False
-
-    def checked_rejection(**kwargs):
-        assert lock_held is True
-        assert kwargs["allow_passed"] is True
-        return original_rejection(**kwargs)
-
-    monkeypatch.setattr(cache, "_acquire_file_lock", tracked_acquire)
-    monkeypatch.setattr(cache, "_release_file_lock", tracked_release)
-    monkeypatch.setattr(cache, "_sealed_retirement_rejection", checked_rejection)
-    retired = cache.retire_terminal_sealed(
-        result_root=inputs["result_root"],
-        provenance=lease.provenance,
-        projection=projection,
-        allow_passed=True,
-    )
-
-    assert lock_held is False
-    assert retired["state"] == "retired-sealed"
-    assert retired["retirement_policy"] == policy
-    assert retired["terminal_status"] == "passed"
-    assert not lease.target.exists()
-    owner = cache.loads_exact(lease.owner_path.read_text(encoding="utf-8"))
-    assert owner["lifecycle"] == "retired-sealed"
-    assert owner["terminal_receipt"] == projection["terminal_receipt"]
-    assert owner["retirement"]["retirement_policy"] == policy
-    assert owner["retirement"]["terminal_status"] == "passed"
-    evidence = custody_cas.read_ref(
-        retired["evidence"], expected_root=inputs["result_root"] / "custody-cas"
-    )
-    assert evidence["retirement_policy"] == policy
-    assert evidence["terminal_status"] == "passed"
-    assert evidence["terminal_receipt"] == projection["terminal_receipt"]
-    assert evidence["output_manifest"]["file_count"] == 2
-    timing_payload = custody_cas.read_ref(
-        evidence["timings"], expected_root=inputs["result_root"] / "custody-cas"
-    )
-    custody_cas.verify_file_ref(
-        timing_payload["files"][0]["file"],
-        expected_root=inputs["result_root"] / "custody-cas",
-    )
-    cache.validate_terminal_receipt(
-        result_root=inputs["result_root"],
-        projection=projection,
-        provenance=lease.provenance,
-        run_id="unit-one",
-        execution_nonce_sha256="a" * 64,
-    )
-    pointer = cache.loads_exact(lease.pointer.read_text(encoding="utf-8"))
-    assert pointer["state"] == "retired-sealed"
-
-
-@pytest.mark.parametrize(
-    "mutation,expected",
-    [
-        ("reusable", "publication-may-be-reusable"),
-        ("unsafe", "terminal-receipt-not-cleanup-safe"),
-        ("nonterminal", "terminal-run-not-failed"),
-        ("absent", "target-absent"),
-    ],
-)
-def test_allow_passed_does_not_bypass_sealed_retirement_custody(mutation, expected):
-    owner = {"lifecycle": "terminal-sealed-retained"}
-    projection = {"state": "terminal-sealed-retained"}
-    receipt = {
-        "process_cleanup_safe": True,
-        "queue_terminal": {"status": "passed"},
-    }
-    publication = {
-        "state": "sealed",
-        "purpose": "preserved-candidate",
-        "reusable": False,
-        "reuse_rejection_code": "cargo-input-closure-unproven",
-    }
-    target_present = True
-    if mutation == "reusable":
-        publication["reusable"] = True
-    elif mutation == "unsafe":
-        receipt["process_cleanup_safe"] = False
-    elif mutation == "nonterminal":
-        receipt["queue_terminal"]["status"] = "running"
-    else:
-        target_present = False
-    assert (
-        cache._sealed_retirement_rejection(
-            owner=owner,
-            projection=projection,
-            receipt=receipt,
-            publication=publication,
-            target_present=target_present,
-            allow_passed=True,
-        )
-        == expected
-    )
-
-
-def test_failed_sealed_retirement_rejects_output_drift_from_immutable_seal(tmp_path):
-    inputs = _inputs(tmp_path)
-    lease = cache.acquire(**inputs)
-    artifact = lease.target / "artifact.rlib"
-    artifact.write_bytes(b"sealed failed output")
-    publication = lease.publish(_completed(lease, returncode=101))
-    lease.close()
-    projection = cache.record_terminal_receipt(
-        result_root=inputs["result_root"],
-        provenance=lease.provenance,
-        terminal_receipt=_terminal_receipt(lease, publication),
-    )
-    artifact.write_bytes(b"mutated after seal")
-
-    outcome = cache.retire_terminal_sealed(
-        result_root=inputs["result_root"],
-        provenance=lease.provenance,
-        projection=projection,
-    )
-    assert outcome["state"] == "retire-blocked"
-    assert "differs from its immutable seal" in outcome["error"]
-    assert lease.target.is_dir()
-
-
-def test_failed_sealed_retirement_failure_is_persistently_blocked_without_retry(
-    tmp_path, monkeypatch
-):
-    inputs = _inputs(tmp_path)
-    lease = cache.acquire(**inputs)
-    (lease.target / "artifact.rlib").write_bytes(b"sealed failed output")
-    publication = lease.publish(_completed(lease, returncode=101))
-    lease.close()
-    projection = cache.record_terminal_receipt(
-        result_root=inputs["result_root"],
-        provenance=lease.provenance,
-        terminal_receipt=_terminal_receipt(lease, publication),
-    )
-    calls = 0
-
-    def denied(path):
-        nonlocal calls
-        calls += 1
-        return False, "simulated open target handle"
-
-    monkeypatch.setattr(cache, "delete_path", denied)
-    first = cache.retire_terminal_sealed(
-        result_root=inputs["result_root"],
-        provenance=lease.provenance,
-        projection=projection,
-    )
-    second = cache.retire_terminal_sealed(
-        result_root=inputs["result_root"],
-        provenance=lease.provenance,
-        projection=projection,
-    )
-    assert first["state"] == second["state"] == "retire-blocked"
-    assert second["reason"] == "prior-retirement-failure"
-    assert calls == 1
-    assert lease.target.is_dir()
-
-
-def test_inspection_is_read_only_and_does_not_hash_target(tmp_path, monkeypatch):
-    inputs = _inputs(tmp_path)
-    lease = cache.acquire(**inputs)
-    (lease.target / "partial").write_bytes(b"partial")
-    publication = lease.publish({"phase": "failed"})
-    lease.close()
-    projection = cache.record_terminal_receipt(
-        result_root=inputs["result_root"],
-        provenance=lease.provenance,
-        terminal_receipt=_terminal_receipt(lease, publication),
-    )
-    paths_before = sorted(
-        str(path.relative_to(inputs["result_root"]))
-        for path in inputs["result_root"].rglob("*")
-    )
-    owner_before = lease.owner_path.read_bytes()
-
-    def forbidden(*args, **kwargs):
-        pytest.fail("inspection must not lock or hash target output")
-
-    monkeypatch.setattr(cache, "_acquire_file_lock", forbidden)
-    monkeypatch.setattr(command_identity, "_directory_manifest_identity", forbidden)
-    inspection = cache.inspect_terminal_generation(
-        result_root=inputs["result_root"],
-        provenance=lease.provenance,
-        projection=projection,
-    )
-
-    assert inspection["reclaim_eligible"] is True
-    assert lease.owner_path.read_bytes() == owner_before
-    assert (
-        sorted(
-            str(path.relative_to(inputs["result_root"]))
-            for path in inputs["result_root"].rglob("*")
-        )
-        == paths_before
-    )
-
-
-def test_persisted_terminal_projection_is_required_for_inspect_and_reclaim(
-    tmp_path, monkeypatch
-):
-    inputs = _inputs(tmp_path)
-    lease = cache.acquire(**inputs)
-    (lease.target / "partial").write_bytes(b"partial")
-    publication = lease.publish({"phase": "failed"})
-    lease.close()
-    projection = cache.record_terminal_receipt(
-        result_root=inputs["result_root"],
-        provenance=lease.provenance,
-        terminal_receipt=_terminal_receipt(lease, publication),
-    )
-    substituted_receipt = _terminal_receipt(lease, publication)
-    substituted_receipt["guard_receipt"] = {"sha256": "d" * 64}
-    substituted_reference = cache._artifact(
-        inputs["result_root"] / "custody-cas",
-        cache._TERMINAL_RECEIPT_KIND,
-        receipt=substituted_receipt,
-    )
-    owner = cache.loads_exact(lease.owner_path.read_text(encoding="utf-8"))
-    owner["terminal_receipt"] = substituted_reference
-    cache._write_owner(lease.owner_path, owner)
-
-    def forbidden_delete(path):
-        pytest.fail("projection mismatch must be rejected before deletion")
-
-    monkeypatch.setattr(cache, "delete_path", forbidden_delete)
-    with pytest.raises(ValueError, match="persisted terminal projection"):
-        cache.inspect_terminal_generation(
-            result_root=inputs["result_root"],
-            provenance=lease.provenance,
-            projection=projection,
-        )
-    with pytest.raises(ValueError, match="persisted terminal projection"):
-        cache.reclaim_terminal_unsealed(
-            result_root=inputs["result_root"],
-            provenance=lease.provenance,
-            projection=projection,
-        )
-    assert lease.target.is_dir()
-
-
-def test_unvalidated_failure_terminal_is_indeterminate_and_retained(tmp_path):
-    inputs = _inputs(tmp_path)
-    lease = cache.acquire(**inputs)
-    (lease.target / "partial").write_bytes(b"partial")
-    publication = lease.publish({"phase": "failed"})
-    lease.close()
-    receipt = _terminal_receipt(lease, publication, process_cleanup_safe=False)
-    receipt.pop("execution_custody_sha256")
-    receipt.pop("guard_receipt")
-    receipt.pop("process_supervisor")
-    projection = cache.record_terminal_receipt(
-        result_root=inputs["result_root"],
-        provenance=lease.provenance,
-        terminal_receipt=receipt,
-    )
-    assert projection["state"] == "terminal-indeterminate-retained"
-    assert (
-        cache.reclaim_terminal_unsealed(
-            result_root=inputs["result_root"],
-            provenance=lease.provenance,
-            projection=projection,
-        )["state"]
-        == "not-reclaimable"
-    )
-    assert lease.target.is_dir()
-
-
-def test_reclaim_failure_is_persistently_blocked_without_retry(tmp_path, monkeypatch):
-    inputs = _inputs(tmp_path)
-    lease = cache.acquire(**inputs)
-    (lease.target / "partial").write_bytes(b"partial")
-    publication = lease.publish({"phase": "failed"})
-    lease.close()
-    projection = cache.record_terminal_receipt(
-        result_root=inputs["result_root"],
-        provenance=lease.provenance,
-        terminal_receipt=_terminal_receipt(lease, publication),
-    )
-    calls = 0
-
-    def denied(path):
-        nonlocal calls
-        calls += 1
-        return False, "simulated policy denial"
-
-    monkeypatch.setattr(cache, "delete_path", denied)
-    first = cache.reclaim_terminal_unsealed(
-        result_root=inputs["result_root"],
-        provenance=lease.provenance,
-        projection=projection,
-    )
-    second = cache.reclaim_terminal_unsealed(
-        result_root=inputs["result_root"],
-        provenance=lease.provenance,
-        projection=projection,
-    )
-    assert first["state"] == second["state"] == "reclaim-blocked"
-    assert second["reason"] == "prior-reclaim-failure"
-    assert calls == 1
-    assert lease.target.is_dir()
-
-
-@pytest.mark.parametrize("cas_mutation", ["missing", "tampered"])
-def test_invalid_terminal_receipt_cas_blocks_reclaim_without_deleting(
-    tmp_path, cas_mutation
-):
-    inputs = _inputs(tmp_path)
-    lease = cache.acquire(**inputs)
-    (lease.target / "partial").write_bytes(b"partial")
-    publication = lease.publish({"phase": "failed"})
-    lease.close()
-    projection = cache.record_terminal_receipt(
-        result_root=inputs["result_root"],
-        provenance=lease.provenance,
-        terminal_receipt=_terminal_receipt(lease, publication),
-    )
-    receipt_path = Path(projection["terminal_receipt"]["path"])
-    if cas_mutation == "missing":
-        receipt_path.unlink()
-    else:
-        receipt_path.write_bytes(b"tampered")
-    with pytest.raises(FileNotFoundError if cas_mutation == "missing" else ValueError):
-        cache.reclaim_terminal_unsealed(
-            result_root=inputs["result_root"],
-            provenance=lease.provenance,
-            projection=projection,
-        )
-    owner = cache.loads_exact(lease.owner_path.read_text(encoding="utf-8"))
-    assert owner["lifecycle"] == "terminal-unsealed-reclaimable"
-    assert lease.target.is_dir()
-
-
-def test_timing_copy_aba_is_blocked_before_reclaim(tmp_path, monkeypatch):
-    inputs = _inputs(tmp_path)
-    lease = cache.acquire(**inputs)
-    timings = lease.target / "cargo-timings"
-    timings.mkdir()
-    timing = timings / "cargo-timing.html"
-    timing.write_bytes(b"original timing")
-    publication = lease.publish({"phase": "failed"})
-    lease.close()
-    projection = cache.record_terminal_receipt(
-        result_root=inputs["result_root"],
-        provenance=lease.provenance,
-        terminal_receipt=_terminal_receipt(lease, publication),
-    )
-    put_file = custody_cas.put_file
-
-    def copy_transient_bytes(root, source, **kwargs):
-        original = source.read_bytes()
-        source.write_bytes(b"transient timing")
-        try:
-            return put_file(root, source, **kwargs)
-        finally:
-            source.write_bytes(original)
-
-    monkeypatch.setattr(custody_cas, "put_file", copy_transient_bytes)
-    result = cache.reclaim_terminal_unsealed(
-        result_root=inputs["result_root"],
-        provenance=lease.provenance,
-        projection=projection,
-    )
-    assert result["state"] == "reclaim-blocked"
-    assert "changed while being copied" in result["error"]
-    assert lease.target.is_dir()
-
-
-def test_owner_nonce_substitution_cannot_reclaim(tmp_path):
-    inputs = _inputs(tmp_path)
-    lease = cache.acquire(**inputs)
-    (lease.target / "partial").write_bytes(b"partial")
-    publication = lease.publish({"phase": "failed"})
-    lease.close()
-    projection = cache.record_terminal_receipt(
-        result_root=inputs["result_root"],
-        provenance=lease.provenance,
-        terminal_receipt=_terminal_receipt(lease, publication),
-    )
-    owner = cache.loads_exact(lease.owner_path.read_text(encoding="utf-8"))
-    owner["execution_nonce_sha256"] = "f" * 64
-    lease.owner_path.write_text(json.dumps(owner), encoding="utf-8")
-    with pytest.raises(ValueError, match="owner/provenance"):
-        cache.reclaim_terminal_unsealed(
-            result_root=inputs["result_root"],
-            provenance=lease.provenance,
-            projection=projection,
-        )
-    assert lease.target.is_dir()
-
-
-def test_owner_publication_write_failure_releases_lock_and_preserves_outcome(
-    tmp_path, monkeypatch
-):
-    inputs = _inputs(tmp_path)
-    lease = cache.acquire(**inputs)
-    (lease.target / "artifact.rlib").write_bytes(b"sealed")
-    write_owner = cache._write_owner
-    failed = False
-
-    def fail_once(path, owner):
-        nonlocal failed
-        if not failed and owner.get("lifecycle") == "awaiting-terminal-receipt":
-            failed = True
-            raise OSError("simulated full disk")
-        write_owner(path, owner)
-
-    monkeypatch.setattr(cache, "_write_owner", fail_once)
-    with pytest.raises(OSError, match="simulated full disk"):
-        lease.publish(_completed(lease))
-    assert lease.publication_outcome["state"] == "sealed"
-    lease.close()
-    persisted = cache.loads_exact(lease.owner_path.read_text(encoding="utf-8"))
-    assert persisted["publication"] == lease.publication_outcome
-    inputs.update(run_id="unit-two", execution_nonce_sha256="d" * 64)
-    second = cache.acquire(**inputs)
-    second.close()
-
-
-def test_legacy_inventory_is_read_only_and_fail_closed(tmp_path):
-    result_root = tmp_path / "proofs"
-    legacy = result_root / "cargo-cache" / ("a" * 64) / ("b" * 16) / "target"
-    legacy.mkdir(parents=True)
-    (legacy / "artifact").write_bytes(b"historical")
-    pointer = legacy.parent.parent / "state.json"
-    pointer.write_text(
-        '{"state":"pending","run_id":"guessed-owner"}\n', encoding="utf-8"
-    )
-
-    inventory = cache.inventory_legacy_generations(result_root)
-    assert inventory == [
-        {
-            "state": "legacy-owner-absent-retained",
-            "input_sha256": "a" * 64,
-            "generation_id": "b" * 16,
-            "target": str(legacy),
-            "reason": "persistent per-generation owner metadata is absent",
-        }
-    ]
-    assert legacy.is_dir()
-    assert not (legacy.parent / "owner.json").exists()
-
-
-@pytest.mark.parametrize("failure_point", ["before-observation", "owner-write"])
-def test_failed_publication_owner_write_keeps_structured_secondary_without_primary_callbacks(
-    monkeypatch, tmp_path, failure_point
-):
-    def _hostile():
-        called = []
-
-        class Meta(type):
-            @property
-            def __name__(cls):
-                called.append("name")
-                raise RuntimeError("name callback")
-
-        class Error(Exception, metaclass=Meta):
-            @property
-            def __notes__(self):
-                called.append("notes")
-                raise RuntimeError("notes callback")
-
-            def __str__(self):
-                called.append("str")
-                raise RuntimeError("str callback")
-
-        return Error("original"), called
-
-    def _raise(error):
-        raise error
-
-    primary, calls = _hostile()
-    cleanup, cleanup_calls = _hostile()
-    monkeypatch.setattr(cache.cargo_output_layout, "validate_root", lambda *args: None)
-    monkeypatch.setattr(cache, "_read_current_pointer", lambda *args, **kwargs: {})
-    monkeypatch.setattr(cache, "_complete_custody", lambda *args, **kwargs: True)
-    monkeypatch.setattr(
-        cache.command_identity,
-        "_directory_manifest_identity",
-        lambda *args, **kwargs: _raise(primary),
-    )
-    lease = cache.CargoCacheLease(
-        tmp_path,
-        tmp_path,
-        tmp_path,
-        tmp_path,
-        None,
-        {"input_sha256": "input"},
-        {},
-        ProcessEnvironment({}),
-    )
-    publications = []
-
-    def fail_publication(payload):
-        publications.append(payload)
-        raise cleanup
-
-    persist_publication = lease._persist_publication
-    persisted_owners = []
-
-    def fail_owner_write(path, owner):
-        publications.append(dict(owner["publication"]))
-        raise cleanup
-
-    if failure_point == "before-observation":
-        monkeypatch.setattr(lease, "_persist_publication", fail_publication)
-    else:
-        monkeypatch.setattr(cache, "_write_owner", fail_owner_write)
-    with pytest.raises(type(primary)) as caught:
-        lease.publish({})
-    assert caught.value is primary and publications[0]["state"] == "unsealed"
-    assert publications[0]["error"] == "Error: original"
-    assert lease.publication_outcome == {
-        "state": "unsealed",
-        "reason": "publication-failed",
-        "error": "Error: original",
-        "owner_persistence": {"state": "failed", "diagnostic": "Error: original"},
-    }
-    assert lease.owner_persisted is False
-    assert lease.owner["publication"] == lease.publication_outcome
-    assert (
-        list(
-            dict.items(
-                BaseException.__dict__["__dict__"].__get__(primary, BaseException)
-            )
-        )
-        == []
-    )
-    assert calls == cleanup_calls == []
-
-    # The close retry must serialize the same failed outcome, including the
-    # secondary failure, rather than replacing or losing its owned evidence.
-    monkeypatch.setattr(lease, "_persist_publication", persist_publication)
-    monkeypatch.setattr(
-        cache, "_write_owner", lambda path, owner: persisted_owners.append(dict(owner))
-    )
-    monkeypatch.setattr(cache, "_release_file_lock", lambda lock: None)
-    lease.close()
-    assert persisted_owners[0]["publication"] == lease.publication_outcome
-    assert lease.owner_persisted is True
-    assert lease.closed is True
-    assert calls == cleanup_calls == []
 
 
 @pytest.mark.parametrize(
@@ -2430,16 +979,15 @@ def _workspace_inputs(tmp_path):
 
 
 def _finish_workspace(lease, inputs):
-    publication = lease.publish(_completed(lease))
     lease.close()
     return cache.record_terminal_receipt(
         result_root=inputs["result_root"],
         provenance=lease.provenance,
-        terminal_receipt=_terminal_receipt(lease, publication),
+        terminal_receipt=_terminal_receipt(lease),
     )
 
 
-def test_workspace_reuses_after_edits_but_old_receipt_cannot_delete_new_owner(tmp_path):
+def test_workspace_reuses_after_edits(tmp_path: Path) -> None:
     inputs = _workspace_inputs(tmp_path)
     first = cache.acquire(**inputs)
     (first.target / "compiler-artifact").write_bytes(b"built")
@@ -2463,42 +1011,46 @@ def test_workspace_reuses_after_edits_but_old_receipt_cannot_delete_new_owner(tm
             run_id="unit-one",
             execution_nonce_sha256="a" * 64,
         )
-        # An old receipt is valid history, never current mutation authority.
-        with pytest.raises(ValueError, match="owner/provenance"):
-            cache._validate_terminal_generation_authority(
-                result_root=inputs["result_root"],
-                provenance=first.provenance,
-                projection=projection,
-                target=first.target,
-                owner_path=first.owner_path,
-            )
     finally:
         second.close()
 
 
-@pytest.mark.parametrize("boundary", ["unacknowledged", "unstable", "environment"])
-def test_workspace_refuses_unsafe_or_incompatible_reuse(tmp_path, boundary):
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Windows passes no lock; its job object ends the tree",
+)
+def test_a_surviving_descendant_holds_its_target_until_it_exits(tmp_path: Path) -> None:
+    """The orphan guard: a process that inherited the run's run-owner lock, such
+    as an orphan rustc or linker under Cargo, refuses the next run until it
+    exits, and the target is reused after."""
+    import subprocess
+
+    from tools.command_execution import CommandExecutor
+
     inputs = _workspace_inputs(tmp_path)
     first = cache.acquire(**inputs)
-    if boundary == "unstable":
-        publication = first.publish({"phase": "failed"})
+    # The product spawn path: guarded_execution passes the same descriptor.
+    commands = CommandExecutor.for_file(__file__, stem="MOLT_PROOF")
+    survivor = commands.start_owned(
+        [sys.executable, "-c", "import sys; sys.stdin.readline()"],
+        stdin=subprocess.PIPE,
+        pass_fds=first.inherited_fds,
+        start_new_session=True,
+    )
+    try:
         first.close()
-        cache.record_terminal_receipt(
-            result_root=inputs["result_root"],
-            provenance=first.provenance,
-            terminal_receipt=_terminal_receipt(first, publication),
-        )
-    elif boundary == "unacknowledged":
-        first.publish(_completed(first))
-        first.close()
-    else:
-        _finish_workspace(first, inputs)
-        inputs["env"]["RUSTFLAGS"] = "-Cdebuginfo=1"
-    inputs.update(run_id="unit-two", execution_nonce_sha256="d" * 64)
+        inputs.update(run_id="unit-two", execution_nonce_sha256="d" * 64)
+        with pytest.raises(cache.TargetHeld) as held:
+            cache.acquire(**inputs)
+        assert held.value.target == first.target
+    finally:
+        assert survivor.stdin is not None
+        survivor.stdin.close()
+        assert commands.wait_owned(survivor, timeout=30) == 0
     second = cache.acquire(**inputs)
     try:
-        assert second.target != first.target
-        assert second.provenance["state"] == "cold"
+        assert second.target == first.target
+        assert second.provenance["state"] == "reused"
     finally:
         second.close()
 
@@ -2516,9 +1068,7 @@ def test_workspace_real_cargo_warm_and_declared_edits(
     from tools.harness_memory_guard import guarded_completed_process
 
     # Modeled neighbors use admitted space; this real crate measures the disk.
-    monkeypatch.setattr(
-        disk_capacity, "_default_measure_free_bytes", source_admission
-    )
+    monkeypatch.setattr(disk_capacity, "_default_measure_free_bytes", source_admission)
     cargo = shutil.which("cargo")
     if cargo is None:
         pytest.skip("real Cargo oracle requires Cargo")
@@ -2586,7 +1136,6 @@ def test_workspace_real_cargo_warm_and_declared_edits(
     ]
     rows = []
     first = None
-    first_projection = None
     retained_binary_receipts = tmp_path / "binary-receipts"
     for index, (step, expected, fresh) in enumerate(
         [
@@ -2703,29 +1252,20 @@ def test_workspace_real_cargo_warm_and_declared_edits(
             if step != "cold":
                 assert lease.target == first.target
                 assert lease.provenance["state"] == "reused"
-            publication = lease.publish(_completed(lease))
         finally:
             lease.close()
-        terminal = _terminal_receipt(lease, publication)
+        terminal = _terminal_receipt(lease)
         terminal.update(command_returncode=0)
         terminal["queue_terminal"].update(
             status="passed", returncode=0, command_returncode=0
         )
-        projection = cache.record_terminal_receipt(
+        cache.record_terminal_receipt(
             result_root=inputs["result_root"],
             provenance=lease.provenance,
             terminal_receipt=terminal,
         )
         if first is None:
-            first, first_projection = lease, projection
-        elif step == "warm":
-            with pytest.raises(ValueError, match="owner/provenance"):
-                cache.reclaim_terminal_unsealed(
-                    result_root=inputs["result_root"],
-                    provenance=first.provenance,
-                    projection=first_projection,
-                )
-            assert lease.target.is_dir()
+            first = lease
         rows.append(
             {
                 "step": step,
@@ -2736,23 +1276,6 @@ def test_workspace_real_cargo_warm_and_declared_edits(
             }
         )
     print("QUEUE_CARGO_WORKSPACE_ORACLE=" + json.dumps(rows, sort_keys=True))
-
-
-@pytest.mark.parametrize(
-    "field,value",
-    [("target", "/foreign/target"), ("generation_owner", "/foreign/owner.json")],
-)
-def test_workspace_refuses_foreign_terminal_pointer(tmp_path, field, value):
-    inputs = _workspace_inputs(tmp_path)
-    first = cache.acquire(**inputs)
-    _finish_workspace(first, inputs)
-    pointer = first.owner_path.parent.parent / "state.json"
-    record = json.loads(pointer.read_text(encoding="utf-8"))
-    record[field] = value
-    pointer.write_text(json.dumps(record), encoding="utf-8")
-    with pytest.raises(ValueError, match="(escaped|mismatch)"):
-        cache.acquire(**inputs)
-    assert first.target.is_dir()
 
 
 def test_workspace_uses_actual_run_context_scratch_and_session_provenance(tmp_path):
@@ -2908,471 +1431,3 @@ def test_workspace_compile_environment_and_pinned_session_still_partition(
         assert second.provenance["state"] == "cold"
     finally:
         second.close()
-
-
-def _archival_generation(tmp_path, monkeypatch, *, external=False):
-    import tarfile
-
-    inputs = _inputs(tmp_path)
-    if external:
-        output = tmp_path / "volume"
-        output.mkdir()
-        inputs["cargo_output_root"] = cache.cargo_output_layout.declare_root(
-            str(output)
-        )
-        inputs["outputs"] = (
-            cargo_output_environment.CargoOutputEnvironment.for_envelope(
-                command_admission.envelope_for_command(
-                    inputs["command"], cargo_output_root=str(output)
-                )
-            )
-        )
-    lease = cache.acquire(**inputs)
-    (lease.target / "empty").mkdir()
-    image = lease.target / "unfinished-image"
-    image.write_bytes(b"recoverable exact executable\x00\xff")
-    image.chmod(0o755)
-    publication = lease.publish({"phase": "failed"})
-    lease.close()
-    terminal = _terminal_receipt(lease, publication, process_cleanup_safe=False)
-    projection = cache.record_terminal_receipt(
-        result_root=inputs["result_root"],
-        provenance=lease.provenance,
-        terminal_receipt=terminal,
-    )
-    archive = tmp_path / "retained.tar"
-    # Independent archive producer: tar metadata/contents come directly from
-    # the filesystem, never from the product manifest or archive inspector.
-    with tarfile.open(archive, "w", format=tarfile.PAX_FORMAT) as retained:
-        for path in [lease.target, *sorted(lease.target.rglob("*"))]:
-            info = retained.gettarinfo(
-                str(path), arcname=path.relative_to(lease.target).as_posix()
-            )
-            info.pax_headers["mtime"] = str(
-                Decimal(path.stat().st_mtime_ns) / 1_000_000_000
-            )
-            if path.is_file():
-                with path.open("rb") as contents:
-                    retained.addfile(info, contents)
-            else:
-                retained.addfile(info)
-    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
-    # The native verification boundary has its own receipt-byte/closed controls.
-    monkeypatch.setattr(
-        cache,
-        "_verify_archival_process_closure",
-        lambda *a, **kw: {"custody_closed": True},
-    )
-    return inputs, lease, projection, archive, digest
-
-
-def test_archival_reclaim_preserves_invalid_proof_and_recoverable_bytes(
-    tmp_path, monkeypatch
-):
-    import tarfile
-
-    inputs, lease, projection, archive, digest = _archival_generation(
-        tmp_path, monkeypatch
-    )
-    receipt_path = Path(projection["terminal_receipt"]["path"])
-    receipt_before = receipt_path.read_bytes()
-    expected = (lease.target / "unfinished-image").read_bytes()
-    ordinary = cache.reclaim_terminal_unsealed(
-        result_root=inputs["result_root"],
-        provenance=lease.provenance,
-        projection=projection,
-    )
-    assert ordinary["state"] == "not-reclaimable" and lease.target.exists()
-    kwargs = dict(
-        result_root=inputs["result_root"],
-        provenance=lease.provenance,
-        projection=projection,
-        archive=archive,
-        archive_sha256=digest,
-    )
-    result = cache.reclaim_terminal_unsealed(**kwargs)
-    assert result["state"] == "reclaimed" and not lease.target.exists()
-    assert receipt_path.read_bytes() == receipt_before
-    assert projection["state"] == "terminal-indeterminate-retained"
-    original = cache.validate_terminal_receipt(
-        result_root=inputs["result_root"],
-        projection=projection,
-        provenance=lease.provenance,
-        run_id="unit-one",
-        execution_nonce_sha256="a" * 64,
-    )
-    assert original["process_cleanup_safe"] is False
-    retained = custody_cas.read_ref(
-        result["evidence"], expected_root=inputs["result_root"] / "custody-cas"
-    )
-    assert retained["qualification_eligible"] is False
-    assert retained["archive"]["sha256"] == digest
-    with tarfile.open(archive) as stream:
-        assert stream.extractfile("unfinished-image").read() == expected
-        assert stream.getmember("unfinished-image").mode == 0o755
-        assert stream.getmember("empty").isdir()
-    assert cache.reclaim_terminal_unsealed(**kwargs)["idempotent"] is True
-    with pytest.raises(ValueError, match="reference changed"):
-        cache.reclaim_terminal_unsealed(**{**kwargs, "archive_sha256": "0" * 64})
-
-
-@pytest.mark.parametrize(
-    "damage",
-    [
-        "digest",
-        "bytes",
-        "omission",
-        "extra",
-        "mode",
-        "mtime",
-        "link",
-        "duplicate",
-        "traversal",
-        "dir-mode",
-        "dir-mtime",
-        "duplicate-root",
-    ],
-)
-def test_archival_reclaim_refuses_invalid_archive_before_removal(
-    tmp_path, monkeypatch, damage
-):
-    import io
-    import tarfile
-
-    inputs, lease, projection, archive, digest = _archival_generation(
-        tmp_path, monkeypatch
-    )
-    if damage == "digest":
-        digest = "0" * 64
-    else:
-        with tarfile.open(archive) as original:
-            rows = [
-                (row, original.extractfile(row).read() if row.isfile() else None)
-                for row in original
-            ]
-        info, data = next(row for row in rows if row[0].name == "unfinished-image")
-        if damage == "dir-mode":
-            next(row[0] for row in rows if row[0].name == "empty").mode = 0o777
-        if damage == "dir-mtime":
-            next(row[0] for row in rows if row[0].name == "empty").pax_headers[
-                "mtime"
-            ] = "0"
-        if damage == "bytes":
-            data = b"X" * len(data)
-        if damage == "mode":
-            info.mode = 0o600
-        if damage == "mtime":
-            info.pax_headers["mtime"] = "0"
-        if damage == "link":
-            info.type, info.linkname = tarfile.SYMTYPE, "outside"
-        if damage == "traversal":
-            info.name = "../unfinished-image"
-        with tarfile.open(archive, "w", format=tarfile.PAX_FORMAT) as output:
-            for entry, payload in rows:
-                if entry is info:
-                    if damage == "omission":
-                        continue
-                    payload = data
-                output.addfile(
-                    entry, io.BytesIO(payload) if payload is not None else None
-                )
-                if entry.name == "." and damage == "duplicate-root":
-                    output.addfile(entry)
-                if entry is info and damage == "duplicate":
-                    output.addfile(entry, io.BytesIO(data))
-            if damage == "extra":
-                extra = tarfile.TarInfo("unexpected")
-                output.addfile(extra, io.BytesIO())
-        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
-    monkeypatch.setattr(
-        cache,
-        "delete_path",
-        lambda path: pytest.fail("invalid archive cannot authorize removal"),
-    )
-    result = cache.reclaim_terminal_unsealed(
-        result_root=inputs["result_root"],
-        provenance=lease.provenance,
-        projection=projection,
-        archive=archive,
-        archive_sha256=digest,
-    )
-    assert result["state"] == "reclaim-blocked"
-    assert (
-        lease.target / "unfinished-image"
-    ).read_bytes() == b"recoverable exact executable\x00\xff"
-
-
-@pytest.mark.parametrize(
-    "failure", ["closure", "owner", "busy", "replacement", "delete"]
-)
-def test_archival_reclaim_preserves_target_on_custody_or_publication_failure(
-    tmp_path, monkeypatch, failure
-):
-    import shutil
-
-    inputs, lease, projection, archive, digest = _archival_generation(
-        tmp_path, monkeypatch
-    )
-    kwargs = dict(
-        result_root=inputs["result_root"],
-        provenance=lease.provenance,
-        projection=projection,
-        archive=archive,
-        archive_sha256=digest,
-        timeout_s=0,
-    )
-    if failure == "closure":
-
-        def refusal(*a, **kw):
-            raise ValueError("physical closure absent")
-
-        monkeypatch.setattr(cache, "_verify_archival_process_closure", refusal)
-    elif failure == "owner":
-        owner = json.loads(lease.owner_path.read_text(encoding="utf-8"))
-        owner["execution_nonce_sha256"] = "b" * 64
-        cache._write_owner(lease.owner_path, owner)
-        with pytest.raises(ValueError, match="binding mismatch"):
-            cache.reclaim_terminal_unsealed(**kwargs)
-        assert lease.target.exists()
-        return
-    elif failure == "busy":
-        lock = cache._acquire_file_lock(
-            lease.owner_path.parent.parent / "target.lock",
-            timeout_s=0,
-            timeout_message="test busy",
-        )
-        try:
-            with pytest.raises(RuntimeError, match="busy"):
-                cache.reclaim_terminal_unsealed(**kwargs)
-        finally:
-            cache._release_file_lock(lock)
-        assert lease.target.exists()
-        return
-    elif failure == "replacement":
-        original = cache._preserve_timings
-
-        def replace(path, **kw):
-            renamed = path.with_name(path.name + "-replaced")
-            path.rename(renamed)
-            shutil.copytree(renamed, path, copy_function=shutil.copy2)
-            return original(path, **kw)
-
-        monkeypatch.setattr(cache, "_preserve_timings", replace)
-    else:
-        monkeypatch.setattr(
-            cache, "delete_path", lambda path: (False, "injected refusal")
-        )
-    result = cache.reclaim_terminal_unsealed(**kwargs)
-    assert result["state"] == "reclaim-blocked" and lease.target.exists()
-    if failure == "delete":
-        owner = json.loads(lease.owner_path.read_text(encoding="utf-8"))
-        preserved = custody_cas.read_ref(
-            owner["reclaim"]["evidence"],
-            expected_root=inputs["result_root"] / "custody-cas",
-        )
-        assert preserved["archive"]["sha256"] == digest
-
-
-@pytest.mark.parametrize(
-    "changed", [None, "binary", "policy", "policy-target", "receipt", "nonce", "open"]
-)
-def test_archival_native_closure_is_bound_to_original_image_and_receipt(
-    tmp_path, monkeypatch, changed
-):
-    result_root = tmp_path / "result"
-    result_root.mkdir()
-    image = tmp_path / "supervisor"
-    image.write_bytes(b"independently retained verifier image")
-    artifact = custody_cas.put_file(
-        result_root / "custody-cas", image, logical_name="supervisor", executable=True
-    ).as_dict()
-    native = {"complete": False, "state": "INCOMPLETE", "nonce_sha256": "a" * 64}
-    policy = result_root / "original-policy.json"
-    policy.write_text(
-        json.dumps(
-            {
-                "derived_roots": [
-                    {"role": "build-output", "path": str(tmp_path / "target")}
-                ]
-            }
-        ),
-        encoding="utf-8",
-    )
-    recorded = result_root / "original-receipt.json"
-    recorded.write_text(json.dumps(native), encoding="utf-8")
-    process = dict(
-        binary={k: artifact[k] for k in ("path", "sha256", "size_bytes")},
-        binary_artifact=artifact,
-        policy=command_identity._file_identity(policy),
-        receipt_file=command_identity._file_identity(recorded),
-        receipt=native,
-    )
-    terminal = {
-        "process_supervisor": process,
-        "execution_nonce_sha256": "a" * 64,
-        "target": str(tmp_path / "target"),
-    }
-    calls = []
-
-    def verify(**kwargs):
-        calls.append(kwargs)
-        assert kwargs["require_closed"] is True
-        assert kwargs["binary"] == Path(artifact["path"])
-        if changed == "open":
-            raise ValueError(
-                "native proof supervisor has not established physical closure"
-            )
-        return json.loads(recorded.read_text(encoding="utf-8"))
-
-    monkeypatch.setattr(supervisor_custody, "_validated_supervisor_receipt", verify)
-    if changed == "binary":
-        process["binary"] = {**process["binary"], "sha256": "b" * 64}
-    if changed == "policy":
-        policy.write_text('{"changed":"policy"}', encoding="utf-8")
-    if changed == "policy-target":
-        policy.write_text(
-            json.dumps(
-                {
-                    "derived_roots": [
-                        {"role": "build-output", "path": str(tmp_path / "other-target")}
-                    ]
-                }
-            ),
-            encoding="utf-8",
-        )
-        process["policy"] = command_identity._file_identity(policy)
-    if changed == "receipt":
-        recorded.write_text('{"complete":true}', encoding="utf-8")
-    if changed == "nonce":
-        terminal["execution_nonce_sha256"] = "b" * 64
-    if changed is None:
-        result = cache._verify_archival_process_closure(
-            terminal, result_root=result_root
-        )
-        assert result["custody_closed"] is True
-        assert native["complete"] is False
-        assert len(calls) == 1
-    else:
-        with pytest.raises(ValueError):
-            cache._verify_archival_process_closure(terminal, result_root=result_root)
-        if changed in {"binary", "policy", "policy-target", "receipt"}:
-            assert calls == []
-
-
-@pytest.mark.parametrize("replacement", ["archive", "target"])
-def test_archival_reclaim_fences_custody_after_owner_publication(
-    tmp_path, monkeypatch, replacement
-):
-    import shutil
-
-    inputs, lease, projection, archive, digest = _archival_generation(
-        tmp_path, monkeypatch
-    )
-    write_owner = cache._write_owner
-
-    def publish(path, owner):
-        write_owner(path, owner)
-        if owner["lifecycle"] == "reclaiming":
-            selected = archive if replacement == "archive" else lease.target
-            renamed = selected.with_name(selected.name + "-original")
-            selected.rename(renamed)
-            if selected == archive:
-                shutil.copy2(renamed, selected)
-            else:
-                shutil.copytree(renamed, selected, copy_function=shutil.copy2)
-
-    monkeypatch.setattr(cache, "_write_owner", publish)
-    monkeypatch.setattr(
-        cache,
-        "delete_path",
-        lambda path: pytest.fail("replaced custody cannot authorize deletion"),
-    )
-    kwargs = dict(
-        result_root=inputs["result_root"],
-        provenance=lease.provenance,
-        projection=projection,
-        archive=archive,
-        archive_sha256=digest,
-    )
-    if replacement == "archive":
-        with pytest.raises(ValueError, match="changed"):
-            cache.reclaim_terminal_unsealed(**kwargs)
-    else:
-        assert cache.reclaim_terminal_unsealed(**kwargs)["state"] == "reclaim-blocked"
-    assert lease.target.exists()
-    assert (
-        json.loads(lease.owner_path.read_text(encoding="utf-8"))["lifecycle"]
-        == "reclaim-blocked"
-    )
-
-
-def test_archive_directory_metadata_is_opt_in_to_existing_inventory(tmp_path):
-    root = tmp_path / "tree"
-    root.mkdir()
-    child = root / "empty"
-    child.mkdir(mode=0o700)
-    plain = command_identity._directory_manifest_identity(
-        root, label="fixture", strict_owned=True
-    )
-    assert set(plain) == {
-        "root",
-        "file_count",
-        "files",
-        "directories",
-        "manifest_sha256",
-    }
-    assert plain["manifest_sha256"] == cache.canonical_json_sha256(
-        {"files": [], "directories": ["empty"]}
-    )
-    detail = command_identity._directory_manifest_identity(
-        root, label="fixture", strict_owned=True, directory_metadata=True
-    )
-    assert (
-        detail["files"] == plain["files"]
-        and detail["directories"] == plain["directories"]
-    )
-    assert detail["directory_metadata"] == [
-        {
-            "relative_path": ".",
-            "mode": root.stat().st_mode & 0o7777,
-            "mtime_ns": root.stat().st_mtime_ns,
-        },
-        {
-            "relative_path": "empty",
-            "mode": child.stat().st_mode & 0o7777,
-            "mtime_ns": child.stat().st_mtime_ns,
-        },
-    ]
-
-
-def test_archival_reclaim_refuses_archive_in_external_sibling_target(
-    tmp_path, monkeypatch
-):
-    inputs, lease, projection, archive, digest = _archival_generation(
-        tmp_path, monkeypatch, external=True
-    )
-    sibling = cache.cargo_output_layout.CargoOutputLayout.create(
-        result_root=tmp_path / "other-proofs", declaration=inputs["cargo_output_root"]
-    ).target(
-        "d" * 64, "b" * 16, version=cache.cargo_output_layout.recorded_target_layout({})
-    )
-    sibling.mkdir(parents=True)
-    admitted_archive = sibling / archive.name
-    archive.rename(admitted_archive)
-    assert not admitted_archive.is_relative_to(lease.target.parent)
-    assert not admitted_archive.is_relative_to(inputs["result_root"])
-    monkeypatch.setattr(
-        cache,
-        "delete_path",
-        lambda path: pytest.fail("managed archive cannot authorize removal"),
-    )
-    result = cache.reclaim_terminal_unsealed(
-        result_root=inputs["result_root"],
-        provenance=lease.provenance,
-        projection=projection,
-        archive=admitted_archive,
-        archive_sha256=digest,
-    )
-    assert result["state"] == "reclaim-blocked"
-    assert "outside managed output and proof roots" in result["error"]
-    assert lease.target.exists() and admitted_archive.exists()

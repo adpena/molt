@@ -752,6 +752,58 @@ deletion of the target and then the record. Work inside a target, such as
 retiring a superseded layout, takes the same lock exclusive
 (`exclusive_artifact_use`). Lock files are never removed.
 
+**Proof Cargo targets and the orphan guard (2026-12-08).** The proof
+queue's Cargo targets are records of the same index
+(`tools/proof_queue_pkg/cargo_cache_custody.py`). A `cargo-workspace`
+command builds into one fixed target per workspace identity and reuses it
+whenever it exists; any other command builds into a fresh target per run.
+The record is the only state; no owner file or pointer duplicates it. Two
+locks, two meanings, neither holding data:
+
+- The record lock means "in use". Every reader shares it: canonical Cargo
+  admissions, `checkout_state_use`, `record_artifact`. Only the collector
+  takes it exclusive.
+- The run-owner lock (`ArtifactIndex.run_owner_lock_path`) means "one queue
+  run owns this target". `hold_run` takes it exclusive, waiting up to 30 s,
+  and holds it for the whole run. Under it, the run records the target and
+  writes its last use. The queue passes that same descriptor to the command
+  (`pass_fds`), so Cargo, rustc and the linkers inherit it, and closes its
+  own copy without `LOCK_UN`, which would release the lock for every holder.
+
+No lock converts, so no window opens between them. A descendant that
+outlives its run, such as an orphan rustc or linker, keeps the target owned:
+the next run refuses with `TargetHeld` instead of sharing the target, and the
+collector, which takes the run-owner lock without waiting before the record
+lock, skips it. A concurrent run gets the same refusal; the message names
+the owner from the queue rows: a running run, or the last recorded run that
+built the target with its terminal state (`terminal-cleanup-unsafe` when a
+descendant could have survived). A run records its target only after it
+owns it, so the last recorded run can be stale. The scheduler's compiler-build
+mutex already keeps two queued Cargo commands apart on one host, so the
+refusal in practice names a survivor. Limits:
+
+1. Windows passes no descriptor; the supervisor's job object ends the
+   process tree. That cell is unverified.
+2. A spawn with a Python `preexec_fn` in the holding process closes the
+   descriptor in the child (the `molt.file_locks` at-fork cleanup). The
+   queue's spawn path has none.
+3. A descendant that closes inherited descriptors (Python subprocess with
+   close_fds=True, the default) drops the lock. A Python build step's orphan
+   grandchild is therefore not guarded. The guard covers the named case (an
+   orphan rustc or linker under cargo), not every shape. Such a grandchild
+   that went through a canonical Cargo admission still holds the record lock,
+   so the collector cannot retire under it; a new run may then build beside
+   it, and Cargo's own target lock serializes the two writers.
+
+`test_a_surviving_descendant_holds_its_target_until_it_exits` proves the
+named case through the queue's own spawn path.
+
+**Retirement by tombstone.** The collector renames a target into the index's
+`tombstones/` directory, under both locks, before it deletes the tree. A
+crash mid-delete therefore leaves a tombstone, never a partial tree at a
+coordinate a later run would reuse. Each collection first deletes the
+tombstones a crashed one left; nothing else names them.
+
 **Last use.** Producers touch the record at the start and end of each use.
 The collector reads last use as the newer of the record's mtime and the
 target's own activity (`_observed_activity`: the target and its immediate

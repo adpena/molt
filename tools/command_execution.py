@@ -544,6 +544,7 @@ class CommandExecutor:
         errors: str | None = None,
         bufsize: int = -1,
         close_fds: bool = True,
+        pass_fds: Sequence[int] = (),
         creationflags: int = 0,
         start_new_session: bool = False,
     ) -> subprocess.Popen[Any]:
@@ -579,6 +580,7 @@ class CommandExecutor:
             errors=errors,
             bufsize=bufsize,
             close_fds=close_fds,
+            pass_fds=pass_fds,
             creationflags=creationflags,
             start_new_session=start_new_session,
         )

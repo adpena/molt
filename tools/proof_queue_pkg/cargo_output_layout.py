@@ -27,45 +27,12 @@ from molt.exact_json import canonical_json_sha256
 
 
 ROOT_SCHEMA = "molt.proof-cargo-output-root.v2"
-TARGET_LAYOUT = "molt.proof-cargo-target.v3"
-_HISTORICAL_TARGET_LAYOUT = "molt.proof-cargo-target.v1"
+TARGET_LAYOUT = "molt.proof-cargo-target.v4"
 
 
 def implementation_source_root() -> Path:
     """Own bootstrap placement independently of the admitted guest source."""
     return Path(__file__).resolve().parents[2]
-
-
-def recorded_target_layout(record: Mapping[str, object]) -> str:
-    """Absent means the historical nested address, never current acquisition."""
-    version = record.get("cargo_target_layout", _HISTORICAL_TARGET_LAYOUT)
-    if version not in (_HISTORICAL_TARGET_LAYOUT, TARGET_LAYOUT):
-        raise ValueError("Cargo target layout version is unknown")
-    return str(version)
-
-
-def target_layout_fields(record: Mapping[str, object]) -> dict[str, str]:
-    version = recorded_target_layout(record)
-    # Do not change the shape of a historical immutable lifecycle projection.
-    fields = {"cargo_target_layout": version} if "cargo_target_layout" in record else {}
-    workspace = record.get("workspace_sha256")
-    if workspace is not None:
-        if (
-            not isinstance(workspace, str)
-            or re.fullmatch(r"[0-9a-f]{64}", workspace) is None
-        ):
-            raise ValueError("Cargo workspace identity is malformed")
-        fields["workspace_sha256"] = workspace
-    return fields
-
-
-def require_same_target_layout(
-    left: Mapping[str, object], right: Mapping[str, object]
-) -> None:
-    if recorded_target_layout(left) != recorded_target_layout(right) or left.get(
-        "workspace_sha256"
-    ) != right.get("workspace_sha256"):
-        raise ValueError("Cargo target layout binding mismatch")
 
 
 def declare_root(raw: object) -> dict[str, object]:
@@ -282,7 +249,7 @@ class CargoOutputLayout:
 
     @property
     def targets_root(self) -> Path:
-        """``<output root>/target``: each generation target in it is a storage
+        """``<output root>/target``: each proof target in it is a storage
         record coordinate (``artifact_index.indexed_target``), so a guarded
         launch holds its record and the one collector can retire it."""
         root = (
@@ -292,28 +259,18 @@ class CargoOutputLayout:
         )
         return file_publication.resolve_owned_path(root / "target")
 
-    def target(
-        self,
-        input_sha256: str,
-        generation_id: str,
-        *,
-        version: str = TARGET_LAYOUT,
-    ) -> Path:
-        if (
-            re.fullmatch(r"[0-9a-f]{64}", input_sha256) is None
-            or re.fullmatch(r"[0-9a-f]{16}", generation_id) is None
+    def target(self, input_sha256: str, generation_id: str | None) -> Path:
+        """One storage-record coordinate (``artifact_index.indexed_target``).
+
+        A workspace target has no generation: every run of one workspace
+        identity builds into it. Any other target is fresh per run.
+        """
+        if re.fullmatch(r"[0-9a-f]{64}", input_sha256) is None or (
+            generation_id is not None
+            and re.fullmatch(r"[0-9a-f]{16}", generation_id) is None
         ):
             raise ValueError(
                 "Cargo output target requires canonical generation identity"
-            )
-        recorded_target_layout({"cargo_target_layout": version})
-        if version == _HISTORICAL_TARGET_LAYOUT:
-            return file_publication.resolve_owned_path(
-                self.payload_root
-                / "cargo-cache"
-                / input_sha256
-                / generation_id
-                / "target"
             )
         # Physical addresses need one complete identity, not each identity
         # repeated as another directory. Metadata retains the explicit parts.
@@ -443,7 +400,6 @@ class CargoOutputLayout:
         self.validate()
         return (
             self.targets_root,
-            self.payload_root / "cargo-cache",
             self.supervisor_target,
             self.temporary,
         )

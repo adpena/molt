@@ -309,12 +309,10 @@ def _insert_run(
     git_snapshot: dict[str, object] | None = None,
     log_path: Path,
     summary_json: Path,
-    cargo_output_lifetime: str = "retain",
     cargo_output_root: str | None = None,
 ) -> None:
     envelope = command_admission.admission_envelope(
         command,
-        cargo_output_lifetime=cargo_output_lifetime,
         cargo_output_root=cargo_output_root,
     )
     if cargo_output_root is not None:
@@ -381,7 +379,6 @@ def _admit_run(
     git_snapshot: dict[str, object] | None = None,
     log_path: Path,
     summary_json: Path,
-    cargo_output_lifetime: str = "retain",
     cargo_output_root: str | None = None,
 ) -> list[sqlite3.Row] | None:
     """Atomically insert a queued run.
@@ -393,7 +390,6 @@ def _admit_run(
     """
     envelope = command_admission.admission_envelope(
         command,
-        cargo_output_lifetime=cargo_output_lifetime,
         cargo_output_root=cargo_output_root,
     )
     if cargo_output_root is not None:

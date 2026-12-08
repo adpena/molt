@@ -1185,14 +1185,22 @@ def _elapsed_since(started: float) -> float:
 
 
 def _timed_delete(
-    path: Path, *, owning_root: Path, result: ReclaimResult
+    path: Path,
+    *,
+    owning_root: Path,
+    result: ReclaimResult,
+    reported: Path | None = None,
 ) -> tuple[bool, str | None]:
-    """Measure the existing deletion primitive without changing its custody."""
+    """Measure the existing deletion primitive without changing its custody.
+
+    ``reported`` names the path the deletion stands for, such as the Cargo
+    target a tombstone was.
+    """
     started = time.monotonic()
     try:
         return delete_path(path, owning_root=owning_root)
     finally:
-        key = str(path)
+        key = str(path if reported is None else reported)
         result.deletion_elapsed_s[key] = result.deletion_elapsed_s.get(
             key, 0.0
         ) + _elapsed_since(started)
@@ -1487,7 +1495,9 @@ def _collect_cargo_targets(
         ),
         protected=keeps,
         now=now,
-        delete=lambda path, root: _timed_delete(path, owning_root=root, result=result),
+        delete=lambda tombstone, root, target: _timed_delete(
+            tombstone, owning_root=root, result=result, reported=target
+        ),
     )
     retired: set[Path] = set()
     for decision in report.decisions:

@@ -8,8 +8,11 @@ Its file mtime is the last use, which only producers move (I4).
 One lock per record serializes use against retirement. Every canonical Cargo
 admission holds it shared until its process exits; the collector takes it
 exclusive and keeps it through the deletion of the target and its record
-(I3). Lock files are never removed: unlinking a held lock would let a second
-holder lock a fresh inode.
+(I3). A queue run also holds the target's run-owner lock exclusive for its
+whole life (``hold_run``); the collector skips a target a run owns. Lock files
+are never removed: unlinking a held lock would let a second holder lock a
+fresh inode. The collector renames a target to a tombstone before deleting
+it, so a crash never leaves a partial tree at a reusable coordinate.
 
 The collector retires for two reasons: the leased checkout is gone, or a
 measured shortfall needs the least recently used unleased targets. A record
@@ -32,6 +35,7 @@ import atexit
 import hashlib
 import os
 import re
+import secrets
 import stat
 import sys
 import threading
@@ -62,9 +66,10 @@ PROTECTION_WINDOW_S = 2 * 3600.0
 # its size, or the pass stops: below it the volume does not return the space.
 _MIN_RETIREMENT_GAIN = 0.1
 
-# Deletes a target below its root: (deleted, error). Callers that time each
-# deletion pass their own; the default is `molt.file_deletion.delete_path`.
-Deleter = Callable[[Path, Path], tuple[bool, str | None]]
+# Deletes a tombstone below its root: (tombstone, root, the target it was)
+# -> (deleted, error). Callers that time each deletion pass their own; the
+# default is `molt.file_deletion.delete_path`.
+Deleter = Callable[[Path, Path, Path], tuple[bool, str | None]]
 
 
 class RetireReason(Enum):
@@ -75,6 +80,7 @@ class RetireReason(Enum):
 
 class KeepReason(Enum):
     RECORD_HELD = "record-held"
+    RUN_OWNED = "run-owned"
     BUILD_LOCK_HELD = "lock-held"
     PROTECTED = "protected"
     RECENT_USE = "recent-use"
@@ -108,6 +114,15 @@ class ArtifactIndex:
 
     def lock_path(self, key: ArtifactKey) -> Path:
         return self.directory / "locks" / f"{key}.lock"
+
+    def run_owner_lock_path(self, key: ArtifactKey) -> Path:
+        """The lock one queue run holds for its whole life (``hold_run``)."""
+        return self.directory / "run-owners" / f"{key}.lock"
+
+    @property
+    def tombstones(self) -> Path:
+        """Where the collector renames a target before deleting it."""
+        return self.directory / "tombstones"
 
 
 @dataclass(frozen=True, slots=True)
@@ -326,6 +341,39 @@ def _valid_relative(relative: PurePosixPath) -> bool:
 
 
 @contextmanager
+def _run_owner_lock(
+    index: ArtifactIndex, key: ArtifactKey
+) -> Generator[_FileLockHandle | None]:
+    """The run-owner lock taken without waiting; None while a run owns it."""
+    from molt.file_locks import _release_file_lock, _try_acquire_file_lock
+
+    lock = index.run_owner_lock_path(key)
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    handle = _try_acquire_file_lock(lock)
+    try:
+        yield handle
+    finally:
+        if handle is not None:
+            _release_file_lock(handle)
+
+
+def _default_delete(path: Path, root: Path, _was: Path) -> tuple[bool, str | None]:
+    from molt.file_deletion import delete_path
+
+    return delete_path(path, owning_root=root)
+
+
+def _sweep_tombstones(index: ArtifactIndex, root: Path, delete: Deleter) -> None:
+    """Delete what a crashed retirement left: nothing names a tombstone."""
+    try:
+        stones = sorted(index.tombstones.iterdir())
+    except OSError:
+        return
+    for stone in stones:
+        delete(stone, root, stone)
+
+
+@contextmanager
 def _record_lock(
     index: ArtifactIndex, key: ArtifactKey, *, shared: bool, wait: bool
 ) -> Generator[_FileLockHandle | None]:
@@ -538,6 +586,75 @@ def hold_artifact_use(cargo_target: Path, *, lease: Path | None) -> None:
             if lease is not None:
                 _write_record(index, "cargo-target", relative, lease, time.time())
     touch_artifact(target, root=root)
+
+
+@dataclass(frozen=True, slots=True)
+class RunHold:
+    """One queue run's ownership of a target: its run-owner lock.
+
+    ``existed`` says whether the target existed when the run took the lock.
+    ``inherited_fd`` is the descriptor to pass to the command (``pass_fds``)
+    so every descendant that keeps it keeps the run's ownership (POSIX);
+    None on Windows, where it is not passed.
+    """
+
+    handle: _FileLockHandle
+    target: Path
+    root: Path
+    existed: bool
+    inherited_fd: int | None
+
+
+def hold_run(cargo_target: Path, *, timeout_s: float) -> RunHold | None:
+    """Own the target for one queue run, waiting up to ``timeout_s``.
+
+    Two locks, two meanings. The record lock means "in use": every reader
+    shares it and only the collector takes it exclusive. The run-owner lock
+    means "one queue run owns this target": the run holds it exclusive for
+    its whole life and passes the same descriptor to its command, so a
+    survivor that inherited it keeps the target owned. The collector skips a
+    run-owned target. Under the run-owner lock this records the target and
+    writes its last use. Raises ``FileLockTimeout`` when another owner
+    outlasts ``timeout_s``; None when the path is not an indexed coordinate.
+    """
+    from molt.file_locks import _acquire_file_lock, _release_file_lock
+
+    located = indexed_target(cargo_target)
+    index = None if located is None else index_for(located[1])
+    if located is None or index is None:
+        return None
+    target, root = located
+    lock = index.run_owner_lock_path(
+        artifact_key("cargo-target", _located_relative(index, target))
+    )
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    handle = _acquire_file_lock(
+        lock,
+        timeout_s=timeout_s,
+        timeout_message=f"Cargo target {target} is owned by another run",
+    )
+    try:
+        existed = target.is_dir()
+        now = time.time()
+        record_artifact(target, root=root, lease=None, used_at=now)
+        touch_artifact(target, root=root, at=now)
+        inherited_fd = handle.file.fileno() if os.name == "posix" else None
+        return RunHold(handle, target, root, existed, inherited_fd)
+    except BaseException:
+        _release_file_lock(handle)
+        raise
+
+
+def release_run(hold: RunHold) -> None:
+    """Write last use, then close this process's descriptor without
+    unlocking it: a descendant that inherited it keeps the target owned
+    until it exits."""
+    from molt.file_locks import _release_file_lock
+
+    try:
+        touch_artifact(hold.target, root=hold.root)
+    finally:
+        _release_file_lock(hold.handle, unlock=False)
 
 
 def _read_record(index: ArtifactIndex, path: Path) -> ArtifactRecord | None:
@@ -975,6 +1092,8 @@ def collect_cargo_targets(
     stall: Mapping[str, object] | None = None
     for index in indexes.values():
         root = index.anchor
+        if mode is CollectMode.APPLY:
+            _sweep_tombstones(index, root, delete or _default_delete)
         records: list[tuple[ArtifactRecord, Path, float, bool]] = []
         for target in _unrecorded_targets(root, index):
             relative = _relative(index, target)
@@ -1113,12 +1232,7 @@ def _retire(
     delete: Deleter | None,
 ) -> tuple[Decision, int]:
     """Decide and (in APPLY) retire one candidate under its exclusive lock."""
-    if delete is None:
-        from molt.file_deletion import delete_path
-
-        def delete(path: Path, root: Path) -> tuple[bool, str | None]:
-            return delete_path(path, owning_root=root)
-
+    delete = _default_delete if delete is None else delete
     record, target = candidate.record, candidate.record.path
 
     def keep(
@@ -1139,6 +1253,8 @@ def _retire(
 
     if mode is CollectMode.DRY_RUN:
         # Probe only: a dry run creates no lock file and takes no lock.
+        if _lock_file_held(record.index.run_owner_lock_path(record.key)):
+            return keep(KeepReason.RUN_OWNED)
         if _lock_file_held(record.index.lock_path(record.key)):
             return keep(KeepReason.RECORD_HELD)
         exists = os.path.lexists(target)
@@ -1158,7 +1274,12 @@ def _retire(
             ),
             free + size,
         )
-    with _record_lock(record.index, record.key, shared=False, wait=False) as handle:
+    with (
+        _run_owner_lock(record.index, record.key) as owner,
+        _record_lock(record.index, record.key, shared=False, wait=False) as handle,
+    ):
+        if owner is None:
+            return keep(KeepReason.RUN_OWNED)
         if handle is None:
             return keep(KeepReason.RECORD_HELD)
         if _last_activity(record) > candidate.last_use:
@@ -1174,11 +1295,22 @@ def _retire(
                 return keep(KeepReason.PROTECTED)
             size = allocated_bytes(target) if exists else 0
             if exists:
-                ok, error = delete(target, candidate.root)
-                if not ok:
-                    return keep(
-                        KeepReason.DELETE_FAILED, size, error or "delete failed"
-                    )
+                # Rename first: a crash mid-delete leaves a tombstone, never a
+                # partial tree at the coordinate a later run would reuse.
+                tombstone = (
+                    record.index.tombstones / f"{record.key}-{secrets.token_hex(4)}"
+                )
+                try:
+                    tombstone.parent.mkdir(parents=True, exist_ok=True)
+                    os.rename(target, tombstone)
+                except OSError as error:
+                    return keep(KeepReason.DELETE_FAILED, size, str(error))
+        if exists:
+            # A tombstone this cannot delete stays for the next sweep, and its
+            # record, now a ghost, for the next collection.
+            ok, error = delete(tombstone, candidate.root, target)
+            if not ok:
+                return keep(KeepReason.DELETE_FAILED, size, error or "delete failed")
         record.index.record_path(record.key).unlink(missing_ok=True)
         return (
             Decision(

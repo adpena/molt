@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import json
-from pathlib import Path
 import shlex
 import sys
 
@@ -33,7 +32,6 @@ _GLOBAL_OPTIONS_WITH_VALUES = frozenset(
 
 _PROOF_COMMAND_OPTIONS_WITH_VALUES = frozenset(
     {
-        "--cargo-output-lifetime",
         "--cargo-output-root",
         "--id",
         "--reason",
@@ -158,7 +156,7 @@ def _add_dependency_args(parser: argparse.ArgumentParser) -> None:
 
 
 def _add_named_lane_args(parser: argparse.ArgumentParser, *, note_help: str) -> None:
-    _add_cargo_output_lifetime_arg(parser, default=None)
+    _add_cargo_output_root_arg(parser)
     parser.add_argument("--env", action="append", default=[], metavar="NAME=VALUE")
     parser.add_argument(
         "--note",
@@ -178,18 +176,10 @@ def _add_named_lane_args(parser: argparse.ArgumentParser, *, note_help: str) -> 
     parser.add_argument("--print-spec", action="store_true")
 
 
-def _add_cargo_output_lifetime_arg(
-    parser: argparse.ArgumentParser, *, default: str | None = "retain"
-) -> None:
+def _add_cargo_output_root_arg(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--cargo-output-root",
         help="explicit existing output directory; canonical metadata stays in the result root",
-    )
-    parser.add_argument(
-        "--cargo-output-lifetime",
-        choices=("retain", "terminal-success"),
-        default=default,
-        help="retain Cargo outputs, or declare no output consumer after a successful check/test",
     )
 
 
@@ -255,7 +245,7 @@ def _build_parser() -> argparse.ArgumentParser:
         description="submit and run one inline proof",
     )
     exec_p.add_argument("--id", required=True)
-    _add_cargo_output_lifetime_arg(exec_p)
+    _add_cargo_output_root_arg(exec_p)
     exec_p.add_argument("--reason", required=True)
     exec_p.add_argument("--resource-family", default="generic")
     exec_p.add_argument("--contention-key")
@@ -284,7 +274,7 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
     )
     cargo_p.add_argument("--id", required=True)
-    _add_cargo_output_lifetime_arg(cargo_p)
+    _add_cargo_output_root_arg(cargo_p)
     cargo_p.add_argument("--reason", required=True)
     cargo_p.add_argument("--contention-key")
     cargo_p.add_argument("--scope", action="append", default=[])
@@ -345,43 +335,6 @@ def _build_parser() -> argparse.ArgumentParser:
     status_p = sub.add_parser("status", help="show active and recent proof runs")
     status_p.add_argument("--recent", type=int, default=20)
     status_p.set_defaults(func=commands._cmd_status)
-
-    reclaim_p = sub.add_parser(
-        "reclaim-cargo-generation",
-        help="inspect one terminal run's Cargo generation; retain legacy or ambiguous artifacts",
-    )
-    reclaim_p.add_argument("--run-id", required=True)
-    reclaim_p.add_argument(
-        "--apply",
-        action="store_true",
-        help="reclaim only receipt-bound unsealed output, preserving evidence and owner tombstone",
-    )
-    reclaim_p.add_argument(
-        "--archive",
-        type=Path,
-        help="existing full target tar archive, verified before physical removal; does not qualify the proof",
-    )
-    reclaim_p.add_argument(
-        "--archive-sha256", help="exact SHA-256 of the supplied archive"
-    )
-    reclaim_p.set_defaults(func=commands._cmd_reclaim_cargo_generation)
-
-    retire_p = sub.add_parser(
-        "retire-terminal-sealed-generation",
-        help="inspect one non-reusable sealed Cargo generation; failed-only unless explicitly widened",
-    )
-    retire_p.add_argument("--run-id", required=True)
-    retire_p.add_argument(
-        "--apply",
-        action="store_true",
-        help="retire policy-admitted non-reusable sealed output after receipt-preserving capture",
-    )
-    retire_p.add_argument(
-        "--allow-passed",
-        action="store_true",
-        help="explicitly admit passed non-reusable sealed output for this inspection or apply",
-    )
-    retire_p.set_defaults(func=commands._cmd_retire_terminal_sealed_generation)
 
     retention_p = sub.add_parser(
         "retention",

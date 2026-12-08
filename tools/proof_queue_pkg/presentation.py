@@ -24,7 +24,6 @@ def _cmd_quickstart(args: argparse.Namespace) -> int:
         f"{uv} python tools/proof_queue.py status\n"
         f"{uv} python tools/proof_queue.py cargo "
         '--id focused-cargo-proof --reason "why this proves the Rust contract" '
-        "--cargo-output-lifetime terminal-success "
         '--scope runtime/molt-cpython-abi/src --note "change: moved the Rust authority; test: proving the complete C-API crate shard" --timeout 900 -- '
         "test -p molt-cpython-abi --lib\n"
         f"{uv} python tools/proof_queue.py exec "
@@ -70,7 +69,6 @@ def _cmd_cargo_template(args: argparse.Namespace) -> int:
     print(
         f"{' '.join(_uv())} python tools/proof_queue.py cargo \\\n"
         "  --id runtime-focused-proof \\\n"
-        "  --cargo-output-lifetime terminal-success \\\n"
         '  --reason "Prove the changed Rust runtime contract." \\\n'
         "  --scope runtime/molt-cpython-abi/src \\\n"
         '  --note "change: moved static-link Py_mod_exec diagnostics into the C-API authority" \\\n'

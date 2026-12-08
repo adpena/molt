@@ -2293,11 +2293,13 @@ def test_due_collection_returns_real_reclaim_errors_and_throttles_failure(
     results = dg.collect_due(root=ext, env=env)
     errors = [error for result in results for error in result.errors]
     assert errors and all(error.endswith(": fixture-denied") for error in errors)
-    failed_roots = [path for kind, path in roots.items() if kind != "build-control"]
+    # The Cargo target leaves its coordinate as a tombstone before deletion,
+    # so its build control is retired with it and fails the same way.
     assert {error.removesuffix(": fixture-denied") for error in errors} == _resolved(
-        failed_roots
+        roots.values()
     )
-    assert all(path.is_dir() for path in roots.values())
+    assert not roots["cargo-target"].exists()
+    assert all(path.is_dir() for kind, path in roots.items() if kind != "cargo-target")
     assert not checkout_state.checkout_state_gc_due(ext)
 
     def forbidden(**_kwargs):

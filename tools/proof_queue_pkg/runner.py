@@ -40,7 +40,6 @@ from tools.proof_queue_pkg import (
     command_identity,
     cargo_cache_custody,
     cargo_output_environment,
-    cargo_output_lifecycle,
     cargo_output_layout,
     execution_custody,
     execution_environment as environment_authority,
@@ -252,7 +251,7 @@ def _record_cargo_generation_terminal(
     receipt_context: Mapping[str, object] | None,
     process_cleanup_safe: bool,
 ) -> dict[str, object] | None:
-    """Project parent-validated terminal custody into the generation owner."""
+    """Record the run's parent-validated terminal custody of its Cargo target."""
     provenance = execution_record.get("cargo_cache")
     if not _is_receipt_object(provenance):
         return None  # No generation was acquired, including prelaunch refusal.
@@ -264,13 +263,6 @@ def _record_cargo_generation_terminal(
         raise ValueError("Cargo generation owner differs from execution identity")
     context = dict(receipt_context or {})
     envelope = context.get("command_envelope")
-    lifetime = (
-        command_admission.validated_cargo_output_lifetime(envelope)
-        if isinstance(envelope, Mapping)
-        else "retain"
-    )
-    if provenance.get("cargo_output_lifetime", "retain") != lifetime:
-        raise ValueError("Cargo generation output lifetime differs from parent receipt")
     output_root = (
         envelope.get("cargo_output_root") if isinstance(envelope, Mapping) else None
     )
@@ -290,8 +282,8 @@ def _record_cargo_generation_terminal(
         process_supervisor = context.get("process_supervisor")
     terminal = {
         "schema": cargo_cache_custody.TERMINAL_RECEIPT_SCHEMA,
-        **cargo_output_layout.target_layout_fields(provenance),
-        "cargo_output_lifetime": lifetime,
+        "cargo_target_layout": provenance.get("cargo_target_layout"),
+        "workspace_sha256": provenance.get("workspace_sha256"),
         **({"cargo_output_root": output_root} if output_root is not None else {}),
         "run_id": run_id,
         "execution_nonce_sha256": nonce_hash,
@@ -301,7 +293,6 @@ def _record_cargo_generation_terminal(
         "command_returncode": execution_record.get("command_returncode"),
         "queue_terminal": context.get("queue_terminal"),
         "command_started": execution_record.get("command_started"),
-        "cargo_cache_publication": execution_record.get("cargo_cache_publication"),
         "execution_custody_sha256": context.get("execution_custody_sha256"),
         "guard_receipt": context.get("guard_receipt"),
         "process_supervisor": process_supervisor,
@@ -332,9 +323,8 @@ def _finalize_execution_receipt(
 
     Command execution and proof eligibility are separate facts. The child owns
     command_returncode; this parent owns queue_terminal. A cleanly terminated
-    command can be ineligible proof while its unsealed outputs remain safely
-    reclaimable. Publication failures propagate without retrying or resealing a
-    generation under a different result.
+    command can be ineligible proof. Publication failures propagate without
+    retrying or rebinding a generation under a different result.
     """
     context = dict(
         receipt_context
@@ -850,9 +840,6 @@ def _validated_execution_context(
             cargo_cache_custody.validate_prelaunch(
                 derived,
                 cargo_output_root=envelope.get("cargo_output_root"),
-                cargo_output_lifetime=command_admission.validated_cargo_output_lifetime(
-                    envelope
-                ),
                 cas_root=execution_path.parent / "custody-cas",
                 command=policy_command,
                 outputs=cargo_output_environment.CargoOutputEnvironment.for_envelope(
@@ -1038,6 +1025,47 @@ def _write_execution_request(
     return request_path, result_path, envelope, execution_nonce
 
 
+def _target_holder(conn: sqlite3.Connection, target: str, *, run_id: str) -> str:
+    """Name the queue run behind an owned target: one running now, or the
+    last recorded run that built it, whose survivor still holds the run-owner
+    lock. A run records its target only after acquiring it, so the last
+    recorded run can be stale while a newer run is between the two."""
+    for other, log_path in conn.execute(
+        "SELECT run_id, log_path FROM proof_runs "
+        "WHERE status IN ('dispatched', 'running') AND run_id != ? ORDER BY rowid",
+        (run_id,),
+    ):
+        _request, result = command_identity.execution_record_paths(Path(log_path))
+        try:
+            cargo = _read_execution_record(result).get("cargo_cache")
+        except ValueError:
+            continue
+        if _is_receipt_object(cargo) and cargo.get("path") == target:
+            return f"run {other} is running and holds it"
+    last = conn.execute(
+        """
+        SELECT r.run_id, r.status,
+               json_extract(r.receipt_context_json,
+                            '$.cargo_generation_lifecycle.state')
+        FROM proof_runs r, json_each(
+            CASE WHEN json_valid(r.receipt_context_json)
+                 THEN r.receipt_context_json ELSE '{}' END,
+            '$.derived_root_custody.prelaunch') e
+        WHERE r.run_id != ? AND json_extract(e.value, '$.path') = ?
+        ORDER BY r.rowid DESC LIMIT 1
+        """,
+        (run_id, target),
+    ).fetchone()
+    if last is None:
+        return "no recorded queue run names this target; a run not yet recorded owns it"
+    other, status, lifecycle = last
+    return (
+        f"last recorded run {other} ended {status} "
+        f"({lifecycle or 'no terminal custody'}); a surviving process of that "
+        "run, or a run not yet recorded, owns it"
+    )
+
+
 def _read_execution_record(path: Path) -> dict[str, object]:
     try:
         payload = read_exact(
@@ -1165,16 +1193,14 @@ def _queue_one(
     edge_kind: str = state.DEFAULT_EDGE_KIND,
     edge_note: str | None = None,
     policy_error: str | None = None,
-    cargo_output_lifetime: str = "retain",
     cargo_output_root: str | None = None,
 ) -> tuple[int, str | None]:
     if not command:
         raise SystemExit("proof command is empty")
-    if cargo_output_lifetime != "retain" or cargo_output_root is not None:
+    if cargo_output_root is not None:
         try:
             command_admission.envelope_for_command(
                 command,
-                cargo_output_lifetime=cargo_output_lifetime,
                 cargo_output_root=cargo_output_root,
             )
         except ValueError as exc:
@@ -1238,7 +1264,6 @@ def _queue_one(
             logical_id=logical_id,
             reason=reason,
             command=command,
-            cargo_output_lifetime=cargo_output_lifetime,
             cargo_output_root=cargo_output_root,
             cwd=repo_root,
             resource_family=resource_family,
@@ -1534,18 +1559,14 @@ def _run_one(
     existing_run_id: str | None = None,
     existing_log_path: Path | None = None,
     existing_summary_json: Path | None = None,
-    cargo_output_lifetime: str = "retain",
     cargo_output_root: str | None = None,
 ) -> int:
     if not command:
         raise SystemExit("proof command is empty")
-    if existing_run_id is None and (
-        cargo_output_lifetime != "retain" or cargo_output_root is not None
-    ):
+    if existing_run_id is None and cargo_output_root is not None:
         try:
             command_admission.envelope_for_command(
                 command,
-                cargo_output_lifetime=cargo_output_lifetime,
                 cargo_output_root=cargo_output_root,
             )
         except ValueError as exc:
@@ -1613,13 +1634,6 @@ def _run_one(
             existing_summary_json or logs_root / f"{run_id}.memory_guard.json"
         )
         inserted_run = existing_run_id is None
-        try:
-            cargo_output_lifecycle.resume_declared_successes(db)
-        except (OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
-            print(
-                f"Cargo output recovery could not inspect pending finalizations: {exc}",
-                file=sys.stderr,
-            )
         if existing_run_id is None:
             scheduling._insert_run(
                 conn,
@@ -1627,7 +1641,6 @@ def _run_one(
                 logical_id=logical_id,
                 reason=reason,
                 command=command,
-                cargo_output_lifetime=cargo_output_lifetime,
                 cargo_output_root=cargo_output_root,
                 cwd=repo_root,
                 resource_family=resource_family,
@@ -1969,6 +1982,11 @@ def _run_one(
                 )
             if isinstance(execution_record.get("error"), str):
                 execution_error = str(execution_record["error"])
+            held = execution_record.get("cargo_target_held")
+            if _is_receipt_object(held) and execution_error is not None:
+                execution_error += "; " + _target_holder(
+                    conn, str(held.get("target")), run_id=run_id
+                )
         except Exception as exc:
             execution_error = f"{type(exc).__name__}: {exc}"
             if status == "passed":
@@ -2020,19 +2038,6 @@ def _run_one(
             elapsed_s=elapsed,
             receipt_context_json=json.dumps(receipt_context, sort_keys=True),
         )
-        disposition_failed = False
-        try:
-            disposition = cargo_output_lifecycle.finalize_declared_success(db, run_id)
-            if disposition is not None:
-                print(
-                    f"Cargo output disposition: {json.dumps(disposition, sort_keys=True)}"
-                )
-        except (OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
-            disposition_failed = True
-            detail = f"Cargo output finalization failed (persisted proof result unchanged): {type(exc).__name__}: {exc}"
-            print(detail, file=sys.stderr)
-            with log_path.open("a", encoding="utf-8") as terminal_log:
-                print(detail, file=terminal_log)
         if state._notes_for_run_ids(conn, [run_id]).get(run_id):
             evidence._try_write_marimo_notebook(
                 args,
@@ -2050,11 +2055,7 @@ def _run_one(
             # Use the actual payload selection, including a failed payload's
             # roots, instead of rebuilding it from the runner's environment.
             collect_checkout_state_after_result(env, cwd=repo_root)
-        return (
-            2
-            if disposition_failed
-            else (rc if rc is not None else custody.PROOF_QUEUE_STALE_EXIT_CODE)
-        )
+        return rc if rc is not None else custody.PROOF_QUEUE_STALE_EXIT_CODE
 
 
 def _publish_terminal_result(
