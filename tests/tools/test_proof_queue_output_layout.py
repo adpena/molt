@@ -16,6 +16,7 @@ from types import SimpleNamespace
 import pytest
 
 from molt import disk_capacity
+from molt.artifact_index import indexed_target
 from tools import proof_command_argv
 from tools.proof_queue_pkg import supervisor_generation
 from tools.proof_queue_pkg import (
@@ -76,7 +77,9 @@ def test_compact_target_binds_full_identity_without_repeating_metadata(
     )
     root = Path(declaration["path"]) if declaration else metadata
     target = selected.target("a" * 64, "b" * 16)
-    assert target.parent == root / "cargo-target"
+    # A storage-record coordinate: launches lease it, the collector retires it.
+    assert target.parent == root / "target"
+    assert indexed_target(target) == (target, root.resolve())
     assert len(target.name) == 64
     assert target == selected.target("a" * 64, "b" * 16)
     assert target != selected.target("a" * 63 + "c", "b" * 16)
@@ -311,7 +314,7 @@ def test_current_target_namespace_cannot_be_redirected(tmp_path):
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
     try:
-        (selected.result_root / "cargo-target").symlink_to(
+        (selected.result_root / "target").symlink_to(
             elsewhere, target_is_directory=True
         )
     except OSError as exc:

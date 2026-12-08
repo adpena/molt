@@ -29,7 +29,6 @@ import time
 from typing import Iterator, Mapping, Sequence
 
 from molt import file_publication
-from molt import disk_capacity
 from molt.process_environment import ProcessEnvironment
 from molt.file_deletion import delete_path
 from molt.file_locks import (
@@ -45,6 +44,7 @@ from molt.toolchain_identity import (
     open_stable_regular_file,
     stable_regular_file_handle_identity,
 )
+from tools.disk_guard import admit_build_capacity
 from tools.proof_queue_pkg import (
     cargo_output_environment,
     cargo_output_layout,
@@ -1922,9 +1922,12 @@ def acquire(
     )
     if outputs.external_placement != (cargo_output_root is not None):
         raise ValueError("Cargo output roles differ from admitted placement")
-    capacity_admission = disk_capacity.require_build_capacity(
+    # A shortfall runs the one collector on the output root, whose targets
+    # are storage-record coordinates (``layout.targets_root``).
+    capacity_admission = admit_build_capacity(
         layout.capacity_paths(),
         env=env,
+        artifact_root=layout.targets_root.parent,
     ).as_dict()
     cas_root = result_root / "custody-cas"
     source_manifest = _source_descriptor(

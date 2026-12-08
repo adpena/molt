@@ -16,6 +16,7 @@ import sqlite3
 
 import pytest
 
+from molt import disk_capacity
 from molt.exact_json import write_exact
 from molt.temporary_artifacts import ScratchRetention
 from tools.proof_queue_pkg import (
@@ -622,7 +623,7 @@ def workspace_runs(queue, tmp_path, monkeypatch):
         lambda root, *, run_git, include_untracked=False: [root / "main.rs"],
     )
     monkeypatch.setattr(
-        cargo_cache_custody.disk_capacity,
+        disk_capacity,
         "_default_measure_free_bytes",
         lambda path: 1 << 50,
     )

@@ -27,7 +27,7 @@ from molt.exact_json import canonical_json_sha256
 
 
 ROOT_SCHEMA = "molt.proof-cargo-output-root.v2"
-TARGET_LAYOUT = "molt.proof-cargo-target.v2"
+TARGET_LAYOUT = "molt.proof-cargo-target.v3"
 _HISTORICAL_TARGET_LAYOUT = "molt.proof-cargo-target.v1"
 
 
@@ -282,12 +282,15 @@ class CargoOutputLayout:
 
     @property
     def targets_root(self) -> Path:
+        """``<output root>/target``: each generation target in it is a storage
+        record coordinate (``artifact_index.indexed_target``), so a guarded
+        launch holds its record and the one collector can retire it."""
         root = (
             self.result_root
             if self.declaration is None
             else Path(str(self.declaration["path"]))
         )
-        return file_publication.resolve_owned_path(root / "cargo-target")
+        return file_publication.resolve_owned_path(root / "target")
 
     def target(
         self,

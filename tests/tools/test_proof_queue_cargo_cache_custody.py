@@ -11,6 +11,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from molt import disk_capacity
 from molt.process_environment import NameRule, ProcessEnvironment
 from tests.test_python_external_custody import standard_finders  # noqa: F401
 from tests.process_guard_common import run_guarded_test_process
@@ -35,14 +36,14 @@ pytestmark = pytest.mark.usefixtures("cargo_output_implementation_source")
 @pytest.fixture(autouse=True)
 def source_admission(monkeypatch):
     """Model neighbors' space; retain the real probe for actual Cargo oracles."""
-    actual_free_space = cache.disk_capacity._default_measure_free_bytes
+    actual_free_space = disk_capacity._default_measure_free_bytes
     monkeypatch.setattr(
         execution_environment,
         "repository_source_paths",
         lambda root, *, run_git, include_untracked=False: [root / "main.rs"],
     )
     monkeypatch.setattr(
-        cache.disk_capacity,
+        disk_capacity,
         "_default_measure_free_bytes",
         lambda path: 1 << 50,
     )
@@ -689,7 +690,7 @@ def test_historical_target_lifecycle_preserves_receipts_and_new_acquisition_is_c
     successor = cache.acquire(**inputs)
     successor.close()
     assert successor.provenance["cargo_target_layout"] == layout.TARGET_LAYOUT
-    assert successor.target.parent.name == "cargo-target"
+    assert successor.target.parent.name == "target"
     assert "cargo_target_layout" not in lease.provenance
 
     # Historical terminal verification is independent of mounted output media.
@@ -2516,7 +2517,7 @@ def test_workspace_real_cargo_warm_and_declared_edits(
 
     # Modeled neighbors use admitted space; this real crate measures the disk.
     monkeypatch.setattr(
-        cache.disk_capacity, "_default_measure_free_bytes", source_admission
+        disk_capacity, "_default_measure_free_bytes", source_admission
     )
     cargo = shutil.which("cargo")
     if cargo is None:

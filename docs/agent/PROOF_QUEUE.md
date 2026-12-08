@@ -672,8 +672,11 @@ link or conflicting output override cannot authorize writes or retirement.
 Selection does not move existing artifacts or adopt unknown generations.
 
 New Cargo generations have one compact physical address:
-`<output root>/cargo-target/<full SHA-256>`. Without a selected tier, the output
-root is the result root. The digest binds the target-layout domain, canonical
+`<output root>/target/<full SHA-256>`. Without a selected tier, the output
+root is the result root. The address is a storage-record coordinate
+(`molt.artifact_index.indexed_target`): every guarded launch holds the
+target's record, and a capacity shortfall on the output root runs the one
+collector there. The digest binds the target-layout domain, canonical
 result-root spelling, full input or workspace digest and generation identity. It does not
 truncate identifiers. Explicit input/generation directories, owners and locks
 remain in the metadata tree. Provenance, seals, pointers, terminal receipts and
