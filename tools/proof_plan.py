@@ -397,7 +397,9 @@ def pytest_declaration_errors(
 
 class LandingProducer(StrEnum):
     WASM_BACKEND = "wasm.build.backend"
+    WASM_HOST = "wasm.build.host"
     WASM_LINKED_RUNTIME = "wasm.build.linked-runtime"
+    WASM_SHARED_RUNTIME = "wasm.build.shared-runtime"
 
 
 @dataclass(frozen=True, slots=True)
