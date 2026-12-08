@@ -1,11 +1,9 @@
-"""`molt_dev.py land --fast`: the integrator's one push to main (HF-701).
+"""`molt_dev.py land --fast`: test and publish an enrolled branch (HF-701).
 
-The "not rocket science rule" (bors, homu, Zuul, merge queues): main advances
-only to the exact tree that passed its gates. This command merges main into a
-managed lane, tests that merged tree on the landing's mechanical affected set
-(the static gates and the precheck's try run: direct-reader pytest cohorts,
-changed-crate Clippy and changed-crate lib tests in every declared cell),
-writes a landing receipt, and pushes one landing commit, whose text the
+The command merges main into a managed lane and runs the static gates and
+the selected try run, including direct-reader pytest cohorts and
+changed-crate Clippy. Postsubmit owns changed-crate library tests.
+The command writes a landing receipt, then pushes one landing commit whose text the
 receipt generates, with ``--force-with-lease=refs/heads/main:<base>``. A main
 that moved is merged; the static gates and the try-run gates the move can
 affect run again, and the receipt carries the rest from the earlier base.
@@ -513,15 +511,18 @@ def _publish(
             f"(hazard 2)\n{pushed.stdout.strip()}\n{pushed.stderr.strip()}"
         )
     observed = git.remote_head(remote, branch)
-    if observed == landing:
+    if observed is not None and observed != base:
         git.fetch(remote, branch)
-        if not git.is_ancestor(landing, git.rev_parse(f"{remote}/{branch}")):
+        current = git.rev_parse(f"{remote}/{branch}")
+        if git.is_ancestor(landing, current):
+            _ok(f"confirmed: {remote}/{branch} contains {git.short(landing)}")
+            return Publication.LANDED
+        if observed == landing or pushed.returncode == 0:
             raise DriverError(
-                f"{remote} reports {MAIN_REF} = {landing}, but the fetched "
-                f"{remote}/{branch} does not contain it; investigate before landing again"
+                f"the push reported {git.short(landing)} published, but the "
+                f"fetched {remote}/{branch} does not contain it; "
+                "investigate before landing again"
             )
-        _ok(f"confirmed: {remote}/{branch} is {git.short(landing)}")
-        return Publication.LANDED
     if observed is None:
         raise DriverError(
             f"cannot read {remote} {MAIN_REF} after the push; the landing commit "

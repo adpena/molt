@@ -178,6 +178,41 @@ supports shrinking, so no used-bytes-only substitute is needed.
 
 ## Remote landing gates
 
+### Farm run lifecycle
+
+The requester binds the controller, source commit and tree, host inventory,
+purpose and selected gate inputs. Routing, launch, collection and retirement
+use the admitted inventory. Admission names any missing capability. Each
+transition has one owner.
+
+| From | To | Writer and condition |
+| --- | --- | --- |
+| Request | Refused | The requester cannot bind the inputs or admit a host. |
+| Request | Preparing | The requester records the pinned inputs and selected host. |
+| Preparing | Launched | The launcher records the acknowledged worker identity. |
+| Preparing | Abandoned | The launcher or recovery owner proves that launch was never attempted. |
+| Launched | Leased | The worker acquires the eligible slot and records its PID, process start and expiry. |
+| Leased | Running | The worker admits capacity once and starts the selected gates. |
+| Running | Terminal | The worker records success, candidate failure or infrastructure failure after the execution tree closes. |
+| Terminal | Collected | The collector validates the request, source and evidence bindings and records the outcome. |
+| Preparing or Launched | Collected | The collector validates terminal evidence after a lost launch acknowledgement. |
+| Launched, Leased or Running | Vanished | The collector confirms the worker and its execution tree closed without a terminal record. |
+| Launched, Leased or Running | Cancelled | The cancellation owner proves worker identity and confirms the execution tree closed. |
+
+Each landing host reserves slot zero for landing and precheck. Exec waits for an available slot.
+Postsubmit waits for a slot outside the reservation. An inventory that routes
+both classes to a host needs at least two slots. A worker owns its lease until
+closure. Recovery can reclaim an expired lease only after it proves the owner
+and execution tree have closed. Collection and cancellation serialize on the
+run record. Recovery validates the host and recorded process identity before
+signalling a worker.
+
+If main moves at submit, the integration driver prepares a new candidate.
+Previously passed gates carry only when their declared inputs match. A changed
+input or selection reruns the affected gate. A failed batch bisects at its
+stack boundaries. Publication leaves each commit's postsubmit gates owed until
+a verdict closes them. An infrastructure failure retains that obligation.
+
 `tools/trunk_landing.gate_host` routes each farm run by its typed purpose
 (`cross_run.FarmPurpose`: landing, precheck, postsubmit, exec) to the one inventory
 host whose `gate_purposes` hold it, when that host answers an SSH probe;
