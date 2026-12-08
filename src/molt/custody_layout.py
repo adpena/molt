@@ -20,7 +20,7 @@ import re
 import stat
 import tempfile
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal, assert_never, get_args
 from functools import cache
 from pathlib import Path
@@ -99,6 +99,13 @@ StorageClass = Literal[
     ReplacedStorageClass,
 ]
 StorageVolume = Literal["artifact", "checkout", "user-home", "host-temp"]
+# What a storage writer must leave free on its volume. "build-headroom": the
+# class grows without a declared bound (targets, caches, scratch), so it keeps
+# the host build floor. "declared-write": the writer declares its bytes, so it
+# needs only those plus a small fixed reserve; a diagnostic or evidence write
+# must still succeed when the disk is under the build floor, which is when it
+# matters most. "never": Molt does not write the class.
+AdmissionFloor = Literal["build-headroom", "declared-write", "never"]
 
 
 def legacy_host_temp_roots(environment: Mapping[str, str]) -> tuple[Path, ...]:
@@ -158,6 +165,9 @@ class StorageRule:
     # root. Current versions stay outside this inventory; the executor refuses
     # any recovery journal encountered in a former namespace.
     replaced_namespaces: tuple[tuple[StorageClass, str], ...] = ()
+    # The free space a writer of this class must observe before it writes
+    # (disk_capacity.require_storage_capacity). Independent of retention.
+    admission: AdmissionFloor = field(kw_only=True)
 
 
 @dataclass(frozen=True)
@@ -215,15 +225,23 @@ def storage_rule(kind: StorageClass) -> StorageRule:
                     ("replaced-identity-state", "logs/runtime_wasm_final_preflight/v4"),
                     ("replaced-identity-state", "logs/runtime_wasm_final_preflight/v5"),
                 ),
+                admission="declared-write",
             )
         case "external-provider":
-            return StorageRule("user-home", "provider", (), ExternalProviderRetention())
+            return StorageRule(
+                "user-home",
+                "provider",
+                (),
+                ExternalProviderRetention(),
+                admission="never",
+            )
         case "replaced-controllers":
             return StorageRule(
                 "checkout",
                 "controller-source",
                 (".git", "molt", "controllers"),
                 DurableEvidence(compact_after_s=86400.0),
+                admission="declared-write",
             )
         case "replaced-git-landing-sandbox":
             return StorageRule(
@@ -231,6 +249,7 @@ def storage_rule(kind: StorageClass) -> StorageRule:
                 "landing-queue",
                 (".git", "molt", "landing-sandbox"),
                 DurableEvidence(compact_after_s=86400.0),
+                admission="declared-write",
             )
         case "replaced-family-landing-sandbox":
             return StorageRule(
@@ -238,6 +257,7 @@ def storage_rule(kind: StorageClass) -> StorageRule:
                 "landing-queue",
                 ("worktrees",),
                 DurableEvidence(compact_after_s=86400.0),
+                admission="declared-write",
             )
         case "replaced-integration-receipts":
             return StorageRule(
@@ -245,6 +265,7 @@ def storage_rule(kind: StorageClass) -> StorageRule:
                 "landing-gates",
                 (".git", "molt-integrate"),
                 DurableEvidence(compact_after_s=3 * 86400.0),
+                admission="declared-write",
             )
         case "replaced-lane-evidence":
             return StorageRule(
@@ -252,6 +273,7 @@ def storage_rule(kind: StorageClass) -> StorageRule:
                 "coordination-records",
                 ("logs", "agents"),
                 DurableEvidence(compact_after_s=3 * 86400.0),
+                admission="declared-write",
             )
         case "replaced-compile-cache":
             return StorageRule(
@@ -259,6 +281,7 @@ def storage_rule(kind: StorageClass) -> StorageRule:
                 "cache-eviction",
                 (".cache", "molt"),
                 DurableEvidence(compact_after_s=month),
+                admission="declared-write",
             )
         case "replaced-temporary":
             return StorageRule(
@@ -266,6 +289,7 @@ def storage_rule(kind: StorageClass) -> StorageRule:
                 "legacy Molt writers",
                 (),
                 DurableEvidence(compact_after_s=6 * 3600.0),
+                admission="declared-write",
             )
         case "cargo-target":
             return StorageRule(
@@ -273,6 +297,7 @@ def storage_rule(kind: StorageClass) -> StorageRule:
                 "cargo",
                 ("target", "checkouts"),
                 Regenerable(month, None),
+                admission="build-headroom",
             )
         case "proof-supervisor":
             return StorageRule(
@@ -280,6 +305,7 @@ def storage_rule(kind: StorageClass) -> StorageRule:
                 "native proof-supervisor provisioning",
                 ("proof-supervisor",),
                 Regenerable(month, None),
+                admission="build-headroom",
             )
         case "python-environment":
             # One shared directory of uv environments, one per key and lock
@@ -289,6 +315,7 @@ def storage_rule(kind: StorageClass) -> StorageRule:
                 "uv_environment",
                 ("python-environments",),
                 Regenerable(month, None),
+                admission="build-headroom",
             )
         case "browser-environment":
             return StorageRule(
@@ -296,6 +323,7 @@ def storage_rule(kind: StorageClass) -> StorageRule:
                 "checkout-provisioning",
                 ("tools", "browser_asset_graph", "node_modules"),
                 Regenerable(month, gib),
+                admission="build-headroom",
             )
         case "edgebox-environment":
             return StorageRule(
@@ -309,6 +337,7 @@ def storage_rule(kind: StorageClass) -> StorageRule:
                     "node_modules",
                 ),
                 Regenerable(month, gib),
+                admission="build-headroom",
             )
         case "pytest-cache":
             return StorageRule(
@@ -316,6 +345,7 @@ def storage_rule(kind: StorageClass) -> StorageRule:
                 "pytest",
                 (SCRATCH_DIRNAME, "pytest-cache"),
                 Regenerable(month, None),
+                admission="build-headroom",
             )
         case "hypothesis-home":
             return StorageRule(
@@ -323,6 +353,7 @@ def storage_rule(kind: StorageClass) -> StorageRule:
                 "hypothesis",
                 (SCRATCH_DIRNAME, "hypothesis"),
                 Regenerable(month, None),
+                admission="build-headroom",
             )
         case "build-control":
             return StorageRule(
@@ -330,6 +361,7 @@ def storage_rule(kind: StorageClass) -> StorageRule:
                 "build-state-layout",
                 (SCRATCH_DIRNAME, "build-control"),
                 Regenerable(month, None),
+                admission="build-headroom",
             )
         case "scratch" | "temporary":
             return StorageRule(
@@ -337,6 +369,7 @@ def storage_rule(kind: StorageClass) -> StorageRule:
                 "run-context",
                 (SCRATCH_DIRNAME,),
                 Regenerable(3 * 86400.0, None),
+                admission="build-headroom",
             )
         case "compile-cache":
             return StorageRule(
@@ -344,6 +377,7 @@ def storage_rule(kind: StorageClass) -> StorageRule:
                 "cache-eviction",
                 (".molt_cache",),
                 Regenerable(month, 30 * gib),
+                admission="build-headroom",
             )
         case "uv-cache":
             return StorageRule(
@@ -351,21 +385,34 @@ def storage_rule(kind: StorageClass) -> StorageRule:
                 "uv cache prune",
                 (".uv-cache",),
                 Regenerable(month, 10 * gib),
+                admission="build-headroom",
             )
         case "pip-cache":
             return StorageRule(
-                "artifact", "pip", (".pip-cache",), Regenerable(month, 2 * gib)
+                "artifact",
+                "pip",
+                (".pip-cache",),
+                Regenerable(month, 2 * gib),
+                admission="build-headroom",
             )
         case "ruff-cache":
             return StorageRule(
-                "artifact", "ruff", (".ruff-cache",), Regenerable(month, gib)
+                "artifact",
+                "ruff",
+                (".ruff-cache",),
+                Regenerable(month, gib),
+                admission="build-headroom",
             )
         case "kache":
             # The one Rust compiler cache (cargo_execution_policy.KacheSelection),
             # placed through default_paths.hot_path beside the reusable checkout
             # Cargo targets so restores clone. kache evicts to this cap itself.
             return StorageRule(
-                "artifact", "kache", (".kache",), Regenerable(month, 40 * gib)
+                "artifact",
+                "kache",
+                (".kache",),
+                Regenerable(month, 40 * gib),
+                admission="build-headroom",
             )
         case "toolchains":
             # Executable placement is a measured decision, independent of build
@@ -375,6 +422,7 @@ def storage_rule(kind: StorageClass) -> StorageRule:
                 "tool-release provisioning",
                 ("target-root",),
                 Regenerable(month, 15 * gib),
+                admission="build-headroom",
             )
         case "pinned-assets":
             return StorageRule(
@@ -382,6 +430,7 @@ def storage_rule(kind: StorageClass) -> StorageRule:
                 "proof-plan pinned asset provisioning",
                 ("molt-state", "pinned-assets"),
                 Regenerable(month, None),
+                admission="build-headroom",
             )
         case "controllers":
             return StorageRule(
@@ -389,6 +438,7 @@ def storage_rule(kind: StorageClass) -> StorageRule:
                 "controller-source",
                 ("molt-state", "controllers"),
                 Regenerable(86400.0, None, 4),
+                admission="build-headroom",
             )
         case "landing-sandbox":
             return StorageRule(
@@ -396,6 +446,7 @@ def storage_rule(kind: StorageClass) -> StorageRule:
                 "landing-queue",
                 ("worktrees",),
                 Regenerable(86400.0, None, 1),
+                admission="build-headroom",
             )
         case "scratch-evidence":
             # Only legacy-temp migration archives here; guard scratch does not.
@@ -404,6 +455,7 @@ def storage_rule(kind: StorageClass) -> StorageRule:
                 "legacy-temp migration",
                 ("evidence", "scratch"),
                 DurableEvidence(),
+                admission="declared-write",
             )
         case "lane-evidence":
             return StorageRule(
@@ -411,6 +463,7 @@ def storage_rule(kind: StorageClass) -> StorageRule:
                 "coordination-records",
                 ("evidence", "lanes"),
                 DurableEvidence(compact_after_s=3 * 86400.0),
+                admission="declared-write",
             )
         case "integration-receipts":
             return StorageRule(
@@ -418,14 +471,23 @@ def storage_rule(kind: StorageClass) -> StorageRule:
                 "landing-gates",
                 ("evidence", "integration"),
                 DurableEvidence(),
+                admission="declared-write",
             )
         case "benchmark-evidence":
             return StorageRule(
-                "artifact", "benchmark tools", ("bench", "results"), DurableEvidence()
+                "artifact",
+                "benchmark tools",
+                ("bench", "results"),
+                DurableEvidence(),
+                admission="declared-write",
             )
         case "diagnostics":
             return StorageRule(
-                "artifact", "process/maintenance guards", ("logs",), DurableEvidence()
+                "artifact",
+                "process/maintenance guards",
+                ("logs",),
+                DurableEvidence(),
+                admission="declared-write",
             )
         case "run-control":
             return StorageRule(
@@ -433,10 +495,15 @@ def storage_rule(kind: StorageClass) -> StorageRule:
                 "process/pytest guards",
                 (SCRATCH_DIRNAME,),
                 DurableEvidence(),
+                admission="declared-write",
             )
         case "backend-sockets":
             return StorageRule(
-                "checkout", "backend-daemon", (), Regenerable(7200, None)
+                "checkout",
+                "backend-daemon",
+                (),
+                Regenerable(7200, None),
+                admission="build-headroom",
             )
         case "coordination":
             return StorageRule(
@@ -444,6 +511,7 @@ def storage_rule(kind: StorageClass) -> StorageRule:
                 "coordination-records",
                 ("logs", "agents"),
                 DurableEvidence(),
+                admission="declared-write",
             )
         case "products":
             return StorageRule(
@@ -451,9 +519,16 @@ def storage_rule(kind: StorageClass) -> StorageRule:
                 "product-store",
                 ("products",),
                 Regenerable(5 * 86400.0, None),
+                admission="build-headroom",
             )
         case "installation":
-            return StorageRule("checkout", "installer/user", (), DurableEvidence(0))
+            return StorageRule(
+                "checkout",
+                "installer/user",
+                (),
+                DurableEvidence(0),
+                admission="declared-write",
+            )
         case _:
             assert_never(kind)
 

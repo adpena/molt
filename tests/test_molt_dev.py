@@ -15978,6 +15978,7 @@ class TestStorageAuthority:
                 "ruff",
                 (".ruff-cache",),
                 Regenerable(30 * 86400, 2 * one, 1),
+                admission="build-headroom",
             ),
         )
         rows = molt_dev_storage.retire_regenerable(
