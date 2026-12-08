@@ -1094,7 +1094,13 @@ def test_prepare_checkouts_adds_both_worktrees_and_returns_the_description(
     # The bundle brings the commit the host lacks; both worktrees are added
     # concurrently, and the last line ``then`` prints is the answer.
     described = trunk_loop.prepare_checkouts(
-        host, Transport(), bundle, new, old, str(subject), str(control),
+        host,
+        Transport(),
+        bundle,
+        new,
+        old,
+        str(subject),
+        str(control),
         then="echo noise; git -C {} rev-parse HEAD".format(shlex.quote(str(subject))),
     )
     assert described == new
@@ -1105,13 +1111,25 @@ def test_prepare_checkouts_adds_both_worktrees_and_returns_the_description(
     # add still running: the run never starts on a missing checkout.
     with pytest.raises(RuntimeError):
         trunk_loop.prepare_checkouts(
-            host, Transport(), None, new, "0" * 40, str(tmp_path / "s2"),
-            str(tmp_path / "c2"), then="echo started",
+            host,
+            Transport(),
+            None,
+            new,
+            "0" * 40,
+            str(tmp_path / "s2"),
+            str(tmp_path / "c2"),
+            then="echo started",
         )
     with pytest.raises(trunk_loop.NoDescription):
         trunk_loop.prepare_checkouts(
-            host, Transport(), None, new, old, str(tmp_path / "s3"),
-            str(tmp_path / "c3"), then="true",
+            host,
+            Transport(),
+            None,
+            new,
+            old,
+            str(tmp_path / "s3"),
+            str(tmp_path / "c3"),
+            then="true",
         )
 
 

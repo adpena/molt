@@ -385,8 +385,13 @@ def test_cancel_closes_a_run_whose_finished_result_is_refused(
     record_path = run_dir / "run.json"
     record_path.write_text(
         json.dumps(
-            {"run_id": "v", "commit": "c", "cells": ["landing"],
-             "state": "launched", "worker": None}
+            {
+                "run_id": "v",
+                "commit": "c",
+                "cells": ["landing"],
+                "state": "launched",
+                "worker": None,
+            }
         ),
         encoding="utf-8",
     )

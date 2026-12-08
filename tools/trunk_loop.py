@@ -1090,9 +1090,7 @@ def describe_argv(cells: list[str], toolchains: list[str] | None) -> list[str]:
     ]
 
 
-def parse_description(
-    raw: str, cells: list[str], toolchains: list[str] | None
-) -> dict:
+def parse_description(raw: str, cells: list[str], toolchains: list[str] | None) -> dict:
     result = json.loads(raw)
     if toolchains is None and set(cells) - set(result["commands"]):
         raise ValueError("subject policy omitted a selected command")
