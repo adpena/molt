@@ -9,7 +9,6 @@ from __future__ import annotations
 import argparse
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, replace
-from enum import StrEnum
 import functools
 import hashlib
 import json
@@ -29,6 +28,7 @@ from tools.import_file import bind_repository_imports  # noqa: E402
 
 bind_repository_imports(__file__)
 
+from tools.cross_run import FarmPurpose  # noqa: E402
 from tools.driver_errors import CandidateFailure, DriverError  # noqa: E402
 from tools.molt_dev_policy import (  # noqa: E402
     GateConfig,
@@ -48,39 +48,39 @@ LOCAL_GATES = "local"
 REACHABILITY_TIMEOUT_S = 5
 
 
-def gate_host(repo: Path, environ: Mapping[str, str] | None = None) -> str | None:
-    """The farm host that runs gates, or None to run them here.
+def gate_host(
+    repo: Path, purpose: FarmPurpose, environ: Mapping[str, str] | None = None
+) -> str | None:
+    """The farm host that runs ``purpose``'s gates, or None to run them here.
 
     ``MOLT_LANDING_GATE_HOST`` names a host (``local`` runs here). Unset, the
-    inventory's ``default_gate`` host runs them when it answers an SSH probe
-    within ``REACHABILITY_TIMEOUT_S``: remote execution is the default
-    (Bazel's execution platforms), and an unreachable host is an admission
-    decision made before any work, printed, never a retry after a failure.
-    Precheck, postsubmit and the consumer gate all route through here.
+    inventory host whose ``gate_purposes`` hold ``purpose`` runs them when it
+    answers an SSH probe within ``REACHABILITY_TIMEOUT_S``: remote execution
+    is the default (Bazel's execution platforms), and an unreachable host is
+    an admission decision made before any work, printed, never a retry after
+    a failure. The landing, precheck, postsubmit, the consumer gate and
+    `exec` all route through here.
     """
     env = os.environ if environ is None else environ
     explicit = env.get(HOST_SETTING, "").strip()
     if explicit:
         return None if explicit == LOCAL_GATES else explicit
-    return _default_gate_host(repo / "tools/cross_hosts.toml")
+    return _default_gate_host(repo / "tools/cross_hosts.toml", purpose)
 
 
 @functools.cache
-def _default_gate_host(inventory: Path) -> str | None:
+def _default_gate_host(inventory: Path, purpose: FarmPurpose) -> str | None:
     from tools import cross_run
 
     if not inventory.is_file():
         return None  # A checkout without a host inventory has no farm.
-    hosts = [h for h in cross_run.parse_inventory(inventory) if h.default_gate]
-    if len(hosts) > 1:
-        raise DriverError(
-            f"{inventory}: more than one default_gate host: "
-            + ", ".join(h.name for h in hosts)
-        )
-    if not hosts:
+    # parse_inventory refuses two hosts for one purpose.
+    host = next(
+        (h for h in cross_run.parse_inventory(inventory) if purpose in h.gate_purposes),
+        None,
+    )
+    if host is None:
         return None
-    host = hosts[0]
-    destination = f"{host.user}@{host.hostname}" if host.user else str(host.hostname)
     from molt.process_guard import run_completed_command
 
     try:
@@ -88,13 +88,8 @@ def _default_gate_host(inventory: Path) -> str | None:
         probe = run_completed_command(
             [
                 "ssh",
-                "-o",
-                "BatchMode=yes",
-                "-o",
-                f"ConnectTimeout={REACHABILITY_TIMEOUT_S}",
-                "-p",
-                str(host.ssh_port),
-                destination,
+                *cross_run.ssh_options(host, connect_timeout=REACHABILITY_TIMEOUT_S),
+                host.ssh_destination,
                 "exit",
             ],
             capture_output=True,
@@ -142,40 +137,13 @@ def decode_gates(records: list[dict]) -> tuple[SelectedGate, ...]:
     return tuple(gates)
 
 
-class FarmPurpose(StrEnum):
-    """Why a farm run exists; the host schedules it by this.
-
-    Every farm run held the host's exclusive integration slot, so three
-    worker slots ran one run at a time, and a queued landing held a worker
-    slot while it waited (2026-12-07). Only the integrator's landing takes
-    the integration slot; post-submit and lane work run as development work
-    beside it, within the host's memory budget.
-    """
-
-    LANDING = "landing"
-    POSTSUBMIT = "postsubmit"
-    # A lane's offloaded command: `trunk_landing.py exec`, the consumer gate.
-    EXEC = "exec"
-
-    @property
-    def slot_rank(self) -> int:
-        """The worker-slot queue order: landing, then post-submit, then exec."""
-        return (FarmPurpose.LANDING, FarmPurpose.POSTSUBMIT, FarmPurpose.EXEC).index(
-            self
-        )
-
-    @property
-    def integration(self) -> bool:
-        """Whether the run holds the host's integration slot."""
-        return self is FarmPurpose.LANDING
-
-    @property
-    def mode(self) -> LandingMode:
-        return (
-            LandingMode.POSTSUBMIT
-            if self is FarmPurpose.POSTSUBMIT
-            else LandingMode.PRESUBMIT
-        )
+def landing_mode(purpose: FarmPurpose) -> LandingMode:
+    """The gate mode a farm run of ``purpose`` executes."""
+    return (
+        LandingMode.POSTSUBMIT
+        if purpose is FarmPurpose.POSTSUBMIT
+        else LandingMode.PRESUBMIT
+    )
 
 
 def landing_request(
@@ -589,7 +557,7 @@ def execute(record: dict, output: Path) -> int:
             runtime,
             receipt_path=output / "proof.json",
             output_dir=output,
-            mode=purpose.mode,
+            mode=landing_mode(purpose),
             integration=purpose.integration,
         )
         result["toolchains"] = prepared.fingerprints
@@ -641,7 +609,9 @@ def exec_remote(argv: Sequence[str]) -> int:
         description="run one command at the checkout's HEAD on a farm host",
     )
     parser.add_argument("--repo", type=Path, default=Path.cwd())
-    parser.add_argument("--host", required=True)
+    parser.add_argument(
+        "--host", help="an inventory host; default: the host that takes exec runs"
+    )
     parser.add_argument(
         "--toolchain",
         action="append",
@@ -654,6 +624,11 @@ def exec_remote(argv: Sequence[str]) -> int:
     if not command:
         parser.error("give the command after --")
     repo = args.repo.resolve()
+    args.host = args.host or gate_host(repo, FarmPurpose.EXEC)
+    if not args.host:
+        parser.error(
+            "no reachable inventory host takes exec runs; name one with --host"
+        )
     commit = trunk_loop.checked(["git", "-C", str(repo), "rev-parse", "HEAD^{commit}"])
     from tools.proof_command_argv import pytest_arguments
 

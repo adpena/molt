@@ -796,9 +796,10 @@ def _farm_host_for(root: Path, tree: str) -> str | None:
     the gated tree (the farm runs a commit, never a working tree)."""
     if _git(root, "rev-parse", "HEAD^{tree}") != tree:
         return None
+    from tools.cross_run import FarmPurpose
     from tools.trunk_landing import gate_host
 
-    return gate_host(root)
+    return gate_host(root, FarmPurpose.EXEC)
 
 
 def _run_importers_on_farm(
@@ -810,7 +811,8 @@ def _run_importers_on_farm(
     farm's own interpreter runs it (``python``), so its paths are the farm's.
     """
     from tools.molt_dev_policy import GateConfig, SelectedGate
-    from tools.trunk_landing import FarmPurpose, run_remote_keep_going
+    from tools.cross_run import FarmPurpose
+    from tools.trunk_landing import run_remote_keep_going
 
     command = ["python", *presubmit_pytest_argv(root, tests)[1:]]
     head = _git(root, "rev-parse", "HEAD^{commit}")

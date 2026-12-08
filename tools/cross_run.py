@@ -348,6 +348,41 @@ class DetachedLauncher(StrEnum):
     WSL_SESSION = "wsl-session"
 
 
+class FarmPurpose(StrEnum):
+    """Why a farm run exists; the host schedules it by this, and the
+    inventory routes it (``Host.gate_purposes``).
+
+    Every farm run held the host's exclusive integration slot, so three
+    worker slots ran one run at a time, and a queued landing held a worker
+    slot while it waited (2026-12-07). Only the integrator's landing and a
+    worker's precheck of one take the integration slot; post-submit and lane
+    work run as development work beside it, within the host's memory budget.
+    """
+
+    LANDING = "landing"
+    # A worker's precheck: the landing's gates on the lane's head.
+    PRECHECK = "precheck"
+    POSTSUBMIT = "postsubmit"
+    # A lane's offloaded command: `trunk_landing.py exec`, the consumer gate.
+    EXEC = "exec"
+
+    @property
+    def slot_rank(self) -> int:
+        """The worker-slot queue order: landing and precheck, then
+        post-submit, then exec."""
+        return {
+            FarmPurpose.LANDING: 0,
+            FarmPurpose.PRECHECK: 0,
+            FarmPurpose.POSTSUBMIT: 1,
+            FarmPurpose.EXEC: 2,
+        }[self]
+
+    @property
+    def integration(self) -> bool:
+        """Whether the run holds the host's integration slot."""
+        return self in (FarmPurpose.LANDING, FarmPurpose.PRECHECK)
+
+
 @dataclasses.dataclass
 class Host:
     name: str
@@ -358,6 +393,10 @@ class Host:
     user: str | None = None
     ssh_key: str | None = None
     ssh_port: int = 22
+    # A Lima VM on this machine (tools/linux_vm.toml). Lima owns its SSH
+    # route (it rewrites <LIMA_HOME>/<vm>/ssh.config, port included, at every
+    # start) and its disk image, which lives on this machine's disk.
+    lima_vm: str | None = None
     shell: str = "bash"
     # docker
     container: str | None = None
@@ -376,9 +415,9 @@ class Host:
     # Owner approval for provision to apt-install the declared guest packages.
     install_system_packages: bool = False
     proof_build_gb: int = 20
-    # The host every gate runs on unless MOLT_LANDING_GATE_HOST names another
-    # (tools/trunk_landing.gate_host); at most one host sets it.
-    default_gate: bool = False
+    # The farm runs this host takes by default unless MOLT_LANDING_GATE_HOST
+    # names another (tools/trunk_landing.gate_host); one host per purpose.
+    gate_purposes: tuple[FarmPurpose, ...] = ()
     # Concurrent trunk workers this host runs (each in its own staged
     # worktree); bounded by its memory.
     max_workers: int = 1
@@ -390,6 +429,43 @@ class Host:
     @property
     def is_windows(self) -> bool:
         return self.shell == "powershell" or "windows" in self.target
+
+    @property
+    def lima_dir(self) -> Path:
+        """The Lima VM's instance directory: its ssh.config and disk image."""
+        assert self.lima_vm is not None, self.name
+        from tools.linux_vm import lima_home
+
+        return lima_home(os.environ) / self.lima_vm
+
+    @property
+    def ssh_destination(self) -> str:
+        # Lima's ssh.config names the VM's route `lima-<vm>`, user included.
+        if self.lima_vm is not None:
+            return f"lima-{self.lima_vm}"
+        return f"{self.user}@{self.hostname}"
+
+
+def ssh_options(
+    host: Host, *, connect_timeout: int = 15, port_flag: str = "-p"
+) -> list[str]:
+    """The one spelling of a host's SSH connection options, for ssh (``-p``)
+    and scp (``-P``)."""
+    options = [
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "StrictHostKeyChecking=accept-new",
+        "-o",
+        f"ConnectTimeout={connect_timeout}",
+    ]
+    if host.lima_vm is not None:
+        # Lima's own config: port, key and host key; ~/.ssh/config is not read.
+        return [*options, "-F", str(host.lima_dir / "ssh.config")]
+    options += [port_flag, str(host.ssh_port)]
+    if host.ssh_key:
+        options += ["-i", host.ssh_key]
+    return options
 
 
 def _expand(maybe_path: str | None) -> str | None:
@@ -440,6 +516,7 @@ def parse_inventory(path: Path) -> list[Host]:
             user=entry.get("user"),
             ssh_key=_expand(entry.get("ssh_key")),
             ssh_port=int(entry.get("ssh_port", 22)),
+            lima_vm=entry.get("lima_vm"),
             shell=shell,
             container=entry.get("container"),
             remote_dir=remote_dir,
@@ -454,7 +531,9 @@ def parse_inventory(path: Path) -> list[Host]:
             wsl_engine_version=entry.get("wsl_engine_version"),
             install_system_packages=entry.get("install_system_packages", False),
             proof_build_gb=entry.get("proof_build_gb", 20),
-            default_gate=bool(entry.get("default_gate", False)),
+            gate_purposes=tuple(
+                FarmPurpose(purpose) for purpose in entry.get("gate_purposes", [])
+            ),
             max_workers=int(entry.get("max_workers", 1)),
             launcher=DetachedLauncher(entry["launcher"])
             if "launcher" in entry
@@ -533,8 +612,25 @@ def parse_inventory(path: Path) -> list[Host]:
             raise ValueError(
                 f"host {name!r}: launcher, OS, shell and WSL distribution disagree"
             )
+        if host.lima_vm is not None:
+            # The name is one directory under LIMA_HOME and the ssh alias: a
+            # leading letter or digit refuses "", ".", ".." and separators.
+            if (
+                transport != "ssh"
+                or not isinstance(host.lima_vm, str)
+                or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", host.lima_vm)
+            ):
+                raise ValueError(
+                    f"host {name!r}: lima_vm must be one Lima instance name "
+                    "on an ssh transport"
+                )
+            if any(key in entry for key in ("hostname", "user", "ssh_port", "ssh_key")):
+                raise ValueError(
+                    f"host {name!r}: a Lima VM's route comes from Lima's "
+                    "ssh.config; drop hostname, user, ssh_port and ssh_key"
+                )
         if transport == "ssh":
-            if not host.hostname or not host.user:
+            if host.lima_vm is None and (not host.hostname or not host.user):
                 raise ValueError(
                     f"host {name!r}: ssh transport requires 'hostname' and 'user'"
                 )
@@ -544,6 +640,13 @@ def parse_inventory(path: Path) -> list[Host]:
                     f"host {name!r}: docker transport requires 'container'"
                 )
         hosts.append(host)
+    for purpose in FarmPurpose:
+        routed = [host.name for host in hosts if purpose in host.gate_purposes]
+        if len(routed) > 1:
+            raise ValueError(
+                f"inventory {path}: more than one host takes {purpose} runs: "
+                + ", ".join(routed)
+            )
     return hosts
 
 
@@ -727,38 +830,10 @@ class SSHTransport(Transport):
     """Run commands and copy files via ssh + scp."""
 
     def _ssh_base(self) -> list[str]:
-        cmd = [
-            "ssh",
-            "-o",
-            "BatchMode=yes",
-            "-o",
-            "StrictHostKeyChecking=accept-new",
-            "-o",
-            "ConnectTimeout=15",
-            "-p",
-            str(self.host.ssh_port),
-        ]
-        if self.host.ssh_key:
-            cmd.extend(["-i", self.host.ssh_key])
-        cmd.append(f"{self.host.user}@{self.host.hostname}")
-        return cmd
+        return ["ssh", *ssh_options(self.host), self.host.ssh_destination]
 
     def _scp_base(self) -> list[str]:
-        cmd = [
-            "scp",
-            "-q",
-            "-o",
-            "BatchMode=yes",
-            "-o",
-            "StrictHostKeyChecking=accept-new",
-            "-o",
-            "ConnectTimeout=15",
-            "-P",
-            str(self.host.ssh_port),
-        ]
-        if self.host.ssh_key:
-            cmd.extend(["-i", self.host.ssh_key])
-        return cmd
+        return ["scp", "-q", *ssh_options(self.host, port_flag="-P")]
 
     def _remote_shell_invoke(self, command: str) -> list[str]:
         """Wrap ``command`` for the remote shell. ``command`` is already a
@@ -890,7 +965,7 @@ class SSHTransport(Transport):
                 raise RuntimeError(f"WSL collection failed: {wsl_text(result.stderr)}")
             destination.write_bytes(result.stdout)
             return
-        source = f"{self.host.user}@{self.host.hostname}:{self._scp_remote_path(self.remote_path(remote_name))}"
+        source = f"{self.host.ssh_destination}:{self._scp_remote_path(self.remote_path(remote_name))}"
         result = _guarded_run(
             self._scp_base() + [source, str(destination)], timeout=180
         )
@@ -983,7 +1058,9 @@ class SSHTransport(Transport):
                     f"WSL transfer of {names} failed: {wsl_text(result.stderr)}"
                 )
             return
-        dest = f"{self.host.user}@{self.host.hostname}:{self._scp_remote_path(self.execution_dir)}/"
+        dest = (
+            f"{self.host.ssh_destination}:{self._scp_remote_path(self.execution_dir)}/"
+        )
         cmd = self._scp_base() + [*map(str, local_files), dest]
         proc = _guarded_run(cmd, capture_output=True, text=True, timeout=timeout)
         if proc.returncode != 0:

@@ -26,6 +26,12 @@
 #   user        (str)             Remote username.
 #   ssh_key     (str, optional)   Path to private key (~ expanded).
 #   ssh_port    (int, optional)   Defaults to 22.
+#   lima_vm     (str, optional)   A Lima VM on this machine (tools/linux_vm.toml)
+#                                 instead of hostname/user/ssh_port/ssh_key:
+#                                 Lima's ssh.config is the route.
+#   gate_purposes (list, optional) Farm runs this host takes by default:
+#                                 landing, precheck, postsubmit, exec; one
+#                                 host per purpose.
 #   shell       (str, optional)   "bash" (default), "sh", or "powershell".
 #                                 Picks the remote command shape and
 #                                 path separators.
@@ -163,15 +169,42 @@ wsl_memory_gb = 24
 # and probes were refused in provision. A slot target settles near 40 GB, so
 # three cannot fit beside the caches and the floor; two can.
 max_workers = 2
-# The default gate host for precheck, postsubmit and the consumer gate
-# (owner, 2026-12-07: gates run on Linux). On 2026-12-07 Mac landings took
-# 51-91 minutes, and the macOS first-launch assessment (HF-1059) stalled new
-# executables 25-60 s and refused three landings; Linux has no such check.
-# A farm exec of one pytest file took 2:39 (gate 5.2 s). An unreachable host
-# (no SSH answer in 5 s) runs the gates on the Mac, printed.
-default_gate = true
+# The gate host for landings and postsubmit (owner, 2026-12-07: gates run on
+# Linux). On 2026-12-07 Mac landings took 51-91 minutes, and the macOS
+# first-launch assessment (HF-1059) stalled new executables 25-60 s and
+# refused three landings; Linux has no such check. A farm exec of one pytest
+# file took 2:39 (gate 5.2 s). An unreachable host (no SSH answer in 5 s)
+# runs the gates on the Mac, printed.
+gate_purposes = ["landing", "postsubmit"]
 wsl_swap_gb = 4
 wsl_engine_version = "3.0.3"
 # Owner approval 2026-11-04: provision may apt-install the declared guest packages.
 install_system_packages = true
+proof_build_gb = 20
+
+# The Lima VM on the primary Mac (tools/linux_vm.toml; owner 2026-12-08: "the
+# Mac has a Linux VM"). Worker prechecks, the consumer gate's importer run
+# and `trunk_landing.py exec` run here, so they stop queueing behind landings
+# on molt-gate. Prechecks run on aarch64 here while landings run on x86-64
+# on molt-gate, so a green precheck no longer proves the landing's
+# architecture cell; the landing does. Lima owns the SSH route (127.0.0.1 on a port it picks at each
+# start). Its disk is a sparse image on the Mac's internal disk, so admission
+# reads the Mac's free space (trunk_loop.require_lima_backing_room); guest
+# frees return to the Mac through discard (fstrim). One worker: on
+# 2026-12-08 the Mac volume had 106.5 GiB free after the owner's cleanup,
+# room for one ~40 GB slot target above the 25 GiB floor and the Mac's own
+# builds.
+[[host]]
+name = "molt-linux"
+lima_vm = "molt-linux"
+target = "aarch64-unknown-linux-gnu"
+os = "linux"
+shell = "bash"
+custody_root = "/home/adpena.guest/Molt"
+checkout = "/home/adpena.guest/Molt/molt-src"
+remote_dir = "/home/adpena.guest/Molt/tmp/trunk-loop"
+launcher = "posix-session"
+proof_cells = ["portability.cargo-custody.linux", "portability.queue.linux"]
+gate_purposes = ["precheck", "exec"]
+max_workers = 1
 proof_build_gb = 20

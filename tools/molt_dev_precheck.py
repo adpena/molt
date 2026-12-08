@@ -385,7 +385,8 @@ def _write_refused_record(
     config: GateConfig,
 ) -> Path:
     """Write ``refused`` as a landing executor record beside the try run's logs."""
-    from tools.trunk_landing import FarmPurpose, landing_request
+    from tools.cross_run import FarmPurpose
+    from tools.trunk_landing import landing_request
 
     record = output / "refused-gates.json"
     request = landing_request(
@@ -394,7 +395,7 @@ def _write_refused_record(
         refused,
         config=config,
         keep_going=False,
-        purpose=FarmPurpose.LANDING,
+        purpose=FarmPurpose.PRECHECK,
     )
     payload = {"landing": request, "checkout": str(repo)}
     record.parent.mkdir(parents=True, exist_ok=True)
@@ -455,9 +456,12 @@ def precheck_landing(
     """
     drv = _driver()
     from tools.molt_dev_queue import queue_paths, recent_postsubmit_failures
+    from tools.cross_run import FarmPurpose
     from tools.trunk_landing import gate_host
 
-    farm_host = None if static_only or keep_going else gate_host(repo)
+    farm_host = (
+        None if static_only or keep_going else gate_host(repo, FarmPurpose.PRECHECK)
+    )
     budget = budget or molt_dev_policy.PRECHECK_BUDGET
     base = merge_base(head, upstream, run_git=lambda args: git._run(args).stdout)
     recent = molt_dev_policy.live_red_tests(
@@ -621,7 +625,7 @@ def precheck_landing(
         # an execution platform routes each action (Bazel). Merge, receipt and
         # push stay here (docs/design/trunk_loop.md, "Opt-in remote landing
         # gates").
-        from tools.trunk_landing import FarmPurpose, host_os, run_remote
+        from tools.trunk_landing import host_os, run_remote
 
         farm_foreign = config.foreign_cells(host_os(repo, farm_host))
         remote = [gate for gate in trial if config.runs_on(gate, farm_foreign)]
@@ -634,7 +638,7 @@ def precheck_landing(
                 remote,
                 host=farm_host,
                 config=config,
-                purpose=FarmPurpose.LANDING,
+                purpose=FarmPurpose.PRECHECK,
             )
             gate_seconds.extend(farm.seconds)
             ran = tuple(g for o, g in enumerate(remote) if o not in farm.deferred)

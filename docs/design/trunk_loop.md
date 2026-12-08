@@ -178,11 +178,17 @@ supports shrinking, so no used-bytes-only substitute is needed.
 
 ## Remote landing gates
 
-`tools/trunk_landing.gate_host` routes precheck, postsubmit and the consumer gate's importer
-run to the inventory's `default_gate` host when one is declared and answers an SSH probe;
-`MOLT_LANDING_GATE_HOST` names a host or `local`. Since 2026-12-07 molt-gate is the
-default (owner: gates run on Linux): Mac landings took 51-91 minutes, and the macOS
-first-launch assessment (HF-1059) refused three of them. Gates bound only to another
+`tools/trunk_landing.gate_host` routes each farm run by its typed purpose
+(`cross_run.FarmPurpose`: landing, precheck, postsubmit, exec) to the one inventory
+host whose `gate_purposes` hold it, when that host answers an SSH probe;
+`MOLT_LANDING_GATE_HOST` names a host or `local` for every purpose. Since 2026-12-07
+gates run on Linux (owner): Mac landings took 51-91 minutes, and the macOS first-launch
+assessment (HF-1059) refused three of them. molt-gate takes landings and postsubmit;
+since 2026-12-08 the Mac's Lima VM `molt-linux` takes worker prechecks, the consumer
+gate's importer run and `trunk_landing.py exec`, so lane work stops queueing behind
+landings. A Lima host's SSH route comes from Lima's own `ssh.config`, and its admission
+reads the Mac volume under the VM's sparse disk image (`require_lima_backing_room`),
+not the guest's df. Gates bound only to another
 OS's portability cells run on the Mac after the farm run, as do gates whose toolchains
 the farm refused; static gates always run on the Mac and launch no new executable. The consumer gate sends its importer session to the farm when the checkout's
 HEAD is exactly the gated tree, then reruns only the failures here (alone, then on base) to

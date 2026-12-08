@@ -717,7 +717,8 @@ def test_inventory_rejects_invalid_wsl_custody(tmp_path, field, value):
 
     # Mutate the real inventory at its serialization boundary, preserving siblings.
     text = cross_run.DEFAULT_INVENTORY.read_text(encoding="utf-8")
-    current = tomllib.loads(text)["host"][-1][field]
+    hosts = tomllib.loads(text)["host"]
+    current = next(host for host in hosts if "wsl_distribution" in host)[field]
     if isinstance(current, str):
         line = next(line for line in text.splitlines() if line.startswith(field + " ="))
         text = text.replace(line, field + " = " + json.dumps(value))

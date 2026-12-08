@@ -58,8 +58,11 @@ maintenance_guest_processes = [
 purpose = "aarch64 Linux reproduction (Ubuntu 26.04, GNU toolchain)"
 vm_type = "vz"
 arch = "aarch64"
-cpus = 6
-memory = "12GiB"
+# A farm host too (tools/cross_hosts.toml, one worker): 12 of the Mac's 18
+# cores and 48 of its 128 GB, leaving the Mac 6 cores and 80 GB for local
+# gates and apps (2026-12-08).
+cpus = 12
+memory = "48GiB"
 disk = "300GiB"
 rosetta = false
 containerd_user = true

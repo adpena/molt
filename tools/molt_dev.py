@@ -1546,9 +1546,10 @@ def _integrate_exclusive(
 
     # --- step 5: gates (hazard 10) ------------------------------------------
     from tools.molt_dev_queue import queue_paths, recent_postsubmit_failures
+    from tools.cross_run import FarmPurpose
     from tools.trunk_landing import gate_host
 
-    farm_host = gate_host(repo) or ""
+    farm_host = gate_host(repo, FarmPurpose.LANDING) or ""
     recent_failures = live_red_tests(
         git, selected_commit, recent_postsubmit_failures(queue_paths(repo))
     )
@@ -1602,7 +1603,7 @@ def _integrate_exclusive(
     if farm_host and not dry:
         # The farm runs every gate it can admit; gates whose toolchains it
         # refused come back and run here through the local path below.
-        from tools.trunk_landing import FarmPurpose, run_remote
+        from tools.trunk_landing import run_remote
 
         _assert_integration_source(git, selected_commit)
         farm_run = run_remote(

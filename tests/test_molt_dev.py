@@ -11940,18 +11940,20 @@ def test_gates_run_on_the_default_farm_host_unless_named_or_unreachable(
     inventory: str,
     expected: str | None,
 ) -> None:
-    """Remote execution is the default: unset, gates go to the inventory's
-    default_gate host if it answers an SSH probe; MOLT_LANDING_GATE_HOST names
-    another host or `local`; no inventory or no default host runs here."""
+    """Remote execution is the default: unset, a landing's gates go to the
+    inventory host that takes landings if it answers an SSH probe;
+    MOLT_LANDING_GATE_HOST names another host or `local`; no inventory or no
+    host for the purpose runs here."""
     import subprocess
 
     from molt import process_guard
     from tools import trunk_landing
+    from tools.cross_run import FarmPurpose
 
     tools = tmp_path / "tools"
     tools.mkdir()
     if inventory != "missing":
-        flag = "default_gate = true\n" if inventory == "default" else ""
+        flag = 'gate_purposes = ["landing"]\n' if inventory == "default" else ""
         (tools / "cross_hosts.toml").write_text(
             '[[host]]\nname = "farm-a"\nhostname = "farm-a.example"\n'
             'user = "u"\ntarget = "x86_64-unknown-linux-gnu"\nos = "linux"\n' + flag,
@@ -11966,27 +11968,69 @@ def test_gates_run_on_the_default_farm_host_unless_named_or_unreachable(
     monkeypatch.setattr(process_guard, "run_completed_command", probe)
     trunk_landing._default_gate_host.cache_clear()
     env = {trunk_landing.HOST_SETTING: explicit} if explicit else {}
-    assert trunk_landing.gate_host(tmp_path, env) == expected
+    assert trunk_landing.gate_host(tmp_path, FarmPurpose.LANDING, env) == expected
     assert bool(probes) == (not explicit and inventory == "default")
     if probes:
         assert probes[0][0] == "ssh" and "u@farm-a.example" in probes[0]
+    # A purpose no host takes runs here, unprobed.
+    trunk_landing._default_gate_host.cache_clear()
+    probes.clear()
+    if not explicit:
+        assert trunk_landing.gate_host(tmp_path, FarmPurpose.EXEC, {}) is None
+        assert not probes
 
 
-def test_two_default_gate_hosts_are_refused(tmp_path: Path) -> None:
+def test_two_hosts_for_one_farm_purpose_are_refused(tmp_path: Path) -> None:
     from tools import trunk_landing
+    from tools.cross_run import FarmPurpose
 
     tools = tmp_path / "tools"
     tools.mkdir()
     host = (
         '[[host]]\nname = "{}"\nhostname = "h"\nuser = "u"\ntarget = '
-        '"x86_64-unknown-linux-gnu"\nos = "linux"\ndefault_gate = true\n'
+        '"x86_64-unknown-linux-gnu"\nos = "linux"\ngate_purposes = ["exec"]\n'
     )
     (tools / "cross_hosts.toml").write_text(
         host.format("a") + host.format("b"), encoding="utf-8"
     )
     trunk_landing._default_gate_host.cache_clear()
-    with pytest.raises(DriverError, match="more than one default_gate host"):
-        trunk_landing.gate_host(tmp_path, {})
+    with pytest.raises(ValueError, match="more than one host takes exec runs: a, b"):
+        trunk_landing.gate_host(tmp_path, FarmPurpose.EXEC, {})
+
+
+def test_a_lima_host_routes_through_lima_ssh_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Lima host has no hostname: its route must come from Lima's config,
+    never from a ``None@None`` destination."""
+    from tools import cross_run
+
+    monkeypatch.setenv("LIMA_HOME", str(tmp_path / "lima"))
+    inventory = tmp_path / "cross_hosts.toml"
+    lima = '[[host]]\nname = "vm"\ntarget = "aarch64-unknown-linux-gnu"\n'
+    inventory.write_text(lima + 'lima_vm = "molt-linux"\n', encoding="utf-8")
+    (host,) = cross_run.parse_inventory(inventory)
+    argv = ["ssh", *cross_run.ssh_options(host), host.ssh_destination]
+    assert argv[-3:] == [
+        "-F",
+        str(tmp_path / "lima" / "molt-linux" / "ssh.config"),
+        "lima-molt-linux",
+    ]
+    for extra in ('lima_vm = ""', 'lima_vm = "../x"', 'lima_vm = "a/b"'):
+        inventory.write_text(lima + extra + "\n", encoding="utf-8")
+        with pytest.raises(ValueError, match="one Lima instance name"):
+            cross_run.parse_inventory(inventory)
+    inventory.write_text(
+        lima + 'lima_vm = "molt-linux"\ntransport = "docker"\ncontainer = "c"\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="one Lima instance name"):
+        cross_run.parse_inventory(inventory)
+    inventory.write_text(
+        lima + 'lima_vm = "molt-linux"\nuser = "u"\n', encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="drop hostname, user"):
+        cross_run.parse_inventory(inventory)
 
 
 def test_a_keep_going_remote_failure_is_admitted_with_its_passed_subset() -> None:

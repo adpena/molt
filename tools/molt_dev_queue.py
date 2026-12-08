@@ -797,10 +797,11 @@ def _run_postsubmit_shares(
 ) -> tuple[dict, ...]:
     """Run the selection here, or split it between this host and the farm."""
     from tools.molt_dev_gates import POSTSUBMIT_FALLBACK_EVIDENCE_DIRECTORY
+    from tools.cross_run import FarmPurpose
     from tools.trunk_landing import gate_host, host_os
 
     repo = git.repo
-    host = gate_host(repo)
+    host = gate_host(repo, FarmPurpose.POSTSUBMIT)
     if not host:
         return _run_postsubmit_local_share(git, head, gates, policy, config, output)
     foreign = config.foreign_cells(host_os(repo, host))
@@ -963,7 +964,8 @@ def _run_postsubmit_farm_share(
     ``output/farm``, an evidence root every postsubmit reader inventories.
     """
     from tools.molt_dev_gates import FARM_EVIDENCE_DIRECTORY, display, gate_time_summary
-    from tools.trunk_landing import FarmPurpose, run_remote_keep_going
+    from tools.cross_run import FarmPurpose
+    from tools.trunk_landing import run_remote_keep_going
 
     run = run_remote_keep_going(
         repo, head, gates, host=host, config=config, purpose=FarmPurpose.POSTSUBMIT

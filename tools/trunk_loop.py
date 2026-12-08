@@ -44,7 +44,10 @@ if TYPE_CHECKING:
     from molt.file_locks import _FileLockHandle
     from tools import cross_run
 
-SCHEMA = "molt.trunk-run.v3"
+# v4: the record's host snapshot carries gate_purposes and lima_vm, not
+# default_gate. A controller reads only its own schema's records: another
+# version's host snapshot does not construct its Host.
+SCHEMA = "molt.trunk-run.v4"
 
 
 class RunState(StrEnum):
@@ -544,6 +547,26 @@ printf '{"systemd":true,"root_uuid":"%s"}\n' "$uuid"
     )
 
 
+def require_lima_backing_room(host: cross_run.Host) -> None:
+    """Refuse a Lima host unless this machine's disk can hold one more build.
+
+    The guest's disk is a sparse image on this machine's disk, so the guest's
+    own df counts room that may not exist: on 2026-12-08 the guest showed 54
+    GB free while the Mac volume under the image had 19 GiB. Guest writes
+    allocate image blocks here; guest frees return through discard (fstrim).
+    The worker still checks the guest's own volumes at provision. The guest's
+    growth is its Cargo targets, so the image admits as that class: the build
+    floor plus one proof build.
+    """
+    from molt.disk_capacity import require_storage_capacity
+
+    require_storage_capacity(
+        (host.lima_dir,),
+        kind="cargo-target",
+        additional_bytes=host.proof_build_gb * 1024**3,
+    )
+
+
 def require_wsl_headroom(host: cross_run.Host, used: int) -> int:
     """df's used blocks include the host-owned Cargo/uv caches on this root
     filesystem. Reserve a whole proof build before shrinking, installing or
@@ -652,6 +675,8 @@ def provision_host(args, *, transport=None) -> dict:
     host_paths(host, "provision")
     transport = transport or cross.SSHTransport(host)
     # Report capacity BEFORE downloading a toolchain or cloning the repository.
+    if host.lima_vm is not None:
+        require_lima_backing_room(host)
     if host.is_windows:
         disk = "$d=Get-PSDrive C; [pscustomobject]@{free=$d.Free} | ConvertTo-Json -Compress"
         free = json.loads(transport.shell_command(disk))["free"]
@@ -1387,6 +1412,8 @@ def start(args, *, landing: dict | None = None, repo: Path = _REPO_ROOT) -> Path
     transport = cross.SSHTransport(host)
     if host.wsl_distribution:
         admit_wsl_host(host, transport)
+    if host.lima_vm is not None:
+        require_lima_backing_room(host)
     checkout, control = host_paths(host, transport._nonce)
     from molt.dx import artifact_root
 
@@ -1612,6 +1639,7 @@ def record_host(record: dict):
     data["os"] = cross.HostOS(data["os"])
     data["launcher"] = cross.DetachedLauncher(data["launcher"])
     data["proof_cells"] = tuple(data["proof_cells"])
+    data["gate_purposes"] = tuple(map(cross.FarmPurpose, data["gate_purposes"]))
     return cross.Host(**data)
 
 
@@ -2813,7 +2841,7 @@ def worker(record_path: Path) -> int:
         ]:
             raise ValueError("remote staging ownership changed")
         from molt import host_capacity
-        from tools.trunk_landing import FarmPurpose
+        from tools.cross_run import FarmPurpose
 
         purpose = (
             FarmPurpose(record["landing"]["purpose"])
