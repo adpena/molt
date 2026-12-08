@@ -12175,6 +12175,27 @@ def test_remote_landing_transport_failure_is_infrastructure(drv, tmp_path, monke
         )
     assert not isinstance(error.value, CandidateFailure)
 
+    # A collector that fails after the launch abandons the run: it is
+    # cancelled, so it holds no farm worker slot (it stayed launched).
+    record = tmp_path / "run.json"
+    record.write_text(json.dumps({"state": "launched"}), encoding="utf-8")
+    cancelled: list[str] = []
+    monkeypatch.setattr(trunk_loop, "start", lambda *_a, **_k: record)
+    monkeypatch.setattr(trunk_loop, "collect", failed)
+    monkeypatch.setattr(
+        trunk_loop, "cancel", lambda path, *, reason: cancelled.append(reason)
+    )
+    with pytest.raises(DriverError, match="SSH unavailable"):
+        trunk_landing.run_remote(
+            tmp_path,
+            "1" * 40,
+            [],
+            host="molt-gate",
+            config=GateConfig.load(REPO_ROOT / "tools" / "proof_plan.toml"),
+            purpose=trunk_landing.FarmPurpose.LANDING,
+        )
+    assert len(cancelled) == 1 and "SSH unavailable" in cancelled[0]
+
 
 @pytest.mark.parametrize("farm_failure", [False, True])
 def test_integrate_remote_gate_opt_in_keeps_mac_publication_boundary(

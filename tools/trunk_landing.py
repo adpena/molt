@@ -376,6 +376,19 @@ def _remote_run(
         ) from exc
 
 
+def _cancel_abandoned(record_path: Path, reason: str) -> None:
+    """Cancel a still-launched run whose collector gave up; never mask the
+    collector's own error with the cancellation's."""
+    from tools import trunk_loop
+
+    try:
+        state = json.loads(record_path.read_text(encoding="utf-8"))["state"]
+        if trunk_loop.RunState(state) is trunk_loop.RunState.LAUNCHED:
+            trunk_loop.cancel(record_path, reason=reason)
+    except Exception as exc:  # noqa: BLE001 - reported; the caller re-raises
+        print(f"farm: could not cancel {record_path}: {exc}", file=sys.stderr)
+
+
 def _run_remote(
     repo: Path,
     commit: str,
@@ -402,10 +415,13 @@ def _run_remote(
     try:
         with trunk_loop.interrupt_on_termination():
             rc = trunk_loop.collect(record_path)
-    except KeyboardInterrupt:
+    except BaseException as exc:
         # The landing stopped: no one will act on this run's verdict, so its
-        # worker slot goes back to the farm now, not at the next sweep.
-        trunk_loop.cancel(record_path, reason="its landing driver was stopped")
+        # worker slot goes back to the farm now, not at the next sweep. A
+        # signal reaches the collector as KeyboardInterrupt, but a guard that
+        # stops the collector's SSH child first surfaces as a transport error
+        # (2026-12-07: a run so orphaned stayed launched and waited for a slot).
+        _cancel_abandoned(record_path, f"its landing driver stopped: {exc!r}")
         raise
     record = json.loads(record_path.read_text(encoding="utf-8"))
     if record.get("state") != "collected":
