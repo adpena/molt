@@ -520,8 +520,11 @@ def run(
     if "tools/proof_plan.toml" in changed:
         from tools.molt_dev_controller import main_controller_plan_error
 
-        main = _git(root, "rev-parse", "--verify", "origin/main^{commit}")
-        if error := main_controller_plan_error(root, main):
+        # ``base`` is the main this change lands on, admitted once above by
+        # the caller. A ref read here would be the host's own view: a farm
+        # guest never fetches, and its origin/main sat 4,201 commits behind
+        # (2026-12-08: two MLIR gates refused by a 2026-11-10 controller).
+        if error := main_controller_plan_error(root, base):
             return refuse(f"consumer-gate: {error}", failed_static_gates=[error])
     print(f"consumer-gate: {len(statics)} static gate(s) the landing selects")
     failed = run_static_gates(root, statics)
