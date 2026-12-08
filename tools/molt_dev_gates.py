@@ -1009,13 +1009,16 @@ def run_selected_gates(
         for ordinal, gate in ordered
         if gate_resource_class(gate) != GATE_RESOURCE_CLASS
     ]
-    history = recorded_gate_seconds(runtime.receipt_path.parent.glob("*.heavy.json"))
-    heavy = cost_order(
-        heavy,
-        lambda gate: history.get(
-            gate_cost_key(_local_command(0, gate, "", repo=runtime.repo).argv), 0.0
-        ),
-    )
+    if len(heavy) > 1:
+        history = recorded_gate_seconds(
+            runtime.receipt_path.parent.glob("*.heavy.json")
+        )
+        heavy = cost_order(
+            heavy,
+            lambda gate: history.get(
+                gate_cost_key(_local_command(0, gate, "", repo=runtime.repo).argv), 0.0
+            ),
+        )
     # The backend prebuild leads: no pytest batch may start before it.
     from tools.molt_dev_policy import backend_prebuild_command
 
