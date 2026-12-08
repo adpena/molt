@@ -1733,7 +1733,8 @@ def cancel(record_path: Path, *, reason: str) -> RunState:
     """Stop a launched run's worker tree and close the run as CANCELLED.
 
     A run that published its terminal receipt first is collected instead; the
-    answer is the state the record ends in. Only the recorded worker and its
+    answer is the state the record ends in. A refused result still ends the
+    run as CANCELLED, with the refusal recorded. Only the recorded worker and its
     descendants, each matched to its start stamp, are signalled. Cancelling
     takes the collector lease, so a run with a live collector is refused: stop
     the collector, which cancels its run.
@@ -1754,12 +1755,21 @@ def _cancel_leased(record_path: Path, *, reason: str) -> RunState:
         ProcessProbe(**record["worker"]) if record.get("worker") is not None else None
     )
     current, terminal = observe(host, transport, launched)
+    refused = None
     if terminal is not None:
-        _collect_live(record_path, record)
-        return RunState(json.loads(record_path.read_text(encoding="utf-8"))["state"])
+        try:
+            _collect_live(record_path, record)
+            return RunState(
+                json.loads(record_path.read_text(encoding="utf-8"))["state"]
+            )
+        except ValueError as exc:
+            # The caller abandons this run, and its worker is done: a refused
+            # result still closes the run, or every later start collects it.
+            refused = failure_text(exc)
     stopped = None
     if (
-        launched is not None
+        refused is None
+        and launched is not None
         and launched.identity is not None
         and current is not None
         and current.identity == launched.identity
@@ -1778,6 +1788,7 @@ def _cancel_leased(record_path: Path, *, reason: str) -> RunState:
             "observed_at": datetime.now(UTC).isoformat(),
             "reason": reason,
             "stopped": stopped,
+            "result_refused": refused,
         },
     )
     write_json(record_path, record)

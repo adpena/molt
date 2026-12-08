@@ -299,6 +299,42 @@ def test_the_retirement_sweep_resolves_runs_that_lost_their_collector(
     assert sorted(retired) == ["done", "old", "orphan"]
 
 
+def test_cancel_closes_a_run_whose_finished_result_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stopped landing cancels its run; when the worker already finished
+    and collection refuses its result, the run still closes and retires.
+    2026-12-07: two such runs stayed launched, and later starts spent 35 s
+    and 36 s collecting them."""
+    record_path = tmp_path / "run.json"
+    record_path.write_text(
+        json.dumps({"run_id": "r", "state": "launched", "worker": None}),
+        encoding="utf-8",
+    )
+    retired: list[str] = []
+
+    def refuse(record_path: Path, record: dict) -> int:
+        raise ValueError("collected proof receipt has different or dirty source")
+
+    monkeypatch.setattr(trunk_loop, "transfer_for_record", lambda record: (None, None))
+    monkeypatch.setattr(trunk_loop, "observe", lambda *_a: (None, {"status": "x"}))
+    monkeypatch.setattr(trunk_loop, "_collect_live", refuse)
+    monkeypatch.setattr(
+        trunk_loop,
+        "retire_remote_run",
+        lambda record_path, record: retired.append(record["run_id"]),
+    )
+
+    state = trunk_loop._cancel_leased(record_path, reason="landing stopped")
+
+    record = json.loads(record_path.read_text(encoding="utf-8"))
+    assert state is trunk_loop.RunState.CANCELLED
+    assert record["state"] == "cancelled"
+    assert record["cancelled"]["stopped"] is None
+    assert "dirty source" in record["cancelled"]["result_refused"]
+    assert retired == ["r"]
+
+
 @pytest.mark.skipif(os.name == "nt", reason="POSIX farm shell")
 @pytest.mark.parametrize("valid_bundle", [True, False])
 def test_prepare_checkouts_batches_git_and_stops_on_failure(

@@ -377,7 +377,10 @@ the collector lease (refused while a collector lives), signals the recorded
 worker and every descendant that still bears its snapshot start stamp with
 SIGTERM, then SIGKILL after `CANCEL_GRACE_S`, records `state = "cancelled"`
 with the summary, and retires the run's allocations. A run that published its
-receipt first is collected instead. A stopped landing driver cancels its own
+receipt first is collected instead; if collection refuses that result, the
+run is still cancelled, with the refusal recorded as `result_refused`, and
+retired (2026-12-07: two refused runs stayed launched, and later starts
+collected each again for 35 s). A stopped landing driver cancels its own
 run, and the sweep cancels a run whose collector lease is free, so a dead
 collector never holds a worker slot (2026-11-30: an orphan held one of the two
 molt-gate slots for 90 minutes while nine runs queued).
