@@ -767,8 +767,9 @@ def _shared_target_order(commands: list[_LocalGateCommand]) -> list[_LocalGateCo
     A pytest session merges rules, so it waits for every shared-target build
     ordered before it (``cost_order`` puts cheap gates first). Isolated targets retain their child-owned admission;
     failure cancellation still covers every gate of the block. Every pytest
-    session waits for the backend prebuild (``with_backend_prebuild``), whatever
-    its own Cargo access: test fixtures admit that backend.
+    session and every `backend = true` gate waits for the backend prebuild
+    (``with_backend_prebuild``), whatever its own Cargo access: they admit
+    that backend.
     """
     from tools.molt_dev_policy import backend_prebuild_command
 
@@ -779,7 +780,7 @@ def _shared_target_order(commands: list[_LocalGateCommand]) -> list[_LocalGateCo
     last: dict[str, str] = {}
     for command in commands:
         if (
-            command.gate.pytest
+            (command.gate.pytest or command.gate.backend)
             and first
             and (command.gate.cargo_target_access is not CargoTargetAccess.SHARED)
         ):

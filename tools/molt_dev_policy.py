@@ -116,6 +116,9 @@ class GateRule:
     # The consumer gate runs this rule's gates before each commit (HF-937):
     # the lib tests a Rust change reaches, so no path to main skips them.
     commit: bool = False
+    # The rule's gates admit the Molt backend, so they wait for the backend
+    # prebuild (with_backend_prebuild) as pytest sessions do.
+    backend: bool = False
     # The landing modes that select this rule; a postsubmit-only rule is a
     # named obligation presubmit defers (HF-1047).
     modes: tuple[LandingModeName, ...] = ("presubmit", "postsubmit")
@@ -182,6 +185,8 @@ class SelectedGate:
     rules: tuple[str, ...] = ()
     # A `commit = true` rule declares it: the consumer gate runs it too.
     commit: bool = False
+    # A `backend = true` rule declares it: it runs after the backend prebuild.
+    backend: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(
@@ -193,7 +198,11 @@ class SelectedGate:
     @property
     def static(self) -> bool:
         """A gate that only reads the candidate's files."""
-        return not self.pytest and frozenset(self.toolchains) <= PRECHECK_TOOLCHAINS
+        return (
+            not self.pytest
+            and not self.backend
+            and frozenset(self.toolchains) <= PRECHECK_TOOLCHAINS
+        )
 
     @property
     def precheck(self) -> bool:
@@ -208,25 +217,27 @@ def backend_prebuild_command() -> tuple[str, ...]:
 
 
 def with_backend_prebuild(gates: Sequence[SelectedGate]) -> list[SelectedGate]:
-    """``gates`` with the backend prebuild first when any gate runs pytest.
+    """``gates`` with the backend prebuild first when any gate admits the backend.
 
-    Test fixtures admit the syntax facts producer, and a merge that changes
+    Test fixtures and `backend = true` rules' gates admit the syntax facts
+    producer, and a merge that changes
     Rust made its first admission a cold backend build inside one test's
     timeout (2026-12-08: gate-004 stopped at 600 s while its xdist workers
     waited 624-753 s on the build lock). The prebuild runs that build as its
-    own gate, and every pytest gate waits for it (``_shared_target_order``).
+    own gate, and every gate that admits the backend waits for it
+    (``_shared_target_order``).
     xdist already serialized the build; the step makes the landing account
     for it, not prevent double builds.
     """
     command = backend_prebuild_command()
-    pytest = [gate for gate in gates if gate.pytest]
-    if not pytest or any(gate.command == command for gate in gates):
+    readers = [gate for gate in gates if gate.pytest or gate.backend]
+    if not readers or any(gate.command == command for gate in gates):
         return list(gates)
     prebuild = SelectedGate(
         command,
         ("python", "rustc", "cargo"),
         cargo_target_access=CargoTargetAccess.SHARED,
-        try_run=any(gate.try_run for gate in pytest),
+        try_run=any(gate.try_run for gate in readers),
     )
     return [prebuild, *gates]
 
@@ -456,6 +467,7 @@ class GateConfig:
                     plan_entities=claims,
                     precheck=entry.get("precheck", False),
                     commit=entry.get("commit", False),
+                    backend=entry.get("backend", False),
                     modes=local_rule_modes(entry),
                 )
             )
@@ -870,6 +882,7 @@ class GateConfig:
             try_run: bool = False,
             rules: tuple[str, ...] = (),
             commit: bool = False,
+            backend: bool = False,
         ) -> None:
             from tools.proof_command_argv import pytest_arguments
 
@@ -897,6 +910,7 @@ class GateConfig:
                     try_run=prior.try_run or try_run,
                     rules=tuple(dict.fromkeys((*prior.rules, *rules))),
                     commit=prior.commit or commit,
+                    backend=prior.backend or backend,
                 )
             else:
                 indices[key] = len(selected)
@@ -913,6 +927,7 @@ class GateConfig:
                         try_run,
                         rules,
                         commit,
+                        backend,
                     )
                 )
 
@@ -1007,6 +1022,7 @@ class GateConfig:
                     try_run=rule.precheck,
                     rules=(rule.name,),
                     commit=rule.commit,
+                    backend=rule.backend,
                 )
             if rule.pytest:
                 if pytest_index is None:

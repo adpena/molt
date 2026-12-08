@@ -40,7 +40,7 @@ from molt.stdlib_intrinsic_policy import (  # noqa: E402
     UNAVAILABLE_STDLIB_MODULES,
     classify_stdlib_module_statuses,
     stdlib_namespace_inventory,
-    intrinsic_names_from_source,
+    intrinsic_names_from_nodes,
 )
 from molt.stdlib_intrinsic_policy import StdlibIntrinsicClassification  # noqa: E402
 from molt.stdlib_intrinsic_policy import StdlibModuleIntrinsicFacts  # noqa: E402
@@ -391,24 +391,28 @@ def _is_compiler_import(node: ast.AST) -> bool:
     )
 
 
-def _scan_runtime_import_boundary(path: Path, text: str) -> list[str]:
+def _scan_runtime_import_boundary(nodes: tuple[ast.AST, ...]) -> list[str]:
     # Static compilation admits imports even under TYPE_CHECKING or in a lazy
     # function body. Walk the whole AST, not the runtime dependency projection.
-    tree = ast.parse(text, filename=str(path))
     return [
         f"Line {node.lineno}: Importing the host molt compiler package in runtime "
         "libraries is forbidden; use _intrinsics or runtime-library modules "
         "(only molt.stdlib normalization is allowed)."
-        for node in ast.walk(tree)
+        for node in nodes
         if isinstance(node, (ast.Import, ast.ImportFrom)) and _is_compiler_import(node)
     ]
+
+
+def _walk(path: Path, text: str) -> tuple[ast.AST, ...]:
+    """One parse and one walk of a module, shared by every scan."""
+    return tuple(ast.walk(ast.parse(text, filename=str(path))))
 
 
 def _scan_file(path: Path) -> tuple[list[str], tuple[str, ...], bool]:
     """Source rule errors, required intrinsic names and the progress marker."""
     text = path.read_text(encoding="utf-8")
-    errors = _scan_runtime_import_boundary(path, text)
-    tree = ast.parse(text, filename=str(path))
+    nodes = _walk(path, text)
+    errors = _scan_runtime_import_boundary(nodes)
     # Inspect resolver calls themselves, rather than trying to infer the names
     # passed through arbitrary Python wrappers. Aliases include local imports
     # during bootstrap (for example importlib.machinery's former `_require`).
@@ -424,10 +428,10 @@ def _scan_file(path: Path) -> tuple[list[str], tuple[str, ...], bool]:
     # is an imported intrinsic lookup; inspect its actual loader calls below.
     resolvers.difference_update(
         node.name
-        for node in ast.walk(tree)
+        for node in nodes
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
     )
-    for node in ast.walk(tree):
+    for node in nodes:
         if isinstance(node, ast.Import):
             resolver_modules.update(
                 alias.asname or alias.name
@@ -443,7 +447,7 @@ def _scan_file(path: Path) -> tuple[list[str], tuple[str, ...], bool]:
                 for alias in node.names
                 if alias.name in resolver_exports
             )
-    for node in ast.walk(tree):
+    for node in nodes:
         if not (
             isinstance(node, ast.Call)
             and (
@@ -480,7 +484,7 @@ def _scan_file(path: Path) -> tuple[list[str], tuple[str, ...], bool]:
                 f"Line {node.lineno}: Use _require_intrinsic directly; this "
                 "resolver alias hides the literal read from the stdlib audit."
             )
-    intrinsic_names = tuple(sorted(intrinsic_names_from_source(text)))
+    intrinsic_names = tuple(sorted(intrinsic_names_from_nodes(nodes)))
     has_stdlib_progress_marker = bool(STDLIB_PROGRESS_MARKER_RE.search(text))
     return errors, intrinsic_names, has_stdlib_progress_marker
 
@@ -914,7 +918,9 @@ def _run_audit(args: argparse.Namespace) -> int:
     for path in sorted(MOLTLIB_ROOT.rglob("*.py")):
         if path.name.startswith("."):
             continue
-        errors = _scan_runtime_import_boundary(path, path.read_text(encoding="utf-8"))
+        errors = _scan_runtime_import_boundary(
+            _walk(path, path.read_text(encoding="utf-8"))
+        )
         if errors:
             failures.append((path, errors))
 

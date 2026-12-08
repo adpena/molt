@@ -809,6 +809,9 @@ _LOCAL_RULE_FIELDS = frozenset(
         "precheck",
         # The consumer gate runs the rule's gates before each commit (HF-937).
         "commit",
+        # The rule's gates admit the Molt backend: they run after the backend
+        # prebuild and never in the lane precheck.
+        "backend",
         # The landing modes whose selection includes the rule (default: both).
         # A postsubmit-only rule is a named deferred obligation (HF-1047).
         "modes",
@@ -1309,7 +1312,7 @@ def local_rule_field_error(rule: Mapping[str, Any]) -> str | None:
             f"{rule.get('name', 'local rule')}: unknown local rule fields: "
             + ", ".join(unknown)
         )
-    for flag in ("precheck", "commit"):
+    for flag in ("precheck", "commit", "backend"):
         if type(rule.get(flag, False)) is not bool:
             return f"{rule.get('name', 'local rule')}: {flag} must be a boolean"
     try:

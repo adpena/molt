@@ -23,7 +23,7 @@ from molt.compiler_analysis.python_namespace_writes import (
     python_package_name,
 )
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from pathlib import Path
 from types import MappingProxyType
@@ -182,13 +182,14 @@ def intrinsic_names_from_source(source: str | bytes) -> frozenset[str]:
         tree = ast.parse(source)
     except SyntaxError:
         return frozenset()
-    return _intrinsic_names_from_tree(tree)
+    return intrinsic_names_from_nodes(ast.walk(tree))
 
 
-def _intrinsic_names_from_tree(tree: ast.Module) -> frozenset[str]:
+def intrinsic_names_from_nodes(nodes: Iterable[ast.AST]) -> frozenset[str]:
+    """The literal intrinsic names read in one module's walked AST nodes."""
     return frozenset(
         name
-        for node in ast.walk(tree)
+        for node in nodes
         if isinstance(node, ast.Call)
         and (name := _required_intrinsic_name(node)) is not None
     )
