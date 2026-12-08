@@ -93,7 +93,7 @@ impl<'ctx> LlvmBackend<'ctx> {
         let i64_type = self.context.i64_type();
         let unbound = i64_type.const_int(molt_codegen_abi::NAMESPACE_SLOT_UNBOUND, false);
         for (module, count) in modules.static_cell_blocks() {
-            let symbol = static_cell_block_symbol(module);
+            let symbol = static_cell_block_symbol(&modules.row(module).name);
             let ty = i64_type.array_type(count);
             let words = vec![unbound; count as usize];
             let block = self.module.add_global(ty, None, "__molt_static_cells_new");
@@ -124,8 +124,8 @@ impl<'ctx> LlvmBackend<'ctx> {
             .map(|(owner, slot)| (ProgramSlotKind::Code, owner, slot));
         let modules = modules
             .into_iter()
-            .flat_map(|registry| registry.module_slot_bindings())
-            .map(|(owner, slot)| (ProgramSlotKind::Module, owner, slot));
+            .flat_map(|registry| registry.rows_with_ids())
+            .map(|(id, row)| (ProgramSlotKind::Module, row.name.as_str(), id.slot_word()));
         for (kind, owner, slot) in codes.chain(modules) {
             let global = self.program_slot_binding(kind, owner);
             global.set_initializer(&self.context.i64_type().const_int(slot, false));

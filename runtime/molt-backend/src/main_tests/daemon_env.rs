@@ -180,12 +180,13 @@ fn daemon_request_with_env_preserves_user_entry_archive() {
         ],
         profile: None,
     };
-    let stdlib_modules = std::collections::BTreeSet::from(["sys".to_string()]);
+    let stdlib_modules =
+        molt_ir::stdlib_modules::StdlibModules::from_wire_names(vec!["sys".into()]);
     let partition = prune_and_partition_native_stdlib(
         &mut partition_ir,
         "demo",
         Some(&stdlib_modules),
-        &std::collections::BTreeSet::new(),
+        &molt_ir::FunctionSet::default(),
         None,
     );
     // The user document holds its bodies, then an extern row per stdlib

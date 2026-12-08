@@ -1786,7 +1786,7 @@ fn late_method_cell_is_allocated_only_by_the_matching_storage_owner_and_use() {
         run_with_registry(&mut module, &llvm(), &external, false, admitted);
         let demanded = case == Demanded;
         assert_eq!(
-            registry.static_cells("m"),
+            registry.static_cells(registry.module_id("m").unwrap()),
             Some(9 + u32::from(demanded)),
             "{case:?}"
         );

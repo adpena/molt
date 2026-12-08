@@ -56,12 +56,6 @@ fn prepare_native_application_recording<'a>(
     let mut source_facts = None;
     let mut app_callable_manifest = None;
     let mut object_cache = None;
-    let module_registry_roots: std::collections::BTreeSet<String> = request
-        .module_registry
-        .as_ref()
-        .map(|registry| registry.relocation_roots().map(str::to_owned).collect())
-        .unwrap_or_default();
-
     if let Some(stdlib_path_str) = request.stdlib_archive_path {
         let stdlib_path = Path::new(stdlib_path_str);
         object_cache = super::NativeObjectCache::for_archive(
@@ -74,7 +68,6 @@ fn prepare_native_application_recording<'a>(
         let mut prepared = partition::prepare_stdlib_partition(
             ir,
             &request,
-            &module_registry_roots,
             stdlib_path,
             observe.as_ref().map(|_| &mut split_names),
         )?;

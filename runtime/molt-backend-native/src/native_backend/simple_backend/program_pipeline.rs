@@ -200,11 +200,24 @@ impl SimpleBackend {
         // Import bedrock: module init bodies are reachable only through the
         // registry blob's MODULE_INIT_TABLE relocations (no call edges), so
         // the registry's init symbols are dead-function-elimination roots.
-        let mut module_registry_roots: std::collections::BTreeSet<String> = self
-            .module_registry
-            .as_ref()
-            .map(|registry| registry.relocation_roots().map(str::to_owned).collect())
-            .unwrap_or_default();
+        let mut module_registry_roots = {
+            let ids = molt_ir::function_table::function_ids_by_symbol(&ir.functions);
+            let mut roots = self
+                .module_registry
+                .as_ref()
+                .map(|registry| registry.initializer_roots(|symbol| ids.get(symbol).copied()))
+                .unwrap_or_default();
+            if let Some(manifest) = &self.app_callable_manifest {
+                for id in manifest
+                    .compiled_bodies
+                    .iter()
+                    .filter_map(|symbol| ids.get(symbol.as_str()))
+                {
+                    roots.insert(*id);
+                }
+            }
+            roots
+        };
         // Whole-program reachability is the first backend custody boundary for
         // app objects. The frontend/stdlib transport may carry the full
         // importable stdlib graph, but TIR optimization and codegen must only
@@ -221,11 +234,12 @@ impl SimpleBackend {
             }
             step = std::time::Instant::now();
         };
-        if let Some(manifest) = &self.app_callable_manifest {
-            module_registry_roots.extend(manifest.compiled_bodies.iter().cloned());
-        }
         if self.program_scope == NativeProgramScope::WholeProgram {
-            eliminate_dead_functions_with_roots(ir, &module_registry_roots);
+            let map = eliminate_dead_functions_with_roots(ir, &module_registry_roots);
+            module_registry_roots = module_registry_roots
+                .iter()
+                .filter_map(|id| map[id.index()])
+                .collect();
         }
         mark("dead-function elimination", ir.functions.len());
         // Validate source constructor agreement before any partition can hide a conflict.
@@ -252,13 +266,19 @@ impl SimpleBackend {
         // the reachable source graph, where their transport is authoritative.
         let native_manifest = (!use_llvm).then(|| {
             let manifest = self.take_app_callable_manifest(ir);
+            let ids = molt_ir::function_table::function_ids_by_symbol(&ir.functions);
+            let mut bind = |symbol: &str| {
+                if let Some(&id) = ids.get(symbol) {
+                    module_registry_roots.insert(id);
+                }
+            };
             if self.emit_app_callable_resolver {
-                module_registry_roots.extend(manifest.compiled_bodies.iter().cloned());
+                for symbol in &manifest.compiled_bodies {
+                    bind(symbol);
+                }
             } else {
                 for function in &ir.functions {
-                    molt_tir::passes::visit_gpu_descriptor_body_symbols(function, |symbol| {
-                        module_registry_roots.insert(symbol.to_owned());
-                    });
+                    molt_tir::passes::visit_gpu_descriptor_body_symbols(function, &mut bind);
                 }
             }
             manifest
@@ -295,7 +315,11 @@ impl SimpleBackend {
         // target-specific module phase. Cranelift retains those bodies for
         // type flow until its terminal rows have been assembled.
         if use_llvm && self.program_scope == NativeProgramScope::WholeProgram {
-            eliminate_dead_functions_with_roots(ir, &module_registry_roots);
+            let map = eliminate_dead_functions_with_roots(ir, &module_registry_roots);
+            module_registry_roots = module_registry_roots
+                .iter()
+                .filter_map(|id| map[id.index()])
+                .collect();
         }
         let emit_resolver_here = self.emit_app_callable_resolver;
         let app_callable_manifest =

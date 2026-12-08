@@ -51,19 +51,20 @@ impl SimpleBackend {
             .map(|(owner, slot)| (ProgramSlotKind::Code, owner, slot));
         let modules = modules
             .into_iter()
-            .flat_map(|registry| registry.module_slot_bindings())
-            .map(|(owner, slot)| (ProgramSlotKind::Module, owner, slot));
+            .flat_map(|registry| registry.rows_with_ids())
+            .map(|(id, row)| (ProgramSlotKind::Module, row.name.as_str(), id.slot_word()));
         for (kind, owner, slot) in codes.chain(modules) {
             let symbol = program_slot_symbol(kind, owner);
             define_immutable_word(&mut self.module, &symbol, slot);
         }
         // Static cell blocks (call_anatomy.md 4.5a): one writable word per
         // layout name, initially unbound, defined once in the program object.
-        for (owner, count) in registry
-            .into_iter()
-            .flat_map(|registry| registry.static_cell_blocks())
-        {
-            let symbol = static_cell_block_symbol(owner);
+        for (row, count) in registry.into_iter().flat_map(|registry| {
+            registry
+                .static_cell_blocks()
+                .map(|(id, count)| (registry.row(id), count))
+        }) {
+            let symbol = static_cell_block_symbol(&row.name);
             let data = self
                 .module
                 .declare_data(&symbol, Linkage::Export, true, false)

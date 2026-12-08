@@ -588,7 +588,7 @@ fn final_function_custody_retires_dead_bodies_and_preserves_externs() {
     let mut sources = functions.clone();
     sources[2] = sources[2].extern_declaration().unwrap();
     let mut finalized = final_functions_for_test(&sources);
-    finalized.retain_reachable(&BTreeSet::from(["externalized".into()]));
+    finalized.retain_reachable(&[molt_ir::FunctionId(2)].into_iter().collect());
     let leaves = terminal_leaf_oracle(&finalized);
     assert_eq!(leaves, BTreeSet::from(["local".into()]));
 
@@ -623,7 +623,7 @@ fn terminal_call_retains_and_remaps_its_provider_after_source_calls_retire() {
     // disappear even though the terminal caller still needs "provider".
     ir.functions[0].ops[0].callee = Some(molt_ir::FunctionId(1));
     let mut finalized = NativeFinalFunctions::from_final_tir(ir, typed);
-    finalized.retain_reachable(&BTreeSet::new());
+    finalized.retain_reachable(&molt_ir::FunctionSet::default());
     let table = molt_ir::FunctionTable::of(&finalized.ir().functions);
     let rows = finalized.into_local_functions().collect::<Vec<_>>();
     assert_eq!(rows.len(), 2);
@@ -735,7 +735,7 @@ fn final_partition_retires_body_facts_together_and_preserves_source_order() {
         pure("application__helper", "application"),
         pure("compiler_partition", "stdlib"),
     ];
-    let roots = BTreeSet::from(["compiler_partition".into()]);
+    let roots: molt_ir::FunctionSet = [molt_ir::FunctionId(4)].into_iter().collect();
     for needs_reachability in [false, true] {
         let mut finalized = final_functions_for_test(&sources);
         assert!(terminal_leaf_oracle(&finalized).contains("stdlib__helper"));

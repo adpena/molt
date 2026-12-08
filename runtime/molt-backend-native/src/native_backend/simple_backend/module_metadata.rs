@@ -1,5 +1,5 @@
 use super::*;
-use crate::stdlib_modules::{is_user_owned_function, partition_user_owned_functions};
+use crate::stdlib_modules::{StdlibModules, bind_stdlib_functions, partition_user_owned_functions};
 #[cfg(feature = "native-backend")]
 use crate::tir::drop_phase::ArchiveTerminalBody;
 use molt_ir::backend_environment::{self as backend_env, BackendEnv};
@@ -497,8 +497,8 @@ impl NativeFinalFunctions {
 
     pub(in crate::native_backend::simple_backend) fn retain_reachable(
         &mut self,
-        roots: &BTreeSet<String>,
-    ) {
+        roots: &molt_ir::FunctionSet,
+    ) -> Vec<Option<molt_ir::FunctionId>> {
         let reachable =
             molt_tir::passes::reachable_with_callees(&self.ir.functions, roots, |id, visit| {
                 if let Some(body) = self.rows[id.index()].materialized() {
@@ -526,16 +526,18 @@ impl NativeFinalFunctions {
                 self.ir.functions.len()
             );
         }
+        map
     }
 
     pub(in crate::native_backend::simple_backend) fn externalize_partition(
         &mut self,
         needs_reachability: bool,
-        roots: &BTreeSet<String>,
+        roots: &molt_ir::FunctionSet,
     ) {
-        if let Some(externals) = shared_stdlib_external_symbol_plan(&self.ir) {
+        if let Some(mut externals) = shared_stdlib_external_function_plan(&self.ir) {
             if needs_reachability {
-                self.retain_reachable(roots);
+                let map = self.retain_reachable(roots);
+                externals = externals.iter().filter_map(|id| map[id.index()]).collect();
             }
             let mut local = Vec::new();
             let mut external = Vec::new();
@@ -544,7 +546,7 @@ impl NativeFinalFunctions {
                 .zip(std::mem::take(&mut self.rows))
                 .enumerate()
             {
-                if externals.contains(&function.name) {
+                if externals.contains(molt_ir::FunctionId::from_index(row)) {
                     facts.externalize(&mut function);
                     external.push((row, function, facts));
                 } else {
@@ -1055,15 +1057,20 @@ pub(crate) fn parse_truthy_env(raw: &str) -> bool {
 pub(in crate::native_backend::simple_backend) fn prune_and_partition_native_stdlib(
     ir: &mut SimpleIR,
     entry_module: &str,
-    stdlib_modules: Option<&BTreeSet<String>>,
-    module_registry_roots: &BTreeSet<String>,
+    stdlib_modules: Option<&StdlibModules>,
+    module_registry_roots: &molt_ir::FunctionSet,
 ) -> (Vec<FunctionIR>, Vec<FunctionIR>) {
     ir.resolve_function_references()
         .unwrap_or_else(|error| panic!("stdlib partition decode failed: {error}"));
     eliminate_dead_functions_with_roots(ir, module_registry_roots);
-    partition_user_owned_functions(ir, |function| {
-        is_user_owned_function(function, entry_module, stdlib_modules)
-    })
+    let owners = bind_stdlib_functions(
+        ir.functions
+            .iter()
+            .map(|function| function.module.as_deref()),
+        entry_module,
+        stdlib_modules,
+    );
+    partition_user_owned_functions(ir, &owners)
 }
 
 /// The names of the functions `externalize_shared_stdlib_partition` *will*
@@ -1082,18 +1089,22 @@ pub(in crate::native_backend::simple_backend) fn prune_and_partition_native_stdl
 /// Returns an empty set when the partition is inactive (no `MOLT_STDLIB_OBJ`, no
 /// `MOLT_ENTRY_MODULE`, or the shared object file is absent), so the inliner is
 /// unconstrained in the common (non-partitioned) build. This mirrors the exact
-/// activation guards and `is_user_owned_function` predicate
+/// activation guards and module ownership binding
 /// `externalize_shared_stdlib_partition` uses, so the do-not-inline set and the
 /// later externalized set are computed from one source of truth.
 #[cfg(feature = "native-backend")]
 pub(in crate::native_backend::simple_backend) fn shared_stdlib_external_symbols(
     ir: &SimpleIR,
 ) -> BTreeSet<String> {
-    shared_stdlib_external_symbol_plan(ir).unwrap_or_default()
+    shared_stdlib_external_function_plan(ir)
+        .unwrap_or_default()
+        .iter()
+        .map(|id| ir.functions[id.index()].name.clone())
+        .collect()
 }
 
 #[cfg(feature = "native-backend")]
-fn shared_stdlib_external_symbol_plan(ir: &SimpleIR) -> Option<BTreeSet<String>> {
+fn shared_stdlib_external_function_plan(ir: &SimpleIR) -> Option<molt_ir::FunctionSet> {
     let stdlib_obj_path = backend_env::var(BackendEnv::MOLT_STDLIB_OBJ).ok()?;
     let Ok(entry_module) = backend_env::var(BackendEnv::MOLT_ENTRY_MODULE) else {
         return None;
@@ -1102,19 +1113,19 @@ fn shared_stdlib_external_symbol_plan(ir: &SimpleIR) -> Option<BTreeSet<String>>
         return None;
     }
     let explicit_stdlib_modules = crate::stdlib_modules::stdlib_modules_from_env_or_panic();
-    Some(
+    Some(bind_stdlib_functions(
         ir.functions
             .iter()
-            .filter(|f| !is_user_owned_function(f, &entry_module, explicit_stdlib_modules.as_ref()))
-            .map(|f| f.name.clone())
-            .collect(),
-    )
+            .map(|function| function.module.as_deref()),
+        &entry_module,
+        explicit_stdlib_modules.as_ref(),
+    ))
 }
 
 #[cfg(feature = "native-backend")]
 pub(in crate::native_backend::simple_backend) fn externalize_shared_stdlib_partition(
     ir: &mut SimpleIR,
-    module_registry_roots: &BTreeSet<String>,
+    module_registry_roots: &molt_ir::FunctionSet,
 ) {
     let Some(stdlib_obj_path) = backend_env::var(BackendEnv::MOLT_STDLIB_OBJ).ok() else {
         return;

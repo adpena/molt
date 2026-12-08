@@ -563,8 +563,20 @@ impl SimpleBackend {
             .module_context
             .take()
             .ok_or("missing JIT linkage context")?;
-        let mut roots = program.app_callable_manifest.compiled_bodies.clone();
-        roots.extend(registry.relocation_roots().map(str::to_owned));
+        let roots = {
+            let ids =
+                molt_ir::function_table::function_ids_by_symbol(&final_functions.ir().functions);
+            let mut roots = registry.initializer_roots(|symbol| ids.get(symbol).copied());
+            for id in program
+                .app_callable_manifest
+                .compiled_bodies
+                .iter()
+                .filter_map(|symbol| ids.get(symbol.as_str()))
+            {
+                roots.insert(*id);
+            }
+            roots
+        };
         final_functions.retain_reachable(&roots);
         final_functions.validate_extern_calls()?;
         final_functions.into_jit_artifact(registry, linkage, program.app_callable_manifest)

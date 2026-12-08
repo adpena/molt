@@ -185,6 +185,16 @@ impl FunctionSet {
     }
 }
 
+impl FromIterator<FunctionId> for FunctionSet {
+    fn from_iter<T: IntoIterator<Item = FunctionId>>(ids: T) -> Self {
+        let mut set = Self::default();
+        for id in ids {
+            set.insert(id);
+        }
+        set
+    }
+}
+
 /// Resolve each function-reference op's wire symbol to a [`FunctionId`] in
 /// `functions`, once, at decode (D2). A resolved op carries `callee` and no
 /// `s_value`. An op whose generated role requires a compiled function

@@ -12,7 +12,7 @@ use molt_ir::runtime_fn_generated::RuntimeFn;
 use std::collections::{BTreeMap, BTreeSet};
 
 struct Bind {
-    row: usize,
+    row: molt_ir::ModuleId,
     body: usize,
     block: BlockId,
     result: ValueId,
@@ -50,7 +50,7 @@ impl<'a> CellRequests<'a> {
             .map(|(index, f)| (f.name.as_str(), index))
             .collect();
         let mut binds = HashMap::default();
-        for (row, entry) in registry.rows.iter().enumerate() {
+        for (row, entry) in registry.rows_with_ids() {
             if !candidates.contains(entry.name.as_str()) {
                 continue;
             }
@@ -175,7 +175,7 @@ impl<'a> CellRequests<'a> {
             length.inherit_source_from(&ops[at]);
             ops[at].operands[3] = count;
             ops.insert(at, length);
-            registry.rows[bind.row].static_cells = Some(bind.words + bind.added);
+            registry.set_static_cell_count(bind.row, bind.words + bind.added);
             changed.insert(module.ids[bind.body]);
         }
     }

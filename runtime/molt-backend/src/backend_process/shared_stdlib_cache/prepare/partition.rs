@@ -25,17 +25,24 @@ pub(crate) struct PreparedStdlibPartition {
 pub(crate) fn prepare_stdlib_partition(
     ir: &mut SimpleIR,
     request: &NativeStdlibCachePrepare<'_>,
-    module_registry_roots: &std::collections::BTreeSet<String>,
     stdlib_path: &Path,
     split_names: Option<
         &mut std::collections::BTreeMap<String, molt_backend::passes::SourceSplitNames>,
     >,
 ) -> io::Result<PreparedStdlibPartition> {
+    let module_registry_roots = request
+        .module_registry
+        .as_ref()
+        .map(|registry| {
+            let ids = molt_ir::function_table::function_ids_by_symbol(&ir.functions);
+            registry.initializer_roots(|symbol| ids.get(symbol).copied())
+        })
+        .unwrap_or_default();
     let partition = prune_and_partition_recording(
         ir,
         request.entry_module,
         request.explicit_stdlib_modules,
-        module_registry_roots,
+        &module_registry_roots,
         molt_backend::tir::cache::CompilationCache::open_backend_namespace().as_mut(),
         split_names,
     );

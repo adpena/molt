@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use molt_ir::stdlib_modules::StdlibModules;
 
 #[cfg(molt_backend_daemon)]
 use molt_ir::addressed_program::FunctionDigest;
@@ -71,12 +71,11 @@ impl PreparedLinkSession {
     ) -> Result<LinkPrepareResponse, String> {
         #[cfg(molt_backend_daemon)]
         let retained_stdlib = self.pending_stdlib.take();
-        let modules: BTreeSet<_> = request.stdlib_modules.iter().cloned().collect();
-        let roots: BTreeSet<_> = request.stdlib_roots.iter().cloned().collect();
+        let modules = StdlibModules::from_wire_names(request.stdlib_modules.clone());
         let stdlib = (!modules.is_empty()).then_some(molt_backend::passes::StdlibProjectionRoots {
             entry_module: &request.entry_module,
             modules: &modules,
-            symbols: &roots,
+            symbols: &request.stdlib_roots,
         });
         let projection = match &document {
             PreparedProgram::Materialized(document) => {

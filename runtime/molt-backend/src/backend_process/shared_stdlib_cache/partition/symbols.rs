@@ -2,7 +2,7 @@ use molt_backend::passes::AppCallableManifest;
 use molt_backend::tir::cache::CompilationCache;
 use molt_backend::{FunctionIR, NativeBackendModuleContext, SimpleIR};
 
-use molt_backend::stdlib_modules::is_user_owned_function;
+use molt_backend::stdlib_modules::{StdlibModules, bind_stdlib_functions};
 use molt_ir::ir::{FunctionIrContractDigest, ResolvedFunctionIrContract};
 
 pub(crate) struct ReachableStdlibPartition {
@@ -20,8 +20,8 @@ pub(crate) struct ReachableStdlibPartition {
 pub(crate) fn prune_and_partition_native_stdlib(
     ir: &mut SimpleIR,
     entry_module: &str,
-    stdlib_modules: Option<&std::collections::BTreeSet<String>>,
-    module_registry_roots: &std::collections::BTreeSet<String>,
+    stdlib_modules: Option<&StdlibModules>,
+    module_registry_roots: &molt_ir::FunctionSet,
     carrier_cache: Option<&mut CompilationCache>,
 ) -> ReachableStdlibPartition {
     prune_and_partition_recording(
@@ -37,8 +37,8 @@ pub(crate) fn prune_and_partition_native_stdlib(
 pub(crate) fn prune_and_partition_recording(
     ir: &mut SimpleIR,
     entry_module: &str,
-    stdlib_modules: Option<&std::collections::BTreeSet<String>>,
-    module_registry_roots: &std::collections::BTreeSet<String>,
+    stdlib_modules: Option<&StdlibModules>,
+    module_registry_roots: &molt_ir::FunctionSet,
     carrier_cache: Option<&mut CompilationCache>,
     split_names: Option<
         &mut std::collections::BTreeMap<String, molt_backend::passes::SourceSplitNames>,
@@ -70,12 +70,19 @@ pub(crate) fn prune_and_partition_recording(
             carrier_cache,
         )
     };
+    let owners = bind_stdlib_functions(
+        ir.functions
+            .iter()
+            .map(|function| function.module.as_deref()),
+        entry_module,
+        stdlib_modules,
+    );
     let mut user_facts = Vec::new();
     let mut stdlib_contracts = Vec::new();
     let (user_remaining, stdlib_funcs, covered) =
         molt_backend::stdlib_modules::partition_user_owned_functions_with(
             ir,
-            |function| is_user_owned_function(function, entry_module, stdlib_modules),
+            &owners,
             |source, user_owned| {
                 if let Some(rows) = &source_facts {
                     let facts = &rows[source.index()];

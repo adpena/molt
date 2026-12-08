@@ -699,7 +699,8 @@ fn prune_and_partition_native_stdlib_keeps_only_reachable_stdlib() {
         profile: None,
     };
 
-    let stdlib_modules = std::collections::BTreeSet::from(["sys".to_string()]);
+    let stdlib_modules =
+        molt_ir::stdlib_modules::StdlibModules::from_wire_names(vec!["sys".into()]);
     let cache_dir =
         std::env::temp_dir().join(format!("molt-partition-contracts-{}", std::process::id(),));
     let mut cache = molt_backend::tir::cache::CompilationCache::open(cache_dir.clone());
@@ -708,7 +709,7 @@ fn prune_and_partition_native_stdlib_keeps_only_reachable_stdlib() {
         &mut ir,
         "app",
         Some(&stdlib_modules),
-        &std::collections::BTreeSet::new(),
+        &molt_ir::FunctionSet::default(),
         Some(&mut cache),
     );
     // The user document holds its bodies, then an extern row per stdlib
@@ -772,7 +773,7 @@ fn prune_and_partition_native_stdlib_keeps_only_reachable_stdlib() {
         &mut without_cache,
         "app",
         Some(&stdlib_modules),
-        &std::collections::BTreeSet::new(),
+        &molt_ir::FunctionSet::default(),
         None,
     );
     assert!(uncached.stdlib_contracts.is_none());
@@ -852,12 +853,12 @@ fn prune_and_partition_native_stdlib_keeps_non_entry_user_module_in_user_partiti
         profile: None,
     };
 
-    let stdlib_modules = std::collections::BTreeSet::new();
+    let stdlib_modules = molt_ir::stdlib_modules::StdlibModules::default();
     let partition = prune_and_partition_native_stdlib(
         &mut ir,
         "__main__",
         Some(&stdlib_modules),
-        &std::collections::BTreeSet::new(),
+        &molt_ir::FunctionSet::default(),
         None,
     );
     // The user document holds its bodies, then an extern row per stdlib
@@ -906,11 +907,10 @@ fn shared_stdlib_resolver_keeps_only_reachable_descriptor_publishers() {
     let partition = prune_and_partition_native_stdlib(
         &mut ir,
         "app",
-        Some(&std::collections::BTreeSet::from([
-            "used".into(),
-            "unused".into(),
-        ])),
-        &std::collections::BTreeSet::from(["registry_init".into()]),
+        Some(&molt_ir::stdlib_modules::StdlibModules::from_wire_names(
+            vec!["used".into(), "unused".into()],
+        )),
+        &[molt_ir::FunctionId(1)].into_iter().collect(),
         None,
     );
     assert_eq!(
@@ -1312,7 +1312,7 @@ fn check_provider_reference_boundary(ops: Vec<OpIR>) {
     let mut functions = functions;
     molt_ir::function_table::resolve_function_references(&mut functions).unwrap();
     let reached =
-        molt_tir::passes::reachable_functions(&functions, &std::collections::BTreeSet::new());
+        molt_tir::passes::reachable_functions(&functions, &molt_ir::FunctionSet::default());
     assert!(
         reached.contains(molt_ir::FunctionId(1)),
         "the descriptor retains application_body"

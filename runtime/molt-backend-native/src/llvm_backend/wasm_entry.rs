@@ -36,7 +36,7 @@ impl<'ctx> LlvmBackend<'ctx> {
         let mut cases = Vec::new();
         for (id, symbol) in registry.init_rows() {
             // Extension entry points carry their own typed registry relocation.
-            if registry.rows[id as usize].extension {
+            if registry.row(id).extension {
                 continue;
             }
             // A batch or the shared stdlib archive may define it; wasm-ld
@@ -46,7 +46,7 @@ impl<'ctx> LlvmBackend<'ctx> {
             builder.position_at_end(block);
             builder.build_execution_call(init, &[], "").unwrap();
             builder.build_return(Some(&none)).unwrap();
-            cases.push((i64_ty.const_int(u64::from(id), false), block));
+            cases.push((i64_ty.const_int(id.slot_word(), false), block));
         }
         builder.position_at_end(missing);
         builder.build_return(Some(&none)).unwrap();

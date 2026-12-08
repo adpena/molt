@@ -192,7 +192,6 @@ impl RetainedStdlibPartition {
         let partition = super::super::partition::prepare_stdlib_partition(
             &mut original.ir,
             &request,
-            &BTreeSet::new(),
             &std::env::temp_dir().join("molt-addressed-archive-plan-test.a"),
             None,
         )
@@ -221,7 +220,6 @@ fn prepared_generation_keeps_one_charged_plan_through_wire_cache_pressure() {
     let partition = super::super::partition::prepare_stdlib_partition(
         &mut eager,
         &request,
-        &BTreeSet::new(),
         &std::env::temp_dir().join("molt-addressed-archive-plan-test.a"),
         None,
     )

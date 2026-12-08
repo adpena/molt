@@ -49,6 +49,25 @@ pub struct SimpleIR {
     pub profile: Option<PgoProfileIR>,
 }
 
+/// The ordinal assigned by an admitted program's module registry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ModuleId(u32);
+
+impl ModuleId {
+    fn from_index(index: usize) -> Self {
+        Self(u32::try_from(index).expect("validated module registry index"))
+    }
+
+    pub const fn index(self) -> usize {
+        self.0 as usize
+    }
+
+    /// The word carried by an emitted module-slot binding.
+    pub const fn slot_word(self) -> u64 {
+        self.0 as u64
+    }
+}
+
 /// One canonical registry row; its vector index is its dense ModuleId.
 #[derive(Debug, Default, Clone, Deserialize, serde::Serialize)]
 pub struct ModuleRegistryRowIR {
@@ -234,48 +253,55 @@ impl ModuleRegistryIR {
         Ok(())
     }
 
-    pub fn resolve_module_slot(&self, name: &str) -> Result<u64, String> {
+    /// Bind a module name at the document boundary. Later consumers use the ID.
+    pub fn module_id(&self, name: &str) -> Option<ModuleId> {
         self.rows
-            .binary_search_by(|row| row.name.as_str().cmp(name))
-            .map(|index| index as u64)
-            .map_err(|_| format!("module slot `{name}` has no program registry binding"))
+            .binary_search_by_key(&name, |row| row.name.as_str())
+            .ok()
+            .map(ModuleId::from_index)
     }
 
-    /// The word count of `module`'s static cell block, when it is
-    /// cell-eligible (call_anatomy.md 4.5a).
-    pub fn static_cells(&self, module: &str) -> Option<u32> {
-        let index = self
-            .rows
-            .binary_search_by(|row| row.name.as_str().cmp(module))
-            .ok()?;
-        self.rows[index].static_cells
+    pub fn row(&self, id: ModuleId) -> &ModuleRegistryRowIR {
+        &self.rows[id.index()]
     }
 
-    /// Every cell-eligible module and its block's word count.
-    pub fn static_cell_blocks(&self) -> impl Iterator<Item = (&str, u32)> {
-        self.rows
-            .iter()
-            .filter_map(|row| Some((row.name.as_str(), row.static_cells?)))
-    }
-
-    pub fn module_slot_bindings(&self) -> impl Iterator<Item = (&str, u64)> {
+    pub fn rows_with_ids(&self) -> impl Iterator<Item = (ModuleId, &ModuleRegistryRowIR)> {
         self.rows
             .iter()
             .enumerate()
-            .map(|(id, row)| (row.name.as_str(), id as u64))
+            .map(|(index, row)| (ModuleId::from_index(index), row))
+    }
+
+    pub fn static_cells(&self, module: ModuleId) -> Option<u32> {
+        self.row(module).static_cells
+    }
+
+    pub fn set_static_cell_count(&mut self, module: ModuleId, words: u32) {
+        self.rows[module.index()].static_cells = Some(words);
+    }
+
+    /// Every cell-eligible module and its block's word count.
+    pub fn static_cell_blocks(&self) -> impl Iterator<Item = (ModuleId, u32)> {
+        self.rows_with_ids()
+            .filter_map(|(id, row)| Some((id, row.static_cells?)))
     }
 
     /// Initializers reached by the installed registry's function-address relocations.
+    /// Bind the registry's relocation symbols to the receiving document.
+    pub fn initializer_roots(
+        &self,
+        mut bind: impl FnMut(&str) -> Option<crate::FunctionId>,
+    ) -> crate::FunctionSet {
+        self.relocation_roots().filter_map(&mut bind).collect()
+    }
+
     pub fn relocation_roots(&self) -> impl Iterator<Item = &str> {
         self.relocs.iter().map(|(_, symbol)| symbol.as_str())
     }
 
-    pub fn init_rows(&self) -> impl Iterator<Item = (u32, &str)> {
-        self.rows.iter().enumerate().filter_map(|(id, row)| {
-            row.init_symbol
-                .as_deref()
-                .map(|symbol| (u32::try_from(id).expect("validated ModuleId"), symbol))
-        })
+    pub fn init_rows(&self) -> impl Iterator<Item = (ModuleId, &str)> {
+        self.rows_with_ids()
+            .filter_map(|(id, row)| Some((id, row.init_symbol.as_deref()?)))
     }
 
     fn from_json_value(value: &JsonValue, ctx: &str) -> Result<Self, String> {
@@ -402,7 +428,11 @@ impl ModuleSlotUse {
         let unbound_cell = self.cell.as_ref().is_some_and(|(module, index)| {
             module.as_deref().is_none_or(|module| {
                 registry
-                    .and_then(|registry| registry.static_cells(module))
+                    .and_then(|registry| {
+                        registry
+                            .module_id(module)
+                            .and_then(|id| registry.static_cells(id))
+                    })
                     .is_none_or(|count| {
                         *index >= count && self.kind != crate::OpKind::StaticCellBase
                     })
@@ -410,7 +440,7 @@ impl ModuleSlotUse {
         });
         let unbound_module = self.slot.as_ref().is_some_and(|slot| {
             slot.as_deref().is_none_or(|name| {
-                registry.is_none_or(|registry| registry.resolve_module_slot(name).is_err())
+                registry.is_none_or(|registry| registry.module_id(name).is_none())
             })
         });
         if !unbound_cell && !unbound_module {
@@ -2517,8 +2547,9 @@ mod json_parse_tests {
                         .module_registry
                         .as_ref()
                         .unwrap()
-                        .resolve_module_slot("pkg"),
-                    Ok(f_slot)
+                        .module_id("pkg")
+                        .map(crate::ModuleId::slot_word),
+                    Some(f_slot)
                 );
                 assert_eq!(parsed.ir.functions[0].ops[1].s_value.as_deref(), Some("f"));
                 assert!(parsed.ir.functions[0].ops[1].value.is_none());
@@ -2628,7 +2659,7 @@ mod json_parse_tests {
         empty["functions"] = serde_json::json!([]);
         for parsed in parse(&empty) {
             let registry = parsed.unwrap().module_registry.unwrap();
-            assert_eq!(registry.module_slot_bindings().count(), 0);
+            assert_eq!(registry.rows_with_ids().count(), 0);
             assert_eq!(registry.init_rows().count(), 0);
         }
     }

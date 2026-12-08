@@ -136,7 +136,8 @@ impl ResolvedJobTarget {
                 let entry_module = backend_env::var(BackendEnv::MOLT_ENTRY_MODULE)
                     .unwrap_or_else(|_| "__main__".to_string());
                 let have_entry_module = backend_env::var(BackendEnv::MOLT_ENTRY_MODULE).is_ok();
-                let explicit_stdlib_modules = molt_backend::stdlib_modules_from_env()?;
+                let explicit_stdlib_modules =
+                    molt_backend::stdlib_modules_from_env().map_err(|error| error.to_string())?;
                 let mut request = NativeStdlibCachePrepare {
                     native_output_kind: options.output_kind,
                     target_triple: options.target_triple.as_deref(),

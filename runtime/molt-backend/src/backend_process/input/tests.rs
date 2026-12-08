@@ -98,8 +98,11 @@ fn addressed_registry_admission_precedes_function_body_input() {
     let document = msgpack::decode(&mut lease.as_slice()).unwrap();
     let registry = document.module_registry.as_ref().unwrap();
     let roots: Vec<_> = registry.init_rows().collect();
-    assert_eq!(roots, [(0, "pyinit.pkg")]);
-    assert_eq!(registry.static_cells("pkg"), Some(1));
+    assert_eq!(roots, [(registry.module_id("pkg").unwrap(), "pyinit.pkg")]);
+    assert_eq!(
+        registry.static_cells(registry.module_id("pkg").unwrap()),
+        Some(1)
+    );
     let image = molt_codegen_abi::module_registry::RegistryImage::parse(&registry.blob).unwrap();
     assert_eq!(image.global_names(0).unwrap().index("value"), Some(0));
 

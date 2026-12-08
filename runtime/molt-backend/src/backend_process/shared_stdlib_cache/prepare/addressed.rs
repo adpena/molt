@@ -19,7 +19,7 @@ use molt_ir::backend_environment::{self as backend_env, BackendEnv};
 use molt_ir::call_binding::PythonSignature;
 use molt_ir::content_digest::CompilationCacheKey;
 use molt_ir::function_table::project_document_rows;
-use molt_ir::stdlib_modules::is_user_owned_module;
+use molt_ir::stdlib_modules::bind_stdlib_functions;
 use molt_ir::{FunctionId, FunctionSet, FunctionTable, PartitionReleaseObservers};
 use molt_tir::trampolines::CallableMetadata;
 
@@ -179,7 +179,7 @@ impl Selection {
         let roots = request
             .module_registry
             .as_ref()
-            .map(|registry| registry.relocation_roots().map(str::to_owned).collect())
+            .map(|registry| registry.initializer_roots(|symbol| ids.get(symbol).copied()))
             .unwrap_or_default();
         let reached = molt_backend::passes::reachable_with_symbols(
             functions.iter().map(FunctionDeclaration::symbol),
@@ -204,23 +204,17 @@ impl Selection {
             reached,
             library_is_closed: true,
         };
-        let library_body = |id: FunctionId| {
-            let row = &functions[id.index()];
-            !row.is_extern()
-                && !is_user_owned_module(
-                    row.module(),
-                    request.entry_module,
-                    request.explicit_stdlib_modules,
-                )
-        };
+        let owners = bind_stdlib_functions(
+            functions.iter().map(FunctionDeclaration::module),
+            request.entry_module,
+            request.explicit_stdlib_modules,
+        );
+        let library_body =
+            |id: FunctionId| !functions[id.index()].is_extern() && owners.contains(id);
         for id in selection.reached.iter() {
             let row = &functions[id.index()];
             selection.occupied.insert(row.symbol().to_owned());
-            if is_user_owned_module(
-                row.module(),
-                request.entry_module,
-                request.explicit_stdlib_modules,
-            ) {
+            if !owners.contains(id) {
                 selection.application.push(id);
             } else {
                 selection.library.push(id);
@@ -579,18 +573,27 @@ fn materialize_and_prepare<'a>(
     let started = Instant::now();
     let timing = timing_enabled();
     let mut resident_decodes = [0; 2];
+    let owners = timing.then(|| {
+        bind_stdlib_functions(
+            program
+                .declarations()
+                .iter()
+                .map(FunctionDeclaration::module),
+            request.entry_module,
+            request.explicit_stdlib_modules,
+        )
+    });
     let mut ir = program
         .into_document(|bodies| {
             request_parallel_map(bodies, ResolvedBody::materialize)
                 .into_iter()
-                .map(|body| {
+                .enumerate()
+                .map(|(index, body)| {
                     body.map(|(function, origin)| {
-                        if timing && origin == BodyOrigin::ResidentWire {
-                            let application = is_user_owned_module(
-                                function.module.as_deref(),
-                                request.entry_module,
-                                request.explicit_stdlib_modules,
-                            );
+                        if let Some(owners) = &owners
+                            && origin == BodyOrigin::ResidentWire
+                        {
+                            let application = !owners.contains(FunctionId::from_index(index));
                             resident_decodes[usize::from(application)] += 1;
                         }
                         function

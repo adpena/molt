@@ -4,65 +4,131 @@ use crate::backend_environment::{self as backend_env, BackendEnv};
 
 const STDLIB_MODULES_ENV: &str = BackendEnv::MOLT_STDLIB_MODULES.name();
 
-pub fn parse_stdlib_modules(raw: &str) -> Result<BTreeSet<String>, String> {
-    let parsed: Vec<String> = serde_json::from_str(raw)
-        .map_err(|err| format!("{STDLIB_MODULES_ENV} must be a JSON array of strings: {err}"))?;
-    let mut out = BTreeSet::new();
-    for (index, module) in parsed.into_iter().enumerate() {
-        if module.is_empty() {
-            return Err(format!("{STDLIB_MODULES_ENV}[{index}] must not be empty"));
-        }
-        if module.split('.').any(str::is_empty) || module.contains('\0') {
-            return Err(format!(
-                "{STDLIB_MODULES_ENV}[{index}] is not a dotted module name: {module:?}"
-            ));
-        }
-        if !out.insert(module.clone()) {
-            return Err(format!(
-                "{STDLIB_MODULES_ENV}[{index}] duplicates module {module:?}"
-            ));
-        }
-    }
-    Ok(out)
+/// Dotted module names from a request. These spellings are consumed at
+/// admission and are never used as keys in partitioning or graph traversal.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct StdlibModules {
+    names: Vec<String>,
 }
 
-pub fn stdlib_modules_from_env() -> Result<Option<BTreeSet<String>>, String> {
+impl StdlibModules {
+    pub fn from_wire_names(mut names: Vec<String>) -> Self {
+        names.sort_unstable();
+        names.dedup();
+        Self { names }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.names.is_empty()
+    }
+}
+
+#[derive(Debug)]
+pub enum StdlibModulesError {
+    Json(serde_json::Error),
+    EmptyName(usize),
+    InvalidName(usize, String),
+    DuplicateName(usize, String),
+    Environment(std::env::VarError),
+}
+
+impl std::fmt::Display for StdlibModulesError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Json(error) => write!(
+                f,
+                "{STDLIB_MODULES_ENV} must be a JSON array of strings: {error}"
+            ),
+            Self::EmptyName(index) => write!(f, "{STDLIB_MODULES_ENV}[{index}] must not be empty"),
+            Self::InvalidName(index, name) => write!(
+                f,
+                "{STDLIB_MODULES_ENV}[{index}] is not a dotted module name: {name:?}"
+            ),
+            Self::DuplicateName(index, name) => write!(
+                f,
+                "{STDLIB_MODULES_ENV}[{index}] duplicates module {name:?}"
+            ),
+            Self::Environment(error) => {
+                write!(f, "{STDLIB_MODULES_ENV} is not valid UTF-8: {error}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for StdlibModulesError {}
+
+pub fn parse_stdlib_modules(raw: &str) -> Result<StdlibModules, StdlibModulesError> {
+    let names: Vec<String> = serde_json::from_str(raw).map_err(StdlibModulesError::Json)?;
+    let invalid = names.iter().enumerate().find_map(|(index, name)| {
+        if name.is_empty() {
+            Some((index, StdlibModulesError::EmptyName(index)))
+        } else if name.split('.').any(str::is_empty) || name.contains('\0') {
+            Some((index, StdlibModulesError::InvalidName(index, name.clone())))
+        } else {
+            None
+        }
+    });
+    let limit = invalid.as_ref().map_or(names.len(), |(index, _)| *index);
+    let mut ordered: Vec<_> = names
+        .into_iter()
+        .take(limit)
+        .enumerate()
+        .map(|(index, name)| (name, index))
+        .collect();
+    ordered.sort_unstable();
+    if let Some((name, index)) = ordered
+        .windows(2)
+        .filter(|pair| pair[0].0 == pair[1].0)
+        .map(|pair| &pair[1])
+        .min_by_key(|(_, index)| *index)
+    {
+        return Err(StdlibModulesError::DuplicateName(*index, name.clone()));
+    }
+    if let Some((_, error)) = invalid {
+        return Err(error);
+    }
+    Ok(StdlibModules {
+        names: ordered.into_iter().map(|(name, _)| name).collect(),
+    })
+}
+
+pub fn stdlib_modules_from_env() -> Result<Option<StdlibModules>, StdlibModulesError> {
     match backend_env::var(BackendEnv::MOLT_STDLIB_MODULES) {
         Ok(raw) => parse_stdlib_modules(&raw).map(Some),
         Err(std::env::VarError::NotPresent) => Ok(None),
-        Err(err) => Err(format!("{STDLIB_MODULES_ENV} is not valid UTF-8: {err}")),
+        Err(error) => Err(StdlibModulesError::Environment(error)),
     }
 }
 
 #[cfg(feature = "native-backend")]
-pub fn stdlib_modules_from_env_or_panic() -> Option<BTreeSet<String>> {
+pub fn stdlib_modules_from_env_or_panic() -> Option<StdlibModules> {
     stdlib_modules_from_env().unwrap_or_else(|err| panic!("{err}"))
 }
 
-/// Whether a function belongs to the application rather than the shared
-/// stdlib partition. Ownership is the function record's `module`, set by the
-/// frontend that produced it; a symbol is never parsed back into a module. A
-/// function with no module is a program entry, which the application owns.
-pub fn is_user_owned_function(
-    function: &crate::ir::FunctionIR,
+/// Bind module ownership to the admitted function table. Names belong to
+/// the source record, never to a convention in the function's linkage name.
+/// An absent explicit library list includes every named, non-entry module.
+pub fn bind_stdlib_functions<'a>(
+    modules: impl IntoIterator<Item = Option<&'a str>>,
     entry_module: &str,
-    stdlib_modules: Option<&BTreeSet<String>>,
-) -> bool {
-    is_user_owned_module(function.module.as_deref(), entry_module, stdlib_modules)
-}
-
-pub fn is_user_owned_module(
-    module: Option<&str>,
-    entry_module: &str,
-    stdlib_modules: Option<&BTreeSet<String>>,
-) -> bool {
-    let Some(module) = module else {
-        return true;
-    };
-    if module == entry_module || module == "__main__" {
-        return true;
-    }
-    stdlib_modules.is_some_and(|stdlib| !stdlib.contains(module))
+    stdlib: Option<&StdlibModules>,
+) -> crate::FunctionSet {
+    modules
+        .into_iter()
+        .enumerate()
+        .filter_map(|(index, module)| {
+            let module = module?;
+            (module != entry_module
+                && module != "__main__"
+                && stdlib.is_none_or(|stdlib| {
+                    stdlib
+                        .names
+                        .binary_search_by_key(&module, String::as_str)
+                        .is_ok()
+                }))
+            .then(|| crate::FunctionId::from_index(index))
+        })
+        .collect()
 }
 
 /// Move `ir.functions` into user-owned and stdlib halves.
@@ -73,9 +139,9 @@ pub fn is_user_owned_module(
 /// exactly once.
 pub fn partition_user_owned_functions(
     ir: &mut crate::ir::SimpleIR,
-    is_user_owned: impl FnMut(&crate::ir::FunctionIR) -> bool,
+    stdlib: &crate::FunctionSet,
 ) -> (Vec<crate::ir::FunctionIR>, Vec<crate::ir::FunctionIR>) {
-    let (user, stdlib, _) = partition_user_owned_functions_with(ir, is_user_owned, |_, _| {});
+    let (user, stdlib, _) = partition_user_owned_functions_with(ir, stdlib, |_, _| {});
     (user, stdlib)
 }
 
@@ -84,7 +150,7 @@ pub fn partition_user_owned_functions(
 /// holds the user half's extern rows that declare a stdlib-half body.
 pub fn partition_user_owned_functions_with(
     ir: &mut crate::ir::SimpleIR,
-    mut is_user_owned: impl FnMut(&crate::ir::FunctionIR) -> bool,
+    stdlib: &crate::FunctionSet,
     mut retained_source: impl FnMut(crate::FunctionId, bool),
 ) -> (
     Vec<crate::ir::FunctionIR>,
@@ -95,8 +161,9 @@ pub fn partition_user_owned_functions_with(
     let user_names: BTreeSet<String> = ir
         .functions
         .iter()
-        .filter(|function| is_user_owned(function))
-        .map(|function| function.name.clone())
+        .enumerate()
+        .filter(|(index, _)| !stdlib.contains(FunctionId::from_index(*index)))
+        .map(|(_, function)| function.name.clone())
         .collect();
     let mut functions = std::mem::take(&mut ir.functions);
     // A repeated stdlib symbol keeps its first body; its callers move there.
@@ -180,9 +247,14 @@ mod tests {
             profile: None,
         };
 
-        let (user, stdlib) = partition_user_owned_functions(&mut ir, |function| {
-            function.module.as_deref() == Some("app")
-        });
+        let ownership = bind_stdlib_functions(
+            ir.functions
+                .iter()
+                .map(|function| function.module.as_deref()),
+            "app",
+            None,
+        );
+        let (user, stdlib) = partition_user_owned_functions(&mut ir, &ownership);
 
         assert!(ir.functions.is_empty());
         let user: Vec<_> = user
@@ -214,35 +286,43 @@ mod tests {
         let parsed = parse_stdlib_modules(r#"["sys","json.decoder"]"#).expect("valid modules");
 
         assert_eq!(
-            parsed,
-            BTreeSet::from(["json.decoder".to_string(), "sys".to_string()])
+            parsed.names,
+            ["json.decoder".to_string(), "sys".to_string()]
         );
     }
 
     #[test]
     fn parse_stdlib_modules_rejects_malformed_json() {
-        let err = parse_stdlib_modules("not-json").expect_err("invalid modules");
+        let err = parse_stdlib_modules("not-json")
+            .expect_err("invalid modules")
+            .to_string();
 
         assert!(err.contains("MOLT_STDLIB_MODULES must be a JSON array of strings"));
     }
 
     #[test]
     fn parse_stdlib_modules_rejects_empty_module() {
-        let err = parse_stdlib_modules(r#"["sys",""]"#).expect_err("empty module");
+        let err = parse_stdlib_modules(r#"["sys",""]"#)
+            .expect_err("empty module")
+            .to_string();
 
         assert_eq!(err, "MOLT_STDLIB_MODULES[1] must not be empty");
     }
 
     #[test]
     fn parse_stdlib_modules_rejects_duplicate_module() {
-        let err = parse_stdlib_modules(r#"["sys","sys"]"#).expect_err("duplicate module");
+        let err = parse_stdlib_modules(r#"["sys","sys"]"#)
+            .expect_err("duplicate module")
+            .to_string();
 
         assert_eq!(err, r#"MOLT_STDLIB_MODULES[1] duplicates module "sys""#);
     }
 
     #[test]
     fn parse_stdlib_modules_rejects_empty_component() {
-        let err = parse_stdlib_modules(r#"["json..decoder"]"#).expect_err("bad module");
+        let err = parse_stdlib_modules(r#"["json..decoder"]"#)
+            .expect_err("bad module")
+            .to_string();
 
         assert_eq!(
             err,
@@ -252,7 +332,7 @@ mod tests {
 
     #[test]
     fn ownership_reads_the_function_module_never_its_symbol() {
-        let stdlib = BTreeSet::from(["json".to_string(), "sys".to_string()]);
+        let stdlib = StdlibModules::from_wire_names(vec!["json".into(), "sys".into()]);
         for (name, module, expected) in [
             // A symbol that spells a stdlib module still belongs to its record's module.
             ("py.json.encode", Some("app"), true),
@@ -263,16 +343,11 @@ mod tests {
             ("pyinit.__main__", Some("__main__"), true),
             ("py.jsonish.work", Some("jsonish"), true),
         ] {
-            assert_eq!(
-                is_user_owned_function(&function(name, module, &[]), "app", Some(&stdlib)),
-                expected,
-                "{name}"
-            );
+            let row = function(name, module, &[]);
+            let bound = bind_stdlib_functions([row.module.as_deref()], "app", Some(&stdlib));
+            assert_eq!(!bound.contains(crate::FunctionId(0)), expected, "{name}");
         }
-        assert!(!is_user_owned_function(
-            &function("py.jsonish.work", Some("jsonish"), &[]),
-            "app",
-            None
-        ));
+        let bound = bind_stdlib_functions([Some("jsonish")], "app", None);
+        assert!(bound.contains(crate::FunctionId(0)));
     }
 }

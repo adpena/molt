@@ -8,7 +8,6 @@ use crate::ir::{FunctionIR, ModuleRegistryIR, SimpleIR};
 use molt_ir::OpKind;
 use molt_ir::code_slots::CodeSlotBindings;
 use molt_ir::ir_schema::FunctionOpShapeDiagnostic;
-use std::collections::BTreeSet;
 
 /// Admit a native application, then prepare its IR before `SimpleBackend`
 /// compiles it. The entry returns to its launch owner. The native launcher
@@ -39,8 +38,11 @@ pub fn prepare_native_application_ir(
     code_slots.validate_functions(&ir.functions)?;
     molt_ir::ir::validate_module_slots(module_registry, &ir.functions)?;
     if !stdlib_split {
-        let module_registry_roots: BTreeSet<String> = module_registry
-            .map(|registry| registry.relocation_roots().map(str::to_owned).collect())
+        let module_registry_roots = module_registry
+            .map(|registry| {
+                let ids = molt_ir::function_table::function_ids_by_symbol(&ir.functions);
+                registry.initializer_roots(|symbol| ids.get(symbol).copied())
+            })
             .unwrap_or_default();
         crate::passes::eliminate_dead_functions_with_roots(ir, &module_registry_roots);
     }

@@ -3,14 +3,17 @@ use std::collections::BTreeSet;
 use molt_ir::addressed_program::{FunctionLinkFacts, ResolvedProgram};
 use molt_ir::deterministic_hash::HashMap;
 use molt_ir::runtime_fn_generated::RuntimeFn;
-use molt_ir::{BackendIrDocument, FunctionId, FunctionReferenceRole, ModuleRegistryIR};
+use molt_ir::stdlib_modules::{StdlibModules, bind_stdlib_functions};
+use molt_ir::{
+    BackendIrDocument, FunctionId, FunctionReferenceRole, FunctionSet, ModuleRegistryIR,
+};
 
 use super::dead_functions::reachable_from_symbols;
 
 pub struct StdlibProjectionRoots<'a> {
     pub entry_module: &'a str,
-    pub modules: &'a BTreeSet<String>,
-    pub symbols: &'a BTreeSet<String>,
+    pub modules: &'a StdlibModules,
+    pub symbols: &'a [String],
 }
 
 pub struct LinkProjection {
@@ -129,9 +132,9 @@ fn project_links<'a>(
 
     let registry_roots = registry
         .as_ref()
-        .map(|registry| registry.relocation_roots().map(str::to_owned).collect())
+        .map(|registry| registry.initializer_roots(|symbol| defined.get(symbol).copied()))
         .unwrap_or_default();
-    let closure = |roots: &BTreeSet<String>| {
+    let closure = |roots: &FunctionSet| {
         reachable_from_symbols(
             functions.iter().map(|row| row.symbol),
             roots,
@@ -148,17 +151,23 @@ fn project_links<'a>(
         .collect();
     let mut stdlib_body_positions = Vec::new();
     if let Some(stdlib) = stdlib {
-        let reached = closure(stdlib.symbols);
-        for (position, function) in functions.iter().enumerate() {
-            if function.module.is_some_and(|module| {
-                module != "__main__"
-                    && module != stdlib.entry_module
-                    && stdlib.modules.contains(module)
-            }) && (reached.is_empty() || reached.contains(FunctionId::from_index(position)))
-            {
-                stdlib_body_positions.push(position);
-            }
-        }
+        let roots = stdlib
+            .symbols
+            .iter()
+            .filter_map(|symbol| defined.get(symbol.as_str()).copied())
+            .collect();
+        let reached = closure(&roots);
+        let owners = bind_stdlib_functions(
+            functions.iter().map(|row| row.module),
+            stdlib.entry_module,
+            Some(stdlib.modules),
+        );
+        stdlib_body_positions.extend(
+            owners
+                .iter()
+                .filter(|&id| reached.is_empty() || reached.contains(id))
+                .map(FunctionId::index),
+        );
         stdlib_body_positions.sort_by_key(|&position| functions[position].symbol);
     }
     let compiled_call_issue = (!missing.is_empty()).then(|| {

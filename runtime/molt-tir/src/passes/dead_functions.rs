@@ -3,7 +3,7 @@ use crate::SimpleIR;
 use molt_ir::backend_environment::{self as backend_env, BackendEnv};
 use molt_ir::{FunctionId, FunctionSet, FunctionTable};
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::VecDeque;
 
 /// Exact executable symbol references carried by a function: the linker
 /// symbol of each typed callee (resolved through the function's own document
@@ -34,23 +34,26 @@ pub fn visit_function_reference_targets(
 /// call sites, it becomes unreachable and will be eliminated here.
 /// Applies to both native and WASM backends.
 pub fn eliminate_dead_functions(ir: &mut SimpleIR) {
-    eliminate_dead_functions_with_roots(ir, &BTreeSet::new());
+    eliminate_dead_functions_with_roots(ir, &FunctionSet::default());
 }
 
-/// Dead-function elimination with additional named roots.
+/// Dead-function elimination with additional roots bound to this document.
 ///
 /// The import-bedrock registry lane (design doc 69) reaches module init
 /// bodies ONLY through `MODULE_INIT_TABLE` function-address relocations in
 /// the registry blob — there are no `call` edges to them in the IR — so the
 /// native application-object pipeline seeds the module registry's relocation roots
-/// here (linker symbols, the registry's own identity). Every native DFE
+/// here after binding them to the function table. Every native DFE
 /// invocation on IR that carries a module registry MUST pass those roots or
 /// the registry blob relocations dangle at link.
-pub fn eliminate_dead_functions_with_roots(ir: &mut SimpleIR, extra_roots: &BTreeSet<String>) {
+pub fn eliminate_dead_functions_with_roots(
+    ir: &mut SimpleIR,
+    extra_roots: &FunctionSet,
+) -> Vec<Option<FunctionId>> {
     let reachable = reachable_functions(&ir.functions, extra_roots);
     let original_count = ir.functions.len();
     let mut index = 0usize;
-    molt_ir::function_table::retain_functions(&mut ir.functions, |_| {
+    let map = molt_ir::function_table::retain_functions(&mut ir.functions, |_| {
         index += 1;
         reachable.contains(FunctionId::from_index(index - 1))
     });
@@ -62,6 +65,7 @@ pub fn eliminate_dead_functions_with_roots(ir: &mut SimpleIR, extra_roots: &BTre
             ir.functions.len()
         );
     }
+    map
 }
 
 /// One reachability decision for both source-only collections and native
@@ -69,7 +73,7 @@ pub fn eliminate_dead_functions_with_roots(ir: &mut SimpleIR, extra_roots: &BTre
 /// by id, then compact through `retain_functions`.
 pub fn reachable_functions(
     functions: &[crate::FunctionIR],
-    extra_roots: &BTreeSet<String>,
+    extra_roots: &FunctionSet,
 ) -> FunctionSet {
     let mut symbols = None;
     reachable_with_callees(functions, extra_roots, |id, visit| {
@@ -87,11 +91,11 @@ pub fn reachable_functions(
     })
 }
 
-/// A native terminal module supplies its final SSA call edges. Named registry
-/// and descriptor roots have already been captured before source retirement.
+/// A native terminal module supplies its final SSA call edges. Registry and
+/// descriptor roots have already been bound before source retirement.
 pub fn reachable_with_callees(
     functions: &[crate::FunctionIR],
-    extra_roots: &BTreeSet<String>,
+    extra_roots: &FunctionSet,
     callees: impl FnMut(FunctionId, &mut dyn FnMut(FunctionId)),
 ) -> FunctionSet {
     reachable_with_symbols(
@@ -103,7 +107,7 @@ pub fn reachable_with_callees(
 
 pub fn reachable_with_symbols<'a>(
     symbols: impl ExactSizeIterator<Item = &'a str>,
-    extra_roots: &BTreeSet<String>,
+    extra_roots: &FunctionSet,
     callees: impl FnMut(FunctionId, &mut dyn FnMut(FunctionId)),
 ) -> FunctionSet {
     if backend_env::var(BackendEnv::MOLT_DISABLE_DEAD_FUNC_ELIM).is_ok() {
@@ -118,7 +122,7 @@ pub fn reachable_with_symbols<'a>(
 
 pub(super) fn reachable_from_symbols<'a>(
     symbols: impl ExactSizeIterator<Item = &'a str>,
-    extra_roots: &BTreeSet<String>,
+    extra_roots: &FunctionSet,
     mut callees: impl FnMut(FunctionId, &mut dyn FnMut(FunctionId)),
 ) -> FunctionSet {
     let mut reachable = FunctionSet::with_capacity(symbols.len());
@@ -126,7 +130,7 @@ pub(super) fn reachable_from_symbols<'a>(
         return reachable;
     }
     // Roots: (1) the first function (entry), (2) protected runtime entry
-    // points and registry roots, by their linker symbols.
+    // points and registry roots bound to the current document.
     let mut queue: VecDeque<FunctionId> = VecDeque::new();
     let seed = |id: FunctionId, reachable: &mut FunctionSet, queue: &mut VecDeque<_>| {
         if reachable.insert(id) {
@@ -134,12 +138,19 @@ pub(super) fn reachable_from_symbols<'a>(
         }
     };
     seed(FunctionId(0), &mut reachable, &mut queue);
+    for id in extra_roots.iter() {
+        assert!(
+            id.index() < symbols.len(),
+            "root must belong to the current function table"
+        );
+        seed(id, &mut reachable, &mut queue);
+    }
     // Module init bodies are NOT blanket-kept: the frontend's module loads
     // call them, so the BFS discovers them. molt_isolate_* functions are kept
     // whole: the runtime calls them as extern "C" symbols for dynamic imports
     // and isolate startup, which no IR edge shows.
     for (index, symbol) in symbols.enumerate() {
-        if is_protected_runtime_entrypoint(symbol) || extra_roots.contains(symbol) {
+        if is_protected_runtime_entrypoint(symbol) {
             seed(FunctionId::from_index(index), &mut reachable, &mut queue);
         }
     }
