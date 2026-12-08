@@ -729,9 +729,12 @@ up to two when at least 17 of the latest 20 results recorded in the last
    `(tree, base)` in `<git-common-dir>/molt/landing-queue/tested.json`. A rejected
    push or failed confirmation read stops the runner with the requests queued.
    A retry on the same base carries gates only for the exact tested tree.
-   Across a main move the rebuilt batch reruns the gates the move can affect.
-   Static gates always rerun; the receipt marks carried gates with
-   `carried_from_base` (`molt_dev_land_fast.split_carried`). Other driver
+   If main moves at submit, the runner preserves the tested tree and rebuilds
+   the batch on the new base. A pathless move preserves the try-run results.
+   A move that touches paths reruns pytest cohorts sharing a selected file,
+   Cargo gates with interacting workspace reach, other non-static commands,
+   and any newly selected gate. Static gates always rerun. The receipt marks
+   carried gates with `carried_from_base` (`molt_dev_land_fast.split_carried`). Other driver
    failures stop the runner with the requests queued.
 
 The runner lands one batch per process, then re-runs through the controller

@@ -16953,3 +16953,72 @@ def test_fast_submit_checks_the_remote_base_while_integration_gates_hold_the_loc
         )
     finally:
         molt_dev._release_file_lock(handle)
+
+
+def test_queue_carries_the_tested_tree_when_main_moves_at_submit(
+    drv: ModuleType,
+    origin_and_clone: tuple[Path, Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tools import landing_receipt, molt_dev_queue as queue
+
+    origin, work = origin_and_clone
+    counter = tmp_path / "gate-runs.txt"
+    _publish_policy(
+        work,
+        _try_run_policy(counter, try_gate=f"echo try >> {shlex.quote(str(counter))}"),
+    )
+    base = _remote_main(work)
+    base_tree = _git(origin, "rev-parse", f"{base}^{{tree}}").stdout.strip()
+    moved = _git(
+        origin,
+        "-c",
+        "user.name=Mover",
+        "-c",
+        "user.email=mover@example.test",
+        "commit-tree",
+        base_tree,
+        "-p",
+        base,
+        "-m",
+        "empty concurrent landing",
+    ).stdout.strip()
+    head = _lane(work, "submit-race", {"feature.py": "value = 1\n"})
+    tested_tree = _git(work, "rev-parse", f"{head}^{{tree}}").stdout.strip()
+    paths, requests = _enqueue(drv, work, head)
+    common = drv._git_common_directory(work)
+    run = drv.Git._run
+    submissions: list[str] = []
+
+    def advance_at_submit(
+        self: molt_dev.Git,
+        args: list[str],
+        *,
+        check: bool = True,
+        input_text: str | None = None,
+        timeout: float | None = None,
+    ) -> subprocess.CompletedProcess[str]:
+        if args[0] == "push" and self.repo == paths.sandbox:
+            if not submissions:
+                assert landing_receipt.read_receipt(common, tree=tested_tree, base=base)
+                _git(origin, "update-ref", "refs/heads/main", moved, base)
+            else:
+                assert queue.tested_receipt(paths, requests) == (tested_tree, base)
+            submissions.append(_remote_main(work))
+        return run(self, args, check=check, input_text=input_text, timeout=timeout)
+
+    monkeypatch.setattr(drv.Git, "_run", advance_at_submit)
+    assert _run_queue(drv, work) == EXIT_OK
+    assert len(submissions) == 2
+    assert _statuses(paths, requests) == ["landed"]
+    assert sorted(counter.read_text(encoding="utf-8").splitlines()) == [
+        "batch",
+        "static",
+        "static",
+        "try",
+    ]
+    receipt = landing_receipt.read_receipt(common, tree=tested_tree, base=moved)
+    assert receipt is not None
+    carried = [gate for gate in receipt["gates"] if gate.get("carried_from_base")]
+    assert [record["carried_from_base"] for record in carried] == [base, base]
