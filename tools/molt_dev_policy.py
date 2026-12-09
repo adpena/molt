@@ -1855,20 +1855,6 @@ def select_landing_gates(
         )
         if programs:
             gates.append(changed_differential_gate(programs, mode))
-    if mode is LandingMode.PRESUBMIT and upstream is not None:
-        # A red main's failures that the precheck misses run here: its
-        # failing tests as one pytest gate, each failed gate as itself. A test
-        # whose file this landing deletes is fixed by the deletion.
-        from tools.molt_dev_queue import main_red_failures, queue_paths
-
-        gates.extend(
-            red_failure_gates(
-                red_failures_left(
-                    git, commit, main_red_failures(queue_paths(repo)), gates
-                )
-            )
-        )
-
     try:
         gates = [
             replace(
@@ -1894,6 +1880,21 @@ def select_landing_gates(
         raise CandidateFailure(
             f"invalid local gate binding; executed=0: {exc}"
         ) from exc
+    if mode is LandingMode.PRESUBMIT and upstream is not None:
+        # A red main's failures that the precheck misses run here: its
+        # failing tests as one pytest gate, each failed gate as itself. A test
+        # whose file this landing deletes is fixed by the deletion. They join
+        # after binding: a recorded gate already carries the base it failed
+        # on, and it reruns on that base.
+        from tools.molt_dev_queue import main_red_failures, queue_paths
+
+        gates.extend(
+            red_failure_gates(
+                red_failures_left(
+                    git, commit, main_red_failures(queue_paths(repo)), gates
+                )
+            )
+        )
     return policy, config, touched, with_backend_prebuild(gates), matched_rules
 
 
