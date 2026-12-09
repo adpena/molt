@@ -149,7 +149,8 @@ writes `run.json` before any remote work; `collect` reads the worker's
   terminal record (`RemoteRetirement`: `RETIRED`, `DEFERRED` while the worker
   runs, `FAILED`), never a new `RunState`. A farm gate returns its durable
   `COLLECTED` result after handing that run's retirement to the existing
-  detached supervisor. The gate and its startup skip whole-host sweeps.
+  detached supervisor. Linux startup skips whole-host sweeps. Its systemd
+  service deadline closes a stuck worker even after its collector exits.
   Explicit maintenance uses `trunk_loop retire --host HOST` or
   `trunk_loop retire --record RUN`. Allocations come only from a record whose host
   matches the inventory; a worktree is removed only when `git worktree list`

@@ -220,7 +220,9 @@ a verdict closes them. An infrastructure failure retains that obligation.
 
 Linux workers run in a nonce-named user service with `ExitType=main` and
 `KillMode=control-group`. Worker exit stops the whole service, including a
-cache daemon started by a cold Cargo gate.
+cache daemon started by a cold Cargo gate. Systemd bounds the service,
+including slot admission and any gate, to 12 hours. Linux startup relies on
+that deadline and skips the sweep of other runs.
 The process entry point also starts and waits for that same service when a
 pinned controller launches the worker directly. It preserves the controller's
 original process acknowledgement. This lets a landing test a candidate's

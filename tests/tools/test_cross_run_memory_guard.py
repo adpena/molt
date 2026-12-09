@@ -523,6 +523,7 @@ def test_wsl_launcher_holds_one_wsl_client_for_the_worker_lifetime():
     assert "--expand-environment=no" in shell
     assert "--property=ExitType=main" in shell
     assert "--property=KillMode=control-group" in shell
+    assert "--property=RuntimeMaxSec=43200s" in shell
     assert "--property=FileDescriptorStoreMax=1" in shell
     assert body.startswith("set -eu\nexec </dev/null >>")
     assert body.rstrip().endswith("exec " + shlex.join(argv))
@@ -2397,6 +2398,7 @@ def test_start_closes_a_failed_preparation_and_keeps_a_failed_launch_collectable
     class Authorities:
         SSHTransport = Transport
         DetachedLauncher = cross_run.DetachedLauncher
+        HostOS = cross_run.HostOS
 
     monkeypatch.setattr(trunk_loop, "authorities", lambda: Authorities)
     monkeypatch.setattr(trunk_loop, "selected_host", lambda *_a, **_k: host)

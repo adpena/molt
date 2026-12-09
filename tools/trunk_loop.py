@@ -877,6 +877,8 @@ _WSL_WORD = re.compile(r"[A-Za-z0-9_./-]+")
 CANCEL_GRACE_S: Final = 20
 TERMINAL_RECORD: Final = "terminal.json"
 SERVICE_TERMINAL_RECORD: Final = "terminal.json.pending"
+# Bound admission and every command, even after its collector disappears.
+ORPHANED_RUN_AGE = timedelta(hours=12)
 
 
 def farm_service(stage: str) -> str:
@@ -937,6 +939,7 @@ exec {shlex.join(argv)}
         *(("--wait",) if host.wsl_distribution or not acknowledge_start else ()),
         f"--unit={farm_service(stage)}",
         f"--description={farm_service(stage)}",
+        f"--property=RuntimeMaxSec={int(ORPHANED_RUN_AGE.total_seconds())}s",
         f"--property=TimeoutStopSec={CANCEL_GRACE_S}s",
         "--property=KillMode=control-group",
         "--property=Type=exec",
@@ -1457,7 +1460,7 @@ def start(args, *, landing: dict | None = None, repo: Path = _REPO_ROOT) -> Path
         args.inventory, args.host, args.cell, landing=landing is not None
     )
     # Gate requests retire their own completed run after collection.
-    if landing is None:
+    if landing is None and host.os is not cross.HostOS.LINUX:
         retire_terminal_runs(host.name, repo=repo)
     subject = exact_commit(args.commit, repo)
     controller = exact_commit("HEAD", repo)
@@ -2497,11 +2500,6 @@ def worktree_retirement_script(host, allocations: list[tuple[str, str]]) -> str:
             "fi"
         )
     return "\n".join(lines) + "\n"
-
-
-# A launched run older than this has outlived any collector of it (the
-# slot wait plus a cold landing's budget), so the sweep resolves it.
-ORPHANED_RUN_AGE = timedelta(hours=12)
 
 
 def retire_terminal_runs(
