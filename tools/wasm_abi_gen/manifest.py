@@ -2102,6 +2102,7 @@ def _validate_rust_variant(section: str, idx: int, value: object) -> str:
 # only for revalidation and are discarded/recomputed from their source sections.
 MANIFEST_FIELDS = frozenset(
     {
+        "object_header",
         "compiled_declaration",
         "const_op_policy",
         "container_runtime_selector",

@@ -12,7 +12,8 @@ use super::*;
 use crate::inline_refcount::CompiledRefcountAdmission;
 use crate::test_machine::{Event, Machine};
 use crate::{
-    HEADER_AUX_KIND_SIDECAR, HEADER_FLAG_GC_HEAD, MOLT_REFCOUNT_ATOMIC, TAG_INT, TYPE_ID_STRING,
+    HEADER_AUX_KIND_OFFSET, HEADER_AUX_KIND_SIDECAR, HEADER_FLAG_GC_HEAD, MOLT_REFCOUNT_ATOMIC,
+    TAG_INT, TYPE_ID_STRING,
 };
 
 const CLASS: u64 = 0x1_0000;

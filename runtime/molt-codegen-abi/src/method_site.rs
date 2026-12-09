@@ -32,8 +32,8 @@ use crate::thread_record::{
 };
 use crate::word::WordComparison;
 use crate::{
-    HEADER_AUX_KIND_CLASS_INLINE, HEADER_AUX_KIND_OFFSET, HEADER_AUX_OFFSET,
-    HEADER_CLASS_WORD_BITS_MASK, POINTER_MASK, QNAN, TAG_NONE,
+    HEADER_AUX_KIND_CLASS_INLINE, HEADER_AUX_OFFSET, HEADER_CLASS_WORD_BITS_MASK,
+    HEADER_SIZE_CLASS_AUX_KIND_SHIFT, HEADER_SIZE_CLASS_OFFSET, POINTER_MASK, QNAN, TAG_NONE,
     THREAD_RECORD_PENDING_INVOCATION_OFFSET,
 };
 
@@ -45,7 +45,7 @@ pub const METHOD_SITE_RECORD_BYTES: usize = METHOD_SITE_RECORD_WORDS * 8;
 /// object the record owns a reference to. `METHOD_SITE_EMPTY_CLASS` when the
 /// record is empty: its low bit is set, so it equals no masked class word.
 pub const METHOD_SITE_CLASS_OFFSET: i32 = 0;
-/// The receiver header's 32-bit word at `METHOD_SITE_HEADER_SHAPE_OFFSET`
+/// The receiver header's 32-bit word at `HEADER_SIZE_CLASS_OFFSET`
 /// (size class, then aux kind): the auxiliary word holds the class inline,
 /// and every instance of the class has the same allocation size.
 pub const METHOD_SITE_SHAPE_OFFSET: i32 = 8;
@@ -136,12 +136,9 @@ pub const METHOD_SITE_EMPTY_CLASS: u64 = 1;
 pub const METHOD_SITE_NO_DICT: u64 = u64::MAX;
 pub const METHOD_SITE_MAX_DEFAULTS: usize = 2;
 
-/// The 32-bit header word the shape test reads: `size_class` (u16) then
-/// `aux_kind` (u16), little-endian on every target.
-pub const METHOD_SITE_HEADER_SHAPE_OFFSET: i32 = HEADER_AUX_KIND_OFFSET - 2;
 /// The shape word of an object whose auxiliary word holds its class inline.
 pub const fn method_site_header_shape(size_class: u16) -> u64 {
-    ((HEADER_AUX_KIND_CLASS_INLINE as u64) << 16) | size_class as u64
+    ((HEADER_AUX_KIND_CLASS_INLINE as u64) << HEADER_SIZE_CLASS_AUX_KIND_SHIFT) | size_class as u64
 }
 
 /// A class object's layout version word (molt-runtime `object/layout.rs`
@@ -225,7 +222,7 @@ pub fn generate_method_site_load<B: MethodSiteBuilder>(
             let is_object = generate_has_tag(b, receiver, BoxTag::Ptr);
             b.require(is_object);
             let object = b.and(receiver, POINTER_MASK);
-            let shape = b.load_header_u32(object, METHOD_SITE_HEADER_SHAPE_OFFSET);
+            let shape = b.load_header_u32(object, HEADER_SIZE_CLASS_OFFSET);
             let expected_shape = b.load_word(record, METHOD_SITE_SHAPE_OFFSET);
             let same_shape = b.compare(Equal, shape, expected_shape);
             b.require(same_shape);

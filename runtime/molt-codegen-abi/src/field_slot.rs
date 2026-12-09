@@ -55,15 +55,10 @@ use crate::frame_record::FrameBuilder;
 use crate::list_item::ListLocking;
 use crate::word::WordComparison;
 use crate::{
-    HEADER_AUX_KIND_CLASS_INLINE, HEADER_AUX_KIND_OFFSET, HEADER_AUX_OFFSET,
-    HEADER_CLASS_WORD_BITS_MASK, HEADER_FLAG_HAS_INSTANCE_DICT, HEADER_FLAG_HAS_PTRS,
+    HEADER_AUX_KIND_CLASS_INLINE, HEADER_AUX_OFFSET, HEADER_CLASS_WORD_BITS_MASK,
+    HEADER_FLAG_HAS_INSTANCE_DICT, HEADER_FLAG_HAS_PTRS, HEADER_FLAGS_AUX_KIND_SHIFT,
     HEADER_FLAGS_OFFSET, HEADER_TYPE_ID_OFFSET, POINTER_MASK, QNAN, TAG_NONE, TYPE_ID_OBJECT,
 };
-
-/// The aux kind sits in the high 16 bits of the 64-bit header word at the
-/// flags offset (little-endian, every Molt target).
-const AUX_KIND_SHIFT: i32 = 8 * (HEADER_AUX_KIND_OFFSET - HEADER_FLAGS_OFFSET);
-const _: () = assert!(AUX_KIND_SHIFT == 48);
 
 /// How many later words a first insertion must precede. The exact allocation
 /// fixes the field extent while the receiver remains inline. An incompatible
@@ -137,12 +132,12 @@ fn require_not_missing<B: FrameBuilder>(b: &mut B, word: B::Word) {
             compare_immediate(b, WordComparison::Equal, kind, u64::from(TYPE_ID_OBJECT));
         b.if_then(is_object, |b| {
             let header = b.load_word(pointer, HEADER_FLAGS_OFFSET);
-            let aux_kind = b.and(header, 0xFFFF << AUX_KIND_SHIFT);
+            let aux_kind = b.and(header, (u16::MAX as u64) << HEADER_FLAGS_AUX_KIND_SHIFT);
             let class_inline = compare_immediate(
                 b,
                 WordComparison::Equal,
                 aux_kind,
-                u64::from(HEADER_AUX_KIND_CLASS_INLINE) << AUX_KIND_SHIFT,
+                u64::from(HEADER_AUX_KIND_CLASS_INLINE) << HEADER_FLAGS_AUX_KIND_SHIFT,
             );
             b.require(class_inline);
             let class_word = b.load_word(pointer, HEADER_AUX_OFFSET);

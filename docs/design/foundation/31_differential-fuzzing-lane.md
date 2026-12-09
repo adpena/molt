@@ -75,7 +75,7 @@ boundaries, nonlocal-augassign, membership variants). -->
 
 ### 1.3 Kani proofs
 
-90 harnesses across 4 files (kani_nanbox.rs, kani_refcount.rs, kani_object.rs, kani_string_ops.rs) cover NaN-box algebra, the runtime-consumed refcount transition state machine, header layout/publication, and string slice safety. Refcount proofs no longer model public `fetch_add`/`fetch_sub`: Kani calls the same pure transition authority used by GIL/default native and wasm `Cell` storage plus native free-threaded atomic storage; a free-threaded concurrent stress test exercises that adapter. **Still not exhaustively covered**: the full `dec_ref_ptr` destructor/weakref/bridge cascade, all concurrent schedules, target storage under a model checker, and pointer-registry round trips. The live gaps are tracked in `runtime/molt-obj-model/KANI.md`.
+80 harnesses across 4 files (kani_nanbox.rs, kani_refcount.rs, kani_object.rs, kani_string_ops.rs) cover NaN-box algebra, the runtime-consumed refcount transition state machine, header publication, and string slice safety. Refcount proofs no longer model public `fetch_add`/`fetch_sub`: Kani calls the same pure transition authority used by GIL/default native and wasm `Cell` storage plus native free-threaded atomic storage; a free-threaded concurrent stress test exercises that adapter. **Still not exhaustively covered**: the full `dec_ref_ptr` destructor/weakref/bridge cascade, all concurrent schedules, target storage under a model checker, and pointer-registry round trips. The live gaps are tracked in `runtime/molt-obj-model/KANI.md`.
 
 ### 1.4 SIGURG and harness hazards
 

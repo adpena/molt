@@ -79,27 +79,19 @@ cargo kani --tests --harness int_roundtrip
 | `retain_then_release_restores_every_legal_state` | A legal single retain/release pair restores its starting state |
 | `revival_window_accepts_only_the_two_owned_baselines` | Finalizer revival opens only from zero or one stable ABI-view hold |
 
-### Object model (`molt-runtime/tests/kani_object.rs`) — 26 harnesses
+### Object model (`molt-runtime/tests/kani_object.rs`) — 16 harnesses
+
+The runtime checks the real `MoltHeader` against the generated ABI at compilation. The ABI generator validates the flag assignments.
 
 | Harness                              | Property                                                            |
 |--------------------------------------|---------------------------------------------------------------------|
-| `header_size_matches_shared_abi`     | `MoltHeader` matches `molt-codegen-abi::HEADER_SIZE_BYTES`          |
-| `header_layout_preserves_alloc_alignment` | Header size/alignment preserve the generated allocation contract |
-| `type_id_at_offset_zero`            | `type_id` field sits at byte offset 0                               |
-| `refcount_at_offset_4`              | `ref_count` field sits at byte offset 4                             |
-| `flags_at_offset_8`                 | `flags` field sits at byte offset 8                                 |
-| `aux_fields_match_shared_abi_offsets` | Aux discriminator/word match generated negative offsets from payload |
-| `header_from_obj_ptr_roundtrip`     | `obj_ptr - HEADER_SIZE` recovers the original header pointer        |
 | `type_ids_are_unique`               | All 58 type IDs are distinct                                        |
-| `header_flags_are_independent`      | All 17 flags occupy distinct single-bit positions (no overlap)      |
 | `aux_kinds_and_class_word_tags_are_disjoint` | Aux and inline-class tag domains cannot alias                 |
 | `immortal_flag_preserves_other_bits`| Setting IMMORTAL does not disturb other flag bits                    |
 | `atomic_fetch_or_preserves_disjoint_bits` | Flag publication preserves unrelated concurrent state          |
 | `atomic_fetch_and_consumes_one_flag` | Clearing one flag leaves every sibling bit intact                  |
 | `atomic_compare_exchange_publishes_coherent_task_transition` | CAS exposes one coherent task-state transition       |
 | `gc_publication_preserves_initialized_sibling_flags` | GC publication clears only UNPUBLISHED with release/acquire visibility |
-| `alloc_obj_ptr_is_8_aligned`        | Object pointer is 8-aligned when header pointer is 8-aligned        |
-| `total_size_at_least_header`        | Total allocation size >= HEADER_SIZE for any payload                |
 | `range_len_step_zero`               | `range_len_i64(_, _, 0) == 0`                                      |
 | `range_len_empty_ascending`         | `range_len_i64(start, stop, step) == 0` when start >= stop, step>0 |
 | `range_len_empty_descending`        | `range_len_i64(start, stop, step) == 0` when start <= stop, step<0 |
@@ -134,9 +126,9 @@ cargo kani --tests --harness int_roundtrip
 |------------------|-----------------------------|-----------|
 | molt-obj-model   | `tests/kani_nanbox.rs`      | 45        |
 | molt-obj-model   | `tests/kani_refcount.rs`    | 6         |
-| molt-runtime     | `tests/kani_object.rs`      | 26        |
+| molt-runtime     | `tests/kani_object.rs`      | 16        |
 | molt-runtime     | `tests/kani_string_ops.rs`  | 13        |
-| **Total**        |                             | **90**    |
+| **Total**        |                             | **80**    |
 
 ## What is NOT yet verified
 

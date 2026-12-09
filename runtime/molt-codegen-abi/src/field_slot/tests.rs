@@ -6,7 +6,9 @@
 
 use super::*;
 use crate::test_machine::{Event, Machine};
-use crate::{HEADER_AUX_KIND_SIDECAR, TAG_INT, TAG_PTR, TYPE_ID_LIST, TYPE_ID_STRING};
+use crate::{
+    HEADER_AUX_KIND_OFFSET, HEADER_AUX_KIND_SIDECAR, TAG_INT, TAG_PTR, TYPE_ID_LIST, TYPE_ID_STRING,
+};
 
 const OBJECT: u64 = 0x1_0000;
 const VALUE: u64 = 0x2_0000;
@@ -30,7 +32,7 @@ impl Machine {
         self.write_bytes(address, HEADER_FLAGS_OFFSET, flags.into(), 4);
         self.write_bytes(
             address,
-            HEADER_AUX_KIND_OFFSET - 2,
+            crate::HEADER_SIZE_CLASS_OFFSET,
             u64::from(HEADER_AUX_KIND_CLASS_INLINE) << 16,
             4,
         );

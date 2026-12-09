@@ -4,6 +4,7 @@
 //! range, on an exact list; everything else is the runtime's.
 
 use super::*;
+use crate::HEADER_AUX_KIND_OFFSET;
 use crate::{
     HEADER_AUX_KIND_CLASS_INLINE, HEADER_FLAG_HAS_PTRS, QNAN, TAG_BOOL, TAG_INT, TAG_NONE, TAG_PTR,
     TYPE_ID_DICT, TYPE_ID_LIST_BOOL, TYPE_ID_LIST_INT, TYPE_ID_TUPLE, box_int_bits,
@@ -38,7 +39,7 @@ impl Machine {
         // As the runtime allocates a list: an inline class word of zero.
         m.write_u32(
             LIST,
-            HEADER_AUX_KIND_OFFSET - 2,
+            crate::HEADER_SIZE_CLASS_OFFSET,
             u32::from(HEADER_AUX_KIND_CLASS_INLINE) << 16,
         );
         m.write_word(LIST, HEADER_AUX_OFFSET, 0);

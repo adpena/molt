@@ -1,4 +1,5 @@
 use crate::{MoltObject, usize_from_bits};
+use molt_codegen_abi::HEADER_ALLOC_ALIGN_BYTES;
 use std::alloc::Layout;
 
 fn release_tracked_bytes(size: usize) {
@@ -15,14 +16,10 @@ fn release_tracked_bytes(size: usize) {
 // and releases any additional chunks, so its cost is proportional to chunk count.
 
 const SCOPE_ARENA_CHUNK_SIZE: usize = 4096;
-const SCOPE_ARENA_ALIGN: usize = 8;
-
-/// Owned arena chunk with guaranteed `SCOPE_ARENA_ALIGN`-byte alignment.
+/// Owned arena chunk aligned for a managed object header.
 ///
 /// Backed by `std::alloc::alloc_zeroed` rather than `Vec<u8>` because the
-/// Vec allocator only guarantees `align_of::<u8>() == 1`, while
-/// `MoltHeader` requires ≥ 4-byte alignment for its `u32`/`AtomicU32`
-/// fields and the bump allocator promises 8-byte aligned hand-outs.
+/// Vec allocator only guarantees `align_of::<u8>() == 1`.
 ///
 /// `Drop` releases the chunk via `std::alloc::dealloc` with the same
 /// `Layout` used to allocate it.
@@ -33,7 +30,7 @@ struct ArenaChunk {
 
 impl ArenaChunk {
     fn try_new(capacity: usize) -> Option<Self> {
-        let layout = Layout::from_size_align(capacity, SCOPE_ARENA_ALIGN).ok()?;
+        let layout = Layout::from_size_align(capacity, HEADER_ALLOC_ALIGN_BYTES).ok()?;
         if crate::resource::charge_allocation(capacity).is_err() {
             return None;
         }
@@ -52,7 +49,7 @@ impl ArenaChunk {
 
 impl Drop for ArenaChunk {
     fn drop(&mut self) {
-        let layout = Layout::from_size_align(self.capacity, SCOPE_ARENA_ALIGN)
+        let layout = Layout::from_size_align(self.capacity, HEADER_ALLOC_ALIGN_BYTES)
             .expect("arena chunk layout must be valid");
         release_tracked_bytes(self.capacity);
         // SAFETY: `ptr` was returned by `alloc_zeroed` with this exact
@@ -71,7 +68,7 @@ unsafe impl Send for ArenaChunk {}
 
 /// Per-scope bump allocator for NoEscape values.
 ///
-/// All allocations are `SCOPE_ARENA_ALIGN` (8) byte aligned. Reclamation costs
+/// All allocations use the managed header alignment. Reclamation costs
 /// O(chunks), not O(objects). All object owners and sidecars must already be
 /// released before reset/drop. The first chunk is reused across resets.
 pub struct ScopeArena {
@@ -94,7 +91,7 @@ impl ScopeArena {
         })
     }
 
-    /// Bump-allocate `size` bytes with `SCOPE_ARENA_ALIGN`-byte alignment.
+    /// Bump-allocate `size` bytes with managed header alignment.
     ///
     /// Returns null for zero/overflowing size, resource denial, or allocation failure.
     #[inline]
@@ -103,8 +100,8 @@ impl ScopeArena {
             return std::ptr::null_mut();
         }
         let Some(aligned_size) = size
-            .checked_add(SCOPE_ARENA_ALIGN - 1)
-            .map(|val| val & !(SCOPE_ARENA_ALIGN - 1))
+            .checked_add(HEADER_ALLOC_ALIGN_BYTES - 1)
+            .map(|val| val & !(HEADER_ALLOC_ALIGN_BYTES - 1))
         else {
             return std::ptr::null_mut();
         };

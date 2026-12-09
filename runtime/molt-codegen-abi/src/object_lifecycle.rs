@@ -66,13 +66,14 @@ use crate::inline_refcount::{RefcountStorage, plain_admitted};
 use crate::list_item::ListLocking;
 use crate::word::WordComparison;
 use crate::{
-    COMPILED_PLAIN_REFCOUNT_WINDOW, HEADER_AUX_KIND_CLASS_INLINE, HEADER_AUX_KIND_OFFSET,
-    HEADER_AUX_OFFSET, HEADER_CLASS_WORD_BITS_MASK, HEADER_CLASS_WORD_BORROWED,
-    HEADER_FLAG_DEALLOCATING, HEADER_FLAG_GC_ACCOUNTED, HEADER_FLAG_GC_HEAD,
-    HEADER_FLAG_HAS_ABI_VIEW, HEADER_FLAG_HAS_INSTANCE_DICT, HEADER_FLAG_HAS_PTRS,
-    HEADER_FLAG_HAS_WEAKREF, HEADER_FLAG_SCOPED, HEADER_FLAG_SPAWN_RETAIN, HEADER_FLAGS_OFFSET,
-    HEADER_REFCOUNT_OFFSET, HEADER_SIZE_BYTES, HEADER_TYPE_ID_OFFSET, IMMORTAL_REFCOUNT,
-    POINTER_MASK, QNAN, TAG_PTR, TYPE_ID_FOREIGN, TYPE_ID_OBJECT, TYPE_ID_TYPE,
+    COMPILED_PLAIN_REFCOUNT_WINDOW, HEADER_AUX_KIND_CLASS_INLINE, HEADER_AUX_OFFSET,
+    HEADER_CLASS_WORD_BITS_MASK, HEADER_CLASS_WORD_BORROWED, HEADER_FLAG_DEALLOCATING,
+    HEADER_FLAG_GC_ACCOUNTED, HEADER_FLAG_GC_HEAD, HEADER_FLAG_HAS_ABI_VIEW,
+    HEADER_FLAG_HAS_INSTANCE_DICT, HEADER_FLAG_HAS_PTRS, HEADER_FLAG_HAS_WEAKREF,
+    HEADER_FLAG_SCOPED, HEADER_FLAG_SPAWN_RETAIN, HEADER_FLAGS_AUX_KIND_SHIFT, HEADER_FLAGS_OFFSET,
+    HEADER_FLAGS_SIZE_CLASS_SHIFT, HEADER_REFCOUNT_OFFSET, HEADER_SIZE_BYTES,
+    HEADER_TYPE_ID_OFFSET, HEADER_TYPE_ID_REFCOUNT_SHIFT, IMMORTAL_REFCOUNT, POINTER_MASK, QNAN,
+    TAG_PTR, TYPE_ID_FOREIGN, TYPE_ID_OBJECT, TYPE_ID_TYPE,
 };
 
 /// The allocator size classes: index 0 is the oversized sentinel.
@@ -233,22 +234,19 @@ pub const OBSERVED_DEATH_FLAGS: u32 = HEADER_FLAG_HAS_WEAKREF
 /// owned class word.
 pub const fn planned_header_words(size_class: u16, flags: u32) -> [u64; 2] {
     [
-        TYPE_ID_OBJECT as u64 | (1u64 << 32),
-        flags as u64 | ((size_class as u64) << 32) | ((HEADER_AUX_KIND_CLASS_INLINE as u64) << 48),
+        TYPE_ID_OBJECT as u64 | (1u64 << HEADER_TYPE_ID_REFCOUNT_SHIFT),
+        flags as u64
+            | ((size_class as u64) << HEADER_FLAGS_SIZE_CLASS_SHIFT)
+            | ((HEADER_AUX_KIND_CLASS_INLINE as u64) << HEADER_FLAGS_AUX_KIND_SHIFT),
     ]
 }
 
 const _: () = {
     assert!(HEADER_TYPE_ID_OFFSET == -HEADER_SIZE_BYTES);
-    assert!(HEADER_FLAGS_OFFSET == HEADER_TYPE_ID_OFFSET + 8);
-    assert!(HEADER_AUX_KIND_OFFSET == HEADER_FLAGS_OFFSET + 6);
-    assert!(HEADER_AUX_OFFSET == HEADER_FLAGS_OFFSET + 8);
+    assert!(HEADER_FLAGS_OFFSET - HEADER_TYPE_ID_OFFSET == core::mem::size_of::<u64>() as i32);
+    assert!(HEADER_AUX_OFFSET - HEADER_FLAGS_OFFSET == core::mem::size_of::<u64>() as i32);
     assert!(PLAN_OBJECT_BYTES_SHIFT + 16 == 64);
 };
-
-/// The aux kind sits in the high 16 bits of the 64-bit header word at the
-/// flags offset (little-endian, every Molt target).
-const AUX_KIND_SHIFT: u32 = 8 * (HEADER_AUX_KIND_OFFSET - HEADER_FLAGS_OFFSET) as u32;
 
 fn compare_immediate<B: FrameBuilder>(
     b: &mut B,
@@ -421,8 +419,8 @@ pub fn generate_object_alloc<B: FrameBuilder>(
             let size_class = b.and(size_class, 0xFFFF);
             let [first, second] = planned_header_words(0, 0);
             let first = b.constant(first);
-            b.store_word(header, 0, first);
-            let size_class = b.shift_left(size_class, 32);
+            b.store_word(data, HEADER_TYPE_ID_OFFSET, first);
+            let size_class = b.shift_left(size_class, HEADER_FLAGS_SIZE_CLASS_SHIFT);
             let second = b.or(size_class, second);
             let flags = b.local();
             b.set(flags, second);
@@ -432,9 +430,9 @@ pub fn generate_object_alloc<B: FrameBuilder>(
                 b.set(flags, marked);
             });
             let second = b.get(flags);
-            b.store_word(header, 8, second);
+            b.store_word(data, HEADER_FLAGS_OFFSET, second);
             // The owned class word: the class's boxed bits, no borrowed tag.
-            b.store_word(header, 16, class_bits);
+            b.store_word(data, HEADER_AUX_OFFSET, class_bits);
             // Payload: every word empty, the fields then the missing word.
             let object = object_bytes(b, plan);
             let payload = b.add_immediate(object, -(HEADER_SIZE_BYTES as i64));
@@ -538,12 +536,12 @@ pub fn generate_release_terminal<B: FrameBuilder>(
             // one and never clears it, so a clear bit proves no dictionary).
             let flag_mask = ((OBSERVED_DEATH_FLAGS & !HEADER_FLAG_HAS_PTRS)
                 | HEADER_FLAG_HAS_INSTANCE_DICT) as u64
-                | (0xFFFF_u64 << AUX_KIND_SHIFT);
+                | ((u16::MAX as u64) << HEADER_FLAGS_AUX_KIND_SHIFT);
             let unobserved = masked_equals(
                 b,
                 header,
                 flag_mask,
-                (HEADER_AUX_KIND_CLASS_INLINE as u64) << AUX_KIND_SHIFT,
+                (HEADER_AUX_KIND_CLASS_INLINE as u64) << HEADER_FLAGS_AUX_KIND_SHIFT,
             );
             b.require(unobserved);
             let class_word = b.load_word(pointer, HEADER_AUX_OFFSET);
@@ -703,12 +701,12 @@ pub fn generate_type_of<B: FrameBuilder>(
             b.require(pointer);
             let object = b.and(value, POINTER_MASK);
             let header = b.load_word(object, HEADER_FLAGS_OFFSET);
-            let aux_kind = b.and(header, 0xFFFF << AUX_KIND_SHIFT);
+            let aux_kind = b.and(header, (u16::MAX as u64) << HEADER_FLAGS_AUX_KIND_SHIFT);
             let inline = compare_immediate(
                 b,
                 Equal,
                 aux_kind,
-                (HEADER_AUX_KIND_CLASS_INLINE as u64) << AUX_KIND_SHIFT,
+                (HEADER_AUX_KIND_CLASS_INLINE as u64) << HEADER_FLAGS_AUX_KIND_SHIFT,
             );
             b.require(inline);
             // A native object's type is its native type's wrapper.

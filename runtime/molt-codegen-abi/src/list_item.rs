@@ -66,8 +66,8 @@ use crate::boxed_word::{
 use crate::frame_record::FrameBuilder;
 use crate::word::WordComparison;
 use crate::{
-    HEADER_AUX_KIND_CLASS_INLINE, HEADER_AUX_KIND_OFFSET, HEADER_AUX_OFFSET,
-    HEADER_CLASS_WORD_BITS_MASK, HEADER_FLAG_CONTAINS_REFS, HEADER_FLAG_HAS_ABI_VIEW,
+    HEADER_AUX_KIND_CLASS_INLINE, HEADER_AUX_OFFSET, HEADER_CLASS_WORD_BITS_MASK,
+    HEADER_FLAG_CONTAINS_REFS, HEADER_FLAG_HAS_ABI_VIEW, HEADER_FLAGS_AUX_KIND_SHIFT,
     HEADER_FLAGS_OFFSET, HEADER_TYPE_ID_OFFSET, LIST_STORAGE_CAP_OFFSET, LIST_STORAGE_DATA_OFFSET,
     LIST_STORAGE_HEAP_EDGES_OFFSET, LIST_STORAGE_LEN_OFFSET, LIST_STORAGE_MUTATION_EPOCH_OFFSET,
     POINTER_MASK, TUPLE_STORAGE_ITEMS_OFFSET, TUPLE_STORAGE_LEN_OFFSET, TYPE_ID_LIST,
@@ -78,13 +78,11 @@ use crate::{
 /// and `size_class | aux_kind << 16` in its high half (little-endian, every
 /// Molt target). One load and one mask test a C view and an aux kind above
 /// `CLASS_INLINE` (a state word or a sidecar).
-const AUX_KIND_SHIFT: i32 = 8 * (HEADER_AUX_KIND_OFFSET - HEADER_FLAGS_OFFSET);
 const HEADER_ADMISSION_MASK: u64 = HEADER_FLAG_HAS_ABI_VIEW as u64
-    | ((0xFFFF & !(HEADER_AUX_KIND_CLASS_INLINE as u64)) << AUX_KIND_SHIFT);
+    | (((u16::MAX as u64) & !(HEADER_AUX_KIND_CLASS_INLINE as u64)) << HEADER_FLAGS_AUX_KIND_SHIFT);
 const _: () = {
     // NONE and CLASS_INLINE are the two kinds an exact list can carry.
     assert!(crate::HEADER_AUX_KIND_NONE == 0 && HEADER_AUX_KIND_CLASS_INLINE == 1);
-    assert!(AUX_KIND_SHIFT == 48);
 };
 
 /// The runtime's threading mode, from the build's refcount storage

@@ -91,6 +91,60 @@ non_runtime_callable_intrinsic = [
   "molt_json_parse_scalar",
 ]
 
+# The object pointer addresses the payload; the header is its preceding
+# aligned prefix. Fields are listed in allocation order.
+[object_header]
+alignment = 8
+fields = [
+  { name = "type_id", bytes = 4 },
+  { name = "refcount", bytes = 4 },
+  { name = "flags", bytes = 4 },
+  { name = "size_class", bytes = 2 },
+  { name = "aux_kind", bytes = 2 },
+  { name = "aux", bytes = 8 },
+]
+aux_kinds = ["none", "class_inline", "state_inline", "sidecar"]
+class_word_tag_bits = 3
+class_word_borrowed = 1
+refcount_custody_bit = 31
+compiled_refcount_window_bits = 30
+refcount_custody_flags = ["immortal", "has_abi_view", "deallocating"]
+# Index is bit position. Disjoint heap kinds share the slot at index 22.
+flags = [
+  ["has_ptrs"],
+  ["revival_window"],
+  ["coro_running"],
+  ["coro_started"],
+  ["spawn_retain"],
+  ["cancel_pending"],
+  ["block_on"],
+  ["task_queued"],
+  ["task_running"],
+  ["task_wake_pending"],
+  ["task_done"],
+  ["gc_head"],
+  ["coroutine"],
+  ["internal_owner"],
+  ["gc_accounted"],
+  ["immortal"],
+  ["finalizer_ran"],
+  ["interned"],
+  ["frozen_layout_map"],
+  ["contains_refs"],
+  ["raw_alloc"],
+  ["scoped"],
+  ["has_instance_dict", "class_declares_finalizer"],
+  ["func_requires_binder"],
+  ["has_weakref"],
+  ["gc_collecting"],
+  ["func_variadic_trampoline"],
+  ["has_abi_view"],
+  ["gc_pinned"],
+  ["gc_unpublished"],
+  ["deallocating"],
+  ["is_weakref"],
+]
+
 [[import]]
 name = "type_call"
 type = 2

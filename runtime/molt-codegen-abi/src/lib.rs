@@ -41,6 +41,8 @@ pub mod literal_cell;
 pub mod method_site;
 pub mod module_ready;
 pub mod module_registry;
+mod object_layout_generated;
+pub use object_layout_generated::*;
 pub mod object_lifecycle;
 pub mod proof_witness;
 pub mod static_cell;
@@ -499,70 +501,6 @@ const _: () = assert!(
     "frame binding ABI facts must fit their fingerprint bytes and reference bit",
 );
 
-pub const HEADER_SIZE_BYTES: i32 = 24;
-pub const HEADER_ALLOC_ALIGN_BYTES: usize = 8;
-pub const HEADER_TYPE_ID_OFFSET: i32 = -HEADER_SIZE_BYTES;
-pub const HEADER_REFCOUNT_OFFSET: i32 = -(HEADER_SIZE_BYTES - 4);
-pub const HEADER_FLAGS_OFFSET: i32 = -(HEADER_SIZE_BYTES - 8);
-pub const HEADER_AUX_KIND_OFFSET: i32 = -10;
-pub const HEADER_AUX_OFFSET: i32 = -8;
-
-pub const HEADER_AUX_KIND_NONE: u16 = 0;
-pub const HEADER_AUX_KIND_CLASS_INLINE: u16 = 1;
-pub const HEADER_AUX_KIND_STATE_INLINE: u16 = 2;
-pub const HEADER_AUX_KIND_SIDECAR: u16 = 3;
-
-pub const HEADER_CLASS_WORD_BORROWED: u64 = 1;
-pub const HEADER_CLASS_WORD_TAG_MASK: u64 = 0x7;
-pub const HEADER_CLASS_WORD_BITS_MASK: u64 = !HEADER_CLASS_WORD_TAG_MASK;
-
-pub const HEADER_FLAG_HAS_PTRS: u32 = 1;
-/// A kind-scoped bit (bit 22). On a `TYPE_ID_OBJECT` instance: the instance
-/// has had an instance dictionary. The runtime sets it at the one place a
-/// dictionary is published (`instance_set_dict_bits`) and never clears it,
-/// so a clear bit proves no dictionary owns an inferred field and compiled
-/// field code may use the inline word (`field_slot`). On a `TYPE_ID_TYPE`
-/// class the same bit means "declares `__del__`"; every reader tests the
-/// type id first. Every one of the 32 flag bits is taken, and the two kinds
-/// are disjoint, so the two meanings never meet on one object.
-pub const HEADER_FLAG_HAS_INSTANCE_DICT: u32 = 1 << 22;
-pub const HEADER_FLAG_IMMORTAL: u32 = 1 << 15;
-/// A scheduler retain owns the object besides its counted owners.
-pub const HEADER_FLAG_SPAWN_RETAIN: u32 = 1 << 4;
-/// The allocation reserved a GC head before its header.
-pub const HEADER_FLAG_GC_HEAD: u32 = 1 << 11;
-/// The collector counted the allocation toward generation 0.
-pub const HEADER_FLAG_GC_ACCOUNTED: u32 = 1 << 14;
-/// Caller-managed (stack or arena) storage, not the allocator's.
-pub const HEADER_FLAG_SCOPED: u32 = 1 << 21;
-/// A weak reference names the object.
-pub const HEADER_FLAG_HAS_WEAKREF: u32 = 1 << 24;
-pub const HEADER_FLAG_HAS_ABI_VIEW: u32 = 1 << 27;
-pub const HEADER_FLAG_DEALLOCATING: u32 = 1 << 30;
-pub const HEADER_FLAG_CONTAINS_REFS: u32 = 1 << 19;
-/// Two-phase lifecycle publication bit. Objects remain invisible to collector
-/// snapshots until initialization clears this bit with Release ordering.
-pub const HEADER_FLAG_GC_UNPUBLISHED: u32 = 1 << 29;
-pub const IMMORTAL_REFCOUNT: u32 = u32::MAX;
-/// Count-word bit that places every owner transition under runtime custody.
-/// Compiled plain sites test the count word alone, so this bit, not a flag
-/// load, is what rejects C-view, deallocating and immortal objects there.
-/// The immortal sentinel has it set by construction.
-pub const REFCOUNT_RUNTIME_CUSTODY: u32 = 1 << 31;
-/// Owner-count bits of a mortal count word.
-pub const REFCOUNT_OWNER_MASK: u32 = !REFCOUNT_RUNTIME_CUSTODY;
-/// Exclusive owner-count bound. A mortal word with custody can therefore never
-/// spell `IMMORTAL_REFCOUNT`.
-pub const REFCOUNT_OWNER_LIMIT: u32 = REFCOUNT_OWNER_MASK;
-/// Header flags whose presence requires runtime custody of the count word.
-/// `MoltHeader`'s flag mutators are the sole producer of the custody bit.
-pub const HEADER_FLAGS_REFCOUNT_CUSTODY: u32 =
-    HEADER_FLAG_IMMORTAL | HEADER_FLAG_HAS_ABI_VIEW | HEADER_FLAG_DEALLOCATING;
-/// Compiled sites update plain owner counts only inside this window: retain
-/// for counts `1..=WINDOW`, release for `2..=WINDOW + 1`. Everything else,
-/// including the custody bit, the terminal edge and overflow, is the runtime's.
-pub const COMPILED_PLAIN_REFCOUNT_WINDOW: u64 = 1 << 30;
-
 const _: () = {
     assert!(IMMORTAL_REFCOUNT & REFCOUNT_RUNTIME_CUSTODY != 0);
     assert!(COMPILED_PLAIN_REFCOUNT_WINDOW + 1 < REFCOUNT_OWNER_LIMIT as u64);
@@ -684,10 +622,11 @@ pub struct GeneratedObjectAbiFacts {
     pub thread_record_virtual_exception_depth_offset: i32,
     pub no_virtual_exception_depth: u64,
     pub thread_record_python_entry_count_offset: i32,
+    pub header_layout_fingerprint: u64,
 }
 
 impl GeneratedObjectAbiFacts {
-    pub const fn words(self) -> [u64; 85] {
+    pub const fn words(self) -> [u64; 86] {
         [
             self.header_size as i64 as u64,
             self.header_align as u64,
@@ -774,6 +713,7 @@ impl GeneratedObjectAbiFacts {
             self.thread_record_virtual_exception_depth_offset as u64,
             self.no_virtual_exception_depth,
             self.thread_record_python_entry_count_offset as u64,
+            self.header_layout_fingerprint,
         ]
     }
 
@@ -883,6 +823,7 @@ pub const GENERATED_OBJECT_ABI_FACTS: GeneratedObjectAbiFacts = GeneratedObjectA
     thread_record_virtual_exception_depth_offset: THREAD_RECORD_VIRTUAL_EXCEPTION_DEPTH_OFFSET,
     no_virtual_exception_depth: NO_VIRTUAL_EXCEPTION_DEPTH,
     thread_record_python_entry_count_offset: THREAD_RECORD_PYTHON_ENTRY_COUNT_OFFSET,
+    header_layout_fingerprint: HEADER_LAYOUT_FINGERPRINT,
 };
 
 /// The runtime callable identity scheme that generated code embeds (HF-881):
@@ -935,16 +876,18 @@ pub const RUNTIME_CALLABLE_KEY_SCHEME: u64 = runtime_callable_key("molt_func_new
 /// Revision 20 binds the active stack's virtual lexical entry admission.
 /// Revision 21 binds the checked build's Python entry count word, which
 /// moves the virtual exception depth from 128 to 136.
-pub const GENERATED_OBJECT_ABI_FINGERPRINT_V21: u64 = 0x0e00_f452_67b0_2019;
+/// Revision 22 binds the generated header layout, including individual flag
+/// positions and storage widths even when the offsets and masks agree.
+pub const GENERATED_OBJECT_ABI_FINGERPRINT_V22: u64 = 0xfd45_5fa3_13d2_214a;
 const _: () = assert!(
-    GENERATED_OBJECT_ABI_FACTS.fingerprint() == GENERATED_OBJECT_ABI_FINGERPRINT_V21,
+    GENERATED_OBJECT_ABI_FACTS.fingerprint() == GENERATED_OBJECT_ABI_FINGERPRINT_V22,
     "native generated-object ABI changed: bump the fingerprint revision and link symbols",
 );
 /// Link witnesses use this spelling in both the emitter and runtime producer.
 #[macro_export]
 macro_rules! generated_object_abi_link_symbol {
     ($mode:literal) => {
-        concat!("molt_generated_object_abi_0e00f45267b02019_", $mode, "_v21")
+        concat!("molt_generated_object_abi_fd455fa313d2214a_", $mode, "_v22")
     };
 }
 pub const GENERATED_OBJECT_ABI_GIL_SYMBOL: &str = generated_object_abi_link_symbol!("gil");
@@ -1945,22 +1888,6 @@ mod tests {
             MOLT_REFCOUNT_ATOMIC,
             cfg!(all(not(target_arch = "wasm32"), feature = "free-threaded"))
         );
-        assert_eq!(HEADER_TYPE_ID_OFFSET, -HEADER_SIZE_BYTES);
-        assert_eq!(HEADER_REFCOUNT_OFFSET, -(HEADER_SIZE_BYTES - 4));
-        assert_eq!(HEADER_FLAGS_OFFSET, -(HEADER_SIZE_BYTES - 8));
-        assert_eq!(HEADER_AUX_KIND_OFFSET, -(HEADER_SIZE_BYTES - 14));
-        assert_eq!(HEADER_AUX_OFFSET, -(HEADER_SIZE_BYTES - 16));
-        assert_eq!(HEADER_CLASS_WORD_BORROWED & HEADER_CLASS_WORD_TAG_MASK, 1);
-        assert_eq!(HEADER_CLASS_WORD_BITS_MASK & HEADER_CLASS_WORD_TAG_MASK, 0);
-        assert_eq!(
-            [
-                HEADER_AUX_KIND_NONE,
-                HEADER_AUX_KIND_CLASS_INLINE,
-                HEADER_AUX_KIND_STATE_INLINE,
-                HEADER_AUX_KIND_SIDECAR,
-            ],
-            [0, 1, 2, 3]
-        );
     }
 
     #[test]
@@ -1985,14 +1912,14 @@ mod tests {
         let canonical = GENERATED_OBJECT_ABI_FACTS.words();
         assert_eq!(
             fingerprint_words(canonical),
-            GENERATED_OBJECT_ABI_FINGERPRINT_V21
+            GENERATED_OBJECT_ABI_FINGERPRINT_V22
         );
         for index in 0..canonical.len() {
             let mut changed = canonical;
             changed[index] ^= 1;
             assert_ne!(
                 fingerprint_words(changed),
-                GENERATED_OBJECT_ABI_FINGERPRINT_V21,
+                GENERATED_OBJECT_ABI_FINGERPRINT_V22,
                 "generated-object ABI word {index} is not fingerprinted"
             );
         }
@@ -2000,13 +1927,13 @@ mod tests {
 
     #[test]
     fn generated_object_link_symbols_embed_fingerprint_and_revision() {
-        let fingerprint = std::format!("{:016x}", GENERATED_OBJECT_ABI_FINGERPRINT_V21);
+        let fingerprint = std::format!("{:016x}", GENERATED_OBJECT_ABI_FINGERPRINT_V22);
         for symbol in [
             GENERATED_OBJECT_ABI_GIL_SYMBOL,
             GENERATED_OBJECT_ABI_FREE_THREADED_SYMBOL,
         ] {
             assert!(symbol.contains(&fingerprint), "{symbol}");
-            assert!(symbol.ends_with("_v21"), "{symbol}");
+            assert!(symbol.ends_with("_v22"), "{symbol}");
         }
     }
 
