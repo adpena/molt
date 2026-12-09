@@ -311,6 +311,11 @@ outputs. Reuse and retention qualification on the live hosts remain separate
 from this path selection. Existing hand-made environments remain in custody
 until the replacement passes on their host.
 
+Lima backing-volume admission discards guest free blocks after a measured
+shortfall. If the Mac still lacks space, the guest's existing pressure
+collector reclaims by last use toward the remaining deficit, then issues
+discard again. A fresh Mac measurement decides whether the build can start.
+
 The selected command/dependency closure supplies required toolchains. Existing
 `ProofPlan`, `toolchain_env.selected_toolchains`, `molt.checkout_provisioning`
 (which owns locked `uv sync`) and `proof_plan.admit_toolchains` retain admission.

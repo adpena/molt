@@ -103,6 +103,47 @@ class _Probe:
         return self.answer
 
 
+@pytest.mark.parametrize("discard_suffices", [True, False])
+def test_lima_backing_refusal_recovers_only_the_remaining_guest_deficit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, discard_suffices: bool
+) -> None:
+    from molt import disk_capacity
+
+    gib = 1024**3
+    host = cross_run.Host(
+        name="farm",
+        target="aarch64-unknown-linux-gnu",
+        transport="ssh",
+        os=cross_run.HostOS.LINUX,
+        lima_vm="farm",
+        custody_root="/home/u/Molt",
+        checkout="/home/u/Molt/molt-src",
+        remote_dir="/home/u/Molt/tmp/trunk-loop",
+    )
+    free = iter([40, 45] if discard_suffices else [40, 43, 45])
+    transport = _Probe("")
+
+    def admit(_paths: tuple[Path, ...], **_options: object) -> None:
+        available = next(free)
+        if available < 45:
+            probe = disk_capacity.DiskCapacityProbe(
+                tmp_path, tmp_path, available * gib, 45 * gib
+            )
+            raise disk_capacity.DiskCapacityError("shortfall", {}, rejected=(probe,))
+
+    monkeypatch.setattr(disk_capacity, "require_storage_capacity", admit)
+    trunk_loop.require_lima_backing_room(host, transport)
+    assert len(transport.scripts) == (1 if discard_suffices else 2)
+    assert "fstrim" in transport.scripts[0]
+    assert "disk_guard" not in transport.scripts[0]
+    if not discard_suffices:
+        assert "disk_guard.py --root /home/u/Molt --ensure-free" in transport.scripts[1]
+        assert f"available_kib * 1024 + {2 * gib}" in transport.scripts[1]
+        assert transport.scripts[1].index("disk_guard.py") < transport.scripts[1].index(
+            "fstrim"
+        )
+
+
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux farm flock")
 def test_host_busy_keeps_a_live_slot_removed_from_inventory(tmp_path: Path) -> None:
     from molt.file_locks import _release_file_lock, _try_acquire_file_lock

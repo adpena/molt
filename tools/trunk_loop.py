@@ -515,7 +515,9 @@ printf '{"systemd":true,"root_uuid":"%s"}\n' "$uuid"
     )
 
 
-def require_lima_backing_room(host: cross_run.Host) -> None:
+def require_lima_backing_room(
+    host: cross_run.Host, transport: cross_run.SSHTransport
+) -> None:
     """Refuse a Lima host unless this machine's disk can hold one more build.
 
     The guest's disk is a sparse image on this machine's disk, so the guest's
@@ -526,13 +528,68 @@ def require_lima_backing_room(host: cross_run.Host) -> None:
     growth is its Cargo targets, so the image admits as that class: the build
     floor plus one proof build.
     """
-    from molt.disk_capacity import require_storage_capacity
+    from molt.disk_capacity import DiskCapacityError, require_storage_capacity
 
-    require_storage_capacity(
-        (host.lima_dir,),
-        kind="cargo-target",
-        additional_bytes=host.proof_build_gb * 1024**3,
+    def admit() -> None:
+        require_storage_capacity(
+            (host.lima_dir,),
+            kind="cargo-target",
+            additional_bytes=host.proof_build_gb * 1024**3,
+        )
+
+    try:
+        admit()
+        return
+    except DiskCapacityError as refusal:
+        if (
+            host.custody_root is None
+            or host.checkout is None
+            or not refusal.rejected
+            or refusal.rejected[0].error is not None
+            or refusal.rejected[0].available_bytes is None
+        ):
+            raise
+
+    discard = shlex.join(lima_discard_argv(host.custody_root))
+    print(transport.shell_command(discard, timeout=_RETIREMENT_TIMEOUT_S))
+    try:
+        admit()
+        return
+    except DiskCapacityError as refusal:
+        if not refusal.rejected:
+            raise
+        (probe,) = refusal.rejected
+        if probe.error is not None or probe.available_bytes is None:
+            raise
+        deficit = probe.required_bytes - probe.available_bytes
+
+    # Translate the remaining Mac deficit into an additional guest free-space
+    # demand. The guest's storage policy chooses what it may reclaim.
+    custody = shlex.quote(host.custody_root)
+    reclaim = remote_argv(
+        host,
+        checkout_python(
+            host_uv(host),
+            "tools/disk_guard.py",
+            "--root",
+            host.custody_root,
+            "--ensure-free",
+        ),
+        cwd=host.checkout,
     )
+    result = transport.shell_command(
+        f"""set -eu
+available_kib=$(df -Pk {custody} | awk 'END {{print $4}}')
+test -n "$available_kib"
+gib=1073741824
+target=$(((available_kib * 1024 + {deficit} + gib - 1) / gib))
+{reclaim} "$target"
+{discard}
+""",
+        timeout=_RETIREMENT_TIMEOUT_S,
+    )
+    print(result)
+    admit()
 
 
 def require_wsl_headroom(host: cross_run.Host, used: int) -> int:
@@ -643,7 +700,7 @@ def provision_host(args, *, transport=None) -> dict:
     transport = transport or cross.SSHTransport(host)
     # Report capacity BEFORE downloading a toolchain or cloning the repository.
     if host.lima_vm is not None:
-        require_lima_backing_room(host)
+        require_lima_backing_room(host, transport)
     if host.is_windows:
         disk = "$d=Get-PSDrive C; [pscustomobject]@{free=$d.Free} | ConvertTo-Json -Compress"
         free = json.loads(transport.shell_command(disk))["free"]
@@ -1463,11 +1520,11 @@ def start(
         ]
     )
     transport = cross.SSHTransport(host)
+    checkout, control = host_paths(host, transport._nonce)
     if host.wsl_distribution:
         admit_wsl_host(host, transport)
     if host.lima_vm is not None:
-        require_lima_backing_room(host)
-    checkout, control = host_paths(host, transport._nonce)
+        require_lima_backing_room(host, transport)
     from molt.disk_capacity import require_build_capacity
     from molt.dx import artifact_root
 
@@ -2640,20 +2697,22 @@ def worker_slot_locks(host: cross_run.Host) -> tuple[Path, ...]:
     )
 
 
+def lima_discard_argv(custody: str) -> list[str]:
+    return [
+        "/bin/sh",
+        "-ec",
+        'mount=$(findmnt --first-only --noheadings --output TARGET --target "$1")\n'
+        'exec sudo -n fstrim --verbose -- "$mount"',
+        "farm-discard",
+        custody,
+    ]
+
+
 def discard_lima_free_blocks(custody: Path) -> None:
     from tools.command_execution import CommandExecutor
 
     commands = CommandExecutor.for_file(__file__, stem="MOLT_CROSS")
-    process = commands.start_owned(
-        [
-            "/bin/sh",
-            "-ec",
-            'mount=$(findmnt --first-only --noheadings --output TARGET --target "$1")\n'
-            'exec sudo -n fstrim --verbose -- "$mount"',
-            "farm-discard",
-            str(custody),
-        ]
-    )
+    process = commands.start_owned(lima_discard_argv(str(custody)))
     status = commands.wait_owned(process, timeout=_RETIREMENT_TIMEOUT_S)
     if status != 0:
         print(
