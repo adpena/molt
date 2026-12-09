@@ -172,6 +172,9 @@ jobs:
           sync-frozen: "true"
           sync-groups: dev
 
+      - name: Provision pinned WASM validator
+        run: uv run --no-sync python -m molt.tool_releases provision wasm-tools
+
       - name: Execute repository test suites
         run: python3 tools/proof_plan.py --run-family repository_tests --receipt proof-receipts/repository_tests.json
 
@@ -305,6 +308,10 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends --yes fish zsh
+
+      - name: Provision pinned WASM validator
+        if: matrix.backend == 'proof-queue'
+        run: uv run --no-sync python -m molt.tool_releases provision wasm-tools
 
       - name: Execute selected platform portability partition
         run: >-

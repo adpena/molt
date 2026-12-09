@@ -2250,6 +2250,7 @@ def test_already_published_lane_retires_and_replay_uses_closed_custody(
 
     main = family / "molt-src"
     worktree = _start(family, "published")
+    _git(main, "update-ref", queue.LAST_GREEN_REF, "HEAD")
     tip = _commit_file(worktree, "work.txt", "published\n", "published work")
     _git(worktree, "push", "-q", "origin", "HEAD:main")
     # Real generator publication creates persistent metadata outside LockedTrees.

@@ -2240,16 +2240,17 @@ def storage_write_check(
             for path in checkout_state_lock_paths(repo / "logs/agents")
         )
     claims.extend(outputs)
-    from molt.checkout_state import checkout_state_control_files
+    from molt.checkout_state import checkout_state_control_claims
 
     # Explicit provider/cache selections and the running image can have a
     # different artifact placement. Their existing use protocol writes only
-    # these external control files; admitting the selected payload must not
+    # this external control state; admitting the selected payload must not
     # grant its entire containing volume.
-    for control in checkout_state_control_files(repo, environment):
+    for control in checkout_state_control_claims(repo, environment):
+        claims.append(control)
         claims.extend(
             StorageWriteClaim("coordination", path, exact=True)
-            for path in (control, *control.parents)
+            for path in control.path.parents
             if path != Path(path.anchor)
         )
     # The containment tests below compare real paths: /var and /private/var,

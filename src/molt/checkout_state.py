@@ -33,6 +33,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Literal, get_args
 
 if TYPE_CHECKING:
+    from .dx import StorageWriteClaim
     from .file_locks import _FileLockHandle
 
 from .custody_layout import (
@@ -569,26 +570,31 @@ def is_checkout_state_control_file(path: Path) -> bool:
     )
 
 
-def checkout_state_control_files(
+def checkout_state_control_claims(
     source_root: Path, environment: Mapping[str, str]
-) -> tuple[Path, ...]:
-    """The external control files a use of this checkout's state writes.
+) -> tuple[StorageWriteClaim, ...]:
+    """The external control storage a use of this checkout's state writes.
 
-    Each managed root has a lifetime lock, a last-use stamp and an owner
-    record. They coordinate lifetimes across processes, so any process may
-    rewrite them during a build; no program reads them as an input.
+    A dedicated metadata directory also contains the staged owner record
+    before atomic publication. Never admit a payload directory through its
+    use protocol.
     """
-    files: dict[Path, None] = {}
+    from .dx import StorageWriteClaim
+
+    claims: dict[Path, StorageWriteClaim] = {}
     for resource, owner in checkout_state_environment_roots(source_root, environment):
-        # The lock plan a use of this resource takes, with its declared owner.
-        _, planned = _state_lock_plan(((resource, owner),))
-        locks = tuple(planned)
+        _, locks = _state_lock_plan(((resource, owner),))
         if not locks:
             continue
+        for lock in locks:
+            claims[lock] = StorageWriteClaim("coordination", lock, exact=True)
         metadata = _state_metadata_root(resource)
-        for path in (*locks, metadata / LAST_USE_STAMP, metadata / OWNER_RECORD):
-            files[path] = None
-    return tuple(files)
+        if metadata != resource:
+            claims[metadata] = StorageWriteClaim("coordination", metadata)
+        else:
+            for path in (metadata / LAST_USE_STAMP, metadata / OWNER_RECORD):
+                claims[path] = StorageWriteClaim("coordination", path, exact=True)
+    return tuple(claims.values())
 
 
 @contextmanager
