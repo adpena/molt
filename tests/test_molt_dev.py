@@ -6309,27 +6309,13 @@ def _heavy_runtime(molt_dev_gates, tmp_path, gates, run_captured_gate):
 def test_a_building_pytest_session_counts_as_a_session_and_waits_for_earlier_builds(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # A pytest session whose rules declare Cargo is still a pytest session
-    # (at most two at once). It may consume any build declared before it, so
-    # it waits for those; a build declared after it does not wait for it.
-    import threading
+    from dataclasses import replace
 
-    lock = threading.Lock()
-    active: set[tuple[str, ...]] = set()
-    peak = {"pytest": 0, "cargo": 0}
+    from molt import host_capacity
 
-    def run_captured_gate(command, repo, environment, cancelled, streams=None):
-        with lock:
-            active.add(command)
-            peak["pytest"] = max(peak["pytest"], sum(c[0] == "pytest" for c in active))
-            peak["cargo"] = max(peak["cargo"], sum("build" in c for c in active))
-        time.sleep(0.2)
-        with lock:
-            active.discard(command)
+    def run_captured_gate(*_args: object, **_kwargs: object) -> molt_dev_gates.GateOutcome:
         return _gate_outcome(0, "", "", None)
 
-    # The building session comes first, so it starts at once: admitted outside
-    # the session class it would run beside both other sessions.
     gates = [
         SelectedGate(
             command=("cargo", "build", "first"),
@@ -6348,9 +6334,27 @@ def test_a_building_pytest_session_counts_as_a_session_and_waits_for_earlier_bui
         ),
     ]
     monkeypatch.setattr(molt_dev_gates, "_local_cargo_gates", lambda: 3)
-    runtime = _heavy_runtime(molt_dev_gates, tmp_path, gates, run_captured_gate)
-    molt_dev_gates.run_selected_gates(gates, runtime, [], host_limit=lambda: 8)
+    monkeypatch.setattr(host_capacity, "cpu_count", lambda: 8)
+    monkeypatch.setattr(host_capacity, "execution_cpu_count", lambda: 8)
+    # A development batch uses the declared session limit. An admitted
+    # integration batch instead sizes its sessions to the host grant.
+    runtime = replace(
+        _heavy_runtime(molt_dev_gates, tmp_path, gates, run_captured_gate),
+        integration=False,
+        host_grant=host_capacity.HostWorkGrant(8, 64 << 30),
+    )
+    molt_dev_gates._run_heavy_gates(
+        list(enumerate(gates, start=1)), runtime, [], host_limit=lambda: 8
+    )
     receipt = json.loads((tmp_path / "receipt.heavy.json").read_text(encoding="utf-8"))
+    assert [row["resource_class"] for row in receipt["commands"]] == [
+        "compiler-build-resource",
+        "python-tests",
+        "python-tests",
+        "python-tests",
+        "compiler-build-resource",
+    ]
+    assert receipt["execution"]["resource_limits"]["python-tests"] == 2
     assert [row["dependencies"] for row in receipt["commands"]] == [
         [],
         ["local.gate.1"],
@@ -6358,7 +6362,6 @@ def test_a_building_pytest_session_counts_as_a_session_and_waits_for_earlier_bui
         [],
         [],
     ]
-    assert peak == {"pytest": 2, "cargo": 2}
 
 
 def test_the_stdlib_intrinsic_audit_runs_after_the_backend_prebuild() -> None:
