@@ -267,10 +267,12 @@ def test_a_busy_farm_host_queues_runs_across_its_worker_slots(
 
 
 @pytest.mark.parametrize("stalled", [False, True])
+@pytest.mark.parametrize("active_slots", [1, 4])
 def test_farm_collection_keeps_foreign_locks_and_stops_at_measured_headroom(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], stalled: bool
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], stalled: bool, active_slots: int
 ) -> None:
     from contextlib import ExitStack
+    from dataclasses import replace
 
     from molt.artifact_index import record_artifact
     from molt.checkout_state import LAST_USE_STAMP
@@ -312,7 +314,7 @@ def test_farm_collection_keeps_foreign_locks_and_stops_at_measured_headroom(
             return 0 if stalled or targets[2].exists() else 1 << 30
 
         trunk_loop.collect_farm_targets(
-            host,
+            replace(host, max_workers=active_slots),
             required_free_bytes=1 << 20,
             measure_free=measure,
         )

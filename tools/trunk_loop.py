@@ -20,6 +20,7 @@ import os
 from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
 import shlex
+import stat
 import subprocess
 import sys
 import time
@@ -2689,7 +2690,7 @@ def slot_cargo_target(custody_root: Path, slot: int) -> Path:
 
 
 def worker_slot_locks(host: cross_run.Host) -> tuple[Path, ...]:
-    """The host's slot locks, shared by admission and both retirement paths."""
+    """The host's slot locks for the currently admitted worker slots."""
     stage = Path(host.remote_dir)
     return tuple(
         stage / ("trunk-worker.lock" if slot == 0 else f"trunk-worker.{slot}.lock")
@@ -2718,6 +2719,19 @@ def discard_lima_free_blocks(custody: Path) -> None:
         print(
             f"Lima guest discard failed for {custody}: exit {status}", file=sys.stderr
         )
+
+
+
+def recorded_worker_slot_locks(stage: Path) -> Iterator[tuple[int, Path]]:
+    """Discover occupied or ended slots from their persistent lock files."""
+    yield 0, stage / "trunk-worker.lock"
+    for path in stage.glob("trunk-worker.*.lock"):
+        slot = path.name.removeprefix("trunk-worker.").removesuffix(".lock")
+        with contextlib.suppress(FileNotFoundError):
+            if re.fullmatch(r"[1-9][0-9]*", slot) and stat.S_ISREG(
+                path.lstat().st_mode
+            ):
+                yield int(slot), path
 
 
 def collect_farm_targets(
@@ -2773,7 +2787,7 @@ def collect_farm_targets(
                 )
         if free < required_free_bytes:
             candidates = []
-            for slot, lock in enumerate(worker_slot_locks(host)):
+            for slot, lock in recorded_worker_slot_locks(Path(host.remote_dir)):
                 target = slot_cargo_target(custody, slot)
                 root = target.parent.parent
                 index = artifact_index.index_for(root)

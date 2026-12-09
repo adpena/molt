@@ -298,8 +298,9 @@ hold the archive generation's shared lock through linker exit. The collector
 reads flat metadata and acquires the prune and exclusive publication locks
 before removal.
 It measures free space after each retirement. If more space is needed, the
-collector tries each slot flock in last-use
-order, using the newer of the record and the target's last-use stamp, and
+collector tries each recorded slot flock in last-use order, including slots
+removed from the current inventory. It uses the newer of the record and the
+target's last-use stamp and
 hands only its single recorded coordinate to the existing Cargo
 collector. It keeps a target held by a build or record lock and measures free
 bytes after collection. On Lima, a collection that regained guest space runs
