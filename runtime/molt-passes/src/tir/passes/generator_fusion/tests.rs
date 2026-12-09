@@ -2198,10 +2198,7 @@ fn exposed_poll_with_a_bracket_stays_unfused() {
     // bracket could rebind the generator's locals, which the bracket's
     // snapshot would drop: the poll stays a heap task (spliced_frames.md 5.1).
     let mut poll = counter_poll();
-    poll.attrs.insert(
-        crate::tir::function::FRAME_LOCALS_EXPOSED_ATTR.into(),
-        AttrValue::Bool(true),
-    );
+    poll.set_frame_locals_exposed(true);
     let mut module = TirModule::decode_spelled("m", vec![poll, consumer()]);
     let unfused = crate::tir::printer::print_function(&module.functions[1]);
     let cg = crate::tir::call_graph::named::NamedCallGraph::build(&module);

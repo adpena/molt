@@ -338,7 +338,6 @@ fn storing_into_mixed_cfg_owner_does_not_prove_local_containment() {
 
 #[test]
 fn checked_call_capture_joins_every_actual_use_and_rejects_frame_or_teardown_observers() {
-    use crate::tir::function::FRAME_LOCALS_EXPOSED_ATTR;
     use molt_ir::{ExecutionContextPolicy, FunctionId, ParameterCustody};
 
     // f(x, y) returns y through a CFG parameter and a duplicate-operand move.
@@ -406,9 +405,7 @@ fn checked_call_capture_joins_every_actual_use_and_rejects_frame_or_teardown_obs
         match hazard {
             0 => changed.execution_context = ExecutionContextPolicy::Local,
             1 => {
-                changed
-                    .attrs
-                    .insert(FRAME_LOCALS_EXPOSED_ATTR.into(), AttrValue::Bool(true));
+                changed.set_frame_locals_exposed(true);
             }
             2 => changed.set_parameter_custody(&[
                 ParameterCustody::Borrowed,

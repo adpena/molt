@@ -142,10 +142,7 @@ fn a_proxy_writer_preserves_the_publication_for_releasing_its_value() {
         ]),
     );
     let mut exposed = closed.clone();
-    exposed.attrs.insert(
-        molt_ir::tir::function::FRAME_LOCALS_EXPOSED_ATTR.into(),
-        AttrValue::Bool(true),
-    );
+    exposed.set_frame_locals_exposed(true);
 
     run(&mut closed);
     run(&mut exposed);
@@ -280,10 +277,7 @@ fn a_closed_caller_home_holds_only_the_reaching_boxed_view() {
     );
     let full = HashMap::from_iter([(view, crate::repr::Repr::RawI64FullDeopt)]);
     assert!(held_call_arguments(&func, &sites, &aliases, &full).is_empty());
-    func.attrs.insert(
-        crate::tir::function::FRAME_LOCALS_EXPOSED_ATTR.into(),
-        AttrValue::Bool(true),
-    );
+    func.set_frame_locals_exposed(true);
     assert!(held_call_arguments(&func, &sites, &aliases, &HashMap::default()).is_empty());
 }
 
@@ -342,9 +336,6 @@ fn physical_home_releases_distinguish_backedges_from_exceptional_observations() 
     assert!(!proven.iter().any(|&(block, _)| block == failed_entry));
     let no_carrier_proof = unowned_home_releases(&func, &labels, &order, |_| false);
     assert_eq!(no_carrier_proof.len(), 1);
-    func.attrs.insert(
-        molt_ir::tir::function::FRAME_LOCALS_EXPOSED_ATTR.into(),
-        AttrValue::Bool(true),
-    );
+    func.set_frame_locals_exposed(true);
     assert!(unowned_home_releases(&func, &labels, &order, |value| value == scalar).is_empty());
 }

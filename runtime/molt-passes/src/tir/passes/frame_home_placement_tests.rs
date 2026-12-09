@@ -32,8 +32,7 @@ fn home_load(slot: i64, result: ValueId) -> TirOp {
 
 fn optimize_forwarding_entry(ops: Vec<TirOp>) -> TirFunction {
     let mut func = loop_function(ValueId(0), vec![], ValueId(2));
-    func.attrs
-        .insert("frame_locals_exposed".into(), AttrValue::Bool(true));
+    func.set_frame_locals_exposed(true);
     let entry = func.block_mut(func.entry_block);
     entry.ops.truncate(2);
     entry.ops[0]

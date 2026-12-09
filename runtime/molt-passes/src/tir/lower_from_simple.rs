@@ -360,30 +360,6 @@ fn assemble_function(ir: &FunctionIR, cfg: &CFG, ssa: SsaOutput) -> TirFunction 
     );
     function.attrs = {
         let mut a = super::ops::AttrDict::default();
-        if ir.codegen_partition {
-            a.insert(
-                super::function::CODEGEN_PARTITION_ATTR.into(),
-                super::ops::AttrValue::Bool(true),
-            );
-        }
-        if ir.frame_locals_exposed {
-            a.insert(
-                super::function::FRAME_LOCALS_EXPOSED_ATTR.into(),
-                super::ops::AttrValue::Bool(true),
-            );
-        }
-        if ir.entries_resolved {
-            a.insert(
-                super::function::ENTRIES_RESOLVED_ATTR.into(),
-                super::ops::AttrValue::Bool(true),
-            );
-        }
-        if let Some(custody) = crate::ir::ParameterCustody::encode(&ir.parameter_custody) {
-            a.insert(
-                super::function::PARAMETER_CUSTODY_ATTR.into(),
-                super::ops::AttrValue::Bytes(custody),
-            );
-        }
         if let Some(source_file) = &ir.source_file
             && !source_file.is_empty()
         {

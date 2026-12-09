@@ -14,19 +14,6 @@ use crate::ir::{ExecutionContextPolicy, FunctionReturnAbi, ParameterCustody};
 
 mod block_retention;
 
-/// Attribute projection of the typed SimpleIR physical partition fact.
-pub const CODEGEN_PARTITION_ATTR: &str = "codegen_partition";
-/// An observer may mutate the activation through its frame
-/// (`FunctionIR::frame_locals_exposed`).
-pub const FRAME_LOCALS_EXPOSED_ATTR: &str = "frame_locals_exposed";
-/// The function attribute carrying `FunctionIR::entries_resolved`.
-pub const ENTRIES_RESOLVED_ATTR: &str = "entries_resolved";
-
-/// Attribute projection of the typed FunctionIR parameter custody fact: the
-/// [`ParameterCustody::encode`] bytes, one per parameter of the declared
-/// signature. Absent means every parameter is borrowed.
-pub const PARAMETER_CUSTODY_ATTR: &str = "parameter_custody";
-
 /// A function in TIR: a collection of basic blocks in SSA form.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TirFunction {
@@ -66,6 +53,10 @@ pub struct TirFunction {
     pub next_value: u32,
     /// Counter for allocating fresh BlockIds.
     pub next_block: u32,
+    pub(super) codegen_partition: bool,
+    pub(super) entries_resolved: bool,
+    pub(super) frame_locals_exposed: bool,
+    pub(super) parameter_custody: Box<[ParameterCustody]>,
     /// Function-level attributes (e.g. "fast_math", "closure_specialized").
     pub attrs: AttrDict,
     /// Canonical refined type facts for SSA values that are not block
@@ -246,65 +237,53 @@ impl TirFunction {
     }
 
     pub fn is_codegen_partition(&self) -> bool {
-        matches!(
-            self.attrs.get(CODEGEN_PARTITION_ATTR),
-            Some(super::ops::AttrValue::Bool(true))
-        )
+        self.codegen_partition
     }
 
-    /// Whether only resolved call sites enter this body
-    /// (`FunctionIR::entries_resolved`).
+    pub fn set_codegen_partition(&mut self, partition: bool) {
+        self.codegen_partition = partition;
+    }
+
+    /// Whether only resolved call sites enter this body.
     pub fn entries_resolved(&self) -> bool {
-        matches!(
-            self.attrs.get(ENTRIES_RESOLVED_ATTR),
-            Some(super::ops::AttrValue::Bool(true))
-        )
+        self.entries_resolved
     }
 
     /// Whether an observer can rebind locals or close the suspended activation.
     pub fn frame_locals_exposed(&self) -> bool {
-        matches!(
-            self.attrs.get(FRAME_LOCALS_EXPOSED_ATTR),
-            Some(super::ops::AttrValue::Bool(true))
-        )
+        self.frame_locals_exposed
+    }
+
+    pub fn set_frame_locals_exposed(&mut self, exposed: bool) {
+        self.frame_locals_exposed = exposed;
     }
 
     /// Custody of the parameter at `position` of the declared signature, for a
-    /// body and an extern declaration alike. A projection that does not name
-    /// every parameter is malformed and is never guessed.
+    /// body and an extern declaration alike. Empty means every parameter borrows.
     pub fn parameter_custody(&self, position: usize) -> ParameterCustody {
-        let arity = self.param_types.len();
-        let custody = match self.attrs.get(PARAMETER_CUSTODY_ATTR) {
-            None => return ParameterCustody::Borrowed,
-            Some(AttrValue::Bytes(encoded)) => ParameterCustody::decode(encoded, arity, position),
-            Some(_) => None,
-        };
-        custody.unwrap_or_else(|| {
-            panic!(
-                "{}: malformed {PARAMETER_CUSTODY_ATTR} for parameter {position} of {arity}",
-                self.name
-            )
-        })
+        if self.parameter_custody.is_empty() {
+            ParameterCustody::Borrowed
+        } else {
+            self.parameter_custody[position]
+        }
     }
 
-    /// Project `custody`, one entry per parameter. All-borrowed custody is the
-    /// absent attribute, so the fact has one encoding.
+    /// The canonical declared vector, empty for a fully borrowed signature.
+    pub fn parameter_custody_for_signature(&self) -> &[ParameterCustody] {
+        &self.parameter_custody
+    }
+
     pub fn set_parameter_custody(&mut self, custody: &[ParameterCustody]) {
-        assert_eq!(
-            custody.len(),
-            self.param_types.len(),
+        assert!(
+            custody.is_empty() || custody.len() == self.param_types.len(),
             "{}: parameter custody must name every parameter",
             self.name
         );
-        match ParameterCustody::encode(custody) {
-            Some(encoded) => {
-                self.attrs
-                    .insert(PARAMETER_CUSTODY_ATTR.into(), AttrValue::Bytes(encoded));
-            }
-            None => {
-                self.attrs.remove(PARAMETER_CUSTODY_ATTR);
-            }
-        }
+        self.parameter_custody = if custody.contains(&ParameterCustody::Transferred) {
+            custody.into()
+        } else {
+            Default::default()
+        };
     }
 
     /// Create a new function with a single empty entry block.
@@ -366,6 +345,10 @@ impl TirFunction {
         function.execution_context = source.execution_context;
         function.code_temperature = source.code_temperature;
         function.execution_kind = source.execution_kind;
+        function.codegen_partition = source.codegen_partition;
+        function.entries_resolved = source.entries_resolved;
+        function.frame_locals_exposed = source.frame_locals_exposed;
+        function.set_parameter_custody(&source.parameter_custody);
         function.entry_block = entry;
         function.next_value = ssa.next_value;
         function.value_types = ssa.types;
@@ -401,6 +384,10 @@ impl TirFunction {
             entry_block: BlockId(0),
             next_value: 0,
             next_block: 0,
+            codegen_partition: false,
+            entries_resolved: false,
+            frame_locals_exposed: false,
+            parameter_custody: Box::default(),
             attrs: AttrDict::default(),
             value_types: HashMap::default(),
             has_exception_handling: false,

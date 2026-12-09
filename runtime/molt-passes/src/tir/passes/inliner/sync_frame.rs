@@ -423,16 +423,12 @@ mod tests {
     #[test]
     fn malformed_layout_or_writable_frame_refuses_before_mutation() {
         let mut func = wrapper();
-        func.attrs.insert(
-            crate::tir::function::FRAME_LOCALS_EXPOSED_ATTR.into(),
-            AttrValue::Bool(true),
-        );
+        func.set_frame_locals_exposed(true);
         assert_eq!(
             SyncFrame::analyze(&Default::default(), &func).err(),
             Some(FrameStateRefusal::FrameLocalsExposed)
         );
-        func.attrs
-            .remove(crate::tir::function::FRAME_LOCALS_EXPOSED_ATTR);
+        func.set_frame_locals_exposed(false);
         // An entry whose shape has no homes leaves the store out of shape.
         let entry = func.block_mut(func.entry_block);
         entry.ops[0].attrs.insert("value".into(), AttrValue::Int(0));

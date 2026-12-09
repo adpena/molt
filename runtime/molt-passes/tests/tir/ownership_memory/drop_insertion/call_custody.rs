@@ -721,16 +721,7 @@ fn inline_fixture_document(caller: &TirFunction, callee: &TirFunction) -> molt_i
                 // The verified TIR projection already owns the canonical
                 // absence of all-borrowed custody. Preserve that absence on
                 // the wire; do not expand it into a second vector encoding.
-                parameter_custody: if func
-                    .attrs
-                    .contains_key(molt_ir::tir::function::PARAMETER_CUSTODY_ATTR)
-                {
-                    (0..func.param_types.len())
-                        .map(|position| func.parameter_custody(position))
-                        .collect()
-                } else {
-                    Vec::new()
-                },
+                parameter_custody: func.parameter_custody_for_signature().to_vec(),
                 execution_context: func.execution_context,
             }
         })

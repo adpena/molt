@@ -1324,10 +1324,7 @@ fn lower_codegen_partition_emits_real_llvm_noinline_attribute() {
             TirType::None,
             molt_ir::FunctionReturnAbi::Void,
         );
-        function.attrs.insert(
-            crate::tir::function::CODEGEN_PARTITION_ATTR.into(),
-            AttrValue::Bool(partitioned),
-        );
+        function.set_codegen_partition(partitioned);
         function.block_mut(function.entry_block).terminator = Terminator::Return { values: vec![] };
         let lowered = lower_tir_to_llvm(&function, &backend);
         let kind = Attribute::get_named_enum_kind_id("noinline");

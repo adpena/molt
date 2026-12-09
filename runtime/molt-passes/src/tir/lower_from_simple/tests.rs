@@ -1235,9 +1235,9 @@ fn parameter_custody_survives_tir_artifact_roundtrip() {
             source.name
         );
         assert_eq!(
-            tir.attrs.get(crate::tir::function::PARAMETER_CUSTODY_ATTR),
-            Some(&crate::tir::ops::AttrValue::Bytes(vec![0, 1])),
-            "custody uses its canonical borrowed/transferred byte encoding"
+            tir.parameter_custody_for_signature(),
+            &[Borrowed, Transferred],
+            "the signature carries typed custody in argument order"
         );
         let bytes =
             crate::tir::serialize::serialize_tir_function(&tir, &Default::default()).unwrap();
@@ -1274,11 +1274,7 @@ fn parameter_custody_survives_tir_artifact_roundtrip() {
         "implicit and explicit all-borrowed custody have one artifact encoding"
     );
     assert_eq!(borrowed.parameter_custody(0), Borrowed);
-    assert!(
-        !borrowed
-            .attrs
-            .contains_key(crate::tir::function::PARAMETER_CUSTODY_ATTR)
-    );
+    assert!(borrowed.parameter_custody_for_signature().is_empty());
 }
 
 /// The SimpleIR-to-TIR lift carries the decode on the op's typed field.

@@ -538,10 +538,7 @@ fn call_facts_reports_shared_partition_and_frame_inline_reasons() {
         let (caller, result) = func_calling("a", TirType::None, &["b"], 0);
         let mut callee = leaf_callee("b", TirType::None);
         callee.execution_context = context;
-        callee.attrs.insert(
-            crate::tir::function::CODEGEN_PARTITION_ATTR.into(),
-            AttrValue::Bool(partitioned),
-        );
+        callee.set_codegen_partition(partitioned);
         let m = module(vec![caller, callee]);
         let table = module_table_for(&m, "a");
         assert_eq!(

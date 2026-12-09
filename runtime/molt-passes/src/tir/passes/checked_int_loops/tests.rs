@@ -1019,9 +1019,7 @@ fn short_ascii_region_preserves_the_generic_parser_and_observers() {
             .collect::<Vec<_>>()
     };
     let mut exposed = func.clone();
-    exposed
-        .attrs
-        .insert("frame_locals_exposed".into(), AttrValue::Bool(true));
+    exposed.set_frame_locals_exposed(true);
     let pipeline = crate::tir::pass_manager::build_default_pipeline(target.clone());
     let count_admissions = |func: &TirFunction| {
         func.blocks()

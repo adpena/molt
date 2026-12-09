@@ -18,6 +18,7 @@ use super::values::{TirValue, ValueId};
 use crate::{ExecutionContextPolicy, FunctionReturnAbi};
 use std::sync::Arc;
 
+/// v14: function ABI and observer facts use typed fields.
 /// v13: signed-wrap proof is carried in the typed operation flags.
 /// v12: operations carry a typed flag word.
 /// v11: routing fields use typed metadata.
@@ -26,7 +27,7 @@ use std::sync::Arc;
 /// v8: definition facts are stored as typed payloads.
 /// v7: a specialized clone carries its exact parameter types (HF-847 slice 3);
 /// v6 made callees relocations into `callee_symbols` (slice 1, I5).
-const TIR_FUNCTION_CACHE_MAGIC: &[u8] = b"MOLT:TIRFUNC:v13\0";
+const TIR_FUNCTION_CACHE_MAGIC: &[u8] = b"MOLT:TIRFUNC:v14\0";
 
 #[derive(Serialize, Deserialize)]
 struct TirFunctionArtifact {
@@ -49,6 +50,14 @@ struct TirFunctionArtifact {
     entry_block: BlockId,
     next_value: u32,
     next_block: u32,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    codegen_partition: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    entries_resolved: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    frame_locals_exposed: bool,
+    #[serde(default)]
+    parameter_custody: Box<[crate::ir::ParameterCustody]>,
     attrs: Vec<(String, AttrValue)>,
     value_types: Vec<(ValueId, TirType)>,
     has_exception_handling: bool,
@@ -114,6 +123,14 @@ struct TirFunctionArtifactRef<'a> {
     entry_block: BlockId,
     next_value: u32,
     next_block: u32,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    codegen_partition: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    entries_resolved: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    frame_locals_exposed: bool,
+    #[serde(skip_serializing_if = "<[crate::ir::ParameterCustody]>::is_empty")]
+    parameter_custody: &'a [crate::ir::ParameterCustody],
     attrs: Vec<(&'a String, &'a AttrValue)>,
     value_types: Vec<(&'a ValueId, &'a TirType)>,
     has_exception_handling: bool,
@@ -189,6 +206,11 @@ impl TirFunctionArtifact {
                         .iter()
                         .all(|op| keys_are_strictly_sorted(&op.attrs))
             })
+            && (self.parameter_custody.is_empty()
+                || (self.parameter_custody.len() == self.param_types.len()
+                    && self
+                        .parameter_custody
+                        .contains(&crate::ir::ParameterCustody::Transferred)))
             && keys_are_strictly_sorted(&self.attrs)
             && keys_are_strictly_sorted(&self.value_types)
             && keys_are_strictly_sorted(&self.label_id_map)
@@ -298,6 +320,10 @@ impl<'a> TirFunctionArtifactRef<'a> {
             entry_block: function.entry_block,
             next_value: function.next_value,
             next_block: function.next_block,
+            codegen_partition: function.is_codegen_partition(),
+            entries_resolved: function.entries_resolved(),
+            frame_locals_exposed: function.frame_locals_exposed(),
+            parameter_custody: function.parameter_custody_for_signature(),
             attrs: sorted_entry_refs(&function.attrs),
             value_types: sorted_entry_refs(&function.value_types),
             has_exception_handling: function.has_exception_handling,
@@ -369,6 +395,14 @@ impl TirBlockArtifact {
 impl TirFunctionArtifact {
     fn into_function(self, callees: &[crate::FunctionId]) -> Option<TirFunction> {
         let function = self;
+        if !function.parameter_custody.is_empty() {
+            crate::ir_schema::validate_custody_projection(
+                &function.parameter_custody,
+                function.param_types.len(),
+                "cached TIR parameter custody",
+            )
+            .ok()?;
+        }
         let mut names = TirNameInterner::default();
         Some(TirFunction {
             name: function.name,
@@ -389,6 +423,10 @@ impl TirFunctionArtifact {
             entry_block: function.entry_block,
             next_value: function.next_value,
             next_block: function.next_block,
+            codegen_partition: function.codegen_partition,
+            entries_resolved: function.entries_resolved,
+            frame_locals_exposed: function.frame_locals_exposed,
+            parameter_custody: function.parameter_custody,
             attrs: function.attrs.into_iter().collect(),
             value_types: function.value_types.into_iter().collect(),
             has_exception_handling: function.has_exception_handling,
@@ -888,6 +926,10 @@ mod tests {
     #[test]
     fn canonical_looking_artifacts_fail_closed_on_duplicate_keys_identity_and_invalid_tir() {
         let function = function_with_map_order(false);
+
+        let mut incomplete_custody = decode_owned_artifact(&function);
+        incomplete_custody.parameter_custody = Box::new([crate::ir::ParameterCustody::Transferred]);
+        assert!(deserialize(&encode_owned_artifact(&incomplete_custody)).is_none());
 
         let mut duplicate = decode_owned_artifact(&function);
         duplicate.attrs.insert(0, duplicate.attrs[0].clone());

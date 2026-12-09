@@ -512,10 +512,7 @@ fn run_inliner_preserves_tiny_codegen_partitions_on_every_target() {
     ] {
         for partitioned in [false, true] {
             let mut callee = const_callee();
-            callee.attrs.insert(
-                crate::tir::function::CODEGEN_PARTITION_ATTR.into(),
-                AttrValue::Bool(partitioned),
-            );
+            callee.set_codegen_partition(partitioned);
             let caller = caller_calling_const(&callee.name);
             let mut m = module(vec![caller, callee]);
             let (cg, summaries) = analysis(&m);

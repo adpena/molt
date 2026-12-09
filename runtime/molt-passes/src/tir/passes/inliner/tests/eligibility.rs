@@ -330,10 +330,7 @@ fn inline_classification_owns_context_and_partition_restrictions() {
         let mut ordinary = const_callee();
         ordinary.name = "__molt_chunk_v1_not_a_partition".into();
         let mut partition = ordinary.clone();
-        partition.attrs.insert(
-            crate::tir::function::CODEGEN_PARTITION_ATTR.into(),
-            AttrValue::Bool(true),
-        );
+        partition.set_codegen_partition(true);
         let mut framed = ordinary.clone();
         framed.execution_context = molt_ir::ExecutionContextPolicy::Local;
         for (callee, expected) in [
