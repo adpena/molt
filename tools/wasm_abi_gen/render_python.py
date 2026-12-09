@@ -17,6 +17,7 @@ from tools.wasm_abi_gen.manifest import (
     wasi_errno_table,
     _public_c_api_signatures,
 )
+from tools.wasm_abi_gen.value_boxing import BoxedWord
 
 
 def render_py(
@@ -44,6 +45,11 @@ def render_py(
     lines: list[str] = [_header("#")]
     lines.append(
         "from collections.abc import Mapping\nfrom types import MappingProxyType\nfrom typing import Literal\n\n"
+    )
+    boxing = BoxedWord.from_manifest(data)
+    lines.append(
+        f"INT_MIN_INLINE: int = {boxing.inline_int_min}\n"
+        f"INT_MAX_INLINE: int = {boxing.inline_int_max}\n\n"
     )
     lines.append(
         f"WASM_EXECUTION_MANIFEST_VERSION: int = {data['deployment_manifest']['version']}\n\n"

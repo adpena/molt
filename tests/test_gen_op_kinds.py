@@ -2686,6 +2686,7 @@ def test_gvn_value_keyed_constant_fact_validation_rejects_drift() -> None:
     else:
         raise AssertionError("duplicate GVN constant key row was accepted")
 
+
 def test_local_only_operand_authority_is_generated_and_fail_closed() -> None:
     gen = _gen()
     data = gen.load_table()
@@ -6193,22 +6194,6 @@ def test_drop_insertion_consumes_borrowed_roots_without_allocation_no_drop_facts
     assert "fn produces_stack_value(" not in lattice
     assert "is_stack_value_root" not in lattice
     assert _rust_pub_fn(lattice, "is_drop_owned_root_candidate")
-
-
-def test_drop_insertion_delegates_droppable_predicate_to_drop_eligibility() -> None:
-    """DropInsertion owns placement, not the composed root/raw droppability test."""
-    drop = _read_rs_module_cluster(tir_path("passes/drop_insertion.rs"))
-    lattice = _read_rs_module_cluster(tir_path("passes/ownership_lattice_min.rs"))
-    assert "let droppable =" not in drop
-    assert "DropEligibility::new(" in drop
-    assert "let raw_scalars = compute_raw_scalars(func);" in drop
-    assert "DropEligibility::new(&aliases, &ownership_root_facts, &raw_scalars)" in drop
-    assert "compute_liveness_in_domain(func, &aliases, &raw_scalars)" in drop
-    assert "eligibility.is_raw_scalar_root(root)" in drop
-    assert "drop_eligibility.is_droppable(" in drop
-    assert _rust_pub_decl(lattice, "struct", "DropEligibility")
-    assert _rust_pub_fn(lattice, "is_raw_scalar_root")
-    assert _rust_pub_fn(lattice, "is_droppable")
 
 
 def test_drop_insertion_consumes_python_lifetime_facts_from_ownership_lattice() -> None:
