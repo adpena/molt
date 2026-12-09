@@ -330,6 +330,15 @@ def test_admission_reclaims_then_names_each_lease_and_placement_stays_put(
     _record(idle, root, None, time.time() - 9 * DAY)
     assert place(lambda _p: 0) == fallback
     assert idle.is_dir()
+    # Another process freed space on the preferred volume after its first
+    # probe. The collector's fresh sample leaves both tiers' targets alone.
+    preferred_samples = iter((0, 1 << 50))
+
+    def after_concurrent_reclaim(path: Path) -> int:
+        return next(preferred_samples) if path.is_relative_to(hot) else 0
+
+    assert place(after_concurrent_reclaim) == roots[0]
+    assert idle.is_dir() and leased.is_dir()
     # An interrupted retirement can cover the shortfall on the preferred tier.
     # Placement leaves the tree alone and admission sees the recovered bytes.
     hot_index = ai.index_for(hot)

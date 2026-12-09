@@ -752,19 +752,21 @@ def place_cargo_target(
             return candidate
         if (request := _reclaim_request(result, env)) is not None:
             shortfall, required = request
-            pressure.append((candidate, shortfall.pressure_root, required))
+            pressure.append((candidate, shortfall, required))
     if pressure:
         from molt.artifact_index import CollectMode, collect_cargo_targets
 
-        for candidate, root, required in pressure:
+        for candidate, shortfall, required in pressure:
             report = collect_cargo_targets(
-                (root,),
+                (shortfall.pressure_root,),
                 mode=CollectMode.ELIGIBILITY,
                 required_free_bytes=required,
                 measure_free=measure_free_bytes,
             )
-            if report.pending_tombstones or any(
-                decision.retire is not None for decision in report.decisions
+            if (
+                report.free_after >= shortfall.required_bytes
+                or report.pending_tombstones
+                or any(decision.retire is not None for decision in report.decisions)
             ):
                 return candidate
     return candidates[0]
