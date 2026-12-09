@@ -6762,9 +6762,9 @@ globs = [
   "runtime/molt-stdlib-text/Cargo.toml",
   "runtime/molt-runtime/src/regex_bridge.rs",
   "src/molt/stdlib/re/**/*.py",
+  "src/molt/target_python_policy.py",
   "tests/test_stdlib_re.py",
   "tests/differential/basic/unicode_surrogate_handling.py",
-  "tests/fixtures/unicode_surrogate_docstring.py",
   "tests/differential/stdlib/re_*.py",
   "tests/differential/stdlib/codecs_error_handlers_basic.py",
 ]
@@ -6773,7 +6773,7 @@ gates = [
   # Select dev-fast for the compiler and guest builds. Backend feature graphs
   # remain distinct. The canonical Python collector expands the regex family; new
   # re_* consumers automatically join this owning native/WASM cohort.
-  "python tests/molt_diff.py --compiler-profile dev --build-profile dev --stdlib-profile full --target native,wasm --jobs 1 --json tests/differential/basic/unicode_surrogate_handling.py tests/fixtures/unicode_surrogate_docstring.py tests/differential/stdlib/codecs_error_handlers_basic.py \"tests/differential/stdlib/re_*.py\"",
+  "python tests/molt_diff.py --compiler-profile dev --build-profile dev --stdlib-profile full --target native,wasm --jobs 1 --json tests/differential/basic/unicode_surrogate_handling.py tests/differential/stdlib/codecs_error_handlers_basic.py \"tests/differential/stdlib/re_*.py\"",
 ]
 pytest = [
   "tests/test_stdlib_re.py",
@@ -6983,6 +6983,18 @@ description = "R6 target-version parity for CPython 3.12: sys metadata, stat, qu
 argv = ["uv", "run", "--active", "--project", ".", "--python", "3.12", "--no-sync", "--no-config", "python", "tests/molt_diff.py", "--jobs", "1", "--python-version", "3.12", "--compiler-profile", "dev", "--build-profile", "dev", "--fail-fast"]
 differential_cases = ["tests/differential/stdlib/sys_metadata_intrinsics.py", "tests/differential/stdlib/sys_stat_version_gate.py", "tests/differential/stdlib/stat_api_surface_versioned.py", "tests/differential/stdlib/queue_shutdown_version_gate.py", "tests/differential/stdlib/removed_stdlib_modules_version_gate.py", "tests/differential/stdlib/typing_alias_repr_equality.py"]
 toolchains = ["python", "uv", "rustc", "cargo", "ld.lld"]
+resource_family = "python"
+contention_key = "python:r6-target-version-py312"
+timeout_seconds = 900
+
+[[named_lane]]
+cache_domain = "cargo-workspace"
+id = "r6.target-version-parity.py312-surrogate-docstring"
+cargo_native_units = { target = ["c", "c++"] }
+description = "Verify the CPython 3.12 surrogate docstring witness on native and linked WASM. CPython 3.13 and later reject this source during code generation."
+argv = ["uv", "run", "--active", "--project", ".", "--python", "3.12", "--no-sync", "--no-config", "python", "tests/molt_diff.py", "--compiler-profile", "dev", "--build-profile", "dev", "--stdlib-profile", "full", "--target", "native,wasm", "--jobs", "1", "--python-version", "3.12", "--json"]
+differential_cases = ["tests/fixtures/unicode_surrogate_docstring.py"]
+toolchains = ["python", "uv", "rustc", "cargo", "node", "ld.lld", "llvm-strip", "wasm-ld", "wasm-tools", "wasi-clang", "wasm-opt"]
 resource_family = "python"
 contention_key = "python:r6-target-version-py312"
 timeout_seconds = 900
