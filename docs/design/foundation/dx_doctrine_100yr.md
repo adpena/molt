@@ -42,7 +42,7 @@ The default surface shows the 80%-case answer and nothing else. Power is *reveal
 Moving from amateur to power user is a *smooth ramp of additive steps*, not a sequence of walls. The gradient is itself a tested artifact: we add CI gates that assert continuity (a Layer-0 invocation and its Layer-1/Layer-2 elaboration produce the *same semantics* unless the user explicitly changed one knob). The cliff is defined precisely (Report B): a cliff exists wherever advancing requires *restarting in a different model*. We forbid that by construction via the superset law.
 
 ### D3. Determinism is the default contract, not an opt-in.
-The default build is the reproducible, CPython-parity build. **Every** knob that trades determinism for speed is opt-in, off by default, function- or build-scoped (never a silent global), and recorded in the artifact's provenance. This is already molt's posture — `--deterministic` resolves to `True` by default (`entrypoint_parser.py:276-279`, default `None` → `True` in dispatch; `fast_math.rs` fires only under an explicit `@fast_math` attribute) — and the doctrine makes it a *named, unified, profile-cross-tested guarantee* (§3). (Report C, Part 3; reproducible-builds.org definition.)
+The default build is the reproducible, CPython-parity build. **Every** knob that trades determinism for speed is opt-in, off by default, function- or build-scoped (never a silent global), and recorded in the artifact's provenance. This is already molt's posture — `--deterministic` resolves to `True` by default (`entrypoint_parser.py:276-279`, default `None` → `True` in dispatch) — and the doctrine makes it a *named, unified, profile-cross-tested guarantee* (§3). (Report C, Part 3; reproducible-builds.org definition.)
 
 ### D4. Composable abstractions, not config soup.
 When users need to *branch, parameterize, or extend* behavior, the answer is a **typed, composable abstraction** — not a growing pile of flags, and not a config language that sprouts conditionals and templating. This is the explicit antidote to the Configuration Complexity Clock (Report B, A4): *when config wants to branch, that is the signal to expose a typed extension API, not to grow a config DSL.* molt's current gap is here — there is no extension algebra at all (verified: zero `register_*`/`entry_point` surface in `src/molt/cli/`); §2 Layer 2 specifies it.
@@ -159,7 +159,7 @@ The doctrine's answer is an **algebra**, not a flag set: a small number of typed
 
 ## 3. THE DETERMINISM CONTRACT
 
-Determinism is a **testable contract with two halves plus a boundary clause**, unified under one name. molt already has ~80% of the mechanisms (verified: `--deterministic` default-true, opt-in-only `fast_math.rs`, `test_ir_determinism.py`, `test_entropy_audit.py`, `compat.py`); the contract's job is to *unify them under one named, profile-cross-tested guarantee* and close three concrete gaps. (Report C is the full technical spec; this section is its governing summary.)
+Determinism is a **testable contract with two halves plus a boundary clause**, unified under one name. molt already has ~80% of the mechanisms (verified: `--deterministic` default-true, `test_ir_determinism.py`, `test_entropy_audit.py`, `compat.py`); the contract's job is to *unify them under one named, profile-cross-tested guarantee* and close three concrete gaps. (Report C is the full technical spec; this section is its governing summary.)
 
 ### 3.1 What is guaranteed by default (no flag)
 
@@ -173,9 +173,11 @@ Determinism is a **testable contract with two halves plus a boundary clause**, u
 
 The governing rule (D3): **there is no single flag that turns determinism off globally.** Every relaxation is function- or build-scoped and provenance-recorded.
 
+The compiler currently emits strict floating-point arithmetic. The decorator and its acknowledgement flag below describe a proposed opt-in.
+
 | Capability | Default | Opt-in surface | Effect when ON |
 |---|---|---|---|
-| FP fast-math (reassoc/FMA/reciprocal/finite-only) | OFF | `@fast_math` decorator — **function-scoped only**, no global `--fast-math` | output may diverge from CPython and across CPU/backends; **excluded** from parity + reproducible-output gates |
+| FP fast-math (reassoc/FMA/reciprocal/finite-only) | OFF | Proposed `@fast_math` decorator — **function-scoped only**, no global `--fast-math` | output may diverge from CPython and across CPU/backends; **excluded** from parity + reproducible-output gates |
 | FP contraction (FMA fusion) | OFF | folded into `@fast_math`, never standalone | last-bit divergence from CPython |
 | Runtime hash seed | **random (CPython parity)** | `--deterministic` pins to 0; or honor `PYTHONHASHSEED` | deterministic mode makes set/str-dict order stable run-to-run |
 | Non-deterministic codegen (high codegen-units) | allowed in **dev** profile only | release-output/`--deterministic` force reproducible config | dev binaries labeled `determinism: relaxed` |
@@ -246,7 +248,7 @@ The former footgun is now structurally closed: `config_resolution.resolve_stdlib
 - *Conducive:* rich *operational* tunability (env vars, PGO/BOLT/snapshot/split-runtime, capability manifests, type-facts feedback); **one coherent toml+flag config surface** with a single resolver (`config_resolution.py:28-36`) and `molt config` introspection — genuinely SOTA-shaped.
 - *Not conducive (the strategic gap):* **no typed, composable API** to add a backend (hard-coded enum, verified `entrypoint_parser.py:256,833`), a pass (internal, coarse env dials only), a type, or a Repr. **Zero** `register_*`/`entry_point`/`plugin` surface in the CLI (verified by grep). The only external boundary is the ad-hoc C-ABI. **Power users can tune molt deeply; they cannot extend it without forking.** This is the single largest deviation from the operator vision.
 
-**(c) Determinism — STRONG, among the best commitments in the tree.** Default-on (`entrypoint_parser.py:276`), enforced via lockfiles + pinned hash seed (`ops_hash.rs` CPython-faithful) + opt-in-only fast-math (`fast_math.rs`) + IR-determinism gates with *named bug classes* (`test_ir_determinism.py` #34/#73) + a static entropy audit (`test_entropy_audit.py`). This axis is already conducive; it needs *unification under one name* and three gap-closures (§3.5), not invention.
+**(c) Determinism — STRONG, among the best commitments in the tree.** Default-on (`entrypoint_parser.py:276`), enforced via lockfiles + pinned hash seed (`ops_hash.rs` CPython-faithful) + IR-determinism gates with *named bug classes* (`test_ir_determinism.py` #34/#73) + a static entropy audit (`test_entropy_audit.py`). This axis is already conducive; it needs *unification under one name* and three gap-closures (§3.5), not invention.
 
 **(d) Config authority — MOSTLY one surface, with a documented parallel authority.** The toml+flag resolver is coherent and introspectable. The defect: ~70 `MOLT_*` env vars form a second, ungoverned authority that the code *itself* documents as drift-prone (`entrypoint_dispatch.py:247-262`, verified `cargo_profiles.py` reads env directly). D5/§4.4 fix this.
 
@@ -286,7 +288,7 @@ The strategic gap. Two tiers, shipped in order. Refactor/add:
 ### Phase 4 — Determinism unification & cross-target lock (ongoing)
 Promote determinism from "ten cooperating mechanisms" to "one named, profile-cross-tested contract." Refactor:
 - **`tools/check_reproducible_build.py`** — reproducible *linked binary* (UUID/build-id normalization + path remapping), demoting `--object` to diagnostic-only. **(§3.5 gap 1.)**
-- **`tests/determinism/`** (new gate) + **`runtime/molt-passes/src/tir/passes/fast_math.rs`** + the float-codegen pass — profile-cross stdout + finalizer-order gate; FP-contraction-off rule; `@fast_math` exclusion-from-parity + strict-build-blocking. **(§3.5 gaps 2–3.)**
+- **`tests/determinism/`** (proposed gate) and the float-codegen path — profile-cross stdout + finalizer-order gate; FP-contraction-off rule; `@fast_math` exclusion-from-parity + strict-build-blocking. **(§3.5 gaps 2–3.)**
 - **`src/molt/cli/lockfiles.py`** — toward a universal cross-target `molt.lock` (intent in `pyproject.toml`, exact in the lock) that also pins the *molt compiler/runtime version* that built the artifact. **(Report B, P15–P18.)**
 
 ### The 100-year frame, one line

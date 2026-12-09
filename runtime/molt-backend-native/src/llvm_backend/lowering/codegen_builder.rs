@@ -483,7 +483,6 @@ impl<'ctx> CodegenBuilder for LlvmCodegen<'_, 'ctx> {
         op: FloatBinary,
         left: Self::Value,
         right: Self::Value,
-        fast_math: bool,
     ) -> Self::Value {
         let builder = self.words.builder;
         let (left, right) = (left.into_float_value(), right.into_float_value());
@@ -495,12 +494,6 @@ impl<'ctx> CodegenBuilder for LlvmCodegen<'_, 'ctx> {
             FloatBinary::Remainder => builder.build_float_rem(left, right, "frem"),
         }
         .unwrap();
-        // A constant-folded result is not an instruction and takes no flags.
-        if fast_math && let Some(instruction) = value.as_instruction() {
-            instruction
-                .set_fast_math_flags(super::llvm_fast_math_all())
-                .unwrap();
-        }
         value.into()
     }
     fn float_negate(&mut self, value: Self::Value) -> Self::Value {

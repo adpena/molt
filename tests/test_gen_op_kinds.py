@@ -1398,7 +1398,6 @@ def test_operand_independent_result_types_delegate_to_generated_table() -> None:
     rendered = gen.render_rs(data)
     type_refine = _read_rs_module_cluster(tir_path("type_refine.rs"))
     branchless = _read_rs_module_cluster(tir_path("passes/branchless_count.rs"))
-    fast_math = _read_rs_module_cluster(tir_path("passes/fast_math.rs"))
     gvn = _read_rs_module_cluster(tir_path("passes/gvn.rs"))
     strength_reduction = _read_rs_module_cluster(
         tir_path("passes/strength_reduction.rs")
@@ -1549,9 +1548,7 @@ def test_operand_independent_result_types_delegate_to_generated_table() -> None:
     assert "OpCode::ConstInt => Some(TirType::I64)" not in infer_body
     assert "OpCode::BuildList => Some(TirType::List" not in infer_body
     assert "OpCode::ModuleCacheGet" not in infer_body
-    for source in (fast_math, strength_reduction):
-        production = _rs_production_source(source)
-        assert table_name in production
+    assert table_name in _rs_production_source(strength_reduction)
 
     branchless_production = branchless.split("#[cfg(test)]", maxsplit=1)[0]
     assert "extract_exact_scalar_map" in branchless_production
@@ -1562,12 +1559,6 @@ def test_operand_independent_result_types_delegate_to_generated_table() -> None:
     assert "extract_exact_scalar_map" in gvn_production
     assert "opcode_gvn_numbering_role_table(op.opcode)" in gvn_production
     assert "OpCode::ConstInt\n            | OpCode::ConstBool" not in gvn_production
-
-    fast_math_production = fast_math.split("#[cfg(test)]", maxsplit=1)[0]
-    assert "match op.opcode" not in fast_math_production
-    assert "OpCode::ConstFloat =>" not in fast_math_production
-    assert "OpCode::ConstInt =>" not in fast_math_production
-    assert "OpCode::ConstBool =>" not in fast_math_production
 
     strength_reduction_production = strength_reduction.split(
         "#[cfg(test)]", maxsplit=1

@@ -313,7 +313,7 @@ the separate [packaging acceptance contract](../../packaging/PACKAGING.md).
 - Operand-independent result-type facts are registry-owned through
   indexed `operand_independent_result_types` rows and generated
   `opcode_operand_independent_result_tir_type`. Type refine, block versioning,
-  branchless counting, fast-math type seeding, strength-reduction type seeding,
+  branchless counting, strength-reduction type seeding,
   and GVN consume that helper instead of carrying private
   Const*/comparison/module-result opcode matches.
 - Call graph and CallFacts share operation-aware `visit_sites` from

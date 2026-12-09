@@ -20,6 +20,7 @@ use std::sync::Arc;
 
 /// Wire-format identity shared by the function codec and prepared cache keys.
 ///
+/// v36: retired fast-math operation attributes are refused.
 /// v35: typed field byte offsets.
 /// v34: typed exception labels.
 /// v33: integer and boolean constants use typed payloads.
@@ -50,7 +51,7 @@ use std::sync::Arc;
 /// v8: definition facts are stored as typed payloads.
 /// v7: a specialized clone carries its exact parameter types (HF-847 slice 3);
 /// v6 made callees relocations into `callee_symbols` (slice 1, I5).
-pub const TIR_FUNCTION_CACHE_MAGIC: &[u8] = b"MOLT:TIRFUNC:v35\0";
+pub const TIR_FUNCTION_CACHE_MAGIC: &[u8] = b"MOLT:TIRFUNC:v36\0";
 
 #[derive(Serialize, Deserialize)]
 struct TirFunctionArtifact {
@@ -771,6 +772,7 @@ mod tests {
         op.origin = None;
         for (key, diagnostic) in [
             ("_original_kind", "typed origin"),
+            ("fast_math", "legacy fast_math attribute is forbidden"),
             ("exact_method", "typed definition facts"),
             ("super_owners", "typed definition facts"),
             ("exact_field_slots", "typed definition facts"),

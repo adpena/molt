@@ -824,13 +824,7 @@ pub(crate) mod tests {
         fn bit_not(&mut self, bit: bool) -> bool {
             !bit
         }
-        fn float_binary(
-            &mut self,
-            op: FloatBinary,
-            left: Value,
-            right: Value,
-            _fast: bool,
-        ) -> Value {
+        fn float_binary(&mut self, op: FloatBinary, left: Value, right: Value) -> Value {
             let (Value::Float(l), Value::Float(r)) = (left, right) else {
                 panic!("a float instruction takes floats");
             };

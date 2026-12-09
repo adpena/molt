@@ -906,6 +906,7 @@ pub(crate) fn validate_op_attr_keys<'a>(
             {
                 return Err("legacy value attr is forbidden on exception labels");
             }
+            "fast_math" => return Err("legacy fast_math attribute is forbidden"),
             "f_value" => {
                 return Err("legacy float attribute is forbidden; use the typed float payload");
             }
