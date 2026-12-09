@@ -59,8 +59,8 @@ def test_build_env_creates_only_writable_artifact_paths(
         repo, "suite", base, create_dirs=create_dirs
     )
 
+    assert not Path(env["CARGO_TARGET_DIR"]).exists()
     for key in (
-        "CARGO_TARGET_DIR",
         "MOLT_CACHE",
         "MOLT_DIFF_ROOT",
         "MOLT_DIFF_TMPDIR",

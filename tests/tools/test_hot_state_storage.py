@@ -335,6 +335,7 @@ def test_only_reusable_checkout_targets_follow_the_hot_record(
     displaced_session = placed / "sessions" / "old-proof"
     for path in (session, displaced_session):
         path.mkdir(parents=True)
+        (path / "CACHEDIR.TAG").touch()
     assert {
         state.path
         for state in checkout_state.checkout_state_roots(source, env)

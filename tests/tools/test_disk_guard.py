@@ -2932,6 +2932,7 @@ def _session(ext: Path, checkout: Path, session_id: str) -> tuple[Path, Path]:
     for root in (target, control):
         root.mkdir(parents=True)
         (root / "payload.bin").write_bytes(b"\0" * 64)
+    (target / "CACHEDIR.TAG").touch()
     from molt import checkout_state
 
     checkout_state.record_checkout_target_use(target, checkout=checkout)

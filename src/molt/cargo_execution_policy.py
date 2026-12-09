@@ -616,7 +616,7 @@ def require_cargo_build_capacity(
     from molt.dx import checkout_cargo_target_roots, configured_artifact_root
 
     outputs = cargo_output_paths(command, cwd=cwd, env=env)
-    lease = _leasing_checkout(outputs[0], cwd)
+    lease = cargo_target_checkout_lease(outputs[0], cwd)
     # Hold the target's record for this process before admission can reclaim:
     # the collector never retires a target a launched job still uses.
     hold_artifact_use(outputs[0], lease=lease)
@@ -639,7 +639,7 @@ def require_cargo_build_capacity(
     )
 
 
-def _leasing_checkout(target: Path, cwd: Path) -> Path | None:
+def cargo_target_checkout_lease(target: Path, cwd: Path) -> Path | None:
     """The checkout whose own target ``target`` is, as the namer names it.
 
     The build runs inside a Git checkout; its target in the managed
