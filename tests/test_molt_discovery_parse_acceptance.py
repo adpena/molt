@@ -17,7 +17,8 @@ import pytest
 
 from molt import python_interpreter
 from molt.python_environment_identity import PythonIdentityVerifier
-from molt.target_python import _SUPPORTED_TARGET_PYTHON_VERSIONS, TargetPythonVersion
+from molt.target_python import TargetPythonVersion, _parse_target_python_version
+from molt.target_python_policy import REQUIRED_TARGET_PYTHON_SHORT_VERSIONS
 from tests.process_guard_common import run_guarded_test_process
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -105,7 +106,9 @@ def _rust_verdicts(minor: int, paths: list[str]) -> dict[str, str]:
 
 @pytest.mark.slow
 @pytest.mark.parametrize(
-    "target", _SUPPORTED_TARGET_PYTHON_VERSIONS, ids=lambda target: target.short
+    "target",
+    tuple(map(_parse_target_python_version, REQUIRED_TARGET_PYTHON_SHORT_VERSIONS)),
+    ids=lambda target: target.short,
 )
 def test_rust_source_admission_matches_cpython_parser(
     target: TargetPythonVersion,
