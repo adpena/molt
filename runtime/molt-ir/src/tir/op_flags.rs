@@ -19,6 +19,12 @@ pub enum TirOpFlag {
     PassesExecutionContext,
     /// The signed result fits in i64 without wrapping.
     NoSignedWrap,
+    /// The exception observation carries the checked call's physical result.
+    CheckedInvocation,
+    /// A Copy projects the physical call result on its success continuation.
+    CheckedCallResult,
+    /// The guarded callee or method member is the proven compiled target.
+    ProvenTarget,
 }
 
 impl TirOpFlag {
@@ -42,7 +48,10 @@ impl TirOpFlags {
         | TirOpFlag::BoundLocal.mask()
         | TirOpFlag::FrameSlotRelease.mask()
         | TirOpFlag::PassesExecutionContext.mask()
-        | TirOpFlag::NoSignedWrap.mask();
+        | TirOpFlag::NoSignedWrap.mask()
+        | TirOpFlag::CheckedInvocation.mask()
+        | TirOpFlag::CheckedCallResult.mask()
+        | TirOpFlag::ProvenTarget.mask();
 
     const PROOF_SHIFT: u32 = 48;
     const PROOF_MASK: u64 = Self::proof_mask(ProofKind::Nothrow)
@@ -106,6 +115,8 @@ impl TirOpFlags {
     }
 }
 
+const _: () = assert!(TirOpFlags::FLAG_MASK & TirOpFlags::PROOF_MASK == 0);
+
 impl TryFrom<u64> for TirOpFlags {
     type Error = &'static str;
 
@@ -136,6 +147,9 @@ impl fmt::Debug for TirOpFlags {
             TirOpFlag::FrameSlotRelease,
             TirOpFlag::PassesExecutionContext,
             TirOpFlag::NoSignedWrap,
+            TirOpFlag::CheckedInvocation,
+            TirOpFlag::CheckedCallResult,
+            TirOpFlag::ProvenTarget,
         ] {
             if self.contains(flag) {
                 flags.entry(&flag);

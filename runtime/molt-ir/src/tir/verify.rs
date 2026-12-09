@@ -203,7 +203,7 @@ pub fn verify_operation_shapes(func: &TirFunction) -> Result<(), Vec<VerifyError
                 ));
                 continue;
             }
-            if op.attrs.contains_key(super::ops::CHECKED_INVOCATION_ATTR)
+            if op.has_checked_invocation_binding()
                 && super::call_targets::bound_invocation(&block.ops[..op_index], op).is_none()
             {
                 errors.push(VerifyError::op(

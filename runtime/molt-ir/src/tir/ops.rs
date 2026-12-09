@@ -827,7 +827,10 @@ pub(crate) fn validate_op_attr_keys<'a>(
             | "frame_slot_release"
             | "passes_execution_context"
             | "runtime_requirement_bits"
-            | "no_signed_wrap" => {
+            | "no_signed_wrap"
+            | "checked_invocation"
+            | "checked_call_result"
+            | "proven_target" => {
                 return Err("legacy flag attribute is forbidden; use typed op flags");
             }
             "nothrow_proof"
@@ -871,8 +874,6 @@ pub(crate) fn validate_op_attr_keys<'a>(
     Ok(())
 }
 
-const CHECKED_CALL_RESULT_ATTR: &str = "checked_call_result";
-pub(super) const CHECKED_INVOCATION_ATTR: &str = "checked_invocation";
 /// The linker symbol of a `NativeSymbolAddr` or `CallNative`: a source
 /// extension's exported name, taken verbatim from its manifest.
 pub const NATIVE_SYMBOL_ATTR: &str = "native_symbol";
@@ -892,9 +893,6 @@ const GLOBAL_SLOT_INIT_ONCE_ATTR: &str = "global_slot_init_once";
 /// The compiled method site of a method load or of the call that consumes its
 /// pair (`OpIR::method_site`); only its typed accessor pair spells it.
 const METHOD_SITE_ATTR: &str = "method_site";
-/// A guarded call whose target integration proved (`OpIR::proven_target`);
-/// only its typed accessor pair spells it.
-const PROVEN_TARGET_ATTR: &str = "proven_target";
 
 /// Executable builtin identity, separate from positional arguments. A name
 /// selects runtime builtin lookup; it does not prove a fixed callable, purity,
@@ -1352,9 +1350,8 @@ impl TirOp {
     /// it follows ordinary value substitution, cloning and serialization.
     pub fn bind_checked_invocation(&mut self, physical: ValueId) {
         assert_eq!(self.opcode, OpCode::CheckException);
-        assert!(!self.attrs.contains_key(CHECKED_INVOCATION_ATTR));
-        self.attrs
-            .insert(CHECKED_INVOCATION_ATTR.into(), AttrValue::Bool(true));
+        assert!(!self.has_checked_invocation_binding());
+        self.set_flag(TirOpFlag::CheckedInvocation, true);
         self.operands.push(physical);
     }
 
@@ -1362,7 +1359,7 @@ impl TirOp {
         if self.opcode == OpCode::CheckException
             && matches!(self.origin, None | Some(crate::OpKind::CheckException))
             && self.results.is_empty()
-            && self.attrs.get(CHECKED_INVOCATION_ATTR) == Some(&AttrValue::Bool(true))
+            && self.has_checked_invocation_binding()
             && self.exception_edge_kind().is_some()
         {
             self.operands.last().copied()
@@ -1372,7 +1369,7 @@ impl TirOp {
     }
 
     pub fn has_checked_invocation_binding(&self) -> bool {
-        self.attrs.contains_key(CHECKED_INVOCATION_ATTR)
+        self.has_flag(TirOpFlag::CheckedInvocation)
     }
 
     /// Only these values bind the handler's block arguments. The checked
@@ -1577,20 +1574,11 @@ impl TirOp {
     /// function object (HF-846 slice 2, `OpIR::proven_target`), or that this
     /// method load selects a proven member and runs no code.
     pub fn proven_target(&self) -> bool {
-        match self.attrs.get(PROVEN_TARGET_ATTR) {
-            None => false,
-            Some(&AttrValue::Bool(true)) => true,
-            other => panic!("{:?}: malformed proven target {other:?}", self.opcode),
-        }
+        self.has_flag(TirOpFlag::ProvenTarget)
     }
 
     pub fn set_proven_target(&mut self, proven: bool) {
-        if proven {
-            self.attrs
-                .insert(PROVEN_TARGET_ATTR.into(), AttrValue::Bool(true));
-        } else {
-            self.attrs.remove(PROVEN_TARGET_ATTR);
-        }
+        self.set_flag(TirOpFlag::ProvenTarget, proven);
     }
 
     pub fn set_method_site(&mut self, site: Option<u32>) {
@@ -1798,10 +1786,8 @@ impl TirOp {
     /// Project a call's physical result on its successful continuation. The
     /// exact solver checks the observation and placement before using it.
     pub fn checked_call_result(physical: ValueId, success: ValueId) -> Self {
-        let mut op = Self::new(OpCode::Copy, vec![physical], vec![success]);
-        op.attrs
-            .insert(CHECKED_CALL_RESULT_ATTR.into(), AttrValue::Bool(true));
-        op
+        Self::new(OpCode::Copy, vec![physical], vec![success])
+            .with_flag(TirOpFlag::CheckedCallResult, true)
     }
 
     pub fn checked_call_result_source(&self) -> Option<ValueId> {
@@ -1811,7 +1797,7 @@ impl TirOp {
         (self.opcode == OpCode::Copy
             && self.origin.is_none()
             && self.results.len() == 1
-            && self.attrs.get(CHECKED_CALL_RESULT_ATTR) == Some(&AttrValue::Bool(true)))
+            && self.has_flag(TirOpFlag::CheckedCallResult))
         .then_some(*source)
     }
 
