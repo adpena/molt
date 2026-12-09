@@ -18,6 +18,8 @@ use super::values::{TirValue, ValueId};
 use crate::{ExecutionContextPolicy, FunctionReturnAbi};
 use std::sync::Arc;
 
+/// Wire-format identity shared by the function codec and prepared cache keys.
+///
 /// v31: method declarations and super owners are content-relocated class/name identities.
 /// v30: call binding names are stored by content with typed signatures.
 /// v29: global-slot facts use typed routing and name relocations.
@@ -44,7 +46,7 @@ use std::sync::Arc;
 /// v8: definition facts are stored as typed payloads.
 /// v7: a specialized clone carries its exact parameter types (HF-847 slice 3);
 /// v6 made callees relocations into `callee_symbols` (slice 1, I5).
-const TIR_FUNCTION_CACHE_MAGIC: &[u8] = b"MOLT:TIRFUNC:v31\0";
+pub const TIR_FUNCTION_CACHE_MAGIC: &[u8] = b"MOLT:TIRFUNC:v31\0";
 
 #[derive(Serialize, Deserialize)]
 struct TirFunctionArtifact {

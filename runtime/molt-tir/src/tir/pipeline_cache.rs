@@ -18,6 +18,7 @@ use crate::FunctionIR;
 
 use molt_ir::content_digest::CompilationCacheKey;
 use molt_ir::ir::ResolvedFunctionIrContract;
+use molt_ir::tir::serialize::TIR_FUNCTION_CACHE_MAGIC;
 
 use super::cache::{CompilationCache, CompilationCacheWriteError};
 use super::drop_phase::{ArchiveTerminalBody, LocalTirAnswer};
@@ -279,6 +280,7 @@ fn preparation_key_prefix(
 ) -> CompilationCacheKey {
     let mut key = CompilationCacheKey::new(b"molt-cached-tir-prepared-function-key-v2");
     key.field(b"pipeline-semantic-epoch", TIR_PIPELINE_SEMANTIC_EPOCH);
+    key.field(b"tir-function-wire-format", TIR_FUNCTION_CACHE_MAGIC);
     key.field(b"cache-flavor", cache_flavor.cache_discriminant());
     key.field(b"target-contract", target_contract.as_bytes());
     key
@@ -1897,6 +1899,23 @@ mod tests {
         let _ = std::fs::remove_dir_all(&cache_dir);
         let source = projection_fixture();
         let source_bytes = serde_json::to_vec(&source).unwrap();
+        // Recreate the historical address, which used the target and semantics
+        // but omitted the function wire format. The target is host-specific.
+        let options = projection_test_options(&cache_dir);
+        let mut legacy_prefix =
+            CompilationCacheKey::new(b"molt-cached-tir-prepared-function-key-v2");
+        legacy_prefix.field(b"pipeline-semantic-epoch", TIR_PIPELINE_SEMANTIC_EPOCH);
+        legacy_prefix.field(b"cache-flavor", options.cache_flavor.cache_discriminant());
+        legacy_prefix.field(
+            b"target-contract",
+            tir_pipeline_target_fingerprint(&options.target_info).as_bytes(),
+        );
+        let legacy_key = function_content_hash(&source[0], &Default::default(), &legacy_prefix);
+        let legacy_wire = b"MOLT:TIRFUNC:v30\0";
+        {
+            let mut cache = CompilationCache::open(&options.environment, cache_dir.clone());
+            cache.put(&legacy_key, legacy_wire).unwrap();
+        }
         let direct = run_cached_tir_pipeline(&source, projection_test_options(&cache_dir), |_| {});
         assert_eq!(direct.uncached_count, 2);
         assert_eq!(
@@ -1913,6 +1932,13 @@ mod tests {
             run_cached_tir_pipeline(&source, projection_test_options(&cache_dir), |_| {});
         assert_eq!(direct_hit.uncached_count, 0);
         assert_eq!(cached_body_bytes(&direct_hit), expected_tir);
+        {
+            let mut cache = CompilationCache::open(&Default::default(), cache_dir.clone());
+            assert_eq!(
+                cache.get(&legacy_key).as_deref(),
+                Some(legacy_wire.as_slice())
+            );
+        }
         // A diagnostic request executes the passes even after a cache hit.
         let mut diagnostics = projection_test_options(&cache_dir);
         diagnostics.tir_stats = true;
