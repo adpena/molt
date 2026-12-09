@@ -1468,7 +1468,7 @@ PermissionError: missing 'net.connect' capability. Grant MOLT_CAPABILITIES=net.c
 - **Memory:** `vm_stat` for system memory, `leaks` for leak detection, `vmmap` for virtual memory maps
 
 ## Tooling Add-ons (Optional)
-- `uv run pre-commit install` and `uv run pre-commit run -a`: enable repo hooks. Hooks are read-only by default; run explicit format/fix commands before staging when a check fails.
+- `uv run --no-project python -B tools/venv_exec.py pre-commit install` and `uv run --no-project python -B tools/venv_exec.py pre-commit run -a`: enable repo hooks. Hooks are read-only by default; run explicit format/fix commands before staging when a check fails.
 - `python3 tools/check_stdlib_intrinsics.py`: validate stdlib/intrinsic coverage (`--critical-allowlist` for gating, and `--update-doc` to refresh docs).
 - `python3 tools/check_dynamic_policy.py`: enforce dynamic-execution policy guardrails (no accidental policy drift for `eval`/`exec`, monkeypatching, or unrestricted reflection lanes).
 - `python3 tools/gen_stdlib_stubs.py --write`: write a stub for each stdlib union module Molt lacks and hold every stub to the one template (`--check` names drift).
