@@ -367,29 +367,30 @@ fn compute(
     let syntax = match ProgramSyntax::parse(text, target) {
         Ok(syntax) => syntax,
         Err(error) => {
-            use molt_discovery::closed_world::program::ProgramSourceRefusal;
-            let (kind, message, lineno, col_offset, docstring_code_points) = match error {
-                ProgramSourceRefusal::DocstringEncoding { position, text } => (
-                    SyntaxRefusalKind::DocstringEncoding,
-                    String::new(),
-                    position.line,
-                    position.col,
-                    Some(text.code_points().collect()),
-                ),
-                error => (SyntaxRefusalKind::Parse, format!("{error:?}"), 0, 0, None),
-            };
             let refusal = SyntaxRefusal {
-                kind,
-                message,
-                lineno,
-                col_offset,
-                docstring_code_points,
+                kind: SyntaxRefusalKind::Parse,
+                message: format!("{error:?}"),
+                lineno: 0,
+                col_offset: 0,
+                docstring_code_points: None,
             };
             return (record(None, None, None, Some(refusal)), None);
         }
     };
     let (names, refusal) = match syntax.declarations() {
-        Ok(names) => (Some(names), None),
+        Ok(names) => match syntax.docstring_encoding_error() {
+            Some((position, text)) => (
+                None,
+                Some(SyntaxRefusal {
+                    kind: SyntaxRefusalKind::DocstringEncoding,
+                    message: String::new(),
+                    lineno: position.line,
+                    col_offset: position.col,
+                    docstring_code_points: Some(text.code_points().collect()),
+                }),
+            ),
+            None => (Some(names), None),
+        },
         Err(error) => {
             let (kind, col_offset) = match error.kind {
                 SymtableErrorKind::Syntax => (SyntaxRefusalKind::SymbolTable, 0),
@@ -429,13 +430,14 @@ fn compute(
             return (record(names, None, None, refusal), None);
         };
         let summary = namespace_summary(syntax.tree(), source.package.as_deref(), target);
-        let program = syntax
-            .into_program()
-            .ok()
+        let program = refusal
+            .is_none()
+            .then(|| syntax.into_program().ok())
+            .flatten()
             .map(|program| PreparedSource::new(program, &summary, false));
         let facts = record(
             names,
-            functions.map(function_facts),
+            functions.filter(|_| refusal.is_none()).map(function_facts),
             Some(namespace_facts(summary)),
             refusal,
         );

@@ -111,10 +111,7 @@ pub struct CallableStatementPlan<'a> {
 pub enum ProgramSourceRefusal {
     Parse(ParseRefusal),
     SymbolTable(symtable::SymtableError),
-    DocstringEncoding {
-        position: Position,
-        text: PythonString,
-    },
+    DocstringEncoding(Position, PythonString),
     UnknownSupportRoots(Vec<Box<str>>),
 }
 
@@ -131,38 +128,40 @@ pub struct ProgramSyntax {
 pub struct CanonicalProgramSyntax(ProgramSyntax);
 
 impl ProgramSyntax {
-    pub fn parse(text: &str, target: TargetMinor) -> Result<Self, ProgramSourceRefusal> {
-        let parsed = parse_module(text, target).map_err(ProgramSourceRefusal::Parse)?;
+    pub fn parse(text: &str, target: TargetMinor) -> Result<Self, ParseRefusal> {
+        let parsed = parse_module(text, target)?;
         let tree = lower::lower_module(parsed.parsed.syntax(), text, parsed.target);
         let symbols = symtable::build(&tree, target);
-        // CPython's code generator cleans module, class and function docstrings
-        // through strict UTF-8. Ordinary string constants keep their surrogates.
-        if symbols.is_ok() && target.docstrings_require_utf8() {
-            for node in &tree.nodes {
-                let body = match node {
-                    Node::Module { body }
-                    | Node::FunctionDef { body, .. }
-                    | Node::ClassDef { body, .. } => body,
-                    _ => continue,
-                };
-                if let Some(&statement) = body.first()
-                    && let Some(Constant::Str(doc)) = tree.statement_docstring(statement)
-                    && doc.as_utf8().is_none()
-                {
-                    return Err(ProgramSourceRefusal::DocstringEncoding {
-                        position: tree
-                            .position(statement)
-                            .expect("docstring has a source position"),
-                        text: doc.clone(),
-                    });
-                }
-            }
-        }
         Ok(Self {
             target,
             tree,
             symbols,
             initializer_shape: OnceLock::new(),
+        })
+    }
+
+    /// CPython code generation cleans docstrings through strict UTF-8.
+    pub fn docstring_encoding_error(&self) -> Option<(Position, &PythonString)> {
+        if self.symbols.is_err() || !self.target.docstrings_require_utf8() {
+            return None;
+        }
+        self.tree.nodes.iter().find_map(|node| {
+            let body = match node {
+                Node::Module { body }
+                | Node::FunctionDef { body, .. }
+                | Node::ClassDef { body, .. } => body,
+                _ => return None,
+            };
+            let &statement = body.first()?;
+            let Constant::Str(doc) = self.tree.statement_docstring(statement)? else {
+                return None;
+            };
+            doc.as_utf8().is_none().then(|| {
+                (
+                    self.tree.position(statement).expect("docstring position"),
+                    doc,
+                )
+            })
         })
     }
 
@@ -248,7 +247,14 @@ impl ProgramSource {
         target: TargetMinor,
         roots: &[Box<str>],
     ) -> Result<Self, ProgramSourceRefusal> {
-        let mut syntax = ProgramSyntax::parse(text, target)?.into_canonical();
+        let syntax = ProgramSyntax::parse(text, target).map_err(ProgramSourceRefusal::Parse)?;
+        if let Some((position, text)) = syntax.docstring_encoding_error() {
+            return Err(ProgramSourceRefusal::DocstringEncoding(
+                position,
+                text.clone(),
+            ));
+        }
+        let mut syntax = syntax.into_canonical();
         if !roots.is_empty() {
             syntax
                 .prune_support(roots)

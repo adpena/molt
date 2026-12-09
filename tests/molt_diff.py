@@ -2769,7 +2769,6 @@ _molt_diff_execute_script()
         return replace(
             outcome,
             build_failed=True,
-            stderr=outcome.stderr.replace(_ORACLE_COMPILE_REJECTION, "", 1),
             child_stderr=child_stderr.replace(_ORACLE_COMPILE_REJECTION, "", 1),
         )
     return outcome
@@ -3917,18 +3916,9 @@ def diff_test(
             """(ok, detail) for one backend vs CPython under the one law."""
             if outcome.timed_out:
                 return False, "backend timed out"
-            if cpython.build_failed:
-                if not outcome.build_failed:
-                    return False, "Molt accepted source CPython rejected at compilation"
-                verdict = compat_comparison.compare_outputs(
-                    compat_comparison.Outputs(cp_out, cp_err, cp_ret),
-                    compat_comparison.Outputs(
-                        "", outcome.child_stderr or "", outcome.returncode
-                    ),
-                    stderr_mode="exception_signature",
-                )
-                return verdict.equal, verdict.detail
-            if outcome.stdout is None:
+            if cpython.build_failed and not outcome.build_failed:
+                return False, "Molt accepted source CPython rejected at compilation"
+            if not cpython.build_failed and outcome.stdout is None:
                 # Build failure. Mirror the historical parity case: a CPython
                 # compile error that Molt also rejects at build time is a PASS.
                 if (
@@ -3941,10 +3931,12 @@ def diff_test(
             verdict = compat_comparison.compare_outputs(
                 compat_comparison.Outputs(cp_out, cp_err, cp_ret),
                 compat_comparison.Outputs(
-                    outcome.stdout, outcome.child_stderr or "", outcome.returncode
+                    outcome.stdout or "", outcome.child_stderr or "", outcome.returncode
                 ),
                 mode=stdout_mode,
-                stderr_mode=stderr_mode,
+                stderr_mode="exception_signature"
+                if cpython.build_failed
+                else stderr_mode,
             )
             return verdict.equal, verdict.detail
 
