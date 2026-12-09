@@ -2,7 +2,7 @@
 //! access commits, every operation borrows its inputs and can abandon the attempt
 //! for the original invocation without releasing a credit or servicing work.
 
-use molt_ir::frame_entry::FramePrefix;
+use molt_ir::frame_entry::{FrameAdmission, FramePrefix};
 use molt_ir::ir::GlobalSlotRef;
 
 use super::packed_splice::test_block;
@@ -373,16 +373,21 @@ impl<'p> Prefix<'p> {
         } else {
             ready
         };
-        let mut test = |opcode, inputs, attrs: Vec<(&str, AttrValue)>, ops, yes, no| {
-            let mut op = TirOp::new(opcode, inputs, vec![caller.fresh_value()]);
-            op.source_span = self.span;
-            if opcode == OpCode::StringLiteralCellReady {
-                op.callee = Some(p.wrapper.entry.function);
-            }
-            op.attrs
-                .extend(attrs.into_iter().map(|(k, v)| (k.to_owned(), v)));
-            test_block(caller, ops, op, yes, no)
-        };
+        let mut test =
+            |opcode, inputs, attrs: Vec<(&str, AttrValue)>, reservation, ops, yes, no| {
+                let mut op = TirOp::new(opcode, inputs, vec![caller.fresh_value()]);
+                op.source_span = self.span;
+                op.set_frame_admission(FrameAdmission {
+                    reservation,
+                    ..Default::default()
+                });
+                if opcode == OpCode::StringLiteralCellReady {
+                    op.callee = Some(p.wrapper.entry.function);
+                }
+                op.attrs
+                    .extend(attrs.into_iter().map(|(k, v)| (k.to_owned(), v)));
+                test_block(caller, ops, op, yes, no)
+            };
         let cell = |slot: &GlobalSlotRef, word| {
             let mut op = TirOp::new(OpCode::StaticCellLoad, vec![], vec![word]);
             op.set_global_slot(Some(slot));
@@ -392,17 +397,12 @@ impl<'p> Prefix<'p> {
         // All guarded operations before the read are pure. An asynchronous
         // poll that has work goes to the original invocation; the hit edge
         // cannot run Python or change the arena, recursion, or pending exception.
-        let entry = |frame: &Frame, reservation: Option<FramePrefix>| {
-            let mut attrs = vec![("s_value", AttrValue::Str(frame.owner.clone()))];
-            if let Some(reservation) = reservation {
-                attrs.extend(reservation.reservation_attrs());
-            }
-            attrs
-        };
+        let entry = |frame: &Frame| vec![("s_value", AttrValue::Str(frame.owner.clone()))];
         let leaf_entry = test(
             OpCode::FrameEntryAdmits,
             vec![leaf],
-            entry(&p.leaf, None),
+            entry(&p.leaf),
+            FramePrefix::default(),
             vec![cell(self.leaf_cell, leaf)],
             ready,
             miss,
@@ -411,6 +411,7 @@ impl<'p> Prefix<'p> {
             OpCode::AsyncWorkPending,
             vec![],
             vec![],
+            FramePrefix::default(),
             vec![],
             miss,
             leaf_entry,
@@ -418,7 +419,8 @@ impl<'p> Prefix<'p> {
         let helper_entry = test(
             OpCode::FrameEntryAdmits,
             vec![helper],
-            entry(&p.identity, None),
+            entry(&p.identity),
+            FramePrefix::default(),
             vec![],
             helper_poll,
             miss,
@@ -427,6 +429,7 @@ impl<'p> Prefix<'p> {
             OpCode::StringLiteralCellReady,
             vec![],
             vec![("bytes", AttrValue::Bytes(self.literal.to_vec()))],
+            FramePrefix::default(),
             vec![cell(self.helper_cell, helper)],
             helper_entry,
             miss,
@@ -435,15 +438,25 @@ impl<'p> Prefix<'p> {
             OpCode::IsInlineInt,
             vec![column],
             vec![],
+            FramePrefix::default(),
             vec![],
             literal,
             miss,
         );
-        let row = test(OpCode::IsInlineInt, vec![row], vec![], vec![], column, miss);
+        let row = test(
+            OpCode::IsInlineInt,
+            vec![row],
+            vec![],
+            FramePrefix::default(),
+            vec![],
+            column,
+            miss,
+        );
         test(
             OpCode::FrameEntryAdmits,
             vec![self.wrapper_function],
-            entry(&p.wrapper, Some(self.reservation)),
+            entry(&p.wrapper),
+            self.reservation,
             vec![],
             row,
             miss,
@@ -507,8 +520,7 @@ pub(super) fn verify_prefix(wrapper: &TirFunction, plan: &PackedWrapper) {
                 slots.push(slot.index);
             }
             if op.opcode == OpCode::FrameEntryAdmits {
-                let prefix =
-                    molt_ir::frame_entry::FramePrefix::reservation_from_attrs(&op.attrs).unwrap();
+                let prefix = op.frame_admission().reservation;
                 prefixes.push((prefix.homes, prefix.depth));
             }
             if op.opcode == OpCode::StringLiteralCellReady {

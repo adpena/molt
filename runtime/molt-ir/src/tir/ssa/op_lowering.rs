@@ -297,6 +297,7 @@ impl<'a> SsaContext<'a> {
             await_slot: cold.await_slot,
             lazy_handler_level: cold.lazy_handler_level == Some(true),
             async_work_poll: op.async_work_poll || op.kind.is_async_work_poll(),
+            ..Default::default()
         });
         tir_op.set_definition_facts(OpDefinitionFacts {
             exact_method: cold.exact_method.clone(),

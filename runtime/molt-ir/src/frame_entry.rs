@@ -1,8 +1,6 @@
 //! Logical frame shapes and reservation sizes.
 //! A target computes physical arena occupancy only when it lowers an entry.
 
-use crate::tir::ops::{AttrDict, AttrValue};
-
 /// Bits 0..32 of a `trace_enter_slot` value: the frame's home count.
 pub const FRAME_ENTRY_HOMES_MASK: i64 = 0xffff_ffff;
 /// Set in a `trace_enter_slot` value when the frame clears its slots last to
@@ -69,17 +67,14 @@ impl FrameEntryKind {
 
 /// The virtual frames and homes concurrently live at a point in a region.
 /// The executing thread already accounts for the physical ancestors.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct FramePrefix {
     pub homes: u32,
     pub depth: u32,
 }
 
 impl FramePrefix {
-    const VIRTUAL_LEVEL_ATTR: &str = "frame_virtual_lexical_level";
-    const HOMES_ATTR: &str = "frame_reservation_homes";
-    const DEPTH_ATTR: &str = "frame_reservation_depth";
-
     pub fn enter(self, shape: FrameShape) -> Option<Self> {
         Some(Self {
             homes: self.homes.checked_add(shape.homes)?,
@@ -87,73 +82,35 @@ impl FramePrefix {
         })
     }
 
-    pub fn reservation_attrs(self) -> [(&'static str, AttrValue); 2] {
-        [
-            (Self::HOMES_ATTR, AttrValue::Int(i64::from(self.homes))),
-            (Self::DEPTH_ATTR, AttrValue::Int(i64::from(self.depth))),
-        ]
+    pub const fn is_well_formed(self) -> bool {
+        self.depth != 0 || self.homes == 0
+    }
+}
+
+/// Conditions a frame guard checks before the fast path can enter.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct FrameAdmission {
+    pub reservation: FramePrefix,
+    /// The logical exception level may elide its physical record.
+    pub virtual_exception_level: bool,
+    /// A region entry already checked this callable and code slot.
+    pub callable_admitted: bool,
+}
+
+impl FrameAdmission {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
     }
 
-    /// A framed fast path can omit an unobserved lexical exception level
-    /// only when its physical admission would leave the active stack aligned.
-    pub fn require_virtual_level(attrs: &mut AttrDict) {
-        attrs.insert(Self::VIRTUAL_LEVEL_ATTR.into(), AttrValue::Bool(true));
-    }
-
-    pub fn requires_virtual_level(attrs: &AttrDict) -> bool {
-        matches!(
-            attrs.get(Self::VIRTUAL_LEVEL_ATTR),
-            Some(AttrValue::Bool(true))
-        )
-    }
-
-    /// Consume the requirements that a quiescent region will check at its entry.
-    /// Keep the original probe untouched on every path outside that region.
-    pub fn take_thread_requirements(attrs: &mut AttrDict) -> Option<(Self, bool)> {
-        let prefix = Self::reservation_from_attrs(attrs)?;
-        let virtual_level = Self::requires_virtual_level(attrs);
-        attrs.remove(Self::HOMES_ATTR);
-        attrs.remove(Self::DEPTH_ATTR);
-        attrs.remove(Self::VIRTUAL_LEVEL_ATTR);
-        Some((prefix, virtual_level))
-    }
-
-    const REGION_CALLABLE_ATTR: &str = "frame_region_callable_admitted";
-
-    /// A region-entry probe checked this invariant callable and code slot.
-    /// Per-invocation observations of thread state still run at the site.
-    pub fn admit_region_callable(attrs: &mut AttrDict) {
-        attrs.insert(Self::REGION_CALLABLE_ATTR.into(), AttrValue::Bool(true));
-    }
-
-    pub fn region_callable_admitted(attrs: &AttrDict) -> bool {
-        matches!(
-            attrs.get(Self::REGION_CALLABLE_ATTR),
-            Some(AttrValue::Bool(true))
-        )
-    }
-
-    pub fn reservation_from_attrs(attrs: &AttrDict) -> Option<Self> {
-        // An older per-entry ancestor count is not a region reservation.
-        if [
-            "frame_prefix_bytes",
-            "frame_prefix_homes",
-            "frame_prefix_depth",
-        ]
-        .iter()
-        .any(|&field| attrs.contains_key(field))
-        {
-            return None;
-        }
-        match (attrs.get(Self::HOMES_ATTR), attrs.get(Self::DEPTH_ATTR)) {
-            (None, None) => Some(Self::default()),
-            (Some(AttrValue::Int(homes)), Some(AttrValue::Int(depth))) => {
-                let homes = u32::try_from(*homes).ok()?;
-                let depth = u32::try_from(*depth).ok()?;
-                (depth != 0 || homes == 0).then_some(Self { homes, depth })
-            }
-            _ => None,
-        }
+    /// Move just the thread-state requirements to the enclosing guard.
+    pub fn take_thread_requirements(&mut self) -> Option<(FramePrefix, bool)> {
+        self.reservation.is_well_formed().then(|| {
+            (
+                std::mem::take(&mut self.reservation),
+                std::mem::take(&mut self.virtual_exception_level),
+            )
+        })
     }
 }
 
@@ -218,21 +175,9 @@ mod tests {
             })
             .unwrap();
         assert_eq!(prefix, FramePrefix { homes: 3, depth: 2 });
-        let attrs: AttrDict = prefix
-            .reservation_attrs()
-            .into_iter()
-            .map(|(k, v)| (k.into(), v))
-            .collect();
-        assert_eq!(FramePrefix::reservation_from_attrs(&attrs), Some(prefix));
-        assert_eq!(
-            FramePrefix::reservation_from_attrs(&AttrDict::default()),
-            Some(FramePrefix::default())
-        );
-        let mut incomplete = attrs.clone();
-        incomplete.remove(FramePrefix::HOMES_ATTR);
-        assert!(FramePrefix::reservation_from_attrs(&incomplete).is_none());
-        incomplete.insert("frame_prefix_bytes".into(), AttrValue::Int(96));
-        assert!(FramePrefix::reservation_from_attrs(&incomplete).is_none());
+        assert!(prefix.is_well_formed());
+        assert!(FramePrefix::default().is_well_formed());
+        assert!(!FramePrefix { homes: 3, depth: 0 }.is_well_formed());
         assert!(
             prefix
                 .enter(FrameShape {

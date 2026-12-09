@@ -6,7 +6,7 @@ use molt_codegen_abi::frame_record::{
     generate_stateful_frame_link, generate_stateful_frame_unlink,
 };
 use molt_ir::deterministic_hash::{HashMap, HashSet};
-use molt_ir::frame_entry::{FrameEntryKind, FramePrefix, FrameShape};
+use molt_ir::frame_entry::{FrameEntryKind, FrameShape};
 use molt_ir::{ExecutionContextPolicy, OpKind};
 
 use crate::representation_plan::ProducerCarrierPlan;
@@ -402,8 +402,12 @@ impl<B: RecordPlacement> super::function::FunctionCx<'_, B> {
         use super::value_table::HeldCarrier;
         use molt_codegen_abi::frame_record::{FrameProbe, FrameReservation};
 
-        let plan = FramePrefix::reservation_from_attrs(&op.attrs)
-            .and_then(|counts| FrameReservation::from_counts(counts.homes, counts.depth));
+        let admission = op.frame_admission();
+        let counts = admission.reservation;
+        let plan = counts
+            .is_well_formed()
+            .then(|| FrameReservation::from_counts(counts.homes, counts.depth))
+            .flatten();
         let operands = self.operands();
         let zero = b.constant(0);
         let empty = b.word_value(zero);
@@ -414,7 +418,7 @@ impl<B: RecordPlacement> super::function::FunctionCx<'_, B> {
                 return Some(FrameProbe::Region {
                     arena_bytes: reservation.arena_bytes,
                     recursion_depth: reservation.recursion_depth,
-                    virtual_exception_level: FramePrefix::requires_virtual_level(&op.attrs),
+                    virtual_exception_level: admission.virtual_exception_level,
                 });
             }
             assert_eq!(op.opcode, OpCode::FrameEntryAdmits);
@@ -426,8 +430,8 @@ impl<B: RecordPlacement> super::function::FunctionCx<'_, B> {
             if operands.held(*function) != HeldCarrier::Boxed {
                 return None;
             }
-            reservation.virtual_exception_level = FramePrefix::requires_virtual_level(&op.attrs);
-            reservation.callable_admitted = FramePrefix::region_callable_admitted(&op.attrs);
+            reservation.virtual_exception_level = admission.virtual_exception_level;
+            reservation.callable_admitted = admission.callable_admitted;
             callable = operands.resolve(b, *function);
             let slot = b.program_slot(molt_ir::code_slots::ProgramSlotKind::Code, owner);
             code = b.word_value(slot);

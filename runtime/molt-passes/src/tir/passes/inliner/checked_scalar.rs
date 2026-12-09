@@ -2,7 +2,7 @@
 //! edge. The ordinary invocation owns every miss and all real handlers.
 
 use molt_ir::deterministic_hash::HashSet;
-use molt_ir::frame_entry::{FrameEntryKind, FramePrefix};
+use molt_ir::frame_entry::{FrameAdmission, FrameEntryKind, FramePrefix};
 use molt_ir::{ExecutionContextPolicy, OpKind};
 
 use crate::tir::blocks::{BlockId, Terminator, TirBlock};
@@ -239,12 +239,11 @@ impl CheckedScalar {
         frame
             .attrs
             .insert("s_value".into(), AttrValue::Str(self.owner.clone()));
-        frame.attrs.extend(
-            self.reservation
-                .reservation_attrs()
-                .map(|(key, v)| (key.into(), v)),
-        );
-        FramePrefix::require_virtual_level(&mut frame.attrs);
+        frame.set_frame_admission(FrameAdmission {
+            reservation: self.reservation,
+            virtual_exception_level: true,
+            callable_admitted: false,
+        });
         let entry = test_block(caller, vec![], frame, service, miss);
         let inline = caller.fresh_value();
         let test = TirOp::new(OpCode::IsInlineInt, vec![actual], vec![inline]);

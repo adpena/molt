@@ -8,7 +8,7 @@ use molt_ir::backend_environment::BackendEnvironment;
 use std::collections::BTreeMap;
 
 use molt_ir::deterministic_hash::{HashMap, HashSet};
-use molt_ir::frame_entry::FramePrefix;
+use molt_ir::frame_entry::{FrameAdmission, FramePrefix};
 use molt_ir::repr::Repr;
 
 use crate::representation_facts::repr_by_value_from;
@@ -462,8 +462,8 @@ fn select<T>(
                         && op.results.as_slice() == [*cond]
                         && cyclic.contains(then_block)
                         && matches!(op.attrs.get("s_value"), Some(AttrValue::Str(_)))
-                        && FramePrefix::reservation_from_attrs(&op.attrs).is_some()
-                        && !FramePrefix::region_callable_admitted(&op.attrs)
+                        && op.frame_admission().reservation.is_well_formed()
+                        && !op.frame_admission().callable_admitted
                         && defs.get(callable).is_some_and(|(definition, _)| {
                             !natural.contains(definition) && dom.dominates(*definition, preheader)
                         })
@@ -770,7 +770,10 @@ fn apply(
             .insert("s_value".into(), source.attrs["s_value"].clone());
         let cloned = func.block_mut(map.blocks[&block]);
         let op = &mut cloned.ops[0];
-        FramePrefix::admit_region_callable(&mut op.attrs);
+        op.set_frame_admission(FrameAdmission {
+            callable_admitted: true,
+            ..op.frame_admission()
+        });
         success = (
             entry_guard(func, entry, success, plan.header, &enter_args),
             vec![],
@@ -790,18 +793,18 @@ fn apply(
             if op.opcode != OpCode::FrameEntryAdmits {
                 continue;
             }
-            let Some((prefix, virtual_level)) =
-                FramePrefix::take_thread_requirements(&mut op.attrs)
-            else {
+            let mut admission = op.frame_admission();
+            let Some((prefix, virtual_level)) = admission.take_thread_requirements() else {
                 return false;
             };
+            op.set_frame_admission(admission);
             reservation.homes = reservation.homes.max(prefix.homes);
             reservation.depth = reservation.depth.max(prefix.depth);
             needs_virtual_level |= virtual_level;
         }
         if let [op] = block.ops.as_mut_slice()
             && op.opcode == OpCode::FrameEntryAdmits
-            && FramePrefix::region_callable_admitted(&op.attrs)
+            && op.frame_admission().callable_admitted
             && let Terminator::CondBranch {
                 cond,
                 then_block,
@@ -821,14 +824,11 @@ fn apply(
     }
     if reservation.depth != 0 || needs_virtual_level {
         let mut check = TirOp::new(OpCode::FrameRegionAdmits, vec![], vec![ValueId(0)]);
-        check.attrs.extend(
-            reservation
-                .reservation_attrs()
-                .map(|(key, value)| (key.into(), value)),
-        );
-        if needs_virtual_level {
-            FramePrefix::require_virtual_level(&mut check.attrs);
-        }
+        check.set_frame_admission(FrameAdmission {
+            reservation,
+            virtual_exception_level: needs_virtual_level,
+            callable_admitted: false,
+        });
         success = (
             entry_guard(func, check, success, plan.header, &enter_args),
             vec![],
@@ -1306,7 +1306,7 @@ mod tests {
 
     #[test]
     fn packed_region_checks_callable_and_thread_requirements_at_entry() {
-        for depth in [0, 1] {
+        for (depth, virtual_exception_level) in [(0, false), (1, false), (0, true)] {
             let (mut func, latch, miss) = guarded_loop(1);
             let callable = func.block(func.entry_block).args[0].id;
             let Terminator::CondBranch {
@@ -1321,11 +1321,11 @@ mod tests {
             guard
                 .attrs
                 .insert("s_value".into(), AttrValue::Str("expected_owner".into()));
-            guard.attrs.extend(
-                FramePrefix { homes: 0, depth }
-                    .reservation_attrs()
-                    .map(|(name, value)| (name.into(), value)),
-            );
+            guard.set_frame_admission(FrameAdmission {
+                reservation: FramePrefix { homes: 0, depth },
+                virtual_exception_level,
+                ..Default::default()
+            });
             func.insert_block(TirBlock {
                 id: guarded,
                 args: vec![],
@@ -1354,27 +1354,26 @@ mod tests {
             assert_eq!(added.len(), 1);
             let (entry, probe) = added
                 .iter()
-                .find(|(_, op)| !FramePrefix::region_callable_admitted(&op.attrs))
+                .find(|(_, op)| !op.frame_admission().callable_admitted)
                 .unwrap();
             assert!(
                 matches!(entry.terminator, Terminator::CondBranch { else_block, .. } if else_block == header)
             );
-            assert_eq!(
-                FramePrefix::reservation_from_attrs(&probe.attrs),
-                Some(FramePrefix::default())
-            );
+            assert_eq!(probe.frame_admission().reservation, FramePrefix::default());
             let thread_guards: Vec<_> = func
                 .blocks()
                 .flat_map(|block| block.ops.iter().map(move |op| (block, op)))
                 .filter(|(_, op)| op.opcode == OpCode::FrameRegionAdmits)
                 .collect();
-            assert_eq!(thread_guards.len(), depth as usize);
+            assert_eq!(
+                thread_guards.len(),
+                usize::from(depth != 0 || virtual_exception_level)
+            );
             if let Some((block, guard)) = thread_guards.first() {
+                assert_eq!(guard.frame_admission().reservation.depth, depth);
                 assert_eq!(
-                    FramePrefix::reservation_from_attrs(&guard.attrs)
-                        .unwrap()
-                        .depth,
-                    depth
+                    guard.frame_admission().virtual_exception_level,
+                    virtual_exception_level
                 );
                 assert!(
                     matches!(block.terminator, Terminator::CondBranch { else_block, .. } if else_block == header)

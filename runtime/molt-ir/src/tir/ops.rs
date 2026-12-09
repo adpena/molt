@@ -654,6 +654,8 @@ pub struct ExceptionFrameMetadata {
     pub lazy_handler_level: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub async_work_poll: bool,
+    #[serde(skip_serializing_if = "crate::frame_entry::FrameAdmission::is_empty")]
+    pub admission: crate::frame_entry::FrameAdmission,
 }
 
 /// The SimpleIR `var` field and the operand it supplied during SSA lift.
@@ -856,6 +858,15 @@ pub(crate) fn validate_op_attr_keys<'a>(
             }
             "_type_hint" | "type_hint" | "return_type" | "type" => {
                 return Err("retired string type attribute; use typed SSA facts");
+            }
+            "frame_reservation_homes"
+            | "frame_reservation_depth"
+            | "frame_virtual_lexical_level"
+            | "frame_region_callable_admitted"
+            | "frame_prefix_bytes"
+            | "frame_prefix_homes"
+            | "frame_prefix_depth" => {
+                return Err("legacy frame attributes are forbidden; use typed frame admission");
             }
             "callee" => {
                 return Err(
@@ -1324,6 +1335,19 @@ impl TirOp {
     pub fn with_exception_frame_metadata(mut self, metadata: ExceptionFrameMetadata) -> Self {
         self.set_exception_frame_metadata(metadata);
         self
+    }
+
+    pub fn frame_admission(&self) -> crate::frame_entry::FrameAdmission {
+        self.exception_frame
+            .as_ref()
+            .map_or_else(Default::default, |metadata| metadata.admission)
+    }
+
+    pub fn set_frame_admission(&mut self, admission: crate::frame_entry::FrameAdmission) {
+        self.set_exception_frame_metadata(ExceptionFrameMetadata {
+            admission,
+            ..self.exception_frame_metadata()
+        });
     }
 
     pub fn exception_source_kind(&self) -> Option<ExceptionEdgeKind> {

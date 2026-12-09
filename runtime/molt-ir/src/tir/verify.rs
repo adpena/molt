@@ -541,6 +541,20 @@ fn verify_op_attributes(func: &TirFunction, errors: &mut Vec<VerifyError>) {
                     ),
                 ));
             }
+            let frame_admission = op.frame_admission();
+            if !frame_admission.is_empty()
+                && (!matches!(
+                    op.opcode,
+                    OpCode::FrameEntryAdmits | OpCode::FrameRegionAdmits
+                ) || !frame_admission.reservation.is_well_formed()
+                    || (frame_admission.callable_admitted && op.opcode != OpCode::FrameEntryAdmits))
+            {
+                errors.push(VerifyError::op(
+                    *bid,
+                    op_idx,
+                    "invalid typed frame admission",
+                ));
+            }
             // Check required attributes per opcode.
             // String, bytes and bigint payloads are admitted by the shared
             // literal authority in verify_operation_shapes. Numeric constant
