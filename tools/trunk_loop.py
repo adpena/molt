@@ -1427,7 +1427,7 @@ class ControllerRef(NamedTuple):
 
 
 def start(
-    args,
+    args: argparse.Namespace,
     *,
     landing: dict | None = None,
     repo: Path = _REPO_ROOT,
@@ -1503,7 +1503,14 @@ def start(
         print(f"trunk-loop: recovery record {record_path}", flush=True)
         try:
             script = _prepare_launch(
-                args, host, transport, record, record_path, run_root, repo, landing,
+                args,
+                host,
+                transport,
+                record,
+                record_path,
+                run_root,
+                repo,
+                landing,
                 controller_revision=revision,
             )
         except BaseException as exc:

@@ -17162,12 +17162,12 @@ def test_postsubmit_keeps_main_owed_when_verdict_publication_fails(
     monkeypatch.setattr(queue, "_sandbox_git", lambda *_args: git)
     reverted = []
 
-    def execute(*_args):
+    def execute(*_args: object) -> tuple[dict, ...]:
         if fails:
             raise queue.CandidateFailure("test failed")
         return ()
 
-    def revert(*_args, **_kwargs):
+    def revert(*_args: object, **_kwargs: object) -> dict[str, str]:
         (observed,) = queue.postsubmit_results(paths)
         assert observed["commit"] == head and observed["status"] == "red"
         reverted.append(head)
@@ -17175,7 +17175,9 @@ def test_postsubmit_keeps_main_owed_when_verdict_publication_fails(
 
     monkeypatch.setattr(queue, "_run_postsubmit_gates", execute)
     if fails:
-        monkeypatch.setattr(queue, "_postsubmit_failures", lambda _output: ("test.py::test_value",))
+        monkeypatch.setattr(
+            queue, "_postsubmit_failures", lambda _output: ("test.py::test_value",)
+        )
         monkeypatch.setattr(queue, "_culprit_failures", lambda *_args: {})
         monkeypatch.setattr(queue, "find_and_revert_culprit", revert)
 
@@ -17202,7 +17204,7 @@ def test_postsubmit_keeps_main_owed_when_verdict_publication_fails(
 def test_postsubmit_retries_the_older_publication_before_testing_the_newest(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from tools import molt_dev_queue as queue
+    from tools import molt_dev_queue as queue, trunk_loop
 
     repo = tmp_path / "repo"
     _init_repo(repo)
@@ -17218,7 +17220,14 @@ def test_postsubmit_retries_the_older_publication_before_testing_the_newest(
     monkeypatch.setattr(queue, "_sandbox_git", lambda *_args: git)
     visited = []
 
-    def execute(selected, head, base, _output, *, controller_ref=None):
+    def execute(
+        selected: molt_dev.Git,
+        head: str,
+        base: str | None,
+        _output: Path,
+        *,
+        controller_ref: trunk_loop.ControllerRef | None = None,
+    ) -> tuple[dict, ...]:
         assert selected.head_sha() == head
         if head == older:
             assert controller_ref is not None and controller_ref.commit == newest
@@ -17237,6 +17246,7 @@ def test_postsubmit_retries_the_older_publication_before_testing_the_newest(
     assert queue._postsubmit(args, git, paths) is queue.PostsubmitStatus.GREEN
     assert queue.last_green(git) == newest
     assert visited == [(green, older), (green, older), (older, newest)]
-    assert {row["commit"] for row in queue.postsubmit_results(
-        paths, statuses=queue.DECISIVE_POSTSUBMIT
-    )} == {older, newest}
+    assert {
+        row["commit"]
+        for row in queue.postsubmit_results(paths, statuses=queue.DECISIVE_POSTSUBMIT)
+    } == {older, newest}

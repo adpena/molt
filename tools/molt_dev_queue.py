@@ -370,7 +370,13 @@ def _next_postsubmit_commit(
     if green is None or green == tip:
         return tip
     publications = git._run(
-        ["rev-list", "--first-parent", "--reverse", "--ancestry-path", f"{green}..{tip}"]
+        [
+            "rev-list",
+            "--first-parent",
+            "--reverse",
+            "--ancestry-path",
+            f"{green}..{tip}",
+        ]
     ).stdout.splitlines()
     if len(publications) <= 1:
         return tip
@@ -862,7 +868,12 @@ def _run_postsubmit_shares(
         )
         try:
             farm = _run_postsubmit_farm_share(
-                repo, head, remote, config, output, host=host,
+                repo,
+                head,
+                remote,
+                config,
+                output,
+                host=host,
                 controller_ref=controller_ref,
             )
             if farm.failure is not None:
@@ -1141,7 +1152,10 @@ def _postsubmit(args: argparse.Namespace, git, paths: QueuePaths) -> PostsubmitS
 
             deferred = list(
                 _run_postsubmit_gates(
-                    sandbox, head, green, output,
+                    sandbox,
+                    head,
+                    green,
+                    output,
                     controller_ref=ControllerRef(upstream_ref, tip),
                 )
             )
@@ -1216,10 +1230,10 @@ def _postsubmit(args: argparse.Namespace, git, paths: QueuePaths) -> PostsubmitS
         "receipt": str(receipt),
         "gate_output": str(output),
         "deferred": deferred,
-        # A cancelled run leaves its range to the next postsubmit.
+        # Interrupted and refused runs leave the entire range to postsubmit.
         "owed": (
             {"since": owed_since, "through": head}
-            if state is PostsubmitStatus.CANCELLED
+            if state in (PostsubmitStatus.CANCELLED, PostsubmitStatus.INCONCLUSIVE)
             else None
         ),
     }

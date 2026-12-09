@@ -325,7 +325,13 @@ def run_remote_keep_going(
     """Run every gate on ``host`` even after a failure (postsubmit): a red run
     returns its logs and failure so the caller attributes every failing test."""
     return _remote_run(
-        repo, commit, gates, host=host, config=config, keep_going=True, purpose=purpose,
+        repo,
+        commit,
+        gates,
+        host=host,
+        config=config,
+        keep_going=True,
+        purpose=purpose,
         controller_ref=controller_ref,
     )
 
