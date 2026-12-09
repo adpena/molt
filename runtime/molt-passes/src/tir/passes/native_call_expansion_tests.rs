@@ -1,5 +1,5 @@
 use crate::tir::function::TirFunction;
-use crate::tir::ops::{AttrValue, NATIVE_ABI_ATTR, NATIVE_SYMBOL_ATTR, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
 use molt_ir::native_callable_abi::{
@@ -46,16 +46,24 @@ fn entry_ops(func: &TirFunction) -> &[TirOp] {
     &func.block(func.entry_block).ops
 }
 
-fn str_attr<'a>(op: &'a TirOp, key: &str) -> Option<&'a str> {
-    match op.attrs.get(key) {
-        Some(AttrValue::Str(value)) => Some(value),
-        _ => None,
-    }
+fn native_symbol<'a>(func: &'a TirFunction, op: &TirOp) -> Option<(&'a str, &'static str)> {
+    op.routing()
+        .native_symbol_target()
+        .map(|(symbol, abi)| (func.names().resolve(symbol), abi.token()))
 }
 
 fn assert_no_invoke_ffi_metadata(op: &TirOp) {
     assert_eq!(op.origin, None);
-    assert!(!op.routing().has_native_callable(), "{:?}", op.opcode);
+    assert!(
+        op.routing().native_callable_export.is_none(),
+        "{:?}",
+        op.opcode
+    );
+    assert!(
+        op.routing().native_callable_binding.is_none(),
+        "{:?}",
+        op.opcode
+    );
 }
 
 #[test]
@@ -69,10 +77,9 @@ fn object_call_becomes_a_direct_native_call_of_its_symbol() {
     assert_eq!(call.opcode, OpCode::CallNative);
     assert_eq!(call.operands, vec![ValueId(0), ValueId(1)]);
     assert_eq!(call.results, vec![result]);
-    assert_eq!(str_attr(call, NATIVE_SYMBOL_ATTR), Some("ext_f"));
     assert_eq!(
-        str_attr(call, NATIVE_ABI_ATTR),
-        Some(NATIVE_CALLABLE_ABI_OBJECT_CALL_V1)
+        native_symbol(&func, call),
+        Some(("ext_f", NATIVE_CALLABLE_ABI_OBJECT_CALL_V1))
     );
     assert_no_invoke_ffi_metadata(call);
 }
@@ -99,11 +106,11 @@ fn address_abis_pass_the_symbol_address_to_their_runtime_transaction() {
         };
         assert_eq!(address.opcode, OpCode::NativeSymbolAddr, "{abi}");
         assert!(address.operands.is_empty());
-        assert_eq!(str_attr(address, NATIVE_SYMBOL_ATTR), Some("PyInit_ext"));
-        assert_eq!(str_attr(address, NATIVE_ABI_ATTR), Some(abi));
+        assert_eq!(native_symbol(&func, address), Some(("PyInit_ext", abi)));
         assert_eq!(func.value_types[&address.results[0]], TirType::I64);
         assert_eq!(call.opcode, OpCode::CallRuntime, "{abi}");
         assert_eq!(call.runtime, Some(runtime), "{abi}");
+        assert!(call.routing().native_symbol_target().is_none());
         let operands = std::iter::once(address.results[0])
             .chain((0..arguments as u32).map(ValueId))
             .collect::<Vec<_>>();

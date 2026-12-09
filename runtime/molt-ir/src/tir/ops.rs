@@ -850,6 +850,9 @@ pub(crate) fn validate_op_attr_keys<'a>(
             | "tile_size" => {
                 return Err("retired loop analysis attribute");
             }
+            "native_symbol" | "native_abi" => {
+                return Err("legacy native-call attributes are forbidden; use typed routing");
+            }
             "argument_custody" => {
                 return Err("legacy argument custody attribute is forbidden; use typed custody");
             }
@@ -874,12 +877,6 @@ pub(crate) fn validate_op_attr_keys<'a>(
     Ok(())
 }
 
-/// The linker symbol of a `NativeSymbolAddr` or `CallNative`: a source
-/// extension's exported name, taken verbatim from its manifest.
-pub const NATIVE_SYMBOL_ATTR: &str = "native_symbol";
-/// The ABI token of a `CallNative` (`crate::native_callable_abi`), which names
-/// the call's machine signature.
-pub const NATIVE_ABI_ATTR: &str = "native_abi";
 /// The two attributes of a module global slot (`OpIR::global_slot`). One
 /// typed accessor pair reads and writes them; nothing else spells them.
 const GLOBAL_SLOT_MODULE_ATTR: &str = "global_slot_module";

@@ -680,6 +680,26 @@ fn verify_native_callable(
     errors: &mut Vec<VerifyError>,
 ) {
     let routing = op.routing();
+    if matches!(
+        op.opcode,
+        super::ops::OpCode::CallNative | super::ops::OpCode::NativeSymbolAddr
+    ) {
+        if routing.native_callable_export.is_some()
+            || routing.native_callable_binding.is_some()
+            || !routing.native_symbol_target().is_some_and(|(symbol, _)| {
+                let spelling = names.resolve(symbol);
+                !spelling.trim().is_empty() && !spelling.chars().any(char::is_control)
+            })
+        {
+            push_native_callable_error(
+                errors,
+                bid,
+                op_idx,
+                "lowered native operation requires its symbol and ABI in typed routing",
+            );
+        }
+        return;
+    }
     if !routing.has_native_callable() {
         return;
     }

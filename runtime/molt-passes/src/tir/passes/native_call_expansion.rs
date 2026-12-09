@@ -31,11 +31,11 @@
 
 use molt_ir::native_callable_abi::{NativeCallableAbi, NativeCallableLowering};
 use molt_ir::runtime_fn_generated::RuntimeFn;
-use molt_ir::tir::op_routing::NativeCallableBinding;
+use molt_ir::tir::op_routing::{NativeCallableBinding, OpRouting};
 
 use super::PassStats;
 use crate::tir::function::TirFunction;
-use crate::tir::ops::{AttrValue, NATIVE_ABI_ATTR, NATIVE_SYMBOL_ATTR, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::types::TirType;
 
 /// The direct-symbol native callable an op invokes, if it is one.
@@ -46,9 +46,7 @@ fn direct_symbol(op: &TirOp) -> Option<(molt_ir::tir::names::TirNameId, NativeCa
     if op.routing().native_callable_binding != Some(NativeCallableBinding::DirectSymbol) {
         return None;
     }
-    let symbol = op.routing().native_callable_symbol?;
-    let abi = op.routing().native_callable_abi?;
-    Some((symbol, abi))
+    op.routing().native_symbol_target()
 }
 
 /// Rewrite every direct-symbol native call of `func`.
@@ -74,13 +72,9 @@ pub fn run(func: &mut TirFunction) -> PassStats {
                 rewritten.push(op);
                 continue;
             };
-            let symbol = func.names().resolve(symbol).to_owned();
             let mut routing = op.routing().clone();
             routing.native_callable_export = None;
             routing.native_callable_binding = None;
-            routing.native_callable_symbol = None;
-            routing.native_callable_abi = None;
-            op.set_routing(routing);
             op.attrs.remove("s_value");
             op.origin = None;
             // Every native callable ABI produces an owned object. A discarded
@@ -93,12 +87,7 @@ pub fn run(func: &mut TirFunction) -> PassStats {
             let runtime = match abi.lowering() {
                 NativeCallableLowering::ObjectValues | NativeCallableLowering::ObjectCallargs => {
                     op.opcode = OpCode::CallNative;
-                    op.attrs
-                        .insert(NATIVE_SYMBOL_ATTR.into(), AttrValue::Str(symbol));
-                    op.attrs.insert(
-                        NATIVE_ABI_ATTR.into(),
-                        AttrValue::Str(abi.token().to_string()),
-                    );
+                    op.set_routing(routing);
                     rewritten.push(op);
                     stats.values_changed += 1;
                     continue;
@@ -110,16 +99,15 @@ pub fn run(func: &mut TirFunction) -> PassStats {
             func.value_types.insert(address, TirType::I64);
             let mut take_address = TirOp::new(OpCode::NativeSymbolAddr, Vec::new(), vec![address]);
             take_address.source_span = op.source_span;
-            take_address
-                .attrs
-                .insert(NATIVE_SYMBOL_ATTR.into(), AttrValue::Str(symbol));
-            // The ABI names the symbol's machine signature, which the backend
-            // declares exactly.
-            take_address.attrs.insert(
-                NATIVE_ABI_ATTR.into(),
-                AttrValue::Str(abi.token().to_string()),
-            );
+            take_address.set_routing(OpRouting {
+                native_callable_symbol: Some(symbol),
+                native_callable_abi: Some(abi),
+                ..OpRouting::EMPTY
+            });
             rewritten.push(take_address);
+            routing.native_callable_symbol = None;
+            routing.native_callable_abi = None;
+            op.set_routing(routing);
             op.opcode = OpCode::CallRuntime;
             op.runtime = Some(runtime);
             op.operands.insert(0, address);

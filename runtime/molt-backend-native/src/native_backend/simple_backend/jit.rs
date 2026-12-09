@@ -402,7 +402,7 @@ impl JitCodeOwner {
         body: &crate::tir::TirFunction,
         unresolved: &mut BTreeSet<String>,
     ) {
-        use crate::tir::ops::{AttrValue, NATIVE_SYMBOL_ATTR, OpCode};
+        use crate::tir::ops::OpCode;
         for op in body.blocks().flat_map(|block| &block.ops) {
             if let Some(symbol) = crate::tir::call_targets::runtime_call_symbol(op)
                 && op.runtime.is_none()
@@ -410,10 +410,12 @@ impl JitCodeOwner {
                 unresolved.insert(symbol.to_owned());
             }
             if matches!(op.opcode, OpCode::NativeSymbolAddr | OpCode::CallNative)
-                && let Some(AttrValue::Str(symbol)) = op.attrs.get(NATIVE_SYMBOL_ATTR)
-                && (self.lookup)(symbol).is_none()
+                && let Some((symbol, _)) = op.routing().native_symbol_target()
             {
-                unresolved.insert(symbol.clone());
+                let symbol = body.names().resolve(symbol);
+                if (self.lookup)(symbol).is_none() {
+                    unresolved.insert(symbol.to_owned());
+                }
             }
         }
     }

@@ -5,18 +5,16 @@
 //! machine signature its ABI token names; a backend only declares the symbol
 //! (`CodegenBuilder::native_callee`).
 
-use molt_ir::native_callable_abi::{
-    NativeCallableMachineSignature, NativeCallableMachineType, parse_native_callable_abi,
-};
+use molt_ir::native_callable_abi::{NativeCallableMachineSignature, NativeCallableMachineType};
 use molt_ir::runtime_fn_generated::RuntimeBoxedReturn;
 use molt_ir::tir::op_routing::NativeCallableBinding;
 
 use super::builder::CodegenBuilder;
 use super::function::{FunctionCx, ResultCustody};
 use super::value_table::HeldCarrier;
-use crate::tir::ops::{AttrValue, NATIVE_ABI_ATTR, NATIVE_SYMBOL_ATTR, TirOp};
+use crate::tir::ops::{AttrValue, TirOp};
 
-impl<B: CodegenBuilder> FunctionCx<'_, B> {
+impl<'func, B: CodegenBuilder> FunctionCx<'func, B> {
     /// Dynamic FFI calls borrow their TIR operands. The runtime consumes one
     /// builder reference for both capability denial and ordinary dispatch.
     pub(crate) fn invoke_ffi_op(&mut self, b: &mut B, op: &TirOp) {
@@ -118,24 +116,17 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
         &self,
         op: &TirOp,
         payload_arity: Option<usize>,
-    ) -> Option<(String, NativeCallableMachineSignature)> {
-        let attr = |key: &str| match op.attrs.get(key) {
-            Some(AttrValue::Str(value)) if !value.is_empty() => Some(value.as_str()),
-            _ => None,
-        };
-        let (Some(symbol), Some(token)) = (attr(NATIVE_SYMBOL_ATTR), attr(NATIVE_ABI_ATTR)) else {
-            self.fatal(format!(
-                "{:?} lacks the symbol or ABI token native_call_expansion gives it",
-                op.opcode
-            ));
+    ) -> Option<(&'func str, NativeCallableMachineSignature)> {
+        let Some((symbol, abi)) = op.routing().native_symbol_target() else {
+            self.fatal(format!("{:?} lacks its native symbol or ABI", op.opcode));
             return None;
         };
-        let Some(abi) = parse_native_callable_abi(token) else {
-            self.fatal(format!(
-                "`{symbol}` names unknown native callable ABI `{token}`"
-            ));
+        let symbol = self.func.names().resolve(symbol);
+        if symbol.is_empty() {
+            self.fatal(format!("{:?} has an empty native symbol", op.opcode));
             return None;
-        };
+        }
+        let token = abi.token();
         let Some(signature) = payload_arity
             .or(abi.fixed_arity())
             .and_then(|arity| abi.native_machine_signature(arity))
@@ -147,7 +138,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
             self.fatal(format!("`{symbol}` must return one value: {signature:?}"));
             return None;
         }
-        Some((symbol.to_owned(), signature))
+        Some((symbol, signature))
     }
 
     /// The extension symbol's code address as a raw word. Only the address
@@ -157,7 +148,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
         let Some((symbol, signature)) = self.native_target(op, None) else {
             return;
         };
-        let callee = b.native_callee(&symbol, &signature.params, signature.results[0]);
+        let callee = b.native_callee(symbol, &signature.params, signature.results[0]);
         let address = b.function_address(callee);
         if let Some(&result) = op.results.first() {
             let address = b.word_value(address);
@@ -185,14 +176,14 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
             ));
             return;
         }
-        let callee = b.native_callee(&symbol, &signature.params, signature.results[0]);
+        let callee = b.native_callee(symbol, &signature.params, signature.results[0]);
         self.positional_runtime_call(
             b,
             op,
             callee,
             ResultCustody::Boxed(RuntimeBoxedReturn::OwnedValue),
             "native_call",
-            &symbol,
+            symbol,
         );
     }
 }
@@ -212,9 +203,12 @@ mod tests {
     use super::*;
     use crate::representation_plan::ProducerCarrierPlan;
     use crate::tir::function::TirFunction;
-    use crate::tir::ops::{AttrDict, OpCode};
+    use crate::tir::ops::OpCode;
     use crate::tir::types::TirType;
     use crate::tir::values::ValueId;
+    use molt_ir::native_callable_abi::NativeCallableAbi;
+    use molt_ir::tir::names::TirNameInterner;
+    use molt_ir::tir::op_routing::OpRouting;
 
     const OBJECT: u64 = (0x7ff8 << 48) | (4 << 48) | 0x2000;
 
@@ -222,28 +216,40 @@ mod tests {
         (0x7ff8 << 48) | (1 << 48) | ((value as u64) & ((1 << 47) - 1))
     }
 
-    fn native_op(opcode: OpCode, operands: u32, symbol: &str, abi: &str) -> TirOp {
-        let mut attrs = AttrDict::default();
-        attrs.insert(NATIVE_SYMBOL_ATTR.into(), AttrValue::Str(symbol.into()));
-        attrs.insert(NATIVE_ABI_ATTR.into(), AttrValue::Str(abi.into()));
-        TirOp::new(
+    fn native_op(
+        opcode: OpCode,
+        operands: u32,
+        symbol: &str,
+        abi: NativeCallableAbi,
+    ) -> (TirOp, TirNameInterner) {
+        let mut names = TirNameInterner::default();
+        let op = TirOp::new(
             opcode,
             (0..operands).map(ValueId).collect(),
             vec![ValueId(operands)],
         )
-        .with_attrs(attrs)
+        .with_routing(OpRouting {
+            native_callable_symbol: Some(names.intern(symbol)),
+            native_callable_abi: Some(abi),
+            ..OpRouting::EMPTY
+        });
+        (op, names)
     }
 
     /// Lower `op` over boxed inputs %0.., and return its result value (none
     /// when it was refused) with the diagnostics.
-    fn lower(op: TirOp, inputs: &[u64], machine_only: bool) -> Run<Vec<String>> {
-        let lowering = kernel!(op: TirOp = op; |b, inputs| -> Vec<String> {
+    fn lower(
+        (op, names): (TirOp, TirNameInterner),
+        inputs: &[u64],
+        machine_only: bool,
+    ) -> Run<Vec<String>> {
+        let lowering = kernel!(names: TirNameInterner = names, op: TirOp = op; |b, inputs| -> Vec<String> {
             let func = TirFunction::new(
                 "native".into(),
                 vec![],
                 TirType::None,
                 molt_ir::FunctionReturnAbi::Value,
-            );
+            ).with_name_table(names.clone());
             let plan = ProducerCarrierPlan::default();
             let mut values = ValueTable::with_capacity(8);
             for (index, &input) in inputs.iter().enumerate() {
@@ -287,7 +293,7 @@ mod tests {
                 OpCode::CallNative,
                 inputs.len() as u32,
                 &symbol,
-                "molt.object_call_v1",
+                NativeCallableAbi::ObjectCallV1,
             );
             let run = lower(op, &inputs, false);
             assert_eq!(run.fact, Vec::<String>::new());
@@ -313,7 +319,7 @@ mod tests {
             OpCode::NativeSymbolAddr,
             0,
             "walker_native_pyinit",
-            "molt.pyinit_module_v1",
+            NativeCallableAbi::PyinitModuleV1,
         );
         let run = lower(op, &[], true);
         assert_eq!(run.fact, Vec::<String>::new());
@@ -324,19 +330,24 @@ mod tests {
 
     #[test]
     fn a_malformed_or_non_molt_value_native_op_is_refused() {
-        let mut no_symbol = native_op(OpCode::CallNative, 1, "x", "molt.object_call_v1");
-        no_symbol.attrs.remove(NATIVE_SYMBOL_ATTR);
-        let unknown = native_op(OpCode::CallNative, 1, "x", "molt.unknown_v1");
+        let mut no_symbol = native_op(OpCode::CallNative, 1, "x", NativeCallableAbi::ObjectCallV1);
+        let mut without_symbol = no_symbol.0.routing().clone();
+        without_symbol.native_callable_symbol = None;
+        no_symbol.0.set_routing(without_symbol);
         // One payload argument, but a pointer/length/pointer machine call.
-        let forward = native_op(OpCode::CallNative, 1, "x", "molt.forward_f32_v1");
-        let wrong_arity = native_op(OpCode::CallNative, 2, "x", "molt.object_callargs_v1");
+        let forward = native_op(OpCode::CallNative, 1, "x", NativeCallableAbi::ForwardF32V1);
+        let wrong_arity = native_op(
+            OpCode::CallNative,
+            2,
+            "x",
+            NativeCallableAbi::ObjectCallargsV1,
+        );
         for (op, refusal) in [
-            (no_symbol, "lacks the symbol or ABI token"),
-            (unknown, "unknown native callable ABI"),
+            (no_symbol, "lacks its native symbol or ABI"),
             (forward, "passes and returns Molt values only"),
             (wrong_arity, "does not fit ABI"),
         ] {
-            let inputs = vec![OBJECT; op.operands.len()];
+            let inputs = vec![OBJECT; op.0.operands.len()];
             let run = lower(op, &inputs, false);
             assert!(
                 run.fact.len() == 1 && run.fact[0].contains(refusal),

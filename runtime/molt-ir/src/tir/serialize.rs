@@ -18,6 +18,7 @@ use super::values::{TirValue, ValueId};
 use crate::{ExecutionContextPolicy, FunctionReturnAbi};
 use std::sync::Arc;
 
+/// v24: native symbol and ABI use typed routing on lowered operations.
 /// v23: checked call and proven target markers are typed flags.
 /// v22: operation custody uses the typed per-operand vector.
 /// v21: exact result proofs carry their typed evidence.
@@ -36,7 +37,7 @@ use std::sync::Arc;
 /// v8: definition facts are stored as typed payloads.
 /// v7: a specialized clone carries its exact parameter types (HF-847 slice 3);
 /// v6 made callees relocations into `callee_symbols` (slice 1, I5).
-const TIR_FUNCTION_CACHE_MAGIC: &[u8] = b"MOLT:TIRFUNC:v23\0";
+const TIR_FUNCTION_CACHE_MAGIC: &[u8] = b"MOLT:TIRFUNC:v24\0";
 
 #[derive(Serialize, Deserialize)]
 struct TirFunctionArtifact {

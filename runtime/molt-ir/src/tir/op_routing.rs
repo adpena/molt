@@ -131,6 +131,11 @@ pub struct OpRouting<N = TirNameId, C = ClassDefinition> {
 }
 
 impl OpRouting {
+    /// A direct extension symbol and the machine ABI admitted at import.
+    pub fn native_symbol_target(&self) -> Option<(TirNameId, NativeCallableAbi)> {
+        Some((self.native_callable_symbol?, self.native_callable_abi?))
+    }
+
     pub fn has_native_callable(&self) -> bool {
         self.native_callable_export.is_some()
             || self.native_callable_binding.is_some()
