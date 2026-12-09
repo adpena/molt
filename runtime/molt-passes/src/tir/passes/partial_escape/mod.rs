@@ -1955,6 +1955,7 @@ fn materialize(
             allocation.set_definition_facts(template.definition_facts().clone());
             allocation.set_routing(template.routing().clone());
             allocation.set_flags(template.flags());
+            allocation.copy_exact_result_proof_from(template);
             allocation.set_exception_frame_metadata(template.exception_frame_metadata());
             allocation.source_span = plan.span;
             ops.push(allocation);

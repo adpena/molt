@@ -47,6 +47,7 @@ fn removable_copy_source(op: &TirOp) -> Option<ValueId> {
         || op.simple_ir_result_names().len() > 1
         || op.name_id().is_some()
         || op.has_definition_facts()
+        || op.exact_result_proof().is_some()
         || !op.flags().is_empty()
         || op.has_routing()
         || op.exception_frame_metadata() != Default::default()

@@ -149,6 +149,10 @@ fn print_op(op: &TirOp, names: &TirNameInterner) -> String {
     } else {
         format!(" flags={:?}{attrs_str}", op.flags())
     };
+    let attrs_str = match &op.exact_result {
+        Some(proof) => format!(" exact_result={proof:?}{attrs_str}"),
+        None => attrs_str,
+    };
     let attrs_str = match &op.routing {
         Some(routing) => format!(" routing={routing:?}{attrs_str}"),
         None => attrs_str,
@@ -570,7 +574,6 @@ pub fn print_terminator(term: &Terminator) -> String {
 
 pub fn print_attr_value(val: &AttrValue) -> String {
     match val {
-        AttrValue::IntRange(range) => format!("[{}, {}]", range.lo, range.hi),
         AttrValue::Int(i) => i.to_string(),
         AttrValue::Float(f) => format!("{:?}", f),
         AttrValue::Str(s) => format!("{:?}", s),

@@ -513,7 +513,6 @@ pub enum AttrValue {
     Str(String),
     Bool(bool),
     Bytes(Vec<u8>),
-    IntRange(super::numeric_facts::IntRange),
 }
 
 /// Attribute dictionary attached to an operation.
@@ -693,6 +692,19 @@ impl<N> SimpleIrVar<N> {
     }
 }
 
+/// Proof of one exact result type. Only a fixed-width integer can carry an
+/// exact result interval. The cold box is absent on unproven operations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+pub(crate) enum ExactResultProof {
+    I64(Option<super::numeric_facts::IntRange>),
+    BigInt,
+    Bool,
+    F64,
+    Str,
+    None,
+    Class(crate::ClassId),
+}
+
 /// A single operation in the TIR.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TirOp {
@@ -709,6 +721,7 @@ pub struct TirOp {
     /// Kept separately while the opcode payload representation is migrated.
     pub(crate) definition_facts: Option<Box<OpDefinitionFacts>>,
     pub(crate) flags: TirOpFlags,
+    pub(crate) exact_result: Option<Box<ExactResultProof>>,
     pub(crate) routing: Option<Box<OpRouting>>,
     pub(crate) exception_frame: Option<Box<ExceptionFrameMetadata>>,
     /// Interned Python spelling on a named operation.
@@ -832,6 +845,9 @@ pub(crate) fn validate_op_attr_keys<'a>(
             | "polyhedral_tileable"
             | "tile_size" => {
                 return Err("retired loop analysis attribute");
+            }
+            "exact_result_proof" | "exact_result_range" => {
+                return Err("legacy exact result attribute is forbidden; use typed evidence");
             }
             "_simple_out" => {
                 return Err("legacy SimpleIR output attribute is forbidden; use typed transport");
@@ -1194,6 +1210,7 @@ impl TirOp {
             callee: None,
             definition_facts: None,
             flags: Default::default(),
+            exact_result: None,
             routing: None,
             exception_frame: None,
             name: None,
@@ -1720,81 +1737,67 @@ impl TirOp {
 
     /// The exact type proved for this op's result.
     pub fn exact_result_proof(&self) -> Option<TirType> {
-        match self.attrs.get(ProofKind::ExactResult.attr())? {
-            AttrValue::Int(0) => Some(TirType::I64),
-            AttrValue::Int(1) => Some(TirType::BigInt),
-            AttrValue::Int(2) => Some(TirType::Bool),
-            AttrValue::Int(3) => Some(TirType::F64),
-            AttrValue::Int(4) => Some(TirType::Str),
-            AttrValue::Int(5) => Some(TirType::None),
-            AttrValue::Bytes(id) => Some(TirType::Class(crate::ClassId(u64::from_le_bytes(
-                id.as_slice().try_into().ok()?,
-            )))),
-            _ => None,
-        }
+        Some(match *self.exact_result.as_deref()? {
+            ExactResultProof::I64(_) => TirType::I64,
+            ExactResultProof::BigInt => TirType::BigInt,
+            ExactResultProof::Bool => TirType::Bool,
+            ExactResultProof::F64 => TirType::F64,
+            ExactResultProof::Str => TirType::Str,
+            ExactResultProof::None => TirType::None,
+            ExactResultProof::Class(class) => TirType::Class(class),
+        })
     }
 
     /// Record an exact result proof. Returns false for types outside the exact
     /// solver's domain.
     pub fn mark_exact_result_proof(&mut self, ty: &TirType) -> bool {
-        let encoded = match ty {
-            TirType::I64 => AttrValue::Int(0),
-            TirType::BigInt => AttrValue::Int(1),
-            TirType::Bool => AttrValue::Int(2),
-            TirType::F64 => AttrValue::Int(3),
-            TirType::Str => AttrValue::Int(4),
-            TirType::None => AttrValue::Int(5),
-            TirType::Class(id) => AttrValue::Bytes(id.0.to_le_bytes().to_vec()),
+        let proof = match ty {
+            TirType::I64 => ExactResultProof::I64(self.exact_result_range()),
+            TirType::BigInt => ExactResultProof::BigInt,
+            TirType::Bool => ExactResultProof::Bool,
+            TirType::F64 => ExactResultProof::F64,
+            TirType::Str => ExactResultProof::Str,
+            TirType::None => ExactResultProof::None,
+            TirType::Class(class) => ExactResultProof::Class(*class),
             _ => return false,
         };
-        if *ty != TirType::I64 {
-            self.attrs.remove(ProofKind::ExactResultRange.attr());
+        match &mut self.exact_result {
+            Some(existing) => **existing = proof,
+            place @ None => *place = Some(Box::new(proof)),
         }
-        self.attrs
-            .insert(ProofKind::ExactResult.attr().into(), encoded);
         true
     }
 
     pub fn clear_exact_result_proof(&mut self) -> bool {
-        let had_range = self
-            .attrs
-            .remove(ProofKind::ExactResultRange.attr())
-            .is_some();
-        self.attrs.remove(ProofKind::ExactResult.attr()).is_some() || had_range
+        self.exact_result.take().is_some()
+    }
+
+    /// Copy the exact result proof when rebuilding a producer with the same result.
+    pub fn copy_exact_result_proof_from(&mut self, producer: &Self) {
+        self.exact_result.clone_from(&producer.exact_result);
     }
 
     /// The finite interval of an exact integer call result on success.
     /// The caller must still prove that the value is available at its use.
     pub fn exact_result_range(&self) -> Option<super::numeric_facts::IntRange> {
-        let AttrValue::IntRange(range) = self.attrs.get(ProofKind::ExactResultRange.attr())? else {
+        let ExactResultProof::I64(range) = *self.exact_result.as_deref()? else {
             return None;
         };
-        (range.lo <= range.hi
-            && range.is_bounded()
-            && self.exact_result_proof() == Some(TirType::I64))
-        .then_some(*range)
+        range.filter(|range| range.lo <= range.hi && range.is_bounded())
     }
 
     pub fn set_exact_result_range(
         &mut self,
         range: Option<super::numeric_facts::IntRange>,
     ) -> bool {
-        let encoded = range
-            .filter(|range| {
-                range.lo <= range.hi
-                    && range.is_bounded()
-                    && self.exact_result_proof() == Some(TirType::I64)
-            })
-            .map(AttrValue::IntRange);
-        if self.attrs.get(ProofKind::ExactResultRange.attr()) == encoded.as_ref() {
+        let Some(ExactResultProof::I64(old)) = self.exact_result.as_deref_mut() else {
+            return false;
+        };
+        let range = range.filter(|range| range.lo <= range.hi && range.is_bounded());
+        if *old == range {
             return false;
         }
-        if let Some(encoded) = encoded {
-            self.attrs
-                .insert(ProofKind::ExactResultRange.attr().into(), encoded);
-        } else {
-            self.attrs.remove(ProofKind::ExactResultRange.attr());
-        }
+        *old = range;
         true
     }
 
@@ -1890,6 +1893,7 @@ impl TirOp {
             && self.exception_frame.is_none()
             && !self.has_routing()
             && self.flags.is_empty()
+            && self.exact_result.is_none()
             && self.attrs.is_empty()
     }
 

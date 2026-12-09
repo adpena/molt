@@ -100,6 +100,7 @@ pub fn clone_op_with(
         callee: op.callee,
         definition_facts: op.definition_facts.clone(),
         flags: op.flags,
+        exact_result: op.exact_result.clone(),
         routing: op.routing.clone(),
         exception_frame: op.exception_frame.clone(),
         name: op.name,

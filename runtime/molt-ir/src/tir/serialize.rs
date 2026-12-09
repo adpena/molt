@@ -18,6 +18,7 @@ use super::values::{TirValue, ValueId};
 use crate::{ExecutionContextPolicy, FunctionReturnAbi};
 use std::sync::Arc;
 
+/// v21: exact result proofs carry their typed evidence.
 /// v20: SimpleIR result transport names are stored by content.
 /// v19: SimpleIR variable transport names are stored by content.
 /// v18: independent boolean proofs use packed operation flags.
@@ -33,7 +34,7 @@ use std::sync::Arc;
 /// v8: definition facts are stored as typed payloads.
 /// v7: a specialized clone carries its exact parameter types (HF-847 slice 3);
 /// v6 made callees relocations into `callee_symbols` (slice 1, I5).
-const TIR_FUNCTION_CACHE_MAGIC: &[u8] = b"MOLT:TIRFUNC:v20\0";
+const TIR_FUNCTION_CACHE_MAGIC: &[u8] = b"MOLT:TIRFUNC:v21\0";
 
 #[derive(Serialize, Deserialize)]
 struct TirFunctionArtifact {
@@ -102,6 +103,8 @@ struct TirOpArtifact {
     definition_facts: Option<Box<OpDefinitionFacts<String>>>,
     #[serde(default, skip_serializing_if = "TirOpFlags::is_empty")]
     flags: TirOpFlags,
+    #[serde(default)]
+    exact_result: Option<Box<super::ops::ExactResultProof>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     routing: Option<Box<OpRouting<String, String>>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -187,6 +190,8 @@ struct TirOpArtifactRef<'a> {
     definition_facts: Option<OpDefinitionFacts<&'a str>>,
     #[serde(skip_serializing_if = "TirOpFlags::is_empty")]
     flags: TirOpFlags,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    exact_result: Option<&'a super::ops::ExactResultProof>,
     #[serde(skip_serializing_if = "Option::is_none")]
     routing: Option<OpRouting<&'a str, &'a str>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -285,6 +290,7 @@ fn artifact_op_ref<'a>(
             .as_deref()
             .map(|facts| facts.by_content(names)),
         flags: op.flags,
+        exact_result: op.exact_result.as_deref(),
         routing: op
             .routing
             .as_deref()
@@ -394,6 +400,7 @@ impl TirOpArtifact {
                 .definition_facts
                 .map(|facts| Box::new(facts.map_field_names(|name| names.intern(name)))),
             flags: op.flags,
+            exact_result: op.exact_result,
             routing: op.routing.map(|routing| {
                 let class = routing
                     .class_definition

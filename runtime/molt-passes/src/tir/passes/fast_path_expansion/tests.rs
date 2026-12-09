@@ -1374,7 +1374,7 @@ fn expansion_keeps_the_exact_type_of_the_result_it_joins() {
 
     for block in func.blocks_mut() {
         for op in &mut block.ops {
-            op.attrs.remove(ProofKind::ExactResult.attr());
+            op.clear_exact_result_proof();
         }
     }
     assert_eq!(
