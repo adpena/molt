@@ -6,6 +6,7 @@ import io
 import json
 import os
 import platform
+import re
 import signal
 import subprocess
 import sys
@@ -2563,7 +2564,7 @@ def run_cpython(
     )
 
 
-_ORACLE_COMPILE_REJECTION = "\x1eMOLT_DIFF_COMPILE_REJECTION\n"
+_COMPILE_REJECTION = "\x1eMOLT_DIFF_COMPILE_REJECTION\n"
 
 
 def _run_cpython_owned(
@@ -2752,9 +2753,7 @@ def _molt_diff_execute_script():
 
 _molt_diff_execute_script()
 """
-    bootstrap = bootstrap.replace(
-        '"@COMPILE_REJECTION@"', repr(_ORACLE_COMPILE_REJECTION)
-    )
+    bootstrap = bootstrap.replace('"@COMPILE_REJECTION@"', repr(_COMPILE_REJECTION))
     timeout = budget.limit(budget.policy.cpython)
     if timeout == 0:
         return budget.exhausted_result()
@@ -2765,12 +2764,9 @@ _molt_diff_execute_script()
     )
     outcome = compat_backends.BackendResult.from_process(result)
     child_stderr = outcome.child_stderr or ""
-    if _ORACLE_COMPILE_REJECTION in child_stderr:
-        return replace(
-            outcome,
-            build_failed=True,
-            child_stderr=child_stderr.replace(_ORACLE_COMPILE_REJECTION, "", 1),
-        )
+    if _COMPILE_REJECTION in child_stderr:
+        child_stderr = child_stderr.replace(_COMPILE_REJECTION, "", 1)
+        return replace(outcome, build_failed=True, child_stderr=child_stderr)
     return outcome
 
 
@@ -3587,7 +3583,7 @@ def _emit_backend_fail(
         f"stderr={(outcome.child_stderr or outcome.stderr)[-240:]!r}",
     )
     if outcome.stdout is None:
-        print(f"[FAIL] Molt failed to build {file_path} ({backend})")
+        print(f"[FAIL] {file_path} ({backend}) build: {detail}")
         print(outcome.stderr)
         return
     print(f"[FAIL] {file_path} ({backend}) mismatch{(': ' + detail) if detail else ''}")
@@ -3928,10 +3924,13 @@ def diff_test(
                 ):
                     return True, ""
                 return False, "molt failed to build"
+            child_stderr = outcome.child_stderr or ""
+            if cpython.build_failed:
+                child_stderr = re.sub(r"^Warning: .*$", "", child_stderr, flags=re.M)
             verdict = compat_comparison.compare_outputs(
                 compat_comparison.Outputs(cp_out, cp_err, cp_ret),
                 compat_comparison.Outputs(
-                    outcome.stdout or "", outcome.child_stderr or "", outcome.returncode
+                    outcome.stdout or "", child_stderr, outcome.returncode
                 ),
                 mode=stdout_mode,
                 stderr_mode="exception_signature"
