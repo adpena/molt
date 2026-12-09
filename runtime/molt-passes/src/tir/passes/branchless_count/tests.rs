@@ -33,16 +33,8 @@ fn make_bool_counting_func() -> TirFunction {
     {
         let entry = func.block_mut(func.entry_block);
         entry.ops = vec![
-            TirOp::new(OpCode::ConstInt, vec![], vec![const_zero_id]).with_attrs({
-                let mut m = AttrDict::default();
-                m.insert("value".into(), AttrValue::Int(0));
-                m
-            }),
-            TirOp::new(OpCode::ConstInt, vec![], vec![const_one_id]).with_attrs({
-                let mut m = AttrDict::default();
-                m.insert("value".into(), AttrValue::Int(1));
-                m
-            }),
+            TirOp::const_int(0, const_zero_id),
+            TirOp::const_int(1, const_one_id),
         ];
         entry.ops.push(TirOp::new(
             OpCode::Bool,
@@ -142,13 +134,7 @@ fn branchless_count_skips_multi_op_then_block() {
     let mut func = make_bool_counting_func();
     let then_id = BlockId(1);
     let then_block = func.block_mut(then_id);
-    then_block.ops.push(
-        TirOp::new(OpCode::ConstInt, vec![], vec![ValueId(99)]).with_attrs({
-            let mut m = AttrDict::default();
-            m.insert("value".into(), AttrValue::Int(42));
-            m
-        }),
-    );
+    then_block.ops.push(TirOp::const_int(42, ValueId(99)));
 
     let stats = run(&mut func, &TargetInfo::native_release_fast());
 
@@ -160,9 +146,7 @@ fn branchless_count_skips_multi_op_then_block() {
 fn branchless_count_skips_non_unit_increment() {
     let mut func = make_bool_counting_func();
     let entry = func.block_mut(func.entry_block);
-    if let Some(AttrValue::Int(v)) = entry.ops[1].attrs.get_mut("value") {
-        *v = 2;
-    }
+    entry.ops[1].payload = crate::tir::ops::OpPayload::Int(2);
 
     let stats = run(&mut func, &TargetInfo::native_release_fast());
 
@@ -206,16 +190,8 @@ fn branchless_count_works_with_comparison_cond() {
         let entry = func.block_mut(func.entry_block);
         entry.ops = vec![
             TirOp::new(OpCode::Lt, vec![ValueId(0), ValueId(1)], vec![cmp_result]),
-            TirOp::new(OpCode::ConstInt, vec![], vec![counter_val]).with_attrs({
-                let mut m = AttrDict::default();
-                m.insert("value".into(), AttrValue::Int(0));
-                m
-            }),
-            TirOp::new(OpCode::ConstInt, vec![], vec![const_one]).with_attrs({
-                let mut m = AttrDict::default();
-                m.insert("value".into(), AttrValue::Int(1));
-                m
-            }),
+            TirOp::const_int(0, counter_val),
+            TirOp::const_int(1, const_one),
         ];
         entry.terminator = Terminator::CondBranch {
             cond: cmp_result,
@@ -273,13 +249,7 @@ fn branchless_count_works_with_comparison_cond() {
     let entry = func.block_mut(func.entry_block);
     entry.ops[0].operands = vec![left, right];
     for (value, integer) in [(left, 3), (right, 7)] {
-        entry.ops.insert(
-            0,
-            TirOp::new(OpCode::ConstInt, vec![], vec![value]).with_attrs(AttrDict::from_iter([(
-                "value".into(),
-                AttrValue::Int(integer),
-            )])),
-        );
+        entry.ops.insert(0, TirOp::const_int(integer, value));
     }
     let stats = run(&mut func, &TargetInfo::native_release_fast());
     assert_eq!(stats.values_changed, 1, "exact comparison must fuse");
@@ -313,9 +283,7 @@ fn branchless_count_does_not_trust_bool_annotation_or_dynamic_counter() {
 fn branchless_count_preserves_heap_counter_and_shared_arm_custody() {
     for counter in [crate::tir::numeric_facts::IntRange::INLINE.hi, i64::MAX] {
         let mut func = make_bool_counting_func();
-        func.block_mut(func.entry_block).ops[0]
-            .attrs
-            .insert("value".into(), AttrValue::Int(counter));
+        func.block_mut(func.entry_block).ops[0].payload = crate::tir::ops::OpPayload::Int(counter);
         assert_eq!(
             run(&mut func, &TargetInfo::native_release_fast()).values_changed,
             0,
@@ -433,9 +401,7 @@ fn branchless_count_accepts_nonallocating_inline_endpoints() {
 
     for counter in [IntRange::INLINE.lo, IntRange::INLINE.hi - 1] {
         let mut func = make_bool_counting_func();
-        func.block_mut(func.entry_block).ops[0]
-            .attrs
-            .insert("value".into(), AttrValue::Int(counter));
+        func.block_mut(func.entry_block).ops[0].payload = crate::tir::ops::OpPayload::Int(counter);
         assert_eq!(
             run(&mut func, &TargetInfo::native_release_fast()).values_changed,
             1,

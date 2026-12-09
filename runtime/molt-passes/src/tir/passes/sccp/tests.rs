@@ -48,9 +48,7 @@ fn run_sccp_on_named_ops(
 }
 
 fn make_const_int(result: u32, value: i64) -> TirOp {
-    let mut attrs = AttrDict::default();
-    attrs.insert("value".into(), AttrValue::Int(value));
-    TirOp::new(OpCode::ConstInt, vec![], vec![ValueId(result)]).with_attrs(attrs)
+    TirOp::const_int(value, ValueId(result))
 }
 
 fn make_const_float(result: u32, value: f64) -> TirOp {
@@ -58,9 +56,7 @@ fn make_const_float(result: u32, value: f64) -> TirOp {
 }
 
 fn make_const_bool(result: u32, value: bool) -> TirOp {
-    let mut attrs = AttrDict::default();
-    attrs.insert("value".into(), AttrValue::Bool(value));
-    TirOp::new(OpCode::ConstBool, vec![], vec![ValueId(result)]).with_attrs(attrs)
+    TirOp::const_bool(value, ValueId(result))
 }
 
 fn make_binop(opcode: OpCode, result: u32, lhs: u32, rhs: u32) -> TirOp {
@@ -88,7 +84,7 @@ fn fold_int_addition() {
     let (result_ops, _) = run_sccp_on_ops(ops, 3);
     // The Add op should be rewritten to ConstInt(3).
     assert_eq!(result_ops[2].opcode, OpCode::ConstInt);
-    assert_eq!(result_ops[2].attrs.get("value"), Some(&AttrValue::Int(3)));
+    assert_eq!(result_ops[2].payload.int_value(), Some(3));
     assert_eq!(
         result_ops[2].origin, None,
         "the constant replaces the source operation"
@@ -105,10 +101,7 @@ fn fold_comparison_gt() {
     ];
     let (result_ops, _) = run_sccp_on_ops(ops, 3);
     assert_eq!(result_ops[2].opcode, OpCode::ConstBool);
-    assert_eq!(
-        result_ops[2].attrs.get("value"),
-        Some(&AttrValue::Bool(true))
-    );
+    assert_eq!(result_ops[2].payload.bool_value(), Some(true));
 }
 
 #[test]
@@ -587,10 +580,7 @@ fn fold_tuple_concat_truthiness() {
     ];
     let (result_ops, _) = run_sccp_on_ops(ops, 8);
     assert_eq!(result_ops[7].opcode, OpCode::ConstBool);
-    assert_eq!(
-        result_ops[7].attrs.get("value"),
-        Some(&AttrValue::Bool(true))
-    );
+    assert_eq!(result_ops[7].payload.bool_value(), Some(true));
 }
 
 #[test]
@@ -606,10 +596,7 @@ fn fold_tuple_repeat_truthiness() {
     ];
     let (result_ops, _) = run_sccp_on_ops(ops, 6);
     assert_eq!(result_ops[5].opcode, OpCode::ConstBool);
-    assert_eq!(
-        result_ops[5].attrs.get("value"),
-        Some(&AttrValue::Bool(true))
-    );
+    assert_eq!(result_ops[5].payload.bool_value(), Some(true));
 }
 
 #[test]
@@ -652,32 +639,25 @@ fn python_range_len_uses_canonical_numeric_fact() {
 #[test]
 fn malformed_producers_never_seed_rewrite_or_fold_downstream_control() {
     let mut names = TirNameInterner::default();
-    for (opcode, attrs) in [
-        (OpCode::ConstInt, make_const_int(20, 7).attrs),
-        (OpCode::ConstFloat, make_const_float(20, 1.0).attrs),
-        (OpCode::ConstBool, make_const_bool(20, true).attrs),
-        (OpCode::ConstStr, make_const_str(20, "value").attrs),
-        (OpCode::ConstNone, AttrDict::default()),
-        (OpCode::Add, AttrDict::default()),
-        (OpCode::Neg, AttrDict::default()),
-        (OpCode::Not, AttrDict::default()),
-        (OpCode::BuildTuple, AttrDict::default()),
-        (
-            OpCode::CallBuiltin,
-            make_call_builtin(&mut names, 20, "len", vec![]).attrs,
-        ),
-        (
-            OpCode::CallMethod,
-            make_call_method(&mut names, 20, "upper", vec![]).attrs,
-        ),
+    for op in [
+        make_const_int(20, 7),
+        make_const_float(20, 1.0),
+        make_const_bool(20, true),
+        make_const_str(20, "value"),
+        TirOp::new(OpCode::ConstNone, vec![], vec![ValueId(20)]),
+        TirOp::new(OpCode::Add, vec![], vec![ValueId(20)]),
+        TirOp::new(OpCode::Neg, vec![], vec![ValueId(20)]),
+        TirOp::new(OpCode::Not, vec![], vec![ValueId(20)]),
+        TirOp::new(OpCode::BuildTuple, vec![], vec![ValueId(20)]),
+        make_call_builtin(&mut names, 20, "len", vec![]),
+        make_call_method(&mut names, 20, "upper", vec![]),
     ] {
+        let opcode = op.opcode;
         for operand_count in 0..=4 {
             for result_count in 0..=3 {
-                let mut producer = make_const_int(20, 7);
-                producer.opcode = opcode;
+                let mut producer = op.clone();
                 producer.operands = vec![ValueId(0); operand_count];
                 producer.results = (20..20 + result_count).map(ValueId).collect();
-                producer.attrs = attrs.clone();
                 if admits_constant_result(&producer) {
                     continue;
                 }
@@ -1068,10 +1048,7 @@ fn boolean_primitive_folds_exact_immutable_values_in_the_real_pipeline() {
         op.operands.truncate(1);
         let (after, _) = run_sccp_on_ops(vec![literal, op], 2);
         assert_eq!(after[1].opcode, OpCode::ConstBool);
-        assert_eq!(
-            after[1].attrs.get("value"),
-            Some(&AttrValue::Bool(expected))
-        );
+        assert_eq!(after[1].payload.bool_value(), Some(expected));
     }
 }
 
@@ -1400,7 +1377,7 @@ fn join_of_equal_constants_folds_its_users() {
 
     let add = op_in(&func, join, 5);
     assert_eq!(add.opcode, OpCode::ConstInt, "5 + 1 on every path is 6");
-    assert_eq!(add.attrs.get("value"), Some(&AttrValue::Int(6)));
+    assert_eq!(add.payload.int_value(), Some(6));
 }
 
 #[test]
@@ -1444,7 +1421,7 @@ fn unexecuted_predecessor_does_not_poison_the_join() {
 
     assert!(!func.contains_block(right), "the untaken arm is removed");
     let add = op_in(&func, join, 5);
-    assert_eq!(add.attrs.get("value"), Some(&AttrValue::Int(2)));
+    assert_eq!(add.payload.int_value(), Some(2));
 }
 
 #[test]
@@ -1507,10 +1484,7 @@ fn exception_edge_with_equal_value_still_folds_the_join() {
 
     run(&Default::default(), &mut func);
 
-    assert_eq!(
-        op_in(&func, join, 4).attrs.get("value"),
-        Some(&AttrValue::Int(2))
-    );
+    assert_eq!(op_in(&func, join, 4).payload.int_value(), Some(2));
 }
 
 #[test]
@@ -1575,14 +1549,8 @@ fn state_dispatch_edges_are_all_executable_and_never_folded() {
         func.block(entry).terminator,
         Terminator::StateDispatch { .. }
     ));
-    assert_eq!(
-        op_in(&func, resume, 2).attrs.get("value"),
-        Some(&AttrValue::Int(2))
-    );
-    assert_eq!(
-        op_in(&func, first, 4).attrs.get("value"),
-        Some(&AttrValue::Int(2))
-    );
+    assert_eq!(op_in(&func, resume, 2).payload.int_value(), Some(2));
+    assert_eq!(op_in(&func, first, 4).payload.int_value(), Some(2));
 }
 
 #[test]
@@ -1652,10 +1620,7 @@ fn constant_predicate_on_an_edge_pair_takes_the_else_arguments() {
 
     run(&Default::default(), &mut func);
 
-    assert_eq!(
-        op_in(&func, join, 4).attrs.get("value"),
-        Some(&AttrValue::Int(4))
-    );
+    assert_eq!(op_in(&func, join, 4).payload.int_value(), Some(4));
     match &func.block(entry).terminator {
         Terminator::Branch { target, args } => {
             assert_eq!(*target, join);
@@ -1718,10 +1683,7 @@ fn changing_backedge_keeps_the_loop_condition_runtime() {
 fn invariant_backedge_folds_the_loop_condition() {
     let (mut func, header) = counting_loop(false);
     run(&Default::default(), &mut func);
-    assert_eq!(
-        op_in(&func, header, 3).attrs.get("value"),
-        Some(&AttrValue::Bool(true))
-    );
+    assert_eq!(op_in(&func, header, 3).payload.bool_value(), Some(true));
 }
 
 #[test]
@@ -1830,10 +1792,7 @@ fn copy_join(origin: Option<molt_ir::OpKind>) -> (TirFunction, BlockId, BlockId)
 fn a_join_through_plain_copies_folds() {
     let (mut func, left, join) = copy_join(Some(molt_ir::OpKind::CopyVar));
     run(&Default::default(), &mut func);
-    assert_eq!(
-        op_in(&func, join, 7).attrs.get("value"),
-        Some(&AttrValue::Int(6))
-    );
+    assert_eq!(op_in(&func, join, 7).payload.int_value(), Some(6));
     // The copy stays for copy propagation to forward; a fresh constant in its
     // place would survive copy propagation as a duplicate.
     assert_eq!(op_in(&func, left, 2).opcode, OpCode::Copy);
@@ -1843,10 +1802,7 @@ fn a_join_through_plain_copies_folds() {
 fn a_slot_store_copy_keeps_its_effect_but_folds_its_readers() {
     let (mut func, left, join) = copy_join(Some(molt_ir::OpKind::StoreVar));
     run(&Default::default(), &mut func);
-    assert_eq!(
-        op_in(&func, join, 7).attrs.get("value"),
-        Some(&AttrValue::Int(6))
-    );
+    assert_eq!(op_in(&func, join, 7).payload.int_value(), Some(6));
     let store = op_in(&func, left, 2);
     assert_eq!(store.opcode, OpCode::Copy);
     assert_eq!(store.origin, Some(molt_ir::OpKind::StoreVar));
@@ -1865,10 +1821,7 @@ fn an_opaque_copy_passthrough_stays_overdefined() {
 fn a_frame_home_store_forwards_a_scalar_and_keeps_its_effect() {
     let (mut func, left, join) = copy_join(Some(molt_ir::OpKind::FrameHomeStore));
     run(&Default::default(), &mut func);
-    assert_eq!(
-        op_in(&func, join, 7).attrs.get("value"),
-        Some(&AttrValue::Int(6))
-    );
+    assert_eq!(op_in(&func, join, 7).payload.int_value(), Some(6));
     let store = op_in(&func, left, 2);
     assert_eq!(store.opcode, OpCode::Copy);
     assert_eq!(store.origin, Some(molt_ir::OpKind::FrameHomeStore));
@@ -2004,10 +1957,7 @@ fn identity_of_constants_follows_singletons_only() {
     )
     .0;
     assert_eq!(none_is_none[2].opcode, OpCode::ConstBool);
-    assert_eq!(
-        none_is_none[2].attrs.get("value"),
-        Some(&AttrValue::Bool(true))
-    );
+    assert_eq!(none_is_none[2].payload.bool_value(), Some(true));
 
     let true_is_false = run_sccp_on_ops(
         vec![
@@ -2019,10 +1969,7 @@ fn identity_of_constants_follows_singletons_only() {
     )
     .0;
     assert_eq!(true_is_false[2].opcode, OpCode::ConstBool);
-    assert_eq!(
-        true_is_false[2].attrs.get("value"),
-        Some(&AttrValue::Bool(true))
-    );
+    assert_eq!(true_is_false[2].payload.bool_value(), Some(true));
 
     // Two equal ints may or may not be one object (the small-int cache).
     let ints = run_sccp_on_ops(

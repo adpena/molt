@@ -20,6 +20,7 @@ use std::sync::Arc;
 
 /// Wire-format identity shared by the function codec and prepared cache keys.
 ///
+/// v33: integer and boolean constants use typed payloads.
 /// v32: float immediates travel as typed IEEE bit payloads.
 /// v31: method declarations and super owners are content-relocated class/name identities.
 /// v30: call binding names are stored by content with typed signatures.
@@ -47,7 +48,7 @@ use std::sync::Arc;
 /// v8: definition facts are stored as typed payloads.
 /// v7: a specialized clone carries its exact parameter types (HF-847 slice 3);
 /// v6 made callees relocations into `callee_symbols` (slice 1, I5).
-pub const TIR_FUNCTION_CACHE_MAGIC: &[u8] = b"MOLT:TIRFUNC:v32\0";
+pub const TIR_FUNCTION_CACHE_MAGIC: &[u8] = b"MOLT:TIRFUNC:v33\0";
 
 #[derive(Serialize, Deserialize)]
 struct TirFunctionArtifact {
@@ -233,7 +234,7 @@ fn deserialize_op_attr_entries<'de, D: serde::Deserializer<'de>>(
     decoder: D,
 ) -> Result<Vec<(String, AttrValue)>, D::Error> {
     let attrs = <Vec<(String, AttrValue)> as serde::Deserialize>::deserialize(decoder)?;
-    super::ops::validate_op_attr_keys(attrs.iter().map(|(key, _)| key.as_str()))
+    super::ops::validate_op_attr_keys(None, attrs.iter().map(|(key, _)| key.as_str()))
         .map_err(serde::de::Error::custom)?;
     Ok(attrs)
 }

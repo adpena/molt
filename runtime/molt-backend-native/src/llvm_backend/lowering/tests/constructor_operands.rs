@@ -2496,20 +2496,8 @@ fn adopted_call_loop() -> TirFunction {
     let entry = func.block_mut(func.entry_block);
     let calls = entry.ops.split_off(3);
     entry.ops.extend([
-        family_op(
-            OpCode::ConstBool,
-            None,
-            vec![],
-            vec![repeat],
-            &[("value", AttrValue::Bool(true))],
-        ),
-        family_op(
-            OpCode::ConstBool,
-            None,
-            vec![],
-            vec![stop],
-            &[("value", AttrValue::Bool(false))],
-        ),
+        TirOp::const_bool(true, repeat),
+        TirOp::const_bool(false, stop),
     ]);
     entry.terminator = Terminator::Branch {
         target: body,

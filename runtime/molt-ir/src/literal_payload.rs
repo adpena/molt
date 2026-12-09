@@ -204,19 +204,21 @@ pub fn validate_simple_literal(op: &OpIR) -> Result<(), String> {
 
 pub fn validate_tir_literal(op: &TirOp) -> Result<(), String> {
     match opcode_literal_payload_kind_table(op.opcode) {
-        Some(LiteralPayloadKind::Int) => match op.attrs.get("value") {
-            Some(AttrValue::Int(_)) => Ok(()),
-            _ => Err("integer literal requires Int attr value".into()),
-        },
+        Some(LiteralPayloadKind::Int) => op
+            .payload
+            .int_value()
+            .map(|_| ())
+            .ok_or_else(|| "Int literal requires a typed payload".into()),
         Some(LiteralPayloadKind::Float) => op
             .payload
             .float_value()
             .map(|_| ())
             .ok_or_else(|| "float literal requires a typed FloatBits payload".into()),
-        Some(LiteralPayloadKind::Bool) => match op.attrs.get("value") {
-            Some(AttrValue::Bool(_) | AttrValue::Int(_)) => Ok(()),
-            _ => Err("bool literal requires Bool or Int attr value".into()),
-        },
+        Some(LiteralPayloadKind::Bool) => op
+            .payload
+            .bool_value()
+            .map(|_| ())
+            .ok_or_else(|| "Bool literal requires a typed payload".into()),
         Some(LiteralPayloadKind::None) | None => Ok(()),
         Some(LiteralPayloadKind::Owned(_)) => LiteralPayload::from_tir(op).map(|_| ()),
     }
@@ -381,22 +383,13 @@ mod tests {
                 .exact_integer_value(u128::MAX),
             None
         );
-        for (opcode, key, attr) in [
-            (OpCode::ConstInt, "value", AttrValue::Int(1)),
-            (OpCode::ConstBool, "value", AttrValue::Bool(true)),
+        for op in [
+            TirOp::const_int(1, ValueId(0)),
+            TirOp::const_bool(true, ValueId(0)),
         ] {
-            assert!(validate_tir_literal(&tir(opcode, AttrDict::default())).is_err());
-            assert!(
-                validate_tir_literal(&tir(opcode, AttrDict::from_iter([(key.into(), attr)])))
-                    .is_ok()
-            );
-            assert!(
-                validate_tir_literal(&tir(
-                    opcode,
-                    AttrDict::from_iter([(key.into(), AttrValue::Str("bad".into()))])
-                ))
-                .is_err()
-            );
+            assert!(validate_tir_literal(&tir(op.opcode, AttrDict::default())).is_err());
+            assert!(validate_tir_literal(&op).is_ok());
+            assert!(crate::tir::ops::validate_op_attr_keys(Some(op.opcode), ["value"]).is_err());
         }
         assert!(validate_tir_literal(&tir(OpCode::ConstFloat, AttrDict::default())).is_err());
         assert!(validate_tir_literal(&TirOp::const_float(-0.0, ValueId(0))).is_ok());

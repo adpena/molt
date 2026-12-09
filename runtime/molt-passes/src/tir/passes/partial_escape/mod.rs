@@ -1109,17 +1109,9 @@ fn rewrites_slot(op: &TirOp, slots: &BTreeSet<Option<usize>>) -> bool {
 /// The zero a `None` edge passes for a carried field no read sees.
 fn zero_for(ty: &TirType, result: ValueId) -> TirOp {
     match ty {
-        TirType::I64 => {
-            let mut op = TirOp::new(OpCode::ConstInt, vec![], vec![result]);
-            op.attrs.insert("value".into(), AttrValue::Int(0));
-            op
-        }
+        TirType::I64 => TirOp::const_int(0, result),
         TirType::F64 => TirOp::const_float(0.0, result),
-        TirType::Bool => {
-            let mut op = TirOp::new(OpCode::ConstBool, vec![], vec![result]);
-            op.attrs.insert("value".into(), AttrValue::Bool(false));
-            op
-        }
+        TirType::Bool => TirOp::const_bool(false, result),
         _ => TirOp::new(OpCode::ConstNone, vec![], vec![result]),
     }
 }
@@ -1171,8 +1163,7 @@ fn apply(func: &mut TirFunction, plan: Plan, stats: &mut PassStats) {
     let flag = |func: &mut TirFunction, value: bool| {
         let result = func.fresh_value();
         func.value_types.insert(result, TirType::Bool);
-        let mut op = TirOp::new(OpCode::ConstBool, vec![], vec![result]);
-        op.attrs.insert("value".into(), AttrValue::Bool(value));
+        let op = TirOp::const_bool(value, result);
         (result, op)
     };
     let (absent, absent_op) = flag(func, false);

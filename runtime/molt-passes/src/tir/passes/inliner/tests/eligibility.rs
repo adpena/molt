@@ -46,11 +46,7 @@ fn too_large_not_inlined() {
     let vals: Vec<ValueId> = (0..budget + 5).map(|_| f.fresh_value()).collect();
     let block = f.block_mut(entry);
     for v in &vals {
-        let mut attrs = AttrDict::default();
-        attrs.insert("value".into(), AttrValue::Int(1));
-        block
-            .ops
-            .push(TirOp::new(OpCode::ConstInt, vec![], vec![*v]).with_attrs(attrs));
+        block.ops.push(TirOp::const_int(1, *v));
     }
     block.terminator = Terminator::Return {
         values: vec![vals[0]],
@@ -264,17 +260,9 @@ fn run_inliner_refuses_a_closure_site_without_its_captured_callable() {
     let ten = g.fresh_value();
     let res = g.fresh_value();
     let entry = g.entry_block;
-    let mut fattrs = AttrDict::default();
-    fattrs.insert("value".into(), AttrValue::Int(0)); // stand-in producer
-    let mut tattrs = AttrDict::default();
-    tattrs.insert("value".into(), AttrValue::Int(10));
     let block = g.block_mut(entry);
-    block
-        .ops
-        .push(TirOp::new(OpCode::ConstInt, vec![], vec![func_val]).with_attrs(fattrs));
-    block
-        .ops
-        .push(TirOp::new(OpCode::ConstInt, vec![], vec![ten]).with_attrs(tattrs));
+    block.ops.push(TirOp::const_int(0, func_val));
+    block.ops.push(TirOp::const_int(10, ten));
     block.ops.push(
         TirOp::new(OpCode::Call, vec![func_val, ten], vec![res])
             .with_origin(molt_ir::OpKind::CallInternal)

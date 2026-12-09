@@ -177,10 +177,7 @@ fn boxed_projection_preserves_independent_box_and_unbox_drop_obligations() {
     func.value_types.insert(unboxed, TirType::I64);
     let entry = func.block_mut(func.entry_block);
     entry.ops = vec![
-        TirOp::new(OpCode::ConstInt, vec![], vec![raw]).with_attrs(AttrDict::from_iter([(
-            "value".into(),
-            AttrValue::Int(i64::MAX),
-        )])),
+        TirOp::const_int(i64::MAX, raw),
         TirOp::new(OpCode::BoxVal, vec![raw], vec![boxed]),
         TirOp::new(OpCode::UnboxVal, vec![boxed], vec![unboxed]),
     ];
@@ -1472,21 +1469,17 @@ fn linearize_multi_block_emits_labels() {
         else_args: vec![],
     };
 
-    let mut attrs1 = AttrDict::default();
-    attrs1.insert("value".into(), AttrValue::Int(1));
     func.insert_block(TirBlock {
         id: bb1,
         args: vec![],
-        ops: vec![TirOp::new(OpCode::ConstInt, vec![], vec![v1]).with_attrs(attrs1)],
+        ops: vec![TirOp::const_int(1, v1)],
         terminator: Terminator::Return { values: vec![v1] },
     });
 
-    let mut attrs2 = AttrDict::default();
-    attrs2.insert("value".into(), AttrValue::Int(0));
     func.insert_block(TirBlock {
         id: bb2,
         args: vec![],
-        ops: vec![TirOp::new(OpCode::ConstInt, vec![], vec![v2]).with_attrs(attrs2)],
+        ops: vec![TirOp::const_int(0, v2)],
         terminator: Terminator::Return { values: vec![v2] },
     });
 

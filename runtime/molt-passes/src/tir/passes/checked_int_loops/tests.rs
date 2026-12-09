@@ -2,7 +2,7 @@ use super::*;
 use crate::tir::analysis::AnalysisManager;
 use crate::tir::blocks::LoopRole;
 use crate::tir::op_kinds_generated::ProofKind;
-use crate::tir::ops::{AttrDict, AttrValue, Dialect};
+use crate::tir::ops::{AttrValue, Dialect};
 use crate::tir::values::TirValue;
 use crate::tir::verify::verify_function;
 use molt_ir::OpKind;
@@ -12,11 +12,7 @@ fn op(opcode: OpCode, operands: Vec<ValueId>, results: Vec<ValueId>) -> TirOp {
 }
 
 fn const_int(value: i64, result: ValueId) -> TirOp {
-    let mut attrs = AttrDict::default();
-    attrs.insert("value".into(), AttrValue::Int(value));
-    TirOp::new(OpCode::ConstInt, vec![], vec![result])
-        .with_dialect(Dialect::Molt)
-        .with_attrs(attrs)
+    TirOp::const_int(value, result).with_dialect(Dialect::Molt)
 }
 
 fn int(func: &mut TirFunction) -> ValueId {

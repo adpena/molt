@@ -120,7 +120,7 @@ use crate::tir::op_kinds_generated::{
     CheckedDemotionRule, FastPathExpansionRule, opcode_checked_demotion_rule_table,
     opcode_fast_path_expansion_rule_table, opcode_requires_i64_shift_count_guard_table,
 };
-use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
+use crate::tir::ops::{AttrValue, OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::{TirValue, ValueId};
 use molt_ir::ir::{CompiledCallArguments, GuardedDispatch};
@@ -363,8 +363,7 @@ fn demote_boxed_checked_ops(environment: &BackendEnvironment, func: &mut TirFunc
                     function_name, op.opcode, boxed.0
                 ));
             }
-            let mut never = TirOp::new(OpCode::ConstBool, vec![], vec![flag]);
-            never.attrs.insert("value".into(), AttrValue::Bool(false));
+            let never = TirOp::const_bool(false, flag);
             block.ops.insert(index + 1, never);
             demoted += 1;
             index += 2;
@@ -2301,8 +2300,7 @@ fn expand_truthiness(func: &mut TirFunction, block: BlockId, op: TirOp) -> Expan
     ));
     let int_ops = vec![
         new_op(OpCode::UnboxInlineInt, vec![value], vec![payload], span),
-        new_op(OpCode::ConstInt, vec![], vec![zero], span)
-            .with_attrs(AttrDict::from_iter([("value".into(), AttrValue::Int(0))])),
+        TirOp::const_int(0, zero).with_span(span),
         new_op(OpCode::Ne, vec![payload, zero], vec![int_truth], span),
     ];
     func.insert_block(new_block(int_block, int_ops, branch(join, int_truth)));
@@ -2318,10 +2316,7 @@ fn expand_truthiness(func: &mut TirFunction, block: BlockId, op: TirOp) -> Expan
 fn unbased_int_flags(func: &TirFunction) -> HashSet<ValueId> {
     func.blocks()
         .flat_map(|block| &block.ops)
-        .filter(|op| {
-            op.opcode == OpCode::ConstBool
-                && matches!(op.attrs.get("value"), Some(AttrValue::Bool(false)))
-        })
+        .filter(|op| op.opcode == OpCode::ConstBool && op.payload.bool_value() == Some(false))
         .flat_map(|op| op.results.iter().copied())
         .collect()
 }
@@ -2381,9 +2376,7 @@ fn expand_rendered_int(func: &mut TirFunction, block: BlockId, op: TirOp) -> Blo
 }
 
 fn const_int(value: ValueId, constant: i64, span: Option<(u32, u32)>) -> TirOp {
-    let mut op = new_op(OpCode::ConstInt, vec![], vec![value], span);
-    op.attrs.insert("value".into(), AttrValue::Int(constant));
-    op
+    TirOp::const_int(constant, value).with_span(span)
 }
 
 fn runtime_call(

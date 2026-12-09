@@ -486,7 +486,7 @@ impl Unpack {
             OpPayload::None => (op.opcode == OpCode::UnpackSequence
                 || op.origin == Some(OpKind::UnpackSequence))
             .then_some(Self::Exact),
-            OpPayload::FloatBits(_) => None,
+            _ => None,
         }
     }
 }

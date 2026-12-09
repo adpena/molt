@@ -12,7 +12,7 @@ use crate::tir::op_kinds_generated::{
     StrengthReductionRule, opcode_operand_independent_result_tir_type,
     opcode_strength_reduction_rule_table,
 };
-use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
 
@@ -39,7 +39,7 @@ pub fn run(func: &mut TirFunction) -> PassStats {
     for block in func.blocks() {
         for op in &block.ops {
             if op.opcode == OpCode::ConstInt
-                && let Some(AttrValue::Int(v)) = op.attrs.get("value")
+                && let crate::tir::ops::OpPayload::Int(v) = &op.payload
             {
                 for &res in &op.results {
                     const_map.insert(res, *v);
@@ -234,9 +234,7 @@ fn positive_power_of_two_shift(value: i64) -> Option<i64> {
 }
 
 fn const_int_op(result: ValueId, value: i64) -> TirOp {
-    let mut attrs = AttrDict::default();
-    attrs.insert("value".into(), AttrValue::Int(value));
-    TirOp::new(OpCode::ConstInt, vec![], vec![result]).with_attrs(attrs)
+    TirOp::const_int(value, result)
 }
 
 /// Check if a ValueId is known to have type I64.
@@ -249,14 +247,12 @@ mod tests {
     use super::*;
     use crate::tir::blocks::Terminator;
     use crate::tir::function::TirFunction;
-    use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
+    use crate::tir::ops::{OpCode, TirOp};
     use crate::tir::types::TirType;
     use crate::tir::values::ValueId;
 
     fn make_const_int(result: u32, value: i64) -> TirOp {
-        let mut attrs = AttrDict::default();
-        attrs.insert("value".into(), AttrValue::Int(value));
-        TirOp::new(OpCode::ConstInt, vec![], vec![ValueId(result)]).with_attrs(attrs)
+        TirOp::const_int(value, ValueId(result))
     }
 
     fn make_const_float(result: u32, value: f64) -> TirOp {
@@ -352,7 +348,7 @@ mod tests {
         let result = entry_ops(&func);
         assert_eq!(result.len(), 3);
         assert_eq!(result[1].opcode, OpCode::ConstInt);
-        assert_eq!(result[1].attrs.get("value"), Some(&AttrValue::Int(3)));
+        assert_eq!(result[1].payload.int_value(), Some(3));
         let fresh_const = result[1].results[0];
         assert_eq!(func.value_types.get(&fresh_const), Some(&TirType::I64));
         assert_eq!(result[2].opcode, OpCode::Shr);
@@ -367,7 +363,7 @@ mod tests {
         let result = entry_ops(&func);
         assert_eq!(result.len(), 3);
         assert_eq!(result[1].opcode, OpCode::ConstInt);
-        assert_eq!(result[1].attrs.get("value"), Some(&AttrValue::Int(7)));
+        assert_eq!(result[1].payload.int_value(), Some(7));
         let fresh_const = result[1].results[0];
         assert_eq!(func.value_types.get(&fresh_const), Some(&TirType::I64));
         assert_eq!(result[2].opcode, OpCode::BitAnd);

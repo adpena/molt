@@ -155,8 +155,8 @@ fn specialize(func: &mut TirFunction, ready_bodies: &HashSet<FunctionId>) -> usi
         .blocks()
         .flat_map(|block| &block.ops)
         .filter_map(
-            |op| match (op.opcode, op.results.as_slice(), op.attrs.get("value")) {
-                (OpCode::ConstInt, [value], Some(AttrValue::Int(state))) => Some((*value, *state)),
+            |op| match (op.opcode, op.results.as_slice(), op.payload.int_value()) {
+                (OpCode::ConstInt, [value], Some(state)) => Some((*value, state)),
                 _ => None,
             },
         )

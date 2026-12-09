@@ -28,8 +28,7 @@ fn push(func: &mut TirFunction, block: crate::tir::blocks::BlockId, op: TirOp) {
 
 fn const_int(func: &mut TirFunction, block: crate::tir::blocks::BlockId, value: i64) -> ValueId {
     let result = func.fresh_value();
-    let mut op = TirOp::new(OpCode::ConstInt, vec![], vec![result]);
-    op.attrs.insert("value".into(), AttrValue::Int(value));
+    let op = TirOp::const_int(value, result);
     push(func, block, op);
     func.value_types.insert(result, TirType::I64);
     result
@@ -1942,11 +1941,11 @@ fn late_method_cell_is_allocated_only_by_the_matching_storage_owner_and_use() {
                 ops.iter()
                     .find(|op| op.results == [v])
                     .unwrap()
-                    .attrs
-                    .get("value")
+                    .payload
+                    .int_value()
             };
-            assert_eq!(definition(bind.operands[2]), Some(&AttrValue::Int(1)));
-            assert_eq!(definition(bind.operands[3]), Some(&AttrValue::Int(2)));
+            assert_eq!(definition(bind.operands[2]), Some(1));
+            assert_eq!(definition(bind.operands[3]), Some(2));
         }
     }
 }

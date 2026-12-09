@@ -817,11 +817,27 @@ pub enum OpPayload {
     Star(StarShape),
     /// Exact IEEE representation, including the sign of zero and NaN payloads.
     FloatBits(u64),
+    Int(i64),
+    Bool(bool),
 }
 
 impl OpPayload {
     pub fn is_none(&self) -> bool {
         matches!(self, Self::None)
+    }
+
+    pub fn int_value(self) -> Option<i64> {
+        match self {
+            Self::Int(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    pub fn bool_value(self) -> Option<bool> {
+        match self {
+            Self::Bool(value) => Some(value),
+            _ => None,
+        }
     }
 
     pub fn float(value: f64) -> Self {
@@ -855,10 +871,14 @@ impl StarShape {
 /// Legacy identity metadata is rejected, never interpreted as a second kind channel.
 /// Retired dictionary keys cannot be used to smuggle a second payload.
 pub(crate) fn validate_op_attr_keys<'a>(
+    opcode: Option<OpCode>,
     keys: impl IntoIterator<Item = &'a str>,
 ) -> Result<(), &'static str> {
     for key in keys {
         match key {
+            "value" if matches!(opcode, Some(OpCode::ConstInt | OpCode::ConstBool)) => {
+                return Err("legacy value attr is forbidden on scalar literals");
+            }
             "f_value" => {
                 return Err("legacy float attribute is forbidden; use the typed float payload");
             }
@@ -1354,6 +1374,14 @@ impl TirOp {
     pub fn with_payload(mut self, payload: OpPayload) -> Self {
         self.payload = payload;
         self
+    }
+
+    pub fn const_int(value: i64, result: ValueId) -> Self {
+        Self::new(OpCode::ConstInt, vec![], vec![result]).with_payload(OpPayload::Int(value))
+    }
+
+    pub fn const_bool(value: bool, result: ValueId) -> Self {
+        Self::new(OpCode::ConstBool, vec![], vec![result]).with_payload(OpPayload::Bool(value))
     }
 
     pub fn const_float(value: f64, result: ValueId) -> Self {
@@ -1937,21 +1965,12 @@ impl TirOp {
 /// lane, while reference-like or otherwise dynamic continuations receive
 /// `ConstNone`.
 pub fn dead_placeholder_const_for_type(ty: &TirType, result: ValueId) -> TirOp {
-    let (opcode, attrs) = match ty {
-        TirType::I64 | TirType::BigInt => {
-            let mut attrs = AttrDict::default();
-            attrs.insert("value".into(), AttrValue::Int(0));
-            (OpCode::ConstInt, attrs)
-        }
-        TirType::Bool => {
-            let mut attrs = AttrDict::default();
-            attrs.insert("value".into(), AttrValue::Bool(false));
-            (OpCode::ConstBool, attrs)
-        }
-        TirType::F64 => return TirOp::const_float(0.0, result),
-        _ => (OpCode::ConstNone, AttrDict::default()),
-    };
-    TirOp::new(opcode, Vec::new(), vec![result]).with_attrs(attrs)
+    match ty {
+        TirType::I64 | TirType::BigInt => TirOp::const_int(0, result),
+        TirType::Bool => TirOp::const_bool(false, result),
+        TirType::F64 => TirOp::const_float(0.0, result),
+        _ => TirOp::new(OpCode::ConstNone, Vec::new(), vec![result]),
+    }
 }
 
 #[cfg(test)]
@@ -2084,13 +2103,13 @@ mod tests {
         for ty in [TirType::I64, TirType::BigInt] {
             let op = dead_placeholder_const_for_type(&ty, ValueId(7));
             assert_eq!(op.opcode, OpCode::ConstInt);
-            assert_eq!(op.attrs.get("value"), Some(&AttrValue::Int(0)));
+            assert_eq!(op.payload.int_value(), Some(0));
             assert_eq!(op.results, vec![ValueId(7)]);
         }
 
         let bool_op = dead_placeholder_const_for_type(&TirType::Bool, ValueId(8));
         assert_eq!(bool_op.opcode, OpCode::ConstBool);
-        assert_eq!(bool_op.attrs.get("value"), Some(&AttrValue::Bool(false)));
+        assert_eq!(bool_op.payload.bool_value(), Some(false));
 
         let float_op = dead_placeholder_const_for_type(&TirType::F64, ValueId(9));
         assert_eq!(float_op.opcode, OpCode::ConstFloat);

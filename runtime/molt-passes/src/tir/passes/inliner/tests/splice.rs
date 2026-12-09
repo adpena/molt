@@ -1137,8 +1137,7 @@ fn fresh_sequence_moves_one_reference_to_the_existing_frame_clear() {
         let object = caller.fresh_value();
         let output = caller.fresh_value();
         let entry = caller.block_mut(caller.entry_block);
-        let mut literal = TirOp::new(OpCode::ConstInt, vec![], vec![item]);
-        literal.attrs.insert("value".into(), AttrValue::Int(9));
+        let literal = TirOp::const_int(9, item);
         entry.ops.push(literal);
         let element = if matches!(shape, Argument::UnknownElement) {
             ValueId(0)

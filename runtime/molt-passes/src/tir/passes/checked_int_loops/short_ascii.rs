@@ -1,7 +1,6 @@
 //! Cache the bytes and length of one exact immutable short ASCII string
 //! across a loop. No borrowed pointer escapes the one runtime read.
 use super::*;
-use crate::tir::ops::AttrValue;
 use molt_ir::backend_environment::BackendEnvironment;
 use molt_ir::runtime_fn_generated::RuntimeFn;
 
@@ -98,8 +97,7 @@ impl ShortAscii {
         };
         let constant = |f: &mut TirFunction, n| {
             let id = fresh(f, TirType::I64);
-            let mut op = TirOp::new(OpCode::ConstInt, vec![], vec![id]);
-            op.attrs.insert("value".into(), AttrValue::Int(n));
+            let op = TirOp::const_int(n, id);
             (id, op)
         };
         let snapshot = fresh(func, TirType::DynBox);

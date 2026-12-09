@@ -69,8 +69,7 @@ pub(crate) struct Level {
 pub(crate) fn const_int(func: &mut TirFunction, value: i64, ops: &mut Vec<TirOp>) -> ValueId {
     let result = func.fresh_value();
     func.value_types.insert(result, TirType::I64);
-    let mut op = TirOp::new(OpCode::ConstInt, vec![], vec![result]);
-    op.attrs.insert("value".into(), AttrValue::Int(value));
+    let op = TirOp::const_int(value, result);
     ops.push(op);
     result
 }

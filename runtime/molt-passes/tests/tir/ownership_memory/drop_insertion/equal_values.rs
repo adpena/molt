@@ -49,9 +49,7 @@ fn done() -> Terminator {
 }
 
 fn int(value: i64, result: ValueId) -> TirOp {
-    let mut constant = op(OpCode::ConstInt, vec![], vec![result]);
-    constant.attrs.insert("value".into(), AttrValue::Int(value));
-    constant
+    TirOp::const_int(value, result)
 }
 
 /// `lhs + rhs`: on exact strings, value numbering merges equal ones.

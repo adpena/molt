@@ -1202,13 +1202,7 @@ fn masked_shift_loop_phi_promoted_to_raw_i64_lane() {
     let body = func.fresh_block();
     let exit = func.fresh_block();
 
-    let mk_int = |result: ValueId, v: i64| {
-        TirOp::new(OpCode::ConstInt, vec![], vec![result]).with_attrs({
-            let mut m = AttrDict::default();
-            m.insert("value".into(), AttrValue::Int(v));
-            m
-        })
-    };
+    let mk_int = |result: ValueId, v: i64| TirOp::const_int(v, result);
     let mk_bin = |opcode: OpCode, a: ValueId, b: ValueId, r: ValueId| {
         TirOp::new(opcode, vec![a, b], vec![r])
     };

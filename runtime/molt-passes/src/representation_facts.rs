@@ -105,10 +105,7 @@ pub fn packed_buffer_extents(tir_func: &TirFunction) -> HashMap<ValueId, [u64; 2
             if op.opcode != OpCode::ConstInt || !op.has_valid_shape() {
                 return None;
             }
-            let AttrValue::Int(n) = op.attrs.get("value")? else {
-                return None;
-            };
-            Some((op.results[0], u64::try_from(*n).ok()?))
+            Some((op.results[0], u64::try_from(op.payload.int_value()?).ok()?))
         })
         .collect();
     let constructors: HashMap<_, _> = operations()

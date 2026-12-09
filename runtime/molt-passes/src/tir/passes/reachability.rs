@@ -97,11 +97,7 @@ mod tests {
             let mut func = fixture();
             // Force SCCP's branch-fold cleanup, while keeping all structural roots.
             let entry = func.block_mut(func.entry_block);
-            entry.ops.push(
-                TirOp::new(OpCode::ConstBool, vec![], vec![ValueId(0)]).with_attrs(
-                    AttrDict::from_iter([("value".into(), AttrValue::Bool(true))]),
-                ),
-            );
+            entry.ops.push(TirOp::const_bool(true, ValueId(0)));
             entry.terminator = Terminator::CondBranch {
                 cond: ValueId(0),
                 then_block: BlockId(6),

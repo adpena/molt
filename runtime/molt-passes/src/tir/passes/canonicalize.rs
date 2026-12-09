@@ -38,7 +38,7 @@ use crate::tir::op_kinds_generated::{
     opcode_canonicalize_commutative_domain_table, opcode_literal_payload_kind_table,
     opcode_swapped_comparison_for_canonicalize_table,
 };
-use crate::tir::ops::{AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
 
@@ -57,16 +57,16 @@ pub fn run(func: &mut TirFunction) -> PassStats {
         for op in &block.ops {
             match opcode_literal_payload_kind_table(op.opcode) {
                 Some(LiteralPayloadKind::Int) => {
-                    if let Some(AttrValue::Int(v)) = op.attrs.get("value") {
+                    if let Some(v) = op.payload.int_value() {
                         for &res in &op.results {
-                            int_consts.insert(res, *v);
+                            int_consts.insert(res, v);
                         }
                     }
                 }
                 Some(LiteralPayloadKind::Bool) => {
-                    if let Some(AttrValue::Bool(v)) = op.attrs.get("value") {
+                    if let Some(v) = op.payload.bool_value() {
                         for &res in &op.results {
-                            bool_consts.insert(res, *v);
+                            bool_consts.insert(res, v);
                         }
                     }
                 }
@@ -188,12 +188,7 @@ pub fn run(func: &mut TirFunction) -> PassStats {
                         && let Some(&val) = bool_consts.get(&operand)
                     {
                         let old = op.clone();
-                        let mut replacement = TirOp::new(OpCode::ConstBool, vec![], vec![result])
-                            .with_attrs({
-                                let mut m = crate::tir::ops::AttrDict::default();
-                                m.insert("value".into(), AttrValue::Bool(!val));
-                                m
-                            });
+                        let mut replacement = TirOp::const_bool(!val, result);
                         replacement.inherit_source_from(&old);
                         *op = replacement;
                         stats.values_changed += 1;
@@ -413,22 +408,14 @@ fn replace_with_copy(op: &mut TirOp, source: ValueId, result: ValueId, owners: &
 
 fn replace_with_const_int(op: &mut TirOp, value: i64, result: ValueId) {
     let old = op.clone();
-    let mut replacement = TirOp::new(OpCode::ConstInt, vec![], vec![result]).with_attrs({
-        let mut m = crate::tir::ops::AttrDict::default();
-        m.insert("value".into(), AttrValue::Int(value));
-        m
-    });
+    let mut replacement = TirOp::const_int(value, result);
     replacement.inherit_source_from(&old);
     *op = replacement;
 }
 
 fn replace_with_const_bool(op: &mut TirOp, value: bool, result: ValueId) {
     let old = op.clone();
-    let mut replacement = TirOp::new(OpCode::ConstBool, vec![], vec![result]).with_attrs({
-        let mut m = crate::tir::ops::AttrDict::default();
-        m.insert("value".into(), AttrValue::Bool(value));
-        m
-    });
+    let mut replacement = TirOp::const_bool(value, result);
     replacement.inherit_source_from(&old);
     *op = replacement;
 }
@@ -442,16 +429,12 @@ mod tests {
     use super::*;
     use crate::tir::blocks::Terminator;
     use crate::tir::function::TirFunction;
-    use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
+    use crate::tir::ops::{OpCode, TirOp};
     use crate::tir::types::TirType;
     use crate::tir::values::ValueId;
 
     fn make_const_int(value: i64, result: ValueId) -> TirOp {
-        TirOp::new(OpCode::ConstInt, vec![], vec![result]).with_attrs({
-            let mut m = AttrDict::default();
-            m.insert("value".into(), AttrValue::Int(value));
-            m
-        })
+        TirOp::const_int(value, result)
     }
 
     fn make_binop(opcode: OpCode, lhs: ValueId, rhs: ValueId, result: ValueId) -> TirOp {

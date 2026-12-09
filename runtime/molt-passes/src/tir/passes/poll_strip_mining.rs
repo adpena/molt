@@ -43,7 +43,7 @@ use crate::tir::blocks::{BlockId, Terminator, TirBlock};
 use crate::tir::exception_regions::{ExceptionOpPosition, ExceptionRegionFacts, ExceptionRegions};
 use crate::tir::function::TirFunction;
 use crate::tir::numeric_facts::{IntRange, ScevExpr};
-use crate::tir::ops::{AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::{TirValue, ValueId};
 
@@ -194,8 +194,8 @@ impl Context {
         self.defining_op(func, value).is_some_and(|op| {
             op.has_proof(ProofKind::InlineInt)
                 || (op.opcode == OpCode::ConstInt
-                    && matches!(op.attrs.get("value"),
-                        Some(AttrValue::Int(v)) if (IntRange::INLINE.lo..=IntRange::INLINE.hi).contains(v)))
+                    && matches!(&op.payload,
+                        crate::tir::ops::OpPayload::Int(v) if (IntRange::INLINE.lo..=IntRange::INLINE.hi).contains(v)))
         })
     }
 
@@ -479,8 +479,7 @@ fn typed(func: &mut TirFunction, ty: TirType) -> ValueId {
 
 fn const_int(func: &mut TirFunction, value: i64) -> (ValueId, TirOp) {
     let result = typed(func, TirType::I64);
-    let mut op = TirOp::new(OpCode::ConstInt, vec![], vec![result]);
-    op.attrs.insert("value".into(), AttrValue::Int(value));
+    let mut op = TirOp::const_int(value, result);
     op.mark_proof(ProofKind::InlineInt);
     (result, op)
 }

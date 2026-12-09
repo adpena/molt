@@ -10,11 +10,8 @@ const BINARY_CASES: [(OpCode, TirType); 5] = [
 
 fn integer_constant(id: u32, ty: &TirType) -> TirOp {
     let (opcode, attrs) = match ty {
-        TirType::I64 => (OpCode::ConstInt, int_attr(5)),
-        TirType::Bool => (
-            OpCode::ConstBool,
-            AttrDict::from_iter([("value".into(), AttrValue::Bool(true))]),
-        ),
+        TirType::I64 => return TirOp::const_int(5, ValueId(id)),
+        TirType::Bool => return TirOp::const_bool(true, ValueId(id)),
         TirType::BigInt => (
             OpCode::ConstBigInt,
             AttrDict::from_iter([(
@@ -195,8 +192,8 @@ fn shift_integer_result_provenance_does_not_elide_count_or_magnitude_guards() {
         ] {
             let mut func = single_block_func(
                 vec![
-                    make_op(OpCode::ConstInt, vec![], vec![ValueId(0)], int_attr(lhs)),
-                    make_op(OpCode::ConstInt, vec![], vec![ValueId(1)], int_attr(count)),
+                    TirOp::const_int(lhs, ValueId(0)),
+                    TirOp::const_int(count, ValueId(1)),
                     make_op(
                         opcode,
                         vec![ValueId(0), ValueId(1)],
@@ -232,8 +229,8 @@ fn shift_integer_result_provenance_does_not_elide_count_or_magnitude_guards() {
     }
     let func = single_block_func(
         vec![
-            make_op(OpCode::ConstInt, vec![], vec![ValueId(0)], int_attr(1)),
-            make_op(OpCode::ConstInt, vec![], vec![ValueId(1)], int_attr(46)),
+            TirOp::const_int(1, ValueId(0)),
+            TirOp::const_int(46, ValueId(1)),
             make_op(
                 OpCode::Shl,
                 vec![ValueId(0), ValueId(1)],

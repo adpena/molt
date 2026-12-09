@@ -130,7 +130,7 @@ fn counter_poll() -> TirFunction {
     let zero = const_int(&mut f, 0);
     {
         let e = f.block_mut(f.entry_block);
-        e.ops.push(op_v(OpCode::ConstInt, vec![], vec![zero], 0));
+        e.ops.push(TirOp::const_int(0, zero));
         e.ops.push(op_v(
             OpCode::ClosureStore,
             vec![ValueId(0), zero],
@@ -194,7 +194,7 @@ fn counter_poll() -> TirFunction {
             op_v(OpCode::ClosureLoad, vec![ValueId(0)], vec![x], 56),
             op_v(OpCode::StateYield, vec![x], vec![], 5),
             op_v(OpCode::ClosureLoad, vec![ValueId(0)], vec![i_b], 56),
-            op_v(OpCode::ConstInt, vec![], vec![one], 1),
+            TirOp::const_int(1, one),
             op(OpCode::Add, vec![i_b, one], vec![i2]),
             op_v(OpCode::ClosureStore, vec![ValueId(0), i2], vec![], 56),
             {
@@ -289,7 +289,7 @@ fn append_counter_consumer(
             ops: vec![],
             terminator: Terminator::Unreachable,
         });
-        e.ops.push(op_v(OpCode::ConstInt, vec![], vec![n5], 5));
+        e.ops.push(TirOp::const_int(5, n5));
         e.ops.push(op(OpCode::ConstNone, vec![], vec![function]));
         let mut at = op(OpCode::AllocTask, vec![function, n5], vec![g]);
         at.attrs
@@ -620,7 +620,7 @@ fn fusion_keeps_the_consumer_latch_poll_and_its_exception_transfer() {
             let zero = const_int(&mut caller, 0);
             let original = {
                 let ops = &mut caller.block_mut(body).ops;
-                ops.insert(0, op_v(OpCode::ConstInt, vec![], vec![zero], 0));
+                ops.insert(0, TirOp::const_int(0, zero));
                 ops[1].opcode = opcode;
                 if opcode == OpCode::Call {
                     ops[1].attrs.insert(
@@ -1059,7 +1059,7 @@ fn branch_exclusive_instances_of_one_poll_fuse_independently() {
             caller
                 .block_mut(header)
                 .ops
-                .push(op_v(OpCode::ConstInt, vec![], vec![extra], 12));
+                .push(TirOp::const_int(12, extra));
         }
         // A real Python call followed by its marked observation in the first
         // instance must retain that boundary when the second site is fused.
@@ -1169,7 +1169,7 @@ fn identity_comparison_to_another_object_keeps_the_iterator() {
         .iter_mut()
         .find(|op| op.opcode == OpCode::ConstInt)
         .unwrap();
-    constant.attrs.insert("value".into(), AttrValue::Int(1));
+    constant.payload = crate::tir::ops::OpPayload::Int(1);
     let different = constant.results[0];
     let guard = entry
         .ops
@@ -1722,7 +1722,7 @@ fn conditionally_stored_slot_joins_at_a_block_argument() {
     let mut published = false;
     for op in caller.blocks().flat_map(|block| &block.ops) {
         if op.runtime == Some(RuntimeFn::SplicedFrameBindHome)
-            && attr_value_int(definition(&caller, op.operands[1])) == Some(optional_offset)
+            && definition(&caller, op.operands[1]).payload.int_value() == Some(optional_offset)
             && caller.blocks().any(|block| {
                 block
                     .args
@@ -1758,8 +1758,7 @@ fn frame_publication_reads_branch_bindings_without_a_closure_load() {
     // The frame can escape before either arm. At yield, the surviving
     // reference observes the selected binding even when the poll never loads it.
     body.ops.push(op(OpCode::Call, vec![], vec![]));
-    body.ops
-        .push(op_v(OpCode::ConstBool, vec![], vec![condition], 1));
+    body.ops.push(TirOp::const_bool(true, condition));
     body.terminator = Terminator::CondBranch {
         cond: condition,
         then_block: left,
@@ -1773,7 +1772,7 @@ fn frame_publication_reads_branch_bindings_without_a_closure_load() {
             id,
             args: vec![],
             ops: vec![
-                op_v(OpCode::ConstInt, vec![], vec![value], number),
+                TirOp::const_int(number, value),
                 op_v(
                     OpCode::ClosureStore,
                     vec![frame, value],
@@ -2005,7 +2004,7 @@ fn observable_poll_keeps_its_frame_on_every_exception_edge() {
     ops[allocation]
         .attrs
         .insert("value".into(), AttrValue::Int(72));
-    ops.insert(allocation, op_v(OpCode::ConstInt, vec![], vec![unread], 42));
+    ops.insert(allocation, TirOp::const_int(42, unread));
     let candidate = only_candidate(&poll, &caller);
     let function = candidate.function;
     let mut stats = FusionStats::default();
@@ -2067,8 +2066,8 @@ fn observable_poll_keeps_its_frame_on_every_exception_edge() {
             assert!(
                 cold.ops.iter().any(|op| {
                     op.runtime == Some(RuntimeFn::SplicedFrameBindHome)
-                        && definition(&caller, op.operands[1]).attrs.get("value")
-                            == Some(&AttrValue::Int(GEN_CONTROL_BYTES + 8))
+                        && definition(&caller, op.operands[1]).payload.int_value()
+                            == Some(GEN_CONTROL_BYTES + 8)
                 }),
                 "the unread argument still has a frame home"
             );
@@ -2239,9 +2238,7 @@ fn accumulating_consumer() -> (TirFunction, ValueId) {
     let next = f.fresh_value();
     f.value_types.insert(next, TirType::DynBox);
     let entry = f.entry_block;
-    f.block_mut(entry)
-        .ops
-        .insert(0, op_v(OpCode::ConstInt, vec![], vec![zero], 0));
+    f.block_mut(entry).ops.insert(0, TirOp::const_int(0, zero));
     // Every edge into the header carries the accumulator.
     for block in f.blocks_mut() {
         let source = block.id;

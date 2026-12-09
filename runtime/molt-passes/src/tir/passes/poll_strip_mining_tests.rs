@@ -2,6 +2,7 @@ use super::*;
 use crate::tir::analysis::AnalysisManager;
 use crate::tir::op_kinds_generated::ExceptionEdgeKind;
 use crate::tir::op_kinds_generated::ProofKind;
+use crate::tir::ops::AttrValue;
 
 /// How the fixture's loop departs from the canonical counted loop.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -36,8 +37,7 @@ fn op(opcode: OpCode, operands: Vec<ValueId>, results: Vec<ValueId>) -> TirOp {
 fn int(func: &mut TirFunction, value: i64, proven: bool) -> (ValueId, TirOp) {
     let result = func.fresh_value();
     func.value_types.insert(result, TirType::I64);
-    let mut constant = op(OpCode::ConstInt, vec![], vec![result]);
-    constant.attrs.insert("value".into(), AttrValue::Int(value));
+    let mut constant = TirOp::const_int(value, result);
     if proven {
         constant.mark_proof(ProofKind::InlineInt);
     }

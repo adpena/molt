@@ -205,24 +205,20 @@ fn structured_if_emits_join_arg_store_load_without_phi() {
         else_args: vec![],
     };
 
-    let mut then_attrs = AttrDict::default();
-    then_attrs.insert("value".into(), AttrValue::Int(1));
     func.insert_block(TirBlock {
         id: then_blk,
         args: vec![],
-        ops: vec![TirOp::new(OpCode::ConstInt, vec![], vec![then_val]).with_attrs(then_attrs)],
+        ops: vec![TirOp::const_int(1, then_val)],
         terminator: Terminator::Branch {
             target: join_blk,
             args: vec![then_val],
         },
     });
 
-    let mut else_attrs = AttrDict::default();
-    else_attrs.insert("value".into(), AttrValue::Int(2));
     func.insert_block(TirBlock {
         id: else_blk,
         args: vec![],
-        ops: vec![TirOp::new(OpCode::ConstInt, vec![], vec![else_val]).with_attrs(else_attrs)],
+        ops: vec![TirOp::const_int(2, else_val)],
         terminator: Terminator::Branch {
             target: join_blk,
             args: vec![else_val],
@@ -278,15 +274,11 @@ fn check_exception_materializes_handler_arg_stores() {
     let handler_block = func.fresh_block();
     let handler_arg = func.fresh_value();
 
-    let mut const_attrs = AttrDict::default();
-    const_attrs.insert("value".into(), AttrValue::Int(7));
     let mut handler_attrs = AttrDict::default();
     handler_attrs.insert("value".into(), AttrValue::Int(100));
 
     let entry = func.block_mut(func.entry_block);
-    entry
-        .ops
-        .push(TirOp::new(OpCode::ConstInt, vec![], vec![value]).with_attrs(const_attrs));
+    entry.ops.push(TirOp::const_int(7, value));
     entry
         .ops
         .push(TirOp::new(OpCode::CheckException, vec![value], vec![]).with_attrs(handler_attrs));
@@ -357,15 +349,11 @@ fn try_start_materializes_handler_arg_stores() {
     let handler_block = func.fresh_block();
     let handler_arg = func.fresh_value();
 
-    let mut const_attrs = AttrDict::default();
-    const_attrs.insert("value".into(), AttrValue::Int(7));
     let mut handler_attrs = AttrDict::default();
     handler_attrs.insert("value".into(), AttrValue::Int(100));
 
     let entry = func.block_mut(func.entry_block);
-    entry
-        .ops
-        .push(TirOp::new(OpCode::ConstInt, vec![], vec![value]).with_attrs(const_attrs));
+    entry.ops.push(TirOp::const_int(7, value));
     entry
         .ops
         .push(TirOp::new(OpCode::TryStart, vec![value], vec![]).with_attrs(handler_attrs));

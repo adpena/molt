@@ -173,15 +173,11 @@ fn frame_home_forwarding_follows_the_frame_entry_success_edge() {
 }
 
 fn const_int(value: i64, result: ValueId) -> TirOp {
-    let mut op = op(OpCode::ConstInt, vec![], vec![result]);
-    op.attrs.insert("value".into(), AttrValue::Int(value));
-    op
+    TirOp::const_int(value, result)
 }
 
 fn const_bool(value: bool, result: ValueId) -> TirOp {
-    let mut op = op(OpCode::ConstBool, vec![], vec![result]);
-    op.attrs.insert("value".into(), AttrValue::Bool(value));
-    op
+    TirOp::const_bool(value, result)
 }
 
 fn poll() -> TirOp {
@@ -530,7 +526,7 @@ fn a_binding_first_made_in_the_loop_is_written_at_the_exit_only_after_an_iterati
     let flag_const = |bid: BlockId, value: ValueId| -> Option<bool> {
         func.block(bid).ops.iter().find_map(|op| {
             (op.results == vec![value] && op.opcode == OpCode::ConstBool)
-                .then(|| matches!(op.attrs.get("value"), Some(AttrValue::Bool(true))))
+                .then(|| op.payload.bool_value() == Some(true))
         })
     };
     let entry_args = passed(BlockId(0));

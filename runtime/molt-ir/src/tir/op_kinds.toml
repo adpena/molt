@@ -1530,9 +1530,9 @@ gvn_type_gated_numberable_opcodes = [
 ]
 
 gvn_value_keyed_constant_opcodes = [
-    { opcode = "ConstInt", key = "i64_attr", attrs = ["value"] },
+    { opcode = "ConstInt", key = "int_payload" },
     { opcode = "ConstBigInt", key = "bytes_attr", attrs = ["bytes"] },
-    { opcode = "ConstBool", key = "bool_attr", attrs = ["value"] },
+    { opcode = "ConstBool", key = "bool_payload" },
     { opcode = "ConstNone", key = "none_singleton" },
     { opcode = "ConstFloat", key = "float_payload" },
     { opcode = "ConstStr", key = "str_attr", attrs = ["s_value", "value"] },
@@ -1650,9 +1650,9 @@ negated_predicates = [
 ]
 
 sccp_constant_seed_rules = [
-    { opcode = "ConstInt", rule = "int_attr" },
+    { opcode = "ConstInt", rule = "int_payload" },
     { opcode = "ConstFloat", rule = "float_payload" },
-    { opcode = "ConstBool", rule = "bool_attr" },
+    { opcode = "ConstBool", rule = "bool_payload" },
     { opcode = "ConstStr", rule = "str_attr" },
     { opcode = "ConstNone", rule = "none_singleton" },
 ]

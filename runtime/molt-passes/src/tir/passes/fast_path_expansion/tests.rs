@@ -92,8 +92,7 @@ fn publish_spliced_frames_only_on_observable_numeric_arms() {
         block
             .ops
             .push(TirOp::new(OpCode::SplicedFrameSlot, vec![], vec![identity]));
-        let mut yes = TirOp::new(OpCode::ConstBool, vec![], vec![present]);
-        yes.attrs.insert("value".into(), AttrValue::Bool(true));
+        let yes = TirOp::const_bool(true, present);
         block.ops.push(yes);
         block.ops.extend(enter);
         block.ops.push(original);
@@ -143,8 +142,7 @@ fn inline_payload_bypasses_the_boxed_continuation_after_its_observer() {
     let ret = |value| Terminator::Return {
         values: vec![value],
     };
-    let mut literal = TirOp::new(OpCode::ConstInt, vec![], vec![raw]);
-    literal.attrs.insert("value".into(), AttrValue::Int(23));
+    let literal = TirOp::const_int(23, raw);
     let observer = TirOp::new(
         OpCode::AsyncWorkPending,
         vec![],
@@ -352,10 +350,7 @@ fn with_constant(opcode: OpCode, c: i64) -> (TirFunction, ValueId, ValueId) {
     func.value_types.insert(result, TirType::DynBox);
     let entry = func.entry_block;
     let block = func.block_mut(entry);
-    block.ops.push(
-        TirOp::new(OpCode::ConstInt, vec![], vec![constant])
-            .with_attrs(AttrDict::from_iter([("value".into(), AttrValue::Int(c))])),
-    );
+    block.ops.push(TirOp::const_int(c, constant));
     block
         .ops
         .push(TirOp::new(opcode, vec![ValueId(0), constant], vec![result]));
@@ -512,7 +507,7 @@ fn identity_follows_a_forwarded_value_in_cold_and_hot_code() {
                 None
             ));
             let folded = &ops(&func, OpCode::ConstBool)[0].1;
-            assert_eq!(folded.attrs.get("value"), Some(&AttrValue::Bool(expected)));
+            assert_eq!(folded.payload.bool_value(), Some(expected));
             assert_valid(&func);
         }
     }
@@ -664,9 +659,7 @@ fn truthiness_of_raw_scalars_keeps_its_lowering() {
         let scalar = func.fresh_value();
         let truth = func.fresh_value();
         let literal = match ty {
-            TirType::Bool => TirOp::new(OpCode::ConstBool, vec![], vec![scalar]).with_attrs(
-                AttrDict::from_iter([("value".into(), AttrValue::Bool(true))]),
-            ),
+            TirType::Bool => TirOp::const_bool(true, scalar),
             _ => TirOp::const_float(1.5, scalar),
         };
         let opcode = literal.opcode;
@@ -834,10 +827,7 @@ fn raw_operand_comparisons_keep_their_lowering() {
         let entry = func.entry_block;
         let block = func.block_mut(entry);
         for (value, c) in [(lhs, 3), (rhs, 4)] {
-            block.ops.push(
-                TirOp::new(OpCode::ConstInt, vec![], vec![value])
-                    .with_attrs(AttrDict::from_iter([("value".into(), AttrValue::Int(c))])),
-            );
+            block.ops.push(TirOp::const_int(c, value));
         }
         block
             .ops
@@ -963,10 +953,7 @@ fn a_guarded_call_admits_then_calls_its_target_directly() {
                 .ops
                 .iter()
                 .find(|op| op.results == [value])
-                .and_then(|op| match op.attrs.get("value") {
-                    Some(AttrValue::Int(v)) => Some(*v),
-                    _ => None,
-                })
+                .and_then(|op| op.payload.int_value())
         };
         assert_eq!(eligible.operands[0], ValueId(0));
         assert_eq!(constant(eligible.operands[1]), Some(1));
@@ -1086,12 +1073,7 @@ fn counted_loop(exact_accumulator: bool) -> (TirFunction, ValueId, ValueId) {
         func.fresh_block(),
         func.fresh_block(),
     );
-    let constant = |value: i64, result: ValueId| {
-        TirOp::new(OpCode::ConstInt, vec![], vec![result]).with_attrs(AttrDict::from_iter([(
-            "value".into(),
-            AttrValue::Int(value),
-        )]))
-    };
+    let constant = |value: i64, result: ValueId| TirOp::const_int(value, result);
     let entry = func.entry_block;
     let block = func.block_mut(entry);
     block.ops = vec![constant(0, zero), constant(1, one), constant(100, stop)];
@@ -1838,11 +1820,7 @@ fn two_constants(opcode: OpCode, a: i64, b: i64) -> (TirFunction, ValueId, Value
     func.value_types.insert(rhs, TirType::I64);
     let entry = func.entry_block;
     let block = func.block_mut(entry);
-    block.ops.insert(
-        1,
-        TirOp::new(OpCode::ConstInt, vec![], vec![rhs])
-            .with_attrs(AttrDict::from_iter([("value".into(), AttrValue::Int(b))])),
-    );
+    block.ops.insert(1, TirOp::const_int(b, rhs));
     block.ops.last_mut().unwrap().operands = vec![lhs, rhs];
     (func, lhs, rhs)
 }
@@ -1937,10 +1915,7 @@ fn two_raw_operands_keep_the_backend_lane() {
 fn guards(func: &TirFunction) -> Vec<(OpCode, i64)> {
     let constants: std::collections::BTreeMap<ValueId, i64> = ops(func, OpCode::ConstInt)
         .iter()
-        .filter_map(|(_, op)| match op.attrs.get("value") {
-            Some(AttrValue::Int(value)) => Some((op.results[0], *value)),
-            _ => None,
-        })
+        .filter_map(|(_, op)| Some((op.results[0], op.payload.int_value()?)))
         .collect();
     let mut found = Vec::new();
     for opcode in [OpCode::Ge, OpCode::Le] {
@@ -2066,20 +2041,8 @@ fn a_raw_int_meets_a_boxed_block_argument_on_its_own_edge() {
     let exit = func.fresh_block();
     let other = func.fresh_block();
     let block = func.block_mut(entry);
-    block
-        .ops
-        .push(
-            TirOp::new(OpCode::ConstInt, vec![], vec![wide]).with_attrs(AttrDict::from_iter([(
-                "value".into(),
-                AttrValue::Int(1 << 50),
-            )])),
-        );
-    block.ops.push(
-        TirOp::new(OpCode::ConstBool, vec![], vec![flag]).with_attrs(AttrDict::from_iter([(
-            "value".into(),
-            AttrValue::Bool(true),
-        )])),
-    );
+    block.ops.push(TirOp::const_int(1 << 50, wide));
+    block.ops.push(TirOp::const_bool(true, flag));
     block.terminator = Terminator::CondBranch {
         cond: flag,
         then_block: exit,
@@ -2640,10 +2603,7 @@ fn a_checked_add_of_a_boxed_operand_takes_the_plain_inline_arm() {
     func.value_types.insert(overflow, TirType::Bool);
     let entry = func.entry_block;
     let block = func.block_mut(entry);
-    block.ops.push(
-        TirOp::new(OpCode::ConstInt, vec![], vec![one])
-            .with_attrs(AttrDict::from_iter([("value".into(), AttrValue::Int(1))])),
-    );
+    block.ops.push(TirOp::const_int(1, one));
     block.ops.push(TirOp::new(
         OpCode::CheckedAdd,
         vec![x, one],
@@ -2659,7 +2619,7 @@ fn a_checked_add_of_a_boxed_operand_takes_the_plain_inline_arm() {
         .into_iter()
         .find(|(_, op)| op.results == [overflow])
         .expect("the overflow flag is a constant");
-    assert_eq!(flag.attrs.get("value"), Some(&AttrValue::Bool(false)));
+    assert_eq!(flag.payload.bool_value(), Some(false));
     // The plain add's expansion: one tag test and the runtime add only on its
     // slow arm.
     assert_eq!(ops(&func, OpCode::IsInlineInt).len(), 1);

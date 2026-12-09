@@ -4,7 +4,7 @@ use std::cell::OnceCell;
 use crate::tir::blocks::BlockId;
 use crate::tir::function::TirFunction;
 use crate::tir::numeric_facts::IntRange;
-use crate::tir::ops::{AttrValue, OpCode};
+use crate::tir::ops::OpCode;
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
 
@@ -24,7 +24,7 @@ impl BranchlessFacts {
                 if op.opcode == OpCode::ConstInt
                     && op.has_valid_shape()
                     && op.operands.is_empty()
-                    && let Some(AttrValue::Int(v)) = op.attrs.get("value")
+                    && let crate::tir::ops::OpPayload::Int(v) = &op.payload
                 {
                     for &res in &op.results {
                         const_map.insert(res, *v);

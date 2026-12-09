@@ -68,8 +68,7 @@ pub(super) fn present(
         ops.push(op);
     }
     let id = word(func, TirType::Bool);
-    let mut op = TirOp::new(OpCode::ConstBool, vec![], vec![id]);
-    op.attrs.insert("value".into(), AttrValue::Bool(true));
+    let op = TirOp::const_bool(true, id);
     ops.push(op);
     id
 }

@@ -1,6 +1,6 @@
 use crate::tir::blocks::Terminator;
 use crate::tir::function::TirFunction;
-use crate::tir::ops::{AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
 use molt_ir::OpKind;
@@ -44,8 +44,7 @@ impl Body {
 
     fn int(&mut self, constant: i64) -> ValueId {
         let value = self.value(TirType::I64);
-        let mut op = TirOp::new(OpCode::ConstInt, vec![], vec![value]);
-        op.attrs.insert("value".into(), AttrValue::Int(constant));
+        let op = TirOp::const_int(constant, value);
         self.ops.push(op);
         value
     }
@@ -118,10 +117,7 @@ fn constant(func: &TirFunction, value: ValueId) -> i64 {
         .flat_map(|block| &block.ops)
         .find(|op| op.results == [value])
         .expect("the constant is defined");
-    match op.attrs.get("value") {
-        Some(AttrValue::Int(constant)) => *constant,
-        other => panic!("not an int constant: {other:?}"),
-    }
+    op.payload.int_value().expect("integer constant")
 }
 
 fn kernel(func: &TirFunction) -> Option<&TirOp> {

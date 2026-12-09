@@ -694,13 +694,7 @@ fn lower_const_and_return() {
     );
     let v0 = func.fresh_value();
     let entry = func.block_mut(func.entry_block);
-    entry
-        .ops
-        .push(TirOp::new(OpCode::ConstInt, vec![], vec![v0]).with_attrs({
-            let mut m = AttrDict::default();
-            m.insert("value".into(), AttrValue::Int(42));
-            m
-        }));
+    entry.ops.push(TirOp::const_int(42, v0));
     entry.terminator = Terminator::Return { values: vec![v0] };
 
     let llvm_fn = lower_tir_to_llvm(&func, &backend);

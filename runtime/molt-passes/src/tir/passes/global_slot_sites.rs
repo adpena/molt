@@ -182,10 +182,7 @@ pub fn run(func: &mut TirFunction) -> PassStats {
                 rewritten.push(get);
             } else {
                 let index = fresh(func, TirType::I64);
-                let mut index_op = new_op(OpCode::ConstInt, vec![], vec![index], span);
-                index_op
-                    .attrs
-                    .insert("value".into(), AttrValue::Int(i64::from(slot.index)));
+                let index_op = TirOp::const_int(i64::from(slot.index), index).with_span(span);
                 rewritten.push(index_op);
                 // [module, name, value] or, for STORE_GLOBAL in a function,
                 // [globals(), name, value]: its by-name fallback stores into

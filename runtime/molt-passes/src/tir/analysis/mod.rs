@@ -475,7 +475,7 @@ fn ops_sensitive(id: AnalysisId) -> bool {
 mod tests {
     use super::*;
     use crate::tir::blocks::{LoopRole, Terminator, TirBlock};
-    use crate::tir::ops::{AttrDict, OpCode, TirOp};
+    use crate::tir::ops::{OpCode, TirOp};
     use crate::tir::types::TirType;
 
     /// Linear chain bb0 → bb1 → bb2.
@@ -750,11 +750,7 @@ mod tests {
         let v = func.fresh_value();
         {
             let entry = func.block_mut(func.entry_block);
-            entry
-                .ops
-                .push(TirOp::new(OpCode::ConstInt, vec![], vec![v]).with_attrs(
-                    AttrDict::from_iter([("value".into(), molt_ir::tir::ops::AttrValue::Int(7))]),
-                ));
+            entry.ops.push(TirOp::const_int(7, v));
             entry.terminator = Terminator::Return { values: vec![] };
         }
         let mut am = AnalysisManager::new();

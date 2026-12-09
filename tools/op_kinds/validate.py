@@ -1537,7 +1537,7 @@ def _validate_gvn_value_keyed_constant_facts(
                 f"{sorted(_GVN_VALUE_KEY_KINDS)}"
             )
         attrs = row.get("attrs", [])
-        if key in {"none_singleton", "float_payload"}:
+        if key in {"none_singleton", "int_payload", "bool_payload", "float_payload"}:
             if attrs not in ([], None):
                 raise OpKindTableError(
                     f"gvn_value_keyed_constant_opcodes {opcode}: {key} "

@@ -8,11 +8,7 @@ use crate::tir::types::TirType;
 use crate::tir::values::{TirValue, ValueId};
 
 fn make_const_int(value: i64, result: ValueId) -> TirOp {
-    TirOp::new(OpCode::ConstInt, vec![], vec![result]).with_attrs({
-        let mut m = AttrDict::default();
-        m.insert("value".into(), AttrValue::Int(value));
-        m
-    })
+    TirOp::const_int(value, result)
 }
 
 fn make_binop(opcode: OpCode, lhs: ValueId, rhs: ValueId, result: ValueId) -> TirOp {
@@ -20,11 +16,7 @@ fn make_binop(opcode: OpCode, lhs: ValueId, rhs: ValueId, result: ValueId) -> Ti
 }
 
 fn make_const_bool(value: bool, result: ValueId) -> TirOp {
-    TirOp::new(OpCode::ConstBool, vec![], vec![result]).with_attrs({
-        let mut m = AttrDict::default();
-        m.insert("value".into(), AttrValue::Bool(value));
-        m
-    })
+    TirOp::const_bool(value, result)
 }
 
 fn make_const_bytes(bytes: &[u8], result: ValueId) -> TirOp {

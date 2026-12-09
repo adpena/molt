@@ -109,7 +109,7 @@ mod tests {
     use super::*;
     use crate::tir::blocks::Terminator;
     use crate::tir::function::TirFunction;
-    use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
+    use crate::tir::ops::{AttrValue, OpCode, TirOp};
     use crate::tir::types::TirType;
     use crate::tir::values::ValueId;
 
@@ -118,9 +118,7 @@ mod tests {
     }
 
     fn make_const_int(result: u32) -> TirOp {
-        let mut attrs = AttrDict::default();
-        attrs.insert("value".into(), AttrValue::Int(1));
-        TirOp::new(OpCode::ConstInt, vec![], vec![ValueId(result)]).with_attrs(attrs)
+        TirOp::const_int(1, ValueId(result))
     }
 
     fn make_binop(opcode: OpCode, result: u32, lhs: u32, rhs: u32) -> TirOp {

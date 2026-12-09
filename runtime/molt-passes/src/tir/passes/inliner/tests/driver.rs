@@ -678,10 +678,7 @@ fn const_ints(f: &TirFunction) -> Vec<i64> {
         .blocks()
         .flat_map(|block| block.ops.iter())
         .filter(|op| op.opcode == OpCode::ConstInt)
-        .filter_map(|op| match op.attrs.get("value") {
-            Some(AttrValue::Int(value)) => Some(*value),
-            _ => None,
-        })
+        .filter_map(|op| op.payload.int_value())
         .collect();
     values.sort_unstable();
     values

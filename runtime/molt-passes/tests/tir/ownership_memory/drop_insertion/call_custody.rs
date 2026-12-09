@@ -256,13 +256,7 @@ fn raw_operand_carries_no_reference_into_the_call() {
     let raw = flag(&mut func);
     body(
         &mut func,
-        vec![
-            op(OpCode::ConstBool, vec![], vec![raw]).with_attrs(AttrDict::from_iter([(
-                "value".into(),
-                molt_ir::tir::ops::AttrValue::Bool(true),
-            )])),
-            transfer(vec![raw]),
-        ],
+        vec![TirOp::const_bool(true, raw), transfer(vec![raw])],
         done(vec![]),
     );
     insert(&mut func);

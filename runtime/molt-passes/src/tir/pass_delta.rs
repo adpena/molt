@@ -647,7 +647,6 @@ fn negative_counts(delta: &BTreeMap<String, isize>) -> BTreeMap<String, usize> {
 mod tests {
     use super::*;
     use crate::tir::blocks::{Terminator, TirBlock};
-    use crate::tir::ops::{AttrDict, AttrValue};
     use crate::tir::target_info::TargetInfo;
 
     fn op(opcode: OpCode, operands: Vec<ValueId>, results: Vec<ValueId>) -> TirOp {
@@ -691,10 +690,8 @@ mod tests {
         );
         let value = func.fresh_value();
         func.value_types.insert(value, TirType::I64);
-        let mut attrs = AttrDict::default();
-        attrs.insert("value".into(), AttrValue::Int(1));
         let block = func.block_mut(func.entry_block);
-        block.ops = vec![TirOp::new(OpCode::ConstInt, vec![], vec![value]).with_attrs(attrs)];
+        block.ops = vec![TirOp::const_int(1, value)];
         block.terminator = Terminator::Return {
             values: vec![value],
         };
@@ -818,7 +815,7 @@ mod tests {
         func.insert_block(TirBlock {
             id: constant_block,
             args: vec![],
-            ops: vec![op(OpCode::ConstBool, vec![], vec![truth])],
+            ops: vec![TirOp::const_bool(true, truth)],
             terminator: branch_to_exit(truth),
         });
         func.insert_block(TirBlock {

@@ -126,11 +126,6 @@ fn structured_if_must_not_inline_exception_handler_target_blocks() {
     let handler_value = func.fresh_value();
     let else_value = func.fresh_value();
 
-    let mut handler_attrs = AttrDict::default();
-    handler_attrs.insert("value".into(), AttrValue::Int(7));
-    let mut else_attrs = AttrDict::default();
-    else_attrs.insert("value".into(), AttrValue::Int(9));
-
     let entry = func.block_mut(func.entry_block);
     let mut check_exc_attrs = AttrDict::default();
     check_exc_attrs.insert("value".into(), AttrValue::Int(100));
@@ -148,9 +143,7 @@ fn structured_if_must_not_inline_exception_handler_target_blocks() {
     func.insert_block(TirBlock {
         id: handler_block,
         args: vec![],
-        ops: vec![
-            TirOp::new(OpCode::ConstInt, vec![], vec![handler_value]).with_attrs(handler_attrs),
-        ],
+        ops: vec![TirOp::const_int(7, handler_value)],
         terminator: Terminator::Return {
             values: vec![handler_value],
         },
@@ -158,7 +151,7 @@ fn structured_if_must_not_inline_exception_handler_target_blocks() {
     func.insert_block(TirBlock {
         id: else_block,
         args: vec![],
-        ops: vec![TirOp::new(OpCode::ConstInt, vec![], vec![else_value]).with_attrs(else_attrs)],
+        ops: vec![TirOp::const_int(9, else_value)],
         terminator: Terminator::Return {
             values: vec![else_value],
         },
@@ -193,13 +186,11 @@ fn emit_guard_raise_path_keeps_cleanup_blocks_after_raise() {
     let raise_value = func.fresh_value();
     let cleanup_value = func.fresh_value();
 
-    let mut raise_attrs = AttrDict::default();
-    raise_attrs.insert("value".into(), AttrValue::Int(7));
     func.insert_block(TirBlock {
         id: raise_block,
         args: vec![],
         ops: vec![
-            TirOp::new(OpCode::ConstInt, vec![], vec![raise_value]).with_attrs(raise_attrs),
+            TirOp::const_int(7, raise_value),
             TirOp::new(OpCode::Raise, vec![raise_value], vec![]),
         ],
         terminator: Terminator::Branch {
@@ -208,14 +199,10 @@ fn emit_guard_raise_path_keeps_cleanup_blocks_after_raise() {
         },
     });
 
-    let mut cleanup_attrs = AttrDict::default();
-    cleanup_attrs.insert("value".into(), AttrValue::Int(2));
     func.insert_block(TirBlock {
         id: cleanup_block,
         args: vec![],
-        ops: vec![
-            TirOp::new(OpCode::ConstInt, vec![], vec![cleanup_value]).with_attrs(cleanup_attrs),
-        ],
+        ops: vec![TirOp::const_int(2, cleanup_value)],
         terminator: Terminator::Return {
             values: vec![cleanup_value],
         },
@@ -301,9 +288,7 @@ fn explicit_loop_cond_block_is_not_reclassified_as_guard_when_exit_raises() {
         id: exit_raise,
         args: vec![],
         ops: vec![
-            TirOp::new(OpCode::ConstInt, vec![], vec![raise_value]).with_attrs(
-                AttrDict::from_iter([("value".into(), molt_ir::tir::ops::AttrValue::Int(8))]),
-            ),
+            TirOp::const_int(8, raise_value),
             TirOp::new(OpCode::Raise, vec![raise_value], vec![]),
         ],
         terminator: Terminator::Branch {
@@ -668,13 +653,11 @@ fn loop_guard_raise_chain_keeps_cleanup_handler_label() {
         },
     });
 
-    let mut raise_attrs = AttrDict::default();
-    raise_attrs.insert("value".into(), AttrValue::Int(7));
     func.insert_block(TirBlock {
         id: raise_block,
         args: vec![],
         ops: vec![
-            TirOp::new(OpCode::ConstInt, vec![], vec![raise_value]).with_attrs(raise_attrs),
+            TirOp::const_int(7, raise_value),
             TirOp::new(OpCode::Raise, vec![raise_value], vec![]),
         ],
         terminator: Terminator::Branch {
@@ -683,12 +666,10 @@ fn loop_guard_raise_chain_keeps_cleanup_handler_label() {
         },
     });
 
-    let mut exit_attrs = AttrDict::default();
-    exit_attrs.insert("value".into(), AttrValue::Int(0));
     func.insert_block(TirBlock {
         id: exit_block,
         args: vec![],
-        ops: vec![TirOp::new(OpCode::ConstInt, vec![], vec![exit_value]).with_attrs(exit_attrs)],
+        ops: vec![TirOp::const_int(0, exit_value)],
         terminator: Terminator::Return {
             values: vec![exit_value],
         },
@@ -709,14 +690,10 @@ fn loop_guard_raise_chain_keeps_cleanup_handler_label() {
         },
     });
 
-    let mut return_attrs = AttrDict::default();
-    return_attrs.insert("value".into(), AttrValue::Int(1));
     func.insert_block(TirBlock {
         id: return_block,
         args: vec![],
-        ops: vec![
-            TirOp::new(OpCode::ConstInt, vec![], vec![return_value]).with_attrs(return_attrs),
-        ],
+        ops: vec![TirOp::const_int(1, return_value)],
         terminator: Terminator::Return {
             values: vec![return_value],
         },
@@ -734,14 +711,10 @@ fn loop_guard_raise_chain_keeps_cleanup_handler_label() {
         },
     });
 
-    let mut cleanup_attrs = AttrDict::default();
-    cleanup_attrs.insert("value".into(), AttrValue::Int(2));
     func.insert_block(TirBlock {
         id: cleanup_block,
         args: vec![],
-        ops: vec![
-            TirOp::new(OpCode::ConstInt, vec![], vec![cleanup_value]).with_attrs(cleanup_attrs),
-        ],
+        ops: vec![TirOp::const_int(2, cleanup_value)],
         terminator: Terminator::Return {
             values: vec![cleanup_value],
         },

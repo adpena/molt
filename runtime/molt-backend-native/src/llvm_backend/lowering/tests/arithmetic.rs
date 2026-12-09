@@ -158,13 +158,7 @@ fn lower_conditional_branch() {
     func.insert_block(TirBlock {
         id: then_id,
         args: vec![],
-        ops: vec![
-            TirOp::new(OpCode::ConstInt, vec![], vec![v_one]).with_attrs({
-                let mut m = AttrDict::default();
-                m.insert("value".into(), AttrValue::Int(1));
-                m
-            }),
-        ],
+        ops: vec![TirOp::const_int(1, v_one)],
         terminator: Terminator::Return {
             values: vec![v_one],
         },
@@ -174,13 +168,7 @@ fn lower_conditional_branch() {
     func.insert_block(TirBlock {
         id: else_id,
         args: vec![],
-        ops: vec![
-            TirOp::new(OpCode::ConstInt, vec![], vec![v_zero]).with_attrs({
-                let mut m = AttrDict::default();
-                m.insert("value".into(), AttrValue::Int(0));
-                m
-            }),
-        ],
+        ops: vec![TirOp::const_int(0, v_zero)],
         terminator: Terminator::Return {
             values: vec![v_zero],
         },

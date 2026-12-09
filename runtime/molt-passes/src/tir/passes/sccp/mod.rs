@@ -1078,8 +1078,8 @@ fn rewrite_as_constant(op: &mut TirOp, constant: &ConstVal) -> bool {
     let (opcode, payload, attrs) = match constant {
         ConstVal::Int(value) => (
             OpCode::ConstInt,
-            OpPayload::None,
-            AttrDict::from_iter([("value".into(), AttrValue::Int(*value))]),
+            OpPayload::Int(*value),
+            AttrDict::default(),
         ),
         ConstVal::Float(value) => (
             OpCode::ConstFloat,
@@ -1088,8 +1088,8 @@ fn rewrite_as_constant(op: &mut TirOp, constant: &ConstVal) -> bool {
         ),
         ConstVal::Bool(value) => (
             OpCode::ConstBool,
-            OpPayload::None,
-            AttrDict::from_iter([("value".into(), AttrValue::Bool(*value))]),
+            OpPayload::Bool(*value),
+            AttrDict::default(),
         ),
         ConstVal::Str(value) => (
             OpCode::ConstStr,
@@ -1120,13 +1120,15 @@ fn seed_constant_lattice_value(op: &TirOp) -> Option<Lattice> {
     if !admits_constant_result(op) {
         return Some(Lattice::Overdefined);
     }
-    let attrs = &op.attrs;
     match opcode_sccp_constant_seed_rule_table(op.opcode) {
         SccpConstantSeedRule::None => None,
-        SccpConstantSeedRule::IntAttr => Some(match attrs.get("value") {
-            Some(AttrValue::Int(v)) => Lattice::Constant(ConstVal::Int(*v)),
-            _ => Lattice::Overdefined,
-        }),
+        SccpConstantSeedRule::IntPayload => Some(
+            op.payload
+                .int_value()
+                .map_or(Lattice::Overdefined, |value| {
+                    Lattice::Constant(ConstVal::Int(value))
+                }),
+        ),
         SccpConstantSeedRule::FloatPayload => Some(
             op.payload
                 .float_value()
@@ -1134,10 +1136,13 @@ fn seed_constant_lattice_value(op: &TirOp) -> Option<Lattice> {
                     Lattice::Constant(ConstVal::Float(value))
                 }),
         ),
-        SccpConstantSeedRule::BoolAttr => Some(match attrs.get("value") {
-            Some(AttrValue::Bool(v)) => Lattice::Constant(ConstVal::Bool(*v)),
-            _ => Lattice::Overdefined,
-        }),
+        SccpConstantSeedRule::BoolPayload => Some(
+            op.payload
+                .bool_value()
+                .map_or(Lattice::Overdefined, |value| {
+                    Lattice::Constant(ConstVal::Bool(value))
+                }),
+        ),
         SccpConstantSeedRule::StrAttr => {
             use molt_ir::literal_payload::LiteralPayload;
             let payload = LiteralPayload::from_tir(op).unwrap_or_else(|error| panic!("{error}"));

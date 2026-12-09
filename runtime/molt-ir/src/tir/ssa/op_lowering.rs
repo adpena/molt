@@ -48,7 +48,7 @@ impl<'a> SsaContext<'a> {
         let opcode = if value == "none" {
             OpCode::ConstNone
         } else if let Ok(value) = value.parse::<i64>() {
-            attrs.insert("value".into(), AttrValue::Int(value));
+            payload = OpPayload::Int(value);
             OpCode::ConstInt
         } else if let Ok(value) = value.parse::<f64>() {
             payload = OpPayload::float(value);
@@ -152,6 +152,10 @@ impl<'a> SsaContext<'a> {
                 Some(Ok(before)) => OpPayload::Star(StarShape { before }),
                 _ => OpPayload::None,
             },
+            _ if opcode == OpCode::ConstInt => op.value.map_or(OpPayload::None, OpPayload::Int),
+            _ if opcode == OpCode::ConstBool => op
+                .value
+                .map_or(OpPayload::None, |value| OpPayload::Bool(value != 0)),
             _ if opcode == OpCode::ConstFloat || (opcode == OpCode::Copy && !mapped_kind) => {
                 op.cold().f_value.map_or(OpPayload::None, OpPayload::float)
             }
@@ -159,23 +163,14 @@ impl<'a> SsaContext<'a> {
         };
         let value = match op.kind {
             crate::OpKind::UnpackSequence | crate::OpKind::UnpackStar => None,
+            _ if matches!(opcode, OpCode::ConstInt | OpCode::ConstBool) => None,
             _ => op.value,
         };
 
         // Build attrs from literal values on the op.
         let mut attrs = AttrDict::default();
         if let Some(v) = value {
-            // ConstBool values must be stored as AttrValue::Bool so that
-            // downstream passes (SCCP, canonicalize, GVN) can read the
-            // boolean constant correctly.  The SSA lift previously stored
-            // all values as AttrValue::Int, which made ConstBool(True)
-            // and ConstBool(False) indistinguishable to passes that only
-            // pattern-matched on AttrValue::Bool.
-            if op.kind == crate::OpKind::ConstBool {
-                attrs.insert("value".into(), AttrValue::Bool(v != 0));
-            } else {
-                attrs.insert("value".into(), AttrValue::Int(v));
-            }
+            attrs.insert("value".into(), AttrValue::Int(v));
         }
         if let Some(ref v) = op.s_value
             && !matches!(opcode, OpCode::ModuleSlot | OpCode::StaticCellBase)

@@ -2656,12 +2656,7 @@ mod tests {
         tir.value_types
             .insert(value, crate::tir::types::TirType::I64);
         tir.block_mut(tir.entry_block).ops = vec![
-            TirOp::new(OpCode::ConstInt, vec![], vec![value])
-                .with_attrs({
-                    let mut attrs = crate::tir::ops::AttrDict::default();
-                    attrs.insert("value".into(), crate::tir::ops::AttrValue::Int(7));
-                    attrs
-                }),
+            TirOp::const_int(7, value),
             TirOp::new(OpCode::BuildList, vec![value], vec![temporary]),
         ];
         tir.block_mut(tir.entry_block).terminator = crate::tir::blocks::Terminator::Return {

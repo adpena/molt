@@ -166,10 +166,7 @@ fn immediate_exception_test_clears_only_its_false_edge() {
 }
 
 fn const_int(result: ValueId, value: i64) -> TirOp {
-    let mut op = op(OpCode::ConstInt);
-    op.results = vec![result];
-    op.attrs.insert("value".into(), AttrValue::Int(value));
-    op
+    TirOp::const_int(value, result)
 }
 
 fn state_yield(state: i64) -> TirOp {

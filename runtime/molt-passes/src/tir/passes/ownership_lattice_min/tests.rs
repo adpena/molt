@@ -1,7 +1,7 @@
 use super::*;
 use crate::tir::blocks::Terminator;
 use crate::tir::function::TirFunction;
-use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
+use crate::tir::ops::{AttrValue, OpCode, TirOp};
 use crate::tir::passes::alias_analysis::build_alias_union_find;
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
@@ -462,12 +462,7 @@ fn drop_eligibility_combines_root_facts_and_raw_scalar_filter() {
         vec![heap],
         vec![heap_alias],
     ));
-    entry.ops.push(
-        op(OpCode::ConstInt, vec![], vec![raw]).with_attrs(AttrDict::from_iter([(
-            "value".into(),
-            molt_ir::tir::ops::AttrValue::Int(27),
-        )])),
-    );
+    entry.ops.push(TirOp::const_int(27, raw));
     entry.ops.push(original_kind_copy(
         molt_ir::OpKind::FunctionClosureBits,
         vec![heap],
@@ -1426,8 +1421,7 @@ fn binding_views_join_through_block_arguments() {
     load.attrs.insert("value".into(), AttrValue::Int(0));
     let mut check = op(OpCode::CheckException, vec![first], vec![]);
     check.attrs.insert("value".into(), AttrValue::Int(61));
-    let mut constant = op(OpCode::ConstInt, vec![], vec![raw]);
-    constant.attrs.insert("value".into(), AttrValue::Int(3));
+    let constant = TirOp::const_int(3, raw);
     let entry = f.block_mut(f.entry_block);
     entry.ops = vec![
         op(OpCode::Call, vec![], vec![value]),

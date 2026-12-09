@@ -5,7 +5,7 @@ use crate::tir::op_kinds_generated::{
 use crate::tir::op_kinds_generated::{
     SimpleIrVarFieldRole, simpleir_first_trailing_result_arg_table, simpleir_var_field_role_table,
 };
-use crate::tir::ops::{AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::simple_value_names::SimpleValueNames;
 
 use super::op_utils::{
@@ -121,7 +121,7 @@ fn lower_op(
         }),
         OpCode::ConstInt => Some(OpIR {
             kind: molt_ir::OpKind::Const,
-            value: attr_int(&op.attrs, "value"),
+            value: op.payload.int_value(),
             out: out_var,
             ..OpIR::new(molt_ir::OpKind::Const)
         }),
@@ -141,14 +141,7 @@ fn lower_op(
         ),
         OpCode::ConstBool => Some(OpIR {
             kind: molt_ir::OpKind::ConstBool,
-            // Both the SSA lift and SCCP store ConstBool values as
-            // AttrValue::Bool.  Legacy AttrValue::Int is handled for
-            // backward compatibility with cached TIR artifacts.
-            value: Some(match op.attrs.get("value") {
-                Some(AttrValue::Bool(b)) => u8::from(*b) as i64,
-                Some(AttrValue::Int(i)) => u8::from(*i != 0) as i64,
-                _ => 0,
-            }),
+            value: op.payload.bool_value().map(i64::from),
             out: out_var,
             ..OpIR::new(molt_ir::OpKind::ConstBool)
         }),

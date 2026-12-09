@@ -19,8 +19,7 @@ fn const_str(func: &mut TirFunction, s: &str) -> (TirOp, ValueId) {
 
 fn const_int(func: &mut TirFunction, v: i64) -> (TirOp, ValueId) {
     let r = func.fresh_value();
-    let mut o = op(OpCode::ConstInt, vec![], vec![r]);
-    o.attrs.insert("value".into(), AttrValue::Int(v));
+    let o = TirOp::const_int(v, r);
     func.value_types.insert(r, TirType::I64);
     (o, r)
 }

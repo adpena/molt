@@ -19,9 +19,7 @@ fn int_value(func: &mut TirFunction) -> ValueId {
 }
 
 fn const_int(value: i64, result: ValueId) -> TirOp {
-    let mut op = TirOp::new(OpCode::ConstInt, vec![], vec![result]);
-    op.attrs.insert("value".into(), AttrValue::Int(value));
-    op
+    TirOp::const_int(value, result)
 }
 
 fn check_exception(label: i64) -> TirOp {

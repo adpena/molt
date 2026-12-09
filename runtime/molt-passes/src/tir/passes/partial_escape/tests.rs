@@ -37,9 +37,7 @@ fn poll() -> TirOp {
 }
 
 fn const_int(value: i64, result: ValueId) -> TirOp {
-    let mut op = op(OpCode::ConstInt, vec![], vec![result]);
-    op.attrs.insert("value".into(), AttrValue::Int(value));
-    op
+    TirOp::const_int(value, result)
 }
 
 fn field_store(object: ValueId, value: ValueId, offset: i64) -> TirOp {
@@ -109,10 +107,7 @@ fn point_loop(extra: Vec<TirOp>) -> TirFunction {
         target: BlockId(1),
         args: vec![ValueId(1)],
     };
-    let mut condition = op(OpCode::ConstBool, vec![], vec![ValueId(3)]);
-    condition
-        .attrs
-        .insert("value".into(), AttrValue::Bool(true));
+    let condition = TirOp::const_bool(true, ValueId(3));
     func.insert_block(block(
         1,
         vec![TirValue {
@@ -307,10 +302,7 @@ fn diamond(writes: [Vec<TirOp>; 3]) -> TirFunction {
     func.next_block = 10;
     func.value_types.insert(ValueId(10), TirType::DynBox);
     func.value_types.insert(ValueId(11), TirType::I64);
-    let mut condition = op(OpCode::ConstBool, vec![], vec![ValueId(3)]);
-    condition
-        .attrs
-        .insert("value".into(), AttrValue::Bool(true));
+    let condition = TirOp::const_bool(true, ValueId(3));
     let allocation = quiet_allocation(func.names_mut(), ValueId(5), ValueId(10));
     let entry = func.block_mut(BlockId(0));
     entry.ops = vec![
@@ -508,14 +500,10 @@ fn a_write_after_a_mixed_merge_materializes_only_when_still_virtual() {
             .ops
             .iter()
             .find(|op| op.opcode == OpCode::ConstBool && op.results == vec![*flag])
-            .and_then(|op| op.attrs.get("value").cloned())
+            .and_then(|op| op.payload.bool_value())
     };
-    assert_eq!(
-        flag_of(1),
-        Some(AttrValue::Bool(true)),
-        "bb1 built the object"
-    );
-    assert_eq!(flag_of(2), Some(AttrValue::Bool(false)), "bb2 did not");
+    assert_eq!(flag_of(1), Some(true), "bb1 built the object");
+    assert_eq!(flag_of(2), Some(false), "bb2 did not");
     // bb3 tests the flag: a set flag skips to the join (the slot holds the
     // object); a clear one allocates and writes.
     let Terminator::CondBranch {
@@ -604,10 +592,7 @@ fn tuple_loop_then(exit: Vec<TirOp>) -> TirFunction {
         target: BlockId(1),
         args: vec![ValueId(5)],
     };
-    let mut condition = op(OpCode::ConstBool, vec![], vec![ValueId(3)]);
-    condition
-        .attrs
-        .insert("value".into(), AttrValue::Bool(true));
+    let condition = TirOp::const_bool(true, ValueId(3));
     func.insert_block(block(
         1,
         vec![TirValue {
@@ -706,9 +691,12 @@ fn an_object_returned_after_its_loop_is_built_once_after_it() {
         panic!("the entry branches to the header");
     };
     let entry_flag = *args.last().unwrap();
-    assert!(func.block(func.entry_block).ops.iter().any(|op| {
-        op.results == vec![entry_flag] && op.attrs.get("value") == Some(&AttrValue::Bool(false))
-    }));
+    assert!(
+        func.block(func.entry_block)
+            .ops
+            .iter()
+            .any(|op| { op.results == vec![entry_flag] && op.payload.bool_value() == Some(false) })
+    );
 }
 
 #[test]

@@ -1791,23 +1791,18 @@ fn home_writes(
 /// A zero of a carriable type: the value an edge from outside the loop
 /// passes for a carried slot. No write reads it.
 fn zero_of(ty: &TirType, result: ValueId) -> TirOp {
-    let (opcode, value) = match ty {
-        TirType::I64 => (OpCode::ConstInt, AttrValue::Int(0)),
-        TirType::F64 => return TirOp::const_float(0.0, result),
-        TirType::Bool => (OpCode::ConstBool, AttrValue::Bool(false)),
-        // An owned carried binding: `None` owns no reference to release.
-        TirType::DynBox => return TirOp::new(OpCode::ConstNone, vec![], vec![result]),
+    match ty {
+        TirType::I64 => TirOp::const_int(0, result),
+        TirType::F64 => TirOp::const_float(0.0, result),
+        TirType::Bool => TirOp::const_bool(false, result),
+        // An owned carried binding: None owns no reference to release.
+        TirType::DynBox => TirOp::new(OpCode::ConstNone, vec![], vec![result]),
         _ => unreachable!("a carried slot has a carriable type"),
-    };
-    let mut op = TirOp::new(opcode, vec![], vec![result]);
-    op.attrs.insert("value".into(), value);
-    op
+    }
 }
 
 fn const_flag(value: bool, result: ValueId) -> TirOp {
-    let mut op = TirOp::new(OpCode::ConstBool, vec![], vec![result]);
-    op.attrs.insert("value".into(), AttrValue::Bool(value));
-    op
+    TirOp::const_bool(value, result)
 }
 
 /// Give each carrying header its parameters and each edge into it the

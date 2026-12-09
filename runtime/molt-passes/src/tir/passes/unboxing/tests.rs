@@ -112,15 +112,13 @@ fn full_width_box_keeps_its_cross_block_exception_observer() {
 
 #[test]
 fn proven_nonallocating_scalar_pairs_remain_optimizable() {
-    for (opcode, value, ty) in [
-        (OpCode::ConstInt, Some(AttrValue::Int(42)), TirType::I64),
-        (
-            OpCode::ConstBool,
-            Some(AttrValue::Bool(true)),
-            TirType::Bool,
-        ),
-        (OpCode::ConstFloat, None, TirType::F64),
-        (OpCode::ConstNone, None, TirType::None),
+    use crate::tir::ops::OpPayload;
+
+    for (opcode, payload, ty) in [
+        (OpCode::ConstInt, OpPayload::Int(42), TirType::I64),
+        (OpCode::ConstBool, OpPayload::Bool(true), TirType::Bool),
+        (OpCode::ConstFloat, OpPayload::float(1.25), TirType::F64),
+        (OpCode::ConstNone, OpPayload::None, TirType::None),
     ] {
         let mut func = TirFunction::new(
             "safe_box".into(),
@@ -135,14 +133,7 @@ fn proven_nonallocating_scalar_pairs_remain_optimizable() {
         func.value_types
             .insert(boxed, TirType::Box(Box::new(ty.clone())));
         func.value_types.insert(unboxed, ty);
-        let mut constant = if opcode == OpCode::ConstFloat {
-            TirOp::const_float(1.25, raw)
-        } else {
-            TirOp::new(opcode, vec![], vec![raw])
-        };
-        if let Some(value) = value {
-            constant.attrs.insert("value".into(), value);
-        }
+        let constant = TirOp::new(opcode, vec![], vec![raw]).with_payload(payload);
         let entry = func.block_mut(func.entry_block);
         entry
             .ops
@@ -187,9 +178,7 @@ fn unbox_op(operand: ValueId, result: ValueId) -> TirOp {
 }
 
 fn const_int_op(result: ValueId, value: i64) -> TirOp {
-    let mut attrs = AttrDict::default();
-    attrs.insert("value".into(), AttrValue::Int(value));
-    TirOp::new(OpCode::ConstInt, vec![], vec![result]).with_attrs(attrs)
+    TirOp::const_int(value, result)
 }
 
 fn add_op(lhs: ValueId, rhs: ValueId, result: ValueId) -> TirOp {

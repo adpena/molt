@@ -143,7 +143,7 @@ fn ssa_dead_name_chain_does_not_allocate_full_exit_environments() {
 
 fn ssa_cleanup_ladders_keep_direct_bindings_without_triangular_arguments() {
     use molt_ir::tir::cfg::CFG;
-    use molt_ir::tir::ops::{AttrValue, OpCode};
+    use molt_ir::tir::ops::OpCode;
     use molt_ir::tir::ssa::convert_to_ssa;
 
     for count in [128usize, 256, 512] {
@@ -216,9 +216,11 @@ fn ssa_cleanup_ladders_keep_direct_bindings_without_triangular_arguments() {
             .iter()
             .flat_map(|block| &block.ops)
             .filter(|op| op.opcode == OpCode::ConstInt)
-            .map(|op| match op.attrs.get("value") {
-                Some(AttrValue::Int(index)) => (*index, op.results[0]),
-                _ => panic!("constant identity"),
+            .map(|op| {
+                (
+                    op.payload.int_value().expect("constant identity"),
+                    op.results[0],
+                )
             })
             .collect();
         assert_eq!(definitions.len(), count);

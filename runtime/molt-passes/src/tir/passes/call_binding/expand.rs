@@ -7,7 +7,7 @@ use molt_ir::ir::ParameterCustody;
 use molt_ir::runtime_fn_generated::RuntimeFn;
 use molt_ir::tir::blocks::{BlockId, Terminator, TirBlock};
 use molt_ir::tir::function::TirFunction;
-use molt_ir::tir::ops::{AttrValue, OpCode, TirOp};
+use molt_ir::tir::ops::{OpCode, TirOp};
 use molt_ir::tir::types::TirType;
 use molt_ir::tir::values::TirValue;
 use molt_ir::{FunctionId, OpKind};
@@ -129,10 +129,9 @@ pub(super) fn expand(
         func.value_types.insert(position, TirType::I64);
         func.value_types.insert(value, TirType::DynBox);
         func.value_types.insert(resolved, TirType::Bool);
-        let mut position_op = make(OpCode::ConstInt, vec![], vec![position]);
-        position_op.attrs.insert(
-            "value".into(),
-            AttrValue::Int(i64::try_from(parameter).expect("parameter index fits i64")),
+        let position_op = TirOp::const_int(
+            i64::try_from(parameter).expect("parameter index fits i64"),
+            position,
         );
         let mut probe = make(OpCode::CallRuntime, vec![input, position], vec![value]);
         probe.runtime = Some(runtime);

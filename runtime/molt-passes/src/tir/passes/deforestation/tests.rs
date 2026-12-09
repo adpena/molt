@@ -1,7 +1,7 @@
 use super::tuple_scalarize::run_tuple_scalarize;
 use crate::tir::blocks::{Terminator, TirBlock};
 use crate::tir::function::TirFunction;
-use crate::tir::ops::{AttrDict, AttrValue, Dialect, OpCode, TirOp};
+use crate::tir::ops::{AttrValue, Dialect, OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
 
@@ -337,12 +337,7 @@ fn tuple_scalarize_no_tuples_no_changes() {
     let c = func.fresh_value();
     {
         let entry = func.block_mut(func.entry_block);
-        entry.ops.push(
-            make_op(OpCode::ConstInt, vec![], vec![c]).with_attrs(AttrDict::from_iter([(
-                "value".into(),
-                molt_ir::tir::ops::AttrValue::Int(24),
-            )])),
-        );
+        entry.ops.push(TirOp::const_int(24, c));
         entry.terminator = Terminator::Return { values: vec![c] };
     }
 

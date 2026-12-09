@@ -2,7 +2,7 @@ use molt_ir::deterministic_hash::HashSet;
 
 use crate::tir::blocks::{BlockId, LoopBreakKind, LoopRole, Terminator};
 use crate::tir::function::TirFunction;
-use crate::tir::ops::{AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::{TirValue, ValueId};
 use molt_ir::tir::op_flags::TirOpFlag;
@@ -26,8 +26,7 @@ pub(super) fn apply_transform(
         RangeBounds::UniformTuple(values) => values.map(|value| {
             let id = func.fresh_value();
             func.value_types.insert(id, TirType::I64);
-            let mut literal = TirOp::new(OpCode::ConstInt, vec![], vec![id]);
-            literal.attrs.insert("value".into(), AttrValue::Int(value));
+            let literal = TirOp::const_int(value, id);
             func.get_block_mut(func.entry_block)
                 .expect("function entry")
                 .ops

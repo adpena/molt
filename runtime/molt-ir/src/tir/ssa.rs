@@ -18,7 +18,7 @@ use crate::ir::OpIR;
 use super::blocks::{BlockId, Terminator, TirBlock};
 use super::cfg::CFG;
 use super::cfg_liveness::{SimpleNameSet, SimpleNameTable, solve_name_liveness};
-use super::ops::{AttrValue, OpCode, SourceSite, TirOp};
+use super::ops::{OpCode, SourceSite, TirOp};
 use super::types::TirType;
 use super::values::{TirValue, ValueId};
 

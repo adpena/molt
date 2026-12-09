@@ -37,11 +37,7 @@ fn packed_extents_follow_the_constructor_word_through_a_frame_home() {
     store_home.attrs.insert("value".into(), AttrValue::Int(0));
     tir.block_mut(entry).ops = vec![(rows, 1), (cols, 64), (zero, 0)]
         .into_iter()
-        .map(|(value, n)| {
-            let mut op = TirOp::new(OpCode::ConstInt, vec![], vec![value]);
-            op.attrs.insert("value".into(), AttrValue::Int(n));
-            op
-        })
+        .map(|(value, n)| TirOp::const_int(n, value))
         .chain([
             constructor,
             store_home,

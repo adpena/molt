@@ -6,7 +6,7 @@ use crate::tir::op_kinds_generated::{
     LiteralPayloadKind, opcode_literal_payload_kind_table,
     opcode_requires_i64_shift_count_guard_table, opcode_requires_i64_zero_divisor_guard_table,
 };
-use crate::tir::ops::{AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
 
@@ -17,15 +17,8 @@ pub(crate) fn const_int_values(func: &crate::tir::function::TirFunction) -> Hash
     for block in func.blocks() {
         for op in &block.ops {
             let value = match opcode_literal_payload_kind_table(op.opcode) {
-                Some(LiteralPayloadKind::Int) => match op.attrs.get("value") {
-                    Some(AttrValue::Int(value)) => Some(*value),
-                    _ => None,
-                },
-                Some(LiteralPayloadKind::Bool) => match op.attrs.get("value") {
-                    Some(AttrValue::Bool(value)) => Some(i64::from(*value)),
-                    Some(AttrValue::Int(value)) => Some(i64::from(*value != 0)),
-                    _ => None,
-                },
+                Some(LiteralPayloadKind::Int) => op.payload.int_value(),
+                Some(LiteralPayloadKind::Bool) => op.payload.bool_value().map(i64::from),
                 Some(
                     LiteralPayloadKind::Float
                     | LiteralPayloadKind::None

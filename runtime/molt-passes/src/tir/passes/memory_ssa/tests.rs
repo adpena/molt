@@ -15,11 +15,7 @@ fn op(opcode: OpCode, operands: Vec<ValueId>, results: Vec<ValueId>) -> TirOp {
 }
 
 fn const_int(value: i64, result: ValueId) -> TirOp {
-    let mut result_op = op(OpCode::ConstInt, vec![], vec![result]);
-    result_op
-        .attrs
-        .insert("value".into(), AttrValue::Int(value));
-    result_op
+    TirOp::const_int(value, result)
 }
 
 fn const_str(value: &str, result: ValueId) -> TirOp {

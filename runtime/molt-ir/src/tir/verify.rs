@@ -187,9 +187,10 @@ pub fn verify_operation_shapes(func: &TirFunction) -> Result<(), Vec<VerifyError
     let mut identity_places = None;
     for (bid, block) in &func.blocks {
         for (op_index, op) in block.ops.iter().enumerate() {
-            if let Err(error) =
-                super::ops::validate_op_attr_keys(op.attrs.keys().map(String::as_str))
-            {
+            if let Err(error) = super::ops::validate_op_attr_keys(
+                Some(op.opcode),
+                op.attrs.keys().map(String::as_str),
+            ) {
                 errors.push(VerifyError::op(*bid, op_index, error));
                 continue;
             }
@@ -561,6 +562,8 @@ fn verify_op_attributes(func: &TirFunction, errors: &mut Vec<VerifyError>) {
             // Each payload variant belongs to its opcodes alone.
             let payload_admitted = match op.payload {
                 OpPayload::None => true,
+                OpPayload::Int(_) => op.opcode == OpCode::ConstInt,
+                OpPayload::Bool(_) => op.opcode == OpCode::ConstBool,
                 OpPayload::Star(_) => op.opcode == OpCode::UnpackStar,
                 OpPayload::FloatBits(_) => {
                     op.opcode == OpCode::ConstFloat
@@ -3153,27 +3156,23 @@ mod tests {
         };
 
         // bb1.
-        let mut attrs1 = AttrDict::default();
-        attrs1.insert("value".into(), crate::tir::ops::AttrValue::Int(1));
         func.blocks.insert(
             bb1,
             TirBlock {
                 id: bb1,
                 args: vec![],
-                ops: vec![TirOp::new(OpCode::ConstInt, vec![], vec![v1]).with_attrs(attrs1)],
+                ops: vec![TirOp::const_int(1, v1)],
                 terminator: Terminator::Return { values: vec![v1] },
             },
         );
 
         // bb2.
-        let mut attrs2 = AttrDict::default();
-        attrs2.insert("value".into(), crate::tir::ops::AttrValue::Int(0));
         func.blocks.insert(
             bb2,
             TirBlock {
                 id: bb2,
                 args: vec![],
-                ops: vec![TirOp::new(OpCode::ConstInt, vec![], vec![v2]).with_attrs(attrs2)],
+                ops: vec![TirOp::const_int(0, v2)],
                 terminator: Terminator::Return { values: vec![v2] },
             },
         );

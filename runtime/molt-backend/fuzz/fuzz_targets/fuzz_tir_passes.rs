@@ -8,7 +8,7 @@ use molt_backend::tir::function::TirFunction;
 use molt_backend::tir::op_kinds_generated::{
     FUZZ_TIR_OPCODE_SHAPES, FuzzTirAttrPayloadRule, opcode_fixed_result_count_table,
 };
-use molt_backend::tir::ops::{AttrDict, AttrValue, OpPayload, TirOp};
+use molt_backend::tir::ops::{OpPayload, TirOp};
 use molt_backend::tir::passes;
 use molt_backend::tir::target_info::TargetInfo;
 use molt_backend::tir::types::TirType;
@@ -42,27 +42,22 @@ fn eat(data: &mut &[u8]) -> Option<u8> {
     }
 }
 
-fn populate_fuzz_payload(
-    rule: FuzzTirAttrPayloadRule,
-    data: &mut &[u8],
-    attrs: &mut AttrDict,
-) -> OpPayload {
+fn populate_fuzz_payload(rule: FuzzTirAttrPayloadRule, data: &mut &[u8]) -> OpPayload {
     match rule {
-        FuzzTirAttrPayloadRule::None => {}
+        FuzzTirAttrPayloadRule::None => OpPayload::None,
         FuzzTirAttrPayloadRule::I64Value => {
             let val = eat(data).unwrap_or(0) as i64 - 128;
-            attrs.insert("value".to_string(), AttrValue::Int(val));
+            OpPayload::Int(val)
         }
         FuzzTirAttrPayloadRule::F64Value => {
             let byte = eat(data).unwrap_or(0);
-            return OpPayload::float(f64::from(byte) / 10.0);
+            OpPayload::float(f64::from(byte) / 10.0)
         }
         FuzzTirAttrPayloadRule::BoolValue => {
             let b = (eat(data).unwrap_or(0) & 1) != 0;
-            attrs.insert("value".to_string(), AttrValue::Bool(b));
+            OpPayload::Bool(b)
         }
     }
-    OpPayload::None
 }
 
 /// Build a TirFunction from raw fuzz bytes.  The function will have a
@@ -154,14 +149,9 @@ fn build_function(data: &mut &[u8]) -> Option<TirFunction> {
                 results.push(vid);
             }
 
-            let mut attrs: AttrDict = HashMap::default();
-            let payload = populate_fuzz_payload(shape.attr_payload, data, &mut attrs);
+            let payload = populate_fuzz_payload(shape.attr_payload, data);
 
-            ops.push(
-                TirOp::new(opcode, operands, results)
-                    .with_payload(payload)
-                    .with_attrs(attrs),
-            );
+            ops.push(TirOp::new(opcode, operands, results).with_payload(payload));
         }
 
         if let Some(block) = func.get_block_mut(bid) {

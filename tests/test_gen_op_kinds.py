@@ -1799,9 +1799,9 @@ def test_sccp_constant_rules_are_generated() -> None:
     rendered = gen.render_rs(data)
 
     expected_seed_rows = {
-        "ConstInt": "int_attr",
+        "ConstInt": "int_payload",
         "ConstFloat": "float_payload",
-        "ConstBool": "bool_attr",
+        "ConstBool": "bool_payload",
         "ConstStr": "str_attr",
         "ConstNone": "none_singleton",
     }
@@ -1834,9 +1834,9 @@ def test_sccp_constant_rules_are_generated() -> None:
     } == expected_eval_rows
 
     seed_variant = {
-        "int_attr": "IntAttr",
+        "int_payload": "IntPayload",
         "float_payload": "FloatPayload",
-        "bool_attr": "BoolAttr",
+        "bool_payload": "BoolPayload",
         "str_attr": "StrAttr",
         "none_singleton": "NoneSingleton",
     }
@@ -2500,13 +2500,13 @@ def test_gvn_numbering_roles_are_generated() -> None:
         "Bool",
     }
     expected_value_keyed_rows = {
-        "ConstInt": {"opcode": "ConstInt", "key": "i64_attr", "attrs": ["value"]},
+        "ConstInt": {"opcode": "ConstInt", "key": "int_payload"},
         "ConstBigInt": {
             "opcode": "ConstBigInt",
             "key": "bytes_attr",
             "attrs": ["bytes"],
         },
-        "ConstBool": {"opcode": "ConstBool", "key": "bool_attr", "attrs": ["value"]},
+        "ConstBool": {"opcode": "ConstBool", "key": "bool_payload"},
         "ConstNone": {"opcode": "ConstNone", "key": "none_singleton"},
         "ConstFloat": {"opcode": "ConstFloat", "key": "float_payload"},
         "ConstStr": {
@@ -2556,18 +2556,18 @@ def test_gvn_numbering_roles_are_generated() -> None:
     assert "pub enum GvnValueKeyKind" in rendered
     assert "pub struct GvnValueKeySpec" in rendered
     expected_key_variants = {
-        "ConstInt": "I64Attr",
+        "ConstInt": "IntPayload",
         "ConstBigInt": "BytesAttr",
-        "ConstBool": "BoolAttr",
+        "ConstBool": "BoolPayload",
         "ConstNone": "NoneSingleton",
         "ConstFloat": "FloatPayload",
         "ConstStr": "StrAttr",
         "ConstBytes": "BytesAttr",
     }
     expected_attr_consts = {
-        "ConstInt": 'const GVN_VALUE_KEY_ATTRS_CONST_INT: &[&str] = &["value"];',
+        "ConstInt": "const GVN_VALUE_KEY_ATTRS_CONST_INT: &[&str] = &[];",
         "ConstBigInt": 'const GVN_VALUE_KEY_ATTRS_CONST_BIG_INT: &[&str] = &["bytes"];',
-        "ConstBool": 'const GVN_VALUE_KEY_ATTRS_CONST_BOOL: &[&str] = &["value"];',
+        "ConstBool": "const GVN_VALUE_KEY_ATTRS_CONST_BOOL: &[&str] = &[];",
         "ConstNone": "const GVN_VALUE_KEY_ATTRS_CONST_NONE: &[&str] = &[];",
         "ConstFloat": "const GVN_VALUE_KEY_ATTRS_CONST_FLOAT: &[&str] = &[];",
         "ConstStr": (
@@ -2610,7 +2610,11 @@ def test_gvn_value_keyed_constant_fact_validation_rejects_drift() -> None:
         raise AssertionError("bad GVN constant key kind was accepted")
 
     missing_attrs = json.loads(json.dumps(data))
-    missing_attrs["gvn_value_keyed_constant_opcodes"][0].pop("attrs")
+    next(
+        row
+        for row in missing_attrs["gvn_value_keyed_constant_opcodes"]
+        if "attrs" in row
+    ).pop("attrs")
     try:
         gen._validate_gvn_value_keyed_constant_facts(missing_attrs, opcodes)
     except gen.OpKindTableError as e:

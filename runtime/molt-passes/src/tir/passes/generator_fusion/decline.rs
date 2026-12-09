@@ -21,7 +21,7 @@ use crate::tir::values::ValueId;
 
 use super::clone::{const_bool_op, const_int_op, const_none_op};
 use super::recognize::terminator_uses;
-use super::{attr_original_kind, attr_value_int, is_get_iter_op};
+use super::{attr_original_kind, is_get_iter_op};
 
 fn is_reduction_kernel(op: &TirOp) -> bool {
     op.opcode == OpCode::Copy
@@ -36,7 +36,7 @@ fn const_int_of(func: &TirFunction, value: ValueId) -> Option<i64> {
     func.blocks()
         .flat_map(|block| &block.ops)
         .find(|op| op.opcode == OpCode::ConstInt && op.results.first() == Some(&value))
-        .and_then(attr_value_int)
+        .and_then(|op| op.payload.int_value())
 }
 
 /// Every use of `outcome` is `Index(outcome, k)` with a constant `k` in

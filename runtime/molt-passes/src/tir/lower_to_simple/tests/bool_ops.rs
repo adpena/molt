@@ -62,23 +62,12 @@ fn bool_method_return_preserves_const_bool_value() {
         };
 
         let tir = lower_to_tir(&Default::default(), &func);
-        // SSA lift must store ConstBool's value as AttrValue::Bool, not Int.
         let mut found_const_bool = false;
         for block in tir.blocks() {
             for op in &block.ops {
                 if op.opcode == crate::tir::ops::OpCode::ConstBool {
                     found_const_bool = true;
-                    match op.attrs.get("value") {
-                        Some(crate::tir::ops::AttrValue::Bool(b)) => {
-                            assert_eq!(
-                                *b, return_value,
-                                "const_bool value attribute must match the literal"
-                            );
-                        }
-                        other => panic!(
-                            "const_bool value attribute must be AttrValue::Bool({return_value}), got {other:?}"
-                        ),
-                    }
+                    assert_eq!(op.payload.bool_value(), Some(return_value));
                 }
             }
         }

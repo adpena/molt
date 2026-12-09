@@ -900,10 +900,7 @@ fn taken_successors(terminator: &Terminator, constants: &HashMap<ValueId, bool>)
 fn unbased_flags(func: &TirFunction) -> HashSet<ValueId> {
     func.blocks()
         .flat_map(|block| &block.ops)
-        .filter(|op| {
-            op.opcode == OpCode::ConstBool
-                && matches!(op.attrs.get("value"), Some(AttrValue::Bool(false)))
-        })
+        .filter(|op| op.opcode == OpCode::ConstBool && op.payload.bool_value() == Some(false))
         .flat_map(|op| op.results.iter().copied())
         .collect()
 }
@@ -1239,9 +1236,7 @@ fn apply(func: &mut TirFunction, site: &VirtualSite, plan: &Plan, stats: &mut Pa
                         op.results.iter().map(|v| map(v, &value_map)).collect(),
                     );
                     constant.inherit_source_from(op);
-                    constant
-                        .attrs
-                        .insert("value".into(), AttrValue::Bool(*value));
+                    constant.payload = crate::tir::ops::OpPayload::Bool(*value);
                     current.ops.push(constant);
                 }
                 OpRole::RenderStr => {

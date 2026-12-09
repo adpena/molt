@@ -71,7 +71,7 @@ use crate::tir::analysis::{Analysis, LoopForest};
 use crate::tir::blocks::{BlockId, Terminator, TirBlock};
 use crate::tir::clone_support::clone_op_with;
 use crate::tir::function::TirFunction;
-use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
+use crate::tir::ops::TirOp;
 use crate::tir::target_info::TargetInfo;
 use crate::tir::values::ValueId;
 
@@ -340,11 +340,7 @@ fn unroll_counted_loop(func: &mut TirFunction, c: &CountedLoop, stats: &mut Pass
         let iter_value = i64::try_from(c.start as i128 + k as i128 * c.step as i128)
             .expect("admitted counted-loop iteration must fit i64");
         let iter_const_id = func.fresh_value();
-        let mut const_attrs = AttrDict::default();
-        const_attrs.insert("value".into(), AttrValue::Int(iter_value));
-        landing_ops.push(
-            TirOp::new(OpCode::ConstInt, vec![], vec![iter_const_id]).with_attrs(const_attrs),
-        );
+        landing_ops.push(TirOp::const_int(iter_value, iter_const_id));
         current_carried[c.iv_arg_index] = iter_const_id;
 
         // Bind header args to the current carried state.
@@ -394,10 +390,7 @@ fn unroll_counted_loop(func: &mut TirFunction, c: &CountedLoop, stats: &mut Pass
         .expect("admitted counted-loop final guard must fit i64");
     let final_iv_const = func.fresh_value();
     {
-        let mut attrs = AttrDict::default();
-        attrs.insert("value".into(), AttrValue::Int(final_iv_value));
-        landing_ops
-            .push(TirOp::new(OpCode::ConstInt, vec![], vec![final_iv_const]).with_attrs(attrs));
+        landing_ops.push(TirOp::const_int(final_iv_value, final_iv_const));
     }
     // `current_carried` now holds the final values for every non-IV slot; set
     // the IV slot to the post-loop constant.

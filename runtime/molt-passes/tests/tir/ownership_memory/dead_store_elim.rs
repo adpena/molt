@@ -35,8 +35,7 @@ fn push(func: &mut TirFunction, op: TirOp) {
 fn integer(func: &mut TirFunction, value: i64) -> ValueId {
     let result = func.fresh_value();
     func.value_types.insert(result, TirType::I64);
-    let mut op = make_op(OpCode::ConstInt, vec![], vec![result]);
-    op.attrs.insert("value".into(), AttrValue::Int(value));
+    let op = TirOp::const_int(value, result);
     push(func, op);
     result
 }

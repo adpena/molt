@@ -110,8 +110,8 @@ _TERMINATOR_OWNERSHIP_LEAVES = {"borrowed", "transferred", "none"}
 _RESULT_VALIDITY_VALUES = {"conditional_valid_only_on_edge"}
 
 _GVN_VALUE_KEY_KINDS = {
-    "i64_attr": "I64Attr",
-    "bool_attr": "BoolAttr",
+    "int_payload": "IntPayload",
+    "bool_payload": "BoolPayload",
     "none_singleton": "NoneSingleton",
     "float_payload": "FloatPayload",
     "str_attr": "StrAttr",
@@ -166,9 +166,9 @@ _TYPE_REFINE_OPERAND_RULE_ARITIES = {
     "unbox_val": 1,
 }
 _SCCP_CONSTANT_SEED_RULES = {
-    "int_attr": "IntAttr",
+    "int_payload": "IntPayload",
     "float_payload": "FloatPayload",
-    "bool_attr": "BoolAttr",
+    "bool_payload": "BoolPayload",
     "str_attr": "StrAttr",
     "none_singleton": "NoneSingleton",
 }

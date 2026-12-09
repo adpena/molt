@@ -1,7 +1,7 @@
 use crate::tir::blocks::{BlockId, LoopBreakKind, LoopRole, Terminator, TirBlock};
 use crate::tir::function::TirFunction;
 use crate::tir::numeric_facts::IntRange;
-use crate::tir::ops::{AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
 
@@ -22,9 +22,7 @@ fn make_call_builtin(
 }
 
 fn make_const(result: ValueId, value: i64) -> TirOp {
-    let mut op = make_op(OpCode::ConstInt, vec![], vec![result]);
-    op.attrs.insert("value".into(), AttrValue::Int(value));
-    op
+    TirOp::const_int(value, result)
 }
 
 fn build_range_for_loop(range_args: &[i64]) -> TirFunction {
@@ -390,7 +388,7 @@ fn no_devirt_without_a_nonzero_constant_step() {
     for op in &mut dynamic.block_mut(entry).ops {
         if op.results == [step] {
             op.opcode = OpCode::Copy;
-            op.attrs.clear();
+            op.payload = crate::tir::ops::OpPayload::None;
             op.origin = None;
         }
     }
@@ -571,12 +569,8 @@ fn indexed_ranges_need_uniform_bounds_and_keep_the_index_operation() {
         let index = func.fresh_value();
         let selected = func.fresh_value();
         let entry = func.block_mut(func.entry_block);
-        entry.ops[1]
-            .attrs
-            .insert("value".into(), AttrValue::Int(first_bound));
-        entry.ops[2]
-            .attrs
-            .insert("value".into(), AttrValue::Int(stride));
+        entry.ops[1].payload = crate::tir::ops::OpPayload::Int(first_bound);
+        entry.ops[2].payload = crate::tir::ops::OpPayload::Int(stride);
         let mut second = entry.ops[3].clone();
         second.results = vec![second_range];
         second.operands[1] = second_stop;

@@ -1,6 +1,6 @@
 use crate::tir::blocks::{BlockId, LoopBreakKind, Terminator};
 use crate::tir::function::TirFunction;
-use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::{TirValue, ValueId};
 use molt_ir::tir::op_flags::TirOpFlag;
@@ -164,9 +164,5 @@ pub(super) fn apply_transform(
 }
 
 pub(super) fn make_const_int(result: ValueId, value: i64) -> TirOp {
-    TirOp::new(OpCode::ConstInt, vec![], vec![result]).with_attrs({
-        let mut m = AttrDict::default();
-        m.insert("value".to_string(), AttrValue::Int(value));
-        m
-    })
+    TirOp::const_int(value, result)
 }

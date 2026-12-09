@@ -473,7 +473,7 @@ fn collect_const_int_values(func: &TirFunction) -> ConstIntValues {
         if op.opcode != OpCode::ConstInt {
             continue;
         }
-        let (Some(&result), Some(value)) = (op.results.first(), label_value(op)) else {
+        let (Some(&result), Some(value)) = (op.results.first(), op.payload.int_value()) else {
             continue;
         };
         values.insert(result, value);

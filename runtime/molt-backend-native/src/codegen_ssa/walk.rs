@@ -1156,7 +1156,7 @@ mod tests {
         func.insert_block(TirBlock {
             id: seed,
             args: vec![],
-            ops: vec![op(OpCode::ConstBool, &[], &[stop.0], Some(0))],
+            ops: vec![TirOp::const_bool(false, stop)],
             terminator: Terminator::Branch {
                 target: entry,
                 args: vec![stop, ValueId(1), ValueId(1)],
@@ -1205,9 +1205,7 @@ mod tests {
         let seven = func.fresh_value();
         func.value_types.insert(seven, TirType::I64);
         let entry = func.block_mut(func.entry_block);
-        entry
-            .ops
-            .push(op(OpCode::ConstInt, &[], &[seven.0], Some(7)));
+        entry.ops.push(TirOp::const_int(7, seven));
         entry.terminator = Terminator::Return {
             values: vec![seven],
         };

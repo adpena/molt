@@ -17,7 +17,7 @@ use crate::tir::clone_support::{
 };
 use crate::tir::function::TirFunction;
 use crate::tir::op_kinds_generated::ExceptionEdgeKind;
-use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
+use crate::tir::ops::{AttrValue, OpCode, TirOp};
 use crate::tir::passes::ownership_lattice_min::Replacements;
 use crate::tir::passes::spliced_frame::{
     Binding, KeySpace, Level, bracket_ops, linked_origin_block, may_observe_frames,
@@ -30,15 +30,11 @@ use super::slots::{SlotDef, SlotPlan};
 use super::{attr_original_kind, attr_value_int};
 
 pub(super) fn const_int_op(result: ValueId, value: i64) -> TirOp {
-    let mut a = AttrDict::default();
-    a.insert("value".into(), AttrValue::Int(value));
-    TirOp::new(OpCode::ConstInt, vec![], vec![result]).with_attrs(a)
+    TirOp::const_int(value, result)
 }
 
 pub(super) fn const_bool_op(result: ValueId, value: bool) -> TirOp {
-    let mut attrs = AttrDict::default();
-    attrs.insert("value".into(), AttrValue::Bool(value));
-    TirOp::new(OpCode::ConstBool, vec![], vec![result]).with_attrs(attrs)
+    TirOp::const_bool(value, result)
 }
 
 pub(super) fn const_none_op(result: ValueId) -> TirOp {

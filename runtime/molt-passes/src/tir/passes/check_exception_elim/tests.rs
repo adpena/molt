@@ -16,9 +16,7 @@ fn make_check_exception() -> TirOp {
 }
 
 fn make_const_int(value: i64, out: ValueId) -> TirOp {
-    let mut attrs = AttrDict::default();
-    attrs.insert("value".into(), AttrValue::Int(value));
-    TirOp::new(OpCode::ConstInt, vec![], vec![out]).with_attrs(attrs)
+    TirOp::const_int(value, out)
 }
 
 fn make_call(callee: &str, out: ValueId) -> TirOp {
@@ -809,7 +807,7 @@ fn operator_index_preserves_pending_errors_dynamic_dispatch_and_terminal_ownersh
         let mut first = make_const_int(1, ValueId(0));
         if refusal == "bool" {
             first.opcode = OpCode::ConstBool;
-            first.attrs = AttrDict::from_iter([("value".into(), AttrValue::Bool(true))]);
+            first.payload = crate::tir::ops::OpPayload::Bool(true);
         }
         let mut prefix = vec![first];
         if refusal != "entry" {

@@ -922,7 +922,7 @@ fn final_function_custody_is_identical_after_cold_and_warm_cache_transport() {
                 .flat_map(|block| &block.ops)
                 .find(|op| {
                     op.opcode == crate::tir::ops::OpCode::ConstInt
-                        && op.attrs.get("value") == Some(&crate::tir::ops::AttrValue::Int(7))
+                        && op.payload.int_value() == Some(7)
                 })
                 .expect("constant return value");
             assert!(body.carriers().is_inline_safe_int(literal.results[0]));

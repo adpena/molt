@@ -354,10 +354,7 @@ fn mid_block_exception_exit_keeps_stores_visible_to_handler() {
     let numerator = func.fresh_value();
     let denominator = func.fresh_value();
     for (result, integer) in [(numerator, 1), (denominator, 0)] {
-        let mut constant = op(OpCode::ConstInt, vec![], vec![result]);
-        constant
-            .attrs
-            .insert("value".into(), AttrValue::Int(integer));
+        let constant = TirOp::const_int(integer, result);
         append(&mut func, constant);
     }
     let quotient = func.fresh_value();
@@ -457,8 +454,7 @@ fn storing_an_escaped_allocation_keeps_presence_not_pristine_identity() {
 
 fn int(func: &mut TirFunction, value: i64) -> ValueId {
     let result = func.fresh_value();
-    let mut constant = op(OpCode::ConstInt, vec![], vec![result]);
-    constant.attrs.insert("value".into(), AttrValue::Int(value));
+    let constant = TirOp::const_int(value, result);
     append(func, constant);
     result
 }
@@ -560,10 +556,7 @@ fn a_join_keeps_only_what_every_path_proves() {
     let (mut func, object) = fixture(true);
     let zero = int(&mut func, 0);
     let flag = func.fresh_value();
-    let mut condition = op(OpCode::ConstBool, vec![], vec![flag]);
-    condition
-        .attrs
-        .insert("value".into(), AttrValue::Bool(true));
+    let condition = TirOp::const_bool(true, flag);
     append(&mut func, condition);
     let then_block = func.fresh_block();
     let else_block = func.fresh_block();

@@ -37,8 +37,7 @@ fn checked_private_entry_requires_every_incoming_reference_to_check_its_result()
         (body, handler, result)
     };
     let (mut callee, _, result) = make_body("private");
-    let mut constant = TirOp::new(OpCode::ConstBool, vec![], vec![result]);
-    constant.attrs.insert("value".into(), AttrValue::Bool(true));
+    let constant = TirOp::const_bool(true, result);
     callee.block_mut(callee.entry_block).ops.push(constant);
     let provider = ProducerCarrierPlan::build(&callee);
     assert_eq!(provider.checked_return_type(&callee), Some(TirType::Bool));

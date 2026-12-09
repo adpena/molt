@@ -775,10 +775,9 @@ mod tests {
         // Entry has a ConstBool to use as condition.
         {
             let entry = func.blocks.get_mut(&func.entry_block).unwrap();
-            entry.ops.push(
-                crate::tir::ops::TirOp::new(crate::tir::ops::OpCode::ConstBool, vec![], vec![cond])
-                    .with_attrs(crate::tir::ops::AttrDict::default()),
-            );
+            entry
+                .ops
+                .push(crate::tir::ops::TirOp::const_bool(true, cond));
             entry.terminator = Terminator::CondBranch {
                 cond,
                 then_block: bb1,

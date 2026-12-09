@@ -251,9 +251,7 @@ fn lowering_error_for_single_op(
 }
 
 fn const_int_def(result: ValueId, value: i64) -> TirOp {
-    let mut attrs = AttrDict::default();
-    attrs.insert("value".into(), AttrValue::Int(value));
-    TirOp::new(OpCode::ConstInt, vec![], vec![result]).with_attrs(attrs)
+    TirOp::const_int(value, result)
 }
 
 /// A fixture for isolated builder operations with explicit carrier facts.

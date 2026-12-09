@@ -74,12 +74,8 @@ fn const_callee() -> TirFunction {
     );
     let v = f.fresh_value();
     let entry = f.entry_block;
-    let mut attrs = AttrDict::default();
-    attrs.insert("value".into(), AttrValue::Int(42));
     let block = f.block_mut(entry);
-    block
-        .ops
-        .push(TirOp::new(OpCode::ConstInt, vec![], vec![v]).with_attrs(attrs));
+    block.ops.push(TirOp::const_int(42, v));
     block.terminator = Terminator::Return { values: vec![v] };
     f.value_types.insert(v, TirType::I64);
     f
@@ -100,15 +96,11 @@ fn caller_calling_const(callee_name: &str) -> TirFunction {
     let entry = g.entry_block;
     let mut call_attrs = AttrDict::default();
     call_attrs.insert("s_value".into(), AttrValue::Str(callee_name.to_string()));
-    let mut one_attrs = AttrDict::default();
-    one_attrs.insert("value".into(), AttrValue::Int(1));
     let block = g.block_mut(entry);
     block
         .ops
         .push(TirOp::new(OpCode::Call, vec![], vec![call_res]).with_attrs(call_attrs));
-    block
-        .ops
-        .push(TirOp::new(OpCode::ConstInt, vec![], vec![one]).with_attrs(one_attrs));
+    block.ops.push(TirOp::const_int(1, one));
     block
         .ops
         .push(TirOp::new(OpCode::Add, vec![call_res, one], vec![y]));

@@ -104,12 +104,10 @@ fn fresh_and_raw_returns_do_not_gain_publication_retains() {
     let raw_entry = raw_func.entry_block;
     let raw = raw_func.fresh_value();
     raw_func.value_types.insert(raw, TirType::I64);
-    let mut const_attrs = AttrDict::default();
-    const_attrs.insert("value".into(), AttrValue::Int(7));
     raw_func
         .block_mut(raw_entry)
         .ops
-        .push(TirOp::new(OpCode::ConstInt, vec![], vec![raw]).with_attrs(const_attrs));
+        .push(TirOp::const_int(7, raw));
     raw_func.block_mut(raw_entry).terminator = Terminator::Return { values: vec![raw] };
     let mut am = AnalysisManager::new();
     run(&Default::default(), &mut raw_func, &mut am);
@@ -1059,12 +1057,7 @@ fn owned_getter_result_does_not_extend_receiver_lifetime() {
                 };
                 let mut operands = vec![receiver];
                 if getter == OpCode::Index {
-                    ops.push(op(OpCode::ConstInt, vec![], vec![key]).with_attrs(
-                        AttrDict::from_iter([(
-                            "value".into(),
-                            molt_ir::tir::ops::AttrValue::Int(37),
-                        )]),
-                    ));
+                    ops.push(TirOp::const_int(37, key));
                     operands.push(key);
                 }
                 ops.push(op(getter, operands, vec![result]));
@@ -1117,14 +1110,8 @@ fn raw_i64_gets_no_drops() {
     let entry = func.entry_block;
     {
         let b = func.block_mut(entry);
-        let mut a0 = AttrDict::default();
-        a0.insert("value".into(), AttrValue::Int(3));
-        b.ops
-            .push(TirOp::new(OpCode::ConstInt, vec![], vec![c0]).with_attrs(a0));
-        let mut a1 = AttrDict::default();
-        a1.insert("value".into(), AttrValue::Int(4));
-        b.ops
-            .push(TirOp::new(OpCode::ConstInt, vec![], vec![c1]).with_attrs(a1));
+        b.ops.push(TirOp::const_int(3, c0));
+        b.ops.push(TirOp::const_int(4, c1));
         b.ops.push(op(OpCode::Add, vec![c0, c1], vec![s]));
         b.terminator = Terminator::Return { values: vec![s] };
     }
@@ -1525,12 +1512,7 @@ fn dead_loop_phi_function() -> (TirFunction, BlockId, ValueId) {
     func.insert_block(TirBlock {
         id: exit,
         args: vec![],
-        ops: vec![
-            op(OpCode::ConstInt, vec![], vec![r]).with_attrs(AttrDict::from_iter([(
-                "value".into(),
-                molt_ir::tir::ops::AttrValue::Int(38),
-            )])),
-        ],
+        ops: vec![TirOp::const_int(38, r)],
         terminator: Terminator::Return { values: vec![r] },
     });
     func.loop_roles.insert(header, LoopRole::LoopHeader);
@@ -2586,12 +2568,7 @@ fn mixed_phi_critical_edge_split_inserts_fresh_incref_block() {
             o
         });
         b.ops.push(const_str(fresh_owned));
-        b.ops.push(
-            op(OpCode::ConstInt, vec![], vec![sel]).with_attrs(AttrDict::from_iter([(
-                "value".into(),
-                molt_ir::tir::ops::AttrValue::Int(39),
-            )])),
-        );
+        b.ops.push(TirOp::const_int(39, sel));
         // Switch: case 0 → join(case0_alias); default → join(fresh_owned).
         // TWO arcs to `join` with DIFFERENT args ⇒ a critical edge.
         b.terminator = Terminator::Switch {

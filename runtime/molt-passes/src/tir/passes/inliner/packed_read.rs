@@ -15,7 +15,7 @@ use crate::tir::call_targets::static_call;
 use crate::tir::dominators::{checked_exception_observer, exception_label_to_block};
 use crate::tir::function::TirFunction;
 use crate::tir::op_kinds_generated::ExceptionEdgeKind;
-use crate::tir::ops::{AttrValue, OpCode};
+use crate::tir::ops::OpCode;
 use crate::tir::passes::fast_path_expansion::{PackedAccess, packed_access};
 use crate::tir::passes::{async_work_poll, value_identity};
 use crate::tir::types::TirType;
@@ -331,10 +331,8 @@ pub(super) fn extract<'a>(
             } else if write && op.opcode == OpCode::ConstNone && access.is_some() {
                 sources.insert(*op.results.first()?, Source::None);
             } else if op.opcode == OpCode::ConstBool {
-                let Some(AttrValue::Bool(flag)) = op.attrs.get("value") else {
-                    return None;
-                };
-                sources.insert(op.results[0], Source::Flag(*flag));
+                let flag = op.payload.bool_value()?;
+                sources.insert(op.results[0], Source::Flag(flag));
             } else {
                 return None;
             }
