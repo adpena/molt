@@ -156,6 +156,19 @@ flags = [
   ["is_weakref"],
 ]
 
+[sequence_storage]
+word_bytes = 8
+vector_words = ["data", "len", "cap"]
+tracked_prefix = ["mutation_epoch", "heap_edges"]
+tuple_words = ["len"]
+list_object_pointer_words = ["storage", "reserved"]
+specialized_list_object_pointer_words = ["storage"]
+list_object_trailer_words = 1
+
+[generated_object_identity]
+revision = 24
+fingerprint = "6ee10bf19230e777"
+
 [[import]]
 name = "type_call"
 type = 2

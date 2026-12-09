@@ -1,4 +1,4 @@
-"""Render the object header facts read by the runtime and code generators."""
+"""Render object layout facts shared by the runtime and code generators."""
 
 from __future__ import annotations
 
@@ -45,6 +45,30 @@ def lean_header_facts(data: dict) -> dict[str, int]:
         "HEADER_REFCOUNT_FROM_START": offsets["refcount"],
         "HEADER_TYPE_ID_FROM_START": offsets["type_id"],
     }
+
+
+def render_rust_object_identity(data: dict) -> str:
+    identity = data["generated_object_identity"]
+    revision = identity["revision"]
+    fingerprint = identity["fingerprint"]
+    if (
+        type(revision) is not int
+        or not 1 <= revision <= 0xFFFF_FFFF
+        or not isinstance(fingerprint, str)
+        or not re.fullmatch(r"[a-f0-9]{16}", fingerprint)
+    ):
+        raise WasmAbiManifestError("invalid generated_object_identity")
+    return (
+        f"pub const GENERATED_OBJECT_ABI_FINGERPRINT: u64 = 0x{fingerprint};\n"
+        f"pub const GENERATED_OBJECT_ABI_REVISION: u32 = {revision};\n\n"
+        "/// Name the link witness shared by compiled code and its runtime.\n"
+        "#[macro_export]\n"
+        "macro_rules! generated_object_abi_link_symbol {\n"
+        "    ($mode:literal) => {\n"
+        f'        concat!("molt_generated_object_abi_{fingerprint}_", $mode, "_v{revision}")\n'
+        "    };\n"
+        "}\n"
+    )
 
 
 def render_rust_header(data: dict) -> str:
@@ -177,4 +201,133 @@ def render_rust_header(data: dict) -> str:
             ]
         )
     lines.extend(["        };", "    };", "}"])
+    return "\n".join(lines) + "\n"
+
+
+def render_rust_sequence_storage(data: dict) -> str:
+    layout = data["sequence_storage"]
+    width = layout["word_bytes"]
+    vector = layout["vector_words"]
+    tracked = layout["tracked_prefix"]
+    tuple_words = layout["tuple_words"]
+    list_pointer_words = layout["list_object_pointer_words"]
+    specialized_list_pointer_words = layout["specialized_list_object_pointer_words"]
+    trailer_words = layout["list_object_trailer_words"]
+    if (
+        width != 8
+        or vector != ["data", "len", "cap"]
+        or tracked != ["mutation_epoch", "heap_edges"]
+        or tuple_words != ["len"]
+        or list_pointer_words != ["storage", "reserved"]
+        or specialized_list_pointer_words != ["storage"]
+        or trailer_words != 1
+    ):
+        raise WasmAbiManifestError("invalid sequence_storage word layout")
+    lines = [
+        f"pub const SEQUENCE_STORAGE_WORD_BYTES: usize = {width};",
+        "pub const SEQUENCE_STORAGE_WORD_SHIFT: u32 = SEQUENCE_STORAGE_WORD_BYTES.ilog2();",
+    ]
+    for index, field in enumerate(vector):
+        lines.append(f"pub const LIST_STORAGE_{field.upper()}_OFFSET: i32 = {index * width};")
+    for index, field in enumerate(tracked):
+        offset = (index - len(tracked)) * width
+        lines.append(f"pub const LIST_STORAGE_{field.upper()}_OFFSET: i32 = {offset};")
+    lines.extend(
+        [
+            f"pub const LIST_STORAGE_BYTES: usize = {len(vector) * width};",
+            f"pub const TUPLE_STORAGE_LEN_OFFSET: i32 = {tuple_words.index('len') * width};",
+            f"pub const TUPLE_STORAGE_ITEMS_OFFSET: i32 = {len(tuple_words) * width};",
+            f"pub const LIST_OBJECT_STORAGE_OFFSET: i32 = {list_pointer_words.index('storage') * width};",
+            f"pub const LIST_OBJECT_POINTER_WORDS: usize = {len(list_pointer_words)};",
+            f"pub const SPECIALIZED_LIST_OBJECT_POINTER_WORDS: usize = {len(specialized_list_pointer_words)};",
+            f"pub const LIST_OBJECT_TRAILER_WORDS: usize = {trailer_words};",
+            "pub const LIST_INLINE_OWNER_OFFSET: usize =",
+            "    LIST_OBJECT_POINTER_WORDS * ::core::mem::size_of::<usize>();",
+            "pub const LIST_OBJECT_PAYLOAD_BYTES: usize =",
+            "    LIST_INLINE_OWNER_OFFSET + LIST_OBJECT_TRAILER_WORDS * SEQUENCE_STORAGE_WORD_BYTES;",
+            "pub const SPECIALIZED_LIST_OBJECT_PAYLOAD_BYTES: usize =",
+            "    SPECIALIZED_LIST_OBJECT_POINTER_WORDS * ::core::mem::size_of::<usize>()",
+            "        + LIST_OBJECT_TRAILER_WORDS * SEQUENCE_STORAGE_WORD_BYTES;",
+            "",
+            "/// Declare the common storage slot of boxed and specialized lists.",
+            "#[macro_export]",
+            "macro_rules! define_list_storage_slot {",
+            "    () => {",
+            "        #[repr(transparent)]",
+            "        struct ListStorageSlot<T> {",
+            "            storage: *mut T,",
+            "        }",
+            "",
+            "        const _: () = assert!(",
+            "            ::core::mem::offset_of!(ListStorageSlot<u8>, storage) as i32",
+            "                == $crate::LIST_OBJECT_STORAGE_OFFSET",
+            "        );",
+            "    };",
+            "}",
+            "",
+            "/// Declare the fixed, pointer-width-independent vector wire layout.",
+            "#[macro_export]",
+            "macro_rules! define_molt_vec {",
+            "    () => {",
+            "        #[repr(C)]",
+            "        pub struct MoltVec<T> {",
+        ]
+    )
+    for field in vector:
+        storage = "::core::ptr::NonNull<T>" if field == "data" else "usize"
+        lines.extend(
+            [
+                f"            {field}: {storage},",
+                '            #[cfg(target_pointer_width = "32")]',
+                f"            _{field}_high: u32,",
+            ]
+        )
+    lines.extend(
+        [
+            "        }",
+            "",
+            "        const _: () = {",
+            "            use ::core::mem::{offset_of, size_of};",
+            "            assert!(size_of::<MoltVec<u64>>() == $crate::LIST_STORAGE_BYTES);",
+        ]
+    )
+    for field in vector:
+        lines.extend(
+            [
+                "            assert!(",
+                f"                offset_of!(MoltVec<u64>, {field}) as i32",
+                f"                    == $crate::LIST_STORAGE_{field.upper()}_OFFSET",
+                "            );",
+            ]
+        )
+    lines.extend(
+        [
+            "        };",
+            "    };",
+            "}",
+            "",
+            "/// Declare the inline tuple length and trailing item array.",
+            "#[macro_export]",
+            "macro_rules! define_tuple_storage {",
+            "    () => {",
+            "        #[repr(C)]",
+            "        pub(crate) struct TupleStorage {",
+        ]
+    )
+    lines.extend(f"            {field}: u64," for field in tuple_words)
+    lines.extend(
+        [
+            "            items: [u64; 0],",
+            "        }",
+            "",
+            "        const _: () = {",
+            "            use ::core::mem::{offset_of, size_of};",
+            "            assert!(offset_of!(TupleStorage, len) as i32 == $crate::TUPLE_STORAGE_LEN_OFFSET);",
+            "            assert!(offset_of!(TupleStorage, items) as i32 == $crate::TUPLE_STORAGE_ITEMS_OFFSET);",
+            "            assert!(size_of::<TupleStorage>() as i32 == $crate::TUPLE_STORAGE_ITEMS_OFFSET);",
+            "        };",
+            "    };",
+            "}",
+        ]
+    )
     return "\n".join(lines) + "\n"

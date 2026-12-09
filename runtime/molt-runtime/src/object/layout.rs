@@ -8,8 +8,18 @@ use crate::{
     string_len,
 };
 
+molt_codegen_abi::define_list_storage_slot!();
+
+/// Address the backing slot of a boxed or specialized list payload.
+///
+/// `ptr` must point to live list storage under the caller's access custody,
+/// with `T` matching the stored representation on reads.
+pub(crate) unsafe fn list_storage_slot<T>(ptr: *mut u8) -> *mut *mut super::molt_vec::MoltVec<T> {
+    unsafe { &raw mut (*ptr.cast::<ListStorageSlot<super::molt_vec::MoltVec<T>>>()).storage }
+}
+
 pub(crate) unsafe fn seq_vec_ptr(ptr: *mut u8) -> *mut super::molt_vec::MoltVec<u64> {
-    unsafe { *(ptr as *mut *mut super::molt_vec::MoltVec<u64>) }
+    unsafe { *list_storage_slot(ptr) }
 }
 
 /// Inline string/bytes storage is `[len, data[0..len], 0]` after MoltHeader.
@@ -168,30 +178,9 @@ impl StringStorage {
     }
 }
 
-/// Exact inline storage for `TYPE_ID_TUPLE` objects.
-///
-/// The storage begins at the runtime object's data pointer. `items` is a
-/// variable-length trailing array whose exact length is recorded in `len`; it
-/// has no capacity field and no separately allocated owner or element buffer.
-/// The complete allocation is therefore `[MoltHeader, len, items..]`. `len` is a
-/// 64-bit word on every target, so compiled code reads the length and the items
-/// at fixed offsets (`molt_codegen_abi::TUPLE_STORAGE_LEN_OFFSET` and
-/// `TUPLE_STORAGE_ITEMS_OFFSET`).
-#[repr(C)]
-pub(crate) struct TupleStorage {
-    len: u64,
-    items: [u64; 0],
-}
-
-const _: () = {
-    assert!(
-        std::mem::offset_of!(TupleStorage, len) as i32
-            == molt_codegen_abi::TUPLE_STORAGE_LEN_OFFSET
-    );
-    assert!(
-        std::mem::size_of::<TupleStorage>() as i32 == molt_codegen_abi::TUPLE_STORAGE_ITEMS_OFFSET
-    );
-};
+// A tuple allocation holds the header, inline length and trailing items in one
+// extent. The generated payload starts at the object's data pointer.
+molt_codegen_abi::define_tuple_storage!();
 
 impl TupleStorage {
     #[inline]
@@ -254,7 +243,7 @@ pub(crate) type ListBoolStorage = super::molt_vec::MoltVec<u8>;
 /// Read the `ListIntStorage` pointer from a `TYPE_ID_LIST_INT` object's data area.
 #[inline]
 pub(crate) unsafe fn list_int_storage_ptr(ptr: *mut u8) -> *mut ListIntStorage {
-    unsafe { *(ptr as *mut *mut ListIntStorage) }
+    unsafe { *list_storage_slot(ptr) }
 }
 
 /// The raw i64 elements of a `TYPE_ID_LIST_INT` object (not NaN-boxed).
@@ -266,7 +255,7 @@ pub(crate) unsafe fn list_int_vec_ref(ptr: *mut u8) -> &'static ListIntStorage {
 /// Read the `ListBoolStorage` pointer from a `TYPE_ID_LIST_BOOL` object's data area.
 #[inline]
 pub(crate) unsafe fn list_bool_storage_ptr(ptr: *mut u8) -> *mut ListBoolStorage {
-    unsafe { *(ptr as *mut *mut ListBoolStorage) }
+    unsafe { *list_storage_slot(ptr) }
 }
 
 /// The raw u8 elements of a `TYPE_ID_LIST_BOOL` object (0 = False, 1 = True).
@@ -2943,7 +2932,7 @@ pub(crate) unsafe fn class_initialize_native_prefix_unpublished(
             );
             return false;
         };
-        unsafe { *ptr.cast::<*mut crate::object::molt_vec::MoltVec<u64>>() = values };
+        unsafe { *list_storage_slot(ptr) = values };
         return true;
     }
     if unsafe { object_type_id(ptr) } == TYPE_ID_MODULE {

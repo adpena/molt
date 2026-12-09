@@ -111,32 +111,11 @@ impl HostPlatform {
 
 pub const HOST_PLATFORM: HostPlatform = HostPlatform::current();
 
-// List storage field offsets, from the object's storage pointer: the data
-// pointer, the length and the capacity of `MoltVec`
-// (runtime/molt-runtime-core/src/molt_vec.rs, which asserts them at compile
-// time), the one storage of every list kind. Each is a 64-bit word on every
-// target.
-pub const LIST_STORAGE_DATA_OFFSET: i32 = 0;
-pub const LIST_STORAGE_LEN_OFFSET: i32 = 8;
-pub const LIST_STORAGE_CAP_OFFSET: i32 = 16;
-// The tracked owner's mutation generation and heap-edge count sit immediately
-// before its `MoltVec`, as 64-bit words on every target (molt-runtime
-// `object/backing.rs` `TrackedVecBox`, which asserts both): a list append
-// advances both from the storage pointer.
-pub const LIST_STORAGE_MUTATION_EPOCH_OFFSET: i32 = -16;
-pub const LIST_STORAGE_HEAP_EDGES_OFFSET: i32 = -8;
-
 /// The function object's executable call target, from its payload pointer.
 /// Slot 0 is the callable's identity, which is a key, not an address, for a
 /// runtime callable; compiled code that calls a function object directly
 /// calls this word (runtime/molt-runtime/src/object/layout.rs owns the slots).
 pub const FUNCTION_CALL_TARGET_OFFSET: i32 = 64;
-
-// Tuple storage offsets, from the object's data pointer: a tuple keeps its
-// length word and then its items inline (`TupleStorage` in
-// runtime/molt-runtime/src/object/layout.rs, which asserts them at compile time).
-pub const TUPLE_STORAGE_LEN_OFFSET: i32 = 0;
-pub const TUPLE_STORAGE_ITEMS_OFFSET: i32 = 8;
 
 pub const GENERATOR_CONTROL_BYTES: i32 = 48;
 // A generator's control region, the first `GENERATOR_CONTROL_BYTES` of its
@@ -588,12 +567,22 @@ pub struct GeneratedObjectAbiFacts {
     pub thread_record_virtual_exception_depth_offset: i32,
     pub no_virtual_exception_depth: u64,
     pub thread_record_python_entry_count_offset: i32,
+    pub list_storage_cap_offset: i32,
+    pub list_storage_mutation_epoch_offset: i32,
+    pub list_storage_heap_edges_offset: i32,
+    pub tuple_storage_len_offset: i32,
+    pub tuple_storage_items_offset: i32,
+    pub sequence_storage_word_bytes: usize,
+    pub list_object_storage_offset: i32,
+    pub list_object_pointer_words: usize,
+    pub specialized_list_object_pointer_words: usize,
+    pub list_object_trailer_words: usize,
     pub header_layout_fingerprint: u64,
     pub value_boxing_fingerprint: u64,
 }
 
 impl GeneratedObjectAbiFacts {
-    pub const fn words(self) -> [u64; 87] {
+    pub const fn words(self) -> [u64; 97] {
         [
             self.header_size as i64 as u64,
             self.header_align as u64,
@@ -680,6 +669,16 @@ impl GeneratedObjectAbiFacts {
             self.thread_record_virtual_exception_depth_offset as u64,
             self.no_virtual_exception_depth,
             self.thread_record_python_entry_count_offset as u64,
+            self.list_storage_cap_offset as i64 as u64,
+            self.list_storage_mutation_epoch_offset as i64 as u64,
+            self.list_storage_heap_edges_offset as i64 as u64,
+            self.tuple_storage_len_offset as i64 as u64,
+            self.tuple_storage_items_offset as i64 as u64,
+            self.sequence_storage_word_bytes as u64,
+            self.list_object_storage_offset as i64 as u64,
+            self.list_object_pointer_words as u64,
+            self.specialized_list_object_pointer_words as u64,
+            self.list_object_trailer_words as u64,
             self.header_layout_fingerprint,
             self.value_boxing_fingerprint,
         ]
@@ -791,6 +790,16 @@ pub const GENERATED_OBJECT_ABI_FACTS: GeneratedObjectAbiFacts = GeneratedObjectA
     thread_record_virtual_exception_depth_offset: THREAD_RECORD_VIRTUAL_EXCEPTION_DEPTH_OFFSET,
     no_virtual_exception_depth: NO_VIRTUAL_EXCEPTION_DEPTH,
     thread_record_python_entry_count_offset: THREAD_RECORD_PYTHON_ENTRY_COUNT_OFFSET,
+    list_storage_cap_offset: LIST_STORAGE_CAP_OFFSET,
+    list_storage_mutation_epoch_offset: LIST_STORAGE_MUTATION_EPOCH_OFFSET,
+    list_storage_heap_edges_offset: LIST_STORAGE_HEAP_EDGES_OFFSET,
+    tuple_storage_len_offset: TUPLE_STORAGE_LEN_OFFSET,
+    tuple_storage_items_offset: TUPLE_STORAGE_ITEMS_OFFSET,
+    sequence_storage_word_bytes: SEQUENCE_STORAGE_WORD_BYTES,
+    list_object_storage_offset: LIST_OBJECT_STORAGE_OFFSET,
+    list_object_pointer_words: LIST_OBJECT_POINTER_WORDS,
+    specialized_list_object_pointer_words: SPECIALIZED_LIST_OBJECT_POINTER_WORDS,
+    list_object_trailer_words: LIST_OBJECT_TRAILER_WORDS,
     header_layout_fingerprint: HEADER_LAYOUT_FINGERPRINT,
     value_boxing_fingerprint: fingerprint_words([
         QNAN,
@@ -856,22 +865,13 @@ pub const RUNTIME_CALLABLE_KEY_SCHEME: u64 = runtime_callable_key("molt_func_new
 /// Revision 19 binds the exception depth and baseline of the thread record.
 /// Revision 20 binds the active stack's virtual lexical entry admission.
 /// Revision 21 binds the checked build's Python entry count word, which
-/// moves the virtual exception depth from 128 to 136.
-/// Revision 22 binds the generated header layout, including individual flag
-/// positions and storage widths even when the offsets and masks agree.
-/// Revision 23 binds all boxed tags, payload masks, and the unbound sentinel.
-pub const GENERATED_OBJECT_ABI_FINGERPRINT_V23: u64 = 0xe70f_e958_0406_5621;
+/// moves the virtual exception depth from 128 to 136. Revision 22 binds the
+/// generated header layout. Revision 23 also binds the remainder of the
+/// sequence layout and its shared word width.
 const _: () = assert!(
-    GENERATED_OBJECT_ABI_FACTS.fingerprint() == GENERATED_OBJECT_ABI_FINGERPRINT_V23,
-    "native generated-object ABI changed: bump the fingerprint revision and link symbols",
+    GENERATED_OBJECT_ABI_FACTS.fingerprint() == GENERATED_OBJECT_ABI_FINGERPRINT,
+    "native generated-object ABI changed: update generated_object_identity",
 );
-/// Link witnesses use this spelling in both the emitter and runtime producer.
-#[macro_export]
-macro_rules! generated_object_abi_link_symbol {
-    ($mode:literal) => {
-        concat!("molt_generated_object_abi_e70fe95804065621_", $mode, "_v23")
-    };
-}
 pub const GENERATED_OBJECT_ABI_GIL_SYMBOL: &str = generated_object_abi_link_symbol!("gil");
 pub const GENERATED_OBJECT_ABI_FREE_THREADED_SYMBOL: &str =
     generated_object_abi_link_symbol!("free_threaded");
@@ -1829,14 +1829,14 @@ mod tests {
         let canonical = GENERATED_OBJECT_ABI_FACTS.words();
         assert_eq!(
             fingerprint_words(canonical),
-            GENERATED_OBJECT_ABI_FINGERPRINT_V23
+            GENERATED_OBJECT_ABI_FINGERPRINT
         );
         for index in 0..canonical.len() {
             let mut changed = canonical;
             changed[index] ^= 1;
             assert_ne!(
                 fingerprint_words(changed),
-                GENERATED_OBJECT_ABI_FINGERPRINT_V23,
+                GENERATED_OBJECT_ABI_FINGERPRINT,
                 "generated-object ABI word {index} is not fingerprinted"
             );
         }
@@ -1844,13 +1844,14 @@ mod tests {
 
     #[test]
     fn generated_object_link_symbols_embed_fingerprint_and_revision() {
-        let fingerprint = std::format!("{:016x}", GENERATED_OBJECT_ABI_FINGERPRINT_V23);
+        let fingerprint = std::format!("{:016x}", GENERATED_OBJECT_ABI_FINGERPRINT);
+        let revision = std::format!("_v{GENERATED_OBJECT_ABI_REVISION}");
         for symbol in [
             GENERATED_OBJECT_ABI_GIL_SYMBOL,
             GENERATED_OBJECT_ABI_FREE_THREADED_SYMBOL,
         ] {
             assert!(symbol.contains(&fingerprint), "{symbol}");
-            assert!(symbol.ends_with("_v23"), "{symbol}");
+            assert!(symbol.ends_with(&revision), "{symbol}");
         }
     }
 

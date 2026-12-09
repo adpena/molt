@@ -1000,23 +1000,17 @@ pub(crate) unsafe fn molt_list_from_values_attached_body(
 
 /// The bytes of a generic list object whose storage owner is boxed: the
 /// header, the storage pointer and two payload words.
-const LIST_OBJECT_BYTES: usize = std::mem::size_of::<MoltHeader>()
-    + 2 * std::mem::size_of::<*mut crate::object::molt_vec::MoltVec<u64>>()
-    + std::mem::size_of::<u64>();
+const LIST_OBJECT_BYTES: usize =
+    std::mem::size_of::<MoltHeader>() + molt_codegen_abi::LIST_OBJECT_PAYLOAD_BYTES;
 
-/// Where a list built here keeps its storage owner: in the object's own
-/// allocation, after the storage pointer and the second payload word and
-/// before the trailing word. The trailing word stays the payload's last word,
-/// where a class-shaped list keeps its instance dictionary
-/// (`instance_dict_bits_ptr` finds it from the payload's end). The storage
-/// pointer at payload offset 0 points at the owner until a mutation replaces
-/// it.
-const LIST_INLINE_OWNER_OFFSET: usize =
-    2 * std::mem::size_of::<*mut crate::object::molt_vec::MoltVec<u64>>();
+const SPECIALIZED_LIST_OBJECT_BYTES: usize =
+    std::mem::size_of::<MoltHeader>() + molt_codegen_abi::SPECIALIZED_LIST_OBJECT_PAYLOAD_BYTES;
 
 /// A generic list of `elems` with room for `capacity`, its storage owner
 /// inline. `retain` retains each element (a borrowed range); otherwise the
 /// list adopts the caller's references.
+/// The owner precedes the last payload word, where a class-shaped list keeps
+/// its instance dictionary.
 fn alloc_list_inline(py: &PyToken<'_>, elems: &[u64], capacity: usize, retain: bool) -> *mut u8 {
     let total = LIST_OBJECT_BYTES + crate::object::backing::TRACKED_VEC_INLINE_BYTES;
     let ptr = alloc_object_with_aux(py, total, TYPE_ID_LIST, ObjectAuxPreselection::ClassInline);
@@ -1025,7 +1019,7 @@ fn alloc_list_inline(py: &PyToken<'_>, elems: &[u64], capacity: usize, retain: b
     }
     unsafe {
         let Some(vec_ptr) = crate::object::backing::tracked_vec_init_inline_from_slice(
-            ptr.add(LIST_INLINE_OWNER_OFFSET),
+            ptr.add(molt_codegen_abi::LIST_INLINE_OWNER_OFFSET),
             elems,
             capacity,
         ) else {
@@ -1044,7 +1038,7 @@ fn alloc_list_inline(py: &PyToken<'_>, elems: &[u64], capacity: usize, retain: b
             vec_ptr,
             crate::object::refcount_opt::slice_heap_ref_count(elems),
         );
-        *(ptr as *mut *mut crate::object::molt_vec::MoltVec<u64>) = vec_ptr;
+        *super::layout::list_storage_slot(ptr) = vec_ptr;
         if crate::object::refcount_opt::slice_contains_heap_refs(elems) {
             (*header_from_obj_ptr(ptr)).mark_contains_refs();
         }
@@ -1076,7 +1070,7 @@ pub(crate) fn alloc_list_from_snapshot(
     let storage = snapshot.into_owned_values().into_raw();
     unsafe {
         super::backing::tracked_vec_set_heap_edge_count(storage, heap_edges);
-        *(object as *mut *mut crate::object::molt_vec::MoltVec<u64>) = storage;
+        *super::layout::list_storage_slot(object) = storage;
         if heap_edges != 0 {
             (*header_from_obj_ptr(object)).fetch_or_flags(super::HEADER_FLAG_CONTAINS_REFS);
         }
@@ -1116,7 +1110,7 @@ pub(crate) fn alloc_list_filled(_py: &PyToken<'_>, len: usize, value: MoltObject
             vec_ptr,
             usize::from(value.is_ptr()).saturating_mul(len),
         );
-        *(ptr as *mut *mut crate::object::molt_vec::MoltVec<u64>) = vec_ptr;
+        *super::layout::list_storage_slot(ptr) = vec_ptr;
         if len != 0 && value.is_ptr() {
             (*header_from_obj_ptr(ptr)).mark_contains_refs();
         }
@@ -1130,13 +1124,6 @@ pub(crate) fn alloc_list_with_capacity_owned(
     capacity: usize,
 ) -> *mut u8 {
     alloc_list_inline(_py, elems, capacity, false)
-}
-
-#[inline]
-fn specialized_list_object_size<Storage>() -> usize {
-    std::mem::size_of::<MoltHeader>()
-        + std::mem::size_of::<*mut Storage>()
-        + std::mem::size_of::<u64>()
 }
 
 #[inline]
@@ -1161,11 +1148,7 @@ unsafe fn alloc_list_int_with_storage(
     _py: &PyToken<'_>,
     storage_ptr: *mut crate::object::layout::ListIntStorage,
 ) -> Result<*mut u8, u64> {
-    let out_ptr = alloc_object(
-        _py,
-        specialized_list_object_size::<crate::object::layout::ListIntStorage>(),
-        TYPE_ID_LIST_INT,
-    );
+    let out_ptr = alloc_object(_py, SPECIALIZED_LIST_OBJECT_BYTES, TYPE_ID_LIST_INT);
     if out_ptr.is_null() {
         unsafe {
             drop_list_int_storage(storage_ptr);
@@ -1173,7 +1156,7 @@ unsafe fn alloc_list_int_with_storage(
         return Err(MoltObject::none().bits());
     }
     unsafe {
-        *(out_ptr as *mut *mut crate::object::layout::ListIntStorage) = storage_ptr;
+        *super::layout::list_storage_slot(out_ptr) = storage_ptr;
     }
     Ok(out_ptr)
 }
@@ -1182,11 +1165,7 @@ unsafe fn alloc_list_bool_with_storage(
     _py: &PyToken<'_>,
     storage_ptr: *mut crate::object::layout::ListBoolStorage,
 ) -> Result<*mut u8, u64> {
-    let out_ptr = alloc_object(
-        _py,
-        specialized_list_object_size::<crate::object::layout::ListBoolStorage>(),
-        TYPE_ID_LIST_BOOL,
-    );
+    let out_ptr = alloc_object(_py, SPECIALIZED_LIST_OBJECT_BYTES, TYPE_ID_LIST_BOOL);
     if out_ptr.is_null() {
         unsafe {
             drop_list_bool_storage(storage_ptr);
@@ -1194,7 +1173,7 @@ unsafe fn alloc_list_bool_with_storage(
         return Err(MoltObject::none().bits());
     }
     unsafe {
-        *(out_ptr as *mut *mut crate::object::layout::ListBoolStorage) = storage_ptr;
+        *super::layout::list_storage_slot(out_ptr) = storage_ptr;
     }
     Ok(out_ptr)
 }

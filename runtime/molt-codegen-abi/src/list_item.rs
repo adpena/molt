@@ -68,8 +68,9 @@ use crate::word::WordComparison;
 use crate::{
     HEADER_AUX_KIND_CLASS_INLINE, HEADER_AUX_OFFSET, HEADER_CLASS_WORD_BITS_MASK,
     HEADER_FLAG_CONTAINS_REFS, HEADER_FLAG_HAS_ABI_VIEW, HEADER_FLAGS_AUX_KIND_SHIFT,
-    HEADER_FLAGS_OFFSET, HEADER_TYPE_ID_OFFSET, LIST_STORAGE_CAP_OFFSET, LIST_STORAGE_DATA_OFFSET,
-    LIST_STORAGE_HEAP_EDGES_OFFSET, LIST_STORAGE_LEN_OFFSET, LIST_STORAGE_MUTATION_EPOCH_OFFSET,
+    HEADER_FLAGS_OFFSET, HEADER_TYPE_ID_OFFSET, LIST_OBJECT_STORAGE_OFFSET,
+    LIST_STORAGE_CAP_OFFSET, LIST_STORAGE_DATA_OFFSET, LIST_STORAGE_HEAP_EDGES_OFFSET,
+    LIST_STORAGE_LEN_OFFSET, LIST_STORAGE_MUTATION_EPOCH_OFFSET, SEQUENCE_STORAGE_WORD_SHIFT,
     TUPLE_STORAGE_ITEMS_OFFSET, TUPLE_STORAGE_LEN_OFFSET, TYPE_ID_LIST, TYPE_ID_LIST_INT,
     TYPE_ID_TUPLE,
 };
@@ -178,7 +179,7 @@ fn tuple_storage<B: FrameBuilder>(b: &mut B, pointer: B::Word) -> (B::Word, B::W
 
 /// A list's length and data pointer, from its `MoltVec`.
 fn list_storage<B: FrameBuilder>(b: &mut B, pointer: B::Word) -> (B::Word, B::Word) {
-    let storage = b.load_word(pointer, 0);
+    let storage = b.load_word(pointer, LIST_OBJECT_STORAGE_OFFSET);
     let len = b.load_word(storage, LIST_STORAGE_LEN_OFFSET);
     let data = b.load_word(storage, LIST_STORAGE_DATA_OFFSET);
     (len, data)
@@ -219,7 +220,7 @@ pub fn generate_list_length<B: FrameBuilder>(
                     compare_immediate(b, WordComparison::Equal, kind, u64::from(TYPE_ID_LIST_INT));
                 b.require(is_compact);
             });
-            let storage = b.load_word(pointer, 0);
+            let storage = b.load_word(pointer, LIST_OBJECT_STORAGE_OFFSET);
             let len = b.load_word(storage, LIST_STORAGE_LEN_OFFSET);
             let inline = generate_inline_int_fits(b, len);
             b.require(inline);
@@ -307,8 +308,7 @@ fn generate_element<B: FrameBuilder>(
     let position = b.get(adjusted);
     let in_bounds = b.compare(WordComparison::UnsignedLessThan, position, len);
     b.require(in_bounds);
-    // Every admitted kind holds 8-byte elements.
-    let offset = b.shift_left(position, 3);
+    let offset = b.shift_left(position, SEQUENCE_STORAGE_WORD_SHIFT);
     let slot = b.add(data, offset);
     Element { slot, boxed, int }
 }
@@ -477,7 +477,7 @@ pub fn generate_list_append<B: FrameBuilder>(
             let is_list =
                 compare_immediate(b, WordComparison::Equal, kind, u64::from(TYPE_ID_LIST));
             b.require(is_list);
-            let storage = b.load_word(pointer, 0);
+            let storage = b.load_word(pointer, LIST_OBJECT_STORAGE_OFFSET);
             let len = b.load_word(storage, LIST_STORAGE_LEN_OFFSET);
             let capacity = b.load_word(storage, LIST_STORAGE_CAP_OFFSET);
             let has_room = b.compare(WordComparison::UnsignedLessThan, len, capacity);
@@ -493,7 +493,7 @@ pub fn generate_list_append<B: FrameBuilder>(
             });
             b.retain(value);
             let data = b.load_word(storage, LIST_STORAGE_DATA_OFFSET);
-            let offset = b.shift_left(len, 3);
+            let offset = b.shift_left(len, SEQUENCE_STORAGE_WORD_SHIFT);
             let slot = b.add(data, offset);
             b.store_word(slot, 0, value);
             let next = b.add_immediate(len, 1);

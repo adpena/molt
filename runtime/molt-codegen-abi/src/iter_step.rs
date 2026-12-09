@@ -53,9 +53,10 @@ use crate::frame_record::FrameBuilder;
 use crate::list_item::ListLocking;
 use crate::word::WordComparison;
 use crate::{
-    HEADER_TYPE_ID_OFFSET, INLINE_INT_LIMIT, LIST_STORAGE_DATA_OFFSET, LIST_STORAGE_LEN_OFFSET,
-    TUPLE_STORAGE_ITEMS_OFFSET, TUPLE_STORAGE_LEN_OFFSET, TYPE_ID_ITER, TYPE_ID_LIST,
-    TYPE_ID_LIST_INT, TYPE_ID_RANGE, TYPE_ID_TUPLE, box_int_bits,
+    HEADER_TYPE_ID_OFFSET, INLINE_INT_LIMIT, LIST_OBJECT_STORAGE_OFFSET, LIST_STORAGE_DATA_OFFSET,
+    LIST_STORAGE_LEN_OFFSET, SEQUENCE_STORAGE_WORD_SHIFT, TUPLE_STORAGE_ITEMS_OFFSET,
+    TUPLE_STORAGE_LEN_OFFSET, TYPE_ID_ITER, TYPE_ID_LIST, TYPE_ID_LIST_INT, TYPE_ID_RANGE,
+    TYPE_ID_TUPLE, box_int_bits,
 };
 
 /// `TYPE_ID_ITER` payload: the target's boxed word, None once exhausted (G4).
@@ -148,7 +149,7 @@ pub(crate) fn step_sequence_item<B: FrameBuilder>(b: &mut B, iterator: B::Word) 
     let element = |b: &mut B, len: B::Word, data: B::Word, boxed: bool| {
         let in_bounds = b.compare(WordComparison::UnsignedLessThan, index, len);
         b.if_then(in_bounds, |b| {
-            let offset = b.shift_left(index, 3);
+            let offset = b.shift_left(index, SEQUENCE_STORAGE_WORD_SHIFT);
             let slot = b.add(data, offset);
             let word = b.load_word(slot, 0);
             let value = if boxed {
@@ -164,7 +165,7 @@ pub(crate) fn step_sequence_item<B: FrameBuilder>(b: &mut B, iterator: B::Word) 
     };
     for (is_kind, boxed) in [(is_list, true), (is_list_int, false)] {
         b.if_then(is_kind, |b| {
-            let storage = b.load_word(target, 0);
+            let storage = b.load_word(target, LIST_OBJECT_STORAGE_OFFSET);
             let len = b.load_word(storage, LIST_STORAGE_LEN_OFFSET);
             let data = b.load_word(storage, LIST_STORAGE_DATA_OFFSET);
             element(b, len, data, boxed);

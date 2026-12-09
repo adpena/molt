@@ -144,3 +144,98 @@ macro_rules! define_molt_header {
         };
     };
 }
+
+pub const SEQUENCE_STORAGE_WORD_BYTES: usize = 8;
+pub const SEQUENCE_STORAGE_WORD_SHIFT: u32 = SEQUENCE_STORAGE_WORD_BYTES.ilog2();
+pub const LIST_STORAGE_DATA_OFFSET: i32 = 0;
+pub const LIST_STORAGE_LEN_OFFSET: i32 = 8;
+pub const LIST_STORAGE_CAP_OFFSET: i32 = 16;
+pub const LIST_STORAGE_MUTATION_EPOCH_OFFSET: i32 = -16;
+pub const LIST_STORAGE_HEAP_EDGES_OFFSET: i32 = -8;
+pub const LIST_STORAGE_BYTES: usize = 24;
+pub const TUPLE_STORAGE_LEN_OFFSET: i32 = 0;
+pub const TUPLE_STORAGE_ITEMS_OFFSET: i32 = 8;
+pub const LIST_OBJECT_STORAGE_OFFSET: i32 = 0;
+pub const LIST_OBJECT_POINTER_WORDS: usize = 2;
+pub const SPECIALIZED_LIST_OBJECT_POINTER_WORDS: usize = 1;
+pub const LIST_OBJECT_TRAILER_WORDS: usize = 1;
+pub const LIST_INLINE_OWNER_OFFSET: usize =
+    LIST_OBJECT_POINTER_WORDS * ::core::mem::size_of::<usize>();
+pub const LIST_OBJECT_PAYLOAD_BYTES: usize =
+    LIST_INLINE_OWNER_OFFSET + LIST_OBJECT_TRAILER_WORDS * SEQUENCE_STORAGE_WORD_BYTES;
+pub const SPECIALIZED_LIST_OBJECT_PAYLOAD_BYTES: usize = SPECIALIZED_LIST_OBJECT_POINTER_WORDS
+    * ::core::mem::size_of::<usize>()
+    + LIST_OBJECT_TRAILER_WORDS * SEQUENCE_STORAGE_WORD_BYTES;
+
+/// Declare the common storage slot of boxed and specialized lists.
+#[macro_export]
+macro_rules! define_list_storage_slot {
+    () => {
+        #[repr(transparent)]
+        struct ListStorageSlot<T> {
+            storage: *mut T,
+        }
+
+        const _: () = assert!(
+            ::core::mem::offset_of!(ListStorageSlot<u8>, storage) as i32
+                == $crate::LIST_OBJECT_STORAGE_OFFSET
+        );
+    };
+}
+
+/// Declare the fixed, pointer-width-independent vector wire layout.
+#[macro_export]
+macro_rules! define_molt_vec {
+    () => {
+        #[repr(C)]
+        pub struct MoltVec<T> {
+            data: ::core::ptr::NonNull<T>,
+            #[cfg(target_pointer_width = "32")]
+            _data_high: u32,
+            len: usize,
+            #[cfg(target_pointer_width = "32")]
+            _len_high: u32,
+            cap: usize,
+            #[cfg(target_pointer_width = "32")]
+            _cap_high: u32,
+        }
+
+        const _: () = {
+            use ::core::mem::{offset_of, size_of};
+            assert!(size_of::<MoltVec<u64>>() == $crate::LIST_STORAGE_BYTES);
+            assert!(offset_of!(MoltVec<u64>, data) as i32 == $crate::LIST_STORAGE_DATA_OFFSET);
+            assert!(offset_of!(MoltVec<u64>, len) as i32 == $crate::LIST_STORAGE_LEN_OFFSET);
+            assert!(offset_of!(MoltVec<u64>, cap) as i32 == $crate::LIST_STORAGE_CAP_OFFSET);
+        };
+    };
+}
+
+/// Declare the inline tuple length and trailing item array.
+#[macro_export]
+macro_rules! define_tuple_storage {
+    () => {
+        #[repr(C)]
+        pub(crate) struct TupleStorage {
+            len: u64,
+            items: [u64; 0],
+        }
+
+        const _: () = {
+            use ::core::mem::{offset_of, size_of};
+            assert!(offset_of!(TupleStorage, len) as i32 == $crate::TUPLE_STORAGE_LEN_OFFSET);
+            assert!(offset_of!(TupleStorage, items) as i32 == $crate::TUPLE_STORAGE_ITEMS_OFFSET);
+            assert!(size_of::<TupleStorage>() as i32 == $crate::TUPLE_STORAGE_ITEMS_OFFSET);
+        };
+    };
+}
+
+pub const GENERATED_OBJECT_ABI_FINGERPRINT: u64 = 0x6ee10bf19230e777;
+pub const GENERATED_OBJECT_ABI_REVISION: u32 = 24;
+
+/// Name the link witness shared by compiled code and its runtime.
+#[macro_export]
+macro_rules! generated_object_abi_link_symbol {
+    ($mode:literal) => {
+        concat!("molt_generated_object_abi_6ee10bf19230e777_", $mode, "_v24")
+    };
+}
