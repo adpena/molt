@@ -13,7 +13,6 @@ from typing import TYPE_CHECKING, Any, Mapping
 from molt.backend_environment import CodegenSelection, compilation_diagnostics_requested
 from molt.cli.function_references import FunctionReferenceIndex
 from molt.cli.config_resolution import DEFAULT_RUNTIME_STDLIB_PROFILE
-from molt.cache_eviction import refresh_cache_entry_recency
 from molt.cli.backend_cache import (
     _backend_cache_artifact_path,
     _encode_stdlib_modules,
@@ -728,8 +727,6 @@ def _prepare_backend_cache_setup(
                 stage_timings_ms=stage_timings_ms,
                 evict_corrupt=True,
             )
-            if stdlib_contract_validation_token is not None:
-                refresh_cache_entry_recency(stdlib_object_path.parent)
     _record_backend_cache_stage_ms(
         stage_timings_ms,
         "backend_cache_stdlib_contract",

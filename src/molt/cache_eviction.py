@@ -16,7 +16,7 @@ from collections import Counter
 from collections.abc import Mapping
 from contextlib import ExitStack, contextmanager
 from collections.abc import Callable, Generator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, TypedDict
 
@@ -447,6 +447,43 @@ def _backend_cache_entries(layout_root: Path) -> Generator[CacheEntry]:
             continue
 
 
+def _shared_stdlib_generations(cache_root: Path) -> Generator[CacheEntry]:
+    """Read the flat archive-generation records without entering payloads."""
+    from molt.cli.generation_store import GENERATION_STORE_IDLE_SECONDS
+
+    namespace = cache_root / SHARED_STDLIB_CACHE_DIRECTORY
+    try:
+        owner = namespace.lstat()
+    except FileNotFoundError:
+        return
+    if (
+        not stat.S_ISDIR(owner.st_mode)
+        or metadata_is_link_like(owner)
+        or owner.st_dev != cache_root.stat().st_dev
+    ):
+        return
+    for root in _children(namespace):
+        try:
+            root, lock = shared_stdlib_cache_entry(cache_root, root.name)
+            metadata = root.lstat()
+        except (FileNotFoundError, ValueError):
+            continue
+        if (
+            stat.S_ISDIR(metadata.st_mode)
+            and not metadata_is_link_like(metadata)
+            and metadata.st_dev == owner.st_dev
+        ):
+            # Publication creates the canonical digest directory; readers
+            # refresh its time without mutating immutable archive bytes.
+            yield CacheEntry(
+                root,
+                0,
+                metadata,
+                lock,
+                minimum_idle_seconds=GENERATION_STORE_IDLE_SECONDS,
+            )
+
+
 def _collect_entries(
     cache_root: Path, *, environ: Mapping[str, str] | None = None
 ) -> list[CacheEntry]:
@@ -564,8 +601,13 @@ def _collect_entries(
                     if expected == leaf and leaf.is_file() and not leaf.is_symlink():
                         append(leaf)
             continue
+        if child.name == SHARED_STDLIB_CACHE_DIRECTORY:
+            entries.extend(
+                replace(entry, size_bytes=_entry_size_bytes(entry.path))
+                for entry in _shared_stdlib_generations(cache_root)
+            )
+            continue
         if child.name in {
-            SHARED_STDLIB_CACHE_DIRECTORY,
             NATIVE_STDLIB_ARCHIVE_CACHE_DIRECTORY,
             NATIVE_STDLIB_OBJECT_CACHE_DIRECTORY,
         } and _is_direct_directory(child):
@@ -579,11 +621,7 @@ def _collect_entries(
                     # a two-hex shard. They do not share current entry stripes.
                     continue
                 try:
-                    if child.name == SHARED_STDLIB_CACHE_DIRECTORY:
-                        _root, lock = shared_stdlib_cache_entry(
-                            cache_root, entry_root.name
-                        )
-                    elif child.name == NATIVE_STDLIB_ARCHIVE_CACHE_DIRECTORY:
+                    if child.name == NATIVE_STDLIB_ARCHIVE_CACHE_DIRECTORY:
                         _root, lock = native_stdlib_archive_cache_entry(
                             cache_root, entry_root.name
                         )
@@ -594,18 +632,7 @@ def _collect_entries(
                 except ValueError:
                     # No immutable-entry protocol owns unknown names.
                     continue
-                if child.name == SHARED_STDLIB_CACHE_DIRECTORY:
-                    from molt.cli.generation_store import GENERATION_STORE_IDLE_SECONDS
-
-                    # Builds link this archive in place: a use renews the
-                    # entry, and the reader grace keeps it through the build.
-                    append(
-                        entry_root,
-                        lock,
-                        minimum_idle_seconds=GENERATION_STORE_IDLE_SECONDS,
-                    )
-                else:
-                    append(entry_root, lock)
+                append(entry_root, lock)
             continue
         if child.name == BUILD_ARTIFACTS_CACHE_DIRECTORY and _is_direct_directory(
             child
@@ -1036,6 +1063,48 @@ def _remove_entry(
 def _eviction_order(entry: CacheEntry) -> tuple[float, str]:
     normalized_path = os.path.normcase(os.path.normpath(os.fspath(entry.path)))
     return entry.mtime, normalized_path
+
+
+def reclaim_shared_stdlib(
+    cache_root: Path,
+    *,
+    free_bytes: int,
+    required_free_bytes: int,
+    measure_free: Callable[[Path], int],
+    environ: Mapping[str, str],
+) -> int:
+    """Retire idle archive generations during an admitted disk shortfall."""
+    protected = protected_cache_roots(cache_root, environ=environ)
+    if (
+        cache_root in protected
+        or cache_root / SHARED_STDLIB_CACHE_DIRECTORY in protected
+    ):
+        return free_bytes
+    lock_path = shared_cache_lock_path(cache_root, "prune")
+    handle = _try_acquire_file_lock(lock_path)
+    if handle is None:
+        return free_bytes
+    try:
+        with _file_lock_owned_operation(handle, expected_lock_path=lock_path):
+            cutoff = time.time()
+            entries = sorted(
+                _shared_stdlib_generations(cache_root), key=_eviction_order
+            )
+            for entry in entries:
+                if (
+                    free_bytes >= required_free_bytes
+                    or cutoff - entry.mtime < entry.minimum_idle_seconds
+                ):
+                    break
+                if _remove_entry(entry, False) != "removed":
+                    continue
+                measured = measure_free(cache_root)
+                if measured <= free_bytes:
+                    return measured
+                free_bytes = measured
+    finally:
+        _release_file_lock(handle)
+    return free_bytes
 
 
 def _prune_locked(

@@ -151,6 +151,9 @@ pub(crate) fn admit_or_invalidate_shared_stdlib_cache(
             expected_manifest,
             Some(expected_partition),
         ) {
+            if super::paths::is_stdlib_archive_cache_entry(path) {
+                refresh_cache_entry_recency(path.parent().expect("archive entry owner"));
+            }
             return Ok(true);
         }
         let cached_key = read_stdlib_cache_key(path);

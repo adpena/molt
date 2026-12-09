@@ -1088,7 +1088,7 @@ class SSHTransport(Transport):
         proc = _guarded_run(full, capture_output=True, text=True, timeout=timeout)
         return proc.returncode, proc.stdout, proc.stderr
 
-    def cleanup(self) -> None:
+    def cleanup_script(self) -> str:
         marker = self.remote_path(".molt-owner")
         if self.host.shell == "powershell":
             directory, marker = (
@@ -1117,6 +1117,10 @@ class SSHTransport(Transport):
                 "{ echo 'SSH staging ownership differs; retained' >&2; exit 1; }; "
                 f"rm -rf {directory}; fi"
             )
+        return rm
+
+    def cleanup(self) -> None:
+        rm = self.cleanup_script()
         if self.host.wsl_distribution:
             self.shell_command(rm)
             return

@@ -351,17 +351,23 @@ def _remote_run(
         ) from exc
 
 
-def _cancel_abandoned(record_path: Path, reason: str) -> None:
-    """Cancel a still-launched run whose collector gave up; never mask the
-    collector's own error with the cancellation's."""
+def _cancel_abandoned(record_path: Path, reason: str) -> bool:
+    """Close a stopped collector's own run and report whether it can retire."""
     from tools import trunk_loop
 
     try:
-        state = json.loads(record_path.read_text(encoding="utf-8"))["state"]
-        if trunk_loop.RunState(state) is trunk_loop.RunState.LAUNCHED:
-            trunk_loop.cancel(record_path, reason=reason)
+        record = json.loads(record_path.read_text(encoding="utf-8"))
+        state = trunk_loop.RunState(record["state"])
+        if state is trunk_loop.RunState.LAUNCHED:
+            state = trunk_loop.cancel(record_path, reason=reason)
+        return state in {
+            trunk_loop.RunState.CANCELLED,
+            trunk_loop.RunState.COLLECTED,
+            trunk_loop.RunState.VANISHED,
+        }
     except Exception as exc:  # noqa: BLE001 - reported; the caller re-raises
         print(f"farm: could not cancel {record_path}: {exc}", file=sys.stderr)
+        return False
 
 
 def terminal_exception(log: Path) -> str | None:
@@ -412,7 +418,8 @@ def _run_remote(
         recorded_gate_seconds,
     )
 
-    inventory = _pinned_hosts(_inventory_path(repo))
+    inventory_path = _inventory_path(repo)
+    inventory = _pinned_hosts(inventory_path)
     # The farm keeps no run history, so this Mac orders the request from the
     # host's collected receipts: cheap gates first, within each rule's order.
     # The farm keeps the order it is sent (an unseen gate counts as 0 s).
@@ -451,11 +458,13 @@ def _run_remote(
         # signal reaches the collector as KeyboardInterrupt, but a guard that
         # stops the collector's SSH child first surfaces as a transport error
         # (2026-12-07: a run so orphaned stayed launched and waited for a slot).
-        _cancel_abandoned(record_path, f"its landing driver stopped: {exc!r}")
+        if _cancel_abandoned(record_path, f"its landing driver stopped: {exc!r}"):
+            trunk_loop.start_retirement(record_path, inventory_path=inventory_path)
         raise
     record = json.loads(record_path.read_text(encoding="utf-8"))
     if record.get("state") != "collected":
         raise DriverError(f"remote landing completion unknown: {record_path}")
+    trunk_loop.start_retirement(record_path, inventory_path=inventory_path)
     result = record_path.parents[2] / "landing" / record["run_id"] / "receipt.json"
     if not result.is_file():
         # No receipt: the worker failed before the landing cell (provision,
@@ -471,8 +480,7 @@ def _run_remote(
         )
     receipt = json.loads(result.read_text(encoding="utf-8"))
     if "error" in receipt:
-        # The farm names its logs under the run's stage, which retirement
-        # removed; the reader has the collected copy.
+        # The stage is eligible for retirement; point at the collected copy.
         sep = "\\" if trunk_loop.record_host(record).is_windows else "/"
         remote_output = record["stage"].rstrip("/\\") + sep + "landing"
         receipt["error"] = str(receipt["error"]).replace(

@@ -604,18 +604,23 @@ def test_worker_capacity_boundary_precedes_tool_installation(
     )
     record = {
         "checkout": str(checkout),
-        "host": {
-            "wsl_distribution": "molt-gate" if wsl else None,
-            "wsl_vhdx": r"C:\Molt\wsl\molt-gate\ext4.vhdx" if wsl else None,
-            "proof_build_gb": 40,
-        },
+        "host": asdict(
+            replace(
+                host_named("molt-gate" if wsl else "molt-linux"),
+                custody_root=str(tmp_path),
+                proof_build_gb=40,
+            )
+        ),
         "seeds": [],
     }
-    monkeypatch.setattr(trunk_loop, "worker_environment", lambda _record, _slot: {})
+    target = trunk_loop.slot_cargo_target(tmp_path.resolve(), 0)
+    monkeypatch.setattr(
+        trunk_loop, "worker_environment", lambda *_: {"CARGO_TARGET_DIR": str(target)}
+    )
     monkeypatch.setattr(dx, "canonical_toolchain_root", lambda *_args, **_kwargs: tools)
 
     def capacity(paths: object, **kwargs: object) -> None:
-        assert set(paths) == {stage, checkout, tools} | (
+        assert set(paths) == {stage, checkout, tools, target} | (
             {Path("/mnt/c")} if wsl else set()
         )
         # The Windows drive's room credits the WSL image's own slack.
@@ -624,7 +629,7 @@ def test_worker_capacity_boundary_precedes_tool_installation(
             assert disk_capacity.minimum_headroom_bytes(kwargs["env"]) == 40 * 1024**3
         raise RuntimeError("physical capacity refused")
 
-    monkeypatch.setattr(disk_capacity, "require_build_capacity", capacity)
+    monkeypatch.setattr(disk_capacity, "build_capacity_shortfall", capacity)
     monkeypatch.setattr(
         checkout_provisioning,
         "ensure",
@@ -640,7 +645,7 @@ def test_worker_capacity_boundary_precedes_tool_installation(
 def test_worker_readmits_the_reported_resident_tool(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, resident: bool
 ) -> None:
-    from molt import checkout_provisioning, disk_capacity, dx, tool_releases
+    from molt import checkout_provisioning, dx, tool_releases
 
     tool_root = tmp_path / "tools"
     release = SimpleNamespace(name="tool", runtime=None)
@@ -651,14 +656,16 @@ def test_worker_readmits_the_reported_resident_tool(
     installation = SimpleNamespace(asset=asset, executable=executable)
     record = {
         "checkout": str(tmp_path / "subject"),
-        "host": {},
+        "host": asdict(host_named("molt-linux")),
         "seeds": [{"name": "tool", "asset": asdict(asset), "file": None}],
     }
-    monkeypatch.setattr(trunk_loop, "worker_environment", lambda *_: {})
-    monkeypatch.setattr(dx, "canonical_toolchain_root", lambda *_a, **_kw: tool_root)
     monkeypatch.setattr(
-        disk_capacity, "require_build_capacity", lambda *_a, **_kw: None
+        trunk_loop,
+        "worker_environment",
+        lambda *_: {"CARGO_TARGET_DIR": str(trunk_loop.slot_cargo_target(tmp_path, 0))},
     )
+    monkeypatch.setattr(dx, "canonical_toolchain_root", lambda *_a, **_kw: tool_root)
+    monkeypatch.setattr(trunk_loop, "require_worker_capacity", lambda *_: None)
     monkeypatch.setattr(tool_releases, "tool_release", lambda *_: release)
     monkeypatch.setattr(tool_releases, "host_asset", lambda _: asset)
 
