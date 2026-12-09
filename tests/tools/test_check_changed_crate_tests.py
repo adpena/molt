@@ -609,6 +609,36 @@ def test_cells_build_grouped_by_their_projected_environment(
     assert [cell.label for cell in ordered] == ["a", "c", "b", "d"]
 
 
+def test_missing_cell_toolchain_refuses_before_scheduling_builds(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ready, missing = _cell(), _cell()
+    missing.sources = ["rule:wasm"]
+    missing.toolchains = {"wasm-opt"}
+    selection = gate.Selection(
+        _reach("molt-tir"), (ready, missing), ("runtime-gate",), frozenset(), ()
+    )
+
+    def project(
+        _plan: gate.ProofPlan, names: tuple[str, ...], *, environ: dict[str, str]
+    ) -> dict[str, str]:
+        if "wasm-opt" in names:
+            raise gate.ToolchainNotProvisioned("missing Binaryen")
+        return {}
+
+    def start_pool(*_args: object, **_kwargs: object) -> None:
+        pytest.fail("scheduled Cargo work before checking toolchains")
+
+    monkeypatch.setattr(gate, "selection_for", lambda _base: selection)
+    monkeypatch.setattr(gate, "toolchain_environment", project)
+    monkeypatch.setattr(gate, "ThreadPoolExecutor", start_pool)
+    assert gate.main([]) == 2
+    error = capsys.readouterr().err
+    assert "wasm-opt" in error
+    assert "`molt doctor`" in error
+    assert "`molt setup`" in error
+
+
 # --- HF-1047: presubmit runs each declared configuration once -------------
 
 # The members fbfb5a4c16's change reached (its try-run log, 2026-12-06),

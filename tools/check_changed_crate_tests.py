@@ -828,8 +828,12 @@ def build_order(cells: Sequence[Cell], plan: ProofPlan) -> list[Cell]:
                 plan.toolchain_closure(sorted(cell.toolchains)),
                 environ=dict(os.environ),
             )
-        except ToolchainNotProvisioned:
-            return ()  # the cell reports it when it runs
+        except ToolchainNotProvisioned as exc:
+            tools = ", ".join(sorted(cell.toolchains))
+            raise ToolchainNotProvisioned(
+                f"[{cell.label}] requires provisioned toolchains ({tools}). "
+                "Run `molt doctor` and review `molt setup` on this host before retrying."
+            ) from exc
         return tuple(sorted(delta.items()))
 
     keys = {cell.label: key(cell) for cell in cells}
@@ -985,6 +989,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.dry_run:
         return 0
     proof_plan = ProofPlan.load(ROOT / PLAN_PATH)
+    try:
+        ordered_cells = build_order(selection.cells, proof_plan)
+    except ToolchainNotProvisioned as exc:
+        print(f"changed-crate-tests: {exc}", file=sys.stderr)
+        return 2
     failures: list[str] = []
     records: list[dict] = []
     totals: dict[str, int] = {}
@@ -1032,10 +1041,7 @@ def main(argv: list[str] | None = None) -> int:
             if selection.runner is not None
             else None
         )
-        pending = {
-            pool.submit(run, cell): cell
-            for cell in build_order(selection.cells, proof_plan)
-        }
+        pending = {pool.submit(run, cell): cell for cell in ordered_cells}
         try:
             for future in as_completed(pending):
                 if (result := future.result()) is not None:
