@@ -173,7 +173,7 @@ def family(
     # Model those two execution boundaries; health/CAS still runs normally.
     from tools import molt_dev_queue as queue
 
-    monkeypatch.setattr(queue, "_run_postsubmit_gates", lambda *_args: ())
+    monkeypatch.setattr(queue, "_run_postsubmit_gates", lambda *_args, **_kwargs: ())
     runners = {"run": queue.cmd_queue_run, "postsubmit": queue.cmd_queue_postsubmit}
     monkeypatch.setattr(
         queue, "run_from_pinned_controller", lambda args, argv: runners[argv[1]](args)
@@ -1710,6 +1710,9 @@ def test_postsubmit_reconciles_once_per_new_main_head(
     from tools import molt_dev_queue as queue
 
     main = family / "molt-src"
+    _git(main, "update-ref", queue.LAST_GREEN_REF, "HEAD")
+    _commit_file(main, "new-main.txt", "unqualified\n", "new main")
+    _git(main, "push", "-q", "origin", "HEAD:main")
     swept: list[Path] = []
     monkeypatch.setattr(
         lanes, "reconcile_lanes", lambda repo, **_kw: swept.append(repo) or []
@@ -2064,6 +2067,7 @@ def test_published_lane_retirement_holds_preserve_signal_and_fail_waiter(
     from tools import molt_dev_queue as queue
 
     main = family / "molt-src"
+    _git(main, "update-ref", queue.LAST_GREEN_REF, "HEAD")
     worktree = _start(family, "held")
     tip = _commit_file(worktree, "work.txt", "landed\n", "landed work")
     _git(worktree, "push", "-q", "origin", "HEAD:main")

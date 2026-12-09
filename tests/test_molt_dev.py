@@ -423,10 +423,10 @@ def _commit_file(repo: Path, rel: str, content: str, msg: str) -> str:
         "green",
         "red",
         "cas-race",
-        "forward-publication",
+        "superseded-publication",
         "rewritten-upstream",
         "upstream-ref-race",
-        "bootstrap",
+        "missing-baseline",
         "deferred",
         "invalid-policy",
         "passing-gate-failing-junit",
@@ -447,7 +447,7 @@ def test_postsubmit_records_main_health_and_only_a_pass_advances_green(
     _init_repo(repo)
     base = _commit_file(repo, "value.py", "VALUE = 1\n", "known green")
     head = _commit_file(repo, "value.py", "VALUE = 2\n", "pushed change")
-    starting_green = None if outcome == "bootstrap" else base
+    starting_green = None if outcome == "missing-baseline" else base
     if starting_green is not None:
         _git(repo, "update-ref", queue.LAST_GREEN_REF, starting_green)
     _git(repo, "update-ref", "refs/remotes/origin/main", head)
@@ -458,8 +458,14 @@ def test_postsubmit_records_main_health_and_only_a_pass_advances_green(
     paths = queue.QueuePaths(tmp_path / "queue", repo, tmp_path / "evidence")
 
     def execute(
-        selected: molt_dev.Git, commit: str, green: str | None, output: Path
+        selected: molt_dev.Git,
+        commit: str,
+        green: str | None,
+        output: Path,
+        *,
+        superseded: Callable[[], bool],
     ) -> tuple[dict[str, object], ...]:
+        assert not superseded(), "the pass still targets the published tip"
         events.append("postsubmit")
         assert selected.head_sha() == head == commit and green == starting_green
         assert queue.last_green(selected) == starting_green
@@ -514,22 +520,35 @@ def test_postsubmit_records_main_health_and_only_a_pass_advances_green(
             raise failure
         if outcome == "cas-race":
             _git(repo, "update-ref", queue.LAST_GREEN_REF, head, base)
-        if outcome in {"forward-publication", "upstream-ref-race"}:
+        if outcome in {"upstream-ref-race", "superseded-publication"}:
             successor = _git(
                 repo, "commit-tree", f"{head}^{{tree}}", "-p", head, "-m", "new tip"
             ).stdout.strip()
-            _git(repo, "update-ref", "refs/remotes/origin/main", successor, head)
             if outcome == "upstream-ref-race":
-                is_ancestor = git.is_ancestor
+                git_run = git._run
 
-                def rewrite_after_ancestry(old: str, new: str) -> bool:
-                    result = is_ancestor(old, new)
-                    _git(
-                        repo, "update-ref", "refs/remotes/origin/main", base, successor
+                def publish_before_verify(
+                    arguments: list[str],
+                    *,
+                    check: bool = True,
+                    input_text: str | None = None,
+                    timeout: float | None = None,
+                ) -> subprocess.CompletedProcess[str]:
+                    if arguments == ["update-ref", "--stdin", "-z"]:
+                        _git(
+                            repo,
+                            "update-ref",
+                            "refs/remotes/origin/main",
+                            successor,
+                            head,
+                        )
+                    return git_run(
+                        arguments, check=check, input_text=input_text, timeout=timeout
                     )
-                    return result
 
-                monkeypatch.setattr(git, "is_ancestor", rewrite_after_ancestry)
+                monkeypatch.setattr(git, "_run", publish_before_verify)
+            else:
+                _git(repo, "update-ref", "refs/remotes/origin/main", successor, head)
         if outcome == "rewritten-upstream":
             _git(repo, "update-ref", "refs/remotes/origin/main", base, head)
         return (
@@ -550,7 +569,7 @@ def test_postsubmit_records_main_health_and_only_a_pass_advances_green(
         git,
         paths,
     )
-    assert events == ["push", "postsubmit"]
+    assert events == (["push"] if starting_green is None else ["push", "postsubmit"])
     # Every postsubmit start requests the signal for its own repository.
     assert _instruction_signal_requests == [repo]
     (record,) = queue.postsubmit_results(paths)
@@ -562,14 +581,15 @@ def test_postsubmit_records_main_health_and_only_a_pass_advances_green(
         in {
             "cas-race",
             "upstream-ref-race",
+            "missing-baseline",
             "runner-fault",
             "unclean-gate-failure",
             "memory-pressure",
         }
         else "cancelled"
-        if outcome == "rewritten-upstream"
+        if outcome in {"rewritten-upstream", "superseded-publication"}
         else "green"
-        if outcome in {"bootstrap", "deferred", "forward-publication"}
+        if outcome == "deferred"
         else outcome
     )
     assert record["status"] == state.value == expected
@@ -596,15 +616,8 @@ def test_postsubmit_records_main_health_and_only_a_pass_advances_green(
         )
     assert git.head_sha() == head, "postsubmit never reverts main on its own"
     assert queue.last_green(git) == (
-        head
-        if outcome
-        in {"green", "cas-race", "bootstrap", "deferred", "forward-publication"}
-        else base
+        head if outcome in {"green", "cas-race", "deferred"} else starting_green
     )
-    if outcome == "forward-publication":
-        successor = git.rev_parse("refs/remotes/origin/main")
-        assert successor != head and git.is_ancestor(head, successor)
-        assert queue.last_green(git) == head
     if outcome == "red":
         red_test = "tests/test_value.py::TestValue::test_value[param]"
         assert record["failures"] == [{"kind": "test", "name": red_test}]
@@ -612,7 +625,9 @@ def test_postsubmit_records_main_health_and_only_a_pass_advances_green(
         assert queue.recent_postsubmit_failures(paths, now=time.time() + 86401) == ()
         # Failure history orders work, and cannot block requalification after
         # a host/tool repair. Keep that history after a later green receipt.
-        monkeypatch.setattr(queue, "_run_postsubmit_gates", lambda *_args: ())
+        monkeypatch.setattr(
+            queue, "_run_postsubmit_gates", lambda *_args, **_kwargs: ()
+        )
         assert (
             queue._postsubmit(
                 argparse.Namespace(
@@ -671,50 +686,6 @@ def test_a_red_test_the_candidate_removed_is_retired_not_selected(
         "tests/test_kept.py::TestBody::test_removed",
     ]
     assert live_red_tests(drv.Git(work), head, [*removed, *kept]) == tuple(kept)
-
-
-def test_postsubmit_measures_diff_relative_gates_from_the_main_it_last_observed(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A red streak keeps last green far back (1,174 commits on 2026-11-14);
-    diff-relative gates measure from the newest main postsubmit already saw."""
-    from tools import molt_dev_queue as queue
-
-    repo = tmp_path / "repo"
-    _init_repo(repo)
-    green = _commit_file(repo, "a.txt", "a\n", "green")
-    observed = _commit_file(repo, "b.txt", "b\n", "observed")
-    head = _commit_file(repo, "c.txt", "c\n", "head")
-    git = molt_dev.Git(repo)
-    paths = queue.queue_paths(repo)
-    results: list[dict[str, str]] = []
-
-    def receipts(
-        _paths: object, *, statuses: frozenset | None = None
-    ) -> list[dict[str, str]]:
-        return [
-            record
-            for record in results
-            if statuses is None or queue.PostsubmitStatus(record["status"]) in statuses
-        ]
-
-    monkeypatch.setattr(queue, "postsubmit_results", receipts)
-
-    # Nothing observed: the last green main; no green either: head's parent.
-    assert queue.prior_main(git, paths, head, green) == green
-    assert queue.prior_main(git, paths, head, None) == observed
-    # The newest observed main wins over an older green, never over a newer one.
-    results[:] = [
-        {"commit": head, "status": "green"},
-        {"commit": observed, "status": "red"},
-        {"commit": green, "status": "green"},
-    ]
-    assert queue.prior_main(git, paths, head, green) == observed
-    assert queue.prior_main(git, paths, head, observed) == observed
-    # A cancelled or inconclusive run finished no gates: its range stays owed.
-    for status in ("cancelled", "inconclusive"):
-        results[1]["status"] = status
-        assert queue.prior_main(git, paths, head, green) == green
 
 
 def test_postsubmit_names_failing_tests_by_collected_id_minus_retried_flakes(
@@ -1091,7 +1062,6 @@ def test_postsubmit_overlaps_host_shares_and_replays_only_farm_deferrals(
             (),
         ),
     )
-    monkeypatch.setattr(queue, "prior_main", lambda *_args: None)
     monkeypatch.setattr(queue, "queue_paths", lambda _repo: None)
     monkeypatch.setattr(
         queue,
@@ -1114,6 +1084,7 @@ def test_postsubmit_overlaps_host_shares_and_replays_only_farm_deferrals(
         host: str,
         config: GateConfig,
         purpose: trunk_landing.FarmPurpose,
+        superseded: Callable[[], bool] | None = None,
     ) -> trunk_landing.RemoteRun:
         assert local_started.wait(3)
         sent.append((commit, [gate.command for gate in gates], host))
@@ -1134,6 +1105,7 @@ def test_postsubmit_overlaps_host_shares_and_replays_only_farm_deferrals(
         _config: GateConfig,
         directory: Path,
         stop: Event | None = None,
+        superseded: Callable[[], bool] | None = None,
     ) -> tuple[dict[str, object], ...]:
         assert commit == "c" * 40
         local_runs.append((tuple(gates), directory))
@@ -1266,7 +1238,6 @@ def test_postsubmit_requires_junit_beside_the_successful_stream(
     )
     monkeypatch.setattr(queue, "_driver", lambda: driver)
     monkeypatch.setattr(queue, "queue_paths", lambda _repo: None)
-    monkeypatch.setattr(queue, "prior_main", lambda *args: None)
     monkeypatch.setattr(
         molt_dev_policy,
         "select_landing_gates",
@@ -12335,15 +12306,15 @@ def test_remote_landing_transport_failure_is_infrastructure(drv, tmp_path, monke
         )
     assert not isinstance(error.value, CandidateFailure)
 
-    # A collector that fails after the launch abandons the run: it is
-    # cancelled, so it holds no farm worker slot (it stayed launched).
+    # A collector can disconnect while its detached worker is still running.
     record = tmp_path / "run.json"
     record.write_text(json.dumps({"state": "launched"}), encoding="utf-8")
-    cancelled: list[str] = []
     monkeypatch.setattr(trunk_loop, "start", lambda *_a, **_k: record)
     monkeypatch.setattr(trunk_loop, "collect", failed)
     monkeypatch.setattr(
-        trunk_loop, "cancel", lambda path, *, reason: cancelled.append(reason)
+        trunk_loop,
+        "cancel",
+        lambda *_a, **_k: pytest.fail("transport failure cancelled the farm run"),
     )
     with pytest.raises(DriverError, match="SSH unavailable"):
         trunk_landing.run_remote(
@@ -12354,7 +12325,7 @@ def test_remote_landing_transport_failure_is_infrastructure(drv, tmp_path, monke
             config=GateConfig.load(REPO_ROOT / "tools" / "proof_plan.toml"),
             purpose=trunk_landing.FarmPurpose.LANDING,
         )
-    assert len(cancelled) == 1 and "SSH unavailable" in cancelled[0]
+    assert json.loads(record.read_text(encoding="utf-8"))["state"] == "launched"
 
 
 @pytest.mark.parametrize("farm_failure", [False, True])
@@ -17145,7 +17116,7 @@ def test_landing_backend_prebuild_and_readers_share_the_mode_profile(
 
 
 @pytest.mark.parametrize("fails", [False, True])
-def test_postsubmit_keeps_main_owed_when_verdict_publication_fails(
+def test_postsubmit_preserves_last_green_when_verdict_publication_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fails: bool
 ) -> None:
     from tools import molt_dev_queue as queue
@@ -17162,7 +17133,7 @@ def test_postsubmit_keeps_main_owed_when_verdict_publication_fails(
     monkeypatch.setattr(queue, "_sandbox_git", lambda *_args: git)
     reverted = []
 
-    def execute(*_args: object) -> tuple[dict, ...]:
+    def execute(*_args: object, **_kwargs: object) -> tuple[dict, ...]:
         if fails:
             raise queue.CandidateFailure("test failed")
         return ()
@@ -17201,15 +17172,15 @@ def test_postsubmit_keeps_main_owed_when_verdict_publication_fails(
     assert verdict["status"] == expected.value and verdict["commit"] == head
 
 
-def test_postsubmit_retries_the_older_publication_before_testing_the_newest(
+def test_postsubmit_retries_only_the_tip_after_an_inconclusive_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from tools import molt_dev_queue as queue, trunk_loop
+    from tools import molt_dev_queue as queue
 
     repo = tmp_path / "repo"
     _init_repo(repo)
     green = _commit_file(repo, "tools/check.py", "CHECK = 1\n", "known green")
-    older = _commit_file(repo, "tools/check.py", "CHECK = 2\n", "first publication")
+    _commit_file(repo, "tools/check.py", "CHECK = 2\n", "first publication")
     newest = _commit_file(repo, "tools/other.py", "OTHER = 3\n", "second publication")
     _git(repo, "update-ref", queue.LAST_GREEN_REF, green)
     _git(repo, "update-ref", "refs/remotes/origin/main", newest)
@@ -17226,13 +17197,10 @@ def test_postsubmit_retries_the_older_publication_before_testing_the_newest(
         base: str | None,
         _output: Path,
         *,
-        controller_ref: trunk_loop.ControllerRef | None = None,
+        superseded: Callable[[], bool],
     ) -> tuple[dict, ...]:
         assert selected.head_sha() == head
-        if head == older:
-            assert controller_ref is not None and controller_ref.commit == newest
-        else:
-            assert controller_ref is None
+        assert head == newest and not superseded()
         visited.append((base, head))
         if len(visited) == 1:
             raise OSError("farm disconnected")
@@ -17242,14 +17210,12 @@ def test_postsubmit_retries_the_older_publication_before_testing_the_newest(
     assert queue._postsubmit(args, git, paths) is queue.PostsubmitStatus.INCONCLUSIVE
     assert queue.last_green(git) == green
     assert queue._postsubmit(args, git, paths) is queue.PostsubmitStatus.GREEN
-    assert queue.last_green(git) == older
-    assert queue._postsubmit(args, git, paths) is queue.PostsubmitStatus.GREEN
     assert queue.last_green(git) == newest
-    assert visited == [(green, older), (green, older), (older, newest)]
+    assert visited == [(green, newest), (green, newest)]
     assert {
         row["commit"]
         for row in queue.postsubmit_results(paths, statuses=queue.DECISIVE_POSTSUBMIT)
-    } == {older, newest}
+    } == {newest}
 
 
 def test_inconclusive_postsubmit_hands_off_a_publication_that_missed_launch(
@@ -17287,3 +17253,94 @@ def test_inconclusive_postsubmit_hands_off_a_publication_that_missed_launch(
     monkeypatch.setattr(queue, "run_from_pinned_controller", repin)
     assert queue.cmd_queue_postsubmit(args) == EXIT_FAIL
     assert attempted == [older, newest]
+
+
+@pytest.mark.parametrize("during_run", [False, True])
+def test_postsubmit_cannot_switch_a_sandbox_with_unclosed_source_readers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, during_run: bool
+) -> None:
+    from molt.memory_guard_paths import active_guard_marker_dir
+    from molt.process_model import sample_processes
+    from tools import molt_dev_queue as queue
+    from tools.molt_dev_gates import CancelReason, GateCancellation
+    from tools.memory_guard_core.active_custody import (
+        update_active_guard_marker,
+        write_active_guard_marker,
+    )
+
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    green = _commit_file(repo, "source.py", "BASE = True\n", "known green")
+    older = _commit_file(repo, "source.py", "OLD = True\n", "first publication")
+    newest = _commit_file(repo, "source.py", "NEW = True\n", "second publication")
+    _git(repo, "update-ref", queue.LAST_GREEN_REF, green)
+    ref = "refs/remotes/origin/main"
+    _git(repo, "update-ref", ref, older if during_run else newest)
+    git = molt_dev.Git(repo)
+    paths = queue.QueuePaths(
+        tmp_path / "queue", tmp_path / "landing", tmp_path / "evidence"
+    )
+    sandbox = queue._sandbox_git(paths.postsubmit_sandbox, git, older)
+    monkeypatch.setattr(molt_dev.Git, "fetch", lambda *_args: None)
+    monkeypatch.setenv("MOLT_MEMORY_GUARD_STATE_ROOT", str(tmp_path / "guard"))
+    pid = os.getpid()
+    token = f"{pid:032x}"
+    marker = active_guard_marker_dir(sandbox.repo) / f"guard-{pid}-{token}.json"
+
+    def mark() -> None:
+        write_active_guard_marker(
+            marker,
+            {
+                "schema_version": 2,
+                "pid": pid,
+                "token": token,
+                "status": "guard_starting",
+                "guard_process": {
+                    "pid": pid,
+                    "started_at_ns": sample_processes()[pid].started_at_ns,
+                },
+                "child_launch_state": "not_started",
+                "artifact_scope": {"checkout": str(sandbox.repo), "paths": []},
+            },
+        )
+
+    args = argparse.Namespace(
+        repo=str(repo), remote="origin", branch="main", pinned_controller=None
+    )
+    if during_run:
+        monkeypatch.setattr(queue, "queue_paths", lambda _repo: paths)
+        monkeypatch.setattr(queue, "integration_controller", lambda _args: None)
+
+        def cancel(*_args: object, **_kwargs: object) -> tuple[dict, ...]:
+            mark()
+            _git(repo, "update-ref", ref, newest, older)
+            raise GateCancellation(CancelReason.UPSTREAM_ADVANCED, ("reader",))
+
+        def close(_delay: float) -> None:
+            assert molt_dev._try_acquire_file_lock(paths.postsubmit_lock) is None
+            assert sandbox.head_sha() == older
+            assert update_active_guard_marker(
+                marker, token, status="completed", descendants_closed=True
+            )
+
+        def hand_off(_args: argparse.Namespace, _argv: list[str]) -> int:
+            assert queue._postsubmit_custody_blocker(sandbox.repo) is None
+            return EXIT_OK
+
+        monkeypatch.setattr(queue, "_run_postsubmit_gates", cancel)
+        monkeypatch.setattr(queue, "run_from_pinned_controller", hand_off)
+        monkeypatch.setattr(queue.time, "sleep", close)
+        assert queue.cmd_queue_postsubmit(args) == EXIT_OK
+        expected = ("cancelled", older, "reader")
+    else:
+        mark()
+        assert (
+            queue._postsubmit(args, git, paths) is queue.PostsubmitStatus.INCONCLUSIVE
+        )
+        expected = ("inconclusive", newest, str(marker))
+
+    assert sandbox.head_sha() == older
+    assert (sandbox.repo / "source.py").read_text(encoding="utf-8") == "OLD = True\n"
+    (verdict,) = queue.postsubmit_results(paths)
+    assert (verdict["status"], verdict["commit"]) == expected[:2]
+    assert expected[2] in verdict["error"]
