@@ -396,7 +396,7 @@ def admit_wsl_profile(host, transport, *, provision_disk: bool = False) -> dict:
     if profile["disk_bytes"] != budget or profile["pending"]:
         if not provision_disk:
             raise ValueError(
-                f"{host.name}: disk cap differs; run trunk_loop.py provision --host {host.name}"
+                f"{host.name}: WSL disk maintenance required; contact the farm operator"
             )
         # The reviewed WSL engine shrinks ext4 before its VHDX (see the owning
         # design). Refuse unknown implementations rather than probing by mutation.
@@ -410,42 +410,10 @@ def admit_wsl_profile(host, transport, *, provision_disk: bool = False) -> dict:
                 f"disk provisioning requires the reviewed WSL {reviewed} implementation "
                 f"(tools/cross_hosts.toml wsl_engine_version for {host.name})"
             )
-        name = ps(host.wsl_distribution)
-        pending = ps(
-            str(PureWindowsPath(host.wsl_vhdx).parent / ".molt-disk-maintenance")
+        raise ValueError(
+            f"{host.name}: stop admissions and finish WSL disk maintenance as the "
+            f"farm operator before retrying provision (required disk cap: {host.wsl_disk_gb} GiB)"
         )
-        stopped = (
-            f"& wsl.exe --terminate {name}\nif ($LASTEXITCODE) {{ exit $LASTEXITCODE }}\n"
-            "$running=@(& wsl.exe --list --running --quiet)\n"
-            "if ($LASTEXITCODE) { exit $LASTEXITCODE }\n"
-            "$running=@($running | ForEach-Object { ($_.Replace([string][char]0,'')).Trim() } | Where-Object { $_ })\n"
-            "if ($running.Count) { throw ('Other WSL distributions are running; cannot release the VM for disk maintenance: '+($running -join ', ')) }\n"
-            # vmIdleTimeout=-1 retains the VM's internal disk attachment even
-            # after termination. Release only an idle VM with no running distro.
-            "& wsl.exe --shutdown\nif ($LASTEXITCODE) { exit $LASTEXITCODE }"
-        )
-        # Do not interrupt an existing farm proof in any worker slot
-        # (`_acquire_worker_slot`). Only this distro is stopped; an idle VM
-        # release is refused if another distribution is running.
-        transport.shell_command(worker_slots_idle_script(host))
-        if profile["disk_bytes"] != budget:
-            transport.windows_command(
-                f"$ErrorActionPreference='Stop'\n"
-                f"[IO.File]::WriteAllText({pending},'molt.wsl-disk-maintenance.v1')\n"
-                f"{stopped}\n"
-                f"& wsl.exe --manage {name} --resize {host.wsl_disk_gb}GB\n"
-                "if ($LASTEXITCODE) { exit $LASTEXITCODE }",
-                timeout=900,
-            )
-        transport.windows_command(
-            f"$ErrorActionPreference='Stop'\n& wsl.exe -d {name} --user root -- fstrim -av\n"
-            "if ($LASTEXITCODE) { exit $LASTEXITCODE }\n"
-            f"{stopped}\n"
-            f"& wsl.exe --manage {name} --compact\nif ($LASTEXITCODE) {{ exit $LASTEXITCODE }}\n"
-            f"Remove-Item -LiteralPath {pending} -ErrorAction Stop",
-            timeout=900,
-        )
-        return admit_wsl_profile(host, transport)
     return profile
 
 
@@ -640,7 +608,7 @@ def worker_slots_idle_script(host: cross_run.Host) -> str:
 
 
 def provision_wsl_guest(host, transport) -> dict:
-    # As for disk maintenance, never restart an active farm proof.
+    # Refuse configuration while a farm proof owns a slot.
     transport.shell_command(worker_slots_idle_script(host))
     # The owner approves package installation per host (its inventory record);
     # elsewhere system packages stay an operator step.
@@ -653,15 +621,14 @@ def provision_wsl_guest(host, transport) -> dict:
     )
     state = json.loads(transport.wsl_root_command(wsl_guest_configuration_script()))
     if state["restart"]:
-        transport.windows_command(
-            f"& wsl.exe --terminate {ps(host.wsl_distribution)}\n"
-            "if ($LASTEXITCODE) { exit $LASTEXITCODE }"
+        raise ValueError(
+            f"{host.name}: WSL boot configuration requires a restart. "
+            "Stop admissions, drain the distribution, and have the farm operator restart it."
         )
     return {
         **admit_wsl_guest(host, transport),
         "packages_installed": installed,
         "config_changed": state["changed"],
-        "restarted": state["restart"],
     }
 
 

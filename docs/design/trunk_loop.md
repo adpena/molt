@@ -149,20 +149,13 @@ The inventory declares the WSL VHDX's C: identity, 120 GiB disk budget, 24 GiB
 memory, 4 GiB swap and a minimum 20 GiB proof-build headroom. Admission verifies
 the distribution's registered VHDX path and reads free space through `/mnt/c`,
 never the virtual ext4 free-space report. A mismatched Windows profile stops
-before installation. Under the owner's 2026-11-02 approval, `provision` caps
-`molt-gate` at 120 GiB (raised from 80 GiB on 2026-11-09 for the runtime release-output
-cell, under the owner's HF-706 approval), trims its filesystem and compacts its VHDX. Root used bytes
-(including Cargo/uv caches) plus 20 GiB build headroom must fit the cap. Only
-`molt-gate` is stopped. With the correct block-device size a subsequent run
-performs no disk mutation; `run` admits but never changes the cap. The declared
-`vmIdleTimeout=-1` retains WSL's internal attachment after distro termination.
-Disk maintenance releases the idle utility VM only after `--list --running
---quiet` proves no distribution is running; it refuses if another distro is
-active. Neither
-`.wslconfig` nor sparse mode is changed.
-A pending marker beside the registered VHDX survives an interrupted shrink or
-compaction. It is removed only after successful compaction, so a resumed
-provision cannot mistake a resized disk for completed disk maintenance.
+before installation. Root used bytes (including Cargo/uv caches) plus 20 GiB
+build headroom must fit the cap. If the virtual disk differs from the cap or
+there is a pending maintenance marker, provisioning refuses. The farm operator
+stops admissions, drains farm and interactive sessions, and performs the
+resize, trim and compaction offline. The operator clears an existing maintenance
+marker after successful compaction. A subsequent provision verifies the cap
+and marker before installation.
 
 The reviewed [WSL 3.0.3 resize implementation, lines 1813-1870](https://github.com/microsoft/WSL/blob/3.0.3/src/windows/service/exe/LxssUserSession.cpp#L1813-L1870)
 checks that the VHD is detached, resizes ext4 first when shrinking, ejects it,
@@ -328,9 +321,9 @@ by [durable file identity](durable_file_identity.md). WSL images without
 `molt-gate`'s `/etc/wsl.conf`, preserving other sections and publishing only
 changed bytes. This follows Microsoft's
 [documented WSL systemd mechanism](https://learn.microsoft.com/windows/wsl/systemd#how-to-enable-systemd).
-It restarts only `molt-gate` when the declaration changes or PID 1 has not yet
-become systemd; it never restarts another distribution. An active farm-worker
-lock refuses the restart. Provisioning and proof-run admission wait for udev
+If systemd requires a distribution restart, provisioning asks the farm
+operator to stop admissions and drain the distribution first. Provisioning
+and proof-run admission wait for udev
 and require the root filesystem's real `/dev/disk/by-uuid/<UUID>` block-device
 mapping. A missing or mismatched mapping refuses with its path before install
 or proof staging. The systemd/udev packages are host prerequisites; no UUID link
