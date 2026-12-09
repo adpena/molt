@@ -331,7 +331,6 @@ fn daemon_cache_hit_does_not_retag_the_original_emitter() {
         .debug_artifacts()
         .reserve_directory("daemon-origin-hit")
         .unwrap();
-    std::fs::create_dir(&root).unwrap();
     for tier in ["module", "function"] {
         let output = root.join(tier);
         let make_job = || {
