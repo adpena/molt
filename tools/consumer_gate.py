@@ -304,8 +304,7 @@ def _needs_receipt(root: Path, changed: list[str]) -> bool:
 def static_gates(root: Path, tree: str, *, base: str = "HEAD") -> list[str]:
     """The landing's static gates for this commit tree, as their commands.
 
-    The selection is the landing's own (select_landing_gates over a dangling
-    probe commit of ``tree``; no ref moves), so the repository-wide policy
+    The landing selects directly from ``tree``, so the repository-wide policy
     checks an importer trace cannot select (encoding pins, test ownership,
     subprocess guard coverage, generator freshness) run before any test.
     """
@@ -339,26 +338,8 @@ def _selected(root: Path, tree: str, base: str) -> tuple[SelectedGate, ...]:
     from tools.molt_dev_policy import select_landing_gates
 
     head = _git(root, "rev-parse", base)
-    # A dangling, never-published probe: it names its own identity so a host
-    # with no Git user configured (a farm checkout) can create it.
-    identity = {
-        "GIT_AUTHOR_NAME": "molt consumer gate",
-        "GIT_AUTHOR_EMAIL": "consumer-gate@molt.invalid",
-        "GIT_COMMITTER_NAME": "molt consumer gate",
-        "GIT_COMMITTER_EMAIL": "consumer-gate@molt.invalid",
-    }
-    probe = _git(
-        root,
-        "commit-tree",
-        tree,
-        "-p",
-        head,
-        "-m",
-        "consumer-gate probe",
-        env=dict(os.environ, **identity),
-    )
     _policy, _config, _touched, gates, _rules = select_landing_gates(
-        drv.Git(root), root, probe, head, extra=[]
+        drv.Git(root), root, tree, head, extra=[]
     )
     return tuple(gates)
 
