@@ -327,16 +327,17 @@ fn resolved_batch_size_and_op_budget_limits_default_and_zero_disable_caps() {
         std::env::set_var("MOLT_BACKEND_BATCH_SIZE", "0");
         std::env::set_var("MOLT_BACKEND_BATCH_OP_BUDGET", "0");
     }
+    let environment = molt_ir::backend_environment::BackendEnvironment::capture();
     assert_eq!(
-        resolved_batch_size_limit(&Default::default(), DEFAULT_BACKEND_BATCH_SIZE),
+        resolved_batch_size_limit(&environment, DEFAULT_BACKEND_BATCH_SIZE),
         usize::MAX
     );
     assert_eq!(
-        resolved_batch_size_limit(&Default::default(), DEFAULT_STDLIB_BATCH_SIZE),
+        resolved_batch_size_limit(&environment, DEFAULT_STDLIB_BATCH_SIZE),
         usize::MAX
     );
     assert_eq!(
-        resolved_batch_op_budget_limit(&Default::default(), DEFAULT_BACKEND_BATCH_OP_BUDGET),
+        resolved_batch_op_budget_limit(&environment, DEFAULT_BACKEND_BATCH_OP_BUDGET),
         usize::MAX
     );
 }

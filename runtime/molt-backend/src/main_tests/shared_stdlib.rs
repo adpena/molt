@@ -1123,7 +1123,9 @@ fn daemon_empty_stdlib_partition_emits_cache_artifact_and_sidecars() {
     };
 
     let cache = DaemonCache::new(None);
-    let result = compile_single_job(&Default::default(), job, &cache);
+    let environment =
+        std::sync::Arc::new(molt_ir::backend_environment::BackendEnvironment::capture());
+    let result = compile_single_job(&environment, job, &cache);
 
     assert!(result.ok, "daemon compile failed: {:?}", result.message);
     assert_native_archive_members(
