@@ -946,6 +946,94 @@ def render_rust_gc_layout(data: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
+def render_rust_frame_record(data: dict) -> str:
+    layout = data["frame_record"]
+    header = layout["header"]
+    flags = layout["flags"]
+    home = layout["home"]
+    kinds = layout["home_kinds"]
+    reference_bit = layout["home_reference_bit"]
+    adopts = layout["entry_custody_adopts"]
+    if (
+        set(header) != {"prev", "function", "code", "flags", "observer", "location"}
+        or len(header) != len(set(header))
+        or header[-1] != "location"
+        or len(flags) != len(set(flags))
+        or set(flags) != {"observed", "owned", "chunk_first", "stateful"}
+        or home != ["kind", "bits"]
+        or set(kinds) != {"unbound", "plain", "raw_int", "cell", "private_cell"}
+        or len(set(kinds.values())) != len(kinds)
+        or kinds["unbound"] != 0
+        or not 0 <= reference_bit < 63
+        or adopts != 1
+        or any(not 0 <= tag < 1 << 63 for tag in kinds.values())
+        or any(
+            bool(tag & (1 << reference_bit)) != (kind in {"plain", "cell", "private_cell"})
+            for kind, tag in kinds.items()
+        )
+    ):
+        raise WasmAbiManifestError("invalid frame header or binding-home layout")
+    lines = [
+        "/// A frame header is stored immediately before its first binding home.",
+        "#[repr(C)]",
+        "struct FrameRecordHeader {",
+        *(f"    {field}: u64," for field in header),
+        "}",
+        "pub const FRAME_RECORD_HEADER_BYTES: i64 = ::core::mem::size_of::<FrameRecordHeader>() as i64;",
+        "pub const FRAME_LOCATION_ABSENT: u64 = u64::MAX;",
+        "",
+        "/// A frame header field, addressed from the homes base.",
+        "#[derive(Clone, Copy, Debug, Eq, PartialEq)]",
+        "pub enum FrameHeaderField {",
+        *(f"    {variant(field)}," for field in header),
+        "}",
+        "impl FrameHeaderField {",
+        "    pub const fn offset(self) -> i32 {",
+        "        let field = match self {",
+        *(
+            f"            Self::{variant(field)} => ::core::mem::offset_of!(FrameRecordHeader, {field}),"
+            for field in header
+        ),
+        "        };",
+        "        field as i32 - FRAME_RECORD_HEADER_BYTES as i32",
+        "    }",
+        "}",
+        *(f"pub const FRAME_RECORD_{flag.upper()}: u64 = 1 << {index};" for index, flag in enumerate(flags)),
+        "",
+        "/// A physical binding-home pair. Kind is decoded before following a reference.",
+        "#[repr(C)]",
+        "struct FrameBindingHome {",
+        *(f"    {field}: u64," for field in home),
+        "}",
+        "pub const FRAME_HOME_BYTES: i64 = ::core::mem::size_of::<FrameBindingHome>() as i64;",
+        "pub const FRAME_HOME_WORDS: usize = FRAME_HOME_BYTES as usize / ::core::mem::size_of::<u64>();",
+        "pub const FRAME_HOME_SHIFT: u32 = (FRAME_HOME_BYTES as u64).ilog2();",
+        "const _: () = assert!((FRAME_HOME_BYTES as u64).is_power_of_two());",
+        *(
+            f"pub const FRAME_HOME_{field.upper()}_OFFSET: i32 = ::core::mem::offset_of!(FrameBindingHome, {field}) as i32;"
+            for field in home
+        ),
+        "pub const FRAME_HOME_BITS_WORD: usize = FRAME_HOME_BITS_OFFSET as usize / ::core::mem::size_of::<u64>();",
+        *(f"pub const FRAME_HOME_{kind.upper()}: i64 = {tag};" for kind, tag in sorted(kinds.items())),
+        f"pub const FRAME_HOME_HOLDS_REFERENCE: i64 = 1 << {reference_bit};",
+        f"pub const ENTRY_CUSTODY_ADOPTS: u64 = {adopts};",
+        "",
+        "pub const FRAME_RECORD_LAYOUT_ABI: u64 = crate::fingerprint_words([",
+        "    FRAME_RECORD_HEADER_BYTES as u64,",
+        *(f"    FrameHeaderField::{variant(field)}.offset() as i64 as u64," for field in header),
+        *(f"    FRAME_RECORD_{flag.upper()}," for flag in flags),
+        "    FRAME_LOCATION_ABSENT,",
+        "    FRAME_HOME_BYTES as u64,",
+        "    FRAME_HOME_WORDS as u64,",
+        *(f"    FRAME_HOME_{field.upper()}_OFFSET as u64," for field in home),
+        *(f"    FRAME_HOME_{kind.upper()} as u64," for kind in sorted(kinds)),
+        "    FRAME_HOME_HOLDS_REFERENCE as u64,",
+        "    ENTRY_CUSTODY_ADOPTS,",
+        "]);",
+    ]
+    return "\n".join(lines) + "\n"
+
+
 def render_rust_thread_record(data: dict) -> str:
     layout = data["thread_record"]
     fields = layout["fields"]

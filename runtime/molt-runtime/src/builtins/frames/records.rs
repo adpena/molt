@@ -46,10 +46,8 @@ use std::cell::RefCell;
 use std::ptr::NonNull;
 
 use molt_codegen_abi::{
-    FRAME_HOME_WORDS, FRAME_LOCATION_OFFSET, FRAME_RECORD_CHUNK_FIRST, FRAME_RECORD_CODE_OFFSET,
-    FRAME_RECORD_FLAGS_OFFSET, FRAME_RECORD_FUNCTION_OFFSET, FRAME_RECORD_HEADER_BYTES,
-    FRAME_RECORD_OBSERVED, FRAME_RECORD_OBSERVER_OFFSET, FRAME_RECORD_OWNED,
-    FRAME_RECORD_PREV_OFFSET, FRAME_RECORD_STATEFUL,
+    FRAME_HOME_WORDS, FRAME_RECORD_CHUNK_FIRST, FRAME_RECORD_HEADER_BYTES, FRAME_RECORD_OBSERVED,
+    FRAME_RECORD_OWNED, FRAME_RECORD_STATEFUL, FrameHeaderField,
 };
 
 use super::bindings::FrameBindings;
@@ -75,9 +73,6 @@ struct Owned {
 const _: () = {
     assert!(molt_codegen_abi::FUNCTION_CODE_OFFSET as usize == 4 * WORD);
     assert!(molt_codegen_abi::CODE_FRAME_SLOT_OFFSET as usize == 17 * WORD);
-    assert!(molt_codegen_abi::frame_record::FRAME_LOCATION_ABSENT == LocationId::ABSENT.word());
-    assert!(molt_codegen_abi::FRAME_LOCATION_OFFSET == -(WORD as i32));
-    assert!(FRAME_RECORD_PREV_OFFSET as i64 == -FRAME_RECORD_HEADER_BYTES);
 };
 
 const OWNED_WORDS: usize = std::mem::size_of::<Owned>().div_ceil(WORD);
@@ -213,8 +208,8 @@ impl FrameRecord {
     }
 
     #[inline]
-    fn header(self, offset: i32) -> *mut u64 {
-        unsafe { self.0.as_ptr().byte_offset(offset as isize) }
+    fn header(self, field: FrameHeaderField) -> *mut u64 {
+        unsafe { self.0.as_ptr().byte_offset(field.offset() as isize) }
     }
 
     /// The record's base: the address of its first home, which compiled code
@@ -226,12 +221,12 @@ impl FrameRecord {
 
     /// The caller's record.
     pub(crate) fn prev(self) -> Option<Self> {
-        Self::from_word(unsafe { *self.header(FRAME_RECORD_PREV_OFFSET) })
+        Self::from_word(unsafe { *self.header(FrameHeaderField::Prev) })
     }
 
     #[inline]
     fn flags(self) -> u64 {
-        unsafe { *self.header(FRAME_RECORD_FLAGS_OFFSET) }
+        unsafe { *self.header(FrameHeaderField::Flags) }
     }
 
     /// The namespace block of an owned record: the one place the record kind
@@ -242,7 +237,7 @@ impl FrameRecord {
             return None;
         }
         crate::provenance::abi::mut_ptr::<Owned>(unsafe {
-            *self.header(FRAME_RECORD_FUNCTION_OFFSET)
+            *self.header(FrameHeaderField::Function)
         })
     }
 
@@ -252,14 +247,14 @@ impl FrameRecord {
         if self.flags() != FRAME_RECORD_STATEFUL {
             return None;
         }
-        obj_from_bits(unsafe { *self.header(FRAME_RECORD_FUNCTION_OFFSET) }).as_ptr()
+        obj_from_bits(unsafe { *self.header(FrameHeaderField::Function) }).as_ptr()
     }
 
     /// The function object of a compiled record.
     #[inline]
     fn function(self) -> *mut u8 {
         debug_assert!(self.flags() & (FRAME_RECORD_OWNED | FRAME_RECORD_STATEFUL) == 0);
-        obj_from_bits(unsafe { *self.header(FRAME_RECORD_FUNCTION_OFFSET) })
+        obj_from_bits(unsafe { *self.header(FrameHeaderField::Function) })
             .as_ptr()
             .expect("a compiled frame record holds its function")
     }
@@ -277,7 +272,7 @@ impl FrameRecord {
     /// The frame's code object, borrowed from the record.
     #[inline]
     pub(crate) fn code_bits(self) -> u64 {
-        unsafe { *self.header(FRAME_RECORD_CODE_OFFSET) }
+        unsafe { *self.header(FrameHeaderField::Code) }
     }
 
     /// A compiled adapter promoted to a native callable has an implementation
@@ -338,7 +333,7 @@ impl FrameRecord {
     pub(crate) fn observer(self) -> u64 {
         match self.stateful_task() {
             Some(task) => crate::object::aux_header::object_frame_bindings_bits(task),
-            None => unsafe { *self.header(FRAME_RECORD_OBSERVER_OFFSET) },
+            None => unsafe { *self.header(FrameHeaderField::Observer) },
         }
     }
 
@@ -354,8 +349,8 @@ impl FrameRecord {
             return false;
         }
         unsafe {
-            *self.header(FRAME_RECORD_OBSERVER_OFFSET) = payload;
-            *self.header(FRAME_RECORD_FLAGS_OFFSET) |= FRAME_RECORD_OBSERVED;
+            *self.header(FrameHeaderField::Observer) = payload;
+            *self.header(FrameHeaderField::Flags) |= FRAME_RECORD_OBSERVED;
         }
         true
     }
@@ -511,11 +506,11 @@ pub(crate) fn push(homes: usize, entry: impl FnOnce(usize) -> FrameEntry) -> Opt
             flags |= FRAME_RECORD_OBSERVED;
         }
         let record = FrameRecord(NonNull::new_unchecked(base));
-        *record.header(FRAME_RECORD_PREV_OFFSET) = tls.frame_top.get();
-        *record.header(FRAME_RECORD_FUNCTION_OFFSET) = start as usize as u64;
-        *record.header(FRAME_RECORD_CODE_OFFSET) = entry.code_bits;
-        *record.header(FRAME_RECORD_FLAGS_OFFSET) = flags;
-        *record.header(FRAME_RECORD_OBSERVER_OFFSET) = payload;
+        *record.header(FrameHeaderField::Prev) = tls.frame_top.get();
+        *record.header(FrameHeaderField::Function) = start as usize as u64;
+        *record.header(FrameHeaderField::Code) = entry.code_bits;
+        *record.header(FrameHeaderField::Flags) = flags;
+        *record.header(FrameHeaderField::Observer) = payload;
         start.cast::<Owned>().write(Owned { entry });
         record
     };
@@ -530,12 +525,12 @@ pub(crate) fn push(homes: usize, entry: impl FnOnce(usize) -> FrameEntry) -> Opt
 pub(crate) fn init_stateful(base: usize, activation_bits: u64, code_bits: u64) {
     let record = FrameRecord::from_word(base as u64).expect("a sidecar record has an address");
     unsafe {
-        *record.header(FRAME_RECORD_PREV_OFFSET) = 0;
-        *record.header(FRAME_RECORD_FUNCTION_OFFSET) = activation_bits;
-        *record.header(FRAME_RECORD_CODE_OFFSET) = code_bits;
-        *record.header(FRAME_RECORD_OBSERVER_OFFSET) = 0;
-        *record.header(FRAME_LOCATION_OFFSET) = 0;
-        *record.header(FRAME_RECORD_FLAGS_OFFSET) = FRAME_RECORD_STATEFUL;
+        *record.header(FrameHeaderField::Prev) = 0;
+        *record.header(FrameHeaderField::Function) = activation_bits;
+        *record.header(FrameHeaderField::Code) = code_bits;
+        *record.header(FrameHeaderField::Observer) = 0;
+        *record.header(FrameHeaderField::Location) = 0;
+        *record.header(FrameHeaderField::Flags) = FRAME_RECORD_STATEFUL;
     }
 }
 
@@ -548,7 +543,7 @@ pub(crate) fn link_stateful(task: *mut u8) -> Option<FrameRecord> {
         return None;
     }
     let tls = tls();
-    unsafe { *record.header(FRAME_RECORD_PREV_OFFSET) = tls.frame_top.get() };
+    unsafe { *record.header(FrameHeaderField::Prev) = tls.frame_top.get() };
     tls.frame_top.set(base as u64);
     Some(record)
 }
@@ -563,7 +558,7 @@ pub(crate) fn unlink_stateful(record: FrameRecord) {
     );
     tls()
         .frame_top
-        .set(unsafe { record.header(FRAME_RECORD_PREV_OFFSET).replace(0) });
+        .set(unsafe { record.header(FrameHeaderField::Prev).replace(0) });
 }
 
 /// What an unlinked record owned.
@@ -598,7 +593,7 @@ impl Unlinked {
             Some(owned) => (Edges::Owned(record.entry()), owned as usize as u64),
             None => (
                 Edges::Compiled {
-                    function: unsafe { *record.header(FRAME_RECORD_FUNCTION_OFFSET) },
+                    function: unsafe { *record.header(FrameHeaderField::Function) },
                     code: record.code_bits(),
                     bindings: record.bindings(),
                 },
@@ -680,7 +675,7 @@ pub(crate) fn abandon_all() -> Abandoned {
     while let Some(record) = current {
         current = record.prev();
         if record.is_stateful() {
-            unsafe { record.header(FRAME_RECORD_PREV_OFFSET).write(0) };
+            unsafe { record.header(FrameHeaderField::Prev).write(0) };
         } else {
             if let Some(owner) = obj_from_bits(record.observer()).as_ptr() {
                 super::bindings::freeze_location(owner);

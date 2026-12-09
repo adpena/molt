@@ -267,9 +267,18 @@ entry_words = [
   "gc_record", "missing_slot",
 ]
 
+[frame_record]
+# Header fields are in storage order, immediately before the homes base.
+header = ["prev", "function", "code", "flags", "observer", "location"]
+flags = ["observed", "owned", "chunk_first", "stateful"]
+home = ["kind", "bits"]
+home_kinds = { unbound = 0, plain = 1, raw_int = 2, cell = 3, private_cell = 5 }
+home_reference_bit = 0
+entry_custody_adopts = 1
+
 [generated_object_identity]
-revision = 33
-fingerprint = "85e9c98e891a7c8f"
+revision = 34
+fingerprint = "c0062b119825ac1e"
 
 [[import]]
 name = "type_call"

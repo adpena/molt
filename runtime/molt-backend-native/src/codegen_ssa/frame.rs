@@ -181,7 +181,11 @@ pub(crate) fn store_location<B: super::CodegenBuilder>(b: &mut B, slot: B::Slot,
     let homes = b.load_slot(slot);
     let address = b.word_to_address(homes);
     let value = b.constant(location as u64);
-    b.store_word(address, molt_codegen_abi::FRAME_LOCATION_OFFSET, value);
+    b.store_word(
+        address,
+        molt_codegen_abi::FrameHeaderField::Location.offset(),
+        value,
+    );
 }
 
 impl FrameLayout {

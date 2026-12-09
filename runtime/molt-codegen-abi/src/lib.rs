@@ -159,62 +159,6 @@ pub const FUNC_DEFAULT_NONE: i64 = 1;
 pub const FUNC_DEFAULT_DICT_POP: i64 = 2;
 pub const FUNC_DEFAULT_DICT_UPDATE: i64 = 3;
 
-// Binding homes of a synchronous Python frame: per code slot, in the code
-// object's localsplus order, a storage kind word then its bits. The homes own
-// the frame's bindings: a compiled store hands its operand's reference to the
-// home, publishes the pair, then releases what the home held; a PEP 667 frame
-// proxy writes the same pairs (molt-runtime builtins/frames/bindings.rs).
-// The homes follow the frame record's header: the record's base is their base.
-pub const FRAME_HOME_WORDS: usize = 2;
-pub const FRAME_HOME_BYTES: i64 = 16;
-pub const FRAME_HOME_KIND_OFFSET: i32 = 0;
-pub const FRAME_HOME_BITS_OFFSET: i32 = 8;
-/// Raw LocationId immediately before the lent home base, including zero-home frames.
-pub const FRAME_LOCATION_OFFSET: i32 = -8;
-/// The slot is unbound; the bits are zero.
-pub const FRAME_HOME_UNBOUND: i64 = 0;
-/// The bits are the binding, a boxed object the home owns one reference to.
-pub const FRAME_HOME_PLAIN: i64 = 1;
-/// The bits are the binding's raw i64 value; observers box it.
-pub const FRAME_HOME_RAW_INT: i64 = 2;
-/// The bits are the frame's cell of a variable closures capture (a cellvar or
-/// a freevar), which the home owns a reference to; the binding is its
-/// contents.
-pub const FRAME_HOME_CELL: i64 = 3;
-/// The bits are a cell the compiler keeps for a plain local, which the home
-/// owns a reference to; the binding is its contents, with plain-local proxy
-/// semantics.
-pub const FRAME_HOME_PRIVATE_CELL: i64 = 5;
-/// Set in exactly the kinds that own a reference to their bits.
-pub const FRAME_HOME_HOLDS_REFERENCE: i64 = 1;
-
-// A frame record: six header words, then the frame's homes. `base` is the
-// homes base; every header word sits at a negative offset from it, so home
-// and location accesses keep their offsets. Compiled code pushes and pops the
-// record of a synchronous function inline (`frame_record::generate_frame_push`
-// and `generate_frame_pop`); the runtime links every other frame.
-pub const FRAME_RECORD_HEADER_BYTES: i64 = 48;
-/// The caller's record base, or zero.
-pub const FRAME_RECORD_PREV_OFFSET: i32 = -48;
-/// The frame's function object, which the record owns one reference to; the
-/// address of a runtime namespace block when `FRAME_RECORD_OWNED`.
-pub const FRAME_RECORD_FUNCTION_OFFSET: i32 = -40;
-/// The function's code object at entry, which an unowned record owns one
-/// reference to.
-pub const FRAME_RECORD_CODE_OFFSET: i32 = -32;
-pub const FRAME_RECORD_FLAGS_OFFSET: i32 = -24;
-/// The `FRAME_BINDINGS` payload the frame's observers share, owned, or zero.
-pub const FRAME_RECORD_OBSERVER_OFFSET: i32 = -16;
-/// An observer attached a payload: the pop retires it.
-pub const FRAME_RECORD_OBSERVED: u64 = 1;
-/// The runtime linked the record and owns its edges through a namespace block.
-pub const FRAME_RECORD_OWNED: u64 = 2;
-/// The record opened an arena chunk: its pop returns to the previous chunk.
-pub const FRAME_RECORD_CHUNK_FIRST: u64 = 4;
-/// A stateful activation's persistent record: storage outside the arena that
-/// the activation's sidecar owns. Resume links it, suspend unlinks it. The
-/// flags word of an initialized stateful record is exactly this bit.
-pub const FRAME_RECORD_STATEFUL: u64 = 8;
 /// A task's persistent frame record lives in its sidecar, whose address the
 /// task header's aux word holds (every task has a sidecar): the record base's
 /// offset from that address. molt-runtime `object/aux_header.rs` asserts it.
@@ -229,11 +173,6 @@ pub const FUNCTION_CODE_OFFSET: i32 = 32;
 pub const FUNCTION_CLOSURE_OFFSET: i32 = 24;
 /// A code object's compiled slot id plus one; zero when it has none.
 pub const CODE_FRAME_SLOT_OFFSET: i32 = 136;
-
-/// A compiled function object's entry custody, passed to `molt_func_new` and
-/// `molt_func_new_closure`: the entry adopts every Python argument. Zero: it
-/// borrows them. The closure or runtime-context transport is never adopted.
-pub const ENTRY_CUSTODY_ADOPTS: u64 = 1;
 
 /// Why a function's declared parameter custody has no runtime entry encoding.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -328,56 +267,6 @@ impl EntryCustodyDeclaration {
     }
 }
 
-/// Every frame-binding fact generated code hardcodes, one per byte: home words
-/// and bytes, kind and bits offsets, the five kinds (four bits each), the
-/// reference bit and the adopting entry custody. Fingerprinted with the header
-/// facts, so an object and a runtime built with different frame ABIs never
-/// link.
-pub const fn frame_binding_abi_word() -> u64 {
-    (FRAME_HOME_WORDS as u64)
-        | ((FRAME_HOME_BYTES as u64) << 8)
-        | ((FRAME_HOME_KIND_OFFSET as u64) << 16)
-        | ((FRAME_HOME_BITS_OFFSET as u64) << 24)
-        | ((FRAME_HOME_PLAIN as u64) << 32)
-        | ((FRAME_HOME_RAW_INT as u64) << 36)
-        | ((FRAME_HOME_CELL as u64) << 40)
-        | ((FRAME_HOME_PRIVATE_CELL as u64) << 44)
-        | ((FRAME_HOME_UNBOUND as u64) << 48)
-        | ((FRAME_HOME_HOLDS_REFERENCE as u64) << 52)
-        | (ENTRY_CUSTODY_ADOPTS << 56)
-        | (((-FRAME_LOCATION_OFFSET) as u64) << 60)
-}
-
-const _: () = assert!(
-    FRAME_HOME_WORDS < 256
-        && 0 < FRAME_HOME_BYTES
-        && FRAME_HOME_BYTES < 256
-        && FRAME_HOME_BYTES == (FRAME_HOME_WORDS * 8) as i64
-        && 0 <= FRAME_HOME_KIND_OFFSET
-        && FRAME_HOME_KIND_OFFSET < 256
-        && 0 <= FRAME_HOME_BITS_OFFSET
-        && FRAME_HOME_BITS_OFFSET < 256
-        && 0 <= FRAME_HOME_UNBOUND
-        && FRAME_HOME_UNBOUND < 16
-        && 0 < FRAME_HOME_PLAIN
-        && FRAME_HOME_PLAIN < 16
-        && 0 < FRAME_HOME_RAW_INT
-        && FRAME_HOME_RAW_INT < 16
-        && 0 < FRAME_HOME_CELL
-        && FRAME_HOME_CELL < 16
-        && 0 < FRAME_HOME_PRIVATE_CELL
-        && FRAME_HOME_PRIVATE_CELL < 16
-        && ENTRY_CUSTODY_ADOPTS < 16
-        && 0 < -FRAME_LOCATION_OFFSET
-        && -FRAME_LOCATION_OFFSET < 16
-        && FRAME_HOME_PLAIN & FRAME_HOME_HOLDS_REFERENCE != 0
-        && FRAME_HOME_CELL & FRAME_HOME_HOLDS_REFERENCE != 0
-        && FRAME_HOME_PRIVATE_CELL & FRAME_HOME_HOLDS_REFERENCE != 0
-        && FRAME_HOME_RAW_INT & FRAME_HOME_HOLDS_REFERENCE == 0
-        && FRAME_HOME_UNBOUND & FRAME_HOME_HOLDS_REFERENCE == 0,
-    "frame binding ABI facts must fit their fingerprint bytes and reference bit",
-);
-
 const _: () = {
     assert!(IMMORTAL_REFCOUNT & REFCOUNT_RUNTIME_CUSTODY != 0);
     assert!(COMPILED_PLAIN_REFCOUNT_WINDOW + 1 < REFCOUNT_OWNER_LIMIT as u64);
@@ -462,7 +351,7 @@ pub struct GeneratedObjectAbiFacts {
     pub type_id_function: u32,
     pub type_id_type: u32,
     pub type_id_list_bool: u32,
-    pub frame_binding_abi: u64,
+    pub frame_record_layout_abi: u64,
     pub generator_resume_returned: i64,
     pub refcount_runtime_custody: u32,
     pub refcount_owner_limit: u32,
@@ -564,7 +453,7 @@ impl GeneratedObjectAbiFacts {
             self.type_id_function as u64,
             self.type_id_type as u64,
             self.type_id_list_bool as u64,
-            self.frame_binding_abi,
+            self.frame_record_layout_abi,
             self.generator_resume_returned as u64,
             self.refcount_runtime_custody as u64,
             self.refcount_owner_limit as u64,
@@ -685,7 +574,7 @@ pub const GENERATED_OBJECT_ABI_FACTS: GeneratedObjectAbiFacts = GeneratedObjectA
     type_id_function: TYPE_ID_FUNCTION,
     type_id_type: TYPE_ID_TYPE,
     type_id_list_bool: TYPE_ID_LIST_BOOL,
-    frame_binding_abi: frame_binding_abi_word(),
+    frame_record_layout_abi: FRAME_RECORD_LAYOUT_ABI,
     generator_resume_returned: GENERATOR_RESUME_RETURNED,
     refcount_runtime_custody: REFCOUNT_RUNTIME_CUSTODY,
     refcount_owner_limit: REFCOUNT_OWNER_LIMIT,
@@ -752,7 +641,7 @@ pub const RUNTIME_CALLABLE_KEY_SCHEME: u64 = runtime_callable_key("molt_func_new
 /// Revision 2 also binds the execution contract: native flags are always
 /// atomic, while the refcount word is selected by concurrency mode. Revision 3
 /// binds the frame-binding homes and the function-object entry custody that
-/// generated code addresses (`frame_binding_abi_word`); the value continues
+/// generated code addresses. The value continues
 /// revision 2's FNV-1a state over that one appended word. Revision 4 removes
 /// signed pointer reconstruction: all 48 payload bits form an unsigned user
 /// address, including bit 47 on AArch64. Revision 5 binds the generator poll
@@ -801,6 +690,7 @@ pub const RUNTIME_CALLABLE_KEY_SCHEME: u64 = runtime_callable_key("molt_func_new
 /// Revision 31 binds allocator size classes and class lifecycle plan facts.
 /// Revision 32 binds the GC record and membership layout.
 /// Revision 33 binds the compiled thread-state prefix and pending work width.
+/// Revision 34 binds frame header and binding-home layouts.
 const _: () = assert!(
     GENERATED_OBJECT_ABI_FACTS.fingerprint() == GENERATED_OBJECT_ABI_FINGERPRINT,
     "native generated-object ABI changed: update generated_object_identity",
@@ -1788,13 +1678,24 @@ mod tests {
     }
 
     #[test]
-    fn every_frame_binding_fact_changes_its_abi_word() {
-        // Each hardcoded frame fact owns one byte of the fingerprinted word;
-        // the kinds share bytes as nibbles.
-        assert_eq!(frame_binding_abi_word(), 0x8110_5321_0800_1002);
+    fn frame_record_layout_matches_wire_words() {
+        use FrameHeaderField::{Code, Flags, Function, Location, Observer, Prev};
+        assert_eq!(FRAME_RECORD_HEADER_BYTES, 48);
         assert_eq!(
-            GENERATED_OBJECT_ABI_FACTS.words()[56],
-            frame_binding_abi_word()
+            [Prev, Function, Code, Flags, Observer, Location].map(FrameHeaderField::offset),
+            [-48, -40, -32, -24, -16, -8]
+        );
+        assert_eq!(
+            (
+                FRAME_HOME_KIND_OFFSET,
+                FRAME_HOME_BITS_OFFSET,
+                FRAME_HOME_BYTES
+            ),
+            (0, 8, 16)
+        );
+        assert_eq!(
+            GENERATED_OBJECT_ABI_FACTS.frame_record_layout_abi,
+            FRAME_RECORD_LAYOUT_ABI
         );
     }
 

@@ -988,13 +988,102 @@ macro_rules! define_active_exception_stack {
     };
 }
 
-pub const GENERATED_OBJECT_ABI_FINGERPRINT: u64 = 0x85e9c98e891a7c8f;
-pub const GENERATED_OBJECT_ABI_REVISION: u32 = 33;
+/// A frame header is stored immediately before its first binding home.
+#[repr(C)]
+struct FrameRecordHeader {
+    prev: u64,
+    function: u64,
+    code: u64,
+    flags: u64,
+    observer: u64,
+    location: u64,
+}
+pub const FRAME_RECORD_HEADER_BYTES: i64 = ::core::mem::size_of::<FrameRecordHeader>() as i64;
+pub const FRAME_LOCATION_ABSENT: u64 = u64::MAX;
+
+/// A frame header field, addressed from the homes base.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FrameHeaderField {
+    Prev,
+    Function,
+    Code,
+    Flags,
+    Observer,
+    Location,
+}
+impl FrameHeaderField {
+    pub const fn offset(self) -> i32 {
+        let field = match self {
+            Self::Prev => ::core::mem::offset_of!(FrameRecordHeader, prev),
+            Self::Function => ::core::mem::offset_of!(FrameRecordHeader, function),
+            Self::Code => ::core::mem::offset_of!(FrameRecordHeader, code),
+            Self::Flags => ::core::mem::offset_of!(FrameRecordHeader, flags),
+            Self::Observer => ::core::mem::offset_of!(FrameRecordHeader, observer),
+            Self::Location => ::core::mem::offset_of!(FrameRecordHeader, location),
+        };
+        field as i32 - FRAME_RECORD_HEADER_BYTES as i32
+    }
+}
+pub const FRAME_RECORD_OBSERVED: u64 = 1 << 0;
+pub const FRAME_RECORD_OWNED: u64 = 1 << 1;
+pub const FRAME_RECORD_CHUNK_FIRST: u64 = 1 << 2;
+pub const FRAME_RECORD_STATEFUL: u64 = 1 << 3;
+
+/// A physical binding-home pair. Kind is decoded before following a reference.
+#[repr(C)]
+struct FrameBindingHome {
+    kind: u64,
+    bits: u64,
+}
+pub const FRAME_HOME_BYTES: i64 = ::core::mem::size_of::<FrameBindingHome>() as i64;
+pub const FRAME_HOME_WORDS: usize = FRAME_HOME_BYTES as usize / ::core::mem::size_of::<u64>();
+pub const FRAME_HOME_SHIFT: u32 = (FRAME_HOME_BYTES as u64).ilog2();
+const _: () = assert!((FRAME_HOME_BYTES as u64).is_power_of_two());
+pub const FRAME_HOME_KIND_OFFSET: i32 = ::core::mem::offset_of!(FrameBindingHome, kind) as i32;
+pub const FRAME_HOME_BITS_OFFSET: i32 = ::core::mem::offset_of!(FrameBindingHome, bits) as i32;
+pub const FRAME_HOME_BITS_WORD: usize =
+    FRAME_HOME_BITS_OFFSET as usize / ::core::mem::size_of::<u64>();
+pub const FRAME_HOME_CELL: i64 = 3;
+pub const FRAME_HOME_PLAIN: i64 = 1;
+pub const FRAME_HOME_PRIVATE_CELL: i64 = 5;
+pub const FRAME_HOME_RAW_INT: i64 = 2;
+pub const FRAME_HOME_UNBOUND: i64 = 0;
+pub const FRAME_HOME_HOLDS_REFERENCE: i64 = 1 << 0;
+pub const ENTRY_CUSTODY_ADOPTS: u64 = 1;
+
+pub const FRAME_RECORD_LAYOUT_ABI: u64 = crate::fingerprint_words([
+    FRAME_RECORD_HEADER_BYTES as u64,
+    FrameHeaderField::Prev.offset() as i64 as u64,
+    FrameHeaderField::Function.offset() as i64 as u64,
+    FrameHeaderField::Code.offset() as i64 as u64,
+    FrameHeaderField::Flags.offset() as i64 as u64,
+    FrameHeaderField::Observer.offset() as i64 as u64,
+    FrameHeaderField::Location.offset() as i64 as u64,
+    FRAME_RECORD_OBSERVED,
+    FRAME_RECORD_OWNED,
+    FRAME_RECORD_CHUNK_FIRST,
+    FRAME_RECORD_STATEFUL,
+    FRAME_LOCATION_ABSENT,
+    FRAME_HOME_BYTES as u64,
+    FRAME_HOME_WORDS as u64,
+    FRAME_HOME_KIND_OFFSET as u64,
+    FRAME_HOME_BITS_OFFSET as u64,
+    FRAME_HOME_CELL as u64,
+    FRAME_HOME_PLAIN as u64,
+    FRAME_HOME_PRIVATE_CELL as u64,
+    FRAME_HOME_RAW_INT as u64,
+    FRAME_HOME_UNBOUND as u64,
+    FRAME_HOME_HOLDS_REFERENCE as u64,
+    ENTRY_CUSTODY_ADOPTS,
+]);
+
+pub const GENERATED_OBJECT_ABI_FINGERPRINT: u64 = 0xc0062b119825ac1e;
+pub const GENERATED_OBJECT_ABI_REVISION: u32 = 34;
 
 /// Name the link witness shared by compiled code and its runtime.
 #[macro_export]
 macro_rules! generated_object_abi_link_symbol {
     ($mode:literal) => {
-        concat!("molt_generated_object_abi_85e9c98e891a7c8f_", $mode, "_v33")
+        concat!("molt_generated_object_abi_c0062b119825ac1e_", $mode, "_v34")
     };
 }
