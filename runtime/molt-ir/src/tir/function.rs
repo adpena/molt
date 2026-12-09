@@ -39,6 +39,19 @@ impl DropPlacement {
     }
 }
 
+/// Placement status for frame homes with and without owning references.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+pub struct FrameHomePlacement {
+    pub owned: bool,
+    pub unowned: bool,
+}
+
+impl FrameHomePlacement {
+    pub fn is_empty(&self) -> bool {
+        !self.owned && !self.unowned
+    }
+}
+
 /// A function in TIR: a collection of basic blocks in SSA form.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TirFunction {
@@ -80,6 +93,7 @@ pub struct TirFunction {
     pub next_block: u32,
     pub stateful_frame_layout: Option<StatefulFrameLayout>,
     pub drop_placement: DropPlacement,
+    pub frame_home_placement: FrameHomePlacement,
     pub(super) codegen_partition: bool,
     pub(super) entries_resolved: bool,
     pub(super) frame_locals_exposed: bool,
@@ -413,6 +427,7 @@ impl TirFunction {
             next_block: 0,
             stateful_frame_layout: None,
             drop_placement: DropPlacement::default(),
+            frame_home_placement: FrameHomePlacement::default(),
             codegen_partition: false,
             entries_resolved: false,
             frame_locals_exposed: false,

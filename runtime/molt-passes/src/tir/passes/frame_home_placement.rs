@@ -96,12 +96,6 @@ use super::frame_location_placement::{
     binding_releases, block_order, check_uses, home_slot, operation_reads,
 };
 
-/// Function marker: placement ran, so a rerun of the terminal phase leaves the
-/// placed writes alone.
-const PLACED_ATTR: &str = "frame_homes_placed";
-/// The same marker for the owned bindings' placement before drop insertion.
-const PLACED_OWNED_ATTR: &str = "frame_homes_placed_owned";
-
 /// Which bindings one placement moves (design 79, part 3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Bindings {
@@ -191,15 +185,14 @@ pub fn run(
         Bindings::Unowned => "frame_home_placement",
         Bindings::Owned => "frame_home_placement_owned",
     };
-    let marker = match bindings {
-        Bindings::Unowned => PLACED_ATTR,
-        Bindings::Owned => PLACED_OWNED_ATTR,
+    let placed = match bindings {
+        Bindings::Unowned => func.frame_home_placement.unowned,
+        Bindings::Owned => func.frame_home_placement.owned,
     };
     let mut stats = PassStats {
         name,
         ..Default::default()
     };
-    let placed = matches!(func.attrs.get(marker), Some(AttrValue::Bool(true)));
     if placed || !eligible(func) {
         return stats;
     }
@@ -243,7 +236,10 @@ pub fn run(
             ..Default::default()
         };
     }
-    func.attrs.insert(marker.into(), AttrValue::Bool(true));
+    match bindings {
+        Bindings::Unowned => func.frame_home_placement.unowned = true,
+        Bindings::Owned => func.frame_home_placement.owned = true,
+    }
     stats.facts_changed += 1;
     stats
 }
