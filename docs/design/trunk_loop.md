@@ -318,15 +318,22 @@ from this path selection. Existing hand-made environments remain in custody
 until the replacement passes on their host.
 
 Lima backing-volume admission discards guest free blocks after a measured
-shortfall. If the Mac still lacks space, the guest's existing pressure
-collector reclaims by last use toward the remaining deficit, then issues
-discard again. A fresh Mac measurement decides whether the build can start.
+shortfall. If the Mac still lacks space, the collector in the provisioned
+inventory checkout reclaims against the remaining deficit without staging
+source or syncing an environment. A fresh Mac measurement decides whether
+staging can start. Gate code runs from exact staged checkouts. Explicit host
+provisioning checks out its selected commit before running doctor.
 
-The selected command/dependency closure supplies required toolchains. Existing
-`ProofPlan`, `toolchain_env.selected_toolchains`, `molt.checkout_provisioning`
-(which owns locked `uv sync`) and `proof_plan.admit_toolchains` retain admission.
-Pinned releases use `molt.tool_releases`, not a second downloader or installer.
-Unsupported or absent providers fail provisioning before any test starts.
+The selected command and dependency closure supplies required toolchains.
+The worker probes their pins with the same policy used by `molt doctor`,
+using the selected child interpreter and PATH before taking an integration
+or worker slot. Farm exec uses the same executor as a landing, which projects
+admitted toolchains into each gate and records gates whose providers were refused.
+A standalone proof cell requires its entire closure before execution.
+Retirement accepts a closed Linux service's
+explicit pre-slot refusal when both the terminal receipt and stage agree that
+it acquired no slot. Use `molt doctor --strict` in the worker environment and
+`molt setup` for provisioning instructions.
 Persistent Linux volumes also need the unique filesystem UUID mapping required
 by [durable file identity](durable_file_identity.md). WSL images without
 `/dev/disk/by-uuid` cannot run guarded doctor/proof commands. Under the

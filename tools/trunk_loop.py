@@ -28,7 +28,7 @@ import traceback
 from collections.abc import Callable, Iterator, Mapping
 from enum import StrEnum
 from types import FrameType, MappingProxyType
-from typing import TYPE_CHECKING, Final, NamedTuple, NoReturn, TypedDict
+from typing import TYPE_CHECKING, Final, NamedTuple, NoReturn
 import zipfile
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -516,35 +516,34 @@ printf '{"systemd":true,"root_uuid":"%s"}\n' "$uuid"
     )
 
 
-def require_lima_backing_room(
-    host: cross_run.Host, transport: cross_run.SSHTransport
-) -> None:
-    """Refuse a Lima host unless this machine's disk can hold one more build.
+def require_lima_backing_room(host: cross_run.Host) -> None:
+    """Admit the physical image growth for one proof build.
 
     The guest's disk is a sparse image on this machine's disk, so the guest's
     own df counts room that may not exist: on 2026-12-08 the guest showed 54
     GB free while the Mac volume under the image had 19 GiB. Guest writes
     allocate image blocks here; guest frees return through discard (fstrim).
-    The worker still checks the guest's own volumes at provision. The guest's
-    growth is its Cargo targets, so the image admits as that class: the build
-    floor plus one proof build.
     """
-    from molt.disk_capacity import DiskCapacityError, require_storage_capacity
+    from molt.disk_capacity import require_storage_capacity
 
-    def admit() -> None:
-        require_storage_capacity(
-            (host.lima_dir,),
-            kind="cargo-target",
-            additional_bytes=host.proof_build_gb * 1024**3,
-        )
+    require_storage_capacity(
+        (host.lima_dir,),
+        kind="cargo-target",
+        additional_bytes=host.proof_build_gb * 1024**3,
+    )
+
+
+def lima_backing_deficit(
+    host: cross_run.Host, transport: cross_run.SSHTransport
+) -> int:
+    from molt.disk_capacity import DiskCapacityError
 
     try:
-        admit()
-        return
+        require_lima_backing_room(host)
+        return 0
     except DiskCapacityError as refusal:
         if (
             host.custody_root is None
-            or host.checkout is None
             or not refusal.rejected
             or refusal.rejected[0].error is not None
             or refusal.rejected[0].available_bytes is None
@@ -554,43 +553,59 @@ def require_lima_backing_room(
     discard = shlex.join(lima_discard_argv(host.custody_root))
     print(transport.shell_command(discard, timeout=_RETIREMENT_TIMEOUT_S))
     try:
-        admit()
-        return
+        require_lima_backing_room(host)
+        return 0
     except DiskCapacityError as refusal:
         if not refusal.rejected:
             raise
         (probe,) = refusal.rejected
         if probe.error is not None or probe.available_bytes is None:
             raise
-        deficit = probe.required_bytes - probe.available_bytes
+        return probe.required_bytes - probe.available_bytes
 
-    # Translate the remaining Mac deficit into an additional guest free-space
-    # demand. The guest's storage policy chooses what it may reclaim.
+
+def reclaim_lima_backing(
+    host: cross_run.Host,
+    transport: cross_run.SSHTransport,
+    *,
+    deficit: int,
+) -> None:
+    # This runs before staging. Use the resident checkout and the host's
+    # declared interpreter, with Python downloads and project sync disabled.
+    assert host.custody_root is not None and host.checkout is not None
     custody = shlex.quote(host.custody_root)
     reclaim = remote_argv(
         host,
-        checkout_python(
+        [
             host_uv(host),
-            "tools/disk_guard.py",
-            "--root",
-            host.custody_root,
-            "--ensure-free",
-        ),
+            "run",
+            "--no-project",
+            "--no-python-downloads",
+            "python",
+            "-B",
+            "-c",
+            "import json, sys\n"
+            "from tools import trunk_loop\n"
+            "if not hasattr(trunk_loop, 'collect_farm_targets'):\n"
+            "    sys.exit('the inventoried checkout predates farm storage collection')\n"
+            "trunk_loop.collect_farm_targets("
+            "trunk_loop.record_host(json.loads(sys.argv[1])), "
+            "required_free_bytes=int(sys.argv[2]))",
+            json.dumps({"host": asdict(host)}),
+        ],
         cwd=host.checkout,
     )
     result = transport.shell_command(
         f"""set -eu
 available_kib=$(df -Pk {custody} | awk 'END {{print $4}}')
 test -n "$available_kib"
-gib=1073741824
-target=$(((available_kib * 1024 + {deficit} + gib - 1) / gib))
+target=$((available_kib * 1024 + {deficit}))
 {reclaim} "$target"
-{discard}
 """,
         timeout=_RETIREMENT_TIMEOUT_S,
     )
     print(result)
-    admit()
+    require_lima_backing_room(host)
 
 
 def require_wsl_headroom(host: cross_run.Host, used: int) -> int:
@@ -700,8 +715,8 @@ def provision_host(args, *, transport=None) -> dict:
     host_paths(host, "provision")
     transport = transport or cross.SSHTransport(host)
     # Report capacity BEFORE downloading a toolchain or cloning the repository.
-    if host.lima_vm is not None:
-        require_lima_backing_room(host, transport)
+    if host.lima_vm is not None and lima_backing_deficit(host, transport):
+        require_lima_backing_room(host)
     if host.is_windows:
         disk = "$d=Get-PSDrive C; [pscustomobject]@{free=$d.Free} | ConvertTo-Json -Compress"
         free = json.loads(transport.shell_command(disk))["free"]
@@ -1179,39 +1194,22 @@ def selected_host(
 # Executed with the SUBJECT's interpreter/import path and policy, never imported
 # into the controller interpreter. The descriptor is data, not a second selector.
 DESCRIBE = r"""
-import dataclasses,json,os,pathlib,sys
+import json,pathlib,sys
 root=pathlib.Path.cwd()
 sys.path[:0]=[str(root),str(root/'src')]
 from tools.proof_plan import ProofPlan,_topological_commands
 from tools.toolchain_env import selected_toolchains
-from molt.dx import DX_ENV_KEYS,canonical_toolchain_root
-from molt.tool_releases import discover_tool,tool_release,host_asset
 plan=ProofPlan.load()
 explicit=sys.argv[1:2]==['--toolchains']
 cells=[] if explicit else sys.argv[1:]
 commands={c.id:c for cell in cells for c in _topological_commands(plan,command_id=cell)}
 names=sys.argv[2:] if explicit else selected_toolchains(plan,commands=cells,family=None,matrix_cell=None,toolchains=[])
-policies={p.name:p for p in plan.toolchain_policies}
-tools={}
-env={key:value for key,value in os.environ.items() if key not in DX_ENV_KEYS}
-tool_root=canonical_toolchain_root(root,env,require_exists=False)
-def release(name):
-    if name in tools:return
-    r=tool_release(name,root)
-    asset=host_asset(r)
-    installed=discover_tool(r,tool_root) if name!='uv' else None
-    tools[name]={'asset':dataclasses.asdict(asset),'installed':installed is not None and installed.asset==asset}
-    if r.runtime:release(r.runtime)
-for name in names:
-    p=policies[name]
-    if p.projection in {'tool-release','runtime-tool-release'}:release(str(p.data['executable']))
-print(json.dumps({'toolchains':names,'releases':tools,'commands':{k:dict(v.data) for k,v in commands.items()}}))
+print(json.dumps({'toolchains':names,'commands':{k:dict(v.data) for k,v in commands.items()}}))
 """
 
 
 def describe_argv(cells: list[str], toolchains: list[str] | None) -> list[str]:
-    """The subject checkout's own description of the selected commands and the
-    tool releases they need, printed as one JSON line."""
+    """The subject's selected commands and toolchains, printed as one JSON line."""
     return [
         "-c",
         DESCRIBE,
@@ -1224,59 +1222,6 @@ def parse_description(raw: str, cells: list[str], toolchains: list[str] | None) 
     if toolchains is None and set(cells) - set(result["commands"]):
         raise ValueError("subject policy omitted a selected command")
     return result
-
-
-class ToolSeed(TypedDict):
-    name: str
-    asset: dict[str, object]
-    file: str | None
-
-
-def seed_inputs(
-    descriptor: dict, transport: cross_run.Transport, local: Path
-) -> list[ToolSeed]:
-    import shutil
-
-    from molt.dx import canonical_toolchain_root
-    from molt.tool_releases import open_pinned_archive, provision_archive
-
-    cache = None
-    seeds: list[ToolSeed] = []
-    for name, item in descriptor["releases"].items():
-        if name == "uv":
-            continue  # Official host prerequisite; never ship our own uv binary.
-        asset = item["asset"]
-        if item["installed"] is True:
-            seeds.append({"name": name, "asset": asset, "file": None})
-            continue
-        if cache is None:
-            cache = (
-                canonical_toolchain_root(_REPO_ROOT, require_exists=False)
-                / "toolchains"
-                / "downloads"
-                / "sha256"
-            )
-        leaf = asset["sha256"] + ".archive"
-        copy = local / leaf
-        if copy.exists():
-            seeds.append({"name": name, "asset": asset, "file": leaf})
-            continue
-        archive = provision_archive(
-            url=asset["url"],
-            size=asset["size"],
-            sha256=asset["sha256"],
-            downloads=cache / asset["sha256"] / str(asset["size"]),
-        )
-        with (
-            open_pinned_archive(
-                archive, size=asset["size"], sha256=asset["sha256"]
-            ) as source,
-            copy.open("xb") as dest,
-        ):
-            shutil.copyfileobj(source.stream, dest)
-        transport.push([copy])
-        seeds.append({"name": name, "asset": asset, "file": leaf})
-    return seeds
 
 
 def prepare_checkouts(
@@ -1524,8 +1469,8 @@ def start(
     checkout, control = host_paths(host, transport._nonce)
     if host.wsl_distribution:
         admit_wsl_host(host, transport)
-    if host.lima_vm is not None:
-        require_lima_backing_room(host, transport)
+    if host.lima_vm is not None and (deficit := lima_backing_deficit(host, transport)):
+        reclaim_lima_backing(host, transport, deficit=deficit)
     from molt.disk_capacity import require_build_capacity
     from molt.dx import artifact_root
 
@@ -1724,7 +1669,6 @@ def _prepare_launch(
     )
     descriptor = parse_description(raw, args.cell, toolchains)
     record["selection"] = descriptor
-    record["seeds"] = seed_inputs(descriptor, transport, run_root)
     write_json(record_path, record)
     pushed = [record_path]
     path_type = PureWindowsPath if host.is_windows else PurePosixPath
@@ -2450,7 +2394,16 @@ def _retire_allocations(
             transport.pull("worker.log", log)
     script = worktree_retirement_script(host, allocations)
     if not never_launched:
-        script = slot_retirement_script(host, record, allocations, script)
+        terminal = record.get("terminal", {})
+        pre_slot_refusal = (
+            RunState(record["state"]) is RunState.COLLECTED
+            and terminal.get("status") == TerminalStatus.INFRASTRUCTURE
+            and "slot_acquired_at" in terminal
+            and terminal["slot_acquired_at"] is None
+        )
+        script = slot_retirement_script(
+            host, record, allocations, script, pre_slot_refusal=pre_slot_refusal
+        )
         result = transport.shell_command(
             script + transport.cleanup_script() + "\nprintf '%s\\n' retired\n",
             timeout=_RETIREMENT_TIMEOUT_S,
@@ -2471,7 +2424,12 @@ def _retire_allocations(
 
 
 def slot_retirement_script(
-    host: cross_run.Host, record: dict, allocations: list[tuple[str, str]], script: str
+    host: cross_run.Host,
+    record: dict,
+    allocations: list[tuple[str, str]],
+    script: str,
+    *,
+    pre_slot_refusal: bool,
 ) -> str:
     stage = PurePosixPath(record["stage"])
     stage_word = shlex.quote(str(stage))
@@ -2485,6 +2443,18 @@ def slot_retirement_script(
         f" {index}) lock={shlex.quote(path.as_posix())};;"
         for index, path in enumerate(worker_slot_locks(host))
     )
+    authority = f"test ! -e {slot}" if pre_slot_refusal else f"""case "$(cat {slot})" in
+{choices}
+ *) echo 'missing or invalid farm slot; allocations retained' >&2; exit 1;;
+esac
+exec 9<"$lock"
+if flock -n -E 75 9; then :
+else
+  status=$?
+  if test "$status" != 75; then exit "$status"; fi
+  printf '%s\\n' busy
+  exit 0
+fi"""
     return f"""set -eu
 if test ! -e {stage_word} && test ! -L {stage_word}; then
   if ! ( {check_absent} ); then
@@ -2498,18 +2468,7 @@ test ! -L {stage_word}
 test ! -L {owner}
 test ! -L {slot}
 test "$(cat {owner})" = {shlex.quote(record["nonce"])}
-case "$(cat {slot})" in
-{choices}
- *) echo 'missing or invalid farm slot; allocations retained' >&2; exit 1;;
-esac
-exec 9<"$lock"
-if flock -n -E 75 9; then :
-else
-  status=$?
-  if test "$status" != 75; then exit "$status"; fi
-  printf '%s\\n' busy
-  exit 0
-fi
+{authority}
 {script}"""
 
 
@@ -3260,124 +3219,95 @@ def require_worker_capacity(
         raise second
 
 
-def provision(record: dict, stage: Path, slot: int) -> dict[str, str]:
-    from molt import artifact_index, checkout_provisioning
-    from molt.dx import canonical_toolchain_root
-    from molt.file_publication import resolve_owned_path
-    from molt.tool_releases import (
-        discover_tool,
-        provision_archive,
-        provision_tool,
-        tool_release,
-        host_asset,
+def check_worker_toolchains(
+    root: Path, names: tuple[str, ...], *, allow_split: bool
+) -> tuple[dict, dict[str, str]]:
+    from molt.cli.setup_readiness import (
+        proof_toolchain_policies,
+        probe_proof_toolchains,
     )
+
+    policies = proof_toolchain_policies(root, names)
+    fingerprints = {}
+    refused = {}
+    projected: dict[str, str] = {}
+    # A split landing can hand off gates whose declared closure belongs to a
+    # different host. A standalone command needs its entire closure here.
+    for selection in ((name,) for name in names) if allow_split else (names,):
+        try:
+            admitted = probe_proof_toolchains(
+                root, policies, selection, {**os.environ, **projected}
+            )
+        except ValueError as exc:
+            if not allow_split:
+                raise
+            refused[selection[0]] = str(exc)[:2000]
+        else:
+            fingerprints.update(admitted.fingerprints)
+            projected.update(admitted.environment)
+    return {
+        "toolchains": [name for name in names if name not in refused],
+        "refused": refused,
+        "fingerprints": fingerprints,
+    }, projected
+
+
+def preflight_worker(
+    record: dict, stage: Path, *, allow_split: bool
+) -> tuple[dict[str, str], dict]:
+    from molt.checkout_provisioning import selected_development_environment
+    from molt.source_root import MOLT_SOURCE_ROOT_ENV
     from tools.venv_exec import venv_env, venv_python
 
     checkout = Path(record["checkout"])
-    env = worker_environment(record, slot)
-    target = resolve_owned_path(Path(env["CARGO_TARGET_DIR"]))
-    tool_root = canonical_toolchain_root(checkout, env, require_exists=False)
-    require_worker_capacity(record_host(record), checkout, stage, target, env)
-    roots = fixture_roots(record, env)
-    root = target.parent.parent
-    root.mkdir(parents=True, exist_ok=True)
-    if (
-        artifact_index.record_artifact(
-            target, root=root, lease=None, used_at=time.time()
+    env = worker_environment(record, 0)
+    instruction = "Run `molt doctor --strict` in this worker environment and `molt setup` for provisioning instructions."
+    generation = selected_development_environment(checkout, env)
+    if generation is None:
+        raise ValueError(
+            f"worker development environment is not provisioned. {instruction}"
         )
-        is None
-    ):
-        raise RuntimeError(f"farm slot {target} is outside its storage index")
-    artifact_index.touch_artifact(target, root=root)
-    for seed in record["seeds"]:
-        release = tool_release(seed["name"], checkout)
-        asset = host_asset(release)
-        if asdict(asset) != seed["asset"]:
-            raise ValueError("transferred asset does not match the subject's manifest")
-        leaf = seed["file"]
-        if leaf is None:
-            installed = discover_tool(release, tool_root)
-            if installed is None or installed.asset != asset:
-                raise ValueError(
-                    f"resident {release.name} changed before worker admission"
-                )
-        else:
-            if leaf != asset.sha256 + ".archive":
-                raise ValueError("tool seed does not name its pinned archive")
-            archive = provision_archive(
-                url=asset.url,
-                size=asset.size,
-                sha256=asset.sha256,
-                downloads=tool_root / "toolchains" / "downloads",
-                source=stage / leaf,
-            )
-            installed = provision_tool(release, tool_root, downloads=archive.parent)
-        if release.runtime is None:
-            env["PATH"] = (
-                str(installed.executable.parent) + os.pathsep + env.get("PATH", "")
-            )
-    ensured = checkout_provisioning.ensure(
-        "uv-environment", checkout, env, guard_source_root=_REPO_ROOT
-    )
-    if ensured.environment_root is None:
-        raise ValueError("provisioning published no development image")
-    python = venv_python(ensured.environment_root)
-    env = dict(venv_env(venv=ensured.environment_root, env=env, managed=True))
+    python = venv_python(generation)
+    env = dict(venv_env(venv=generation, env=env, managed=True))
     env["PYTHONPATH"] = os.pathsep.join((str(checkout), str(checkout / "src")))
     require_pinned_uv(
         env.get("PATH", ""), host_uv(record_host(record)), record["host"]["name"]
     )
-    # A proof cell admits the UNION before its first test. A landing request
-    # admits each toolchain on its own: the executor runs the gates whose
-    # closures this host admits and returns the rest to the caller, which runs
-    # them on its own host (an execution platform's capabilities, as Bazel
-    # routes actions). The executor keeps its own per-command fingerprints.
-    code = (
-        "import json,os,pathlib,sys; from tools.proof_plan import ProofPlan,admit_toolchains; "
-        "from tools.toolchain_env import selected_toolchains; p=ProofPlan.load(); "
-        "land=sys.argv[2]=='landing'; "
-        "n=json.loads(sys.argv[1]) if land else selected_toolchains(p,commands=sys.argv[3:],family=None,matrix_cell=None,toolchains=[]); "
-        "adm=lambda names: admit_toolchains(p.toolchain_policies,tuple(names),python_executable=pathlib.Path(sys.executable),environ=os.environ,root=pathlib.Path.cwd()); "
-        "fp={}; refused={}\n"
-        "for t in (n if land else [None]):\n"
-        "    try: fp.update(adm([t] if land else n).fingerprints)\n"
-        "    except Exception as e:\n"
-        "        if not land: raise\n"
-        "        refused[t]=f'{type(e).__name__}: {e}'[:2000]\n"
-        "print(json.dumps({'toolchains':[t for t in n if t not in refused],'refused':refused,'fingerprints':fp}))"
-    )
+    # The subject owns the manifests and interpreter. The controller owns the
+    # check, so publications predating it can still be qualified.
+    # -P keeps the subject cwd from selecting tools over the controller path.
     result = authorities()._guarded_run(
         [
             str(python),
             "-B",
+            "-P",
             "-c",
-            code,
+            "import json,pathlib,sys; "
+            "from tools.trunk_loop import check_worker_toolchains; "
+            "print(json.dumps(check_worker_toolchains(pathlib.Path.cwd(),tuple(json.loads(sys.argv[1])),allow_split=sys.argv[2]=='1')))",
             json.dumps(record["selection"]["toolchains"]),
-            "landing" if "landing" in record else "proof",
-            *record["cells"],
+            "1" if allow_split else "0",
         ],
         cwd=checkout,
-        env=env,
+        env={
+            **env,
+            MOLT_SOURCE_ROOT_ENV: str(checkout),
+            "PYTHONPATH": os.pathsep.join((str(_REPO_ROOT), str(_REPO_ROOT / "src"))),
+        },
         timeout=900,
     )
     (stage / "admission.log").write_text(
         result.stdout + result.stderr, encoding="utf-8"
     )
     if result.returncode:
-        raise RuntimeError(
-            "selected toolchain admission refused before testing; see admission.log\n"
-            + result.stderr[-4000:]
+        raise ValueError(
+            f"selected toolchain admission refused. {instruction}\n{result.stderr[-4000:]}"
         )
-    write_json(
-        stage / "provision.json",
-        {
-            "python": str(python),
-            "toolchains": record["selection"]["toolchains"],
-            "admission": json.loads(result.stdout),
-            "fixture_roots": roots,
-        },
-    )
-    return env
+    admission, projected = json.loads(result.stdout)
+    for name, reason in admission["refused"].items():
+        admission["refused"][name] = f"{reason}\n{instruction}"
+    # Split gates project each admitted closure from the original baseline.
+    return (env if allow_split else {**env, **projected}), admission
 
 
 _WINDOWS_STD_HANDLES = ((-10, 0), (-11, 1), (-12, 2))  # STD_INPUT/OUTPUT/ERROR
@@ -3591,10 +3521,28 @@ def worker(record_path: Path) -> int:
             if "landing" in record
             else FarmPurpose.EXEC
         )
+        for path, commit in (
+            (Path(record["checkout"]), record["commit"]),
+            (_REPO_ROOT, record["controller_commit"]),
+        ):
+            if checked(["git", "-C", str(path), "rev-parse", "HEAD"]) != commit:
+                raise ValueError("remote source identity changed")
+            if checked(
+                [
+                    "git",
+                    "-C",
+                    str(path),
+                    "status",
+                    "--porcelain",
+                    "--untracked-files=no",
+                ]
+            ):
+                raise ValueError("remote source has tracked edits")
+        env, admission = preflight_worker(
+            record, stage, allow_split="landing" in record
+        )
         if purpose.integration:
-            held_work_dir = host_capacity.host_work_dir(
-                Path(record["checkout"]), worker_environment(record, 0)
-            )
+            held_work_dir = host_capacity.host_work_dir(Path(record["checkout"]), env)
             integration.enter_context(
                 host_capacity.host_work_slot(
                     held_work_dir,
@@ -3624,25 +3572,21 @@ def worker(record_path: Path) -> int:
         if inherited_slot:
             retain_linux_slot(stage, lock)
             write_json(stage / "worker-slot.json", slot.index)
-        for path, commit in (
-            (Path(record["checkout"]), record["commit"]),
-            (_REPO_ROOT, record["controller_commit"]),
-        ):
-            if checked(["git", "-C", str(path), "rev-parse", "HEAD"]) != commit:
-                raise ValueError("remote source identity changed")
-            if checked(
-                [
-                    "git",
-                    "-C",
-                    str(path),
-                    "status",
-                    "--porcelain",
-                    "--untracked-files=no",
-                ]
-            ):
-                raise ValueError("remote source has tracked edits")
-        env = provision(record, stage, slot.index)
-        target = Path(env["CARGO_TARGET_DIR"])
+        from molt.file_publication import resolve_owned_path
+
+        target = resolve_owned_path(
+            slot_cargo_target(Path(record["host"]["custody_root"]), slot.index)
+        )
+        env.update(CARGO_TARGET_DIR=str(target), MOLT_DIFF_CARGO_TARGET_DIR=str(target))
+        checkout = Path(record["checkout"])
+        require_worker_capacity(host, checkout, stage, target, env)
+        root = target.parent.parent
+        root.mkdir(parents=True, exist_ok=True)
+        if artifact_index.record_artifact(
+            target, root=root, lease=None, used_at=time.time()
+        ) is None:
+            raise RuntimeError(f"farm slot {target} is outside its storage index")
+        artifact_index.touch_artifact(target, root=root)
         if held_work_dir is not None:
             # The executor's own request must see this hold, or it would wait
             # for its own worker forever.
@@ -3655,6 +3599,16 @@ def worker(record_path: Path) -> int:
         from tools.venv_exec import venv_python
 
         python = str(venv_python(Path(env["UV_PROJECT_ENVIRONMENT"])))
+        roots = fixture_roots(record, env)
+        write_json(
+            stage / "provision.json",
+            {
+                "python": python,
+                "toolchains": record["selection"]["toolchains"],
+                "admission": admission,
+                "fixture_roots": roots,
+            },
+        )
         (stage / "trunk_timings.py").write_text(TIMINGS_PLUGIN, encoding="utf-8")
         env["PYTHONPATH"] += os.pathsep + str(stage)
         status = TerminalStatus.SUCCESS

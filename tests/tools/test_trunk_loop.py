@@ -102,6 +102,9 @@ class _Probe:
         self.scripts.append(script)
         return self.answer
 
+    def remote_path(self, name: str) -> str:
+        return "/stage/" + name
+
 
 @pytest.mark.parametrize("discard_suffices", [True, False])
 def test_lima_backing_refusal_recovers_only_the_remaining_guest_deficit(
@@ -132,16 +135,23 @@ def test_lima_backing_refusal_recovers_only_the_remaining_guest_deficit(
             raise disk_capacity.DiskCapacityError("shortfall", {}, rejected=(probe,))
 
     monkeypatch.setattr(disk_capacity, "require_storage_capacity", admit)
-    trunk_loop.require_lima_backing_room(host, transport)
+    deficit = trunk_loop.lima_backing_deficit(host, transport)
+    assert deficit == (0 if discard_suffices else 2 * gib)
+    if deficit:
+        trunk_loop.reclaim_lima_backing(
+            host,
+            transport,
+            deficit=deficit,
+        )
     assert len(transport.scripts) == (1 if discard_suffices else 2)
     assert "fstrim" in transport.scripts[0]
     assert "disk_guard" not in transport.scripts[0]
     if not discard_suffices:
-        assert "disk_guard.py --root /home/u/Molt --ensure-free" in transport.scripts[1]
+        assert "collect_farm_targets" in transport.scripts[1]
         assert f"available_kib * 1024 + {2 * gib}" in transport.scripts[1]
-        assert transport.scripts[1].index("disk_guard.py") < transport.scripts[1].index(
-            "fstrim"
-        )
+        assert host.checkout in transport.scripts[1]
+        assert "run --no-project --no-python-downloads" in transport.scripts[1]
+        assert "venv_exec.py" not in transport.scripts[1]
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux farm flock")

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import asdict, replace
+from dataclasses import replace
 import io
 import json
 import os
@@ -36,7 +36,7 @@ def test_farm_start_does_not_create_evidence_when_capacity_refuses(
     monkeypatch.setattr(trunk_loop, "exact_commit", lambda *_a: subject)
     monkeypatch.setattr(trunk_loop, "checked", lambda *_a: "")
     monkeypatch.setattr(
-        trunk_loop, "require_lima_backing_room", lambda _host, _transport: None
+        trunk_loop, "lima_backing_deficit", lambda _host, _transport: 0
     )
     monkeypatch.setattr(dx, "artifact_root", lambda *_a: artifact)
 
@@ -535,30 +535,20 @@ def test_wsl_disk_mutation_refuses_unreviewed_profile_or_engine(
 
 
 @pytest.mark.parametrize("wsl", [False, True])
-def test_worker_capacity_boundary_precedes_tool_installation(
-    tmp_path, monkeypatch, wsl
-):
-    from pathlib import Path
-    from molt import checkout_provisioning, disk_capacity, dx
+def test_worker_capacity_admits_the_stage_checkout_and_tool_volume(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, wsl: bool
+) -> None:
+    from molt import disk_capacity, dx
 
     stage, checkout, tools = (
         tmp_path / name for name in ("stage", "checkout", "tools")
     )
-    record = {
-        "checkout": str(checkout),
-        "host": asdict(
-            replace(
-                host_named("molt-gate" if wsl else "molt-linux"),
-                custody_root=str(tmp_path),
-                proof_build_gb=40,
-            )
-        ),
-        "seeds": [],
-    }
-    target = trunk_loop.slot_cargo_target(tmp_path.resolve(), 0)
-    monkeypatch.setattr(
-        trunk_loop, "worker_environment", lambda *_: {"CARGO_TARGET_DIR": str(target)}
+    host = replace(
+        host_named("molt-gate" if wsl else "molt-linux"),
+        custody_root=str(tmp_path),
+        proof_build_gb=40,
     )
+    target = trunk_loop.slot_cargo_target(tmp_path.resolve(), 0)
     monkeypatch.setattr(dx, "canonical_toolchain_root", lambda *_args, **_kwargs: tools)
 
     def capacity(paths: object, **kwargs: object) -> None:
@@ -572,75 +562,25 @@ def test_worker_capacity_boundary_precedes_tool_installation(
         raise RuntimeError("physical capacity refused")
 
     monkeypatch.setattr(disk_capacity, "build_capacity_shortfall", capacity)
-    monkeypatch.setattr(
-        checkout_provisioning,
-        "ensure",
-        lambda *_args, **_kwargs: pytest.fail(
-            "capacity must precede tool installation"
-        ),
-    )
     with pytest.raises(RuntimeError, match="physical capacity refused"):
-        trunk_loop.provision(record, stage, 0)
+        trunk_loop.require_worker_capacity(host, checkout, stage, target, {})
 
 
-@pytest.mark.parametrize("resident", [True, False])
-def test_worker_readmits_the_reported_resident_tool(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, resident: bool
+@pytest.mark.parametrize(
+    ("tool", "setup"),
+    [("wasm-opt", "provision_binaryen.py"), ("node", "tool_releases provision node")],
+)
+def test_worker_preflight_refuses_missing_tools_from_the_proof_manifest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tool: str, setup: str
 ) -> None:
-    from molt import checkout_provisioning, dx, tool_releases
-
-    tool_root = tmp_path / "tools"
-    release = SimpleNamespace(name="tool", runtime=None)
-    asset = tool_releases.ToolAsset(
-        "host", "https://example.org/tool.zip", 42, "0" * 64
-    )
-    executable = tool_root / "bin" / "tool"
-    installation = SimpleNamespace(asset=asset, executable=executable)
-    record = {
-        "checkout": str(tmp_path / "subject"),
-        "host": asdict(host_named("molt-linux")),
-        "seeds": [{"name": "tool", "asset": asdict(asset), "file": None}],
-    }
-    monkeypatch.setattr(
-        trunk_loop,
-        "worker_environment",
-        lambda *_: {"CARGO_TARGET_DIR": str(trunk_loop.slot_cargo_target(tmp_path, 0))},
-    )
-    monkeypatch.setattr(dx, "canonical_toolchain_root", lambda *_a, **_kw: tool_root)
-    monkeypatch.setattr(trunk_loop, "require_worker_capacity", lambda *_: None)
-    monkeypatch.setattr(tool_releases, "tool_release", lambda *_: release)
-    monkeypatch.setattr(tool_releases, "host_asset", lambda _: asset)
-
-    def discover(
-        actual_release: SimpleNamespace, actual_root: Path
-    ) -> SimpleNamespace | None:
-        assert actual_release is release and actual_root == tool_root
-        return installation if resident else None
-
-    def ensure(
-        _kind: checkout_provisioning.CheckoutInputName,
-        _checkout: Path,
-        env: dict[str, str],
-        **_kwargs: object,
-    ) -> None:
-        assert env["PATH"].split(os.pathsep)[0] == str(executable.parent)
-        raise RuntimeError("reached environment provisioning")
-
-    def unexpected(*_args: object, **_kwargs: object) -> None:
-        pytest.fail("a resident tool must not fetch or install")
-
-    monkeypatch.setattr(tool_releases, "discover_tool", discover)
-    monkeypatch.setattr(tool_releases, "provision_archive", unexpected)
-    monkeypatch.setattr(tool_releases, "provision_tool", unexpected)
-    monkeypatch.setattr(
-        checkout_provisioning, "ensure", ensure if resident else unexpected
-    )
-    if resident:
-        with pytest.raises(RuntimeError, match="reached environment provisioning"):
-            trunk_loop.provision(record, tmp_path / "stage", 0)
-    else:
-        with pytest.raises(ValueError, match="changed before worker admission"):
-            trunk_loop.provision(record, tmp_path / "stage", 0)
+    monkeypatch.setenv("MOLT_TARGET_ROOT", str(tmp_path))
+    monkeypatch.setenv("MOLT_WASM_OPT", str(tmp_path / "missing"))
+    with pytest.raises(ValueError, match=tool) as refusal:
+        trunk_loop.check_worker_toolchains(
+            trunk_loop._REPO_ROOT, (tool,), allow_split=False
+        )
+    assert setup in str(refusal.value)
+    assert not list(tmp_path.iterdir())
 
 
 def test_wsl_scripts_cross_windows_only_on_stdin(monkeypatch):
