@@ -4,7 +4,7 @@
 //! module's compile-time global layout: the strictly sorted non-dunder names
 //! the module's own code reads, writes or deletes as globals (registry schema
 //! 6, `molt.cli.module_registry`). Slot k mirrors the dictionary's value for
-//! the k-th name, or holds [`UNBOUND`].
+//! the k-th name, or holds [`NAMESPACE_SLOT_UNBOUND`].
 //!
 //! The dictionary stays the owner of every value and the authority for
 //! iteration, order and the C-API. The table is a derived value index, like
@@ -14,12 +14,12 @@
 //! `STORE_GLOBAL`, `globals()[k] = v`, `setattr(module, ...)`,
 //! `module.__dict__[k] = v`, `del`, import machinery and the C-API - reaches
 //! it. Mirror rule S1: for a live table T of dictionary D and every k,
-//! `T.values[k]` is `D[T.names[k]]`, or UNBOUND when the name is absent, and
+//! `T.values[k]` is `D[T.names[k]]`, or NAMESPACE_SLOT_UNBOUND when the name is absent, and
 //! `T.rows[k]` is that entry's row index, whenever Python or compiled code
 //! can run.
 //!
 //! A namespace that admits a key other than an exact `str` is degraded for
-//! good: every slot stays UNBOUND and readers take the by-name path, since a
+//! good: every slot stays NAMESPACE_SLOT_UNBOUND and readers take the by-name path, since a
 //! key with a custom `__eq__` may then match a layout name.
 //!
 //! Slot values are borrowed: readers increment before use. Every commit runs
@@ -47,8 +47,8 @@
 
 use crate::*;
 
-/// The word of an unbound slot. Never a Python value.
-pub(crate) const UNBOUND: u64 = molt_codegen_abi::NAMESPACE_SLOT_UNBOUND;
+use molt_codegen_abi::NAMESPACE_SLOT_UNBOUND;
+
 const NO_ROW: u32 = u32::MAX;
 const NO_SLOT: u32 = u32::MAX;
 
@@ -179,7 +179,7 @@ unsafe fn ready_clear_all(ready: *mut ReadyWords) {
 /// A cell-eligible module's static cells (call_anatomy.md 4.5a): the
 /// registry's sorted layout names and the program's block, one word per name
 /// in layout order. The block is program data; each bound word owns one
-/// reference, and an unbound one holds [`UNBOUND`].
+/// reference, and an unbound one holds [`NAMESPACE_SLOT_UNBOUND`].
 pub(crate) struct StaticCells {
     /// Slices of the installed registry blob, in strictly sorted order.
     names: Box<[&'static [u8]]>,
@@ -283,7 +283,7 @@ impl NamespaceSlots {
     }
 
     fn unbind_all(&mut self) {
-        self.values.fill(UNBOUND);
+        self.values.fill(NAMESPACE_SLOT_UNBOUND);
         self.rows.fill(NO_ROW);
         self.row_slots.clear();
     }
@@ -408,7 +408,7 @@ unsafe fn remove_slotted(dict: *mut u8, row: usize) {
             return;
         };
         if let Some(k) = table.slot_of_row(row) {
-            table.values[k] = UNBOUND;
+            table.values[k] = NAMESPACE_SLOT_UNBOUND;
             table.rows[k] = NO_ROW;
             table.row_slots[row] = NO_SLOT;
         }
@@ -509,7 +509,7 @@ pub(crate) unsafe fn bind<'n>(
             hashes: hashes.into_boxed_slice(),
             row_slots: Vec::new(),
             rows: vec![NO_ROW; len].into_boxed_slice(),
-            values: vec![UNBOUND; len].into_boxed_slice(),
+            values: vec![NAMESPACE_SLOT_UNBOUND; len].into_boxed_slice(),
         });
         dict_storage(dict).slots = NamespaceBinding(Box::into_raw(table) as usize);
         note_rebuild(py, dict);
@@ -594,7 +594,7 @@ pub(crate) unsafe fn namespace_exact_value(
         if let Some(cell) = static_cell_named(dict, name) {
             let word = cell.load(std::sync::atomic::Ordering::Acquire);
             // The dictionary never holds a layout name: an unbound cell is absent.
-            return Ok((word != UNBOUND).then_some(word));
+            return Ok((word != NAMESPACE_SLOT_UNBOUND).then_some(word));
         }
         match dict_exact_string_lookup(py, dict, name, hash_string_bytes(py, name) as u64) {
             ExactStringLookup::Found(index) => Ok(Some(crate::dict_entries(dict)[index].value)),
@@ -609,7 +609,7 @@ pub(crate) unsafe fn namespace_exact_value(
 /// which never holds a layout name, so an unbound cell misses there too.
 pub(crate) fn static_cell_get(py: &PyToken<'_>, dict: *mut u8, key: u64) -> Option<u64> {
     let word = unsafe { static_cell(py, dict, key)? }.load(std::sync::atomic::Ordering::Acquire);
-    if word == UNBOUND {
+    if word == NAMESPACE_SLOT_UNBOUND {
         return None;
     }
     inc_ref_bits(py, word);
@@ -625,7 +625,7 @@ pub(crate) fn static_cell_set(py: &PyToken<'_>, dict: *mut u8, key: u64, value: 
     };
     inc_ref_bits(py, value);
     let old = cell.swap(value, std::sync::atomic::Ordering::AcqRel);
-    if old != UNBOUND {
+    if old != NAMESPACE_SLOT_UNBOUND {
         dec_ref_bits(py, old);
     }
     true
@@ -636,8 +636,8 @@ pub(crate) fn static_cell_set(py: &PyToken<'_>, dict: *mut u8, key: u64, value: 
 /// NameError or AttributeError); `None` for a key the cells do not hold.
 pub(crate) fn static_cell_delete(py: &PyToken<'_>, dict: *mut u8, key: u64) -> Option<bool> {
     let cell = unsafe { static_cell(py, dict, key)? };
-    let old = cell.swap(UNBOUND, std::sync::atomic::Ordering::AcqRel);
-    if old == UNBOUND {
+    let old = cell.swap(NAMESPACE_SLOT_UNBOUND, std::sync::atomic::Ordering::AcqRel);
+    if old == NAMESPACE_SLOT_UNBOUND {
         return Some(false);
     }
     dec_ref_bits(py, old);
@@ -657,7 +657,7 @@ pub(crate) fn static_cell_items(dict: *mut u8) -> Vec<(&'static [u8], u64)> {
         .enumerate()
         .filter_map(|(k, name)| {
             let word = cells.cell(k).load(std::sync::atomic::Ordering::Acquire);
-            (word != UNBOUND).then_some((*name, word))
+            (word != NAMESPACE_SLOT_UNBOUND).then_some((*name, word))
         })
         .collect()
 }
@@ -678,11 +678,11 @@ pub(crate) fn retire_static_cells(py: &PyToken<'_>, dict: *mut u8) -> bool {
     for k in 0..cells.names.len() + cells.function_cells {
         let cell = cells.cell(k);
         let word = cell.load(std::sync::atomic::Ordering::Acquire);
-        if word == UNBOUND || word == none {
+        if word == NAMESPACE_SLOT_UNBOUND || word == none {
             continue;
         }
         let old = cell.swap(none, std::sync::atomic::Ordering::AcqRel);
-        if old != UNBOUND && old != none {
+        if old != NAMESPACE_SLOT_UNBOUND && old != none {
             dec_ref_bits(py, old);
             cleared = true;
         }
@@ -774,7 +774,7 @@ fn unbound_slots() -> &'static [u64] {
                 .max()
                 .unwrap_or(0)
         });
-        vec![UNBOUND; longest.max(1)].into_boxed_slice()
+        vec![NAMESPACE_SLOT_UNBOUND; longest.max(1)].into_boxed_slice()
     })
 }
 

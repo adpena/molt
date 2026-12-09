@@ -701,7 +701,7 @@ impl CodegenBuilder for NativeCodegen<'_, '_> {
                         builder.ins().call(cold, &[pointer, offset, value]);
                     },
                 );
-                self.constant(molt_codegen_abi::QNAN | molt_codegen_abi::TAG_NONE)
+                self.constant(molt_codegen_abi::box_none_bits() as u64)
             }
             (SiteBody::ItemGet { containers, cold }, &[sequence, index, _]) => {
                 let cold = self.runtime_callee(cold);
@@ -772,12 +772,12 @@ impl CodegenBuilder for NativeCodegen<'_, '_> {
                         builder.ins().call(cold, &[bits]);
                     },
                 );
-                self.constant(molt_codegen_abi::QNAN | molt_codegen_abi::TAG_NONE)
+                self.constant(molt_codegen_abi::box_none_bits() as u64)
             }
             (SiteBody::ReleaseFields, &[pointer, fields, _]) => {
                 let dec_ref = self.runtime_callee(RuntimeFn::DecRefObj);
                 emit_release_fields(self.words.builder, sites, pointer, fields, dec_ref);
-                self.constant(molt_codegen_abi::QNAN | molt_codegen_abi::TAG_NONE)
+                self.constant(molt_codegen_abi::box_none_bits() as u64)
             }
             (SiteBody::TypeOf, &[value, _]) => {
                 let cold = self.runtime_callee(RuntimeFn::TypeOf);
@@ -822,11 +822,11 @@ impl CodegenBuilder for NativeCodegen<'_, '_> {
                 emit_closure_store(self.words.builder, sites, owner, offset, value, |builder| {
                     builder.ins().call(cold, &[owner, offset, value]);
                 });
-                self.constant(molt_codegen_abi::QNAN | molt_codegen_abi::TAG_NONE)
+                self.constant(molt_codegen_abi::box_none_bits() as u64)
             }
             (SiteBody::ListItemSet, &[list, index, value, _]) => {
                 let cold = self.runtime_callee(RuntimeFn::SetitemMethod);
-                let none = self.constant(molt_codegen_abi::QNAN | molt_codegen_abi::TAG_NONE);
+                let none = self.constant(molt_codegen_abi::box_none_bits() as u64);
                 emit_list_item_set(
                     self.words.builder,
                     sites,
@@ -842,7 +842,7 @@ impl CodegenBuilder for NativeCodegen<'_, '_> {
             }
             (SiteBody::ListAppend, &[list, value, _]) => {
                 let cold = self.runtime_callee(RuntimeFn::ListAppend);
-                let none = self.constant(molt_codegen_abi::QNAN | molt_codegen_abi::TAG_NONE);
+                let none = self.constant(molt_codegen_abi::box_none_bits() as u64);
                 emit_list_append(self.words.builder, sites, list, value, none, |builder| {
                     let call = builder.ins().call(cold, &[list, value]);
                     builder.inst_results(call)[0]
@@ -889,7 +889,7 @@ impl CodegenBuilder for NativeCodegen<'_, '_> {
                     sites.retain,
                     sites.release,
                 );
-                self.constant(molt_codegen_abi::QNAN | molt_codegen_abi::TAG_NONE)
+                self.constant(molt_codegen_abi::box_none_bits() as u64)
             }
             (SiteBody::ModuleImportClosed, &[id, _]) => {
                 let cold = self.runtime_callee(RuntimeFn::ModuleEnsure);

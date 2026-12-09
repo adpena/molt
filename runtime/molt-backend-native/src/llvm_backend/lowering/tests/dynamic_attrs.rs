@@ -4,7 +4,7 @@ use molt_ir::OpKind;
 /// True iff `ir` holds the shared pointer-tag test (`generate_has_tag` with
 /// `BoxTag::Ptr`): the masked tag field compared with QNAN | TAG_PTR.
 fn has_pointer_tag_test(ir: &str) -> bool {
-    let pointer_tag = format!(", {}", nanbox::QNAN | nanbox::TAG_PTR);
+    let pointer_tag = format!(", {}", molt_codegen_abi::box_ptr_bits(0) as u64);
     ir.contains_execution("icmp eq i64 %word_and") && ir.contains_execution(&pointer_tag)
 }
 

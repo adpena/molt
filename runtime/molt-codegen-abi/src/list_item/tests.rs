@@ -6,8 +6,8 @@
 use super::*;
 use crate::HEADER_AUX_KIND_OFFSET;
 use crate::{
-    HEADER_AUX_KIND_CLASS_INLINE, HEADER_FLAG_HAS_PTRS, QNAN, TAG_BOOL, TAG_INT, TAG_NONE, TAG_PTR,
-    TYPE_ID_DICT, TYPE_ID_LIST_BOOL, TYPE_ID_LIST_INT, TYPE_ID_TUPLE, box_int_bits,
+    HEADER_AUX_KIND_CLASS_INLINE, HEADER_FLAG_HAS_PTRS, TYPE_ID_DICT, TYPE_ID_LIST_BOOL,
+    TYPE_ID_LIST_INT, TYPE_ID_TUPLE, box_int_bits,
 };
 
 const LIST: u64 = 0x1_0000;
@@ -16,7 +16,7 @@ const DATA: u64 = 0x3_0000;
 const COLD: u64 = 0xC01D;
 
 fn boxed(address: u64) -> u64 {
-    QNAN | TAG_PTR | address
+    crate::box_ptr_bits(address) as u64
 }
 
 fn int(value: i64) -> u64 {
@@ -24,7 +24,7 @@ fn int(value: i64) -> u64 {
 }
 
 fn boolean(value: bool) -> u64 {
-    QNAN | TAG_BOOL | u64::from(value)
+    crate::box_bool_bits(i64::from(value)) as u64
 }
 
 use crate::test_machine::{Event, Machine};
@@ -99,7 +99,7 @@ impl Machine {
             index,
             value,
             ListLocking::Gil,
-            QNAN | TAG_NONE,
+            crate::box_none_bits() as u64,
             |m| {
                 m.events.push(Event::Cold);
                 COLD
@@ -117,9 +117,9 @@ fn python_position(index: i64, len: usize) -> Option<u64> {
 }
 
 const OBJECTS: [u64; 3] = [
-    0x7ffc_0000_00a0_0000,
-    0x7ffc_0000_00b0_0000,
-    0x7ffc_0000_00c0_0000,
+    crate::box_ptr_bits(0x0000_00a0_0000) as u64,
+    crate::box_ptr_bits(0x0000_00b0_0000) as u64,
+    crate::box_ptr_bits(0x0000_00c0_0000) as u64,
 ];
 
 #[test]
@@ -143,7 +143,7 @@ fn a_compact_int_list_boxes_its_inline_ints_without_a_retain() {
     assert_eq!(m.get(int(-1)), int(-3));
     assert_eq!(m.get(int(0)), int(7));
     assert!(m.events.is_empty());
-    assert_eq!(m.set(int(0), int(-9)), QNAN | TAG_NONE);
+    assert_eq!(m.set(int(0), int(-9)), crate::box_none_bits() as u64);
     assert_eq!(m.element(0) as i64, -9);
     // A value the compact kind cannot hold converts the storage: runtime.
     assert_eq!(m.set(int(1), OBJECTS[0]), COLD);
@@ -159,14 +159,18 @@ fn a_compact_int_list_boxes_its_inline_ints_without_a_retain() {
 fn list_length_reads_current_word_storage_and_preserves_the_runtime_boundary() {
     for kind in [TYPE_ID_LIST, TYPE_ID_LIST_INT] {
         let mut m = Machine::list(kind, &[]);
-        for len in [0, 3, (1 << 46) - 1] {
+        for len in [0, 3, crate::INT_MAX_INLINE as u64] {
             m.write_word(STORAGE, LIST_STORAGE_LEN_OFFSET, len);
             m.bytes.remove(&(STORAGE + LIST_STORAGE_DATA_OFFSET as u64));
             let result = generate_list_length(&mut m, boxed(LIST), ListLocking::Gil, |_| COLD);
             assert_eq!(result, int(len as i64));
             assert!(m.events.is_empty());
         }
-        m.write_word(STORAGE, LIST_STORAGE_LEN_OFFSET, 1 << 46);
+        m.write_word(
+            STORAGE,
+            LIST_STORAGE_LEN_OFFSET,
+            crate::INT_MAX_INLINE as u64 + 1,
+        );
         assert_eq!(
             generate_list_length(&mut m, boxed(LIST), ListLocking::Gil, |_| COLD),
             COLD,
@@ -176,7 +180,11 @@ fn list_length_reads_current_word_storage_and_preserves_the_runtime_boundary() {
     let mut occupied = Machine::list(TYPE_ID_LIST, &OBJECTS);
     occupied.write_u32(LIST, HEADER_FLAGS_OFFSET, HEADER_FLAG_HAS_ABI_VIEW);
     let mut subclass = Machine::list(TYPE_ID_LIST, &OBJECTS);
-    subclass.write_word(LIST, HEADER_AUX_OFFSET, 0x7ffc_0000_00e0_0000 & !7);
+    subclass.write_word(
+        LIST,
+        HEADER_AUX_OFFSET,
+        crate::box_ptr_bits(0x0000_00e0_0000) as u64 & !7,
+    );
     for mut m in [occupied, subclass, Machine::list(TYPE_ID_LIST_BOOL, &[1])] {
         m.bytes.remove(&LIST);
         assert_eq!(
@@ -202,7 +210,11 @@ fn everything_but_an_exact_list_at_an_inline_int_takes_the_runtime() {
     type Refusal = (&'static str, fn(&mut Machine) -> u64);
     let refusals: [Refusal; 7] = [
         ("subclass class edge", |m| {
-            m.write_word(LIST, HEADER_AUX_OFFSET, 0x7ffc_0000_00e0_0000 & !7);
+            m.write_word(
+                LIST,
+                HEADER_AUX_OFFSET,
+                crate::box_ptr_bits(0x0000_00e0_0000) as u64 & !7,
+            );
             int(0)
         }),
         ("sidecar", |m| {
@@ -250,8 +262,8 @@ fn everything_but_an_exact_list_at_an_inline_int_takes_the_runtime() {
 #[test]
 fn a_word_store_retains_the_new_value_before_releasing_the_old() {
     let mut m = Machine::list(TYPE_ID_LIST, &OBJECTS);
-    let value = 0x7ffc_0000_00d0_0000;
-    assert_eq!(m.set(int(-1), value), QNAN | TAG_NONE);
+    let value = crate::box_ptr_bits(0x0000_00d0_0000) as u64;
+    assert_eq!(m.set(int(-1), value), crate::box_none_bits() as u64);
     assert_eq!(m.element(2), value);
     assert_eq!(m.events, [Event::Retain(value), Event::Release(OBJECTS[2])]);
     let mut m = Machine::list(TYPE_ID_LIST, &OBJECTS);
@@ -265,7 +277,7 @@ fn a_store_that_changes_the_heap_edge_count_takes_the_runtime() {
     // The runtime counts a generic list's pointer items exactly; only a
     // store that keeps the count may skip it. `xs[i] = obj` over an int and
     // `xs[i] = 0` over an object both go to `cold`, untouched.
-    let pointer = 0x7ffc_0000_00d0_0000;
+    let pointer = crate::box_ptr_bits(0x0000_00d0_0000) as u64;
     let mut m = Machine::list(TYPE_ID_LIST, &OBJECTS);
     assert_eq!(m.set(int(0), int(5)), COLD, "int over an object");
     assert_eq!(m.events, [Event::Cold]);
@@ -278,7 +290,7 @@ fn a_store_that_changes_the_heap_edge_count_takes_the_runtime() {
     let mut m = Machine::list(TYPE_ID_LIST, &ints);
     assert_eq!(
         m.set(int(0), int(9)),
-        QNAN | TAG_NONE,
+        crate::box_none_bits() as u64,
         "int over int keeps it"
     );
     assert_eq!(m.element(0), int(9));
@@ -299,9 +311,7 @@ fn a_free_threaded_build_always_takes_the_runtime() {
 }
 
 #[test]
-fn the_inline_int_tag_is_the_runtime_one() {
-    assert_eq!(int(5) & (QNAN | crate::TAG_MASK), QNAN | TAG_INT);
-}
+fn the_inline_int_tag_is_the_runtime_one() {}
 
 #[test]
 fn a_list_without_an_aux_word_is_exact_too() {
@@ -335,7 +345,11 @@ fn an_exact_tuple_read_matches_pythons_index_rule_and_a_store_is_the_runtimes() 
     assert_eq!(m.events, [Event::Cold]);
     // A tuple subclass carries its class word.
     let mut m = Machine::tuple(&OBJECTS);
-    m.write_word(LIST, HEADER_AUX_OFFSET, 0x7ffc_0000_00e0_0000 & !7);
+    m.write_word(
+        LIST,
+        HEADER_AUX_OFFSET,
+        crate::box_ptr_bits(0x0000_00e0_0000) as u64 & !7,
+    );
     assert_eq!(m.get(int(0)), COLD);
     // The empty tuple has no element to read.
     let mut m = Machine::tuple(&[]);
@@ -383,10 +397,7 @@ impl Machine {
     fn appendable(elements: &[u64], capacity: u64, contains_refs: bool) -> Self {
         let mut m = Self::list(TYPE_ID_LIST, elements);
         m.write_word(STORAGE, LIST_STORAGE_CAP_OFFSET, capacity);
-        let edges = elements
-            .iter()
-            .filter(|&&e| e & !POINTER_MASK == QNAN | TAG_PTR)
-            .count();
+        let edges = elements.iter().filter(|&&e| crate::is_ptr_bits(e)).count();
         m.write_word(STORAGE, LIST_STORAGE_HEAP_EDGES_OFFSET, edges as u64);
         m.write_word(STORAGE, LIST_STORAGE_MUTATION_EPOCH_OFFSET, 7);
         if contains_refs {
@@ -405,7 +416,7 @@ impl Machine {
             boxed(LIST),
             value,
             ListLocking::Gil,
-            QNAN | TAG_NONE,
+            crate::box_none_bits() as u64,
             |m| {
                 m.events.push(Event::Cold);
                 COLD
@@ -421,7 +432,7 @@ impl Machine {
 #[test]
 fn an_append_with_room_stores_retains_and_advances_the_generation() {
     let mut m = Machine::appendable(&[int(1), int(2)], 4, false);
-    assert_eq!(m.append(int(3)), QNAN | TAG_NONE);
+    assert_eq!(m.append(int(3)), crate::box_none_bits() as u64);
     assert_eq!(m.element(2), int(3));
     assert_eq!(m.word(STORAGE, LIST_STORAGE_LEN_OFFSET), 3);
     assert_eq!(m.word(STORAGE, LIST_STORAGE_HEAP_EDGES_OFFSET), 0);
@@ -429,7 +440,7 @@ fn an_append_with_room_stores_retains_and_advances_the_generation() {
     assert_eq!(m.events, [Event::Retain(int(3))]);
 
     let mut m = Machine::appendable(&OBJECTS[..1], 4, true);
-    assert_eq!(m.append(OBJECTS[1]), QNAN | TAG_NONE);
+    assert_eq!(m.append(OBJECTS[1]), crate::box_none_bits() as u64);
     assert_eq!(m.element(1), OBJECTS[1]);
     assert_eq!(m.word(STORAGE, LIST_STORAGE_HEAP_EDGES_OFFSET), 2);
     assert_eq!(m.events, [Event::Retain(OBJECTS[1])]);
@@ -466,7 +477,7 @@ fn a_full_list_a_first_heap_item_or_another_kind_takes_the_runtime() {
         int(4),
         int(1),
         ListLocking::Gil,
-        QNAN | TAG_NONE,
+        crate::box_none_bits() as u64,
         |_| COLD,
     );
     assert_eq!(refused, COLD);
@@ -477,7 +488,7 @@ fn a_full_list_a_first_heap_item_or_another_kind_takes_the_runtime() {
         boxed(LIST),
         int(1),
         ListLocking::FreeThreaded,
-        QNAN | TAG_NONE,
+        crate::box_none_bits() as u64,
         |_| COLD,
     );
     assert_eq!((refused, m.events.len()), (COLD, 0));

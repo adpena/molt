@@ -53,9 +53,6 @@ fn scalar_host_preserves_context_and_value_carriers() {
     );
 }
 
-const INLINE_INT_MIN: i64 = -(1i64 << 46);
-const INLINE_INT_MAX_EXCLUSIVE: i64 = 1i64 << 46;
-
 fn none_bits() -> u64 {
     MoltObject::none().bits()
 }
@@ -65,7 +62,7 @@ fn bool_bits(value: bool) -> u64 {
 }
 
 fn int_bits(value: i64) -> u64 {
-    if !(INLINE_INT_MIN..INLINE_INT_MAX_EXCLUSIVE).contains(&value) {
+    if !molt_codegen_abi::fits_inline_int(value) {
         unexpected("molt_int_from_i64");
     }
     MoltObject::from_int(value).bits()

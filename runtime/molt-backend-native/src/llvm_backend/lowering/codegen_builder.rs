@@ -1003,7 +1003,7 @@ impl<'ctx> CodegenBuilder for LlvmCodegen<'_, 'ctx> {
                     .words
                     .context
                     .i64_type()
-                    .const_int(molt_codegen_abi::QNAN | molt_codegen_abi::TAG_NONE, false)
+                    .const_int(molt_codegen_abi::box_none_bits() as u64, false)
                     .into();
             }
         };

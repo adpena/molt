@@ -70,8 +70,8 @@ use crate::{
     HEADER_FLAG_CONTAINS_REFS, HEADER_FLAG_HAS_ABI_VIEW, HEADER_FLAGS_AUX_KIND_SHIFT,
     HEADER_FLAGS_OFFSET, HEADER_TYPE_ID_OFFSET, LIST_STORAGE_CAP_OFFSET, LIST_STORAGE_DATA_OFFSET,
     LIST_STORAGE_HEAP_EDGES_OFFSET, LIST_STORAGE_LEN_OFFSET, LIST_STORAGE_MUTATION_EPOCH_OFFSET,
-    POINTER_MASK, TUPLE_STORAGE_ITEMS_OFFSET, TUPLE_STORAGE_LEN_OFFSET, TYPE_ID_LIST,
-    TYPE_ID_LIST_INT, TYPE_ID_TUPLE,
+    TUPLE_STORAGE_ITEMS_OFFSET, TUPLE_STORAGE_LEN_OFFSET, TYPE_ID_LIST, TYPE_ID_LIST_INT,
+    TYPE_ID_TUPLE,
 };
 
 /// The 64-bit header word from the flags field holds `flags` in its low half
@@ -185,7 +185,7 @@ fn list_storage<B: FrameBuilder>(b: &mut B, pointer: B::Word) -> (B::Word, B::Wo
 }
 
 fn exact_sequence_header<B: FrameBuilder>(b: &mut B, sequence: B::Word) -> (B::Word, B::Word) {
-    let pointer = b.and(sequence, POINTER_MASK);
+    let pointer = crate::boxed_word::generate_ptr_payload(b, sequence);
     let header = b.load_word(pointer, HEADER_FLAGS_OFFSET);
     require_clear(b, header, HEADER_ADMISSION_MASK);
     let class_word = b.load_word(pointer, HEADER_AUX_OFFSET);

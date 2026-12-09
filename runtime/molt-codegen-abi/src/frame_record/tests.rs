@@ -19,7 +19,7 @@ const SLOT: u64 = 7;
 const SLOW_BASE: u64 = 0x9_0000;
 
 fn boxed(address: u64) -> u64 {
-    crate::QNAN | crate::TAG_PTR | address
+    crate::box_ptr_bits(address) as u64
 }
 
 #[derive(Debug, PartialEq, Eq)]

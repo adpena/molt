@@ -30,9 +30,6 @@ use super::value_table::{HeldCarrier, ValueTable};
 use crate::representation_plan::ProducerCarrierPlan;
 use crate::tir::values::ValueId;
 
-/// The boxed word of `None`.
-const NONE_WORD: u64 = nanbox::QNAN | nanbox::TAG_NONE;
-
 /// What a borrowed call enters: a callee, or a site body the backend places
 /// (`CodegenBuilder::site`).
 #[derive(Clone, Copy)]
@@ -159,7 +156,7 @@ impl<B: CodegenBuilder> Operands<'_, B> {
         for &operand in operands {
             if !owners.contains_key(&operand) && self.mints_owner(operand) {
                 let slot = b.entry_slot(&format!("{label}_owner"));
-                let none = b.constant(NONE_WORD);
+                let none = b.constant(molt_codegen_abi::box_none_bits() as u64);
                 b.store_slot(slot, none);
                 owners.insert(operand, slot);
             }
@@ -353,7 +350,7 @@ impl<B: CodegenBuilder> Operands<'_, B> {
         let committed = b.word_value(committed);
         let result = self.finish_value(b, custody, committed, result_name, |b| {
             on_abort(b);
-            let none = b.constant(NONE_WORD);
+            let none = b.constant(molt_codegen_abi::box_none_bits() as u64);
             b.word_value(none)
         });
         b.expect_word(result)
@@ -445,7 +442,7 @@ impl<B: CodegenBuilder> Operands<'_, B> {
                 }
                 word
             }
-            None => b.constant(NONE_WORD),
+            None => b.constant(molt_codegen_abi::box_none_bits() as u64),
         };
         self.finish(b, custody, value, &format!("{label}_result"), |_| {})
     }
@@ -480,7 +477,7 @@ impl<B: CodegenBuilder> Operands<'_, B> {
                 }
             }
             if !keep_owner {
-                let none = b.constant(NONE_WORD);
+                let none = b.constant(molt_codegen_abi::box_none_bits() as u64);
                 b.store_slot(slot, none);
             }
         }
@@ -552,10 +549,10 @@ mod tests {
 
     /// An inline int's word: a quiet NaN, tag 1 at bit 48, the payload.
     fn inline(value: i64) -> u64 {
-        (0x7ff8 << 48) | (1 << 48) | ((value as u64) & ((1 << 47) - 1))
+        molt_codegen_abi::box_int_bits(value) as u64
     }
 
-    const OBJECT: u64 = (0x7ff8 << 48) | (4 << 48) | 0x2000;
+    const OBJECT: u64 = molt_codegen_abi::box_ptr_bits(0x2000) as u64;
     const FULL_RANGE: i64 = 1 << 50;
 
     /// %0: a boxed object; %1: a raw int proven inline-safe; %2: a raw int
@@ -626,7 +623,11 @@ mod tests {
         let mut b = Interpreter::default();
         // %2 is declared twice and requested twice: one identity.
         let mut custody = operands.begin(&mut b, &[ValueId(2), ValueId(2)], "t");
-        assert_eq!(b.slots, [NONE_WORD], "one owner slot, reset to None");
+        assert_eq!(
+            b.slots,
+            [molt_codegen_abi::box_none_bits() as u64],
+            "one owner slot, reset to None"
+        );
         let first = operands.operand(&mut b, &mut custody, ValueId(2));
         let second = operands.operand(&mut b, &mut custody, ValueId(2));
         assert_eq!(first, second, "one operation transports one identity");
@@ -668,11 +669,18 @@ mod tests {
         // second needs one more reference.
         operands.surrender(&mut b, &custody, &[ValueId(2), ValueId(2)], &[]);
         assert_eq!(b.refcounts, [(RefcountOperation::Retain, word)]);
-        assert_eq!(b.slots, [NONE_WORD], "the slot no longer owns it");
+        assert_eq!(
+            b.slots,
+            [molt_codegen_abi::box_none_bits() as u64],
+            "the slot no longer owns it"
+        );
         operands.finish(&mut b, custody, OBJECT, "r", |_| {});
         assert_eq!(
             b.refcounts[1..],
-            [(RefcountOperation::Release, NONE_WORD)],
+            [(
+                RefcountOperation::Release,
+                molt_codegen_abi::box_none_bits() as u64
+            )],
             "finish releases the emptied slot: None, a no-op"
         );
     }
@@ -861,7 +869,11 @@ mod tests {
     fn a_failed_step_yields_none_and_releases_the_adopted_inputs_and_the_owner() {
         let kernel = custody_kernel_with_step(&[ValueId(2)], &[ValueId(0), ValueId(1)], Some(true));
         let run = machine(&kernel, &inputs(FULL_RANGE), false);
-        assert_eq!(run.results[0], Value::Word(NONE_WORD), "the failure result");
+        assert_eq!(
+            run.results[0],
+            Value::Word(molt_codegen_abi::box_none_bits() as u64),
+            "the failure result"
+        );
         assert_eq!(
             run.runtime_calls,
             [RuntimeFn::IntFromI64, RuntimeFn::CallInputsRelease]

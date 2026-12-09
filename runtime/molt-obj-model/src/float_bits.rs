@@ -90,7 +90,9 @@ pub fn f16_bits_to_f64(bits: u16) -> f64 {
         0 if fraction == 0 => f64::from_bits(u64::from(bits & 0x8000) << 48),
         0 => sign * f64::from(fraction) * pow2(-24),
         0x1f if fraction == 0 => sign * f64::INFINITY,
-        0x1f => f64::from_bits((u64::from(bits & 0x8000) << 48) | 0x7ff8_0000_0000_0000),
+        0x1f => {
+            f64::from_bits((u64::from(bits & 0x8000) << 48) | molt_codegen_abi::DEFAULT_NAN_BITS)
+        }
         _ => sign * (1.0 + f64::from(fraction) / 1024.0) * pow2(i32::from(exponent) - 15),
     }
 }

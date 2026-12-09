@@ -13,7 +13,7 @@ def _align(offset: int, alignment: int) -> int:
     return (offset + alignment - 1) & -alignment
 
 
-def render_rust_header(data: dict) -> str:
+def _header_layout(data: dict) -> tuple[int, int, dict[str, int], dict[str, int]]:
     layout = data["object_header"]
     fields = layout["fields"]
     alignment = layout["alignment"]
@@ -35,6 +35,21 @@ def render_rust_header(data: dict) -> str:
         widths[name] = width
         end += width
     size = _align(end, alignment)
+    return size, alignment, offsets, widths
+
+
+def lean_header_facts(data: dict) -> dict[str, int]:
+    size, _, offsets, _ = _header_layout(data)
+    return {
+        "HEADER_SIZE_BYTES": size,
+        "HEADER_REFCOUNT_FROM_START": offsets["refcount"],
+        "HEADER_TYPE_ID_FROM_START": offsets["type_id"],
+    }
+
+
+def render_rust_header(data: dict) -> str:
+    layout = data["object_header"]
+    size, alignment, offsets, widths = _header_layout(data)
 
     canonical = json.dumps(layout, sort_keys=True, separators=(",", ":")).encode()
     fingerprint = int.from_bytes(hashlib.sha256(canonical).digest()[:8], "big")

@@ -457,7 +457,7 @@ impl<'a, 'py> Writer<'a, 'py> {
 
     fn write_float(&mut self, value: f64) -> Result<()> {
         let value = if value.is_nan() {
-            f64::from_bits(0x7ff8_0000_0000_0000)
+            f64::from_bits(molt_codegen_abi::DEFAULT_NAN_BITS)
         } else {
             value
         };

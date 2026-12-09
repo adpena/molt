@@ -1205,12 +1205,14 @@ const path = require('node:path');
 const vm = require('node:vm');
 const [workerPath, modulePath, manifestPath, mode, root, emptyPath] = process.argv.slice(2);
 let source = fs.readFileSync(workerPath, 'utf8').replace(/^import .*;$/gm, '');
+const executionAbi = require(path.join(root, 'wasm/execution_abi_generated.js'));
 const bridge = require(path.join(root, 'wasm/loader_bridge.js'));
 const lifetime = require(path.join(root, 'wasm/runtime_lifecycle.js'));
 const {MoltVfs} = require(path.join(root, 'wasm/molt_vfs_browser.js'));
 const empty = new WebAssembly.Module(fs.readFileSync(emptyPath));
 const context = vm.createContext({WebAssembly, TextEncoder, TextDecoder, console,
   URL, Response, performance, MoltWasmLoaderBridge: bridge,
+  MoltExecutionAbiGenerated: executionAbi,
   MoltRuntimeLifecycle: lifetime, MoltVfs, runtimeModule: empty, appModule: empty});
 (async () => {
   let probe;
@@ -1546,6 +1548,7 @@ const vm = require('node:vm');
 const [root, staticPath, splitPath, fixturePath, emptyPath] = process.argv.slice(2);
 const fixture = new WebAssembly.Module(fs.readFileSync(fixturePath));
 const empty = new WebAssembly.Module(fs.readFileSync(emptyPath));
+const executionAbi = require(path.join(root, 'wasm/execution_abi_generated.js'));
 const bridge = require(path.join(root, 'wasm/loader_bridge.js'));
 const lifetime = require(path.join(root, 'wasm/runtime_lifecycle.js'));
 const {MoltVfs} = require(path.join(root, 'wasm/molt_vfs_browser.js'));
@@ -1554,6 +1557,7 @@ async function observe(source, kind) {
   const context = vm.createContext({
     WebAssembly, TextEncoder, TextDecoder, URL, Response, console, performance,
     MoltWasmLoaderBridge: bridge, MoltRuntimeLifecycle: lifetime, MoltVfs,
+    MoltExecutionAbiGenerated: executionAbi,
     runtimeModule: empty, appModule: empty,
   });
   if (kind === 'static') {

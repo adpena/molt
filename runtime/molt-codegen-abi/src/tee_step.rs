@@ -40,7 +40,6 @@
 //!    takes.
 //! 4. T4: the reader is borrowed; the answered item is owned.
 
-use crate::POINTER_MASK;
 use crate::boxed_word::{BoxTag, generate_has_tag};
 use crate::frame_record::FrameBuilder;
 use crate::iter_step::step_sequence_item;
@@ -119,11 +118,11 @@ pub fn generate_tee_next<B: FrameBuilder>(
         |b| {
             let is_ptr = generate_has_tag(b, reader, BoxTag::Ptr);
             b.require(is_ptr);
-            let cursor = b.and(reader, POINTER_MASK);
+            let cursor = crate::boxed_word::generate_ptr_payload(b, reader);
             let block = b.load_word(cursor, CURSOR_BLOCK_OFFSET);
             let block_is_ptr = generate_has_tag(b, block, BoxTag::Ptr);
             b.require(block_is_ptr);
-            let block = b.and(block, POINTER_MASK);
+            let block = crate::boxed_word::generate_ptr_payload(b, block);
             let index = b.load_word(cursor, CURSOR_INDEX_OFFSET);
             let len = b.load_word(block, BLOCK_LEN_OFFSET);
             // A cursor past its block's length is no state `tee_next`

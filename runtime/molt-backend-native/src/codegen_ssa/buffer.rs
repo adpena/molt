@@ -8,7 +8,7 @@ use molt_codegen_abi::word::WordComparison;
 use molt_codegen_abi::{
     BUFFER2D_COLS_OFFSET, BUFFER2D_ROWS_OFFSET, BUFFER2D_STORAGE_DATA_OFFSET,
     BUFFER2D_STORAGE_PACKED, BUFFER2D_STORAGE_TAG_OFFSET, HEADER_TYPE_ID_OFFSET,
-    MOLT_REFCOUNT_ATOMIC, POINTER_MASK, THREAD_RECORD_EXCEPTION_PENDING_OFFSET, TYPE_ID_BUFFER2D,
+    MOLT_REFCOUNT_ATOMIC, THREAD_RECORD_EXCEPTION_PENDING_OFFSET, TYPE_ID_BUFFER2D,
 };
 use molt_ir::runtime_fn_generated::RuntimeFn;
 
@@ -80,7 +80,7 @@ fn checked_buffer<B: CodegenBuilder>(
     let object = b.expect_word(object);
     let is_pointer = generate_has_tag(b, object, BoxTag::Ptr);
     require(b, is_pointer, cold, "buffer_pointer");
-    let pointer = b.and(object, POINTER_MASK);
+    let pointer = molt_codegen_abi::boxed_word::generate_ptr_payload(b, object);
     let kind = b.load_u32(pointer, HEADER_TYPE_ID_OFFSET);
     let buffer_kind = b.constant(u64::from(TYPE_ID_BUFFER2D));
     let exact = b.compare(WordComparison::Equal, kind, buffer_kind);

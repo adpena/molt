@@ -18,19 +18,19 @@ struct IntOp {
     tir_opcode: OpCode,
     /// Constant right-hand operand for the body op. Chosen so that for a
     /// bounded IV `i in [0, IV_STOP)` the result still fits the signed
-    /// inline-int47 window `[-2^46, 2^46 - 1]`.
+    /// inline-int window `[-2^46, 2^46 - 1]`.
     rhs_const: i64,
     /// Expected admission shared by the VALUE-KEYED and NAME-KEYED authority:
     /// `repr_by_value_for` on canonical TIR supplies the proof consumed by the
     /// LLVM/WASM backends and the name projection.
     /// `mod`/`floordiv`/`add`/`mul`/`shl` have value-range transfer rules and
-    /// are admitted when their bounded result stays in the inline-int47 window.
+    /// are admitted when their bounded result stays in the inline-int window.
     expected_raw: bool,
 }
 
 /// The bounded induction-variable ceiling. Small enough that `i * RHS`,
 /// `i + RHS`, `i << 1`, `i // RHS`, and `i % RHS` all stay inside
-/// inline-int47 for every `i in [0, IV_STOP)`.
+/// inline-int for every `i in [0, IV_STOP)`.
 const IV_STOP: i64 = 1_000;
 
 fn int_ops() -> Vec<IntOp> {
@@ -177,7 +177,7 @@ fn value_range_proof_and_carrier_registry_agree_per_int_op() {
         let vr = value_range_for(&func);
         let repr = repr_by_value_for(&func, Some(&vr));
 
-        let proven_inline = vr.fits_inline_int47(body);
+        let proven_inline = vr.fits_inline_int(body);
         let registry_raw = repr
             .get(&body)
             .copied()
@@ -192,7 +192,7 @@ fn value_range_proof_and_carrier_registry_agree_per_int_op() {
         assert_eq!(
             registry_raw, proven_inline,
             "{}: carrier registry (raw={registry_raw}) must agree with the \
-             value-range proof (fits_inline_int47={proven_inline}) for the \
+             value-range proof (fits_inline_int={proven_inline}) for the \
              body op result",
             int_op.simple_kind
         );
@@ -203,7 +203,7 @@ fn value_range_proof_and_carrier_registry_agree_per_int_op() {
         // flipping the agreement to the other (still self-consistent) branch.
         assert_eq!(
             proven_inline, int_op.expected_raw,
-            "{}: value-range proof direction changed (fits_inline_int47={proven_inline}, \
+            "{}: value-range proof direction changed (fits_inline_int={proven_inline}, \
              expected {})",
             int_op.simple_kind, int_op.expected_raw
         );
@@ -236,7 +236,7 @@ fn value_range_proof_and_carrier_registry_agree_per_int_op() {
 // ======================================================================
 
 /// The agreement predicate the gate enforces: a value is admitted to the raw
-/// carrier IFF the value-range proof admits it inline-int47. A fragmenting edit
+/// carrier IFF the value-range proof admits it inline-int. A fragmenting edit
 /// breaks exactly this equality.
 fn carrier_agrees_with_proof(registry_raw: bool, proven_inline: bool) -> bool {
     registry_raw == proven_inline
@@ -244,7 +244,7 @@ fn carrier_agrees_with_proof(registry_raw: bool, proven_inline: bool) -> bool {
 
 #[test]
 fn overflowing_result_is_refused_by_both_proof_and_registry() {
-    // `i * 2^40` with `i in [0, 2^20)` reaches ~2^60, far outside inline-int47.
+    // `i * 2^40` with `i in [0, 2^20)` reaches ~2^60, far outside inline-int.
     // Both the proof and the registry must REFUSE the raw carrier; if a
     // fragmenting store promoted this boxed result to the raw lane (the modulo
     // P0 in reverse - a > 2^46 value trusted-unboxed) the agreement breaks.
@@ -262,7 +262,7 @@ fn overflowing_result_is_refused_by_both_proof_and_registry() {
     let vr = value_range_for(&func);
     let repr = repr_by_value_for(&func, Some(&vr));
 
-    let proven_inline = vr.fits_inline_int47(body);
+    let proven_inline = vr.fits_inline_int(body);
     let registry_raw = repr
         .get(&body)
         .copied()
@@ -270,7 +270,7 @@ fn overflowing_result_is_refused_by_both_proof_and_registry() {
 
     assert!(
         !proven_inline,
-        "an `i * 2^40` result (~2^60) must NOT be proven inline-int47"
+        "an `i * 2^40` result (~2^60) must NOT be proven inline-int"
     );
     assert!(
         !registry_raw,
@@ -316,7 +316,7 @@ fn agreement_predicate_rejects_both_fragmentation_directions() {
 
 /// Run the gate's per-value agreement check over a (possibly mutated) carrier
 /// map against the value-range proof: returns `Ok(())` iff every value's raw
-/// admission matches its `fits_inline_int47` proof. This is the exact invariant
+/// admission matches its `fits_inline_int` proof. This is the exact invariant
 /// the positive tests assert; here it is reified so the negative control can run
 /// it against a deliberately FRAGMENTED map and observe the failure.
 fn check_full_agreement(
@@ -325,9 +325,9 @@ fn check_full_agreement(
     repr: &molt_ir::deterministic_hash::HashMap<ValueId, Repr>,
 ) -> Result<(), ValueId> {
     // Check the agreement for one carrier-bearing value: an integer-family
-    // value's raw admission in the registry must match its inline-int47 proof.
+    // value's raw admission in the registry must match its inline-int proof.
     // Bool/float/none carriers are a different lane and are not governed by
-    // `fits_inline_int47`, so they are skipped.
+    // `fits_inline_int`, so they are skipped.
     let check_value = |value: ValueId| -> Result<(), ValueId> {
         if !matches!(
             func.value_types.get(&value),
@@ -339,7 +339,7 @@ fn check_full_agreement(
             .get(&value)
             .copied()
             .is_some_and(|r| r.is_raw_i64_carrier());
-        let proven_inline = vr.fits_inline_int47(value);
+        let proven_inline = vr.fits_inline_int(value);
         if registry_raw != proven_inline {
             return Err(value);
         }
@@ -387,7 +387,7 @@ fn fragmented_carrier_map_fails_the_gate() {
         "the genuine carrier map must agree with the value-range proof"
     );
     assert!(
-        !vr.fits_inline_int47(body),
+        !vr.fits_inline_int(body),
         "fixture invariant: the `i * 2^40` body result is not proven inline"
     );
 
@@ -411,7 +411,7 @@ fn fragmented_carrier_map_fails_the_gate() {
         .blocks()
         .flat_map(|b| b.args.iter())
         .map(|a| a.id)
-        .find(|&v| vr.fits_inline_int47(v))
+        .find(|&v| vr.fits_inline_int(v))
         .expect("the bounded loop must have at least one proven-inline phi (the IV)");
     let mut fragmented_demote = genuine.clone();
     fragmented_demote.insert(iv, Repr::MaybeBigInt);

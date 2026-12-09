@@ -606,7 +606,7 @@ fn synthesized_name_consumers_run_only_with_a_filled_name_cell() {
         assert!(
             merge.contains_execution(&format!(
                 "[ {}, %name_fill ]",
-                nanbox::QNAN | nanbox::TAG_NONE
+                molt_codegen_abi::box_none_bits() as u64
             )),
             "{ir}"
         );
@@ -776,7 +776,7 @@ fn unary_runtime_fallback_boxes_bool_arguments() {
         for value in [false, true] {
             let (ir, result_ty) =
                 lower_unary_carrier_fixture(opcode, TirType::Bool, u64::from(value), None);
-            let boxed = nanbox::QNAN | nanbox::TAG_BOOL | u64::from(value);
+            let boxed = molt_codegen_abi::box_bool_bits(value as i64) as u64;
             assert!(
                 ir.contains_execution(&format!("@{symbol}(i64 {boxed})")),
                 "{opcode:?} must pass the actual Bool tag, not raw 0/1: {ir}"
@@ -795,8 +795,8 @@ fn unary_runtime_fallback_preserves_boxed_and_none_arguments() {
         (OpCode::Not, "molt_not"),
     ] {
         for (operand_ty, boxed) in [
-            (TirType::DynBox, nanbox::QNAN | nanbox::TAG_INT | 7),
-            (TirType::None, nanbox::QNAN | nanbox::TAG_NONE),
+            (TirType::DynBox, molt_codegen_abi::box_int_bits(7) as u64),
+            (TirType::None, molt_codegen_abi::box_none_bits() as u64),
         ] {
             let (ir, result_ty) = lower_unary_carrier_fixture(opcode, operand_ty, boxed, None);
             assert!(
@@ -823,7 +823,7 @@ fn unary_runtime_fallback_materializes_float_arguments() {
 
 #[test]
 fn unary_neg_without_result_range_proof_boxes_full_i64_before_runtime() {
-    for value in [i64::MIN, i64::MAX, -(1_i64 << 46), 42] {
+    for value in [i64::MIN, i64::MAX, molt_codegen_abi::INT_MIN_INLINE, 42] {
         let (ir, result_ty) =
             lower_unary_carrier_fixture(OpCode::Neg, TirType::I64, value as u64, None);
         assert!(
@@ -1370,9 +1370,9 @@ fn identity_uses_canonical_object_words() {
     // Each pair denotes the same Python singleton/object in two physical
     // carriers, or distinct boolean/integer/float singleton classes. Expected
     // identity follows canonical object words, independently of LLVM lowering.
-    let boxed_false = nanbox::QNAN | nanbox::TAG_BOOL;
+    let boxed_false = molt_codegen_abi::box_bool_bits(0) as u64;
     let boxed_true = boxed_false | 1;
-    let none = nanbox::QNAN | nanbox::TAG_NONE;
+    let none = molt_codegen_abi::box_none_bits() as u64;
     let cases = [
         (TirType::DynBox, boxed_false, TirType::Bool, 0, true),
         (TirType::DynBox, boxed_true, TirType::Bool, 1, true),
@@ -1381,7 +1381,7 @@ fn identity_uses_canonical_object_words() {
         (TirType::Bool, 1, TirType::I64, 1, false),
         (
             TirType::DynBox,
-            nanbox::QNAN | nanbox::TAG_INT | 1,
+            molt_codegen_abi::box_int_bits(1) as u64,
             TirType::I64,
             1,
             true,

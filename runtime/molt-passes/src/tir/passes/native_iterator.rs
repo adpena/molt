@@ -10,10 +10,7 @@ use molt_ir::deterministic_hash::{HashMap, HashSet};
 use crate::tir::blocks::{BlockId, Terminator};
 use crate::tir::dominators::ProgramPointDominance;
 use crate::tir::function::TirFunction;
-use crate::tir::numeric_facts::{
-    INLINE_INT47_HI, INLINE_INT47_LO, IntRange, TripCount, affine_recurrence_range,
-    python_range_len,
-};
+use crate::tir::numeric_facts::{IntRange, TripCount, affine_recurrence_range, python_range_len};
 use crate::tir::ops::{AttrValue, OpCode, TirOp};
 use crate::tir::type_refine::{ExactScalarPlan, exact_scalar_map_from_plan};
 use crate::tir::types::TirType;
@@ -183,7 +180,7 @@ impl<'a> Sources<'a> {
                         // the iterator's target free of user finalizers.
                         let range = self
                             .literal_item_range(call.arguments)
-                            .unwrap_or(IntRange::new(INLINE_INT47_LO, INLINE_INT47_HI));
+                            .unwrap_or(IntRange::INLINE);
                         item_range = Some(item_range.map_or(range, |r| r.join(range)));
                         pending.extend(call.arguments.iter().map(|&v| (v, Origin::InlineInt)));
                     } else if op.opcode == OpCode::IterNextUnboxed
@@ -221,7 +218,7 @@ impl<'a> Sources<'a> {
                 }
                 Origin::InlineInt => {
                     if !(op.opcode == OpCode::ConstInt
-                        && matches!(op.attrs.get("value"), Some(AttrValue::Int(x)) if IntRange::point(*x).fits_inline_int47()))
+                        && matches!(op.attrs.get("value"), Some(AttrValue::Int(x)) if IntRange::point(*x).fits_inline_int()))
                     {
                         return None;
                     }

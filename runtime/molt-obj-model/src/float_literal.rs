@@ -79,7 +79,7 @@ pub fn parse_hex_float(text: &[u8]) -> Result<f64, HexFloatError> {
         return finish(cursor + length, f64::INFINITY.to_bits());
     }
     if prefix_ignoring_ascii_case(tail, b"nan") {
-        return finish(cursor + 3, 0x7ff8_0000_0000_0000);
+        return finish(cursor + 3, molt_codegen_abi::DEFAULT_NAN_BITS);
     }
     if prefix_ignoring_ascii_case(tail, b"0x") {
         cursor += 2;

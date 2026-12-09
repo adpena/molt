@@ -274,11 +274,11 @@ mod tests {
 
                     local.get 1 i64.const 456 i64.ne if unreachable end
                     i32.const 0 global.set $streams
-                    i32.const 1 global.set $dropped i64.const 0x7ffb000000000000)
+                    i32.const 1 global.set $dropped i64.const {none_bits})
                 (func (export "molt_stream_close@CONTEXT_SUFFIX@") (param $context i64) (param i64) (result i64)
             local.get $context i64.const 32768 i64.ne if unreachable end
 
-                    i64.const 0x7ffb000000000000)
+                    i64.const {none_bits})
                 (func (export "molt_stream_send@CONTEXT_SUFFIX@") (param $context i64) (param i64 i32 i64) (result i64)
             local.get $context i64.const 32768 i64.ne if unreachable end
  i64.const 0)
@@ -299,7 +299,7 @@ mod tests {
             local.get $scope i64.const 1 i64.ne if unreachable end)
 
         (memory (export "memory") 1)
-)"#
+)"#, none_bits = molt_codegen_abi::box_none_bits()
                 )),
             )
             .unwrap();

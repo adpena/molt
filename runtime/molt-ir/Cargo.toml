@@ -19,6 +19,7 @@ license = "Apache-2.0"
 build-inputs = [
   "../../src/molt/backend_environment.json",
   "../build_support/out_file.rs",
+  "../molt-codegen-abi/src/inline_int_generated.rs",
 ]
 
 [dependencies]

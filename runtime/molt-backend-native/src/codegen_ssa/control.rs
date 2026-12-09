@@ -287,7 +287,7 @@ mod tests {
     /// An inline int's word, written out by hand: a quiet NaN, tag 1 at bit
     /// 48, the 47-bit two's-complement payload.
     fn inline(value: i64) -> u64 {
-        (0x7ff8 << 48) | (1 << 48) | ((value as u64) & ((1 << 47) - 1))
+        molt_codegen_abi::box_int_bits(value) as u64
     }
 
     fn plan(facts: &[(ValueId, Repr)]) -> ProducerCarrierPlan {

@@ -44,7 +44,7 @@ fn value_type_by_id_for(facts: &ScalarFacts<'_>) -> HashMap<ValueId, TirType> {
 /// The `RawI64Safe` raise is sourced from the **value-range analysis** (S6)
 /// when a [`ValueRangeResult`] is supplied (`vr` = `Some`): a `ValueId` is
 /// eligible for `RawI64Safe` only when exact integer provenance and
-/// [`ValueRangeResult::fits_inline_int47`] prove its entire range lies in
+/// [`ValueRangeResult::fits_inline_int`] prove its entire range lies in
 /// `[-2^46, 2^46 - 1]`. The `RawI64FullDeopt` raise is
 /// sourced from checked-overflow arithmetic and propagates only across identity
 /// edges whose carrier remains in the checked full-i64 lane. This split keeps
@@ -197,7 +197,7 @@ fn repr_by_value_with_types(
     // Seed the raw-i64-safe set from the value-range proof + the GPU-intrinsic
     // pre-seed, then propagate it across value-preserving SSA edges (`Copy`
     // chains and phis) so loop-carried induction variables — whose phi has no
-    // direct `fits_inline_int47` fact but whose every incoming value is proven —
+    // direct `fits_inline_int` fact but whose every incoming value is proven —
     // inherit the carrier. RC drop-insertion's non-heap filter consumes this
     // same map — single source of truth.
     let overflow_safe_values = raw_i64_safe_values_for_with_types(tir_func, vr, value_types);
@@ -1137,7 +1137,7 @@ fn non_heap_values_in_domain(
 
 /// Seed the raw-i64-safe set from the value-range proof: an **op-result**
 /// `ValueId` is in the seed exactly when its entire proven range fits the signed
-/// inline-int47 window `[-2^46, 2^46 - 1]`. This is a strict subset of the i64
+/// inline-int window `[-2^46, 2^46 - 1]`. This is a strict subset of the i64
 /// domain, so the raw carrier is sound and overflow into a heap BigInt is
 /// structurally impossible.
 ///
@@ -1216,7 +1216,7 @@ fn raw_i64_safe_value_seed(
                 if count_in_range {
                     for &result in &op.results {
                         if is_raw_i64_semantic_candidate(value_types, result)
-                            && vr.fits_inline_int47(result)
+                            && vr.fits_inline_int(result)
                         {
                             seed.insert(result);
                         }
@@ -1225,8 +1225,7 @@ fn raw_i64_safe_value_seed(
                 continue;
             }
             for &result in &op.results {
-                if is_raw_i64_semantic_candidate(value_types, result)
-                    && vr.fits_inline_int47(result)
+                if is_raw_i64_semantic_candidate(value_types, result) && vr.fits_inline_int(result)
                 {
                     seed.insert(result);
                 }
@@ -1300,7 +1299,7 @@ fn gpu_intrinsic_raw_i64_values(
 }
 
 /// Propagate raw-i64-safety across the TIR SSA graph to a fixpoint, starting
-/// from `seed` (the value-range-proven inline-int47 carriers plus the
+/// from `seed` (the value-range-proven inline-int carriers plus the
 /// GPU-intrinsic pre-seed).
 ///
 /// A value is raw-i64-safe when the backend may carry it as a bare i64 and emit

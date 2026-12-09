@@ -341,7 +341,7 @@ theorem dec_ref_preserves_refcount_sound
 theorem nanbox_ptr_always_valid
     (h : Heap) (v : UInt64) (hptr : IsPtr v)
     (hsafe : NanBoxSafe h v) :
-    IsLive h (v &&& WasmNative.POINTER_MASK).toNat := by
+    IsLive h (v &&& POINTER_MASK).toNat := by
   exact hsafe hptr
 
 theorem nanbox_inline_safe (h : Heap) (v : UInt64) (hnot_ptr : ¬IsPtr v) :

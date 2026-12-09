@@ -560,7 +560,7 @@ mod tests {
             (RHS, Repr::RawI64Safe),
             (RESULT, Repr::RawI64FullDeopt),
         ]);
-        let big = (1 << 46) - 1;
+        let big = molt_codegen_abi::INT_MAX_INLINE;
         let sum = lane(&exact, Lane::Arith(OpKind::Add), &[int(big), int(big)]);
         assert_eq!(
             raw_int(sum),
@@ -709,7 +709,7 @@ mod tests {
             (6, -3, -2, 0, -2.0),
             (0, -5, 0, 0, -0.0),
             (
-                (1 << 46) - 1,
+                molt_codegen_abi::INT_MAX_INLINE,
                 3,
                 23_456_248_059_221,
                 0,

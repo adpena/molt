@@ -9,7 +9,10 @@
 //! check that equality on every edge and on a word sweep.
 
 use crate::word::{WordBuilder, WordComparison};
-use crate::{INLINE_INT_BIAS, INLINE_INT_LIMIT, INT_MASK, INT_SHIFT, QNAN, TAG_MASK};
+use crate::{
+    BOOL_PAYLOAD_MASK, BOOL_PAYLOAD_SHIFT, INLINE_INT_BIAS, INLINE_INT_LIMIT, INT_MASK, INT_SHIFT,
+    POINTER_MASK, QNAN, QNAN_TAG_MASK_I64, box_bool_bits, box_int_bits, box_ptr_bits,
+};
 
 /// The tag field of a boxed word that is not a float.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -35,14 +38,14 @@ impl BoxTag {
 
 /// True iff `word` carries `tag`: the runtime's `tag_bits(word) == QNAN | tag`.
 pub fn generate_has_tag<B: WordBuilder>(b: &mut B, word: B::Word, tag: BoxTag) -> B::Predicate {
-    let tag_field = b.and(word, QNAN | TAG_MASK);
+    let tag_field = b.and(word, QNAN_TAG_MASK_I64 as u64);
     let expected = b.constant(QNAN | tag.bits());
     b.compare(WordComparison::Equal, tag_field, expected)
 }
 
 /// The negation of [`generate_has_tag`]: `word` does not carry `tag`.
 pub fn generate_lacks_tag<B: WordBuilder>(b: &mut B, word: B::Word, tag: BoxTag) -> B::Predicate {
-    let tag_field = b.and(word, QNAN | TAG_MASK);
+    let tag_field = b.and(word, QNAN_TAG_MASK_I64 as u64);
     let expected = b.constant(QNAN | tag.bits());
     b.compare(WordComparison::NotEqual, tag_field, expected)
 }
@@ -67,7 +70,7 @@ pub fn generate_inline_int_fits<B: WordBuilder>(b: &mut B, value: B::Word) -> B:
 /// The truth value of a bool word: its low bit. Total: meaningful where
 /// `generate_has_tag(.., BoxTag::Bool)` holds.
 pub fn generate_unbox_bool<B: WordBuilder>(b: &mut B, word: B::Word) -> B::Predicate {
-    let bit = b.and(word, 1);
+    let bit = b.and(word, BOOL_PAYLOAD_MASK);
     let zero = b.constant(0);
     b.compare(WordComparison::NotEqual, bit, zero)
 }
@@ -85,7 +88,38 @@ pub fn generate_is_float<B: WordBuilder>(b: &mut B, word: B::Word) -> B::Predica
 /// `generate_inline_int_fits` true edge); otherwise the payload wraps.
 pub fn generate_box_inline_int<B: WordBuilder>(b: &mut B, value: B::Word) -> B::Word {
     let payload = b.and(value, INT_MASK);
-    b.or(payload, QNAN | BoxTag::Int.bits())
+    b.or(payload, box_int_bits(0) as u64)
+}
+
+/// Box a normalized boolean word from a raw boolean carrier.
+pub fn generate_box_bool<B: WordBuilder>(b: &mut B, word: B::Word) -> B::Word {
+    let payload = if BOOL_PAYLOAD_SHIFT == 0 {
+        word
+    } else {
+        b.shift_left(word, BOOL_PAYLOAD_SHIFT)
+    };
+    b.or(payload, box_bool_bits(0) as u64)
+}
+
+/// Box an address already admitted into the pointer payload.
+pub fn generate_box_ptr<B: WordBuilder>(b: &mut B, address: B::Word) -> B::Word {
+    b.or(address, box_ptr_bits(0) as u64)
+}
+
+/// Extract the raw address. The caller proves the word is a boxed pointer.
+pub fn generate_ptr_payload<B: WordBuilder>(b: &mut B, word: B::Word) -> B::Word {
+    b.and(word, POINTER_MASK)
+}
+
+/// Test for a boxed integer in the nonnegative u32 range with a single
+/// comparison. The cold path owns every other word.
+pub fn generate_is_inline_u32<B: WordBuilder>(b: &mut B, word: B::Word) -> B::Predicate {
+    const {
+        assert!(crate::INT_MAX_INLINE >= u32::MAX as i64);
+    }
+    let prefix = b.and(word, !u64::from(u32::MAX));
+    let expected = b.constant(box_int_bits(0) as u64);
+    b.compare(WordComparison::Equal, prefix, expected)
 }
 
 #[cfg(test)]

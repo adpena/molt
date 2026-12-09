@@ -240,15 +240,15 @@ pub(super) fn has_runtime_imports(module: &Module) -> bool {
 }
 
 pub(super) fn box_int(value: u64) -> u64 {
-    QNAN | TAG_INT | (value & INT_MASK)
+    molt_codegen_abi::box_int_bits(value as i64) as u64
 }
 
 pub(super) fn is_bool_bits(bits: u64) -> bool {
-    (bits & (QNAN | TAG_MASK)) == (QNAN | TAG_BOOL)
+    molt_codegen_abi::is_bool_bits(bits)
 }
 
 pub(super) fn unbox_bool(bits: u64) -> bool {
-    (bits & 1) == 1
+    molt_codegen_abi::unbox_bool_bits(bits) != 0
 }
 
 pub(super) fn ensure_memory(caller: &mut Caller<HostState>) -> Result<Memory> {

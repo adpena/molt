@@ -234,7 +234,7 @@ fn constructor_operands_box_each_distinct_operand_once_and_never_branch_on_a_box
 
 #[test]
 fn slice_bounds_are_direct_operands_padded_with_none() {
-    let none = nanbox::QNAN | nanbox::TAG_NONE;
+    let none = molt_codegen_abi::box_none_bits() as u64;
     let ctx = Context::create();
     let backend = make_constructor_backend(&ctx);
     let start_only = lower_tir_to_llvm(
@@ -418,20 +418,20 @@ fn molt_int_from_i64(value: i64) -> u64 {
     // always returns an object (verified-subset contract, "Allocation failure").
     assert!(attempt <= 2, "one box per distinct operand");
     if attempt == 1 { FIRST.store(1, SeqCst) } else { SECOND.store(1, SeqCst) }
-    0x7ffc000000000100 + attempt
+    @PTR_100@ + attempt
 }
 fn molt_exception_pending() -> u64 {
     unsafe { PENDING as u64 }
 }
 fn molt_inc_ref_obj(value: u64)  {
-    let refs = match value { 0x7ffc000000000101 => &FIRST, 0x7ffc000000000102 => &SECOND, 0x7ffc000000000200 => &RESULT, _ => return };
+    let refs = match value { @PTR_101@ => &FIRST, @PTR_102@ => &SECOND, @PTR_200@ => &RESULT, _ => return };
     assert!(refs.fetch_add(1, SeqCst) > 0, "retain after free");
 }
 fn molt_dec_ref_obj(value: u64)  {
-    let refs = match value { 0x7ffc000000000101 => &FIRST, 0x7ffc000000000102 => &SECOND, 0x7ffc000000000200 => &RESULT, _ => return };
+    let refs = match value { @PTR_101@ => &FIRST, @PTR_102@ => &SECOND, @PTR_200@ => &RESULT, _ => return };
     let old = refs.fetch_sub(1, SeqCst);
     assert!(old > 0, "duplicate release");
-    if value == 0x7ffc000000000200 && old == 1 {
+    if value == @PTR_200@ && old == 1 {
         for slot in &RETAINED[..RETAINED_LEN.load(SeqCst) as usize] {
             molt_dec_ref_obj(slot.load(SeqCst));
         }
@@ -445,7 +445,7 @@ fn construct(values: &[u64]) -> u64 {
     assert_eq!(molt_exception_pending(), 0, "a constructor runs with no exception pending");
     let expected = [EXPECTED[0].load(SeqCst), EXPECTED[1].load(SeqCst), EXPECTED[2].load(SeqCst)];
     assert_eq!(values, &expected, "one box per distinct operand, in operand order");
-    for (word, refs) in [(0x7ffc000000000101, &FIRST), (0x7ffc000000000102, &SECOND)] {
+    for (word, refs) in [(@PTR_101@, &FIRST), (@PTR_102@, &SECOND)] {
         assert_eq!(
             refs.load(SeqCst),
             u64::from(values.contains(&word)),
@@ -462,7 +462,7 @@ fn construct(values: &[u64]) -> u64 {
     }
     RETAINED_LEN.store(values.len() as u64, SeqCst);
     RESULT.store(1, SeqCst);
-    0x7ffc000000000200
+    @PTR_200@
 }
 unsafe fn molt_tuple_from_values(address: u64, len: u64) -> u64 {
     construct(unsafe { words(address, len) })
@@ -602,7 +602,7 @@ pub extern "C" fn molt_refcount_admission_attached(context: u64) -> u64 {
 
 const HARNESS: &str = r#"
 const NONE: u64 = @NONE@;
-const REPEATED: [u64; 3] = [0x7ffc000000000101, 0x7ffc000000000101, 0x7ffc000000000102];
+const REPEATED: [u64; 3] = [@PTR_101@, @PTR_101@, @PTR_102@];
 
 extern "C" {
     fn fixed_execution_context() -> u64;
@@ -647,7 +647,7 @@ fn run(
     words: [u64; 3],
     ctor_failures: &[u64],
 ) {
-    let boxes = [0x7ffc000000000101u64, 0x7ffc000000000102].iter().filter(|word| words.contains(word)).count() as u64;
+    let boxes = [@PTR_101@u64, @PTR_102@].iter().filter(|word| words.contains(word)).count() as u64;
     let retained = words.iter().filter(|&&word| word != NONE).count() as u64;
     for &ctor_failure in ctor_failures {
         unsafe {
@@ -656,7 +656,7 @@ fn run(
             let result = construct(fixed_execution_context());
             let success = ctor_failure == 0;
             let case = (name, ctor_failure);
-            assert_eq!(result, if success { 0x7ffc000000000200 } else { NONE }, "{case:?}");
+            assert_eq!(result, if success { @PTR_200@ } else { NONE }, "{case:?}");
             assert_eq!(fixed_attempts(), boxes, "every distinct operand is boxed once: {case:?}");
             assert_eq!(fixed_calls(), 1, "a box never fails, so the constructor runs: {case:?}");
             assert_eq!(
@@ -690,7 +690,7 @@ fn main() {
     ] {
         run(name, construct, REPEATED, ctor_failures);
     }
-    run("slice_start", fixed_slice_start, [0x7ffc000000000101, NONE, NONE], &[0]);
+    run("slice_start", fixed_slice_start, [@PTR_101@, NONE, NONE], &[0]);
     run("slice_empty", fixed_slice_empty, [NONE; 3], &[0]);
     for (name, discard) in [
         ("tuple", fixed_tuple_discard as unsafe extern "C" fn(u64)),
@@ -763,7 +763,7 @@ fn constructor_operands_execute_identity_and_discarded_results() {
     let object = artifacts.path().join("llvm_constructor_operands.o");
     let object_bytes = backend.emit_object().expect("emit the LLVM object");
     std::fs::write(&object, &object_bytes).expect("write the LLVM object for linking");
-    let none = (nanbox::QNAN | nanbox::TAG_NONE).to_string();
+    let none = (molt_codegen_abi::box_none_bits() as u64).to_string();
     let provider = PROVIDER
         .replace("@ABI@", molt_codegen_abi::GENERATED_OBJECT_ABI_SYMBOL)
         .replace("@NONE@", &none);
@@ -797,14 +797,14 @@ const NONE: u64 = @NONE@;
 const TRUE: u64 = @TRUE@;
 const BOXED_FIVE: u64 = @FIVE@;
 const PTR_TAG: u64 = @PTR@;
-const POINTER_MASK: u64 = (1 << 48) - 1;
+const POINTER_MASK: u64 = @BOX_PTR_PAYLOAD_MASK@;
 const FIRST_RAW: i64 = 1 << 62;
 const SECOND_RAW: i64 = (1 << 62) + (1 << 31);
 const SLOT: usize = @SLOT@;
-const BUILDER: u64 = 0x7ffc000000000300;
-const DICT: u64 = 0x7ffc000000000400;
-const EXISTING: u64 = 0x7ffc000000000501;
-const OTHER: u64 = 0x7ffc000000000502;
+const BUILDER: u64 = @PTR_300@;
+const DICT: u64 = @PTR_400@;
+const EXISTING: u64 = @PTR_501@;
+const OTHER: u64 = @PTR_502@;
 static mut PENDING: u8 = 0;
 static PENDING_ERROR: AtomicU64 = AtomicU64::new(0);
 static mut TASK_BUF: [u64; 16] = [0; 16];
@@ -906,13 +906,13 @@ fn fam_home_check(value: u64)  {
     assert_eq!(home_pair(), (HOME_PLAIN, value));
 }
 fn fam_home_rebound(old: u64, new: u64)  {
-    assert_eq!((old, new), (0x7ffc000000000101, 0x7ffc000000000102));
+    assert_eq!((old, new), (@PTR_101@, @PTR_102@));
     assert_eq!(HOME_HELD.load(SeqCst), old);
     assert_eq!(home_pair(), (HOME_PLAIN, new));
     assert_eq!((FIRST.load(SeqCst), SECOND.load(SeqCst)), (2, 1), "retained alias and observer survive old-home release");
 }
 fn fam_home_taken(view: u64, taken: u64)  {
-    assert_eq!((view, taken), (0x7ffc000000000102, 0x7ffc000000000102));
+    assert_eq!((view, taken), (@PTR_102@, @PTR_102@));
     assert_eq!(home_pair(), (HOME_UNBOUND, 0));
     assert_eq!(SECOND.load(SeqCst), 1, "take transfers the persistent owner");
 }
@@ -938,7 +938,7 @@ fn fam_home_store_check(view: u64)  {
     assert!(!pending(), "the store's exception edge must skip the following effect");
     assert_eq!(HOME_REENTRIES.load(SeqCst), 1);
     assert_eq!(HOME_SUCCESSES.fetch_add(1, SeqCst), 0);
-    assert_eq!(view, 0x7ffc000000000101);
+    assert_eq!(view, @PTR_101@);
     assert_eq!(home_pair(), (HOME_PLAIN, view));
     assert_eq!(FIRST.load(SeqCst), 1, "the home, not call preparation, owns the box");
 }
@@ -970,9 +970,9 @@ fn task_handle() -> u64 {
 }
 fn refs(word: u64) -> Option<&'static AtomicU64> {
     match word {
-        0x7ffc000000000101 => Some(&FIRST),
-        0x7ffc000000000102 => Some(&SECOND),
-        0x7ffc000000000200 => Some(&RESULT),
+        @PTR_101@ => Some(&FIRST),
+        @PTR_102@ => Some(&SECOND),
+        @PTR_200@ => Some(&RESULT),
         BUILDER => Some(&BUILDER_REFS),
         DICT => Some(&DICT_REFS),
         EXISTING => Some(&EXISTING_REFS),
@@ -989,7 +989,7 @@ fn release_all(words: &[AtomicU64; 4], len: &AtomicU64) {
 fn owned_result() -> u64 {
     CALLS.fetch_add(1, SeqCst);
     assert_eq!(RESULT.swap(1, SeqCst), 0, "one owned result per call");
-    0x7ffc000000000200
+    @PTR_200@
 }
 
 fn molt_int_from_i64(value: i64) -> u64 {
@@ -998,8 +998,8 @@ fn molt_int_from_i64(value: i64) -> u64 {
     // always returns an object (verified-subset contract, "Allocation failure").
     ATTEMPTS.fetch_add(1, SeqCst);
     let (word, refs) = match value {
-        FIRST_RAW => (0x7ffc000000000101, &FIRST),
-        SECOND_RAW => (0x7ffc000000000102, &SECOND),
+        FIRST_RAW => (@PTR_101@, &FIRST),
+        SECOND_RAW => (@PTR_102@, &SECOND),
         other => panic!("an inline integer never allocates: {other}"),
     };
     assert_eq!(refs.swap(1, SeqCst), 0, "one box per distinct operand");
@@ -1032,7 +1032,7 @@ fn molt_dec_ref_obj(word: u64)  {
         // A displaced old binding reenters after complete publication.
         HOME_REENTRIES.fetch_add(1, SeqCst);
         assert!(!pending());
-        assert_eq!(home_pair(), (HOME_PLAIN, 0x7ffc000000000101));
+        assert_eq!(home_pair(), (HOME_PLAIN, @PTR_101@));
         assert_eq!(FIRST.load(SeqCst), 1);
     }
 }
@@ -1073,7 +1073,7 @@ fn fam_owned_target(
     borrowed: u64, first: u64, again: u64, second: u64,
     existing: u64, existing_again: u64, other: u64, raw: i64, borrowed_second: u64,
 ) -> u64 {
-    assert_eq!((borrowed, first, again, second, raw), (0x7ffc000000000101, 0x7ffc000000000101, 0x7ffc000000000101, 0x7ffc000000000102, FIRST_RAW));
+    assert_eq!((borrowed, first, again, second, raw), (@PTR_101@, @PTR_101@, @PTR_101@, @PTR_102@, FIRST_RAW));
     assert_eq!(borrowed_second, second);
     let expected = if OWNED_CASE.load(SeqCst) == 7 { (NONE, NONE, NONE) } else { (EXISTING, EXISTING, OTHER) };
     assert_eq!((existing, existing_again, other), expected);
@@ -1098,7 +1098,7 @@ fn molt_int_as_i64(word: u64) -> i64 {
 fn fam_extracted_target(
     borrowed: u64, first: u64, second: u64, raw: i64, raw_again: i64, raw_other: i64,
 ) -> u64 {
-    assert_eq!((borrowed, first, second), (0x7ffc000000000101, 0x7ffc000000000101, 0x7ffc000000000102));
+    assert_eq!((borrowed, first, second), (@PTR_101@, @PTR_101@, @PTR_102@));
     assert_eq!((raw, raw_again, raw_other), (FIRST_RAW, FIRST_RAW, SECOND_RAW));
     assert_eq!(EXTRACTS.load(SeqCst), 3);
     check_adopted_refs(2, 1);
@@ -1113,11 +1113,11 @@ fn molt_call_func_owned(callable: u64, pointer: u64, count: u64, site: u64) -> u
     assert_eq!(site, 0);
     let words = unsafe { argument_words(pointer, count) };
     if callable == EXISTING {
-        assert_eq!(words, &[0x7ffc000000000101, 0x7ffc000000000101, 0x7ffc000000000102, EXISTING, OTHER]);
+        assert_eq!(words, &[@PTR_101@, @PTR_101@, @PTR_102@, EXISTING, OTHER]);
         check_adopted_refs(2, 1);
     } else {
-        assert_eq!(callable, 0x7ffc000000000101);
-        assert_eq!(words, &[0x7ffc000000000101, 0x7ffc000000000101, 0x7ffc000000000102, EXISTING, EXISTING, OTHER]);
+        assert_eq!(callable, @PTR_101@);
+        assert_eq!(words, &[@PTR_101@, @PTR_101@, @PTR_102@, EXISTING, EXISTING, OTHER]);
         check_adopted_refs(3, 1);
     }
     release_words(words);
@@ -1129,7 +1129,7 @@ fn molt_call_loaded_method4(callable: u64, self_or_null: u64, a: u64, b: u64, c:
     // The loaded call adopts its pair and every argument, as an ordinary CALL.
     assert_eq!(callable, EXISTING);
     let words = [self_or_null, a, b, c, d];
-    assert_eq!(words, [0x7ffc000000000101, 0x7ffc000000000101, 0x7ffc000000000102, EXISTING, OTHER]);
+    assert_eq!(words, [@PTR_101@, @PTR_101@, @PTR_102@, EXISTING, OTHER]);
     check_adopted_refs(2, 1);
     release_words(&words);
     molt_dec_ref_obj(callable);
@@ -1143,12 +1143,12 @@ fn molt_isinstance(object: u64, class: u64) -> u64 {
     TRUE
 }
 fn molt_abs_builtin(value: u64) -> u64 {
-    assert_eq!(value, 0x7ffc000000000101);
+    assert_eq!(value, @PTR_101@);
     assert_eq!(FIRST.load(SeqCst), 1, "the argument is borrowed from its box owner");
     owned_result()
 }
 fn fam_target(value: u64) -> u64 {
-    assert_eq!(value, 0x7ffc000000000101);
+    assert_eq!(value, @PTR_101@);
     assert_eq!(FIRST.load(SeqCst), 1, "a compiled callee borrows its argument");
     owned_result()
 }
@@ -1156,7 +1156,7 @@ fn fam_poll(_task: u64) -> u64 {
     panic!("the task is never polled")
 }
 fn molt_dict_update_missing(target: u64, key: u64, value: u64) -> u64 {
-    assert_eq!((target, key, value), (0x7ffc000000000101, NONE, NONE));
+    assert_eq!((target, key, value), (@PTR_101@, NONE, NONE));
     assert_eq!(FIRST.load(SeqCst), 1, "the target is borrowed");
     CALLS.fetch_add(1, SeqCst);
     target
@@ -1197,7 +1197,7 @@ fn bind(callable: u64, builder: u64) -> u64 {
         NONE
     } else {
         if OWNED_CASE.load(SeqCst) == 5 {
-            assert_eq!(callable, 0x7ffc000000000101);
+            assert_eq!(callable, @PTR_101@);
             assert_eq!(FIRST.load(SeqCst), 1, "the builder consumer borrows its callable");
         } else {
             assert_eq!(callable, NONE);
@@ -1227,7 +1227,7 @@ fn molt_call_indirect_ic(_site: u64, callable: u64, builder: u64) -> u64 {
 fn molt_call_bind_ic_owned(_site: u64, callable: u64, builder: u64) -> u64 {
     BINDS.fetch_add(1, SeqCst);
     assert!(!pending(), "the owned builder consumer runs with no exception pending");
-    assert_eq!((callable, builder), (0x7ffc000000000101, BUILDER));
+    assert_eq!((callable, builder), (@PTR_101@, BUILDER));
     assert_eq!((FIRST.load(SeqCst), BUILDER_REFS.load(SeqCst)), (1, 1));
     molt_dec_ref_obj(builder);
     molt_dec_ref_obj(callable);
@@ -1243,7 +1243,7 @@ unsafe fn molt_dict_literal(keys: *const u64, values: *const u64, len: u64) -> u
     ENTRIES_LEN.store(0, SeqCst);
     for index in 0..len as usize {
         let (key, value) = (*keys.add(index), *values.add(index));
-        assert_eq!((key, value), [(0x7ffc000000000101, 0x7ffc000000000101), (0x7ffc000000000102, 0x7ffc000000000101)][index],
+        assert_eq!((key, value), [(@PTR_101@, @PTR_101@), (@PTR_102@, @PTR_101@)][index],
             "the two borrowed ranges preserve repeated value identity");
         INSERTS.fetch_add(1, SeqCst);
         let len = ENTRIES_LEN.load(SeqCst) as usize;
@@ -1753,7 +1753,7 @@ fn main() {
         // process, so each consumer below runs once its operands are boxed.
         fam_reset();
         let result = fam_abs(fixed_execution_context());
-        assert_eq!(result, 0x7ffc000000000200, "abs");
+        assert_eq!(result, @PTR_200@, "abs");
         assert_eq!(fam_calls(), 1, "abs");
         assert_eq!(fam_live(), 1, "abs: the box dies after the call");
         settle("abs", result, true);
@@ -1767,9 +1767,9 @@ fn main() {
             let case = format!("dynamic call {builder_failure}");
             fam_reset();
             fam_inject(builder_failure);
-            fam_expect(3, 0x7ffc000000000101, 0x7ffc000000000101, 0x7ffc000000000102);
+            fam_expect(3, @PTR_101@, @PTR_101@, @PTR_102@);
             let result = fam_dynamic_call(fixed_execution_context());
-            assert_eq!(result, if success { 0x7ffc000000000200 } else { NONE }, "{case}");
+            assert_eq!(result, if success { @PTR_200@ } else { NONE }, "{case}");
             assert_eq!(fam_attempts(), 2, "{case}: one box per distinct operand");
             assert_eq!(fam_news(), 1, "{case}: the builder follows the boxes");
             assert_eq!(fam_grows(), 0, "{case}: every positional slot is reserved");
@@ -1778,9 +1778,9 @@ fn main() {
         }
 
         fam_reset();
-        fam_expect(1, 0x7ffc000000000101, 0, 0);
+        fam_expect(1, @PTR_101@, 0, 0);
         let result = fam_call_bind_pending(fixed_execution_context());
-        assert_eq!(result, 0x7ffc000000000200, "call_bind");
+        assert_eq!(result, @PTR_200@, "call_bind");
         assert_eq!(fam_news(), 1, "call_bind");
         assert_eq!(fam_calls(), 1, "call_bind");
         settle("call_bind", result, true);
@@ -1789,7 +1789,7 @@ fn main() {
             let case = format!("dict discard={discarded}");
             fam_reset();
             let result = if discarded { fam_dict_discard(fixed_execution_context()); NONE } else { fam_dict(fixed_execution_context()) };
-            assert_eq!(result, if discarded { NONE } else { 0x7ffc000000000400 }, "{case}");
+            assert_eq!(result, if discarded { NONE } else { @PTR_400@ }, "{case}");
             assert_eq!(fam_attempts(), 2,
                 "{case}: all distinct operands precede the full-pairs constructor");
             assert_eq!(fam_inserts(), 2, "{case}");
@@ -1807,7 +1807,7 @@ fn main() {
 
         fam_reset();
         let result = fam_alias(fixed_execution_context());
-        assert_eq!(result, 0x7ffc000000000101, "borrowed alias");
+        assert_eq!(result, @PTR_101@, "borrowed alias");
         assert_eq!(fam_first_refs(), 1, "borrowed alias: the escaping alias owns the only reference");
         settle("borrowed alias", result, true);
         fam_reset();
@@ -1820,7 +1820,7 @@ fn main() {
         assert_eq!(task, fam_task_handle(), "task payload");
         assert_eq!(
             (fam_task_slot(SLOT), fam_task_slot(SLOT + 1)),
-            (0x7ffc000000000101, 0x7ffc000000000101),
+            (@PTR_101@, @PTR_101@),
             "task payload: one identity per payload value"
         );
         assert_eq!(fam_first_refs(), 2, "task payload: each payload slot owns one reference");
@@ -1829,7 +1829,7 @@ fn main() {
 
         fam_reset();
         let result = fam_direct_call(fixed_execution_context());
-        assert_eq!(result, 0x7ffc000000000200, "direct call");
+        assert_eq!(result, @PTR_200@, "direct call");
         assert_eq!(fam_calls(), 1, "direct call");
         settle("direct call", result, true);
 
@@ -1848,8 +1848,8 @@ fn main() {
                 let case = format!("adopted {label} discard={discarded}");
                 fam_reset();
                 fam_seed_owned(mode);
-                let result = if discarded { discard(fixed_execution_context(), 0x7ffc000000000501, 0x7ffc000000000502); NONE } else { invoke(fixed_execution_context(), 0x7ffc000000000501, 0x7ffc000000000502) };
-                assert_eq!(result, if discarded { NONE } else { 0x7ffc000000000200 }, "{case}");
+                let result = if discarded { discard(fixed_execution_context(), @PTR_501@, @PTR_502@); NONE } else { invoke(fixed_execution_context(), @PTR_501@, @PTR_502@) };
+                assert_eq!(result, if discarded { NONE } else { @PTR_200@ }, "{case}");
                 assert_eq!(fam_attempts(), 2, "{case}");
                 assert_eq!(fam_calls(), 1, "{case}");
                 assert_eq!(fam_postcalls(), u64::from(mode == 8), "{case}: raw-parameter owners retire after the call");
@@ -1868,8 +1868,8 @@ fn main() {
         for &(mode, label, invoke) in builders {
             fam_reset();
             fam_seed_owned(mode);
-            let result = invoke(fixed_execution_context(), 0x7ffc000000000300, NONE);
-            assert_eq!(result, 0x7ffc000000000200, "{label}");
+            let result = invoke(fixed_execution_context(), @PTR_300@, NONE);
+            assert_eq!(result, @PTR_200@, "{label}");
             assert_eq!(fam_attempts(), 1, "{label}");
             assert_eq!(fam_binds(), 1, "{label}: the consuming entry takes the builder");
             assert_eq!(fam_pending_error(), 0, "{label}");
@@ -1902,14 +1902,14 @@ fn main() {
         assert_eq!(fam_attempts(), 0, "producer-qualified arithmetic stays allocation-free");
         settle("producer-qualified raw home arithmetic", NONE, true);
         fam_home_reset(1);
-        fam_home_reentry(fixed_execution_context(), 0x7ffc000000000501);
+        fam_home_reentry(fixed_execution_context(), @PTR_501@);
         fam_home_route_check();
         assert_eq!(fam_attempts(), 1, "store observation allocates at most once");
         assert_eq!(fam_pending_error(), 0);
         settle("home publication before old finalizer", NONE, true);
         for invoke in [fam_home_cell as unsafe extern "C" fn(u64, u64), fam_home_private_cell] {
             fam_home_reset(2);
-            invoke(fixed_execution_context(), 0x7ffc000000000501);
+            invoke(fixed_execution_context(), @PTR_501@);
             assert_eq!(fam_attempts(), 0);
             settle("cell home move and clear", NONE, true);
         }
@@ -2814,15 +2814,21 @@ fn borrowed_operand_consumers_execute_custody_and_identity() {
     let object = artifacts.path().join("llvm_borrowed_family.o");
     let object_bytes = backend.emit_object().expect("emit the LLVM object");
     std::fs::write(&object, &object_bytes).expect("write the LLVM object for linking");
-    let none = (nanbox::QNAN | nanbox::TAG_NONE).to_string();
-    let truth = (nanbox::QNAN | nanbox::TAG_BOOL | 1).to_string();
+    let none = (molt_codegen_abi::box_none_bits() as u64).to_string();
+    let truth = (molt_codegen_abi::box_bool_bits(1) as u64).to_string();
     let slot = (payload_base / 8).to_string();
     let provider = FAMILY_PROVIDER
         .replace("@ABI@", molt_codegen_abi::GENERATED_OBJECT_ABI_SYMBOL)
         .replace("@NONE@", &none)
         .replace("@TRUE@", &truth)
-        .replace("@FIVE@", &(nanbox::QNAN | nanbox::TAG_INT | 5).to_string())
-        .replace("@PTR@", &(nanbox::QNAN | nanbox::TAG_PTR).to_string())
+        .replace(
+            "@FIVE@",
+            &(molt_codegen_abi::box_int_bits(5) as u64).to_string(),
+        )
+        .replace(
+            "@PTR@",
+            &(molt_codegen_abi::box_ptr_bits(0) as u64).to_string(),
+        )
         .replace("@SLOT@", &slot)
         .replace(
             "@HOME_UNBOUND@",

@@ -7,7 +7,6 @@
 //! is a borrowed immortal literal cell.
 
 use crate::tir::op_kinds_generated::ProofKind;
-use molt_codegen_abi as nanbox;
 use molt_codegen_abi::list_item::ItemContainers;
 use molt_codegen_abi::literal_cell::LiteralKind;
 use molt_ir::OpKind;
@@ -21,9 +20,6 @@ use super::value_table::HeldCarrier;
 use crate::tir::ops::{AttrValue, OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
-
-/// The boxed word of `None`.
-const NONE_WORD: u64 = nanbox::QNAN | nanbox::TAG_NONE;
 
 /// Run `consume` with the attribute name `name` as a borrowed str word, and
 /// return what it produced. The name is a literal cell (call_anatomy.md 4.9):
@@ -50,7 +46,7 @@ pub(crate) fn with_name<B: CodegenBuilder>(
     b.branch_if(empty, (fill, &[]), (ready, &[cached]));
     b.switch_to_block(fill);
     let filled = fill_literal_cell(b, cell, LiteralKind::Str, name.as_bytes());
-    let none = b.constant(NONE_WORD);
+    let none = b.constant(molt_codegen_abi::box_none_bits() as u64);
     let failed = b.int_compare(IntComparison::Equal, b.expect_word(filled), none);
     let none = b.word_value(none);
     b.branch_if(failed, (merge, &[none]), (ready, &[filled]));
@@ -249,7 +245,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
                 &[value, b.word_value(unused_admission)],
             )
         } else {
-            let none = b.constant(molt_codegen_abi::QNAN | molt_codegen_abi::TAG_NONE);
+            let none = b.constant(molt_codegen_abi::box_none_bits() as u64);
             b.word_value(none)
         };
         self.bind(op.results[0], word, HeldCarrier::Boxed);
@@ -759,16 +755,16 @@ mod tests {
     use std::cell::RefCell;
 
     use super::super::differential::{Run, both, kernel, machine};
-    use super::super::scalar::tests::{NONE_WORD, Value, literal_word};
+    use super::super::scalar::tests::{Value, literal_word};
     use super::super::value_table::ValueTable;
     use super::*;
     use crate::representation_plan::ProducerCarrierPlan;
     use crate::tir::function::TirFunction;
 
     /// A receiver no site body treats as an object: an inline int.
-    const RECEIVER: u64 = (0x7ff8 << 48) | (1 << 48) | 5;
-    const KEY: u64 = (0x7ff8 << 48) | (1 << 48) | 9;
-    const VALUE: u64 = (0x7ff8 << 48) | (1 << 48) | 11;
+    const RECEIVER: u64 = molt_codegen_abi::box_int_bits(5) as u64;
+    const KEY: u64 = molt_codegen_abi::box_int_bits(9) as u64;
+    const VALUE: u64 = molt_codegen_abi::box_int_bits(11) as u64;
 
     fn key(words: &[u64]) -> Vec<u8> {
         words.iter().flat_map(|word| word.to_le_bytes()).collect()
@@ -817,7 +813,7 @@ mod tests {
             let result = match values.value(ValueId(3)) {
                 Some(value) => value,
                 None => {
-                    let none = b.constant(NONE_WORD);
+                    let none = b.constant(molt_codegen_abi::box_none_bits() as u64);
                     b.word_value(none)
                 }
             };
@@ -896,7 +892,7 @@ mod tests {
         let run = object_op(load, TirType::DynBox, &words(&[RECEIVER]), None, &names);
         let mut expected = key(&[RECEIVER]);
         expected.extend(b"field");
-        expected.extend(key(&[nanbox::box_int_bits(site) as u64]));
+        expected.extend(key(&[molt_codegen_abi::box_int_bits(site) as u64]));
         assert_eq!(
             run.results,
             [Value::Word(literal_word(
@@ -950,7 +946,7 @@ mod tests {
         );
         assert_eq!(
             run.results,
-            [Value::Word(NONE_WORD)],
+            [Value::Word(molt_codegen_abi::box_none_bits() as u64)],
             "a field read of no object"
         );
         assert!(run.runtime_calls.is_empty());

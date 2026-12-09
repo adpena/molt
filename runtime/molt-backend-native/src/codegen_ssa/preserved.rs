@@ -490,10 +490,10 @@ mod tests {
     use crate::tir::types::TirType;
     use crate::tir::values::ValueId;
 
-    const OBJECT: u64 = (0x7ff8 << 48) | (4 << 48) | 0x2000;
+    const OBJECT: u64 = molt_codegen_abi::box_ptr_bits(0x2000) as u64;
 
     fn inline(value: i64) -> u64 {
-        (0x7ff8 << 48) | (1 << 48) | ((value as u64) & ((1 << 47) - 1))
+        molt_codegen_abi::box_int_bits(value) as u64
     }
 
     fn key(words: &[u64]) -> Vec<u8> {

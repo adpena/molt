@@ -1085,7 +1085,7 @@ pub(crate) fn exception_field_missing_bits() -> u64 {
     // compiled member loads compare with the same ABI constant.
     const _: () = assert!(
         molt_obj_model::exception_layout::EXCEPTION_FIELD_MISSING_BITS
-            == molt_codegen_abi::QNAN | molt_codegen_abi::TAG_PENDING
+            == molt_codegen_abi::box_pending_bits() as u64
     );
     molt_obj_model::exception_layout::EXCEPTION_FIELD_MISSING_BITS
 }

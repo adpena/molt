@@ -369,13 +369,24 @@ fn pointer_decode_constant_folding_preserves_unsigned_high_addresses() {
         .builder
         .position_at_end(ctx.append_basic_block(llvm_fn, "entry"));
     let lowering = make_op_fixture(&backend, &function);
-    // Literal encoded words and addresses are independent of the ABI helpers.
     // These are arithmetic probes; synthetic addresses are never dereferenced.
     for (boxed, expected) in [
-        (0x7ffc_7fff_ffff_ffff, 0x0000_7fff_ffff_ffff),
-        (0x7ffc_8000_0000_0000, 0x0000_8000_0000_0000),
-        (0x7ffc_fa89_0c6a_ca20, 0x0000_fa89_0c6a_ca20),
-        (0x7ffc_ffff_ffff_ffff, 0x0000_ffff_ffff_ffff),
+        (
+            molt_codegen_abi::box_ptr_bits(molt_codegen_abi::POINTER_MASK >> 1) as u64,
+            molt_codegen_abi::POINTER_MASK >> 1,
+        ),
+        (
+            molt_codegen_abi::box_ptr_bits((molt_codegen_abi::POINTER_MASK >> 1) + 1) as u64,
+            (molt_codegen_abi::POINTER_MASK >> 1) + 1,
+        ),
+        (
+            molt_codegen_abi::box_ptr_bits(0x0000_fa89_0c6a_ca20) as u64,
+            0x0000_fa89_0c6a_ca20,
+        ),
+        (
+            molt_codegen_abi::box_ptr_bits(molt_codegen_abi::POINTER_MASK) as u64,
+            molt_codegen_abi::POINTER_MASK,
+        ),
     ] {
         let decoded = molt_codegen_abi::word::WordBuilder::and(
             &mut lowering.codegen().words,

@@ -29,7 +29,7 @@ use crate::{
     FRAME_HOME_KIND_OFFSET, FRAME_HOME_UNBOUND, FRAME_LOCATION_OFFSET, FRAME_RECORD_CODE_OFFSET,
     FRAME_RECORD_FLAGS_OFFSET, FRAME_RECORD_FUNCTION_OFFSET, FRAME_RECORD_HEADER_BYTES,
     FRAME_RECORD_OBSERVER_OFFSET, FRAME_RECORD_PREV_OFFSET, FRAME_RECORD_STATEFUL,
-    FUNCTION_CODE_OFFSET, HEADER_AUX_OFFSET, HEADER_TYPE_ID_OFFSET, POINTER_MASK,
+    FUNCTION_CODE_OFFSET, HEADER_AUX_OFFSET, HEADER_TYPE_ID_OFFSET,
     SIDECAR_FRAME_RECORD_BASE_OFFSET, THREAD_RECORD_ARENA_LIMIT_OFFSET,
     THREAD_RECORD_ARENA_TOP_OFFSET, THREAD_RECORD_FRAME_TOP_OFFSET,
     THREAD_RECORD_PENDING_INVOCATION_OFFSET, TYPE_ID_FUNCTION,
@@ -224,14 +224,14 @@ fn checked_callable<B: FrameBuilder>(b: &mut B, function: B::Word, code_slot: B:
     use WordComparison::Equal;
     let is_object = generate_has_tag(b, function, BoxTag::Ptr);
     b.require(is_object);
-    let function_ptr = b.and(function, POINTER_MASK);
+    let function_ptr = crate::boxed_word::generate_ptr_payload(b, function);
     let type_id = b.load_header_u32(function_ptr, HEADER_TYPE_ID_OFFSET);
     let is_function = compare_immediate(b, Equal, type_id, u64::from(TYPE_ID_FUNCTION));
     b.require(is_function);
     let code = b.load_word(function_ptr, FUNCTION_CODE_OFFSET);
     let has_code = generate_has_tag(b, code, BoxTag::Ptr);
     b.require(has_code);
-    let code_ptr = b.and(code, POINTER_MASK);
+    let code_ptr = crate::boxed_word::generate_ptr_payload(b, code);
     // The code stores its slot id plus one.
     let owner = b.load_word(code_ptr, CODE_FRAME_SLOT_OFFSET);
     let expected = b.add_immediate(code_slot, 1);

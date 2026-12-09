@@ -3,6 +3,7 @@
 use crate::tir::analysis::AnalysisManager;
 use crate::tir::blocks::{Terminator, TirBlock};
 use crate::tir::function::TirFunction;
+use crate::tir::numeric_facts::IntRange;
 use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
 use crate::tir::passes::PassStats;
 use crate::tir::passes::value_identity::ScalarFacts;
@@ -380,7 +381,7 @@ fn range_only_impostor_does_not_prove_refcount_neutrality() {
     entry.terminator = Terminator::Return { values: vec![] };
 
     let ranges = crate::representation_facts::value_range_for(&func);
-    assert!(ranges.fits_inline_int47(narrowed));
+    assert!(ranges.fits_inline_int(narrowed));
     assert!(
         !crate::tir::type_refine::extract_exact_scalar_map(&func).contains_key(&narrowed),
         "a range derived from an annotation-admitting operand is not exact provenance"
@@ -601,7 +602,12 @@ fn nonheap_overwrite_cannot_erase_prior_heap_slot_ownership() {
 
 #[test]
 fn raw_i64_carriers_that_box_to_bigint_retain_slot_ownership() {
-    for value in [i64::MIN, -(1_i64 << 46) - 1, 1_i64 << 46, i64::MAX] {
+    for value in [
+        i64::MIN,
+        IntRange::INLINE.lo - 1,
+        IntRange::INLINE.hi + 1,
+        i64::MAX,
+    ] {
         let mut func = TirFunction::new(
             "boxed_slot".into(),
             vec![TirType::DynBox],

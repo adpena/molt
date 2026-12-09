@@ -23,7 +23,7 @@ pub const EXCEPTION_LAYOUT_KIND_SLOT: usize = 9;
 pub const EXCEPTION_TYPED_TAIL_SLOT: usize = 10;
 pub const EXCEPTION_FIXED_WORDS: usize = EXCEPTION_TYPED_TAIL_SLOT;
 /// An absent object member: the pending word, not None (`del` writes it back).
-pub const EXCEPTION_FIELD_MISSING_BITS: u64 = crate::QNAN | crate::TAG_PENDING;
+pub const EXCEPTION_FIELD_MISSING_BITS: u64 = crate::box_pending_bits() as u64;
 /// An absent `Py_ssize_t` member.
 pub const EXCEPTION_PY_SSIZE_MISSING: u64 = (-1isize) as u64;
 

@@ -26,9 +26,6 @@ use crate::tir::ops::TirOp;
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
 
-/// The boxed word of `None`.
-const NONE_WORD: u64 = nanbox::QNAN | nanbox::TAG_NONE;
-
 /// Custody of a runtime call's return word.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ResultCustody {
@@ -161,7 +158,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
                 }
             }
             ResultCustody::Boxed(RuntimeBoxedReturn::Void) | ResultCustody::SideEffect => {
-                let none = b.constant(NONE_WORD);
+                let none = b.constant(molt_codegen_abi::box_none_bits() as u64);
                 let none = b.word_value(none);
                 for &result in &op.results {
                     self.bind(result, none, HeldCarrier::Boxed);
@@ -213,7 +210,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
             if operation == RefcountOperation::Retain {
                 self.bind(result, value, held);
             } else {
-                let none = b.constant(NONE_WORD);
+                let none = b.constant(molt_codegen_abi::box_none_bits() as u64);
                 let none = b.word_value(none);
                 self.bind(result, none, HeldCarrier::of(&TirType::None));
             }
@@ -282,7 +279,7 @@ mod tests {
     use crate::tir::ops::OpCode;
     use molt_ir::repr::Repr;
 
-    const OBJECT: u64 = (0x7ff8 << 48) | (4 << 48) | 0x2000;
+    const OBJECT: u64 = molt_codegen_abi::box_ptr_bits(0x2000) as u64;
     /// %0: a boxed object; %1: a raw int proven inline-safe.
     const INPUTS: [Value; 2] = [Value::Word(OBJECT), Value::Word(7)];
 
@@ -364,7 +361,13 @@ mod tests {
             ],
             "a side-effect result owns nothing"
         );
-        assert_eq!(run.results, [Value::Word(HEAP_INT), Value::Word(NONE_WORD)]);
+        assert_eq!(
+            run.results,
+            [
+                Value::Word(HEAP_INT),
+                Value::Word(molt_codegen_abi::box_none_bits() as u64)
+            ]
+        );
         assert_eq!(run.runtime_calls, [RuntimeFn::IntFromI64; 3]);
     }
 
@@ -398,7 +401,13 @@ mod tests {
             [(RefcountOperation::Release, OBJECT)],
             "a raw int has no reference count"
         );
-        assert_eq!(run.results, [Value::Word(7), Value::Word(NONE_WORD)]);
+        assert_eq!(
+            run.results,
+            [
+                Value::Word(7),
+                Value::Word(molt_codegen_abi::box_none_bits() as u64)
+            ]
+        );
     }
 
     #[test]
@@ -425,7 +434,7 @@ mod tests {
         for (object, pending) in [
             (molt_codegen_abi::pending_bits() as u64, true),
             (molt_codegen_abi::NAMESPACE_SLOT_UNBOUND, false),
-            (NONE_WORD, false),
+            (molt_codegen_abi::box_none_bits() as u64, false),
             (OBJECT, false),
         ] {
             let run = both(&poll, &[Value::Word(object), Value::Word(7)]);
@@ -494,10 +503,14 @@ mod tests {
         use molt_ir::frame_entry::FrameEntryKind;
         use molt_ir::linkage_abi::NativeFunctionLinkageAbi;
 
-        let boxed_seven = Value::Word(molt_codegen_abi::QNAN_TAG_INT_I64 as u64 | 7);
+        let boxed_seven = Value::Word(molt_codegen_abi::box_int_bits(7) as u64);
         for (returns_value, value, expected) in [
             (true, Some(ValueId(1)), Edge::Return(Some(boxed_seven))),
-            (true, None, Edge::Return(Some(Value::Word(NONE_WORD)))),
+            (
+                true,
+                None,
+                Edge::Return(Some(Value::Word(molt_codegen_abi::box_none_bits() as u64))),
+            ),
             (false, None, Edge::Return(None)),
             (false, Some(ValueId(0)), Edge::Unreachable),
         ] {

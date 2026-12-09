@@ -1,6 +1,6 @@
 use crate::tir::blocks::{BlockId, LoopBreakKind, LoopRole, Terminator, TirBlock};
 use crate::tir::function::TirFunction;
-use crate::tir::numeric_facts::INLINE_INT47_HI;
+use crate::tir::numeric_facts::IntRange;
 use crate::tir::ops::{AttrValue, OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
@@ -563,7 +563,7 @@ fn indexed_ranges_need_uniform_bounds_and_keep_the_index_operation() {
         (10, 10, 1, true),
         (10, 10, 3, true),
         (10, 11, 1, false),
-        (INLINE_INT47_HI, INLINE_INT47_HI, 2, false),
+        (IntRange::INLINE.hi, IntRange::INLINE.hi, 2, false),
     ] {
         let (mut func, range, iterator) = build_carried_range_loop();
         let second_stop = func.fresh_value();

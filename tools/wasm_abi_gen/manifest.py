@@ -2103,6 +2103,7 @@ def _validate_rust_variant(section: str, idx: int, value: object) -> str:
 MANIFEST_FIELDS = frozenset(
     {
         "object_header",
+        "value_boxing",
         "compiled_declaration",
         "const_op_policy",
         "container_runtime_selector",

@@ -6,7 +6,6 @@
 //! the object's private, writable word that the literal's first evaluation
 //! fills, through one cold runtime call, with the literal's immortal object.
 
-use molt_codegen_abi as nanbox;
 use molt_codegen_abi::literal_cell::LiteralKind;
 use molt_ir::code_slots::ProgramSlotKind;
 use molt_ir::literal_payload::required_tir_literal_bytes;
@@ -135,7 +134,7 @@ pub(crate) fn lower<B: CodegenBuilder>(cx: &mut FunctionCx<'_, B>, b: &mut B, op
             (b.bit_value(bit), TirType::Bool)
         }
         OpCode::ConstNone => {
-            let word = b.constant(nanbox::QNAN | nanbox::TAG_NONE);
+            let word = b.constant(molt_codegen_abi::box_none_bits() as u64);
             (b.word_value(word), TirType::None)
         }
         OpCode::StringLiteralCellReady => {

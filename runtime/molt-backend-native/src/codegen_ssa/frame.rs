@@ -484,7 +484,9 @@ impl<B: RecordPlacement> super::function::FunctionCx<'_, B> {
                         self.fatal("stateful frame entry needs its poll payload");
                         return true;
                     };
-                    Some(b.and(parameter, abi::POINTER_MASK))
+                    Some(molt_codegen_abi::boxed_word::generate_ptr_payload(
+                        b, parameter,
+                    ))
                 } else {
                     None
                 };

@@ -34,6 +34,8 @@ pub mod exception_layout;
 pub mod field_slot;
 pub mod frame_record;
 pub mod global_slot;
+mod inline_int_generated;
+pub use inline_int_generated::{INT_MAX_INLINE, INT_MIN_INLINE};
 pub mod inline_refcount;
 pub mod iter_step;
 pub mod list_item;
@@ -108,42 +110,6 @@ impl HostPlatform {
 }
 
 pub const HOST_PLATFORM: HostPlatform = HostPlatform::current();
-
-pub const POINTER_PAYLOAD_BITS: u32 = 48;
-pub const INLINE_INT_PAYLOAD_BITS: u32 = 47;
-pub const TAG_FIELD_SHIFT: i64 = 48;
-pub const SPECIAL_TAG_BASE: i64 = 0x7ff9;
-pub const SPECIAL_TAG_LIMIT: i64 = 5;
-
-pub const QNAN: u64 = 0x7ff8_0000_0000_0000;
-pub const TAG_INT: u64 = 0x0001_0000_0000_0000;
-pub const TAG_BOOL: u64 = 0x0002_0000_0000_0000;
-pub const TAG_NONE: u64 = 0x0003_0000_0000_0000;
-pub const TAG_PTR: u64 = 0x0004_0000_0000_0000;
-pub const TAG_PENDING: u64 = 0x0005_0000_0000_0000;
-pub const TAG_MASK: u64 = 0x0007_0000_0000_0000;
-pub const POINTER_MASK: u64 = (1u64 << POINTER_PAYLOAD_BITS) - 1;
-
-pub const INT_WIDTH: u64 = INLINE_INT_PAYLOAD_BITS as u64;
-pub const INT_MASK: u64 = (1u64 << INT_WIDTH) - 1;
-pub const INT_SIGN_BIT: u64 = 1u64 << (INT_WIDTH - 1);
-pub const INT_SHIFT: i64 = (64 - INT_WIDTH) as i64;
-pub const INT_MIN_INLINE: i64 = -(1_i64 << (INT_WIDTH - 1));
-pub const INT_MAX_INLINE: i64 = (1_i64 << (INT_WIDTH - 1)) - 1;
-pub const INLINE_INT_BIAS: i64 = 1_i64 << (INT_WIDTH - 1);
-pub const INLINE_INT_LIMIT: i64 = 1_i64 << INT_WIDTH;
-
-pub const QNAN_TAG_MASK_I64: i64 = (QNAN | TAG_MASK) as i64;
-pub const QNAN_TAG_INT_I64: i64 = (QNAN | TAG_INT) as i64;
-pub const QNAN_TAG_BOOL_I64: i64 = (QNAN | TAG_BOOL) as i64;
-pub const QNAN_TAG_NONE_I64: i64 = (QNAN | TAG_NONE) as i64;
-pub const QNAN_TAG_PTR_I64: i64 = (QNAN | TAG_PTR) as i64;
-pub const QNAN_TAG_PENDING_I64: i64 = (QNAN | TAG_PENDING) as i64;
-
-/// The word in a module namespace slot whose name is unbound
-/// (call_anatomy.md 4.5). It is never a Python value: the async pending word
-/// carries payload 0, and every slot reader branches on this word before use.
-pub const NAMESPACE_SLOT_UNBOUND: u64 = QNAN | TAG_PENDING | 1;
 
 // List storage field offsets, from the object's storage pointer: the data
 // pointer, the length and the capacity of `MoltVec`
@@ -623,10 +589,11 @@ pub struct GeneratedObjectAbiFacts {
     pub no_virtual_exception_depth: u64,
     pub thread_record_python_entry_count_offset: i32,
     pub header_layout_fingerprint: u64,
+    pub value_boxing_fingerprint: u64,
 }
 
 impl GeneratedObjectAbiFacts {
-    pub const fn words(self) -> [u64; 86] {
+    pub const fn words(self) -> [u64; 87] {
         [
             self.header_size as i64 as u64,
             self.header_align as u64,
@@ -714,6 +681,7 @@ impl GeneratedObjectAbiFacts {
             self.no_virtual_exception_depth,
             self.thread_record_python_entry_count_offset as u64,
             self.header_layout_fingerprint,
+            self.value_boxing_fingerprint,
         ]
     }
 
@@ -824,6 +792,19 @@ pub const GENERATED_OBJECT_ABI_FACTS: GeneratedObjectAbiFacts = GeneratedObjectA
     no_virtual_exception_depth: NO_VIRTUAL_EXCEPTION_DEPTH,
     thread_record_python_entry_count_offset: THREAD_RECORD_PYTHON_ENTRY_COUNT_OFFSET,
     header_layout_fingerprint: HEADER_LAYOUT_FINGERPRINT,
+    value_boxing_fingerprint: fingerprint_words([
+        QNAN,
+        TAG_MASK,
+        TAG_INT,
+        TAG_BOOL,
+        TAG_NONE,
+        TAG_PTR,
+        TAG_PENDING,
+        INT_MASK,
+        POINTER_MASK,
+        BOOL_PAYLOAD_MASK,
+        NAMESPACE_SLOT_UNBOUND,
+    ]),
 };
 
 /// The runtime callable identity scheme that generated code embeds (HF-881):
@@ -878,16 +859,17 @@ pub const RUNTIME_CALLABLE_KEY_SCHEME: u64 = runtime_callable_key("molt_func_new
 /// moves the virtual exception depth from 128 to 136.
 /// Revision 22 binds the generated header layout, including individual flag
 /// positions and storage widths even when the offsets and masks agree.
-pub const GENERATED_OBJECT_ABI_FINGERPRINT_V22: u64 = 0xfd45_5fa3_13d2_214a;
+/// Revision 23 binds all boxed tags, payload masks, and the unbound sentinel.
+pub const GENERATED_OBJECT_ABI_FINGERPRINT_V23: u64 = 0xe70f_e958_0406_5621;
 const _: () = assert!(
-    GENERATED_OBJECT_ABI_FACTS.fingerprint() == GENERATED_OBJECT_ABI_FINGERPRINT_V22,
+    GENERATED_OBJECT_ABI_FACTS.fingerprint() == GENERATED_OBJECT_ABI_FINGERPRINT_V23,
     "native generated-object ABI changed: bump the fingerprint revision and link symbols",
 );
 /// Link witnesses use this spelling in both the emitter and runtime producer.
 #[macro_export]
 macro_rules! generated_object_abi_link_symbol {
     ($mode:literal) => {
-        concat!("molt_generated_object_abi_fd455fa313d2214a_", $mode, "_v22")
+        concat!("molt_generated_object_abi_e70fe95804065621_", $mode, "_v23")
     };
 }
 pub const GENERATED_OBJECT_ABI_GIL_SYMBOL: &str = generated_object_abi_link_symbol!("gil");
@@ -1574,57 +1556,10 @@ pub const CLASS_POLICY_INSTANCE_KIND_SHIFT: u32 = 32;
 
 pub const JIT_TYPE_ID_LIST_BOOL: i64 = TYPE_ID_LIST_BOOL as i64;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct NanBoxConsts {
-    pub qnan_tag_mask: i64,
-    pub qnan_tag_int: i64,
-    pub qnan_tag_ptr: i64,
-    pub int_shift: i64,
-    pub pointer_mask: i64,
-    pub qnan_tag_bool: i64,
-    pub int_width: i64,
-    pub shift_48: i64,
-    pub special_base: i64,
-    pub special_limit: i64,
-    pub int_tag_16: i64,
-    pub int_mask: i64,
-}
-
-impl NanBoxConsts {
-    pub const fn new() -> Self {
-        Self {
-            qnan_tag_mask: QNAN_TAG_MASK_I64,
-            qnan_tag_int: QNAN_TAG_INT_I64,
-            qnan_tag_ptr: QNAN_TAG_PTR_I64,
-            int_shift: INT_SHIFT,
-            pointer_mask: POINTER_MASK as i64,
-            qnan_tag_bool: QNAN_TAG_BOOL_I64,
-            int_width: INT_WIDTH as i64,
-            shift_48: TAG_FIELD_SHIFT,
-            special_base: SPECIAL_TAG_BASE,
-            special_limit: SPECIAL_TAG_LIMIT,
-            int_tag_16: ((QNAN | TAG_INT) >> 48) as i64,
-            int_mask: INT_MASK as i64,
-        }
-    }
-}
-
-impl Default for NanBoxConsts {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-pub fn box_int_bits(val: i64) -> i64 {
+pub const fn box_int_bits(val: i64) -> i64 {
     let masked = (val as u64) & INT_MASK;
     (QNAN | TAG_INT | masked) as i64
 }
-
-/// The default NaN: what `float('nan')` and ARM arithmetic produce.
-pub const DEFAULT_NAN_BITS: u64 = 0x7ff8_0000_0000_0000;
-
-/// The sign bit of a double.
-pub const FLOAT_SIGN_BIT: u64 = 1u64 << 63;
 
 /// The inline word for `value`, or `None` when it needs a heap float (runtime
 /// spec 2.1.1, HF-833): a double is inline, as its exact bits, unless it is a
@@ -1655,7 +1590,7 @@ pub const fn box_float_bits(val: f64) -> i64 {
 }
 
 pub const fn box_bool_bits(val: i64) -> i64 {
-    let bit = if val != 0 { 1u64 } else { 0u64 };
+    let bit = if val != 0 { BOOL_PAYLOAD_MASK } else { 0 };
     (QNAN | TAG_BOOL | bit) as i64
 }
 
@@ -1713,7 +1648,7 @@ pub const fn unbox_inline_int_bits(bits: u64) -> i64 {
 }
 
 pub const fn unbox_bool_bits(bits: u64) -> i64 {
-    (bits & 1) as i64
+    ((bits & BOOL_PAYLOAD_MASK) != 0) as i64
 }
 
 pub fn unbox_int_or_bool_bits(bits: u64) -> Option<i64> {
@@ -1725,12 +1660,6 @@ pub fn unbox_int_or_bool_bits(bits: u64) -> Option<i64> {
         None
     }
 }
-
-/// The first word that is a tag (`QNAN | 1 << TAG_FIELD_SHIFT`), sign clear.
-pub const FIRST_TAG_BOUNDARY: u64 = QNAN | (1u64 << 48);
-/// `FIRST_TAG_BOUNDARY` without its (clear) sign bit, shifted left by one: the
-/// float test's right operand. Its low 49 bits are zero.
-pub const SHIFTED_FIRST_TAG_BOUNDARY: u64 = FIRST_TAG_BOUNDARY << 1;
 
 /// True iff `bits` is a float (runtime spec 2.1.1): a tag boundary, as
 /// SpiderMonkey's punboxing uses. Tags are `QNAN | tag << 48`, tag 1-5, sign
@@ -1790,7 +1719,7 @@ pub fn stable_ic_site_id(func_name: &str, op_idx: usize, lane: &str) -> i64 {
     write_bytes(&mut hash, &(lane.len() as u64).to_le_bytes());
     write_bytes(&mut hash, lane.as_bytes());
     write_bytes(&mut hash, &(op_idx as u64).to_le_bytes());
-    (hash & ((1u64 << 46) - 1)).max(1) as i64
+    (hash & INT_MAX_INLINE as u64).max(1) as i64
 }
 
 const fn current_os() -> OperatingSystem {
@@ -1866,18 +1795,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn nanbox_constants_are_coherent() {
-        assert_eq!(POINTER_MASK, 0x0000_FFFF_FFFF_FFFF);
-        assert_eq!(INT_MASK, (1u64 << 47) - 1);
-        assert_eq!(INT_MIN_INLINE, -(1_i64 << 46));
-        assert_eq!(INT_MAX_INLINE, (1_i64 << 46) - 1);
-        assert_eq!(INLINE_INT_BIAS, 1_i64 << 46);
-        assert_eq!(INLINE_INT_LIMIT, 1_i64 << 47);
-        assert_eq!(QNAN_TAG_INT_I64, (QNAN | TAG_INT) as i64);
-        assert_eq!(NanBoxConsts::new().int_mask, INT_MASK as i64);
-    }
-
-    #[test]
     fn header_fields_match_the_packed_header_contract() {
         assert_eq!(core::mem::size_of::<MoltFlags>(), 4);
         assert_eq!(core::mem::align_of::<MoltFlags>(), 4);
@@ -1912,14 +1829,14 @@ mod tests {
         let canonical = GENERATED_OBJECT_ABI_FACTS.words();
         assert_eq!(
             fingerprint_words(canonical),
-            GENERATED_OBJECT_ABI_FINGERPRINT_V22
+            GENERATED_OBJECT_ABI_FINGERPRINT_V23
         );
         for index in 0..canonical.len() {
             let mut changed = canonical;
             changed[index] ^= 1;
             assert_ne!(
                 fingerprint_words(changed),
-                GENERATED_OBJECT_ABI_FINGERPRINT_V22,
+                GENERATED_OBJECT_ABI_FINGERPRINT_V23,
                 "generated-object ABI word {index} is not fingerprinted"
             );
         }
@@ -1927,13 +1844,13 @@ mod tests {
 
     #[test]
     fn generated_object_link_symbols_embed_fingerprint_and_revision() {
-        let fingerprint = std::format!("{:016x}", GENERATED_OBJECT_ABI_FINGERPRINT_V22);
+        let fingerprint = std::format!("{:016x}", GENERATED_OBJECT_ABI_FINGERPRINT_V23);
         for symbol in [
             GENERATED_OBJECT_ABI_GIL_SYMBOL,
             GENERATED_OBJECT_ABI_FREE_THREADED_SYMBOL,
         ] {
             assert!(symbol.contains(&fingerprint), "{symbol}");
-            assert!(symbol.ends_with("_v22"), "{symbol}");
+            assert!(symbol.ends_with("_v23"), "{symbol}");
         }
     }
 

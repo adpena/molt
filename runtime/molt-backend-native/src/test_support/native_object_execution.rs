@@ -11,10 +11,45 @@ use std::process::Command;
 /// Bind explicit fixture declarations to the same generated physical ABI as
 /// the object under test. Signatures and arguments remain fixture-authored.
 pub fn bind_execution_abi_source(source: &str) -> String {
-    source.replace(
-        "@EXECUTION_SUFFIX@",
-        molt_ir::runtime_callable_abi_generated::ATTACHED_EXECUTION_CONTEXT_ABI_SUFFIX,
-    )
+    let source = source
+        .replace(
+            "@EXECUTION_SUFFIX@",
+            molt_ir::runtime_callable_abi_generated::ATTACHED_EXECUTION_CONTEXT_ABI_SUFFIX,
+        )
+        .replace(
+            "@BOX_NONE@",
+            &(molt_codegen_abi::box_none_bits() as u64).to_string(),
+        )
+        .replace(
+            "@BOX_INT_0@",
+            &(molt_codegen_abi::box_int_bits(0) as u64).to_string(),
+        )
+        .replace(
+            "@BOX_INT_7@",
+            &(molt_codegen_abi::box_int_bits(7) as u64).to_string(),
+        )
+        .replace(
+            "@BOX_PTR_PAYLOAD_MASK@",
+            &molt_codegen_abi::POINTER_MASK.to_string(),
+        )
+        .replace(
+            "@BOX_INLINE_MIN@",
+            &molt_codegen_abi::INT_MIN_INLINE.to_string(),
+        )
+        .replace(
+            "@BOX_INLINE_MAX@",
+            &molt_codegen_abi::INT_MAX_INLINE.to_string(),
+        );
+    [
+        0x100, 0x101, 0x102, 0x103, 0x200, 0x300, 0x301, 0x302, 0x400, 0x401, 0x501, 0x502,
+    ]
+    .into_iter()
+    .fold(source, |source, address| {
+        source.replace(
+            &format!("@PTR_{address:X}@"),
+            &(molt_codegen_abi::box_ptr_bits(address) as u64).to_string(),
+        )
+    })
 }
 
 /// A real context header shared by the provider and its host harness. The

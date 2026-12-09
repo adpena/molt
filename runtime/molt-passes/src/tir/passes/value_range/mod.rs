@@ -30,7 +30,7 @@
 //!     returns `true` only when it can prove `lo >= 0` AND `hi < len` for a
 //!     known length. Any uncertainty (unknown range, unknown length, partial
 //!     proof) returns `false`, leaving the runtime bounds check in place.
-//!   * [`fits_inline_int47`] returns `true` only when the *entire* proven range
+//!   * [`fits_inline_int`] returns `true` only when the *entire* proven range
 //!     lies within the signed 47-bit inline window `[-2^46, 2^46 - 1]`.
 
 use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
@@ -295,7 +295,7 @@ fn compute_seeded(
     // the proven loop-header IV recurrence + every global integer range, to the
     // debug-artifact channel. The sibling of `MOLT_SROA_REPORT`/`MOLT_MEMGVN_REPORT`
     // — used to verify the IV-range seed and transfer-function precision fire on
-    // real code (a `fits_inline_int47=false` here explains a refused SROA there).
+    // real code (a `fits_inline_int=false` here explains a refused SROA there).
     if let Some(environment) = environment.filter(|env| env.enabled(BackendEnv::MOLT_VRANGE_REPORT))
     {
         emit_vrange_report(environment, func, scev, loop_bodies, &result);

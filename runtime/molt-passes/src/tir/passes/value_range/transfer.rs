@@ -1,5 +1,5 @@
 use crate::tir::blocks::BlockId;
-use crate::tir::numeric_facts::{INLINE_INT47_HI, INLINE_INT47_LO, IntRange};
+use crate::tir::numeric_facts::IntRange;
 use crate::tir::op_kinds_generated::{
     ValueRangeTransferRule, opcode_value_range_transfer_rule_table,
 };
@@ -11,7 +11,7 @@ use super::ValueRangeResult;
 /// modeled integer operation; `Some(FULL_I64)` when modeled but unprovable.
 ///
 /// Every rule here is sound over the **full i64 domain including negatives**.
-/// A false (too-tight) range feeds `fits_inline_int47` → `RawI64Safe` promotion,
+/// A false (too-tight) range feeds `fits_inline_int` → `RawI64Safe` promotion,
 /// so an unsound bound is a silent BigInt-truncation miscompile. When in doubt,
 /// return `FULL_I64`.
 pub(in crate::tir::passes) fn transfer_op_range(
@@ -109,7 +109,7 @@ pub(in crate::tir::passes) fn transfer_op_range(
         },
         // A sign-extended 47-bit inline-int payload (HF-821's fast arm).
         ValueRangeTransferRule::InlineIntPayload if op.operands.len() == 1 => {
-            Some(IntRange::new(INLINE_INT47_LO, INLINE_INT47_HI))
+            Some(IntRange::INLINE)
         }
         ValueRangeTransferRule::UnicodeCodePoint => Some(IntRange::new(0, 0x10ffff)),
         _ => None,

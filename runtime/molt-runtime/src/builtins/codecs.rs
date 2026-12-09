@@ -257,7 +257,11 @@ mod result_count_tests {
         crate::with_gil_entry_nopanic!(py, {
             // No huge input allocation: prove the exact publication boundary
             // across the inline integer limit and at the native signed maximum.
-            for count in [(1i64 << 46) - 1, 1i64 << 46, i64::MAX] {
+            for count in [
+                molt_codegen_abi::INT_MAX_INLINE,
+                molt_codegen_abi::INT_MAX_INLINE + 1,
+                i64::MAX,
+            ] {
                 let result = ExceptionValue::adopt(
                     py,
                     codec_result(py, MoltObject::none().bits(), count, true),

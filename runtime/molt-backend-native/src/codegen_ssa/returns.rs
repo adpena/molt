@@ -51,7 +51,7 @@ pub(crate) fn absent_return<B: CodegenBuilder>(
         }
         HeldCarrier::RawF64 => b.float_constant(0.0),
         HeldCarrier::Boxed => {
-            let none = b.constant(molt_codegen_abi::QNAN_TAG_NONE_I64 as u64);
+            let none = b.constant(molt_codegen_abi::box_none_bits() as u64);
             b.word_value(none)
         }
         HeldCarrier::Never => unreachable!("an absent result cannot have the Never carrier"),
@@ -100,7 +100,7 @@ pub(crate) fn emit_return<B: CodegenBuilder>(
                     (operands.resolve(b, id), operands.held(id))
                 }
                 None => {
-                    let none = b.constant(molt_codegen_abi::QNAN_TAG_NONE_I64 as u64);
+                    let none = b.constant(molt_codegen_abi::box_none_bits() as u64);
                     (b.word_value(none), HeldCarrier::Boxed)
                 }
             };
@@ -193,7 +193,10 @@ mod tests {
             (Some(TirType::I64), Some(Value::Word(0))),
             (Some(TirType::Bool), Some(Value::Bit(false))),
             (Some(TirType::F64), Some(Value::Float(0.0))),
-            (Some(TirType::DynBox), Some(Value::Word(0x7ffb << 48))),
+            (
+                Some(TirType::DynBox),
+                Some(Value::Word(molt_codegen_abi::box_none_bits() as u64)),
+            ),
             (None, None),
         ] {
             for exit in [FunctionExit::Unwind, FunctionExit::EntryAbort] {
@@ -234,7 +237,10 @@ mod tests {
     #[test]
     fn an_ordinary_empty_return_keeps_the_boxed_none_and_native_void_abis() {
         for (ty, expected) in [
-            (Some(TirType::DynBox), Some(Value::Word(0x7ffb << 48))),
+            (
+                Some(TirType::DynBox),
+                Some(Value::Word(molt_codegen_abi::box_none_bits() as u64)),
+            ),
             (None, None),
         ] {
             let (b, diagnostics) = emit(
@@ -253,7 +259,10 @@ mod tests {
     fn an_every_exit_entry_abort_keeps_its_existing_none_conversion() {
         for (ty, expected) in [
             (Some(TirType::Bool), Some(Value::Bit(false))),
-            (Some(TirType::DynBox), Some(Value::Word(0x7ffb << 48))),
+            (
+                Some(TirType::DynBox),
+                Some(Value::Word(molt_codegen_abi::box_none_bits() as u64)),
+            ),
             (None, None),
         ] {
             let (b, diagnostics) =
@@ -272,7 +281,7 @@ mod tests {
         let [Edge::Return(Some(Value::Float(value)))] = b.edges.as_slice() else {
             panic!("the old float entry returns the reinterpreted None word");
         };
-        assert_eq!(value.to_bits(), 0x7ffb << 48);
+        assert_eq!(value.to_bits(), molt_codegen_abi::box_none_bits() as u64);
         assert!(b.runtime_calls.is_empty());
         assert_eq!(b.popped_frames, [(0x1000, None)]);
     }

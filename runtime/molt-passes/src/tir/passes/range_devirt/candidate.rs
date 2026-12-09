@@ -93,7 +93,7 @@ pub(super) fn find_candidates(func: &TirFunction) -> Vec<RangeLoopCandidate> {
                     let bounds @ [start, stop, stride] = arguments(first)?;
                     if !bounds
                         .iter()
-                        .all(|&value| IntRange::point(value).fits_inline_int47())
+                        .all(|&value| IntRange::point(value).fits_inline_int())
                         || !rest.iter().all(|value| arguments(value) == Some(bounds))
                     {
                         return None;
@@ -101,7 +101,7 @@ pub(super) fn find_candidates(func: &TirFunction) -> Vec<RangeLoopCandidate> {
                     // The last latch computes one value beyond the final item.
                     // Keep it inline too, so it cannot introduce a boxed integer.
                     let counter_values = python_range_len(start, stop, stride)?.checked_add(1)?;
-                    if !affine_iv_hull(start, stride, counter_values)?.fits_inline_int47() {
+                    if !affine_iv_hull(start, stride, counter_values)?.fits_inline_int() {
                         return None;
                     }
                     let exact = exact

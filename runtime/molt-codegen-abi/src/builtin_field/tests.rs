@@ -7,18 +7,17 @@
 use super::*;
 use crate::exception_layout::{EXCEPTION_MSG_SLOT, EXCEPTION_TYPED_TAIL_SLOT};
 use crate::test_machine::{Event, Machine};
-use crate::{TAG_INT, TAG_PTR};
 
 const OBJECT: u64 = 0x1_0000;
 const VALUE: u64 = 0x2_0000;
 const COLD: u64 = 0xC01D;
 
 fn boxed(address: u64) -> u64 {
-    QNAN | TAG_PTR | address
+    crate::box_ptr_bits(address) as u64
 }
 
 fn int(value: u64) -> u64 {
-    QNAN | TAG_INT | value
+    crate::box_int_bits(value as i64) as u64
 }
 
 impl Machine {
@@ -88,7 +87,7 @@ fn an_absent_object_member_reads_none_or_takes_the_runtime() {
     };
     assert_eq!(
         m.read_member(boxed(OBJECT), none_rule, ListLocking::Gil),
-        QNAN | TAG_NONE
+        crate::box_none_bits() as u64
     );
     assert!(m.events.is_empty());
     let raising = BuiltinFieldRead::Object {

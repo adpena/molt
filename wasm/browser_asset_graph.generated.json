@@ -199,7 +199,7 @@
         "wasi_errno_generated.js"
       ],
       "role": "browser",
-      "sha256": "240b9cf848693253495cb74439ad8a3cc04219ad601f11793a89666c5eb23583",
+      "sha256": "a779cbfb2a136814002fdecd7e7effe0a06187f04fe36434a0daf632f5520ece",
       "source_type": "module"
     },
     "browser_target_features.js": {
@@ -227,7 +227,7 @@
       "reference_facts": [],
       "references": [],
       "role": "shared",
-      "sha256": "0e9789c0ad03800f2118420c33efeebee44f9a1bc773ef982097c3bfebaec1c7",
+      "sha256": "daad5ade8334afcf45782a2f722048bcbd54d75a9bee1dd2e56ef4d84dccbe87",
       "source_type": "script"
     },
     "host_capabilities_generated.js": {
@@ -295,6 +295,13 @@
       ],
       "reference_facts": [
         {
+          "column": 35,
+          "kind": "require",
+          "line": 504,
+          "request": "./execution_abi_generated.js",
+          "target": "execution_abi_generated.js"
+        },
+        {
           "column": 5,
           "kind": "require",
           "line": 31,
@@ -311,14 +318,14 @@
         {
           "column": 20,
           "kind": "require",
-          "line": 476,
+          "line": 472,
           "request": "./socket_abi_generated.js",
           "target": "socket_abi_generated.js"
         },
         {
           "column": 98,
           "kind": "require",
-          "line": 474,
+          "line": 470,
           "request": "./synthetic_errno_generated.js",
           "target": "synthetic_errno_generated.js"
         },
@@ -381,7 +388,7 @@
         {
           "column": 32,
           "kind": "require",
-          "line": 475,
+          "line": 471,
           "request": "node:util",
           "target": "node:util"
         },
@@ -429,6 +436,7 @@
         }
       ],
       "references": [
+        "execution_abi_generated.js",
         "loader_bridge.js",
         "runtime_lifecycle.js",
         "socket_abi_generated.js",
@@ -437,7 +445,7 @@
         "wasm_abi_generated.json"
       ],
       "role": "node",
-      "sha256": "a9e8f6df2f124486b806f9d234e6dbf7ad92a35453a12dd181ae05bff0bb4546",
+      "sha256": "df540be110d1e03bbb2bd2b321f26cb38282b6db914de250bea172b84c28a5f1",
       "source_type": "script"
     },
     "runtime_lifecycle.js": {

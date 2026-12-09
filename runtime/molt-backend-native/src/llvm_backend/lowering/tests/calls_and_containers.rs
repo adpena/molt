@@ -994,7 +994,7 @@ fn handwritten_container_owned_results_release_when_discarded() {
                 .collect();
             let none = ctx
                 .i64_type()
-                .const_int(nanbox::QNAN | nanbox::TAG_NONE, false);
+                .const_int(molt_codegen_abi::box_none_bits() as u64, false);
             assert_eq!(incoming.len(), 2, "{opcode:?} {preserved:?}: {ir}");
             assert!(
                 incoming.contains(&produced[0]),

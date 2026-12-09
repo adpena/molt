@@ -54,8 +54,8 @@ use crate::list_item::ListLocking;
 use crate::word::WordComparison;
 use crate::{
     HEADER_TYPE_ID_OFFSET, INLINE_INT_LIMIT, LIST_STORAGE_DATA_OFFSET, LIST_STORAGE_LEN_OFFSET,
-    POINTER_MASK, QNAN, TAG_BOOL, TUPLE_STORAGE_ITEMS_OFFSET, TUPLE_STORAGE_LEN_OFFSET,
-    TYPE_ID_ITER, TYPE_ID_LIST, TYPE_ID_LIST_INT, TYPE_ID_RANGE, TYPE_ID_TUPLE, box_int_bits,
+    TUPLE_STORAGE_ITEMS_OFFSET, TUPLE_STORAGE_LEN_OFFSET, TYPE_ID_ITER, TYPE_ID_LIST,
+    TYPE_ID_LIST_INT, TYPE_ID_RANGE, TYPE_ID_TUPLE, box_int_bits,
 };
 
 /// `TYPE_ID_ITER` payload: the target's boxed word, None once exhausted (G4).
@@ -68,7 +68,7 @@ pub const RANGE_STOP_OFFSET: i32 = 8;
 pub const RANGE_STEP_OFFSET: i32 = 16;
 
 /// The word an advanced step answers: `False`, "not done".
-const NOT_DONE: u64 = QNAN | TAG_BOOL;
+const NOT_DONE: u64 = crate::box_bool_bits(0) as u64;
 /// Flips the sign bit, so an unsigned compare orders signed words.
 const SIGN_FLIP: i64 = i64::MIN;
 
@@ -203,14 +203,14 @@ fn admit_sequence_iterator<B: FrameBuilder>(
 ) -> (B::Word, B::Word, B::Word) {
     let is_ptr = generate_has_tag(b, iterator, BoxTag::Ptr);
     b.require(is_ptr);
-    let pointer = b.and(iterator, POINTER_MASK);
+    let pointer = crate::boxed_word::generate_ptr_payload(b, iterator);
     let kind = b.load_header_u32(pointer, HEADER_TYPE_ID_OFFSET);
     let is_iter = compare_immediate(b, WordComparison::Equal, kind, u64::from(TYPE_ID_ITER));
     b.require(is_iter);
     let target = b.load_word(pointer, ITER_TARGET_OFFSET);
     let target_is_ptr = generate_has_tag(b, target, BoxTag::Ptr);
     b.require(target_is_ptr);
-    let target = b.and(target, POINTER_MASK);
+    let target = crate::boxed_word::generate_ptr_payload(b, target);
     let index = b.load_word(pointer, ITER_INDEX_OFFSET);
     (pointer, target, index)
 }

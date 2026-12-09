@@ -34,8 +34,6 @@ open MoltTIR.Runtime
 -- Definitions re-exported from NanBoxCorrect (needed for the theorems)
 -- ══════════════════════════════════════════════════════════════════
 
-def INT_WIDTH : Nat := 47
-def INT_SHIFT : Nat := 17
 def EXPECTED_INT_TAG : UInt64 := QNAN ||| TAG_INT
 
 /-- XOR a NaN-boxed value against the expected int tag pattern. -/
@@ -52,7 +50,7 @@ def intFitsInline (n : Int) : Prop := -2^46 ≤ n ∧ n < 2^46
 def signExtend47 (v : UInt64) : Int :=
   let payload := v &&& INT_MASK
   if payload &&& INT_SIGN ≠ 0 then
-    (payload.toNat : Int) - (1 <<< 47 : Nat)
+    (payload.toNat : Int) - (1 <<< INT_WIDTH : Nat)
   else
     (payload.toNat : Int)
 
@@ -185,6 +183,7 @@ theorem fused_xor_unbox (n : Int) (h : intFitsInline n) :
       exact absurd hcontra (by simp [Nat.zero_testBit])
     -- The if-branch goes to the then (sign bit set)
     rw [ite_eq_left h_sign_set, hraw_nat, hraw_val]
+    simp only [INT_WIDTH]
     omega
 
 -- ══════════════════════════════════════════════════════════════════

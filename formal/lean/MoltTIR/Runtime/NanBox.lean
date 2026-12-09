@@ -1,3 +1,5 @@
+import MoltTIR.Runtime.NanBoxFacts
+
 /-
   MoltTIR.Runtime.NanBox — NaN-boxing type safety.
 
@@ -16,16 +18,6 @@ namespace MoltTIR.Runtime
 -- ══════════════════════════════════════════════════════════════════
 -- Section 1: NaN-boxing constants (from runtime/molt-obj-model/src/lib.rs)
 -- ══════════════════════════════════════════════════════════════════
-
-def QNAN      : UInt64 := 0x7ff8000000000000
-def TAG_INT   : UInt64 := 0x0001000000000000
-def TAG_BOOL  : UInt64 := 0x0002000000000000
-def TAG_NONE  : UInt64 := 0x0003000000000000
-def TAG_PTR   : UInt64 := 0x0004000000000000
-def TAG_PEND  : UInt64 := 0x0005000000000000
-def TAG_MASK  : UInt64 := 0x0007000000000000
-def INT_MASK  : UInt64 := 0x00007fffffffffff
-def INT_SIGN  : UInt64 := 0x0000400000000000
 
 /-- The combined mask used by all tagged type predicates: the exponent and
     the NaN tag field (bits 48-50). -/
@@ -207,7 +199,7 @@ def asInt (v : UInt64) : Option Int :=
   if v &&& TAG_CHECK = QNAN ||| TAG_INT then
     let payload := v &&& INT_MASK
     if payload &&& INT_SIGN != 0 then
-      some (payload.toNat - (1 <<< 47 : Nat) : Int)
+      some (payload.toNat - (1 <<< INT_WIDTH : Nat) : Int)
     else
       some (payload.toNat : Int)
   else

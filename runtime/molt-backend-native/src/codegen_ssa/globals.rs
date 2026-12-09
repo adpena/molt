@@ -18,9 +18,6 @@ use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
 
-/// The boxed word of `None`.
-const NONE_WORD: u64 = nanbox::QNAN | nanbox::TAG_NONE;
-
 impl<B: CodegenBuilder> FunctionCx<'_, B> {
     /// Lower a module-global op: `StaticCellBase`, `StaticCellLoad`,
     /// `StaticCellSet`, `GlobalSlotBase`, `GlobalSlotGet` or
@@ -67,8 +64,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
         b.set_name(named, "static_cells");
         let shift = b.constant(u64::from(GLOBAL_SLOT_BASE_SHIFT));
         let shifted = b.int_binary(IntBinary::ShiftRightLogical, address, shift, false);
-        let payload = b.and(shifted, nanbox::INT_MASK);
-        let base = b.or(payload, nanbox::QNAN | nanbox::TAG_INT);
+        let base = nanbox::boxed_word::generate_box_inline_int(b, shifted);
         let base = b.word_value(base);
         b.set_name(base, "static_cells_base");
         // A boxed inline int, as `GlobalSlotBase` returns: a call that takes
@@ -109,7 +105,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
             b.word_value(admission),
         ];
         b.site(SiteBody::StaticCellStore { index: slot.index }, &args);
-        let none = b.constant(NONE_WORD);
+        let none = b.constant(molt_codegen_abi::box_none_bits() as u64);
         view.finish(b, custody, none, "static_cell_set_result", |_| {});
     }
 
@@ -191,7 +187,7 @@ mod tests {
             cx.global_op(b, op);
             ((), vec![values.value(ValueId(1)).unwrap()])
         });
-        let module = (0x7ff8 << 48) | (4 << 48) | 0x5000;
+        let module = molt_codegen_abi::box_ptr_bits(0x5000) as u64;
         let run = both(&lower, &[Value::Word(module)]);
         assert_eq!(run.runtime_calls, [RuntimeFn::GlobalSlotBase]);
         assert_eq!(

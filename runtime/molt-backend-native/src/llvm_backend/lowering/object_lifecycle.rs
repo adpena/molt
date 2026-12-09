@@ -213,7 +213,7 @@ impl<'ctx> LlvmBackend<'ctx> {
                         .unwrap();
                 },
             );
-            b.constant(molt_codegen_abi::QNAN | molt_codegen_abi::TAG_NONE)
+            b.constant(molt_codegen_abi::box_none_bits() as u64)
         })
     }
 
@@ -232,7 +232,7 @@ impl<'ctx> LlvmBackend<'ctx> {
                     .build_execution_call(dec_ref, &[child.into()], "")
                     .unwrap();
             });
-            b.constant(molt_codegen_abi::QNAN | molt_codegen_abi::TAG_NONE)
+            b.constant(molt_codegen_abi::box_none_bits() as u64)
         })
     }
 }

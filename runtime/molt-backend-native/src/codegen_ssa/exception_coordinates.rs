@@ -6,12 +6,11 @@
 use crate::tir::ops::TirOp;
 use molt_codegen_abi::boxed_word::{generate_box_inline_int, generate_inline_int_fits};
 use molt_codegen_abi::{
-    QNAN, TAG_INT, TAG_NONE, THREAD_RECORD_EXCEPTION_HANDLER_DEPTH_OFFSET,
-    THREAD_RECORD_EXCEPTION_STACK_BASELINE_OFFSET,
+    THREAD_RECORD_EXCEPTION_HANDLER_DEPTH_OFFSET, THREAD_RECORD_EXCEPTION_STACK_BASELINE_OFFSET,
 };
 use molt_ir::runtime_fn_generated::RuntimeFn;
 
-use super::builder::{CodegenBuilder, IntComparison};
+use super::builder::CodegenBuilder;
 use super::function::FunctionCx;
 
 impl<B: CodegenBuilder> FunctionCx<'_, B> {
@@ -59,9 +58,8 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
                         // A nonnegative u32 payload fits both native usize and wasm32.
                         // The runtime decodes all other values, including None on
                         // cleanup paths with no saved baseline.
-                        let header = b.and(previous, !u64::from(u32::MAX));
-                        let tag = b.constant(QNAN | TAG_INT);
-                        let inline = b.int_compare(IntComparison::Equal, header, tag);
+                        let inline =
+                            molt_codegen_abi::boxed_word::generate_is_inline_u32(b, previous);
                         b.choose(
                             inline,
                             |b| {
@@ -73,7 +71,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
                                     THREAD_RECORD_EXCEPTION_STACK_BASELINE_OFFSET,
                                     raw,
                                 );
-                                b.constant(QNAN | TAG_NONE)
+                                b.constant(molt_codegen_abi::box_none_bits() as u64)
                             },
                             |b| {
                                 let previous = b.word_value(previous);

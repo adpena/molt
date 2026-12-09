@@ -183,7 +183,10 @@ mod tests {
 
     #[test]
     fn a_store_retains_the_new_value_before_it_releases_the_old_one() {
-        let (first, second) = (0x7ffc_0000_0000_1000_u64, 0x7ffc_0000_0000_2000_u64);
+        let (first, second) = (
+            crate::box_ptr_bits(0x0000_0000_1000) as u64,
+            crate::box_ptr_bits(0x0000_0000_2000) as u64,
+        );
         let mut b = Interp {
             cells: vec![NAMESPACE_SLOT_UNBOUND; 3],
             ..Default::default()
@@ -214,7 +217,7 @@ mod tests {
 
     #[test]
     fn an_init_dominated_read_after_the_store_is_one_load_and_no_retain() {
-        let value = 0x7ffc_0000_0000_3000_u64;
+        let value = crate::box_ptr_bits(0x0000_0000_3000) as u64;
         let mut b = Interp {
             cells: vec![NAMESPACE_SLOT_UNBOUND; 4],
             ..Default::default()

@@ -82,7 +82,7 @@ def intEq (a b : UInt64) : Option UInt64 :=
   if IsInt a ∧ IsInt b then
     let pa := a &&& INT_MASK
     let pb := b &&& INT_MASK
-    if pa == pb then some (QNAN ||| TAG_BOOL ||| 1) else some (QNAN ||| TAG_BOOL)
+    if pa == pb then some (QNAN ||| TAG_BOOL ||| BOOL_PAYLOAD_MASK) else some (QNAN ||| TAG_BOOL)
   else
     none
 
@@ -129,9 +129,8 @@ theorem intAdd_preserves_tag (a b : UInt64) (ha : IsInt a) (hb : IsInt b) :
 -- ══════════════════════════════════════════════════════════════════
 
 /-- NaN-box encoding uses only UInt64 bitwise operations and constants.
-    Since all constants agree (WasmNative.lean Section 3) and UInt64
-    arithmetic is defined by the Lean kernel (not target-specific),
-    encoding is target-independent by construction. -/
+    Both targets use the generated ABI facts. UInt64
+    arithmetic is defined by the Lean kernel, so encoding is target-independent. -/
 theorem fromInt_target_independent (i : Int) (t1 t2 : Target) :
     fromInt i = fromInt i := rfl
 
@@ -149,7 +148,7 @@ theorem int_roundtrip_1000 : asInt (fromInt 1000) = some 1000 := by native_decid
 theorem int_roundtrip_neg1000 : asInt (fromInt (-1000)) = some (-1000) := by native_decide
 
 /-- Bool encoding roundtrip agreement. -/
-theorem bool_true_encode : wasmBoxBool true = QNAN ||| TAG_BOOL ||| 1 := rfl
+theorem bool_true_encode : wasmBoxBool true = QNAN ||| TAG_BOOL ||| BOOL_PAYLOAD_MASK := rfl
 theorem bool_false_encode : wasmBoxBool false = QNAN ||| TAG_BOOL := by
   unfold wasmBoxBool; native_decide
 
@@ -193,8 +192,7 @@ theorem stringLen_target_independent (s : StringRepr) (t1 t2 : Target) :
 -- ══════════════════════════════════════════════════════════════════
 
 /-- Object layout descriptor: header size and field offsets.
-    Both native and WASM targets use the same layout as defined in
-    runtime/molt-obj-model/src/lib.rs. -/
+    The offsets are from the start of the allocation. -/
 structure ObjLayout where
   headerSize : Nat
   refcountOffset : Nat
@@ -204,10 +202,10 @@ structure ObjLayout where
 
 /-- The canonical Molt object layout. Used by both native and WASM. -/
 def moltObjLayout : ObjLayout :=
-  { headerSize := 16
-  , refcountOffset := 0
-  , typeTagOffset := 8
-  , firstFieldOffset := 16
+  { headerSize := HEADER_SIZE_BYTES
+  , refcountOffset := HEADER_REFCOUNT_FROM_START
+  , typeTagOffset := HEADER_TYPE_ID_FROM_START
+  , firstFieldOffset := HEADER_SIZE_BYTES
   }
 
 /-- Native target uses the canonical layout. -/
@@ -219,15 +217,15 @@ def wasmLayout : ObjLayout := moltObjLayout
 /-- Both targets use identical object layouts. -/
 theorem layout_agreement : nativeLayout = wasmLayout := rfl
 
-/-- Refcount is at offset 0 on both targets. -/
+/-- Both targets use the generated refcount offset. -/
 theorem refcount_offset_agree :
     nativeLayout.refcountOffset = wasmLayout.refcountOffset := rfl
 
-/-- Type tag is at offset 8 on both targets. -/
+/-- Both targets use the generated type-id offset. -/
 theorem typetag_offset_agree :
     nativeLayout.typeTagOffset = wasmLayout.typeTagOffset := rfl
 
-/-- First user field is at offset 16 on both targets. -/
+/-- The payload follows the generated header on both targets. -/
 theorem first_field_offset_agree :
     nativeLayout.firstFieldOffset = wasmLayout.firstFieldOffset := rfl
 

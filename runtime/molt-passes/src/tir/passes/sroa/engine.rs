@@ -169,7 +169,7 @@ pub fn run(
                         value.0,
                         candidate_roots.contains_key(&value_root),
                         value_is_neutral,
-                        ranges.fits_inline_int47(value),
+                        ranges.fits_inline_int(value),
                     ));
                 }
             }

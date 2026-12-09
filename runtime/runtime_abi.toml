@@ -91,6 +91,17 @@ non_runtime_callable_intrinsic = [
   "molt_json_parse_scalar",
 ]
 
+# Value carrier shared by codegen, native and Wasm runtimes and host APIs.
+[value_boxing]
+quiet_nan = 0x7ff8_0000_0000_0000
+tag_shift = 48
+tag_bits = 3
+int_bits = 47
+pointer_bits = 48
+bool_bit = 0
+unbound = 1
+tags = { int = 1, bool = 2, none = 3, ptr = 4, pending = 5 }
+
 # The object pointer addresses the payload; the header is its preceding
 # aligned prefix. Fields are listed in allocation order.
 [object_header]

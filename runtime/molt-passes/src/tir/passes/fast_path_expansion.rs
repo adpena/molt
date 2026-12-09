@@ -2027,8 +2027,8 @@ fn expand_numeric(
                     code.within(
                         func,
                         payloads[0],
-                        molt_ir::tir::numeric_facts::INLINE_INT47_LO,
-                        molt_ir::tir::numeric_facts::INLINE_INT47_HI,
+                        molt_ir::tir::numeric_facts::IntRange::INLINE.lo,
+                        molt_ir::tir::numeric_facts::IntRange::INLINE.hi,
                     );
                 }
             }

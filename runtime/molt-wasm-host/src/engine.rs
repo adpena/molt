@@ -195,7 +195,7 @@ mod tests {
         assert_eq!(
             nan.call(&mut store, f64::from_bits(0x7ff1_2345_6789_abcd))
                 .unwrap() as u64,
-            0x7ff8_0000_0000_0000
+            molt_codegen_abi::DEFAULT_NAN_BITS
         );
         let swizzle = instance
             .get_typed_func::<i32, i32>(&mut store, "swizzle")

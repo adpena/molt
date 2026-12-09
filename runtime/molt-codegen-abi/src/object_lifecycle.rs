@@ -72,8 +72,8 @@ use crate::{
     HEADER_FLAG_HAS_INSTANCE_DICT, HEADER_FLAG_HAS_PTRS, HEADER_FLAG_HAS_WEAKREF,
     HEADER_FLAG_SCOPED, HEADER_FLAG_SPAWN_RETAIN, HEADER_FLAGS_AUX_KIND_SHIFT, HEADER_FLAGS_OFFSET,
     HEADER_FLAGS_SIZE_CLASS_SHIFT, HEADER_REFCOUNT_OFFSET, HEADER_SIZE_BYTES,
-    HEADER_TYPE_ID_OFFSET, HEADER_TYPE_ID_REFCOUNT_SHIFT, IMMORTAL_REFCOUNT, POINTER_MASK, QNAN,
-    TAG_PTR, TYPE_ID_FOREIGN, TYPE_ID_OBJECT, TYPE_ID_TYPE,
+    HEADER_TYPE_ID_OFFSET, HEADER_TYPE_ID_REFCOUNT_SHIFT, IMMORTAL_REFCOUNT, TYPE_ID_FOREIGN,
+    TYPE_ID_OBJECT, TYPE_ID_TYPE,
 };
 
 /// The allocator size classes: index 0 is the oversized sentinel.
@@ -360,7 +360,7 @@ pub fn generate_object_alloc<B: FrameBuilder>(
             let plan = match plan_source {
                 PlanSource::Proven(plan) => b.constant(plan),
                 PlanSource::Guarded => {
-                    let class = b.and(class_bits, POINTER_MASK);
+                    let class = crate::boxed_word::generate_ptr_payload(b, class_bits);
                     let is_class = b.load_header_u32(class, HEADER_TYPE_ID_OFFSET);
                     let is_class = compare_immediate(b, Equal, is_class, TYPE_ID_TYPE as u64);
                     b.require(is_class);
@@ -470,7 +470,7 @@ pub fn generate_object_alloc<B: FrameBuilder>(
                 b.store_word(gc, GC_RECORD_COUNT0_OFFSET, count);
             });
             b.retain(class_bits);
-            let boxed = b.or(data, QNAN | TAG_PTR);
+            let boxed = crate::boxed_word::generate_box_ptr(b, data);
             b.set(result, boxed);
         },
         |b| {
@@ -520,7 +520,7 @@ pub fn generate_release_terminal<B: FrameBuilder>(
             // Only the runtime decides a release outside plain admission.
             let plain = plain_admitted(b, admission);
             b.require(plain);
-            let pointer = b.and(bits, POINTER_MASK);
+            let pointer = crate::boxed_word::generate_ptr_payload(b, bits);
             // The last reference: a count of 1 with no runtime custody bit.
             let count = b.load_header_u32(pointer, HEADER_REFCOUNT_OFFSET);
             let last = compare_immediate(b, Equal, count, 1);
@@ -551,7 +551,7 @@ pub fn generate_release_terminal<B: FrameBuilder>(
             let class_bits = b.and(class_word, HEADER_CLASS_WORD_BITS_MASK);
             let has_class = compare_immediate(b, NotEqual, class_bits, 0);
             b.require(has_class);
-            let class = b.and(class_bits, POINTER_MASK);
+            let class = crate::boxed_word::generate_ptr_payload(b, class_bits);
             let plan = b.load_word(class, CLASS_LIFECYCLE_PLAN_OFFSET);
             let trivial = masked_equals(b, plan, INLINE_FREE_MASK, INLINE_FREE_EXPECTED);
             b.require(trivial);
@@ -660,7 +660,7 @@ pub fn generate_release_fields<B: FrameBuilder>(
         let word = b.load_word(at, 0);
         let is_pointer = generate_has_tag(b, word, BoxTag::Ptr);
         b.if_then(is_pointer, |b| {
-            let child = b.and(word, POINTER_MASK);
+            let child = crate::boxed_word::generate_ptr_payload(b, word);
             let count = b.load_header_u32(child, HEADER_REFCOUNT_OFFSET);
             let index = b.add_immediate(count, -2);
             let plain =
@@ -699,7 +699,7 @@ pub fn generate_type_of<B: FrameBuilder>(
         |b| {
             let pointer = generate_has_tag(b, value, BoxTag::Ptr);
             b.require(pointer);
-            let object = b.and(value, POINTER_MASK);
+            let object = crate::boxed_word::generate_ptr_payload(b, value);
             let header = b.load_word(object, HEADER_FLAGS_OFFSET);
             let aux_kind = b.and(header, (u16::MAX as u64) << HEADER_FLAGS_AUX_KIND_SHIFT);
             let inline = compare_immediate(
@@ -717,7 +717,7 @@ pub fn generate_type_of<B: FrameBuilder>(
             let class_bits = b.and(class_word, HEADER_CLASS_WORD_BITS_MASK);
             let class_pointer = generate_has_tag(b, class_bits, BoxTag::Ptr);
             b.require(class_pointer);
-            let class = b.and(class_bits, POINTER_MASK);
+            let class = crate::boxed_word::generate_ptr_payload(b, class_bits);
             let class_kind = b.load_header_u32(class, HEADER_TYPE_ID_OFFSET);
             let is_class = compare_immediate(b, Equal, class_kind, TYPE_ID_TYPE as u64);
             b.require(is_class);
@@ -782,7 +782,7 @@ fn require_missing_word<B: FrameBuilder>(b: &mut B, missing_slot: B::Word) -> B:
     let singleton = b.load_word(missing_slot, 0);
     let created = compare_immediate(b, NotEqual, singleton, 0);
     b.require(created);
-    b.or(singleton, QNAN | TAG_PTR)
+    crate::boxed_word::generate_box_ptr(b, singleton)
 }
 
 /// The missing sentinel (`missing`), unowned: the singleton the thread

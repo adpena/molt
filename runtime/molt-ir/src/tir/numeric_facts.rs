@@ -9,14 +9,13 @@ use crate::tir::blocks::BlockId;
 use crate::tir::op_kinds_generated::CountedLoopComparisonRole;
 use crate::tir::values::ValueId;
 
+#[path = "../../../molt-codegen-abi/src/inline_int_generated.rs"]
+mod inline_int_generated;
+use inline_int_generated::{INT_MAX_INLINE, INT_MIN_INLINE};
+
 // ---------------------------------------------------------------------------
 // Integer interval
 // ---------------------------------------------------------------------------
-
-/// Signed inline-int window low bound: `-2^46`.
-pub const INLINE_INT47_LO: i64 = -(1i64 << 46);
-/// Signed inline-int window high bound: `2^46 - 1`.
-pub const INLINE_INT47_HI: i64 = (1i64 << 46) - 1;
 
 /// A closed integer interval `[lo, hi]` over the i64 domain.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
@@ -26,6 +25,12 @@ pub struct IntRange {
 }
 
 impl IntRange {
+    /// Range represented by the generated boxed inline-integer encoding.
+    pub const INLINE: IntRange = IntRange {
+        lo: INT_MIN_INLINE,
+        hi: INT_MAX_INLINE,
+    };
+
     /// The full i64 range (top of the lattice — "anything").
     pub const FULL_I64: IntRange = IntRange {
         lo: i64::MIN,
@@ -255,7 +260,7 @@ impl IntRange {
     /// whose range is `divisor`. Sound only when the divisor is provably
     /// non-zero AND sign-uniform: a range straddling 0 admits a zero divisor
     /// (`ZeroDivisionError`) or a sign flip, neither boundable, so it returns
-    /// `FULL_I64` — never a false tight range (the inline-int47 truncation P0).
+    /// `FULL_I64` — never a false tight range (the inline-int truncation P0).
     ///
     /// Over a zero-free, sign-uniform divisor box, `x / y` is monotone in each
     /// variable separately (`∂/∂x = 1/y` has the fixed sign of `y`;
@@ -358,9 +363,9 @@ impl IntRange {
         self.lo >= 0
     }
 
-    /// True if the whole interval lies within the signed 47-bit inline window.
-    pub fn fits_inline_int47(self) -> bool {
-        self.lo >= INLINE_INT47_LO && self.hi <= INLINE_INT47_HI
+    /// True if the whole interval lies within the boxed inline-integer range.
+    pub fn fits_inline_int(self) -> bool {
+        self.lo >= IntRange::INLINE.lo && self.hi <= IntRange::INLINE.hi
     }
 
     /// True if the interval is PROVEN to exclude zero (entirely positive or
@@ -670,11 +675,11 @@ mod tests {
     }
 
     #[test]
-    fn fits_inline_int47_boundary() {
-        assert!(IntRange::new(INLINE_INT47_LO, INLINE_INT47_HI).fits_inline_int47());
-        assert!(!IntRange::new(0, INLINE_INT47_HI + 1).fits_inline_int47());
-        assert!(!IntRange::new(INLINE_INT47_LO - 1, 0).fits_inline_int47());
-        assert!(!IntRange::FULL_I64.fits_inline_int47());
+    fn fits_inline_int_boundary() {
+        assert!(IntRange::new(IntRange::INLINE.lo, IntRange::INLINE.hi).fits_inline_int());
+        assert!(!IntRange::new(0, IntRange::INLINE.hi + 1).fits_inline_int());
+        assert!(!IntRange::new(IntRange::INLINE.lo - 1, 0).fits_inline_int());
+        assert!(!IntRange::FULL_I64.fits_inline_int());
     }
 
     // -- transfer-function rules (soundness over the full i64 domain) ---------
@@ -870,7 +875,7 @@ mod tests {
         // 1 << 70 overflows i64 ⇒ saturates to [i64::MAX, i64::MAX] (a point,
         // soundly above the value, not a wrap) — correctly NOT inline.
         assert_eq!(IntRange::point(1).shl_const(70), IntRange::point(i64::MAX));
-        assert!(!IntRange::point(1).shl_const(70).fits_inline_int47());
+        assert!(!IntRange::point(1).shl_const(70).fits_inline_int());
         // A two-sided operand shifted past the i64 width saturates both ends.
         assert!(IntRange::new(-1, 1).shl_const(70).is_full());
         // 0 << anything == 0.
@@ -933,7 +938,7 @@ mod tests {
         // the true value — and it must NOT be proven inline.
         let r = IntRange::point(i64::MIN).floordiv_const(-1);
         assert_eq!(r, IntRange::point(i64::MAX));
-        assert!(!r.fits_inline_int47());
+        assert!(!r.fits_inline_int());
     }
 
     #[test]
@@ -950,7 +955,7 @@ mod tests {
             IntRange::new(-10, -2)
         );
         // A divisor range straddling 0 (possible ZeroDivisionError or sign flip)
-        // is unprovable ⇒ FULL, never a false tight bound (the inline-int47
+        // is unprovable ⇒ FULL, never a false tight bound (the inline-int
         // truncation P0).
         assert!(
             IntRange::new(0, 100)

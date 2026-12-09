@@ -83,14 +83,14 @@ mod tests {
     //! heap store, which the inline path never skips.
 
     use super::*;
+    use crate::box_int_bits;
     use crate::test_machine::{Event, Machine};
-    use crate::{QNAN, TAG_PTR, box_int_bits};
 
     const OWNER: u64 = 0x1_0000;
     const OFFSET: u64 = 24;
 
     fn heap(address: u64) -> u64 {
-        QNAN | TAG_PTR | address
+        crate::box_ptr_bits(address) as u64
     }
 
     fn owner(has_ptrs: bool, slot: u64) -> Machine {

@@ -27,7 +27,7 @@ const LIMIT_AT: u64 = 0x8_0000;
 const DEPTH: u64 = 7;
 
 fn boxed(address: u64) -> u64 {
-    crate::QNAN | crate::TAG_PTR | address
+    crate::box_ptr_bits(address) as u64
 }
 
 fn int(value: i64) -> u64 {

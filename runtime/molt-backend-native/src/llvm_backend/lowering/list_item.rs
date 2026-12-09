@@ -50,7 +50,7 @@ impl<'ctx> LlvmBackend<'ctx> {
                         .unwrap();
                 },
             );
-            b.constant(molt_codegen_abi::QNAN | molt_codegen_abi::TAG_NONE)
+            b.constant(molt_codegen_abi::box_none_bits() as u64)
         })
     }
 
@@ -163,7 +163,7 @@ impl<'ctx> LlvmBackend<'ctx> {
             let &[list, value] = words else {
                 unreachable!("the list append helper's parameters")
             };
-            let none = b.constant(molt_codegen_abi::QNAN | molt_codegen_abi::TAG_NONE);
+            let none = b.constant(molt_codegen_abi::box_none_bits() as u64);
             generate_list_append(b, list, value, ListLocking::BUILD, none, |b| {
                 b.words
                     .builder
@@ -183,7 +183,7 @@ impl<'ctx> LlvmBackend<'ctx> {
             let &[list, index, value] = words else {
                 unreachable!("the list store helper's parameters")
             };
-            let none = b.constant(molt_codegen_abi::QNAN | molt_codegen_abi::TAG_NONE);
+            let none = b.constant(molt_codegen_abi::box_none_bits() as u64);
             generate_list_item_set(b, list, index, value, ListLocking::BUILD, none, |b| {
                 b.words
                     .builder

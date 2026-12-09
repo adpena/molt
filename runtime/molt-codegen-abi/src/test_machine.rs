@@ -184,7 +184,7 @@ impl FrameBuilder for Machine {
 
 /// The cancel token and async generator words the modeled runtime returns.
 pub(crate) const MODEL_CANCEL_TOKEN: u64 = 0x7ff4_0000_0000_c0de;
-pub(crate) const MODEL_ASYNCGEN: u64 = 0x7ffc_0000_0000_a5a5;
+pub(crate) const MODEL_ASYNCGEN: u64 = crate::box_ptr_bits(0x0000_0000_a5a5) as u64;
 
 impl crate::task_site::TaskSiteBuilder for Machine {
     fn task_new(&mut self, poll: u64, frame_bytes: u64, kind: u64, function: u64) -> u64 {
@@ -216,4 +216,4 @@ impl crate::task_site::TaskSiteBuilder for Machine {
 
 /// The heap integer the modeled runtime mints for a raw value outside the
 /// inline range.
-pub(crate) const MODEL_BIG_INT: u64 = 0x7ffc_0000_0000_b161;
+pub(crate) const MODEL_BIG_INT: u64 = crate::box_ptr_bits(0x0000_0000_b161) as u64;

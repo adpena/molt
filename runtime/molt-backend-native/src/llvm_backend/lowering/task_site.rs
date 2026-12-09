@@ -124,7 +124,7 @@ impl<'ctx> TaskSiteBuilder for LlvmFrameBuilder<'_, 'ctx> {
             .words
             .context
             .i64_type()
-            .const_int(nanbox::QNAN | nanbox::TAG_NONE, false);
+            .const_int(molt_codegen_abi::box_none_bits() as u64, false);
         self.words
             .builder
             .build_execution_call(

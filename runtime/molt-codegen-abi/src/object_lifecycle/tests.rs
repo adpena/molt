@@ -12,8 +12,9 @@ use super::*;
 use crate::inline_refcount::CompiledRefcountAdmission;
 use crate::test_machine::{Event, Machine};
 use crate::{
-    HEADER_AUX_KIND_OFFSET, HEADER_AUX_KIND_SIDECAR, HEADER_FLAG_GC_HEAD, MOLT_REFCOUNT_ATOMIC,
-    TAG_INT, TYPE_ID_STRING,
+    HEADER_AUX_KIND_OFFSET, HEADER_AUX_KIND_SIDECAR, HEADER_FLAG_GC_HEAD,
+    HEADER_FLAGS_AUX_KIND_SHIFT, HEADER_FLAGS_SIZE_CLASS_SHIFT, HEADER_TYPE_ID_REFCOUNT_SHIFT,
+    MOLT_REFCOUNT_ATOMIC, TYPE_ID_STRING,
 };
 
 const CLASS: u64 = 0x1_0000;
@@ -34,7 +35,7 @@ const POINT_SIZE_CLASS: u64 = 6;
 const TRACKED: u64 = BASE + (GC_HEAD_BYTES + HEADER_SIZE_BYTES) as u64;
 
 fn boxed(address: u64) -> u64 {
-    QNAN | TAG_PTR | address
+    crate::box_ptr_bits(address) as u64
 }
 
 /// The plan of the root `object`: present, plain, inline-allocated,
@@ -228,10 +229,20 @@ impl Machine {
 fn header_image_matches_the_runtime_allocation() {
     let [first, second] = planned_header_words(SIZE_CLASS as u16, HEADER_FLAG_GC_HEAD);
     assert_eq!(first as u32, TYPE_ID_OBJECT);
-    assert_eq!((first >> 32) as u32, 1, "an owner count of 1");
+    assert_eq!(
+        (first >> HEADER_TYPE_ID_REFCOUNT_SHIFT) as u32,
+        1,
+        "an owner count of 1"
+    );
     assert_eq!(second as u32, HEADER_FLAG_GC_HEAD);
-    assert_eq!((second >> 32) as u16, SIZE_CLASS as u16);
-    assert_eq!((second >> 48) as u16, HEADER_AUX_KIND_CLASS_INLINE);
+    assert_eq!(
+        (second >> HEADER_FLAGS_SIZE_CLASS_SHIFT) as u16,
+        SIZE_CLASS as u16
+    );
+    assert_eq!(
+        (second >> HEADER_FLAGS_AUX_KIND_SHIFT) as u16,
+        HEADER_AUX_KIND_CLASS_INLINE
+    );
 }
 
 #[test]
@@ -296,7 +307,7 @@ fn allocation_takes_the_runtime_when_the_plan_or_process_refuses() {
     m.write_word(CLASS, CLASS_LIFECYCLE_PLAN_OFFSET, root_plan());
     assert_eq!(m.allocate(boxed(CLASS), 0, BASE), COLD);
     let mut m = Machine::default();
-    assert_eq!(m.allocate(QNAN | TAG_INT | 5, 0, BASE), COLD);
+    assert_eq!(m.allocate(crate::box_int_bits(5) as u64, 0, BASE), COLD);
     let mut m = Machine::default();
     assert_eq!(m.allocate(0, 0, BASE), COLD, "an unpublished root class");
 }
@@ -730,7 +741,7 @@ fn type_of_anything_else_takes_the_runtime() {
     let cases: [(&str, u64, u32, u16, u64); 5] = [
         (
             "immediate",
-            QNAN | TAG_INT | 7,
+            crate::box_int_bits(7) as u64,
             TYPE_ID_OBJECT,
             HEADER_AUX_KIND_CLASS_INLINE,
             boxed(CLASS),
@@ -922,7 +933,7 @@ fn pointer_fields_release_in_field_order_before_the_free() {
     );
     let mut m = Machine::default();
     m.child(SHARED, 2);
-    dying_point(&mut m, QNAN | crate::TAG_INT | 5, boxed(SHARED), 0);
+    dying_point(&mut m, crate::box_int_bits(5) as u64, boxed(SHARED), 0);
     m.release_terminal(0, 0);
     assert_eq!(m.count(SHARED), 1);
 }

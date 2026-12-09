@@ -33,7 +33,7 @@ use crate::thread_record::{
 use crate::word::WordComparison;
 use crate::{
     HEADER_AUX_KIND_CLASS_INLINE, HEADER_AUX_OFFSET, HEADER_CLASS_WORD_BITS_MASK,
-    HEADER_SIZE_CLASS_AUX_KIND_SHIFT, HEADER_SIZE_CLASS_OFFSET, POINTER_MASK, QNAN, TAG_NONE,
+    HEADER_SIZE_CLASS_AUX_KIND_SHIFT, HEADER_SIZE_CLASS_OFFSET,
     THREAD_RECORD_PENDING_INVOCATION_OFFSET,
 };
 
@@ -221,7 +221,7 @@ pub fn generate_method_site_load<B: MethodSiteBuilder>(
         |b| {
             let is_object = generate_has_tag(b, receiver, BoxTag::Ptr);
             b.require(is_object);
-            let object = b.and(receiver, POINTER_MASK);
+            let object = crate::boxed_word::generate_ptr_payload(b, receiver);
             let shape = b.load_header_u32(object, HEADER_SIZE_CLASS_OFFSET);
             let expected_shape = b.load_word(record, METHOD_SITE_SHAPE_OFFSET);
             let same_shape = b.compare(Equal, shape, expected_shape);
@@ -231,7 +231,7 @@ pub fn generate_method_site_load<B: MethodSiteBuilder>(
             let expected_class = b.load_word(record, METHOD_SITE_CLASS_OFFSET);
             let same_class = b.compare(Equal, class, expected_class);
             b.require(same_class);
-            let class_object = b.and(class, POINTER_MASK);
+            let class_object = crate::boxed_word::generate_ptr_payload(b, class);
             let version = b.load_word(class_object, CLASS_LAYOUT_VERSION_OFFSET);
             let expected_version = b.load_word(record, METHOD_SITE_VERSION_OFFSET);
             let same_version = b.compare(Equal, version, expected_version);
@@ -245,7 +245,7 @@ pub fn generate_method_site_load<B: MethodSiteBuilder>(
             b.if_then(has_dict, |b| {
                 let at = b.add(object, dict_offset);
                 let dict = b.load_word(at, 0);
-                let present = b.and(dict, !(QNAN | TAG_NONE));
+                let present = b.and(dict, !(crate::box_none_bits() as u64));
                 let zero = b.constant(0);
                 let absent = b.compare(Equal, present, zero);
                 b.require(absent);

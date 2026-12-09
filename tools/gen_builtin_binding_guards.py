@@ -32,6 +32,7 @@ from tools.import_file import bind_repository_imports  # noqa: E402
 bind_repository_imports(__file__)
 
 from tools.generator_io import generator_main, rustfmt_source  # noqa: E402
+from tools.wasm_abi_gen.value_boxing import BoxedWord  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "runtime" / "builtin_binding_guards.toml"
@@ -47,9 +48,6 @@ OUT_RUST = (
     / "binding_guards_generated.rs"
 )
 OUTPUTS = (OUT_PYTHON, OUT_RUST)
-
-# Compiled code passes the mask as an inline int: 47-bit signed payload.
-MAX_NAMES = 46
 
 
 class SchemaError(ValueError):
@@ -72,8 +70,13 @@ def load_schema(path: Path = SOURCE) -> Schema:
     names = data.get("names")
     if not isinstance(names, list) or not names:
         raise SchemaError("names must be a non-empty array")
-    if len(names) > MAX_NAMES:
-        raise SchemaError(f"at most {MAX_NAMES} names fit an inline-int mask")
+    # The guard mask is a non-negative boxed inline integer.
+    abi = tomllib.loads(
+        (ROOT / "runtime" / "runtime_abi.toml").read_text(encoding="utf-8")
+    )
+    max_names = BoxedWord.from_manifest(abi).int_bits - 1
+    if len(names) > max_names:
+        raise SchemaError(f"at most {max_names} names fit an inline-int mask")
     seen: set[str] = set()
     for name in names:
         if not isinstance(name, str) or not name.isidentifier():

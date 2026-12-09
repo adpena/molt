@@ -18,6 +18,7 @@ from tools.wasm_abi_gen import (
     manifest,
     object_layout,
     runtime_callables,
+    value_boxing,
 )
 from tools.wasm_abi_gen.paths import (
     OUT_RUNTIME_CALLABLE_ABI_RS,
@@ -56,6 +57,14 @@ def test_object_header_rejects_aliasing_independent_task_flags() -> None:
 
     with pytest.raises(manifest.WasmAbiManifestError, match="object_header flag alias"):
         object_layout.render_rust_header(data)
+
+
+def test_value_boxing_rejects_nan_payload_overlap() -> None:
+    data = _raw_manifest()
+    data["value_boxing"]["quiet_nan"] |= 1
+
+    with pytest.raises(manifest.WasmAbiManifestError, match="NaN or payload partition"):
+        value_boxing.BoxedWord.from_manifest(data)
 
 
 def test_macro_exports_admit_invocations_with_comments_before_arguments(

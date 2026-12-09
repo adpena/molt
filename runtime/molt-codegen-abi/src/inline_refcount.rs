@@ -10,9 +10,7 @@
 
 use crate::boxed_word::{BoxTag, generate_has_tag};
 use crate::word::{WordBuilder, WordComparison};
-use crate::{
-    COMPILED_PLAIN_REFCOUNT_WINDOW, HEADER_REFCOUNT_OFFSET, IMMORTAL_REFCOUNT, POINTER_MASK,
-};
+use crate::{COMPILED_PLAIN_REFCOUNT_WINDOW, HEADER_REFCOUNT_OFFSET, IMMORTAL_REFCOUNT};
 
 /// A snapshot borrowed for exactly one compiled invocation, not a GIL token.
 /// The runtime grants plain access only under its full execution attachment,
@@ -126,7 +124,7 @@ pub fn generate_for_owner<B: RefcountBuilder>(
     b.if_else(
         pointer_tag,
         |b| {
-            let pointer = b.and(bits, POINTER_MASK);
+            let pointer = crate::boxed_word::generate_ptr_payload(b, bits);
             let nonnull = compare_immediate(b, NotEqual, pointer, 0);
             b.if_else(
                 nonnull,

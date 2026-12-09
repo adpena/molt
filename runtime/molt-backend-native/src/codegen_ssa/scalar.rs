@@ -54,7 +54,7 @@ pub(crate) fn box_value<B: CodegenBuilder>(b: &mut B, value: B::Value, ty: &TirT
     let word = word_of(b, value);
     match HeldCarrier::of(ty) {
         HeldCarrier::RawI64 => box_int(b, word),
-        HeldCarrier::RawBool => b.or(word, nanbox::QNAN | nanbox::TAG_BOOL),
+        HeldCarrier::RawBool => molt_codegen_abi::boxed_word::generate_box_bool(b, word),
         // A float is its own word; a boxed word (a None annotation included:
         // only a ConstNone producer supplies the singleton) already is one.
         HeldCarrier::RawF64 | HeldCarrier::Boxed | HeldCarrier::Never => word,
@@ -153,27 +153,22 @@ pub(crate) fn truth<B: CodegenBuilder>(
 
 #[cfg(test)]
 pub(crate) mod tests {
-    //! The scalar carriers on an interpreting builder. The oracle is the
-    //! runtime's word layout written out here by hand (a quiet NaN, a 3-bit
-    //! tag at bit 48, a 47-bit two's-complement integer payload), not the
-    //! generators under test.
+    //! The scalar carriers on an interpreting builder. The scalar runtime
+    //! codec supplies fixtures and the independent expected bit patterns.
 
     use super::*;
     use crate::codegen_ssa::builder::{CheckedBinary, FloatBinary, IntBinary, IntComparison};
     use molt_codegen_abi::inline_refcount::RefcountOperation;
     use molt_codegen_abi::word::{BranchBuilder, WordBuilder};
 
-    const QUIET_NAN: u64 = 0x7ff8 << 48;
-    const INT_TAG: u64 = 1 << 48;
-    const BOOL_TAG: u64 = 2 << 48;
-    pub(crate) const NONE_WORD: u64 = QUIET_NAN | (3 << 48);
+    pub(crate) const NONE_WORD: u64 = molt_codegen_abi::box_none_bits() as u64;
     /// The one word the model's `molt_is_function_obj` calls a function.
-    pub(crate) const FUNCTION_WORD: u64 = QUIET_NAN | (4 << 48) | 0x4000;
+    pub(crate) const FUNCTION_WORD: u64 = molt_codegen_abi::box_ptr_bits(0x4000) as u64;
     /// A stand-in heap BigInt word: a pointer tag and an address.
-    pub(crate) const HEAP_INT: u64 = QUIET_NAN | (4 << 48) | 0x1000;
+    pub(crate) const HEAP_INT: u64 = molt_codegen_abi::box_ptr_bits(0x1000) as u64;
     /// The one object the model's hash-aggregate mutators cannot hash: an
     /// insertion of it raises.
-    pub(crate) const UNHASHABLE: u64 = QUIET_NAN | (4 << 48) | 0x6000;
+    pub(crate) const UNHASHABLE: u64 = molt_codegen_abi::box_ptr_bits(0x6000) as u64;
     /// Where the stand-in entry storage lives.
     const SLOT_BASE: u64 = 0x10_0000;
     /// Where the stand-in byte constants live, 1 MiB apart.
@@ -220,7 +215,7 @@ pub(crate) mod tests {
         if symbol.ends_with("_raw") {
             hash
         } else {
-            QUIET_NAN | INT_TAG | hash
+            molt_codegen_abi::box_int_bits(hash as i64) as u64
         }
     }
 
@@ -475,7 +470,7 @@ pub(crate) mod tests {
                 );
             }
             assert!(
-                words[0] & (QUIET_NAN | (7 << 48)) != QUIET_NAN | (4 << 48),
+                !molt_codegen_abi::is_ptr_bits(words[0]),
                 "the model has no objects for {body:?}"
             );
             Value::Word(match body {
@@ -921,7 +916,7 @@ pub(crate) mod tests {
     pub(crate) fn literal_word(function: RuntimeFn, bytes: &[u8]) -> u64 {
         let mut key = function.symbol().as_bytes().to_vec();
         key.extend_from_slice(bytes);
-        QUIET_NAN | (4 << 48) | ((fnv(&key) & 0xffff_fff0) << 3) | 0x8
+        molt_codegen_abi::box_ptr_bits(((fnv(&key) & 0xffff_fff0) << 3) | 0x8) as u64
     }
 
     /// The position of the `(pointer, length)` name a runtime entry takes.
@@ -1059,18 +1054,26 @@ pub(crate) mod tests {
                     if args[0] == HEAP_INT {
                         self.heap_int.expect("a heap integer was boxed") as u64
                     } else {
-                        assert_eq!(args[0] >> 47, (QUIET_NAN | INT_TAG) >> 47, "an inline int");
-                        // Sign-extend the 47-bit payload.
-                        (((args[0] << 17) as i64) >> 17) as u64
+                        let integer = molt_codegen_abi::unbox_inline_int_bits(args[0]);
+                        assert!(
+                            molt_codegen_abi::box_int_bits(integer) as u64 == args[0],
+                            "a canonical inline int"
+                        );
+                        integer as u64
                     }
                 }
                 // None, False and inline 0 are falsy; the model's objects are
                 // truthy.
                 RuntimeFn::IsTruthy => u64::from(
-                    ![NONE_WORD, QUIET_NAN | BOOL_TAG, QUIET_NAN | INT_TAG].contains(&args[0]),
+                    ![
+                        NONE_WORD,
+                        molt_codegen_abi::box_bool_bits(0) as u64,
+                        molt_codegen_abi::box_int_bits(0) as u64,
+                    ]
+                    .contains(&args[0]),
                 ),
                 RuntimeFn::IsFunctionObj => {
-                    QUIET_NAN | BOOL_TAG | u64::from(args[0] == FUNCTION_WORD)
+                    molt_codegen_abi::box_bool_bits(i64::from(args[0] == FUNCTION_WORD)) as u64
                 }
                 RuntimeFn::CallargsNew => {
                     self.callargs.clear();
@@ -1122,7 +1125,7 @@ pub(crate) mod tests {
                         key.push(index as u8);
                         memory.store(args[1] + 8 * index, literal_word(function, &key));
                     }
-                    QUIET_NAN | BOOL_TAG
+                    molt_codegen_abi::box_bool_bits(0) as u64
                 }
                 RuntimeFn::CallFuncOwned => {
                     let mut key = args[0].to_le_bytes().to_vec();
@@ -1243,9 +1246,6 @@ pub(crate) mod tests {
         }
     }
 
-    const MAX_INLINE: i64 = (1 << 46) - 1;
-    const MIN_INLINE: i64 = -(1 << 46);
-
     use crate::codegen_ssa::differential::{both, kernel};
 
     #[test]
@@ -1262,20 +1262,19 @@ pub(crate) mod tests {
         for (raw, inline) in [
             (0, true),
             (-1, true),
-            (MAX_INLINE, true),
-            (MIN_INLINE, true),
-            (MAX_INLINE + 1, false),
-            (MIN_INLINE - 1, false),
+            (molt_codegen_abi::INT_MAX_INLINE, true),
+            (molt_codegen_abi::INT_MIN_INLINE, true),
+            (molt_codegen_abi::INT_MAX_INLINE + 1, false),
+            (molt_codegen_abi::INT_MIN_INLINE - 1, false),
             (i64::MAX, false),
             (i64::MIN, false),
         ] {
             let run = both(&round_trip, &[Value::Word(raw as u64)]);
             let decodes = [RuntimeFn::IntAsI64, RuntimeFn::IntAsI64];
             if inline {
-                let payload = (raw as u64) & ((1 << 47) - 1);
                 assert_eq!(
                     run.results[0],
-                    Value::Word(QUIET_NAN | INT_TAG | payload),
+                    Value::Word(molt_codegen_abi::box_int_bits(raw) as u64),
                     "{raw}"
                 );
                 assert_eq!(
@@ -1312,7 +1311,10 @@ pub(crate) mod tests {
             for input in inputs {
                 let run = both(&round_trip, &[input]);
                 let (boxed, param) = match input {
-                    Value::Bit(bit) => (QUIET_NAN | BOOL_TAG | u64::from(bit), u64::from(bit)),
+                    Value::Bit(bit) => (
+                        molt_codegen_abi::box_bool_bits(i64::from(bit)) as u64,
+                        u64::from(bit),
+                    ),
                     Value::Float(float) => (float.to_bits(), float.to_bits()),
                     other => unreachable!("{other:?}"),
                 };
@@ -1378,8 +1380,8 @@ pub(crate) mod tests {
             ((), vec![original, b.bit_value(condition), b.bit_value(joined)])
         });
         for (word, expected) in [
-            (QUIET_NAN | BOOL_TAG, false),
-            (QUIET_NAN | BOOL_TAG | 1, true),
+            (molt_codegen_abi::box_bool_bits(0) as u64, false),
+            (molt_codegen_abi::box_bool_bits(1) as u64, true),
             (NONE_WORD, false),
         ] {
             let run = both(&evaluate, &[Value::Word(word), Value::Word(HEAP_INT)]);

@@ -136,7 +136,7 @@ mod tests {
 
     #[test]
     fn a_bound_slot_is_retained_and_an_unbound_slot_takes_the_cold_path() {
-        let value = 0x7ffc_0000_dead_beef_u64;
+        let value = crate::box_ptr_bits(0x0000_dead_beef) as u64;
         let mut b = Interp {
             memory: vec![value, NAMESPACE_SLOT_UNBOUND, box_int(5)],
             retained: Vec::new(),

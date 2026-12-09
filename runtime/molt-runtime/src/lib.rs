@@ -255,8 +255,6 @@ pub use {
     cpython_abi_hooks::molt_cpython_abi_run_static_extension_init,
     cpython_abi_hooks::molt_native_forward_f32,
 };
-pub(crate) const INLINE_INT_MIN_I128: i128 = molt_codegen_abi::INT_MIN_INLINE as i128;
-pub(crate) const INLINE_INT_MAX_I128: i128 = molt_codegen_abi::INT_MAX_INLINE as i128;
 pub(crate) const GEN_CONTROL_SIZE: usize = molt_codegen_abi::GENERATOR_CONTROL_BYTES as usize;
 pub(crate) const TASK_KIND_FUTURE: u64 = molt_codegen_abi::TASK_KIND_FUTURE as u64;
 pub(crate) const TASK_KIND_GENERATOR: u64 = molt_codegen_abi::TASK_KIND_GENERATOR as u64;

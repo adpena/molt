@@ -66,7 +66,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
         let object = self.activation_object(b, op);
         let frame = b.word_to_address(frame);
         b.set_name(frame, "task_wait_frame");
-        let address = b.and(object, molt_codegen_abi::POINTER_MASK);
+        let address = molt_codegen_abi::boxed_word::generate_ptr_payload(b, object);
         let future = b.word_to_address(address);
         b.set_name(future, "task_wait_future");
         let register = b.runtime_callee(RuntimeFn::SleepRegister);
