@@ -99,12 +99,14 @@ def _run_fast_captured_bytes(
 def _gate_launch(
     cmd: str | tuple[str, ...], env: ProcessEnvironment, *, cwd: Path
 ) -> tuple[list[str], ProcessEnvironment]:
+    if not isinstance(cmd, str):
+        # The guarded launch admits direct Cargo argv. Other programs own
+        # their child environments, including pytest's direct-rustc fixtures.
+        return list(cmd), env
     # A compound shell gate can launch Cargo in any arm. Its opaque shell argv
     # cannot trigger direct-Cargo admission, so normalize the inherited wrapper
     # environment before launching it, without parsing shell syntax.
     env, _policies = normalize_cargo_environment(env, cwd=cwd)
-    if not isinstance(cmd, str):
-        return list(cmd), env
     if os.name == "nt":
         shell = env.get("COMSPEC") or "cmd.exe"
         return [shell, "/d", "/s", "/c", cmd], env
