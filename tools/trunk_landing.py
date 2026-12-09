@@ -202,6 +202,10 @@ def request_digest(request: dict) -> str:
     ).hexdigest()
 
 
+class RemoteGateStopped(DriverError):
+    """Farm admission refused or the run closed without deciding the candidate."""
+
+
 def admit_result(receipt: dict, request: dict, *, config: GateConfig) -> None:
     expected = {
         "schema": SCHEMA,
@@ -222,7 +226,7 @@ def admit_result(receipt: dict, request: dict, *, config: GateConfig) -> None:
             f"remote landing receipt has an unknown status: {receipt.get('status')!r}"
         ) from exc
     if status is TerminalStatus.INFRASTRUCTURE:
-        raise DriverError(
+        raise RemoteGateStopped(
             f"remote landing infrastructure stopped: {receipt.get('error')}"
         )
     if receipt.get("source_tree_state") != SourceTreeState.CLEAN:
@@ -333,6 +337,8 @@ def _remote_run(
     keep_going: bool,
     purpose: FarmPurpose,
 ) -> RemoteRun:
+    from molt.disk_capacity import DiskCapacityError
+
     try:
         return _run_remote(
             repo,
@@ -343,6 +349,10 @@ def _remote_run(
             keep_going=keep_going,
             purpose=purpose,
         )
+    except DiskCapacityError as exc:
+        raise RemoteGateStopped(
+            f"remote landing capacity refused on {host}: {exc}"
+        ) from exc
     except DriverError:
         raise
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
@@ -472,7 +482,7 @@ def _run_remote(
         # carries holds the first; the cell's run.log, when present, the second.
         log = result.parent / "worker.log"
         run_log = result.parent / "run.log"
-        raise DriverError(
+        raise RemoteGateStopped(
             "remote landing published no receipt: "
             + (terminal_exception(log) or "no exception logged")
             + f"; worker log {log}"

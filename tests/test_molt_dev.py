@@ -5652,6 +5652,40 @@ def test_queue_bisects_a_candidate_failure_beside_a_cancelled_sibling(
         ]
 
 
+def test_queue_records_a_closed_farm_refusal_and_serves_the_next_batch(
+    drv: ModuleType,
+    origin_and_clone: tuple[Path, Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tools import molt_dev_queue as queue
+    from tools.trunk_landing import RemoteGateStopped
+
+    _, work = origin_and_clone
+    _counting_policy(work, tmp_path / "gate-runs.txt")
+    heads = [
+        _lane(work, name, {f"{name}.py": f"{name} = 1\n"}) for name in ("a", "b", "c")
+    ]
+    paths, requests = _enqueue(drv, work, *heads)
+    monkeypatch.setattr(queue, "_fresh_batch_limit", lambda _: 2)
+    attempts = []
+
+    def integrate(_args: argparse.Namespace) -> None:
+        attempts.append(len(queue.pending(paths)))
+        if len(attempts) == 1:
+            raise RemoteGateStopped(
+                "remote landing published no receipt: disk admission"
+            )
+        raise CandidateFailure("later candidate was tested")
+
+    monkeypatch.setattr(drv, "cmd_integrate", integrate)
+    assert _run_queue(drv, work) == EXIT_OK
+    assert attempts == [3, 1]
+    assert _statuses(paths, requests) == ["stopped", "stopped", "failed"]
+    assert not queue.pending(paths)
+    assert "disk admission" in queue.read_result(paths, requests[0].id)["detail"]
+
+
 @pytest.mark.parametrize(
     "defect",
     [

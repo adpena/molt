@@ -125,8 +125,8 @@ class LandingStatus(StrEnum):
     CONFLICT = "conflict"
     # The integrator withdrew it before any batch tested it (`queue withdraw`).
     WITHDRAWN = "withdrawn"
-    # A `land --fast` run stopped before it published. It was never queued;
-    # its result carries the stage and the reason class (``stop``).
+    # A run stopped before publication. Its result carries the stage and
+    # the reason class (``stop``).
     STOPPED = "stopped"
 
 
@@ -1574,7 +1574,7 @@ def _order_rank(order: RequestOrder) -> int:
 
 def _fresh_batch_limit(paths: QueuePaths) -> int:
     try:
-        # A fast landing's stop is not a queue batch.
+        # A stopped run could not decide its candidate's batch health.
         recent = [
             result
             for result in recorded_results(paths)
@@ -2271,6 +2271,8 @@ def _sandbox_git(sandbox: Path, git: Git, upstream: str) -> Git:
 
 def _land_one_batch(args: argparse.Namespace, git, paths) -> bool:
     """Land one batch; True transfers unfinished retirement to published main."""
+    from tools.molt_dev_land_fast import FastStage, StopReason
+    from tools.trunk_landing import RemoteGateStopped
 
     drv = _driver()
     git.fetch(args.remote, args.branch)
@@ -2362,6 +2364,20 @@ def _land_one_batch(args: argparse.Namespace, git, paths) -> bool:
         record_result(paths, request, status=LandingStatus.FAILED, detail=str(exc))
         # The runner's log is where an operator looks first: say why.
         _fail(f"{request.id} failed: {exc}")
+        retire_batch_plan(paths, batch)
+        return False
+    except RemoteGateStopped as exc:
+        # Preserve an infrastructure outcome for each selected request and
+        # keep serving the rest of the queue.
+        for request in candidate.included:
+            record_result(
+                paths,
+                request,
+                status=LandingStatus.STOPPED,
+                detail=str(exc),
+                stop=(FastStage.PRECHECK, StopReason.REFUSED),
+            )
+            _fail(f"{request.id} stopped: {exc}")
         retire_batch_plan(paths, batch)
         return False
     landed = drv.require_git_object_id(sandbox.head_sha(), label="landed batch")
