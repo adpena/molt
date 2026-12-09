@@ -831,14 +831,24 @@ impl OpPayload {
     pub fn int_value(self) -> Option<i64> {
         match self {
             Self::Int(value) => Some(value),
-            _ => None,
+            Self::None
+            | Self::Star(_)
+            | Self::FloatBits(_)
+            | Self::Bool(_)
+            | Self::ExceptionLabel(_)
+            | Self::FieldOffset(_) => None,
         }
     }
 
     pub fn bool_value(self) -> Option<bool> {
         match self {
             Self::Bool(value) => Some(value),
-            _ => None,
+            Self::None
+            | Self::Star(_)
+            | Self::FloatBits(_)
+            | Self::Int(_)
+            | Self::ExceptionLabel(_)
+            | Self::FieldOffset(_) => None,
         }
     }
 
@@ -849,7 +859,12 @@ impl OpPayload {
     pub fn float_value(self) -> Option<f64> {
         match self {
             Self::FloatBits(bits) => Some(f64::from_bits(bits)),
-            _ => None,
+            Self::None
+            | Self::Star(_)
+            | Self::Int(_)
+            | Self::Bool(_)
+            | Self::ExceptionLabel(_)
+            | Self::FieldOffset(_) => None,
         }
     }
 }
@@ -1420,7 +1435,12 @@ impl TirOp {
     pub fn exception_label(&self) -> Option<i64> {
         match self.payload {
             OpPayload::ExceptionLabel(label) => Some(label),
-            _ => None,
+            OpPayload::None
+            | OpPayload::Star(_)
+            | OpPayload::FloatBits(_)
+            | OpPayload::Int(_)
+            | OpPayload::Bool(_)
+            | OpPayload::FieldOffset(_) => None,
         }
     }
 
@@ -2030,7 +2050,21 @@ pub fn dead_placeholder_const_for_type(ty: &TirType, result: ValueId) -> TirOp {
         TirType::I64 | TirType::BigInt => TirOp::const_int(0, result),
         TirType::Bool => TirOp::const_bool(false, result),
         TirType::F64 => TirOp::const_float(0.0, result),
-        _ => TirOp::new(OpCode::ConstNone, Vec::new(), vec![result]),
+        TirType::None
+        | TirType::Str
+        | TirType::Bytes
+        | TirType::List(_)
+        | TirType::Dict(_, _)
+        | TirType::Set(_)
+        | TirType::Tuple(_)
+        | TirType::Iterator(_)
+        | TirType::Box(_)
+        | TirType::DynBox
+        | TirType::Class(_)
+        | TirType::Func(_)
+        | TirType::Ptr(_)
+        | TirType::Union(_)
+        | TirType::Never => TirOp::new(OpCode::ConstNone, Vec::new(), vec![result]),
     }
 }
 

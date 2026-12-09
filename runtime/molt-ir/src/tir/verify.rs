@@ -289,7 +289,9 @@ pub fn verify_operation_shapes(func: &TirFunction) -> Result<(), Vec<VerifyError
             } else {
                 match op.attrs.get("value") {
                     Some(AttrValue::Int(value)) => Some(*value),
-                    _ => None,
+                    Some(AttrValue::Str(_) | AttrValue::Bool(_) | AttrValue::Bytes(_)) | None => {
+                        None
+                    }
                 }
             };
             let symbol = if super::op_kinds_generated::opcode_has_ssa_name_table(op.opcode) {
