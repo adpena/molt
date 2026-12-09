@@ -2,9 +2,284 @@
 // DO NOT EDIT. Regenerate with `python tools/gen_exception_kinds.py --write`.
 use crate::exception_layout::{
     BuiltinExceptionSpec, ExceptionBaseSpec, ExceptionFieldPolicy, ExceptionFieldStorage,
-    ExceptionLayoutKind, ExceptionLayoutRoot, ExceptionMissingRead, ExceptionStrSlot,
-    exception_alias, exception_spec,
+    ExceptionMissingRead, ExceptionStrSlot, exception_alias, exception_spec,
 };
+pub const EXCEPTION_MSG_SLOT: usize = 0;
+pub const EXCEPTION_CAUSE_SLOT: usize = 1;
+pub const EXCEPTION_CONTEXT_SLOT: usize = 2;
+pub const EXCEPTION_SUPPRESS_SLOT: usize = 3;
+pub const EXCEPTION_TRACE_SLOT: usize = 4;
+pub const EXCEPTION_ARGS_SLOT: usize = 5;
+pub const EXCEPTION_DICT_SLOT: usize = 6;
+pub const EXCEPTION_ARGS_PAYLOAD_SLOT: usize = 7;
+pub const EXCEPTION_NOTES_SLOT: usize = 8;
+pub const EXCEPTION_LAYOUT_KIND_SLOT: usize = 9;
+pub const EXCEPTION_FIXED_WORDS: usize = 10;
+
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub enum ExceptionLayoutKind {
+    #[default]
+    Base = 0,
+    Group = 1,
+    Syntax = 2,
+    Import = 3,
+    Unicode = 4,
+    SystemExit = 5,
+    OSError = 6,
+    StopIteration = 7,
+    NameError = 8,
+    AttributeError = 9,
+}
+
+impl ExceptionLayoutKind {
+    pub const ALL: [Self; 10] = [
+        Self::Base,
+        Self::Group,
+        Self::Syntax,
+        Self::Import,
+        Self::Unicode,
+        Self::SystemExit,
+        Self::OSError,
+        Self::StopIteration,
+        Self::NameError,
+        Self::AttributeError,
+    ];
+
+    pub const fn from_u8(value: u8) -> Option<Self> {
+        if (value as usize) < Self::ALL.len() {
+            Some(Self::ALL[value as usize])
+        } else {
+            None
+        }
+    }
+}
+
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub enum ExceptionLayoutRoot {
+    #[default]
+    Base = 0,
+    BaseExceptionGroup = 1,
+    SyntaxError = 2,
+    ImportError = 3,
+    UnicodeDecodeError = 4,
+    UnicodeEncodeError = 5,
+    UnicodeTranslateError = 6,
+    SystemExit = 7,
+    OSError = 8,
+    StopIteration = 9,
+    NameError = 10,
+    AttributeError = 11,
+}
+
+impl ExceptionLayoutRoot {
+    pub const ALL: [Self; 12] = [
+        Self::Base,
+        Self::BaseExceptionGroup,
+        Self::SyntaxError,
+        Self::ImportError,
+        Self::UnicodeDecodeError,
+        Self::UnicodeEncodeError,
+        Self::UnicodeTranslateError,
+        Self::SystemExit,
+        Self::OSError,
+        Self::StopIteration,
+        Self::NameError,
+        Self::AttributeError,
+    ];
+
+    pub const fn from_u8(value: u8) -> Option<Self> {
+        if (value as usize) < Self::ALL.len() {
+            Some(Self::ALL[value as usize])
+        } else {
+            None
+        }
+    }
+}
+
+impl ExceptionLayoutRoot {
+    pub const fn kind(self) -> ExceptionLayoutKind {
+        match self {
+            Self::Base => ExceptionLayoutKind::Base,
+            Self::BaseExceptionGroup => ExceptionLayoutKind::Group,
+            Self::SyntaxError => ExceptionLayoutKind::Syntax,
+            Self::ImportError => ExceptionLayoutKind::Import,
+            Self::UnicodeDecodeError => ExceptionLayoutKind::Unicode,
+            Self::UnicodeEncodeError => ExceptionLayoutKind::Unicode,
+            Self::UnicodeTranslateError => ExceptionLayoutKind::Unicode,
+            Self::SystemExit => ExceptionLayoutKind::SystemExit,
+            Self::OSError => ExceptionLayoutKind::OSError,
+            Self::StopIteration => ExceptionLayoutKind::StopIteration,
+            Self::NameError => ExceptionLayoutKind::NameError,
+            Self::AttributeError => ExceptionLayoutKind::AttributeError,
+        }
+    }
+
+    pub const fn owner_kind(self) -> BuiltinExc {
+        match self {
+            Self::Base => BuiltinExc::BaseException,
+            Self::BaseExceptionGroup => BuiltinExc::BaseExceptionGroup,
+            Self::SyntaxError => BuiltinExc::SyntaxError,
+            Self::ImportError => BuiltinExc::ImportError,
+            Self::UnicodeDecodeError => BuiltinExc::UnicodeDecodeError,
+            Self::UnicodeEncodeError => BuiltinExc::UnicodeEncodeError,
+            Self::UnicodeTranslateError => BuiltinExc::UnicodeTranslateError,
+            Self::SystemExit => BuiltinExc::SystemExit,
+            Self::OSError => BuiltinExc::OSError,
+            Self::StopIteration => BuiltinExc::StopIteration,
+            Self::NameError => BuiltinExc::NameError,
+            Self::AttributeError => BuiltinExc::AttributeError,
+        }
+    }
+}
+
+pub const EXCEPTION_PAYLOAD_ABI: u64 = crate::fingerprint_words([
+    EXCEPTION_FIXED_WORDS as u64,
+    EXCEPTION_ARGS_SLOT as u64,
+    EXCEPTION_ARGS_PAYLOAD_SLOT as u64,
+    EXCEPTION_CAUSE_SLOT as u64,
+    EXCEPTION_CONTEXT_SLOT as u64,
+    EXCEPTION_DICT_SLOT as u64,
+    EXCEPTION_LAYOUT_KIND_SLOT as u64,
+    EXCEPTION_MSG_SLOT as u64,
+    EXCEPTION_NOTES_SLOT as u64,
+    EXCEPTION_SUPPRESS_SLOT as u64,
+    EXCEPTION_TRACE_SLOT as u64,
+    ExceptionLayoutKind::Base as u64,
+    1,
+    ExceptionLayoutRoot::Base as u64,
+    0,
+    ExceptionLayoutKind::Group as u64,
+    1,
+    ExceptionLayoutRoot::BaseExceptionGroup as u64,
+    2,
+    ExceptionTypedField::GroupMessage as u64,
+    ExceptionFieldStorage::RuntimeMessage as u64,
+    0,
+    ExceptionTypedField::GroupExceptions as u64,
+    ExceptionFieldStorage::Object as u64,
+    0,
+    ExceptionLayoutKind::Syntax as u64,
+    1,
+    ExceptionLayoutRoot::SyntaxError as u64,
+    8,
+    ExceptionTypedField::SyntaxMessage as u64,
+    ExceptionFieldStorage::RuntimeMessage as u64,
+    0,
+    ExceptionTypedField::SyntaxFilename as u64,
+    ExceptionFieldStorage::Object as u64,
+    0,
+    ExceptionTypedField::SyntaxLineNumber as u64,
+    ExceptionFieldStorage::Object as u64,
+    0,
+    ExceptionTypedField::SyntaxOffset as u64,
+    ExceptionFieldStorage::Object as u64,
+    0,
+    ExceptionTypedField::SyntaxEndLineNumber as u64,
+    ExceptionFieldStorage::Object as u64,
+    0,
+    ExceptionTypedField::SyntaxEndOffset as u64,
+    ExceptionFieldStorage::Object as u64,
+    0,
+    ExceptionTypedField::SyntaxText as u64,
+    ExceptionFieldStorage::Object as u64,
+    0,
+    ExceptionTypedField::SyntaxPrintFileAndLine as u64,
+    ExceptionFieldStorage::Object as u64,
+    0,
+    ExceptionLayoutKind::Import as u64,
+    1,
+    ExceptionLayoutRoot::ImportError as u64,
+    4,
+    ExceptionTypedField::ImportMessage as u64,
+    ExceptionFieldStorage::RuntimeMessage as u64,
+    0,
+    ExceptionTypedField::ImportName as u64,
+    ExceptionFieldStorage::Object as u64,
+    0,
+    ExceptionTypedField::ImportPath as u64,
+    ExceptionFieldStorage::Object as u64,
+    0,
+    ExceptionTypedField::ImportNameFrom as u64,
+    ExceptionFieldStorage::Object as u64,
+    0,
+    ExceptionLayoutKind::Unicode as u64,
+    3,
+    ExceptionLayoutRoot::UnicodeDecodeError as u64,
+    ExceptionLayoutRoot::UnicodeEncodeError as u64,
+    ExceptionLayoutRoot::UnicodeTranslateError as u64,
+    5,
+    ExceptionTypedField::UnicodeEncoding as u64,
+    ExceptionFieldStorage::Object as u64,
+    0,
+    ExceptionTypedField::UnicodeObject as u64,
+    ExceptionFieldStorage::Object as u64,
+    0,
+    ExceptionTypedField::UnicodeStart as u64,
+    ExceptionFieldStorage::PySsize as u64,
+    0,
+    ExceptionTypedField::UnicodeEnd as u64,
+    ExceptionFieldStorage::PySsize as u64,
+    0,
+    ExceptionTypedField::UnicodeReason as u64,
+    ExceptionFieldStorage::Object as u64,
+    0,
+    ExceptionLayoutKind::SystemExit as u64,
+    1,
+    ExceptionLayoutRoot::SystemExit as u64,
+    1,
+    ExceptionTypedField::SystemExitCode as u64,
+    ExceptionFieldStorage::Object as u64,
+    0,
+    ExceptionLayoutKind::OSError as u64,
+    1,
+    ExceptionLayoutRoot::OSError as u64,
+    6,
+    ExceptionTypedField::OSErrorErrno as u64,
+    ExceptionFieldStorage::Object as u64,
+    0,
+    ExceptionTypedField::OSErrorStrError as u64,
+    ExceptionFieldStorage::Object as u64,
+    0,
+    ExceptionTypedField::OSErrorFilename as u64,
+    ExceptionFieldStorage::Object as u64,
+    0,
+    ExceptionTypedField::OSErrorFilename2 as u64,
+    ExceptionFieldStorage::Object as u64,
+    0,
+    ExceptionTypedField::OSErrorWinError as u64,
+    ExceptionFieldStorage::Object as u64,
+    1,
+    ExceptionTypedField::OSErrorCharactersWritten as u64,
+    ExceptionFieldStorage::PySsize as u64,
+    0,
+    ExceptionLayoutKind::StopIteration as u64,
+    1,
+    ExceptionLayoutRoot::StopIteration as u64,
+    1,
+    ExceptionTypedField::StopIterationValue as u64,
+    ExceptionFieldStorage::Object as u64,
+    0,
+    ExceptionLayoutKind::NameError as u64,
+    1,
+    ExceptionLayoutRoot::NameError as u64,
+    1,
+    ExceptionTypedField::NameErrorName as u64,
+    ExceptionFieldStorage::Object as u64,
+    0,
+    ExceptionLayoutKind::AttributeError as u64,
+    1,
+    ExceptionLayoutRoot::AttributeError as u64,
+    2,
+    ExceptionTypedField::AttributeErrorObject as u64,
+    ExceptionFieldStorage::Object as u64,
+    0,
+    ExceptionTypedField::AttributeErrorName as u64,
+    ExceptionFieldStorage::Object as u64,
+    0,
+]);
+
 /// Globally unambiguous typed-field identity. Runtime storage uses the order
 /// of [`layout_field_policies`], not these discriminants.
 #[repr(u8)]

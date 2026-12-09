@@ -41,8 +41,7 @@ pub(crate) use molt_obj_model::exception_layout::EXCEPTION_FIXED_WORDS;
 use molt_obj_model::exception_layout::{
     EXCEPTION_ARGS_PAYLOAD_SLOT, EXCEPTION_ARGS_SLOT, EXCEPTION_CAUSE_SLOT, EXCEPTION_CONTEXT_SLOT,
     EXCEPTION_DICT_SLOT, EXCEPTION_LAYOUT_KIND_SLOT, EXCEPTION_MSG_SLOT, EXCEPTION_NOTES_SLOT,
-    EXCEPTION_SUPPRESS_SLOT, EXCEPTION_TRACE_SLOT, EXCEPTION_TYPED_TAIL_SLOT,
-    UnicodeErrorConstructor,
+    EXCEPTION_SUPPRESS_SLOT, EXCEPTION_TRACE_SLOT, UnicodeErrorConstructor,
 };
 const EXCEPTION_OWNED_EDGE_SLOTS: [usize; 8] = [
     EXCEPTION_MSG_SLOT,
@@ -916,8 +915,8 @@ fn alloc_exception_obj_with_args_payload(
             layout as u8 as u64;
         for (index, policy) in layout.tail_policies().iter().enumerate() {
             let raw = typed_field_default_raw(policy.field);
-            *(ptr.add((EXCEPTION_TYPED_TAIL_SLOT + index) * std::mem::size_of::<u64>())
-                as *mut u64) = raw;
+            *(ptr.add((EXCEPTION_FIXED_WORDS + index) * std::mem::size_of::<u64>()) as *mut u64) =
+                raw;
             if policy.storage == ExceptionFieldStorage::Object {
                 inc_ref_bits(_py, raw);
             }
@@ -930,7 +929,7 @@ fn alloc_exception_obj_with_args_payload(
                 dec_ref_bits(_py, bits);
             }
             for (index, policy) in layout.tail_policies().iter().enumerate() {
-                let slot = ptr.add((EXCEPTION_TYPED_TAIL_SLOT + index) * std::mem::size_of::<u64>())
+                let slot = ptr.add((EXCEPTION_FIXED_WORDS + index) * std::mem::size_of::<u64>())
                     as *mut u64;
                 let raw = *slot;
                 *slot = 0;
@@ -984,7 +983,10 @@ pub(crate) unsafe fn exception_layout_kind(ptr: *mut u8) -> ExceptionLayoutKind 
     let raw = unsafe {
         *(ptr.add(EXCEPTION_LAYOUT_KIND_SLOT * std::mem::size_of::<u64>()) as *const u64)
     };
-    ExceptionLayoutKind::from_u8(raw as u8).unwrap_or(ExceptionLayoutKind::Base)
+    u8::try_from(raw)
+        .ok()
+        .and_then(ExceptionLayoutKind::from_u8)
+        .expect("published managed exception has a valid layout")
 }
 
 /// Allocation-free ABI hook primitive for both exception instances and their
@@ -1028,7 +1030,7 @@ fn exception_typed_tail_slot(
     field: ExceptionTypedField,
 ) -> Option<usize> {
     molt_obj_model::exception_layout::exception_field_slot(layout, field)
-        .filter(|&slot| slot >= EXCEPTION_TYPED_TAIL_SLOT)
+        .filter(|&slot| slot >= EXCEPTION_FIXED_WORDS)
 }
 
 #[inline]

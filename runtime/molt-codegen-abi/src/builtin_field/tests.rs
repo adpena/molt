@@ -5,7 +5,7 @@
 //! member says so.
 
 use super::*;
-use crate::exception_layout::{EXCEPTION_MSG_SLOT, EXCEPTION_TYPED_TAIL_SLOT};
+use crate::exception_layout::{EXCEPTION_FIXED_WORDS, EXCEPTION_MSG_SLOT};
 use crate::test_machine::{Event, Machine};
 
 const OBJECT: u64 = 0x1_0000;
@@ -47,7 +47,7 @@ fn every_member_slot_matches_the_runtime_layout_rule() {
                 EXCEPTION_MSG_SLOT
             } else {
                 tail += 1;
-                EXCEPTION_TYPED_TAIL_SLOT + tail - 1
+                EXCEPTION_FIXED_WORDS + tail - 1
             };
             assert_eq!(exception_field_slot(layout, policy.field), Some(expected));
             assert_eq!(exception_field_layout(policy.field), layout);

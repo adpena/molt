@@ -226,8 +226,8 @@ empty_class = 1
 lookups = { ordinary = 0, enter = 1, exit = 2 }
 
 [generated_object_identity]
-revision = 29
-fingerprint = "b67b7b441cb2c3e0"
+revision = 30
+fingerprint = "e2b287b48b51cb77"
 
 [[import]]
 name = "type_call"

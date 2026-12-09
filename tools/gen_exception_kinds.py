@@ -126,16 +126,20 @@ def load_table(path: Path = TABLE) -> dict:
     data = tomllib.loads(path.read_text(encoding="utf-8"))
     if data.get("schema_version") != 1:
         _fail("exception_kinds.toml schema_version must be 1")
-    unknown = set(data) - {"schema_version", "layout", "builtin", "alias", "module"}
+    unknown = set(data) - {"schema_version", "payload", "layout", "builtin", "alias", "module"}
     if unknown:
         _fail(f"unknown top-level keys: {sorted(unknown)}")
     layouts = [dict(row) for row in data.get("layout", [])]
+    layout_kinds: set[str] = set()
     layout_roots: set[str] = set()
     tags: set[int] = set()
     fields: set[str] = set()
     for layout in layouts:
         if set(layout) != LAYOUT_KEYS or not _IDENT.match(layout["kind"]):
             _fail(f"layout row {layout.get('kind')!r} must have {sorted(LAYOUT_KEYS)}")
+        if layout["kind"] in layout_kinds:
+            _fail(f"duplicate layout kind {layout['kind']!r}")
+        layout_kinds.add(layout["kind"])
         for root in layout["roots"]:
             if not _IDENT.match(root) or root in layout_roots:
                 _fail(f"layout root {root!r} must be a new identifier")
@@ -162,8 +166,10 @@ def load_table(path: Path = TABLE) -> dict:
         if "message" in storages[storages.count("message") :]:
             _fail(f"layout {layout['kind']!r} must list its message alias first")
         layout["members"] = members
-    if "Base" not in {layout["kind"] for layout in layouts}:
-        _fail("the Base layout row is required")
+    if not layouts or layouts[0]["kind"] != "Base" or layouts[0]["roots"] != ["Base"]:
+        _fail("the Base layout and root must be first")
+    if len(layout_kinds) > 255 or len(layout_roots) > 255:
+        _fail("exception payload tags must fit below the invalid u8 sentinel")
     builtins = [dict(row) for row in data.get("builtin", [])]
     aliases = [dict(row) for row in data.get("alias", [])]
     modules = [dict(row) for row in data.get("module", [])]
@@ -237,7 +243,32 @@ def load_table(path: Path = TABLE) -> dict:
             _fail(f"module row {key} names unknown base {row['base']!r}")
     if len(builtins) + len(modules) + 1 > MAX_KINDS:
         _fail("exception kinds exceed the u16 code space")
-    return {"layout": layouts, "builtin": builtins, "alias": aliases, "module": modules}
+    payload = data.get("payload")
+    if not isinstance(payload, dict) or set(payload) != {"words"}:
+        _fail("exception payload must declare its common prefix words")
+    words = payload["words"]
+    if (
+        not isinstance(words, list)
+        or not words
+        or words[-1] != "layout_kind"
+        or any(not isinstance(word, str) or not re.fullmatch(r"[a-z][a-z0-9_]*", word) for word in words)
+        or len(words) != len(set(words))
+    ):
+        _fail("exception payload words must be unique and end in layout_kind")
+    roots = [
+        row.get("layout_root", "Base")
+        for row in builtins
+        if "layout_root" in row or not row["bases"]
+    ]
+    if len(roots) != len(layout_roots) or set(roots) != layout_roots:
+        _fail("each exception layout root must have one builtin owner")
+    return {
+        "payload": words,
+        "layout": layouts,
+        "builtin": builtins,
+        "alias": aliases,
+        "module": modules,
+    }
 
 
 def owners(table: dict) -> list[str]:
@@ -252,6 +283,87 @@ def _rust_str(value: str) -> str:
     return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
+def render_layout_tag(name: str, variants: list[str]) -> list[str]:
+    return [
+        "#[repr(u8)]",
+        "#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]",
+        f"pub enum {name} {{",
+        "    #[default]",
+        *(f"    {variant} = {tag}," for tag, variant in enumerate(variants)),
+        "}",
+        "",
+        f"impl {name} {{",
+        f"    pub const ALL: [Self; {len(variants)}] = [",
+        *(f"        Self::{variant}," for variant in variants),
+        "    ];",
+        "",
+        "    pub const fn from_u8(value: u8) -> Option<Self> {",
+        "        if (value as usize) < Self::ALL.len() {",
+        "            Some(Self::ALL[value as usize])",
+        "        } else {",
+        "            None",
+        "        }",
+        "    }",
+        "}",
+        "",
+    ]
+
+
+def render_payload_layout(table: dict) -> str:
+    layouts = table["layout"]
+    words = table["payload"]
+    kinds = [layout["kind"] for layout in layouts]
+    root_kinds = {root: layout["kind"] for layout in layouts for root in layout["roots"]}
+    root_owners = {
+        row.get("layout_root", "Base"): row["variant"]
+        for row in table["builtin"]
+        if "layout_root" in row or not row["bases"]
+    }
+    lines = [
+        *(f"pub const EXCEPTION_{word.upper()}_SLOT: usize = {slot};" for slot, word in enumerate(words)),
+        f"pub const EXCEPTION_FIXED_WORDS: usize = {len(words)};",
+        "",
+        *render_layout_tag("ExceptionLayoutKind", kinds),
+        *render_layout_tag("ExceptionLayoutRoot", list(root_kinds)),
+        "impl ExceptionLayoutRoot {",
+        "    pub const fn kind(self) -> ExceptionLayoutKind {",
+        "        match self {",
+        *(f"            Self::{root} => ExceptionLayoutKind::{kind}," for root, kind in root_kinds.items()),
+        "        }",
+        "    }",
+        "",
+        "    pub const fn owner_kind(self) -> BuiltinExc {",
+        "        match self {",
+        *(f"            Self::{root} => BuiltinExc::{root_owners[root]}," for root in root_kinds),
+        "        }",
+        "    }",
+        "}",
+        "",
+        "pub const EXCEPTION_PAYLOAD_ABI: u64 = crate::fingerprint_words([",
+        "    EXCEPTION_FIXED_WORDS as u64,",
+        *(f"    EXCEPTION_{word.upper()}_SLOT as u64," for word in sorted(words)),
+    ]
+    for layout in layouts:
+        lines.extend(
+            [
+                f"    ExceptionLayoutKind::{layout['kind']} as u64,",
+                f"    {len(layout['roots'])},",
+                *(f"    ExceptionLayoutRoot::{root} as u64," for root in layout["roots"]),
+                f"    {len(layout['members'])},",
+            ]
+        )
+        for member in layout["members"]:
+            lines.extend(
+                [
+                    f"    ExceptionTypedField::{member['field']} as u64,",
+                    f"    ExceptionFieldStorage::{MEMBER_STORAGE[member['storage']]} as u64,",
+                    f"    {int(member['windows_only'])},",
+                ]
+            )
+    lines.extend(["]);", ""])
+    return "\n".join(lines) + "\n"
+
+
 def render_model(table: dict) -> str:
     builtins = table["builtin"]
     modules = table["module"]
@@ -260,10 +372,11 @@ def render_model(table: dict) -> str:
     out: list[str] = [HEADER]
     out.append(
         "use crate::exception_layout::{BuiltinExceptionSpec, ExceptionBaseSpec, "
-        "ExceptionFieldPolicy, ExceptionFieldStorage, ExceptionLayoutKind, "
-        "ExceptionLayoutRoot, ExceptionMissingRead, ExceptionStrSlot, exception_alias, "
+        "ExceptionFieldPolicy, ExceptionFieldStorage, "
+        "ExceptionMissingRead, ExceptionStrSlot, exception_alias, "
         "exception_spec};\n"
     )
+    out.append(render_payload_layout(table))
     out.append(render_layout_members(table["layout"]))
     out.append(
         "/// Exception classes the runtime constructs itself. The discriminant is the\n"

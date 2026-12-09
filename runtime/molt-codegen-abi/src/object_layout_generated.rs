@@ -538,13 +538,13 @@ pub const METHOD_SITE_LAYOUT_ABI: u64 = crate::fingerprint_words([
     METHOD_SITE_LOOKUP_EXIT,
 ]);
 
-pub const GENERATED_OBJECT_ABI_FINGERPRINT: u64 = 0xb67b7b441cb2c3e0;
-pub const GENERATED_OBJECT_ABI_REVISION: u32 = 29;
+pub const GENERATED_OBJECT_ABI_FINGERPRINT: u64 = 0xe2b287b48b51cb77;
+pub const GENERATED_OBJECT_ABI_REVISION: u32 = 30;
 
 /// Name the link witness shared by compiled code and its runtime.
 #[macro_export]
 macro_rules! generated_object_abi_link_symbol {
     ($mode:literal) => {
-        concat!("molt_generated_object_abi_b67b7b441cb2c3e0_", $mode, "_v29")
+        concat!("molt_generated_object_abi_e2b287b48b51cb77_", $mode, "_v30")
     };
 }

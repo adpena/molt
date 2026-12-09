@@ -11,6 +11,11 @@ import pytest
 
 
 ROOT = Path(__file__).resolve().parents[1]
+BASE_LAYOUT = (
+    'schema_version = 1\n[payload]\nwords = ["msg", "layout_kind"]\n'
+    '[[layout]]\nkind = "Base"\nroots = ["Base"]\nmembers = []\n'
+    '[[builtin]]\nname = "BaseException"\nbases = []\n'
+)
 
 
 def _gen():
@@ -97,19 +102,15 @@ def test_frontend_codes_match_builtin_discriminants() -> None:
 def test_schema_rejects_bad_rows(tmp_path: Path) -> None:
     gen = _gen()
     cases = {
-        "unknown base": '[[builtin]]\nname = "BaseException"\nbases = []\n'
-        '[[builtin]]\nname = "X"\nbases = ["Missing"]\n',
-        "duplicate variant": '[[builtin]]\nname = "BaseException"\nbases = []\n'
-        '[[builtin]]\nname = "BaseException"\nvariant = "BaseException"\nbases = ["BaseException"]\n',
-        "module base": '[[builtin]]\nname = "BaseException"\nbases = []\n'
-        '[[module]]\nowner = "m"\nname = "E"\nvariant = "ME"\nbase = "Nope"\n',
-        "foreign binding": '[[builtin]]\nname = "BaseException"\nbases = []\n'
-        '[[builtin]]\nname = "E"\nbases = ["BaseException"]\nmodule = "m"\nbuiltin_binding = true\n',
+        "names base 'Missing' before its row": '[[builtin]]\nname = "X"\nbases = ["Missing"]\n',
+        "duplicate variant 'BaseException'": '[[builtin]]\nname = "BaseException"\nvariant = "BaseException"\nbases = ["BaseException"]\n',
+        "names unknown base 'Nope'": '[[module]]\nowner = "m"\nname = "E"\nvariant = "ME"\nbase = "Nope"\n',
+        "binds in builtins but belongs to m": '[[builtin]]\nname = "E"\nbases = ["BaseException"]\nmodule = "m"\nbuiltin_binding = true\n',
     }
-    for label, body in cases.items():
-        path = tmp_path / f"{label.replace(' ', '_')}.toml"
-        path.write_text("schema_version = 1\n" + body, encoding="utf-8")
-        with pytest.raises(gen.ExceptionKindTableError):
+    path = tmp_path / "invalid.toml"
+    for diagnostic, body in cases.items():
+        path.write_text(BASE_LAYOUT + body, encoding="utf-8")
+        with pytest.raises(gen.ExceptionKindTableError, match=diagnostic):
             gen.load_table(path)
 
 
@@ -127,10 +128,8 @@ def test_aliases_must_name_a_canonical_row(tmp_path: Path) -> None:
     gen = _gen()
     path = tmp_path / "alias.toml"
     path.write_text(
-        "schema_version = 1\n"
-        '[[builtin]]\nname = "BaseException"\nbases = []\n'
-        '[[alias]]\nname = "IOError"\ncanonical = "OSError"\n',
+        BASE_LAYOUT + '[[alias]]\nname = "IOError"\ncanonical = "OSError"\n',
         encoding="utf-8",
     )
-    with pytest.raises(gen.ExceptionKindTableError):
+    with pytest.raises(gen.ExceptionKindTableError, match="must name a new spelling"):
         gen.load_table(path)
