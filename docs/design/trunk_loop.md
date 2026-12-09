@@ -208,8 +208,8 @@ validates the host and nonce-owned service before stopping a worker.
 If main moves at submit, the integration driver prepares a new candidate.
 Previously passed gates carry only when their declared inputs match. A changed
 input or selection reruns the affected gate. A failed batch bisects at its
-stack boundaries. Publication leaves each commit's postsubmit gates owed until
-a verdict closes them. An infrastructure failure retains that obligation.
+stack boundaries. Postsubmit qualifies the newest published tree using the diff
+from the last green tree. Only a green verdict advances that baseline.
 
 Linux workers run in a nonce-named user service with `ExitType=main` and
 `KillMode=control-group`. Worker exit stops the whole service, including a

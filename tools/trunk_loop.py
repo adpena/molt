@@ -1424,17 +1424,11 @@ Write-Output 'idle'
 """
 
 
-class ControllerRef(NamedTuple):
-    ref: str
-    commit: str
-
-
 def start(
     args: argparse.Namespace,
     *,
     landing: dict | None = None,
     repo: Path = _REPO_ROOT,
-    controller_ref: ControllerRef | None = None,
 ) -> Path:
     cross = authorities()
     host = selected_host(
@@ -1444,10 +1438,7 @@ def start(
     if landing is None and host.os is not cross.HostOS.LINUX:
         retire_terminal_runs(host.name, repo=repo)
     subject = exact_commit(args.commit, repo)
-    revision = "HEAD" if controller_ref is None else controller_ref.ref
-    controller = exact_commit(revision, repo)
-    if controller_ref is not None and controller_ref.commit != controller:
-        raise ValueError("published controller moved before farm launch")
+    controller = exact_commit("HEAD", repo)
     # The controller must be committed: copying dirty source would make the
     # worker identity fictional. Test the clean named controller, not a tar overlay.
     if checked(
@@ -1514,7 +1505,6 @@ def start(
                 run_root,
                 repo,
                 landing,
-                controller_revision=revision,
             )
         except BaseException as exc:
             # No worker was launched: the run is over, with its reason.
@@ -1621,8 +1611,6 @@ def _prepare_launch(
     run_root: Path,
     repo,
     landing,
-    *,
-    controller_revision: str = "HEAD",
 ) -> str:
     """Everything before the launch command; returns the launch script."""
     from concurrent.futures import ThreadPoolExecutor
@@ -1647,7 +1635,7 @@ def _prepare_launch(
                 "bundle",
                 "create",
                 str(bundle),
-                controller_revision,
+                "HEAD",
                 "^" + base,
             ],
             timeout=600,
@@ -1731,6 +1719,10 @@ class WorkerVanished(RuntimeError):
 
 class RunCancelled(RuntimeError):
     """The run's owner cancelled it; no verdict exists."""
+
+
+class RunSuperseded(RunCancelled):
+    """The collector observed that the owner no longer needs this run."""
 
 
 class ResultRefused(ValueError):
@@ -2078,6 +2070,7 @@ def collect(
     *,
     wait: bool = True,
     inventory: tuple[cross_run.Host, ...] | None = None,
+    superseded: Callable[[], bool] | None = None,
 ) -> int:
     record = json.loads(record_path.read_text(encoding="utf-8"))
     if RunState(record["state"]) is RunState.COLLECTED and "landing" in record:
@@ -2112,7 +2105,11 @@ def collect(
                 )
             case RunState.PREPARING | RunState.LAUNCHED:
                 return _collect_live(
-                    record_path, record, wait=wait, inventory=inventory
+                    record_path,
+                    record,
+                    wait=wait,
+                    inventory=inventory,
+                    superseded=superseded,
                 )
 
 
@@ -2122,6 +2119,7 @@ def _collect_live(
     *,
     wait: bool = False,
     inventory: tuple[cross_run.Host, ...] | None = None,
+    superseded: Callable[[], bool] | None = None,
 ) -> int:
     host, transport = transfer_for_record(record)
     launched = (
@@ -2130,6 +2128,8 @@ def _collect_live(
     linux = host.os is authorities().HostOS.LINUX
     blind_since: float | None = None
     while True:
+        if superseded is not None and superseded():
+            raise RunSuperseded(f"main advanced beyond postsubmit {record['commit']}")
         try:
             wait_s = REMOTE_WAIT_S if wait else 0
             if linux:

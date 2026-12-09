@@ -7,7 +7,7 @@ The ordinary landing executor owns gate guards, admission and failure classifica
 from __future__ import annotations
 
 import argparse
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, replace
 import functools
 import hashlib
@@ -17,6 +17,7 @@ from pathlib import Path
 import shlex
 import subprocess
 import sys
+import time
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -40,7 +41,6 @@ from tools.proof_receipts import SourceTreeState  # noqa: E402
 
 if TYPE_CHECKING:
     from tools.cross_run import HostOS
-    from tools.trunk_loop import ControllerRef
 
 SCHEMA = "molt.remote-landing.v2"
 HOST_SETTING = "MOLT_LANDING_GATE_HOST"
@@ -324,6 +324,10 @@ class RemoteRun(NamedTuple):
     passed: tuple[int, ...] = ()
 
 
+class RemoteGateSuperseded(DriverError):
+    """The collector closed its superseded farm run by record."""
+
+
 def run_remote_keep_going(
     repo: Path,
     commit: str,
@@ -332,7 +336,7 @@ def run_remote_keep_going(
     host: str,
     config: GateConfig,
     purpose: FarmPurpose,
-    controller_ref: ControllerRef | None = None,
+    superseded: Callable[[], bool] | None = None,
 ) -> RemoteRun:
     """Run every gate on ``host`` even after a failure (postsubmit): a red run
     returns its logs and failure so the caller attributes every failing test."""
@@ -344,7 +348,7 @@ def run_remote_keep_going(
         config=config,
         keep_going=True,
         purpose=purpose,
-        controller_ref=controller_ref,
+        superseded=superseded,
     )
 
 
@@ -357,7 +361,7 @@ def _remote_run(
     config: GateConfig,
     keep_going: bool,
     purpose: FarmPurpose,
-    controller_ref: ControllerRef | None = None,
+    superseded: Callable[[], bool] | None = None,
 ) -> RemoteRun:
     from molt.disk_capacity import DiskCapacityError
 
@@ -370,7 +374,7 @@ def _remote_run(
             config=config,
             keep_going=keep_going,
             purpose=purpose,
-            controller_ref=controller_ref,
+            superseded=superseded,
         )
     except DiskCapacityError as exc:
         raise RemoteGateStopped(
@@ -441,7 +445,7 @@ def _run_remote(
     config: GateConfig,
     keep_going: bool,
     purpose: FarmPurpose,
-    controller_ref: ControllerRef | None = None,
+    superseded: Callable[[], bool] | None = None,
 ) -> RemoteRun:
     from molt.dx import artifact_root
     from tools import trunk_loop
@@ -482,24 +486,16 @@ def _run_remote(
         commit=commit,
         cell=["landing"],
     )
-    if controller_ref is None:
-        record_path = trunk_loop.start(args, landing=request, repo=repo)
-    else:
-        record_path = trunk_loop.start(
-            args, landing=request, repo=repo, controller_ref=controller_ref
-        )
+    record_path = trunk_loop.start(args, landing=request, repo=repo)
     try:
-        with trunk_loop.interrupt_on_termination():
-            rc = trunk_loop.collect(record_path, inventory=inventory)
-    except BaseException as exc:
-        # The landing stopped: no one will act on this run's verdict, so its
-        # worker slot goes back to the farm now, not at the next sweep. A
-        # signal reaches the collector as KeyboardInterrupt, but a guard that
-        # stops the collector's SSH child first surfaces as a transport error
-        # (2026-12-07: a run so orphaned stayed launched and waited for a slot).
-        if _cancel_abandoned(record_path, f"its landing driver stopped: {exc!r}"):
-            trunk_loop.start_retirement(record_path, inventory_path=inventory_path)
-        raise
+        rc = trunk_loop.collect(record_path, inventory=inventory, superseded=superseded)
+    except trunk_loop.RunSuperseded as exc:
+        # The collector's lease is released before it closes its own run.
+        # A disconnected caller leaves the detached worker available to collect.
+        while not _cancel_abandoned(record_path, str(exc)):
+            time.sleep(trunk_loop.UNREACHABLE_POLL_S)
+        trunk_loop.start_retirement(record_path, inventory_path=inventory_path)
+        raise RemoteGateSuperseded(f"{exc}; record {record_path}") from exc
     record = json.loads(record_path.read_text(encoding="utf-8"))
     if record.get("state") != "collected":
         raise DriverError(f"remote landing completion unknown: {record_path}")

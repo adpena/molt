@@ -133,12 +133,12 @@ Postsubmit runs apart from the landings (`queue postsubmit`): under its own
 lock (`postsubmit.lock`), in its own registered sandbox, the landing sandbox's
 sibling (`custody_layout.postsubmit_sandbox_path`). Its Cargo target is keyed by
 that checkout on the artifact root the storage authority selects, so a landing
-never shares its build, never waits for it and never cancels it. The landing
-runner starts it after each publication and when the queue drains. It fetches
-main, and its clean sandbox switches to that exact head. Selection compares it
-with `refs/molt/last-green`; when that ref is absent it selects all tracked source
-inputs rather than inventing a passing baseline. Rule tokens that require a Git
-base bind to the selected head for this initial full-source run.
+never shares its build or waits for it. The landing runner starts it after
+each publication and when the queue drains. It fetches
+main and compares it with `refs/molt/last-green`. A missing baseline or one
+outside main's history leaves the verdict inconclusive. Diff-based gates
+require a verified base. Before using the sandbox, the runner checks the
+existing process guard markers for readers left by a previous pass.
 
 A queued landing starts the postsubmit runner, and since HF-937 a fast landing
 does too, after its push is confirmed (`molt_dev_queue._start_postsubmit`): main
@@ -189,23 +189,25 @@ commands, gate-output directory and any infrastructure error. A failed receipt
 orders later work; a new invocation can requalify the head after a repair. `queue status`
 includes these receipts; there is no additional registry.
 
-Until 2026-12-07 a pending landing request cancelled postsubmit: all 54
-cancelled receipts named it, and the owed range waited for a run no landing
-interrupted. Now each run finishes. Only a controller mismatch or rewritten
-history cancels one. `prior_main` measures only from decisive (GREEN or RED)
-receipts. A cancelled or inconclusive run leaves its first-parent publication
-owed, and a CANCELLED receipt records its range as `owed: {since, through}`.
-After each run the runner fetches main, repins to its current controller, and
-qualifies the oldest first-parent publication that needs a verdict. Its
-ordinary diff starts at the last green publication, so a known red leaves its
-affected inputs in scope. Later publications wait their turn. Historical farm
-runs pin the published controller independently of the subject being tested.
-A passing run re-fetches main and checks that its tested revision is on
-the fetched history. It verifies the tracking ref and baseline, durably
-publishes the exact-commit verdict, then advances `refs/molt/last-green` in
-a transaction that checks both refs again. An absent baseline uses Git's
-zero object ID. A rewritten history rejects qualification. A failed final
-ref transaction preserves the durable verdict and existing baseline.
+A verdict qualifies a tree. The runner selects the union of gates triggered by
+the net diff from the last green tree to the newest published tip. A green
+verdict advances last green to the tested tip and covers every publication
+through it. A Rust change reverted before that tip leaves no test obligation
+for the intermediate tree. A red, cancelled or inconclusive run leaves the
+green baseline in place. On 2026-12-09, `3b2c0d1801..1565dedce2` changed
+1,108 paths and selected 136 gates.
+
+After each run the runner fetches main and repins to its current controller.
+When the common tracking ref moves, the controller stops its own local gates
+and the collector cancels its own farm run by record. The controller holds
+the postsubmit lock while the local guard records still protect the sandbox.
+A passing run re-fetches main, verifies that its tested revision is still
+the tip, and checks the tracking ref and baseline. It durably publishes the
+exact-commit verdict, then advances `refs/molt/last-green` in a transaction that
+checks both refs again. A failed final ref transaction preserves the durable
+verdict and existing baseline. A RED
+verdict is visible before culprit isolation begins on the first-parent range.
+An automatic revert requires main still to point to that tested tip.
 
 `PostsubmitStatus` is the verdict authority. RED requires a
 `CandidateFailure`: a gate failed for its own reason, this run's own JUnit lists
@@ -214,8 +216,8 @@ is invalid. Any other driver, guard or storage stop, with no evidence of a
 candidate failure, is INCONCLUSIVE, with its error in the receipt; so is a
 failed pre-publication ref check. CANCELLED
 means the run's head was not main's to qualify. Only RED lists suspects and restoration
-commands, and only RED orders later presubmits. An inconclusive run exits
-unsuccessfully and waits for an explicit `queue postsubmit`. LUCI Buildbucket makes
+commands, and only RED orders later presubmits. An inconclusive run exits unsuccessfully if the tip stayed in place. A new
+publication triggers a fresh attempt. LUCI Buildbucket makes
 the same split: FAILURE for the input, INFRA_FAILURE for the infrastructure
 (https://chromium.googlesource.com/infra/luci/luci-go/+/ad07866c5533/buildbucket/proto/common.proto).
 
@@ -224,8 +226,7 @@ A RED receipt (`molt.postsubmit-result.v2`) names each failure as one typed
 gate that failed without naming a failing test (a Cargo test or Clippy cell, a
 scanner, or a pytest gate that crashed before any report), recorded with the
 bound command and toolchains postsubmit ran. A receipt of an older schema
-is no result: readers skip it, so the range since the last decisive v2
-result stays owed and `refs/molt/last-green` alone bounds the first v2 run.
+is no result. Readers skip it. `refs/molt/last-green` bounds tip selection.
 Before 2026-12-07 a failed non-pytest
 gate left `failing_tests: []`: 3 of 11 RED runs (two Cargo cells) stopped no
 landing and gave the culprit search nothing to probe.
@@ -902,10 +903,11 @@ dominant gate; there is no waiver flag (section 10).
 A sibling of `check_changed_clippy.py`, run by the `[[rule]]
 rust-test-changed` (`modes = ["postsubmit"]`, the same globs as
 `rust-clippy-changed`, gate `python tools/check_changed_crate_tests.py --base
-{integration_upstream_commit}`). It runs at postsubmit only, on every landed
-commit, over every reached crate and cell (owner approval, 2026-12-07): in
-148 presubmit runs (20.8 gate-hours, 506 s a run) it caught no defect; its
-five candidate failures were build capacity refusals. No worker-side run left
+{integration_upstream_commit}`). At postsubmit it runs over every reached crate
+and cell for the diff from last green to the tested tip. The owner moved it to
+postsubmit on 2026-12-07 after it caught no defects in 148 presubmit runs
+(20.8 gate-hours, 506 s a run). Its five candidate failures were build capacity
+refusals. No worker-side run left
 a receipt, and none reported a catch, so the worker check went too: a worker
 runs the focused tests of what it changed. Changed-clippy still compiles
 every crate and its tests in presubmit. The defect this lets through to
@@ -1283,8 +1285,8 @@ The trade-off is accepted: presubmit no longer runs data-authority readers (for
 example the readers of `tools/proof_plan.toml`); `tools/generators.py check`
 still runs as a static gate. Landing attempt 16 (a combined candidate) had
 selected about 1,000 files and stopped twice on host memory pressure. Postsubmit
-must still prove that every left reader ran before last-green moves (next
-step).
+must prove the readers selected by the tip diff before last green advances.
+Report readers without a landing envelope as deferred.
 
 **Definitions, not files (2026-11-12, HF-623).** An importer is selected when
 its first hop reaches a definition the change touches, not any part of a
