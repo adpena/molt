@@ -172,8 +172,10 @@ by distance to them.
 
 - Name the changed obligation, plausible defect and independent oracle; extend existing test
   authorities under `docs/spec/areas/testing/0007-testing.md`. No implementation mirrors, mock-only
-  success or count/coverage quotas. Every test file belongs to a proof cell that runs it. Load-bearing
-  changes get adversarial review; recurse on findings, not quotas. Prose/scratch needs no new tests/apparatus.
+  success or count/coverage quotas. No test by reflex (owner, 2026-12-07): add one only for a named
+  defect that nothing else catches, and prefer deleting a test to adding one. Every test file belongs
+  to a proof cell that runs it. Load-bearing changes get adversarial review; recurse on findings, not
+  quotas. Prose/scratch needs no new tests/apparatus.
 - One proof owner selects affected obligations under `tools/proof_plan.toml` and
   `docs/agent/PROOF_QUEUE.md`, inspecting receipts first. Reconcile upstream before long proofs,
   then freeze inputs through receipt generation. Reuse only matching source/tool/environment/
