@@ -1172,18 +1172,11 @@ mod tests {
                 .any(|op| op.s_value.as_deref() == Some(poll)
                     && op.cold().task_kind.as_deref() == Some("coroutine"))
         );
-        use molt_ir::tir::ops::AttrValue;
-        use molt_passes::tir::lower_from_simple::{
-            STATEFUL_FRAME_SIZE_ATTR, STATEFUL_SPILL_BASE_ATTR, lower_to_tir,
-        };
+        use molt_passes::tir::lower_from_simple::lower_to_tir;
         let lifted = lower_to_tir(&Default::default(), executable);
-        assert!(matches!(
-            lifted.attrs.get(STATEFUL_SPILL_BASE_ATTR),
-            Some(AttrValue::Int(32))
-        ));
-        assert!(
-            matches!(lifted.attrs.get(STATEFUL_FRAME_SIZE_ATTR), Some(AttrValue::Int(size)) if *size >= 32)
-        );
+        let frame = lifted.stateful_frame_layout.unwrap();
+        assert_eq!(frame.spill_base, 32);
+        assert!(frame.frame_size >= 32);
         molt_ir::tir::verify::verify_function(&lifted)
             .expect("the shared frame split admits the source poll");
         assert!(initializer.into_fragment(imports, &[], true).is_ok());
@@ -1192,10 +1185,7 @@ mod tests {
     #[test]
     fn stateful_callable_families_publish_owned_polls_and_keep_live_local_homes() {
         use molt_codegen_abi::{GEN_SEND_OFFSET, GEN_THROW_OFFSET};
-        use molt_ir::tir::ops::AttrValue;
-        use molt_passes::tir::lower_from_simple::{
-            STATEFUL_FRAME_SIZE_ATTR, STATEFUL_SPILL_BASE_ATTR, lower_to_tir,
-        };
+        use molt_passes::tir::lower_from_simple::lower_to_tir;
 
         let source = Arc::new(
             ProgramSource::parse(
@@ -1343,12 +1333,9 @@ mod tests {
                 );
             }
             let lifted = lower_to_tir(&Default::default(), executable);
-            assert!(
-                matches!(lifted.attrs.get(STATEFUL_SPILL_BASE_ATTR), Some(AttrValue::Int(base)) if *base == frame_base)
-            );
-            assert!(
-                matches!(lifted.attrs.get(STATEFUL_FRAME_SIZE_ATTR), Some(AttrValue::Int(size)) if *size >= frame_base)
-            );
+            let frame = lifted.stateful_frame_layout.unwrap();
+            assert_eq!(frame.spill_base, frame_base);
+            assert!(frame.frame_size >= frame_base);
             molt_ir::tir::verify::verify_function(&lifted).unwrap();
         }
         assert!(initializer.into_fragment(imports, &[], true).is_ok());

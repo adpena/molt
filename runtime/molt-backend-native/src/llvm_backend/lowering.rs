@@ -319,11 +319,8 @@ pub(crate) fn lower_prepared_tir_to_llvm<'ctx>(
     let abi = require_function_linkage_abi(func, backend);
     let llvm_fn = declare_tir_function_with_abi(func, backend, &abi);
     // A split activation publishes its frame size; task constructors read it.
-    if let Some(AttrValue::Int(frame_size)) = func
-        .attrs
-        .get(crate::tir::lower_from_simple::STATEFUL_FRAME_SIZE_ATTR)
-    {
-        backend.define_stateful_frame_size(&func.name, *frame_size);
+    if let Some(frame_layout) = func.stateful_frame_layout {
+        backend.define_stateful_frame_size(&func.name, frame_layout.frame_size);
     }
     let physical_entry = backend.context.append_basic_block(llvm_fn, "entry");
     backend.builder.position_at_end(physical_entry);

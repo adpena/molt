@@ -44,8 +44,8 @@
 //! so from here on each resume edge leaves the dispatch. The dispatch's `value`
 //! stays the frontend layout's byte size, which is where the spill area
 //! begins; the split writes the frame's final byte size as its
-//! `task_closure_size`. The lift records both ([`STATEFUL_SPILL_BASE_ATTR`],
-//! [`STATEFUL_FRAME_SIZE_ATTR`]); type refinement types a spill-slot reload by
+//! `task_closure_size`. The lift records both in [`StatefulFrameLayout`];
+//! type refinement types a spill-slot reload by
 //! what the split stores there, and every backend publishes the frame size as
 //! the poll's frame-size symbol, which task constructors read. Split IR (a
 //! dispatch with an explicit map) passes through unchanged.
@@ -58,6 +58,7 @@ use molt_ir::tir::cfg::CFG;
 use molt_ir::tir::cfg_liveness::{
     SimpleCfgLivenessFacts, analyze_simple_cfg_liveness_facts_with_cfg, liveness_block_successors,
 };
+use molt_ir::tir::function::StatefulFrameLayout;
 use molt_ir::tir::op_kinds_generated::ExceptionEdgeKind;
 use molt_ir::tir::simple_def_use::{
     SimpleDefinitionFacts, SimpleDefinitionSite, visit_simple_ir_defined_names,
@@ -65,13 +66,6 @@ use molt_ir::tir::simple_def_use::{
 };
 
 use crate::ir::OpIR;
-
-/// Function attribute: the activation frame's byte size after the split.
-pub const STATEFUL_FRAME_SIZE_ATTR: &str = "stateful_frame_size";
-
-/// Function attribute: the byte offset where the split's spill area begins.
-/// Only the split writes a frame slot at or past it.
-pub const STATEFUL_SPILL_BASE_ATTR: &str = "stateful_spill_base";
 
 const FRAME_WORD: i64 = 8;
 
@@ -93,18 +87,11 @@ fn is_frame_publication_operand(kind: OpKind) -> bool {
     )
 }
 
-/// The split frame's spill base and final byte size.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct FrameLayout {
-    pub spill_base: i64,
-    pub frame_size: i64,
-}
-
 /// The split result: the rewritten operations and the frame layout, or `None`
 /// for a function with no state dispatch.
 pub(super) struct FrameSplit {
     pub ops: Vec<OpIR>,
-    pub layout: Option<FrameLayout>,
+    pub layout: Option<StatefulFrameLayout>,
 }
 
 pub(super) fn split_stateful_frame(
@@ -129,7 +116,7 @@ pub(super) fn split_stateful_frame(
         });
         return FrameSplit {
             ops,
-            layout: Some(FrameLayout {
+            layout: Some(StatefulFrameLayout {
                 spill_base: base,
                 frame_size,
             }),
@@ -163,7 +150,7 @@ pub(super) fn split_stateful_frame(
         ops[switch].cold_mut().task_closure_size = Some(base);
         return FrameSplit {
             ops,
-            layout: Some(FrameLayout {
+            layout: Some(StatefulFrameLayout {
                 spill_base: base,
                 frame_size: base,
             }),
@@ -403,7 +390,7 @@ pub(super) fn split_stateful_frame(
     }
     FrameSplit {
         ops: out,
-        layout: Some(FrameLayout {
+        layout: Some(StatefulFrameLayout {
             spill_base: base,
             frame_size,
         }),
@@ -890,7 +877,7 @@ mod tests {
         );
         assert_eq!(
             out.layout,
-            Some(FrameLayout {
+            Some(StatefulFrameLayout {
                 spill_base: 16,
                 frame_size: 24
             })

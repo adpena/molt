@@ -14,6 +14,15 @@ use crate::ir::{ExecutionContextPolicy, FunctionReturnAbi, ParameterCustody};
 
 mod block_retention;
 
+/// Spill area and final byte size of a suspended activation's frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+pub struct StatefulFrameLayout {
+    /// Byte offset at which the split starts storing spilled values.
+    pub spill_base: i64,
+    /// Byte size read by task constructors before calling the poll.
+    pub frame_size: i64,
+}
+
 /// A function in TIR: a collection of basic blocks in SSA form.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TirFunction {
@@ -53,6 +62,7 @@ pub struct TirFunction {
     pub next_value: u32,
     /// Counter for allocating fresh BlockIds.
     pub next_block: u32,
+    pub stateful_frame_layout: Option<StatefulFrameLayout>,
     pub(super) codegen_partition: bool,
     pub(super) entries_resolved: bool,
     pub(super) frame_locals_exposed: bool,
@@ -384,6 +394,7 @@ impl TirFunction {
             entry_block: BlockId(0),
             next_value: 0,
             next_block: 0,
+            stateful_frame_layout: None,
             codegen_partition: false,
             entries_resolved: false,
             frame_locals_exposed: false,

@@ -203,11 +203,8 @@ impl SimpleBackend {
 
     /// A task constructor reads its poll's frame size before calling it.
     pub(super) fn emit_walker_metadata(module: &mut dyn Module, body: &crate::tir::TirFunction) {
-        if let Some(crate::tir::ops::AttrValue::Int(size)) = body
-            .attrs
-            .get(crate::tir::lower_from_simple::STATEFUL_FRAME_SIZE_ATTR)
-        {
-            define_stateful_frame_size(module, &body.name, *size);
+        if let Some(frame_layout) = body.stateful_frame_layout {
+            define_stateful_frame_size(module, &body.name, frame_layout.frame_size);
         }
     }
 

@@ -8,8 +8,7 @@ mod loop_structure;
 mod pre_ssa;
 mod type_inference;
 
-use self::frame_split::{FrameLayout, FrameSplit, split_stateful_frame};
-pub use self::frame_split::{STATEFUL_FRAME_SIZE_ATTR, STATEFUL_SPILL_BASE_ATTR};
+use self::frame_split::{FrameSplit, split_stateful_frame};
 use self::loop_structure::{detect_loop_cond_blocks, detect_loop_structure};
 pub use self::pre_ssa::normalize_loop_indices;
 use self::pre_ssa::rewrite_cell_locals_to_store_load;
@@ -188,20 +187,7 @@ fn lower_to_tir_impl(
     if target_info.is_some() {
         super::passes::global_slot_sites::canonicalize_initialized_reads(&mut tir_func);
     }
-    if let Some(FrameLayout {
-        spill_base,
-        frame_size,
-    }) = stateful_frame
-    {
-        tir_func.attrs.insert(
-            STATEFUL_SPILL_BASE_ATTR.to_string(),
-            crate::tir::ops::AttrValue::Int(spill_base),
-        );
-        tir_func.attrs.insert(
-            STATEFUL_FRAME_SIZE_ATTR.to_string(),
-            crate::tir::ops::AttrValue::Int(frame_size),
-        );
-    }
+    tir_func.stateful_frame_layout = stateful_frame;
     // Preserve the RC drop-insertion marker across the round-trip (see above).
     if had_drop_inserted_marker {
         tir_func.attrs.insert(

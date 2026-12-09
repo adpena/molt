@@ -939,18 +939,13 @@ pub fn lower_to_simple_ir(environment: &BackendEnvironment, func: &TirFunction) 
 
     // The split frame's layout rides on the dispatch it belongs to, so a relift
     // keeps it without splitting again.
-    if let (Some(AttrValue::Int(spill_base)), Some(AttrValue::Int(frame_size))) = (
-        func.attrs
-            .get(crate::tir::lower_from_simple::STATEFUL_SPILL_BASE_ATTR),
-        func.attrs
-            .get(crate::tir::lower_from_simple::STATEFUL_FRAME_SIZE_ATTR),
-    ) {
+    if let Some(frame_layout) = func.stateful_frame_layout {
         let switch = out
             .iter_mut()
             .find(|op| op.kind == molt_ir::OpKind::StateSwitch)
             .unwrap_or_else(|| panic!("{}: a split frame lost its state dispatch", func.name));
-        switch.value = Some(*spill_base);
-        switch.cold_mut().task_closure_size = Some(*frame_size);
+        switch.value = Some(frame_layout.spill_base);
+        switch.cold_mut().task_closure_size = Some(frame_layout.frame_size);
     }
 
     if debug_loop_if_return {

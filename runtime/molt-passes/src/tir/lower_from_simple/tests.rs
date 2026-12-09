@@ -1346,8 +1346,5 @@ fn a_spilled_int_reloads_as_an_int_after_the_split() {
         .collect();
     assert_eq!(reloads.len(), 1, "one spilled value, one reload");
     assert_eq!(tir.value_types[&reloads[0].results[0]], TirType::I64);
-    assert!(matches!(
-        tir.attrs.get(STATEFUL_FRAME_SIZE_ATTR),
-        Some(crate::tir::ops::AttrValue::Int(24))
-    ));
+    assert_eq!(tir.stateful_frame_layout.unwrap().frame_size, 24);
 }

@@ -613,10 +613,7 @@ pub fn refine_types(func: &mut TirFunction) -> usize {
 fn spill_slot_sources(func: &TirFunction) -> HashMap<ValueId, Vec<ValueId>> {
     use super::ops::AttrValue;
     let mut sources = HashMap::default();
-    let Some(AttrValue::Int(base)) = func
-        .attrs
-        .get(super::lower_from_simple::STATEFUL_SPILL_BASE_ATTR)
-    else {
+    let Some(frame_layout) = func.stateful_frame_layout else {
         return sources;
     };
     let Some(frame) = func
@@ -627,7 +624,7 @@ fn spill_slot_sources(func: &TirFunction) -> HashMap<ValueId, Vec<ValueId>> {
         return sources;
     };
     let spill_offset = |op: &super::ops::TirOp| match op.attrs.get("value") {
-        Some(AttrValue::Int(offset)) if offset >= base => Some(*offset),
+        Some(AttrValue::Int(offset)) if *offset >= frame_layout.spill_base => Some(*offset),
         _ => None,
     };
     let mut stores: HashMap<i64, Vec<ValueId>> = HashMap::default();
