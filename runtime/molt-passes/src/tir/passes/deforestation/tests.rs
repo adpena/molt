@@ -133,11 +133,6 @@ fn tuple_scalarization_preserves_calls_on_individual_iterator_elements() {
             .map(|op| (op.operands.clone(), op.results.clone(), op.attrs.clone()))
             .collect();
         assert_eq!(after, before, "{name}");
-        assert!(
-            func.blocks()
-                .flat_map(|block| block.ops.iter())
-                .all(|op| !op.attrs.contains_key("fused"))
-        );
     }
 }
 fn make_unpack_sequence(source: ValueId, results: Vec<ValueId>) -> TirOp {

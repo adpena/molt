@@ -504,16 +504,6 @@ fn alloc_stored_into_non_alloc_field_is_global_escape() {
     assert_eq!(escapes[&alloc_val], EscapeState::GlobalEscape);
 }
 
-/// Helper to make a TirOp with attributes.
-fn make_op_with_attrs(
-    opcode: OpCode,
-    operands: Vec<ValueId>,
-    results: Vec<ValueId>,
-    attrs: AttrDict,
-) -> TirOp {
-    TirOp::new(opcode, operands, results).with_attrs(attrs)
-}
-
 /// A builtin spelling is not a proof that callbacks cannot retain an argument.
 #[test]
 fn builtin_name_does_not_prove_noncapture() {
@@ -563,10 +553,6 @@ fn mutating_method_append_causes_escape() {
     let call_result = func.fresh_value();
     let const_result = func.fresh_value();
 
-    let mut attrs = AttrDict::default();
-
-    attrs.insert("receiver_type".into(), AttrValue::Str("list".into()));
-
     let name = func.intern_name("append");
     let entry = func.block_mut(func.entry_block);
     entry
@@ -574,14 +560,13 @@ fn mutating_method_append_causes_escape() {
         .push(make_op(OpCode::Alloc, vec![], vec![alloc_val]));
     entry
         .ops
-        .push(make_op(OpCode::ConstNone, vec![], vec![list_val]));
+        .push(make_op(OpCode::BuildList, vec![], vec![list_val]));
     // list_val.append(alloc_val) — alloc_val is stored into the list
     entry.ops.push(
-        make_op_with_attrs(
+        make_op(
             OpCode::CallMethod,
             vec![list_val, alloc_val],
             vec![call_result],
-            attrs,
         )
         .with_name(name),
     );

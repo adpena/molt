@@ -322,16 +322,17 @@ fn inplace_ops_call_their_inplace_entry_and_share_the_fast_arm() {
 }
 
 #[test]
-fn the_slow_arm_keeps_the_ops_attributes_and_span() {
+fn the_slow_arm_keeps_the_ops_context_and_span() {
+    use molt_ir::tir::op_flags::TirOpFlag;
     let (mut func, _) = binary(OpCode::Add, [TirType::DynBox, TirType::DynBox]);
     let entry = func.entry_block;
     let op = &mut func.block_mut(entry).ops[0];
     op.source_span = Some((3, 9));
-    op.attrs = AttrDict::from_iter([("marker".into(), AttrValue::Int(7))]);
+    op.set_flag(TirOpFlag::PassesExecutionContext, true);
     run(&mut func);
     let call = &ops(&func, OpCode::CallRuntime)[0].1;
     assert_eq!(call.source_span, Some((3, 9)));
-    assert_eq!(call.attrs.get("marker"), Some(&AttrValue::Int(7)));
+    assert!(call.has_flag(TirOpFlag::PassesExecutionContext));
     assert_eq!(call.origin, None);
 }
 

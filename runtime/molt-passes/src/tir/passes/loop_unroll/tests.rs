@@ -703,10 +703,7 @@ fn rejects_loop_when_body_value_escapes_to_exit() {
     assert!(func.contains_block(header));
 }
 
-/// Regression test for the structural detector: loop is built WITHOUT any
-/// `range_role` metadata (only real ConstInt + Add + Lt ops, exactly what
-/// `range_devirt` produces for `for i in range(8): ...`). Proves the
-/// metadata-keyed dead path is gone and the structural recognizer fires.
+/// Recognize the ConstInt, Add and Lt loop emitted by range devirtualization.
 #[test]
 fn structural_detector_unrolls_real_range_devirt_shape() {
     // for i in range(0, 8, 1): body_op(i)
@@ -716,16 +713,6 @@ fn structural_detector_unrolls_real_range_devirt_shape() {
         body,
         ..
     } = build_test_loop(0, 8, 1, 1);
-
-    // Sanity: no op in the function carries a `range_role` attribute.
-    for block in func.blocks() {
-        for op in &block.ops {
-            assert!(
-                !op.attrs.contains_key("range_role"),
-                "fixture must not emit range_role metadata"
-            );
-        }
-    }
 
     let stats = run(
         &Default::default(),
