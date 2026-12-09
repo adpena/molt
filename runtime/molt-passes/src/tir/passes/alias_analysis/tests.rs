@@ -1218,21 +1218,23 @@ fn opaque_attr_spelling_is_generic_heap_even_with_field_attrs() {
     // may dispatch a dunder), so it is GenericHeap regardless of any stray
     // field attrs.
     let res = empty_res();
-    let ga = op_kind(
+    let mut ga = op_kind(
         OpCode::LoadAttr,
         vec![ValueId(0)],
         vec![ValueId(1)],
         molt_ir::OpKind::GetAttr,
-    )
-    .with_field_offset(8);
+    );
+    ga.attrs.insert("value".into(), AttrValue::Int(8));
+    assert_eq!(ga.field_offset(), None);
     assert_eq!(res.region_of(&ga), MemRegion::GenericHeap);
-    let sa = op_kind(
+    let mut sa = op_kind(
         OpCode::StoreAttr,
         vec![ValueId(0), ValueId(2)],
         vec![],
         molt_ir::OpKind::SetAttrGenericPtr,
-    )
-    .with_field_offset(8);
+    );
+    sa.attrs.insert("value".into(), AttrValue::Int(8));
+    assert_eq!(sa.field_offset(), None);
     assert_eq!(res.region_of(&sa), MemRegion::GenericHeap);
 }
 
