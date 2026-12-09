@@ -1209,7 +1209,7 @@ fn expansion_keeps_a_loop_induction_variable_raw() {
     // the variable keeps its raw carrier.
     for block in func.blocks_mut() {
         for op in &mut block.ops {
-            op.attrs.remove(ProofKind::InlineInt.attr());
+            op.clear_proof(ProofKind::InlineInt);
         }
     }
     assert_eq!(plan(&func)[&next_i], Repr::RawI64Safe);
@@ -1255,7 +1255,7 @@ fn replacing_an_op_that_cannot_raise_adds_no_exception_source() {
     // The marks are what satisfies the verifier.
     for block in func.blocks_mut() {
         for op in &mut block.ops {
-            op.attrs.remove(ProofKind::Nothrow.attr());
+            op.clear_proof(ProofKind::Nothrow);
         }
     }
     assert!(crate::tir::exception_regions::verify_exception_regions(&func).is_err());

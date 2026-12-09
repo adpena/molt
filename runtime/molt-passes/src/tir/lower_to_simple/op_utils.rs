@@ -176,13 +176,6 @@ pub(super) fn result_or_stream_out(op: &TirOp, result_out: Option<String>) -> Op
     result_out.or_else(|| attr_str(&op.attrs, "_simple_out"))
 }
 
-pub(super) fn attr_bool(attrs: &AttrDict, key: &str) -> Option<bool> {
-    match attrs.get(key) {
-        Some(AttrValue::Bool(b)) => Some(*b),
-        _ => None,
-    }
-}
-
 pub(super) fn attr_bytes(attrs: &AttrDict, key: &str) -> Option<Vec<u8>> {
     match attrs.get(key) {
         Some(AttrValue::Bytes(b)) => Some(b.clone()),

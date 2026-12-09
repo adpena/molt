@@ -1276,9 +1276,7 @@ fn a_loop_with_an_unquiet_owned_value_keeps_its_owned_stores() {
     let mut names = molt_ir::tir::names::TirNameInterner::default();
     let object = ValueId(10);
     let mut allocation = quiet_allocation(&mut names, ValueId(5), object);
-    allocation
-        .attrs
-        .remove(ProofKind::ReleaseUnobservable.attr());
+    allocation.clear_proof(ProofKind::ReleaseUnobservable);
     let mut func = loop_function(
         ValueId(1),
         vec![allocation, check(), store(object, None, 1), poll()],

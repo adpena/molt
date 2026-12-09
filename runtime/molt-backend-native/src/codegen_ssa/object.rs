@@ -526,10 +526,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
     fn index(&mut self, b: &mut B, op: &TirOp) {
         // A bounds-check-elimination proof calls the entry that skips the
         // runtime bounds check.
-        let runtime = if matches!(
-            op.attrs.get(ProofKind::BoundsChecked.attr()),
-            Some(AttrValue::Bool(true))
-        ) {
+        let runtime = if op.has_proof(ProofKind::BoundsChecked) {
             RuntimeFn::GetitemUnchecked
         } else {
             RuntimeFn::GetitemMethod

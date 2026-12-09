@@ -9,8 +9,7 @@ use crate::tir::ops::{AttrValue, OpCode, TirOp};
 use crate::tir::simple_value_names::SimpleValueNames;
 
 use super::op_utils::{
-    attr_bool, attr_bytes, attr_float, attr_int, attr_str, operand_args, operand_op,
-    result_or_stream_out,
+    attr_bytes, attr_float, attr_int, attr_str, operand_args, operand_op, result_or_stream_out,
 };
 
 // ---------------------------------------------------------------------------
@@ -323,7 +322,7 @@ fn lower_op(
                     .map(|kind| kind.token().to_owned())
             });
             // Propagate BCE proof so codegen can skip bounds checks.
-            opir.bce_safe = attr_bool(&op.attrs, ProofKind::BoundsChecked.attr());
+            opir.bce_safe = op.has_proof(ProofKind::BoundsChecked).then_some(true);
             Some(opir)
         }
         OpCode::StoreIndex => {
@@ -334,7 +333,7 @@ fn lower_op(
                     kind,
                     args: Some(operand_args(op, value_names)),
                     out, // Propagate BCE proof so codegen can skip bounds checks.
-                    bce_safe: attr_bool(&op.attrs, ProofKind::BoundsChecked.attr()),
+                    bce_safe: op.has_proof(ProofKind::BoundsChecked).then_some(true),
                     ..OpIR::new(kind)
                 }
                 .with_cold(|cold| {

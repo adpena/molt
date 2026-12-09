@@ -777,6 +777,14 @@ pub(crate) fn validate_op_attr_keys<'a>(
             | "no_signed_wrap" => {
                 return Err("legacy flag attribute is forbidden; use typed op flags");
             }
+            "nothrow_proof"
+            | "callback_free_proof"
+            | "inline_int_proof"
+            | "i64_exact_proof"
+            | "release_unobservable"
+            | "bce_safe" => {
+                return Err("legacy proof attribute is forbidden; use typed op proofs");
+            }
             "name" | "method" => {
                 return Err("legacy name or method attribute is forbidden; use the typed op name");
             }
@@ -1530,13 +1538,18 @@ impl TirOp {
     /// checked build asserts each one at the op with its runtime witness.
     #[inline]
     pub fn has_proof(&self, kind: ProofKind) -> bool {
-        matches!(self.attrs.get(kind.attr()), Some(AttrValue::Bool(true)))
+        self.flags.contains_proof(kind)
     }
 
     /// Record the flag proof `kind` on this op. Only a pass holding the proof
     /// may call it.
     pub fn mark_proof(&mut self, kind: ProofKind) {
-        self.attrs.insert(kind.attr().into(), AttrValue::Bool(true));
+        self.flags.set_proof(kind, true);
+    }
+
+    /// Drop a flag proof when a transform invalidates its witness.
+    pub fn clear_proof(&mut self, kind: ProofKind) {
+        self.flags.set_proof(kind, false);
     }
 
     /// Whether this operation is also the canonical pending-call/eval-breaker

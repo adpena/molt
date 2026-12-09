@@ -267,9 +267,7 @@ fn an_object_passed_to_a_call_is_built_for_the_call() {
 #[test]
 fn an_unquiet_class_stays_on_the_heap() {
     let mut func = point_loop(vec![]);
-    func.block_mut(BlockId(2)).ops[0]
-        .attrs
-        .remove(ProofKind::ReleaseUnobservable.attr());
+    func.block_mut(BlockId(2)).ops[0].clear_proof(ProofKind::ReleaseUnobservable);
     let (stats, declined) = run_recording(&mut func);
     assert_eq!(stats.ops_removed, 0);
     assert_eq!(allocations(&func, BlockId(2)), 1);

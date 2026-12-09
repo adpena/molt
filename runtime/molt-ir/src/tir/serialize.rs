@@ -18,6 +18,7 @@ use super::values::{TirValue, ValueId};
 use crate::{ExecutionContextPolicy, FunctionReturnAbi};
 use std::sync::Arc;
 
+/// v18: independent boolean proofs use packed operation flags.
 /// v17: frame-home placement has typed owned and unowned facts.
 /// v16: terminal and exception-region drop placement are typed facts.
 /// v15: stateful frame layout is a typed pair.
@@ -30,7 +31,7 @@ use std::sync::Arc;
 /// v8: definition facts are stored as typed payloads.
 /// v7: a specialized clone carries its exact parameter types (HF-847 slice 3);
 /// v6 made callees relocations into `callee_symbols` (slice 1, I5).
-const TIR_FUNCTION_CACHE_MAGIC: &[u8] = b"MOLT:TIRFUNC:v17\0";
+const TIR_FUNCTION_CACHE_MAGIC: &[u8] = b"MOLT:TIRFUNC:v18\0";
 
 #[derive(Serialize, Deserialize)]
 struct TirFunctionArtifact {

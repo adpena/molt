@@ -1,7 +1,7 @@
 use std::fmt;
 
 use super::op_kinds_generated::{
-    SIMPLEIR_RUNTIME_REQUIREMENT_MASK_BITS, SimpleIrRuntimeRequirementBits,
+    ProofKind, SIMPLEIR_RUNTIME_REQUIREMENT_MASK_BITS, SimpleIrRuntimeRequirementBits,
     SimpleIrRuntimeRequirements,
 };
 
@@ -28,10 +28,13 @@ impl TirOpFlag {
 }
 
 /// Closed execution and ownership facts. The lower word retains the generated
-/// runtime requirement domain. The remaining bits hold `TirOpFlag` values.
+/// runtime requirement domain. The upper word packs `TirOpFlag` values and
+/// independent flag proofs in disjoint ranges.
 #[derive(Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(try_from = "u64", into = "u64")]
 pub struct TirOpFlags(u64);
+
+const _: () = assert!(TirOpFlags::FLAG_MASK & TirOpFlags::PROOF_MASK == 0);
 
 impl TirOpFlags {
     const REQUIREMENT_STORAGE: u64 = u32::MAX as u64;
@@ -40,6 +43,40 @@ impl TirOpFlags {
         | TirOpFlag::FrameSlotRelease.mask()
         | TirOpFlag::PassesExecutionContext.mask()
         | TirOpFlag::NoSignedWrap.mask();
+
+    const PROOF_SHIFT: u32 = 48;
+    const PROOF_MASK: u64 = Self::proof_mask(ProofKind::Nothrow)
+        | Self::proof_mask(ProofKind::CallbackFree)
+        | Self::proof_mask(ProofKind::InlineInt)
+        | Self::proof_mask(ProofKind::I64Exact)
+        | Self::proof_mask(ProofKind::ReleaseUnobservable)
+        | Self::proof_mask(ProofKind::BoundsChecked);
+
+    const fn proof_mask(kind: ProofKind) -> u64 {
+        match kind {
+            ProofKind::Nothrow
+            | ProofKind::CallbackFree
+            | ProofKind::InlineInt
+            | ProofKind::I64Exact
+            | ProofKind::ReleaseUnobservable
+            | ProofKind::BoundsChecked => 1 << (Self::PROOF_SHIFT + kind as u32),
+            ProofKind::ExactResult | ProofKind::ExactResultRange => 0,
+        }
+    }
+
+    pub(crate) const fn contains_proof(self, kind: ProofKind) -> bool {
+        self.0 & Self::proof_mask(kind) != 0
+    }
+
+    pub(crate) fn set_proof(&mut self, kind: ProofKind, enabled: bool) {
+        let mask = Self::proof_mask(kind);
+        assert_ne!(mask, 0, "proof {kind:?} requires typed evidence");
+        if enabled {
+            self.0 |= mask;
+        } else {
+            self.0 &= !mask;
+        }
+    }
 
     pub const fn is_empty(&self) -> bool {
         self.0 == 0
@@ -73,7 +110,7 @@ impl TryFrom<u64> for TirOpFlags {
     type Error = &'static str;
 
     fn try_from(bits: u64) -> Result<Self, Self::Error> {
-        let reserved = !(Self::FLAG_MASK | Self::REQUIREMENT_STORAGE);
+        let reserved = !(Self::FLAG_MASK | Self::REQUIREMENT_STORAGE | Self::PROOF_MASK);
         if bits & reserved != 0
             || SimpleIrRuntimeRequirements::from_bits(bits as SimpleIrRuntimeRequirementBits)
                 .is_none()
@@ -102,6 +139,11 @@ impl fmt::Debug for TirOpFlags {
         ] {
             if self.contains(flag) {
                 flags.entry(&flag);
+            }
+        }
+        for &kind in ProofKind::ALL {
+            if self.contains_proof(kind) {
+                flags.entry(&kind);
             }
         }
         let requirements = self.requirements();
