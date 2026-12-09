@@ -806,6 +806,7 @@ pub(super) fn run_with_cells(
                 op.operands.remove(1);
             }
             op.origin = Some(field_op);
+            op.set_simple_ir_var(None);
             op.attrs.insert("value".into(), AttrValue::Int(offset));
             let mut routing = op.routing().clone();
             routing.class_definition = None;

@@ -2006,6 +2006,45 @@ fn field_fact_module(entries_resolved: bool, extra: Option<serde_json::Value>) -
     TirModule::with_own_table("m", functions)
 }
 
+#[test]
+fn exact_field_load_discards_the_source_layout_operand() {
+    use molt_ir::OpKind;
+    use serde_json::json;
+
+    let class = "class:m:C";
+    let module = field_fact_module(
+        true,
+        Some(json!([
+            {"kind":"guarded_field_get","args":["obj"],"var":"value","s_value":"x",
+             "value":8,"class_definition":class,"out":"field"},
+            {"kind":"ret","args":["field"]}
+        ])),
+    );
+    let mut caller = body(&module, "extra").clone();
+    caller.exact_param_types = vec![
+        TirType::Class(molt_ir::ClassId::of_definition(class)),
+        TirType::I64,
+    ];
+    let input = caller
+        .blocks()
+        .flat_map(|block| &block.ops)
+        .find(|op| op.origin == Some(OpKind::GuardedFieldGet))
+        .unwrap();
+    assert_eq!(input.simple_ir_var().unwrap().operand_index(), Some(1));
+    molt_ir::tir::verify::verify_function(&caller).unwrap();
+
+    let members = exact_receiver_fields::exact_members(&module, &module.body_index());
+    assert_eq!(exact_receiver_fields::run(&mut caller, &members), 1);
+    molt_ir::tir::verify::verify_function(&caller).unwrap();
+    let output = caller
+        .blocks()
+        .flat_map(|block| &block.ops)
+        .find(|op| op.origin == Some(OpKind::Load))
+        .unwrap();
+    assert_eq!(output.operands.len(), 1);
+    assert!(output.simple_ir_var().is_none());
+}
+
 fn field_read_proof(module: &TirModule) -> Option<TirType> {
     body(module, "make")
         .blocks()
