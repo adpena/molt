@@ -176,6 +176,10 @@ impl<'a> SsaContext<'a> {
                     op.value.map_or(OpPayload::None, OpPayload::ExceptionLabel),
                     None,
                 ),
+                None if super::super::ops::has_field_offset(opcode, Some(op.kind)) => (
+                    op.value.map_or(OpPayload::None, OpPayload::FieldOffset),
+                    None,
+                ),
                 Some(LiteralPayloadKind::None | LiteralPayloadKind::Owned(_)) | None => {
                     let value = op
                         .value

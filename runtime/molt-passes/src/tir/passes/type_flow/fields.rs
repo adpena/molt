@@ -129,13 +129,6 @@ fn site(func: &TirFunction, op: &TirOp) -> String {
     }
 }
 
-fn offset(op: &TirOp) -> Option<i64> {
-    match op.attrs.get("value")? {
-        AttrValue::Int(offset) => Some(*offset),
-        _ => None,
-    }
-}
-
 /// The join of every attributable writer, and the first writer that lost
 /// each field, offset or name its fact.
 #[derive(Default)]
@@ -180,7 +173,8 @@ impl Joins {
         for block in blocks {
             for op in func.block(block).ops.iter().filter(|op| writes(op)) {
                 if op.opcode == OpCode::StoreAttr && op.origin == Some(OpKind::Store) {
-                    let (Some(offset), [receiver, value]) = (offset(op), op.operands.as_slice())
+                    let (Some(offset), [receiver, value]) =
+                        (op.field_offset(), op.operands.as_slice())
                     else {
                         continue;
                     };
@@ -432,9 +426,10 @@ pub(super) fn type_field_loads(
             if !reads(op) {
                 continue;
             }
-            let (Some(offset), Some(TirType::Class(class))) =
-                (offset(op), op.operands.first().and_then(|r| exact.get(r)))
-            else {
+            let (Some(offset), Some(TirType::Class(class))) = (
+                op.field_offset(),
+                op.operands.first().and_then(|r| exact.get(r)),
+            ) else {
                 continue;
             };
             let field = (*class, offset);

@@ -334,10 +334,10 @@ fn forwarded_load_keeps_the_reference_the_load_gave_it() {
     let mut field_value = op(OpCode::Alloc, vec![], vec![text]);
     field_value.attrs.insert("value".into(), AttrValue::Int(16));
     let mut store = op(OpCode::StoreAttr, vec![object, text], vec![]);
-    store.attrs.insert("value".into(), AttrValue::Int(0));
+    store.payload = molt_ir::tir::ops::OpPayload::FieldOffset(0);
     store.origin = Some(molt_ir::OpKind::Store);
     let mut load = op(OpCode::LoadAttr, vec![object], vec![loaded]);
-    load.attrs.insert("value".into(), AttrValue::Int(0));
+    load.payload = molt_ir::tir::ops::OpPayload::FieldOffset(0);
     load.origin = Some(molt_ir::OpKind::Load);
     body(
         &mut func,

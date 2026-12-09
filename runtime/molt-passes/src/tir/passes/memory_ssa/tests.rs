@@ -29,7 +29,7 @@ fn const_str(value: &str, result: ValueId) -> TirOp {
 /// An ordinary typed-slot store `obj.<offset> = val`.
 fn store(obj: ValueId, val: ValueId, offset: i64) -> TirOp {
     let mut o = op(OpCode::StoreAttr, vec![obj, val], vec![]);
-    o.attrs.insert("value".into(), AttrValue::Int(offset));
+    o.payload = molt_ir::tir::ops::OpPayload::FieldOffset(offset);
     o.origin = Some(molt_ir::OpKind::Store);
     o
 }
@@ -38,7 +38,7 @@ fn store(obj: ValueId, val: ValueId, offset: i64) -> TirOp {
 /// decides whether it is callback-free and becomes a MemoryUse.
 fn load(obj: ValueId, offset: i64, r: ValueId) -> TirOp {
     let mut o = op(OpCode::LoadAttr, vec![obj], vec![r]);
-    o.attrs.insert("value".into(), AttrValue::Int(offset));
+    o.payload = molt_ir::tir::ops::OpPayload::FieldOffset(offset);
     o.origin = Some(molt_ir::OpKind::Load);
     o
 }

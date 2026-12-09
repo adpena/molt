@@ -67,7 +67,7 @@ use molt_ir::deterministic_hash::{HashMap, HashSet};
 
 use crate::tir::blocks::{BlockId, Terminator};
 use crate::tir::function::TirFunction;
-use crate::tir::ops::{AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::{TirValue, ValueId};
 
@@ -1953,9 +1953,9 @@ fn materialize(
                 let Field::Value(value) = field else {
                     continue;
                 };
-                let mut store = TirOp::new(OpCode::StoreAttr, vec![object, value], vec![]);
+                let mut store = TirOp::new(OpCode::StoreAttr, vec![object, value], vec![])
+                    .with_field_offset(offset);
                 store.origin = Some(OpKind::Store);
-                store.attrs.insert("value".into(), AttrValue::Int(offset));
                 // A fresh instance's in-order first store over the missing word.
                 store.mark_proof(ProofKind::Nothrow);
                 store.mark_proof(ProofKind::CallbackFree);

@@ -5,7 +5,7 @@ use crate::tir::clone_support::LabelAllocator;
 use crate::tir::function::TirFunction;
 use crate::tir::op_kinds_generated::ExceptionEdgeKind;
 use crate::tir::op_kinds_generated::ProofKind;
-use crate::tir::ops::{AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::passes::ownership_lattice_min::owned_alias;
 use crate::tir::passes::spliced_frame::{self, Level};
 use crate::tir::types::TirType;
@@ -348,10 +348,8 @@ pub(super) fn splice(
     let miss = caller.fresh_block();
     let entry = prefix.emit(caller, miss, |caller, state| {
         let field = word(caller, TirType::DynBox);
-        let mut probe = TirOp::new(OpCode::ProbeInlineField, vec![state.receiver], vec![field]);
-        probe
-            .attrs
-            .insert("value".into(), AttrValue::Int(state.offset));
+        let mut probe = TirOp::new(OpCode::ProbeInlineField, vec![state.receiver], vec![field])
+            .with_field_offset(state.offset);
         probe.source_span = span;
         let packed_args = vec![field, state.row, state.column];
         let flag = caller.fresh_value();

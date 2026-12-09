@@ -197,7 +197,9 @@ fn print_op(op: &TirOp, names: &TirNameInterner) -> String {
     };
     let attrs_str = match op.payload {
         super::ops::OpPayload::None => attrs_str,
-        super::ops::OpPayload::Int(value) | super::ops::OpPayload::ExceptionLabel(value) => {
+        super::ops::OpPayload::Int(value)
+        | super::ops::OpPayload::ExceptionLabel(value)
+        | super::ops::OpPayload::FieldOffset(value) => {
             format!(" value={value}{attrs_str}")
         }
         super::ops::OpPayload::Bool(value) => format!(" value={value}{attrs_str}"),

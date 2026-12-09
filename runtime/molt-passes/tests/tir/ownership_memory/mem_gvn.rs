@@ -34,7 +34,7 @@ fn fixed_boxed_alloc(result: ValueId) -> TirOp {
 /// admitted only when the shared pristine-slot analysis proves this exact site.
 fn store(obj: ValueId, val: ValueId, offset: i64) -> TirOp {
     let mut o = op(OpCode::StoreAttr, vec![obj, val], vec![]);
-    o.attrs.insert("value".into(), AttrValue::Int(offset));
+    o.payload = molt_ir::tir::ops::OpPayload::FieldOffset(offset);
     o.origin = Some(molt_ir::OpKind::Store);
     o
 }
@@ -43,7 +43,7 @@ fn store(obj: ValueId, val: ValueId, offset: i64) -> TirOp {
 /// whether this operation is callback-free and eligible for forwarding.
 fn load(obj: ValueId, offset: i64, r: ValueId) -> TirOp {
     let mut o = op(OpCode::LoadAttr, vec![obj], vec![r]);
-    o.attrs.insert("value".into(), AttrValue::Int(offset));
+    o.payload = molt_ir::tir::ops::OpPayload::FieldOffset(offset);
     o.origin = Some(molt_ir::OpKind::Load);
     o
 }
@@ -847,7 +847,7 @@ fn guarded_field_get_is_not_a_typed_slot_load() {
         vec![ValueId(0), ValueId(1)],
         vec![ValueId(3)],
     );
-    o.attrs.insert("value".into(), AttrValue::Int(8));
+    o.payload = molt_ir::tir::ops::OpPayload::FieldOffset(8);
     o.origin = Some(molt_ir::OpKind::GuardedFieldGet);
     assert_eq!(o.plain_typed_slot_load(), None);
 }
@@ -864,7 +864,7 @@ fn guarded_field_get_fallback_blocks_forwarding() {
         r: ValueId,
     ) -> TirOp {
         let mut o = op(OpCode::LoadAttr, vec![obj, ver], vec![r]);
-        o.attrs.insert("value".into(), AttrValue::Int(offset));
+        o.payload = molt_ir::tir::ops::OpPayload::FieldOffset(offset);
         o.origin = Some(molt_ir::OpKind::GuardedFieldGet);
         o.set_routing(molt_ir::tir::op_routing::OpRouting {
             class_definition: Some(molt_ir::tir::op_routing::ClassDefinition::intern(

@@ -42,7 +42,7 @@ fn guarded_fields_preserve_tagged_receivers_at_runtime_admission() {
             )
             .with_origin(kind)
             .with_name(name)
-            .with_attrs(AttrDict::from_iter([("value".into(), AttrValue::Int(0))]))
+            .with_field_offset(0)
             .with_routing(molt_ir::tir::op_routing::OpRouting {
                 class_definition: Some(class),
                 ..Default::default()
@@ -100,7 +100,7 @@ fn typed_field_inline_access_checks_receiver_before_dereferencing() {
                 if is_load { vec![result] } else { vec![] },
             )
             .with_origin(kind)
-            .with_attrs(AttrDict::from_iter([("value".into(), AttrValue::Int(0))])),
+            .with_field_offset(0),
         );
         if !is_load {
             entry.ops.push(const_none_def(result));

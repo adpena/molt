@@ -169,12 +169,12 @@ fn fixed_slot_proofs_exclude_guarded_and_releasing_accesses() {
     let neutral = integer(&mut func, 7);
     let mut store = op(OpCode::StoreAttr, &[object, neutral], &[]);
     store.origin = Some(molt_ir::OpKind::Store);
-    store.attrs.insert("value".into(), AttrValue::Int(0));
+    store.payload = molt_ir::tir::ops::OpPayload::FieldOffset(0);
     let first = append(&mut func, store.clone());
     let result = func.fresh_value();
     let mut load = op(OpCode::LoadAttr, &[object], &[result]);
     load.origin = Some(molt_ir::OpKind::Load);
-    load.attrs.insert("value".into(), AttrValue::Int(0));
+    load.payload = molt_ir::tir::ops::OpPayload::FieldOffset(0);
     let plain = append(&mut func, load.clone());
     load.results = vec![func.fresh_value()];
     load.origin = Some(molt_ir::OpKind::GuardedLoad);
@@ -302,7 +302,7 @@ fn trace_lifecycle_revokes_slot_history_and_leaf_admission() {
         let neutral = integer(&mut func, 7);
         let mut store = op(OpCode::StoreAttr, &[object, neutral], &[]);
         store.origin = Some(molt_ir::OpKind::Store);
-        store.attrs.insert("value".into(), AttrValue::Int(0));
+        store.payload = molt_ir::tir::ops::OpPayload::FieldOffset(0);
         let before = append(&mut func, store.clone());
         let mut trace = op(OpCode::Copy, &[], &[]);
         trace.origin = Some(kind);

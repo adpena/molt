@@ -5,7 +5,7 @@ use crate::tir::op_kinds_generated::{
 use crate::tir::op_kinds_generated::{
     SimpleIrVarFieldRole, simpleir_first_trailing_result_arg_table, simpleir_var_field_role_table,
 };
-use crate::tir::ops::{OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp, has_field_offset};
 use crate::tir::simple_value_names::SimpleValueNames;
 
 use super::op_utils::{
@@ -270,14 +270,26 @@ fn lower_op(
         OpCode::Bool => Some(operand_op(molt_ir::OpKind::Bool, op, out_var, value_names)),
 
         // Memory.
-        OpCode::LoadAttr => {
-            let kind = op.origin.unwrap_or(molt_ir::OpKind::GetAttr);
+        OpCode::LoadAttr | OpCode::StoreAttr => {
+            let (default, out) = if op.opcode == OpCode::LoadAttr {
+                (molt_ir::OpKind::GetAttr, out_var)
+            } else {
+                (
+                    molt_ir::OpKind::SetAttr,
+                    result_or_stream_out(op, names, out_var),
+                )
+            };
+            let kind = op.origin.unwrap_or(default);
             Some(OpIR {
                 kind,
                 args: Some(operand_args(op, value_names)),
                 s_value: op.name(names).map(str::to_owned),
-                value: attr_int(&op.attrs, "value"),
-                out: out_var,
+                value: if has_field_offset(op.opcode, op.origin) {
+                    op.field_offset()
+                } else {
+                    attr_int(&op.attrs, "value")
+                },
+                out,
                 ..OpIR::new(kind)
             })
         }
@@ -297,18 +309,6 @@ fn lower_op(
             };
             assign_multi_result_transport(&mut simple, op, value_names);
             Some(simple)
-        }
-        OpCode::StoreAttr => {
-            let kind = op.origin.unwrap_or(molt_ir::OpKind::SetAttr);
-            let out = result_or_stream_out(op, names, out_var);
-            Some(OpIR {
-                kind,
-                args: Some(operand_args(op, value_names)),
-                s_value: op.name(names).map(str::to_owned),
-                value: attr_int(&op.attrs, "value"),
-                out,
-                ..OpIR::new(kind)
-            })
         }
         OpCode::Index => {
             let kind = op.origin.unwrap_or(molt_ir::OpKind::Index);

@@ -178,14 +178,12 @@ fn object_new_bound_copied_into_container_escapes() {
 /// typed-slot write; everything else (`set_attr_generic_ptr`, …)
 /// is dict-routed.
 fn make_store_attr(original_kind: molt_ir::OpKind, target: ValueId, value: ValueId) -> TirOp {
-    let mut attrs = AttrDict::default();
+    let op = TirOp::new(OpCode::StoreAttr, vec![target, value], vec![]).with_origin(original_kind);
     if original_kind == molt_ir::OpKind::Store {
-        attrs.insert("value".into(), AttrValue::Int(0));
+        op.with_field_offset(0)
+    } else {
+        op
     }
-
-    TirOp::new(OpCode::StoreAttr, vec![target, value], vec![])
-        .with_origin(original_kind)
-        .with_attrs(attrs)
 }
 
 /// Build a `Copy` op carrying an `origin` passthrough (the form the

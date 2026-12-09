@@ -820,6 +820,7 @@ pub enum OpPayload {
     Int(i64),
     Bool(bool),
     ExceptionLabel(i64),
+    FieldOffset(i64),
 }
 
 impl OpPayload {
@@ -873,10 +874,14 @@ impl StarShape {
 /// Retired dictionary keys cannot be used to smuggle a second payload.
 pub(crate) fn validate_op_attr_keys<'a>(
     opcode: Option<OpCode>,
+    origin: Option<crate::OpKind>,
     keys: impl IntoIterator<Item = &'a str>,
 ) -> Result<(), &'static str> {
     for key in keys {
         match key {
+            "value" if opcode.is_some_and(|opcode| has_field_offset(opcode, origin)) => {
+                return Err("legacy value attr is forbidden on field offsets");
+            }
             "value" if matches!(opcode, Some(OpCode::ConstInt | OpCode::ConstBool)) => {
                 return Err("legacy value attr is forbidden on scalar literals");
             }
@@ -1007,6 +1012,21 @@ pub(crate) fn validate_op_attr_keys<'a>(
         }
     }
     Ok(())
+}
+
+/// Byte offsets used by field load, store and probe operations.
+pub fn has_field_offset(opcode: OpCode, origin: Option<crate::OpKind>) -> bool {
+    use crate::OpKind;
+    matches!(
+        (opcode, origin),
+        (
+            OpCode::LoadAttr,
+            Some(OpKind::Load | OpKind::GuardedLoad | OpKind::GuardedFieldGet)
+        ) | (
+            OpCode::StoreAttr,
+            Some(OpKind::Store | OpKind::GuardedFieldSet)
+        ) | (OpCode::ProbeInlineField, _)
+    )
 }
 
 /// Executable builtin identity, separate from positional arguments. A name
@@ -1412,6 +1432,24 @@ impl TirOp {
         self
     }
 
+    pub fn field_offset(&self) -> Option<i64> {
+        match self.payload {
+            OpPayload::FieldOffset(offset) => Some(offset),
+            _ => None,
+        }
+    }
+
+    pub fn set_field_offset(&mut self, offset: i64) {
+        // A generic field operation can carry a legacy transport value.
+        self.attrs.remove("value");
+        self.payload = OpPayload::FieldOffset(offset);
+    }
+
+    pub fn with_field_offset(mut self, offset: i64) -> Self {
+        self.set_field_offset(offset);
+        self
+    }
+
     /// The op with these attributes (HF-1068: string-keyed payloads only
     /// shrink; prefer a typed field).
     #[must_use]
@@ -1619,10 +1657,9 @@ impl TirOp {
         if self.origin != Some(crate::OpKind::Load) {
             return None;
         }
-        match self.attrs.get("value") {
-            Some(AttrValue::Int(offset)) if *offset >= 0 => Some((self.operands[0], *offset)),
-            _ => None,
-        }
+        self.field_offset()
+            .filter(|offset| *offset >= 0)
+            .map(|offset| (self.operands[0], offset))
     }
 
     /// A direct fixed-offset field store: `[object, value]`, nonnegative byte
@@ -1641,10 +1678,9 @@ impl TirOp {
         if self.origin != Some(crate::OpKind::Store) {
             return None;
         }
-        match self.attrs.get("value") {
-            Some(AttrValue::Int(offset)) if *offset >= 0 => Some((self.operands[0], *offset)),
-            _ => None,
-        }
+        self.field_offset()
+            .filter(|offset| *offset >= 0)
+            .map(|offset| (self.operands[0], offset))
     }
 
     pub fn source_site(&self) -> Option<SourceSite> {
@@ -2163,13 +2199,13 @@ mod tests {
         op.operands = vec![ValueId(0), ValueId(1)];
         op.results.clear();
         op.origin = Some(OpKind::Store);
-        op.attrs.insert("value".into(), AttrValue::Int(8));
+        op.payload = OpPayload::FieldOffset(8);
         assert_eq!(op.plain_typed_slot_store(), Some((ValueId(0), 8)));
-        op.attrs.remove("value");
+        op.payload = OpPayload::None;
         assert_eq!(op.plain_typed_slot_store(), None);
-        op.attrs.insert("value".into(), AttrValue::Int(-1));
+        op.payload = OpPayload::FieldOffset(-1);
         assert_eq!(op.plain_typed_slot_store(), None);
-        op.attrs.insert("value".into(), AttrValue::Int(0));
+        op.payload = OpPayload::FieldOffset(0);
         for kind in [
             crate::OpKind::GuardedFieldSet,
             crate::OpKind::SetAttrGenericPtr,
@@ -2196,7 +2232,7 @@ mod tests {
         op.opcode = OpCode::StoreAttr;
         op.operands = vec![ValueId(0), ValueId(1)];
         op.results.clear();
-        op.attrs.insert("value".into(), AttrValue::Int(8));
+        op.payload = OpPayload::FieldOffset(8);
 
         op.origin = Some(OpKind::Store);
         assert_eq!(op.plain_typed_slot_store(), Some((ValueId(0), 8)));
@@ -2213,14 +2249,14 @@ mod tests {
         op.operands = vec![ValueId(0)];
         op.results = vec![ValueId(1)];
         op.origin = Some(OpKind::Load);
-        op.attrs.insert("value".into(), AttrValue::Int(8));
+        op.payload = OpPayload::FieldOffset(8);
         assert_eq!(op.plain_typed_slot_load(), Some((ValueId(0), 8)));
 
-        op.attrs.remove("value");
+        op.payload = OpPayload::None;
         assert_eq!(op.plain_typed_slot_load(), None);
-        op.attrs.insert("value".into(), AttrValue::Int(-1));
+        op.payload = OpPayload::FieldOffset(-1);
         assert_eq!(op.plain_typed_slot_load(), None);
-        op.attrs.insert("value".into(), AttrValue::Int(0));
+        op.payload = OpPayload::FieldOffset(0);
         for kind in [
             crate::OpKind::GuardedFieldGet,
             crate::OpKind::GetAttr,
