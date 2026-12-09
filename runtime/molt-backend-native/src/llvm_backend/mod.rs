@@ -272,6 +272,15 @@ impl<'ctx> LlvmBackend<'ctx> {
             .ptr_sized_int_type(&self.machine.get_target_data(), None)
     }
 
+    pub(crate) fn target_pointer_width(&self) -> molt_codegen_abi::PointerWidth {
+        use molt_codegen_abi::PointerWidth;
+        match self.pointer_sized_int_type().get_bit_width() {
+            u32::BITS => PointerWidth::Bits32,
+            u64::BITS => PointerWidth::Bits64,
+            _ => PointerWidth::Unknown,
+        }
+    }
+
     /// Attach the mandatory, retained relocation to the runtime's exact
     /// generated-object ABI. This belongs to module construction/emission so
     /// every direct LLVM consumer receives the witness; compile drivers cannot

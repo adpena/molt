@@ -5,6 +5,25 @@ use inkwell::values::PhiValue;
 use molt_ir::OpKind;
 
 #[test]
+fn wasm_iterator_step_preserves_the_cached_tuple_field() {
+    let ctx = Context::create();
+    let backend = LlvmBackend::new_for_target(
+        Default::default(),
+        &ctx,
+        "wasm_iterator",
+        crate::CodegenTarget::Wasm32Wasip1,
+        crate::llvm_backend::MoltOptLevel::O0,
+    );
+    let step = backend.iter_step_helper();
+    backend.module.verify().expect("wasm iterator helper ABI");
+    let ir = step.print_to_string().to_string();
+    // The iterator index occupies four bytes on wasm32. An eight-byte store
+    // for the next index would overwrite the adjacent cached tuple pointer.
+    assert!(ir.contains("store i32 %word_as_usize"), "{ir}");
+    assert!(ir.contains("%target_usize = load i32"), "{ir}");
+}
+
+#[test]
 fn direct_runtime_calls_use_classified_boxed_abi() {
     for (symbol, arity) in [
         ("molt_cell_new", 1),

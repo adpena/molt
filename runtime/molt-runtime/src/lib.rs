@@ -812,9 +812,9 @@ pub(crate) use crate::object::layout::{
     iter_set_cached_tuple, iter_set_index, iter_target_bits, map_cached_tuple, map_func_bits,
     map_iters_ptr, map_set_cached_tuple, module_dict_bits, module_name_bits, property_del_bits,
     property_get_bits, property_set_bits, range_len_i64, range_start_bits, range_step_bits,
-    range_stop_bits, reversed_index, reversed_set_index, reversed_target_bits, seq_vec_ptr,
-    slice_start_bits, slice_step_bits, slice_stop_bits, staticmethod_func_bits, super_obj_bits,
-    super_type_bits, union_type_args_bits, zip_iters_ptr, zip_strict_bits,
+    range_stop_bits, seq_vec_ptr, slice_start_bits, slice_step_bits, slice_stop_bits,
+    staticmethod_func_bits, super_obj_bits, super_type_bits, union_type_args_bits, zip_iters_ptr,
+    zip_strict_bits,
 };
 #[cfg(test)]
 pub(crate) use crate::object::layout::{function_dict_bits, function_set_dict_bits};

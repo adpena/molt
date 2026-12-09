@@ -8,6 +8,7 @@ use std::vec;
 use std::vec::Vec;
 
 use crate::frame_record::FrameBuilder;
+use crate::thread_record::RecordWordBuilder;
 use crate::word::{WordBuilder, WordComparison};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -112,6 +113,20 @@ impl crate::thread_record::RecordWordBuilder for Machine {
     }
     fn load_shared_word(&mut self, address: u64, offset: i32) -> u64 {
         self.load_word(address, offset)
+    }
+}
+
+impl crate::list_item::TargetUsizeBuilder for Machine {
+    fn load_target_usize(&mut self, address: u64, offset: i32) -> u64 {
+        self.load_word(address, offset)
+    }
+
+    fn store_target_usize(&mut self, address: u64, offset: i32, value: u64) {
+        self.store_word(address, offset, value);
+    }
+
+    fn target_pointer_width(&self) -> crate::PointerWidth {
+        crate::PointerWidth::Bits64
     }
 }
 

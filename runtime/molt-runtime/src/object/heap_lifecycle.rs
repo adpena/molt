@@ -792,7 +792,7 @@ pub(crate) unsafe fn visit_payload_owned_values<V: FnMut(u64) + ?Sized>(
                 visit_ptr(super::layout::call_iter_cached_tuple(ptr), visit);
             }
             HeapLifecycleHandler::Reversed => {
-                visit_bits(super::layout::reversed_target_bits(ptr), visit);
+                visit_bits(super::layout::iter_target_bits(ptr), visit);
             }
             HeapLifecycleHandler::Zip => {
                 let iters = super::layout::zip_iters_ptr(ptr);

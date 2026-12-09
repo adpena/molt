@@ -577,12 +577,13 @@ pub struct GeneratedObjectAbiFacts {
     pub list_object_pointer_words: usize,
     pub specialized_list_object_pointer_words: usize,
     pub list_object_trailer_words: usize,
+    pub iterator_payload_abi: u64,
     pub header_layout_fingerprint: u64,
     pub value_boxing_fingerprint: u64,
 }
 
 impl GeneratedObjectAbiFacts {
-    pub const fn words(self) -> [u64; 97] {
+    pub const fn words(self) -> [u64; 98] {
         [
             self.header_size as i64 as u64,
             self.header_align as u64,
@@ -679,6 +680,7 @@ impl GeneratedObjectAbiFacts {
             self.list_object_pointer_words as u64,
             self.specialized_list_object_pointer_words as u64,
             self.list_object_trailer_words as u64,
+            self.iterator_payload_abi,
             self.header_layout_fingerprint,
             self.value_boxing_fingerprint,
         ]
@@ -800,6 +802,7 @@ pub const GENERATED_OBJECT_ABI_FACTS: GeneratedObjectAbiFacts = GeneratedObjectA
     list_object_pointer_words: LIST_OBJECT_POINTER_WORDS,
     specialized_list_object_pointer_words: SPECIALIZED_LIST_OBJECT_POINTER_WORDS,
     list_object_trailer_words: LIST_OBJECT_TRAILER_WORDS,
+    iterator_payload_abi: ITERATOR_PAYLOAD_ABI,
     header_layout_fingerprint: HEADER_LAYOUT_FINGERPRINT,
     value_boxing_fingerprint: fingerprint_words([
         QNAN,
@@ -868,6 +871,7 @@ pub const RUNTIME_CALLABLE_KEY_SCHEME: u64 = runtime_callable_key("molt_func_new
 /// moves the virtual exception depth from 128 to 136. Revision 22 binds the
 /// generated header layout. Revision 23 also binds the remainder of the
 /// sequence layout and its shared word width.
+/// Revision 24 binds the range and iterator layouts for both pointer widths.
 const _: () = assert!(
     GENERATED_OBJECT_ABI_FACTS.fingerprint() == GENERATED_OBJECT_ABI_FINGERPRINT,
     "native generated-object ABI changed: update generated_object_identity",

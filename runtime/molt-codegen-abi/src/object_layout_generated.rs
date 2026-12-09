@@ -229,13 +229,49 @@ macro_rules! define_tuple_storage {
     };
 }
 
-pub const GENERATED_OBJECT_ABI_FINGERPRINT: u64 = 0x6ee10bf19230e777;
-pub const GENERATED_OBJECT_ABI_REVISION: u32 = 24;
+pub const ITER_TARGET_OFFSET: i32 = 0;
+pub const ITER_INDEX_OFFSET: i32 = SEQUENCE_STORAGE_WORD_BYTES as i32;
+pub const REVERSED_PAYLOAD_BYTES: usize =
+    SEQUENCE_STORAGE_WORD_BYTES + ::core::mem::size_of::<usize>();
+pub const ITER_CACHED_TUPLE_OFFSET: usize =
+    SEQUENCE_STORAGE_WORD_BYTES + ::core::mem::size_of::<usize>();
+pub const ITER_PAYLOAD_BYTES: usize =
+    SEQUENCE_STORAGE_WORD_BYTES + ::core::mem::size_of::<usize>() + ::core::mem::size_of::<usize>();
+pub const ITER_EXPECTED_VERSION_OFFSET: usize =
+    SEQUENCE_STORAGE_WORD_BYTES + ::core::mem::size_of::<usize>() + ::core::mem::size_of::<usize>();
+pub const ITER_PROJECTION_OFFSET: usize = SEQUENCE_STORAGE_WORD_BYTES
+    + ::core::mem::size_of::<usize>()
+    + ::core::mem::size_of::<usize>()
+    + SEQUENCE_STORAGE_WORD_BYTES;
+pub const WEAK_ITER_PAYLOAD_BYTES: usize = SEQUENCE_STORAGE_WORD_BYTES
+    + ::core::mem::size_of::<usize>()
+    + ::core::mem::size_of::<usize>()
+    + SEQUENCE_STORAGE_WORD_BYTES
+    + SEQUENCE_STORAGE_WORD_BYTES;
+pub const ITER_EXHAUSTED: usize = usize::MAX;
+
+/// Owned boxed endpoints and step of a range payload.
+#[repr(C)]
+pub struct RangePayload {
+    pub start: u64,
+    pub stop: u64,
+    pub step: u64,
+}
+
+pub const RANGE_START_OFFSET: i32 = ::core::mem::offset_of!(RangePayload, start) as i32;
+pub const RANGE_STOP_OFFSET: i32 = ::core::mem::offset_of!(RangePayload, stop) as i32;
+pub const RANGE_STEP_OFFSET: i32 = ::core::mem::offset_of!(RangePayload, step) as i32;
+
+pub const ITERATOR_PAYLOAD_ABI: u64 =
+    crate::fingerprint_words([0, 8, 12, 16, 24, 32, 0, 8, 16, 24, 32, 40, 0, 8, 16, 24]);
+
+pub const GENERATED_OBJECT_ABI_FINGERPRINT: u64 = 0x45424b236163cc81;
+pub const GENERATED_OBJECT_ABI_REVISION: u32 = 25;
 
 /// Name the link witness shared by compiled code and its runtime.
 #[macro_export]
 macro_rules! generated_object_abi_link_symbol {
     ($mode:literal) => {
-        concat!("molt_generated_object_abi_6ee10bf19230e777_", $mode, "_v24")
+        concat!("molt_generated_object_abi_45424b236163cc81_", $mode, "_v25")
     };
 }

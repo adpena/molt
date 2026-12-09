@@ -194,14 +194,7 @@ impl<'ctx> LlvmBackend<'ctx> {
             backend: self,
             function,
             slow_block: None,
-            pointer_width: nanbox::PointerWidth::Bits64,
         };
-        let pointer_width = if self.target.is_wasm() {
-            nanbox::PointerWidth::Bits32
-        } else {
-            nanbox::PointerWidth::Bits64
-        };
-        emitter.pointer_width = pointer_width;
         generate_for_owner(
             &mut emitter,
             function.get_nth_param(1).unwrap().into_int_value(),
@@ -249,8 +242,6 @@ struct LlvmRefcountBuilder<'a, 'ctx> {
     backend: &'a LlvmBackend<'ctx>,
     function: FunctionValue<'ctx>,
     slow_block: Option<BasicBlock<'ctx>>,
-    /// The target's pointer width: a wasm32 object's pointers are 32 bits.
-    pointer_width: nanbox::PointerWidth,
 }
 
 impl<'ctx> LlvmRefcountBuilder<'_, 'ctx> {
@@ -286,7 +277,7 @@ impl<'a, 'ctx> WordBuilder for LlvmRefcountBuilder<'a, 'ctx> {
 
 impl<'ctx> RefcountBuilder for LlvmRefcountBuilder<'_, 'ctx> {
     fn pointer_width(&self) -> nanbox::PointerWidth {
-        self.pointer_width
+        self.backend.target_pointer_width()
     }
     fn load_header_u32(&mut self, pointer: Self::Word, offset: i32) -> Self::Word {
         let value = self

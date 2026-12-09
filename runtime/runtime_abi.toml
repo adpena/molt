@@ -165,9 +165,15 @@ list_object_pointer_words = ["storage", "reserved"]
 specialized_list_object_pointer_words = ["storage"]
 list_object_trailer_words = 1
 
+[iterator_storage]
+prefix = ["target", "index"]
+forward = ["cached_tuple"]
+weak_container = ["expected_version", "projection"]
+range = ["start", "stop", "step"]
+
 [generated_object_identity]
-revision = 24
-fingerprint = "6ee10bf19230e777"
+revision = 25
+fingerprint = "45424b236163cc81"
 
 [[import]]
 name = "type_call"

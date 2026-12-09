@@ -7,7 +7,7 @@
 //!   attempt {
 //!     require is_ptr(it); p = unbox_ptr(it); require type_id(p) == ITER
 //!     t = load [p + ITER_TARGET_OFFSET]; require is_ptr(t); q = unbox_ptr(t)
-//!     i = load [p + ITER_INDEX_OFFSET]          ; ITER_EXHAUSTED is u64::MAX
+//!     i = load_usize [p + ITER_INDEX_OFFSET]    ; exhausted is target usize::MAX
 //!     LIST, LIST_INT: len, data = the MoltVec of q; if i <u len:
 //!                     LIST: item = load [data + 8i], retained
 //!                     LIST_INT: item = box_inline_int(load [data + 8i])
@@ -17,7 +17,7 @@
 //!                     inline ints, step == 1, i <u 2^47 and start + i <s stop:
 //!                     item = box_inline_int(start + i)
 //!     require an item was admitted
-//!     store [p + ITER_INDEX_OFFSET] = i + 1; store [out] = item
+//!     store_usize [p + ITER_INDEX_OFFSET] = i + 1; store [out] = item
 //!     done = False
 //!   } else {
 //!     done = cold()                             ; molt_iter_next_unboxed
@@ -50,23 +50,14 @@ use crate::boxed_word::{
     BoxTag, generate_box_inline_int, generate_has_tag, generate_unbox_inline_int,
 };
 use crate::frame_record::FrameBuilder;
-use crate::list_item::ListLocking;
+use crate::list_item::{ListLocking, TargetUsizeBuilder, list_storage};
 use crate::word::WordComparison;
 use crate::{
-    HEADER_TYPE_ID_OFFSET, INLINE_INT_LIMIT, LIST_OBJECT_STORAGE_OFFSET, LIST_STORAGE_DATA_OFFSET,
-    LIST_STORAGE_LEN_OFFSET, SEQUENCE_STORAGE_WORD_SHIFT, TUPLE_STORAGE_ITEMS_OFFSET,
-    TUPLE_STORAGE_LEN_OFFSET, TYPE_ID_ITER, TYPE_ID_LIST, TYPE_ID_LIST_INT, TYPE_ID_RANGE,
-    TYPE_ID_TUPLE, box_int_bits,
+    HEADER_TYPE_ID_OFFSET, INLINE_INT_LIMIT, ITER_INDEX_OFFSET, ITER_TARGET_OFFSET, PointerWidth,
+    RANGE_START_OFFSET, RANGE_STEP_OFFSET, RANGE_STOP_OFFSET, SEQUENCE_STORAGE_WORD_SHIFT,
+    TUPLE_STORAGE_ITEMS_OFFSET, TUPLE_STORAGE_LEN_OFFSET, TYPE_ID_ITER, TYPE_ID_LIST,
+    TYPE_ID_LIST_INT, TYPE_ID_RANGE, TYPE_ID_TUPLE, box_int_bits,
 };
-
-/// `TYPE_ID_ITER` payload: the target's boxed word, None once exhausted (G4).
-pub const ITER_TARGET_OFFSET: i32 = 0;
-/// `TYPE_ID_ITER` payload: the next index, a `usize`; `ITER_EXHAUSTED` is MAX.
-pub const ITER_INDEX_OFFSET: i32 = 8;
-/// `TYPE_ID_RANGE` payload: start, stop and step as boxed words (G4).
-pub const RANGE_START_OFFSET: i32 = 0;
-pub const RANGE_STOP_OFFSET: i32 = 8;
-pub const RANGE_STEP_OFFSET: i32 = 16;
 
 /// The word an advanced step answers: `False`, "not done".
 const NOT_DONE: u64 = crate::box_bool_bits(0) as u64;
@@ -100,7 +91,7 @@ fn set_one<B: FrameBuilder>(b: &mut B, flag: B::Local) {
 /// nothing. Under `ListLocking::FreeThreaded` only `cold` is emitted (G5).
 /// Raises: nothing on the fast path; `cold` may leave an exception pending
 /// and answer the `None` word.
-pub fn generate_iter_step<B: FrameBuilder>(
+pub fn generate_iter_step<B: TargetUsizeBuilder>(
     b: &mut B,
     iterator: B::Word,
     out: B::Word,
@@ -131,7 +122,7 @@ pub fn generate_iter_step<B: FrameBuilder>(
 /// to the attempt's miss with nothing stored), advances the index and answers
 /// the owned item (G2, G3, G6, G7). The tee reader's leading pull shares it
 /// (`tee_step`).
-pub(crate) fn step_sequence_item<B: FrameBuilder>(b: &mut B, iterator: B::Word) -> B::Word {
+pub(crate) fn step_sequence_item<B: TargetUsizeBuilder>(b: &mut B, iterator: B::Word) -> B::Word {
     let (pointer, target, index) = admit_sequence_iterator(b, iterator);
     let kind = b.load_header_u32(target, HEADER_TYPE_ID_OFFSET);
     let kind_is = |b: &mut B, type_id: u32| {
@@ -165,9 +156,7 @@ pub(crate) fn step_sequence_item<B: FrameBuilder>(b: &mut B, iterator: B::Word) 
     };
     for (is_kind, boxed) in [(is_list, true), (is_list_int, false)] {
         b.if_then(is_kind, |b| {
-            let storage = b.load_word(target, LIST_OBJECT_STORAGE_OFFSET);
-            let len = b.load_word(storage, LIST_STORAGE_LEN_OFFSET);
-            let data = b.load_word(storage, LIST_STORAGE_DATA_OFFSET);
+            let (len, data) = list_storage(b, target);
             element(b, len, data, boxed);
         });
     }
@@ -190,7 +179,7 @@ pub(crate) fn step_sequence_item<B: FrameBuilder>(b: &mut B, iterator: B::Word) 
     let admitted = compare_immediate(b, WordComparison::NotEqual, admitted, 0);
     b.require(admitted);
     let next = b.add_immediate(index, 1);
-    b.store_word(pointer, ITER_INDEX_OFFSET, next);
+    b.store_target_usize(pointer, ITER_INDEX_OFFSET, next);
     b.get(item)
 }
 
@@ -198,7 +187,7 @@ pub(crate) fn step_sequence_item<B: FrameBuilder>(b: &mut B, iterator: B::Word) 
 /// and answer the iterator's pointer, its target's pointer and its index; a
 /// failed test has branched to `cold` (G2, G3: an exhausted iterator's None
 /// target fails here).
-fn admit_sequence_iterator<B: FrameBuilder>(
+fn admit_sequence_iterator<B: TargetUsizeBuilder>(
     b: &mut B,
     iterator: B::Word,
 ) -> (B::Word, B::Word, B::Word) {
@@ -212,7 +201,7 @@ fn admit_sequence_iterator<B: FrameBuilder>(
     let target_is_ptr = generate_has_tag(b, target, BoxTag::Ptr);
     b.require(target_is_ptr);
     let target = crate::boxed_word::generate_ptr_payload(b, target);
-    let index = b.load_word(pointer, ITER_INDEX_OFFSET);
+    let index = b.load_target_usize(pointer, ITER_INDEX_OFFSET);
     (pointer, target, index)
 }
 
@@ -221,7 +210,7 @@ fn admit_sequence_iterator<B: FrameBuilder>(
 /// exhausted index fails) and `start + index <s stop`. The item's raw value is
 /// set in `value` either way; it is meaningful only where the answer holds
 /// (G3, G6). Loads only the range's own payload.
-fn unit_range_item<B: FrameBuilder>(
+fn unit_range_item<B: TargetUsizeBuilder>(
     b: &mut B,
     target: B::Word,
     index: B::Word,
@@ -233,12 +222,12 @@ fn unit_range_item<B: FrameBuilder>(
     let unit_step = compare_immediate(b, WordComparison::Equal, step, box_int_bits(1) as u64);
     let start_int = generate_has_tag(b, start, BoxTag::Int);
     let stop_int = generate_has_tag(b, stop, BoxTag::Int);
-    let index_small = compare_immediate(
-        b,
-        WordComparison::UnsignedLessThan,
-        index,
-        INLINE_INT_LIMIT as u64,
-    );
+    let index_limit = match b.target_pointer_width() {
+        PointerWidth::Bits32 => (INLINE_INT_LIMIT as u64).min(u64::from(u32::MAX)),
+        PointerWidth::Bits64 => INLINE_INT_LIMIT as u64,
+        PointerWidth::Unknown => panic!("iterator step requires a target pointer width"),
+    };
+    let index_small = compare_immediate(b, WordComparison::UnsignedLessThan, index, index_limit);
     let start = generate_unbox_inline_int(b, start);
     let stop = generate_unbox_inline_int(b, stop);
     let item = b.add(start, index);

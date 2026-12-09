@@ -1910,15 +1910,19 @@ pub(crate) fn alloc_range(
         );
         return std::ptr::null_mut();
     }
-    let total = std::mem::size_of::<MoltHeader>() + 3 * std::mem::size_of::<u64>();
+    let total =
+        std::mem::size_of::<MoltHeader>() + std::mem::size_of::<molt_codegen_abi::RangePayload>();
     let ptr = alloc_object(_py, total, TYPE_ID_RANGE);
     if ptr.is_null() {
         return ptr;
     }
     unsafe {
-        *(ptr as *mut u64) = start_bits;
-        *(ptr.add(std::mem::size_of::<u64>()) as *mut u64) = stop_bits;
-        *(ptr.add(2 * std::mem::size_of::<u64>()) as *mut u64) = step_bits;
+        ptr.cast::<molt_codegen_abi::RangePayload>()
+            .write(molt_codegen_abi::RangePayload {
+                start: start_bits,
+                stop: stop_bits,
+                step: step_bits,
+            });
         inc_ref_bits(_py, start_bits);
         inc_ref_bits(_py, stop_bits);
         inc_ref_bits(_py, step_bits);

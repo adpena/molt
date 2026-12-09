@@ -7,6 +7,10 @@ use crate::{
     dec_ref_bits, inc_ref_bits, obj_from_bits, object_class_bits, object_type_id, string_bytes,
     string_len,
 };
+use molt_codegen_abi::{
+    ITER_CACHED_TUPLE_OFFSET, ITER_EXPECTED_VERSION_OFFSET, ITER_INDEX_OFFSET, ITER_PAYLOAD_BYTES,
+    ITER_PROJECTION_OFFSET, ITER_TARGET_OFFSET, REVERSED_PAYLOAD_BYTES, RangePayload,
+};
 
 molt_codegen_abi::define_list_storage_slot!();
 
@@ -323,10 +327,6 @@ pub(crate) struct HashIteratorState {
     pub(crate) expected: usize,
     pub(crate) remaining: isize,
 }
-pub(crate) const HASH_ITER_BASE: usize =
-    std::mem::size_of::<u64>() + std::mem::size_of::<usize>() + std::mem::size_of::<*mut u8>();
-pub(crate) const HASH_REVERSED_BASE: usize =
-    std::mem::size_of::<u64>() + std::mem::size_of::<usize>();
 pub(crate) unsafe fn hash_iterator_state(
     ptr: *mut u8,
     reverse: bool,
@@ -334,46 +334,44 @@ pub(crate) unsafe fn hash_iterator_state(
     unsafe {
         &mut *ptr
             .add(if reverse {
-                HASH_REVERSED_BASE
+                REVERSED_PAYLOAD_BYTES
             } else {
-                HASH_ITER_BASE
+                ITER_PAYLOAD_BYTES
             })
             .cast()
     }
 }
 
 pub(crate) unsafe fn iter_target_bits(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr.add(molt_codegen_abi::iter_step::ITER_TARGET_OFFSET as usize) as *const u64) }
+    unsafe { *ptr.add(ITER_TARGET_OFFSET as usize).cast::<u64>() }
 }
 
 pub(crate) unsafe fn iter_index(ptr: *mut u8) -> usize {
-    unsafe { *(ptr.add(molt_codegen_abi::iter_step::ITER_INDEX_OFFSET as usize) as *const usize) }
+    unsafe { *ptr.add(ITER_INDEX_OFFSET as usize).cast::<usize>() }
 }
 
 pub(crate) unsafe fn iter_set_index(ptr: *mut u8, idx: usize) {
     unsafe {
-        *(ptr.add(molt_codegen_abi::iter_step::ITER_INDEX_OFFSET as usize) as *mut usize) = idx;
+        *ptr.add(ITER_INDEX_OFFSET as usize).cast::<usize>() = idx;
     }
 }
 
-/// Offset of the cached (value, done) tuple pointer inside a TYPE_ID_ITER object.
-const ITER_CACHED_TUPLE_OFFSET: usize = std::mem::size_of::<u64>() + std::mem::size_of::<usize>();
+/// Address the cached (value, done) tuple in a forward iterator payload.
+pub(crate) unsafe fn iter_pair_slot(ptr: *mut u8) -> *mut *mut u8 {
+    unsafe { ptr.add(ITER_CACHED_TUPLE_OFFSET).cast() }
+}
 
 /// Read the cached 2-tuple pointer from an iter object (may be null).
 pub(crate) unsafe fn iter_cached_tuple(ptr: *mut u8) -> *mut u8 {
-    unsafe { *(ptr.add(ITER_CACHED_TUPLE_OFFSET) as *const *mut u8) }
+    unsafe { *iter_pair_slot(ptr) }
 }
 
 /// Store a cached 2-tuple pointer in an iter object.
 pub(crate) unsafe fn iter_set_cached_tuple(ptr: *mut u8, tuple_ptr: *mut u8) {
     unsafe {
-        *(ptr.add(ITER_CACHED_TUPLE_OFFSET) as *mut *mut u8) = tuple_ptr;
+        *iter_pair_slot(ptr) = tuple_ptr;
     }
 }
-
-const ITER_EXPECTED_VERSION_OFFSET: usize =
-    ITER_CACHED_TUPLE_OFFSET + std::mem::size_of::<*mut u8>();
-const ITER_PROJECTION_OFFSET: usize = ITER_EXPECTED_VERSION_OFFSET + std::mem::size_of::<u64>();
 
 pub(crate) unsafe fn iter_expected_version(ptr: *mut u8) -> u64 {
     unsafe { *(ptr.add(ITER_EXPECTED_VERSION_OFFSET) as *const u64) }
@@ -392,7 +390,7 @@ pub(crate) unsafe fn iter_set_projection(ptr: *mut u8, projection: u64) {
 }
 
 pub(crate) unsafe fn iter_set_target_bits(ptr: *mut u8, target_bits: u64) {
-    unsafe { *(ptr as *mut u64) = target_bits }
+    unsafe { *ptr.add(ITER_TARGET_OFFSET as usize).cast::<u64>() = target_bits }
 }
 
 pub(crate) unsafe fn enumerate_target_bits(ptr: *mut u8) -> u64 {
@@ -468,26 +466,6 @@ pub(crate) unsafe fn call_iter_set_cached_tuple(ptr: *mut u8, tuple_ptr: *mut u8
     }
 }
 
-pub(crate) unsafe fn reversed_target_bits(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr as *const u64) }
-}
-
-pub(crate) unsafe fn reversed_set_target_bits(ptr: *mut u8, bits: u64) {
-    unsafe {
-        *(ptr as *mut u64) = bits;
-    }
-}
-
-pub(crate) unsafe fn reversed_index(ptr: *mut u8) -> usize {
-    unsafe { *(ptr.add(std::mem::size_of::<u64>()) as *const usize) }
-}
-
-pub(crate) unsafe fn reversed_set_index(ptr: *mut u8, idx: usize) {
-    unsafe {
-        *(ptr.add(std::mem::size_of::<u64>()) as *mut usize) = idx;
-    }
-}
-
 /// One physical zip payload on every pointer width. The result tuple is an
 /// owned cache, distinct from the tracked iterator vector and strict flag.
 #[repr(C)]
@@ -558,15 +536,15 @@ pub(crate) unsafe fn filter_iter_bits(ptr: *mut u8) -> u64 {
 }
 
 pub(crate) unsafe fn range_start_bits(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr.add(molt_codegen_abi::iter_step::RANGE_START_OFFSET as usize) as *const u64) }
+    unsafe { (*ptr.cast::<RangePayload>()).start }
 }
 
 pub(crate) unsafe fn range_stop_bits(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr.add(molt_codegen_abi::iter_step::RANGE_STOP_OFFSET as usize) as *const u64) }
+    unsafe { (*ptr.cast::<RangePayload>()).stop }
 }
 
 pub(crate) unsafe fn range_step_bits(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr.add(molt_codegen_abi::iter_step::RANGE_STEP_OFFSET as usize) as *const u64) }
+    unsafe { (*ptr.cast::<RangePayload>()).step }
 }
 
 pub(crate) unsafe fn slice_start_bits(ptr: *mut u8) -> u64 {

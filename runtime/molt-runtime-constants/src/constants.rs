@@ -9,7 +9,6 @@ pub const BIND_KIND_FIXED_NOARGS: i64 = 5;
 pub const BIND_KIND_FIXED_ONE_OBJECT: i64 = 6;
 
 pub const MAX_SMALL_LIST: usize = 16;
-pub const ITER_EXHAUSTED: usize = usize::MAX;
 
 pub const ASYNCGEN_GEN_OFFSET: usize = 0;
 pub const ASYNCGEN_RUNNING_OFFSET: usize = 8;

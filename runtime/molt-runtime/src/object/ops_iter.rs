@@ -13,10 +13,12 @@ use crate::object::{
 };
 use crate::runtime_flags::{self, RuntimeFlag};
 use crate::*;
+use molt_codegen_abi::{ITER_EXHAUSTED, ITER_PAYLOAD_BYTES, REVERSED_PAYLOAD_BYTES};
 use molt_obj_model::MoltObject;
 use num_bigint::BigInt;
 use num_traits::{ToPrimitive, Zero};
 
+use super::layout::{iter_pair_slot, iter_set_target_bits};
 use super::ops::{
     alloc_range_from_bigints, dict_backing_bits, eq_bool_from_bits, list_from_iter_bits,
     range_components_bigint, range_components_i64, range_index_for_candidate, range_len_bigint,
@@ -687,9 +689,7 @@ unsafe fn reversed_impl(_py: &PyToken<'_>, seq_bits: u64, builtin_only: bool) ->
                 } else {
                     tuple_len(ptr)
                 };
-                let total = std::mem::size_of::<MoltHeader>()
-                    + std::mem::size_of::<u64>()
-                    + std::mem::size_of::<usize>();
+                let total = std::mem::size_of::<MoltHeader>() + REVERSED_PAYLOAD_BYTES;
                 let rev_ptr = super::alloc_object_zeroed_unpublished_with_aux(
                     _py,
                     total,
@@ -700,8 +700,8 @@ unsafe fn reversed_impl(_py: &PyToken<'_>, seq_bits: u64, builtin_only: bool) ->
                     return MoltObject::none().bits();
                 }
                 inc_ref_bits(_py, seq_bits);
-                *(rev_ptr as *mut u64) = seq_bits;
-                reversed_set_index(rev_ptr, idx);
+                iter_set_target_bits(rev_ptr, seq_bits);
+                iter_set_index(rev_ptr, idx);
                 if !publish_native_iterator(_py, rev_ptr) {
                     return MoltObject::none().bits();
                 }
@@ -925,10 +925,7 @@ fn iter_impl(py: &PyToken<'_>, iter_bits: u64, builtin_only: bool) -> u64 {
                         if let Some(args_ptr) = obj_from_bits(args_bits).as_ptr()
                             && object_type_id(args_ptr) == TYPE_ID_TUPLE
                         {
-                            let total = std::mem::size_of::<MoltHeader>()
-                                + std::mem::size_of::<u64>()
-                                + std::mem::size_of::<usize>()
-                                + std::mem::size_of::<*mut u8>();
+                            let total = std::mem::size_of::<MoltHeader>() + ITER_PAYLOAD_BYTES;
                             let iter_ptr = super::alloc_object_zeroed_unpublished_with_aux(
                                 _py,
                                 total,
@@ -939,7 +936,7 @@ fn iter_impl(py: &PyToken<'_>, iter_bits: u64, builtin_only: bool) -> u64 {
                                 return MoltObject::none().bits();
                             }
                             inc_ref_bits(_py, args_bits);
-                            *(iter_ptr as *mut u64) = args_bits;
+                            iter_set_target_bits(iter_ptr, args_bits);
                             iter_set_index(iter_ptr, 0);
                             iter_set_cached_tuple(iter_ptr, std::ptr::null_mut());
                             if !publish_native_iterator(_py, iter_ptr) {
@@ -969,10 +966,7 @@ fn iter_impl(py: &PyToken<'_>, iter_bits: u64, builtin_only: bool) -> u64 {
                         {
                             return MoltObject::none().bits();
                         }
-                        let total = std::mem::size_of::<MoltHeader>()
-                            + std::mem::size_of::<u64>()
-                            + std::mem::size_of::<usize>()
-                            + std::mem::size_of::<*mut u8>();
+                        let total = std::mem::size_of::<MoltHeader>() + ITER_PAYLOAD_BYTES;
                         let iter_ptr = super::alloc_object_zeroed_unpublished_with_aux(
                             _py,
                             total,
@@ -983,7 +977,7 @@ fn iter_impl(py: &PyToken<'_>, iter_bits: u64, builtin_only: bool) -> u64 {
                             return MoltObject::none().bits();
                         }
                         inc_ref_bits(_py, iter_bits);
-                        *(iter_ptr as *mut u64) = iter_bits;
+                        iter_set_target_bits(iter_ptr, iter_bits);
                         iter_set_index(iter_ptr, 0);
                         iter_set_cached_tuple(iter_ptr, std::ptr::null_mut());
                         if !publish_native_iterator(_py, iter_ptr) {
@@ -1042,10 +1036,7 @@ fn iter_impl(py: &PyToken<'_>, iter_bits: u64, builtin_only: bool) -> u64 {
                         Err(()) => return MoltObject::none().bits(),
                     }
                 {
-                    let total = std::mem::size_of::<MoltHeader>()
-                        + std::mem::size_of::<u64>()
-                        + std::mem::size_of::<usize>()
-                        + std::mem::size_of::<*mut u8>();
+                    let total = std::mem::size_of::<MoltHeader>() + ITER_PAYLOAD_BYTES;
                     let iter_ptr = super::alloc_object_zeroed_unpublished_with_aux(
                         _py,
                         total,
@@ -1056,7 +1047,7 @@ fn iter_impl(py: &PyToken<'_>, iter_bits: u64, builtin_only: bool) -> u64 {
                         return MoltObject::none().bits();
                     }
                     inc_ref_bits(_py, iter_bits);
-                    *(iter_ptr as *mut u64) = iter_bits;
+                    iter_set_target_bits(iter_ptr, iter_bits);
                     iter_set_index(iter_ptr, 0);
                     iter_set_cached_tuple(iter_ptr, std::ptr::null_mut());
                     if !publish_native_iterator(_py, iter_ptr) {
@@ -1351,9 +1342,9 @@ unsafe fn alloc_hash_iterator(py: &PyToken<'_>, target_bits: u64, reverse: bool)
             (false, _) => b.dict_keyiterator,
         };
         let base = if reverse {
-            super::layout::HASH_REVERSED_BASE
+            REVERSED_PAYLOAD_BYTES
         } else {
-            super::layout::HASH_ITER_BASE
+            ITER_PAYLOAD_BYTES
         };
         let total = std::mem::size_of::<MoltHeader>()
             + base
@@ -1629,16 +1620,8 @@ pub(crate) extern "C" fn list_iterator_length_hint(__context: u64, bits: u64) ->
             if !reverse && class != b.list_iterator {
                 return raise_exception(py, BuiltinExc::TypeError, "list iterator required");
             }
-            let target = if reverse {
-                reversed_target_bits(ptr)
-            } else {
-                iter_target_bits(ptr)
-            };
-            let index = if reverse {
-                reversed_index(ptr)
-            } else {
-                iter_index(ptr)
-            };
+            let target = iter_target_bits(ptr);
+            let index = iter_index(ptr);
             let Some(list) = crate::object::list_storage::ListStorage::from_bits(py, target) else {
                 return MoltObject::from_int(0).bits();
             };
@@ -1691,15 +1674,6 @@ pub(crate) extern "C" fn hash_iterator_length_hint(__context: u64, bits: u64) ->
             }
         }
     })
-}
-
-/// Build or reuse a (value, done) 2-tuple from the iterator's cached slot.
-///
-/// `iter_ptr` must point to live TYPE_ID_ITER data, past the header.
-unsafe fn iter_pair_slot(iter_ptr: *mut u8) -> *mut *mut u8 {
-    unsafe {
-        iter_ptr.add(std::mem::size_of::<u64>() + std::mem::size_of::<usize>()) as *mut *mut u8
-    }
 }
 
 /// Retire the target before releasing any edge that can reenter the iterator.
@@ -2473,8 +2447,8 @@ unsafe fn reversed_target_next(
                 if out_ptr.is_null() {
                     // CPython reversed_next retires its sequence on retrieval
                     // failure without clearing MemoryError.
-                    reversed_set_index(ptr, 0);
-                    super::layout::reversed_set_target_bits(ptr, MoltObject::none().bits());
+                    iter_set_index(ptr, 0);
+                    super::layout::iter_set_target_bits(ptr, MoltObject::none().bits());
                     dec_ref_bits(py, target_bits);
                     return Err(());
                 }
@@ -2494,11 +2468,11 @@ unsafe fn reversed_target_next(
 
 unsafe fn reversed_next(py: &PyToken<'_>, ptr: *mut u8) -> IterationResult {
     unsafe {
-        let target_bits = reversed_target_bits(ptr);
+        let target_bits = iter_target_bits(ptr);
         let target_ptr = obj_from_bits(target_bits).as_ptr();
         let next = match target_ptr {
             Some(target_ptr) => {
-                match reversed_target_next(py, ptr, target_bits, target_ptr, reversed_index(ptr)) {
+                match reversed_target_next(py, ptr, target_bits, target_ptr, iter_index(ptr)) {
                     Ok(next) => next,
                     Err(()) => return invalid_iterator_state(py),
                 }
@@ -2506,14 +2480,14 @@ unsafe fn reversed_next(py: &PyToken<'_>, ptr: *mut u8) -> IterationResult {
             None => None,
         };
         if let Some((next_idx, value)) = next {
-            reversed_set_index(ptr, next_idx);
+            iter_set_index(ptr, next_idx);
             return Ok(SpecialIterationStep::Item(value));
         }
-        reversed_set_index(ptr, 0);
+        iter_set_index(ptr, 0);
         if object_class_bits(ptr) == builtin_classes(py).list_reverseiterator
             || target_ptr.is_some_and(|target| object_type_id(target) == TYPE_ID_STRING)
         {
-            super::layout::reversed_set_target_bits(ptr, MoltObject::none().bits());
+            super::layout::iter_set_target_bits(ptr, MoltObject::none().bits());
             dec_ref_bits(py, target_bits);
         }
         exhausted()
@@ -3791,7 +3765,7 @@ mod tests {
                         assert_eq!(refcount(target), before + u32::from(!immortal), "{family}");
                         let iter_ptr = MoltObject::from_bits(iter).as_ptr().expect("iterator");
                         if family == "range-finished" {
-                            super::iter_set_index(iter_ptr, crate::ITER_EXHAUSTED);
+                            super::iter_set_index(iter_ptr, super::ITER_EXHAUSTED);
                         }
                         for step in 0..3 {
                             let exhausted = step != 0 || family == "range-finished";
@@ -3840,7 +3814,7 @@ mod tests {
                                 "{family}: target ownership is published absent on exhaustion",
                             );
                             if exhausted {
-                                assert_eq!(super::iter_index(iter_ptr), crate::ITER_EXHAUSTED);
+                                assert_eq!(super::iter_index(iter_ptr), super::ITER_EXHAUSTED);
                                 assert!((*super::iter_pair_slot(iter_ptr)).is_null());
                             }
                             assert!(
@@ -4002,7 +3976,7 @@ mod tests {
                                 super::iter_target_bits(iter_ptr),
                                 MoltObject::none().bits()
                             );
-                            assert_eq!(super::iter_index(iter_ptr), crate::ITER_EXHAUSTED);
+                            assert_eq!(super::iter_index(iter_ptr), super::ITER_EXHAUSTED);
                             assert!((*super::iter_pair_slot(iter_ptr)).is_null());
                             assert_eq!(
                                 refcount(dict),

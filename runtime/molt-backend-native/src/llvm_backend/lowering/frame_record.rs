@@ -12,6 +12,7 @@ use crate::llvm_backend::execution_abi::ExecutionModuleExt;
 use inkwell::values::{BasicValue, IntValue, PointerValue};
 use molt_codegen_abi::frame_record::{FrameBuilder, FrameProbe, FrameReservation};
 use molt_codegen_abi::inline_refcount::RefcountOperation;
+use molt_codegen_abi::list_item::TargetUsizeBuilder;
 use molt_codegen_abi::thread_record::RecordWordBuilder;
 use molt_codegen_abi::word::WordBuilder;
 use molt_ir::frame_entry::FrameEntryKind;
@@ -271,6 +272,42 @@ impl<'ctx> RecordWordBuilder for LlvmFrameBuilder<'_, 'ctx> {
     }
     fn load_shared_word(&mut self, address: Self::Word, offset: i32) -> Self::Word {
         self.words.load_shared_word(address, offset)
+    }
+}
+
+impl<'ctx> TargetUsizeBuilder for LlvmFrameBuilder<'_, 'ctx> {
+    fn load_target_usize(&mut self, address: IntValue<'ctx>, offset: i32) -> IntValue<'ctx> {
+        let target_type = self.backend.pointer_sized_int_type();
+        let value = self
+            .words
+            .builder
+            .build_load(target_type, self.address(address, offset), "target_usize")
+            .unwrap()
+            .into_int_value();
+        self.words
+            .builder
+            .build_int_z_extend_or_bit_cast(value, self.words.context.i64_type(), "usize_as_word")
+            .unwrap()
+    }
+
+    fn store_target_usize(&mut self, address: IntValue<'ctx>, offset: i32, value: IntValue<'ctx>) {
+        let target_type = self.backend.pointer_sized_int_type();
+        let value = if value.get_type() == target_type {
+            value
+        } else {
+            self.words
+                .builder
+                .build_int_truncate(value, target_type, "word_as_usize")
+                .unwrap()
+        };
+        self.words
+            .builder
+            .build_store(self.address(address, offset), value)
+            .unwrap();
+    }
+
+    fn target_pointer_width(&self) -> molt_codegen_abi::PointerWidth {
+        self.backend.target_pointer_width()
     }
 }
 

@@ -41,9 +41,8 @@
 //! 4. T4: the reader is borrowed; the answered item is owned.
 
 use crate::boxed_word::{BoxTag, generate_has_tag};
-use crate::frame_record::FrameBuilder;
 use crate::iter_step::step_sequence_item;
-use crate::list_item::ListLocking;
+use crate::list_item::{ListLocking, TargetUsizeBuilder};
 use crate::word::WordComparison;
 
 /// CPython 3.12--3.15 uses 57 values per link. Retaining this granularity
@@ -104,7 +103,7 @@ const _: () = {
 /// Requires: `reader` is a borrowed tee reader (the compiler proved it).
 /// Raises: nothing on the fast path; `cold` may leave an exception pending
 /// (StopIteration on exhaustion) and answer the `None` word.
-pub fn generate_tee_next<B: FrameBuilder>(
+pub fn generate_tee_next<B: TargetUsizeBuilder>(
     b: &mut B,
     reader: B::Word,
     locking: ListLocking,

@@ -331,3 +331,70 @@ def render_rust_sequence_storage(data: dict) -> str:
         ]
     )
     return "\n".join(lines) + "\n"
+
+
+def render_rust_iterator_storage(data: dict) -> str:
+    layout = data["iterator_storage"]
+    prefix = layout["prefix"]
+    forward = layout["forward"]
+    weak_container = layout["weak_container"]
+    range_fields = layout["range"]
+    if (
+        prefix != ["target", "index"]
+        or forward != ["cached_tuple"]
+        or weak_container != ["expected_version", "projection"]
+        or range_fields != ["start", "stop", "step"]
+    ):
+        raise WasmAbiManifestError("invalid iterator_storage fields")
+    pointer_fields = {"index", "cached_tuple"}
+    fields_in_order = [*prefix, *forward, *weak_container]
+    lines = []
+    offset: list[str] = []
+    for fields, extent in (
+        (prefix, "REVERSED_PAYLOAD_BYTES"),
+        (forward, "ITER_PAYLOAD_BYTES"),
+        (weak_container, "WEAK_ITER_PAYLOAD_BYTES"),
+    ):
+        for field in fields:
+            dtype = "i32" if field in prefix else "usize"
+            value = " + ".join(offset) if offset else "0"
+            if offset and dtype == "i32":
+                value = f"({value}) as i32" if len(offset) > 1 else f"{value} as i32"
+            lines.append(f"pub const ITER_{field.upper()}_OFFSET: {dtype} = {value};")
+            offset.append(
+                "::core::mem::size_of::<usize>()"
+                if field in pointer_fields
+                else "SEQUENCE_STORAGE_WORD_BYTES"
+            )
+        lines.append(f"pub const {extent}: usize = {' + '.join(offset)};")
+    lines.append("pub const ITER_EXHAUSTED: usize = usize::MAX;")
+    lines.extend(
+        [
+            "",
+            "/// Owned boxed endpoints and step of a range payload.",
+            "#[repr(C)]",
+            "pub struct RangePayload {",
+            *(f"    pub {field}: u64," for field in range_fields),
+            "}",
+            "",
+        ]
+    )
+    for field in range_fields:
+        lines.append(
+            f"pub const RANGE_{field.upper()}_OFFSET: i32 ="
+            f" ::core::mem::offset_of!(RangePayload, {field}) as i32;"
+        )
+    # Hash both shipped iterator layouts. One native link revision also
+    # governs the wasm witness, while pointer widths remain target facts.
+    facts = []
+    word = data["sequence_storage"]["word_bytes"]
+    for ptr in (4, 8):
+        widths = [ptr if field in pointer_fields else word for field in fields_in_order]
+        facts.extend(sum(widths[:index]) for index in range(len(widths) + 1))
+    facts.extend(index * word for index in range(len(range_fields) + 1))
+    lines.extend(
+        ["", "pub const ITERATOR_PAYLOAD_ABI: u64 = crate::fingerprint_words(["]
+        + [f"    {fact}," for fact in facts]
+        + ["]);"]
+    )
+    return "\n".join(lines) + "\n"

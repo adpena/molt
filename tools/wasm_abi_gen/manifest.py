@@ -2104,6 +2104,7 @@ MANIFEST_FIELDS = frozenset(
     {
         "object_header",
         "sequence_storage",
+        "iterator_storage",
         "generated_object_identity",
         "value_boxing",
         "compiled_declaration",
