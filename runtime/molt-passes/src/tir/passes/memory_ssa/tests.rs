@@ -1026,11 +1026,13 @@ fn exception_join_phi_numbers_preserve_memory_ssa_order() {
         if id == 1 || id == 3 {
             block.ops.push(store(ValueId(0), ValueId(1), 0));
         }
-        let mut check = op(OpCode::CheckException, vec![], vec![]);
-        check
-            .attrs
-            .insert("value".into(), AttrValue::Int(if id < 2 { 40 } else { 50 }));
-        block.ops.push(check);
+        block.ops.push(
+            op(OpCode::CheckException, vec![], vec![]).with_exception_label(if id < 2 {
+                40
+            } else {
+                50
+            }),
+        );
         if id < 3 {
             block.terminator = Terminator::Branch {
                 target: BlockId(id + 1),

@@ -371,7 +371,7 @@ fn boxed_handler_payload_observes_the_original_binding() {
     func.has_exception_handling = true;
     func.label_id_map.insert(handler.0, 51);
     let mut check = tir_op(TirOpCode::CheckException, vec![alias], vec![]);
-    check.attrs.insert("value".into(), TirAttrValue::Int(51));
+    check.set_exception_label(Some(51));
     func.block_mut(func.entry_block).ops.push(check);
     func.insert_block(TirBlock {
         id: handler,

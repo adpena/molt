@@ -386,7 +386,7 @@ fn recurrence_exception_exits_do_not_transfer_guard_facts_to_bypasses() {
             };
             func.label_id_map.insert(target.0, 791);
             let mut poll = op(OpCode::CheckException, vec![], vec![]);
-            poll.attrs.insert("value".into(), AttrValue::Int(791));
+            poll.set_exception_label(Some(791));
             func.block_mut(header).ops.insert(0, poll);
             let vr = compute_value_range(None, &func, &compute_scev(&func));
             if target_kind == 0 {

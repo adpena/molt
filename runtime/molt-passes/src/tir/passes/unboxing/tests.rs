@@ -1,6 +1,6 @@
 use crate::tir::blocks::Terminator;
 use crate::tir::function::TirFunction;
-use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
 use crate::tir::verify::verify_function;
@@ -84,7 +84,7 @@ fn full_width_box_keeps_its_cross_block_exception_observer() {
                 .with_opcode(OpCode::CheckException)
                 .with_operands(vec![])
                 .with_results(vec![])
-                .with_attrs(AttrDict::from_iter([("value".into(), AttrValue::Int(17))]))
+                .with_exception_label(17)
                 .with_exception_edge_kind(
                     crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin,
                 ),
@@ -105,7 +105,7 @@ fn full_width_box_keeps_its_cross_block_exception_observer() {
     verify_function(&func).expect("valid cross-block allocation exception successor");
     assert_eq!(run(&mut func).ops_removed, 0);
     assert_eq!(func.block(next).ops[0].opcode, OpCode::CheckException);
-    assert_eq!(func.block(next).ops[0].attrs["value"], AttrValue::Int(17));
+    assert_eq!(func.block(next).ops[0].exception_label(), Some(17));
     assert_eq!(func.label_id_map[&handler.0], 17);
     assert!(verify_function(&func).is_ok());
 }

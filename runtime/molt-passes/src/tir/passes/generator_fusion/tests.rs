@@ -198,7 +198,8 @@ fn counter_poll() -> TirFunction {
             op(OpCode::Add, vec![i_b, one], vec![i2]),
             op_v(OpCode::ClosureStore, vec![ValueId(0), i2], vec![], 56),
             {
-                let mut poll = op_v(OpCode::CheckException, vec![], vec![], 91);
+                let mut poll =
+                    TirOp::new(OpCode::CheckException, vec![], vec![]).with_exception_label(91);
                 poll.mark_async_work_poll();
                 poll
             },
@@ -359,7 +360,8 @@ fn append_counter_consumer(
             // a trivial use of elem
             op(OpCode::Copy, vec![elem], vec![elem_use]),
             {
-                let mut poll = op_v(OpCode::CheckException, vec![], vec![], 90 + label_offset);
+                let mut poll = TirOp::new(OpCode::CheckException, vec![], vec![])
+                    .with_exception_label(90 + label_offset);
                 poll.mark_async_work_poll();
                 poll
             },
@@ -393,7 +395,7 @@ fn append_counter_consumer(
 
 /// An Origin `CheckException` whose exceptional successor is `label`.
 fn origin_check(label: i64) -> TirOp {
-    let mut check = op_v(OpCode::CheckException, vec![], vec![], label);
+    let mut check = TirOp::new(OpCode::CheckException, vec![], vec![]).with_exception_label(label);
     check.set_exception_edge_kind(crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin);
     check
 }
@@ -589,7 +591,7 @@ fn fusion_rejects_old_loop_label_and_structural_obligations_before_staging() {
             caller
                 .block_mut(caller.entry_block)
                 .ops
-                .push(op_v(opcode, vec![], vec![], 12345));
+                .push(op(opcode, vec![], vec![]).with_exception_label(12345));
         } else {
             caller
                 .loop_cond_blocks
@@ -662,12 +664,11 @@ fn fusion_keeps_the_consumer_latch_poll_and_its_exception_transfer() {
             // The consumer body runs once per fused iteration: its latch poll
             // stays the fused loop's poll, in the consumer's own frame.
             let observation = caller.block(body).ops.last().unwrap();
-            let mut expected = original;
+            let expected = original;
             assert_eq!(observation.opcode, OpCode::CheckException, "{opcode:?}");
-            let Some(AttrValue::Int(release_label)) = observation.attrs.get("value") else {
+            let Some(release_label) = observation.exception_label() else {
                 panic!("consumer poll must still transfer exceptional control");
             };
-            let release_label = *release_label;
             let release = &caller.block(block_of_label(&caller, release_label));
             assert!(release.ops.iter().any(|op| {
                 op.runtime == Some(molt_ir::runtime_fn_generated::RuntimeFn::SplicedFrameFinish)
@@ -677,9 +678,6 @@ fn fusion_keeps_the_consumer_latch_poll_and_its_exception_transfer() {
                     .terminator
                     .has_successor(block_of_label(&caller, 90))
             );
-            expected
-                .attrs
-                .insert("value".into(), AttrValue::Int(release_label));
             assert_eq!(
                 observation.attrs, expected.attrs,
                 "{opcode:?}, split={split_latch}"
@@ -694,7 +692,7 @@ fn fusion_keeps_the_consumer_latch_poll_and_its_exception_transfer() {
             assert!(
                 caller.block(body).ops.iter().any(|op| {
                     op.opcode == OpCode::CheckException
-                        && op.attrs.get("value") == Some(&AttrValue::Int(release_label))
+                        && op.exception_label() == Some(release_label)
                 }),
                 "{opcode:?}, split={split_latch}"
             );
@@ -929,7 +927,7 @@ fn resumed_generator_backedge_preserves_poll_across_two_fusions() {
             observed.exception_edge_kind(),
             Some(ExceptionEdgeKind::Unwind)
         );
-        assert_eq!(attr_value_int(observed), Some(90));
+        assert_eq!(observed.exception_label(), Some(90));
 
         assert_eq!(
             poll.blocks()
@@ -1323,7 +1321,7 @@ fn single_yield_in_loop_recognized_and_spliced() {
         "fusion must preserve the generator's latch poll and the consumer's"
     );
     for (_, poll) in &poll_sites {
-        let AttrValue::Int(poll_label) = poll.attrs["value"] else {
+        let Some(poll_label) = poll.exception_label() else {
             panic!("fused latch poll must retain a remapped exception label")
         };
         assert!(
@@ -2027,15 +2025,15 @@ fn observable_poll_keeps_its_frame_on_every_exception_edge() {
                 && op.exception_edge_kind()
                     == Some(crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin)
         }) {
-            let Some(AttrValue::Int(label)) = check.attrs.get("value") else {
+            let Some(label) = check.exception_label() else {
                 panic!("a check names its successor");
             };
             // The consumer's own checks keep their targets; a generator poll
             // leaves through a block whose records its bracket linked.
-            if *label == ITERATION_HANDLER_LABEL || *label == 90 || check.is_async_work_poll() {
+            if label == ITERATION_HANDLER_LABEL || label == 90 || check.is_async_work_poll() {
                 continue;
             }
-            let cold = &caller.block(block_of_label(&caller, *label));
+            let cold = &caller.block(block_of_label(&caller, label));
             let calls: Vec<_> = cold.ops.iter().filter_map(runtime_of).collect();
             assert_eq!(
                 calls.first(),

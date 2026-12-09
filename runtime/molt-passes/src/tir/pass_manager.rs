@@ -1251,11 +1251,8 @@ mod tests {
             ops: vec![TirOp::new(OpCode::DecRef, vec![handler_arg], vec![])],
             terminator: Terminator::Return { values: vec![] },
         });
-        let labeled = |opcode| {
-            let mut attrs = AttrDict::default();
-            attrs.insert("value".into(), AttrValue::Int(70));
-            TirOp::new(opcode, vec![ValueId(0)], vec![]).with_attrs(attrs)
-        };
+        let labeled =
+            |opcode| TirOp::new(opcode, vec![ValueId(0)], vec![]).with_exception_label(70);
         func.block_mut(entry).ops = vec![
             labeled(OpCode::TryStart),
             TirOp::new(OpCode::Call, vec![ValueId(0)], vec![]).with_attrs(AttrDict::from_iter([(
@@ -1434,7 +1431,7 @@ mod tests {
             // The latch observation is the loop's poll site: Origin.
             ops: vec![
                 TirOp::new(OpCode::CheckException, vec![], vec![])
-                    .with_attrs(AttrDict::from_iter([("value".into(), AttrValue::Int(90))]))
+                    .with_exception_label(90)
                     .with_exception_edge_kind(
                         crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin,
                     ),
@@ -1484,10 +1481,7 @@ mod tests {
         let exc = func.fresh_value();
         func.label_id_map.insert(handler.0, 9);
 
-        let mut try_start = TirOp::new(OpCode::TryStart, vec![], vec![]);
-        try_start
-            .attrs
-            .insert("value".into(), crate::tir::ops::AttrValue::Int(9));
+        let try_start = TirOp::new(OpCode::TryStart, vec![], vec![]).with_exception_label(9);
         func.block_mut(func.entry_block).ops = vec![try_start];
         func.block_mut(func.entry_block).terminator = Terminator::Return { values: vec![] };
 
@@ -1523,10 +1517,7 @@ mod tests {
             else_args: vec![],
         };
 
-        let mut try_start = TirOp::new(OpCode::TryStart, vec![], vec![]);
-        try_start
-            .attrs
-            .insert("value".into(), crate::tir::ops::AttrValue::Int(7));
+        let try_start = TirOp::new(OpCode::TryStart, vec![], vec![]).with_exception_label(7);
         func.insert_block(TirBlock {
             id: before_try,
             args: vec![],
@@ -1609,7 +1600,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "pass 'unpolls' broke async-work coverage of 'polled_loop'")]
     fn per_pass_coverage_names_the_pass_that_unpolls_a_loop() {
-        use crate::tir::ops::{AttrValue, OpCode, TirOp};
+        use crate::tir::ops::{OpCode, TirOp};
         let mut func = TirFunction::new(
             "polled_loop".into(),
             vec![TirType::Bool],
@@ -1622,7 +1613,7 @@ mod tests {
         let handler = func.fresh_block();
         func.label_id_map.insert(handler.0, 70);
         let mut check = TirOp::new(OpCode::CheckException, vec![], vec![]);
-        check.attrs.insert("value".into(), AttrValue::Int(70));
+        check.set_exception_label(Some(70));
         check.set_exception_edge_kind(crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin);
         check.mark_async_work_poll();
         func.block_mut(entry).terminator = Terminator::Branch {

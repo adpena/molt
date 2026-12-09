@@ -35,7 +35,6 @@ fn add_block(func: &mut TirFunction, ops: Vec<TirOp>, terminator: Terminator) ->
 fn a_word_test_elides_rc_only_on_its_proven_paths() {
     use molt_passes::tir::analysis::AnalysisManager;
     use molt_passes::tir::op_kinds_generated::ExceptionEdgeKind;
-    use molt_passes::tir::ops::AttrValue;
 
     for opcode in [OpCode::IsInlineInt, OpCode::IsFloatWord, OpCode::IsBoolWord] {
         for bypass in [false, true] {
@@ -101,7 +100,7 @@ fn a_word_test_elides_rc_only_on_its_proven_paths() {
                 // The same predecessor as the true edge also reaches the
                 // target before taking the conditional branch.
                 let mut check = make_op(OpCode::CheckException, vec![], vec![]);
-                check.attrs.insert("value".into(), AttrValue::Int(23));
+                check.set_exception_label(Some(23));
                 check.set_exception_edge_kind(ExceptionEdgeKind::Unwind);
                 entry.ops.push(check);
             }
@@ -726,13 +725,9 @@ fn post_drop_keeps_check_exception_edge_payload_retain_release() {
     entry
         .ops
         .push(make_op(OpCode::IncRef, vec![payload], vec![]));
-    entry.ops.push(make_op_with_attr(
-        OpCode::CheckException,
-        vec![payload],
-        vec![],
-        "value",
-        molt_passes::tir::ops::AttrValue::Int(label),
-    ));
+    entry
+        .ops
+        .push(make_op(OpCode::CheckException, vec![payload], vec![]).with_exception_label(label));
     entry
         .ops
         .push(make_op(OpCode::DecRef, vec![payload], vec![]));
@@ -785,13 +780,9 @@ fn post_drop_keeps_rc_pair_across_try_start_registration() {
     entry
         .ops
         .push(make_op(OpCode::IncRef, vec![payload], vec![]));
-    entry.ops.push(make_op_with_attr(
-        OpCode::TryStart,
-        vec![payload],
-        vec![],
-        "value",
-        molt_passes::tir::ops::AttrValue::Int(label),
-    ));
+    entry
+        .ops
+        .push(make_op(OpCode::TryStart, vec![payload], vec![]).with_exception_label(label));
     entry
         .ops
         .push(make_op(OpCode::DecRef, vec![payload], vec![]));
@@ -1419,13 +1410,9 @@ fn cross_block_same_predecessor_exception_entry_preserves_refs() {
             func.label_id_map.insert(succ.0, label);
             func.has_exception_handling = has_exception_handling;
             let entry = func.block_mut(func.entry_block);
-            entry.ops.push(make_op_with_attr(
-                edge,
-                vec![],
-                vec![],
-                "value",
-                molt_passes::tir::ops::AttrValue::Int(label),
-            ));
+            entry
+                .ops
+                .push(make_op(edge, vec![], vec![]).with_exception_label(label));
             entry
                 .ops
                 .push(make_op(OpCode::Call, vec![callee], vec![call_result]));
@@ -1505,13 +1492,9 @@ fn cross_block_exception_to_other_handler_does_not_disable_valid_pair() {
     let handler = add_block(&mut func, vec![], Terminator::Return { values: vec![] });
     func.label_id_map.insert(handler.0, 92);
     let entry = func.block_mut(func.entry_block);
-    entry.ops.push(make_op_with_attr(
-        OpCode::CheckException,
-        vec![],
-        vec![],
-        "value",
-        molt_passes::tir::ops::AttrValue::Int(92),
-    ));
+    entry
+        .ops
+        .push(make_op(OpCode::CheckException, vec![], vec![]).with_exception_label(92));
     entry.ops.push(make_op(OpCode::IncRef, vec![v], vec![]));
     entry.terminator = Terminator::Branch {
         target: succ,

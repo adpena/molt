@@ -15,7 +15,7 @@ fn synchronous_check(op: &TirOp) -> bool {
     op.opcode == OpCode::CheckException
         && op.results.is_empty()
         && plain(op)
-        && label_of(op).is_some()
+        && op.exception_label().is_some()
         && op.exception_edge_kind().is_some()
 }
 
@@ -37,7 +37,7 @@ fn constructed_exception(block: &TirBlock) -> Option<ValueId> {
         && plain(constructor)
         // Only an immutable builtin whose plain layout allocates the supplied
         // class. Heap exception types and class-promoting constructors stay generic.
-        && label_of(constructor).is_some_and(super::builtin_kinds_generated::is_static_base_layout_builtin)
+        && builtin_code(constructor).is_some_and(super::builtin_kinds_generated::is_static_base_layout_builtin)
         && synchronous_check(check))
     .then_some(exception)
 }
@@ -198,7 +198,7 @@ mod tests {
         for block in base.blocks_mut() {
             for check in &mut block.ops {
                 if matches!(check.opcode, OpCode::CheckException | OpCode::TryStart)
-                    && label_of(check) == Some(5)
+                    && check.exception_label() == Some(5)
                 {
                     check
                         .operands
@@ -334,8 +334,7 @@ mod tests {
                         .ops
                         .last_mut()
                         .unwrap()
-                        .attrs
-                        .insert("value".into(), AttrValue::Int(91));
+                        .set_exception_label(Some(91));
                 }
             }
             assert_eq!(

@@ -68,9 +68,7 @@ fn make_binop(opcode: OpCode, result: u32, lhs: u32, rhs: u32) -> TirOp {
 }
 
 fn make_check_exception(target_label: i64) -> TirOp {
-    let mut attrs = AttrDict::default();
-    attrs.insert("value".into(), AttrValue::Int(target_label));
-    TirOp::new(OpCode::CheckException, vec![], vec![]).with_attrs(attrs)
+    TirOp::new(OpCode::CheckException, vec![], vec![]).with_exception_label(target_label)
 }
 
 #[test]
@@ -1315,10 +1313,7 @@ fn ret(values: &[u32]) -> Terminator {
 }
 
 fn make_try_start(target_label: i64) -> TirOp {
-    TirOp::new(OpCode::TryStart, vec![], vec![]).with_attrs(AttrDict::from_iter([(
-        "value".into(),
-        AttrValue::Int(target_label),
-    )]))
+    TirOp::new(OpCode::TryStart, vec![], vec![]).with_exception_label(target_label)
 }
 
 fn binding_check_exception(target_label: i64, operands: &[u32]) -> TirOp {

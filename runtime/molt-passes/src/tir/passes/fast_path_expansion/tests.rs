@@ -1095,7 +1095,7 @@ fn counted_loop(exact_accumulator: bool) -> (TirFunction, ValueId, ValueId) {
             terminator: Terminator::Return { values: vec![] },
         });
         let mut forward = TirOp::new(OpCode::CheckException, vec![], vec![]);
-        forward.attrs.insert("value".into(), AttrValue::Int(9));
+        forward.set_exception_label(Some(9));
         forward.set_exception_edge_kind(crate::tir::op_kinds_generated::ExceptionEdgeKind::Unwind);
         body_ops.insert(1, forward);
     }
@@ -1664,7 +1664,7 @@ fn recursion_refusal_does_not_feed_the_proven_call_result() {
     body.ops[0].set_proven_target(true);
     assert!(body.ops[0].mark_exact_result_proof(&TirType::I64));
     let mut check = TirOp::new(OpCode::CheckException, vec![], vec![]);
-    check.attrs.insert("value".into(), AttrValue::Int(label));
+    check.set_exception_label(Some(label));
     check.set_exception_edge_kind(ExceptionEdgeKind::Origin);
     body.ops.push(check);
 
@@ -2433,7 +2433,7 @@ fn recursion_refusal_defines_the_physical_word_for_a_direct_handler_read() {
             entry.ops[0].origin = Some(molt_ir::OpKind::CallInternal);
         }
         let mut check = TirOp::new(OpCode::CheckException, vec![], vec![]);
-        check.attrs.insert("value".into(), AttrValue::Int(40));
+        check.set_exception_label(Some(40));
         check.set_exception_edge_kind(ExceptionEdgeKind::Origin);
         entry.ops.push(check);
         assert_valid(&func);
@@ -2482,7 +2482,7 @@ fn checked_static_recursion_refusal_leaves_an_independent_poll_on_the_admitted_p
     entry.ops[0].origin = Some(molt_ir::OpKind::CallInternal);
     let mut poll = TirOp::new(OpCode::CheckException, vec![], vec![]);
     poll.origin = Some(molt_ir::OpKind::AsyncWorkPoll);
-    poll.attrs.insert("value".into(), AttrValue::Int(40));
+    poll.set_exception_label(Some(40));
     poll.set_exception_edge_kind(ExceptionEdgeKind::Origin);
     entry.ops.push(poll);
     assert_valid(&func);

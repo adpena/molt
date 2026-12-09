@@ -1,6 +1,6 @@
 use crate::tir::blocks::{Terminator, TirBlock};
 use crate::tir::function::TirFunction;
-use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::{TirValue, ValueId};
 
@@ -15,15 +15,11 @@ fn copy(operands: Vec<ValueId>, results: Vec<ValueId>) -> TirOp {
 }
 
 fn check_exception(label: i64, operands: Vec<ValueId>) -> TirOp {
-    let mut attrs = AttrDict::default();
-    attrs.insert("value".into(), AttrValue::Int(label));
-    TirOp::new(OpCode::CheckException, operands, vec![]).with_attrs(attrs)
+    TirOp::new(OpCode::CheckException, operands, vec![]).with_exception_label(label)
 }
 
 fn try_start(label: i64, operands: Vec<ValueId>) -> TirOp {
-    let mut attrs = AttrDict::default();
-    attrs.insert("value".into(), AttrValue::Int(label));
-    TirOp::new(OpCode::TryStart, operands, vec![]).with_attrs(attrs)
+    TirOp::new(OpCode::TryStart, operands, vec![]).with_exception_label(label)
 }
 
 fn add_type(func: &mut TirFunction, id: ValueId, ty: TirType) {

@@ -448,7 +448,7 @@ fn exceptional_demand_uses_its_observation_and_normal_arcs_union_payloads() {
     };
     let observe = |label, payload| {
         let mut check = op(OpCode::CheckException, payload, vec![]);
-        check.attrs.insert("value".into(), AttrValue::Int(label));
+        check.set_exception_label(Some(label));
         check
     };
     let entry_block = func.block_mut(entry);

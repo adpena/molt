@@ -24,10 +24,7 @@ fn home_store(value: ValueId, slot: i64) -> TirOp {
 }
 
 fn check() -> TirOp {
-    let mut op = op(OpCode::CheckException, vec![], vec![]);
-    op.attrs
-        .insert("value".into(), AttrValue::Int(HANDLER_LABEL));
-    op
+    op(OpCode::CheckException, vec![], vec![]).with_exception_label(HANDLER_LABEL)
 }
 
 fn poll() -> TirOp {

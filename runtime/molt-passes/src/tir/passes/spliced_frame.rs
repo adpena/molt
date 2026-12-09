@@ -478,7 +478,7 @@ impl OperationBracket {
 fn poll_and_unlink(ops: &[TirOp]) -> bool {
     matches!(ops, [poll, unlink, ..] if poll.opcode == OpCode::CheckException
         && poll.is_async_work_poll()
-        && matches!(poll.attrs.get("value"), Some(AttrValue::Int(_)))
+        && poll.exception_label().is_some()
         && unlink.runtime == Some(RuntimeFn::SplicedFramePop))
 }
 

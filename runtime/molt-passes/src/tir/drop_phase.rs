@@ -57,7 +57,6 @@
 //! drop-inserted).
 
 use super::function::{TirFunction, TirModule};
-use super::ops::AttrValue;
 use super::passes::fast_path_expansion::{self, CalleeFacts, GuardedTargets};
 use super::passes::ip_summary::LocalFunctionSummary;
 use super::target_info::TargetInfo;
@@ -910,11 +909,8 @@ fn canonicalize_direct_raise_edges(func: &mut TirFunction) -> bool {
         {
             return None;
         }
-        let Some(AttrValue::Int(label)) = op.attrs.get("value") else {
-            return None;
-        };
         Some(DirectRaiseEdge {
-            target: *labels.get(label)?,
+            target: super::dominators::exception_transfer_target(op, &labels)?,
             args: op.operands.clone().into(),
         })
     };
@@ -1394,6 +1390,7 @@ pub fn finalize_simple_ir_drops_with_tir_custody(
 mod tests {
     use super::*;
     use crate::ir::{FunctionIR, OpIR};
+    use crate::tir::ops::AttrValue;
 
     fn guarded_calls_for_test(
         body: &TirFunction,
@@ -1991,7 +1988,7 @@ mod tests {
                     });
                     for operation in &mut block.ops {
                         if operation.opcode == OpCode::CheckException
-                            && operation.attrs.get("value") == Some(&AttrValue::Int(label))
+                            && operation.exception_label() == Some(label)
                         {
                             assert!(operation.operands.is_empty());
                             operation.operands.push(incoming);
@@ -2032,7 +2029,7 @@ mod tests {
                     if case == "post_poll" {
                         check.mark_async_work_poll();
                     } else if case == "different_target" {
-                        check.attrs.insert("value".into(), AttrValue::Int(10));
+                        check.set_exception_label(Some(10));
                     } else {
                         assert_eq!(check.operands.len(), 1);
                         check.operands[0] = other;
@@ -2175,7 +2172,7 @@ mod tests {
                 TirOp::new(OpCode::Raise, vec![exception], vec![]),
                 // Raise captures its own Origin; its transport check forwards.
                 TirOp::new(OpCode::CheckException, vec![], vec![])
-                    .with_attrs([("value".into(), AttrValue::Int(9))].into_iter().collect())
+                    .with_exception_label(9)
                     .with_exception_edge_kind(
                         crate::tir::op_kinds_generated::ExceptionEdgeKind::Unwind,
                     ),
@@ -2427,15 +2424,9 @@ mod tests {
             // A constructor's check observes its own failure (Origin); Raise
             // captures its own Origin and its transport check forwards (Unwind).
             let check = |label, args, edge: crate::tir::op_kinds_generated::ExceptionEdgeKind| {
-                operation(
-                    OpCode::CheckException,
-                    args,
-                    vec![],
-                    [("value".into(), AttrValue::Int(label))]
-                        .into_iter()
-                        .collect(),
-                )
-                .with_exception_edge_kind(edge)
+                TirOp::new(OpCode::CheckException, args, vec![])
+                    .with_exception_label(label)
+                    .with_exception_edge_kind(edge)
             };
             let raised = function.block(raise_block).args[0].id;
             let exit_args = if wide_entry {

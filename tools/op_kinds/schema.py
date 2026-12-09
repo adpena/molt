@@ -483,7 +483,7 @@ _OPCODE_FACT_SETS = (
     "gvn_always_numberable_opcodes",
     "gvn_type_gated_numberable_opcodes",
     "proven_result_type_seed_opcodes",
-    "exception_label_attr_opcodes",
+    "exception_label_opcodes",
     "exception_transfer_edge_opcodes",
     *(key for key, _field in _PASS_DELTA_FACT_FIELDS),
 )

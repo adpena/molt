@@ -10,7 +10,7 @@ use super::*;
 
 fn check(label: i64) -> TirOp {
     let mut check = op(OpCode::CheckException, vec![], vec![]);
-    check.attrs.insert("value".into(), AttrValue::Int(label));
+    check.set_exception_label(Some(label));
     check
 }
 
@@ -125,7 +125,7 @@ fn exceptional_releases(func: &TirFunction, observation: &TirOp) -> Vec<ValueId>
         .iter()
         .map(|(&block, &label)| (label, BlockId(block)))
         .collect();
-    let AttrValue::Int(label) = observation.attrs["value"] else {
+    let Some(label) = observation.exception_label() else {
         panic!("observation without an exceptional target")
     };
     releases_along(func, labels[&label], observation.operands.clone())
@@ -631,7 +631,7 @@ fn landing_label_is_fresh_across_region_labels() {
 
     let checks = observations(&func, entry);
     assert_eq!(checks.len(), 1);
-    let AttrValue::Int(label) = checks[0].attrs["value"] else {
+    let Some(label) = checks[0].exception_label() else {
         panic!("the observation lost its exceptional target")
     };
     assert!(

@@ -893,8 +893,8 @@ impl<'a> Planner<'a> {
             let block = func.block(*bid);
             for op in &block.ops {
                 if dominators::is_exception_transfer_edge(op.opcode)
-                    && let Some(AttrValue::Int(label)) = op.attrs.get("value")
-                    && let Some(&target) = labels.get(label)
+                    && let Some(label) = op.exception_label()
+                    && let Some(&target) = labels.get(&label)
                 {
                     incoming
                         .entry(target)
@@ -1903,8 +1903,8 @@ fn apply(func: &mut TirFunction, plan: &Plan, stats: &mut PassStats) -> Vec<Valu
         for op in &block.ops {
             // An exception target is never an edge's private block.
             if dominators::is_exception_transfer_edge(op.opcode)
-                && let Some(AttrValue::Int(label)) = op.attrs.get("value")
-                && let Some(&target) = labels.get(label)
+                && let Some(label) = op.exception_label()
+                && let Some(&target) = labels.get(&label)
             {
                 *ways_in.entry(target).or_default() += 2;
             }
@@ -2079,9 +2079,7 @@ fn apply(func: &mut TirFunction, plan: &Plan, stats: &mut PassStats) -> Vec<Valu
         });
         let label = fresh_labels.fresh();
         func.label_id_map.insert(cold.0, label);
-        func.get_block_mut(bid).expect("planned block").ops[index]
-            .attrs
-            .insert("value".into(), AttrValue::Int(label));
+        func.get_block_mut(bid).expect("planned block").ops[index].set_exception_label(Some(label));
         stats.ops_added += 1;
     }
 

@@ -806,7 +806,7 @@ mod tests {
         call.callee = Some(molt_ir::FunctionId(0));
         call.set_proven_target(true);
         let mut check = TirOp::new(OpCode::CheckException, vec![], vec![]);
-        check.attrs.insert("value".into(), AttrValue::Int(900));
+        check.set_exception_label(Some(900));
         check.set_exception_edge_kind(crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin);
         let body = kernel.block_mut(entry);
         body.ops = vec![

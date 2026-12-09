@@ -299,8 +299,7 @@ fn linear_normal_edges_transfer_access_facts_not_exception_or_back_edges() {
             args: vec![],
         };
         if boundary == "exception" {
-            let mut transfer = op(OpCode::CheckException, vec![], vec![]);
-            transfer.attrs.insert("value".into(), AttrValue::Int(42));
+            let transfer = op(OpCode::CheckException, vec![], vec![]).with_exception_label(42);
             // A later allocation cannot lend end-of-block facts to this edge.
             entry.ops.insert(0, transfer);
             func.label_id_map.insert(successor.0, 42);
@@ -363,7 +362,7 @@ fn mid_block_exception_exit_keeps_stores_visible_to_handler() {
         op(OpCode::Div, vec![numerator, denominator], vec![quotient]),
     );
     let mut check = op(OpCode::CheckException, vec![], vec![]);
-    check.attrs.insert("value".into(), AttrValue::Int(42));
+    check.set_exception_label(Some(42));
     append(&mut func, check);
     let normal_read = read(&mut func, object, 0);
     let second = append(&mut func, field(OpCode::StoreAttr, object, value, 0));
@@ -465,7 +464,7 @@ fn store(func: &mut TirFunction, object: ValueId, value: ValueId, offset: i64) -
 
 fn check(func: &mut TirFunction) {
     let mut check = op(OpCode::CheckException, vec![], vec![]);
-    check.attrs.insert("value".into(), AttrValue::Int(7));
+    check.set_exception_label(Some(7));
     append(func, check);
 }
 

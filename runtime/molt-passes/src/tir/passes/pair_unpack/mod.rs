@@ -301,10 +301,11 @@ fn observation_label(
     if op.opcode != OpCode::CheckException || !op.operands.is_empty() || op.is_async_work_poll() {
         return None;
     }
-    let AttrValue::Int(label) = op.attrs.get("value")? else {
-        return None;
-    };
-    Some((*label, op.exception_edge_kind(), op.frame_location()))
+    Some((
+        op.exception_label()?,
+        op.exception_edge_kind(),
+        op.frame_location(),
+    ))
 }
 
 /// How many times each value is read: op operands and terminator values.
@@ -334,8 +335,8 @@ fn entry_counts(func: &TirFunction) -> HashMap<BlockId, usize> {
         }
         for op in &block.ops {
             if is_exception_transfer_edge(op.opcode)
-                && let Some(AttrValue::Int(label)) = op.attrs.get("value")
-                && let Some(&target) = labels.get(label)
+                && let Some(label) = op.exception_label()
+                && let Some(&target) = labels.get(&label)
             {
                 *entries.entry(target).or_default() += 1;
             }

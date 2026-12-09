@@ -382,9 +382,8 @@ fn missing_label_after_lowering_is_never_an_optional_warning() {
         TirType::None,
         molt_ir::FunctionReturnAbi::Void,
     );
-    func.block_mut(func.entry_block).ops.push(
-        TirOp::new(OpCode::CheckException, vec![], vec![])
-            .with_attrs(AttrDict::from_iter([("value".into(), AttrValue::Int(999))])),
-    );
+    func.block_mut(func.entry_block)
+        .ops
+        .push(TirOp::new(OpCode::CheckException, vec![], vec![]).with_exception_label(999));
     lower_to_simple_ir(&Default::default(), &func);
 }

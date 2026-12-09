@@ -16,7 +16,7 @@ fn copy_carrier(kind: OpKind, operands: Vec<ValueId>, results: Vec<ValueId>) -> 
 
 fn check() -> TirOp {
     let mut op = TirOp::new(OpCode::CheckException, vec![], vec![]);
-    op.attrs.insert("value".into(), AttrValue::Int(EXIT_LABEL));
+    op.set_exception_label(Some(EXIT_LABEL));
     op.set_exception_edge_kind(crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin);
     op
 }

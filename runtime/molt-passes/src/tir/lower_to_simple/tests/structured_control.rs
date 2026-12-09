@@ -274,14 +274,11 @@ fn check_exception_materializes_handler_arg_stores() {
     let handler_block = func.fresh_block();
     let handler_arg = func.fresh_value();
 
-    let mut handler_attrs = AttrDict::default();
-    handler_attrs.insert("value".into(), AttrValue::Int(100));
-
     let entry = func.block_mut(func.entry_block);
     entry.ops.push(TirOp::const_int(7, value));
     entry
         .ops
-        .push(TirOp::new(OpCode::CheckException, vec![value], vec![]).with_attrs(handler_attrs));
+        .push(TirOp::new(OpCode::CheckException, vec![value], vec![]).with_exception_label(100));
     entry.terminator = Terminator::Branch {
         target: exit_block,
         args: vec![],
@@ -349,14 +346,11 @@ fn try_start_materializes_handler_arg_stores() {
     let handler_block = func.fresh_block();
     let handler_arg = func.fresh_value();
 
-    let mut handler_attrs = AttrDict::default();
-    handler_attrs.insert("value".into(), AttrValue::Int(100));
-
     let entry = func.block_mut(func.entry_block);
     entry.ops.push(TirOp::const_int(7, value));
     entry
         .ops
-        .push(TirOp::new(OpCode::TryStart, vec![value], vec![]).with_attrs(handler_attrs));
+        .push(TirOp::new(OpCode::TryStart, vec![value], vec![]).with_exception_label(100));
     entry.terminator = Terminator::Branch {
         target: exit_block,
         args: vec![],
@@ -555,14 +549,12 @@ fn structured_if_skips_successor_with_try_region_markers() {
         else_args: vec![],
     };
 
-    let mut try_attrs = AttrDict::default();
-    try_attrs.insert("value".into(), AttrValue::Int(100));
     func.insert_block(TirBlock {
         id: then_blk,
         args: vec![],
         ops: vec![
-            TirOp::new(OpCode::TryStart, vec![], vec![]).with_attrs(try_attrs.clone()),
-            TirOp::new(OpCode::TryEnd, vec![], vec![]).with_attrs(try_attrs),
+            TirOp::new(OpCode::TryStart, vec![], vec![]).with_exception_label(100),
+            TirOp::new(OpCode::TryEnd, vec![], vec![]).with_exception_label(100),
         ],
         terminator: Terminator::Branch {
             target: join_blk,

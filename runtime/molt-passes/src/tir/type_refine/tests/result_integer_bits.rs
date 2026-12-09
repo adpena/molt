@@ -263,7 +263,7 @@ fn checked_runtime_integer(runtime: molt_ir::runtime_fn_generated::RuntimeFn) ->
         vec![
             integer_constant(0, &TirType::BigInt),
             call,
-            make_op(OpCode::CheckException, vec![], vec![], int_attr(70)),
+            TirOp::new(OpCode::CheckException, vec![], vec![]).with_exception_label(70),
             make_op(
                 OpCode::BitOr,
                 vec![big, result],
@@ -332,7 +332,7 @@ fn checked_runtime_integer_requires_the_actual_target_check_and_only_successful_
                 }
             }
             "late check" => body.ops.swap(2, 3),
-            "wrong label" => body.ops[2].attrs = int_attr(71),
+            "wrong label" => body.ops[2].set_exception_label(Some(71)),
             "wrong arity" => body.ops[1].operands.clear(),
             "callable object" => body.ops[1].origin = Some(molt_ir::OpKind::BuiltinFunc),
             "other target" => body.ops[1].runtime = Some(RuntimeFn::SysIntern),

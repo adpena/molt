@@ -5,7 +5,7 @@ use super::clone_body::clone_function_body_with_fresh_ids;
 use super::splice::splice_call_site;
 use super::*;
 use crate::tir::clone_support::clone_op_with;
-use crate::tir::clone_support::{exception_label_of, function_label_ids};
+use crate::tir::clone_support::function_label_ids;
 
 use crate::tir::blocks::{BlockId, LoopBreakKind, LoopRole, Terminator, TirBlock};
 use crate::tir::call_graph::CallGraph;
@@ -231,13 +231,11 @@ fn observation_callee_with_type(name: &str, exc_label: i64, ty: TirType) -> TirF
     let exc_exit = f.fresh_block();
     let entry = f.entry_block;
     {
-        let mut ce_attrs = AttrDict::default();
-        ce_attrs.insert("value".into(), AttrValue::Int(exc_label));
         // An operation-local observation: its exceptional edge is Origin.
         let block = f.block_mut(entry);
         block.ops.push(
             TirOp::new(OpCode::CheckException, vec![], vec![])
-                .with_attrs(ce_attrs)
+                .with_exception_label(exc_label)
                 .with_exception_edge_kind(
                     crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin,
                 ),
@@ -300,8 +298,6 @@ fn caller_calling_obs_with_label_and_type(
     {
         let mut call_attrs = AttrDict::default();
         call_attrs.insert("s_value".into(), AttrValue::Str(callee_name.to_string()));
-        let mut ce_attrs = AttrDict::default();
-        ce_attrs.insert("value".into(), AttrValue::Int(caller_label));
         // The caller's post-call observation: the callee's failure is Origin.
         let block = c.block_mut(entry);
         block.ops.push(dead_placeholder_const_for_type(&ty, arg));
@@ -311,7 +307,7 @@ fn caller_calling_obs_with_label_and_type(
         // The caller's own post-call exception observation.
         block.ops.push(
             TirOp::new(OpCode::CheckException, vec![], vec![])
-                .with_attrs(ce_attrs)
+                .with_exception_label(caller_label)
                 .with_exception_edge_kind(
                     crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin,
                 ),

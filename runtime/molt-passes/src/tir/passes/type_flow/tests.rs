@@ -101,9 +101,7 @@ fn observe(func: &mut TirFunction, block: crate::tir::blocks::BlockId) {
     }
     func.has_exception_handling = true;
     let mut check = TirOp::new(OpCode::CheckException, vec![], vec![]);
-    check
-        .attrs
-        .insert("value".into(), AttrValue::Int(EXCEPTION_LABEL));
+    check.set_exception_label(Some(EXCEPTION_LABEL));
     check.set_exception_edge_kind(crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin);
     push(func, block, check);
 }

@@ -13,7 +13,7 @@ use molt_ir::deterministic_hash::{HashMap, HashSet};
 use crate::tir::blocks::{BlockId, Terminator, TirBlock};
 use crate::tir::clone_support::LabelAllocator;
 use crate::tir::function::TirFunction;
-use crate::tir::ops::{AttrValue, OpCode};
+use crate::tir::ops::OpCode;
 use crate::tir::passes::alias_analysis::AliasUnionFind;
 use crate::tir::passes::liveness::visit_exception_liveness;
 use crate::tir::passes::ownership_lattice_min::DropEligibility;
@@ -231,9 +231,7 @@ pub(super) fn insert_exception_edge_releases(
             // Only handler arguments cross this edge. Availability established
             // each captured release at every observation reaching this suffix.
             let label = continuation.label.expect("a cleanup plan releases a value");
-            func.block_mut(source).ops[index]
-                .attrs
-                .insert("value".into(), AttrValue::Int(label));
+            func.block_mut(source).ops[index].set_exception_label(Some(label));
             continue;
         }
         let payload: Vec<_> = args.iter().chain(&releases).copied().collect();
@@ -285,7 +283,7 @@ pub(super) fn insert_exception_edge_releases(
             label
         };
         let check = &mut func.block_mut(source).ops[index];
-        check.attrs.insert("value".into(), AttrValue::Int(label));
+        check.set_exception_label(Some(label));
         check.operands = payload;
     }
     inserted

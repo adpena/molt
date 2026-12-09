@@ -65,7 +65,7 @@ fn guarded_entry_refuses_a_reachable_exception_that_bypasses_the_preheader() {
     };
     let mut check = op(OpCode::CheckException, args.clone(), vec![]);
     let label = 70;
-    check.attrs.insert("value".into(), AttrValue::Int(label));
+    check.set_exception_label(Some(label));
     check.set_exception_edge_kind(crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin);
     func.label_id_map.insert(header.0, label);
     func.insert_block(block(
@@ -253,7 +253,7 @@ fn the_inline_result_guard_resumes_after_the_call_and_its_exception_check() {
     call.attrs
         .insert("s_value".into(), AttrValue::Str(entry.symbol().into()));
     let mut check = op(OpCode::CheckException, vec![], vec![]);
-    check.attrs.insert("value".into(), AttrValue::Int(label));
+    check.set_exception_label(Some(label));
     check.set_exception_edge_kind(crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin);
     let body = func
         .blocks_mut()
@@ -329,7 +329,7 @@ fn packed_buffer_load_enters_before_the_original_call_on_miss() {
             AttrValue::Str(RuntimeFn::Buffer2dGet.symbol().into()),
         );
         let mut check = op(OpCode::CheckException, vec![], vec![]);
-        check.attrs.insert("value".into(), AttrValue::Int(label));
+        check.set_exception_label(Some(label));
         check.set_exception_edge_kind(crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin);
         check.mark_async_work_poll();
         body.ops.splice(0..0, [call, check]);
@@ -367,7 +367,7 @@ fn packed_buffer_load_enters_before_the_original_call_on_miss() {
         assert!(slow.ops[1].is_async_work_poll());
         assert!(func.block(then_block).ops[0].is_async_work_poll());
         for check in [&slow.ops[1], &func.block(then_block).ops[0]] {
-            assert_eq!(check.attrs.get("value"), Some(&AttrValue::Int(label)));
+            assert_eq!(check.exception_label(), Some(label));
         }
     }
 }
@@ -399,7 +399,7 @@ fn packed_buffer_store_commits_once_before_the_original_observation() {
         AttrValue::Str(RuntimeFn::Buffer2dSet.symbol().into()),
     );
     let mut check = op(OpCode::CheckException, vec![], vec![]);
-    check.attrs.insert("value".into(), AttrValue::Int(label));
+    check.set_exception_label(Some(label));
     check.set_exception_edge_kind(ExceptionEdgeKind::Origin);
     check.mark_async_work_poll();
     body.ops.splice(1..1, [call, check]);
@@ -436,7 +436,7 @@ fn packed_buffer_store_commits_once_before_the_original_observation() {
     assert_eq!(miss[0].runtime, Some(RuntimeFn::Buffer2dSet));
     for check in [&hit[1], &miss[1]] {
         assert!(check.is_async_work_poll());
-        assert_eq!(check.attrs.get("value"), Some(&AttrValue::Int(label)));
+        assert_eq!(check.exception_label(), Some(label));
     }
 }
 
@@ -499,7 +499,7 @@ fn packed_numeric_demand_crosses_only_transparent_normal_continuations() {
                 if payload { vec![result] } else { vec![] },
                 vec![],
             );
-            check.attrs.insert("value".into(), AttrValue::Int(171));
+            check.set_exception_label(Some(171));
             check
                 .set_exception_edge_kind(crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin);
             let mut copy = op(OpCode::Copy, vec![result], vec![copied]);
@@ -594,7 +594,7 @@ fn a_loop_with_a_handler_region_is_refused() {
         .map(|block| block.id)
         .unwrap();
     let mut try_start = TirOp::new(OpCode::TryStart, vec![], vec![]);
-    try_start.attrs.insert("value".into(), AttrValue::Int(99));
+    try_start.set_exception_label(Some(99));
     func.block_mut(body).ops.insert(0, try_start);
     let before = func.block_count();
     let stats = run(&Default::default(), &mut func, &mut AnalysisManager::new());
@@ -1008,7 +1008,8 @@ fn short_ascii_region_preserves_the_generic_parser_and_observers() {
             .filter(|op| op.is_async_work_poll())
             .map(|op| {
                 (
-                    op.attrs["value"].clone(),
+                    op.exception_label()
+                        .expect("poll lost its exception target"),
                     op.attrs["_source_op_idx"].clone(),
                     op.source_span,
                 )

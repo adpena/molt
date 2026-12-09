@@ -939,7 +939,7 @@ fn heap_literals_keep_sibling_and_exception_only_definitions() {
         let first = func.fresh_value();
         let second = func.fresh_value();
         let mut check = TirOp::new(OpCode::CheckException, vec![], vec![]);
-        check.attrs.insert("value".into(), AttrValue::Int(70));
+        check.set_exception_label(Some(70));
         check.set_exception_edge_kind(crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin);
         let entry = func.block_mut(func.entry_block);
         entry.ops = vec![heap_literal(opcode, first, false), check];

@@ -56,8 +56,8 @@ fn suffix_first_exception_cleanup_is_forward_and_preserves_each_release_route() 
     let values: Vec<_> = func.block(entry).args.iter().map(|arg| arg.id).collect();
     let entry_block = func.block_mut(entry);
     entry_block.ops = vec![
-        operation(OpCode::CheckException, vec![], Some(300)),
-        operation(OpCode::CheckException, vec![], Some(400)),
+        TirOp::new(OpCode::CheckException, vec![], vec![]).with_exception_label(300),
+        TirOp::new(OpCode::CheckException, vec![], vec![]).with_exception_label(400),
     ];
     entry_block.terminator = branch(normal);
     for (id, value, target) in [

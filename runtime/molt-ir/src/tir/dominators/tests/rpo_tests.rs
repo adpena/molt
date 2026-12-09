@@ -12,7 +12,7 @@ use crate::tir::dominators::{
     reverse_postorder_with,
 };
 use crate::tir::function::TirFunction;
-use crate::tir::ops::{AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::types::TirType;
 
 /// Build a function with `num_blocks` empty blocks (terminators initialized
@@ -358,13 +358,9 @@ fn rpo_self_loop_is_not_revisited() {
 /// the label `handler_label`. This is the mid-block exception edge that a
 /// terminator successor list cannot express.
 fn push_check_exception(func: &mut TirFunction, block: BlockId, handler_label: i64) {
-    let mut attrs = crate::deterministic_hash::HashMap::default();
-    attrs.insert("value".to_string(), AttrValue::Int(handler_label));
-    func.blocks
-        .get_mut(&block)
-        .unwrap()
-        .ops
-        .push(TirOp::new(OpCode::CheckException, vec![], vec![]).with_attrs(attrs));
+    func.blocks.get_mut(&block).unwrap().ops.push(
+        TirOp::new(OpCode::CheckException, vec![], vec![]).with_exception_label(handler_label),
+    );
 }
 
 #[test]

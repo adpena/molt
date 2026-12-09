@@ -1070,7 +1070,7 @@ mod tests {
 
     fn labeled_op(opcode: OpCode, label: i64) -> TirOp {
         let mut op = op(opcode);
-        op.attrs.insert("value".into(), AttrValue::Int(label));
+        op.set_exception_label(Some(label));
         op
     }
 
@@ -1774,9 +1774,7 @@ mod tests {
         assert_eq!(check_coverage(&Default::default(), &func), Ok(()));
 
         let mut registration = TirOp::new(OpCode::TryStart, vec![], vec![]);
-        registration
-            .attrs
-            .insert("value".into(), AttrValue::Int(71));
+        registration.set_exception_label(Some(71));
         func.label_id_map.insert(second.0, 71);
         func.block_mut(second).ops.insert(0, registration);
         // A try region registration is not a jump past its own poll.

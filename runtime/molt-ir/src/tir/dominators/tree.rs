@@ -161,7 +161,7 @@ mod tests {
     use crate::tir::blocks::{BlockId, Terminator, TirBlock};
     use crate::tir::dominators::{CfgEdgePolicy, build_pred_map_with, compute_dominator_tree_with};
     use crate::tir::function::TirFunction;
-    use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
+    use crate::tir::ops::{OpCode, TirOp};
     use crate::tir::types::TirType;
 
     const BLOCKS: usize = 4;
@@ -235,13 +235,11 @@ mod tests {
         }
         if exception_edge {
             // Block 1 observes a pending exception that enters block 3.
-            let mut attrs = AttrDict::default();
-            attrs.insert("value".into(), AttrValue::Int(7));
             func.blocks
                 .get_mut(&ids[1])
                 .unwrap()
                 .ops
-                .push(TirOp::new(OpCode::CheckException, vec![], vec![]).with_attrs(attrs));
+                .push(TirOp::new(OpCode::CheckException, vec![], vec![]).with_exception_label(7));
             func.label_id_map.insert(ids[3].0, 7);
         }
         func

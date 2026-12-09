@@ -2130,44 +2130,21 @@ fn binding_home_functions(backend: &mut LlvmBackend<'_>) -> Vec<TirFunction> {
                 id: handler,
                 args: vec![],
                 ops: vec![
-                    family_op(
-                        OpCode::TryEnd,
-                        None,
-                        vec![],
-                        vec![],
-                        &[("value", AttrValue::Int(51))],
-                    ),
+                    TirOp::new(OpCode::TryEnd, vec![], vec![]).with_exception_label(51),
                     home_call("fam_home_store_failed", vec![]),
                     home_op(OpKind::FrameHomeClear, vec![], vec![]),
                 ],
                 terminator: Terminator::Return { values: vec![] },
             });
-            let mut check = family_op(
-                OpCode::CheckException,
-                None,
-                vec![],
-                vec![],
-                &[("value", AttrValue::Int(51))],
-            );
+            let mut check =
+                TirOp::new(OpCode::CheckException, vec![], vec![]).with_exception_label(51);
             check.set_exception_edge_kind(ExceptionEdgeKind::Origin);
             vec![
-                family_op(
-                    OpCode::TryStart,
-                    None,
-                    vec![],
-                    vec![],
-                    &[("value", AttrValue::Int(51))],
-                ),
+                TirOp::new(OpCode::TryStart, vec![], vec![]).with_exception_label(51),
                 home_op(OpKind::FrameHomeStore, vec![params[0]], vec![]),
                 home_op(OpKind::FrameHomeStore, vec![first], vec![view]),
                 check,
-                family_op(
-                    OpCode::TryEnd,
-                    None,
-                    vec![],
-                    vec![],
-                    &[("value", AttrValue::Int(51))],
-                ),
+                TirOp::new(OpCode::TryEnd, vec![], vec![]).with_exception_label(51),
                 home_call("fam_home_store_check", vec![view]),
                 home_op(OpKind::FrameHomeClear, vec![], vec![]),
             ]

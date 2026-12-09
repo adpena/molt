@@ -7,8 +7,8 @@ use super::super::call_targets::{gpu_runtime_fn_for_simple_kind, ingest_runtime_
 use super::super::dominators;
 use super::super::op_flags::TirOpFlag;
 use super::super::op_kinds_generated::{
-    SimpleIrRuntimeRequirements, kind_to_opcode_table, opcode_has_ssa_name_table,
-    simpleir_first_trailing_result_arg_table,
+    SimpleIrRuntimeRequirements, kind_to_opcode_table, opcode_has_exception_label_table,
+    opcode_has_ssa_name_table, simpleir_first_trailing_result_arg_table,
 };
 use super::super::ops::{
     AttrDict, AttrValue, ExceptionFrameMetadata, OpCode, OpPayload, StarShape, TirOp,
@@ -159,11 +159,18 @@ impl<'a> SsaContext<'a> {
             _ if opcode == OpCode::ConstFloat || (opcode == OpCode::Copy && !mapped_kind) => {
                 op.cold().f_value.map_or(OpPayload::None, OpPayload::float)
             }
+            _ if opcode_has_exception_label_table(opcode) => {
+                op.value.map_or(OpPayload::None, OpPayload::ExceptionLabel)
+            }
             _ => OpPayload::None,
         };
         let value = match op.kind {
             crate::OpKind::UnpackSequence | crate::OpKind::UnpackStar => None,
-            _ if matches!(opcode, OpCode::ConstInt | OpCode::ConstBool) => None,
+            _ if matches!(opcode, OpCode::ConstInt | OpCode::ConstBool)
+                || opcode_has_exception_label_table(opcode) =>
+            {
+                None
+            }
             _ => op.value,
         };
 

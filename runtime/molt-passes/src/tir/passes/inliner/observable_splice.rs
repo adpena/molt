@@ -21,7 +21,7 @@ use crate::tir::dominators::{
 };
 use crate::tir::function::TirFunction;
 use crate::tir::op_kinds_generated::ExceptionEdgeKind;
-use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
+use crate::tir::ops::{AttrDict, OpCode, TirOp};
 use crate::tir::passes::spliced_frame::{
     Binding, KeySpace, Level, bracket_ops, linked_origin_block, may_observe_frames,
     origin_cold_block, raise_ops,
@@ -287,7 +287,7 @@ impl ObservableSite {
                                 span,
                             );
                             let label = labels.fresh();
-                            observe.attrs.insert("value".into(), AttrValue::Int(label));
+                            observe.set_exception_label(Some(label));
                             cold_blocks.push((cold, label));
                         }
                         observe
@@ -306,7 +306,7 @@ impl ObservableSite {
                     };
                     let label = labels.fresh();
                     let mut check = op;
-                    check.attrs.insert("value".into(), AttrValue::Int(label));
+                    check.set_exception_label(Some(label));
                     cold_blocks.push((cold, label));
                     if let (Some(fast), Some(placeholder)) = (fast, placeholder) {
                         let (mut service, exit) = bracket_ops(caller, &[state], span);

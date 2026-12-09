@@ -284,9 +284,13 @@ pub fn verify_operation_shapes(func: &TirFunction) -> Result<(), Vec<VerifyError
             } else {
                 opcode_canonical_kind_table(op.opcode)
             };
-            let value = match op.attrs.get("value") {
-                Some(AttrValue::Int(value)) => Some(*value),
-                _ => None,
+            let value = if super::op_kinds_generated::opcode_has_exception_label_table(op.opcode) {
+                op.exception_label()
+            } else {
+                match op.attrs.get("value") {
+                    Some(AttrValue::Int(value)) => Some(*value),
+                    _ => None,
+                }
             };
             let symbol = if super::op_kinds_generated::opcode_has_ssa_name_table(op.opcode) {
                 op.name(func.names())
@@ -564,6 +568,9 @@ fn verify_op_attributes(func: &TirFunction, errors: &mut Vec<VerifyError>) {
                 OpPayload::None => true,
                 OpPayload::Int(_) => op.opcode == OpCode::ConstInt,
                 OpPayload::Bool(_) => op.opcode == OpCode::ConstBool,
+                OpPayload::ExceptionLabel(_) => {
+                    super::op_kinds_generated::opcode_has_exception_label_table(op.opcode)
+                }
                 OpPayload::Star(_) => op.opcode == OpCode::UnpackStar,
                 OpPayload::FloatBits(_) => {
                     op.opcode == OpCode::ConstFloat
@@ -1312,20 +1319,17 @@ fn verify_block_args(func: &TirFunction, errors: &mut Vec<VerifyError>) {
             if !dominators::is_exception_transfer_edge(op.opcode) {
                 continue;
             }
-            let Some(AttrValue::Int(label)) = op.attrs.get("value") else {
+            let Some(label) = op.exception_label() else {
                 if dominators::exception_edge_binds_handler_arguments(op.opcode) {
                     errors.push(VerifyError::op(
                         *bid,
                         op_index,
-                        format!(
-                            "{:?} requires an integer exception target in value",
-                            op.opcode
-                        ),
+                        format!("{:?} requires a typed exception target label", op.opcode),
                     ));
                 }
                 continue;
             };
-            let Some(target) = exception_targets.get(label) else {
+            let Some(target) = exception_targets.get(&label) else {
                 errors.push(VerifyError::op(
                     *bid,
                     op_index,
@@ -2918,8 +2922,8 @@ mod tests {
                 crate::FunctionReturnAbi::Void,
             );
             let mut attrs = AttrDict::default();
-            if let Some(value) = value {
-                attrs.insert("value".into(), value);
+            if let Some(value) = &value {
+                attrs.insert("value".into(), value.clone());
             }
             let entry = func.blocks.get_mut(&func.entry_block).unwrap();
             entry.ops.push(
@@ -2931,11 +2935,14 @@ mod tests {
             );
             entry.terminator = Terminator::Return { values: vec![] };
             let errors = verify_function(&func).expect_err("observation must name its target");
-            assert_eq!(errors.len(), 1, "{errors:?}");
+            let message = if value.is_none() {
+                "requires a typed exception target label"
+            } else {
+                "legacy value attr is forbidden on exception labels"
+            };
             assert!(
-                errors[0]
-                    .message
-                    .contains("requires an integer exception target")
+                errors.iter().any(|error| error.message.contains(message)),
+                "{errors:?}"
             );
         }
         for opcode in [OpCode::CheckException, OpCode::TryStart] {
@@ -2952,12 +2959,10 @@ mod tests {
                         labels.reverse();
                     }
                     func.label_id_map.extend(labels);
-                    let mut attrs = AttrDict::default();
-                    attrs.insert("value".into(), AttrValue::Int(77));
                     let entry = func.blocks.get_mut(&func.entry_block).unwrap();
                     entry.ops.push(
                         TirOp::new(opcode, vec![], vec![])
-                            .with_attrs(attrs)
+                            .with_exception_label(77)
                             .with_exception_frame_metadata(
                                 super::super::ops::ExceptionFrameMetadata {
                                     edge: (opcode == OpCode::CheckException).then_some(
@@ -3013,11 +3018,9 @@ mod tests {
                     terminator: Terminator::Return { values: vec![] },
                 },
             );
-            let mut attrs = AttrDict::default();
-            attrs.insert("value".into(), AttrValue::Int(77));
             func.blocks.get_mut(&func.entry_block).unwrap().ops.push(
                 TirOp::new(opcode, vec![], vec![])
-                    .with_attrs(attrs)
+                    .with_exception_label(77)
                     .with_exception_frame_metadata(super::super::ops::ExceptionFrameMetadata {
                         edge: (opcode == OpCode::CheckException)
                             .then_some(super::super::op_kinds_generated::ExceptionEdgeKind::Origin),
@@ -3190,7 +3193,7 @@ mod tests {
 
     fn capture_transfer(opcode: OpCode, label: i64, operands: Vec<ValueId>) -> TirOp {
         let mut op = capture_op(opcode, operands, vec![]);
-        op.attrs.insert("value".into(), AttrValue::Int(label));
+        op.set_exception_label(Some(label));
         if opcode == OpCode::CheckException {
             op.set_exception_edge_kind(super::super::op_kinds_generated::ExceptionEdgeKind::Origin);
         }

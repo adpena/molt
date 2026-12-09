@@ -127,11 +127,9 @@ fn structured_if_must_not_inline_exception_handler_target_blocks() {
     let else_value = func.fresh_value();
 
     let entry = func.block_mut(func.entry_block);
-    let mut check_exc_attrs = AttrDict::default();
-    check_exc_attrs.insert("value".into(), AttrValue::Int(100));
     entry
         .ops
-        .push(TirOp::new(OpCode::CheckException, vec![], vec![]).with_attrs(check_exc_attrs));
+        .push(TirOp::new(OpCode::CheckException, vec![], vec![]).with_exception_label(100));
     entry.terminator = Terminator::CondBranch {
         cond: ValueId(0),
         then_block: handler_block,
@@ -607,13 +605,10 @@ fn loop_guard_raise_chain_keeps_cleanup_handler_label() {
     let cleanup_value = func.fresh_value();
     let return_value = func.fresh_value();
 
-    let mut handler_attrs = AttrDict::default();
-    handler_attrs.insert("value".into(), AttrValue::Int(100));
-
     let entry = func.block_mut(func.entry_block);
     entry
         .ops
-        .push(TirOp::new(OpCode::CheckException, vec![], vec![]).with_attrs(handler_attrs.clone()));
+        .push(TirOp::new(OpCode::CheckException, vec![], vec![]).with_exception_label(100));
     entry.terminator = Terminator::Branch {
         target: header,
         args: vec![],
@@ -678,9 +673,7 @@ fn loop_guard_raise_chain_keeps_cleanup_handler_label() {
     func.insert_block(TirBlock {
         id: body_block,
         args: vec![],
-        ops: vec![
-            TirOp::new(OpCode::CheckException, vec![], vec![]).with_attrs(handler_attrs.clone()),
-        ],
+        ops: vec![TirOp::new(OpCode::CheckException, vec![], vec![]).with_exception_label(100)],
         terminator: Terminator::CondBranch {
             cond: ValueId(2),
             then_block: return_block,
@@ -702,9 +695,7 @@ fn loop_guard_raise_chain_keeps_cleanup_handler_label() {
     func.insert_block(TirBlock {
         id: continue_block,
         args: vec![],
-        ops: vec![
-            TirOp::new(OpCode::CheckException, vec![], vec![]).with_attrs(handler_attrs.clone()),
-        ],
+        ops: vec![TirOp::new(OpCode::CheckException, vec![], vec![]).with_exception_label(100)],
         terminator: Terminator::Branch {
             target: header,
             args: vec![],

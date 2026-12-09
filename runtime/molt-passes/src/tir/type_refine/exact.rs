@@ -760,7 +760,6 @@ impl<'a> ExactScalarPlan<'a> {
 #[cfg(test)]
 mod builtin_join_tests {
     use super::*;
-    use crate::tir::ops::AttrValue;
     use crate::tir::values::TirValue;
 
     /// entry: one = 1; check (payload one) -> handler h(x); return. The
@@ -781,7 +780,7 @@ mod builtin_join_tests {
         let entry = func.entry_block;
         let one_op = TirOp::const_int(1, one);
         let mut check = TirOp::new(OpCode::CheckException, vec![one], vec![]);
-        check.attrs.insert("value".into(), AttrValue::Int(5));
+        check.set_exception_label(Some(5));
         check.set_exception_edge_kind(crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin);
         let block = func.block_mut(entry);
         block.ops = vec![one_op, check];

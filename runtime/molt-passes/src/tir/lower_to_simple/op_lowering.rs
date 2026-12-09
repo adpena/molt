@@ -781,7 +781,7 @@ fn lower_op(
             // handling state with inflated argument lists.
             args: None,
             out: out_var,
-            value: attr_int(&op.attrs, "value"),
+            value: op.exception_label(),
             ..OpIR::new(if op.is_async_work_poll() {
                 molt_ir::OpKind::AsyncWorkPoll
             } else {
@@ -820,7 +820,7 @@ fn lower_op(
         OpCode::TryStart => {
             let mut start = OpIR {
                 kind: molt_ir::OpKind::TryStart,
-                value: attr_int(&op.attrs, "value"),
+                value: op.exception_label(),
                 ..OpIR::new(molt_ir::OpKind::TryStart)
             };
             if op.exception_frame_metadata().lazy_handler_level {
@@ -830,7 +830,7 @@ fn lower_op(
         }
         OpCode::TryEnd => Some(OpIR {
             kind: molt_ir::OpKind::TryEnd,
-            value: attr_int(&op.attrs, "value"),
+            value: op.exception_label(),
             ..OpIR::new(molt_ir::OpKind::TryEnd)
         }),
         OpCode::StateBlockStart => Some(OpIR {

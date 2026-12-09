@@ -67,7 +67,7 @@ fn read(values: Vec<ValueId>) -> TirOp {
 
 fn observe(label: i64) -> TirOp {
     let mut check = op(OpCode::CheckException, vec![], vec![]);
-    check.attrs.insert("value".into(), AttrValue::Int(label));
+    check.set_exception_label(Some(label));
     check
 }
 
@@ -1008,8 +1008,7 @@ fn store_failure_edge_preserves_handler_and_custody_before_later_effects() {
     let view = owned(&mut func);
     let handler = func.fresh_block();
     func.label_id_map.insert(handler.0, 51);
-    let mut end = op(OpCode::TryEnd, vec![], vec![]);
-    end.attrs.insert("value".into(), AttrValue::Int(51));
+    let end = op(OpCode::TryEnd, vec![], vec![]).with_exception_label(51);
     body(
         &mut func,
         vec![

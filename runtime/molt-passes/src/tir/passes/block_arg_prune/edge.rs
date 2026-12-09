@@ -1,10 +1,8 @@
-use molt_ir::deterministic_hash::HashMap;
 use std::collections::BTreeMap;
 
 use crate::tir::blocks::{BlockId, Terminator};
 use crate::tir::dominators;
 use crate::tir::function::TirFunction;
-use crate::tir::ops::{AttrDict, AttrValue, OpCode};
 use crate::tir::values::ValueId;
 
 pub(super) fn retain_positions_not_in<T>(values: &mut Vec<T>, dead_positions: &[usize]) -> usize {
@@ -76,20 +74,6 @@ pub(super) fn prune_terminator_payloads(
     }
 }
 
-pub(super) fn exception_transfer_target(
-    op_opcode: OpCode,
-    attrs: &AttrDict,
-    label_to_block: &HashMap<i64, BlockId>,
-) -> Option<BlockId> {
-    if !dominators::is_exception_transfer_edge(op_opcode) {
-        return None;
-    }
-    let Some(AttrValue::Int(label)) = attrs.get("value") else {
-        return None;
-    };
-    label_to_block.get(label).copied()
-}
-
 pub(super) fn prune_exception_payloads(
     func: &mut TirFunction,
     prune: &BTreeMap<BlockId, Vec<usize>>,
@@ -98,8 +82,7 @@ pub(super) fn prune_exception_payloads(
     let mut removed = 0usize;
     for block in func.blocks_mut() {
         for op in &mut block.ops {
-            let Some(target) = exception_transfer_target(op.opcode, &op.attrs, &label_to_block)
-            else {
+            let Some(target) = dominators::exception_transfer_target(op, &label_to_block) else {
                 continue;
             };
             removed += prune_edge_args(target, &mut op.operands, prune);

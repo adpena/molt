@@ -1,6 +1,6 @@
 use crate::tir::blocks::{BlockId, Terminator, TirBlock};
 use crate::tir::function::TirFunction;
-use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::target_info::TargetInfo;
 use crate::tir::types::TirType;
 use crate::tir::values::{TirValue, ValueId};
@@ -317,10 +317,9 @@ fn branchless_count_preserves_same_source_exception_and_structural_labels() {
         for arm in [BlockId(1), BlockId(2)] {
             let mut func = make_bool_counting_func();
             func.label_id_map.insert(arm.0, 91);
-            func.block_mut(func.entry_block).ops.push(
-                TirOp::new(opcode, vec![], vec![])
-                    .with_attrs(AttrDict::from_iter([("value".into(), AttrValue::Int(91))])),
-            );
+            func.block_mut(func.entry_block)
+                .ops
+                .push(TirOp::new(opcode, vec![], vec![]).with_exception_label(91));
             assert_eq!(
                 crate::tir::dominators::build_pred_map(&func)[&arm],
                 vec![func.entry_block],

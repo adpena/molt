@@ -3015,7 +3015,7 @@ fn owned_getter_result_joins_independent_exception_payload() {
         },
     });
     let mut check = op(OpCode::CheckException, vec![fresh], vec![]);
-    check.attrs.insert("value".into(), AttrValue::Int(61));
+    check.set_exception_label(Some(61));
     func.insert_block(TirBlock {
         id: observed,
         args: vec![],

@@ -20,6 +20,7 @@ use std::sync::Arc;
 
 /// Wire-format identity shared by the function codec and prepared cache keys.
 ///
+/// v34: typed exception labels.
 /// v33: integer and boolean constants use typed payloads.
 /// v32: float immediates travel as typed IEEE bit payloads.
 /// v31: method declarations and super owners are content-relocated class/name identities.
@@ -48,7 +49,7 @@ use std::sync::Arc;
 /// v8: definition facts are stored as typed payloads.
 /// v7: a specialized clone carries its exact parameter types (HF-847 slice 3);
 /// v6 made callees relocations into `callee_symbols` (slice 1, I5).
-pub const TIR_FUNCTION_CACHE_MAGIC: &[u8] = b"MOLT:TIRFUNC:v33\0";
+pub const TIR_FUNCTION_CACHE_MAGIC: &[u8] = b"MOLT:TIRFUNC:v34\0";
 
 #[derive(Serialize, Deserialize)]
 struct TirFunctionArtifact {
@@ -681,7 +682,7 @@ mod tests {
             TirOp::new(OpCode::Call, vec![], vec![word]).with_origin(crate::OpKind::CallInternal);
         call.callee = Some(crate::FunctionId(0));
         let mut check = TirOp::new(OpCode::CheckException, vec![fallback], vec![]);
-        check.attrs.insert("value".into(), AttrValue::Int(73));
+        check.set_exception_label(Some(73));
         check.set_exception_edge_kind(ExceptionEdgeKind::Unwind);
         check.bind_checked_invocation(word);
         let body = func.blocks.get_mut(&entry).unwrap();

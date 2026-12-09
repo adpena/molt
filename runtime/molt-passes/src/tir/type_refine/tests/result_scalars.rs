@@ -544,9 +544,9 @@ fn exact_labelled_loop_facts_only_widen_for_admitted_exception_edges() {
                     args: vec![ValueId(0)],
                 };
                 if header_entry == HeaderEntry::Registration {
-                    entry
-                        .ops
-                        .push(make_op(OpCode::TryStart, vec![], vec![], int_attr(20)));
+                    entry.ops.push(
+                        TirOp::new(OpCode::TryStart, vec![], vec![]).with_exception_label(20),
+                    );
                 } else if header_entry == HeaderEntry::Binding {
                     entry.ops.push(make_op(
                         OpCode::Call,
@@ -554,23 +554,16 @@ fn exact_labelled_loop_facts_only_widen_for_admitted_exception_edges() {
                         vec![ValueId(8)],
                         str_attr("opaque"),
                     ));
-                    let mut check = make_op(
-                        OpCode::CheckException,
-                        vec![ValueId(8)],
-                        vec![],
-                        int_attr(20),
-                    );
+                    let mut check = TirOp::new(OpCode::CheckException, vec![ValueId(8)], vec![])
+                        .with_exception_label(20);
                     check.set_exception_edge_kind(
                         crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin,
                     );
                     entry.ops.push(check);
                 } else {
-                    entry.ops.push(make_op(
-                        OpCode::CheckException,
-                        vec![],
-                        vec![],
-                        int_attr(21),
-                    ));
+                    entry.ops.push(
+                        TirOp::new(OpCode::CheckException, vec![], vec![]).with_exception_label(21),
+                    );
                 }
                 func.insert_block(TirBlock {
                     id: header,
@@ -579,7 +572,7 @@ fn exact_labelled_loop_facts_only_widen_for_admitted_exception_edges() {
                         ty: scalar.clone(),
                     }],
                     ops: vec![
-                        make_op(OpCode::CheckException, vec![], vec![], int_attr(21)),
+                        TirOp::new(OpCode::CheckException, vec![], vec![]).with_exception_label(21),
                         make_op(
                             OpCode::Copy,
                             vec![ValueId(2)],

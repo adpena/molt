@@ -24,8 +24,7 @@ fn scoped_frame_record_captures_a_zero_home_owner_and_skips_a_frameless_pop() {
             ops: vec![],
             terminator: Terminator::Unwind,
         });
-        let mut check = TirOp::new(OpCode::CheckException, vec![], vec![])
-            .with_attrs(AttrDict::from_iter([("value".into(), AttrValue::Int(7))]));
+        let mut check = TirOp::new(OpCode::CheckException, vec![], vec![]).with_exception_label(7);
         check.set_exception_edge_kind(ExceptionEdgeKind::Origin);
         if enters {
             let trace_enter = check
@@ -183,10 +182,7 @@ fn path_local_try_markers_do_not_duplicate_explicit_exception_stack_state() {
     let left = func.fresh_block();
     let right = func.fresh_block();
     let previous_baseline = func.fresh_value();
-    let marker = |opcode| {
-        TirOp::new(opcode, vec![], vec![])
-            .with_attrs(AttrDict::from_iter([("value".into(), AttrValue::Int(100))]))
-    };
+    let marker = |opcode| TirOp::new(opcode, vec![], vec![]).with_exception_label(100);
     let runtime = |kind: OpKind, operands, results| {
         TirOp::new(OpCode::Copy, operands, results)
             .with_origin(kind)
@@ -876,9 +872,6 @@ fn check_exception_edge_feeds_handler_phi() {
         let exit_value = func.fresh_value();
         let handler_arg = func.fresh_value();
 
-        let mut handler_attrs = AttrDict::default();
-        handler_attrs.insert("value".into(), AttrValue::Int(100));
-
         let module_id = func.fresh_value();
         let entry = func.block_mut(func.entry_block);
         entry.ops.push(const_int_def(module_id, 1));
@@ -888,7 +881,7 @@ fn check_exception_edge_feeds_handler_phi() {
             vec![live_value],
         ));
         let mut check =
-            TirOp::new(OpCode::CheckException, vec![live_value], vec![]).with_attrs(handler_attrs);
+            TirOp::new(OpCode::CheckException, vec![live_value], vec![]).with_exception_label(100);
         check.set_exception_edge_kind(ExceptionEdgeKind::Origin);
         if poll {
             check.mark_async_work_poll();
@@ -956,10 +949,9 @@ fn check_exception_requires_explicit_target_inside_and_outside_try() {
             function.has_exception_handling = inside_try;
             let entry = function.block_mut(function.entry_block);
             if inside_try {
-                entry.ops.push(
-                    TirOp::new(OpCode::TryStart, vec![], vec![])
-                        .with_attrs(AttrDict::from_iter([("value".into(), AttrValue::Int(17))])),
-                );
+                entry
+                    .ops
+                    .push(TirOp::new(OpCode::TryStart, vec![], vec![]).with_exception_label(17));
             }
             let mut check = TirOp::new(OpCode::CheckException, vec![], vec![]);
             check.set_exception_edge_kind(ExceptionEdgeKind::Origin);

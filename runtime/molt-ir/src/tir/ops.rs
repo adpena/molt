@@ -819,6 +819,7 @@ pub enum OpPayload {
     FloatBits(u64),
     Int(i64),
     Bool(bool),
+    ExceptionLabel(i64),
 }
 
 impl OpPayload {
@@ -878,6 +879,12 @@ pub(crate) fn validate_op_attr_keys<'a>(
         match key {
             "value" if matches!(opcode, Some(OpCode::ConstInt | OpCode::ConstBool)) => {
                 return Err("legacy value attr is forbidden on scalar literals");
+            }
+            "value"
+                if opcode
+                    .is_some_and(super::op_kinds_generated::opcode_has_exception_label_table) =>
+            {
+                return Err("legacy value attr is forbidden on exception labels");
             }
             "f_value" => {
                 return Err("legacy float attribute is forbidden; use the typed float payload");
@@ -1386,6 +1393,23 @@ impl TirOp {
 
     pub fn const_float(value: f64, result: ValueId) -> Self {
         Self::new(OpCode::ConstFloat, vec![], vec![result]).with_payload(OpPayload::float(value))
+    }
+
+    /// The function-local label named by an exception operation.
+    pub fn exception_label(&self) -> Option<i64> {
+        match self.payload {
+            OpPayload::ExceptionLabel(label) => Some(label),
+            _ => None,
+        }
+    }
+
+    pub fn set_exception_label(&mut self, label: Option<i64>) {
+        self.payload = label.map_or(OpPayload::None, OpPayload::ExceptionLabel);
+    }
+
+    pub fn with_exception_label(mut self, label: i64) -> Self {
+        self.set_exception_label(Some(label));
+        self
     }
 
     /// The op with these attributes (HF-1068: string-keyed payloads only
@@ -2083,7 +2107,7 @@ mod tests {
     #[test]
     fn retiring_poll_role_preserves_exception_payload_and_source() {
         let original = TirOp::new(OpCode::CheckException, vec![ValueId(7), ValueId(8)], vec![])
-            .with_attrs(AttrDict::from_iter([("value".into(), AttrValue::Int(90))]))
+            .with_exception_label(90)
             .with_exception_edge_kind(ExceptionEdgeKind::Origin)
             .with_span((10, 20));
         let mut observation = original.clone();
@@ -2094,6 +2118,7 @@ mod tests {
         assert_eq!(observation.dialect, original.dialect);
         assert_eq!(observation.operands, original.operands);
         assert_eq!(observation.results, original.results);
+        assert_eq!(observation.exception_label(), Some(90));
         assert_eq!(observation.attrs, original.attrs);
         assert_eq!(observation.source_span, original.source_span);
     }

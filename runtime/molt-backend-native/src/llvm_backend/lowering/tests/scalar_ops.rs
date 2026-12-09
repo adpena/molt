@@ -530,8 +530,7 @@ fn synthesized_name_consumers_run_only_with_a_filled_name_cell() {
             .with_name(name),
         );
         // The enclosing operation, not a private return, owns exception routing.
-        let mut check = TirOp::new(OpCode::CheckException, vec![], vec![])
-            .with_attrs(AttrDict::from_iter([("value".into(), AttrValue::Int(17))]));
+        let mut check = TirOp::new(OpCode::CheckException, vec![], vec![]).with_exception_label(17);
         check.set_exception_edge_kind(ExceptionEdgeKind::Origin);
         entry.ops.push(check);
         entry.terminator = Terminator::Return {

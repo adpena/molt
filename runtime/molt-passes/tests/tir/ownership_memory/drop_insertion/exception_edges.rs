@@ -2,9 +2,7 @@ use super::*;
 use molt_ir::deterministic_hash::HashMap;
 
 fn check(label: i64) -> TirOp {
-    let mut op = op(OpCode::CheckException, vec![], vec![]);
-    op.attrs.insert("value".into(), AttrValue::Int(label));
-    op
+    op(OpCode::CheckException, vec![], vec![]).with_exception_label(label)
 }
 
 // Follow one exceptional path, resolving actual edge arguments. This observes
@@ -15,7 +13,7 @@ fn released_on_exception(func: &TirFunction, check: &TirOp) -> Vec<ValueId> {
         .iter()
         .map(|(&block, &label)| (label, BlockId(block)))
         .collect();
-    let AttrValue::Int(label) = check.attrs["value"] else {
+    let Some(label) = check.exception_label() else {
         panic!("missing target")
     };
     let mut block = labels[&label];
@@ -95,7 +93,8 @@ fn exception_edges_release_only_prepared_unconsumed_owners() {
     assert_eq!(released_on_exception(&func, checks[2]), vec![builder]);
     assert_eq!(released_on_exception(&func, checks[3]), vec![result]);
     assert_eq!(
-        checks[1].attrs["value"], checks[2].attrs["value"],
+        checks[1].exception_label(),
+        checks[2].exception_label(),
         "identical unwind states share one cleanup"
     );
     assert!(

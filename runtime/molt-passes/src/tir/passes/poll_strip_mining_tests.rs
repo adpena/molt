@@ -46,7 +46,7 @@ fn int(func: &mut TirFunction, value: i64, proven: bool) -> (ValueId, TirOp) {
 
 fn poll_check(label: i64) -> TirOp {
     let mut check = op(OpCode::CheckException, vec![], vec![]);
-    check.attrs.insert("value".into(), AttrValue::Int(label));
+    check.set_exception_label(Some(label));
     check.set_exception_edge_kind(ExceptionEdgeKind::Origin);
     check.mark_async_work_poll();
     check

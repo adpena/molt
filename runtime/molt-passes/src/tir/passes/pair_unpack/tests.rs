@@ -19,7 +19,7 @@ fn location(value: i64) -> TirOp {
 }
 
 fn check(label: i64) -> TirOp {
-    with_value(op(OpCode::CheckException, vec![], vec![]), label)
+    op(OpCode::CheckException, vec![], vec![]).with_exception_label(label)
 }
 
 const LABEL: i64 = 14;

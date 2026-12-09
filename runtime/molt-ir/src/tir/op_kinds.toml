@@ -178,7 +178,7 @@ primitive_operator_effect_cases = [
 #   - counted_loop_comparison_roles - generated ordered-comparison role +
 #                  logical-inverse facts consumed by counted_loop.rs. The pass
 #                  owns SSA shape and trip-count arithmetic.
-#   - exception_label_attr_opcodes - opcode facts for ops whose `value` attr is
+#   - exception_label_opcodes - opcode facts for ops whose typed payload is
 #                  a SimpleIR exception label id.
 #   - exception_transfer_edge_opcodes - subset of exception-label ops whose
 #                  label-valued `value` attr contributes an implicit CFG edge.
@@ -1795,7 +1795,7 @@ counted_loop_comparison_roles = [
     { opcode = "Ge", role = "decreasing_inclusive", inverse = "Lt" },
 ]
 
-exception_label_attr_opcodes = [
+exception_label_opcodes = [
     "CheckException",
     "TryStart",
     "TryEnd",

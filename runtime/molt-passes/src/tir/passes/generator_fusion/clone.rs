@@ -12,12 +12,12 @@ use molt_ir::runtime_fn_generated::RuntimeFn;
 
 use crate::tir::blocks::{BlockId, Terminator, TirBlock};
 use crate::tir::clone_support::{
-    LabelAllocator, build_label_remap, clone_op_with, function_label_ids,
-    remap_exception_label_attr, remap_terminator, transfer_label_id_map,
+    LabelAllocator, build_label_remap, clone_op_with, function_label_ids, remap_exception_label,
+    remap_terminator, transfer_label_id_map,
 };
 use crate::tir::function::TirFunction;
 use crate::tir::op_kinds_generated::ExceptionEdgeKind;
-use crate::tir::ops::{AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::passes::ownership_lattice_min::Replacements;
 use crate::tir::passes::spliced_frame::{
     Binding, KeySpace, Level, bracket_ops, linked_origin_block, may_observe_frames,
@@ -152,9 +152,9 @@ pub(super) fn exception_stack_values(poll: &TirFunction) -> HashSet<ValueId> {
     for block in poll.blocks() {
         for op in &block.ops {
             if op.opcode == OpCode::CheckException
-                && let Some(AttrValue::Int(l)) = op.attrs.get("value")
+                && let Some(label) = op.exception_label()
             {
-                exc_target_labels.insert(*l);
+                exc_target_labels.insert(label);
             }
         }
     }
@@ -486,8 +486,6 @@ pub(super) fn clone_and_rewrite_poll(
             // it is kept, but its operands (the cloned exception-stack restore
             // values) are CLEARED — the consumer's own `CheckException` reads the
             // runtime pending flag directly and carries no operands.
-            let mut attrs = op.attrs.clone();
-            remap_exception_label_attr(op.opcode, &mut attrs, &label_remap, &poll.name);
             let operands: Vec<ValueId> = if op.opcode == OpCode::CheckException {
                 Vec::new()
             } else {
@@ -498,8 +496,9 @@ pub(super) fn clone_and_rewrite_poll(
                 op,
                 operands,
                 op.results.iter().map(|v| remap(*v, &value_map)).collect(),
-                attrs,
+                op.attrs.clone(),
             );
+            remap_exception_label(&mut cloned, &label_remap, &poll.name);
             if let Some(remap) = &name_remap {
                 cloned.remap_names(remap);
             }
@@ -551,7 +550,7 @@ pub(super) fn clone_and_rewrite_poll(
                     }
                 };
                 let label = cold_labels.fresh();
-                cloned.attrs.insert("value".into(), AttrValue::Int(label));
+                cloned.set_exception_label(Some(label));
                 cold_blocks.push((cold, label));
                 if polled {
                     let (enter, exit) = bracket_ops(caller, &[level], span);

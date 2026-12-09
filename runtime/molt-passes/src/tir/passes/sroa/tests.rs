@@ -686,7 +686,7 @@ fn materialized_tuple_reads_require_a_reference_neutral_member() {
     let constructor =
         op(OpCode::Copy, vec![opaque, two], vec![tuple]).with_origin(OpKind::TupleNew);
     let mut check = op(OpCode::CheckException, vec![], vec![]);
-    check.attrs.insert("value".into(), AttrValue::Int(42));
+    check.set_exception_label(Some(42));
     check.set_exception_edge_kind(crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin);
     let mut store = op(OpCode::Copy, vec![tuple], vec![home]).with_origin(OpKind::FrameHomeStore);
     store.attrs.insert("value".into(), AttrValue::Int(0));

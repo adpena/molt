@@ -41904,7 +41904,7 @@ pub fn opcode_requires_i64_shift_count_guard_table(opcode: OpCode) -> bool {
 /// EXHAUSTIVE over OpCode so cloning/lowering/remapping consumers share
 /// one source of truth for label-valued exception metadata.
 #[inline]
-pub fn opcode_has_exception_label_attr_table(opcode: OpCode) -> bool {
+pub fn opcode_has_exception_label_table(opcode: OpCode) -> bool {
     match opcode {
         OpCode::FrameSetLocation => false,
         OpCode::SplicedFrameSlot => false,

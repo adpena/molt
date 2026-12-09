@@ -10,7 +10,7 @@ use crate::tir::ops::TirOp;
 use crate::tir::values::{TirValue, ValueId};
 
 use crate::tir::clone_support::{
-    build_label_remap, clone_op_with, remap_exception_label_attr, remap_terminator,
+    build_label_remap, clone_op_with, remap_exception_label, remap_terminator,
     transfer_label_id_map,
 };
 
@@ -172,7 +172,7 @@ fn dead_initial_missing_store_indices(block: &TirBlock) -> HashSet<usize> {
 /// * **Exception labels** are remapped to fresh caller ids. SimpleIR label ids
 ///   are per-function (`next_label()` resets per function), so the callee's
 ///   labels routinely collide numerically with the caller's. Both the cloned
-///   `CheckException`/`TryStart`/`TryEnd` `"value"` attrs (transfer labels for
+///   `CheckException`/`TryStart`/`TryEnd` typed payloads (transfer labels for
 ///   `CheckException`/`TryStart`, pairing metadata for `TryEnd`) AND the cloned
 ///   blocks' `label_id_map` entries are remapped through one
 ///   [`build_label_remap`] table so the merged function's exception-transfer
@@ -299,7 +299,7 @@ pub(super) fn clone_function_body_with_fresh_ids(
         // copy_var/delete_var carry Python local identity through round-trips,
         // and a callee `i` must not become the caller's `i` after splicing.
         // Exception ops additionally have their handler
-        // `"value"` label remapped (see `remap_exception_label_attr`) so the
+        // label remapped (see `remap_exception_label`) so the
         // cloned exception edge resolves to the cloned exit block, not a caller
         // block that happens to share the callee's original (per-function) label.
         let dead_missing_stores = dead_initial_missing_store_indices(src);
@@ -317,14 +317,13 @@ pub(super) fn clone_function_body_with_fresh_ids(
                 if dead_missing_stores.contains(&op_index) {
                     return None;
                 }
-                let mut attrs = op.attrs.clone();
-                remap_exception_label_attr(op.opcode, &mut attrs, &label_remap, &callee.name);
                 let mut cloned = clone_op_with(
                     op,
                     op.operands.iter().map(|v| remap(*v, &value_map)).collect(),
                     op.results.iter().map(|v| remap(*v, &value_map)).collect(),
-                    attrs,
+                    op.attrs.clone(),
                 );
+                remap_exception_label(&mut cloned, &label_remap, &callee.name);
                 if let Some(remap) = &name_remap {
                     cloned.remap_names(remap);
                 }
@@ -387,7 +386,7 @@ pub(super) fn clone_function_body_with_fresh_ids(
 /// `loop_cond_blocks` from the callee into the caller, remapping every block-id
 /// key (and any block-id-valued entry) through `block_map`. `label_id_map` LABEL
 /// VALUES are additionally remapped through `label_remap` (the same table that
-/// rewrote the cloned exception ops' `"value"` attrs), so a cloned block's label
+/// rewrote the cloned exception ops' labels), so a cloned block's label
 /// matches the cloned exception edge that targets it and cannot collide with a
 /// caller label that shared the callee's original per-function label id.
 fn transfer_loop_metadata(

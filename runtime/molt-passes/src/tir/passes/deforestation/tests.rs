@@ -672,7 +672,7 @@ fn split_property_fixture() -> (TirFunction, ValueId) {
         .attrs
         .insert("s_value".into(), AttrValue::Str("needle".into()));
     let mut check = make_op(OpCode::CheckException, vec![], vec![]);
-    check.attrs.insert("value".into(), AttrValue::Int(9));
+    check.set_exception_label(Some(9));
     let mut len = preserved(molt_ir::OpKind::Len, vec![field], vec![length]);
     len.set_source_op_index(72);
     let entry = function.block_mut(function.entry_block);
@@ -742,7 +742,7 @@ fn split_properties_rewrite_exact_ssa_uses_and_keep_observation_and_metadata() {
             .all(|value| carriers[value].is_raw_i64_carrier())
     );
     assert_eq!(entry.ops[2].opcode, OpCode::CheckException);
-    assert_eq!(entry.ops[2].attrs.get("value"), Some(&AttrValue::Int(9)));
+    assert_eq!(entry.ops[2].exception_label(), Some(9));
     assert_eq!(entry.ops[3].source_op_index(), Some(72));
     assert_eq!(entry.ops[3].operands, [span.results[2]]);
     assert_eq!(
@@ -897,10 +897,7 @@ fn direct_raise_projection_requires_identical_edge_payload_and_keeps_observers()
             });
         }
         let mut check = make_op(OpCode::CheckException, vec![ValueId(1)], vec![]);
-        check.attrs.insert(
-            "value".into(),
-            AttrValue::Int(if case == "different_target" { 10 } else { 9 }),
-        );
+        check.set_exception_label(Some(if case == "different_target" { 10 } else { 9 }));
         if case == "poll" {
             check.mark_async_work_poll();
         }

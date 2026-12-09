@@ -16,7 +16,7 @@ fn exception_label_forwarding_args_widen_downstream_merge_args() {
             id: entry,
             args: vec![],
             ops: vec![
-                make_op(OpCode::TryStart, vec![], vec![], int_attr(10)),
+                TirOp::new(OpCode::TryStart, vec![], vec![]).with_exception_label(10),
                 TirOp::const_int(1, normal_value),
             ],
             terminator: Terminator::Branch {

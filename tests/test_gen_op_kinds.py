@@ -3405,7 +3405,7 @@ def test_i64_zero_divisor_guards_delegate_to_generated_table() -> None:
 
     shift_table_block = rendered.split(
         "fn opcode_requires_i64_shift_count_guard_table"
-    )[1].split("fn opcode_has_exception_label_attr_table")[0]
+    )[1].split("fn opcode_has_exception_label_table")[0]
     for opcode in shift_count_guards:
         assert f"OpCode::{opcode} => true," in shift_table_block
     for opcode in {"Div", "Mod", "Pow"}:
@@ -3471,7 +3471,7 @@ def test_exception_label_opcode_facts_render_from_the_registry() -> None:
         {"opcode": "TryStart", "role": "enter"},
         {"opcode": "TryEnd", "role": "exit"},
     ]
-    assert set(data["exception_label_attr_opcodes"]) == label_attr
+    assert set(data["exception_label_opcodes"]) == label_attr
     assert set(data["exception_transfer_edge_opcodes"]) == transfer_edge
     assert set(data["exception_handling_opcodes"]) == exception_handling
     assert set(data["exception_handler_region_opcodes"]) == handler_regions
@@ -3487,7 +3487,7 @@ def test_exception_label_opcode_facts_render_from_the_registry() -> None:
     scf_block = rendered.split("fn opcode_is_structured_scf_marker_table")[1].split(
         "fn opcode_requires_i64_zero_divisor_guard_table"
     )[0]
-    label_block = rendered.split("fn opcode_has_exception_label_attr_table")[1].split(
+    label_block = rendered.split("fn opcode_has_exception_label_table")[1].split(
         "fn opcode_is_exception_transfer_edge_table"
     )[0]
     transfer_block = rendered.split("fn opcode_is_exception_transfer_edge_table")[

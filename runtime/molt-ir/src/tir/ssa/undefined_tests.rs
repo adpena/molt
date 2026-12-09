@@ -1,6 +1,5 @@
 use super::tests::{op, op_args, op_args_out, op_val, op_val_out};
 use super::*;
-use crate::tir::ops::AttrValue;
 
 #[test]
 fn exception_self_edges_transport_updated_values_at_the_transfer() {
@@ -686,7 +685,7 @@ fn disconnected_exception_transfers_use_their_own_cfg_target_environment() {
             assert!(crate::tir::dominators::is_exception_transfer_edge(
                 transfer.opcode
             ));
-            assert_eq!(transfer.attrs.get("value"), Some(&AttrValue::Int(label)));
+            assert_eq!(transfer.exception_label(), Some(label));
             assert_eq!(
                 transfer.operands, definition.results,
                 "{kind}: label {label}"

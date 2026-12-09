@@ -2240,7 +2240,7 @@ def _validate_simpleir_control_kinds(data: dict) -> None:
             "SimpleIR label kinds cannot both define and reference labels: "
             f"{sorted(overlap)}"
         )
-    exception_label_opcodes = set(data.get("exception_label_attr_opcodes", []))
+    exception_label_opcodes = set(data.get("exception_label_opcodes", []))
     exception_label_kinds = {
         row["canonical"]
         for row in data.get("kind", [])

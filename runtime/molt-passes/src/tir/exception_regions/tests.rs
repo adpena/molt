@@ -26,19 +26,19 @@ fn original(kind: molt_ir::OpKind, results: Vec<ValueId>) -> TirOp {
 
 fn try_start(label: i64) -> TirOp {
     let mut op = op(OpCode::TryStart);
-    op.attrs.insert("value".into(), AttrValue::Int(label));
+    op.set_exception_label(Some(label));
     op
 }
 
 fn try_end(label: i64) -> TirOp {
     let mut op = op(OpCode::TryEnd);
-    op.attrs.insert("value".into(), AttrValue::Int(label));
+    op.set_exception_label(Some(label));
     op
 }
 
 fn check_exception(label: i64) -> TirOp {
     let mut op = op(OpCode::CheckException);
-    op.attrs.insert("value".into(), AttrValue::Int(label));
+    op.set_exception_label(Some(label));
     op.set_exception_edge_kind(crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin);
     op
 }

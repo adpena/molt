@@ -294,7 +294,7 @@ fn splice_observation_callee_remaps_labels_collision_free() {
         .collect();
     for block in caller.blocks() {
         for op in &block.ops {
-            if let Some(label) = exception_label_of(op) {
+            if let Some(label) = op.exception_label() {
                 assert!(
                     label_to_block.contains_key(&label),
                     "CheckException label {label} resolves to a block"
@@ -352,7 +352,7 @@ fn splice_unwind_preserves_the_callers_exception_observer() {
                 matches!(block.terminator, Terminator::Unwind)
                     && block.ops.iter().any(|op| {
                         op.opcode == OpCode::CheckException
-                            && op.attrs.get("value") == Some(&AttrValue::Int(90))
+                            && op.exception_label() == Some(90)
                             && op.exception_edge_kind()
                                 == Some(crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin)
                     })
@@ -493,8 +493,6 @@ fn splice_binds_parameters_by_custody_and_clears_them_at_every_exit() {
             .with_attrs(call_attrs)
             .with_span((3, 9));
         call.set_argument_custody(&[custody]);
-        let mut check_attrs = AttrDict::default();
-        check_attrs.insert("value".into(), AttrValue::Int(90));
         // The post-call observation of `obs`: the call's failure is Origin.
         let entry = caller.entry_block;
         let block = caller.block_mut(entry);
@@ -505,7 +503,7 @@ fn splice_binds_parameters_by_custody_and_clears_them_at_every_exit() {
             )])),
             call,
             TirOp::new(OpCode::CheckException, vec![], vec![])
-                .with_attrs(check_attrs)
+                .with_exception_label(90)
                 .with_exception_edge_kind(
                     crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin,
                 ),
@@ -1392,10 +1390,7 @@ fn a_frame_entering_callee_splices_with_its_frame_observable() {
         .blocks()
         .filter(|block| matches!(block.terminator, Terminator::Unwind))
         .flat_map(|block| &block.ops)
-        .filter(|op| {
-            op.opcode == OpCode::CheckException
-                && op.attrs.get("value") == Some(&AttrValue::Int(90))
-        })
+        .filter(|op| op.opcode == OpCode::CheckException && op.exception_label() == Some(90))
         .collect();
     assert!(!forwarded.is_empty());
     assert!(forwarded.iter().all(|op| op.exception_edge_kind()

@@ -7,7 +7,7 @@ use crate::tir::clone_support::LabelAllocator;
 use crate::tir::dominators;
 use crate::tir::function::TirFunction;
 use crate::tir::op_kinds_generated::{
-    opcode_has_exception_label_attr_table, opcode_is_structured_scf_marker_table,
+    opcode_has_exception_label_table, opcode_is_structured_scf_marker_table,
 };
 use crate::tir::ops::OpCode;
 
@@ -156,13 +156,7 @@ pub fn lower_to_simple_ir(environment: &BackendEnvironment, func: &TirFunction) 
     let exception_handler_blocks: HashSet<BlockId> = func
         .blocks()
         .flat_map(|block| block.ops.iter())
-        .filter_map(|op| match op.opcode {
-            opcode if dominators::is_exception_transfer_edge(opcode) => {
-                attr_int(&op.attrs, "value")
-                    .and_then(|label_id| original_label_to_block.get(&label_id).copied())
-            }
-            _ => None,
-        })
+        .filter_map(|op| dominators::exception_transfer_target(op, &original_label_to_block))
         .collect();
 
     // ── Structured loop region detection (MLIR ControlFlowToSCF) ──
@@ -190,9 +184,8 @@ pub fn lower_to_simple_ir(environment: &BackendEnvironment, func: &TirFunction) 
                 preds.entry(succ).or_default().push(pred_bid);
             }
             for op in &block.ops {
-                if dominators::is_exception_transfer_edge(op.opcode)
-                    && let Some(label_id) = attr_int(&op.attrs, "value")
-                    && let Some(&target) = original_label_to_block.get(&label_id)
+                if let Some(target) =
+                    dominators::exception_transfer_target(op, &original_label_to_block)
                 {
                     preds.entry(target).or_default().push(pred_bid);
                 }
@@ -666,7 +659,7 @@ pub fn lower_to_simple_ir(environment: &BackendEnvironment, func: &TirFunction) 
             block
                 .ops
                 .iter()
-                .any(|op| opcode_has_exception_label_attr_table(op.opcode))
+                .any(|op| opcode_has_exception_label_table(op.opcode))
         };
         if successor_needs_label(then_blk) {
             continue;

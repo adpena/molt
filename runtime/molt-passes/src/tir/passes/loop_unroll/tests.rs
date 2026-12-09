@@ -594,7 +594,7 @@ fn unroll_rejects_external_label_and_loop_metadata_obligations_before_mutation()
             func.label_id_map.insert(header.0, 99);
             func.block_mut(func.entry_block).ops.push(
                 TirOp::new(OpCode::CheckException, vec![], vec![])
-                    .with_attrs(AttrDict::from_iter([("value".into(), AttrValue::Int(99))]))
+                    .with_exception_label(99)
                     .with_exception_edge_kind(
                         crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin,
                     ),
@@ -1029,7 +1029,7 @@ fn counted_side_exit_ranges_do_not_authorize_final_carried_state_rewrite() {
     let check = func.block_mut(body).ops.last_mut().unwrap();
     check.opcode = OpCode::CheckException;
     check.results.clear();
-    check.attrs.insert("value".into(), AttrValue::Int(991));
+    check.set_exception_label(Some(991));
     check.set_exception_edge_kind(crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin);
     crate::tir::verify::verify_function(&func).expect("valid explicit exceptional side exit");
     let info = counted_loop::recognize_counted_loop(None, &func, header).unwrap();
@@ -1072,9 +1072,7 @@ fn counted_paths_reject_side_entry_and_unmodeled_argument_transport() {
             let mut observation = func.block(cond).ops.last().unwrap().clone();
             observation.opcode = OpCode::CheckException;
             observation.results.clear();
-            observation
-                .attrs
-                .insert("value".into(), AttrValue::Int(992));
+            observation.set_exception_label(Some(992));
             observation
                 .set_exception_edge_kind(crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin);
             func.block_mut(func.entry_block).ops.push(observation);

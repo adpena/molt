@@ -10,9 +10,7 @@ use crate::tir::values::ValueId;
 use super::{classify::RaiseFacts, run};
 
 fn make_check_exception() -> TirOp {
-    let mut attrs = AttrDict::default();
-    attrs.insert("value".into(), AttrValue::Int(100));
-    TirOp::new(OpCode::CheckException, vec![], vec![]).with_attrs(attrs)
+    TirOp::new(OpCode::CheckException, vec![], vec![]).with_exception_label(100)
 }
 
 fn make_const_int(value: i64, out: ValueId) -> TirOp {
@@ -282,7 +280,7 @@ fn untargeted_observers_preserve_poll_failures_and_literals_raise_nothing() {
     ] {
         for split_block in [false, true] {
             let mut observer = make_check_exception();
-            observer.attrs.remove("value");
+            observer.set_exception_label(None);
             if literal.is_none() {
                 observer.mark_async_work_poll();
             }
@@ -324,7 +322,7 @@ fn result_bearing_checks_and_untargeted_observers_survive_clean_state() {
         let mut observer = make_check_exception();
         observer.results.push(ValueId(0));
         if !targeted {
-            observer.attrs.remove("value");
+            observer.set_exception_label(None);
         }
         let mut func = make_func_with_block(vec![make_check_exception(), observer]);
         func.block_mut(BlockId(0)).terminator = Terminator::Return {
@@ -338,7 +336,7 @@ fn result_bearing_checks_and_untargeted_observers_survive_clean_state() {
         assert_eq!(func.block(BlockId(0)).ops[1].results, vec![ValueId(0)]);
     }
     let mut observer = make_check_exception();
-    observer.attrs.remove("value");
+    observer.set_exception_label(None);
     let mut func = make_func_with_block(vec![
         make_check_exception(),
         observer,
