@@ -27,7 +27,6 @@ tool only moves that selection before the commit.
 from __future__ import annotations
 
 import argparse
-import functools
 import json
 import os
 import shlex
@@ -301,37 +300,8 @@ def _needs_receipt(root: Path, changed: list[str]) -> bool:
     return bool(changed) and not set(changed) <= generator_outputs(root)
 
 
-def static_gates(root: Path, tree: str, *, base: str = "HEAD") -> list[str]:
-    """The landing's static gates for this commit tree, as their commands.
-
-    The landing selects directly from ``tree``, so the repository-wide policy
-    checks an importer trace cannot select (encoding pins, test ownership,
-    subprocess guard coverage, generator freshness) run before any test.
-    """
-    from tools.molt_dev_gates import display
-
-    return [
-        display(gate.command) for gate in _selected(root, tree, base) if gate.static
-    ]
-
-
-def commit_gates(root: Path, tree: str, *, base: str = "HEAD") -> list[str]:
-    """The landing's `commit = true` gates for this tree, as their commands.
-
-    These are the lib tests a Rust change reaches (HF-937): the bounded bypass
-    pushes on this gate's receipt alone, so it runs them before the commit.
-    """
-    from tools.molt_dev_gates import display
-
-    return [
-        display(gate.command)
-        for gate in _selected(root, tree, base)
-        if gate.commit and not gate.static
-    ]
-
-
-@functools.cache
 def _selected(root: Path, tree: str, base: str) -> tuple[SelectedGate, ...]:
+    """Bind the landing policy to the prospective commit tree once."""
     if not (root / "tools" / "proof_plan.toml").is_file():
         return ()
     from tools import molt_dev as drv
@@ -339,7 +309,7 @@ def _selected(root: Path, tree: str, base: str) -> tuple[SelectedGate, ...]:
 
     head = _git(root, "rev-parse", base)
     _policy, _config, _touched, gates, _rules = select_landing_gates(
-        drv.Git(root), root, tree, head, extra=[]
+        drv.Git(root), root, tree, head, extra=[], reuse_local_results=False
     )
     return tuple(gates)
 
@@ -365,6 +335,54 @@ def run_static_gates(
             if fail_fast:
                 break
     return failed
+
+
+def selected_data_readers(
+    root: Path, gates: Sequence[SelectedGate], readers: Sequence[str]
+) -> dict[SelectedGate, tuple[str, ...]]:
+    """Keep the landing's commands, tools and selectors for changed data inputs."""
+    from tools.proof_command_argv import pytest_arguments, pytest_run_selections
+
+    selected = {}
+    for gate in gates:
+        if not gate.pytest:
+            continue
+        argv = (
+            shlex.split(gate.command) if isinstance(gate.command, str) else gate.command
+        )
+        arguments = pytest_arguments(argv, root=root)
+        if arguments is None:
+            continue
+        targets = frozenset(pytest_run_selections(arguments, root=root))
+        remaining = tuple(
+            target for target in readers if target.partition("::")[0] in targets
+        )
+        if remaining:
+            selected[gate] = remaining
+    return selected
+
+
+def _run_selected_data_gates(
+    root: Path, head: str, base: str, gates: tuple[SelectedGate, ...]
+) -> list[str]:
+    from tools.driver_errors import DriverError
+    from tools.molt_dev import Git
+    from tools.molt_dev_gates import display
+    from tools.molt_dev_precheck import precheck_landing
+
+    outcome = precheck_landing(
+        Git(root),
+        root,
+        head=head,
+        upstream=base,
+        session_id="consumer-gate",
+        keep_going=True,
+        run_only=gates,
+    )
+    absent = [display(gate.command) for gate in gates if gate not in outcome.passed]
+    if absent:
+        raise DriverError("selected data gates did not pass: " + ", ".join(absent))
+    return [display(gate.command) for gate in gates]
 
 
 def landing_built_tests(
@@ -468,6 +486,8 @@ def run(
     and postsubmit still run the rest; a red postsubmit is reverted within the
     hour.
     """
+    from tools.driver_errors import DriverError
+    from tools.molt_dev_gates import display, gate_dependency_closure
     from tools.test_dependency_graph import git_blob_reader, load_graph
 
     stack_base = base != "HEAD"
@@ -475,7 +495,11 @@ def run(
     tree = commit_tree(root, paths)
     exact = checkout_matches(root, tree)
     changed = changed_paths(root, tree, base=base)
-    statics = static_gates(root, tree, base=base)
+    selected = _selected(root, tree, base)
+    statics = [display(gate.command) for gate in selected if gate.static]
+    commits = [
+        display(gate.command) for gate in selected if gate.commit and not gate.static
+    ]
 
     report: Path | None = None
 
@@ -522,7 +546,6 @@ def run(
             + "\n".join(f"  {command}" for command in failed),
             failed_static_gates=failed,
         )
-    commits = commit_gates(root, tree, base=base)
     failed = run_static_gates(root, commits, label="commit gate", fail_fast=True)
     if failed:
         return refuse(
@@ -535,6 +558,44 @@ def run(
     readers = load_graph(root).direct_readers(
         changed, before=git_blob_reader(root, base)
     )
+    data_readers = readers.data_readers
+    data_gates: list[str] = []
+    deferred_data_readers: list[str] = []
+    required = (
+        selected_data_readers(root, selected, data_readers) if data_readers else {}
+    )
+    if required:
+        mandatory = frozenset(
+            target for targets in required.values() for target in targets
+        )
+        data_readers = tuple(
+            target for target in data_readers if target not in mandatory
+        )
+        head, head_tree = _git(root, "rev-parse", "HEAD", "HEAD^{tree}").splitlines()
+        if exact and bypass_importers is None and head_tree == tree:
+            # Static and commit gates already passed. Keep the selected
+            # tests and the remaining producers in landing order.
+            pending = tuple(
+                gate
+                for gate in gate_dependency_closure(
+                    selected, required.keys(), repo=root
+                )
+                if not gate.static and not gate.commit
+            )
+            try:
+                data_gates = _run_selected_data_gates(root, head, base, pending)
+            except DriverError as exc:
+                return refuse(
+                    f"consumer-gate: selected data gates failed: {exc}",
+                    failed_tests=sorted(mandatory),
+                )
+        else:
+            deferred_data_readers = sorted(mandatory)
+            print(
+                "consumer-gate: mandatory data readers await the exact landing: "
+                + ", ".join(deferred_data_readers),
+                flush=True,
+            )
     landing_built = landing_built_tests(root, readers.importers)
     run_now = [test for test in readers.importers if test not in landing_built]
     bypassed: list[str] = []
@@ -561,7 +622,7 @@ def run(
     print(
         f"consumer-gate: {len(changed)} changed path(s), tree {tree[:12]}. "
         f"{len(run_now)} importer file(s) now, {len(landing_built)} at landing, "
-        f"{len(readers.data_readers)} data reader(s) at postsubmit",
+        f"{len(data_readers)} data reader(s) at postsubmit",
         flush=True,
     )
     if verbose:
@@ -574,7 +635,7 @@ def run(
                     for test, deps in landing_built.items()
                 ],
             ),
-            ("data readers (postsubmit)", readers.data_readers),
+            ("data readers (postsubmit)", data_readers),
         ):
             print(f"# {label}")
             for test in tests:
@@ -765,7 +826,9 @@ def run(
         "landing_built_importers": {
             test: list(deps) for test, deps in landing_built.items()
         },
-        "data_readers": list(readers.data_readers),
+        "data_readers": list(data_readers),
+        "data_gates": data_gates,
+        "landing_data_readers": deferred_data_readers,
         # Tests that failed beside the suite's load and passed alone (Chromium's
         # retry rule); tests/ owners replace their wall-clock waits.
         "flaky_reruns": flaky_reruns,

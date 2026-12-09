@@ -28,7 +28,7 @@ from tools.molt_dev_policy import (
 )
 from tools.proof_plan import CargoTargetAccess
 
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
@@ -58,6 +58,7 @@ if TYPE_CHECKING:
     )
     from molt.host_capacity import HostWorkBudget, HostWorkDemand, HostWorkGrant
     from tools.disk_guard import ReclaimResult
+    from tools.molt_dev_policy import SelectedGate
     from tools.proof_plan import ToolchainPolicy
 
 # Local always gates share the repository-policy resource class with their CI
@@ -829,6 +830,23 @@ def _shared_target_order(commands: list[_LocalGateCommand]) -> list[_LocalGateCo
                 command = replace(command, dependencies=after)
         ordered.append(command)
     return ordered
+
+
+def gate_dependency_closure(
+    gates: Sequence[SelectedGate], required: Collection[SelectedGate], *, repo: Path
+) -> tuple[SelectedGate, ...]:
+    """Retain a selection and the same shared-target producers as the executor."""
+    commands = _shared_target_order(
+        [
+            _local_command(ordinal, gate, "", repo=repo)
+            for ordinal, gate in enumerate(gates, start=1)
+        ]
+    )
+    needed = {command.id for command in commands if command.gate in required}
+    for command in reversed(commands):
+        if command.id in needed:
+            needed.update(command.dependencies)
+    return tuple(command.gate for command in commands if command.id in needed)
 
 
 def _heavy_gate_batches(
