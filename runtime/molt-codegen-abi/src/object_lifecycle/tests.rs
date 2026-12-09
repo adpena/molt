@@ -979,7 +979,7 @@ fn an_instance_with_a_dictionary_takes_the_runtime() {
 #[test]
 fn size_class_for_matches_the_table() {
     let defined = |size: usize| {
-        (1..SIZE_CLASSES)
+        (1..SIZE_CLASS_TABLE.len())
             .find(|&index| SIZE_CLASS_TABLE[index] >= size)
             .unwrap_or(0) as u16
     };
@@ -988,7 +988,7 @@ fn size_class_for_matches_the_table() {
     }
     for (index, &class) in SIZE_CLASS_TABLE.iter().enumerate().skip(1) {
         assert_eq!(usize::from(size_class_for(class)), index, "at {class}");
-        let above = if index + 1 < SIZE_CLASSES {
+        let above = if index + 1 < SIZE_CLASS_TABLE.len() {
             index + 1
         } else {
             0

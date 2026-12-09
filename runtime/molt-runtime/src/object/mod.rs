@@ -1723,7 +1723,7 @@ unsafe fn sidecar_from_snapshot(snapshot: ObjectAuxSnapshot) -> &'static MoltAux
 
 /// Select the initial aux representation before allocation and publication.
 fn initial_aux_kind(type_id: u32, size_class: u16, preselection: ObjectAuxPreselection) -> u16 {
-    if size_class == 0
+    if size_class == molt_codegen_abi::NO_SIZE_CLASS
         || preselection == ObjectAuxPreselection::Sidecar
         || (preselection == ObjectAuxPreselection::Default
             && matches!(type_id, TYPE_ID_GENERATOR | TYPE_ID_ASYNC_GENERATOR))
@@ -1787,7 +1787,7 @@ pub(crate) unsafe fn object_init_sidecar_unpublished(data_ptr: *mut u8) -> bool 
 #[inline]
 fn total_size_from_header_fields(size_class: u16, aux_kind: u16, aux_word: u64) -> usize {
     let sc = size_class as usize;
-    if sc != 0 && sc < SIZE_CLASS_TABLE.len() {
+    if size_class != molt_codegen_abi::NO_SIZE_CLASS && sc < SIZE_CLASS_TABLE.len() {
         SIZE_CLASS_TABLE[sc]
     } else if aux_kind == HEADER_AUX_KIND_SIDECAR && aux_word != 0 {
         unsafe { aux_sidecar_from_word(aux_word) }.extended_size()
@@ -1902,7 +1902,7 @@ fn object_allocation_plan(total_size: usize, head_bytes: usize) -> Option<Object
         return None;
     }
     let size_class = size_class_for(total_size);
-    let object_size = if size_class != 0 {
+    let object_size = if size_class != molt_codegen_abi::NO_SIZE_CLASS {
         SIZE_CLASS_TABLE.get(size_class as usize).copied()?
     } else {
         total_size
@@ -1920,7 +1920,7 @@ fn object_allocation_plan(total_size: usize, head_bytes: usize) -> Option<Object
 
 impl ObjectAllocationPlan {
     fn extended_size(self) -> usize {
-        if self.size_class == 0 {
+        if self.size_class == molt_codegen_abi::NO_SIZE_CLASS {
             self.object_size
         } else {
             0
@@ -2322,7 +2322,7 @@ pub(crate) unsafe fn molt_object_init_stack_attached_body(
                 header,
                 HEADER_FLAG_SCOPED | HEADER_FLAG_GC_HEAD,
             );
-            (*header).size_class = 0;
+            (*header).size_class = molt_codegen_abi::NO_SIZE_CLASS;
             (*header).aux_kind = HEADER_AUX_KIND_CLASS_INLINE;
             std::ptr::write(std::ptr::addr_of_mut!((*header).aux), MoltAuxWord::new(0));
             let data_ptr = header.cast::<u8>().add(std::mem::size_of::<MoltHeader>());
@@ -5848,7 +5848,7 @@ mod tests {
             type_id: 0,
             ref_count: molt_codegen_abi::MoltRefCount::new(count),
             flags: molt_codegen_abi::MoltFlags::new(0),
-            size_class: 0,
+            size_class: molt_codegen_abi::NO_SIZE_CLASS,
             aux_kind: 0,
             aux: super::MoltAuxWord::new(0),
         };

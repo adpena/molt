@@ -742,3 +742,70 @@ def render_rust_method_site_storage(data: dict) -> str:
         ]
     )
     return "\n".join(lines) + "\n"
+
+
+def render_rust_allocation_layout(data: dict) -> str:
+    allocator = data["allocator_layout"]
+    sizes = allocator["size_classes"]
+    limit = allocator["small_limit"]
+    small = allocator["small_granule_bytes"]
+    large = allocator["large_granule_bytes"]
+    if (
+        not 2 <= len(sizes) <= 256
+        or sizes[0] != 0
+        or sizes != sorted(set(sizes))
+        or not 0 < limit < sizes[-1]
+        or not 0 < small < large
+        or limit % small
+        or any(size % (small if size <= limit else large) for size in sizes)
+    ):
+        raise WasmAbiManifestError("invalid allocator size classes or lookup granules")
+    plan = data["class_lifecycle_plan"]
+    flags = plan["flags"]
+    identity = plan["identity_flags"]
+    flag_bits = plan["flag_bits"]
+    fields = plan["fields"]
+    width = plan["field_bits"]
+    if (
+        len(set(flags)) != len(flags)
+        or len(flags) > flag_bits
+        or not 0 < width <= 16
+        or flag_bits + len(fields) * width != 64
+        or len(fields) != len(set(fields))
+        or any(not re.fullmatch(r"[a-z][a-z0-9_]*", name) for name in (*flags, *fields))
+        or not identity
+        or not set(identity) <= set(flags)
+    ):
+        raise WasmAbiManifestError("invalid class lifecycle plan encoding")
+    lines = [
+        "/// No table entry supplies this allocation's extent.",
+        "pub const NO_SIZE_CLASS: u16 = 0;",
+        f"pub const SIZE_CLASS_TABLE: [usize; {len(sizes)}] = [",
+        "    NO_SIZE_CLASS as usize,",
+        *(f"    {size}," for size in sizes[1:]),
+        "];",
+        f"pub const SIZE_CLASS_SMALL_LIMIT: usize = {limit};",
+        f"pub const SIZE_CLASS_SMALL_GRANULE: usize = {small};",
+        f"pub const SIZE_CLASS_LARGE_GRANULE: usize = {large};",
+        "",
+        *(f"pub const PLAN_{flag.upper()}: u64 = 1 << {bit};" for bit, flag in enumerate(flags)),
+        *(
+            f"pub const PLAN_{field.upper()}_SHIFT: u32 = {flag_bits + slot * width};"
+            for slot, field in enumerate(fields)
+        ),
+        f"pub const PLAN_VALUE_BITS: u32 = {width};",
+        "pub const PLAN_VALUE_MASK: u64 = (1 << PLAN_VALUE_BITS) - 1;",
+        "pub const PLAN_IDENTITY_FACTS: u64 = " + " | ".join(f"PLAN_{flag.upper()}" for flag in identity) + ";",
+        "",
+        "pub const ALLOCATION_LAYOUT_ABI: u64 = crate::fingerprint_words([",
+        *(f"    SIZE_CLASS_TABLE[{slot}] as u64," for slot in range(len(sizes))),
+        "    SIZE_CLASS_SMALL_LIMIT as u64,",
+        "    SIZE_CLASS_SMALL_GRANULE as u64,",
+        "    SIZE_CLASS_LARGE_GRANULE as u64,",
+        *(f"    PLAN_{flag.upper()}," for flag in sorted(flags)),
+        *(f"    PLAN_{field.upper()}_SHIFT as u64," for field in sorted(fields)),
+        "    PLAN_VALUE_BITS as u64,",
+        "    PLAN_IDENTITY_FACTS,",
+        "]);",
+    ]
+    return "\n".join(lines) + "\n"

@@ -464,7 +464,7 @@ fn atomic_owners_remain_exact_during_custody_publication() {
         type_id: TYPE_ID_BYTES,
         ref_count: MoltRefCount::new(7),
         flags: MoltFlags::new(0),
-        size_class: 0,
+        size_class: molt_codegen_abi::NO_SIZE_CLASS,
         aux_kind: HEADER_AUX_KIND_NONE,
         aux: MoltAuxWord::new(0),
     });

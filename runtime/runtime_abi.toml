@@ -225,9 +225,31 @@ max_defaults = 2
 empty_class = 1
 lookups = { ordinary = 0, enter = 1, exit = 2 }
 
+[allocator_layout]
+# Class zero denotes object storage whose extent is carried outside the table.
+size_classes = [
+  0, 8, 16, 24, 32, 40, 48, 56, 64, 72, 80, 88, 96, 104, 112, 120, 128, 144,
+  160, 176, 192, 208, 224, 240, 256, 288, 320, 352, 384, 416, 448, 480, 512,
+  576, 640, 704, 768, 832, 896, 960, 1024, 1152, 1280, 1408, 1536, 1664, 1792,
+  1920, 2048, 2304, 2560, 2816, 3072, 3328, 3584, 3840, 4096, 4608, 5120, 5632,
+  6144, 6656, 7168, 7680, 8192, 9216, 10240, 11264, 12288, 13312, 14336, 15360,
+  16384, 20480, 24576, 28672, 32768, 40960, 49152, 57344, 65536,
+]
+small_limit = 1024
+small_granule_bytes = 8
+large_granule_bytes = 128
+
+[class_lifecycle_plan]
+# Flags occupy the low bits. Each following field uses the same unsigned width.
+flags = ["present", "finalizer", "plain", "untracked", "inline_alloc", "poll_adapter"]
+identity_flags = ["untracked", "poll_adapter"]
+flag_bits = 16
+fields = ["size_class", "field_words", "object_bytes"]
+field_bits = 16
+
 [generated_object_identity]
-revision = 30
-fingerprint = "e2b287b48b51cb77"
+revision = 31
+fingerprint = "b8430fe0c4d1427e"
 
 [[import]]
 name = "type_call"

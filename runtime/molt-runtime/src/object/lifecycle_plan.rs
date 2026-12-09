@@ -20,17 +20,12 @@ use super::{
     class_storage, layout, object_type_id, seq_access,
 };
 use crate::obj_from_bits;
-use molt_codegen_abi::ClassScalarSlot;
-use std::sync::atomic::{AtomicU64, Ordering};
-
-// The plan word's layout is `molt_codegen_abi::object_lifecycle`'s, which
-// compiled allocation and release read inline.
-use molt_codegen_abi::object_lifecycle::{
-    PLAN_FIELD_WORDS_SHIFT as FIELD_WORDS_SHIFT, PLAN_FINALIZER as FINALIZER,
-    PLAN_IDENTITY_FACTS as IDENTITY_FACTS, PLAN_INLINE_ALLOC as INLINE_ALLOC, PLAN_PLAIN as PLAIN,
-    PLAN_POLL_ADAPTER as POLL_ADAPTER, PLAN_PRESENT as PRESENT,
-    PLAN_SIZE_CLASS_SHIFT as SIZE_CLASS_SHIFT, PLAN_UNTRACKED as UNTRACKED,
+use molt_codegen_abi::{
+    ClassScalarSlot, PLAN_FIELD_WORDS_SHIFT, PLAN_FINALIZER, PLAN_IDENTITY_FACTS,
+    PLAN_INLINE_ALLOC, PLAN_PLAIN, PLAN_POLL_ADAPTER, PLAN_PRESENT, PLAN_SIZE_CLASS_SHIFT,
+    PLAN_UNTRACKED, PLAN_VALUE_MASK,
 };
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The facts about a class's identity that no mutation changes, given when
 /// it seals.
@@ -51,36 +46,36 @@ impl ClassLifecyclePlan {
 
     #[inline(always)]
     pub(crate) fn is_present(self) -> bool {
-        self.0 & PRESENT != 0
+        self.0 & PLAN_PRESENT != 0
     }
 
     #[inline(always)]
     pub(crate) fn has_finalizer(self) -> bool {
-        self.0 & FINALIZER != 0
+        self.0 & PLAN_FINALIZER != 0
     }
 
     /// A present plan for plain instances with no finalizer: the release of
     /// an instance that holds no pointer frees it in place.
     #[inline(always)]
     pub(crate) fn frees_trivially(self) -> bool {
-        self.0 & (PRESENT | PLAIN | FINALIZER) == PRESENT | PLAIN
+        self.0 & (PLAN_PRESENT | PLAN_PLAIN | PLAN_FINALIZER) == PLAN_PRESENT | PLAN_PLAIN
     }
 
     #[inline(always)]
     pub(crate) fn instances_untracked(self) -> bool {
-        self.0 & UNTRACKED != 0
+        self.0 & PLAN_UNTRACKED != 0
     }
 
     /// `object.__new__` allocates from the plan alone.
     #[inline(always)]
     pub(crate) fn allocates_inline(self) -> bool {
-        self.0 & INLINE_ALLOC != 0
+        self.0 & PLAN_INLINE_ALLOC != 0
     }
 
     /// The field word count of a plain class.
     #[inline(always)]
     pub(crate) fn field_words(self) -> usize {
-        ((self.0 >> FIELD_WORDS_SHIFT) & 0xFFFF) as usize
+        ((self.0 >> PLAN_FIELD_WORDS_SHIFT) & PLAN_VALUE_MASK) as usize
     }
 
     /// The payload bytes of a plain instance's layout: its fields and the
@@ -94,7 +89,7 @@ impl ClassLifecyclePlan {
     /// allocates inline.
     #[inline(always)]
     pub(crate) fn size_class(self) -> u16 {
-        (self.0 >> SIZE_CLASS_SHIFT) as u16
+        ((self.0 >> PLAN_SIZE_CLASS_SHIFT) & PLAN_VALUE_MASK) as u16
     }
 
     /// Apply the identity facts to a computed plan.
@@ -103,8 +98,8 @@ impl ClassLifecyclePlan {
             return Self::ABSENT;
         }
         let mut word = self.0 | identity;
-        if word & PLAIN == 0 || word & POLL_ADAPTER != 0 {
-            word &= !INLINE_ALLOC;
+        if word & PLAN_PLAIN == 0 || word & PLAN_POLL_ADAPTER != 0 {
+            word &= !PLAN_INLINE_ALLOC;
         }
         Self(word)
     }
@@ -127,7 +122,7 @@ pub(crate) unsafe fn plan(class: *mut u8) -> ClassLifecyclePlan {
     if plan.is_present() {
         assert_eq!(
             plan,
-            unsafe { compute(class) }.with_identity(plan.0 & IDENTITY_FACTS),
+            unsafe { compute(class) }.with_identity(plan.0 & PLAN_IDENTITY_FACTS),
             "stale class lifecycle plan"
         );
     }
@@ -208,9 +203,9 @@ pub(crate) unsafe fn compute(class: *mut u8) -> ClassLifecyclePlan {
         if object_type_id(class) != TYPE_ID_TYPE || !class_definition_is_finished(class) {
             return ClassLifecyclePlan::ABSENT;
         }
-        let mut word = PRESENT;
+        let mut word = PLAN_PRESENT;
         if mro_declares_finalizer(class) {
-            word |= FINALIZER;
+            word |= PLAN_FINALIZER;
         }
         if let Some(words) = plain_field_words(class) {
             // The one formula, which a proven allocation site also compiles in.
@@ -226,12 +221,15 @@ pub(crate) unsafe fn compute(class: *mut u8) -> ClassLifecyclePlan {
 /// Publish the plan of a class that just sealed, with its identity facts.
 pub(crate) unsafe fn publish_sealed(class: *mut u8, identity: ClassIdentity) {
     unsafe {
-        let facts = if identity.root_object { UNTRACKED } else { 0 }
-            | if identity.poll_adapter {
-                POLL_ADAPTER
-            } else {
-                0
-            };
+        let facts = if identity.root_object {
+            PLAN_UNTRACKED
+        } else {
+            0
+        } | if identity.poll_adapter {
+            PLAN_POLL_ADAPTER
+        } else {
+            0
+        };
         let plan = compute(class).with_identity(facts);
         // Compiled `object()` allocates from the constant root plan.
         assert!(
@@ -256,7 +254,7 @@ pub(crate) unsafe fn refresh_family(class: *mut u8) {
 pub(crate) unsafe fn refresh(class: *mut u8) {
     unsafe {
         let word = plan_word(class);
-        let identity = word.load(Ordering::Acquire) & IDENTITY_FACTS;
+        let identity = word.load(Ordering::Acquire) & PLAN_IDENTITY_FACTS;
         let plan = compute(class).with_identity(identity);
         word.store(plan.0, Ordering::Release);
     }

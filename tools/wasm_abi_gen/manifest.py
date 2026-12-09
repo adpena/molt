@@ -2109,6 +2109,8 @@ MANIFEST_FIELDS = frozenset(
         "c_heap_header",
         "class_storage",
         "method_site_storage",
+        "allocator_layout",
+        "class_lifecycle_plan",
         "generated_object_identity",
         "value_boxing",
         "compiled_declaration",

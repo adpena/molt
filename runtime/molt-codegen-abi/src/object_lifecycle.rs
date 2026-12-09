@@ -73,33 +73,14 @@ use crate::{
     HEADER_FLAG_HAS_WEAKREF, HEADER_FLAG_SCOPED, HEADER_FLAG_SPAWN_RETAIN,
     HEADER_FLAGS_AUX_KIND_SHIFT, HEADER_FLAGS_OFFSET, HEADER_FLAGS_SIZE_CLASS_SHIFT,
     HEADER_REFCOUNT_OFFSET, HEADER_SIZE_BYTES, HEADER_TYPE_ID_OFFSET,
-    HEADER_TYPE_ID_REFCOUNT_SHIFT, IMMORTAL_REFCOUNT, TYPE_ID_FOREIGN, TYPE_ID_OBJECT,
-    TYPE_ID_TYPE,
+    HEADER_TYPE_ID_REFCOUNT_SHIFT, IMMORTAL_REFCOUNT, NO_SIZE_CLASS, PLAN_FIELD_WORDS_SHIFT,
+    PLAN_FINALIZER, PLAN_INLINE_ALLOC, PLAN_OBJECT_BYTES_SHIFT, PLAN_PLAIN, PLAN_PRESENT,
+    PLAN_SIZE_CLASS_SHIFT, PLAN_UNTRACKED, PLAN_VALUE_BITS, PLAN_VALUE_MASK,
+    SIZE_CLASS_LARGE_GRANULE, SIZE_CLASS_SMALL_GRANULE, SIZE_CLASS_SMALL_LIMIT, SIZE_CLASS_TABLE,
+    TYPE_ID_FOREIGN, TYPE_ID_OBJECT, TYPE_ID_TYPE,
 };
 
-/// The allocator size classes: index 0 is the oversized sentinel.
-pub const SIZE_CLASSES: usize = 81;
-
-/// Predefined size classes (in bytes) for object allocations.
-/// Index 0 is reserved for oversized allocations whose exact size lives in the
-/// immutable aux sidecar.
-/// Indices 1..=N map to common allocation sizes up to 64 KB.
-pub const SIZE_CLASS_TABLE: [usize; SIZE_CLASSES] = [
-    0, // 0: sentinel / oversized
-    8, 16, 24, 32, 40, 48, 56, 64, 72, 80, 88, 96, 104, 112, 120, 128, 144, 160, 176, 192, 208,
-    224, 240, 256, 288, 320, 352, 384, 416, 448, 480, 512, 576, 640, 704, 768, 832, 896, 960, 1024,
-    1152, 1280, 1408, 1536, 1664, 1792, 1920, 2048, 2304, 2560, 2816, 3072, 3328, 3584, 3840, 4096,
-    4608, 5120, 5632, 6144, 6656, 7168, 7680, 8192, 9216, 10240, 11264, 12288, 13312, 14336, 15360,
-    16384, 20480, 24576, 28672, 32768, 40960, 49152, 57344, 65536,
-];
-
-/// Classes up to this size are multiples of [`SMALL_GRANULE`]; the larger
-/// ones, up to the largest class, are multiples of [`LARGE_GRANULE`]. Both
-/// facts are asserted from [`SIZE_CLASS_TABLE`], the one authority.
-const SMALL_LIMIT: usize = 1024;
-const SMALL_GRANULE: usize = 8;
-const LARGE_GRANULE: usize = 128;
-const LARGEST_CLASS: usize = SIZE_CLASS_TABLE[SIZE_CLASSES - 1];
+const LARGEST_CLASS: usize = SIZE_CLASS_TABLE[SIZE_CLASS_TABLE.len() - 1];
 
 /// `table[k]` is the smallest class index whose size is at least
 /// `k * granule`, for `k * granule <= limit`; derived from the table when
@@ -113,28 +94,30 @@ const fn granule_lookup<const N: usize>(granule: usize) -> [u8; N] {
             class += 1;
         }
         let size = SIZE_CLASS_TABLE[class];
-        assert!(size <= SMALL_LIMIT || size.is_multiple_of(LARGE_GRANULE));
-        assert!(size > SMALL_LIMIT || size.is_multiple_of(SMALL_GRANULE));
+        assert!(size <= SIZE_CLASS_SMALL_LIMIT || size.is_multiple_of(SIZE_CLASS_LARGE_GRANULE));
+        assert!(size > SIZE_CLASS_SMALL_LIMIT || size.is_multiple_of(SIZE_CLASS_SMALL_GRANULE));
         table[k] = class as u8;
         k += 1;
     }
     table
 }
 
-const SMALL_CLASS: [u8; SMALL_LIMIT / SMALL_GRANULE + 1] = granule_lookup(SMALL_GRANULE);
-const LARGE_CLASS: [u8; LARGEST_CLASS / LARGE_GRANULE + 1] = granule_lookup(LARGE_GRANULE);
+const SMALL_CLASS: [u8; SIZE_CLASS_SMALL_LIMIT / SIZE_CLASS_SMALL_GRANULE + 1] =
+    granule_lookup(SIZE_CLASS_SMALL_GRANULE);
+const LARGE_CLASS: [u8; LARGEST_CLASS / SIZE_CLASS_LARGE_GRANULE + 1] =
+    granule_lookup(SIZE_CLASS_LARGE_GRANULE);
 
 /// Map an allocation size (in bytes) to a `u16` size-class index: the
 /// smallest class at least `size`, or 0 (the oversized sentinel) above the
 /// largest class. Every runtime allocation calls it, so it is one compare and
 /// one table load; a constant size folds.
 pub const fn size_class_for(size: usize) -> u16 {
-    if size <= SMALL_LIMIT {
-        SMALL_CLASS[size.div_ceil(SMALL_GRANULE)] as u16
+    if size <= SIZE_CLASS_SMALL_LIMIT {
+        SMALL_CLASS[size.div_ceil(SIZE_CLASS_SMALL_GRANULE)] as u16
     } else if size <= LARGEST_CLASS {
-        LARGE_CLASS[size.div_ceil(LARGE_GRANULE)] as u16
+        LARGE_CLASS[size.div_ceil(SIZE_CLASS_LARGE_GRANULE)] as u16
     } else {
-        0
+        NO_SIZE_CLASS
     }
 }
 
@@ -146,14 +129,17 @@ pub const fn size_class_for(size: usize) -> u16 {
 /// `may_inline` is false for an abstract class. Instances too large for a size
 /// class (or for the plan's 16-bit fields) never allocate inline.
 pub const fn plain_instance_plan(field_words: usize, may_inline: bool) -> u64 {
-    let word =
-        PLAN_PRESENT | PLAN_PLAIN | (((field_words as u64) & 0xFFFF) << PLAN_FIELD_WORDS_SHIFT);
-    if !may_inline || field_words >= 1 << 16 {
+    let word = PLAN_PRESENT
+        | PLAN_PLAIN
+        | (((field_words as u64) & PLAN_VALUE_MASK) << PLAN_FIELD_WORDS_SHIFT);
+    if !may_inline || field_words >= 1 << PLAN_VALUE_BITS {
         return word;
     }
-    let size_class = size_class_for(HEADER_SIZE_BYTES as usize + (field_words + 1) * 8);
+    let size_class = size_class_for(
+        HEADER_SIZE_BYTES as usize + (field_words + 1) * core::mem::size_of::<u64>(),
+    );
     let object_bytes = SIZE_CLASS_TABLE[size_class as usize] as u64;
-    if size_class == 0 || object_bytes >= 1 << 16 {
+    if size_class == NO_SIZE_CLASS || object_bytes >= 1 << PLAN_VALUE_BITS {
         return word;
     }
     word | PLAN_INLINE_ALLOC
@@ -165,29 +151,6 @@ pub const fn plain_instance_plan(field_words: usize, may_inline: bool) -> u64 {
 /// immutable): a 32-byte untracked instance with no fields. The runtime
 /// asserts it when the class seals; compiled `object()` allocates from it.
 pub const ROOT_OBJECT_PLAN: u64 = plain_instance_plan(0, true) | PLAN_UNTRACKED;
-
-/// The plan was computed (a sealed class). Zero means no plan.
-pub const PLAN_PRESENT: u64 = 1;
-/// Some MRO member declares `__del__`.
-pub const PLAN_FINALIZER: u64 = 1 << 1;
-/// Instances are `TYPE_ID_OBJECT` with shape `Plain`, no native prefix or
-/// intrinsic layout owner; their fields are the contiguous words from offset
-/// 0 and the dictionary word is the last word of the allocation.
-pub const PLAN_PLAIN: u64 = 1 << 2;
-/// Instances are never GC members (the root `object` alone, as in CPython).
-pub const PLAN_UNTRACKED: u64 = 1 << 3;
-/// `object.__new__` may allocate an instance from the plan alone.
-pub const PLAN_INLINE_ALLOC: u64 = 1 << 4;
-/// The exact class is a poll adapter (refuses `PLAN_INLINE_ALLOC`).
-pub const PLAN_POLL_ADAPTER: u64 = 1 << 5;
-/// The facts set once when the class seals and kept by every recompute.
-pub const PLAN_IDENTITY_FACTS: u64 = PLAN_UNTRACKED | PLAN_POLL_ADAPTER;
-/// Bits 16..32: the allocator size class of a plain instance.
-pub const PLAN_SIZE_CLASS_SHIFT: u32 = 16;
-/// Bits 32..48: the field word count of a plain class.
-pub const PLAN_FIELD_WORDS_SHIFT: u32 = 32;
-/// Bits 48..64: the object bytes of the size class (header and payload).
-pub const PLAN_OBJECT_BYTES_SHIFT: u32 = 48;
 
 // The GC record: the head of a runtime's `GcRuntimeState` (molt-runtime
 // `object/gc.rs`), whose address the thread record lends for the bound runtime
@@ -243,7 +206,7 @@ const _: () = {
     assert!(HEADER_TYPE_ID_OFFSET == -HEADER_SIZE_BYTES);
     assert!(HEADER_FLAGS_OFFSET - HEADER_TYPE_ID_OFFSET == core::mem::size_of::<u64>() as i32);
     assert!(HEADER_AUX_OFFSET - HEADER_FLAGS_OFFSET == core::mem::size_of::<u64>() as i32);
-    assert!(PLAN_OBJECT_BYTES_SHIFT + 16 == 64);
+    assert!(PLAN_OBJECT_BYTES_SHIFT + PLAN_VALUE_BITS == u64::BITS);
 };
 
 fn compare_immediate<B: FrameBuilder>(
@@ -271,7 +234,7 @@ fn masked_equals<B: FrameBuilder>(
 fn object_bytes<B: FrameBuilder>(b: &mut B, plan: B::Word) -> B::Word {
     // A logical shift: the field is the top 16 bits.
     let shifted = b.shift_right_arithmetic(plan, PLAN_OBJECT_BYTES_SHIFT);
-    b.and(shifted, 0xFFFF)
+    b.and(shifted, PLAN_VALUE_MASK)
 }
 
 /// What a plan must say for compiled code to allocate inline: present and
@@ -371,7 +334,7 @@ pub fn generate_object_alloc<B: FrameBuilder>(
             // The instance's fields hold the missing word: its slot must be
             // filled already.
             let fields = b.shift_right_arithmetic(plan, PLAN_FIELD_WORDS_SHIFT);
-            let fields = b.and(fields, 0xFFFF);
+            let fields = b.and(fields, PLAN_VALUE_MASK);
             let missing = b.local();
             let zero = b.constant(0);
             b.set(missing, zero);
@@ -414,7 +377,7 @@ pub fn generate_object_alloc<B: FrameBuilder>(
             let data = b.add_immediate(header, HEADER_SIZE_BYTES as i64);
             // Header.
             let size_class = b.shift_right_arithmetic(plan, PLAN_SIZE_CLASS_SHIFT);
-            let size_class = b.and(size_class, 0xFFFF);
+            let size_class = b.and(size_class, PLAN_VALUE_MASK);
             let [first, second] = planned_header_words(0, 0);
             let first = b.constant(first);
             b.store_word(data, HEADER_TYPE_ID_OFFSET, first);
@@ -627,7 +590,7 @@ pub fn generate_release_terminal<B: FrameBuilder>(
             // keeps a lean path.
             b.if_then(has_ptrs, |b| {
                 let fields = b.shift_right_arithmetic(plan, PLAN_FIELD_WORDS_SHIFT);
-                let fields = b.and(fields, 0xFFFF);
+                let fields = b.and(fields, PLAN_VALUE_MASK);
                 release_fields(b, pointer, fields);
             });
             free(b, pointer);
