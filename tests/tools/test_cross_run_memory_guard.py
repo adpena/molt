@@ -2416,7 +2416,13 @@ def test_start_closes_a_failed_preparation_and_keeps_a_failed_launch_collectable
         trunk_loop, "host_paths", lambda _host, nonce: ("/w/trunk-" + nonce, "/w/c")
     )
     monkeypatch.setattr(dx, "artifact_root", lambda _repo: tmp_path)
-    monkeypatch.setattr(disk_capacity, "require_build_capacity", lambda _roots: None)
+
+    def admit(roots: tuple[Path, ...], *, artifact_root: Path) -> None:
+        assert artifact_root == tmp_path
+        (run_root,) = roots
+        assert not run_root.exists()
+
+    monkeypatch.setattr(disk_capacity, "require_build_capacity", admit)
 
     def prepare(*_args, **_kwargs):
         if failure == "preparation":

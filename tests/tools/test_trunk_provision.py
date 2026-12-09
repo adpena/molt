@@ -22,6 +22,40 @@ def host_named(name):
     )
 
 
+def test_farm_start_does_not_create_evidence_when_capacity_refuses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from molt import disk_capacity, dx
+
+    artifact = tmp_path / "artifacts"
+    artifact.mkdir()
+    subject = "a" * 40
+    host = host_named("molt-linux")
+    monkeypatch.setattr(trunk_loop, "selected_host", lambda *_a, **_kw: host)
+    monkeypatch.setattr(trunk_loop, "retire_terminal_runs", lambda *_a, **_kw: None)
+    monkeypatch.setattr(trunk_loop, "exact_commit", lambda *_a: subject)
+    monkeypatch.setattr(trunk_loop, "checked", lambda *_a: "")
+    monkeypatch.setattr(trunk_loop, "require_lima_backing_room", lambda _host: None)
+    monkeypatch.setattr(dx, "artifact_root", lambda *_a: artifact)
+
+    def refuse(paths: tuple[Path, ...], *, artifact_root: Path) -> None:
+        (target,) = paths
+        assert artifact_root == artifact
+        assert target.is_relative_to(artifact / "evidence" / "trunk-loop" / subject)
+        assert not (artifact / "evidence").exists()
+        raise RuntimeError("insufficient space for evidence")
+
+    monkeypatch.setattr(disk_capacity, "require_build_capacity", refuse)
+    args = SimpleNamespace(
+        inventory=cross_run.DEFAULT_INVENTORY,
+        host=host.name,
+        cell=[],
+        commit=subject,
+    )
+    with pytest.raises(RuntimeError, match="insufficient space for evidence"):
+        trunk_loop.start(args, repo=tmp_path)
+
+
 @pytest.mark.parametrize("name", ["macmini", "bat00", "molt-gate"])
 def test_provision_transport_runs_documented_workflow_twice(name, monkeypatch):
     host = host_named(name)

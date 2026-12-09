@@ -1422,22 +1422,16 @@ def start(args, *, landing: dict | None = None, repo: Path = _REPO_ROOT) -> Path
     if host.lima_vm is not None:
         require_lima_backing_room(host)
     checkout, control = host_paths(host, transport._nonce)
+    from molt.disk_capacity import require_build_capacity
     from molt.dx import artifact_root
 
     run_id = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ") + "-" + transport._nonce
+    artifact = artifact_root(repo)
     run_root = (
-        artifact_root(repo)
-        / "evidence"
-        / "trunk-loop"
-        / subject
-        / host.name
-        / "runs"
-        / run_id
+        artifact / "evidence" / "trunk-loop" / subject / host.name / "runs" / run_id
     )
+    require_build_capacity((run_root,), artifact_root=artifact)
     run_root.mkdir(parents=True, exist_ok=False)
-    from molt.disk_capacity import require_build_capacity
-
-    require_build_capacity((run_root,))
     # The starter holds this lease until the launch is recorded; the OS frees
     # it when the starter exits by any path, so the sweep can close a run
     # whose starter died before any launch (`retire_terminal_runs`).
