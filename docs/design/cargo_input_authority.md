@@ -198,11 +198,13 @@ reads use the shared POSIX change-time fences and Windows write/delete exclusion
 Missing retired candidate outputs do not
 match; unreadable, indirect or changing evidence refuses publication.
 
-Several output-equivalent candidates are safe only when their normalized source
-path sets and exact environment facts agree. The sorted dep-info pathname then
-selects deterministic evidence for that single read closure. Different closures
-remain ambiguous even when their output bytes happen to be equal. A lone
-`OUT_DIR` match still needs positive output identity.
+First match every primary output by same-file identity. An older unit whose
+separate files happen to contain the same bytes cannot compete with that direct
+binding. Compare copied outputs by content when no candidate owns the complete
+set by identity. If several candidates qualify at the same level, their
+normalized source path sets and exact environment facts must agree. The sorted
+dep-info pathname then selects deterministic evidence for that single read
+closure. A lone `OUT_DIR` match still needs positive output identity.
 
 The cold copied-output cost is one final-artifact hash plus one hash for each
 same-size candidate output, with bounded streaming buffers and no persistent

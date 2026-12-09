@@ -9861,7 +9861,8 @@
       "local.wasm-facts-host-tool.1": "shared",
       "local.wasm-host.0": "shared",
       "local.wasm-host.1": "shared",
-      "local.wasm-optimizer-policy.0": "none"
+      "local.wasm-optimizer-policy.0": "none",
+      "local.wasm-split-runtime-bootstrap.0": "shared"
     },
     "commands": {
       "local.always.0": "python -m ruff check .",
@@ -10020,7 +10021,8 @@
       "local.wasm-facts-host-tool.1": "python -m pytest -q tests/tools/test_wasm_link_fact_provider.py tests/test_wasm_link_validation.py::test_wasm_facts_decoder_rejects_schema_ambiguity",
       "local.wasm-host.0": "cargo build --locked --profile release-fast -p molt-wasm-host",
       "local.wasm-host.1": "cargo test --locked --profile dev-fast -p molt-wasm-host --bin molt-wasm-host --test host_diagnostics --no-fail-fast -- --nocapture --test-threads=1",
-      "local.wasm-optimizer-policy.0": "python -m pytest -q tests/test_wasm_optimization_policy.py tests/test_wasm_optimization_imported_memory.py"
+      "local.wasm-optimizer-policy.0": "python -m pytest -q tests/test_wasm_optimization_policy.py tests/test_wasm_optimization_imported_memory.py",
+      "local.wasm-split-runtime-bootstrap.0": "python -m pytest -q tests/test_wasm_linked_runner_node_flags.py::test_run_wasm_direct_bootstraps_split_runtime_before_main"
     },
     "pinned_assets": {
       "local.tinygrad-op-contract.0": [
@@ -11545,6 +11547,34 @@
           "wasm-ld",
           "wasm-tools",
           "wasi-clang"
+        ]
+      },
+      {
+        "cargo_target_access": "shared",
+        "command_ids": [
+          "local.wasm-split-runtime-bootstrap.0"
+        ],
+        "description": "Prove that the browser split build publishes and starts its runtime before main.",
+        "gates": [
+          "python -m pytest -q tests/test_wasm_linked_runner_node_flags.py::test_run_wasm_direct_bootstraps_split_runtime_before_main"
+        ],
+        "globs": [
+          "src/molt/cli/cargo_build_reads.py",
+          "src/molt/cli/runtime_wasm_pair_build.py",
+          "tests/test_wasm_linked_runner_node_flags.py"
+        ],
+        "name": "wasm-split-runtime-bootstrap",
+        "precheck": true,
+        "toolchains": [
+          "python",
+          "uv",
+          "rustc",
+          "cargo",
+          "node",
+          "wasm-ld",
+          "wasm-tools",
+          "wasi-clang",
+          "wasm-opt"
         ]
       },
       {
@@ -14144,6 +14174,19 @@
         "python",
         "uv",
         "node",
+        "wasm-opt"
+      ],
+      "local.wasm-split-runtime-bootstrap.0": [
+        "python",
+        "uv",
+        "rustc",
+        "cargo",
+        "git",
+        "kache",
+        "node",
+        "wasm-ld",
+        "wasm-tools",
+        "wasi-clang",
         "wasm-opt"
       ]
     }

@@ -745,7 +745,9 @@ def _uplifted_dep_info(
             ]
             digests: dict[Path, str] = {}
 
-            def matches_output(path: Path, output: StableRegularFileHandle) -> bool:
+            def matches_output(
+                path: Path, output: StableRegularFileHandle, *, allow_copy: bool
+            ) -> bool:
                 try:
                     metadata = path.lstat()
                 except FileNotFoundError:
@@ -759,12 +761,15 @@ def _uplifted_dep_info(
                     )
                 if metadata.st_size != output.stat.st_size:
                     return False
+                same_file = bool(
+                    metadata.st_ino and os.path.samestat(metadata, output.stat)
+                )
+                if not same_file and not allow_copy:
+                    return False
                 with open_stable_regular_file(
                     path, label="dep-info output", expected_path_stat=metadata
                 ) as candidate:
-                    if candidate.stat.st_ino and os.path.samestat(
-                        candidate.stat, output.stat
-                    ):
+                    if same_file:
                         return True
                     if output.path not in digests:
                         digests[output.path] = stable_regular_file_handle_identity(
@@ -777,7 +782,7 @@ def _uplifted_dep_info(
                         == digests[output.path]
                     )
 
-            matches = []
+            unit_outputs: list[tuple[_RustcDepInfo, dict[str, list[Path]]]] = []
             for candidate in candidates:
                 targets: dict[str, list[Path]] = {}
                 for name in candidate.outputs:
@@ -789,11 +794,25 @@ def _uplifted_dep_info(
                     role = _output_role(path, library)
                     if role is not None:
                         targets.setdefault(role, []).append(path)
-                if outputs and all(
-                    any(matches_output(path, output) for path in targets.get(role, ()))
-                    for role, output in outputs
-                ):
-                    matches.append(candidate)
+                unit_outputs.append((candidate, targets))
+
+            def matching_units(*, allow_copy: bool) -> list[_RustcDepInfo]:
+                return [
+                    candidate
+                    for candidate, targets in unit_outputs
+                    if outputs
+                    and all(
+                        any(
+                            matches_output(path, output, allow_copy=allow_copy)
+                            for path in targets.get(role, ())
+                        )
+                        for role, output in outputs
+                    )
+                ]
+
+            # Cargo normally uplifts hard links. Compare hashes only when
+            # Cargo copied an output and no unit owns the whole output set.
+            matches = matching_units(allow_copy=False) or matching_units(allow_copy=True)
             if not matches:
                 raise CargoBuildReadsError(
                     f"no dep-info output matches Cargo's {crate} outputs: "
