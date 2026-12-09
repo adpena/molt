@@ -69,7 +69,7 @@ use super::PassStats;
 use super::counted_loop::{self, CountedLoop};
 use crate::tir::analysis::{Analysis, LoopForest};
 use crate::tir::blocks::{BlockId, Terminator, TirBlock};
-use crate::tir::clone_support::{clone_attrs_without_simple_names, clone_op_with};
+use crate::tir::clone_support::clone_op_with;
 use crate::tir::function::TirFunction;
 use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
 use crate::tir::target_info::TargetInfo;
@@ -374,7 +374,7 @@ fn unroll_counted_loop(func: &mut TirFunction, c: &CountedLoop, stats: &mut Pass
                 op,
                 new_operands,
                 new_results.clone(),
-                clone_attrs_without_simple_names(&op.attrs),
+                op.attrs.clone(),
             ));
             stats.ops_added += 1;
             stats.values_changed += new_results.len();
@@ -425,12 +425,7 @@ fn unroll_counted_loop(func: &mut TirFunction, c: &CountedLoop, stats: &mut Pass
                 fresh
             })
             .collect();
-        let cloned = clone_op_with(
-            op,
-            operands,
-            results,
-            clone_attrs_without_simple_names(&op.attrs),
-        );
+        let cloned = clone_op_with(op, operands, results, op.attrs.clone());
         stats.ops_added += 1;
         stats.values_changed += cloned.results.len();
         landing_ops.push(cloned);

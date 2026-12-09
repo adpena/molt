@@ -146,8 +146,8 @@ fn canonical_name_collision_with_override_is_resolved() {
     let a = ValueId(2);
     let b = ValueId(5);
 
-    let mut b_attrs = AttrDict::from_iter([("value".into(), AttrValue::Int(11))]);
-    b_attrs.insert("_simple_out".into(), AttrValue::Str("_v2".into()));
+    let b_name = func.intern_name("_v2");
+    let b_attrs = AttrDict::from_iter([("value".into(), AttrValue::Int(11))]);
 
     let entry = func.block_mut(func.entry_block);
     // A is a const result (canonical-named).
@@ -158,9 +158,11 @@ fn canonical_name_collision_with_override_is_resolved() {
         )])),
     );
     // B carries the explicit override "_v2".
-    entry
-        .ops
-        .push(TirOp::new(OpCode::ConstInt, vec![], vec![b]).with_attrs(b_attrs));
+    entry.ops.push(
+        TirOp::new(OpCode::ConstInt, vec![], vec![b])
+            .with_attrs(b_attrs)
+            .with_simple_ir_out(b_name),
+    );
     entry.terminator = Terminator::Return { values: vec![b] };
 
     let names = SimpleValueNames::for_function(&func);
@@ -199,19 +201,13 @@ fn authored_names_are_provenance_not_shared_value_or_storage_transports() {
     let slot_value = func.fresh_value();
     let join = func.fresh_block();
     let joined = func.fresh_value();
-    let mut single_attrs = AttrDict::default();
-    single_attrs.insert("_simple_out".into(), AttrValue::Str("value".into()));
-    let mut multi_attrs = AttrDict::default();
-    multi_attrs.insert("_simple_result_0".into(), AttrValue::Str("value".into()));
-    multi_attrs.insert(
-        "_simple_result_1".into(),
-        AttrValue::Str("_bb1_arg0".into()),
-    );
     let slot = func.intern_name("value");
+    let block_arg_spelling = func.intern_name("_bb1_arg0");
+    let mut multi = TirOp::new(OpCode::CheckedAdd, vec![first, first], vec![second, third]);
+    multi.set_simple_ir_result_names(vec![Some(slot), Some(block_arg_spelling)]);
     func.block_mut(func.entry_block).ops = vec![
-        TirOp::new(OpCode::ConstNone, vec![], vec![first]).with_attrs(single_attrs),
-        TirOp::new(OpCode::CheckedAdd, vec![first, first], vec![second, third])
-            .with_attrs(multi_attrs),
+        TirOp::new(OpCode::ConstNone, vec![], vec![first]).with_simple_ir_out(slot),
+        multi,
         TirOp::new(OpCode::Copy, vec![first], vec![slot_value])
             .with_origin(molt_ir::OpKind::StoreVar)
             .with_simple_ir_var(SimpleIrVar::new(slot, None)),

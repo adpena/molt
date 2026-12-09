@@ -155,36 +155,19 @@ fn clone_transfers_all_loop_metadata() {
 // -- (b) splice ----------------------------------------------------------
 
 #[test]
-fn clone_attrs_without_simple_names_drops_only_value_names() {
-    // The strip helper drops `_simple_out` and `_simple_result_N` (the
-    // collision-prone SimpleIR value-name annotations) but preserves every
-    // other attribute verbatim (e.g. the call symbol or a const value).
+fn clone_drops_authored_producer_names_but_preserves_payloads() {
+    let mut names = molt_ir::tir::names::TirNameInterner::default();
     let mut attrs = AttrDict::default();
-    attrs.insert("_simple_out".into(), AttrValue::Str("x".into()));
-    attrs.insert("_simple_result_0".into(), AttrValue::Str("y".into()));
-    attrs.insert("_simple_result_1".into(), AttrValue::Str("z".into()));
     attrs.insert("s_value".into(), AttrValue::Str("callee".into()));
     attrs.insert("value".into(), AttrValue::Int(7));
-    let stripped = clone_attrs_without_simple_names(&attrs);
-    assert!(!stripped.contains_key("_simple_out"), "_simple_out dropped");
-    assert!(
-        !stripped.contains_key("_simple_result_0"),
-        "_simple_result_0 dropped"
-    );
-    assert!(
-        !stripped.contains_key("_simple_result_1"),
-        "_simple_result_1 dropped"
-    );
-    assert_eq!(
-        stripped.get("s_value"),
-        Some(&AttrValue::Str("callee".into())),
-        "s_value preserved"
-    );
-    assert_eq!(
-        stripped.get("value"),
-        Some(&AttrValue::Int(7)),
-        "value preserved"
-    );
+    let mut op = TirOp::new(OpCode::Call, vec![], vec![ValueId(0), ValueId(1)])
+        .with_attrs(attrs)
+        .with_simple_ir_out(names.intern("x"));
+    op.set_simple_ir_result_names(vec![Some(names.intern("y")), Some(names.intern("z"))]);
+    let cloned = clone_op_with(&op, vec![], vec![ValueId(2), ValueId(3)], op.attrs.clone());
+    assert!(cloned.simple_ir_out().is_none());
+    assert!(cloned.simple_ir_result_names().is_empty());
+    assert_eq!(cloned.attrs, op.attrs);
 }
 
 #[test]
@@ -390,11 +373,13 @@ fn inlined_ops_do_not_inherit_callee_simple_out_names() {
         let entry = callee.entry_block;
         let mut attrs = AttrDict::default();
         attrs.insert("value".into(), AttrValue::Int(1));
-        attrs.insert("_simple_out".into(), AttrValue::Str("collide".into()));
+        let authored = callee.intern_name("collide");
         let block = callee.block_mut(entry);
-        block
-            .ops
-            .push(TirOp::new(OpCode::ConstInt, vec![], vec![cv]).with_attrs(attrs));
+        block.ops.push(
+            TirOp::new(OpCode::ConstInt, vec![], vec![cv])
+                .with_attrs(attrs)
+                .with_simple_ir_out(authored),
+        );
         block.terminator = Terminator::Return { values: vec![cv] };
     }
     callee.value_types.insert(cv, TirType::I64);
@@ -412,13 +397,15 @@ fn inlined_ops_do_not_inherit_callee_simple_out_names() {
         let entry = g.entry_block;
         let mut own_attrs = AttrDict::default();
         own_attrs.insert("value".into(), AttrValue::Int(9));
-        own_attrs.insert("_simple_out".into(), AttrValue::Str("collide".into()));
+        let authored = g.intern_name("collide");
         let mut call_attrs = AttrDict::default();
         call_attrs.insert("s_value".into(), AttrValue::Str("c".into()));
         let block = g.block_mut(entry);
-        block
-            .ops
-            .push(TirOp::new(OpCode::ConstInt, vec![], vec![own]).with_attrs(own_attrs));
+        block.ops.push(
+            TirOp::new(OpCode::ConstInt, vec![], vec![own])
+                .with_attrs(own_attrs)
+                .with_simple_ir_out(authored),
+        );
         block
             .ops
             .push(TirOp::new(OpCode::Call, vec![], vec![call_res]).with_attrs(call_attrs));
@@ -443,7 +430,7 @@ fn inlined_ops_do_not_inherit_callee_simple_out_names() {
     let collide_count: usize = g
         .blocks()
         .flat_map(|b| b.ops.iter())
-        .filter(|op| op.attrs.get("_simple_out") == Some(&AttrValue::Str("collide".into())))
+        .filter(|op| op.simple_ir_out_spelling(g.names()) == Some("collide"))
         .count();
     assert_eq!(
         collide_count, 1,

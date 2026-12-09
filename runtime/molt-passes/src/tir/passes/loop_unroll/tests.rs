@@ -225,8 +225,7 @@ fn unrolled_guarded_calls_keep_their_callee() {
     let mut call = TirOp::new(OpCode::Call, vec![callable, argument], vec![call_result])
         .with_origin(molt_ir::OpKind::CallGuarded);
     call.callee = Some(molt_ir::FunctionId(4));
-    call.attrs
-        .insert("_simple_out".into(), AttrValue::Str("v9".into()));
+    call.set_simple_ir_out(Some(func.intern_name("v9")));
     func.block_mut(body).ops.insert(0, call);
 
     let stats = run(
@@ -246,7 +245,7 @@ fn unrolled_guarded_calls_keep_their_callee() {
         assert_eq!(call.callee, Some(molt_ir::FunctionId(4)));
         assert_eq!(call.origin, Some(molt_ir::OpKind::CallGuarded));
         assert!(
-            !call.attrs.contains_key("_simple_out"),
+            call.simple_ir_out().is_none(),
             "a clone names a fresh value, not its source's producer"
         );
     }
@@ -1481,16 +1480,14 @@ fn unrolled_inplace_add_shared_exit_round_trips_to_simple_ir() {
             args: vec![],
         },
     });
+    let induction_name = func.intern_name("i");
+    let total_name = func.intern_name("total");
     // Cond: iv_view = Copy(iv); cmp; CondBranch(cmp, body, exit(acc)).
     func.insert_block(TirBlock {
         id: cond,
         args: vec![],
         ops: vec![
-            TirOp::new(OpCode::Copy, vec![iv], vec![iv_view]).with_attrs({
-                let mut m = AttrDict::default();
-                m.insert("_simple_out".into(), AttrValue::Str("i".into()));
-                m
-            }),
+            TirOp::new(OpCode::Copy, vec![iv], vec![iv_view]).with_simple_ir_out(induction_name),
             cmp_op(OpCode::Lt, iv_view, stop_val, cmp),
         ],
         terminator: Terminator::CondBranch {
@@ -1508,11 +1505,8 @@ fn unrolled_inplace_add_shared_exit_round_trips_to_simple_ir() {
         id: body,
         args: vec![],
         ops: vec![
-            TirOp::new(OpCode::InplaceAdd, vec![acc, iv_view], vec![acc_next]).with_attrs({
-                let mut m = AttrDict::default();
-                m.insert("_simple_out".into(), AttrValue::Str("total".into()));
-                m
-            }),
+            TirOp::new(OpCode::InplaceAdd, vec![acc, iv_view], vec![acc_next])
+                .with_simple_ir_out(total_name),
             // store-to-slot: Copy(value, slot) -> () (no result, 2 operands)
             TirOp::new(OpCode::Copy, vec![acc_next, slot], vec![])
                 .with_origin(molt_ir::OpKind::Store)

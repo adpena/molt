@@ -112,17 +112,14 @@ mod iter_next_fusion {
         assert_eq!(opcode_count(output, OpCode::Index), 2);
     }
 
-    fn direct_guarded_blocks() -> Vec<TirBlock> {
+    fn direct_guarded_blocks(names: &mut crate::tir::names::TirNameInterner) -> Vec<TirBlock> {
         let mut idx1_attrs = AttrDict::default();
         idx1_attrs.insert("value".into(), AttrValue::Int(1));
         let mut idx0_attrs = AttrDict::default();
         idx0_attrs.insert("value".into(), AttrValue::Int(0));
-        let mut pair_attrs = AttrDict::default();
-        pair_attrs.insert("_simple_out".into(), AttrValue::Str("pair".into()));
-        let mut done_attrs = AttrDict::default();
-        done_attrs.insert("_simple_out".into(), AttrValue::Str("done".into()));
-        let mut value_attrs = AttrDict::default();
-        value_attrs.insert("_simple_out".into(), AttrValue::Str("value".into()));
+        let pair_name = names.intern("pair");
+        let done_name = names.intern("done");
+        let value_name = names.intern("value");
 
         vec![
             TirBlock {
@@ -132,13 +129,13 @@ mod iter_next_fusion {
                     TirOp::new(OpCode::ConstInt, vec![], vec![ValueId(1)]).with_attrs(idx1_attrs),
                     TirOp::new(OpCode::ConstInt, vec![], vec![ValueId(2)]).with_attrs(idx0_attrs),
                     TirOp::new(OpCode::IterNext, vec![ValueId(0)], vec![ValueId(3)])
-                        .with_attrs(pair_attrs),
+                        .with_simple_ir_out(pair_name),
                     TirOp::new(
                         OpCode::Index,
                         vec![ValueId(3), ValueId(1)],
                         vec![ValueId(4)],
                     )
-                    .with_attrs(done_attrs),
+                    .with_simple_ir_out(done_name),
                 ],
                 terminator: Terminator::CondBranch {
                     cond: ValueId(4),
@@ -157,7 +154,7 @@ mod iter_next_fusion {
                         vec![ValueId(3), ValueId(2)],
                         vec![ValueId(5)],
                     )
-                    .with_attrs(value_attrs),
+                    .with_simple_ir_out(value_name),
                 ],
                 terminator: Terminator::Return { values: vec![] },
             },
@@ -200,14 +197,8 @@ mod iter_next_fusion {
             .flat_map(|block| block.ops.iter())
             .find(|op| op.opcode == OpCode::IterNextUnboxed)
             .expect("iter_next projections must fuse");
-        assert_eq!(
-            fused.attrs.get("_simple_result_0"),
-            Some(&AttrValue::Str("value".into()))
-        );
-        assert_eq!(
-            fused.attrs.get("_simple_result_1"),
-            Some(&AttrValue::Str("done".into()))
-        );
+        assert_eq!(fused.simple_ir_result_name(0), output.names.find("value"));
+        assert_eq!(fused.simple_ir_result_name(1), output.names.find("done"));
     }
 
     #[test]
@@ -393,7 +384,7 @@ mod iter_next_fusion {
             }
             let mut context = SsaContext::new("augmented_bypass", &cfg, &cfg_ops, &[]);
             context.build_augmented_cfg();
-            let mut blocks = direct_guarded_blocks();
+            let mut blocks = direct_guarded_blocks(&mut context.op_names);
 
             context.fuse_iter_next_projections(&mut blocks);
 
@@ -495,12 +486,10 @@ mod iter_next_fusion {
         idx1_attrs.insert("value".into(), AttrValue::Int(1));
         let mut idx0_attrs = AttrDict::default();
         idx0_attrs.insert("value".into(), AttrValue::Int(0));
-        let mut iter_attrs = AttrDict::default();
-        iter_attrs.insert("_simple_out".into(), AttrValue::Str("pair".into()));
-        let mut done_attrs = AttrDict::default();
-        done_attrs.insert("_simple_out".into(), AttrValue::Str("done".into()));
-        let mut value_attrs = AttrDict::default();
-        value_attrs.insert("_simple_out".into(), AttrValue::Str("value".into()));
+        let names = &mut context.op_names;
+        let iter_name = names.intern("pair");
+        let done_name = names.intern("done");
+        let value_name = names.intern("value");
 
         let mut blocks = vec![
             TirBlock {
@@ -510,19 +499,19 @@ mod iter_next_fusion {
                     TirOp::new(OpCode::ConstInt, vec![], vec![ValueId(1)]).with_attrs(idx1_attrs),
                     TirOp::new(OpCode::ConstInt, vec![], vec![ValueId(2)]).with_attrs(idx0_attrs),
                     TirOp::new(OpCode::IterNext, vec![ValueId(0)], vec![ValueId(3)])
-                        .with_attrs(iter_attrs),
+                        .with_simple_ir_out(iter_name),
                     TirOp::new(
                         OpCode::Index,
                         vec![ValueId(3), ValueId(1)],
                         vec![ValueId(4)],
                     )
-                    .with_attrs(done_attrs),
+                    .with_simple_ir_out(done_name),
                     TirOp::new(
                         OpCode::Index,
                         vec![ValueId(3), ValueId(2)],
                         vec![ValueId(5)],
                     )
-                    .with_attrs(value_attrs),
+                    .with_simple_ir_out(value_name),
                 ],
                 terminator: Terminator::CondBranch {
                     cond: ValueId(0),
@@ -2320,23 +2309,13 @@ fn delete_var_uses_explicit_old_operand_not_target_metadata() {
     let seed = entry
         .ops
         .iter()
-        .find(|op| {
-            matches!(
-                op.attrs.get("_simple_out"),
-                Some(AttrValue::Str(name)) if name == "seed"
-            )
-        })
+        .find(|op| op.simple_ir_out_spelling(&output.names) == Some("seed"))
         .and_then(|op| op.results.first().copied())
         .expect("seed missing value must exist");
     let gone = entry
         .ops
         .iter()
-        .find(|op| {
-            matches!(
-                op.attrs.get("_simple_out"),
-                Some(AttrValue::Str(name)) if name == "gone"
-            )
-        })
+        .find(|op| op.simple_ir_out_spelling(&output.names) == Some("gone"))
         .and_then(|op| op.results.first().copied())
         .expect("delete missing value must exist");
     let delete = entry
@@ -2350,7 +2329,7 @@ fn delete_var_uses_explicit_old_operand_not_target_metadata() {
     let old_loaded = entry
         .ops
         .iter()
-        .find(|op| op.attrs.get("_simple_out") == Some(&AttrValue::Str("old_loaded".into())))
+        .find(|op| op.simple_ir_out_spelling(&output.names) == Some("old_loaded"))
         .expect("explicit old-slot load");
     assert_eq!(delete.operands[1], old_loaded.results[0]);
     assert_ne!(

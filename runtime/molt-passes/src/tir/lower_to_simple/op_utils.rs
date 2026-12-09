@@ -170,10 +170,13 @@ pub(super) fn attr_str(attrs: &AttrDict, key: &str) -> Option<String> {
     }
 }
 
-/// TIR results and SimpleIR stream outputs are separate: zero-result
-/// side-effect ops may still carry `_simple_out` for round-trip fidelity.
-pub(super) fn result_or_stream_out(op: &TirOp, result_out: Option<String>) -> Option<String> {
-    result_out.or_else(|| attr_str(&op.attrs, "_simple_out"))
+/// Zero-result side effects may still carry an authored stream output.
+pub(super) fn result_or_stream_out(
+    op: &TirOp,
+    names: &molt_ir::tir::names::TirNameInterner,
+    result_out: Option<String>,
+) -> Option<String> {
+    result_out.or_else(|| op.simple_ir_out_spelling(names).map(str::to_owned))
 }
 
 pub(super) fn attr_bytes(attrs: &AttrDict, key: &str) -> Option<Vec<u8>> {

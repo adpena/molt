@@ -714,6 +714,8 @@ pub struct TirOp {
     /// Interned Python spelling on a named operation.
     pub(crate) name: Option<TirNameId>,
     pub(crate) simple_ir_var: Option<SimpleIrVar>,
+    pub(crate) simple_ir_out: Option<TirNameId>,
+    pub(crate) simple_ir_results: Box<[Option<TirNameId>]>,
     /// Dialect this operation belongs to.
     pub dialect: Dialect,
     /// The operation code.
@@ -831,11 +833,17 @@ pub(crate) fn validate_op_attr_keys<'a>(
             | "tile_size" => {
                 return Err("retired loop analysis attribute");
             }
+            "_simple_out" => {
+                return Err("legacy SimpleIR output attribute is forbidden; use typed transport");
+            }
             "_var" | "_simple_var_operand" => {
                 return Err("legacy SimpleIR var attribute is forbidden; use typed transport");
             }
             "name" | "method" => {
                 return Err("legacy name or method attribute is forbidden; use the typed op name");
+            }
+            _ if key.starts_with("_simple_result_") => {
+                return Err("legacy SimpleIR result attribute is forbidden; use typed transport");
             }
             _ => {}
         }
@@ -1044,7 +1052,53 @@ impl TirOp {
         self.simple_ir_var().map(|var| names.resolve(var.name))
     }
 
+    pub fn simple_ir_out(&self) -> Option<TirNameId> {
+        self.simple_ir_out
+    }
+
+    pub fn set_simple_ir_out(&mut self, out: Option<TirNameId>) {
+        self.simple_ir_out = out;
+    }
+
+    pub fn with_simple_ir_out(mut self, out: TirNameId) -> Self {
+        self.set_simple_ir_out(Some(out));
+        self
+    }
+
+    pub fn simple_ir_out_spelling<'a>(&self, names: &'a TirNameInterner) -> Option<&'a str> {
+        self.simple_ir_out().map(|out| names.resolve(out))
+    }
+
+    pub fn simple_ir_result_name(&self, index: usize) -> Option<TirNameId> {
+        self.simple_ir_results.get(index).copied().flatten()
+    }
+
+    pub fn simple_ir_result_names(&self) -> &[Option<TirNameId>] {
+        &self.simple_ir_results
+    }
+
+    pub fn set_simple_ir_result_names(&mut self, mut names: Vec<Option<TirNameId>>) {
+        while names.last() == Some(&None) {
+            names.pop();
+        }
+        self.simple_ir_results = names.into_boxed_slice();
+    }
+
+    pub fn without_simple_ir_result_names(mut self) -> Self {
+        self.clear_simple_ir_result_names();
+        self
+    }
+
+    pub fn clear_simple_ir_result_names(&mut self) {
+        self.simple_ir_out = None;
+        self.simple_ir_results = Box::default();
+    }
+
     pub fn remap_names(&mut self, remap: &TirNameRemap) {
+        self.simple_ir_out = self.simple_ir_out.map(|name| remap.resolve(name));
+        for name in self.simple_ir_results.iter_mut().flatten() {
+            *name = remap.resolve(*name);
+        }
         self.name = self.name.map(|name| remap.resolve(name));
         self.simple_ir_var = self
             .simple_ir_var
@@ -1144,6 +1198,8 @@ impl TirOp {
             exception_frame: None,
             name: None,
             simple_ir_var: None,
+            simple_ir_out: None,
+            simple_ir_results: Box::default(),
             dialect: Dialect::Molt,
             opcode,
             operands,
@@ -1828,6 +1884,8 @@ impl TirOp {
             && self.origin.is_none()
             && self.name.is_none()
             && self.simple_ir_var.is_none()
+            && self.simple_ir_out.is_none()
+            && self.simple_ir_results.is_empty()
             && !self.has_definition_facts()
             && self.exception_frame.is_none()
             && !self.has_routing()

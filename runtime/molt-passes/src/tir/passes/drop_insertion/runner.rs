@@ -1773,7 +1773,7 @@ fn run_planned(
                     reprs.join(","),
                     kind,
                     op.source_op_index(),
-                    op.attrs.get("_simple_out"),
+                    op.simple_ir_out_spelling(func.names()),
                 ));
             }
         }

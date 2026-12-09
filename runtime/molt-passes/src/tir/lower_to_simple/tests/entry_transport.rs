@@ -40,11 +40,14 @@ fn entry_reentry_seeds_once_and_reloads_parallel_arguments_in_both_lowering_form
                 args: vec![stop, args[2], args[1]],
             },
         );
+        let stop_name = func.intern_name("stop");
         body_block.ops.push(
-            TirOp::new(OpCode::ConstBool, vec![], vec![stop]).with_attrs(AttrDict::from_iter([
-                ("value".into(), AttrValue::Bool(false)),
-                ("_simple_out".into(), AttrValue::Str("stop".into())),
-            ])),
+            TirOp::new(OpCode::ConstBool, vec![], vec![stop])
+                .with_attrs(AttrDict::from_iter([(
+                    "value".into(),
+                    AttrValue::Bool(false),
+                )]))
+                .with_simple_ir_out(stop_name),
         );
         func.insert_block(body_block);
         func.insert_block(block(

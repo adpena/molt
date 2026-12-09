@@ -1,4 +1,5 @@
 use crate::deterministic_hash::{HashMap, HashSet};
+use crate::tir::names::TirNameId;
 use std::collections::VecDeque;
 
 use super::super::is_structural;
@@ -31,7 +32,7 @@ struct PairProvenance {
 struct TirIterProjection {
     location: TirOpLocation,
     result: ValueId,
-    name: String,
+    name: TirNameId,
 }
 
 #[derive(Clone, Debug)]
@@ -301,6 +302,8 @@ impl<'a> SsaContext<'a> {
         }
 
         let mut plans = Vec::<TirIterFusePlan>::new();
+        let empty = self.op_names.find("");
+        let none = self.op_names.find("none");
         for (producer, pair) in candidates {
             let Some(uses) = candidate_uses.remove(&pair) else {
                 continue;
@@ -341,14 +344,14 @@ impl<'a> SsaContext<'a> {
                     value = None;
                     break;
                 };
-                let Some(AttrValue::Str(name)) = projection.attrs.get("_simple_out") else {
+                let Some(name) = projection.simple_ir_out() else {
                     done = None;
                     value = None;
                     break;
                 };
                 if selector_op.opcode != OpCode::ConstInt
-                    || name.is_empty()
-                    || name == "none"
+                    || Some(name) == empty
+                    || Some(name) == none
                     || !self.tir_op_dominates(selector_location, location)
                 {
                     done = None;
@@ -358,7 +361,7 @@ impl<'a> SsaContext<'a> {
                 let candidate = TirIterProjection {
                     location,
                     result: projection.results[0],
-                    name: name.clone(),
+                    name,
                 };
                 match *selector_value {
                     1 if done.is_none() => done = Some(candidate),
@@ -405,16 +408,9 @@ impl<'a> SsaContext<'a> {
             let producer = &mut blocks[plan.producer.block].ops[plan.producer.op];
             producer.opcode = OpCode::IterNextUnboxed;
             producer.results = vec![plan.value.result, plan.done.result];
-            producer.attrs.remove("_simple_out");
+            producer.clear_simple_ir_result_names();
             producer.origin = Some(crate::OpKind::IterNext);
-            producer.attrs.insert(
-                "_simple_result_0".into(),
-                AttrValue::Str(plan.value.name.clone()),
-            );
-            producer.attrs.insert(
-                "_simple_result_1".into(),
-                AttrValue::Str(plan.done.name.clone()),
-            );
+            producer.set_simple_ir_result_names(vec![Some(plan.value.name), Some(plan.done.name)]);
             self.value_types.remove(&plan.pair);
         }
         for (block_idx, block) in blocks.iter().enumerate() {

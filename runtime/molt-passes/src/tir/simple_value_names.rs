@@ -6,7 +6,6 @@ use crate::tir::function::TirFunction;
 use crate::tir::op_kinds_generated::{
     SimpleIrVarFieldRole, opcode_canonical_kind_table, simpleir_var_field_role_table,
 };
-use crate::tir::ops::AttrValue;
 use crate::tir::values::ValueId;
 
 /// One allocation authority for SimpleIR value and storage transports.
@@ -45,25 +44,26 @@ impl SimpleValueNames {
                 }
             }
         }
+        let empty = func.names().find("");
+        let none = func.names().find("none");
         for bid in &blocks {
             let block = func.block(*bid);
             values.extend(block.args.iter().map(|arg| arg.id));
             for op in &block.ops {
                 values.extend(op.results.iter().copied());
                 for (index, &result) in op.results.iter().enumerate() {
-                    let source = op
-                        .attrs
-                        .get(&format!("_simple_result_{index}"))
-                        .or_else(|| {
-                            (op.results.len() == 1)
-                                .then(|| op.attrs.get("_simple_out"))
-                                .flatten()
-                        });
-                    if let Some(AttrValue::Str(name)) = source
-                        && !name.is_empty()
-                        && name != "none"
+                    let source = op.simple_ir_result_name(index).or_else(|| {
+                        (op.results.len() == 1)
+                            .then(|| op.simple_ir_out())
+                            .flatten()
+                    });
+                    if let Some(name) = source
+                        && source != empty
+                        && source != none
                     {
-                        names.source_names.insert(result, name.clone());
+                        names
+                            .source_names
+                            .insert(result, func.names().resolve(name).to_owned());
                     }
                 }
                 let kind = op.origin.or_else(|| opcode_canonical_kind_table(op.opcode));

@@ -778,17 +778,19 @@ mod tests {
             "got",
         );
 
+        let first_cell = wrapper.names().find("first_cell");
+        let second_cell = wrapper.names().find("second_cell");
         // Install the same typed publications supplied by module integration.
         for op in wrapper.blocks_mut().flat_map(|b| &mut b.ops) {
             if op.origin == Some(OpKind::TraceEnterSlot) {
                 op.attrs.insert("value".into(), AttrValue::Int(4));
             } else if op.opcode == OpCode::ConstNone {
-                let Some(AttrValue::Str(name)) = op.attrs.get("_simple_out") else {
+                let Some(name) = op.simple_ir_out() else {
                     continue;
                 };
-                let index = match name.as_str() {
-                    "first_cell" => 7,
-                    "second_cell" => 20,
+                let index = match Some(name) {
+                    id if id == first_cell => 7,
+                    id if id == second_cell => 20,
                     _ => continue,
                 };
                 *op = TirOp::new(OpCode::StaticCellLoad, vec![], op.results.clone());

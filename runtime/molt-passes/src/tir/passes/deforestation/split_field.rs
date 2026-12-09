@@ -204,9 +204,7 @@ pub fn run_split_field_reads(
             vec![hay, sep, field_index],
         );
         span.results = vec![start, end, length];
-        span.attrs.remove("_simple_out");
-        span.attrs
-            .retain(|key, _| !key.starts_with("_simple_result_"));
+        span.clear_simple_ir_result_names();
         replacements.insert((bid, index), span);
         stats.values_changed += 1;
     }

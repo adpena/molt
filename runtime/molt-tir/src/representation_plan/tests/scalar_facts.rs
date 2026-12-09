@@ -124,15 +124,12 @@ fn final_carriers_follow_ssa_identity_across_authored_name_collisions() {
         );
         let target = crate::tir::TargetInfo::native_release_fast();
         let mut typed = lower_to_tir_for_target(&Default::default(), &source, &target);
+        let name = typed.intern_name("_v0");
         for block in typed.blocks_mut() {
             for operation in &mut block.ops {
                 if !operation.results.is_empty() {
-                    operation
-                        .attrs
-                        .insert("_simple_out".into(), AttrValue::Str("_v0".into()));
-                    operation
-                        .attrs
-                        .insert("_simple_result_0".into(), AttrValue::Str("_v0".into()));
+                    operation.set_simple_ir_out(Some(name));
+                    operation.set_simple_ir_result_names(vec![Some(name)]);
                 }
             }
         }

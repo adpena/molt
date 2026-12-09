@@ -44,6 +44,7 @@ fn removable_copy_source(op: &TirOp) -> Option<ValueId> {
         return None;
     }
     if op.simple_ir_var().is_some()
+        || op.simple_ir_result_names().len() > 1
         || op.name_id().is_some()
         || op.has_definition_facts()
         || !op.flags().is_empty()
@@ -55,16 +56,14 @@ fn removable_copy_source(op: &TirOp) -> Option<ValueId> {
     for (key, value) in &op.attrs {
         let provenance = matches!(
             (key.as_str(), value),
-            (
-                "_simple_out" | "_simple_result_0" | crate::tir::ops::SOURCE_FILE_ATTR,
-                AttrValue::Str(_),
-            ) | (
-                crate::tir::ops::SOURCE_LINE_ATTR
-                    | crate::tir::ops::SOURCE_COL_ATTR
-                    | crate::tir::ops::SOURCE_END_COL_ATTR
-                    | crate::tir::ops::SOURCE_OP_INDEX_ATTR,
-                AttrValue::Int(_),
-            )
+            (crate::tir::ops::SOURCE_FILE_ATTR, AttrValue::Str(_),)
+                | (
+                    crate::tir::ops::SOURCE_LINE_ATTR
+                        | crate::tir::ops::SOURCE_COL_ATTR
+                        | crate::tir::ops::SOURCE_END_COL_ATTR
+                        | crate::tir::ops::SOURCE_OP_INDEX_ATTR,
+                    AttrValue::Int(_),
+                )
         );
         if !provenance {
             return None;
@@ -321,11 +320,12 @@ mod final_projection_tests {
             let mut function = function_with_copy(
                 Some(kind),
                 AttrDict::from_iter([
-                    ("_simple_out".into(), AttrValue::Str("authored".into())),
                     ("_source_line".into(), AttrValue::Int(7)),
                     ("_source_op_idx".into(), AttrValue::Int(41)),
                 ]),
             );
+            let name = function.intern_name("authored");
+            function.block_mut(function.entry_block).ops[0].set_simple_ir_out(Some(name));
             run(&mut function);
             let entry = function.block(function.entry_block);
             assert!(entry.ops.is_empty(), "{kind}");
@@ -344,25 +344,21 @@ mod final_projection_tests {
         let before = local.clone();
         assert_eq!(run(&mut local).total_changes(), 0);
         assert_eq!(local, before);
-        for (origin, key, value) in [
-            (
-                Some(molt_ir::OpKind::StoreVar),
-                "_simple_out",
-                AttrValue::Str("slot".into()),
-            ),
-            (
-                Some(molt_ir::OpKind::BindingAlias),
-                "_simple_out",
-                AttrValue::Str("alias".into()),
-            ),
-            (None, "fused", AttrValue::Str("observable".into())),
-        ] {
-            let mut function =
-                function_with_copy(origin, AttrDict::from_iter([(key.into(), value)]));
+        for origin in [molt_ir::OpKind::StoreVar, molt_ir::OpKind::BindingAlias] {
+            let mut function = function_with_copy(Some(origin), AttrDict::default());
+            let name = function.intern_name("visible");
+            function.block_mut(function.entry_block).ops[0].set_simple_ir_out(Some(name));
             let before = function.clone();
-            assert_eq!(run(&mut function).total_changes(), 0, "{key}");
-            assert_eq!(function, before, "{key}");
+            assert_eq!(run(&mut function).total_changes(), 0, "{origin:?}");
+            assert_eq!(function, before, "{origin:?}");
         }
+        let mut unknown = function_with_copy(
+            None,
+            AttrDict::from_iter([("fused".into(), AttrValue::Str("observable".into()))]),
+        );
+        let before = unknown.clone();
+        assert_eq!(run(&mut unknown).total_changes(), 0);
+        assert_eq!(unknown, before);
         for flag in [
             molt_ir::tir::op_flags::TirOpFlag::BoundLocal,
             molt_ir::tir::op_flags::TirOpFlag::PassesExecutionContext,

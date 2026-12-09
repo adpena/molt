@@ -157,6 +157,20 @@ fn print_op(op: &TirOp, names: &TirNameInterner) -> String {
         Some(metadata) => format!(" exception_frame={metadata:?}{attrs_str}"),
         None => attrs_str,
     };
+    let attrs_str = match op.simple_ir_out_spelling(names) {
+        Some(out) => format!(" wire_out={out:?}{attrs_str}"),
+        None => attrs_str,
+    };
+    let attrs_str = if op.simple_ir_result_names().is_empty() {
+        attrs_str
+    } else {
+        let results: Vec<_> = op
+            .simple_ir_result_names()
+            .iter()
+            .map(|name| name.map(|name| names.resolve(name)))
+            .collect();
+        format!(" wire_results={results:?}{attrs_str}")
+    };
     let attrs_str = match op.name(names) {
         Some(name) => format!(" name={name:?}{attrs_str}"),
         None => attrs_str,

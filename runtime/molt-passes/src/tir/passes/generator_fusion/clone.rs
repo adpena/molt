@@ -12,8 +12,8 @@ use molt_ir::runtime_fn_generated::RuntimeFn;
 
 use crate::tir::blocks::{BlockId, Terminator, TirBlock};
 use crate::tir::clone_support::{
-    LabelAllocator, build_label_remap, clone_attrs_without_simple_names, clone_op_with,
-    function_label_ids, remap_exception_label_attr, remap_terminator, transfer_label_id_map,
+    LabelAllocator, build_label_remap, clone_op_with, function_label_ids,
+    remap_exception_label_attr, remap_terminator, transfer_label_id_map,
 };
 use crate::tir::function::TirFunction;
 use crate::tir::op_kinds_generated::ExceptionEdgeKind;
@@ -490,7 +490,7 @@ pub(super) fn clone_and_rewrite_poll(
             // it is kept, but its operands (the cloned exception-stack restore
             // values) are CLEARED — the consumer's own `CheckException` reads the
             // runtime pending flag directly and carries no operands.
-            let mut attrs = clone_attrs_without_simple_names(&op.attrs);
+            let mut attrs = op.attrs.clone();
             remap_exception_label_attr(op.opcode, &mut attrs, &label_remap, &poll.name);
             let operands: Vec<ValueId> = if op.opcode == OpCode::CheckException {
                 Vec::new()

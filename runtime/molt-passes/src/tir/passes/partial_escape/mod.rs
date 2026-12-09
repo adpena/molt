@@ -1950,6 +1950,8 @@ fn materialize(
             let mut allocation = TirOp::new(OpCode::ObjectAllocPlanned, vec![*class], vec![object]);
             allocation.attrs = template.attrs.clone();
             allocation.set_simple_ir_var(template.simple_ir_var());
+            allocation.set_simple_ir_out(template.simple_ir_out());
+            allocation.set_simple_ir_result_names(template.simple_ir_result_names().to_vec());
             allocation.set_definition_facts(template.definition_facts().clone());
             allocation.set_routing(template.routing().clone());
             allocation.set_flags(template.flags());

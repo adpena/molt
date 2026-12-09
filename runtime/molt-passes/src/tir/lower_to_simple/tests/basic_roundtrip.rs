@@ -861,10 +861,7 @@ fn result_carrying_store_var_lowers_to_defined_alias_value() {
         .flat_map(|block| block.ops.iter())
         .find(|op| {
             op.opcode == OpCode::Copy
-                && op
-                    .attrs
-                    .get("_simple_out")
-                    .is_some_and(|out| matches!(out, AttrValue::Str(out) if out == &stored_name))
+                && op.simple_ir_out_spelling(relifted.names()) == Some(stored_name.as_str())
         })
         .expect("store_var alias copy_var must survive a SimpleIR relift");
     assert_eq!(

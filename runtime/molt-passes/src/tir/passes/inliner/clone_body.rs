@@ -10,8 +10,8 @@ use crate::tir::ops::TirOp;
 use crate::tir::values::{TirValue, ValueId};
 
 use crate::tir::clone_support::{
-    build_label_remap, clone_attrs_without_simple_names, clone_op_with, remap_exception_label_attr,
-    remap_terminator, transfer_label_id_map,
+    build_label_remap, clone_op_with, remap_exception_label_attr, remap_terminator,
+    transfer_label_id_map,
 };
 
 /// The product of cloning a callee body into a caller: the block id the call's
@@ -292,7 +292,7 @@ pub(super) fn clone_function_body_with_fresh_ids(
         };
 
         // Cloned ops with operands/results remapped. The SimpleIR value-name
-        // annotations are dropped (see `clone_attrs_without_simple_names`): they
+        // annotations are dropped because they
         // describe callee producers, not original caller producers with the
         // same spelling. Authored local-slot names are remapped into a
         // private per-inline namespace because store_var/load_var/
@@ -317,7 +317,7 @@ pub(super) fn clone_function_body_with_fresh_ids(
                 if dead_missing_stores.contains(&op_index) {
                     return None;
                 }
-                let mut attrs = clone_attrs_without_simple_names(&op.attrs);
+                let mut attrs = op.attrs.clone();
                 remap_exception_label_attr(op.opcode, &mut attrs, &label_remap, &callee.name);
                 let mut cloned = clone_op_with(
                     op,

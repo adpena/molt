@@ -5,7 +5,6 @@
 use molt_ir::deterministic_hash::HashMap;
 
 use crate::tir::blocks::{BlockId, TirBlock};
-use crate::tir::clone_support::clone_attrs_without_simple_names;
 use crate::tir::function::TirFunction;
 use crate::tir::types::TirType;
 use crate::tir::values::{TirValue, ValueId};
@@ -79,7 +78,7 @@ impl RegionClone {
                         op.clone()
                             .with_operands(op.operands.iter().map(|&v| region.value(v)).collect())
                             .with_results(op.results.iter().map(|&v| region.value(v)).collect())
-                            .with_attrs(clone_attrs_without_simple_names(&op.attrs))
+                            .without_simple_ir_result_names()
                     })
                     .collect(),
                 terminator,

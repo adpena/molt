@@ -666,9 +666,7 @@ fn split_property_fixture() -> (TirFunction, ValueId) {
     );
     split.source_span = Some((31, 44));
     split.set_source_op_index(71);
-    split
-        .attrs
-        .insert("_simple_out".into(), AttrValue::Str("field".into()));
+    split.set_simple_ir_out(Some(function.intern_name("field")));
     split
         .attrs
         .insert("_source_file".into(), AttrValue::Str("parser.py".into()));
@@ -745,7 +743,7 @@ fn split_properties_rewrite_exact_ssa_uses_and_keep_observation_and_metadata() {
     );
     assert!(span.has_flag(molt_ir::tir::op_flags::TirOpFlag::PassesExecutionContext));
     assert_eq!(span.flags().requirements().bits(), 3);
-    assert!(!span.attrs.contains_key("_simple_out"));
+    assert!(span.simple_ir_out().is_none());
     assert!(span.results.iter().all(|value| value.0 > old_next.0));
     let carriers = crate::representation_facts::analyze_representations(&function);
     assert!(

@@ -1304,12 +1304,11 @@ mod tests {
             .map(|arg| arg.id)
             .collect();
         assert_eq!(entry_values.len(), 4, "all four ABI parameters remain");
-        let payload = preview.block(handler)
+        let payload = preview
+            .block(handler)
             .ops
             .iter()
-            .find(|op| {
-                matches!(op.attrs.get("_simple_out"), Some(AttrValue::Str(name)) if name == "payload")
-            })
+            .find(|op| op.simple_ir_out_spelling(preview.names()) == Some("payload"))
             .expect("the handler must still observe its four-value payload");
         assert_eq!(
             payload.operands, entry_values,
@@ -1529,12 +1528,11 @@ mod tests {
         let entry = lowered.block(lowered.entry_block);
         assert_eq!(entry.args.len(), 1);
         let value = entry.args[0].id;
-        let observed = lowered.block(handler)
+        let observed = lowered
+            .block(handler)
             .ops
             .iter()
-            .find(|op| {
-                matches!(op.attrs.get("_simple_out"), Some(AttrValue::Str(name)) if name == "handler_value")
-            })
+            .find(|op| op.simple_ir_out_spelling(lowered.names()) == Some("handler_value"))
             .expect("handler payload observer remains");
         assert_eq!(
             observed.operands,

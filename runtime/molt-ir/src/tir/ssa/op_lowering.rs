@@ -198,9 +198,14 @@ impl<'a> SsaContext<'a> {
             )
             .is_some()
         });
-        if let Some(ref out) = op.out {
-            attrs.insert("_simple_out".into(), AttrValue::Str(out.clone()));
-        }
+        let simple_ir_out = op.out.as_deref().map(|name| self.op_names.intern(name));
+        let mut simple_ir_results = Vec::new();
+        let mut record_result = |index: usize, name: &str| {
+            if index >= simple_ir_results.len() {
+                simple_ir_results.resize(index + 1, None);
+            }
+            simple_ir_results[index] = Some(self.op_names.intern(name));
+        };
         let mut positional_results = false;
         visit_simple_ir_results(op, |result| {
             positional_results |= result.field == SimpleIrResultField::Var;
@@ -212,25 +217,15 @@ impl<'a> SsaContext<'a> {
                         unreachable!("fixed results cannot carry trailing outputs")
                     }
                 };
-                attrs.insert(
-                    format!("_simple_result_{index}"),
-                    AttrValue::Str(name.to_string()),
-                );
+                record_result(index, name);
             }
         });
-        // Trailing-argument results (e.g. `unpack_sequence` outputs) are SSA
-        // values with authored names, unlike binding destinations, which name
-        // mutable storage. Record them so re-lifts recover them as source
-        // names: the synthetic `_v{N}` allocator only avoids spellings it
-        // knows, and an unrecorded output name could be reissued to an
-        // unrelated value and inherit its raw-carrier representation.
+        // Trailing outputs are SSA values. Their authored names reserve those
+        // spellings so an unrelated synthesized result cannot inherit them.
         if simpleir_first_trailing_result_arg_table(op.kind).is_some() {
             visit_simple_ir_ssa_result_slots(op, |name, index| {
                 if let Some(name) = name {
-                    attrs.insert(
-                        format!("_simple_result_{index}"),
-                        AttrValue::Str(name.to_string()),
-                    );
+                    record_result(index, name);
                 }
             });
         }
@@ -280,6 +275,8 @@ impl<'a> SsaContext<'a> {
             .with_attrs(attrs);
         tir_op.set_name(name);
         tir_op.set_simple_ir_var(simple_ir_var);
+        tir_op.simple_ir_out = simple_ir_out;
+        tir_op.set_simple_ir_result_names(simple_ir_results);
         let cold = op.cold();
         tir_op.set_flag(TirOpFlag::DefinesDel, op.defines_del == Some(true));
         tir_op.set_flag(TirOpFlag::BoundLocal, op.bound_local == Some(true));
@@ -415,10 +412,7 @@ mod positional_result_tests {
                         .unwrap();
                     assert_eq!(op.results.len(), 2, "{kind}");
                     if let Some(name) = returned {
-                        assert_eq!(
-                            op.attrs.get(&format!("_simple_result_{index}")),
-                            Some(&AttrValue::Str(name.into()))
-                        );
+                        assert_eq!(op.simple_ir_result_name(index), output.names.find(name));
                         let returned = output
                             .blocks
                             .iter()
@@ -467,8 +461,8 @@ mod positional_result_tests {
         assert_eq!(unpack.results.len(), 2);
         for (index, name) in ["first", "second"].into_iter().enumerate() {
             assert_eq!(
-                unpack.attrs.get(&format!("_simple_result_{index}")),
-                Some(&AttrValue::Str(name.into())),
+                unpack.simple_ir_result_name(index),
+                output.names.find(name),
                 "unpack output {index} must keep its authored name"
             );
         }

@@ -308,7 +308,7 @@ fn lower_op(
         }
         OpCode::StoreAttr => {
             let kind = op.origin.unwrap_or(molt_ir::OpKind::SetAttr);
-            let out = result_or_stream_out(op, out_var);
+            let out = result_or_stream_out(op, names, out_var);
             Some(OpIR {
                 kind,
                 args: Some(operand_args(op, value_names)),
@@ -335,7 +335,7 @@ fn lower_op(
         }
         OpCode::StoreIndex => {
             let kind = op.origin.unwrap_or(molt_ir::OpKind::StoreIndex);
-            let out = result_or_stream_out(op, out_var);
+            let out = result_or_stream_out(op, names, out_var);
             Some(
                 OpIR {
                     kind,
@@ -1044,7 +1044,7 @@ fn lower_op(
         // Remaining attribute ops.
         OpCode::DelAttr => {
             let kind = op.origin.unwrap_or(molt_ir::OpKind::DelAttr);
-            let out = result_or_stream_out(op, out_var);
+            let out = result_or_stream_out(op, names, out_var);
             Some(OpIR {
                 kind,
                 args: Some(operand_args(op, value_names)),
@@ -1055,7 +1055,7 @@ fn lower_op(
         }
         OpCode::DelIndex => {
             let kind = op.origin.unwrap_or(molt_ir::OpKind::DelIndex);
-            let out = result_or_stream_out(op, out_var);
+            let out = result_or_stream_out(op, names, out_var);
             Some(OpIR {
                 kind,
                 args: Some(operand_args(op, value_names)),

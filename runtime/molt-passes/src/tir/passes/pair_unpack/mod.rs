@@ -366,20 +366,12 @@ fn apply(func: &mut TirFunction, plan: &Plan, stats: &mut PassStats) {
     let done = step.results[1];
     step.opcode = OpCode::IterNextUnpack2;
     step.results = vec![unpack.results[0], unpack.results[1], done];
-    let done_name = step.attrs.remove("_simple_result_1");
-    step.attrs.remove("_simple_result_0");
-    for (index, key) in ["_simple_result_0", "_simple_result_1"]
-        .into_iter()
-        .enumerate()
-    {
-        if let Some(name) = unpack.attrs.get(key) {
-            step.attrs
-                .insert(format!("_simple_result_{index}"), name.clone());
-        }
-    }
-    if let Some(name) = done_name {
-        step.attrs.insert("_simple_result_2".into(), name);
-    }
+    let done_name = step.simple_ir_result_name(1);
+    step.set_simple_ir_result_names(vec![
+        unpack.simple_ir_result_name(0),
+        unpack.simple_ir_result_name(1),
+        done_name,
+    ]);
     func.value_types.remove(&plan.item);
     stats.ops_removed += 2;
     stats.values_changed += 1;

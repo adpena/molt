@@ -86,7 +86,6 @@ use std::collections::BTreeMap;
 
 use crate::tir::analysis::{AnalysisManager, ExecReachable, LoopForest, PredMap};
 use crate::tir::blocks::{BlockId, Terminator, TirBlock};
-use crate::tir::clone_support::clone_attrs_without_simple_names;
 use crate::tir::dominators::{exception_label_to_block, exception_transfer_target};
 use crate::tir::function::TirFunction;
 use crate::tir::op_kinds_generated::{
@@ -1369,7 +1368,7 @@ fn version(
                                 .with_results(vec![
                                     alternate.expect("overflow transfer defines an exact result"),
                                 ])
-                                .with_attrs(clone_attrs_without_simple_names(&original.attrs)),
+                                .without_simple_ir_result_names(),
                         ],
                         terminator: Terminator::Branch {
                             target: slow_rest,

@@ -18,6 +18,7 @@ use super::values::{TirValue, ValueId};
 use crate::{ExecutionContextPolicy, FunctionReturnAbi};
 use std::sync::Arc;
 
+/// v20: SimpleIR result transport names are stored by content.
 /// v19: SimpleIR variable transport names are stored by content.
 /// v18: independent boolean proofs use packed operation flags.
 /// v17: frame-home placement has typed owned and unowned facts.
@@ -32,7 +33,7 @@ use std::sync::Arc;
 /// v8: definition facts are stored as typed payloads.
 /// v7: a specialized clone carries its exact parameter types (HF-847 slice 3);
 /// v6 made callees relocations into `callee_symbols` (slice 1, I5).
-const TIR_FUNCTION_CACHE_MAGIC: &[u8] = b"MOLT:TIRFUNC:v19\0";
+const TIR_FUNCTION_CACHE_MAGIC: &[u8] = b"MOLT:TIRFUNC:v20\0";
 
 #[derive(Serialize, Deserialize)]
 struct TirFunctionArtifact {
@@ -109,6 +110,10 @@ struct TirOpArtifact {
     name: Option<String>,
     #[serde(default)]
     simple_ir_var: Option<super::ops::SimpleIrVar<String>>,
+    #[serde(default)]
+    simple_ir_out: Option<String>,
+    #[serde(default)]
+    simple_ir_results: Vec<Option<String>>,
     operands: Vec<ValueId>,
     results: Vec<ValueId>,
     #[serde(default, skip_serializing_if = "OpPayload::is_none")]
@@ -190,6 +195,10 @@ struct TirOpArtifactRef<'a> {
     name: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     simple_ir_var: Option<super::ops::SimpleIrVar<&'a str>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    simple_ir_out: Option<&'a str>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    simple_ir_results: Vec<Option<&'a str>>,
     operands: &'a [ValueId],
     results: &'a [ValueId],
     #[serde(skip_serializing_if = "OpPayload::is_none")]
@@ -222,10 +231,10 @@ impl TirFunctionArtifact {
         keys_are_strictly_sorted(&self.blocks)
             && self.blocks.iter().all(|(key, block)| {
                 *key == block.id
-                    && block
-                        .ops
-                        .iter()
-                        .all(|op| keys_are_strictly_sorted(&op.attrs))
+                    && block.ops.iter().all(|op| {
+                        keys_are_strictly_sorted(&op.attrs)
+                            && op.simple_ir_results.last() != Some(&None)
+                    })
             })
             && (self.parameter_custody.is_empty()
                 || (self.parameter_custody.len() == self.param_types.len()
@@ -285,6 +294,12 @@ fn artifact_op_ref<'a>(
         simple_ir_var: op
             .simple_ir_var()
             .map(|var| var.map_name(|name| names.resolve(name))),
+        simple_ir_out: op.simple_ir_out_spelling(names),
+        simple_ir_results: op
+            .simple_ir_result_names()
+            .iter()
+            .map(|name| name.map(|name| names.resolve(name)))
+            .collect(),
         operands: &op.operands,
         results: &op.results,
         payload: op.payload,
@@ -394,6 +409,12 @@ impl TirOpArtifact {
             simple_ir_var: op
                 .simple_ir_var
                 .map(|var| var.map_name(|name| names.intern(&name))),
+            simple_ir_out: op.simple_ir_out.map(|name| names.intern(&name)),
+            simple_ir_results: op
+                .simple_ir_results
+                .into_iter()
+                .map(|name| name.map(|name| names.intern(&name)))
+                .collect(),
             operands: op.operands,
             results: op.results,
             payload: op.payload,

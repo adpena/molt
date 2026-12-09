@@ -79,28 +79,8 @@ impl LabelAllocator {
     }
 }
 
-/// Clone an op's attribute dict while dropping the SimpleIR value-name
-/// provenance annotations (`_simple_out` and `_simple_result_N`).
-///
-/// A clone gives every value a fresh `ValueId`, but these annotations name
-/// producers in the source's input stream. SimpleValueNames guarantees
-/// injective emitted transports even if spellings collide; stripping is still
-/// required for provenance, so no representation plan attributes a cloned
-/// value's facts to an unrelated producer with the same spelling. Each cloned
-/// value falls to its canonical (`ValueId`-derived) name and is classified by
-/// its `ValueId`-keyed `TirType`. The soundness-critical carrier map
-/// (`repr_by_value`) is `ValueId`-keyed, so it never depends on these names.
-/// Used by the inliner and by loop versioning.
-pub fn clone_attrs_without_simple_names(attrs: &AttrDict) -> AttrDict {
-    attrs
-        .iter()
-        .filter(|(k, _)| k.as_str() != "_simple_out" && !k.starts_with("_simple_result_"))
-        .map(|(k, v)| (k.clone(), v.clone()))
-        .collect()
-}
-
-/// A copy of `op` with new operands, results and attributes. Every other
-/// field carries over: origin, runtime entry, callee, dialect, opcode and span.
+/// A copy of `op` with fresh SSA operands/results and remapped attributes.
+/// The original SimpleIR result names belong to the old SSA producers.
 ///
 /// This is the one way a transform rebuilds a cloned op. The struct literal
 /// names every field, so a field added to [`TirOp`] fails to compile here
@@ -124,6 +104,8 @@ pub fn clone_op_with(
         exception_frame: op.exception_frame.clone(),
         name: op.name,
         simple_ir_var: op.simple_ir_var,
+        simple_ir_out: None,
+        simple_ir_results: Box::default(),
         dialect: op.dialect,
         opcode: op.opcode,
         operands,
