@@ -620,11 +620,16 @@ impl<'ctx> CodegenBuilder for LlvmCodegen<'_, 'ctx> {
         let word_ptr = self.pending_work_ptr();
         let context = self.words.context;
         let builder = self.words.builder;
-        let word = builder
-            .build_load(context.i32_type(), word_ptr, "pending_work")
-            .unwrap();
+        let bits = molt_codegen_abi::THREAD_RECORD_PENDING_WORK_WORD_BYTES * u8::BITS;
+        let ty = context
+            .custom_width_int_type(
+                std::num::NonZeroU32::new(bits).expect("the eval-breaker has a word"),
+            )
+            .expect("the atomic eval-breaker has a supported machine width");
+        let word = builder.build_load(ty, word_ptr, "pending_work").unwrap();
         let load = word.as_instruction_value().unwrap();
-        load.set_alignment(4).unwrap();
+        load.set_alignment(std::mem::align_of::<molt_codegen_abi::PendingWorkWord>() as u32)
+            .unwrap();
         load.set_atomic_ordering(inkwell::AtomicOrdering::Monotonic)
             .unwrap();
         load.set_volatile(true).unwrap();
@@ -632,7 +637,7 @@ impl<'ctx> CodegenBuilder for LlvmCodegen<'_, 'ctx> {
             .build_int_compare(
                 inkwell::IntPredicate::NE,
                 word.into_int_value(),
-                context.i32_type().const_zero(),
+                ty.const_zero(),
                 "has_async_work",
             )
             .unwrap()
@@ -955,7 +960,7 @@ impl<'ctx> CodegenBuilder for LlvmCodegen<'_, 'ctx> {
         }
         let flag = self.backend.load_thread_record_word(
             &builder,
-            molt_codegen_abi::thread_record::ThreadRecordWord::ProfileEnabled,
+            molt_codegen_abi::ThreadRecordWord::ProfileEnabled,
             "runtime_profile_enabled",
         );
         self.state.profile_enabled.set(Some(flag));

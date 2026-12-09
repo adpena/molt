@@ -849,13 +849,152 @@ macro_rules! define_gc_runtime_state {
     };
 }
 
-pub const GENERATED_OBJECT_ABI_FINGERPRINT: u64 = 0x38868ed7218a139d;
-pub const GENERATED_OBJECT_ABI_REVISION: u32 = 32;
+/// Atomic eval-breaker word lent by the thread record.
+pub type PendingWorkWord = ::core::sync::atomic::AtomicU32;
+pub const THREAD_RECORD_PENDING_WORK_WORD_BYTES: u32 =
+    ::core::mem::size_of::<PendingWorkWord>() as u32;
+pub const NO_VIRTUAL_EXCEPTION_DEPTH: u64 = u64::MAX;
+pub const THREAD_RECORD_EXCEPTION_PENDING_OFFSET: i32 = 0;
+pub const THREAD_RECORD_PENDING_INVOCATION_OFFSET: i32 = 8;
+pub const THREAD_RECORD_PENDING_WORK_PTR_OFFSET: i32 = 16;
+pub const THREAD_RECORD_FRAME_TOP_OFFSET: i32 = 24;
+pub const THREAD_RECORD_ARENA_TOP_OFFSET: i32 = 32;
+pub const THREAD_RECORD_ARENA_LIMIT_OFFSET: i32 = 40;
+pub const THREAD_RECORD_REFCOUNT_ADMISSION_OFFSET: i32 = 48;
+pub const THREAD_RECORD_PROFILE_ENABLED_OFFSET: i32 = 56;
+pub const THREAD_RECORD_RECURSION_DEPTH_OFFSET: i32 = 64;
+pub const THREAD_RECORD_RECURSION_LIMIT_PTR_OFFSET: i32 = 72;
+pub const THREAD_RECORD_TERMINAL_RELEASE_OFFSET: i32 = 80;
+pub const THREAD_RECORD_OBJECT_CLASS_OFFSET: i32 = 88;
+pub const THREAD_RECORD_GC_RECORD_OFFSET: i32 = 96;
+pub const THREAD_RECORD_MISSING_SLOT_OFFSET: i32 = 104;
+pub const THREAD_RECORD_EXCEPTION_HANDLER_DEPTH_OFFSET: i32 = 112;
+pub const THREAD_RECORD_EXCEPTION_STACK_BASELINE_OFFSET: i32 = 120;
+pub const THREAD_RECORD_PYTHON_ENTRY_COUNT_OFFSET: i32 = 128;
+pub const THREAD_RECORD_VIRTUAL_EXCEPTION_DEPTH_OFFSET: i32 = 136;
+pub const THREAD_RECORD_BYTES: usize =
+    THREAD_RECORD_VIRTUAL_EXCEPTION_DEPTH_OFFSET as usize + SEQUENCE_STORAGE_WORD_BYTES;
+
+/// An aligned word compiled code may read at entry.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ThreadRecordWord {
+    RefcountAdmission,
+    ProfileEnabled,
+    TerminalRelease,
+    ObjectClass,
+    GcRecord,
+    MissingSlot,
+}
+impl ThreadRecordWord {
+    pub const fn offset(self) -> i32 {
+        match self {
+            Self::RefcountAdmission => THREAD_RECORD_REFCOUNT_ADMISSION_OFFSET,
+            Self::ProfileEnabled => THREAD_RECORD_PROFILE_ENABLED_OFFSET,
+            Self::TerminalRelease => THREAD_RECORD_TERMINAL_RELEASE_OFFSET,
+            Self::ObjectClass => THREAD_RECORD_OBJECT_CLASS_OFFSET,
+            Self::GcRecord => THREAD_RECORD_GC_RECORD_OFFSET,
+            Self::MissingSlot => THREAD_RECORD_MISSING_SLOT_OFFSET,
+        }
+    }
+}
+
+pub const THREAD_RECORD_LAYOUT_ABI: u64 = crate::fingerprint_words([
+    THREAD_RECORD_EXCEPTION_PENDING_OFFSET as u64,
+    THREAD_RECORD_PENDING_INVOCATION_OFFSET as u64,
+    THREAD_RECORD_PENDING_WORK_PTR_OFFSET as u64,
+    THREAD_RECORD_FRAME_TOP_OFFSET as u64,
+    THREAD_RECORD_ARENA_TOP_OFFSET as u64,
+    THREAD_RECORD_ARENA_LIMIT_OFFSET as u64,
+    THREAD_RECORD_REFCOUNT_ADMISSION_OFFSET as u64,
+    THREAD_RECORD_PROFILE_ENABLED_OFFSET as u64,
+    THREAD_RECORD_RECURSION_DEPTH_OFFSET as u64,
+    THREAD_RECORD_RECURSION_LIMIT_PTR_OFFSET as u64,
+    THREAD_RECORD_TERMINAL_RELEASE_OFFSET as u64,
+    THREAD_RECORD_OBJECT_CLASS_OFFSET as u64,
+    THREAD_RECORD_GC_RECORD_OFFSET as u64,
+    THREAD_RECORD_MISSING_SLOT_OFFSET as u64,
+    THREAD_RECORD_EXCEPTION_HANDLER_DEPTH_OFFSET as u64,
+    THREAD_RECORD_EXCEPTION_STACK_BASELINE_OFFSET as u64,
+    THREAD_RECORD_PYTHON_ENTRY_COUNT_OFFSET as u64,
+    THREAD_RECORD_VIRTUAL_EXCEPTION_DEPTH_OFFSET as u64,
+    THREAD_RECORD_BYTES as u64,
+    THREAD_RECORD_PENDING_WORK_WORD_BYTES as u64,
+    ::core::mem::size_of::<bool>() as u64,
+    NO_VIRTUAL_EXCEPTION_DEPTH,
+]);
+
+/// Declare the exposed prefix, followed by runtime-private thread state.
+#[macro_export]
+macro_rules! define_execution_tls {
+    ($release:ty, $depth:ty, $stack:ty; $($tail:tt)*) => {
+        #[repr(C)]
+        pub(crate) struct ExecutionTls {
+            pub(crate) exception_pending: ::core::cell::Cell<bool>,
+            pub(crate) pending_invocation: ::core::cell::Cell<u64>,
+            pub(crate) pending_work_ptr: ::core::cell::Cell<u64>,
+            pub(crate) frame_top: ::core::cell::Cell<u64>,
+            pub(crate) arena_top: ::core::cell::Cell<u64>,
+            pub(crate) arena_limit: ::core::cell::Cell<u64>,
+            pub(crate) refcount_admission: ::core::cell::Cell<u64>,
+            pub(crate) profile_enabled: ::core::cell::Cell<u64>,
+            pub(crate) recursion_depth: ::core::cell::Cell<u64>,
+            pub(crate) recursion_limit_ptr: ::core::cell::Cell<u64>,
+            pub(crate) terminal_release: ::core::cell::Cell<*const $release>,
+            pub(crate) object_class: ::core::cell::Cell<u64>,
+            pub(crate) gc_record: ::core::cell::Cell<u64>,
+            pub(crate) missing_slot: ::core::cell::Cell<u64>,
+            pub(crate) exception_handler_depth: $depth,
+            pub(crate) exception_stack_baseline: $depth,
+            pub(crate) python_entry_count: ::core::cell::Cell<u64>,
+            pub(crate) active_exception_stack: $stack,
+            $($tail)*
+        }
+        const _: () = {
+            use ::core::mem::{offset_of, size_of};
+            assert!(size_of::<::core::cell::Cell<bool>>() == size_of::<bool>());
+            assert!(offset_of!(ExecutionTls, exception_pending) as i32 == $crate::THREAD_RECORD_EXCEPTION_PENDING_OFFSET);
+            assert!(offset_of!(ExecutionTls, pending_invocation) as i32 == $crate::THREAD_RECORD_PENDING_INVOCATION_OFFSET);
+            assert!(offset_of!(ExecutionTls, pending_work_ptr) as i32 == $crate::THREAD_RECORD_PENDING_WORK_PTR_OFFSET);
+            assert!(offset_of!(ExecutionTls, frame_top) as i32 == $crate::THREAD_RECORD_FRAME_TOP_OFFSET);
+            assert!(offset_of!(ExecutionTls, arena_top) as i32 == $crate::THREAD_RECORD_ARENA_TOP_OFFSET);
+            assert!(offset_of!(ExecutionTls, arena_limit) as i32 == $crate::THREAD_RECORD_ARENA_LIMIT_OFFSET);
+            assert!(offset_of!(ExecutionTls, refcount_admission) as i32 == $crate::THREAD_RECORD_REFCOUNT_ADMISSION_OFFSET);
+            assert!(offset_of!(ExecutionTls, profile_enabled) as i32 == $crate::THREAD_RECORD_PROFILE_ENABLED_OFFSET);
+            assert!(offset_of!(ExecutionTls, recursion_depth) as i32 == $crate::THREAD_RECORD_RECURSION_DEPTH_OFFSET);
+            assert!(offset_of!(ExecutionTls, recursion_limit_ptr) as i32 == $crate::THREAD_RECORD_RECURSION_LIMIT_PTR_OFFSET);
+            assert!(offset_of!(ExecutionTls, terminal_release) as i32 == $crate::THREAD_RECORD_TERMINAL_RELEASE_OFFSET);
+            assert!(offset_of!(ExecutionTls, object_class) as i32 == $crate::THREAD_RECORD_OBJECT_CLASS_OFFSET);
+            assert!(offset_of!(ExecutionTls, gc_record) as i32 == $crate::THREAD_RECORD_GC_RECORD_OFFSET);
+            assert!(offset_of!(ExecutionTls, missing_slot) as i32 == $crate::THREAD_RECORD_MISSING_SLOT_OFFSET);
+            assert!(offset_of!(ExecutionTls, exception_handler_depth) as i32 == $crate::THREAD_RECORD_EXCEPTION_HANDLER_DEPTH_OFFSET);
+            assert!(offset_of!(ExecutionTls, exception_stack_baseline) as i32 == $crate::THREAD_RECORD_EXCEPTION_STACK_BASELINE_OFFSET);
+            assert!(offset_of!(ExecutionTls, python_entry_count) as i32 == $crate::THREAD_RECORD_PYTHON_ENTRY_COUNT_OFFSET);
+            assert!(offset_of!(ExecutionTls, active_exception_stack) as i32
+                == $crate::THREAD_RECORD_VIRTUAL_EXCEPTION_DEPTH_OFFSET);
+            assert!(size_of::<$depth>() == $crate::SEQUENCE_STORAGE_WORD_BYTES);
+        };
+    };
+}
+
+/// The active stack begins with the depth lent through the thread record.
+#[macro_export]
+macro_rules! define_active_exception_stack {
+    ($($tail:tt)*) => {
+        #[repr(C)]
+        pub(crate) struct ActiveExceptionStack {
+            virtual_depth: ::core::cell::Cell<u64>,
+            $($tail)*
+        }
+    };
+}
+
+pub const GENERATED_OBJECT_ABI_FINGERPRINT: u64 = 0x85e9c98e891a7c8f;
+pub const GENERATED_OBJECT_ABI_REVISION: u32 = 33;
 
 /// Name the link witness shared by compiled code and its runtime.
 #[macro_export]
 macro_rules! generated_object_abi_link_symbol {
     ($mode:literal) => {
-        concat!("molt_generated_object_abi_38868ed7218a139d_", $mode, "_v32")
+        concat!("molt_generated_object_abi_85e9c98e891a7c8f_", $mode, "_v33")
     };
 }

@@ -45,7 +45,7 @@ impl<'ctx> LlvmBackend<'ctx> {
         }
         self.load_thread_record_word(
             builder,
-            molt_codegen_abi::thread_record::ThreadRecordWord::RefcountAdmission,
+            molt_codegen_abi::ThreadRecordWord::RefcountAdmission,
             "rc_admission",
         )
     }
@@ -56,7 +56,7 @@ impl<'ctx> LlvmBackend<'ctx> {
     pub(super) fn load_thread_record_word(
         &self,
         builder: &Builder<'ctx>,
-        word: molt_codegen_abi::thread_record::ThreadRecordWord,
+        word: molt_codegen_abi::ThreadRecordWord,
         name: &str,
     ) -> IntValue<'ctx> {
         let context = builder

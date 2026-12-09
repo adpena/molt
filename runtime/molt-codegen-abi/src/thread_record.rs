@@ -3,47 +3,15 @@
 //!
 //! One generator owns the address chain: the invocation's attached execution
 //! context lends the thread record (`ATTACHED_CONTEXT_THREAD_RECORD_OFFSET`),
-//! and each word sits at a fixed record offset that the runtime asserts
-//! (molt-runtime `state/tls.rs`). A backend spells the two operations only.
+//! and each word sits at a fixed offset in the generated thread prefix. A
+//! backend spells the two operations only.
 
 use crate::attached_context_generated::ATTACHED_CONTEXT_THREAD_RECORD_OFFSET;
 use crate::word::{WordBuilder, WordComparison};
 use crate::{
-    THREAD_RECORD_GC_RECORD_OFFSET, THREAD_RECORD_MISSING_SLOT_OFFSET,
-    THREAD_RECORD_OBJECT_CLASS_OFFSET, THREAD_RECORD_PROFILE_ENABLED_OFFSET,
     THREAD_RECORD_RECURSION_DEPTH_OFFSET, THREAD_RECORD_RECURSION_LIMIT_PTR_OFFSET,
-    THREAD_RECORD_REFCOUNT_ADMISSION_OFFSET, THREAD_RECORD_TERMINAL_RELEASE_OFFSET,
+    ThreadRecordWord,
 };
-
-/// A u64 word of the thread record that compiled code reads at entry.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ThreadRecordWord {
-    /// The `inline_refcount::CompiledRefcountAdmission` of this invocation.
-    RefcountAdmission,
-    /// 1 when the process collects runtime profile counters, else 0.
-    ProfileEnabled,
-    /// Nonzero while a terminal release runs on the thread.
-    TerminalRelease,
-    /// The bound runtime's builtin `object` class, boxed.
-    ObjectClass,
-    /// The bound runtime's GC record address.
-    GcRecord,
-    /// The address of the bound runtime's canonical missing-singleton slot.
-    MissingSlot,
-}
-
-impl ThreadRecordWord {
-    pub const fn offset(self) -> i32 {
-        match self {
-            Self::RefcountAdmission => THREAD_RECORD_REFCOUNT_ADMISSION_OFFSET,
-            Self::ProfileEnabled => THREAD_RECORD_PROFILE_ENABLED_OFFSET,
-            Self::TerminalRelease => THREAD_RECORD_TERMINAL_RELEASE_OFFSET,
-            Self::ObjectClass => THREAD_RECORD_OBJECT_CLASS_OFFSET,
-            Self::GcRecord => THREAD_RECORD_GC_RECORD_OFFSET,
-            Self::MissingSlot => THREAD_RECORD_MISSING_SLOT_OFFSET,
-        }
-    }
-}
 
 /// Backend instruction spelling for thread-record reads.
 pub trait ThreadRecordBuilder {

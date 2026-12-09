@@ -58,6 +58,7 @@ from tools.wasm_abi_gen.object_layout import (  # noqa: E402
     render_rust_method_site_storage,
     render_rust_object_identity,
     render_rust_sequence_storage,
+    render_rust_thread_record,
 )
 from tools.wasm_abi_gen.value_boxing import (  # noqa: E402
     BoxedWord,
@@ -1798,6 +1799,8 @@ def render_outputs(data: dict) -> dict[Path, str]:
         + render_rust_allocation_layout(data)
         + "\n"
         + render_rust_gc_layout(data)
+        + "\n"
+        + render_rust_thread_record(data)
         + "\n"
         + render_rust_object_identity(data),
         label=OUT_OBJECT_LAYOUT_RS.name,

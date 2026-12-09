@@ -1,7 +1,8 @@
 //! Eval-breaker summary for a runtime or attached thread. Sources publish their own work before setting
 //! a bit; this summary never owns callbacks, objects, or their lifetimes.
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use molt_codegen_abi::PendingWorkWord;
+use std::sync::atomic::Ordering;
 
 #[derive(Clone, Copy)]
 #[repr(u32)]
@@ -22,11 +23,11 @@ pub(crate) enum PendingWorkKind {
 /// execution lease retains the owning runtime across callbacks, isolate
 /// switches and shutdown.
 #[repr(transparent)]
-pub(crate) struct PendingWork(AtomicU32);
+pub(crate) struct PendingWork(PendingWorkWord);
 
 impl PendingWork {
     pub(crate) const fn new() -> Self {
-        Self(AtomicU32::new(0))
+        Self(PendingWorkWord::new(0))
     }
 
     /// Async-signal-safe; callers must publish the source before notifying.
@@ -52,18 +53,10 @@ impl PendingWork {
         self.0.fetch_and(!(kind as u32), Ordering::AcqRel) & kind as u32 != 0
     }
 
-    pub(crate) fn word_ptr(&self) -> *const AtomicU32 {
+    pub(crate) fn word_ptr(&self) -> *const PendingWorkWord {
         &self.0
     }
 }
-
-const _: () = {
-    assert!(
-        std::mem::size_of::<PendingWork>()
-            == molt_codegen_abi::THREAD_RECORD_PENDING_WORK_WORD_BYTES as usize
-    );
-    assert!(std::mem::align_of::<PendingWork>() >= 4);
-};
 
 #[cfg(test)]
 mod tests;

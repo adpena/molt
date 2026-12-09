@@ -253,9 +253,23 @@ generation_bits = 2
 tracked_bit = 0
 member_words = ["slot", "ordinal"]
 
+[thread_record]
+# Each field after the exception byte begins an aligned execution word.
+fields = [
+  "exception_pending", "pending_invocation", "pending_work_ptr", "frame_top",
+  "arena_top", "arena_limit", "refcount_admission", "profile_enabled",
+  "recursion_depth", "recursion_limit_ptr", "terminal_release", "object_class",
+  "gc_record", "missing_slot", "exception_handler_depth",
+  "exception_stack_baseline", "python_entry_count", "virtual_exception_depth",
+]
+entry_words = [
+  "refcount_admission", "profile_enabled", "terminal_release", "object_class",
+  "gc_record", "missing_slot",
+]
+
 [generated_object_identity]
-revision = 32
-fingerprint = "38868ed7218a139d"
+revision = 33
+fingerprint = "85e9c98e891a7c8f"
 
 [[import]]
 name = "type_call"

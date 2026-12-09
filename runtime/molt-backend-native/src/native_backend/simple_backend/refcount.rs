@@ -70,7 +70,7 @@ impl NativeFunctionImports {
         }
         let word = self.entry_record_field(
             builder,
-            molt_codegen_abi::thread_record::ThreadRecordWord::RefcountAdmission.offset(),
+            molt_codegen_abi::ThreadRecordWord::RefcountAdmission.offset(),
         );
         self.refcount_admission = Some(word);
         word

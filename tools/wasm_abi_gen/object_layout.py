@@ -944,3 +944,107 @@ def render_rust_gc_layout(data: dict) -> str:
         ]
     )
     return "\n".join(lines) + "\n"
+
+
+def render_rust_thread_record(data: dict) -> str:
+    layout = data["thread_record"]
+    fields = layout["fields"]
+    entries = layout["entry_words"]
+    word = data["sequence_storage"]["word_bytes"]
+    types = {
+        "exception_pending": "::core::cell::Cell<bool>",
+        "terminal_release": "::core::cell::Cell<*const $release>",
+        "exception_handler_depth": "$depth",
+        "exception_stack_baseline": "$depth",
+        "virtual_exception_depth": "$stack",
+    }
+    if (
+        not fields
+        or len(fields) != len(set(fields))
+        or fields[0] != "exception_pending"
+        or fields[-1] != "virtual_exception_depth"
+        or not types.keys() <= set(fields)
+        or len(entries) != len(set(entries))
+        or not set(entries) <= set(fields) - {"exception_pending", "virtual_exception_depth"}
+        or any(not re.fullmatch(r"[a-z][a-z0-9_]*", field) for field in fields)
+    ):
+        raise WasmAbiManifestError("invalid thread record fields or entry words")
+    offsets = {name: f"THREAD_RECORD_{name.upper()}_OFFSET" for name in fields}
+    lines = [
+        "/// Atomic eval-breaker word lent by the thread record.",
+        "pub type PendingWorkWord = ::core::sync::atomic::AtomicU32;",
+        "pub const THREAD_RECORD_PENDING_WORK_WORD_BYTES: u32 =",
+        "    ::core::mem::size_of::<PendingWorkWord>() as u32;",
+        "pub const NO_VIRTUAL_EXCEPTION_DEPTH: u64 = u64::MAX;",
+        *(
+            f"pub const {offsets[name]}: i32 = {index * word};"
+            for index, name in enumerate(fields)
+        ),
+        "pub const THREAD_RECORD_BYTES: usize =",
+        "    THREAD_RECORD_VIRTUAL_EXCEPTION_DEPTH_OFFSET as usize + SEQUENCE_STORAGE_WORD_BYTES;",
+        "",
+        "/// An aligned word compiled code may read at entry.",
+        "#[derive(Clone, Copy, Debug, Eq, PartialEq)]",
+        "pub enum ThreadRecordWord {",
+        *(f"    {variant(name)}," for name in entries),
+        "}",
+        "impl ThreadRecordWord {",
+        "    pub const fn offset(self) -> i32 {",
+        "        match self {",
+        *(f"            Self::{variant(name)} => {offsets[name]}," for name in entries),
+        "        }",
+        "    }",
+        "}",
+        "",
+        "pub const THREAD_RECORD_LAYOUT_ABI: u64 = crate::fingerprint_words([",
+        *(f"    {offsets[name]} as u64," for name in fields),
+        "    THREAD_RECORD_BYTES as u64,",
+        "    THREAD_RECORD_PENDING_WORK_WORD_BYTES as u64,",
+        "    ::core::mem::size_of::<bool>() as u64,",
+        "    NO_VIRTUAL_EXCEPTION_DEPTH,",
+        "]);",
+        "",
+        "/// Declare the exposed prefix, followed by runtime-private thread state.",
+        "#[macro_export]",
+        "macro_rules! define_execution_tls {",
+        "    ($release:ty, $depth:ty, $stack:ty; $($tail:tt)*) => {",
+        "        #[repr(C)]",
+        "        pub(crate) struct ExecutionTls {",
+    ]
+    for name in fields:
+        storage = "active_exception_stack" if name == "virtual_exception_depth" else name
+        lines.append(
+            f"            pub(crate) {storage}: {types.get(name, '::core::cell::Cell<u64>')},"
+        )
+    lines.extend(
+        [
+            "            $($tail)*",
+            "        }",
+            "        const _: () = {",
+            "            use ::core::mem::{offset_of, size_of};",
+            "            assert!(size_of::<::core::cell::Cell<bool>>() == size_of::<bool>());",
+            *(
+                f"            assert!(offset_of!(ExecutionTls, {name}) as i32 == $crate::{offsets[name]});"
+                for name in fields[:-1]
+            ),
+            "            assert!(offset_of!(ExecutionTls, active_exception_stack) as i32",
+            "                == $crate::THREAD_RECORD_VIRTUAL_EXCEPTION_DEPTH_OFFSET);",
+            "            assert!(size_of::<$depth>() == $crate::SEQUENCE_STORAGE_WORD_BYTES);",
+            "        };",
+            "    };",
+            "}",
+            "",
+            "/// The active stack begins with the depth lent through the thread record.",
+            "#[macro_export]",
+            "macro_rules! define_active_exception_stack {",
+            "    ($($tail:tt)*) => {",
+            "        #[repr(C)]",
+            "        pub(crate) struct ActiveExceptionStack {",
+            "            virtual_depth: ::core::cell::Cell<u64>,",
+            "            $($tail)*",
+            "        }",
+            "    };",
+            "}",
+        ]
+    )
+    return "\n".join(lines) + "\n"

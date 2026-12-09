@@ -156,7 +156,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
                 let thread = b.word_to_address(thread);
                 let class = b.load_word(
                     thread,
-                    molt_codegen_abi::thread_record::ThreadRecordWord::ObjectClass.offset(),
+                    molt_codegen_abi::ThreadRecordWord::ObjectClass.offset(),
                 );
                 (
                     true,

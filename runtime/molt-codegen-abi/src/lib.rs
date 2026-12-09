@@ -188,74 +188,6 @@ pub const FRAME_HOME_PRIVATE_CELL: i64 = 5;
 /// Set in exactly the kinds that own a reference to their bits.
 pub const FRAME_HOME_HOLDS_REFERENCE: i64 = 1;
 
-// The thread record: the per-thread execution facts compiled code reads and
-// writes with plain loads and stores, as CPython's code reads its
-// `PyThreadState`. `molt_thread_record` lends its address; compiled code takes
-// it once per invocation. The layout is `ExecutionTls` in
-// runtime/molt-runtime/src/state/tls.rs, which asserts every offset below.
-/// One byte: an exception is pending in the active execution context.
-pub const THREAD_RECORD_EXCEPTION_PENDING_OFFSET: i32 = 0;
-/// u64: the callable an invoker hands to the next compiled frame entry
-/// (a borrowed function or task object), or zero.
-pub const THREAD_RECORD_PENDING_INVOCATION_OFFSET: i32 = 8;
-/// u64: address of the attached runtime's aligned atomic u32 pending-work word.
-/// Borrowed for the invocation under its runtime execution lease. Read once at
-/// entry; async poll sites load the word atomically, never the pointer afresh.
-pub const THREAD_RECORD_PENDING_WORK_PTR_OFFSET: i32 = 16;
-pub const THREAD_RECORD_PENDING_WORK_WORD_BYTES: u32 = 4;
-/// u64: the executing Python frame's record base (its homes base), or zero.
-/// The chain it heads is the runtime's one frame authority
-/// (molt-runtime builtins/frames/records.rs).
-pub const THREAD_RECORD_FRAME_TOP_OFFSET: i32 = 24;
-/// u64: the first free byte of the thread's current frame-arena chunk.
-pub const THREAD_RECORD_ARENA_TOP_OFFSET: i32 = 32;
-/// u64: the end of the thread's current frame-arena chunk.
-pub const THREAD_RECORD_ARENA_LIMIT_OFFSET: i32 = 40;
-/// u64: the `inline_refcount::CompiledRefcountAdmission` compiled code may use,
-/// kept current by the runtime at every change of its inputs (GIL, lifecycle
-/// lease, shutdown drain and C-extension depth). An invocation reads it once at
-/// entry, as it used to call the runtime for it.
-pub const THREAD_RECORD_REFCOUNT_ADMISSION_OFFSET: i32 = 48;
-/// u64: 1 when the process collects runtime profile counters, else 0; published
-/// with the runtime execution binding.
-pub const THREAD_RECORD_PROFILE_ENABLED_OFFSET: i32 = 56;
-/// u64: the Python frames this thread's execution stack counts against the
-/// recursion limit (`thread_record::generate_recursion_admits`).
-pub const THREAD_RECORD_RECURSION_DEPTH_OFFSET: i32 = 64;
-/// u64: address of the attached runtime's u64 recursion limit, which
-/// `sys.setrecursionlimit` stores with relaxed ordering; published with the
-/// runtime execution binding, as the pending-work pointer is.
-pub const THREAD_RECORD_RECURSION_LIMIT_PTR_OFFSET: i32 = 72;
-/// u64: nonzero while a terminal release runs on the thread (the outermost
-/// release's custody state, molt-runtime `object/bounded_release.rs`). A
-/// compiled inline free requires zero (`object_lifecycle`).
-pub const THREAD_RECORD_TERMINAL_RELEASE_OFFSET: i32 = 80;
-/// u64: the bound runtime's builtin `object` class, boxed, or zero; published
-/// with the runtime execution binding. Compiled `object()` allocates it.
-pub const THREAD_RECORD_OBJECT_CLASS_OFFSET: i32 = 88;
-/// u64: the bound runtime's GC record (`object_lifecycle::GC_RECORD_*`), or
-/// zero; published with the runtime execution binding. Compiled code tracks and
-/// untracks a plain instance through it.
-pub const THREAD_RECORD_GC_RECORD_OFFSET: i32 = 96;
-/// u64: address of the bound runtime's canonical missing-singleton slot (a
-/// data pointer, null until created), or zero; published with the binding.
-/// Compiled allocation fills a field with the missing word it names.
-pub const THREAD_RECORD_MISSING_SLOT_OFFSET: i32 = 104;
-/// u64: the current thread's handler depth. Resizing the handled-exception
-/// stack is a separate operation with ownership effects.
-pub const THREAD_RECORD_EXCEPTION_HANDLER_DEPTH_OFFSET: i32 = 112;
-/// u64: the current activation's pop boundary, saved and restored on entry/exit.
-pub const THREAD_RECORD_EXCEPTION_STACK_BASELINE_OFFSET: i32 = 120;
-/// u64: the Python entries this thread ran, counted only by the checked build
-/// (`MOLT_PROOF_WITNESSES=1`): every compiled function prologue adds one, and
-/// a `CallbackFree` witness requires the count unchanged across its op.
-/// Unchecked code never touches it.
-pub const THREAD_RECORD_PYTHON_ENTRY_COUNT_OFFSET: i32 = 128;
-/// u64: active stack depth with a spare lexical slot and tracing disabled.
-/// An unaligned handler depth or a deeper baseline still requires a real entry.
-pub const THREAD_RECORD_VIRTUAL_EXCEPTION_DEPTH_OFFSET: i32 = 136;
-pub const NO_VIRTUAL_EXCEPTION_DEPTH: u64 = u64::MAX;
-
 // A frame record: six header words, then the frame's homes. `base` is the
 // homes base; every header word sits at a negative offset from it, so home
 // and location accesses keep their offsets. Compiled code pushes and pops the
@@ -532,10 +464,6 @@ pub struct GeneratedObjectAbiFacts {
     pub type_id_list_bool: u32,
     pub frame_binding_abi: u64,
     pub generator_resume_returned: i64,
-    pub thread_record_exception_pending_offset: i32,
-    pub thread_record_pending_invocation_offset: i32,
-    pub thread_record_pending_work_ptr_offset: i32,
-    pub thread_record_pending_work_word_bytes: u32,
     pub refcount_runtime_custody: u32,
     pub refcount_owner_limit: u32,
     pub compiled_plain_refcount_window: u64,
@@ -554,11 +482,6 @@ pub struct GeneratedObjectAbiFacts {
     pub buffer2d_storage_tag_offset: i32,
     pub buffer2d_storage_data_offset: i32,
     pub buffer2d_storage_packed: u64,
-    pub thread_record_exception_handler_depth_offset: i32,
-    pub thread_record_exception_stack_baseline_offset: i32,
-    pub thread_record_virtual_exception_depth_offset: i32,
-    pub no_virtual_exception_depth: u64,
-    pub thread_record_python_entry_count_offset: i32,
     pub list_storage_cap_offset: i32,
     pub list_storage_mutation_epoch_offset: i32,
     pub list_storage_heap_edges_offset: i32,
@@ -576,13 +499,14 @@ pub struct GeneratedObjectAbiFacts {
     pub exception_payload_abi: u64,
     pub allocation_layout_abi: u64,
     pub gc_layout_abi: u64,
+    pub thread_record_layout_abi: u64,
     pub header_layout_fingerprint: u64,
     pub c_heap_header_abi: u64,
     pub value_boxing_fingerprint: u64,
 }
 
 impl GeneratedObjectAbiFacts {
-    pub const fn words(self) -> [u64; 105] {
+    pub const fn words(self) -> [u64; 97] {
         [
             self.header_size as i64 as u64,
             self.header_align as u64,
@@ -642,10 +566,6 @@ impl GeneratedObjectAbiFacts {
             self.type_id_list_bool as u64,
             self.frame_binding_abi,
             self.generator_resume_returned as u64,
-            self.thread_record_exception_pending_offset as i64 as u64,
-            self.thread_record_pending_invocation_offset as i64 as u64,
-            self.thread_record_pending_work_ptr_offset as i64 as u64,
-            self.thread_record_pending_work_word_bytes as u64,
             self.refcount_runtime_custody as u64,
             self.refcount_owner_limit as u64,
             self.compiled_plain_refcount_window,
@@ -664,11 +584,6 @@ impl GeneratedObjectAbiFacts {
             self.buffer2d_storage_tag_offset as u64,
             self.buffer2d_storage_data_offset as u64,
             self.buffer2d_storage_packed,
-            self.thread_record_exception_handler_depth_offset as u64,
-            self.thread_record_exception_stack_baseline_offset as u64,
-            self.thread_record_virtual_exception_depth_offset as u64,
-            self.no_virtual_exception_depth,
-            self.thread_record_python_entry_count_offset as u64,
             self.list_storage_cap_offset as i64 as u64,
             self.list_storage_mutation_epoch_offset as i64 as u64,
             self.list_storage_heap_edges_offset as i64 as u64,
@@ -686,6 +601,7 @@ impl GeneratedObjectAbiFacts {
             self.exception_payload_abi,
             self.allocation_layout_abi,
             self.gc_layout_abi,
+            self.thread_record_layout_abi,
             self.header_layout_fingerprint,
             self.c_heap_header_abi,
             self.value_boxing_fingerprint,
@@ -771,10 +687,6 @@ pub const GENERATED_OBJECT_ABI_FACTS: GeneratedObjectAbiFacts = GeneratedObjectA
     type_id_list_bool: TYPE_ID_LIST_BOOL,
     frame_binding_abi: frame_binding_abi_word(),
     generator_resume_returned: GENERATOR_RESUME_RETURNED,
-    thread_record_exception_pending_offset: THREAD_RECORD_EXCEPTION_PENDING_OFFSET,
-    thread_record_pending_invocation_offset: THREAD_RECORD_PENDING_INVOCATION_OFFSET,
-    thread_record_pending_work_ptr_offset: THREAD_RECORD_PENDING_WORK_PTR_OFFSET,
-    thread_record_pending_work_word_bytes: THREAD_RECORD_PENDING_WORK_WORD_BYTES,
     refcount_runtime_custody: REFCOUNT_RUNTIME_CUSTODY,
     refcount_owner_limit: REFCOUNT_OWNER_LIMIT,
     compiled_plain_refcount_window: COMPILED_PLAIN_REFCOUNT_WINDOW,
@@ -793,11 +705,6 @@ pub const GENERATED_OBJECT_ABI_FACTS: GeneratedObjectAbiFacts = GeneratedObjectA
     buffer2d_storage_tag_offset: BUFFER2D_STORAGE_TAG_OFFSET,
     buffer2d_storage_data_offset: BUFFER2D_STORAGE_DATA_OFFSET,
     buffer2d_storage_packed: BUFFER2D_STORAGE_PACKED,
-    thread_record_exception_handler_depth_offset: THREAD_RECORD_EXCEPTION_HANDLER_DEPTH_OFFSET,
-    thread_record_exception_stack_baseline_offset: THREAD_RECORD_EXCEPTION_STACK_BASELINE_OFFSET,
-    thread_record_virtual_exception_depth_offset: THREAD_RECORD_VIRTUAL_EXCEPTION_DEPTH_OFFSET,
-    no_virtual_exception_depth: NO_VIRTUAL_EXCEPTION_DEPTH,
-    thread_record_python_entry_count_offset: THREAD_RECORD_PYTHON_ENTRY_COUNT_OFFSET,
     list_storage_cap_offset: LIST_STORAGE_CAP_OFFSET,
     list_storage_mutation_epoch_offset: LIST_STORAGE_MUTATION_EPOCH_OFFSET,
     list_storage_heap_edges_offset: LIST_STORAGE_HEAP_EDGES_OFFSET,
@@ -815,6 +722,7 @@ pub const GENERATED_OBJECT_ABI_FACTS: GeneratedObjectAbiFacts = GeneratedObjectA
     exception_payload_abi: exception_layout::EXCEPTION_PAYLOAD_ABI,
     allocation_layout_abi: ALLOCATION_LAYOUT_ABI,
     gc_layout_abi: GC_LAYOUT_ABI,
+    thread_record_layout_abi: THREAD_RECORD_LAYOUT_ABI,
     header_layout_fingerprint: HEADER_LAYOUT_FINGERPRINT,
     c_heap_header_abi: C_HEAP_HEADER_ABI,
     value_boxing_fingerprint: fingerprint_words([
@@ -892,6 +800,7 @@ pub const RUNTIME_CALLABLE_KEY_SCHEME: u64 = runtime_callable_key("molt_func_new
 /// Revision 30 binds exception prefix slots and layout tags.
 /// Revision 31 binds allocator size classes and class lifecycle plan facts.
 /// Revision 32 binds the GC record and membership layout.
+/// Revision 33 binds the compiled thread-state prefix and pending work width.
 const _: () = assert!(
     GENERATED_OBJECT_ABI_FACTS.fingerprint() == GENERATED_OBJECT_ABI_FINGERPRINT,
     "native generated-object ABI changed: update generated_object_identity",

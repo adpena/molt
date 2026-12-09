@@ -6,77 +6,11 @@ use crate::builtins::exceptions::state::ActiveExceptionStack;
 use crate::resource::TempArena;
 use crate::state::runtime_state::RuntimeState;
 
-/// The per-thread execution facts every runtime entry reads, in one
-/// thread-local. Compiled code enters the runtime on every operation, and on
-/// macOS each `thread_local!` key costs its own `_tlv_get_addr` call; one key
-/// makes an entry, its drop and its runtime-state resolution one lookup.
-/// The record has no destructor, so access
-/// never fails, even while other thread-locals are destroyed.
-///
-/// It is also the thread record compiled code holds, as CPython's code holds
-/// its `PyThreadState`: the leading fields have the fixed layout
-/// `molt_codegen_abi::THREAD_RECORD_*` declares, and compiled code reads and
-/// writes them with plain loads and stores at the address
-/// the attached context lends.
-#[repr(C)]
-pub(crate) struct ExecutionTls {
-    /// An exception is pending in the active execution context
-    /// (`THREAD_RECORD_EXCEPTION_PENDING_OFFSET`).
-    pub(crate) exception_pending: Cell<bool>,
-    /// The callable an invoker hands to the next compiled frame entry, borrowed
-    /// for the call (`THREAD_RECORD_PENDING_INVOCATION_OFFSET`,
-    /// `builtins::frames::namespace`).
-    pub(crate) pending_invocation: Cell<u64>,
-    /// Borrowed eval-breaker address, published and cleared with bound_state
-    /// at runtime custody transitions, including runtime-originated callbacks.
-    pub(crate) pending_work_ptr: Cell<u64>,
-    /// The executing Python frame's record base, or zero
-    /// (`THREAD_RECORD_FRAME_TOP_OFFSET`, `builtins::frames::records`).
-    pub(crate) frame_top: Cell<u64>,
-    /// The first free byte and the end of the current frame-arena chunk
-    /// (`THREAD_RECORD_ARENA_TOP_OFFSET`, `THREAD_RECORD_ARENA_LIMIT_OFFSET`).
-    /// Compiled code bumps `arena_top` at an inline frame push; the runtime
-    /// owns the chunk list (`builtins::frames::records`).
-    pub(crate) arena_top: Cell<u64>,
-    pub(crate) arena_limit: Cell<u64>,
-    /// The refcount admission compiled code reads at entry
-    /// (`THREAD_RECORD_REFCOUNT_ADMISSION_OFFSET`), recomputed by every setter
-    /// of its inputs below.
-    pub(crate) refcount_admission: Cell<u64>,
-    /// Whether runtime profile counters are on (`THREAD_RECORD_PROFILE_ENABLED_OFFSET`).
-    pub(crate) profile_enabled: Cell<u64>,
-    /// The Python recursion depth this thread's execution stack holds
-    /// (`THREAD_RECORD_RECURSION_DEPTH_OFFSET`, `state::recursion`). Compiled
-    /// calls charge it inline (`molt_codegen_abi::thread_record`).
-    pub(crate) recursion_depth: Cell<u64>,
-    /// Address of the bound runtime's recursion limit, or zero
-    /// (`THREAD_RECORD_RECURSION_LIMIT_PTR_OFFSET`); published and cleared
-    /// with `bound_state`.
-    pub(crate) recursion_limit_ptr: Cell<u64>,
-    /// Borrowed from the outermost terminal release until its queue drains
-    /// (`THREAD_RECORD_TERMINAL_RELEASE_OFFSET`): compiled inline frees read
-    /// it. A pointer Cell has no TLS destructor, including during runtime
-    /// teardown.
-    pub(crate) terminal_release: Cell<*const crate::object::bounded_release::TerminalReleaseState>,
-    /// The bound runtime's builtin `object` class, boxed, or zero
-    /// (`THREAD_RECORD_OBJECT_CLASS_OFFSET`); published with `bound_state`
-    /// and when the builtin classes initialize.
-    pub(crate) object_class: Cell<u64>,
-    /// The bound runtime's GC record (`THREAD_RECORD_GC_RECORD_OFFSET`), or
-    /// zero; published with `bound_state`.
-    pub(crate) gc_record: Cell<u64>,
-    /// The address of the bound runtime's missing-singleton slot
-    /// (`THREAD_RECORD_MISSING_SLOT_OFFSET`), or zero.
-    pub(crate) missing_slot: Cell<u64>,
-    pub(crate) exception_handler_depth: ExceptionDepthWord,
-    pub(crate) exception_stack_baseline: ExceptionDepthWord,
-    /// Python entries the checked build counted on this thread
-    /// (`THREAD_RECORD_PYTHON_ENTRY_COUNT_OFFSET`); compiled prologues write
-    /// it, the runtime only zeroes it.
-    pub(crate) python_entry_count: Cell<u64>,
-    /// Owns handled exceptions and lends the current virtual-admission depth
-    /// to compiled frame guards.
-    pub(crate) active_exception_stack: ActiveExceptionStack,
+// One destructor-free TLS lookup supplies runtime entries with attached state.
+// Compiled frames borrow the generated prefix for pending calls, arena bounds,
+// refcount custody and exception state. Runtime-only ownership remains below.
+molt_codegen_abi::define_execution_tls! {
+    crate::object::bounded_release::TerminalReleaseState, ExceptionDepthWord, ActiveExceptionStack;
     /// GIL custody depth held by this thread.
     pub(crate) gil_depth: AdmissionInput<usize>,
     /// Runtime execution lease depth, with the service-role bit.
@@ -144,76 +78,7 @@ impl ExceptionDepthWord {
     }
 }
 
-const _: () = {
-    use molt_codegen_abi::{
-        THREAD_RECORD_ARENA_LIMIT_OFFSET, THREAD_RECORD_ARENA_TOP_OFFSET,
-        THREAD_RECORD_EXCEPTION_PENDING_OFFSET, THREAD_RECORD_FRAME_TOP_OFFSET,
-        THREAD_RECORD_OBJECT_CLASS_OFFSET, THREAD_RECORD_PENDING_INVOCATION_OFFSET,
-        THREAD_RECORD_PENDING_WORK_PTR_OFFSET, THREAD_RECORD_PROFILE_ENABLED_OFFSET,
-        THREAD_RECORD_RECURSION_DEPTH_OFFSET, THREAD_RECORD_RECURSION_LIMIT_PTR_OFFSET,
-        THREAD_RECORD_REFCOUNT_ADMISSION_OFFSET, THREAD_RECORD_TERMINAL_RELEASE_OFFSET,
-    };
-    use molt_codegen_abi::{
-        THREAD_RECORD_EXCEPTION_HANDLER_DEPTH_OFFSET,
-        THREAD_RECORD_EXCEPTION_STACK_BASELINE_OFFSET, THREAD_RECORD_GC_RECORD_OFFSET,
-        THREAD_RECORD_MISSING_SLOT_OFFSET, THREAD_RECORD_PYTHON_ENTRY_COUNT_OFFSET,
-        THREAD_RECORD_VIRTUAL_EXCEPTION_DEPTH_OFFSET,
-    };
-    use std::mem::{offset_of, size_of};
-    assert!(size_of::<Cell<bool>>() == 1);
-    assert!(!std::mem::needs_drop::<ExecutionTls>());
-    assert!(
-        offset_of!(ExecutionTls, exception_pending) as i32
-            == THREAD_RECORD_EXCEPTION_PENDING_OFFSET
-    );
-    assert!(
-        offset_of!(ExecutionTls, pending_invocation) as i32
-            == THREAD_RECORD_PENDING_INVOCATION_OFFSET
-    );
-    assert!(
-        offset_of!(ExecutionTls, pending_work_ptr) as i32 == THREAD_RECORD_PENDING_WORK_PTR_OFFSET
-    );
-    assert!(offset_of!(ExecutionTls, frame_top) as i32 == THREAD_RECORD_FRAME_TOP_OFFSET);
-    assert!(offset_of!(ExecutionTls, arena_top) as i32 == THREAD_RECORD_ARENA_TOP_OFFSET);
-    assert!(offset_of!(ExecutionTls, arena_limit) as i32 == THREAD_RECORD_ARENA_LIMIT_OFFSET);
-    assert!(
-        offset_of!(ExecutionTls, refcount_admission) as i32
-            == THREAD_RECORD_REFCOUNT_ADMISSION_OFFSET
-    );
-    assert!(
-        offset_of!(ExecutionTls, profile_enabled) as i32 == THREAD_RECORD_PROFILE_ENABLED_OFFSET
-    );
-    assert!(
-        offset_of!(ExecutionTls, recursion_depth) as i32 == THREAD_RECORD_RECURSION_DEPTH_OFFSET
-    );
-    assert!(
-        offset_of!(ExecutionTls, recursion_limit_ptr) as i32
-            == THREAD_RECORD_RECURSION_LIMIT_PTR_OFFSET
-    );
-    assert!(
-        offset_of!(ExecutionTls, terminal_release) as i32 == THREAD_RECORD_TERMINAL_RELEASE_OFFSET
-    );
-    assert!(offset_of!(ExecutionTls, object_class) as i32 == THREAD_RECORD_OBJECT_CLASS_OFFSET);
-    assert!(offset_of!(ExecutionTls, gc_record) as i32 == THREAD_RECORD_GC_RECORD_OFFSET);
-    assert!(offset_of!(ExecutionTls, missing_slot) as i32 == THREAD_RECORD_MISSING_SLOT_OFFSET);
-    assert!(
-        offset_of!(ExecutionTls, exception_handler_depth) as i32
-            == THREAD_RECORD_EXCEPTION_HANDLER_DEPTH_OFFSET
-    );
-    assert!(
-        offset_of!(ExecutionTls, exception_stack_baseline) as i32
-            == THREAD_RECORD_EXCEPTION_STACK_BASELINE_OFFSET
-    );
-    assert!(
-        offset_of!(ExecutionTls, python_entry_count) as i32
-            == THREAD_RECORD_PYTHON_ENTRY_COUNT_OFFSET
-    );
-    assert!(
-        (offset_of!(ExecutionTls, active_exception_stack)
-            + ActiveExceptionStack::VIRTUAL_DEPTH_OFFSET) as i32
-            == THREAD_RECORD_VIRTUAL_EXCEPTION_DEPTH_OFFSET
-    );
-};
+const _: () = assert!(!std::mem::needs_drop::<ExecutionTls>());
 
 /// An input of the refcount admission word. Any code reads it; only the
 /// `ExecutionTls` setters below write it, and each recomputes the word, so the
