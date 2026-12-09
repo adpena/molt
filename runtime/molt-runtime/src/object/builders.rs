@@ -10,6 +10,7 @@ use crate::object::ops::{DictAllocationFailure, dict_set_in_place_with_allocatio
 use crate::object::{ClassEdgeOwnership, MoltAuxWord, object_init_class_edge_unpublished};
 use crate::runtime_flags::{self, RuntimeFlag};
 use crate::*;
+use molt_codegen_abi::{CLASS_PAYLOAD_WORDS, ClassScalarSlot};
 
 pub(crate) fn molt_header_size_attached_body(_py: &crate::PyToken<'_>) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, { std::mem::size_of::<MoltHeader>() as u64 })
@@ -2508,8 +2509,7 @@ pub(crate) fn alloc_class_obj_with_spec(
     // Typed reference slots, layout epoch, atomic cold policy and write-once
     // payload size. The slot authority also owns private layout provenance.
     let total = std::mem::size_of::<MoltHeader>()
-        + (super::layout::CLASS_PAYLOAD_WORDS + usize::from(spec.is_some()))
-            * std::mem::size_of::<u64>();
+        + (CLASS_PAYLOAD_WORDS + usize::from(spec.is_some())) * std::mem::size_of::<u64>();
     let ptr = crate::object::alloc_object_zeroed_unpublished_with_aux(
         _py,
         total,
@@ -2547,27 +2547,21 @@ pub(crate) fn alloc_class_obj_with_spec(
             };
             slot.initialize_owned(ptr, bits);
         }
-        *(ptr.add(4 * std::mem::size_of::<u64>()) as *mut u64) = 0;
-        std::ptr::write(
-            ptr.add(8 * std::mem::size_of::<u64>()) as *mut MoltAuxWord,
-            MoltAuxWord::new(0),
-        );
-        std::ptr::write(
-            ptr.add(9 * std::mem::size_of::<u64>()) as *mut std::sync::atomic::AtomicUsize,
-            std::sync::atomic::AtomicUsize::new(0),
-        );
-        // No compiled class statement has stamped this class yet, and no
-        // native iterator advance is declared until a native factory does so.
-        // The lifecycle plan is absent until the class seals.
-        for word in [
-            super::layout::CLASS_DEFINITION_WORD,
-            super::layout::CLASS_NATIVE_NEXT_WORD,
-            super::lifecycle_plan::CLASS_LIFECYCLE_PLAN_WORD,
+        ptr.add(ClassScalarSlot::LayoutPolicy.byte_offset())
+            .cast::<MoltAuxWord>()
+            .write(MoltAuxWord::new(0));
+        ptr.add(ClassScalarSlot::CachedSize.byte_offset())
+            .cast::<std::sync::atomic::AtomicUsize>()
+            .write(std::sync::atomic::AtomicUsize::new(0));
+        for slot in [
+            ClassScalarSlot::LayoutVersion,
+            ClassScalarSlot::Definition,
+            ClassScalarSlot::NativeNext,
+            ClassScalarSlot::LifecyclePlan,
         ] {
-            std::ptr::write(
-                ptr.add(word * std::mem::size_of::<u64>()) as *mut std::sync::atomic::AtomicU64,
-                std::sync::atomic::AtomicU64::new(0),
-            );
+            ptr.add(slot.byte_offset())
+                .cast::<std::sync::atomic::AtomicU64>()
+                .write(std::sync::atomic::AtomicU64::new(0));
         }
         if let Some(metaclass) = metaclass {
             assert!(object_init_class_edge_unpublished(

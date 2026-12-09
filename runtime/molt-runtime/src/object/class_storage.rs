@@ -6,6 +6,7 @@
 
 use crate::BuiltinExc;
 use crate::{MoltObject, PyToken, dec_ref_bits, inc_ref_bits};
+use molt_codegen_abi::ClassScalarSlot;
 
 /// Private, monotonic semantic declarations owned by the actual class.
 /// These are not Python attributes or global class-registration edges.
@@ -326,11 +327,7 @@ pub(crate) unsafe fn class_native_protocols(class: *mut u8) -> Option<u64> {
 
 #[inline]
 unsafe fn class_declarations_word<'a>(ptr: *mut u8) -> &'a super::MoltAuxWord {
-    unsafe {
-        &*ptr
-            .cast::<super::MoltAuxWord>()
-            .add(super::layout::CLASS_DECLARATIONS_WORD)
-    }
+    unsafe { &*ptr.add(ClassScalarSlot::Declarations.byte_offset()).cast() }
 }
 
 // Mutable semantic state shares the existing declaration word, outside the
@@ -396,8 +393,8 @@ pub(crate) unsafe fn class_set_abstract(
 /// Initialize only while the class payload is unpublished.
 pub(crate) unsafe fn initialize_class_declarations(ptr: *mut u8) {
     unsafe {
-        ptr.cast::<super::MoltAuxWord>()
-            .add(super::layout::CLASS_DECLARATIONS_WORD)
+        ptr.add(ClassScalarSlot::Declarations.byte_offset())
+            .cast::<super::MoltAuxWord>()
             .write(super::MoltAuxWord::new(0));
     }
 }
@@ -487,31 +484,7 @@ pub(crate) fn object_class_declares(
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[repr(usize)]
-pub(crate) enum ClassReferenceSlot {
-    Name = 0,
-    Dictionary = 1,
-    Bases = 2,
-    Mro = 3,
-    Qualname = 7,
-    SlotDeclaration = 5,
-    FieldLayout = 6,
-    /// Static types have generic object attributes separate from their type
-    /// namespace. Heap types alias Dictionary and leave this owner empty.
-    InstanceDictionary = 11,
-    /// Exact immutable creation-time documentation, independent of __doc__.
-    CreationDoc = 12,
-    /// Captured native creation module; zero for ordinary Python heap classes.
-    /// Static classes also use it for their immutable public module metadata.
-    NativeModule = 13,
-    /// An unpublished initializer candidate, consumed by the dataclass transform.
-    /// Never projected into the Python class namespace or inherited.
-    DataclassInitTemplate = 17,
-    /// Conditional tail after the definition (14), native-next (15) and
-    /// lifecycle-plan (16) scalars.
-    StructSequence = 18,
-}
+molt_codegen_abi::define_class_reference_slots!();
 
 /// Capture the native constructor module before publication. Static types retire
 /// the declaration so an instance descriptor can occupy its namespace key; native
@@ -714,21 +687,6 @@ pub(crate) enum ClassReferenceRelease {
 }
 
 impl ClassReferenceSlot {
-    pub(crate) const ALL: [Self; 12] = [
-        Self::Name,
-        Self::Bases,
-        Self::Mro,
-        Self::Qualname,
-        Self::Dictionary,
-        Self::SlotDeclaration,
-        Self::FieldLayout,
-        Self::InstanceDictionary,
-        Self::CreationDoc,
-        Self::NativeModule,
-        Self::DataclassInitTemplate,
-        Self::StructSequence,
-    ];
-
     const DICTIONARIES: [Self; 2] = [Self::Dictionary, Self::InstanceDictionary];
 
     /// A class may be cleared before an instance in the same cyclic isolate.
@@ -1669,14 +1627,14 @@ mod tests {
     #[repr(C)]
     struct ClassReferenceFixture {
         header: std::mem::MaybeUninit<crate::MoltHeader>,
-        words: [u64; super::super::layout::CLASS_PAYLOAD_WORDS + 1],
+        words: [u64; molt_codegen_abi::CLASS_PAYLOAD_WORDS + 1],
     }
 
     impl ClassReferenceFixture {
         fn new(fill: u64, has_tail: bool) -> Self {
             let mut fixture = Self {
                 header: std::mem::MaybeUninit::zeroed(),
-                words: [fill; super::super::layout::CLASS_PAYLOAD_WORDS + 1],
+                words: [fill; molt_codegen_abi::CLASS_PAYLOAD_WORDS + 1],
             };
             unsafe {
                 let header = fixture.header.as_mut_ptr();
@@ -1712,13 +1670,13 @@ mod tests {
                 assert_eq!(ClassReferenceSlot::StructSequence.take(ptr), 0);
             }
             assert_eq!(fixture.words[last], 0x9ab1_3476);
-            assert_eq!(super::super::layout::CLASS_DEFINITION_WORD, 14);
-            assert_eq!(super::super::layout::CLASS_NATIVE_NEXT_WORD, 15);
-            assert_eq!(super::super::lifecycle_plan::CLASS_LIFECYCLE_PLAN_WORD, 16);
-            assert_eq!(super::super::layout::CLASS_PAYLOAD_WORDS, 18);
+            assert_eq!(ClassScalarSlot::Definition as usize, 14);
+            assert_eq!(ClassScalarSlot::NativeNext as usize, 15);
+            assert_eq!(ClassScalarSlot::LifecyclePlan as usize, 16);
+            assert_eq!(molt_codegen_abi::CLASS_PAYLOAD_WORDS, 18);
             assert_eq!(
                 ClassReferenceSlot::StructSequence as usize,
-                super::super::layout::CLASS_PAYLOAD_WORDS
+                molt_codegen_abi::CLASS_PAYLOAD_WORDS
             );
         });
     }
@@ -1740,22 +1698,19 @@ mod tests {
             }
             assert_eq!(words[4], 0xA54A + 1);
             assert_eq!(
-                words[super::super::layout::CLASS_DECLARATIONS_WORD],
+                words[ClassScalarSlot::Declarations as usize],
                 ClassDeclaration::StructSequence as u64,
             );
             for index in [
                 8,
                 9,
-                super::super::layout::CLASS_DEFINITION_WORD,
-                super::super::layout::CLASS_NATIVE_NEXT_WORD,
+                ClassScalarSlot::Definition as usize,
+                ClassScalarSlot::NativeNext as usize,
             ] {
                 assert_eq!(words[index], 0xA54A);
             }
             // The fill's policy is unsealed, so the bump leaves no plan.
-            assert_eq!(
-                words[super::super::lifecycle_plan::CLASS_LIFECYCLE_PLAN_WORD],
-                0
-            );
+            assert_eq!(words[ClassScalarSlot::LifecyclePlan as usize], 0);
         });
     }
 

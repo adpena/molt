@@ -1289,14 +1289,17 @@ const CLASS_POLICY_EXCEPTION_LAYOUT_MASK: u64 =
     (u8::MAX as u64) << CLASS_POLICY_EXCEPTION_LAYOUT_SHIFT;
 const CLASS_POLICY_INSTANCE_KIND_SHIFT: u32 = molt_codegen_abi::CLASS_POLICY_INSTANCE_KIND_SHIFT;
 const CLASS_POLICY_INSTANCE_KIND_MASK: u64 = (u32::MAX as u64) << CLASS_POLICY_INSTANCE_KIND_SHIFT;
-const CLASS_POLICY_WORD_OFFSET: usize = molt_codegen_abi::CLASS_POLICY_WORD_OFFSET as usize;
 
 #[inline]
 unsafe fn class_policy_word<'a>(class_ptr: *mut u8) -> &'a MoltAuxWord {
     // TYPE_ID_TYPE payloads reserve this naturally aligned word exclusively
     // for monotonic class policy. Atomic publication keeps this boundary valid
     // when type reads become GIL-free; policy never pollutes the hot RC/GC word.
-    unsafe { &*(class_ptr.add(CLASS_POLICY_WORD_OFFSET) as *const MoltAuxWord) }
+    unsafe {
+        &*class_ptr
+            .add(molt_codegen_abi::ClassScalarSlot::LayoutPolicy.byte_offset())
+            .cast()
+    }
 }
 
 pub(crate) use molt_runtime_core::{

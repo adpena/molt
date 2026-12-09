@@ -192,9 +192,26 @@ kind_tag_width = 8
 object_tag = 0x41
 type_tag = 0x54
 
+[class_storage]
+words = [
+  "name", "dictionary", "bases", "mro", "layout_version", "slot_declaration",
+  "field_layout", "qualname", "layout_policy", "cached_size", "declarations",
+  "instance_dictionary", "creation_doc", "native_module", "definition",
+  "native_next", "lifecycle_plan", "dataclass_init_template", "struct_sequence",
+]
+# Static generic attributes and the namespace own separate dictionary edges.
+# Native creation metadata is independent of mutable __doc__ and __module__.
+# The dataclass initializer is owned until consumed, without inheritance.
+reference_order = [
+  "name", "bases", "mro", "qualname", "dictionary", "slot_declaration",
+  "field_layout", "instance_dictionary", "creation_doc", "native_module",
+  "dataclass_init_template", "struct_sequence",
+]
+optional_tail = "struct_sequence"
+
 [generated_object_identity]
-revision = 27
-fingerprint = "557d66e35a7a1bdd"
+revision = 28
+fingerprint = "ba85e919f23bd115"
 
 [[import]]
 name = "type_call"

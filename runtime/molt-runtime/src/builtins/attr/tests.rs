@@ -126,7 +126,7 @@ fn physical_slot_declaration_survives_public_rebind_mutation_and_iterator_exhaus
                 assert_ne!(captured, declaration, "the layout tuple must be private");
                 assert!(
                     crate::object::object_payload_size(ptr)
-                        >= crate::object::layout::CLASS_PAYLOAD_WORDS * std::mem::size_of::<u64>()
+                        >= molt_codegen_abi::CLASS_PAYLOAD_WORDS * std::mem::size_of::<u64>()
                 );
                 let mut edges = Vec::new();
                 crate::object::heap_lifecycle::visit_owned_values(_py, ptr, &mut |edge| {

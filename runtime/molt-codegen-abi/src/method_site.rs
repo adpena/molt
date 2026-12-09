@@ -32,8 +32,8 @@ use crate::thread_record::{
 };
 use crate::word::WordComparison;
 use crate::{
-    HEADER_AUX_KIND_CLASS_INLINE, HEADER_AUX_OFFSET, HEADER_CLASS_WORD_BITS_MASK,
-    HEADER_SIZE_CLASS_AUX_KIND_SHIFT, HEADER_SIZE_CLASS_OFFSET,
+    CLASS_LAYOUT_VERSION_OFFSET, HEADER_AUX_KIND_CLASS_INLINE, HEADER_AUX_OFFSET,
+    HEADER_CLASS_WORD_BITS_MASK, HEADER_SIZE_CLASS_AUX_KIND_SHIFT, HEADER_SIZE_CLASS_OFFSET,
     THREAD_RECORD_PENDING_INVOCATION_OFFSET,
 };
 
@@ -140,10 +140,6 @@ pub const METHOD_SITE_MAX_DEFAULTS: usize = 2;
 pub const fn method_site_header_shape(size_class: u16) -> u64 {
     ((HEADER_AUX_KIND_CLASS_INLINE as u64) << HEADER_SIZE_CLASS_AUX_KIND_SHIFT) | size_class as u64
 }
-
-/// A class object's layout version word (molt-runtime `object/layout.rs`
-/// `class_layout_version_bits` asserts it).
-pub const CLASS_LAYOUT_VERSION_OFFSET: i32 = 32;
 
 /// The size of the record of a site whose attribute name is `name_len`
 /// bytes: the words, then the name, padded to a whole word.

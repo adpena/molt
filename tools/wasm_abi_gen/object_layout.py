@@ -6,6 +6,7 @@ import hashlib
 import json
 import re
 
+from tools.op_kinds.render_wire import variant
 from tools.wasm_abi_gen.manifest import WasmAbiManifestError
 
 
@@ -623,3 +624,64 @@ def render_c_heap_header(data: dict) -> str:
             "",
         ]
     )
+
+
+def render_rust_class_storage(data: dict) -> str:
+    layout = data["class_storage"]
+    slots = {name: index for index, name in enumerate(layout["words"])}
+    references = layout["reference_order"]
+    optional = layout["optional_tail"]
+    scalars = sorted(slots.keys() - set(references))
+    if (
+        len(slots) != len(layout["words"])
+        or len(references) != len(set(references))
+        or any(not re.fullmatch(r"[a-z][a-z0-9_]*", word) for word in slots)
+        or not set(references) <= slots.keys()
+        or optional not in references
+        or slots[optional] != len(slots) - 1
+        or not {"layout_version", "lifecycle_plan"} <= set(scalars)
+    ):
+        raise WasmAbiManifestError("invalid class_storage slots or reference order")
+    lines = [
+        "/// Non-owning slots in a class payload.",
+        "#[derive(Clone, Copy, Debug, Eq, PartialEq)]",
+        "#[repr(usize)]",
+        "pub enum ClassScalarSlot {",
+        *(f"    {variant(field)} = {slots[field]}," for field in scalars),
+        "}",
+        "",
+        "impl ClassScalarSlot {",
+        "    pub const fn byte_offset(self) -> usize {",
+        "        self as usize * SEQUENCE_STORAGE_WORD_BYTES",
+        "    }",
+        "}",
+        "",
+        f"pub const CLASS_PAYLOAD_WORDS: usize = {slots[optional]};",
+        "pub const CLASS_LAYOUT_VERSION_OFFSET: i32 = ClassScalarSlot::LayoutVersion.byte_offset() as i32;",
+        "pub const CLASS_LIFECYCLE_PLAN_OFFSET: i32 = ClassScalarSlot::LifecyclePlan.byte_offset() as i32;",
+        "pub const CLASS_PAYLOAD_ABI: u64 = crate::fingerprint_words([",
+        *(f"    {slots[field]}," for field in references),
+        *(f"    ClassScalarSlot::{variant(field)} as u64," for field in scalars),
+        "    SEQUENCE_STORAGE_WORD_BYTES as u64,",
+        "    CLASS_PAYLOAD_WORDS as u64,",
+        "]);",
+        "",
+        "/// Declare the owning slots in their traversal and retirement order.",
+        "#[macro_export]",
+        "macro_rules! define_class_reference_slots {",
+        "    () => {",
+        "        #[derive(Clone, Copy, Debug, Eq, PartialEq)]",
+        "        #[repr(usize)]",
+        "        pub(crate) enum ClassReferenceSlot {",
+        *(f"            {variant(field)} = {slots[field]}," for field in references),
+        "        }",
+        "",
+        "        impl ClassReferenceSlot {",
+        f"            pub(crate) const ALL: [Self; {len(references)}] = [",
+        *(f"                Self::{variant(field)}," for field in references),
+        "            ];",
+        "        }",
+        "    };",
+        "}",
+    ]
+    return "\n".join(lines) + "\n"

@@ -8,8 +8,9 @@ use crate::{
     string_len,
 };
 use molt_codegen_abi::{
-    ITER_CACHED_TUPLE_OFFSET, ITER_EXPECTED_VERSION_OFFSET, ITER_INDEX_OFFSET, ITER_PAYLOAD_BYTES,
-    ITER_PROJECTION_OFFSET, ITER_TARGET_OFFSET, REVERSED_PAYLOAD_BYTES, RangePayload,
+    ClassScalarSlot, ITER_CACHED_TUPLE_OFFSET, ITER_EXPECTED_VERSION_OFFSET, ITER_INDEX_OFFSET,
+    ITER_PAYLOAD_BYTES, ITER_PROJECTION_OFFSET, ITER_TARGET_OFFSET, REVERSED_PAYLOAD_BYTES,
+    RangePayload,
 };
 
 molt_codegen_abi::define_list_storage_slot!();
@@ -2472,19 +2473,8 @@ pub(crate) unsafe fn class_mro_bits(ptr: *mut u8) -> u64 {
     unsafe { ClassReferenceSlot::Mro.load(ptr) }
 }
 
-/// The class layout version word, which compiled method sites read inline
-/// (`molt_codegen_abi::method_site::CLASS_LAYOUT_VERSION_OFFSET`).
-pub(crate) const CLASS_LAYOUT_VERSION_WORD: usize = 4;
-const _: () = assert!(
-    molt_codegen_abi::method_site::CLASS_LAYOUT_VERSION_OFFSET as usize
-        == CLASS_LAYOUT_VERSION_WORD * std::mem::size_of::<u64>()
-);
-
 unsafe fn class_layout_version_word<'a>(ptr: *mut u8) -> &'a std::sync::atomic::AtomicU64 {
-    unsafe {
-        &*(ptr.add(CLASS_LAYOUT_VERSION_WORD * std::mem::size_of::<u64>())
-            as *const std::sync::atomic::AtomicU64)
-    }
+    unsafe { &*ptr.add(ClassScalarSlot::LayoutVersion.byte_offset()).cast() }
 }
 
 pub(crate) unsafe fn class_layout_version_bits(ptr: *mut u8) -> u64 {
@@ -2498,12 +2488,13 @@ pub(crate) unsafe fn class_set_layout_version_bits(ptr: *mut u8, bits: u64) {
 }
 
 pub(crate) unsafe fn class_cached_layout_size(ptr: *mut u8) -> Option<usize> {
-    unsafe {
-        let cached_size = (*(ptr.add(9 * std::mem::size_of::<u64>())
-            as *const std::sync::atomic::AtomicUsize))
-            .load(std::sync::atomic::Ordering::Acquire);
-        (cached_size != 0).then_some(cached_size)
-    }
+    let cached_size =
+        unsafe { class_cached_size_word(ptr) }.load(std::sync::atomic::Ordering::Acquire);
+    (cached_size != 0).then_some(cached_size)
+}
+
+unsafe fn class_cached_size_word<'a>(ptr: *mut u8) -> &'a std::sync::atomic::AtomicUsize {
+    unsafe { &*ptr.add(ClassScalarSlot::CachedSize.byte_offset()).cast() }
 }
 
 /// The private slot record owns declaration provenance and sealed admission
@@ -2515,21 +2506,6 @@ pub(crate) enum ClassSlotDeclaration {
     Absent,
     Names(u64),
 }
-
-/// Cold semantic declarations; existing class field and ABI offsets stay fixed.
-// Annotation values and evaluators belong to Dictionary. Reclaimed words 5/6
-// hold slot declarations and physical rows; policy8 and cached size9 stay fixed.
-pub(crate) const CLASS_DECLARATIONS_WORD: usize = 10;
-/// The compiled class statement that created this class, appended after the
-/// reference slots so no existing word moves. It is a plain scalar: the class
-/// owns no reference through it, and teardown leaves it alone.
-pub(crate) const CLASS_DEFINITION_WORD: usize = ClassReferenceSlot::NativeModule as usize + 1;
-/// The native iterator advance of this exact class, CPython's `tp_iternext`.
-/// A plain scalar code address like the definition word: no reference, no
-/// inheritance, and teardown leaves it alone.
-pub(crate) const CLASS_NATIVE_NEXT_WORD: usize = CLASS_DEFINITION_WORD + 1;
-pub(crate) const CLASS_PAYLOAD_WORDS: usize =
-    ClassReferenceSlot::DataclassInitTemplate as usize + 1;
 
 /// The identity of one compiled class statement (HF-220): its program slot
 /// plus one, so zero stays the word of every class no compiled statement
@@ -2550,10 +2526,7 @@ impl ClassDefinition {
 /// # Safety
 /// `ptr` must be a live class object payload that outlives the reference.
 unsafe fn class_definition_word<'a>(ptr: *mut u8) -> &'a std::sync::atomic::AtomicU64 {
-    unsafe {
-        &*(ptr.add(CLASS_DEFINITION_WORD * std::mem::size_of::<u64>())
-            as *const std::sync::atomic::AtomicU64)
-    }
+    unsafe { &*ptr.add(ClassScalarSlot::Definition.byte_offset()).cast() }
 }
 
 /// # Safety
@@ -2586,10 +2559,7 @@ pub(crate) type NativeNextFn = unsafe extern "C" fn(u64, u64) -> u64;
 /// # Safety
 /// `ptr` must be a live class object payload that outlives the reference.
 unsafe fn class_native_next_word<'a>(ptr: *mut u8) -> &'a std::sync::atomic::AtomicU64 {
-    unsafe {
-        &*(ptr.add(CLASS_NATIVE_NEXT_WORD * std::mem::size_of::<u64>())
-            as *const std::sync::atomic::AtomicU64)
-    }
+    unsafe { &*ptr.add(ClassScalarSlot::NativeNext.byte_offset()).cast() }
 }
 
 /// The native advance this exact class declared. A subclass declares none and
@@ -2719,8 +2689,7 @@ pub(crate) unsafe fn class_set_field_layout_owned(ptr: *mut u8, bits: u64) {
 
 pub(crate) unsafe fn class_set_cached_layout_size(ptr: *mut u8, size: usize) {
     unsafe {
-        let slot =
-            &*(ptr.add(9 * std::mem::size_of::<u64>()) as *const std::sync::atomic::AtomicUsize);
+        let slot = class_cached_size_word(ptr);
         match slot.compare_exchange(
             0,
             size,

@@ -571,13 +571,14 @@ pub struct GeneratedObjectAbiFacts {
     pub list_object_trailer_words: usize,
     pub iterator_payload_abi: u64,
     pub buffer2d_storage_abi: u64,
+    pub class_payload_abi: u64,
     pub header_layout_fingerprint: u64,
     pub c_heap_header_abi: u64,
     pub value_boxing_fingerprint: u64,
 }
 
 impl GeneratedObjectAbiFacts {
-    pub const fn words(self) -> [u64; 100] {
+    pub const fn words(self) -> [u64; 101] {
         [
             self.header_size as i64 as u64,
             self.header_align as u64,
@@ -676,6 +677,7 @@ impl GeneratedObjectAbiFacts {
             self.list_object_trailer_words as u64,
             self.iterator_payload_abi,
             self.buffer2d_storage_abi,
+            self.class_payload_abi,
             self.header_layout_fingerprint,
             self.c_heap_header_abi,
             self.value_boxing_fingerprint,
@@ -800,6 +802,7 @@ pub const GENERATED_OBJECT_ABI_FACTS: GeneratedObjectAbiFacts = GeneratedObjectA
     list_object_trailer_words: LIST_OBJECT_TRAILER_WORDS,
     iterator_payload_abi: ITERATOR_PAYLOAD_ABI,
     buffer2d_storage_abi: BUFFER2D_STORAGE_ABI,
+    class_payload_abi: CLASS_PAYLOAD_ABI,
     header_layout_fingerprint: HEADER_LAYOUT_FINGERPRINT,
     c_heap_header_abi: C_HEAP_HEADER_ABI,
     value_boxing_fingerprint: fingerprint_words([
@@ -865,13 +868,14 @@ pub const RUNTIME_CALLABLE_KEY_SCHEME: u64 = runtime_callable_key("molt_func_new
 /// Revision 18 binds Buffer2D's direct cell pointer and its distinct packed tag.
 /// Revision 19 binds the exception depth and baseline of the thread record.
 /// Revision 20 binds the active stack's virtual lexical entry admission.
-/// Revision 21 binds the checked build's Python entry count word, which
-/// moves the virtual exception depth from 128 to 136. Revision 22 binds the
-/// generated header layout. Revision 23 also binds the remainder of the
-/// sequence layout and its shared word width.
-/// Revision 24 binds the range and iterator layouts for both pointer widths.
-/// Revision 25 binds the Buffer2D storage layout and tags.
-/// Revision 26 binds the separately owned direct C heap prefix.
+/// Revision 21 binds the Python entry count and moves virtual exception depth.
+/// Revision 22 binds the generated header geometry, flags and storage widths.
+/// Revision 23 binds the boxed value encodings.
+/// Revision 24 binds sequence storage and its shared word width.
+/// Revision 25 binds iterator layouts for both pointer widths.
+/// Revision 26 binds Buffer2D storage, tags and extents.
+/// Revision 27 binds the direct C heap prefix.
+/// Revision 28 binds class payload slots and their owned tails.
 const _: () = assert!(
     GENERATED_OBJECT_ABI_FACTS.fingerprint() == GENERATED_OBJECT_ABI_FINGERPRINT,
     "native generated-object ABI changed: update generated_object_identity",
@@ -1555,7 +1559,6 @@ const _: () = {
     assert!(core::mem::align_of::<MoltRefCount>() == core::mem::align_of::<u32>());
 };
 
-pub const CLASS_POLICY_WORD_OFFSET: i32 = 8 * 8;
 pub const CLASS_POLICY_INSTANCE_KIND_SHIFT: u32 = 32;
 
 pub const JIT_TYPE_ID_LIST_BOOL: i64 = TYPE_ID_LIST_BOOL as i64;

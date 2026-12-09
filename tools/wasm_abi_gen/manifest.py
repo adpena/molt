@@ -2107,6 +2107,7 @@ MANIFEST_FIELDS = frozenset(
         "iterator_storage",
         "buffer2d_storage",
         "c_heap_header",
+        "class_storage",
         "generated_object_identity",
         "value_boxing",
         "compiled_declaration",

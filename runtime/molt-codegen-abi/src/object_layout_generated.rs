@@ -384,13 +384,99 @@ pub const C_HEAP_HEADER_ABI: u64 = crate::fingerprint_words([
     32,
 ]);
 
-pub const GENERATED_OBJECT_ABI_FINGERPRINT: u64 = 0x557d66e35a7a1bdd;
-pub const GENERATED_OBJECT_ABI_REVISION: u32 = 27;
+/// Non-owning slots in a class payload.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(usize)]
+pub enum ClassScalarSlot {
+    CachedSize = 9,
+    Declarations = 10,
+    Definition = 14,
+    LayoutPolicy = 8,
+    LayoutVersion = 4,
+    LifecyclePlan = 16,
+    NativeNext = 15,
+}
+
+impl ClassScalarSlot {
+    pub const fn byte_offset(self) -> usize {
+        self as usize * SEQUENCE_STORAGE_WORD_BYTES
+    }
+}
+
+pub const CLASS_PAYLOAD_WORDS: usize = 18;
+pub const CLASS_LAYOUT_VERSION_OFFSET: i32 = ClassScalarSlot::LayoutVersion.byte_offset() as i32;
+pub const CLASS_LIFECYCLE_PLAN_OFFSET: i32 = ClassScalarSlot::LifecyclePlan.byte_offset() as i32;
+pub const CLASS_PAYLOAD_ABI: u64 = crate::fingerprint_words([
+    0,
+    2,
+    3,
+    7,
+    1,
+    5,
+    6,
+    11,
+    12,
+    13,
+    17,
+    18,
+    ClassScalarSlot::CachedSize as u64,
+    ClassScalarSlot::Declarations as u64,
+    ClassScalarSlot::Definition as u64,
+    ClassScalarSlot::LayoutPolicy as u64,
+    ClassScalarSlot::LayoutVersion as u64,
+    ClassScalarSlot::LifecyclePlan as u64,
+    ClassScalarSlot::NativeNext as u64,
+    SEQUENCE_STORAGE_WORD_BYTES as u64,
+    CLASS_PAYLOAD_WORDS as u64,
+]);
+
+/// Declare the owning slots in their traversal and retirement order.
+#[macro_export]
+macro_rules! define_class_reference_slots {
+    () => {
+        #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+        #[repr(usize)]
+        pub(crate) enum ClassReferenceSlot {
+            Name = 0,
+            Bases = 2,
+            Mro = 3,
+            Qualname = 7,
+            Dictionary = 1,
+            SlotDeclaration = 5,
+            FieldLayout = 6,
+            InstanceDictionary = 11,
+            CreationDoc = 12,
+            NativeModule = 13,
+            DataclassInitTemplate = 17,
+            StructSequence = 18,
+        }
+
+        impl ClassReferenceSlot {
+            pub(crate) const ALL: [Self; 12] = [
+                Self::Name,
+                Self::Bases,
+                Self::Mro,
+                Self::Qualname,
+                Self::Dictionary,
+                Self::SlotDeclaration,
+                Self::FieldLayout,
+                Self::InstanceDictionary,
+                Self::CreationDoc,
+                Self::NativeModule,
+                Self::DataclassInitTemplate,
+                Self::StructSequence,
+            ];
+        }
+    };
+}
+
+pub const GENERATED_OBJECT_ABI_FINGERPRINT: u64 = 0xba85e919f23bd115;
+pub const GENERATED_OBJECT_ABI_REVISION: u32 = 28;
 
 /// Name the link witness shared by compiled code and its runtime.
 #[macro_export]
 macro_rules! generated_object_abi_link_symbol {
     ($mode:literal) => {
-        concat!("molt_generated_object_abi_557d66e35a7a1bdd_", $mode, "_v27")
+        concat!("molt_generated_object_abi_ba85e919f23bd115_", $mode, "_v28")
     };
 }

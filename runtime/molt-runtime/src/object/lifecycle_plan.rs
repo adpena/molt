@@ -20,11 +20,8 @@ use super::{
     class_storage, layout, object_type_id, seq_access,
 };
 use crate::obj_from_bits;
+use molt_codegen_abi::ClassScalarSlot;
 use std::sync::atomic::{AtomicU64, Ordering};
-
-/// The class payload word that holds the plan: a scalar, no reference, left
-/// alone by class teardown.
-pub(crate) const CLASS_LIFECYCLE_PLAN_WORD: usize = layout::CLASS_NATIVE_NEXT_WORD + 1;
 
 // The plan word's layout is `molt_codegen_abi::object_lifecycle`'s, which
 // compiled allocation and release read inline.
@@ -34,10 +31,6 @@ use molt_codegen_abi::object_lifecycle::{
     PLAN_POLL_ADAPTER as POLL_ADAPTER, PLAN_PRESENT as PRESENT,
     PLAN_SIZE_CLASS_SHIFT as SIZE_CLASS_SHIFT, PLAN_UNTRACKED as UNTRACKED,
 };
-const _: () = assert!(
-    CLASS_LIFECYCLE_PLAN_WORD * 8
-        == molt_codegen_abi::object_lifecycle::CLASS_LIFECYCLE_PLAN_OFFSET as usize
-);
 
 /// The facts about a class's identity that no mutation changes, given when
 /// it seals.
@@ -120,7 +113,9 @@ impl ClassLifecyclePlan {
 #[inline(always)]
 unsafe fn plan_word<'a>(class: *mut u8) -> &'a AtomicU64 {
     unsafe {
-        &*(class.add(CLASS_LIFECYCLE_PLAN_WORD * std::mem::size_of::<u64>()) as *const AtomicU64)
+        &*class
+            .add(ClassScalarSlot::LifecyclePlan.byte_offset())
+            .cast()
     }
 }
 
