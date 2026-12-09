@@ -129,7 +129,7 @@ unsafe fn commit_specialized_list_promotion(
     backing: *mut crate::object::molt_vec::MoltVec<u64>,
 ) {
     unsafe {
-        *(ptr as *mut *mut crate::object::molt_vec::MoltVec<u64>) = backing;
+        *super::layout::list_storage_slot(ptr) = backing;
         (*header_from_obj_ptr(ptr)).type_id = TYPE_ID_LIST;
         super::gc::gc_track_if_cyclic(py, ptr, TYPE_ID_LIST);
     }

@@ -7,6 +7,9 @@ from collections.abc import Mapping
 from types import MappingProxyType
 from typing import Literal
 
+INT_MIN_INLINE: int = -70368744177664
+INT_MAX_INLINE: int = 70368744177663
+
 WASM_EXECUTION_MANIFEST_VERSION: int = 5
 
 WASM_EXECUTION_MANIFEST_REQUIRED_ENVIRONMENT: tuple[str, ...] = ("MOLT_CAPABILITIES", "MOLT_CAPABILITY_TIER", "MOLT_CAPABILITY_POLICY_DIGEST")

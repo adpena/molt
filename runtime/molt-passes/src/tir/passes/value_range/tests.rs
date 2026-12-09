@@ -61,7 +61,7 @@ fn symbolic_lt_len_proof() {
 fn unknown_everything_proves_nothing() {
     let res = ValueRangeResult::default();
     assert!(!res.proves_index_in_bounds(BlockId(0), ValueId(0), ValueId(1)));
-    assert!(!res.fits_inline_int47(ValueId(0)));
+    assert!(!res.fits_inline_int(ValueId(0)));
     let _ = TirBlock {
         id: BlockId(0),
         args: vec![],
@@ -231,7 +231,7 @@ fn scalar_binding_views_preserve_recurrences_ranges_and_carriers() {
         for (start, stop, step) in [
             (0, 8, 1),
             (7, -1, -1),
-            ((1_i64 << 46) - 3, (1_i64 << 46) + 1, 1),
+            (IntRange::INLINE.hi - 2, IntRange::INLINE.hi + 2, 1),
             (i64::MAX - 4, i64::MAX, 1),
         ] {
             let (mut func, header, body, _, iv) = ranged_counter(start, stop, step, nsw);
@@ -283,9 +283,8 @@ fn scalar_binding_views_preserve_recurrences_ranges_and_carriers() {
             );
             assert_eq!(vr.resolve(next_view), next);
             let repr = crate::representation_facts::repr_by_value_for(&func, Some(&vr));
-            let expected = if (-(1_i64 << 46)..(1_i64 << 46)).contains(&start)
-                && (-(1_i64 << 46)..(1_i64 << 46)).contains(&stop)
-            {
+            let inline = IntRange::INLINE.lo..=IntRange::INLINE.hi;
+            let expected = if inline.contains(&start) && inline.contains(&stop) {
                 Repr::RawI64Safe
             } else {
                 Repr::MaybeBigInt
@@ -434,7 +433,7 @@ fn zero_trip_and_overflowing_final_guards_do_not_invent_body_hulls() {
         assert!(vr.range_of(iv).is_full());
         assert!(vr.range_at(header, iv).is_full());
         assert_eq!(vr.range_at(body, iv), IntRange::point(i64::MAX - 1));
-        assert!(!vr.fits_inline_int47(iv));
+        assert!(!vr.fits_inline_int(iv));
     }
 }
 
@@ -582,16 +581,16 @@ fn e2e_derived_values_get_proven_ranges() {
     );
     // i + 1 ∈ [1, 10] — the `p.y = i + 1` shape.
     assert_eq!(vr.range_of(i_plus_1), IntRange::new(1, 10));
-    assert!(vr.fits_inline_int47(i_plus_1));
+    assert!(vr.fits_inline_int(i_plus_1));
     // i & 15 ∈ [0, 15] (mask bound — holds even if i were unknown).
     assert_eq!(vr.range_of(i_and_15), IntRange::new(0, 15));
-    assert!(vr.fits_inline_int47(i_and_15));
+    assert!(vr.fits_inline_int(i_and_15));
     // i % 4 ∈ [0, 3].
     assert_eq!(vr.range_of(i_mod_4), IntRange::new(0, 3));
-    assert!(vr.fits_inline_int47(i_mod_4));
+    assert!(vr.fits_inline_int(i_mod_4));
     // i << 30 ∈ [0, 9 << 30] = [0, 9663676416] — still well within 2^46.
     assert_eq!(vr.range_of(i_shl_30), IntRange::new(0, 9i64 << 30));
-    assert!(vr.fits_inline_int47(i_shl_30));
+    assert!(vr.fits_inline_int(i_shl_30));
 }
 
 #[test]
@@ -631,7 +630,7 @@ fn e2e_shl_past_inline_window_not_proven_inline() {
     // Range is proven ([0, 9<<45]) but does NOT fit the inline window.
     assert_eq!(vr.range_of(shl_res), IntRange::new(0, 9i64 << 45));
     assert!(
-        !vr.fits_inline_int47(shl_res),
+        !vr.fits_inline_int(shl_res),
         "9<<45 exceeds 2^46-1 — must NOT be proven inline"
     );
 }
@@ -651,7 +650,7 @@ fn range_loop_with_floordiv(stop: i64, divisor: i64) -> (TirFunction, ValueId, V
 
 #[test]
 fn e2e_floordiv_const_proven_inline() {
-    // (a) for i in range(1000): i // 3 ∈ [0, 333] ⊂ inline-int47, so the
+    // (a) for i in range(1000): i // 3 ∈ [0, 333] ⊂ inline-int, so the
     // result keeps the raw-i64 lane instead of boxing to MaybeBigInt — the
     // perf unlock for the numeric-loop class.
     let (func, iv, q) = range_loop_with_floordiv(1000, 3);
@@ -664,7 +663,7 @@ fn e2e_floordiv_const_proven_inline() {
     );
     assert_eq!(vr.range_of(q), IntRange::new(0, 333), "999 // 3 == 333");
     assert!(
-        vr.fits_inline_int47(q),
+        vr.fits_inline_int(q),
         "i // 3 over [0, 999] must be proven inline (raw lane fires)"
     );
 }
@@ -695,7 +694,7 @@ fn e2e_floordiv_negative_dividend_floor_exact() {
         IntRange::new(-3, 0),
         "(-i) // 3 floors toward -inf to [-3, 0]"
     );
-    assert!(vr.fits_inline_int47(q));
+    assert!(vr.fits_inline_int(q));
 }
 
 /// `x // c` of a full-range raw dividend: the quotient fits i64 exactly when
@@ -743,7 +742,7 @@ fn e2e_floordiv_divisor_spanning_zero_not_proven() {
     // value. Its range is FULL (spans 0), so the divisor is not provably
     // non-zero/sign-uniform ⇒ NO range proof for q. Fail-closed: a possible
     // ZeroDivisionError or sign flip must never yield a tight bound (a false
-    // bound here is the inline-int47 truncation P0).
+    // bound here is the inline-int truncation P0).
     let (mut func, body, _a, iv) = range_loop_vr(64, 10);
     let k = func.fresh_value(); // opaque: never given a ConstInt def.
     let q = func.fresh_value();
@@ -758,7 +757,7 @@ fn e2e_floordiv_divisor_spanning_zero_not_proven() {
         "opaque (zero-spanning) divisor ⇒ no proof"
     );
     assert!(
-        !vr.fits_inline_int47(q),
+        !vr.fits_inline_int(q),
         "unproven floordiv result must stay boxed"
     );
 }
@@ -807,9 +806,9 @@ fn shl_count_outside_0_63_is_not_raw_i64_safe() {
     let vr = compute_value_range(None, &func, &scev);
     // Both results are range-proven inside the inline window...
     assert_eq!(vr.range_of(bad_res), IntRange::point(0), "0<<70 == 0");
-    assert!(vr.fits_inline_int47(bad_res));
+    assert!(vr.fits_inline_int(bad_res));
     assert_eq!(vr.range_of(good_res), IntRange::point(40), "5<<3 == 40");
-    assert!(vr.fits_inline_int47(good_res));
+    assert!(vr.fits_inline_int(good_res));
     // ...but only the in-range-count shift may carry a raw i64.
     let raw = raw_i64_safe_values_for(&func, &vr);
     assert!(
@@ -953,14 +952,14 @@ fn e2e_unbounded_accumulator_stays_unranged() {
     let scev = compute_scev(&func);
     let vr = compute_value_range(None, &func, &scev);
     // The IV is a proper AddRec and IS ranged.
-    assert!(vr.fits_inline_int47(iv) || vr.range_of(iv).hi <= 999_999);
+    assert!(vr.fits_inline_int(iv) || vr.range_of(iv).hi <= 999_999);
     // The accumulator phi and its update MUST stay un-proven (FULL).
     assert!(
-        !vr.fits_inline_int47(total),
+        !vr.fits_inline_int(total),
         "unbounded accumulator phi must never be proven inline"
     );
     assert!(
-        !vr.fits_inline_int47(next_t),
+        !vr.fits_inline_int(next_t),
         "accumulator update (total + i) must never be proven inline — it can \
              exceed the inline window and even i64, requiring a boxed BigInt"
     );
@@ -1110,13 +1109,13 @@ fn masked_back_edge_phi_narrows_and_is_raw_safe() {
         "masked-accumulator phi must narrow to the JOIN of its incomings"
     );
     assert!(
-        vr.fits_inline_int47(s_phi),
+        vr.fits_inline_int(s_phi),
         "[0, 2**32-1] fits the 2**46 inline window"
     );
     // The re-sweep ranges the shift result `s << 1` to [0, MASK<<1], which
     // fits the inline window — the value the raw-i64 shift seed needs.
     assert_eq!(vr.range_of(shl_res), IntRange::new(0, mask << 1));
-    assert!(vr.fits_inline_int47(shl_res));
+    assert!(vr.fits_inline_int(shl_res));
 
     // End-to-end: the shift result IS now a raw-i64-safe carrier (count 1 in
     // [0,63] AND result fits inline) — the boxed `molt_lshift` lane is gone.
@@ -1152,11 +1151,11 @@ fn non_masked_back_edge_phi_does_not_narrow() {
         "unmasked doubling phi must NOT narrow — it grows past i64"
     );
     assert!(
-        !vr.fits_inline_int47(s_phi),
+        !vr.fits_inline_int(s_phi),
         "unbounded doubling accumulator must never be proven inline"
     );
     assert!(
-        !vr.fits_inline_int47(shl_res),
+        !vr.fits_inline_int(shl_res),
         "the unproven shift result must never be proven inline"
     );
     // End-to-end: NOT raw-i64-safe — the boxed BigInt-correct lane is kept.
@@ -1183,7 +1182,7 @@ fn masked_back_edge_narrows_with_wider_shift() {
     assert_eq!(vr.range_of(s_next), IntRange::new(0, mask));
     assert_eq!(vr.range_of(s_phi), IntRange::new(0, mask));
     assert_eq!(vr.range_of(shl_res), IntRange::new(0, mask << 4));
-    assert!(vr.fits_inline_int47(shl_res));
+    assert!(vr.fits_inline_int(shl_res));
 }
 
 #[test]
@@ -1201,11 +1200,11 @@ fn masked_back_edge_does_not_narrow_when_mask_overflows_window() {
         "phi narrows to the (sound) masked bound even when it exceeds the window"
     );
     assert!(
-        !vr.fits_inline_int47(s_phi),
+        !vr.fits_inline_int(s_phi),
         "a [0, 2**48-1] phi must NOT be proven inline (exceeds 2**46)"
     );
     assert!(
-        !vr.fits_inline_int47(shl_res),
+        !vr.fits_inline_int(shl_res),
         "the shift result of an out-of-window masked phi must not be inline"
     );
 }
@@ -1369,12 +1368,12 @@ fn masked_back_edge_narrows_with_derived_mask_and_vestigial_loopend() {
              poison the JOIN"
     );
     assert!(
-        vr.fits_inline_int47(s_phi),
+        vr.fits_inline_int(s_phi),
         "[0, 2**32-1] fits the inline window"
     );
     // The shift result feeds the raw-i64 seed.
     assert_eq!(vr.range_of(shl_res), IntRange::new(0, mask_val << 1));
-    assert!(vr.fits_inline_int47(shl_res));
+    assert!(vr.fits_inline_int(shl_res));
     use crate::representation_facts::raw_i64_safe_values_for;
     let raw = raw_i64_safe_values_for(&func, &vr);
     assert!(
@@ -1575,28 +1574,27 @@ fn masked_accumulator(unboxed_bound: bool) -> Accumulator {
 
 #[test]
 fn an_inline_bound_bounds_the_counter_and_a_masked_accumulator() {
-    use crate::tir::numeric_facts::INLINE_INT47_HI;
     let acc = masked_accumulator(true);
     let vr = compute_value_range(None, &acc.func, &compute_scev(&acc.func));
     // At most 2**46 - 1 back edges: `i` takes 0 ..= 2**46 - 1 at the header
     // and at most 2**46 - 2 in the body, so `i + 1` is an inline int.
-    assert_eq!(vr.range_of(acc.iv), IntRange::new(0, INLINE_INT47_HI));
+    assert_eq!(vr.range_of(acc.iv), IntRange::new(0, IntRange::INLINE.hi));
     assert_eq!(
         vr.range_at(acc.body, acc.iv),
-        IntRange::new(0, INLINE_INT47_HI - 1)
+        IntRange::new(0, IntRange::INLINE.hi - 1)
     );
-    assert!(vr.fits_inline_int47(acc.next_i));
+    assert!(vr.fits_inline_int(acc.next_i));
     // Each back edge adds 0 ..= 7: the sum stays far inside i64, though not
     // inside the inline window.
     assert_eq!(
         vr.range_of(acc.total),
-        IntRange::new(0, 7 * INLINE_INT47_HI)
+        IntRange::new(0, 7 * IntRange::INLINE.hi)
     );
     assert_eq!(
         vr.range_of(acc.next_t),
-        IntRange::new(0, 7 * INLINE_INT47_HI + 7)
+        IntRange::new(0, 7 * IntRange::INLINE.hi + 7)
     );
-    assert!(!vr.fits_inline_int47(acc.next_t));
+    assert!(!vr.fits_inline_int(acc.next_t));
 }
 
 #[test]
@@ -1607,7 +1605,7 @@ fn an_unknown_bound_bounds_no_recurrence() {
     let vr = compute_value_range(None, &acc.func, &compute_scev(&acc.func));
     assert!(vr.range_of(acc.iv).is_full());
     assert!(vr.range_of(acc.total).is_full());
-    assert!(!vr.fits_inline_int47(acc.next_i));
+    assert!(!vr.fits_inline_int(acc.next_i));
 }
 
 #[test]
@@ -1620,7 +1618,7 @@ fn a_step_that_reads_its_own_phi_proves_no_bound() {
     block.ops[1].operands = vec![acc.total, acc.total];
     let vr = compute_value_range(None, &acc.func, &compute_scev(&acc.func));
     assert!(vr.range_of(acc.total).is_full());
-    assert!(!vr.fits_inline_int47(acc.next_t));
+    assert!(!vr.fits_inline_int(acc.next_t));
 }
 
 /// Decimal-style folds with signed digits: the byte producer stands for any

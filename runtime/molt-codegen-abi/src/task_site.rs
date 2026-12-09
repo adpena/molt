@@ -27,11 +27,9 @@ use crate::boxed_word::{generate_box_inline_int, generate_inline_int_fits};
 use crate::frame_record::FrameBuilder;
 use crate::word::WordComparison;
 use crate::{
-    POINTER_MASK, QNAN, TAG_NONE, TASK_KIND_COROUTINE, TASK_KIND_FUTURE, TASK_KIND_GENERATOR,
+    TASK_KIND_COROUTINE, TASK_KIND_FUTURE, TASK_KIND_GENERATOR,
     THREAD_RECORD_PENDING_INVOCATION_OFFSET,
 };
-
-const NONE_BITS: u64 = QNAN | TAG_NONE;
 
 /// The runtime object kind `molt_task_new` allocates.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -295,17 +293,17 @@ pub fn generate_task_construction<B: TaskSiteBuilder>(
         TaskFrameContext::PendingInvocation { thread } => {
             b.load_word(thread, THREAD_RECORD_PENDING_INVOCATION_OFFSET)
         }
-        TaskFrameContext::NoFrame => b.constant(NONE_BITS),
+        TaskFrameContext::NoFrame => b.constant(crate::box_none_bits() as u64),
     };
     let kind = b.constant(layout.runtime_kind().bits() as u64);
     let task = b.task_new(poll, frame_bytes, kind, function);
     let result = b.local();
     b.set(result, task);
-    let none = b.constant(NONE_BITS);
+    let none = b.constant(crate::box_none_bits() as u64);
     let allocated = b.compare(WordComparison::NotEqual, task, none);
     let payload_base = layout.payload_base_offset(generator_control_bytes);
     b.if_then(allocated, |b| {
-        let address = b.and(task, POINTER_MASK);
+        let address = crate::boxed_word::generate_ptr_payload(b, task);
         let slot_offset = |slot: usize| {
             i32::try_from(slot * 8)
                 .ok()

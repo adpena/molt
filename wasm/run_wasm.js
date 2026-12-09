@@ -463,10 +463,6 @@ const initializeWasiForInstance = (instance, memory) => {
   initializeWasiContextForInstance(wasi, instance, memory);
 };
 
-const QNAN = 0x7ff8000000000000n;
-const TAG_BOOL = 0x0002000000000000n;
-const TAG_MASK = 0x0007000000000000n;
-
 const MAX_DB_FRAME_SIZE = 64 * 1024 * 1024;
 const CANCEL_POLL_MS = 10;
 const DB_WORKER_CLOSE_TIMEOUT_MS = 250;
@@ -505,8 +501,7 @@ const PROCESS_STDIO_STDOUT = 1;
 const PROCESS_STDIO_STDERR = 2;
 const WS_BUFFER_MAX = Number.parseInt(process.env.MOLT_WASM_WS_BUFFER_MAX || '1048576', 10);
 
-const isBoolBits = (bits) => (bits & (QNAN | TAG_MASK)) === (QNAN | TAG_BOOL);
-const unboxBool = (bits) => (bits & 1n) === 1n;
+const { isBoolBits, unboxBool } = require('./execution_abi_generated.js').value_boxing;
 
 const dbHostUnavailable = (outPtr) => {
   if (!wasmMemory) return 7;

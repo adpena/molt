@@ -339,7 +339,7 @@ fn code_identity(code: u64) -> u64 {
 /// answer its word. The kernel's attached context is lent through.
 fn enter_trampoline(context: u64, trampoline: u64, closure: u64, arity: u64) -> u64 {
     let argv: Vec<u64> = (0..arity)
-        .map(|index| (0x7ff8 << 48) | (1 << 48) | (2 + index))
+        .map(|index| molt_codegen_abi::box_int_bits((2 + index) as i64) as u64)
         .collect();
     // SAFETY: the constructor was handed a callable trampoline, whose
     // signature is `(context, closure, argv, argc) -> word`.

@@ -6,7 +6,6 @@ use std::vec;
 use std::vec::Vec;
 
 use super::*;
-use crate::TAG_PTR;
 use crate::test_machine::{Event, MODEL_ASYNCGEN, MODEL_BIG_INT, MODEL_CANCEL_TOKEN, Machine};
 use crate::thread_record::RecordWordBuilder;
 
@@ -14,9 +13,9 @@ const CONTROL: i32 = 48;
 const POLL: u64 = 0x1000;
 const FRAME_BYTES: u64 = 64;
 const TASK_ADDRESS: u64 = 0x8000;
-const TASK: u64 = QNAN | TAG_PTR | TASK_ADDRESS;
-const FUNCTION: u64 = QNAN | TAG_PTR | 0x9000;
-const NONE: u64 = QNAN | TAG_NONE;
+const TASK: u64 = crate::box_ptr_bits(TASK_ADDRESS) as u64;
+const FUNCTION: u64 = crate::box_ptr_bits(0x9000) as u64;
+const NONE: u64 = crate::box_none_bits() as u64;
 
 /// Run one construction whose payload slot `i` holds word `0xA0 + i` with
 /// custody `custody[i]`.
@@ -278,7 +277,7 @@ fn raw_ints_box_once_the_task_exists_and_repeats_share_one_identity() {
         TaskPayload::Words(&payload),
     );
     assert_eq!(result, TASK);
-    let inline_small = crate::QNAN | crate::boxed_word::BoxTag::Int.bits() | small;
+    let inline_small = crate::box_int_bits(small as i64) as u64;
     assert_eq!(
         m.events,
         vec![

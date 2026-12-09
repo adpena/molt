@@ -381,18 +381,7 @@ PyAPI_DATA(PyTypeObject) PyDictProxy_Type;
 #define Py_UNUSED(name) name
 #endif
 
-typedef void (*_MoltCHeapDealloc)(PyObject *);
-
-typedef struct _MoltCHeapObject {
-    uint64_t magic;
-    uint32_t refcnt;
-    uint32_t kind;
-    PyTypeObject *type;
-    _MoltCHeapDealloc dealloc;
-} _MoltCHeapObject;
-
-#define _MOLT_C_HEAP_MAGIC UINT64_C(0x4d4f4c54434f424a)
-#define _MOLT_C_HEAP_REFCNT_IMMORTAL UINT32_MAX
+#include "shared/_molt_c_heap.generated.h"
 
 static inline int _molt_c_heap_object_is(const PyObject *obj) {
     return obj != NULL && molt_c_heap_contains((uintptr_t)obj) != 0;

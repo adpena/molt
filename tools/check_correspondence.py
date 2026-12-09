@@ -66,7 +66,7 @@ ROOT = _find_repo_root()
 LEAN_DIR = ROOT / "formal" / "lean"
 
 # Lean sources
-NANBOX_LEAN = LEAN_DIR / "MoltTIR" / "Runtime" / "NanBox.lean"
+NANBOX_LEAN = LEAN_DIR / "MoltTIR" / "Runtime" / "NanBoxFacts.lean"
 SYNTAX_LEAN = LEAN_DIR / "MoltTIR" / "Syntax.lean"
 TYPES_LEAN = LEAN_DIR / "MoltTIR" / "Types.lean"
 EVAL_LEAN = LEAN_DIR / "MoltTIR" / "Semantics" / "EvalExpr.lean"
@@ -74,7 +74,9 @@ LATTICE_LEAN = LEAN_DIR / "MoltTIR" / "Passes" / "Lattice.lean"
 SCCP_LEAN = LEAN_DIR / "MoltTIR" / "Passes" / "SCCP.lean"
 
 # Rust sources
-CODEGEN_ABI_RS = ROOT / "runtime" / "molt-codegen-abi" / "src" / "lib.rs"
+CODEGEN_ABI_RS = (
+    ROOT / "runtime" / "molt-codegen-abi" / "src" / "object_layout_generated.rs"
+)
 TIR_TYPES_RS = ROOT / "runtime" / "molt-ir" / "src" / "tir" / "types.rs"
 FRONTEND_TYPES_PY = ROOT / "src" / "molt" / "frontend" / "_types.py"
 LEAN_PASSES_DIR = LEAN_DIR / "MoltTIR" / "Passes"
@@ -193,6 +195,8 @@ def check_nanbox_constants() -> CategoryResult:
         "TAG_MASK": "TAG_MASK",
         "INT_MASK": "INT_MASK",
         "INT_SIGN": "INT_SIGN_BIT",
+        "POINTER_MASK": "POINTER_MASK",
+        "BOOL_PAYLOAD_MASK": "BOOL_PAYLOAD_MASK",
     }
 
     for lean_name, lean_val in lean_consts.items():

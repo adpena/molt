@@ -55,15 +55,10 @@ use crate::frame_record::FrameBuilder;
 use crate::list_item::ListLocking;
 use crate::word::WordComparison;
 use crate::{
-    HEADER_AUX_KIND_CLASS_INLINE, HEADER_AUX_KIND_OFFSET, HEADER_AUX_OFFSET,
-    HEADER_CLASS_WORD_BITS_MASK, HEADER_FLAG_HAS_INSTANCE_DICT, HEADER_FLAG_HAS_PTRS,
-    HEADER_FLAGS_OFFSET, HEADER_TYPE_ID_OFFSET, POINTER_MASK, QNAN, TAG_NONE, TYPE_ID_OBJECT,
+    HEADER_AUX_KIND_CLASS_INLINE, HEADER_AUX_OFFSET, HEADER_CLASS_WORD_BITS_MASK,
+    HEADER_FLAG_HAS_INSTANCE_DICT, HEADER_FLAG_HAS_PTRS, HEADER_FLAGS_AUX_KIND_SHIFT,
+    HEADER_FLAGS_OFFSET, HEADER_TYPE_ID_OFFSET, TYPE_ID_OBJECT,
 };
-
-/// The aux kind sits in the high 16 bits of the 64-bit header word at the
-/// flags offset (little-endian, every Molt target).
-const AUX_KIND_SHIFT: i32 = 8 * (HEADER_AUX_KIND_OFFSET - HEADER_FLAGS_OFFSET);
-const _: () = assert!(AUX_KIND_SHIFT == 48);
 
 /// How many later words a first insertion must precede. The exact allocation
 /// fixes the field extent while the receiver remains inline. An incompatible
@@ -131,18 +126,18 @@ fn admit_receiver<B: FrameBuilder>(b: &mut B, pointer: B::Word) -> B::Word {
 fn require_not_missing<B: FrameBuilder>(b: &mut B, word: B::Word) {
     let is_ptr = generate_has_tag(b, word, BoxTag::Ptr);
     b.if_then(is_ptr, |b| {
-        let pointer = b.and(word, POINTER_MASK);
+        let pointer = crate::boxed_word::generate_ptr_payload(b, word);
         let kind = b.load_header_u32(pointer, HEADER_TYPE_ID_OFFSET);
         let is_object =
             compare_immediate(b, WordComparison::Equal, kind, u64::from(TYPE_ID_OBJECT));
         b.if_then(is_object, |b| {
             let header = b.load_word(pointer, HEADER_FLAGS_OFFSET);
-            let aux_kind = b.and(header, 0xFFFF << AUX_KIND_SHIFT);
+            let aux_kind = b.and(header, (u16::MAX as u64) << HEADER_FLAGS_AUX_KIND_SHIFT);
             let class_inline = compare_immediate(
                 b,
                 WordComparison::Equal,
                 aux_kind,
-                u64::from(HEADER_AUX_KIND_CLASS_INLINE) << AUX_KIND_SHIFT,
+                u64::from(HEADER_AUX_KIND_CLASS_INLINE) << HEADER_FLAGS_AUX_KIND_SHIFT,
             );
             b.require(class_inline);
             let class_word = b.load_word(pointer, HEADER_AUX_OFFSET);
@@ -165,7 +160,7 @@ fn with_inline_field<B: FrameBuilder>(
 ) {
     let is_ptr = generate_has_tag(b, object, BoxTag::Ptr);
     b.if_then(is_ptr, |b| {
-        let pointer = b.and(object, POINTER_MASK);
+        let pointer = crate::boxed_word::generate_ptr_payload(b, object);
         if locking == ListLocking::FreeThreaded {
             miss(b, pointer);
             return;
@@ -198,7 +193,7 @@ pub fn generate_field_slot_get<B: FieldSlotBuilder>(
     cold: impl FnOnce(&mut B, B::Word) -> B::Word,
 ) -> B::Word {
     let result = b.local();
-    let none = b.constant(QNAN | TAG_NONE);
+    let none = b.constant(crate::box_none_bits() as u64);
     b.set(result, none);
     with_inline_field(
         b,
@@ -228,7 +223,7 @@ pub fn generate_field_slot_probe<B: FrameBuilder>(
     offset: i32,
     locking: ListLocking,
 ) -> B::Word {
-    let none = b.constant(QNAN | TAG_NONE);
+    let none = b.constant(crate::box_none_bits() as u64);
     if locking == ListLocking::FreeThreaded {
         return none;
     }
@@ -264,7 +259,7 @@ pub fn generate_field_slot_set<B: FieldSlotBuilder>(
 ) {
     let is_ptr = generate_has_tag(b, object, BoxTag::Ptr);
     b.if_then(is_ptr, |b| {
-        let pointer = b.and(object, POINTER_MASK);
+        let pointer = crate::boxed_word::generate_ptr_payload(b, object);
         if locking == ListLocking::FreeThreaded {
             cold(b, pointer);
             return;

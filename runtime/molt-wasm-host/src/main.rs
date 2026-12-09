@@ -92,11 +92,6 @@ struct Limits {
     max: Option<u32>,
 }
 
-const QNAN: u64 = 0x7ff8_0000_0000_0000;
-const TAG_INT: u64 = 0x0001_0000_0000_0000;
-const TAG_BOOL: u64 = 0x0002_0000_0000_0000;
-const TAG_MASK: u64 = 0x0007_0000_0000_0000;
-const INT_MASK: u64 = (1 << 47) - 1;
 const MAX_DB_FRAME_SIZE: usize = 64 * 1024 * 1024;
 const CANCEL_POLL_MS: u64 = 10;
 const CANCEL_POLL_BATCH: usize = 256;

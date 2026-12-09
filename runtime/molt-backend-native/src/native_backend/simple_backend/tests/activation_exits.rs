@@ -214,8 +214,12 @@ fn activation_exits_use_the_frame_the_exact_sentinel_and_one_return_owner() {
         "{}",
         function.display()
     );
-    let address = masked_operand(function, register_args[1], 0x0000_ffff_ffff_ffff)
-        .expect("the wait address retains all 48 unsigned payload bits");
+    let address = masked_operand(
+        function,
+        register_args[1],
+        molt_codegen_abi::POINTER_MASK as i64,
+    )
+    .expect("the wait address retains the full unsigned pointer payload");
     assert!(
         value_originates_only_from(function, address, future),
         "{}",

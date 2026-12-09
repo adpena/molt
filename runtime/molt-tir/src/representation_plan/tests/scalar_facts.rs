@@ -1,4 +1,6 @@
 //! Producer carriers through native linkage and reference ownership.
+use molt_ir::tir::numeric_facts::IntRange;
+
 use super::super::test_fixtures::{function, op};
 use super::super::*;
 use crate::ir::OpIR;
@@ -165,10 +167,10 @@ fn final_carriers_follow_ssa_identity_across_authored_name_collisions() {
 fn final_carriers_preserve_inline_integer_boundary_and_float_bool_carriers() {
     for (value, inline) in [
         (0, true),
-        ((1_i64 << 46) - 1, true),
-        (-(1_i64 << 46), true),
-        (-(1_i64 << 46) - 1, false),
-        (1_i64 << 46, false),
+        (IntRange::INLINE.hi, true),
+        (IntRange::INLINE.lo, true),
+        (IntRange::INLINE.lo - 1, false),
+        (IntRange::INLINE.hi + 1, false),
         (i64::MIN, false),
         (i64::MAX, false),
     ] {

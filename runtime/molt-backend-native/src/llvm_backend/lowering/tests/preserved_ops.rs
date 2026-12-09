@@ -420,7 +420,7 @@ fn descriptor_constructors_share_boxed_admission_and_argument_materialization() 
             .unwrap_or_else(|error| panic!("{kind}: {:?}", error.diagnostics()))
             .print_to_string()
             .to_string();
-        let boxed = (nanbox::QNAN | nanbox::TAG_INT | 7) as i64;
+        let boxed = (molt_codegen_abi::box_int_bits(7) as u64) as i64;
         let call = ir
             .lines()
             .find(|line| line.contains_execution(&format!("call i64 @{symbol}(")))

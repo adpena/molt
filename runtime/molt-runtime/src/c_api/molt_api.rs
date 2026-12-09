@@ -2,11 +2,13 @@
 
 use super::*;
 use crate::BuiltinExc;
+use molt_codegen_abi::{C_HEAP_MAGIC, C_HEAP_REFCNT_IMMORTAL, CHeapHeader, CHeapKind};
 
 static C_HEAP_OBJECTS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<usize>>> =
     std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashSet::new()));
-static C_HEAP_TYPES: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<u32, usize>>> =
-    std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+static C_HEAP_TYPES: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<CHeapKind, usize>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
 
 #[unsafe(no_mangle)]
 pub extern "C" fn molt_c_api_version() -> u32 {
@@ -161,7 +163,10 @@ pub extern "C" fn molt_c_heap_contains(ptr: usize) -> i32 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn molt_c_heap_type_canonicalize(kind: u32, ptr: usize) -> usize {
-    if kind == 0 || ptr == 0 {
+    let Some(kind) = CHeapKind::decode(kind) else {
+        return 0;
+    };
+    if ptr == 0 {
         return 0;
     }
     let canonical = {
@@ -188,38 +193,19 @@ pub extern "C" fn molt_c_heap_type_canonicalize(kind: u32, ptr: usize) -> usize 
 // C-heap header validation on top so a lease is only ever handed out for a
 // registered object whose typed header agrees with the registered exporter.
 
-/// Magic word stamped into the shared `_MoltCHeapObject` header (`"MOLTCOBJ"`).
-const C_HEAP_MAGIC: u64 = 0x4d4f4c54434f424a;
-const C_HEAP_REFCNT_IMMORTAL: u32 = molt_codegen_abi::IMMORTAL_REFCOUNT;
-const C_HEAP_KIND_TAG_MASK: u32 = 0x0000_ff00;
-const C_HEAP_OBJECT_KIND_TAG: u32 = 0x0000_4100;
-const C_HEAP_TYPE_KIND_TAG: u32 = 0x0000_5400;
-
 static C_HEAP_BUFFER_EXPORTERS: std::sync::LazyLock<
-    std::sync::Mutex<std::collections::HashMap<u32, CHeapBufferExporterEntry>>,
+    std::sync::Mutex<std::collections::HashMap<CHeapKind, CHeapBufferExporterEntry>>,
 > = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
 
-/// The prefix of every registered C-heap object/type: mirrors `_MoltCHeapObject`
-/// in `include/molt/Python.h`. Validated (never dereferenced blindly) before any
-/// buffer lease is exported.
-#[repr(C)]
-struct CHeapHeader {
-    magic: u64,
-    refcnt: u32,
-    kind: u32,
-    type_ptr: usize,
-    dealloc: usize,
-}
-
-unsafe fn c_heap_header(ptr: usize) -> Option<&'static CHeapHeader> {
+unsafe fn c_heap_header(ptr: usize) -> Option<(&'static CHeapHeader, CHeapKind)> {
     if ptr == 0 || !ptr.is_multiple_of(std::mem::align_of::<CHeapHeader>()) {
         return None;
     }
     let header = unsafe { &*(ptr as *const CHeapHeader) };
-    if header.magic != C_HEAP_MAGIC || header.kind == 0 {
+    if header.magic != C_HEAP_MAGIC {
         return None;
     }
-    Some(header)
+    Some((header, CHeapKind::decode(header.kind)?))
 }
 
 fn c_heap_object_registered(ptr: usize) -> bool {
@@ -229,19 +215,12 @@ fn c_heap_object_registered(ptr: usize) -> bool {
         .contains(&ptr)
 }
 
-fn c_heap_kind_is_type_kind(kind: u32) -> bool {
-    kind & C_HEAP_KIND_TAG_MASK == C_HEAP_TYPE_KIND_TAG
-}
-
-fn c_heap_object_kind_matches_type_kind(object_kind: u32, type_kind: u32) -> bool {
-    object_kind & C_HEAP_KIND_TAG_MASK == C_HEAP_OBJECT_KIND_TAG
-        && type_kind == ((object_kind & !C_HEAP_KIND_TAG_MASK) | C_HEAP_TYPE_KIND_TAG)
-}
-
-fn c_heap_header_has_self_typed_type_shape(ptr: usize, header: &CHeapHeader) -> bool {
-    header.type_ptr == ptr
-        && header.refcnt == C_HEAP_REFCNT_IMMORTAL
-        && c_heap_kind_is_type_kind(header.kind)
+fn c_heap_header_has_self_typed_type_shape(
+    ptr: usize,
+    header: &CHeapHeader,
+    kind: CHeapKind,
+) -> bool {
+    header.type_ptr.addr() == ptr && header.refcnt == C_HEAP_REFCNT_IMMORTAL && kind.is_type()
 }
 
 /// Admit a C-heap lease descriptor's PEP 3118 `format` only through the same
@@ -354,15 +333,17 @@ pub extern "C" fn molt_c_heap_register_buffer_exporter(
     let Some(exporter) = exporter else {
         return -1;
     };
-    if kind == 0 || c_heap_kind_is_type_kind(kind) || type_ptr == 0 {
-        return -1;
-    }
-    let Some(type_header) = (unsafe { c_heap_header(type_ptr) }) else {
+    let Some(kind) = CHeapKind::decode(kind) else {
         return -1;
     };
-    if !c_heap_header_has_self_typed_type_shape(type_ptr, type_header)
-        || !c_heap_object_kind_matches_type_kind(kind, type_header.kind)
-        || !c_heap_object_registered(type_ptr)
+    if kind.is_type() || !c_heap_object_registered(type_ptr) {
+        return -1;
+    }
+    let Some((type_header, type_kind)) = (unsafe { c_heap_header(type_ptr) }) else {
+        return -1;
+    };
+    if !c_heap_header_has_self_typed_type_shape(type_ptr, type_header, type_kind)
+        || !kind.matches_type(type_kind)
     {
         return -1;
     }
@@ -390,15 +371,17 @@ pub extern "C" fn molt_c_heap_register_buffer_releaser(
     let Some(releaser) = releaser else {
         return -1;
     };
-    if kind == 0 || c_heap_kind_is_type_kind(kind) || type_ptr == 0 {
-        return -1;
-    }
-    let Some(type_header) = (unsafe { c_heap_header(type_ptr) }) else {
+    let Some(kind) = CHeapKind::decode(kind) else {
         return -1;
     };
-    if !c_heap_header_has_self_typed_type_shape(type_ptr, type_header)
-        || !c_heap_object_kind_matches_type_kind(kind, type_header.kind)
-        || !c_heap_object_registered(type_ptr)
+    if kind.is_type() || !c_heap_object_registered(type_ptr) {
+        return -1;
+    }
+    let Some((type_header, type_kind)) = (unsafe { c_heap_header(type_ptr) }) else {
+        return -1;
+    };
+    if !c_heap_header_has_self_typed_type_shape(type_ptr, type_header, type_kind)
+        || !kind.matches_type(type_kind)
     {
         return -1;
     }
@@ -426,18 +409,18 @@ pub(crate) unsafe fn molt_c_heap_export_buffer_attached_body(
     if out_view.is_null() || ptr == 0 || !c_heap_object_registered(ptr) {
         return -1;
     }
-    let Some(header) = (unsafe { c_heap_header(ptr) }) else {
+    let Some((header, kind)) = (unsafe { c_heap_header(ptr) }) else {
         return -1;
     };
     let Some(entry) = C_HEAP_BUFFER_EXPORTERS
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get(&header.kind)
+        .get(&kind)
         .copied()
     else {
         return -1;
     };
-    if header.type_ptr != entry.type_ptr {
+    if header.type_ptr.addr() != entry.type_ptr {
         return -1;
     }
     let rc = {
@@ -473,18 +456,18 @@ pub(crate) unsafe fn molt_c_heap_release_buffer_attached_body(
     if view.is_null() || ptr == 0 || !c_heap_object_registered(ptr) {
         return -1;
     }
-    let Some(header) = (unsafe { c_heap_header(ptr) }) else {
+    let Some((header, kind)) = (unsafe { c_heap_header(ptr) }) else {
         return -1;
     };
     let Some(entry) = C_HEAP_BUFFER_EXPORTERS
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get(&header.kind)
+        .get(&kind)
         .copied()
     else {
         return -1;
     };
-    if header.type_ptr != entry.type_ptr {
+    if header.type_ptr.addr() != entry.type_ptr {
         return -1;
     }
     if let Some(releaser) = entry.releaser {

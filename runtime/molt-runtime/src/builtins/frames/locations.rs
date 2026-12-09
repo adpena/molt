@@ -8,7 +8,7 @@ use crate::{TYPE_ID_BYTES, code_firstlineno, code_linetable_bits, obj_from_bits,
 pub(crate) struct LocationId(u64);
 
 impl LocationId {
-    pub(crate) const ABSENT: Self = Self(u64::MAX);
+    pub(crate) const ABSENT: Self = Self(molt_codegen_abi::FRAME_LOCATION_ABSENT);
 
     pub(crate) fn from_word(word: u64) -> Self {
         Self(word)

@@ -66,26 +66,32 @@ use crate::boxed_word::{
 use crate::frame_record::FrameBuilder;
 use crate::word::WordComparison;
 use crate::{
-    HEADER_AUX_KIND_CLASS_INLINE, HEADER_AUX_KIND_OFFSET, HEADER_AUX_OFFSET,
-    HEADER_CLASS_WORD_BITS_MASK, HEADER_FLAG_CONTAINS_REFS, HEADER_FLAG_HAS_ABI_VIEW,
-    HEADER_FLAGS_OFFSET, HEADER_TYPE_ID_OFFSET, LIST_STORAGE_CAP_OFFSET, LIST_STORAGE_DATA_OFFSET,
-    LIST_STORAGE_HEAP_EDGES_OFFSET, LIST_STORAGE_LEN_OFFSET, LIST_STORAGE_MUTATION_EPOCH_OFFSET,
-    POINTER_MASK, TUPLE_STORAGE_ITEMS_OFFSET, TUPLE_STORAGE_LEN_OFFSET, TYPE_ID_LIST,
-    TYPE_ID_LIST_INT, TYPE_ID_TUPLE,
+    HEADER_AUX_KIND_CLASS_INLINE, HEADER_AUX_OFFSET, HEADER_CLASS_WORD_BITS_MASK,
+    HEADER_FLAG_CONTAINS_REFS, HEADER_FLAG_HAS_ABI_VIEW, HEADER_FLAGS_AUX_KIND_SHIFT,
+    HEADER_FLAGS_OFFSET, HEADER_TYPE_ID_OFFSET, LIST_OBJECT_STORAGE_OFFSET,
+    LIST_STORAGE_CAP_OFFSET, LIST_STORAGE_DATA_OFFSET, LIST_STORAGE_HEAP_EDGES_OFFSET,
+    LIST_STORAGE_LEN_OFFSET, LIST_STORAGE_MUTATION_EPOCH_OFFSET, SEQUENCE_STORAGE_WORD_SHIFT,
+    TUPLE_STORAGE_ITEMS_OFFSET, TUPLE_STORAGE_LEN_OFFSET, TYPE_ID_LIST, TYPE_ID_LIST_INT,
+    TYPE_ID_TUPLE,
 };
 
 /// The 64-bit header word from the flags field holds `flags` in its low half
 /// and `size_class | aux_kind << 16` in its high half (little-endian, every
 /// Molt target). One load and one mask test a C view and an aux kind above
 /// `CLASS_INLINE` (a state word or a sidecar).
-const AUX_KIND_SHIFT: i32 = 8 * (HEADER_AUX_KIND_OFFSET - HEADER_FLAGS_OFFSET);
 const HEADER_ADMISSION_MASK: u64 = HEADER_FLAG_HAS_ABI_VIEW as u64
-    | ((0xFFFF & !(HEADER_AUX_KIND_CLASS_INLINE as u64)) << AUX_KIND_SHIFT);
+    | (((u16::MAX as u64) & !(HEADER_AUX_KIND_CLASS_INLINE as u64)) << HEADER_FLAGS_AUX_KIND_SHIFT);
 const _: () = {
     // NONE and CLASS_INLINE are the two kinds an exact list can carry.
     assert!(crate::HEADER_AUX_KIND_NONE == 0 && HEADER_AUX_KIND_CLASS_INLINE == 1);
-    assert!(AUX_KIND_SHIFT == 48);
 };
+
+/// Load and store machine words using the output target's pointer width.
+pub trait TargetUsizeBuilder: FrameBuilder {
+    fn load_target_usize(&mut self, address: Self::Word, offset: i32) -> Self::Word;
+    fn store_target_usize(&mut self, address: Self::Word, offset: i32, value: Self::Word);
+    fn target_pointer_width(&self) -> crate::PointerWidth;
+}
 
 /// The runtime's threading mode, from the build's refcount storage
 /// (`MOLT_REFCOUNT_ATOMIC`).
@@ -179,15 +185,18 @@ fn tuple_storage<B: FrameBuilder>(b: &mut B, pointer: B::Word) -> (B::Word, B::W
 }
 
 /// A list's length and data pointer, from its `MoltVec`.
-fn list_storage<B: FrameBuilder>(b: &mut B, pointer: B::Word) -> (B::Word, B::Word) {
-    let storage = b.load_word(pointer, 0);
+pub(crate) fn list_storage<B: TargetUsizeBuilder>(
+    b: &mut B,
+    pointer: B::Word,
+) -> (B::Word, B::Word) {
+    let storage = b.load_target_usize(pointer, LIST_OBJECT_STORAGE_OFFSET);
     let len = b.load_word(storage, LIST_STORAGE_LEN_OFFSET);
     let data = b.load_word(storage, LIST_STORAGE_DATA_OFFSET);
     (len, data)
 }
 
 fn exact_sequence_header<B: FrameBuilder>(b: &mut B, sequence: B::Word) -> (B::Word, B::Word) {
-    let pointer = b.and(sequence, POINTER_MASK);
+    let pointer = crate::boxed_word::generate_ptr_payload(b, sequence);
     let header = b.load_word(pointer, HEADER_FLAGS_OFFSET);
     require_clear(b, header, HEADER_ADMISSION_MASK);
     let class_word = b.load_word(pointer, HEADER_AUX_OFFSET);
@@ -198,7 +207,7 @@ fn exact_sequence_header<B: FrameBuilder>(b: &mut B, sequence: B::Word) -> (B::W
 /// Read and box the current length of an exact list without exposing its
 /// storage across calls. The miss retains Python's receiver protocol and
 /// represents lengths outside the inline integer range.
-pub fn generate_list_length<B: FrameBuilder>(
+pub fn generate_list_length<B: TargetUsizeBuilder>(
     b: &mut B,
     list: B::Word,
     locking: ListLocking,
@@ -221,7 +230,7 @@ pub fn generate_list_length<B: FrameBuilder>(
                     compare_immediate(b, WordComparison::Equal, kind, u64::from(TYPE_ID_LIST_INT));
                 b.require(is_compact);
             });
-            let storage = b.load_word(pointer, 0);
+            let storage = b.load_target_usize(pointer, LIST_OBJECT_STORAGE_OFFSET);
             let len = b.load_word(storage, LIST_STORAGE_LEN_OFFSET);
             let inline = generate_inline_int_fits(b, len);
             b.require(inline);
@@ -238,7 +247,7 @@ pub fn generate_list_length<B: FrameBuilder>(
 
 /// Every test of the fast path, inside an `attempt`; a failed test has
 /// branched to its cold path.
-fn generate_element<B: FrameBuilder>(
+fn generate_element<B: TargetUsizeBuilder>(
     b: &mut B,
     sequence: B::Word,
     index: B::Word,
@@ -309,8 +318,7 @@ fn generate_element<B: FrameBuilder>(
     let position = b.get(adjusted);
     let in_bounds = b.compare(WordComparison::UnsignedLessThan, position, len);
     b.require(in_bounds);
-    // Every admitted kind holds 8-byte elements.
-    let offset = b.shift_left(position, 3);
+    let offset = b.shift_left(position, SEQUENCE_STORAGE_WORD_SHIFT);
     let slot = b.add(data, offset);
     Element { slot, boxed, int }
 }
@@ -322,7 +330,7 @@ fn generate_element<B: FrameBuilder>(
 /// Requires: `sequence` and `index` are borrowed boxed words. Ensures: the
 /// result is owned by the caller; the fast path runs no Python code and
 /// changes only the element's refcount.
-pub fn generate_list_item_get<B: FrameBuilder>(
+pub fn generate_list_item_get<B: TargetUsizeBuilder>(
     b: &mut B,
     sequence: B::Word,
     index: B::Word,
@@ -365,7 +373,7 @@ pub fn generate_list_item_get<B: FrameBuilder>(
 /// list holds its own reference to `value` and dropped the one it held
 /// (invariant 4), and a compact int list holds an inline int's payload; a
 /// value the compact list cannot hold takes `cold`, which converts it.
-pub fn generate_list_item_set<B: FrameBuilder>(
+pub fn generate_list_item_set<B: TargetUsizeBuilder>(
     b: &mut B,
     list: B::Word,
     index: B::Word,
@@ -458,7 +466,7 @@ pub fn generate_list_item_set<B: FrameBuilder>(
 /// mutators write) takes `cold`. Under the GIL nothing between the length
 /// load and the store runs Python code, so no mutation lock is taken
 /// (invariant 3); a free-threaded build takes `cold`.
-pub fn generate_list_append<B: FrameBuilder>(
+pub fn generate_list_append<B: TargetUsizeBuilder>(
     b: &mut B,
     list: B::Word,
     value: B::Word,
@@ -479,7 +487,7 @@ pub fn generate_list_append<B: FrameBuilder>(
             let is_list =
                 compare_immediate(b, WordComparison::Equal, kind, u64::from(TYPE_ID_LIST));
             b.require(is_list);
-            let storage = b.load_word(pointer, 0);
+            let storage = b.load_target_usize(pointer, LIST_OBJECT_STORAGE_OFFSET);
             let len = b.load_word(storage, LIST_STORAGE_LEN_OFFSET);
             let capacity = b.load_word(storage, LIST_STORAGE_CAP_OFFSET);
             let has_room = b.compare(WordComparison::UnsignedLessThan, len, capacity);
@@ -495,7 +503,7 @@ pub fn generate_list_append<B: FrameBuilder>(
             });
             b.retain(value);
             let data = b.load_word(storage, LIST_STORAGE_DATA_OFFSET);
-            let offset = b.shift_left(len, 3);
+            let offset = b.shift_left(len, SEQUENCE_STORAGE_WORD_SHIFT);
             let slot = b.add(data, offset);
             b.store_word(slot, 0, value);
             let next = b.add_immediate(len, 1);

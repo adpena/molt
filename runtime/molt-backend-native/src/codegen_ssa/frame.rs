@@ -181,7 +181,11 @@ pub(crate) fn store_location<B: super::CodegenBuilder>(b: &mut B, slot: B::Slot,
     let homes = b.load_slot(slot);
     let address = b.word_to_address(homes);
     let value = b.constant(location as u64);
-    b.store_word(address, molt_codegen_abi::FRAME_LOCATION_OFFSET, value);
+    b.store_word(
+        address,
+        molt_codegen_abi::FrameHeaderField::Location.offset(),
+        value,
+    );
 }
 
 impl FrameLayout {
@@ -484,7 +488,9 @@ impl<B: RecordPlacement> super::function::FunctionCx<'_, B> {
                         self.fatal("stateful frame entry needs its poll payload");
                         return true;
                     };
-                    Some(b.and(parameter, abi::POINTER_MASK))
+                    Some(molt_codegen_abi::boxed_word::generate_ptr_payload(
+                        b, parameter,
+                    ))
                 } else {
                     None
                 };

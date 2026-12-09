@@ -16,7 +16,9 @@ from tools.wasm_abi_gen import (
     attached_entries,
     execution_context,
     manifest,
+    object_layout,
     runtime_callables,
+    value_boxing,
 )
 from tools.wasm_abi_gen.paths import (
     OUT_RUNTIME_CALLABLE_ABI_RS,
@@ -30,6 +32,39 @@ _MANIFEST_CACHE: dict | None = None
 _MANIFEST_CACHE_BASELINE: dict | None = None
 _RENDERED_RUNTIME_CALLABLES_CACHE: str | None = None
 _RENDERED_PY_CACHE: str | None = None
+
+
+def test_object_header_fingerprint_distinguishes_custody_bits() -> None:
+    data = _raw_manifest()
+    original = object_layout.render_rust_header(data)
+    flags = data["object_header"]["flags"]
+    has_view = flags.index(["has_abi_view"])
+    deallocating = flags.index(["deallocating"])
+    flags[has_view], flags[deallocating] = flags[deallocating], flags[has_view]
+    changed = object_layout.render_rust_header(data)
+    assert original.splitlines()[0] != changed.splitlines()[0]
+
+
+def test_object_header_rejects_aliasing_independent_task_flags() -> None:
+    data = _raw_manifest()
+    flags = data["object_header"]["flags"]
+    queued = flags.index(["task_queued"])
+    running = flags.index(["task_running"])
+    shared_class = flags.index(["has_instance_dict", "class_declares_finalizer"])
+    flags[queued].extend(flags[running])
+    flags[running] = ["class_declares_finalizer"]
+    flags[shared_class] = ["has_instance_dict"]
+
+    with pytest.raises(manifest.WasmAbiManifestError, match="object_header flag alias"):
+        object_layout.render_rust_header(data)
+
+
+def test_value_boxing_rejects_nan_payload_overlap() -> None:
+    data = _raw_manifest()
+    data["value_boxing"]["quiet_nan"] |= 1
+
+    with pytest.raises(manifest.WasmAbiManifestError, match="NaN or payload partition"):
+        value_boxing.BoxedWord.from_manifest(data)
 
 
 def test_macro_exports_admit_invocations_with_comments_before_arguments(

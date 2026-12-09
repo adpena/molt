@@ -26,7 +26,6 @@ set_option autoImplicit false
 namespace MoltTIR.Runtime.WasmABI
 
 open MoltTIR.Runtime
-open MoltTIR.Runtime.WasmNative (POINTER_MASK)
 
 -- ══════════════════════════════════════════════════════════════════
 -- Section 1: WASM value types (WebAssembly spec §2.2)

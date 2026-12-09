@@ -1454,7 +1454,7 @@ pub(crate) fn molt_gc_collect_attached_body(_py: &crate::PyToken<'_>, generation
             Ok(value) => value,
             Err(bits) => return bits,
         };
-        if !(0..crate::object::gc::NUM_GENERATIONS as i64).contains(&generation) {
+        if !(0..molt_codegen_abi::GC_GENERATIONS as i64).contains(&generation) {
             return raise_exception::<_>(_py, BuiltinExc::ValueError, "invalid generation");
         }
         let outcome = unsafe { crate::object::gc::collect_generation(_py, generation as u8) };
@@ -1584,7 +1584,7 @@ pub(crate) fn molt_gc_get_stats_attached_body(_py: &crate::PyToken<'_>) -> u64 {
         // Snapshot before allocating the result containers, matching CPython's
         // consistency contract for get_stats().
         let stats = crate::runtime_state(_py).gc.generation_stats();
-        let mut dicts = [0u64; crate::object::gc::NUM_GENERATIONS];
+        let mut dicts = [0u64; molt_codegen_abi::GC_GENERATIONS];
         for (index, generation) in stats.into_iter().enumerate() {
             let dict_ptr = crate::object::gc::gc_stats_dict(_py, generation);
             if dict_ptr.is_null() {
@@ -1639,7 +1639,7 @@ pub(crate) fn molt_gc_get_objects_attached_body(
                 Ok(value) => value,
                 Err(bits) => return bits,
             };
-            if !(0..crate::object::gc::NUM_GENERATIONS as i64).contains(&value) {
+            if !(0..molt_codegen_abi::GC_GENERATIONS as i64).contains(&value) {
                 return raise_exception::<_>(
                     _py,
                     BuiltinExc::ValueError,

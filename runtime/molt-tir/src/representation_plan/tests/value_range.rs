@@ -4,6 +4,7 @@
 //! native projection and value-keyed WASM/LLVM consumers share that authority.
 
 use molt_ir::deterministic_hash::HashMap;
+use molt_ir::tir::numeric_facts::IntRange;
 use molt_ir::tir::op_flags::TirOpFlag;
 
 use super::super::*;
@@ -540,7 +541,7 @@ fn range_loop_iv_is_raw_i64_safe_from_value_range() {
     let repr = repr_by_value_for(&func, Some(&vr));
     assert!(
         is_inline_safe(&repr, iv),
-        "range(10) IV must be RawI64Safe (range [0,9] ⊂ inline-int47)"
+        "range(10) IV must be RawI64Safe (range [0,9] ⊂ inline-int)"
     );
     assert!(
         is_inline_safe(&repr, next),
@@ -551,7 +552,7 @@ fn range_loop_iv_is_raw_i64_safe_from_value_range() {
 /// PERF: a bounded `for i in range(12): i // 3` floor-division result is proven
 /// `RawI64Safe` through the value-keyed carrier authority. The value-range
 /// `FloorDiv` transfer bounds `i // 3` over `i ∈ [0, 11]` to `[0, 3] ⊂
-/// inline-int47`, so the result keeps the bare-i64 lane instead of boxing to
+/// inline-int`, so the result keeps the bare-i64 lane instead of boxing to
 /// `MaybeBigInt`. This is the value-keyed half of the floordiv carrier proof
 /// (its SimpleIR→name half is `name_scalar_kind`'s `floordiv ⇒ Int`
 /// classification); together they let `floordiv_const_loop_iv.py`'s
@@ -588,7 +589,7 @@ fn range_loop_floordiv_const_is_raw_i64_safe_from_value_range() {
     let repr = repr_by_value_for(&func, Some(&vr));
     assert!(
         is_inline_safe(&repr, q),
-        "i // 3 over i ∈ [0,11] ⇒ [0,3] ⊂ inline-int47 must be proven RawI64Safe"
+        "i // 3 over i ∈ [0,11] ⇒ [0,3] ⊂ inline-int must be proven RawI64Safe"
     );
 }
 
@@ -598,10 +599,8 @@ fn range_loop_floordiv_const_is_raw_i64_safe_from_value_range() {
 /// the `apply(1<<60, 7) == 1152921504606846983` invariant expressed at the
 /// representation boundary: a > 2^46 value is never trusted-unboxed.
 #[test]
-fn above_inline_int47_iv_is_not_raw_i64_safe() {
-    // start at 2^46 so even iteration 0 is at the inline-int47 ceiling and
-    // the very next value (2^46) is outside the window.
-    let huge_start = 1i64 << 46;
+fn above_inline_int_bound_iv_is_not_raw_i64_safe() {
+    let huge_start = IntRange::INLINE.hi + 1;
     let (func, iv, _next) = range_loop_tir(huge_start, huge_start + 10);
     let vr = value_range_for(&func);
     let repr = repr_by_value_for(&func, Some(&vr));

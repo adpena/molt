@@ -61,7 +61,7 @@ fn module_slots_survive_ssa_sccp_gvn_and_have_bounded_raw_carriers() {
                 ranges.range_at(tir.entry_block, result),
                 crate::tir::numeric_facts::IntRange::new(0, i64::from(u32::MAX))
             );
-            assert!(ranges.fits_inline_int47(result));
+            assert!(ranges.fits_inline_int(result));
             assert!(
                 crate::representation_facts::raw_i64_safe_values_for(&tir, &ranges)
                     .contains(&result)

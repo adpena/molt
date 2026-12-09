@@ -5,21 +5,21 @@
 //! source's next item into the block; everything else is the runtime's.
 
 use super::*;
-use crate::iter_step::{
-    ITER_INDEX_OFFSET, ITER_TARGET_OFFSET, RANGE_START_OFFSET, RANGE_STEP_OFFSET, RANGE_STOP_OFFSET,
-};
 use crate::test_machine::{Event, Machine};
-use crate::{HEADER_TYPE_ID_OFFSET, QNAN, TAG_PTR, TYPE_ID_ITER, TYPE_ID_RANGE, box_int_bits};
+use crate::{
+    HEADER_TYPE_ID_OFFSET, ITER_INDEX_OFFSET, ITER_TARGET_OFFSET, RANGE_START_OFFSET,
+    RANGE_STEP_OFFSET, RANGE_STOP_OFFSET, TYPE_ID_ITER, TYPE_ID_RANGE, box_int_bits,
+};
 
 const READER: u64 = 0x1_0000;
 const BLOCK: u64 = 0x2_0000;
 const ITER: u64 = 0x3_0000;
 const RANGE: u64 = 0x4_0000;
 const COLD: u64 = 0xC01D;
-const SHARED: u64 = 0x7ffc_0000_00a0_0000;
+const SHARED: u64 = crate::box_ptr_bits(0x0000_00a0_0000) as u64;
 
 fn boxed(address: u64) -> u64 {
-    QNAN | TAG_PTR | address
+    crate::box_ptr_bits(address) as u64
 }
 
 fn int(value: i64) -> u64 {

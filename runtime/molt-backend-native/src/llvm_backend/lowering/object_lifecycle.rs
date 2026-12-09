@@ -6,13 +6,13 @@ use super::*;
 #[cfg(feature = "llvm")]
 use crate::llvm_backend::execution_abi::ExecutionBuilderExt;
 use inkwell::values::IntValue;
+use molt_codegen_abi::ThreadRecordWord;
 use molt_codegen_abi::inline_refcount::RefcountStorage;
 use molt_codegen_abi::list_item::ListLocking;
 use molt_codegen_abi::object_lifecycle::{
     LifecycleWords, PlanSource, generate_builtin_type, generate_missing, generate_object_alloc,
     generate_release_fields, generate_release_terminal, generate_type_of,
 };
-use molt_codegen_abi::thread_record::ThreadRecordWord;
 use molt_codegen_abi::word::WordBuilder;
 
 impl<'ctx> LlvmBackend<'ctx> {
@@ -213,7 +213,7 @@ impl<'ctx> LlvmBackend<'ctx> {
                         .unwrap();
                 },
             );
-            b.constant(molt_codegen_abi::QNAN | molt_codegen_abi::TAG_NONE)
+            b.constant(molt_codegen_abi::box_none_bits() as u64)
         })
     }
 
@@ -232,7 +232,7 @@ impl<'ctx> LlvmBackend<'ctx> {
                     .build_execution_call(dec_ref, &[child.into()], "")
                     .unwrap();
             });
-            b.constant(molt_codegen_abi::QNAN | molt_codegen_abi::TAG_NONE)
+            b.constant(molt_codegen_abi::box_none_bits() as u64)
         })
     }
 }

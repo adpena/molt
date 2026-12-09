@@ -26,18 +26,12 @@ use crate::thread_record::RecordWordBuilder;
 use crate::word::{WordBuilder, WordComparison};
 use crate::{
     CODE_FRAME_SLOT_OFFSET, FRAME_HOME_BITS_OFFSET, FRAME_HOME_BYTES, FRAME_HOME_HOLDS_REFERENCE,
-    FRAME_HOME_KIND_OFFSET, FRAME_HOME_UNBOUND, FRAME_LOCATION_OFFSET, FRAME_RECORD_CODE_OFFSET,
-    FRAME_RECORD_FLAGS_OFFSET, FRAME_RECORD_FUNCTION_OFFSET, FRAME_RECORD_HEADER_BYTES,
-    FRAME_RECORD_OBSERVER_OFFSET, FRAME_RECORD_PREV_OFFSET, FRAME_RECORD_STATEFUL,
-    FUNCTION_CODE_OFFSET, HEADER_AUX_OFFSET, HEADER_TYPE_ID_OFFSET, POINTER_MASK,
-    SIDECAR_FRAME_RECORD_BASE_OFFSET, THREAD_RECORD_ARENA_LIMIT_OFFSET,
-    THREAD_RECORD_ARENA_TOP_OFFSET, THREAD_RECORD_FRAME_TOP_OFFSET,
-    THREAD_RECORD_PENDING_INVOCATION_OFFSET, TYPE_ID_FUNCTION,
+    FRAME_HOME_KIND_OFFSET, FRAME_HOME_SHIFT, FRAME_LOCATION_ABSENT,
+    FRAME_RECORD_HEADER_BYTES, FRAME_RECORD_STATEFUL, FUNCTION_CODE_OFFSET, FrameHeaderField,
+    HEADER_AUX_OFFSET, HEADER_TYPE_ID_OFFSET, SIDECAR_FRAME_RECORD_BASE_OFFSET,
+    THREAD_RECORD_ARENA_LIMIT_OFFSET, THREAD_RECORD_ARENA_TOP_OFFSET,
+    THREAD_RECORD_FRAME_TOP_OFFSET, THREAD_RECORD_PENDING_INVOCATION_OFFSET, TYPE_ID_FUNCTION,
 };
-
-/// The location word of a frame that has published no site
-/// (molt-runtime `LocationId::ABSENT`, which asserts the value).
-pub const FRAME_LOCATION_ABSENT: u64 = u64::MAX;
 
 /// Above this many homes a pop releases them in one counted loop instead of
 /// one inline release per home.
@@ -212,26 +206,23 @@ fn compare_immediate<B: WordBuilder>(
 fn home_bytes<B: FrameBuilder>(b: &mut B, homes: HomeCount<B::Word>) -> HomeCount<B::Word> {
     match homes {
         HomeCount::Constant(count) => HomeCount::Constant(count),
-        // FRAME_HOME_BYTES is 16.
-        HomeCount::Dynamic(count) => HomeCount::Dynamic(b.shift_left(count, 4)),
+        HomeCount::Dynamic(count) => HomeCount::Dynamic(b.shift_left(count, FRAME_HOME_SHIFT)),
     }
 }
-
-const _: () = assert!(FRAME_HOME_BYTES == 16);
 
 /// The initialized code of the captured function for this program slot.
 fn checked_callable<B: FrameBuilder>(b: &mut B, function: B::Word, code_slot: B::Word) -> B::Word {
     use WordComparison::Equal;
     let is_object = generate_has_tag(b, function, BoxTag::Ptr);
     b.require(is_object);
-    let function_ptr = b.and(function, POINTER_MASK);
+    let function_ptr = crate::boxed_word::generate_ptr_payload(b, function);
     let type_id = b.load_header_u32(function_ptr, HEADER_TYPE_ID_OFFSET);
     let is_function = compare_immediate(b, Equal, type_id, u64::from(TYPE_ID_FUNCTION));
     b.require(is_function);
     let code = b.load_word(function_ptr, FUNCTION_CODE_OFFSET);
     let has_code = generate_has_tag(b, code, BoxTag::Ptr);
     b.require(has_code);
-    let code_ptr = b.and(code, POINTER_MASK);
+    let code_ptr = crate::boxed_word::generate_ptr_payload(b, code);
     // The code stores its slot id plus one.
     let owner = b.load_word(code_ptr, CODE_FRAME_SLOT_OFFSET);
     let expected = b.add_immediate(code_slot, 1);
@@ -362,13 +353,13 @@ pub fn generate_frame_push<B: FrameBuilder>(
             b.store_word(thread, THREAD_RECORD_ARENA_TOP_OFFSET, end);
 
             let prev = b.load_word(thread, THREAD_RECORD_FRAME_TOP_OFFSET);
-            b.store_word(base, FRAME_RECORD_PREV_OFFSET, prev);
-            b.store_word(base, FRAME_RECORD_FUNCTION_OFFSET, function);
-            b.store_word(base, FRAME_RECORD_CODE_OFFSET, code);
-            b.store_word(base, FRAME_RECORD_FLAGS_OFFSET, zero);
-            b.store_word(base, FRAME_RECORD_OBSERVER_OFFSET, zero);
+            b.store_word(base, FrameHeaderField::Prev.offset(), prev);
+            b.store_word(base, FrameHeaderField::Function.offset(), function);
+            b.store_word(base, FrameHeaderField::Code.offset(), code);
+            b.store_word(base, FrameHeaderField::Flags.offset(), zero);
+            b.store_word(base, FrameHeaderField::Observer.offset(), zero);
             let absent = b.constant(FRAME_LOCATION_ABSENT);
-            b.store_word(base, FRAME_LOCATION_OFFSET, absent);
+            b.store_word(base, FrameHeaderField::Location.offset(), absent);
             generate_unbound_homes(b, base, homes);
             b.store_word(thread, THREAD_RECORD_PENDING_INVOCATION_OFFSET, zero);
             b.frame_owner_refcount(function, RefcountOperation::Retain, FrameOwner::Function);
@@ -384,8 +375,6 @@ pub fn generate_frame_push<B: FrameBuilder>(
     result
 }
 
-const _: () = assert!(FRAME_HOME_UNBOUND == 0);
-
 fn generate_unbound_homes<B: FrameBuilder>(b: &mut B, base: B::Word, homes: HomeCount<B::Word>) {
     let zero = b.constant(0);
     match homes {
@@ -397,7 +386,7 @@ fn generate_unbound_homes<B: FrameBuilder>(b: &mut B, base: B::Word, homes: Home
             }
         }
         HomeCount::Dynamic(count) => b.counted_loop(count, false, |b, index| {
-            let offset = b.shift_left(index, 4);
+            let offset = b.shift_left(index, FRAME_HOME_SHIFT);
             let home = b.add(base, offset);
             let zero = b.constant(0);
             b.store_word(home, FRAME_HOME_KIND_OFFSET, zero);
@@ -439,10 +428,10 @@ pub fn generate_frame_pop<B: FrameBuilder>(
     b.if_then(entered, |b| {
         b.attempt(
             |b| {
-                let flags = b.load_word(base, FRAME_RECORD_FLAGS_OFFSET);
+                let flags = b.load_word(base, FrameHeaderField::Flags.offset());
                 let plain = compare_immediate(b, Equal, flags, 0);
                 b.require(plain);
-                let prev = b.load_word(base, FRAME_RECORD_PREV_OFFSET);
+                let prev = b.load_word(base, FrameHeaderField::Prev.offset());
                 b.store_word(thread, THREAD_RECORD_FRAME_TOP_OFFSET, prev);
                 match homes {
                     HomeCount::Constant(count) if count <= FRAME_POP_INLINE_HOMES => {
@@ -462,15 +451,15 @@ pub fn generate_frame_pop<B: FrameBuilder>(
                             HomeCount::Dynamic(count) => count,
                         };
                         b.counted_loop(count, descending, |b, index| {
-                            let offset = b.shift_left(index, 4);
+                            let offset = b.shift_left(index, FRAME_HOME_SHIFT);
                             let home = b.add(base, offset);
                             generate_home_release(b, home, 0);
                         });
                     }
                 }
-                let function = b.load_word(base, FRAME_RECORD_FUNCTION_OFFSET);
+                let function = b.load_word(base, FrameHeaderField::Function.offset());
                 b.frame_owner_refcount(function, RefcountOperation::Release, FrameOwner::Function);
-                let code = b.load_word(base, FRAME_RECORD_CODE_OFFSET);
+                let code = b.load_word(base, FrameHeaderField::Code.offset());
                 b.frame_owner_refcount(code, RefcountOperation::Release, FrameOwner::Code);
                 let start = b.add_immediate(base, -FRAME_RECORD_HEADER_BYTES);
                 b.store_word(thread, THREAD_RECORD_ARENA_TOP_OFFSET, start);
@@ -508,12 +497,12 @@ pub fn generate_stateful_frame_link<B: FrameBuilder>(
         |b| {
             let sidecar = b.load_word(payload, HEADER_AUX_OFFSET);
             let base = b.add_immediate(sidecar, i64::from(SIDECAR_FRAME_RECORD_BASE_OFFSET));
-            let flags = b.load_word(base, FRAME_RECORD_FLAGS_OFFSET);
+            let flags = b.load_word(base, FrameHeaderField::Flags.offset());
             let initialized =
                 compare_immediate(b, WordComparison::Equal, flags, FRAME_RECORD_STATEFUL);
             b.require(initialized);
             let prev = b.load_word(thread, THREAD_RECORD_FRAME_TOP_OFFSET);
-            b.store_word(base, FRAME_RECORD_PREV_OFFSET, prev);
+            b.store_word(base, FrameHeaderField::Prev.offset(), prev);
             b.store_word(thread, THREAD_RECORD_FRAME_TOP_OFFSET, base);
             b.set(result, base);
         },
@@ -538,14 +527,14 @@ pub fn generate_stateful_frame_unlink<B: FrameBuilder>(b: &mut B, thread: B::Wor
     b.if_then(entered, |b| {
         b.attempt(
             |b| {
-                let flags = b.load_word(base, FRAME_RECORD_FLAGS_OFFSET);
+                let flags = b.load_word(base, FrameHeaderField::Flags.offset());
                 let persistent =
                     compare_immediate(b, WordComparison::Equal, flags, FRAME_RECORD_STATEFUL);
                 b.require(persistent);
-                let prev = b.load_word(base, FRAME_RECORD_PREV_OFFSET);
+                let prev = b.load_word(base, FrameHeaderField::Prev.offset());
                 b.store_word(thread, THREAD_RECORD_FRAME_TOP_OFFSET, prev);
                 let zero = b.constant(0);
-                b.store_word(base, FRAME_RECORD_PREV_OFFSET, zero);
+                b.store_word(base, FrameHeaderField::Prev.offset(), zero);
             },
             |b| b.exit_slow(base),
         );

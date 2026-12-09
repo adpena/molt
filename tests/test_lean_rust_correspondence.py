@@ -23,9 +23,11 @@ from tools.correspondence_sources import (
 
 # The checkout root: the parent of tests/. Collection spawns no process.
 ROOT = Path(__file__).resolve().parents[1]
-NANBOX_LEAN = ROOT / "formal" / "lean" / "MoltTIR" / "Runtime" / "NanBox.lean"
+NANBOX_LEAN = ROOT / "formal" / "lean" / "MoltTIR" / "Runtime" / "NanBoxFacts.lean"
 SYNTAX_LEAN = ROOT / "formal" / "lean" / "MoltTIR" / "Syntax.lean"
-CODEGEN_ABI_RS = ROOT / "runtime" / "molt-codegen-abi" / "src" / "lib.rs"
+CODEGEN_ABI_RS = (
+    ROOT / "runtime" / "molt-codegen-abi" / "src" / "object_layout_generated.rs"
+)
 OBJ_MODEL_RS = ROOT / "runtime" / "molt-obj-model" / "src" / "lib.rs"
 SRC = ROOT / "src"
 if str(SRC) not in sys.path:
@@ -58,6 +60,8 @@ LEAN_TO_RUST_CONST = {
     "TAG_MASK": "TAG_MASK",
     "INT_MASK": "INT_MASK",
     "INT_SIGN": "INT_SIGN_BIT",
+    "POINTER_MASK": "POINTER_MASK",
+    "BOOL_PAYLOAD_MASK": "BOOL_PAYLOAD_MASK",
 }
 
 

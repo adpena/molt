@@ -107,7 +107,7 @@ def NoUseAfterFree (h : Heap) (events : List DerefEvent) : Prop :=
     points to a live allocation. The address is extracted from the lower
     48 bits of the NaN-boxed pointer (POINTER_MASK). -/
 def NoDanglingPtr (h : Heap) (values : List UInt64) : Prop :=
-  ∀ v ∈ values, IsPtr v → IsLive h (v &&& WasmNative.POINTER_MASK).toNat
+  ∀ v ∈ values, IsPtr v → IsLive h (v &&& POINTER_MASK).toNat
 
 -- ══════════════════════════════════════════════════════════════════
 -- Section 6: BoundsCheck — array/table accesses within allocated bounds
@@ -182,7 +182,7 @@ def decRef (h : Heap) (a : Addr) : Heap :=
     pointer, it points to a live object; otherwise it is an inline value
     (int, bool, none, float, pending) and requires no heap access. -/
 def NanBoxSafe (h : Heap) (v : UInt64) : Prop :=
-  IsPtr v → IsLive h (v &&& WasmNative.POINTER_MASK).toNat
+  IsPtr v → IsLive h (v &&& POINTER_MASK).toNat
 
 /-- All values in a list are NaN-box safe. -/
 def AllNanBoxSafe (h : Heap) (vs : List UInt64) : Prop :=

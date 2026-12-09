@@ -876,11 +876,6 @@ const encodeSockaddr = (addr) => {
   throw new Error('unsupported address family');
 };
 
-const QNAN = 0x7ff8000000000000n;
-const TAG_INT = 0x0001000000000000n;
-const TAG_BOOL = 0x0002000000000000n;
-const TAG_MASK = 0x0007000000000000n;
-const INT_MASK = (1n << 47n) - 1n;
 const TYPE_TAG_ANY = 0;
 const TYPE_TAG_INT = 1;
 const TYPE_TAG_FLOAT = 2;
@@ -894,17 +889,7 @@ const TYPE_TAG_TUPLE = 9;
 const CANCEL_POLL_MS = 10;
 const I64_MIN = -(1n << 63n);
 
-const isIntBits = (bits) => (bits & (QNAN | TAG_MASK)) === (QNAN | TAG_INT);
-const unboxInt = (bits) => {
-  let value = bits & INT_MASK;
-  if ((value & (1n << 46n)) !== 0n) {
-    value -= 1n << 47n;
-  }
-  return Number(value);
-};
-
-const isBoolBits = (bits) => (bits & (QNAN | TAG_MASK)) === (QNAN | TAG_BOOL);
-const unboxBool = (bits) => (bits & 1n) === 1n;
+const { isIntBits, unboxInt, isBoolBits, unboxBool } = globalThis.MoltExecutionAbiGenerated.value_boxing;
 
 const base64FromBytes = (bytes) => {
   let binary = '';

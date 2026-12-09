@@ -311,7 +311,7 @@ fn branchless_count_does_not_trust_bool_annotation_or_dynamic_counter() {
 
 #[test]
 fn branchless_count_preserves_heap_counter_and_shared_arm_custody() {
-    for counter in [crate::tir::numeric_facts::INLINE_INT47_HI, i64::MAX] {
+    for counter in [crate::tir::numeric_facts::IntRange::INLINE.hi, i64::MAX] {
         let mut func = make_bool_counting_func();
         func.block_mut(func.entry_block).ops[0]
             .attrs
@@ -429,9 +429,9 @@ fn branchless_count_retires_unreferenced_labels_and_removed_value_facts() {
 
 #[test]
 fn branchless_count_accepts_nonallocating_inline_endpoints() {
-    use crate::tir::numeric_facts::{INLINE_INT47_HI, INLINE_INT47_LO};
+    use crate::tir::numeric_facts::IntRange;
 
-    for counter in [INLINE_INT47_LO, INLINE_INT47_HI - 1] {
+    for counter in [IntRange::INLINE.lo, IntRange::INLINE.hi - 1] {
         let mut func = make_bool_counting_func();
         func.block_mut(func.entry_block).ops[0]
             .attrs

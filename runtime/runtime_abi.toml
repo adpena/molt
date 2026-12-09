@@ -91,6 +91,195 @@ non_runtime_callable_intrinsic = [
   "molt_json_parse_scalar",
 ]
 
+# Value carrier shared by codegen, native and Wasm runtimes and host APIs.
+[value_boxing]
+quiet_nan = 0x7ff8_0000_0000_0000
+tag_shift = 48
+tag_bits = 3
+int_bits = 47
+pointer_bits = 48
+bool_bit = 0
+unbound = 1
+tags = { int = 1, bool = 2, none = 3, ptr = 4, pending = 5 }
+
+# The object pointer addresses the payload; the header is its preceding
+# aligned prefix. Fields are listed in allocation order.
+[object_header]
+alignment = 8
+fields = [
+  { name = "type_id", bytes = 4 },
+  { name = "refcount", bytes = 4 },
+  { name = "flags", bytes = 4 },
+  { name = "size_class", bytes = 2 },
+  { name = "aux_kind", bytes = 2 },
+  { name = "aux", bytes = 8 },
+]
+aux_kinds = ["none", "class_inline", "state_inline", "sidecar"]
+class_word_tag_bits = 3
+class_word_borrowed = 1
+refcount_custody_bit = 31
+compiled_refcount_window_bits = 30
+refcount_custody_flags = ["immortal", "has_abi_view", "deallocating"]
+# Index is bit position. Disjoint heap kinds share the slot at index 22.
+flags = [
+  ["has_ptrs"],
+  ["revival_window"],
+  ["coro_running"],
+  ["coro_started"],
+  ["spawn_retain"],
+  ["cancel_pending"],
+  ["block_on"],
+  ["task_queued"],
+  ["task_running"],
+  ["task_wake_pending"],
+  ["task_done"],
+  ["gc_head"],
+  ["coroutine"],
+  ["internal_owner"],
+  ["gc_accounted"],
+  ["immortal"],
+  ["finalizer_ran"],
+  ["interned"],
+  ["frozen_layout_map"],
+  ["contains_refs"],
+  ["raw_alloc"],
+  ["scoped"],
+  ["has_instance_dict", "class_declares_finalizer"],
+  ["func_requires_binder"],
+  ["has_weakref"],
+  ["gc_collecting"],
+  ["func_variadic_trampoline"],
+  ["has_abi_view"],
+  ["gc_pinned"],
+  ["gc_unpublished"],
+  ["deallocating"],
+  ["is_weakref"],
+]
+
+[sequence_storage]
+word_bytes = 8
+vector_words = ["data", "len", "cap"]
+tracked_prefix = ["mutation_epoch", "heap_edges"]
+tuple_words = ["len"]
+list_object_pointer_words = ["storage", "reserved"]
+specialized_list_object_pointer_words = ["storage"]
+list_object_trailer_words = 1
+
+[iterator_storage]
+prefix = ["target", "index"]
+forward = ["cached_tuple"]
+weak_container = ["expected_version", "projection"]
+range = ["start", "stop", "step"]
+
+[buffer2d_storage]
+dimension_words = ["rows", "cols"]
+boxed_tag = 1
+packed_tag = 2
+
+[c_heap_header]
+# Source-recompiled extension objects have a separate count and kind domain.
+fields = [
+  { rust = "magic", c = "magic", carrier = "u64" },
+  { rust = "refcnt", c = "refcnt", carrier = "u32" },
+  { rust = "kind", c = "kind", carrier = "kind" },
+  { rust = "type_ptr", c = "type", carrier = "type_pointer" },
+  { rust = "dealloc", c = "dealloc", carrier = "destructor" },
+]
+magic = 0x4d4f4c54434f424a
+immortal = 0xffffffff
+kind_tag_shift = 8
+kind_tag_width = 8
+object_tag = 0x41
+type_tag = 0x54
+
+[class_storage]
+words = [
+  "name", "dictionary", "bases", "mro", "layout_version", "slot_declaration",
+  "field_layout", "qualname", "layout_policy", "cached_size", "declarations",
+  "instance_dictionary", "creation_doc", "native_module", "definition",
+  "native_next", "lifecycle_plan", "dataclass_init_template", "struct_sequence",
+]
+# Static generic attributes and the namespace own separate dictionary edges.
+# Native creation metadata is independent of mutable __doc__ and __module__.
+# The dataclass initializer is owned until consumed, without inheritance.
+reference_order = [
+  "name", "bases", "mro", "qualname", "dictionary", "slot_declaration",
+  "field_layout", "instance_dictionary", "creation_doc", "native_module",
+  "dataclass_init_template", "struct_sequence",
+]
+optional_tail = "struct_sequence"
+
+# The entry is a native code address or a wasm table index. The writable
+# prefix before registered owns the class, function and right-aligned defaults.
+# Shape captures the receiver header's allocation class and auxiliary kind.
+# Version is the admitting class layout epoch. Dict is the instance dictionary
+# offset, or the no-dictionary sentinel. Registered marks teardown custody.
+# Name owns the interned attribute, initialized on the first miss.
+# Name length and lookup are immutable, followed by the UTF-8 name bytes.
+[method_site_storage]
+fields = [
+  "class", "shape", "version", "dict", "function", "entry", "arity",
+  "default_count", "defaults", "registered", "name", "name_len", "lookup",
+]
+max_defaults = 2
+empty_class = 1
+lookups = { ordinary = 0, enter = 1, exit = 2 }
+
+[allocator_layout]
+# Class zero denotes object storage whose extent is carried outside the table.
+size_classes = [
+  0, 8, 16, 24, 32, 40, 48, 56, 64, 72, 80, 88, 96, 104, 112, 120, 128, 144,
+  160, 176, 192, 208, 224, 240, 256, 288, 320, 352, 384, 416, 448, 480, 512,
+  576, 640, 704, 768, 832, 896, 960, 1024, 1152, 1280, 1408, 1536, 1664, 1792,
+  1920, 2048, 2304, 2560, 2816, 3072, 3328, 3584, 3840, 4096, 4608, 5120, 5632,
+  6144, 6656, 7168, 7680, 8192, 9216, 10240, 11264, 12288, 13312, 14336, 15360,
+  16384, 20480, 24576, 28672, 32768, 40960, 49152, 57344, 65536,
+]
+small_limit = 1024
+small_granule_bytes = 8
+large_granule_bytes = 128
+
+[class_lifecycle_plan]
+# Flags occupy the low bits. Each following field uses the same unsigned width.
+flags = ["present", "finalizer", "plain", "untracked", "inline_alloc", "poll_adapter"]
+identity_flags = ["untracked", "poll_adapter"]
+flag_bits = 16
+fields = ["size_class", "field_words", "object_bytes"]
+field_bits = 16
+
+[gc_layout]
+generations = 3
+generation_bits = 2
+tracked_bit = 0
+member_words = ["slot", "ordinal"]
+
+[thread_record]
+# Each field after the exception byte begins an aligned execution word.
+fields = [
+  "exception_pending", "pending_invocation", "pending_work_ptr", "frame_top",
+  "arena_top", "arena_limit", "refcount_admission", "profile_enabled",
+  "recursion_depth", "recursion_limit_ptr", "terminal_release", "object_class",
+  "gc_record", "missing_slot", "exception_handler_depth",
+  "exception_stack_baseline", "python_entry_count", "virtual_exception_depth",
+]
+entry_words = [
+  "refcount_admission", "profile_enabled", "terminal_release", "object_class",
+  "gc_record", "missing_slot",
+]
+
+[frame_record]
+# Header fields are in storage order, immediately before the homes base.
+header = ["prev", "function", "code", "flags", "observer", "location"]
+flags = ["observed", "owned", "chunk_first", "stateful"]
+home = ["kind", "bits"]
+home_kinds = { unbound = 0, plain = 1, raw_int = 2, cell = 3, private_cell = 5 }
+home_reference_bit = 0
+entry_custody_adopts = 1
+
+[generated_object_identity]
+revision = 34
+fingerprint = "c0062b119825ac1e"
+
 [[import]]
 name = "type_call"
 type = 2

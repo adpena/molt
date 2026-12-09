@@ -57,14 +57,8 @@ instance (v : UInt64) : Decidable (IsTagged v) :=
 -- Section 0: Additional constants matching Rust runtime
 -- ══════════════════════════════════════════════════════════════════
 
-/-- INT_WIDTH = 47 (from runtime/molt-backend/src/lib.rs line 28). -/
-def INT_WIDTH : Nat := 47
-
-/-- INT_SHIFT = 64 - 47 = 17 (from runtime/molt-backend/src/lib.rs line 30). -/
-def INT_SHIFT : Nat := 17
-
-/-- POINTER_MASK = 0x0000_FFFF_FFFF_FFFF (48-bit address space). -/
-def POINTER_MASK : UInt64 := 0x0000FFFFFFFFFFFF
+/-- Sign extension shifts over the portion outside the inline integer payload. -/
+def INT_SHIFT : Nat := 64 - INT_WIDTH
 
 /-- The expected tag pattern for the fused XOR check: QNAN | TAG_INT. -/
 def EXPECTED_INT_TAG : UInt64 := QNAN ||| TAG_INT
@@ -94,7 +88,7 @@ inductive Value where
 def toNanBox : Value → UInt64
   | .float bits  => bits
   | .int i       => QNAN ||| TAG_INT ||| (UInt64.ofBitVec (BitVec.ofInt 64 i) &&& INT_MASK)
-  | .bool b      => QNAN ||| TAG_BOOL ||| (if b then 1 else 0)
+  | .bool b      => QNAN ||| TAG_BOOL ||| (if b then BOOL_PAYLOAD_MASK else 0)
   | .none        => QNAN ||| TAG_NONE
   | .ptr addr    => QNAN ||| TAG_PTR ||| (addr &&& POINTER_MASK)
   | .pending     => QNAN ||| TAG_PEND
@@ -109,11 +103,11 @@ def fromNanBox (bits : UInt64) : Option Value :=
     -- Int: extract 47-bit payload with sign extension
     let payload := bits &&& INT_MASK
     if payload &&& INT_SIGN ≠ 0 then
-      some (.int ((payload.toNat : Int) - (1 <<< 47 : Nat)))
+      some (.int ((payload.toNat : Int) - (1 <<< INT_WIDTH : Nat)))
     else
       some (.int (payload.toNat : Int))
   else if bits &&& TAG_CHECK = QNAN ||| TAG_BOOL then
-    some (.bool ((bits &&& 1) = 1))
+    some (.bool ((bits &&& BOOL_PAYLOAD_MASK) = BOOL_PAYLOAD_MASK))
   else if bits &&& TAG_CHECK = QNAN ||| TAG_NONE then
     some .none
   else if bits &&& TAG_CHECK = QNAN ||| TAG_PTR then
@@ -422,7 +416,7 @@ theorem int_roundtrip (n : Int) (hrange : -2^46 ≤ n ∧ n < 2^46) :
           rw [hm, Nat.and_two_pow_sub_one_eq_mod]
           omega
         rw [hpay_toNat]
-        have h1 : (1 <<< 47 : Nat) = 2^47 := by native_decide
+        have h1 : (1 <<< INT_WIDTH : Nat) = 2^47 := by native_decide
         rw [h1]
         -- If n ≥ 0 with sign bit set, contradiction
         -- If n < 0: n % 2^47 = n + 2^47, result = (n + 2^47).toNat - 2^47 = n
@@ -452,7 +446,7 @@ theorem int_roundtrip (n : Int) (hrange : -2^46 ≤ n ∧ n < 2^46) :
           have hmod47 : n % (2^47 : Int) = n + 2^47 := by omega
           rw [hmod47]
           -- Goal: ↑(n + 2^47).toNat - ↑(1 <<< 47) = n
-          have h1 : (1 <<< 47 : Nat) = 2^47 := by native_decide
+          have h1 : (1 <<< INT_WIDTH : Nat) = 2^47 := by native_decide
           simp only [h1, Int.toNat_of_nonneg (by omega : (0 : Int) ≤ n + 2^47)]
           -- Goal should be n + 2^47 - ↑(2^47 : Nat) = n
           -- Need to normalize the Nat→Int coercion
@@ -777,7 +771,7 @@ theorem fused_xor_rejects_pending :
 def signExtend47 (v : UInt64) : Int :=
   let payload := v &&& INT_MASK
   if payload &&& INT_SIGN ≠ 0 then
-    (payload.toNat : Int) - (1 <<< 47 : Nat)
+    (payload.toNat : Int) - (1 <<< INT_WIDTH : Nat)
   else
     (payload.toNat : Int)
 
@@ -820,7 +814,7 @@ theorem fused_xor_unbox (n : Int) (h : intFitsInline n) :
   · -- Case: sign bit set (negative n)
     rename_i hsign
     rw [hpay_toNat]
-    have h1 : (1 <<< 47 : Nat) = 2 ^ 47 := by native_decide
+    have h1 : (1 <<< INT_WIDTH : Nat) = 2 ^ 47 := by native_decide
     rw [h1]
     -- If n ≥ 0, the sign bit should be clear — contradiction.
     by_cases hn : n ≥ 0
@@ -1049,7 +1043,7 @@ theorem float_roundtrip_neg1 :
 
 /-- Bool true encoding matches Rust: QNAN | TAG_BOOL | 1. -/
 theorem bool_true_encoding :
-    toNanBox (.bool true) = QNAN ||| TAG_BOOL ||| 1 := by native_decide
+    toNanBox (.bool true) = QNAN ||| TAG_BOOL ||| BOOL_PAYLOAD_MASK := by native_decide
 
 /-- Bool false encoding matches Rust: QNAN | TAG_BOOL | 0. -/
 theorem bool_false_encoding :
@@ -1164,7 +1158,7 @@ theorem payload_tag_disjoint : INT_MASK &&& TAG_CHECK = 0 := by native_decide
 theorem pointer_payload_tag_disjoint : POINTER_MASK &&& TAG_CHECK = 0 := by native_decide
 
 /-- The bool payload (bit 0) does not interfere with TAG_CHECK. -/
-theorem bool_payload_tag_disjoint : (1 : UInt64) &&& TAG_CHECK = 0 := by native_decide
+theorem bool_payload_tag_disjoint : BOOL_PAYLOAD_MASK &&& TAG_CHECK = 0 := by native_decide
 
 -- ══════════════════════════════════════════════════════════════════
 -- Section 16: NaN payloads (runtime spec 2.1.1, HF-833)

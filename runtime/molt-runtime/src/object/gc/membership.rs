@@ -15,33 +15,22 @@
 //! reads zero. Every membership change goes through this module, whose fields
 //! are private.
 
-use super::{GcMembershipAdmission, NUM_GENERATIONS, PERMANENT_GENERATION};
+use super::{GcMembershipAdmission, PERMANENT_GENERATION};
+use crate::object::molt_vec::MoltVec;
 use crate::object::{MoltHeader, PtrSlot};
+use molt_codegen_abi::{
+    GC_GENERATION_LISTS, GC_HEAD_BYTES, GC_HEAD_GENERATION_MASK, GC_HEAD_GENERATION_SHIFT, GC_HEAD_POSITION_SHIFT,
+    GC_HEAD_TRACKED,
+};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// One member list per generation, the permanent one included.
-pub(super) const GENERATION_LISTS: usize = NUM_GENERATIONS + 1;
-
-/// Bytes reserved before the `MoltHeader` of a head-bearing allocation.
-pub(crate) const GC_HEAD_BYTES: usize = molt_codegen_abi::object_lifecycle::GC_HEAD_BYTES as usize;
-
-// Head word: bit 0 = tracked, bits 1..=2 = generation, bits 3.. = position.
-// Compiled code reads and writes it with the same layout.
-use molt_codegen_abi::object_lifecycle::{
-    GC_HEAD_GENERATION_MASK as HEAD_GENERATION_MASK,
-    GC_HEAD_GENERATION_SHIFT as HEAD_GENERATION_SHIFT,
-    GC_HEAD_POSITION_SHIFT as HEAD_POSITION_SHIFT, GC_HEAD_TRACKED as HEAD_TRACKED,
-};
-
-const _: () = assert!(GC_HEAD_BYTES == std::mem::size_of::<GcHead>());
 const _: () = assert!(GC_HEAD_BYTES.is_multiple_of(molt_codegen_abi::HEADER_ALLOC_ALIGN_BYTES));
-const _: () = assert!(PERMANENT_GENERATION as u64 <= HEAD_GENERATION_MASK);
+const _: () = assert!(PERMANENT_GENERATION as u64 <= GC_HEAD_GENERATION_MASK);
 
-/// The membership word before a head-bearing object. Every writer holds the
-/// owning runtime's GIL; relaxed atomics keep a GIL-free reader (such as
-/// `gc.is_tracked` through a C view) free of data races at no cost.
-#[repr(transparent)]
-struct GcHead(AtomicU64);
+// The membership word before a head-bearing object. Every writer holds the
+// owning runtime's GIL; relaxed atomics keep a GIL-free reader (such as
+// `gc.is_tracked` through a C view) free of data races at no cost.
+molt_codegen_abi::define_gc_head!(AtomicU64);
 
 impl GcHead {
     /// # Safety
@@ -59,17 +48,17 @@ impl GcHead {
     #[inline(always)]
     fn place(&self) -> Option<(Generation, usize)> {
         let word = self.0.load(Ordering::Relaxed);
-        (word & HEAD_TRACKED != 0).then_some((
-            Generation(((word >> HEAD_GENERATION_SHIFT) & HEAD_GENERATION_MASK) as u8),
-            (word >> HEAD_POSITION_SHIFT) as usize,
+        (word & GC_HEAD_TRACKED != 0).then_some((
+            Generation(((word >> GC_HEAD_GENERATION_SHIFT) & GC_HEAD_GENERATION_MASK) as u8),
+            (word >> GC_HEAD_POSITION_SHIFT) as usize,
         ))
     }
 
     #[inline(always)]
     fn set_place(&self, generation: Generation, position: usize) {
-        let word = ((position as u64) << HEAD_POSITION_SHIFT)
-            | (u64::from(generation.0) << HEAD_GENERATION_SHIFT)
-            | HEAD_TRACKED;
+        let word = ((position as u64) << GC_HEAD_POSITION_SHIFT)
+            | (u64::from(generation.0) << GC_HEAD_GENERATION_SHIFT)
+            | GC_HEAD_TRACKED;
         self.0.store(word, Ordering::Relaxed);
     }
 
@@ -100,7 +89,7 @@ impl Generation {
         self.0
     }
 
-    /// This generation's member list, `0..GENERATION_LISTS`.
+    /// This generation's member list, `0..GC_GENERATION_LISTS`.
     #[inline]
     pub(super) fn list(self) -> usize {
         usize::from(self.0)
@@ -112,153 +101,24 @@ impl Generation {
     }
 }
 
-/// One tracked object and its allocation ordinal. Ordinals are unique per
-/// runtime, so an ordinal names one tracking lifetime of one object.
-#[derive(Clone, Copy)]
-#[repr(C)]
-pub(super) struct GcMember {
-    pub(super) slot: PtrSlot,
-    pub(super) ordinal: u64,
-}
+molt_codegen_abi::define_gc_member!(PtrSlot);
 
-/// One generation's members as a vector with a fixed layout: compiled code
-/// pushes and swap-removes generation-0 members inline at fixed offsets
-/// (`molt_codegen_abi::object_lifecycle`, GC record). The buffer is a
-/// `Vec<GcMember>`'s, taken apart; growth reassembles it.
-#[repr(C)]
-pub(super) struct MemberList {
-    ptr: *mut GcMember,
-    len: usize,
-    cap: usize,
-}
-
-impl MemberList {
-    pub(super) const fn new() -> Self {
-        Self {
-            ptr: std::ptr::NonNull::<GcMember>::dangling().as_ptr(),
-            len: 0,
-            cap: 0,
-        }
-    }
-
-    /// Run `body` on the vector the parts describe, then take it apart again.
-    fn with_vec<R>(&mut self, body: impl FnOnce(&mut Vec<GcMember>) -> R) -> R {
-        // SAFETY: the parts always describe a live `Vec<GcMember>` buffer
-        // (or the empty dangling one), and no other owner exists.
-        let mut vec = unsafe { Vec::from_raw_parts(self.ptr, self.len, self.cap) };
-        let result = body(&mut vec);
-        let mut vec = std::mem::ManuallyDrop::new(vec);
-        self.ptr = vec.as_mut_ptr();
-        self.len = vec.len();
-        self.cap = vec.capacity();
-        result
-    }
-
-    #[inline(always)]
-    pub(super) fn len(&self) -> usize {
-        self.len
-    }
-
-    #[inline(always)]
-    pub(super) fn as_slice(&self) -> &[GcMember] {
-        // SAFETY: `len` initialized members at `ptr`.
-        unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
-    }
-
-    #[inline(always)]
-    pub(super) fn push(&mut self, member: GcMember) {
-        if self.len == self.cap {
-            self.with_vec(|vec| vec.reserve(1));
-        }
-        // SAFETY: capacity exceeds the length.
-        unsafe { self.ptr.add(self.len).write(member) };
-        self.len += 1;
-    }
-
-    #[inline(always)]
-    pub(super) fn swap_remove(&mut self, position: usize) -> GcMember {
-        assert!(position < self.len, "member position out of range");
-        self.len -= 1;
-        // SAFETY: both positions are within the initialized prefix.
-        unsafe {
-            let member = self.ptr.add(position).read();
-            if position != self.len {
-                self.ptr.add(position).write(self.ptr.add(self.len).read());
-            }
-            member
-        }
-    }
-
-    pub(super) fn extend_from_slice(&mut self, members: &[GcMember]) {
-        self.with_vec(|vec| vec.extend_from_slice(members));
-    }
-
-    pub(super) fn clear(&mut self) {
-        self.len = 0;
-    }
-
-    pub(super) fn take(&mut self) -> Self {
-        std::mem::replace(self, Self::new())
-    }
-}
-
-impl Drop for MemberList {
-    fn drop(&mut self) {
-        self.with_vec(std::mem::take);
-    }
-}
-
-/// A runtime's tracked-object membership. Collection snapshots sort members by
-/// ordinal, so vector order (which swap-removal permutes) never reaches
-/// finalizer, weakref or clear order. The member lists, the ordinal counter and
-/// the watch word lead a fixed layout that compiled code reads and writes
-/// inline (`molt_codegen_abi::object_lifecycle`, the GC record).
-#[repr(C)]
-pub(crate) struct Membership {
-    members: [MemberList; GENERATION_LISTS],
-    next_ordinal: u64,
-    /// Nonzero while a retirement watch is armed: compiled code then leaves
-    /// every untrack to the runtime, which counts watched retirements.
-    watch_armed: u64,
+// A runtime's tracked-object membership. Collection snapshots sort members by
+// ordinal, so vector order (which swap-removal permutes) never reaches
+// finalizer, weakref or clear order. The member lists, the ordinal counter and
+// the watch word lead a fixed layout that compiled code reads and writes
+// inline (`molt_codegen_abi::object_lifecycle`, the GC record).
+molt_codegen_abi::define_gc_membership!(MoltVec<GcMember>;
     // Retirement watch for one collection: the sorted ordinals of its first
     // unreachable members, and how many of them left membership since armed.
     watched: Vec<u64>,
     watched_retired: usize,
-}
-
-// The GC record is the 64-bit layout. A target with narrower pointers lends no
-// record (`state::runtime_state::bind_execution_state`), so compiled code
-// leaves tracking to the runtime there.
-#[cfg(target_pointer_width = "64")]
-const _: () = {
-    use std::mem::{offset_of, size_of};
-    assert!(size_of::<GcMember>() == 16 && offset_of!(GcMember, ordinal) == 8);
-    assert!(size_of::<MemberList>() == 24);
-    assert!(offset_of!(MemberList, ptr) == 0);
-    assert!(offset_of!(MemberList, len) == 8);
-    assert!(offset_of!(MemberList, cap) == 16);
-    assert!(offset_of!(Membership, members) == 0);
-    use molt_codegen_abi::object_lifecycle::{
-        GC_GENERATION_LISTS, GC_MEMBER_BYTES, GC_MEMBER_LIST_BYTES, GC_RECORD_MEMBERS_OFFSET,
-        GC_RECORD_NEXT_ORDINAL_OFFSET, GC_RECORD_WATCH_ARMED_OFFSET,
-    };
-    assert!(GENERATION_LISTS == GC_GENERATION_LISTS as usize);
-    assert!(size_of::<GcMember>() == GC_MEMBER_BYTES as usize);
-    assert!(size_of::<MemberList>() == GC_MEMBER_LIST_BYTES as usize);
-    assert!(
-        offset_of!(Membership, next_ordinal)
-            == (GC_RECORD_NEXT_ORDINAL_OFFSET - GC_RECORD_MEMBERS_OFFSET) as usize
-    );
-    assert!(
-        offset_of!(Membership, watch_armed)
-            == (GC_RECORD_WATCH_ARMED_OFFSET - GC_RECORD_MEMBERS_OFFSET) as usize
-    );
-};
+);
 
 impl Membership {
     pub(crate) const fn new() -> Self {
         Self {
-            members: [const { MemberList::new() }; GENERATION_LISTS],
+            members: [const { MoltVec::new() }; GC_GENERATION_LISTS],
             next_ordinal: 1,
             watch_armed: 0,
             watched: Vec::new(),
@@ -321,7 +181,7 @@ impl Membership {
         if from == to {
             return;
         }
-        let mut moved = self.members[from.list()].take();
+        let mut moved = std::mem::take(&mut self.members[from.list()]);
         let list = &mut self.members[to.list()];
         let base = list.len();
         list.extend_from_slice(moved.as_slice());
@@ -386,7 +246,7 @@ impl Membership {
     }
 
     pub(super) fn len(&self) -> usize {
-        self.members.iter().map(MemberList::len).sum()
+        self.members.iter().map(MoltVec::len).sum()
     }
 
     /// Reserve the retirement watch for a collection of `candidates` members,

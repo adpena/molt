@@ -27,7 +27,7 @@ const LIMIT_AT: u64 = 0x8_0000;
 const DEPTH: u64 = 7;
 
 fn boxed(address: u64) -> u64 {
-    crate::QNAN | crate::TAG_PTR | address
+    crate::box_ptr_bits(address) as u64
 }
 
 fn int(value: i64) -> u64 {
@@ -64,7 +64,7 @@ impl Machine {
             bailed: false,
         };
         machine.header_u32.insert(
-            OBJECT.wrapping_add_signed(METHOD_SITE_HEADER_SHAPE_OFFSET.into()),
+            OBJECT.wrapping_add_signed(HEADER_SIZE_CLASS_OFFSET.into()),
             method_site_header_shape(SIZE_CLASS) as u32,
         );
         // The class word carries an ownership tag in its low bits.
@@ -300,7 +300,7 @@ fn every_changed_identity_takes_the_runtime_load() {
         }),
         ("the class moved to a sidecar", |m| {
             m.header_u32.insert(
-                OBJECT.wrapping_add_signed(METHOD_SITE_HEADER_SHAPE_OFFSET.into()),
+                OBJECT.wrapping_add_signed(HEADER_SIZE_CLASS_OFFSET.into()),
                 ((u32::from(crate::HEADER_AUX_KIND_SIDECAR)) << 16) | u32::from(SIZE_CLASS),
             );
         }),

@@ -2622,6 +2622,8 @@ mod tests {
 
     #[test]
     fn simple_ir_finalizer_prefers_tir_custody() {
+        use crate::tir::ops::{OpCode, TirOp};
+
         let mut funcs = vec![FunctionIR {
             module: None,
             return_abi: molt_ir::FunctionReturnAbi::Value,
@@ -2650,15 +2652,17 @@ mod tests {
             molt_ir::FunctionReturnAbi::Value,
         );
         let value = tir.fresh_value();
+        let temporary = tir.fresh_value();
         tir.value_types
             .insert(value, crate::tir::types::TirType::I64);
         tir.block_mut(tir.entry_block).ops = vec![
-            crate::tir::ops::TirOp::new(crate::tir::ops::OpCode::ConstInt, vec![], vec![value])
+            TirOp::new(OpCode::ConstInt, vec![], vec![value])
                 .with_attrs({
                     let mut attrs = crate::tir::ops::AttrDict::default();
                     attrs.insert("value".into(), crate::tir::ops::AttrValue::Int(7));
                     attrs
                 }),
+            TirOp::new(OpCode::BuildList, vec![value], vec![temporary]),
         ];
         tir.block_mut(tir.entry_block).terminator = crate::tir::blocks::Terminator::Return {
             values: vec![value],
@@ -2676,6 +2680,14 @@ mod tests {
                 assert!(
                     function.drop_placement.complete,
                     "consumer must observe final lifetime authority"
+                );
+                assert!(
+                    function
+                        .block(function.entry_block)
+                        .ops
+                        .iter()
+                        .any(|op| op.opcode == OpCode::DecRef && op.operands == [temporary]),
+                    "the temporary's release must already exist when custody is published"
                 );
                 consumed.push(function.name.clone());
             },

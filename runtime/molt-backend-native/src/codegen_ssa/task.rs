@@ -151,10 +151,7 @@ impl<B: TaskPlacement> FunctionCx<'_, B> {
             if op.operands.len() > 2 {
                 return false;
             }
-            let defaults = [
-                0.0_f64.to_bits(),
-                molt_codegen_abi::QNAN_TAG_NONE_I64 as u64,
-            ];
+            let defaults = [0.0_f64.to_bits(), molt_codegen_abi::box_none_bits() as u64];
             let args = std::array::from_fn::<_, 2, _>(|index| match op.operands.get(index) {
                 Some(&id) => RuntimeArg::Operand(id),
                 None => {

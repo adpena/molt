@@ -317,28 +317,9 @@ fn debug_alloc_object_type() -> Option<u32> {
     })
 }
 
-#[repr(C)]
-pub struct MoltHeader {
-    pub type_id: u32,        // 4 bytes
-    ref_count: MoltRefCount, // 4 bytes; representation owned by `molt-codegen-abi`
-    flags: MoltFlags,        // 4 bytes (semantic bits declared below)
-    pub size_class: u16,     // 2 bytes — index into SIZE_CLASS_TABLE
-    pub aux_kind: u16,       // 2 bytes — interpretation of aux
-    pub aux: MoltAuxWord,    // 8 bytes — inline value or stable sidecar address
-}
-// Total: 24 bytes. The common class/state lanes stay inline; coexistence,
-// polling, and oversized allocations use one stable per-object sidecar.
-
-const _: () = {
-    assert!(std::mem::size_of::<MoltHeader>() == molt_codegen_abi::HEADER_SIZE_BYTES as usize);
-    assert!(std::mem::align_of::<MoltHeader>() <= molt_codegen_abi::HEADER_ALLOC_ALIGN_BYTES);
-    assert!(std::mem::offset_of!(MoltHeader, aux_kind) == 14);
-    assert!(std::mem::offset_of!(MoltHeader, aux) == 16);
-    assert!(
-        std::mem::size_of::<MoltHeader>()
-            .is_multiple_of(molt_codegen_abi::HEADER_ALLOC_ALIGN_BYTES)
-    );
-};
+// The common class and state lanes stay inline. Coexistence, polling and
+// oversized allocations use one stable per-object sidecar.
+molt_codegen_abi::define_molt_header!(MoltRefCount, MoltFlags, MoltAuxWord);
 
 impl MoltHeader {
     /// Start the lifetime of the refcount field in freshly allocated storage.
@@ -597,7 +578,7 @@ const fn flag_transition_is_synchronized(changed: u32) -> bool {
     changed & HEADER_FLAG_SYNCHRONIZED_STATE_MASK != 0
 }
 
-const HEADER_FLAGS_REFCOUNT_CUSTODY: u32 = molt_codegen_abi::HEADER_FLAGS_REFCOUNT_CUSTODY;
+use molt_codegen_abi::HEADER_FLAGS_REFCOUNT_CUSTODY;
 
 impl MoltHeader {
     /// Sole producer of the count word's runtime-custody bit. A transition
@@ -803,10 +784,6 @@ impl MoltHeader {
     }
 }
 
-const _: () = {
-    assert!(std::mem::offset_of!(MoltHeader, flags) == 8);
-};
-
 /// Eight-byte auxiliary storage that is atomic on native free-thread-capable
 /// targets and a zero-overhead `Cell` on wasm32's single-threaded runtime.
 #[cfg(not(target_arch = "wasm32"))]
@@ -957,12 +934,7 @@ pub(crate) struct PtrSlot(pub(crate) *mut u8);
 unsafe impl Send for PtrSlot {}
 unsafe impl Sync for PtrSlot {}
 
-#[repr(C)]
-pub(crate) struct Buffer2D {
-    pub(crate) rows: u64,
-    pub(crate) cols: u64,
-    pub(crate) data: buffer2d::Buffer2DStorage,
-}
+molt_codegen_abi::define_buffer2d!(buffer2d::Buffer2DStorage);
 
 /// Ownership of a memoryview descriptor, carried in the existing status byte.
 /// Callback descendants retain their root as an ordinary GC edge; that edge
@@ -1188,32 +1160,32 @@ pub(crate) const NEWLINE_KIND_LF: u8 = 1;
 pub(crate) const NEWLINE_KIND_CR: u8 = 1 << 1;
 pub(crate) const NEWLINE_KIND_CRLF: u8 = 1 << 2;
 
-pub(crate) const HEADER_FLAG_HAS_PTRS: u32 = molt_codegen_abi::HEADER_FLAG_HAS_PTRS;
-/// Transient internal finalizer/weakref pin. Non-owning registries must not
-/// upgrade this pin into an external owner; ordinary owned resurrection remains
-/// legal until death commits with `DEALLOCATING`.
-pub(crate) const HEADER_FLAG_REVIVAL_WINDOW: u32 = 1 << 1;
+pub(crate) use molt_codegen_abi::HEADER_FLAG_BLOCK_ON;
+pub(crate) use molt_codegen_abi::HEADER_FLAG_CANCEL_PENDING;
 /// A native coroutine's body runs (`cr_running`). A generator keeps its whole
 /// frame state in its control region's state word instead.
-pub(crate) const HEADER_FLAG_CORO_RUNNING: u32 = 1 << 2;
+pub(crate) use molt_codegen_abi::HEADER_FLAG_CORO_RUNNING;
 /// A native coroutine's body has run at least once.
-pub(crate) const HEADER_FLAG_CORO_STARTED: u32 = 1 << 3;
-pub(crate) const HEADER_FLAG_SPAWN_RETAIN: u32 = molt_codegen_abi::HEADER_FLAG_SPAWN_RETAIN;
-pub(crate) const HEADER_FLAG_CANCEL_PENDING: u32 = 1 << 5;
-pub(crate) const HEADER_FLAG_BLOCK_ON: u32 = 1 << 6;
-pub(crate) const HEADER_FLAG_TASK_QUEUED: u32 = 1 << 7;
-pub(crate) const HEADER_FLAG_TASK_RUNNING: u32 = 1 << 8;
-pub(crate) const HEADER_FLAG_TASK_WAKE_PENDING: u32 = 1 << 9;
-pub(crate) const HEADER_FLAG_TASK_DONE: u32 = 1 << 10;
-/// The allocation reserved a GC head (`gc::GC_HEAD_BYTES`) before this header: the
+pub(crate) use molt_codegen_abi::HEADER_FLAG_CORO_STARTED;
+pub(crate) use molt_codegen_abi::HEADER_FLAG_COROUTINE;
+/// The allocation reserved a GC head (`molt_codegen_abi::GC_HEAD_BYTES`) before this header: the
 /// word that records the object's collector membership. Set once, before
 /// publication, by the allocator, and read by tracking and by deallocation.
-pub(crate) const HEADER_FLAG_GC_HEAD: u32 = molt_codegen_abi::HEADER_FLAG_GC_HEAD;
-pub(crate) const HEADER_FLAG_COROUTINE: u32 = 1 << 12;
+pub(crate) use molt_codegen_abi::HEADER_FLAG_GC_HEAD;
+pub(crate) use molt_codegen_abi::HEADER_FLAG_HAS_PTRS;
 /// Runtime-owned storage whose identity must never escape through public heap
 /// introspection. Set while unpublished and retained for the object's lifetime;
 /// internal RC and cycle traversal still observe every owned edge.
-pub(crate) const HEADER_FLAG_INTERNAL_OWNER: u32 = 1 << 13;
+pub(crate) use molt_codegen_abi::HEADER_FLAG_INTERNAL_OWNER;
+/// Transient internal finalizer/weakref pin. Non-owning registries must not
+/// upgrade this pin into an external owner; ordinary owned resurrection remains
+/// legal until death commits with `DEALLOCATING`.
+pub(crate) use molt_codegen_abi::HEADER_FLAG_REVIVAL_WINDOW;
+pub(crate) use molt_codegen_abi::HEADER_FLAG_SPAWN_RETAIN;
+pub(crate) use molt_codegen_abi::HEADER_FLAG_TASK_DONE;
+pub(crate) use molt_codegen_abi::HEADER_FLAG_TASK_QUEUED;
+pub(crate) use molt_codegen_abi::HEADER_FLAG_TASK_RUNNING;
+pub(crate) use molt_codegen_abi::HEADER_FLAG_TASK_WAKE_PENDING;
 
 #[inline]
 pub(crate) unsafe fn object_is_internal_owner(ptr: *mut u8) -> bool {
@@ -1224,37 +1196,37 @@ pub(crate) unsafe fn object_is_internal_owner(ptr: *mut u8) -> bool {
 /// This allocation contributes to generation-0 allocation accounting. Membership
 /// may change and payload/class edges may be cleared while this lifetime claim
 /// remains set; terminal retirement consumes it exactly once.
-pub(crate) const HEADER_FLAG_GC_ACCOUNTED: u32 = molt_codegen_abi::HEADER_FLAG_GC_ACCOUNTED;
+pub(crate) use molt_codegen_abi::HEADER_FLAG_GC_ACCOUNTED;
 // CPython-like "immortal" objects: refcount ops are skipped and the object is never freed.
 // Use this only for runtime singletons/cached builtin callables.
-pub(crate) const HEADER_FLAG_IMMORTAL: u32 = molt_codegen_abi::HEADER_FLAG_IMMORTAL;
+pub(crate) use molt_codegen_abi::HEADER_FLAG_IMMORTAL;
 // Ensure __del__ runs at most once even if the object resurrects itself.
-pub(crate) const HEADER_FLAG_FINALIZER_RAN: u32 = 1 << 16;
+pub(crate) use molt_codegen_abi::HEADER_FLAG_FINALIZER_RAN;
 // String content is an ASCII identifier stored in the global intern pool.
 // Objects with this flag are also immortal (never freed).
-pub(crate) const HEADER_FLAG_INTERNED: u32 = 1 << 17;
-/// Internal class field-offset dictionaries become immutable at class seal.
-pub(crate) const HEADER_FLAG_FROZEN_LAYOUT_MAP: u32 = 1 << 18;
 /// Container (list, tuple, dict, set) has at least one element that is a heap
 /// pointer (TAG_PTR).  When this flag is clear, `dec_ref` cleanup can skip
 /// iterating over elements because they are all primitives (int/float/bool/None).
-pub(crate) const HEADER_FLAG_CONTAINS_REFS: u32 = molt_codegen_abi::HEADER_FLAG_CONTAINS_REFS;
+pub(crate) use molt_codegen_abi::HEADER_FLAG_CONTAINS_REFS;
+/// Internal class field-offset dictionaries become immutable at class seal.
+pub(crate) use molt_codegen_abi::HEADER_FLAG_FROZEN_LAYOUT_MAP;
+pub(crate) use molt_codegen_abi::HEADER_FLAG_INTERNED;
 
 /// Compiler-owned boxed-word allocation (`molt_alloc` or its scalar arena
 /// form). A classless, otherwise unshaped payload owns every boxed field; this
 /// is not an arbitrary-byte malloc contract. Class-shaped instances retain
 /// their sealed physical layout and task payloads retain their task shape.
-pub(crate) const HEADER_FLAG_RAW_ALLOC: u32 = 1 << 20;
+pub(crate) use molt_codegen_abi::HEADER_FLAG_RAW_ALLOC;
 
 /// Storage belongs to a caller-managed scope (arena or native frame). Ordinary
 /// refcounts and terminal edge destruction still apply; only backing storage
 /// reclamation/accounting belongs to the scope. Every owner must be released
 /// before the scope ends. Scoped storage is not an immortal Python lifetime.
-pub(crate) const HEADER_FLAG_SCOPED: u32 = molt_codegen_abi::HEADER_FLAG_SCOPED;
+pub(crate) use molt_codegen_abi::HEADER_FLAG_SCOPED;
 
 /// `TYPE_ID_TYPE` metadata bit: this class's own namespace declares `__del__`.
 /// Inherited eligibility is projected from current MRO declaration bits.
-pub(crate) const HEADER_FLAG_CLASS_DECLARES_FINALIZER: u32 = 1 << 22;
+pub(crate) use molt_codegen_abi::HEADER_FLAG_CLASS_DECLARES_FINALIZER;
 /// `TYPE_ID_OBJECT` meaning of bit 22: the instance has had an instance
 /// dictionary (sticky). Compiled field reads and stores test it
 /// (`molt_codegen_abi::field_slot`). Instances and classes are disjoint
@@ -1271,24 +1243,24 @@ const _: () = assert!(
 /// with keyword-only params/defaults, `*args`, `**kwargs`, or a builtin bind
 /// kind, and lets native inline probes reject complex call shapes with one
 /// header-flag test.
-pub(crate) const HEADER_FLAG_FUNC_REQUIRES_BINDER: u32 = 1 << 23;
+pub(crate) use molt_codegen_abi::HEADER_FLAG_FUNC_REQUIRES_BINDER;
 
-/// `TYPE_ID_FUNCTION` metadata bit: this function object is a C-extension
-/// trampoline whose C ABI convention owns arity validation.
-pub(crate) const HEADER_FLAG_FUNC_VARIADIC_TRAMPOLINE: u32 = 1 << 26;
-/// Transient stop-the-world cycle collector candidate bit.
-pub(crate) const HEADER_FLAG_GC_COLLECTING: u32 = 1 << 25;
-/// A canonical CPython ABI view exists for this heap object. This is the
-/// lock-free negative membership authority for ordinary runtime RC/GC paths.
-pub(crate) use molt_codegen_abi::HEADER_FLAG_HAS_ABI_VIEW;
-/// This object is itself a registered weakref and owns its callback edge in
-/// the runtime registry. The Python shim carries no duplicate lifetime state.
-/// Transient cycle-collector pin for an ABI-rooted candidate.
-pub(crate) const HEADER_FLAG_GC_PINNED: u32 = 1 << 28;
-pub(crate) const HEADER_FLAG_GC_UNPUBLISHED: u32 = molt_codegen_abi::HEADER_FLAG_GC_UNPUBLISHED;
 /// Terminal lifetime state: the object is untracked and every externally
 /// discoverable sidecar is being detached before any child edge is released.
 pub(crate) use molt_codegen_abi::HEADER_FLAG_DEALLOCATING;
+/// `TYPE_ID_FUNCTION` metadata bit: this function object is a C-extension
+/// trampoline whose C ABI convention owns arity validation.
+pub(crate) use molt_codegen_abi::HEADER_FLAG_FUNC_VARIADIC_TRAMPOLINE;
+/// Transient stop-the-world cycle collector candidate bit.
+pub(crate) use molt_codegen_abi::HEADER_FLAG_GC_COLLECTING;
+/// This object is itself a registered weakref and owns its callback edge in
+/// the runtime registry. The Python shim carries no duplicate lifetime state.
+/// Transient cycle-collector pin for an ABI-rooted candidate.
+pub(crate) use molt_codegen_abi::HEADER_FLAG_GC_PINNED;
+pub(crate) use molt_codegen_abi::HEADER_FLAG_GC_UNPUBLISHED;
+/// A canonical CPython ABI view exists for this heap object. This is the
+/// lock-free negative membership authority for ordinary runtime RC/GC paths.
+pub(crate) use molt_codegen_abi::HEADER_FLAG_HAS_ABI_VIEW;
 
 /// Lifetime-boundary bit: this object has had at least one weakref registered.
 /// It gates the finalizer resurrection window and subsequent weakref detach.
@@ -1296,61 +1268,10 @@ pub(crate) use molt_codegen_abi::HEADER_FLAG_DEALLOCATING;
 /// weakrefs are cleared: callbacks observe a dead referent and cannot reopen
 /// ownership. The sticky bit preserves a zero-lock negative path for objects
 /// that never participated in weakref state.
-pub(crate) const HEADER_FLAG_HAS_WEAKREF: u32 = molt_codegen_abi::HEADER_FLAG_HAS_WEAKREF;
+pub(crate) use molt_codegen_abi::HEADER_FLAG_HAS_WEAKREF;
 /// Marks weak-reference objects themselves, distinct from referents whose
 /// sticky `HAS_WEAKREF` bit opens the finalization window.
-pub(crate) const HEADER_FLAG_IS_WEAKREF: u32 = 1 << 31;
-
-// Keep every persistent and transient lifetime bit in this single registry and
-// fail compilation on any future collision. Cold type policy intentionally
-// lives in the type payload rather than consuming hot RC/GC header capacity.
-const HEADER_FLAG_REGISTRY: [u32; 32] = [
-    HEADER_FLAG_HAS_PTRS,
-    HEADER_FLAG_REVIVAL_WINDOW,
-    HEADER_FLAG_CORO_RUNNING,
-    HEADER_FLAG_CORO_STARTED,
-    HEADER_FLAG_SPAWN_RETAIN,
-    HEADER_FLAG_CANCEL_PENDING,
-    HEADER_FLAG_BLOCK_ON,
-    HEADER_FLAG_TASK_QUEUED,
-    HEADER_FLAG_TASK_RUNNING,
-    HEADER_FLAG_TASK_WAKE_PENDING,
-    HEADER_FLAG_TASK_DONE,
-    HEADER_FLAG_GC_HEAD,
-    HEADER_FLAG_COROUTINE,
-    HEADER_FLAG_INTERNAL_OWNER,
-    HEADER_FLAG_GC_ACCOUNTED,
-    HEADER_FLAG_IMMORTAL,
-    HEADER_FLAG_FINALIZER_RAN,
-    HEADER_FLAG_INTERNED,
-    HEADER_FLAG_FROZEN_LAYOUT_MAP,
-    HEADER_FLAG_CONTAINS_REFS,
-    HEADER_FLAG_RAW_ALLOC,
-    HEADER_FLAG_SCOPED,
-    HEADER_FLAG_CLASS_DECLARES_FINALIZER,
-    HEADER_FLAG_FUNC_REQUIRES_BINDER,
-    HEADER_FLAG_HAS_WEAKREF,
-    HEADER_FLAG_GC_COLLECTING,
-    HEADER_FLAG_FUNC_VARIADIC_TRAMPOLINE,
-    HEADER_FLAG_HAS_ABI_VIEW,
-    HEADER_FLAG_GC_PINNED,
-    HEADER_FLAG_GC_UNPUBLISHED,
-    HEADER_FLAG_DEALLOCATING,
-    HEADER_FLAG_IS_WEAKREF,
-];
-
-const _: () = {
-    let mut i = 0;
-    while i < HEADER_FLAG_REGISTRY.len() {
-        assert!(HEADER_FLAG_REGISTRY[i].count_ones() == 1);
-        let mut j = i + 1;
-        while j < HEADER_FLAG_REGISTRY.len() {
-            assert!(HEADER_FLAG_REGISTRY[i] & HEADER_FLAG_REGISTRY[j] == 0);
-            j += 1;
-        }
-        i += 1;
-    }
-};
+pub(crate) use molt_codegen_abi::HEADER_FLAG_IS_WEAKREF;
 
 const CLASS_POLICY_NOT_BASE: u64 = 1;
 const CLASS_POLICY_IMMUTABLE: u64 = 1 << 1;
@@ -1368,14 +1289,17 @@ const CLASS_POLICY_EXCEPTION_LAYOUT_MASK: u64 =
     (u8::MAX as u64) << CLASS_POLICY_EXCEPTION_LAYOUT_SHIFT;
 const CLASS_POLICY_INSTANCE_KIND_SHIFT: u32 = molt_codegen_abi::CLASS_POLICY_INSTANCE_KIND_SHIFT;
 const CLASS_POLICY_INSTANCE_KIND_MASK: u64 = (u32::MAX as u64) << CLASS_POLICY_INSTANCE_KIND_SHIFT;
-const CLASS_POLICY_WORD_OFFSET: usize = molt_codegen_abi::CLASS_POLICY_WORD_OFFSET as usize;
 
 #[inline]
 unsafe fn class_policy_word<'a>(class_ptr: *mut u8) -> &'a MoltAuxWord {
     // TYPE_ID_TYPE payloads reserve this naturally aligned word exclusively
     // for monotonic class policy. Atomic publication keeps this boundary valid
     // when type reads become GIL-free; policy never pollutes the hot RC/GC word.
-    unsafe { &*(class_ptr.add(CLASS_POLICY_WORD_OFFSET) as *const MoltAuxWord) }
+    unsafe {
+        &*class_ptr
+            .add(molt_codegen_abi::ClassScalarSlot::LayoutPolicy.byte_offset())
+            .cast()
+    }
 }
 
 pub(crate) use molt_runtime_core::{
@@ -1735,10 +1659,10 @@ pub(crate) unsafe fn class_definition_is_finished(class_ptr: *mut u8) -> bool {
 // Header aux authority
 // ---------------------------------------------------------------------------
 
-pub(crate) const HEADER_AUX_KIND_NONE: u16 = molt_codegen_abi::HEADER_AUX_KIND_NONE;
-pub(crate) const HEADER_AUX_KIND_CLASS_INLINE: u16 = molt_codegen_abi::HEADER_AUX_KIND_CLASS_INLINE;
-pub(crate) const HEADER_AUX_KIND_STATE_INLINE: u16 = molt_codegen_abi::HEADER_AUX_KIND_STATE_INLINE;
-pub(crate) const HEADER_AUX_KIND_SIDECAR: u16 = molt_codegen_abi::HEADER_AUX_KIND_SIDECAR;
+pub(crate) use molt_codegen_abi::HEADER_AUX_KIND_CLASS_INLINE;
+pub(crate) use molt_codegen_abi::HEADER_AUX_KIND_NONE;
+pub(crate) use molt_codegen_abi::HEADER_AUX_KIND_SIDECAR;
+pub(crate) use molt_codegen_abi::HEADER_AUX_KIND_STATE_INLINE;
 
 #[inline]
 const fn header_aux_storage_bytes(kind: u16) -> usize {
@@ -1748,9 +1672,9 @@ const fn header_aux_storage_bytes(kind: u16) -> usize {
         0
     }
 }
-pub(crate) const HEADER_CLASS_WORD_BORROWED: u64 = molt_codegen_abi::HEADER_CLASS_WORD_BORROWED;
-pub(crate) const HEADER_CLASS_WORD_TAG_MASK: u64 = molt_codegen_abi::HEADER_CLASS_WORD_TAG_MASK;
-pub(crate) const HEADER_CLASS_WORD_BITS_MASK: u64 = molt_codegen_abi::HEADER_CLASS_WORD_BITS_MASK;
+pub(crate) use molt_codegen_abi::HEADER_CLASS_WORD_BITS_MASK;
+pub(crate) use molt_codegen_abi::HEADER_CLASS_WORD_BORROWED;
+pub(crate) use molt_codegen_abi::HEADER_CLASS_WORD_TAG_MASK;
 
 #[derive(Clone, Copy, Debug)]
 struct ObjectAuxSnapshot {
@@ -1799,7 +1723,7 @@ unsafe fn sidecar_from_snapshot(snapshot: ObjectAuxSnapshot) -> &'static MoltAux
 
 /// Select the initial aux representation before allocation and publication.
 fn initial_aux_kind(type_id: u32, size_class: u16, preselection: ObjectAuxPreselection) -> u16 {
-    if size_class == 0
+    if size_class == molt_codegen_abi::NO_SIZE_CLASS
         || preselection == ObjectAuxPreselection::Sidecar
         || (preselection == ObjectAuxPreselection::Default
             && matches!(type_id, TYPE_ID_GENERATOR | TYPE_ID_ASYNC_GENERATOR))
@@ -1863,7 +1787,7 @@ pub(crate) unsafe fn object_init_sidecar_unpublished(data_ptr: *mut u8) -> bool 
 #[inline]
 fn total_size_from_header_fields(size_class: u16, aux_kind: u16, aux_word: u64) -> usize {
     let sc = size_class as usize;
-    if sc != 0 && sc < SIZE_CLASS_TABLE.len() {
+    if size_class != molt_codegen_abi::NO_SIZE_CLASS && sc < SIZE_CLASS_TABLE.len() {
         SIZE_CLASS_TABLE[sc]
     } else if aux_kind == HEADER_AUX_KIND_SIDECAR && aux_word != 0 {
         unsafe { aux_sidecar_from_word(aux_word) }.extended_size()
@@ -1881,7 +1805,7 @@ pub(crate) fn total_size_from_header(header: &MoltHeader, _data_ptr: *mut u8) ->
 }
 
 /// One object allocation: `head_bytes` of GC head (zero or
-/// [`gc::GC_HEAD_BYTES`]), then the header and payload, whose rounded extent
+/// [`molt_codegen_abi::GC_HEAD_BYTES`]), then the header and payload, whose rounded extent
 /// is `object_size` and whose size class the header records. `alloc_size`
 /// covers both, and the layout is the allocator's.
 #[derive(Clone, Copy)]
@@ -1978,7 +1902,7 @@ fn object_allocation_plan(total_size: usize, head_bytes: usize) -> Option<Object
         return None;
     }
     let size_class = size_class_for(total_size);
-    let object_size = if size_class != 0 {
+    let object_size = if size_class != molt_codegen_abi::NO_SIZE_CLASS {
         SIZE_CLASS_TABLE.get(size_class as usize).copied()?
     } else {
         total_size
@@ -1996,7 +1920,7 @@ fn object_allocation_plan(total_size: usize, head_bytes: usize) -> Option<Object
 
 impl ObjectAllocationPlan {
     fn extended_size(self) -> usize {
-        if self.size_class == 0 {
+        if self.size_class == molt_codegen_abi::NO_SIZE_CLASS {
             self.object_size
         } else {
             0
@@ -2348,7 +2272,7 @@ pub(crate) fn molt_obj_set_state_attached_body(
 ///
 /// # Safety
 /// `storage` must identify 8-byte-aligned exclusively writable storage of at
-/// least `gc::GC_HEAD_BYTES + MoltHeader::SIZE + payload_size_bytes` bytes: the
+/// least `molt_codegen_abi::GC_HEAD_BYTES + MoltHeader::SIZE + payload_size_bytes` bytes: the
 /// instance is cycle-capable, so its GC head precedes its header. The caller must keep it
 /// valid until every owner, including cyclic/internal owners, has been released
 /// and terminal cleanup has completed. Neither returning a boxed reference nor
@@ -2386,19 +2310,19 @@ pub(crate) unsafe fn molt_object_init_stack_attached_body(
             }
             const _: () = assert!(kind_reserves_gc_head(TYPE_ID_OBJECT));
             let Some(total) =
-                (gc::GC_HEAD_BYTES + std::mem::size_of::<MoltHeader>()).checked_add(payload)
+                (molt_codegen_abi::GC_HEAD_BYTES + std::mem::size_of::<MoltHeader>()).checked_add(payload)
             else {
                 return MoltObject::none().bits();
             };
             std::ptr::write_bytes(storage, 0, total);
-            let header = storage.add(gc::GC_HEAD_BYTES) as *mut MoltHeader;
+            let header = storage.add(molt_codegen_abi::GC_HEAD_BYTES) as *mut MoltHeader;
             (*header).type_id = class_instance_type_id(cls_ptr);
             MoltHeader::initialize_refcount_before_publication(header, 1);
             MoltHeader::initialize_flags_gc_unpublished(
                 header,
                 HEADER_FLAG_SCOPED | HEADER_FLAG_GC_HEAD,
             );
-            (*header).size_class = 0;
+            (*header).size_class = molt_codegen_abi::NO_SIZE_CLASS;
             (*header).aux_kind = HEADER_AUX_KIND_CLASS_INLINE;
             std::ptr::write(std::ptr::addr_of_mut!((*header).aux), MoltAuxWord::new(0));
             let data_ptr = header.cast::<u8>().add(std::mem::size_of::<MoltHeader>());
@@ -2496,7 +2420,7 @@ pub(crate) const fn kind_reserves_gc_head(type_id: u32) -> bool {
 /// Bytes an allocation reserves before its header.
 #[inline(always)]
 const fn gc_head_bytes(gc_head: bool) -> usize {
-    if gc_head { gc::GC_HEAD_BYTES } else { 0 }
+    if gc_head { molt_codegen_abi::GC_HEAD_BYTES } else { 0 }
 }
 
 /// Bytes an allocation with these header flags reserves before its header.
@@ -4647,19 +4571,14 @@ unsafe fn free_plain_leaf(
         molt_obj_model::release_ptr(ptr);
         let total_size =
             total_size_from_header_fields(header_size_class, header_aux.kind, header_aux.word);
-        let allocation = total_size + gc_head_bytes_for_flags(header_flags);
-        crate::resource::release_allocation(allocation);
-        let header_ptr = header_from_obj_ptr(ptr);
-        let layout = std::alloc::Layout::from_size_align(allocation, 8)
-            .unwrap_or_else(|_| std::process::abort());
-        std::alloc::dealloc(
-            header_ptr
-                .cast::<u8>()
-                .sub(gc_head_bytes_for_flags(header_flags)),
-            layout,
-        );
+        let gc_head_bytes = gc_head_bytes_for_flags(header_flags);
+        let layout =
+            heap_storage_layout(total_size, gc_head_bytes).unwrap_or_else(|| std::process::abort());
+        crate::resource::release_allocation(layout.size());
+        let allocation = header_from_obj_ptr(ptr).cast::<u8>().sub(gc_head_bytes);
+        std::alloc::dealloc(allocation, layout);
         if crate::profile_enabled(py) {
-            record_terminal_deallocation(py, TYPE_ID_OBJECT, allocation as u64);
+            record_terminal_deallocation(py, TYPE_ID_OBJECT, layout.size() as u64);
         }
         dec_ref_bits(py, class_bits);
         true
@@ -5929,7 +5848,7 @@ mod tests {
             type_id: 0,
             ref_count: molt_codegen_abi::MoltRefCount::new(count),
             flags: molt_codegen_abi::MoltFlags::new(0),
-            size_class: 0,
+            size_class: molt_codegen_abi::NO_SIZE_CLASS,
             aux_kind: 0,
             aux: super::MoltAuxWord::new(0),
         };

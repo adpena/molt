@@ -191,7 +191,7 @@ def test_pyinit_payload_feeds_the_runtime_transaction_not_the_raw_symbol(
             gen.load_schema(path)
 
 
-def test_consumers_delegate_abi_classification_to_generated_projections() -> None:
+def test_python_and_browser_use_generated_abi_classification() -> None:
     frontend_sources = tuple(
         (ROOT / path).read_text(encoding="utf-8")
         for path in (
@@ -202,14 +202,6 @@ def test_consumers_delegate_abi_classification_to_generated_projections() -> Non
         )
     )
     backend_wrappers = (ROOT / "src/molt/cli/backend_ir.py").read_text(encoding="utf-8")
-    simple_ir = (ROOT / "runtime/molt-ir/src/ir_schema.rs").read_text(encoding="utf-8")
-    shared_calls = (
-        ROOT / "runtime/molt-backend-native/src/codegen_ssa/native.rs"
-    ).read_text(encoding="utf-8")
-    expansion = (
-        ROOT / "runtime/molt-passes/src/tir/passes/native_call_expansion.rs"
-    ).read_text(encoding="utf-8")
-    native_calls = shared_calls + expansion
     browser_embed = (ROOT / "wasm/browser_embed.js").read_text(encoding="utf-8")
 
     for frontend in frontend_sources:
@@ -220,15 +212,9 @@ def test_consumers_delegate_abi_classification_to_generated_projections() -> Non
         assert "NATIVE_CALLABLE_ABI_PYINIT_MODULE_V1" not in frontend
     assert "native_callable_uses_callargs" in backend_wrappers
     assert "emit_materialized_function_metadata" in backend_wrappers
-    assert "parsed_abi.fixed_arity()" in simple_ir
-    assert "abi.uses_callargs()" in shared_calls
-    assert "abi.lowering()" in expansion
     assert "native_callable_abi_generated.js" in browser_embed
     for abi in _gen().load_schema().abis:
         assert abi.token not in browser_embed
-    assert "NativeCallableAbi::ForwardF32V1" not in native_calls
-    assert "NativeCallableAbi::PyinitModuleV1" not in native_calls
-    assert "NativeCallableAbi::ObjectCallargsV1" not in native_calls
 
 
 def test_public_callable_export_rejects_missing_variadic_arity() -> None:

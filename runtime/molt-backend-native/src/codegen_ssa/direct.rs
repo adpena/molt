@@ -2,7 +2,6 @@
 //! W2): the SSA value copy and the local-slot deletion, raw allocation and
 //! the fused `ord(container[index])`, written once for every native backend.
 
-use molt_codegen_abi as nanbox;
 use molt_ir::runtime_fn_generated::RuntimeFn;
 
 use super::builder::CodegenBuilder;
@@ -12,9 +11,6 @@ use super::scalar;
 use super::value_table::HeldCarrier;
 use crate::tir::ops::TirOp;
 use crate::tir::types::TirType;
-
-/// The boxed word of `None`.
-const NONE_WORD: u64 = nanbox::QNAN | nanbox::TAG_NONE;
 
 impl<B: CodegenBuilder> FunctionCx<'_, B> {
     /// Bind every result of `op` to operand 0's value in its carrier, or to
@@ -29,7 +25,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
                 (operands.resolve(b, operand), operands.held(operand))
             }
             None => {
-                let none = b.constant(NONE_WORD);
+                let none = b.constant(molt_codegen_abi::box_none_bits() as u64);
                 (b.word_value(none), HeldCarrier::Boxed)
             }
         };
@@ -222,7 +218,7 @@ mod tests {
     use crate::tir::values::ValueId;
     use molt_ir::OpKind;
 
-    const OBJECT: u64 = (0x7ff8 << 48) | (4 << 48) | 0x2000;
+    const OBJECT: u64 = molt_codegen_abi::box_ptr_bits(0x2000) as u64;
 
     #[derive(Clone, Copy, Debug)]
     enum Family {
@@ -289,7 +285,10 @@ mod tests {
         assert_eq!(run.results, [Value::Word(7)]);
         let run = lower(Family::DeleteVar, op(OpCode::DeleteVar, None, &[], &[2]));
         assert_eq!(run.fact, (vec![], Some(HeldCarrier::Boxed)));
-        assert_eq!(run.results, [Value::Word(NONE_WORD)]);
+        assert_eq!(
+            run.results,
+            [Value::Word(molt_codegen_abi::box_none_bits() as u64)]
+        );
         let run = lower(Family::Copy, op(OpCode::Copy, None, &[0], &[]));
         assert_eq!(run.fact, (vec![], None), "no result binds nothing");
     }

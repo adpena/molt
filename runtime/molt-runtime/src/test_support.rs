@@ -453,7 +453,7 @@ struct RuntimeTargetPython<'transaction, 'token, 'gil> {
     _transaction: &'transaction RuntimeTestTransaction,
     py: &'token crate::PyToken<'gil>,
     prior: Option<crate::state::runtime_state::PythonVersionInfo>,
-    prior_gc_policy: [u64; crate::object::gc::NUM_GENERATIONS + 2],
+    prior_gc_policy: [u64; molt_codegen_abi::GC_GENERATIONS + 2],
 }
 
 impl Drop for RuntimeTargetPython<'_, '_, '_> {

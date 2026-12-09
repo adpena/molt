@@ -66,38 +66,26 @@ use crate::inline_refcount::{RefcountStorage, plain_admitted};
 use crate::list_item::ListLocking;
 use crate::word::WordComparison;
 use crate::{
-    COMPILED_PLAIN_REFCOUNT_WINDOW, HEADER_AUX_KIND_CLASS_INLINE, HEADER_AUX_KIND_OFFSET,
+    CLASS_LIFECYCLE_PLAN_OFFSET, COMPILED_PLAIN_REFCOUNT_WINDOW, GC_HEAD_BYTES,
+    GC_HEAD_GENERATION_MASK, GC_HEAD_GENERATION_SHIFT, GC_HEAD_POSITION_SHIFT, GC_HEAD_TRACKED,
+    GC_MEMBER_BYTES, GC_MEMBER_LIST_BYTES, GC_MEMBER_ORDINAL_OFFSET, GC_MEMBER_SLOT_OFFSET,
+    GC_RECORD_COUNT0_OFFSET, GC_RECORD_MEMBERS_OFFSET, GC_RECORD_NEXT_ORDINAL_OFFSET,
+    GC_RECORD_THRESHOLD0_OFFSET, GC_RECORD_WATCH_ARMED_OFFSET, HEADER_AUX_KIND_CLASS_INLINE,
     HEADER_AUX_OFFSET, HEADER_CLASS_WORD_BITS_MASK, HEADER_CLASS_WORD_BORROWED,
     HEADER_FLAG_DEALLOCATING, HEADER_FLAG_GC_ACCOUNTED, HEADER_FLAG_GC_HEAD,
     HEADER_FLAG_HAS_ABI_VIEW, HEADER_FLAG_HAS_INSTANCE_DICT, HEADER_FLAG_HAS_PTRS,
-    HEADER_FLAG_HAS_WEAKREF, HEADER_FLAG_SCOPED, HEADER_FLAG_SPAWN_RETAIN, HEADER_FLAGS_OFFSET,
-    HEADER_REFCOUNT_OFFSET, HEADER_SIZE_BYTES, HEADER_TYPE_ID_OFFSET, IMMORTAL_REFCOUNT,
-    POINTER_MASK, QNAN, TAG_PTR, TYPE_ID_FOREIGN, TYPE_ID_OBJECT, TYPE_ID_TYPE,
+    HEADER_FLAG_HAS_WEAKREF, HEADER_FLAG_SCOPED, HEADER_FLAG_SPAWN_RETAIN,
+    HEADER_FLAGS_AUX_KIND_SHIFT, HEADER_FLAGS_OFFSET, HEADER_FLAGS_SIZE_CLASS_SHIFT,
+    HEADER_REFCOUNT_OFFSET, HEADER_SIZE_BYTES, HEADER_TYPE_ID_OFFSET,
+    HEADER_TYPE_ID_REFCOUNT_SHIFT, IMMORTAL_REFCOUNT, LIST_STORAGE_CAP_OFFSET,
+    LIST_STORAGE_DATA_OFFSET, LIST_STORAGE_LEN_OFFSET, NO_SIZE_CLASS, PLAN_FIELD_WORDS_SHIFT,
+    PLAN_FINALIZER, PLAN_INLINE_ALLOC, PLAN_OBJECT_BYTES_SHIFT, PLAN_PLAIN, PLAN_PRESENT,
+    PLAN_SIZE_CLASS_SHIFT, PLAN_UNTRACKED, PLAN_VALUE_BITS, PLAN_VALUE_MASK,
+    SEQUENCE_STORAGE_WORD_SHIFT, SIZE_CLASS_LARGE_GRANULE, SIZE_CLASS_SMALL_GRANULE,
+    SIZE_CLASS_SMALL_LIMIT, SIZE_CLASS_TABLE, TYPE_ID_FOREIGN, TYPE_ID_OBJECT, TYPE_ID_TYPE,
 };
 
-/// The allocator size classes: index 0 is the oversized sentinel.
-pub const SIZE_CLASSES: usize = 81;
-
-/// Predefined size classes (in bytes) for object allocations.
-/// Index 0 is reserved for oversized allocations whose exact size lives in the
-/// immutable aux sidecar.
-/// Indices 1..=N map to common allocation sizes up to 64 KB.
-pub const SIZE_CLASS_TABLE: [usize; SIZE_CLASSES] = [
-    0, // 0: sentinel / oversized
-    8, 16, 24, 32, 40, 48, 56, 64, 72, 80, 88, 96, 104, 112, 120, 128, 144, 160, 176, 192, 208,
-    224, 240, 256, 288, 320, 352, 384, 416, 448, 480, 512, 576, 640, 704, 768, 832, 896, 960, 1024,
-    1152, 1280, 1408, 1536, 1664, 1792, 1920, 2048, 2304, 2560, 2816, 3072, 3328, 3584, 3840, 4096,
-    4608, 5120, 5632, 6144, 6656, 7168, 7680, 8192, 9216, 10240, 11264, 12288, 13312, 14336, 15360,
-    16384, 20480, 24576, 28672, 32768, 40960, 49152, 57344, 65536,
-];
-
-/// Classes up to this size are multiples of [`SMALL_GRANULE`]; the larger
-/// ones, up to the largest class, are multiples of [`LARGE_GRANULE`]. Both
-/// facts are asserted from [`SIZE_CLASS_TABLE`], the one authority.
-const SMALL_LIMIT: usize = 1024;
-const SMALL_GRANULE: usize = 8;
-const LARGE_GRANULE: usize = 128;
-const LARGEST_CLASS: usize = SIZE_CLASS_TABLE[SIZE_CLASSES - 1];
+const LARGEST_CLASS: usize = SIZE_CLASS_TABLE[SIZE_CLASS_TABLE.len() - 1];
 
 /// `table[k]` is the smallest class index whose size is at least
 /// `k * granule`, for `k * granule <= limit`; derived from the table when
@@ -111,28 +99,30 @@ const fn granule_lookup<const N: usize>(granule: usize) -> [u8; N] {
             class += 1;
         }
         let size = SIZE_CLASS_TABLE[class];
-        assert!(size <= SMALL_LIMIT || size.is_multiple_of(LARGE_GRANULE));
-        assert!(size > SMALL_LIMIT || size.is_multiple_of(SMALL_GRANULE));
+        assert!(size <= SIZE_CLASS_SMALL_LIMIT || size.is_multiple_of(SIZE_CLASS_LARGE_GRANULE));
+        assert!(size > SIZE_CLASS_SMALL_LIMIT || size.is_multiple_of(SIZE_CLASS_SMALL_GRANULE));
         table[k] = class as u8;
         k += 1;
     }
     table
 }
 
-const SMALL_CLASS: [u8; SMALL_LIMIT / SMALL_GRANULE + 1] = granule_lookup(SMALL_GRANULE);
-const LARGE_CLASS: [u8; LARGEST_CLASS / LARGE_GRANULE + 1] = granule_lookup(LARGE_GRANULE);
+const SMALL_CLASS: [u8; SIZE_CLASS_SMALL_LIMIT / SIZE_CLASS_SMALL_GRANULE + 1] =
+    granule_lookup(SIZE_CLASS_SMALL_GRANULE);
+const LARGE_CLASS: [u8; LARGEST_CLASS / SIZE_CLASS_LARGE_GRANULE + 1] =
+    granule_lookup(SIZE_CLASS_LARGE_GRANULE);
 
 /// Map an allocation size (in bytes) to a `u16` size-class index: the
 /// smallest class at least `size`, or 0 (the oversized sentinel) above the
 /// largest class. Every runtime allocation calls it, so it is one compare and
 /// one table load; a constant size folds.
 pub const fn size_class_for(size: usize) -> u16 {
-    if size <= SMALL_LIMIT {
-        SMALL_CLASS[size.div_ceil(SMALL_GRANULE)] as u16
+    if size <= SIZE_CLASS_SMALL_LIMIT {
+        SMALL_CLASS[size.div_ceil(SIZE_CLASS_SMALL_GRANULE)] as u16
     } else if size <= LARGEST_CLASS {
-        LARGE_CLASS[size.div_ceil(LARGE_GRANULE)] as u16
+        LARGE_CLASS[size.div_ceil(SIZE_CLASS_LARGE_GRANULE)] as u16
     } else {
-        0
+        NO_SIZE_CLASS
     }
 }
 
@@ -144,14 +134,17 @@ pub const fn size_class_for(size: usize) -> u16 {
 /// `may_inline` is false for an abstract class. Instances too large for a size
 /// class (or for the plan's 16-bit fields) never allocate inline.
 pub const fn plain_instance_plan(field_words: usize, may_inline: bool) -> u64 {
-    let word =
-        PLAN_PRESENT | PLAN_PLAIN | (((field_words as u64) & 0xFFFF) << PLAN_FIELD_WORDS_SHIFT);
-    if !may_inline || field_words >= 1 << 16 {
+    let word = PLAN_PRESENT
+        | PLAN_PLAIN
+        | (((field_words as u64) & PLAN_VALUE_MASK) << PLAN_FIELD_WORDS_SHIFT);
+    if !may_inline || field_words >= 1 << PLAN_VALUE_BITS {
         return word;
     }
-    let size_class = size_class_for(HEADER_SIZE_BYTES as usize + (field_words + 1) * 8);
+    let size_class = size_class_for(
+        HEADER_SIZE_BYTES as usize + (field_words + 1) * core::mem::size_of::<u64>(),
+    );
     let object_bytes = SIZE_CLASS_TABLE[size_class as usize] as u64;
-    if size_class == 0 || object_bytes >= 1 << 16 {
+    if size_class == NO_SIZE_CLASS || object_bytes >= 1 << PLAN_VALUE_BITS {
         return word;
     }
     word | PLAN_INLINE_ALLOC
@@ -163,60 +156,6 @@ pub const fn plain_instance_plan(field_words: usize, may_inline: bool) -> u64 {
 /// immutable): a 32-byte untracked instance with no fields. The runtime
 /// asserts it when the class seals; compiled `object()` allocates from it.
 pub const ROOT_OBJECT_PLAN: u64 = plain_instance_plan(0, true) | PLAN_UNTRACKED;
-
-/// Byte offset of the lifecycle plan word in a `TYPE_ID_TYPE` payload.
-pub const CLASS_LIFECYCLE_PLAN_OFFSET: i32 = 16 * 8;
-
-/// The plan was computed (a sealed class). Zero means no plan.
-pub const PLAN_PRESENT: u64 = 1;
-/// Some MRO member declares `__del__`.
-pub const PLAN_FINALIZER: u64 = 1 << 1;
-/// Instances are `TYPE_ID_OBJECT` with shape `Plain`, no native prefix or
-/// intrinsic layout owner; their fields are the contiguous words from offset
-/// 0 and the dictionary word is the last word of the allocation.
-pub const PLAN_PLAIN: u64 = 1 << 2;
-/// Instances are never GC members (the root `object` alone, as in CPython).
-pub const PLAN_UNTRACKED: u64 = 1 << 3;
-/// `object.__new__` may allocate an instance from the plan alone.
-pub const PLAN_INLINE_ALLOC: u64 = 1 << 4;
-/// The exact class is a poll adapter (refuses `PLAN_INLINE_ALLOC`).
-pub const PLAN_POLL_ADAPTER: u64 = 1 << 5;
-/// The facts set once when the class seals and kept by every recompute.
-pub const PLAN_IDENTITY_FACTS: u64 = PLAN_UNTRACKED | PLAN_POLL_ADAPTER;
-/// Bits 16..32: the allocator size class of a plain instance.
-pub const PLAN_SIZE_CLASS_SHIFT: u32 = 16;
-/// Bits 32..48: the field word count of a plain class.
-pub const PLAN_FIELD_WORDS_SHIFT: u32 = 32;
-/// Bits 48..64: the object bytes of the size class (header and payload).
-pub const PLAN_OBJECT_BYTES_SHIFT: u32 = 48;
-
-// The GC record: the head of a runtime's `GcRuntimeState` (molt-runtime
-// `object/gc.rs`), whose address the thread record lends for the bound runtime
-// (`THREAD_RECORD_GC_RECORD_OFFSET`). The runtime asserts every offset.
-/// u64 x 3: the generation thresholds; generation 0 first.
-pub const GC_RECORD_THRESHOLD0_OFFSET: i32 = 0;
-/// u64 x 3: the generation counts; count 0 is GC allocations minus frees.
-pub const GC_RECORD_COUNT0_OFFSET: i32 = 24;
-/// One member list (`ptr`, `len`, `cap`) per generation, permanent last.
-pub const GC_RECORD_MEMBERS_OFFSET: i32 = 48;
-/// Bytes of one member list.
-pub const GC_MEMBER_LIST_BYTES: i32 = 24;
-/// The generation lists, the permanent one included.
-pub const GC_GENERATION_LISTS: i32 = 4;
-/// u64: the next allocation ordinal.
-pub const GC_RECORD_NEXT_ORDINAL_OFFSET: i32 =
-    GC_RECORD_MEMBERS_OFFSET + GC_GENERATION_LISTS * GC_MEMBER_LIST_BYTES;
-/// u64: nonzero while a retirement watch is armed (untracks go cold).
-pub const GC_RECORD_WATCH_ARMED_OFFSET: i32 = GC_RECORD_NEXT_ORDINAL_OFFSET + 8;
-/// Bytes of one member: the object's data address, then its ordinal.
-pub const GC_MEMBER_BYTES: i32 = 16;
-/// Bytes of the GC head before a tracked object's header.
-pub const GC_HEAD_BYTES: i32 = 8;
-// The GC head word: bit 0 tracked, bits 1..=2 generation, bits 3.. position.
-pub const GC_HEAD_TRACKED: u64 = 1;
-pub const GC_HEAD_GENERATION_SHIFT: u32 = 1;
-pub const GC_HEAD_GENERATION_MASK: u64 = 0b11;
-pub const GC_HEAD_POSITION_SHIFT: u32 = 3;
 
 /// The flags whose presence makes a death observable or the storage not the
 /// allocator's: the release takes the runtime.
@@ -233,22 +172,19 @@ pub const OBSERVED_DEATH_FLAGS: u32 = HEADER_FLAG_HAS_WEAKREF
 /// owned class word.
 pub const fn planned_header_words(size_class: u16, flags: u32) -> [u64; 2] {
     [
-        TYPE_ID_OBJECT as u64 | (1u64 << 32),
-        flags as u64 | ((size_class as u64) << 32) | ((HEADER_AUX_KIND_CLASS_INLINE as u64) << 48),
+        TYPE_ID_OBJECT as u64 | (1u64 << HEADER_TYPE_ID_REFCOUNT_SHIFT),
+        flags as u64
+            | ((size_class as u64) << HEADER_FLAGS_SIZE_CLASS_SHIFT)
+            | ((HEADER_AUX_KIND_CLASS_INLINE as u64) << HEADER_FLAGS_AUX_KIND_SHIFT),
     ]
 }
 
 const _: () = {
     assert!(HEADER_TYPE_ID_OFFSET == -HEADER_SIZE_BYTES);
-    assert!(HEADER_FLAGS_OFFSET == HEADER_TYPE_ID_OFFSET + 8);
-    assert!(HEADER_AUX_KIND_OFFSET == HEADER_FLAGS_OFFSET + 6);
-    assert!(HEADER_AUX_OFFSET == HEADER_FLAGS_OFFSET + 8);
-    assert!(PLAN_OBJECT_BYTES_SHIFT + 16 == 64);
+    assert!(HEADER_FLAGS_OFFSET - HEADER_TYPE_ID_OFFSET == core::mem::size_of::<u64>() as i32);
+    assert!(HEADER_AUX_OFFSET - HEADER_FLAGS_OFFSET == core::mem::size_of::<u64>() as i32);
+    assert!(PLAN_OBJECT_BYTES_SHIFT + PLAN_VALUE_BITS == u64::BITS);
 };
-
-/// The aux kind sits in the high 16 bits of the 64-bit header word at the
-/// flags offset (little-endian, every Molt target).
-const AUX_KIND_SHIFT: u32 = 8 * (HEADER_AUX_KIND_OFFSET - HEADER_FLAGS_OFFSET) as u32;
 
 fn compare_immediate<B: FrameBuilder>(
     b: &mut B,
@@ -275,7 +211,7 @@ fn masked_equals<B: FrameBuilder>(
 fn object_bytes<B: FrameBuilder>(b: &mut B, plan: B::Word) -> B::Word {
     // A logical shift: the field is the top 16 bits.
     let shifted = b.shift_right_arithmetic(plan, PLAN_OBJECT_BYTES_SHIFT);
-    b.and(shifted, 0xFFFF)
+    b.and(shifted, PLAN_VALUE_MASK)
 }
 
 /// What a plan must say for compiled code to allocate inline: present and
@@ -286,9 +222,6 @@ const INLINE_ALLOC_MASK: u64 = PLAN_PRESENT | PLAN_INLINE_ALLOC;
 /// finalizer.
 const INLINE_FREE_MASK: u64 = PLAN_PRESENT | PLAN_PLAIN | PLAN_FINALIZER;
 const INLINE_FREE_EXPECTED: u64 = PLAN_PRESENT | PLAN_PLAIN;
-// `PLAN_UNTRACKED` is the GC head's size, so `(plan & UNTRACKED) ^ UNTRACKED`
-// is the head bytes of an instance.
-const _: () = assert!(PLAN_UNTRACKED == GC_HEAD_BYTES as u64);
 /// The header flags of a tracked planned allocation: a head, and the count the
 /// admission adds.
 pub const TRACKED_HEADER_FLAGS: u32 = HEADER_FLAG_GC_HEAD | HEADER_FLAG_GC_ACCOUNTED;
@@ -307,9 +240,10 @@ pub struct LifecycleWords<W> {
 
 /// `index * 24`, the byte offset of a member list.
 fn list_offset<B: FrameBuilder>(b: &mut B, index: B::Word) -> B::Word {
-    let sixteen = b.shift_left(index, 4);
-    let eight = b.shift_left(index, 3);
-    b.add(sixteen, eight)
+    const _: () = assert!(GC_MEMBER_LIST_BYTES.count_ones() == 2);
+    let high = b.shift_left(index, GC_MEMBER_LIST_BYTES.ilog2());
+    let low = b.shift_left(index, GC_MEMBER_LIST_BYTES.trailing_zeros());
+    b.add(high, low)
 }
 
 /// Where an allocation site finds its class's plan (call_anatomy.md 4.5,
@@ -362,7 +296,7 @@ pub fn generate_object_alloc<B: FrameBuilder>(
             let plan = match plan_source {
                 PlanSource::Proven(plan) => b.constant(plan),
                 PlanSource::Guarded => {
-                    let class = b.and(class_bits, POINTER_MASK);
+                    let class = crate::boxed_word::generate_ptr_payload(b, class_bits);
                     let is_class = b.load_header_u32(class, HEADER_TYPE_ID_OFFSET);
                     let is_class = compare_immediate(b, Equal, is_class, TYPE_ID_TYPE as u64);
                     b.require(is_class);
@@ -375,7 +309,7 @@ pub fn generate_object_alloc<B: FrameBuilder>(
             // The instance's fields hold the missing word: its slot must be
             // filled already.
             let fields = b.shift_right_arithmetic(plan, PLAN_FIELD_WORDS_SHIFT);
-            let fields = b.and(fields, 0xFFFF);
+            let fields = b.and(fields, PLAN_VALUE_MASK);
             let missing = b.local();
             let zero = b.constant(0);
             b.set(missing, zero);
@@ -400,8 +334,8 @@ pub fn generate_object_alloc<B: FrameBuilder>(
             b.if_then(tracked, |b| {
                 let lent = compare_immediate(b, NotEqual, gc, 0);
                 b.require(lent);
-                let length = b.load_word(gc, GC_RECORD_MEMBERS_OFFSET + 8);
-                let capacity = b.load_word(gc, GC_RECORD_MEMBERS_OFFSET + 16);
+                let length = b.load_word(gc, GC_RECORD_MEMBERS_OFFSET + LIST_STORAGE_LEN_OFFSET);
+                let capacity = b.load_word(gc, GC_RECORD_MEMBERS_OFFSET + LIST_STORAGE_CAP_OFFSET);
                 let room = b.compare(UnsignedLessThan, length, capacity);
                 b.require(room);
                 let count = b.load_word(gc, GC_RECORD_COUNT0_OFFSET);
@@ -418,11 +352,11 @@ pub fn generate_object_alloc<B: FrameBuilder>(
             let data = b.add_immediate(header, HEADER_SIZE_BYTES as i64);
             // Header.
             let size_class = b.shift_right_arithmetic(plan, PLAN_SIZE_CLASS_SHIFT);
-            let size_class = b.and(size_class, 0xFFFF);
+            let size_class = b.and(size_class, PLAN_VALUE_MASK);
             let [first, second] = planned_header_words(0, 0);
             let first = b.constant(first);
-            b.store_word(header, 0, first);
-            let size_class = b.shift_left(size_class, 32);
+            b.store_word(data, HEADER_TYPE_ID_OFFSET, first);
+            let size_class = b.shift_left(size_class, HEADER_FLAGS_SIZE_CLASS_SHIFT);
             let second = b.or(size_class, second);
             let flags = b.local();
             b.set(flags, second);
@@ -432,39 +366,43 @@ pub fn generate_object_alloc<B: FrameBuilder>(
                 b.set(flags, marked);
             });
             let second = b.get(flags);
-            b.store_word(header, 8, second);
+            b.store_word(data, HEADER_FLAGS_OFFSET, second);
             // The owned class word: the class's boxed bits, no borrowed tag.
-            b.store_word(header, 16, class_bits);
+            b.store_word(data, HEADER_AUX_OFFSET, class_bits);
             // Payload: every word empty, the fields then the missing word.
             let object = object_bytes(b, plan);
             let payload = b.add_immediate(object, -(HEADER_SIZE_BYTES as i64));
             let count = b.shift_right_arithmetic(payload, 3);
             b.counted_loop(count, false, |b, index| {
-                let offset = b.shift_left(index, 3);
+                let offset = b.shift_left(index, SEQUENCE_STORAGE_WORD_SHIFT);
                 let address = b.add(data, offset);
                 let zero = b.constant(0);
                 b.store_word(address, 0, zero);
             });
             let missing = b.get(missing);
             b.counted_loop(fields, false, |b, index| {
-                let offset = b.shift_left(index, 3);
+                let offset = b.shift_left(index, SEQUENCE_STORAGE_WORD_SHIFT);
                 let address = b.add(data, offset);
                 b.store_word(address, 0, missing);
             });
             // Admission: head, entry, ordinal, length and count 0.
             b.if_then(tracked, |b| {
-                let length = b.load_word(gc, GC_RECORD_MEMBERS_OFFSET + 8);
-                let members = b.load_word(gc, GC_RECORD_MEMBERS_OFFSET);
+                let length = b.load_word(gc, GC_RECORD_MEMBERS_OFFSET + LIST_STORAGE_LEN_OFFSET);
+                let members = b.load_word(gc, GC_RECORD_MEMBERS_OFFSET + LIST_STORAGE_DATA_OFFSET);
                 let ordinal = b.load_word(gc, GC_RECORD_NEXT_ORDINAL_OFFSET);
                 let position = b.shift_left(length, GC_HEAD_POSITION_SHIFT);
                 let head = b.or(position, GC_HEAD_TRACKED);
                 b.store_word(base, 0, head);
-                let entry = b.shift_left(length, 4);
+                let entry = b.shift_left(length, GC_MEMBER_BYTES.ilog2());
                 let entry = b.add(members, entry);
-                b.store_word(entry, 0, data);
-                b.store_word(entry, 8, ordinal);
+                b.store_word(entry, GC_MEMBER_SLOT_OFFSET, data);
+                b.store_word(entry, GC_MEMBER_ORDINAL_OFFSET, ordinal);
                 let length = b.add_immediate(length, 1);
-                b.store_word(gc, GC_RECORD_MEMBERS_OFFSET + 8, length);
+                b.store_word(
+                    gc,
+                    GC_RECORD_MEMBERS_OFFSET + LIST_STORAGE_LEN_OFFSET,
+                    length,
+                );
                 let ordinal = b.add_immediate(ordinal, 1);
                 b.store_word(gc, GC_RECORD_NEXT_ORDINAL_OFFSET, ordinal);
                 let count = b.load_word(gc, GC_RECORD_COUNT0_OFFSET);
@@ -472,7 +410,7 @@ pub fn generate_object_alloc<B: FrameBuilder>(
                 b.store_word(gc, GC_RECORD_COUNT0_OFFSET, count);
             });
             b.retain(class_bits);
-            let boxed = b.or(data, QNAN | TAG_PTR);
+            let boxed = crate::boxed_word::generate_box_ptr(b, data);
             b.set(result, boxed);
         },
         |b| {
@@ -522,7 +460,7 @@ pub fn generate_release_terminal<B: FrameBuilder>(
             // Only the runtime decides a release outside plain admission.
             let plain = plain_admitted(b, admission);
             b.require(plain);
-            let pointer = b.and(bits, POINTER_MASK);
+            let pointer = crate::boxed_word::generate_ptr_payload(b, bits);
             // The last reference: a count of 1 with no runtime custody bit.
             let count = b.load_header_u32(pointer, HEADER_REFCOUNT_OFFSET);
             let last = compare_immediate(b, Equal, count, 1);
@@ -538,12 +476,12 @@ pub fn generate_release_terminal<B: FrameBuilder>(
             // one and never clears it, so a clear bit proves no dictionary).
             let flag_mask = ((OBSERVED_DEATH_FLAGS & !HEADER_FLAG_HAS_PTRS)
                 | HEADER_FLAG_HAS_INSTANCE_DICT) as u64
-                | (0xFFFF_u64 << AUX_KIND_SHIFT);
+                | ((u16::MAX as u64) << HEADER_FLAGS_AUX_KIND_SHIFT);
             let unobserved = masked_equals(
                 b,
                 header,
                 flag_mask,
-                (HEADER_AUX_KIND_CLASS_INLINE as u64) << AUX_KIND_SHIFT,
+                (HEADER_AUX_KIND_CLASS_INLINE as u64) << HEADER_FLAGS_AUX_KIND_SHIFT,
             );
             b.require(unobserved);
             let class_word = b.load_word(pointer, HEADER_AUX_OFFSET);
@@ -553,7 +491,7 @@ pub fn generate_release_terminal<B: FrameBuilder>(
             let class_bits = b.and(class_word, HEADER_CLASS_WORD_BITS_MASK);
             let has_class = compare_immediate(b, NotEqual, class_bits, 0);
             b.require(has_class);
-            let class = b.and(class_bits, POINTER_MASK);
+            let class = crate::boxed_word::generate_ptr_payload(b, class_bits);
             let plan = b.load_word(class, CLASS_LIFECYCLE_PLAN_OFFSET);
             let trivial = masked_equals(b, plan, INLINE_FREE_MASK, INLINE_FREE_EXPECTED);
             b.require(trivial);
@@ -579,7 +517,7 @@ pub fn generate_release_terminal<B: FrameBuilder>(
                 let quiet = compare_immediate(b, Equal, watching, 0);
                 b.require(quiet);
                 let head_at =
-                    b.add_immediate(pointer, -((HEADER_SIZE_BYTES + GC_HEAD_BYTES) as i64));
+                    b.add_immediate(pointer, -(HEADER_SIZE_BYTES as i64 + GC_HEAD_BYTES as i64));
                 let head = b.load_word(head_at, 0);
                 let tracked = masked_equals(b, head, GC_HEAD_TRACKED, GC_HEAD_TRACKED);
                 b.if_then(tracked, |b| {
@@ -588,21 +526,23 @@ pub fn generate_release_terminal<B: FrameBuilder>(
                     let position = b.shift_right_arithmetic(head, GC_HEAD_POSITION_SHIFT);
                     let list = list_offset(b, generation);
                     let list = b.add(gc, list);
-                    let length = b.load_word(list, GC_RECORD_MEMBERS_OFFSET + 8);
+                    let length =
+                        b.load_word(list, GC_RECORD_MEMBERS_OFFSET + LIST_STORAGE_LEN_OFFSET);
                     let inside = b.compare(UnsignedLessThan, position, length);
                     b.require(inside);
-                    let members = b.load_word(list, GC_RECORD_MEMBERS_OFFSET);
+                    let members =
+                        b.load_word(list, GC_RECORD_MEMBERS_OFFSET + LIST_STORAGE_DATA_OFFSET);
                     let last = b.add_immediate(length, -1);
                     let moves = b.compare(NotEqual, position, last);
                     b.if_then(moves, |b| {
-                        let from = b.shift_left(last, 4);
+                        let from = b.shift_left(last, GC_MEMBER_BYTES.ilog2());
                         let from = b.add(members, from);
-                        let moved_slot = b.load_word(from, 0);
-                        let moved_ordinal = b.load_word(from, 8);
-                        let to = b.shift_left(position, 4);
+                        let moved_slot = b.load_word(from, GC_MEMBER_SLOT_OFFSET);
+                        let moved_ordinal = b.load_word(from, GC_MEMBER_ORDINAL_OFFSET);
+                        let to = b.shift_left(position, GC_MEMBER_BYTES.ilog2());
                         let to = b.add(members, to);
-                        b.store_word(to, 0, moved_slot);
-                        b.store_word(to, 8, moved_ordinal);
+                        b.store_word(to, GC_MEMBER_SLOT_OFFSET, moved_slot);
+                        b.store_word(to, GC_MEMBER_ORDINAL_OFFSET, moved_ordinal);
                         // The moved member's head names its new position.
                         let generation_bits = b.shift_left(generation, GC_HEAD_GENERATION_SHIFT);
                         let position_bits = b.shift_left(position, GC_HEAD_POSITION_SHIFT);
@@ -610,11 +550,15 @@ pub fn generate_release_terminal<B: FrameBuilder>(
                         let moved_head = b.add(moved_head, generation_bits);
                         let moved_head_at = b.add_immediate(
                             moved_slot,
-                            -((HEADER_SIZE_BYTES + GC_HEAD_BYTES) as i64),
+                            -(HEADER_SIZE_BYTES as i64 + GC_HEAD_BYTES as i64),
                         );
                         b.store_word(moved_head_at, 0, moved_head);
                     });
-                    b.store_word(list, GC_RECORD_MEMBERS_OFFSET + 8, last);
+                    b.store_word(
+                        list,
+                        GC_RECORD_MEMBERS_OFFSET + LIST_STORAGE_LEN_OFFSET,
+                        last,
+                    );
                     let cleared = b.constant(0);
                     b.store_word(head_at, 0, cleared);
                 });
@@ -631,7 +575,7 @@ pub fn generate_release_terminal<B: FrameBuilder>(
             // keeps a lean path.
             b.if_then(has_ptrs, |b| {
                 let fields = b.shift_right_arithmetic(plan, PLAN_FIELD_WORDS_SHIFT);
-                let fields = b.and(fields, 0xFFFF);
+                let fields = b.and(fields, PLAN_VALUE_MASK);
                 release_fields(b, pointer, fields);
             });
             free(b, pointer);
@@ -657,12 +601,12 @@ pub fn generate_release_fields<B: FrameBuilder>(
 ) {
     use WordComparison::*;
     b.counted_loop(fields, false, |b, index| {
-        let offset = b.shift_left(index, 3);
+        let offset = b.shift_left(index, SEQUENCE_STORAGE_WORD_SHIFT);
         let at = b.add(pointer, offset);
         let word = b.load_word(at, 0);
         let is_pointer = generate_has_tag(b, word, BoxTag::Ptr);
         b.if_then(is_pointer, |b| {
-            let child = b.and(word, POINTER_MASK);
+            let child = crate::boxed_word::generate_ptr_payload(b, word);
             let count = b.load_header_u32(child, HEADER_REFCOUNT_OFFSET);
             let index = b.add_immediate(count, -2);
             let plain =
@@ -701,14 +645,14 @@ pub fn generate_type_of<B: FrameBuilder>(
         |b| {
             let pointer = generate_has_tag(b, value, BoxTag::Ptr);
             b.require(pointer);
-            let object = b.and(value, POINTER_MASK);
+            let object = crate::boxed_word::generate_ptr_payload(b, value);
             let header = b.load_word(object, HEADER_FLAGS_OFFSET);
-            let aux_kind = b.and(header, 0xFFFF << AUX_KIND_SHIFT);
+            let aux_kind = b.and(header, (u16::MAX as u64) << HEADER_FLAGS_AUX_KIND_SHIFT);
             let inline = compare_immediate(
                 b,
                 Equal,
                 aux_kind,
-                (HEADER_AUX_KIND_CLASS_INLINE as u64) << AUX_KIND_SHIFT,
+                (HEADER_AUX_KIND_CLASS_INLINE as u64) << HEADER_FLAGS_AUX_KIND_SHIFT,
             );
             b.require(inline);
             // A native object's type is its native type's wrapper.
@@ -719,7 +663,7 @@ pub fn generate_type_of<B: FrameBuilder>(
             let class_bits = b.and(class_word, HEADER_CLASS_WORD_BITS_MASK);
             let class_pointer = generate_has_tag(b, class_bits, BoxTag::Ptr);
             b.require(class_pointer);
-            let class = b.and(class_bits, POINTER_MASK);
+            let class = crate::boxed_word::generate_ptr_payload(b, class_bits);
             let class_kind = b.load_header_u32(class, HEADER_TYPE_ID_OFFSET);
             let is_class = compare_immediate(b, Equal, class_kind, TYPE_ID_TYPE as u64);
             b.require(is_class);
@@ -784,7 +728,7 @@ fn require_missing_word<B: FrameBuilder>(b: &mut B, missing_slot: B::Word) -> B:
     let singleton = b.load_word(missing_slot, 0);
     let created = compare_immediate(b, NotEqual, singleton, 0);
     b.require(created);
-    b.or(singleton, QNAN | TAG_PTR)
+    crate::boxed_word::generate_box_ptr(b, singleton)
 }
 
 /// The missing sentinel (`missing`), unowned: the singleton the thread

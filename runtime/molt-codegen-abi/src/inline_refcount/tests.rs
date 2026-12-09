@@ -6,7 +6,7 @@ use crate::{
 };
 
 const ADDRESS: u64 = 0x1000;
-const OBJECT: u64 = crate::QNAN | crate::TAG_PTR | ADDRESS;
+const OBJECT: u64 = crate::box_ptr_bits(ADDRESS) as u64;
 
 struct Model {
     count: u32,
@@ -249,11 +249,11 @@ fn immediates_and_null_words_never_read_headers_or_enter_runtime() {
         (-2_f64).to_bits(),
         crate::DEFAULT_NAN_BITS,
         0xfff0_0000_0000_0001,
-        crate::QNAN | crate::TAG_INT | 19,
-        crate::QNAN | crate::TAG_BOOL | 1,
-        crate::QNAN | crate::TAG_NONE,
-        crate::QNAN | crate::TAG_PENDING,
-        crate::QNAN | crate::TAG_PTR,
+        crate::box_int_bits(19) as u64,
+        crate::box_bool_bits(1) as u64,
+        crate::box_none_bits() as u64,
+        crate::box_pending_bits() as u64,
+        crate::box_ptr_bits(0) as u64,
     ] {
         for operation in [RefcountOperation::Retain, RefcountOperation::Release] {
             for storage in [

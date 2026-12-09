@@ -1003,8 +1003,12 @@ fn int_overflow_result_does_not_unbox_merged_bigint_result() {
         "molt_main",
     );
 
+    let tag_mask =
+        cranelift_codegen::ir::immediates::Imm64::new(molt_codegen_abi::QNAN_TAG_MASK_I64);
     assert!(
-        !clif.contains("block11(v43: i64):\n    v77 = iconst.i64 0x7fff_0000_0000_0000"),
+        !clif.contains(&format!(
+            "block11(v43: i64):\n    v77 = iconst.i64 {tag_mask}"
+        )),
         "merged overflow result must remain boxed until a real inline-int consumer proves otherwise:\n{clif}",
     );
 }
@@ -1095,8 +1099,10 @@ fn bool_primary_loop_compare_does_not_materialize_boxed_bool() {
             .any(|line| line.contains(" = icmp") && line.contains(" slt ")),
         "loop comparison should lower to a raw signed compare:\n{clif}"
     );
+    let boxed_bool =
+        cranelift_codegen::ir::immediates::Imm64::new(molt_codegen_abi::box_bool_bits(0));
     assert!(
-        !clif.contains("0x7ffa_0000_0000_0000"),
+        !clif.contains(&boxed_bool.to_string()),
         "bool-primary loop compare should not materialize a NaN-boxed bool:\n{clif}"
     );
 }

@@ -28,6 +28,7 @@ use super::ops::{
     range_value_at_index_i64,
 };
 use crate::*;
+use molt_codegen_abi::ITER_EXHAUSTED;
 use molt_obj_model::MoltObject;
 use num_bigint::BigInt;
 

@@ -1,7 +1,7 @@
 use crate::deterministic_hash::HashMap;
 
 use crate::tir::blocks::BlockId;
-use crate::tir::numeric_facts::{INLINE_INT47_HI, IntRange};
+use crate::tir::numeric_facts::IntRange;
 use crate::tir::values::ValueId;
 /// A known container length: a compile-time constant or "same SSA value as".
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -255,7 +255,7 @@ impl ValueRangeResult {
 
     /// BCE-only index safety query. It is strictly narrower than the raw-int
     /// carrier proof: even when the ordinary numeric or symbolic bound proves
-    /// the access safe, the index must also fit the inline-int47 window. A
+    /// the access safe, the index must also fit the inline-int window. A
     /// full-range checked-overflow carrier can therefore never become `bce_safe`
     /// by sharing representation facts.
     pub fn proves_index_in_bounds_conservatively(
@@ -267,15 +267,15 @@ impl ValueRangeResult {
         let proven = self.proves_index_in_bounds(bid, container, index)
             || self.proves_index_lt_len_symbolically(bid, container, index);
         proven
-            && (self.range_at(bid, index).fits_inline_int47()
+            && (self.range_at(bid, index).fits_inline_int()
                 || self.symbolic_index_bound_fits_inline_window(bid, container, index))
     }
 
     /// CONSERVATIVELY prove `v`'s entire proven range fits the signed 47-bit
     /// inline window. Unknown range ⇒ `false`.
-    pub fn fits_inline_int47(&self, v: ValueId) -> bool {
+    pub fn fits_inline_int(&self, v: ValueId) -> bool {
         match self.global_range.get(&self.resolve(v)) {
-            Some(r) => r.fits_inline_int47(),
+            Some(r) => r.fits_inline_int(),
             None => false,
         }
     }
@@ -292,7 +292,7 @@ impl ValueRangeResult {
             return false;
         };
         let bound_range = self.range_at(bid, bound_val);
-        if bound_range.hi <= INLINE_INT47_HI.saturating_add(1) {
+        if bound_range.hi <= IntRange::INLINE.hi.saturating_add(1) {
             return true;
         }
         let bound_val = self.resolve(bound_val);
@@ -304,9 +304,9 @@ impl ValueRangeResult {
             return false;
         }
         match self.container_length.get(&container) {
-            Some(KnownLength::Constant(len)) => *len <= INLINE_INT47_HI.saturating_add(1),
+            Some(KnownLength::Constant(len)) => *len <= IntRange::INLINE.hi.saturating_add(1),
             Some(KnownLength::SameAs(len_val)) => {
-                self.range_at(bid, *len_val).hi <= INLINE_INT47_HI.saturating_add(1)
+                self.range_at(bid, *len_val).hi <= IntRange::INLINE.hi.saturating_add(1)
             }
             None => false,
         }

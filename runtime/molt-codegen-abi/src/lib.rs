@@ -34,6 +34,8 @@ pub mod exception_layout;
 pub mod field_slot;
 pub mod frame_record;
 pub mod global_slot;
+mod inline_int_generated;
+pub use inline_int_generated::{INT_MAX_INLINE, INT_MIN_INLINE};
 pub mod inline_refcount;
 pub mod iter_step;
 pub mod list_item;
@@ -41,6 +43,8 @@ pub mod literal_cell;
 pub mod method_site;
 pub mod module_ready;
 pub mod module_registry;
+mod object_layout_generated;
+pub use object_layout_generated::*;
 pub mod object_lifecycle;
 pub mod proof_witness;
 pub mod static_cell;
@@ -107,68 +111,11 @@ impl HostPlatform {
 
 pub const HOST_PLATFORM: HostPlatform = HostPlatform::current();
 
-pub const POINTER_PAYLOAD_BITS: u32 = 48;
-pub const INLINE_INT_PAYLOAD_BITS: u32 = 47;
-pub const TAG_FIELD_SHIFT: i64 = 48;
-pub const SPECIAL_TAG_BASE: i64 = 0x7ff9;
-pub const SPECIAL_TAG_LIMIT: i64 = 5;
-
-pub const QNAN: u64 = 0x7ff8_0000_0000_0000;
-pub const TAG_INT: u64 = 0x0001_0000_0000_0000;
-pub const TAG_BOOL: u64 = 0x0002_0000_0000_0000;
-pub const TAG_NONE: u64 = 0x0003_0000_0000_0000;
-pub const TAG_PTR: u64 = 0x0004_0000_0000_0000;
-pub const TAG_PENDING: u64 = 0x0005_0000_0000_0000;
-pub const TAG_MASK: u64 = 0x0007_0000_0000_0000;
-pub const POINTER_MASK: u64 = (1u64 << POINTER_PAYLOAD_BITS) - 1;
-
-pub const INT_WIDTH: u64 = INLINE_INT_PAYLOAD_BITS as u64;
-pub const INT_MASK: u64 = (1u64 << INT_WIDTH) - 1;
-pub const INT_SIGN_BIT: u64 = 1u64 << (INT_WIDTH - 1);
-pub const INT_SHIFT: i64 = (64 - INT_WIDTH) as i64;
-pub const INT_MIN_INLINE: i64 = -(1_i64 << (INT_WIDTH - 1));
-pub const INT_MAX_INLINE: i64 = (1_i64 << (INT_WIDTH - 1)) - 1;
-pub const INLINE_INT_BIAS: i64 = 1_i64 << (INT_WIDTH - 1);
-pub const INLINE_INT_LIMIT: i64 = 1_i64 << INT_WIDTH;
-
-pub const QNAN_TAG_MASK_I64: i64 = (QNAN | TAG_MASK) as i64;
-pub const QNAN_TAG_INT_I64: i64 = (QNAN | TAG_INT) as i64;
-pub const QNAN_TAG_BOOL_I64: i64 = (QNAN | TAG_BOOL) as i64;
-pub const QNAN_TAG_NONE_I64: i64 = (QNAN | TAG_NONE) as i64;
-pub const QNAN_TAG_PTR_I64: i64 = (QNAN | TAG_PTR) as i64;
-pub const QNAN_TAG_PENDING_I64: i64 = (QNAN | TAG_PENDING) as i64;
-
-/// The word in a module namespace slot whose name is unbound
-/// (call_anatomy.md 4.5). It is never a Python value: the async pending word
-/// carries payload 0, and every slot reader branches on this word before use.
-pub const NAMESPACE_SLOT_UNBOUND: u64 = QNAN | TAG_PENDING | 1;
-
-// List storage field offsets, from the object's storage pointer: the data
-// pointer, the length and the capacity of `MoltVec`
-// (runtime/molt-runtime-core/src/molt_vec.rs, which asserts them at compile
-// time), the one storage of every list kind. Each is a 64-bit word on every
-// target.
-pub const LIST_STORAGE_DATA_OFFSET: i32 = 0;
-pub const LIST_STORAGE_LEN_OFFSET: i32 = 8;
-pub const LIST_STORAGE_CAP_OFFSET: i32 = 16;
-// The tracked owner's mutation generation and heap-edge count sit immediately
-// before its `MoltVec`, as 64-bit words on every target (molt-runtime
-// `object/backing.rs` `TrackedVecBox`, which asserts both): a list append
-// advances both from the storage pointer.
-pub const LIST_STORAGE_MUTATION_EPOCH_OFFSET: i32 = -16;
-pub const LIST_STORAGE_HEAP_EDGES_OFFSET: i32 = -8;
-
 /// The function object's executable call target, from its payload pointer.
 /// Slot 0 is the callable's identity, which is a key, not an address, for a
 /// runtime callable; compiled code that calls a function object directly
 /// calls this word (runtime/molt-runtime/src/object/layout.rs owns the slots).
 pub const FUNCTION_CALL_TARGET_OFFSET: i32 = 64;
-
-// Tuple storage offsets, from the object's data pointer: a tuple keeps its
-// length word and then its items inline (`TupleStorage` in
-// runtime/molt-runtime/src/object/layout.rs, which asserts them at compile time).
-pub const TUPLE_STORAGE_LEN_OFFSET: i32 = 0;
-pub const TUPLE_STORAGE_ITEMS_OFFSET: i32 = 8;
 
 pub const GENERATOR_CONTROL_BYTES: i32 = 48;
 // A generator's control region, the first `GENERATOR_CONTROL_BYTES` of its
@@ -212,130 +159,6 @@ pub const FUNC_DEFAULT_NONE: i64 = 1;
 pub const FUNC_DEFAULT_DICT_POP: i64 = 2;
 pub const FUNC_DEFAULT_DICT_UPDATE: i64 = 3;
 
-// Binding homes of a synchronous Python frame: per code slot, in the code
-// object's localsplus order, a storage kind word then its bits. The homes own
-// the frame's bindings: a compiled store hands its operand's reference to the
-// home, publishes the pair, then releases what the home held; a PEP 667 frame
-// proxy writes the same pairs (molt-runtime builtins/frames/bindings.rs).
-// The homes follow the frame record's header: the record's base is their base.
-pub const FRAME_HOME_WORDS: usize = 2;
-pub const FRAME_HOME_BYTES: i64 = 16;
-pub const FRAME_HOME_KIND_OFFSET: i32 = 0;
-pub const FRAME_HOME_BITS_OFFSET: i32 = 8;
-/// Raw LocationId immediately before the lent home base, including zero-home frames.
-pub const FRAME_LOCATION_OFFSET: i32 = -8;
-/// The slot is unbound; the bits are zero.
-pub const FRAME_HOME_UNBOUND: i64 = 0;
-/// The bits are the binding, a boxed object the home owns one reference to.
-pub const FRAME_HOME_PLAIN: i64 = 1;
-/// The bits are the binding's raw i64 value; observers box it.
-pub const FRAME_HOME_RAW_INT: i64 = 2;
-/// The bits are the frame's cell of a variable closures capture (a cellvar or
-/// a freevar), which the home owns a reference to; the binding is its
-/// contents.
-pub const FRAME_HOME_CELL: i64 = 3;
-/// The bits are a cell the compiler keeps for a plain local, which the home
-/// owns a reference to; the binding is its contents, with plain-local proxy
-/// semantics.
-pub const FRAME_HOME_PRIVATE_CELL: i64 = 5;
-/// Set in exactly the kinds that own a reference to their bits.
-pub const FRAME_HOME_HOLDS_REFERENCE: i64 = 1;
-
-// The thread record: the per-thread execution facts compiled code reads and
-// writes with plain loads and stores, as CPython's code reads its
-// `PyThreadState`. `molt_thread_record` lends its address; compiled code takes
-// it once per invocation. The layout is `ExecutionTls` in
-// runtime/molt-runtime/src/state/tls.rs, which asserts every offset below.
-/// One byte: an exception is pending in the active execution context.
-pub const THREAD_RECORD_EXCEPTION_PENDING_OFFSET: i32 = 0;
-/// u64: the callable an invoker hands to the next compiled frame entry
-/// (a borrowed function or task object), or zero.
-pub const THREAD_RECORD_PENDING_INVOCATION_OFFSET: i32 = 8;
-/// u64: address of the attached runtime's aligned atomic u32 pending-work word.
-/// Borrowed for the invocation under its runtime execution lease. Read once at
-/// entry; async poll sites load the word atomically, never the pointer afresh.
-pub const THREAD_RECORD_PENDING_WORK_PTR_OFFSET: i32 = 16;
-pub const THREAD_RECORD_PENDING_WORK_WORD_BYTES: u32 = 4;
-/// u64: the executing Python frame's record base (its homes base), or zero.
-/// The chain it heads is the runtime's one frame authority
-/// (molt-runtime builtins/frames/records.rs).
-pub const THREAD_RECORD_FRAME_TOP_OFFSET: i32 = 24;
-/// u64: the first free byte of the thread's current frame-arena chunk.
-pub const THREAD_RECORD_ARENA_TOP_OFFSET: i32 = 32;
-/// u64: the end of the thread's current frame-arena chunk.
-pub const THREAD_RECORD_ARENA_LIMIT_OFFSET: i32 = 40;
-/// u64: the `inline_refcount::CompiledRefcountAdmission` compiled code may use,
-/// kept current by the runtime at every change of its inputs (GIL, lifecycle
-/// lease, shutdown drain and C-extension depth). An invocation reads it once at
-/// entry, as it used to call the runtime for it.
-pub const THREAD_RECORD_REFCOUNT_ADMISSION_OFFSET: i32 = 48;
-/// u64: 1 when the process collects runtime profile counters, else 0; published
-/// with the runtime execution binding.
-pub const THREAD_RECORD_PROFILE_ENABLED_OFFSET: i32 = 56;
-/// u64: the Python frames this thread's execution stack counts against the
-/// recursion limit (`thread_record::generate_recursion_admits`).
-pub const THREAD_RECORD_RECURSION_DEPTH_OFFSET: i32 = 64;
-/// u64: address of the attached runtime's u64 recursion limit, which
-/// `sys.setrecursionlimit` stores with relaxed ordering; published with the
-/// runtime execution binding, as the pending-work pointer is.
-pub const THREAD_RECORD_RECURSION_LIMIT_PTR_OFFSET: i32 = 72;
-/// u64: nonzero while a terminal release runs on the thread (the outermost
-/// release's custody state, molt-runtime `object/bounded_release.rs`). A
-/// compiled inline free requires zero (`object_lifecycle`).
-pub const THREAD_RECORD_TERMINAL_RELEASE_OFFSET: i32 = 80;
-/// u64: the bound runtime's builtin `object` class, boxed, or zero; published
-/// with the runtime execution binding. Compiled `object()` allocates it.
-pub const THREAD_RECORD_OBJECT_CLASS_OFFSET: i32 = 88;
-/// u64: the bound runtime's GC record (`object_lifecycle::GC_RECORD_*`), or
-/// zero; published with the runtime execution binding. Compiled code tracks and
-/// untracks a plain instance through it.
-pub const THREAD_RECORD_GC_RECORD_OFFSET: i32 = 96;
-/// u64: address of the bound runtime's canonical missing-singleton slot (a
-/// data pointer, null until created), or zero; published with the binding.
-/// Compiled allocation fills a field with the missing word it names.
-pub const THREAD_RECORD_MISSING_SLOT_OFFSET: i32 = 104;
-/// u64: the current thread's handler depth. Resizing the handled-exception
-/// stack is a separate operation with ownership effects.
-pub const THREAD_RECORD_EXCEPTION_HANDLER_DEPTH_OFFSET: i32 = 112;
-/// u64: the current activation's pop boundary, saved and restored on entry/exit.
-pub const THREAD_RECORD_EXCEPTION_STACK_BASELINE_OFFSET: i32 = 120;
-/// u64: the Python entries this thread ran, counted only by the checked build
-/// (`MOLT_PROOF_WITNESSES=1`): every compiled function prologue adds one, and
-/// a `CallbackFree` witness requires the count unchanged across its op.
-/// Unchecked code never touches it.
-pub const THREAD_RECORD_PYTHON_ENTRY_COUNT_OFFSET: i32 = 128;
-/// u64: active stack depth with a spare lexical slot and tracing disabled.
-/// An unaligned handler depth or a deeper baseline still requires a real entry.
-pub const THREAD_RECORD_VIRTUAL_EXCEPTION_DEPTH_OFFSET: i32 = 136;
-pub const NO_VIRTUAL_EXCEPTION_DEPTH: u64 = u64::MAX;
-
-// A frame record: six header words, then the frame's homes. `base` is the
-// homes base; every header word sits at a negative offset from it, so home
-// and location accesses keep their offsets. Compiled code pushes and pops the
-// record of a synchronous function inline (`frame_record::generate_frame_push`
-// and `generate_frame_pop`); the runtime links every other frame.
-pub const FRAME_RECORD_HEADER_BYTES: i64 = 48;
-/// The caller's record base, or zero.
-pub const FRAME_RECORD_PREV_OFFSET: i32 = -48;
-/// The frame's function object, which the record owns one reference to; the
-/// address of a runtime namespace block when `FRAME_RECORD_OWNED`.
-pub const FRAME_RECORD_FUNCTION_OFFSET: i32 = -40;
-/// The function's code object at entry, which an unowned record owns one
-/// reference to.
-pub const FRAME_RECORD_CODE_OFFSET: i32 = -32;
-pub const FRAME_RECORD_FLAGS_OFFSET: i32 = -24;
-/// The `FRAME_BINDINGS` payload the frame's observers share, owned, or zero.
-pub const FRAME_RECORD_OBSERVER_OFFSET: i32 = -16;
-/// An observer attached a payload: the pop retires it.
-pub const FRAME_RECORD_OBSERVED: u64 = 1;
-/// The runtime linked the record and owns its edges through a namespace block.
-pub const FRAME_RECORD_OWNED: u64 = 2;
-/// The record opened an arena chunk: its pop returns to the previous chunk.
-pub const FRAME_RECORD_CHUNK_FIRST: u64 = 4;
-/// A stateful activation's persistent record: storage outside the arena that
-/// the activation's sidecar owns. Resume links it, suspend unlinks it. The
-/// flags word of an initialized stateful record is exactly this bit.
-pub const FRAME_RECORD_STATEFUL: u64 = 8;
 /// A task's persistent frame record lives in its sidecar, whose address the
 /// task header's aux word holds (every task has a sidecar): the record base's
 /// offset from that address. molt-runtime `object/aux_header.rs` asserts it.
@@ -350,11 +173,6 @@ pub const FUNCTION_CODE_OFFSET: i32 = 32;
 pub const FUNCTION_CLOSURE_OFFSET: i32 = 24;
 /// A code object's compiled slot id plus one; zero when it has none.
 pub const CODE_FRAME_SLOT_OFFSET: i32 = 136;
-
-/// A compiled function object's entry custody, passed to `molt_func_new` and
-/// `molt_func_new_closure`: the entry adopts every Python argument. Zero: it
-/// borrows them. The closure or runtime-context transport is never adopted.
-pub const ENTRY_CUSTODY_ADOPTS: u64 = 1;
 
 /// Why a function's declared parameter custody has no runtime entry encoding.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -449,120 +267,6 @@ impl EntryCustodyDeclaration {
     }
 }
 
-/// Every frame-binding fact generated code hardcodes, one per byte: home words
-/// and bytes, kind and bits offsets, the five kinds (four bits each), the
-/// reference bit and the adopting entry custody. Fingerprinted with the header
-/// facts, so an object and a runtime built with different frame ABIs never
-/// link.
-pub const fn frame_binding_abi_word() -> u64 {
-    (FRAME_HOME_WORDS as u64)
-        | ((FRAME_HOME_BYTES as u64) << 8)
-        | ((FRAME_HOME_KIND_OFFSET as u64) << 16)
-        | ((FRAME_HOME_BITS_OFFSET as u64) << 24)
-        | ((FRAME_HOME_PLAIN as u64) << 32)
-        | ((FRAME_HOME_RAW_INT as u64) << 36)
-        | ((FRAME_HOME_CELL as u64) << 40)
-        | ((FRAME_HOME_PRIVATE_CELL as u64) << 44)
-        | ((FRAME_HOME_UNBOUND as u64) << 48)
-        | ((FRAME_HOME_HOLDS_REFERENCE as u64) << 52)
-        | (ENTRY_CUSTODY_ADOPTS << 56)
-        | (((-FRAME_LOCATION_OFFSET) as u64) << 60)
-}
-
-const _: () = assert!(
-    FRAME_HOME_WORDS < 256
-        && 0 < FRAME_HOME_BYTES
-        && FRAME_HOME_BYTES < 256
-        && FRAME_HOME_BYTES == (FRAME_HOME_WORDS * 8) as i64
-        && 0 <= FRAME_HOME_KIND_OFFSET
-        && FRAME_HOME_KIND_OFFSET < 256
-        && 0 <= FRAME_HOME_BITS_OFFSET
-        && FRAME_HOME_BITS_OFFSET < 256
-        && 0 <= FRAME_HOME_UNBOUND
-        && FRAME_HOME_UNBOUND < 16
-        && 0 < FRAME_HOME_PLAIN
-        && FRAME_HOME_PLAIN < 16
-        && 0 < FRAME_HOME_RAW_INT
-        && FRAME_HOME_RAW_INT < 16
-        && 0 < FRAME_HOME_CELL
-        && FRAME_HOME_CELL < 16
-        && 0 < FRAME_HOME_PRIVATE_CELL
-        && FRAME_HOME_PRIVATE_CELL < 16
-        && ENTRY_CUSTODY_ADOPTS < 16
-        && 0 < -FRAME_LOCATION_OFFSET
-        && -FRAME_LOCATION_OFFSET < 16
-        && FRAME_HOME_PLAIN & FRAME_HOME_HOLDS_REFERENCE != 0
-        && FRAME_HOME_CELL & FRAME_HOME_HOLDS_REFERENCE != 0
-        && FRAME_HOME_PRIVATE_CELL & FRAME_HOME_HOLDS_REFERENCE != 0
-        && FRAME_HOME_RAW_INT & FRAME_HOME_HOLDS_REFERENCE == 0
-        && FRAME_HOME_UNBOUND & FRAME_HOME_HOLDS_REFERENCE == 0,
-    "frame binding ABI facts must fit their fingerprint bytes and reference bit",
-);
-
-pub const HEADER_SIZE_BYTES: i32 = 24;
-pub const HEADER_ALLOC_ALIGN_BYTES: usize = 8;
-pub const HEADER_TYPE_ID_OFFSET: i32 = -HEADER_SIZE_BYTES;
-pub const HEADER_REFCOUNT_OFFSET: i32 = -(HEADER_SIZE_BYTES - 4);
-pub const HEADER_FLAGS_OFFSET: i32 = -(HEADER_SIZE_BYTES - 8);
-pub const HEADER_AUX_KIND_OFFSET: i32 = -10;
-pub const HEADER_AUX_OFFSET: i32 = -8;
-
-pub const HEADER_AUX_KIND_NONE: u16 = 0;
-pub const HEADER_AUX_KIND_CLASS_INLINE: u16 = 1;
-pub const HEADER_AUX_KIND_STATE_INLINE: u16 = 2;
-pub const HEADER_AUX_KIND_SIDECAR: u16 = 3;
-
-pub const HEADER_CLASS_WORD_BORROWED: u64 = 1;
-pub const HEADER_CLASS_WORD_TAG_MASK: u64 = 0x7;
-pub const HEADER_CLASS_WORD_BITS_MASK: u64 = !HEADER_CLASS_WORD_TAG_MASK;
-
-pub const HEADER_FLAG_HAS_PTRS: u32 = 1;
-/// A kind-scoped bit (bit 22). On a `TYPE_ID_OBJECT` instance: the instance
-/// has had an instance dictionary. The runtime sets it at the one place a
-/// dictionary is published (`instance_set_dict_bits`) and never clears it,
-/// so a clear bit proves no dictionary owns an inferred field and compiled
-/// field code may use the inline word (`field_slot`). On a `TYPE_ID_TYPE`
-/// class the same bit means "declares `__del__`"; every reader tests the
-/// type id first. Every one of the 32 flag bits is taken, and the two kinds
-/// are disjoint, so the two meanings never meet on one object.
-pub const HEADER_FLAG_HAS_INSTANCE_DICT: u32 = 1 << 22;
-pub const HEADER_FLAG_IMMORTAL: u32 = 1 << 15;
-/// A scheduler retain owns the object besides its counted owners.
-pub const HEADER_FLAG_SPAWN_RETAIN: u32 = 1 << 4;
-/// The allocation reserved a GC head before its header.
-pub const HEADER_FLAG_GC_HEAD: u32 = 1 << 11;
-/// The collector counted the allocation toward generation 0.
-pub const HEADER_FLAG_GC_ACCOUNTED: u32 = 1 << 14;
-/// Caller-managed (stack or arena) storage, not the allocator's.
-pub const HEADER_FLAG_SCOPED: u32 = 1 << 21;
-/// A weak reference names the object.
-pub const HEADER_FLAG_HAS_WEAKREF: u32 = 1 << 24;
-pub const HEADER_FLAG_HAS_ABI_VIEW: u32 = 1 << 27;
-pub const HEADER_FLAG_DEALLOCATING: u32 = 1 << 30;
-pub const HEADER_FLAG_CONTAINS_REFS: u32 = 1 << 19;
-/// Two-phase lifecycle publication bit. Objects remain invisible to collector
-/// snapshots until initialization clears this bit with Release ordering.
-pub const HEADER_FLAG_GC_UNPUBLISHED: u32 = 1 << 29;
-pub const IMMORTAL_REFCOUNT: u32 = u32::MAX;
-/// Count-word bit that places every owner transition under runtime custody.
-/// Compiled plain sites test the count word alone, so this bit, not a flag
-/// load, is what rejects C-view, deallocating and immortal objects there.
-/// The immortal sentinel has it set by construction.
-pub const REFCOUNT_RUNTIME_CUSTODY: u32 = 1 << 31;
-/// Owner-count bits of a mortal count word.
-pub const REFCOUNT_OWNER_MASK: u32 = !REFCOUNT_RUNTIME_CUSTODY;
-/// Exclusive owner-count bound. A mortal word with custody can therefore never
-/// spell `IMMORTAL_REFCOUNT`.
-pub const REFCOUNT_OWNER_LIMIT: u32 = REFCOUNT_OWNER_MASK;
-/// Header flags whose presence requires runtime custody of the count word.
-/// `MoltHeader`'s flag mutators are the sole producer of the custody bit.
-pub const HEADER_FLAGS_REFCOUNT_CUSTODY: u32 =
-    HEADER_FLAG_IMMORTAL | HEADER_FLAG_HAS_ABI_VIEW | HEADER_FLAG_DEALLOCATING;
-/// Compiled sites update plain owner counts only inside this window: retain
-/// for counts `1..=WINDOW`, release for `2..=WINDOW + 1`. Everything else,
-/// including the custody bit, the terminal edge and overflow, is the runtime's.
-pub const COMPILED_PLAIN_REFCOUNT_WINDOW: u64 = 1 << 30;
-
 const _: () = {
     assert!(IMMORTAL_REFCOUNT & REFCOUNT_RUNTIME_CUSTODY != 0);
     assert!(COMPILED_PLAIN_REFCOUNT_WINDOW + 1 < REFCOUNT_OWNER_LIMIT as u64);
@@ -588,14 +292,6 @@ pub const fn refcount_word_with_owners(word: u32, owners: u32) -> u32 {
         owners | (word & REFCOUNT_RUNTIME_CUSTODY)
     }
 }
-
-/// Buffer2D payload words, checked next to the runtime storage definition.
-pub const BUFFER2D_ROWS_OFFSET: i32 = 0;
-pub const BUFFER2D_COLS_OFFSET: i32 = 8;
-pub const BUFFER2D_STORAGE_TAG_OFFSET: i32 = 16;
-pub const BUFFER2D_STORAGE_DATA_OFFSET: i32 = 24;
-/// Packed now points at cells directly. The old packed tag pointed to a vector.
-pub const BUFFER2D_STORAGE_PACKED: u64 = 2;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct GeneratedObjectAbiFacts {
@@ -655,12 +351,8 @@ pub struct GeneratedObjectAbiFacts {
     pub type_id_function: u32,
     pub type_id_type: u32,
     pub type_id_list_bool: u32,
-    pub frame_binding_abi: u64,
+    pub frame_record_layout_abi: u64,
     pub generator_resume_returned: i64,
-    pub thread_record_exception_pending_offset: i32,
-    pub thread_record_pending_invocation_offset: i32,
-    pub thread_record_pending_work_ptr_offset: i32,
-    pub thread_record_pending_work_word_bytes: u32,
     pub refcount_runtime_custody: u32,
     pub refcount_owner_limit: u32,
     pub compiled_plain_refcount_window: u64,
@@ -679,15 +371,31 @@ pub struct GeneratedObjectAbiFacts {
     pub buffer2d_storage_tag_offset: i32,
     pub buffer2d_storage_data_offset: i32,
     pub buffer2d_storage_packed: u64,
-    pub thread_record_exception_handler_depth_offset: i32,
-    pub thread_record_exception_stack_baseline_offset: i32,
-    pub thread_record_virtual_exception_depth_offset: i32,
-    pub no_virtual_exception_depth: u64,
-    pub thread_record_python_entry_count_offset: i32,
+    pub list_storage_cap_offset: i32,
+    pub list_storage_mutation_epoch_offset: i32,
+    pub list_storage_heap_edges_offset: i32,
+    pub tuple_storage_len_offset: i32,
+    pub tuple_storage_items_offset: i32,
+    pub sequence_storage_word_bytes: usize,
+    pub list_object_storage_offset: i32,
+    pub list_object_pointer_words: usize,
+    pub specialized_list_object_pointer_words: usize,
+    pub list_object_trailer_words: usize,
+    pub iterator_payload_abi: u64,
+    pub buffer2d_storage_abi: u64,
+    pub class_payload_abi: u64,
+    pub method_site_layout_abi: u64,
+    pub exception_payload_abi: u64,
+    pub allocation_layout_abi: u64,
+    pub gc_layout_abi: u64,
+    pub thread_record_layout_abi: u64,
+    pub header_layout_fingerprint: u64,
+    pub c_heap_header_abi: u64,
+    pub value_boxing_fingerprint: u64,
 }
 
 impl GeneratedObjectAbiFacts {
-    pub const fn words(self) -> [u64; 85] {
+    pub const fn words(self) -> [u64; 97] {
         [
             self.header_size as i64 as u64,
             self.header_align as u64,
@@ -745,12 +453,8 @@ impl GeneratedObjectAbiFacts {
             self.type_id_function as u64,
             self.type_id_type as u64,
             self.type_id_list_bool as u64,
-            self.frame_binding_abi,
+            self.frame_record_layout_abi,
             self.generator_resume_returned as u64,
-            self.thread_record_exception_pending_offset as i64 as u64,
-            self.thread_record_pending_invocation_offset as i64 as u64,
-            self.thread_record_pending_work_ptr_offset as i64 as u64,
-            self.thread_record_pending_work_word_bytes as u64,
             self.refcount_runtime_custody as u64,
             self.refcount_owner_limit as u64,
             self.compiled_plain_refcount_window,
@@ -769,11 +473,27 @@ impl GeneratedObjectAbiFacts {
             self.buffer2d_storage_tag_offset as u64,
             self.buffer2d_storage_data_offset as u64,
             self.buffer2d_storage_packed,
-            self.thread_record_exception_handler_depth_offset as u64,
-            self.thread_record_exception_stack_baseline_offset as u64,
-            self.thread_record_virtual_exception_depth_offset as u64,
-            self.no_virtual_exception_depth,
-            self.thread_record_python_entry_count_offset as u64,
+            self.list_storage_cap_offset as i64 as u64,
+            self.list_storage_mutation_epoch_offset as i64 as u64,
+            self.list_storage_heap_edges_offset as i64 as u64,
+            self.tuple_storage_len_offset as i64 as u64,
+            self.tuple_storage_items_offset as i64 as u64,
+            self.sequence_storage_word_bytes as u64,
+            self.list_object_storage_offset as i64 as u64,
+            self.list_object_pointer_words as u64,
+            self.specialized_list_object_pointer_words as u64,
+            self.list_object_trailer_words as u64,
+            self.iterator_payload_abi,
+            self.buffer2d_storage_abi,
+            self.class_payload_abi,
+            self.method_site_layout_abi,
+            self.exception_payload_abi,
+            self.allocation_layout_abi,
+            self.gc_layout_abi,
+            self.thread_record_layout_abi,
+            self.header_layout_fingerprint,
+            self.c_heap_header_abi,
+            self.value_boxing_fingerprint,
         ]
     }
 
@@ -854,12 +574,8 @@ pub const GENERATED_OBJECT_ABI_FACTS: GeneratedObjectAbiFacts = GeneratedObjectA
     type_id_function: TYPE_ID_FUNCTION,
     type_id_type: TYPE_ID_TYPE,
     type_id_list_bool: TYPE_ID_LIST_BOOL,
-    frame_binding_abi: frame_binding_abi_word(),
+    frame_record_layout_abi: FRAME_RECORD_LAYOUT_ABI,
     generator_resume_returned: GENERATOR_RESUME_RETURNED,
-    thread_record_exception_pending_offset: THREAD_RECORD_EXCEPTION_PENDING_OFFSET,
-    thread_record_pending_invocation_offset: THREAD_RECORD_PENDING_INVOCATION_OFFSET,
-    thread_record_pending_work_ptr_offset: THREAD_RECORD_PENDING_WORK_PTR_OFFSET,
-    thread_record_pending_work_word_bytes: THREAD_RECORD_PENDING_WORK_WORD_BYTES,
     refcount_runtime_custody: REFCOUNT_RUNTIME_CUSTODY,
     refcount_owner_limit: REFCOUNT_OWNER_LIMIT,
     compiled_plain_refcount_window: COMPILED_PLAIN_REFCOUNT_WINDOW,
@@ -878,11 +594,39 @@ pub const GENERATED_OBJECT_ABI_FACTS: GeneratedObjectAbiFacts = GeneratedObjectA
     buffer2d_storage_tag_offset: BUFFER2D_STORAGE_TAG_OFFSET,
     buffer2d_storage_data_offset: BUFFER2D_STORAGE_DATA_OFFSET,
     buffer2d_storage_packed: BUFFER2D_STORAGE_PACKED,
-    thread_record_exception_handler_depth_offset: THREAD_RECORD_EXCEPTION_HANDLER_DEPTH_OFFSET,
-    thread_record_exception_stack_baseline_offset: THREAD_RECORD_EXCEPTION_STACK_BASELINE_OFFSET,
-    thread_record_virtual_exception_depth_offset: THREAD_RECORD_VIRTUAL_EXCEPTION_DEPTH_OFFSET,
-    no_virtual_exception_depth: NO_VIRTUAL_EXCEPTION_DEPTH,
-    thread_record_python_entry_count_offset: THREAD_RECORD_PYTHON_ENTRY_COUNT_OFFSET,
+    list_storage_cap_offset: LIST_STORAGE_CAP_OFFSET,
+    list_storage_mutation_epoch_offset: LIST_STORAGE_MUTATION_EPOCH_OFFSET,
+    list_storage_heap_edges_offset: LIST_STORAGE_HEAP_EDGES_OFFSET,
+    tuple_storage_len_offset: TUPLE_STORAGE_LEN_OFFSET,
+    tuple_storage_items_offset: TUPLE_STORAGE_ITEMS_OFFSET,
+    sequence_storage_word_bytes: SEQUENCE_STORAGE_WORD_BYTES,
+    list_object_storage_offset: LIST_OBJECT_STORAGE_OFFSET,
+    list_object_pointer_words: LIST_OBJECT_POINTER_WORDS,
+    specialized_list_object_pointer_words: SPECIALIZED_LIST_OBJECT_POINTER_WORDS,
+    list_object_trailer_words: LIST_OBJECT_TRAILER_WORDS,
+    iterator_payload_abi: ITERATOR_PAYLOAD_ABI,
+    buffer2d_storage_abi: BUFFER2D_STORAGE_ABI,
+    class_payload_abi: CLASS_PAYLOAD_ABI,
+    method_site_layout_abi: METHOD_SITE_LAYOUT_ABI,
+    exception_payload_abi: exception_layout::EXCEPTION_PAYLOAD_ABI,
+    allocation_layout_abi: ALLOCATION_LAYOUT_ABI,
+    gc_layout_abi: GC_LAYOUT_ABI,
+    thread_record_layout_abi: THREAD_RECORD_LAYOUT_ABI,
+    header_layout_fingerprint: HEADER_LAYOUT_FINGERPRINT,
+    c_heap_header_abi: C_HEAP_HEADER_ABI,
+    value_boxing_fingerprint: fingerprint_words([
+        QNAN,
+        TAG_MASK,
+        TAG_INT,
+        TAG_BOOL,
+        TAG_NONE,
+        TAG_PTR,
+        TAG_PENDING,
+        INT_MASK,
+        POINTER_MASK,
+        BOOL_PAYLOAD_MASK,
+        NAMESPACE_SLOT_UNBOUND,
+    ]),
 };
 
 /// The runtime callable identity scheme that generated code embeds (HF-881):
@@ -897,7 +641,7 @@ pub const RUNTIME_CALLABLE_KEY_SCHEME: u64 = runtime_callable_key("molt_func_new
 /// Revision 2 also binds the execution contract: native flags are always
 /// atomic, while the refcount word is selected by concurrency mode. Revision 3
 /// binds the frame-binding homes and the function-object entry custody that
-/// generated code addresses (`frame_binding_abi_word`); the value continues
+/// generated code addresses. The value continues
 /// revision 2's FNV-1a state over that one appended word. Revision 4 removes
 /// signed pointer reconstruction: all 48 payload bits form an unsigned user
 /// address, including bit 47 on AArch64. Revision 5 binds the generator poll
@@ -933,20 +677,24 @@ pub const RUNTIME_CALLABLE_KEY_SCHEME: u64 = runtime_callable_key("molt_func_new
 /// Revision 18 binds Buffer2D's direct cell pointer and its distinct packed tag.
 /// Revision 19 binds the exception depth and baseline of the thread record.
 /// Revision 20 binds the active stack's virtual lexical entry admission.
-/// Revision 21 binds the checked build's Python entry count word, which
-/// moves the virtual exception depth from 128 to 136.
-pub const GENERATED_OBJECT_ABI_FINGERPRINT_V21: u64 = 0x0e00_f452_67b0_2019;
+/// Revision 21 binds the Python entry count and moves virtual exception depth.
+/// Revision 22 binds the generated header geometry, flags and storage widths.
+/// Revision 23 binds the boxed value encodings.
+/// Revision 24 binds sequence storage and its shared word width.
+/// Revision 25 binds iterator layouts for both pointer widths.
+/// Revision 26 binds Buffer2D storage, tags and extents.
+/// Revision 27 binds the direct C heap prefix.
+/// Revision 28 binds class payload slots and their owned tails.
+/// Revision 29 binds method cache records.
+/// Revision 30 binds exception prefix slots and layout tags.
+/// Revision 31 binds allocator size classes and class lifecycle plan facts.
+/// Revision 32 binds the GC record and membership layout.
+/// Revision 33 binds the compiled thread-state prefix and pending work width.
+/// Revision 34 binds frame header and binding-home layouts.
 const _: () = assert!(
-    GENERATED_OBJECT_ABI_FACTS.fingerprint() == GENERATED_OBJECT_ABI_FINGERPRINT_V21,
-    "native generated-object ABI changed: bump the fingerprint revision and link symbols",
+    GENERATED_OBJECT_ABI_FACTS.fingerprint() == GENERATED_OBJECT_ABI_FINGERPRINT,
+    "native generated-object ABI changed: update generated_object_identity",
 );
-/// Link witnesses use this spelling in both the emitter and runtime producer.
-#[macro_export]
-macro_rules! generated_object_abi_link_symbol {
-    ($mode:literal) => {
-        concat!("molt_generated_object_abi_0e00f45267b02019_", $mode, "_v21")
-    };
-}
 pub const GENERATED_OBJECT_ABI_GIL_SYMBOL: &str = generated_object_abi_link_symbol!("gil");
 pub const GENERATED_OBJECT_ABI_FREE_THREADED_SYMBOL: &str =
     generated_object_abi_link_symbol!("free_threaded");
@@ -1626,62 +1374,14 @@ const _: () = {
     assert!(core::mem::align_of::<MoltRefCount>() == core::mem::align_of::<u32>());
 };
 
-pub const CLASS_POLICY_WORD_OFFSET: i32 = 8 * 8;
 pub const CLASS_POLICY_INSTANCE_KIND_SHIFT: u32 = 32;
 
 pub const JIT_TYPE_ID_LIST_BOOL: i64 = TYPE_ID_LIST_BOOL as i64;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct NanBoxConsts {
-    pub qnan_tag_mask: i64,
-    pub qnan_tag_int: i64,
-    pub qnan_tag_ptr: i64,
-    pub int_shift: i64,
-    pub pointer_mask: i64,
-    pub qnan_tag_bool: i64,
-    pub int_width: i64,
-    pub shift_48: i64,
-    pub special_base: i64,
-    pub special_limit: i64,
-    pub int_tag_16: i64,
-    pub int_mask: i64,
-}
-
-impl NanBoxConsts {
-    pub const fn new() -> Self {
-        Self {
-            qnan_tag_mask: QNAN_TAG_MASK_I64,
-            qnan_tag_int: QNAN_TAG_INT_I64,
-            qnan_tag_ptr: QNAN_TAG_PTR_I64,
-            int_shift: INT_SHIFT,
-            pointer_mask: POINTER_MASK as i64,
-            qnan_tag_bool: QNAN_TAG_BOOL_I64,
-            int_width: INT_WIDTH as i64,
-            shift_48: TAG_FIELD_SHIFT,
-            special_base: SPECIAL_TAG_BASE,
-            special_limit: SPECIAL_TAG_LIMIT,
-            int_tag_16: ((QNAN | TAG_INT) >> 48) as i64,
-            int_mask: INT_MASK as i64,
-        }
-    }
-}
-
-impl Default for NanBoxConsts {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-pub fn box_int_bits(val: i64) -> i64 {
+pub const fn box_int_bits(val: i64) -> i64 {
     let masked = (val as u64) & INT_MASK;
     (QNAN | TAG_INT | masked) as i64
 }
-
-/// The default NaN: what `float('nan')` and ARM arithmetic produce.
-pub const DEFAULT_NAN_BITS: u64 = 0x7ff8_0000_0000_0000;
-
-/// The sign bit of a double.
-pub const FLOAT_SIGN_BIT: u64 = 1u64 << 63;
 
 /// The inline word for `value`, or `None` when it needs a heap float (runtime
 /// spec 2.1.1, HF-833): a double is inline, as its exact bits, unless it is a
@@ -1712,7 +1412,7 @@ pub const fn box_float_bits(val: f64) -> i64 {
 }
 
 pub const fn box_bool_bits(val: i64) -> i64 {
-    let bit = if val != 0 { 1u64 } else { 0u64 };
+    let bit = if val != 0 { BOOL_PAYLOAD_MASK } else { 0 };
     (QNAN | TAG_BOOL | bit) as i64
 }
 
@@ -1770,7 +1470,7 @@ pub const fn unbox_inline_int_bits(bits: u64) -> i64 {
 }
 
 pub const fn unbox_bool_bits(bits: u64) -> i64 {
-    (bits & 1) as i64
+    ((bits & BOOL_PAYLOAD_MASK) != 0) as i64
 }
 
 pub fn unbox_int_or_bool_bits(bits: u64) -> Option<i64> {
@@ -1782,12 +1482,6 @@ pub fn unbox_int_or_bool_bits(bits: u64) -> Option<i64> {
         None
     }
 }
-
-/// The first word that is a tag (`QNAN | 1 << TAG_FIELD_SHIFT`), sign clear.
-pub const FIRST_TAG_BOUNDARY: u64 = QNAN | (1u64 << 48);
-/// `FIRST_TAG_BOUNDARY` without its (clear) sign bit, shifted left by one: the
-/// float test's right operand. Its low 49 bits are zero.
-pub const SHIFTED_FIRST_TAG_BOUNDARY: u64 = FIRST_TAG_BOUNDARY << 1;
 
 /// True iff `bits` is a float (runtime spec 2.1.1): a tag boundary, as
 /// SpiderMonkey's punboxing uses. Tags are `QNAN | tag << 48`, tag 1-5, sign
@@ -1847,7 +1541,7 @@ pub fn stable_ic_site_id(func_name: &str, op_idx: usize, lane: &str) -> i64 {
     write_bytes(&mut hash, &(lane.len() as u64).to_le_bytes());
     write_bytes(&mut hash, lane.as_bytes());
     write_bytes(&mut hash, &(op_idx as u64).to_le_bytes());
-    (hash & ((1u64 << 46) - 1)).max(1) as i64
+    (hash & INT_MAX_INLINE as u64).max(1) as i64
 }
 
 const fn current_os() -> OperatingSystem {
@@ -1923,18 +1617,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn nanbox_constants_are_coherent() {
-        assert_eq!(POINTER_MASK, 0x0000_FFFF_FFFF_FFFF);
-        assert_eq!(INT_MASK, (1u64 << 47) - 1);
-        assert_eq!(INT_MIN_INLINE, -(1_i64 << 46));
-        assert_eq!(INT_MAX_INLINE, (1_i64 << 46) - 1);
-        assert_eq!(INLINE_INT_BIAS, 1_i64 << 46);
-        assert_eq!(INLINE_INT_LIMIT, 1_i64 << 47);
-        assert_eq!(QNAN_TAG_INT_I64, (QNAN | TAG_INT) as i64);
-        assert_eq!(NanBoxConsts::new().int_mask, INT_MASK as i64);
-    }
-
-    #[test]
     fn header_fields_match_the_packed_header_contract() {
         assert_eq!(core::mem::size_of::<MoltFlags>(), 4);
         assert_eq!(core::mem::align_of::<MoltFlags>(), 4);
@@ -1944,22 +1626,6 @@ mod tests {
         assert_eq!(
             MOLT_REFCOUNT_ATOMIC,
             cfg!(all(not(target_arch = "wasm32"), feature = "free-threaded"))
-        );
-        assert_eq!(HEADER_TYPE_ID_OFFSET, -HEADER_SIZE_BYTES);
-        assert_eq!(HEADER_REFCOUNT_OFFSET, -(HEADER_SIZE_BYTES - 4));
-        assert_eq!(HEADER_FLAGS_OFFSET, -(HEADER_SIZE_BYTES - 8));
-        assert_eq!(HEADER_AUX_KIND_OFFSET, -(HEADER_SIZE_BYTES - 14));
-        assert_eq!(HEADER_AUX_OFFSET, -(HEADER_SIZE_BYTES - 16));
-        assert_eq!(HEADER_CLASS_WORD_BORROWED & HEADER_CLASS_WORD_TAG_MASK, 1);
-        assert_eq!(HEADER_CLASS_WORD_BITS_MASK & HEADER_CLASS_WORD_TAG_MASK, 0);
-        assert_eq!(
-            [
-                HEADER_AUX_KIND_NONE,
-                HEADER_AUX_KIND_CLASS_INLINE,
-                HEADER_AUX_KIND_STATE_INLINE,
-                HEADER_AUX_KIND_SIDECAR,
-            ],
-            [0, 1, 2, 3]
         );
     }
 
@@ -1985,14 +1651,14 @@ mod tests {
         let canonical = GENERATED_OBJECT_ABI_FACTS.words();
         assert_eq!(
             fingerprint_words(canonical),
-            GENERATED_OBJECT_ABI_FINGERPRINT_V21
+            GENERATED_OBJECT_ABI_FINGERPRINT
         );
         for index in 0..canonical.len() {
             let mut changed = canonical;
             changed[index] ^= 1;
             assert_ne!(
                 fingerprint_words(changed),
-                GENERATED_OBJECT_ABI_FINGERPRINT_V21,
+                GENERATED_OBJECT_ABI_FINGERPRINT,
                 "generated-object ABI word {index} is not fingerprinted"
             );
         }
@@ -2000,24 +1666,36 @@ mod tests {
 
     #[test]
     fn generated_object_link_symbols_embed_fingerprint_and_revision() {
-        let fingerprint = std::format!("{:016x}", GENERATED_OBJECT_ABI_FINGERPRINT_V21);
+        let fingerprint = std::format!("{:016x}", GENERATED_OBJECT_ABI_FINGERPRINT);
+        let revision = std::format!("_v{GENERATED_OBJECT_ABI_REVISION}");
         for symbol in [
             GENERATED_OBJECT_ABI_GIL_SYMBOL,
             GENERATED_OBJECT_ABI_FREE_THREADED_SYMBOL,
         ] {
             assert!(symbol.contains(&fingerprint), "{symbol}");
-            assert!(symbol.ends_with("_v21"), "{symbol}");
+            assert!(symbol.ends_with(&revision), "{symbol}");
         }
     }
 
     #[test]
-    fn every_frame_binding_fact_changes_its_abi_word() {
-        // Each hardcoded frame fact owns one byte of the fingerprinted word;
-        // the kinds share bytes as nibbles.
-        assert_eq!(frame_binding_abi_word(), 0x8110_5321_0800_1002);
+    fn frame_record_layout_matches_wire_words() {
+        use FrameHeaderField::{Code, Flags, Function, Location, Observer, Prev};
+        assert_eq!(FRAME_RECORD_HEADER_BYTES, 48);
         assert_eq!(
-            GENERATED_OBJECT_ABI_FACTS.words()[56],
-            frame_binding_abi_word()
+            [Prev, Function, Code, Flags, Observer, Location].map(FrameHeaderField::offset),
+            [-48, -40, -32, -24, -16, -8]
+        );
+        assert_eq!(
+            (
+                FRAME_HOME_KIND_OFFSET,
+                FRAME_HOME_BITS_OFFSET,
+                FRAME_HOME_BYTES
+            ),
+            (0, 8, 16)
+        );
+        assert_eq!(
+            GENERATED_OBJECT_ABI_FACTS.frame_record_layout_abi,
+            FRAME_RECORD_LAYOUT_ABI
         );
     }
 

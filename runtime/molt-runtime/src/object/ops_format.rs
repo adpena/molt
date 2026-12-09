@@ -1335,7 +1335,7 @@ pub(crate) fn format_obj_output(_py: &PyToken<'_>, obj: MoltObject) -> FormatOut
     // NaN-boxing: raw 0x0 is IEEE 754 +0.0.  Previous code treated it
     // as int 0 because Cranelift zero-inits variables to 0x0, but that
     // broke float parity (e.g. math.sin(0) displayed "0" not "0.0").
-    // Proper int 0 is MoltObject::from_int(0) (0x7ff9_0000_0000_0000).
+    // Proper int 0 is MoltObject::from_int(0).
     if let Some(f) = obj.as_float() {
         return format_float(f).into();
     }

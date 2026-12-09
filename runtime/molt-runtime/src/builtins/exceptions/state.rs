@@ -16,17 +16,13 @@ pub(crate) struct ExceptionContextFallback {
     pub(crate) owned: bool,
 }
 
-/// The active stack owns its exception objects and publishes the only depth
-/// at which it can enter a virtual level without allocating or tracing.
-#[repr(C)]
-pub(crate) struct ActiveExceptionStack {
-    virtual_depth: Cell<u64>,
+// The active stack owns its exception objects and publishes the only depth
+// at which it can enter a virtual level without allocating or tracing.
+molt_codegen_abi::define_active_exception_stack! {
     values: ManuallyDrop<RefCell<Vec<u64>>>,
 }
 
 impl ActiveExceptionStack {
-    pub(crate) const VIRTUAL_DEPTH_OFFSET: usize = std::mem::offset_of!(Self, virtual_depth);
-
     pub(crate) const fn new() -> Self {
         Self {
             virtual_depth: Cell::new(molt_codegen_abi::NO_VIRTUAL_EXCEPTION_DEPTH),

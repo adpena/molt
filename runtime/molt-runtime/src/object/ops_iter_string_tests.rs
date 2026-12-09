@@ -93,11 +93,10 @@ fn string_iterators_preserve_codepoint_spans_and_exhaustion_in_both_directions()
                             dec_ref_bits(py, value);
                             if reverse {
                                 cursor -= expected.len();
-                                assert_eq!(crate::object::layout::reversed_index(ptr), cursor);
                             } else {
                                 cursor += expected.len();
-                                assert_eq!(crate::iter_index(ptr), cursor);
                             }
+                            assert_eq!(crate::iter_index(ptr), cursor);
                         }
                         for _ in 0..2 {
                             let (done, value) = next_owned(py, iter, unboxed);
@@ -105,11 +104,7 @@ fn string_iterators_preserve_codepoint_spans_and_exhaustion_in_both_directions()
                             assert!(MoltObject::from_bits(value).is_none());
                             dec_ref_bits(py, value);
                         }
-                        let target = if reverse {
-                            crate::object::layout::reversed_target_bits(ptr)
-                        } else {
-                            crate::object::layout::iter_target_bits(ptr)
-                        };
+                        let target = crate::iter_target_bits(ptr);
                         assert!(MoltObject::from_bits(target).is_none());
                         dec_ref_bits(py, iter);
                     }
@@ -164,9 +159,9 @@ fn string_iteration_allocation_failure_matches_cpython_directional_transitions()
                     crate::test_support::assert_and_clear_emergency_memory_error(py);
                     drop(reset);
                     if reverse {
-                        assert_eq!(crate::object::layout::reversed_index(ptr), 0);
+                        assert_eq!(crate::object::layout::iter_index(ptr), 0);
                         assert!(
-                            MoltObject::from_bits(crate::object::layout::reversed_target_bits(ptr))
+                            MoltObject::from_bits(crate::object::layout::iter_target_bits(ptr))
                                 .is_none()
                         );
                         assert_eq!(refcount(source), source_owners);

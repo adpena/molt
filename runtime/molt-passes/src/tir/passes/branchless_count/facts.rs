@@ -3,7 +3,7 @@ use std::cell::OnceCell;
 
 use crate::tir::blocks::BlockId;
 use crate::tir::function::TirFunction;
-use crate::tir::numeric_facts::INLINE_INT47_HI;
+use crate::tir::numeric_facts::IntRange;
 use crate::tir::ops::{AttrValue, OpCode};
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
@@ -64,6 +64,6 @@ impl BranchlessFacts {
             .ranges
             .get_or_init(|| crate::representation_facts::value_range_for(func));
         let range = ranges.range_at(block, value);
-        range.fits_inline_int47() && range.hi < INLINE_INT47_HI
+        range.fits_inline_int() && range.hi < IntRange::INLINE.hi
     }
 }

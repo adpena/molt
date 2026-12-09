@@ -615,10 +615,14 @@ extern "C" {
 }
 fn main() { unsafe {
     custody_reset(0, 1);
-    assert_eq!(custody_direct(fixed_execution_context(), 0x7ffc000000000501, 0x7ffc000000000502), @NONE@);
+    assert_eq!(custody_direct(fixed_execution_context(), @PTR_501@, @PTR_502@), @NONE@);
     custody_check(0, 1);
 }}
-"#.replace("@NONE@", &(molt_codegen_abi::box_none_bits() as u64).to_string());
+"#
+    .replace(
+        "@NONE@",
+        &(molt_codegen_abi::box_none_bits() as u64).to_string(),
+    );
     native_object_execution::link_and_run_native_object(
         &rustc,
         "native-call-recursion-custody",
@@ -652,7 +656,7 @@ static OTHER:AtomicU64=AtomicU64::new(0);
 static RESULT:AtomicU64=AtomicU64::new(0);
 static PREFIX_PUSHES:AtomicU64=AtomicU64::new(0);
 static PREFIX_FAIL:AtomicU64=AtomicU64::new(0);
-fn refs(word:u64)->Option<&'static AtomicU64>{match word{0x7ffc000000000101=>Some(&FIRST),0x7ffc000000000102=>Some(&SECOND),0x7ffc000000000501=>Some(&EXISTING),0x7ffc000000000502=>Some(&OTHER),0x7ffc000000000200=>Some(&RESULT),_=>None}}
+fn refs(word:u64)->Option<&'static AtomicU64>{match word{@PTR_101@=>Some(&FIRST),@PTR_102@=>Some(&SECOND),@PTR_501@=>Some(&EXISTING),@PTR_502@=>Some(&OTHER),@PTR_200@=>Some(&RESULT),_=>None}}
 #[export_name = "molt_inc_ref_obj@EXECUTION_SUFFIX@"]
 pub extern "C" fn attached_molt_inc_ref_obj(_context: u64, _arg0: u64)  {
     assert_eq!(_context, fixed_execution_context(), "wrong attached context");
@@ -680,7 +684,7 @@ pub fn molt_dec_ref_obj(word: u64) {
     let Some(refs) = refs(word) else { return };
     let old = refs.fetch_sub(1, SeqCst);
     assert!(old > 0, "duplicate release");
-    if old == 1 && matches!(word, 0x7ffc000000000501 | 0x7ffc000000000502)
+    if old == 1 && matches!(word, @PTR_501@ | @PTR_502@)
         && ERROR.load(SeqCst) != 0 && PREFIX_FAIL.load(SeqCst) == 0
     {
         // A finalizer's unraisable exception cannot displace the in-flight exception.
@@ -703,7 +707,7 @@ pub fn molt_int_from_i64(raw:i64) ->u64 {
  // A mint is a fixed allocation: its failure ends the process, so it always
  // returns an object (verified-subset contract, "Allocation failure").
  assert_eq!(ERROR.load(SeqCst),0,"box after a refusal");ATTEMPTS.fetch_add(1,SeqCst);
- let (word,owner)=if raw==(1_i64<<62){(0x7ffc000000000101,&FIRST)}else{assert_eq!(raw,(1_i64<<62)+(1_i64<<31));(0x7ffc000000000102,&SECOND)};
+ let (word,owner)=if raw==(1_i64<<62){(@PTR_101@,&FIRST)}else{assert_eq!(raw,(1_i64<<62)+(1_i64<<31));(@PTR_102@,&SECOND)};
  assert_eq!(owner.swap(1,SeqCst),0,"repeated value rematerialized");word
 }
 #[export_name = "molt_exception_pending@EXECUTION_SUFFIX@"]
@@ -741,7 +745,7 @@ pub fn molt_function_direct_call_eligible(_:u64,_:u64,_:u64) ->u64 {0}
 pub extern "C" fn molt_handle_resolve(_:u64) ->u64 {panic!("ineligible callable must not be resolved")}
 unsafe fn words<'a>(p:u64,n:u64)->&'a[u64]{if n==0{&[]}else{unsafe{core::slice::from_raw_parts(p as *const u64,n as usize)}}}
 fn release(words:&[u64]){for &word in words{molt_dec_ref_obj(word);}}
-fn result()->u64{CALLS.fetch_add(1,SeqCst);assert_eq!(RESULT.swap(1,SeqCst),0);0x7ffc000000000200}
+fn result()->u64{CALLS.fetch_add(1,SeqCst);assert_eq!(RESULT.swap(1,SeqCst),0);@PTR_200@}
 fn enter(first:u64,second:u64){assert_eq!(ERROR.load(SeqCst),0,"consumer after failed mint");assert_eq!(FIRST.load(SeqCst),first);assert_eq!(SECOND.load(SeqCst),second);assert_eq!(EXISTING.load(SeqCst),2);assert_eq!(OTHER.load(SeqCst),1);}
 #[export_name = "custody_target@EXECUTION_SUFFIX@"]
 pub extern "C" fn attached_custody_target(_context: u64, _arg0: u64, _arg1: u64, _arg2: u64, _arg3: u64, _arg4: u64, _arg5: u64, _arg6: u64, _arg7: u64) ->u64 {
@@ -750,7 +754,7 @@ pub extern "C" fn attached_custody_target(_context: u64, _arg0: u64, _arg1: u64,
 }
 #[allow(clippy::too_many_arguments, reason = "the body takes the intrinsic ABI's parameters one for one")]
 pub fn custody_target(borrow:u64,a:u64,b:u64,c:u64,existing:u64,again:u64,other:u64,later:u64) ->u64 {
- assert_eq!((borrow,a,b,c,later),(0x7ffc000000000101,0x7ffc000000000101,0x7ffc000000000101,0x7ffc000000000102,0x7ffc000000000102));assert_eq!((existing,again,other),(0x7ffc000000000501,0x7ffc000000000501,0x7ffc000000000502));enter(3,2);
+ assert_eq!((borrow,a,b,c,later),(@PTR_101@,@PTR_101@,@PTR_101@,@PTR_102@,@PTR_102@));assert_eq!((existing,again,other),(@PTR_501@,@PTR_501@,@PTR_502@));enter(3,2);
  release(&[a,b,c,existing,again,other]);assert_eq!(FIRST.load(SeqCst),1);assert_eq!(SECOND.load(SeqCst),1);result()
 }
 #[export_name = "custody_guard_target@EXECUTION_SUFFIX@"]
@@ -765,7 +769,7 @@ pub extern "C" fn attached_custody_loop_target(_context: u64, _arg0: u64, _arg1:
     custody_loop_target(_arg0, _arg1, _arg2, _arg3, _arg4)
 }
 pub fn custody_loop_target(borrow:u64,a:u64,b:u64,c:u64,later:u64) ->u64 {
- assert_eq!((borrow,a,b,c,later),(0x7ffc000000000101,0x7ffc000000000101,0x7ffc000000000101,0x7ffc000000000102,0x7ffc000000000102));assert_eq!(ERROR.load(SeqCst),0);assert_eq!(FIRST.load(SeqCst),3);assert_eq!(SECOND.load(SeqCst),2);
+ assert_eq!((borrow,a,b,c,later),(@PTR_101@,@PTR_101@,@PTR_101@,@PTR_102@,@PTR_102@));assert_eq!(ERROR.load(SeqCst),0);assert_eq!(FIRST.load(SeqCst),3);assert_eq!(SECOND.load(SeqCst),2);
  release(&[a,b,c]);assert_eq!(FIRST.load(SeqCst),1);assert_eq!(SECOND.load(SeqCst),1);result()
 }
 #[export_name = "custody_loop_continue@EXECUTION_SUFFIX@"]
@@ -783,7 +787,7 @@ pub extern "C" fn attached_molt_call_func_owned(_context: u64, _arg0: u64, _arg1
     molt_call_func_owned(_arg0, _arg1, _arg2, _arg3)
 }
 pub fn molt_call_func_owned(callable:u64,p:u64,n:u64,_:u64) ->u64 {
- assert_eq!(callable,0x7ffc000000000501);let args=unsafe{words(p,n)};assert_eq!(args,&[0x7ffc000000000101,0x7ffc000000000101,0x7ffc000000000102,0x7ffc000000000501,0x7ffc000000000502]);enter(2,1);release(args);molt_dec_ref_obj(callable);result()
+ assert_eq!(callable,@PTR_501@);let args=unsafe{words(p,n)};assert_eq!(args,&[@PTR_101@,@PTR_101@,@PTR_102@,@PTR_501@,@PTR_502@]);enter(2,1);release(args);molt_dec_ref_obj(callable);result()
 }
 #[export_name = "molt_call_loaded_method4@EXECUTION_SUFFIX@"]
 pub extern "C" fn attached_molt_call_loaded_method4(_context: u64, _arg0: u64, _arg1: u64, _arg2: u64, _arg3: u64, _arg4: u64, _arg5: u64) ->u64 {
@@ -791,9 +795,9 @@ pub extern "C" fn attached_molt_call_loaded_method4(_context: u64, _arg0: u64, _
     molt_call_loaded_method4(_arg0, _arg1, _arg2, _arg3, _arg4, _arg5)
 }
 pub fn molt_call_loaded_method4(callable:u64,self_or_null:u64,a:u64,b:u64,c:u64,d:u64) ->u64 {
- assert_eq!(callable,0x7ffc000000000501);let args=[self_or_null,a,b,c,d];assert_eq!(args,[0x7ffc000000000101,0x7ffc000000000101,0x7ffc000000000102,0x7ffc000000000501,0x7ffc000000000502]);enter(2,1);release(&args);molt_dec_ref_obj(callable);result()
+ assert_eq!(callable,@PTR_501@);let args=[self_or_null,a,b,c,d];assert_eq!(args,[@PTR_101@,@PTR_101@,@PTR_102@,@PTR_501@,@PTR_502@]);enter(2,1);release(&args);molt_dec_ref_obj(callable);result()
 }
-fn bind(callable:u64,builder:u64,owned:bool)->u64{assert_eq!(ERROR.load(SeqCst),0);assert_eq!(callable,0x7ffc000000000101);assert_eq!(builder,0x7ffc000000000501);assert_eq!(FIRST.load(SeqCst),1);assert_eq!(EXISTING.load(SeqCst),1);molt_dec_ref_obj(builder);if owned{molt_dec_ref_obj(callable);}result()}
+fn bind(callable:u64,builder:u64,owned:bool)->u64{assert_eq!(ERROR.load(SeqCst),0);assert_eq!(callable,@PTR_101@);assert_eq!(builder,@PTR_501@);assert_eq!(FIRST.load(SeqCst),1);assert_eq!(EXISTING.load(SeqCst),1);molt_dec_ref_obj(builder);if owned{molt_dec_ref_obj(callable);}result()}
 #[export_name = "molt_call_bind_ic_owned@EXECUTION_SUFFIX@"]
 pub extern "C" fn attached_molt_call_bind_ic_owned(_context: u64, _arg0: u64, _arg1: u64, _arg2: u64) ->u64 {
     assert_eq!(_context, fixed_execution_context(), "wrong attached context");
@@ -829,13 +833,13 @@ pub extern "C" fn attached_molt_callargs_push_pos(_context: u64, _arg0: u64, _ar
     molt_callargs_push_pos(_arg0, _arg1)
 }
 pub fn molt_callargs_push_pos(builder:u64,receiver:u64) ->u64 {
- assert_eq!((builder,receiver),(0x777,0x7ffc000000000501));assert_eq!(PREFIX_PUSHES.fetch_add(1,SeqCst),0);assert_eq!(EXISTING.load(SeqCst),1);
+ assert_eq!((builder,receiver),(0x777,@PTR_501@));assert_eq!(PREFIX_PUSHES.fetch_add(1,SeqCst),0);assert_eq!(EXISTING.load(SeqCst),1);
  if PREFIX_FAIL.load(SeqCst)!=0{ERROR.store(0xbad,SeqCst);unsafe{PENDING_RECORD.pending=1;}}else{molt_inc_ref_obj(receiver);}NONE
 }
 #[no_mangle] pub extern "C" fn custody_prefix_check(present:u64,fail:u64){
  assert_eq!(PREFIX_PUSHES.load(SeqCst),present);assert_eq!(ERROR.load(SeqCst),if present!=0&&fail!=0{0xbad}else{0});
  assert_eq!(EXISTING.load(SeqCst),u64::from(present!=0&&fail==0),"builder is the sole remaining receiver owner");
- if present!=0&&fail==0{molt_dec_ref_obj(0x7ffc000000000501);}assert_eq!(EXISTING.load(SeqCst),0);PREFIX_FAIL.store(0,SeqCst);
+ if present!=0&&fail==0{molt_dec_ref_obj(@PTR_501@);}assert_eq!(EXISTING.load(SeqCst),0);PREFIX_FAIL.store(0,SeqCst);
 }
 #[no_mangle] pub extern "C" fn custody_loop_check(){assert_eq!(CALLS.load(SeqCst),2);assert_eq!(ATTEMPTS.load(SeqCst),4);assert_eq!(ERROR.load(SeqCst),0);for count in [&FIRST,&SECOND,&EXISTING,&OTHER,&RESULT]{assert_eq!(count.load(SeqCst),0,"loop owner escaped");}}
 
@@ -887,7 +891,7 @@ pub extern "C" fn custody_home_success(_context: u64, view: u64) -> u64 {
     assert_eq!(_context, fixed_execution_context(), "wrong attached context");
     assert_eq!(ERROR.load(SeqCst), 0, "store failure crossed the authored exception edge");
     assert_eq!(HOME_SUCCESSES.fetch_add(1, SeqCst), 0);
-    assert_eq!((view, home_pair()), (0x7ffc000000000101, (HOME_PLAIN, 0x7ffc000000000101)));
+    assert_eq!((view, home_pair()), (@PTR_101@, (HOME_PLAIN, @PTR_101@)));
     assert_eq!(FIRST.load(SeqCst), 1, "home owns the persistent box");
     NONE
 }
@@ -933,7 +937,7 @@ pub extern "C" fn custody_home_observed_numeric_ok(_context: u64) -> u64 {
     assert_eq!(_context, fixed_execution_context(), "wrong attached context");
     assert_eq!(ATTEMPTS.load(SeqCst), 1);
     assert_eq!(HOME_SUCCESSES.load(SeqCst), 1);
-    assert_eq!(home_pair(), (HOME_PLAIN, 0x7ffc000000000101));
+    assert_eq!(home_pair(), (HOME_PLAIN, @PTR_101@));
     NONE
 }
 #[export_name = "molt_bit_and@EXECUTION_SUFFIX@"]
@@ -942,7 +946,7 @@ pub extern "C" fn attached_molt_bit_and(_context: u64, _arg0: u64, _arg1: u64) -
     molt_bit_and(_arg0, _arg1)
 }
 pub fn molt_bit_and(lhs: u64, rhs: u64) -> u64 {
-    assert_eq!(lhs, 0x7ffc000000000101, "the persistent binding's exact object");
+    assert_eq!(lhs, @PTR_101@, "the persistent binding's exact object");
     assert_eq!(rhs, @INT_TAG@ | (1_u64 << 31));
     @INT_TAG@ // (2**62 & 2**31) == 0, as a boxed inline integer.
 }
@@ -961,7 +965,7 @@ pub extern "C" fn attached_molt_not(_context: u64, _arg0: u64) -> u64 {
     molt_not(_arg0)
 }
 pub fn molt_not(value: u64) -> u64 {
-    assert_eq!(value, 0x7ffc000000000101);
+    assert_eq!(value, @PTR_101@);
     assert_eq!(home_pair(), (HOME_PLAIN, value));
     FALSE
 }
@@ -1006,15 +1010,15 @@ extern "C" { fn fixed_execution_context() -> u64;
 }
 fn main(){unsafe{
  for (mode,run) in [(0,custody_direct as unsafe extern "C" fn(u64, u64,u64)->u64),(0,custody_internal),(1,custody_guarded),(1,custody_dynamic),(1,custody_method),(1,custody_loaded_method)]{
-  for _ in 0..2{custody_reset(mode,0);let word=run(fixed_execution_context(), 0x7ffc000000000501,0x7ffc000000000502);assert_eq!(word,0x7ffc000000000200);molt_dec_ref_obj(fixed_execution_context(), word);custody_check(2,0);}
+  for _ in 0..2{custody_reset(mode,0);let word=run(fixed_execution_context(), @PTR_501@,@PTR_502@);assert_eq!(word,@PTR_200@);molt_dec_ref_obj(fixed_execution_context(), word);custody_check(2,0);}
  }
- for run in [custody_bind as unsafe extern "C" fn(u64, u64)->u64,custody_indirect]{custody_reset(2,0);let word=run(fixed_execution_context(), 0x7ffc000000000501);assert_eq!(word,0x7ffc000000000200);molt_dec_ref_obj(fixed_execution_context(), word);custody_check(1,0);}
+ for run in [custody_bind as unsafe extern "C" fn(u64, u64)->u64,custody_indirect]{custody_reset(2,0);let word=run(fixed_execution_context(), @PTR_501@);assert_eq!(word,@PTR_200@);molt_dec_ref_obj(fixed_execution_context(), word);custody_check(1,0);}
  custody_reset(3,0);assert_eq!(custody_loop(fixed_execution_context()),NONE);custody_loop_check();
  custody_home_reset();custody_home_store(fixed_execution_context());custody_home_finish();
  custody_home_reset();custody_home_store_alias(fixed_execution_context());custody_home_finish();
  custody_home_reset();custody_home_numeric(fixed_execution_context());custody_home_numeric_finish();
  custody_home_reset();custody_home_bitwise_raw(fixed_execution_context());custody_home_numeric_finish();
  custody_home_reset();custody_home_bitwise_observed(fixed_execution_context());custody_home_finish();
- for present in [0,1]{for fail in [0,1]{custody_prefix_reset(present,fail);assert_eq!(custody_method_receiver(fixed_execution_context(), 0x777,if present==0{METHOD_NULL}else{0x7ffc000000000501}),NONE);custody_prefix_check(present,fail);}}
+ for present in [0,1]{for fail in [0,1]{custody_prefix_reset(present,fail);assert_eq!(custody_method_receiver(fixed_execution_context(), 0x777,if present==0{METHOD_NULL}else{@PTR_501@}),NONE);custody_prefix_check(present,fail);}}
 }}
 "#;

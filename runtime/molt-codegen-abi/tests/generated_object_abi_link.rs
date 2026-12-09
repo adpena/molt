@@ -348,6 +348,7 @@ fn link_selected_archive(
     let suffix = ATTACHED_EXECUTION_CONTEXT_ABI_SUFFIX;
     let witness = GENERATED_OBJECT_ABI_SYMBOL;
     let source = artifacts.path().join(format!("mixed_{label}.rs"));
+    let boxed_answer = molt_codegen_abi::box_int_bits(42) as u64;
     let executable = artifacts
         .path()
         .join(format!("mixed_{label}{}", std::env::consts::EXE_SUFFIX));
@@ -369,7 +370,7 @@ pub unsafe extern "C" fn current_runtime_step(context: u64, value: i64) -> u64 {
     assert_eq!(context, core::ptr::addr_of!(CONTEXT) as u64);
     assert_eq!(unsafe {{ *(context as *const u64) }}, core::ptr::addr_of!(RECORD) as u64);
     assert_eq!(value, 42);
-    0x7ff9_0000_0000_002a
+    {boxed_answer}
 }}
 unsafe extern "C" {{
     fn select_archive_member() -> u64;
@@ -383,7 +384,7 @@ fn main() {{
     assert_eq!(unsafe {{ select_archive_member() }}, 0x198);
     unsafe {{ CONTEXT.thread_record = core::ptr::addr_of!(RECORD) as u64; }}
     let context = core::ptr::addr_of!(CONTEXT) as u64;
-    assert_eq!(unsafe {{ archived_entry(context, 42) }}, 0x7ff9_0000_0000_002a);
+    assert_eq!(unsafe {{ archived_entry(context, 42) }}, {boxed_answer});
     println!("selected archive forwarded exact context and value");
 }}
 "#

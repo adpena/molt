@@ -353,7 +353,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
             return;
         }
         let input = if reads_word && held == HeldCarrier::RawBool {
-            b.or(raw, nanbox::QNAN | nanbox::TAG_BOOL)
+            molt_codegen_abi::boxed_word::generate_box_bool(b, raw)
         } else {
             raw
         };
@@ -456,12 +456,12 @@ mod tests {
     use crate::tir::types::TirType;
     use molt_ir::repr::Repr;
 
-    const OBJECT: u64 = (0x7ff8 << 48) | (4 << 48) | 0x2000;
-    const OTHER: u64 = (0x7ff8 << 48) | (4 << 48) | 0x3000;
-    const TRUE_WORD: u64 = (0x7ff8 << 48) | (2 << 48) | 1;
+    const OBJECT: u64 = molt_codegen_abi::box_ptr_bits(0x2000) as u64;
+    const OTHER: u64 = molt_codegen_abi::box_ptr_bits(0x3000) as u64;
+    const TRUE_WORD: u64 = molt_codegen_abi::box_bool_bits(1) as u64;
 
     fn inline(value: i64) -> u64 {
-        (0x7ff8 << 48) | (1 << 48) | ((value as u64) & ((1 << 47) - 1))
+        molt_codegen_abi::box_int_bits(value) as u64
     }
 
     fn key(words: &[u64]) -> Vec<u8> {
@@ -546,7 +546,7 @@ mod tests {
             cells.as_mut_ptr() as u64,
         ]);
         let owner = box_ptr_bits(object[header_words..].as_ptr() as u64) as u64;
-        let none = molt_codegen_abi::QNAN | molt_codegen_abi::TAG_NONE;
+        let none = molt_codegen_abi::box_none_bits() as u64;
         let run_store = |col, word, held| {
             operator(
                 OpCode::TryBuffer2dStoreI64,

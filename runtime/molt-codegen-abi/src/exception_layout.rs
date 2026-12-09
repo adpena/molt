@@ -5,25 +5,8 @@
 //! semantics, and the CPython ABI projection all consume this table so the
 //! field order and class-to-layout mapping cannot drift independently.
 
-/// Word slots of the common exception payload prefix, from the object
-/// address. Typed builtin state starts at [`EXCEPTION_TYPED_TAIL_SLOT`] and is
-/// sized by [`ExceptionLayoutKind::tail_policies`]. The runtime allocates,
-/// reads and writes by these slots; compiled code loads by them.
-pub const EXCEPTION_MSG_SLOT: usize = 0;
-pub const EXCEPTION_CAUSE_SLOT: usize = 1;
-pub const EXCEPTION_CONTEXT_SLOT: usize = 2;
-pub const EXCEPTION_SUPPRESS_SLOT: usize = 3;
-pub const EXCEPTION_TRACE_SLOT: usize = 4;
-pub const EXCEPTION_ARGS_SLOT: usize = 5;
-pub const EXCEPTION_DICT_SLOT: usize = 6;
-pub const EXCEPTION_ARGS_PAYLOAD_SLOT: usize = 7;
-pub const EXCEPTION_NOTES_SLOT: usize = 8;
-/// An immutable, non-reference word holding the `ExceptionLayoutKind` tag.
-pub const EXCEPTION_LAYOUT_KIND_SLOT: usize = 9;
-pub const EXCEPTION_TYPED_TAIL_SLOT: usize = 10;
-pub const EXCEPTION_FIXED_WORDS: usize = EXCEPTION_TYPED_TAIL_SLOT;
 /// An absent object member: the pending word, not None (`del` writes it back).
-pub const EXCEPTION_FIELD_MISSING_BITS: u64 = crate::QNAN | crate::TAG_PENDING;
+pub const EXCEPTION_FIELD_MISSING_BITS: u64 = crate::box_pending_bits() as u64;
 /// An absent `Py_ssize_t` member.
 pub const EXCEPTION_PY_SSIZE_MISSING: u64 = (-1isize) as u64;
 
@@ -44,7 +27,7 @@ pub const fn exception_field_slot(
             return Some(if message {
                 EXCEPTION_MSG_SLOT
             } else {
-                EXCEPTION_TYPED_TAIL_SLOT + tail
+                EXCEPTION_FIXED_WORDS + tail
             });
         }
         if !message {
@@ -161,144 +144,7 @@ impl<T: Copy> OSErrorArguments<T> {
     }
 }
 
-/// Physical payload family after the common `BaseException` fields.
-#[repr(u8)]
-#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
-pub enum ExceptionLayoutKind {
-    #[default]
-    Base = 0,
-    Group = 1,
-    Syntax = 2,
-    Import = 3,
-    Unicode = 4,
-    SystemExit = 5,
-    OSError = 6,
-    StopIteration = 7,
-    NameError = 8,
-    AttributeError = 9,
-}
-
-/// Canonical physical root identity. Kinds describe byte shape; roots also
-/// distinguish same-shaped but layout-incompatible CPython bases (notably the
-/// three concrete Unicode error families) for multiple-inheritance checks.
-#[repr(u8)]
-#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
-pub enum ExceptionLayoutRoot {
-    #[default]
-    Base = 0,
-    BaseExceptionGroup = 1,
-    SyntaxError = 2,
-    ImportError = 3,
-    UnicodeDecodeError = 4,
-    UnicodeEncodeError = 5,
-    UnicodeTranslateError = 6,
-    SystemExit = 7,
-    OSError = 8,
-    StopIteration = 9,
-    NameError = 10,
-    AttributeError = 11,
-}
-
-impl ExceptionLayoutRoot {
-    pub const ALL: [Self; 12] = [
-        Self::Base,
-        Self::BaseExceptionGroup,
-        Self::SyntaxError,
-        Self::ImportError,
-        Self::UnicodeDecodeError,
-        Self::UnicodeEncodeError,
-        Self::UnicodeTranslateError,
-        Self::SystemExit,
-        Self::OSError,
-        Self::StopIteration,
-        Self::NameError,
-        Self::AttributeError,
-    ];
-
-    pub const fn from_u8(value: u8) -> Option<Self> {
-        match value {
-            0 => Some(Self::Base),
-            1 => Some(Self::BaseExceptionGroup),
-            2 => Some(Self::SyntaxError),
-            3 => Some(Self::ImportError),
-            4 => Some(Self::UnicodeDecodeError),
-            5 => Some(Self::UnicodeEncodeError),
-            6 => Some(Self::UnicodeTranslateError),
-            7 => Some(Self::SystemExit),
-            8 => Some(Self::OSError),
-            9 => Some(Self::StopIteration),
-            10 => Some(Self::NameError),
-            11 => Some(Self::AttributeError),
-            _ => None,
-        }
-    }
-
-    pub const fn kind(self) -> ExceptionLayoutKind {
-        match self {
-            Self::Base => ExceptionLayoutKind::Base,
-            Self::BaseExceptionGroup => ExceptionLayoutKind::Group,
-            Self::SyntaxError => ExceptionLayoutKind::Syntax,
-            Self::ImportError => ExceptionLayoutKind::Import,
-            Self::UnicodeDecodeError | Self::UnicodeEncodeError | Self::UnicodeTranslateError => {
-                ExceptionLayoutKind::Unicode
-            }
-            Self::SystemExit => ExceptionLayoutKind::SystemExit,
-            Self::OSError => ExceptionLayoutKind::OSError,
-            Self::StopIteration => ExceptionLayoutKind::StopIteration,
-            Self::NameError => ExceptionLayoutKind::NameError,
-            Self::AttributeError => ExceptionLayoutKind::AttributeError,
-        }
-    }
-
-    /// The builtin class that introduces this layout.
-    pub const fn owner_kind(self) -> BuiltinExc {
-        match self {
-            Self::Base => BuiltinExc::BaseException,
-            Self::BaseExceptionGroup => BuiltinExc::BaseExceptionGroup,
-            Self::SyntaxError => BuiltinExc::SyntaxError,
-            Self::ImportError => BuiltinExc::ImportError,
-            Self::UnicodeDecodeError => BuiltinExc::UnicodeDecodeError,
-            Self::UnicodeEncodeError => BuiltinExc::UnicodeEncodeError,
-            Self::UnicodeTranslateError => BuiltinExc::UnicodeTranslateError,
-            Self::SystemExit => BuiltinExc::SystemExit,
-            Self::OSError => BuiltinExc::OSError,
-            Self::StopIteration => BuiltinExc::StopIteration,
-            Self::NameError => BuiltinExc::NameError,
-            Self::AttributeError => BuiltinExc::AttributeError,
-        }
-    }
-}
-
 impl ExceptionLayoutKind {
-    pub const ALL: [Self; 10] = [
-        Self::Base,
-        Self::Group,
-        Self::Syntax,
-        Self::Import,
-        Self::Unicode,
-        Self::SystemExit,
-        Self::OSError,
-        Self::StopIteration,
-        Self::NameError,
-        Self::AttributeError,
-    ];
-
-    pub const fn from_u8(value: u8) -> Option<Self> {
-        match value {
-            0 => Some(Self::Base),
-            1 => Some(Self::Group),
-            2 => Some(Self::Syntax),
-            3 => Some(Self::Import),
-            4 => Some(Self::Unicode),
-            5 => Some(Self::SystemExit),
-            6 => Some(Self::OSError),
-            7 => Some(Self::StopIteration),
-            8 => Some(Self::NameError),
-            9 => Some(Self::AttributeError),
-            _ => None,
-        }
-    }
-
     pub const fn tail_word_count(self) -> usize {
         let policies = self.field_policies();
         let mut count = 0;
@@ -856,10 +702,14 @@ impl BuiltinExceptionSpec {
 
 #[path = "exception_kinds_generated.rs"]
 mod exception_kinds_generated;
+pub(crate) use exception_kinds_generated::EXCEPTION_PAYLOAD_ABI;
 use exception_kinds_generated::{BUILTIN_EXCEPTION_SPECS, builtin_exception_alias};
 pub use exception_kinds_generated::{
-    BuiltinExc, ExcKind, ExceptionTypedField, MODULE_EXCEPTION_SPECS, ModuleExc, ModuleExcOwner,
-    ModuleExceptionSpec,
+    BuiltinExc, EXCEPTION_ARGS_PAYLOAD_SLOT, EXCEPTION_ARGS_SLOT, EXCEPTION_CAUSE_SLOT,
+    EXCEPTION_CONTEXT_SLOT, EXCEPTION_DICT_SLOT, EXCEPTION_FIXED_WORDS, EXCEPTION_LAYOUT_KIND_SLOT,
+    EXCEPTION_MSG_SLOT, EXCEPTION_NOTES_SLOT, EXCEPTION_SUPPRESS_SLOT, EXCEPTION_TRACE_SLOT,
+    ExcKind, ExceptionLayoutKind, ExceptionLayoutRoot, ExceptionTypedField, MODULE_EXCEPTION_SPECS,
+    ModuleExc, ModuleExcOwner, ModuleExceptionSpec,
 };
 
 #[cfg(test)]

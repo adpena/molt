@@ -961,8 +961,8 @@ fn counted_paths_preserve_split_comparison_body_latch_and_final_guard() {
     assert_eq!(material.success_blocks, success_blocks);
     let scev = super::super::scev::compute_scev(&func);
     let ranges = super::super::value_range::compute_value_range(None, &func, &scev);
-    assert!(ranges.fits_inline_int47(info.induction_var));
-    assert!(ranges.fits_inline_int47(info.back_args[info.iv_arg_index]));
+    assert!(ranges.fits_inline_int(info.induction_var));
+    assert!(ranges.fits_inline_int(info.back_args[info.iv_arg_index]));
     let stats = run(
         &Default::default(),
         &mut func,
@@ -1007,7 +1007,7 @@ fn counted_paths_recover_terminal_guard_across_observations() {
     assert!(!info.has_material_exit);
     let scev = super::super::scev::compute_scev(&func);
     let ranges = super::super::value_range::compute_value_range(None, &func, &scev);
-    assert!(ranges.fits_inline_int47(info.induction_var));
+    assert!(ranges.fits_inline_int(info.induction_var));
     assert_eq!(
         run(
             &Default::default(),
@@ -1047,7 +1047,7 @@ fn counted_side_exit_ranges_do_not_authorize_final_carried_state_rewrite() {
     assert!(info.has_side_exits);
     let scev = super::super::scev::compute_scev(&func);
     let ranges = super::super::value_range::compute_value_range(None, &func, &scev);
-    assert!(ranges.fits_inline_int47(iv));
+    assert!(ranges.fits_inline_int(iv));
     assert_eq!(
         run(
             &Default::default(),

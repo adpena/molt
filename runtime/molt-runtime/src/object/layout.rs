@@ -7,9 +7,24 @@ use crate::{
     dec_ref_bits, inc_ref_bits, obj_from_bits, object_class_bits, object_type_id, string_bytes,
     string_len,
 };
+use molt_codegen_abi::{
+    ClassScalarSlot, ITER_CACHED_TUPLE_OFFSET, ITER_EXPECTED_VERSION_OFFSET, ITER_INDEX_OFFSET,
+    ITER_PAYLOAD_BYTES, ITER_PROJECTION_OFFSET, ITER_TARGET_OFFSET, REVERSED_PAYLOAD_BYTES,
+    RangePayload,
+};
+
+molt_codegen_abi::define_list_storage_slot!();
+
+/// Address the backing slot of a boxed or specialized list payload.
+///
+/// `ptr` must point to live list storage under the caller's access custody,
+/// with `T` matching the stored representation on reads.
+pub(crate) unsafe fn list_storage_slot<T>(ptr: *mut u8) -> *mut *mut super::molt_vec::MoltVec<T> {
+    unsafe { &raw mut (*ptr.cast::<ListStorageSlot<super::molt_vec::MoltVec<T>>>()).storage }
+}
 
 pub(crate) unsafe fn seq_vec_ptr(ptr: *mut u8) -> *mut super::molt_vec::MoltVec<u64> {
-    unsafe { *(ptr as *mut *mut super::molt_vec::MoltVec<u64>) }
+    unsafe { *list_storage_slot(ptr) }
 }
 
 /// Inline string/bytes storage is `[len, data[0..len], 0]` after MoltHeader.
@@ -168,30 +183,9 @@ impl StringStorage {
     }
 }
 
-/// Exact inline storage for `TYPE_ID_TUPLE` objects.
-///
-/// The storage begins at the runtime object's data pointer. `items` is a
-/// variable-length trailing array whose exact length is recorded in `len`; it
-/// has no capacity field and no separately allocated owner or element buffer.
-/// The complete allocation is therefore `[MoltHeader, len, items..]`. `len` is a
-/// 64-bit word on every target, so compiled code reads the length and the items
-/// at fixed offsets (`molt_codegen_abi::TUPLE_STORAGE_LEN_OFFSET` and
-/// `TUPLE_STORAGE_ITEMS_OFFSET`).
-#[repr(C)]
-pub(crate) struct TupleStorage {
-    len: u64,
-    items: [u64; 0],
-}
-
-const _: () = {
-    assert!(
-        std::mem::offset_of!(TupleStorage, len) as i32
-            == molt_codegen_abi::TUPLE_STORAGE_LEN_OFFSET
-    );
-    assert!(
-        std::mem::size_of::<TupleStorage>() as i32 == molt_codegen_abi::TUPLE_STORAGE_ITEMS_OFFSET
-    );
-};
+// A tuple allocation holds the header, inline length and trailing items in one
+// extent. The generated payload starts at the object's data pointer.
+molt_codegen_abi::define_tuple_storage!();
 
 impl TupleStorage {
     #[inline]
@@ -254,7 +248,7 @@ pub(crate) type ListBoolStorage = super::molt_vec::MoltVec<u8>;
 /// Read the `ListIntStorage` pointer from a `TYPE_ID_LIST_INT` object's data area.
 #[inline]
 pub(crate) unsafe fn list_int_storage_ptr(ptr: *mut u8) -> *mut ListIntStorage {
-    unsafe { *(ptr as *mut *mut ListIntStorage) }
+    unsafe { *list_storage_slot(ptr) }
 }
 
 /// The raw i64 elements of a `TYPE_ID_LIST_INT` object (not NaN-boxed).
@@ -266,7 +260,7 @@ pub(crate) unsafe fn list_int_vec_ref(ptr: *mut u8) -> &'static ListIntStorage {
 /// Read the `ListBoolStorage` pointer from a `TYPE_ID_LIST_BOOL` object's data area.
 #[inline]
 pub(crate) unsafe fn list_bool_storage_ptr(ptr: *mut u8) -> *mut ListBoolStorage {
-    unsafe { *(ptr as *mut *mut ListBoolStorage) }
+    unsafe { *list_storage_slot(ptr) }
 }
 
 /// The raw u8 elements of a `TYPE_ID_LIST_BOOL` object (0 = False, 1 = True).
@@ -334,10 +328,6 @@ pub(crate) struct HashIteratorState {
     pub(crate) expected: usize,
     pub(crate) remaining: isize,
 }
-pub(crate) const HASH_ITER_BASE: usize =
-    std::mem::size_of::<u64>() + std::mem::size_of::<usize>() + std::mem::size_of::<*mut u8>();
-pub(crate) const HASH_REVERSED_BASE: usize =
-    std::mem::size_of::<u64>() + std::mem::size_of::<usize>();
 pub(crate) unsafe fn hash_iterator_state(
     ptr: *mut u8,
     reverse: bool,
@@ -345,46 +335,44 @@ pub(crate) unsafe fn hash_iterator_state(
     unsafe {
         &mut *ptr
             .add(if reverse {
-                HASH_REVERSED_BASE
+                REVERSED_PAYLOAD_BYTES
             } else {
-                HASH_ITER_BASE
+                ITER_PAYLOAD_BYTES
             })
             .cast()
     }
 }
 
 pub(crate) unsafe fn iter_target_bits(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr.add(molt_codegen_abi::iter_step::ITER_TARGET_OFFSET as usize) as *const u64) }
+    unsafe { *ptr.add(ITER_TARGET_OFFSET as usize).cast::<u64>() }
 }
 
 pub(crate) unsafe fn iter_index(ptr: *mut u8) -> usize {
-    unsafe { *(ptr.add(molt_codegen_abi::iter_step::ITER_INDEX_OFFSET as usize) as *const usize) }
+    unsafe { *ptr.add(ITER_INDEX_OFFSET as usize).cast::<usize>() }
 }
 
 pub(crate) unsafe fn iter_set_index(ptr: *mut u8, idx: usize) {
     unsafe {
-        *(ptr.add(molt_codegen_abi::iter_step::ITER_INDEX_OFFSET as usize) as *mut usize) = idx;
+        *ptr.add(ITER_INDEX_OFFSET as usize).cast::<usize>() = idx;
     }
 }
 
-/// Offset of the cached (value, done) tuple pointer inside a TYPE_ID_ITER object.
-const ITER_CACHED_TUPLE_OFFSET: usize = std::mem::size_of::<u64>() + std::mem::size_of::<usize>();
+/// Address the cached (value, done) tuple in a forward iterator payload.
+pub(crate) unsafe fn iter_pair_slot(ptr: *mut u8) -> *mut *mut u8 {
+    unsafe { ptr.add(ITER_CACHED_TUPLE_OFFSET).cast() }
+}
 
 /// Read the cached 2-tuple pointer from an iter object (may be null).
 pub(crate) unsafe fn iter_cached_tuple(ptr: *mut u8) -> *mut u8 {
-    unsafe { *(ptr.add(ITER_CACHED_TUPLE_OFFSET) as *const *mut u8) }
+    unsafe { *iter_pair_slot(ptr) }
 }
 
 /// Store a cached 2-tuple pointer in an iter object.
 pub(crate) unsafe fn iter_set_cached_tuple(ptr: *mut u8, tuple_ptr: *mut u8) {
     unsafe {
-        *(ptr.add(ITER_CACHED_TUPLE_OFFSET) as *mut *mut u8) = tuple_ptr;
+        *iter_pair_slot(ptr) = tuple_ptr;
     }
 }
-
-const ITER_EXPECTED_VERSION_OFFSET: usize =
-    ITER_CACHED_TUPLE_OFFSET + std::mem::size_of::<*mut u8>();
-const ITER_PROJECTION_OFFSET: usize = ITER_EXPECTED_VERSION_OFFSET + std::mem::size_of::<u64>();
 
 pub(crate) unsafe fn iter_expected_version(ptr: *mut u8) -> u64 {
     unsafe { *(ptr.add(ITER_EXPECTED_VERSION_OFFSET) as *const u64) }
@@ -403,7 +391,7 @@ pub(crate) unsafe fn iter_set_projection(ptr: *mut u8, projection: u64) {
 }
 
 pub(crate) unsafe fn iter_set_target_bits(ptr: *mut u8, target_bits: u64) {
-    unsafe { *(ptr as *mut u64) = target_bits }
+    unsafe { *ptr.add(ITER_TARGET_OFFSET as usize).cast::<u64>() = target_bits }
 }
 
 pub(crate) unsafe fn enumerate_target_bits(ptr: *mut u8) -> u64 {
@@ -479,26 +467,6 @@ pub(crate) unsafe fn call_iter_set_cached_tuple(ptr: *mut u8, tuple_ptr: *mut u8
     }
 }
 
-pub(crate) unsafe fn reversed_target_bits(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr as *const u64) }
-}
-
-pub(crate) unsafe fn reversed_set_target_bits(ptr: *mut u8, bits: u64) {
-    unsafe {
-        *(ptr as *mut u64) = bits;
-    }
-}
-
-pub(crate) unsafe fn reversed_index(ptr: *mut u8) -> usize {
-    unsafe { *(ptr.add(std::mem::size_of::<u64>()) as *const usize) }
-}
-
-pub(crate) unsafe fn reversed_set_index(ptr: *mut u8, idx: usize) {
-    unsafe {
-        *(ptr.add(std::mem::size_of::<u64>()) as *mut usize) = idx;
-    }
-}
-
 /// One physical zip payload on every pointer width. The result tuple is an
 /// owned cache, distinct from the tracked iterator vector and strict flag.
 #[repr(C)]
@@ -569,15 +537,15 @@ pub(crate) unsafe fn filter_iter_bits(ptr: *mut u8) -> u64 {
 }
 
 pub(crate) unsafe fn range_start_bits(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr.add(molt_codegen_abi::iter_step::RANGE_START_OFFSET as usize) as *const u64) }
+    unsafe { (*ptr.cast::<RangePayload>()).start }
 }
 
 pub(crate) unsafe fn range_stop_bits(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr.add(molt_codegen_abi::iter_step::RANGE_STOP_OFFSET as usize) as *const u64) }
+    unsafe { (*ptr.cast::<RangePayload>()).stop }
 }
 
 pub(crate) unsafe fn range_step_bits(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr.add(molt_codegen_abi::iter_step::RANGE_STEP_OFFSET as usize) as *const u64) }
+    unsafe { (*ptr.cast::<RangePayload>()).step }
 }
 
 pub(crate) unsafe fn slice_start_bits(ptr: *mut u8) -> u64 {
@@ -2505,19 +2473,8 @@ pub(crate) unsafe fn class_mro_bits(ptr: *mut u8) -> u64 {
     unsafe { ClassReferenceSlot::Mro.load(ptr) }
 }
 
-/// The class layout version word, which compiled method sites read inline
-/// (`molt_codegen_abi::method_site::CLASS_LAYOUT_VERSION_OFFSET`).
-pub(crate) const CLASS_LAYOUT_VERSION_WORD: usize = 4;
-const _: () = assert!(
-    molt_codegen_abi::method_site::CLASS_LAYOUT_VERSION_OFFSET as usize
-        == CLASS_LAYOUT_VERSION_WORD * std::mem::size_of::<u64>()
-);
-
 unsafe fn class_layout_version_word<'a>(ptr: *mut u8) -> &'a std::sync::atomic::AtomicU64 {
-    unsafe {
-        &*(ptr.add(CLASS_LAYOUT_VERSION_WORD * std::mem::size_of::<u64>())
-            as *const std::sync::atomic::AtomicU64)
-    }
+    unsafe { &*ptr.add(ClassScalarSlot::LayoutVersion.byte_offset()).cast() }
 }
 
 pub(crate) unsafe fn class_layout_version_bits(ptr: *mut u8) -> u64 {
@@ -2531,12 +2488,13 @@ pub(crate) unsafe fn class_set_layout_version_bits(ptr: *mut u8, bits: u64) {
 }
 
 pub(crate) unsafe fn class_cached_layout_size(ptr: *mut u8) -> Option<usize> {
-    unsafe {
-        let cached_size = (*(ptr.add(9 * std::mem::size_of::<u64>())
-            as *const std::sync::atomic::AtomicUsize))
-            .load(std::sync::atomic::Ordering::Acquire);
-        (cached_size != 0).then_some(cached_size)
-    }
+    let cached_size =
+        unsafe { class_cached_size_word(ptr) }.load(std::sync::atomic::Ordering::Acquire);
+    (cached_size != 0).then_some(cached_size)
+}
+
+unsafe fn class_cached_size_word<'a>(ptr: *mut u8) -> &'a std::sync::atomic::AtomicUsize {
+    unsafe { &*ptr.add(ClassScalarSlot::CachedSize.byte_offset()).cast() }
 }
 
 /// The private slot record owns declaration provenance and sealed admission
@@ -2548,21 +2506,6 @@ pub(crate) enum ClassSlotDeclaration {
     Absent,
     Names(u64),
 }
-
-/// Cold semantic declarations; existing class field and ABI offsets stay fixed.
-// Annotation values and evaluators belong to Dictionary. Reclaimed words 5/6
-// hold slot declarations and physical rows; policy8 and cached size9 stay fixed.
-pub(crate) const CLASS_DECLARATIONS_WORD: usize = 10;
-/// The compiled class statement that created this class, appended after the
-/// reference slots so no existing word moves. It is a plain scalar: the class
-/// owns no reference through it, and teardown leaves it alone.
-pub(crate) const CLASS_DEFINITION_WORD: usize = ClassReferenceSlot::NativeModule as usize + 1;
-/// The native iterator advance of this exact class, CPython's `tp_iternext`.
-/// A plain scalar code address like the definition word: no reference, no
-/// inheritance, and teardown leaves it alone.
-pub(crate) const CLASS_NATIVE_NEXT_WORD: usize = CLASS_DEFINITION_WORD + 1;
-pub(crate) const CLASS_PAYLOAD_WORDS: usize =
-    ClassReferenceSlot::DataclassInitTemplate as usize + 1;
 
 /// The identity of one compiled class statement (HF-220): its program slot
 /// plus one, so zero stays the word of every class no compiled statement
@@ -2583,10 +2526,7 @@ impl ClassDefinition {
 /// # Safety
 /// `ptr` must be a live class object payload that outlives the reference.
 unsafe fn class_definition_word<'a>(ptr: *mut u8) -> &'a std::sync::atomic::AtomicU64 {
-    unsafe {
-        &*(ptr.add(CLASS_DEFINITION_WORD * std::mem::size_of::<u64>())
-            as *const std::sync::atomic::AtomicU64)
-    }
+    unsafe { &*ptr.add(ClassScalarSlot::Definition.byte_offset()).cast() }
 }
 
 /// # Safety
@@ -2619,10 +2559,7 @@ pub(crate) type NativeNextFn = unsafe extern "C" fn(u64, u64) -> u64;
 /// # Safety
 /// `ptr` must be a live class object payload that outlives the reference.
 unsafe fn class_native_next_word<'a>(ptr: *mut u8) -> &'a std::sync::atomic::AtomicU64 {
-    unsafe {
-        &*(ptr.add(CLASS_NATIVE_NEXT_WORD * std::mem::size_of::<u64>())
-            as *const std::sync::atomic::AtomicU64)
-    }
+    unsafe { &*ptr.add(ClassScalarSlot::NativeNext.byte_offset()).cast() }
 }
 
 /// The native advance this exact class declared. A subclass declares none and
@@ -2752,8 +2689,7 @@ pub(crate) unsafe fn class_set_field_layout_owned(ptr: *mut u8, bits: u64) {
 
 pub(crate) unsafe fn class_set_cached_layout_size(ptr: *mut u8, size: usize) {
     unsafe {
-        let slot =
-            &*(ptr.add(9 * std::mem::size_of::<u64>()) as *const std::sync::atomic::AtomicUsize);
+        let slot = class_cached_size_word(ptr);
         match slot.compare_exchange(
             0,
             size,
@@ -2943,7 +2879,7 @@ pub(crate) unsafe fn class_initialize_native_prefix_unpublished(
             );
             return false;
         };
-        unsafe { *ptr.cast::<*mut crate::object::molt_vec::MoltVec<u64>>() = values };
+        unsafe { *list_storage_slot(ptr) = values };
         return true;
     }
     if unsafe { object_type_id(ptr) } == TYPE_ID_MODULE {

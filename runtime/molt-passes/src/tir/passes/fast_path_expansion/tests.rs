@@ -1,3 +1,5 @@
+use crate::tir::numeric_facts::IntRange;
+
 use super::GuardedTargets;
 use crate::tir::op_kinds_generated::ProofKind;
 
@@ -2002,9 +2004,9 @@ fn a_right_shift_of_a_full_range_int_guards_the_inline_window() {
         guards(&func),
         [
             (OpCode::Ge, 0),
-            (OpCode::Ge, -(1 << 46)),
+            (OpCode::Ge, IntRange::INLINE.lo),
             (OpCode::Le, 63),
-            (OpCode::Le, (1 << 46) - 1)
+            (OpCode::Le, IntRange::INLINE.hi)
         ]
     );
     let (_, shift) = &ops(&func, OpCode::Shr)[0];

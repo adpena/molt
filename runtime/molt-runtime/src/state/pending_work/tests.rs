@@ -76,7 +76,7 @@ fn c_thread_publication_reaches_inline_poll_and_omitted_notification_starves_it(
                 as *const u64)
         };
         assert_eq!(ptr, state.pending_work.word_ptr() as u64);
-        let word = unsafe { &*(ptr as *const AtomicU32) };
+        let word = unsafe { &*(ptr as *const PendingWorkWord) };
         crate::builtins::exceptions::molt_async_work_poll_and_exception_pending_attached_body(py);
         assert_eq!(
             word.load(Ordering::Relaxed),

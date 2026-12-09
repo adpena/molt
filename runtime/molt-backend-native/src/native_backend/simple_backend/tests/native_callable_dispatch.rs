@@ -102,13 +102,13 @@ pub extern "C" fn attached_molt_async_work_poll_and_exception_last_pending(_cont
     assert_eq!(_context, fixed_execution_context(), "wrong attached context");
     molt_async_work_poll_and_exception_last_pending()
 }}
-pub fn molt_async_work_poll_and_exception_last_pending() ->u64 {{CALLS.fetch_add(1,SeqCst);0x7ffb_0000_0000_0000}}
+pub fn molt_async_work_poll_and_exception_last_pending() ->u64 {{CALLS.fetch_add(1,SeqCst);@BOX_NONE@}}
 #[export_name = "molt_exception_last_pending@EXECUTION_SUFFIX@"]
 pub extern "C" fn attached_molt_exception_last_pending(_context: u64) ->u64 {{
     assert_eq!(_context, fixed_execution_context(), "wrong attached context");
     molt_exception_last_pending()
 }}
-pub fn molt_exception_last_pending() ->u64 {{assert!(unsafe{{RECORD.pending!=0}},"empty exception state entered passive capture");PASSIVES.fetch_add(1,SeqCst);0x7ff9_0000_0000_0007}}
+pub fn molt_exception_last_pending() ->u64 {{assert!(unsafe{{RECORD.pending!=0}},"empty exception state entered passive capture");PASSIVES.fetch_add(1,SeqCst);@BOX_INT_7@}}
 // Lifecycle allocation and terminal free (object_lifecycle): the
 // fixture has no allocator and no planned objects, so an allocation
 // takes its runtime miss and no release frees inline.
@@ -148,7 +148,7 @@ pub fn molt_exception_frame_origin(homes:u64)->u64 {{assert_eq!(homes,0,"a frame
     let harness = r#"
 extern "C" { fn fixed_execution_context() -> u64;#[link_name = "inline_poll_probe@EXECUTION_SUFFIX@"] fn inline_poll_probe(_context: u64)->u64;#[link_name = "inline_payload_probe@EXECUTION_SUFFIX@"] fn inline_payload_probe(_context: u64)->u64;fn poll_config(word:u32,pending:u8,error:u64);fn poll_calls()->u64;fn passive_calls()->u64;fn origin_calls()->u64;}
 fn main(){unsafe{
- let int=0x7ff9_0000_0000_0000u64;
+ let int=@BOX_INT_0@u64;
  // Only a taken Origin edge captures: once per failing probe, never otherwise.
  poll_config(0,0,0);for _ in 0..1000{assert_eq!(inline_poll_probe(fixed_execution_context()),0);}assert_eq!(poll_calls(),0);assert_eq!(origin_calls(),0);
  poll_config(8,0,0);assert_eq!(inline_poll_probe(fixed_execution_context()),0);assert_eq!(poll_calls(),1);assert_eq!(origin_calls(),0);
@@ -157,9 +157,9 @@ fn main(){unsafe{
  // Mutation control: callback work with its producer notification suppressed
  // cannot enter service. The real C-API producer is tested in molt-runtime.
  poll_config(0,0,1);assert_eq!(inline_poll_probe(fixed_execution_context()),0);assert_eq!(poll_calls(),0);
- poll_config(0,0,0);assert_eq!(inline_payload_probe(fixed_execution_context()),0x7ffb_0000_0000_0000);assert_eq!(poll_calls(),0);
+ poll_config(0,0,0);assert_eq!(inline_payload_probe(fixed_execution_context()),@BOX_NONE@);assert_eq!(poll_calls(),0);
  poll_config(0,1,0);assert_eq!(inline_payload_probe(fixed_execution_context()),int|7);assert_eq!(poll_calls(),0);assert_eq!(passive_calls(),1);
- poll_config(8,0,0);assert_eq!(inline_payload_probe(fixed_execution_context()),0x7ffb_0000_0000_0000);assert_eq!(poll_calls(),1);
+ poll_config(8,0,0);assert_eq!(inline_payload_probe(fixed_execution_context()),@BOX_NONE@);assert_eq!(poll_calls(),1);
 }}
 "#;
     link_and_run_native_object(
@@ -1901,7 +1901,7 @@ pub extern "C" fn attached_molt_int_from_i64(_context: u64, _arg0: i64) -> u64 {
     molt_int_from_i64(_arg0)
 }
 pub fn molt_int_from_i64(value: i64) -> u64 {
-    if (-(1_i64 << 46)..(1_i64 << 46)).contains(&value) {
+    if (@BOX_INLINE_MIN@..=@BOX_INLINE_MAX@).contains(&value) {
         INT_TAG | ((value as u64) & INT_MASK)
     } else {
         // A mint is a fixed allocation: it never returns failure.
@@ -2888,7 +2888,7 @@ pub fn molt_int_from_i64(value: i64) -> u64 {
     assert_eq!(value, if attempt == 1 {1_i64 << 62} else {(1_i64 << 62) + (1_i64 << 31)});
     assert!(attempt <= 2, "one materialization per distinct value");
     if attempt == 1 {FIRST.store(1, SeqCst)} else {SECOND.store(1, SeqCst)}
-    0x7ffc000000000100 + attempt
+    @PTR_100@ + attempt
 }
 #[export_name = "molt_inc_ref_obj@EXECUTION_SUFFIX@"]
 pub extern "C" fn attached_molt_inc_ref_obj(_context: u64, _arg0: u64)  {
@@ -2896,7 +2896,7 @@ pub extern "C" fn attached_molt_inc_ref_obj(_context: u64, _arg0: u64)  {
     molt_inc_ref_obj(_arg0)
 }
 pub fn molt_inc_ref_obj(value: u64)  {
-    let refs = match value {0x7ffc000000000101 => &FIRST, 0x7ffc000000000102 => &SECOND, 0x7ffc000000000200 => &RESULT, _ => return};
+    let refs = match value {@PTR_101@ => &FIRST, @PTR_102@ => &SECOND, @PTR_200@ => &RESULT, _ => return};
     assert!(refs.fetch_add(1, SeqCst) > 0, "retain after free");
 }
 // Lifecycle allocation and terminal free (object_lifecycle): the
@@ -2916,11 +2916,11 @@ pub extern "C" fn attached_molt_dec_ref_obj(_context: u64, _arg0: u64)  {
     molt_dec_ref_obj(_arg0)
 }
 pub fn molt_dec_ref_obj(value: u64)  {
-    let refs = match value {0x7ffc000000000101 => &FIRST, 0x7ffc000000000102 => &SECOND, 0x7ffc000000000200 => &RESULT, _ => return};
+    let refs = match value {@PTR_101@ => &FIRST, @PTR_102@ => &SECOND, @PTR_200@ => &RESULT, _ => return};
     let old = refs.fetch_sub(1, SeqCst); assert!(old > 0, "duplicate release");
-    if value == 0x7ffc000000000200 && old == 1 {
-        for _ in 0..RESULT_FIRST.load(SeqCst) {molt_dec_ref_obj(0x7ffc000000000101)}
-        for _ in 0..RESULT_SECOND.load(SeqCst) {molt_dec_ref_obj(0x7ffc000000000102)}
+    if value == @PTR_200@ && old == 1 {
+        for _ in 0..RESULT_FIRST.load(SeqCst) {molt_dec_ref_obj(@PTR_101@)}
+        for _ in 0..RESULT_SECOND.load(SeqCst) {molt_dec_ref_obj(@PTR_102@)}
     }
 }
 #[export_name = "molt_dec_ref@EXECUTION_SUFFIX@"]
@@ -2935,12 +2935,12 @@ unsafe fn construct(address: u64, len: u64) -> u64 {
 }
 fn construct_words(values: &[u64]) -> u64 {
     CALLS.fetch_add(1, SeqCst); assert_eq!(molt_exception_pending(), 0);
-    assert_eq!(values, &[0x7ffc000000000101, 0x7ffc000000000101, 0x7ffc000000000102], "preserve repeated operand identity and order");
+    assert_eq!(values, &[@PTR_101@, @PTR_101@, @PTR_102@], "preserve repeated operand identity and order");
     assert_eq!(FIRST.load(SeqCst), 1); assert_eq!(SECOND.load(SeqCst), 1);
     if CTOR_FAIL.load(SeqCst) != 0 {unsafe {PENDING_RECORD.pending = 1;} return NONE;}
     for &value in values {molt_inc_ref_obj(value)}
     RESULT_FIRST.store(2,SeqCst); RESULT_SECOND.store(1,SeqCst);
-    RESULT.store(1, SeqCst); 0x7ffc000000000200
+    RESULT.store(1, SeqCst); @PTR_200@
 }
 #[export_name = "molt_tuple_from_values@EXECUTION_SUFFIX@"]
 pub unsafe extern "C" fn attached_molt_tuple_from_values(_context: u64, _arg0: u64, _arg1: u64) -> u64 {
@@ -2995,7 +2995,7 @@ fn subscript_words(values:&[u64], expected:&[u64]) -> bool {
     CALLS.fetch_add(1,SeqCst); assert_eq!(molt_exception_pending(),0);
     assert_eq!(values,expected,"borrow each distinct operand once, in order");
     for &value in values {
-        let refs = match value {0x7ffc000000000101 => &FIRST, 0x7ffc000000000102 => &SECOND, _ => continue};
+        let refs = match value {@PTR_101@ => &FIRST, @PTR_102@ => &SECOND, _ => continue};
         assert!(refs.load(SeqCst) > 0, "borrowed a released temporary box");
     }
     if CTOR_FAIL.load(SeqCst) != 0 {unsafe {PENDING_RECORD.pending=1;} return false;}
@@ -3007,9 +3007,9 @@ pub extern "C" fn attached_molt_operator_index(_context: u64, _arg0: u64) ->u64 
     molt_operator_index(_arg0)
 }
 pub fn molt_operator_index(value:u64) ->u64 {
-    if !subscript_words(&[value],&[0x7ffc000000000101]) {return NONE;}
+    if !subscript_words(&[value],&[@PTR_101@]) {return NONE;}
     RESULT_FIRST.store(0,SeqCst); RESULT_SECOND.store(0,SeqCst);
-    RESULT.store(1,SeqCst); 0x7ffc000000000200
+    RESULT.store(1,SeqCst); @PTR_200@
 }
 #[export_name = "molt_getitem_method@EXECUTION_SUFFIX@"]
 pub extern "C" fn attached_molt_getitem_method(_context: u64, _arg0: u64, _arg1: u64) ->u64 {
@@ -3017,7 +3017,7 @@ pub extern "C" fn attached_molt_getitem_method(_context: u64, _arg0: u64, _arg1:
     molt_getitem_method(_arg0, _arg1)
 }
 pub fn molt_getitem_method(obj:u64,key:u64) ->u64 {
-    if !subscript_words(&[obj,key],&[0x7ffc000000000101,0x7ffc000000000102]) {return NONE;}
+    if !subscript_words(&[obj,key],&[@PTR_101@,@PTR_102@]) {return NONE;}
     molt_inc_ref_obj(key); key
 }
 #[export_name = "molt_list_getitem_int_fast@EXECUTION_SUFFIX@"]
@@ -3032,7 +3032,7 @@ pub extern "C" fn attached_molt_setitem_method(_context: u64, _arg0: u64, _arg1:
     molt_setitem_method(_arg0, _arg1, _arg2)
 }
 pub fn molt_setitem_method(obj:u64,key:u64,value:u64) ->u64 {
-    if subscript_words(&[obj,key,value],&[0x7ffc000000000101,0x7ffc000000000101,0x7ffc000000000102]) {obj} else {NONE}
+    if subscript_words(&[obj,key,value],&[@PTR_101@,@PTR_101@,@PTR_102@]) {obj} else {NONE}
 }
 #[export_name = "molt_dict_set@EXECUTION_SUFFIX@"]
 pub extern "C" fn attached_molt_dict_set(_context: u64, _arg0: u64, _arg1: u64, _arg2: u64) ->u64 {
@@ -3043,7 +3043,7 @@ pub fn molt_dict_set(obj:u64,key:u64,value:u64) ->u64 {
     DICT_SETS.fetch_add(1,SeqCst);
     // Direct dict mutation borrows its operands and returns the borrowed dict;
     // it must not dispatch through the general __setitem__ provider.
-    if subscript_words(&[obj,key,value],&[0x7ffc000000000101,0x7ffc000000000101,0x7ffc000000000102]) {obj} else {NONE}
+    if subscript_words(&[obj,key,value],&[@PTR_101@,@PTR_101@,@PTR_102@]) {obj} else {NONE}
 }
 #[export_name = "molt_delitem_method@EXECUTION_SUFFIX@"]
 pub extern "C" fn attached_molt_delitem_method(_context: u64, _arg0: u64, _arg1: u64) ->u64 {
@@ -3051,7 +3051,7 @@ pub extern "C" fn attached_molt_delitem_method(_context: u64, _arg0: u64, _arg1:
     molt_delitem_method(_arg0, _arg1)
 }
 pub fn molt_delitem_method(obj:u64,key:u64) ->u64 {
-    if subscript_words(&[obj,key],&[0x7ffc000000000101,0x7ffc000000000101]) {obj} else {NONE}
+    if subscript_words(&[obj,key],&[@PTR_101@,@PTR_101@]) {obj} else {NONE}
 }
 #[export_name = "molt_dict_update_missing@EXECUTION_SUFFIX@"]
 pub extern "C" fn attached_molt_dict_update_missing(_context: u64, _arg0: u64, _arg1: u64, _arg2: u64) ->u64 {
@@ -3067,7 +3067,7 @@ pub extern "C" fn attached_molt_dict_get(_context: u64, _arg0: u64, _arg1: u64, 
     molt_dict_get(_arg0, _arg1, _arg2)
 }
 pub fn molt_dict_get(obj:u64,key:u64,default:u64) ->u64 {
-    if !subscript_words(&[obj,key,default],&[0x7ffc000000000101,0x7ffc000000000101,0x7ffc000000000102]) {return NONE;}
+    if !subscript_words(&[obj,key,default],&[@PTR_101@,@PTR_101@,@PTR_102@]) {return NONE;}
     molt_inc_ref_obj(default); default
 }
 #[export_name = "molt_set_add@EXECUTION_SUFFIX@"]
@@ -3076,7 +3076,7 @@ pub extern "C" fn attached_molt_set_add(_context: u64, _arg0: u64, _arg1: u64) -
     molt_set_add(_arg0, _arg1)
 }
 pub fn molt_set_add(obj:u64,key:u64) ->u64 {
-    subscript_words(&[obj,key],&[0x7ffc000000000101,0x7ffc000000000102]); NONE
+    subscript_words(&[obj,key],&[@PTR_101@,@PTR_102@]); NONE
 }
 #[export_name = "molt_guarded_class_def@EXECUTION_SUFFIX@"]
 pub unsafe extern "C" fn attached_molt_guarded_class_def(_context: u64, _arg0: u64, _arg1: u64, _arg2: u64, _arg3: u64, _arg4: u64, _arg5: u64, _arg6: u64, _arg7: u64) ->u64 {
@@ -3149,7 +3149,7 @@ fn main() {unsafe {
    let ctor_failure=*ctor_failure;
    fixed_reset(ctor_failure); let result=run(fixed_execution_context());
    let success=ctor_failure==0;
-   assert_eq!(result,if success {0x7ffc000000000200} else {NONE});
+   assert_eq!(result,if success {@PTR_200@} else {NONE});
    assert_eq!(fixed_attempts(),2);
    assert_eq!(fixed_calls(),1);
    assert_eq!(fixed_live(),if success {4} else {0});
@@ -3170,7 +3170,7 @@ fn main() {unsafe {
  for consumer_failure in [0,1] {
   let success=consumer_failure==0;
   fixed_reset(consumer_failure); let result=fixed_operator_index(fixed_execution_context());
-  assert_eq!(result,if success {0x7ffc000000000200} else {NONE});
+  assert_eq!(result,if success {@PTR_200@} else {NONE});
   assert_eq!(fixed_attempts(),1); assert_eq!(fixed_calls(),1);
   assert_eq!(fixed_live(),u64::from(success));
   assert_eq!(molt_exception_pending(fixed_execution_context()),u64::from(!success));
@@ -3186,7 +3186,7 @@ fn main() {unsafe {
  for consumer_failure in [0,1] {
   let success=consumer_failure==0;
   fixed_reset(consumer_failure); let result=run(fixed_execution_context());
-  assert_eq!(result,if success {0x7ffc000000000102} else {NONE});
+  assert_eq!(result,if success {@PTR_102@} else {NONE});
   assert_eq!(fixed_attempts(),2);
   assert_eq!(fixed_calls(),1);
   assert_eq!(fixed_live(),u64::from(success));

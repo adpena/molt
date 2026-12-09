@@ -11,13 +11,15 @@
 use super::*;
 use crate::builtins::attr::AttributeLookupMode;
 use molt_codegen_abi::method_site::{
+    MethodSiteLookup, SpecialMethod, method_site_default_offset, method_site_header_shape,
+};
+use molt_codegen_abi::{
     METHOD_SITE_ARITY_OFFSET, METHOD_SITE_CLASS_OFFSET, METHOD_SITE_DEFAULT_COUNT_OFFSET,
-    METHOD_SITE_DEFAULTS_OFFSET, METHOD_SITE_DICT_OFFSET, METHOD_SITE_EMPTY_CLASS,
-    METHOD_SITE_ENTRY_OFFSET, METHOD_SITE_FUNCTION_OFFSET, METHOD_SITE_LOOKUP_OFFSET,
-    METHOD_SITE_MAX_DEFAULTS, METHOD_SITE_NAME_BYTES_OFFSET, METHOD_SITE_NAME_LEN_OFFSET,
-    METHOD_SITE_NAME_OFFSET, METHOD_SITE_NO_DICT, METHOD_SITE_REGISTERED_OFFSET,
-    METHOD_SITE_SHAPE_OFFSET, METHOD_SITE_VERSION_OFFSET, MethodSiteLookup, SpecialMethod,
-    method_site_header_shape,
+    METHOD_SITE_DICT_OFFSET, METHOD_SITE_EMPTY_CLASS, METHOD_SITE_ENTRY_OFFSET,
+    METHOD_SITE_FUNCTION_OFFSET, METHOD_SITE_LOOKUP_OFFSET, METHOD_SITE_MAX_DEFAULTS,
+    METHOD_SITE_NAME_BYTES_OFFSET, METHOD_SITE_NAME_LEN_OFFSET, METHOD_SITE_NAME_OFFSET,
+    METHOD_SITE_NO_DICT, METHOD_SITE_REGISTERED_OFFSET, METHOD_SITE_SHAPE_OFFSET,
+    METHOD_SITE_VERSION_OFFSET,
 };
 use std::sync::Mutex;
 
@@ -72,7 +74,7 @@ impl Record {
             };
             edges[1] = self.word(METHOD_SITE_FUNCTION_OFFSET);
             for (slot, edge) in edges[2..].iter_mut().enumerate() {
-                *edge = self.word(METHOD_SITE_DEFAULTS_OFFSET + 8 * slot as i32);
+                *edge = self.word(method_site_default_offset(slot));
             }
             edges
         }
@@ -92,7 +94,7 @@ impl Record {
             self.set(METHOD_SITE_ARITY_OFFSET, fill.plan.arity);
             self.set(METHOD_SITE_DEFAULT_COUNT_OFFSET, fill.plan.default_count);
             for (slot, &bits) in fill.plan.defaults.iter().enumerate() {
-                self.set(METHOD_SITE_DEFAULTS_OFFSET + 8 * slot as i32, bits);
+                self.set(method_site_default_offset(slot), bits);
             }
             previous
         }
@@ -106,7 +108,7 @@ impl Record {
             let mut offset = 0;
             while offset < METHOD_SITE_REGISTERED_OFFSET {
                 self.set(offset, 0);
-                offset += 8;
+                offset += core::mem::size_of::<u64>() as i32;
             }
             self.set(METHOD_SITE_CLASS_OFFSET, METHOD_SITE_EMPTY_CLASS);
             previous

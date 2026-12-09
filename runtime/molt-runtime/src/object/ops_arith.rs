@@ -1629,8 +1629,8 @@ fn pow_i64_checked(base: i64, exp: i64) -> Option<i64> {
     let mut result: i128 = 1;
     let mut base_val: i128 = base as i128;
     let mut exp_val = exp;
-    let max = (1i128 << 46) - 1;
-    let min = -(1i128 << 46);
+    let max = i128::from(molt_codegen_abi::INT_MAX_INLINE);
+    let min = i128::from(molt_codegen_abi::INT_MIN_INLINE);
     while exp_val > 0 {
         if (exp_val & 1) != 0 {
             result = result.saturating_mul(base_val);
@@ -3609,12 +3609,12 @@ mod tests {
             let cases = [
                 (1_i64 << 31, 100, "2722258935367507707706996859454145691648"),
                 (
-                    (1_i64 << 46) - 1,
+                    molt_codegen_abi::INT_MAX_INLINE,
                     100,
                     "89202980794121224915542644861191949320716288",
                 ),
                 (
-                    -(1_i64 << 46),
+                    molt_codegen_abi::INT_MIN_INLINE,
                     100,
                     "-89202980794122492566142873090593446023921664",
                 ),

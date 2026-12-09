@@ -308,9 +308,7 @@ export default {
     const envVars = Object.entries(guestEnvironment).map(([name, value]) => `${name}=${value}`);
     const envEncoded = envVars.map(e => encoder.encode(e + "\\0"));
     const envTotalSize = envEncoded.reduce((s, e) => s + e.length, 0);
-    const QNAN = 0x7ff8000000000000n;
-    const TAG_NONE = 0x0003000000000000n;
-    const NONE_BITS = QNAN | TAG_NONE;
+    const { noneBits: NONE_BITS } = globalThis.MoltExecutionAbiGenerated.value_boxing;
     const WEBGPU_DISPATCH_HOST_IMPORT = __MOLT_WEBGPU_DISPATCH_HOST_IMPORT__;
     const WASI_FILETYPE_CHARACTER_DEVICE = 2;
     const WASI_FILETYPE_DIRECTORY = 3;

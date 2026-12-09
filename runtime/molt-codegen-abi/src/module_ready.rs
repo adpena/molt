@@ -152,7 +152,7 @@ mod tests {
 
     #[test]
     fn a_ready_word_is_retained_and_returned_without_the_cold_call() {
-        let module = 0x7ffc_0000_0000_4000_u64;
+        let module = crate::box_ptr_bits(0x0000_0000_4000) as u64;
         let mut b = Interp {
             words: vec![0, 0, module, 0],
             ..Default::default()
@@ -167,9 +167,9 @@ mod tests {
 
     #[test]
     fn a_zero_word_calls_ensure_with_the_boxed_id_and_takes_no_reference() {
-        let ensured = 0x7ffc_0000_0000_5000_u64;
+        let ensured = crate::box_ptr_bits(0x0000_0000_5000) as u64;
         let mut b = Interp {
-            words: vec![0x7ffc_0000_0000_6000, 0, 0],
+            words: vec![crate::box_ptr_bits(0x0000_0000_6000) as u64, 0, 0],
             ..Default::default()
         };
         let mut cold_id = None;
@@ -184,7 +184,9 @@ mod tests {
 
     #[test]
     fn each_row_reads_its_own_word() {
-        let words: Vec<u64> = (0..5).map(|i| 0x7ffc_0000_0001_0000 + i * 8).collect();
+        let words: Vec<u64> = (0..5)
+            .map(|i| crate::box_ptr_bits(0x0000_0001_0000) as u64 + i * 8)
+            .collect();
         for (id, &word) in words.iter().enumerate() {
             let mut b = Interp {
                 words: words.clone(),

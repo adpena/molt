@@ -225,9 +225,6 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
     }
 }
 
-/// The boxed word of `None`.
-const NONE_WORD: u64 = molt_codegen_abi::QNAN | molt_codegen_abi::TAG_NONE;
-
 /// What a callable trampoline calls.
 #[derive(Clone, Copy)]
 enum TrampolineTarget<'a> {
@@ -301,7 +298,7 @@ impl HelperBody for Trampoline<'_> {
             });
         }
         let result = h.call(callee, &args).unwrap_or_else(|| {
-            let none = h.constant(NONE_WORD);
+            let none = h.constant(molt_codegen_abi::box_none_bits() as u64);
             h.word_value(none)
         });
         release_call_inputs(h, None, &extracted);
@@ -658,7 +655,7 @@ mod tests {
     use crate::tir::values::ValueId;
     use molt_codegen_abi::inline_refcount::RefcountOperation;
 
-    const OBJECT: u64 = (0x7ff8 << 48) | (4 << 48) | 0x2000;
+    const OBJECT: u64 = molt_codegen_abi::box_ptr_bits(0x2000) as u64;
 
     fn lower(kind: OpKind) -> Run<(bool, Option<HeldCarrier>)> {
         let lowering = kernel!(kind: OpKind = kind; |b, inputs| -> (bool, Option<HeldCarrier>) {
@@ -868,7 +865,7 @@ mod tests {
 
     #[cfg(feature = "native-backend")]
     fn inline(value: u64) -> u64 {
-        (0x7ff8 << 48) | (1 << 48) | value
+        molt_codegen_abi::box_int_bits(value as i64) as u64
     }
 
     /// The entry custody the runtime contract assigns `abi`.

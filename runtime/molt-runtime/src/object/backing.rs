@@ -199,7 +199,8 @@ const _: () = {
         std::mem::offset_of!(TrackedVecBox<u64>, heap_edge_count) as i32 - vec
             == molt_codegen_abi::LIST_STORAGE_HEAP_EDGES_OFFSET
     );
-    assert!(std::mem::size_of::<Generation>() == 8 && std::mem::size_of::<EdgeCount>() == 8);
+    assert!(size_of::<Generation>() == molt_codegen_abi::SEQUENCE_STORAGE_WORD_BYTES);
+    assert!(size_of::<EdgeCount>() == molt_codegen_abi::SEQUENCE_STORAGE_WORD_BYTES);
 };
 
 pub(crate) struct TrackedVecMutationGuard<T> {

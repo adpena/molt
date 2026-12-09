@@ -408,6 +408,10 @@ fn test_optimize_empty_module_smoke() {
 
 #[test]
 fn test_optimize_invalid_pipeline_fails_closed_and_restores_linkage() {
+    use inkwell::llvm_sys::core::LLVMAddFunction;
+    use inkwell::types::AsTypeRef;
+    use inkwell::values::FunctionValue;
+
     let ctx = Context::create();
     let backend = LlvmBackend::new_for_target(
         Default::default(),
@@ -417,11 +421,14 @@ fn test_optimize_invalid_pipeline_fails_closed_and_restores_linkage() {
         MoltOptLevel::O2,
     );
     let i64_ty = ctx.i64_type();
-    let func = backend.module.add_function(
-        "visible_entry",
-        i64_ty.fn_type(&[], false),
-        Some(inkwell::module::Linkage::External),
-    );
+    let func = unsafe {
+        FunctionValue::new(LLVMAddFunction(
+            backend.module.as_mut_ptr(),
+            c"visible_entry\xff".as_ptr(),
+            i64_ty.fn_type(&[], false).as_type_ref(),
+        ))
+    }
+    .unwrap();
     let entry = ctx.append_basic_block(func, "entry");
     backend.builder.position_at_end(entry);
     backend
@@ -433,7 +440,7 @@ fn test_optimize_invalid_pipeline_fails_closed_and_restores_linkage() {
         .run_optimization_passes("not-a-real-pass")
         .expect_err("invalid LLVM pass pipeline must fail closed");
     assert!(
-        err.contains("not-a-real-pass"),
+        err.to_string().contains("not-a-real-pass"),
         "error should identify the rejected pass pipeline: {err}"
     );
     assert_eq!(

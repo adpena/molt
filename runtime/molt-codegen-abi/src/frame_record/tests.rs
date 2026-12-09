@@ -19,7 +19,7 @@ const SLOT: u64 = 7;
 const SLOW_BASE: u64 = 0x9_0000;
 
 fn boxed(address: u64) -> u64 {
-    crate::QNAN | crate::TAG_PTR | address
+    crate::box_ptr_bits(address) as u64
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -392,16 +392,19 @@ fn an_inline_push_links_a_record_that_owns_its_function_and_code() {
     let mut machine = Machine::new();
     let base = machine.push(2);
     assert_eq!(base, CHUNK + FRAME_RECORD_HEADER_BYTES as u64);
-    assert_eq!(machine.read(base, FRAME_RECORD_PREV_OFFSET), 0xCA11);
+    assert_eq!(machine.read(base, FrameHeaderField::Prev.offset()), 0xCA11);
     assert_eq!(
-        machine.read(base, FRAME_RECORD_FUNCTION_OFFSET),
+        machine.read(base, FrameHeaderField::Function.offset()),
         boxed(FUNCTION)
     );
-    assert_eq!(machine.read(base, FRAME_RECORD_CODE_OFFSET), boxed(CODE));
-    assert_eq!(machine.read(base, FRAME_RECORD_FLAGS_OFFSET), 0);
-    assert_eq!(machine.read(base, FRAME_RECORD_OBSERVER_OFFSET), 0);
     assert_eq!(
-        machine.read(base, FRAME_LOCATION_OFFSET),
+        machine.read(base, FrameHeaderField::Code.offset()),
+        boxed(CODE)
+    );
+    assert_eq!(machine.read(base, FrameHeaderField::Flags.offset()), 0);
+    assert_eq!(machine.read(base, FrameHeaderField::Observer.offset()), 0);
+    assert_eq!(
+        machine.read(base, FrameHeaderField::Location.offset()),
         FRAME_LOCATION_ABSENT
     );
     for word in 0..4 {
@@ -568,7 +571,11 @@ fn a_pop_of_an_observed_record_exits_through_the_runtime_untouched() {
     let mut machine = Machine::new();
     let base = machine.push(4);
     bind_homes(&mut machine, base);
-    machine.write(base, FRAME_RECORD_FLAGS_OFFSET, FRAME_RECORD_OBSERVED);
+    machine.write(
+        base,
+        FrameHeaderField::Flags.offset(),
+        FRAME_RECORD_OBSERVED,
+    );
     let top = machine.read(THREAD, THREAD_RECORD_ARENA_TOP_OFFSET);
     machine.events.clear();
     machine.pop(base, HomeCount::Constant(4), false);
@@ -603,9 +610,13 @@ fn stateful_machine() -> (Machine, u64) {
     let mut machine = Machine::new();
     machine.write(TASK, HEADER_AUX_OFFSET, SIDECAR);
     let base = SIDECAR + SIDECAR_FRAME_RECORD_BASE_OFFSET as u64;
-    machine.write(base, FRAME_RECORD_FLAGS_OFFSET, FRAME_RECORD_STATEFUL);
-    machine.write(base, FRAME_RECORD_PREV_OFFSET, 0x5747E);
-    machine.write(base, FRAME_LOCATION_OFFSET, 42);
+    machine.write(
+        base,
+        FrameHeaderField::Flags.offset(),
+        FRAME_RECORD_STATEFUL,
+    );
+    machine.write(base, FrameHeaderField::Prev.offset(), 0x5747E);
+    machine.write(base, FrameHeaderField::Location.offset(), 42);
     (machine, base)
 }
 
@@ -615,18 +626,18 @@ fn a_resume_links_the_persistent_record_and_a_suspension_unlinks_it() {
     for _ in 0..2 {
         let linked = generate_stateful_frame_link(&mut machine, THREAD, TASK, SLOT);
         assert_eq!(machine.locals[linked], base);
-        assert_eq!(machine.read(base, FRAME_RECORD_PREV_OFFSET), 0xCA11);
+        assert_eq!(machine.read(base, FrameHeaderField::Prev.offset()), 0xCA11);
         assert_eq!(machine.read(THREAD, THREAD_RECORD_FRAME_TOP_OFFSET), base);
         generate_stateful_frame_unlink(&mut machine, THREAD, base);
-        assert_eq!(machine.read(base, FRAME_RECORD_PREV_OFFSET), 0);
+        assert_eq!(machine.read(base, FrameHeaderField::Prev.offset()), 0);
         assert_eq!(machine.read(THREAD, THREAD_RECORD_FRAME_TOP_OFFSET), 0xCA11);
     }
     // Nothing is retained, released or saved: the record keeps its facts and
     // its location word across the suspension.
     assert!(machine.events.is_empty());
-    assert_eq!(machine.read(base, FRAME_LOCATION_OFFSET), 42);
+    assert_eq!(machine.read(base, FrameHeaderField::Location.offset()), 42);
     assert_eq!(
-        machine.read(base, FRAME_RECORD_FLAGS_OFFSET),
+        machine.read(base, FrameHeaderField::Flags.offset()),
         FRAME_RECORD_STATEFUL
     );
 }
@@ -634,16 +645,16 @@ fn a_resume_links_the_persistent_record_and_a_suspension_unlinks_it() {
 #[test]
 fn a_task_without_an_initialized_record_links_through_the_runtime() {
     let (mut machine, base) = stateful_machine();
-    machine.write(base, FRAME_RECORD_FLAGS_OFFSET, 0);
+    machine.write(base, FrameHeaderField::Flags.offset(), 0);
     let linked = generate_stateful_frame_link(&mut machine, THREAD, TASK, SLOT);
     assert_eq!(machine.locals[linked], SLOW_BASE);
     assert_eq!(machine.events, [Event::EnterSlow(SLOT)]);
     assert_eq!(machine.read(THREAD, THREAD_RECORD_FRAME_TOP_OFFSET), 0xCA11);
-    assert_eq!(machine.read(base, FRAME_RECORD_PREV_OFFSET), 0x5747E);
+    assert_eq!(machine.read(base, FrameHeaderField::Prev.offset()), 0x5747E);
     // The runtime-linked record is owned: its exit is the runtime's.
     machine.write(
         SLOW_BASE,
-        FRAME_RECORD_FLAGS_OFFSET,
+        FrameHeaderField::Flags.offset(),
         crate::FRAME_RECORD_OWNED,
     );
     machine.events.clear();

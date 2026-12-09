@@ -28,6 +28,8 @@ use inkwell::context::Context;
 #[cfg(feature = "llvm")]
 use inkwell::module::Module;
 #[cfg(feature = "llvm")]
+use inkwell::support::LLVMString;
+#[cfg(feature = "llvm")]
 use inkwell::targets::TargetMachine;
 #[cfg(feature = "llvm")]
 use std::collections::BTreeMap;
@@ -42,6 +44,32 @@ use molt_tir::tir::{
     cache::{CompilationCache, CompilationCacheWriteError},
     pipeline_cache::TirCacheLocation,
 };
+
+/// LLVM's diagnostic paired with the pipeline whose execution failed.
+#[cfg(feature = "llvm")]
+#[derive(Debug)]
+pub struct LlvmOptimizationError<'pipeline> {
+    pipeline: &'pipeline str,
+    cause: LLVMString,
+}
+
+#[cfg(feature = "llvm")]
+impl std::fmt::Display for LlvmOptimizationError<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "LLVM optimization pipeline `{}` failed: {}",
+            self.pipeline, self.cause
+        )
+    }
+}
+
+#[cfg(feature = "llvm")]
+impl std::error::Error for LlvmOptimizationError<'_> {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.cause)
+    }
+}
 
 /// A relocatable object admitted against the exact inputs to LLVM optimization
 /// and emission, using the same bounded store as cached TIR.
@@ -272,6 +300,15 @@ impl<'ctx> LlvmBackend<'ctx> {
             .ptr_sized_int_type(&self.machine.get_target_data(), None)
     }
 
+    pub(crate) fn target_pointer_width(&self) -> molt_codegen_abi::PointerWidth {
+        use molt_codegen_abi::PointerWidth;
+        match self.pointer_sized_int_type().get_bit_width() {
+            u32::BITS => PointerWidth::Bits32,
+            u64::BITS => PointerWidth::Bits64,
+            _ => PointerWidth::Unknown,
+        }
+    }
+
     /// Attach the mandatory, retained relocation to the runtime's exact
     /// generated-object ABI. This belongs to module construction/emission so
     /// every direct LLVM consumer receives the witness; compile drivers cannot
@@ -445,31 +482,32 @@ impl PollyCompilerProcess {
 impl<'ctx> LlvmBackend<'ctx> {
     /// Run the FULL LLVM O2/O3 optimization pipeline on the module.
     ///
-    /// Before running the pipeline, all user-defined functions are marked
-    /// with `dllexport` linkage so GlobalDCE/Internalize cannot remove
-    /// them.  After optimization, linkage is restored to `External`.
-    /// This gives us 100% of LLVM's optimization power (interprocedural
-    /// inlining, GlobalDCE of unused helpers, SCCP, loop vectorization)
-    /// while preserving all entry points the linker needs.
+    /// External definitions use `dllexport` during the pipeline so that
+    /// GlobalDCE and Internalize preserve the linker entry points. After
+    /// optimization, their linkage is restored to `External`.
     ///
     /// A process with admitted Polly selects its early optimization stage
     /// before this pipeline runs.
-    pub fn optimize(&self) -> Result<(), String> {
+    pub fn optimize(&self) -> Result<(), LlvmOptimizationError<'static>> {
         self.run_optimization_passes(self.optimization.pipeline())
     }
 
-    fn run_optimization_passes(&self, passes: &str) -> Result<(), String> {
+    fn run_optimization_passes<'pipeline>(
+        &self,
+        passes: &'pipeline str,
+    ) -> Result<(), LlvmOptimizationError<'pipeline>> {
+        use inkwell::llvm_sys::core::LLVMGetNamedFunction;
         use inkwell::module::Linkage;
         use inkwell::passes::PassBuilderOptions;
+        use inkwell::values::FunctionValue;
 
         // Mark all externally-visible functions as dllexport so the
         // Internalize pass treats them as API and doesn't remove them.
-        let mut preserved: Vec<(String, Linkage)> = Vec::new();
+        let mut preserved = Vec::new();
         let mut func = self.module.get_first_function();
         while let Some(f) = func {
-            let linkage = f.get_linkage();
-            if linkage == Linkage::External && f.count_basic_blocks() > 0 {
-                preserved.push((f.get_name().to_str().unwrap_or("").to_string(), linkage));
+            if f.get_linkage() == Linkage::External && f.count_basic_blocks() > 0 {
+                preserved.push(f.get_name().to_owned());
                 f.set_linkage(Linkage::DLLExport);
             }
             func = f.get_next_function();
@@ -484,12 +522,21 @@ impl<'ctx> LlvmBackend<'ctx> {
         let result = self
             .module
             .run_passes(passes, &self.machine, options)
-            .map_err(|e| format!("LLVM optimization pipeline `{passes}` failed: {e}"));
+            .map_err(|cause| LlvmOptimizationError {
+                pipeline: passes,
+                cause,
+            });
 
-        // Restore original linkage after optimization.
-        for (name, linkage) in &preserved {
-            if let Some(f) = self.module.get_function(name) {
-                f.set_linkage(*linkage);
+        // Reacquire each exported definition after LLVM may have replaced it.
+        for name in preserved {
+            let function = unsafe {
+                FunctionValue::new(LLVMGetNamedFunction(
+                    self.module.as_mut_ptr(),
+                    name.as_ptr(),
+                ))
+            };
+            if let Some(function) = function {
+                function.set_linkage(Linkage::External);
             }
         }
 
@@ -545,25 +592,23 @@ impl<'ctx> LlvmBackend<'ctx> {
     }
 
     /// Emit the target object for publication by the caller.
-    pub fn emit_object(&self) -> Result<Vec<u8>, String> {
+    pub fn emit_object(&self) -> Result<Vec<u8>, LLVMString> {
         use inkwell::targets::FileType;
 
         self.ensure_generated_object_abi_anchor();
         let object = self
             .machine
-            .write_to_memory_buffer(&self.module, FileType::Object)
-            .map_err(|e| e.to_string())?;
+            .write_to_memory_buffer(&self.module, FileType::Object)?;
         Ok(object.as_slice().to_vec())
     }
 
     /// Emit LLVM assembly (`.s`) for debugging or manual inspection.
-    pub fn emit_llvm_asm(&self, path: &std::path::Path) -> Result<(), String> {
+    pub fn emit_llvm_asm(&self, path: &std::path::Path) -> Result<(), LLVMString> {
         use inkwell::targets::FileType;
 
         self.ensure_generated_object_abi_anchor();
         self.machine
             .write_to_file(&self.module, FileType::Assembly, path)
-            .map_err(|e| e.to_string())
     }
 }
 

@@ -432,8 +432,9 @@ suspension, for every backend.
   SSA construction refuses a source-form resume edge.
 - **Frame size and typed reloads.** The dispatch's `value` stays the frontend layout's byte size,
   where the spill area begins; the split writes the final size as its `task_closure_size`. The
-  lift records both (`stateful_spill_base`, `stateful_frame_size`) and `lower_to_simple` re-emits
-  them, so a relift never splits again. Type refinement types a reload of a spill slot as the join
+  lift records both in `TirFunction::stateful_frame_layout` as `StatefulFrameLayout::spill_base`
+  and `StatefulFrameLayout::frame_size`. `lower_to_simple` re-emits them, so a relift never splits
+  again. Type refinement types a reload of a spill slot as the join
   of what the split stores there (the split owns that area): an int loop index stays an int
   across a suspension, so a counted range loop in a generator keeps its unchecked int machinery.
   Exact SSA provenance follows the same edges, including stores after the reload in analysis

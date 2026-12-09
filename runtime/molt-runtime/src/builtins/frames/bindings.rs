@@ -54,8 +54,8 @@
 
 use crate::BuiltinExc;
 use molt_codegen_abi::{
-    FRAME_HOME_CELL, FRAME_HOME_HOLDS_REFERENCE, FRAME_HOME_PLAIN, FRAME_HOME_PRIVATE_CELL,
-    FRAME_HOME_RAW_INT, FRAME_HOME_UNBOUND, FRAME_HOME_WORDS,
+    FRAME_HOME_BITS_WORD, FRAME_HOME_CELL, FRAME_HOME_HOLDS_REFERENCE, FRAME_HOME_PLAIN,
+    FRAME_HOME_PRIVATE_CELL, FRAME_HOME_RAW_INT, FRAME_HOME_UNBOUND, FRAME_HOME_WORDS,
 };
 use molt_obj_model::MoltObject;
 
@@ -817,7 +817,7 @@ unsafe fn release_parts(
             FramePart::Slots => policy.for_each_slot(count, |slot| unsafe {
                 let pair = pairs.add(slot * FRAME_HOME_WORDS);
                 let kind = pair.replace(FRAME_HOME_UNBOUND as u64) as i64;
-                let bits = pair.add(1).replace(0);
+                let bits = pair.add(FRAME_HOME_BITS_WORD).replace(0);
                 if holds_reference(kind) {
                     dec_ref_bits(py, bits);
                 } else if !valid_kind(kind) && kind != RETIRED_MALFORMED {
@@ -846,7 +846,7 @@ unsafe fn retire_homes(py: &PyToken<'_>, ptr: *mut u8, homes: *mut u64, count: u
         for slot in 0..count {
             let home = homes.add(slot * FRAME_HOME_WORDS);
             let kind = home.replace(FRAME_HOME_UNBOUND as u64) as i64;
-            let bits = home.add(1).replace(0);
+            let bits = home.add(FRAME_HOME_BITS_WORD).replace(0);
             let (kind, bits) = if valid_kind(kind) {
                 (kind, bits)
             } else {
@@ -856,7 +856,7 @@ unsafe fn retire_homes(py: &PyToken<'_>, ptr: *mut u8, homes: *mut u64, count: u
             };
             let pair = word(ptr, SLOT_BASE_WORD + slot * FRAME_HOME_WORDS);
             *pair = kind as u64;
-            *pair.add(1) = bits;
+            *pair.add(FRAME_HOME_BITS_WORD) = bits;
         }
     }
     set_source_state(ptr, state);
@@ -1008,7 +1008,7 @@ pub(crate) fn molt_frame_home_load_attached_body(_py: &crate::PyToken<'_>, home:
 /// boxing allocates a non-cyclic BigInt without calling Python or releasing the
 /// GIL, so publication cannot race a rebinding, retirement or clear.
 unsafe fn plain_home_value(py: &PyToken<'_>, pair: *mut u64) -> Result<u64, ()> {
-    let (kind, bits) = unsafe { (*pair as i64, *pair.add(1)) };
+    let (kind, bits) = unsafe { (*pair as i64, *pair.add(FRAME_HOME_BITS_WORD)) };
     match kind {
         FRAME_HOME_PLAIN => Ok(bits),
         FRAME_HOME_UNBOUND => Ok(missing_bits(py)),
@@ -1022,7 +1022,7 @@ unsafe fn plain_home_value(py: &PyToken<'_>, pair: *mut u64) -> Result<u64, ()> 
                 return Err(());
             }
             unsafe {
-                *pair.add(1) = boxed;
+                *pair.add(FRAME_HOME_BITS_WORD) = boxed;
                 *pair = FRAME_HOME_PLAIN as u64;
             }
             Ok(boxed)
@@ -1043,7 +1043,7 @@ pub(crate) fn molt_frame_home_take_attached_body(_py: &crate::PyToken<'_>, home:
             return unlent_home(py);
         };
         let missing = missing_bits(py);
-        let (kind, bits) = unsafe { (*pair as i64, *pair.add(1)) };
+        let (kind, bits) = unsafe { (*pair as i64, *pair.add(FRAME_HOME_BITS_WORD)) };
         let taken = match kind {
             FRAME_HOME_PLAIN | FRAME_HOME_CELL | FRAME_HOME_PRIVATE_CELL => bits,
             FRAME_HOME_UNBOUND => return missing,
@@ -1060,7 +1060,7 @@ pub(crate) fn molt_frame_home_take_attached_body(_py: &crate::PyToken<'_>, home:
         };
         unsafe {
             *pair = FRAME_HOME_UNBOUND as u64;
-            *pair.add(1) = 0;
+            *pair.add(FRAME_HOME_BITS_WORD) = 0;
         }
         taken
     })
@@ -1079,7 +1079,7 @@ pub(crate) fn frame_argument_zero(py: &PyToken<'_>) -> Result<Option<u64>, ()> {
     let Some(pair) = home else {
         return invalid(py, "super(): the executing frame has no argument-zero home");
     };
-    let (kind, bits) = unsafe { (*pair as i64, *pair.add(1)) };
+    let (kind, bits) = unsafe { (*pair as i64, *pair.add(FRAME_HOME_BITS_WORD)) };
     let value = match kind {
         FRAME_HOME_UNBOUND => return Ok(None),
         FRAME_HOME_PLAIN | FRAME_HOME_RAW_INT => unsafe { plain_home_value(py, pair) }?,
@@ -1113,7 +1113,7 @@ pub(crate) fn frame_class_cell(bindings: &FrameBindings, code_bits: u64) -> Opti
     // Free variables take the last slots of the localsplus layout.
     let slot = (bindings.home_count as usize).checked_sub(free)? + position;
     let pair = unsafe { (bindings.homes as *mut u64).add(slot * FRAME_HOME_WORDS) };
-    let (kind, bits) = unsafe { (*pair as i64, *pair.add(1)) };
+    let (kind, bits) = unsafe { (*pair as i64, *pair.add(FRAME_HOME_BITS_WORD)) };
     (kind == FRAME_HOME_CELL && cell_ptr_from_bits(bits).is_some()).then_some(bits)
 }
 
@@ -1335,7 +1335,7 @@ pub(crate) fn frame_bindings_items<'a, 'py>(
     items.slots.reserve(count);
     for (slot, &name) in layout.names.iter().enumerate() {
         let pair = unsafe { pairs.add(slot * FRAME_HOME_WORDS) };
-        let (kind, bits) = unsafe { (*pair as i64, *pair.add(1)) };
+        let (kind, bits) = unsafe { (*pair as i64, *pair.add(FRAME_HOME_BITS_WORD)) };
         let value = match kind {
             FRAME_HOME_UNBOUND => None,
             FRAME_HOME_PLAIN | FRAME_HOME_RAW_INT => {
@@ -1508,7 +1508,7 @@ impl Displacement {
 unsafe fn write_pair(py: &PyToken<'_>, ptr: *mut u8, pair: *mut u64, value: u64) -> Result<(), ()> {
     unsafe {
         let kind = *pair as i64;
-        let bits = *pair.add(1);
+        let bits = *pair.add(FRAME_HOME_BITS_WORD);
         match kind {
             FRAME_HOME_CELL | FRAME_HOME_PRIVATE_CELL => {
                 let Some(cell) = cell_ptr_from_bits(bits) else {
@@ -1539,7 +1539,7 @@ unsafe fn write_pair(py: &PyToken<'_>, ptr: *mut u8, pair: *mut u64, value: u64)
                     None
                 };
                 inc_ref_bits(py, value);
-                *pair.add(1) = value;
+                *pair.add(FRAME_HOME_BITS_WORD) = value;
                 *pair = FRAME_HOME_PLAIN as u64;
                 // Published first: a finalizer the release runs sees the new
                 // binding.
@@ -1673,7 +1673,7 @@ pub(crate) fn frame_bindings_retire_activation(
         unsafe {
             let pair = word(ptr, SLOT_BASE_WORD + slot * FRAME_HOME_WORDS);
             let previous_kind = pair.replace(kind as u64) as i64;
-            let previous = pair.add(1).replace(bits);
+            let previous = pair.add(FRAME_HOME_BITS_WORD).replace(bits);
             if holds_reference(previous_kind) {
                 dec_ref_bits(py, previous);
             }
@@ -1774,7 +1774,10 @@ pub(crate) unsafe fn frame_bindings_visit(ptr: *mut u8, visit: &mut dyn FnMut(u6
         for slot in 0..frame_bindings_slot_count(ptr) {
             let kind = *word(ptr, SLOT_BASE_WORD + slot * FRAME_HOME_WORDS) as i64;
             if holds_reference(kind) {
-                visit(*word(ptr, SLOT_BASE_WORD + slot * FRAME_HOME_WORDS + 1));
+                visit(*word(
+                    ptr,
+                    SLOT_BASE_WORD + slot * FRAME_HOME_WORDS + FRAME_HOME_BITS_WORD,
+                ));
             }
         }
     }
@@ -1810,7 +1813,7 @@ pub(crate) unsafe fn frame_bindings_detach(
                 FramePart::Slots if retired => policy.for_each_slot(count, |slot| {
                     let pair = word(ptr, SLOT_BASE_WORD + slot * FRAME_HOME_WORDS);
                     let kind = pair.replace(FRAME_HOME_UNBOUND as u64) as i64;
-                    let bits = pair.add(1).replace(0);
+                    let bits = pair.add(FRAME_HOME_BITS_WORD).replace(0);
                     if holds_reference(kind) {
                         detach(bits);
                     }

@@ -30,6 +30,8 @@ from typing import (
 
 from molt import builtin_callables
 from molt._intrinsic_symbols import INTRINSIC_SIGNATURES
+from molt._wasm_abi_generated import INT_MAX_INLINE as _INLINE_INT_MAX
+from molt._wasm_abi_generated import INT_MIN_INLINE as _INLINE_INT_MIN
 from molt._wasm_abi_generated import wasm_runtime_callable_arity
 from molt.compat import CompatibilityError, CompatibilityReporter
 from molt.frontend.cfg_analysis import CFGGraph, ControlMaps, build_cfg
@@ -590,11 +592,6 @@ class MethodValues:
 
     func: MoltValue
     attr: MoltValue
-
-
-# 47-bit signed inline integer range for NaN-boxing.
-_INLINE_INT_MIN = -(1 << 46)
-_INLINE_INT_MAX = (1 << 46) - 1
 
 
 @dataclass

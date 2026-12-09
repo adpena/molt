@@ -1620,18 +1620,14 @@ pub(crate) fn molt_weakcontainer_iter_attached_body(
                 "invalid weak iterator projection",
             );
         }
-        let total = std::mem::size_of::<MoltHeader>()
-            + std::mem::size_of::<u64>()
-            + std::mem::size_of::<usize>()
-            + std::mem::size_of::<*mut u8>()
-            + 2 * std::mem::size_of::<u64>();
+        let total = std::mem::size_of::<MoltHeader>() + molt_codegen_abi::WEAK_ITER_PAYLOAD_BYTES;
         let iter_ptr = alloc_object(_py, total, TYPE_ID_ITER);
         if iter_ptr.is_null() {
             return MoltObject::none().bits();
         }
         inc_ref_bits(_py, state_bits);
         unsafe {
-            *(iter_ptr as *mut u64) = state_bits;
+            super::layout::iter_set_target_bits(iter_ptr, state_bits);
             iter_set_index(iter_ptr, 0);
             iter_set_cached_tuple(iter_ptr, std::ptr::null_mut());
             iter_set_expected_version(iter_ptr, WEAK_ITER_VERSION_UNSTARTED);

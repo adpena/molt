@@ -6,6 +6,7 @@ use super::*;
 use crate::codegen_ssa::frame::{self, FrameBody, FramePlacement};
 use molt_codegen_abi::frame_record::{FrameBuilder, FrameProbe};
 use molt_codegen_abi::inline_refcount::RefcountOperation;
+use molt_codegen_abi::list_item::TargetUsizeBuilder;
 use molt_codegen_abi::thread_record::RecordWordBuilder;
 use molt_codegen_abi::word::WordBuilder;
 use molt_ir::frame_entry::FrameEntryKind;
@@ -46,6 +47,20 @@ impl RecordWordBuilder for NativeFrameBuilder<'_, '_> {
     }
     fn load_shared_word(&mut self, address: Value, offset: i32) -> Value {
         self.words.load_shared_word(address, offset)
+    }
+}
+
+impl TargetUsizeBuilder for NativeFrameBuilder<'_, '_> {
+    fn load_target_usize(&mut self, address: Value, offset: i32) -> Value {
+        self.load_word(address, offset)
+    }
+
+    fn store_target_usize(&mut self, address: Value, offset: i32, value: Value) {
+        self.store_word(address, offset, value);
+    }
+
+    fn target_pointer_width(&self) -> molt_codegen_abi::PointerWidth {
+        molt_codegen_abi::PointerWidth::Bits64
     }
 }
 

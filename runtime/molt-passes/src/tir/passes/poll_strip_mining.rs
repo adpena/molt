@@ -42,7 +42,7 @@ use crate::tir::analysis::{AnalysisManager, LoopForest, LoopForestResult};
 use crate::tir::blocks::{BlockId, Terminator, TirBlock};
 use crate::tir::exception_regions::{ExceptionOpPosition, ExceptionRegionFacts, ExceptionRegions};
 use crate::tir::function::TirFunction;
-use crate::tir::numeric_facts::{INLINE_INT47_HI, INLINE_INT47_LO, ScevExpr};
+use crate::tir::numeric_facts::{IntRange, ScevExpr};
 use crate::tir::ops::{AttrValue, OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::{TirValue, ValueId};
@@ -59,8 +59,8 @@ use super::value_identity::{forwarded_python_value_source, no_heap_alias_source}
 /// the added service latency is microseconds.
 pub const CHUNK: i64 = 1024;
 
-/// The largest `x` whose `x + CHUNK` stays in the inline-int47 window.
-const REFILL_THRESHOLD: i64 = INLINE_INT47_HI - CHUNK;
+/// The largest `x` whose `x + CHUNK` stays in the inline-int window.
+const REFILL_THRESHOLD: i64 = IntRange::INLINE.hi - CHUNK;
 
 /// One loop the pass rewrites; every position is read before any mutation.
 struct Plan {
@@ -189,13 +189,13 @@ impl Context {
         func.get_block(block)?.ops.get(index)
     }
 
-    /// The late lowering stage proved this value fits the inline-int47 window.
+    /// The late lowering stage proved this value fits the inline-int window.
     fn inline_proven(&self, func: &TirFunction, value: ValueId) -> bool {
         self.defining_op(func, value).is_some_and(|op| {
             op.has_proof(ProofKind::InlineInt)
                 || (op.opcode == OpCode::ConstInt
                     && matches!(op.attrs.get("value"),
-                        Some(AttrValue::Int(v)) if (INLINE_INT47_LO..=INLINE_INT47_HI).contains(v)))
+                        Some(AttrValue::Int(v)) if (IntRange::INLINE.lo..=IntRange::INLINE.hi).contains(v)))
         })
     }
 

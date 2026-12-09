@@ -21,7 +21,7 @@
 //! location below zero is unknown; the frame then reports its code's first
 //! site. A `missing` value leaves its binding unbound.
 
-use molt_codegen_abi::{FRAME_HOME_PLAIN, FRAME_HOME_WORDS};
+use molt_codegen_abi::{FRAME_HOME_BITS_WORD, FRAME_HOME_PLAIN, FRAME_HOME_WORDS};
 
 use super::bindings::FramePlan;
 use super::locations::LocationId;
@@ -154,9 +154,9 @@ fn bind(py: &PyToken<'_>, key_space_bits: u64, key_bits: u64, value: u64) {
         // A well-formed state binds each home once; release a repeated key's
         // earlier binding rather than leak it.
         let previous_kind = *home as i64;
-        let previous = *home.add(1);
+        let previous = *home.add(FRAME_HOME_BITS_WORD);
         home.write(FRAME_HOME_PLAIN as u64);
-        home.add(1).write(value);
+        home.add(FRAME_HOME_BITS_WORD).write(value);
         if previous_kind == FRAME_HOME_PLAIN {
             crate::dec_ref_bits(py, previous);
         }

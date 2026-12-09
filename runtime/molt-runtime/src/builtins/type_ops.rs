@@ -722,7 +722,7 @@ pub(crate) fn type_of_bits(_py: &PyToken<'_>, val_bits: u64) -> u64 {
                 // (notably list_reverseiterator and the dict reverse iterators). Our
                 // reversed object stores the target, so resolve the public type name from
                 // that target.
-                let target_bits = reversed_target_bits(ptr);
+                let target_bits = iter_target_bits(ptr);
                 let target_obj = obj_from_bits(target_bits);
                 if let Some(target_ptr) = target_obj.as_ptr() {
                     match object_type_id(target_ptr) {

@@ -7,9 +7,9 @@
 use super::*;
 use crate::test_machine::{Event, Machine};
 use crate::{
-    HEADER_TYPE_ID_OFFSET, LIST_STORAGE_DATA_OFFSET, LIST_STORAGE_LEN_OFFSET, QNAN, TAG_NONE,
-    TAG_PTR, TUPLE_STORAGE_ITEMS_OFFSET, TUPLE_STORAGE_LEN_OFFSET, TYPE_ID_DICT, TYPE_ID_ITER,
-    TYPE_ID_LIST, TYPE_ID_LIST_BOOL, TYPE_ID_LIST_INT, TYPE_ID_RANGE, TYPE_ID_TUPLE, box_int_bits,
+    HEADER_TYPE_ID_OFFSET, LIST_STORAGE_DATA_OFFSET, LIST_STORAGE_LEN_OFFSET,
+    TUPLE_STORAGE_ITEMS_OFFSET, TUPLE_STORAGE_LEN_OFFSET, TYPE_ID_DICT, TYPE_ID_ITER, TYPE_ID_LIST,
+    TYPE_ID_LIST_BOOL, TYPE_ID_LIST_INT, TYPE_ID_RANGE, TYPE_ID_TUPLE, box_int_bits,
 };
 
 const ITER: u64 = 0x1_0000;
@@ -21,13 +21,13 @@ const COLD: u64 = 0xC01D;
 const UNTOUCHED: u64 = 0xDEAD;
 
 const OBJECTS: [u64; 3] = [
-    0x7ffc_0000_00a0_0000,
-    0x7ffc_0000_00b0_0000,
-    0x7ffc_0000_00c0_0000,
+    crate::box_ptr_bits(0x0000_00a0_0000) as u64,
+    crate::box_ptr_bits(0x0000_00b0_0000) as u64,
+    crate::box_ptr_bits(0x0000_00c0_0000) as u64,
 ];
 
 fn boxed(address: u64) -> u64 {
-    QNAN | TAG_PTR | address
+    crate::box_ptr_bits(address) as u64
 }
 
 fn int(value: i64) -> u64 {
@@ -94,7 +94,7 @@ impl Machine {
 fn assert_advanced(m: &mut Machine, item: u64, index: u64, events: &[Event]) {
     assert_eq!(
         m.step(),
-        QNAN | crate::TAG_BOOL,
+        crate::box_bool_bits(0) as u64,
         "an advanced step is not done"
     );
     assert_eq!(
@@ -138,7 +138,7 @@ fn a_compact_int_list_and_a_tuple_step_inline() {
 /// is below `stop`.
 #[test]
 fn a_unit_range_matches_pythons_rule_on_every_edge() {
-    let limit = (1i64 << 46) - 1;
+    let limit = crate::INT_MAX_INLINE;
     for (start, stop) in [
         (0, 3),
         (-5, -2),
@@ -176,7 +176,7 @@ fn every_other_iterator_or_target_takes_the_runtime() {
     assert_cold(&mut list(TYPE_ID_LIST_BOOL, &[1], 0), 0);
     // An exhausted iterator released its target.
     let mut m = list(TYPE_ID_LIST, &OBJECTS, 0);
-    m.write_word(ITER, ITER_TARGET_OFFSET, QNAN | TAG_NONE);
+    m.write_word(ITER, ITER_TARGET_OFFSET, crate::box_none_bits() as u64);
     assert_cold(&mut m, 0);
     // Not an iterator object, and not a pointer at all.
     let mut m = list(TYPE_ID_LIST, &OBJECTS, 0);

@@ -35,7 +35,6 @@ use crate::exception_layout::{
 use crate::frame_record::FrameBuilder;
 use crate::list_item::ListLocking;
 use crate::word::WordComparison;
-use crate::{POINTER_MASK, QNAN, TAG_NONE};
 
 /// How compiled code reads one builtin member.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -114,7 +113,7 @@ pub fn generate_builtin_field_get<B: FrameBuilder>(
         |b| {
             // The fact proves a pointer; anything else is the runtime's.
             b.require(is_ptr);
-            let pointer = b.and(value, POINTER_MASK);
+            let pointer = crate::boxed_word::generate_ptr_payload(b, value);
             match read {
                 BuiltinFieldRead::Object {
                     slot,
@@ -128,7 +127,7 @@ pub fn generate_builtin_field_get<B: FrameBuilder>(
                         b.retain(word);
                         b.set(result, word);
                     } else {
-                        let none = b.constant(QNAN | TAG_NONE);
+                        let none = b.constant(crate::box_none_bits() as u64);
                         b.set(result, none);
                         let present = b.compare(WordComparison::NotEqual, word, missing);
                         b.if_then(present, |b| {

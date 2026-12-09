@@ -5,7 +5,6 @@
 //! over borrowed operand ranges; the runtime copies and retains every word
 //! and returns None only with an exception pending.
 
-use molt_codegen_abi as nanbox;
 use molt_codegen_abi::inline_refcount::RefcountOperation;
 use molt_codegen_abi::word::WordComparison;
 use molt_ir::OpKind;
@@ -16,9 +15,6 @@ use super::function::FunctionCx;
 use super::value_table::HeldCarrier;
 use crate::tir::ops::{AttrValue, OpCode, OpPayload, TirOp};
 use crate::tir::types::TirType;
-
-/// The boxed word of `None`.
-const NONE_WORD: u64 = nanbox::QNAN | nanbox::TAG_NONE;
 
 /// One borrowed word range in an entry array this operation owns: its
 /// address and its word count. Every execution reuses the array, so a
@@ -155,7 +151,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
             .expect("an aggregate constructor answers a word");
         let named = b.word_value(aggregate);
         b.set_name(named, "aggregate");
-        let none = b.constant(NONE_WORD);
+        let none = b.constant(molt_codegen_abi::box_none_bits() as u64);
         let created = b.compare(WordComparison::NotEqual, aggregate, none);
         let named = b.bit_value(created);
         b.set_name(named, "aggregate_created");
@@ -286,7 +282,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
         let word = self
             .operands()
             .with_words(b, &op.operands, "slice", |b, words, name| {
-                let none = b.constant(NONE_WORD);
+                let none = b.constant(molt_codegen_abi::box_none_bits() as u64);
                 let args: Vec<B::Value> = (0..3)
                     .map(|index| b.word_value(words.get(index).copied().unwrap_or(none)))
                     .collect();
@@ -388,7 +384,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
         // An iterator that could not be boxed was never advanced: its words
         // publish None, never a previous iteration's words.
         let done = view.finish(b, custody, done, name, |b| {
-            let none = b.constant(NONE_WORD);
+            let none = b.constant(molt_codegen_abi::box_none_bits() as u64);
             for index in 0..words {
                 b.store_slot_at(array, index, none);
             }
@@ -547,9 +543,9 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
         let status = b.expect_word(status);
         let release = b.refcount_site(RefcountOperation::Release);
         b.refcount(release, status);
-        let none = b.constant(NONE_WORD);
+        let none = b.constant(molt_codegen_abi::box_none_bits() as u64);
         view.finish(b, custody, none, "unpack_status", |b| {
-            let none = b.constant(NONE_WORD);
+            let none = b.constant(molt_codegen_abi::box_none_bits() as u64);
             for index in 0..expected as u32 {
                 b.store_slot_at(array, index, none);
             }
@@ -580,10 +576,10 @@ mod tests {
     use crate::tir::function::TirFunction;
     use crate::tir::values::ValueId;
 
-    const OBJECT: u64 = (0x7ff8 << 48) | (4 << 48) | 0x2000;
+    const OBJECT: u64 = molt_codegen_abi::box_ptr_bits(0x2000) as u64;
 
     fn inline(value: i64) -> u64 {
-        (0x7ff8 << 48) | (1 << 48) | ((value as u64) & ((1 << 47) - 1))
+        molt_codegen_abi::box_int_bits(value) as u64
     }
 
     fn key(words: &[u64]) -> Vec<u8> {
@@ -697,7 +693,7 @@ mod tests {
             run.results,
             [Value::Word(literal_word(RuntimeFn::DictLiteral, &expected))]
         );
-        let none = (0x7ff8 << 48) | (3 << 48);
+        let none = molt_codegen_abi::box_none_bits() as u64;
         let run = build(
             OpCode::BuildSlice,
             Build::Literal,
@@ -911,7 +907,7 @@ mod tests {
 
     #[test]
     fn a_preserved_iterator_and_unpack_bind_the_words_the_runtime_wrote() {
-        let not_done = (0x7ff8 << 48) | (2 << 48);
+        let not_done = molt_codegen_abi::box_bool_bits(0) as u64;
         for (kind, function, words) in [
             (OpKind::IterNextUnboxed, RuntimeFn::IterNextUnboxed, 1u8),
             (OpKind::IterNextUnpack2, RuntimeFn::IterNextUnpack2, 2),
@@ -1074,7 +1070,10 @@ mod tests {
             (1 << 51, HeldCarrier::RawI64),
         ];
         let run = build_set(&inputs, &[0, 1, 2], false, false);
-        assert_eq!(run.results, [Value::Word(NONE_WORD)]);
+        assert_eq!(
+            run.results,
+            [Value::Word(molt_codegen_abi::box_none_bits() as u64)]
+        );
         assert_eq!(run.inserted, [HEAP_INT]);
         assert_eq!(
             run.runtime_calls,
@@ -1100,7 +1099,10 @@ mod tests {
     fn a_failed_set_allocation_boxes_and_inserts_nothing() {
         let inputs = [(OBJECT, HeldCarrier::Boxed), (1 << 50, HeldCarrier::RawI64)];
         let run = build_set(&inputs, &[0, 1], false, true);
-        assert_eq!(run.results, [Value::Word(NONE_WORD)]);
+        assert_eq!(
+            run.results,
+            [Value::Word(molt_codegen_abi::box_none_bits() as u64)]
+        );
         assert!(run.inserted.is_empty());
         assert_eq!(run.runtime_calls, [RuntimeFn::SetNew]);
         assert!(run.refcounts.is_empty());
@@ -1108,7 +1110,7 @@ mod tests {
 
     #[test]
     fn an_iterator_binds_its_words_then_its_flag() {
-        let not_done = (0x7ff8 << 48) | (2 << 48);
+        let not_done = molt_codegen_abi::box_bool_bits(0) as u64;
         for words in [1, 2] {
             let function = if words == 1 {
                 RuntimeFn::IterNextUnboxed

@@ -8,7 +8,7 @@ use molt_ir::runtime_fn_generated::{
     RuntimeBoxedAbi, RuntimeBoxedReturn, RuntimeCallForm, RuntimeFn, RuntimeReturnContract,
 };
 
-use super::builder::{CodegenBuilder, IntBinary, IntComparison, MachineKind, SiteBody};
+use super::builder::{CodegenBuilder, IntComparison, MachineKind, SiteBody};
 use super::control;
 use super::custody::{CallTarget, Custody, RuntimeArg, release_call_inputs, spill_words};
 use super::function::{FunctionCx, ResultCustody};
@@ -38,9 +38,6 @@ const LOADED_METHOD_CALLS: [RuntimeFn; 5] = [
     RuntimeFn::CallLoadedMethod3,
     RuntimeFn::CallLoadedMethod4,
 ];
-
-/// The boxed word of `None`.
-const NONE_WORD: u64 = molt_codegen_abi::QNAN | molt_codegen_abi::TAG_NONE;
 
 /// Call `function` with machine words, for its word.
 fn call_word<B: CodegenBuilder>(
@@ -729,8 +726,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
         let callee = b.function_callee(&target, &abi);
         let operand = self.operands().resolve(b, op.operands[0]);
         let word = scalar::word_of(b, operand);
-        let mask = b.constant(molt_codegen_abi::POINTER_MASK);
-        let address = b.int_binary(IntBinary::And, word, mask, false);
+        let address = molt_codegen_abi::boxed_word::generate_ptr_payload(b, word);
         let object = b.word_to_address(address);
         let code = b.load_word(object, 0);
         let expected = b.function_address(callee);
@@ -747,8 +743,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
     pub(crate) fn function_closure_op(&mut self, b: &mut B, op: &TirOp) {
         let operand = self.operands().resolve(b, op.operands[0]);
         let word = scalar::word_of(b, operand);
-        let mask = b.constant(molt_codegen_abi::POINTER_MASK);
-        let address = b.int_binary(IntBinary::And, word, mask, false);
+        let address = molt_codegen_abi::boxed_word::generate_ptr_payload(b, word);
         let object = b.word_to_address(address);
         let closure = b.load_word(object, molt_codegen_abi::FUNCTION_CLOSURE_OFFSET);
         let closure = b.word_value(closure);
@@ -871,7 +866,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
             self.bind(edge.value, value, HeldCarrier::of(&return_type));
             return;
         }
-        let none = b.constant(NONE_WORD);
+        let none = b.constant(molt_codegen_abi::box_none_bits() as u64);
         if let Some(&result) = op.results.first() {
             // Keep the linkage carrier when the caller's producer plan agrees.
             // Argument boxing can still fail before entry, in which case the
@@ -1019,7 +1014,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
     /// Bind None as `op`'s first result.
     fn bind_none(&mut self, b: &mut B, op: &TirOp) {
         if let Some(&result) = op.results.first() {
-            let none = b.constant(NONE_WORD);
+            let none = b.constant(molt_codegen_abi::box_none_bits() as u64);
             let none = b.word_value(none);
             self.bind(result, none, HeldCarrier::Boxed);
         }
@@ -1299,7 +1294,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
                 let word = b.word_value(word);
                 b.call(print, &[word]);
             }
-            let none = b.constant(NONE_WORD);
+            let none = b.constant(molt_codegen_abi::box_none_bits() as u64);
             view.finish(b, custody, none, "print_result", |_| {});
             self.bind_none(b, op);
         } else if call.wire_kind == OpKind::RangeNew {
@@ -1394,10 +1389,10 @@ mod tests {
     use molt_ir::repr::Repr;
     use std::collections::BTreeMap;
 
-    const OBJECT: u64 = (0x7ff8 << 48) | (4 << 48) | 0x2000;
+    const OBJECT: u64 = molt_codegen_abi::box_ptr_bits(0x2000) as u64;
 
     fn inline(value: i64) -> u64 {
-        (0x7ff8 << 48) | (1 << 48) | ((value as u64) & ((1 << 47) - 1))
+        molt_codegen_abi::box_int_bits(value) as u64
     }
 
     fn key(words: &[u64]) -> Vec<u8> {
@@ -1558,7 +1553,7 @@ mod tests {
     }
 
     /// A second boxed object (a builder, a class).
-    const OTHER: u64 = (0x7ff8 << 48) | (4 << 48) | 0x3000;
+    const OTHER: u64 = molt_codegen_abi::box_ptr_bits(0x3000) as u64;
 
     /// What a test lowers.
     #[derive(Clone, Copy, Debug)]
@@ -1859,7 +1854,10 @@ mod tests {
             "{:?}",
             run.fact
         );
-        assert_eq!(run.results, [Value::Word(NONE_WORD)]);
+        assert_eq!(
+            run.results,
+            [Value::Word(molt_codegen_abi::box_none_bits() as u64)]
+        );
         assert!(run.runtime_calls.is_empty());
     }
 
@@ -1881,7 +1879,7 @@ mod tests {
             index: 0,
         };
         let reader = molt_codegen_abi::box_ptr_bits((&raw mut cursor).expose_provenance() as u64);
-        let inputs = [reader as u64, NONE_WORD];
+        let inputs = [reader as u64, molt_codegen_abi::box_none_bits() as u64];
         let mut call = op(OpCode::Call, None, &[0, 1], &[2]);
         call.runtime = Some(RuntimeFn::NextBuiltin);
 

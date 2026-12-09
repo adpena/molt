@@ -1,7 +1,9 @@
 use super::*;
 use crate::{
-    TAG_BOOL, TAG_INT, TAG_NONE, TAG_PENDING, TAG_PTR, box_bool_bits, box_int_bits,
-    fits_inline_int, is_bool_bits, is_int_bits, tag_bits, unbox_bool_bits, unbox_inline_int_bits,
+    DEFAULT_NAN_BITS, FIRST_TAG_BOUNDARY, FLOAT_SIGN_BIT, INT_MAX_INLINE, INT_MIN_INLINE,
+    NAMESPACE_SLOT_UNBOUND, TAG_BOOL, TAG_INT, TAG_MASK, TAG_NONE, TAG_PENDING, TAG_PTR,
+    box_bool_bits, box_int_bits, box_none_bits, fits_inline_int, is_bool_bits, is_int_bits,
+    tag_bits, unbox_bool_bits, unbox_inline_int_bits,
 };
 
 /// Evaluates the primitives on concrete 64-bit words.
@@ -40,14 +42,12 @@ impl WordBuilder for Evaluate {
     }
 }
 
-// An independent restatement of the encoding: an inline int holds a value in
-// [-2^46, 2^46) as the low 47 bits under QNAN | TAG_INT.
-const INLINE_MIN: i128 = -(1 << 46);
-const INLINE_MAX: i128 = (1 << 46) - 1;
+const INLINE_MIN: i128 = INT_MIN_INLINE as i128;
+const INLINE_MAX: i128 = INT_MAX_INLINE as i128;
 
 fn spec_box(value: i128) -> u64 {
     assert!((INLINE_MIN..=INLINE_MAX).contains(&value));
-    QNAN | TAG_INT | ((value as u64) & ((1 << 47) - 1))
+    QNAN | TAG_INT | value.rem_euclid(i128::from(INLINE_INT_LIMIT)) as u64
 }
 
 const EDGES: [i128; 11] = [
@@ -84,8 +84,8 @@ fn sweep_words() -> std::vec::Vec<u64> {
         words.extend([
             QNAN | tag,
             QNAN | tag | 1,
-            QNAN | tag | (1 << 47),
-            (1 << 63) | QNAN | tag | 5,
+            QNAN | tag | INLINE_INT_LIMIT as u64,
+            FLOAT_SIGN_BIT | QNAN | tag | 5,
         ]);
     }
     words.extend([
@@ -103,7 +103,7 @@ fn sweep_words() -> std::vec::Vec<u64> {
         words.push(word);
         // Half of the random words carry a tag, so tagged payloads are swept too.
         let tag = [TAG_INT, TAG_BOOL, TAG_PTR][(word % 3) as usize];
-        words.push(QNAN | tag | (word & ((1 << 48) - 1)));
+        words.push(QNAN | tag | (word & POINTER_MASK));
     }
     words
 }
@@ -185,8 +185,8 @@ fn the_composed_add_and_sub_lanes_match_exact_arithmetic() {
         .flat_map(|&l| EDGES.iter().map(move |&r| (l, r)))
         .collect();
     for _ in 0..20_000 {
-        let l = ((rng.next() as i64) >> 17) as i128;
-        let r = ((rng.next() as i64) >> 17) as i128;
+        let l = ((rng.next() as i64) >> INT_SHIFT) as i128;
+        let r = ((rng.next() as i64) >> INT_SHIFT) as i128;
         pairs.push((
             l.clamp(INLINE_MIN, INLINE_MAX),
             r.clamp(INLINE_MIN, INLINE_MAX),
@@ -234,21 +234,21 @@ fn bool_words_unbox_to_their_runtime_truth_value() {
 
 /// Words at every IEEE class edge, both signs, each NaN family, and tags.
 const FLOAT_EDGES: [u64; 15] = [
-    0x0000_0000_0000_0000, // +0.0
-    0x8000_0000_0000_0000, // -0.0
-    0x0000_0000_0000_0001, // smallest subnormal
-    0x3ff8_0000_0000_0000, // 1.5
-    0x7fef_ffff_ffff_ffff, // f64::MAX
-    0x7ff0_0000_0000_0000, // +inf
-    0xfff0_0000_0000_0000, // -inf
-    0x7ff8_0000_0000_0000, // default quiet NaN
-    0xfff8_0000_0000_0000, // negative default NaN (x86 arithmetic)
-    0x7ff8_0000_0000_079a, // quiet NaN, payload below 2^48
-    0x7fff_f800_0000_079a, // quiet NaN with the tag field set (a heap NaN)
-    0x7ff0_0000_0000_0001, // signaling NaN, payload 1
-    0x7ff4_0000_0000_0002, // signaling NaN with the tag field set
-    0xfff4_0000_0000_0002, // negative signaling NaN with the tag field set
-    0xffff_ffff_ffff_ffff, // all ones: negative quiet NaN, tag field set
+    0x0000_0000_0000_0000,                          // +0.0
+    0x8000_0000_0000_0000,                          // -0.0
+    0x0000_0000_0000_0001,                          // smallest subnormal
+    0x3ff8_0000_0000_0000,                          // 1.5
+    0x7fef_ffff_ffff_ffff,                          // f64::MAX
+    0x7ff0_0000_0000_0000,                          // +inf
+    0xfff0_0000_0000_0000,                          // -inf
+    DEFAULT_NAN_BITS,                               // default quiet NaN
+    DEFAULT_NAN_BITS | FLOAT_SIGN_BIT,              // negative default NaN (x86 arithmetic)
+    DEFAULT_NAN_BITS | 0x079a,                      // quiet NaN with an inline payload
+    DEFAULT_NAN_BITS | TAG_MASK | 0xf800_0000_079a, // quiet heap NaN
+    0x7ff0_0000_0000_0001,                          // signaling NaN, payload 1
+    0x7ff4_0000_0000_0002,                          // signaling NaN with the tag field set
+    0xfff4_0000_0000_0002,                          // negative signaling NaN with the tag field set
+    0xffff_ffff_ffff_ffff,                          // all ones: negative quiet NaN, tag field set
 ];
 
 #[test]
@@ -257,8 +257,8 @@ fn the_float_test_is_the_tag_boundary_and_tags_never_test_as_floats() {
         let value = f64::from_bits(bits);
         // Independent oracle: a word is a tag iff its sign-free high 16 bits
         // are QNAN's with a nonzero tag field.
-        let high = (bits >> 48) & 0x7fff;
-        let tagged = high >= 0x7ff9;
+        let high = bits & QNAN_TAG_MASK_I64 as u64;
+        let tagged = high >= FIRST_TAG_BOUNDARY;
         assert_eq!(crate::is_float_bits(bits), !tagged, "{bits:#x}");
         assert_eq!(generate_is_float(&mut Evaluate, bits), !tagged, "{bits:#x}");
         // Every non-NaN is inline as its bits; inline NaNs are exactly those
@@ -267,7 +267,7 @@ fn the_float_test_is_the_tag_boundary_and_tags_never_test_as_floats() {
             assert_eq!(crate::float_inline_word(value), Some(bits), "{bits:#x}");
         }
         if value.is_nan() {
-            let inline = bits & 0x0007_0000_0000_0000 == 0;
+            let inline = bits & TAG_MASK == 0;
             assert_eq!(
                 crate::float_inline_word(value),
                 inline.then_some(bits),
@@ -280,19 +280,23 @@ fn the_float_test_is_the_tag_boundary_and_tags_never_test_as_floats() {
         // The allocation-free box keeps every inline value's bits.
         let boxed = crate::box_float_bits(value) as u64;
         assert!(crate::is_float_bits(boxed), "{boxed:#x}");
-        if !value.is_nan() || bits & 0x0007_0000_0000_0000 == 0 {
+        if !value.is_nan() || bits & TAG_MASK == 0 {
             assert_eq!(boxed, bits, "{bits:#x}");
         } else {
-            assert_eq!(boxed, f64::NAN.to_bits() | (bits & (1 << 63)), "{bits:#x}");
+            assert_eq!(
+                boxed,
+                f64::NAN.to_bits() | (bits & FLOAT_SIGN_BIT),
+                "{bits:#x}"
+            );
         }
     }
     for tag in [
         box_int_bits(0) as u64,
         box_int_bits(-1) as u64,
         box_bool_bits(1) as u64,
-        crate::QNAN | TAG_NONE,
-        crate::QNAN | TAG_PTR | 0x1000,
-        crate::QNAN | TAG_PENDING | 1,
+        box_none_bits() as u64,
+        box_ptr_bits(0x1000) as u64,
+        NAMESPACE_SLOT_UNBOUND,
     ] {
         assert!(!crate::is_float_bits(tag), "{tag:#x}");
         assert!(!generate_is_float(&mut Evaluate, tag), "{tag:#x}");
@@ -305,7 +309,7 @@ fn arithmetic_on_inline_nans_stays_inline() {
     // the tag field, and the default NaNs have it clear.
     for bits in FLOAT_EDGES {
         let value = f64::from_bits(bits);
-        if !value.is_nan() || bits & 0x0007_0000_0000_0000 != 0 {
+        if !value.is_nan() || bits & TAG_MASK != 0 {
             continue;
         }
         let quieted = bits | (1 << 51);

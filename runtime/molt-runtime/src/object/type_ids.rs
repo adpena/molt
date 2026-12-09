@@ -36,7 +36,8 @@ pub(crate) const BUILTIN_TAG_SUPER: i64 = 229;
 
 // The size-class table and its lookup are `molt_codegen_abi`'s: compiled
 // allocation uses the same classes.
-pub(crate) use molt_codegen_abi::object_lifecycle::{SIZE_CLASS_TABLE, size_class_for};
+pub(crate) use molt_codegen_abi::SIZE_CLASS_TABLE;
+pub(crate) use molt_codegen_abi::object_lifecycle::size_class_for;
 
 #[cfg(test)]
 mod tests {

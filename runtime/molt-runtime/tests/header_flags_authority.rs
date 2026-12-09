@@ -21,20 +21,6 @@ fn molt_header_flags_have_one_access_authority() {
     let source_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let object_module = source_root.join("object");
     let authority = object_module.join("mod.rs");
-    let authority_source = fs::read_to_string(&authority).expect("header authority must be UTF-8");
-    let header_fields = authority_source
-        .split_once("pub struct MoltHeader {")
-        .expect("canonical MoltHeader declaration")
-        .1
-        .split_once('}')
-        .expect("complete MoltHeader declaration")
-        .0;
-    assert!(
-        header_fields
-            .lines()
-            .any(|line| line.trim_start().starts_with("flags: MoltFlags,")),
-        "MoltHeader flags must remain private to the object module"
-    );
     let mut sources = Vec::new();
     rust_sources(&source_root, &mut sources);
 

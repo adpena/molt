@@ -6,7 +6,7 @@
 
 use super::*;
 use crate::test_machine::{Event, Machine};
-use crate::{HEADER_AUX_KIND_SIDECAR, TAG_INT, TAG_PTR, TYPE_ID_LIST, TYPE_ID_STRING};
+use crate::{HEADER_AUX_KIND_OFFSET, HEADER_AUX_KIND_SIDECAR, TYPE_ID_LIST, TYPE_ID_STRING};
 
 const OBJECT: u64 = 0x1_0000;
 const VALUE: u64 = 0x2_0000;
@@ -15,11 +15,11 @@ const OFFSET: i32 = 16;
 const COLD: u64 = 0xC01D;
 
 fn boxed(address: u64) -> u64 {
-    QNAN | TAG_PTR | address
+    crate::box_ptr_bits(address) as u64
 }
 
 fn int(value: u64) -> u64 {
-    QNAN | TAG_INT | value
+    crate::box_int_bits(value as i64) as u64
 }
 
 impl Machine {
@@ -30,7 +30,7 @@ impl Machine {
         self.write_bytes(address, HEADER_FLAGS_OFFSET, flags.into(), 4);
         self.write_bytes(
             address,
-            HEADER_AUX_KIND_OFFSET - 2,
+            crate::HEADER_SIZE_CLASS_OFFSET,
             u64::from(HEADER_AUX_KIND_CLASS_INLINE) << 16,
             4,
         );
@@ -128,7 +128,7 @@ fn an_inline_field_probe_borrows_an_initialized_value_without_dispatch() {
     ] {
         assert_eq!(
             generate_field_slot_probe(&mut m, receiver, OFFSET, locking),
-            QNAN | TAG_NONE
+            crate::box_none_bits() as u64
         );
     }
     m.write_bytes(
@@ -139,7 +139,7 @@ fn an_inline_field_probe_borrows_an_initialized_value_without_dispatch() {
     );
     assert_eq!(
         generate_field_slot_probe(&mut m, boxed(OBJECT), OFFSET, ListLocking::Gil),
-        QNAN | TAG_NONE
+        crate::box_none_bits() as u64
     );
     assert!(
         m.events.is_empty(),
@@ -200,7 +200,10 @@ fn every_word_the_inline_slot_does_not_own_takes_the_runtime() {
 #[test]
 fn a_non_pointer_receiver_reads_none_and_stores_nothing() {
     let mut m = Machine::default();
-    assert_eq!(m.get_on(int(0), ListLocking::Gil), QNAN | TAG_NONE);
+    assert_eq!(
+        m.get_on(int(0), ListLocking::Gil),
+        crate::box_none_bits() as u64
+    );
     m.set_on(int(0), int(1), ListLocking::Gil);
     assert!(m.events.is_empty());
 }

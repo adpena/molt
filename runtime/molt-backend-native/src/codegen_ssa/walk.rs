@@ -526,7 +526,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
             let capture = b.create_block("async_poll_capture_exception");
             let zero = b.constant(0);
             let raised = b.int_compare(IntComparison::NotEqual, byte, zero);
-            let none = b.constant(molt_codegen_abi::QNAN_TAG_NONE_I64 as u64);
+            let none = b.constant(molt_codegen_abi::box_none_bits() as u64);
             b.branch_if(raised, (capture, &[]), (done, &[b.word_value(none)]));
             b.switch_to_block(capture);
             let observed = b
@@ -571,7 +571,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
     fn closure_slot_op(&mut self, b: &mut B, op: &TirOp) {
         let owner = self.operands().resolve(b, op.operands[0]);
         let owner = super::scalar::word_of(b, owner);
-        let owner = b.and(owner, molt_codegen_abi::POINTER_MASK);
+        let owner = molt_codegen_abi::boxed_word::generate_ptr_payload(b, owner);
         let offset = match op.attrs.get("value") {
             Some(&AttrValue::Int(offset)) => offset as u64,
             _ => 0,
@@ -984,7 +984,7 @@ mod tests {
     use crate::tir::types::TirType;
     use crate::tir::values::{TirValue, ValueId};
 
-    const OBJECT: u64 = (0x7ff8 << 48) | (4 << 48) | 0x2000;
+    const OBJECT: u64 = molt_codegen_abi::box_ptr_bits(0x2000) as u64;
 
     /// The test function's own linkage row: boxed parameters and a boxed result.
     fn row(func: &TirFunction) -> BTreeMap<String, NativeFunctionLinkageAbi> {
@@ -1170,7 +1170,7 @@ mod tests {
                 values: vec![carried],
             },
         });
-        let yes = molt_codegen_abi::QNAN | molt_codegen_abi::TAG_BOOL | 1;
+        let yes = molt_codegen_abi::box_bool_bits(1) as u64;
         let run = walk(&func, &[yes, OBJECT]);
         assert_eq!(run.fact, Ok(()));
         assert_eq!(run.results, [Value::Word(OBJECT)]);
@@ -1272,7 +1272,7 @@ mod tests {
         );
     }
 
-    const NONE: u64 = (0x7ff8 << 48) | (3 << 48);
+    const NONE: u64 = molt_codegen_abi::box_none_bits() as u64;
 
     #[test]
     fn split_frame_publishes_location_and_returns_the_borrowed_binding() {
@@ -1318,7 +1318,7 @@ mod tests {
 
     /// The boxed bool `bit`.
     fn boxed_bool(bit: bool) -> u64 {
-        (0x7ff8 << 48) | (2 << 48) | u64::from(bit)
+        molt_codegen_abi::box_bool_bits(bit as i64) as u64
     }
 
     /// `f()` that returns the raw bool `opcode` answers, boxed.
@@ -1826,9 +1826,7 @@ mod tests {
         // constructor. The image lives for the test.
         let image: &'static mut [u64] = Box::leak(vec![0_u64; 3 + 20].into_boxed_slice());
         image[0] = u64::from(molt_codegen_abi::TYPE_ID_TYPE);
-        let class = molt_codegen_abi::QNAN
-            | molt_codegen_abi::TAG_PTR
-            | (std::ptr::from_ref(&image[3]) as u64);
+        let class = molt_codegen_abi::box_ptr_bits(std::ptr::from_ref(&image[3]) as u64) as u64;
         let mut func = TirFunction::new(
             "walk_object_new".into(),
             vec![TirType::DynBox],
@@ -1909,7 +1907,7 @@ mod tests {
     #[test]
     fn a_module_attribute_read_borrows_both_operands() {
         use molt_ir::runtime_fn_generated::RuntimeFn;
-        const NAME: u64 = (0x7ff8 << 48) | (4 << 48) | 0x3000;
+        const NAME: u64 = molt_codegen_abi::box_ptr_bits(0x3000) as u64;
         let mut func = TirFunction::new(
             "walk_module_attr".into(),
             vec![TirType::DynBox, TirType::DynBox],
@@ -1939,9 +1937,9 @@ mod tests {
     fn a_closure_slot_store_is_read_back_from_the_owners_payload() {
         // A payload of four words; the owner is its boxed address.
         let mut payload = vec![0u64; 4];
-        payload[1] = (0x7ff8 << 48) | (1 << 48) | 5;
-        let owner = (0x7ff8 << 48) | (4 << 48) | (payload.as_mut_ptr() as u64);
-        let stored = (0x7ff8 << 48) | (1 << 48) | 9;
+        payload[1] = molt_codegen_abi::box_int_bits(5) as u64;
+        let owner = molt_codegen_abi::box_ptr_bits(payload.as_mut_ptr() as u64) as u64;
+        let stored = molt_codegen_abi::box_int_bits(9) as u64;
         // f(owner, value): read slot 1, store `value` in slot 2, read it back.
         let mut func = TirFunction::new(
             "walk_closure".into(),
@@ -1975,7 +1973,7 @@ mod tests {
         assert_eq!(run.fact, Ok(()));
         assert_eq!(run.results, [Value::Word(stored)]);
         assert_eq!(payload[2], stored, "the store reached the payload");
-        assert_eq!(payload[1], (0x7ff8 << 48) | (1 << 48) | 5);
+        assert_eq!(payload[1], molt_codegen_abi::box_int_bits(5) as u64);
         assert!(run.runtime_calls.is_empty(), "inline words never miss");
     }
 }

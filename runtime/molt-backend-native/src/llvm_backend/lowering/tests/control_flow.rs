@@ -393,7 +393,7 @@ fn task_allocation_failure_skips_initialization_and_rejoins_cleanup() {
             assert!(
                 allocation_ir.contains_execution(&format!(
                     "icmp ne i64 %task_new, {}",
-                    nanbox::QNAN | nanbox::TAG_NONE
+                    molt_codegen_abi::box_none_bits() as u64
                 )),
                 "{helper_ir}"
             );

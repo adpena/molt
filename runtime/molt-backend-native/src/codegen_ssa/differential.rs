@@ -62,8 +62,7 @@ fn bits(value: Value) -> (MachineKind, u64) {
 /// non-null pointer-tagged word under the runtime admission. Every other
 /// word (an inline int, None) is decided inline and never reaches it.
 fn reaches_runtime(word: u64) -> bool {
-    use molt_codegen_abi::{POINTER_MASK, QNAN, TAG_MASK, TAG_PTR};
-    word & (QNAN | TAG_MASK) == QNAN | TAG_PTR && word & POINTER_MASK != 0
+    molt_codegen_abi::is_ptr_bits(word) && molt_codegen_abi::ptr_payload_bits(word) != 0
 }
 
 /// Run `kernel` on the interpreting builder. Its refcounts are the

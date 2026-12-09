@@ -57,6 +57,14 @@
 
 schema_version = 1
 
+[payload]
+# The managed prefix ends at the layout tag. Each kind's typed tail starts
+# immediately after it, excluding aliases of the common message field.
+words = [
+  "msg", "cause", "context", "suppress", "trace", "args", "dict",
+  "args_payload", "notes", "layout_kind",
+]
+
 [[layout]]
 kind = "Base"
 roots = ["Base"]

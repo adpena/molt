@@ -38,7 +38,7 @@ fn assert_mirror(py: &PyToken<'_>, dict: *mut u8) {
                 );
             }
             None => {
-                assert_eq!(table.value(k), UNBOUND, "slot {k} unbound");
+                assert_eq!(table.value(k), NAMESPACE_SLOT_UNBOUND, "slot {k} unbound");
                 assert_eq!(table.row(k), None);
             }
         }
@@ -126,7 +126,7 @@ fn a_key_that_is_not_an_exact_str_degrades_the_table_for_good() {
         assert!(unsafe { namespace_slots(dict) }.is_none());
         let table = unsafe { &*dict_storage(dict).slots.slots().unwrap() };
         assert!(table.degraded());
-        assert!((0..table.len()).all(|k| table.value(k) == UNBOUND));
+        assert!((0..table.len()).all(|k| table.value(k) == NAMESPACE_SLOT_UNBOUND));
         unsafe { dict_clear_in_place(py, dict) };
         assert!(unsafe { namespace_slots(dict) }.is_none(), "degraded stays");
         dec_ref_bits(py, MoltObject::from_ptr(dict).bits());
@@ -163,7 +163,8 @@ fn retirement_stores_none_into_bound_cells_and_keeps_unbound_ones() {
     crate::with_gil_entry_nopanic!(py, {
         let dict = crate::builtins::binding_guards::alloc_namespace_dict(py);
         assert!(!dict.is_null());
-        let words: &'static mut [u64] = Box::leak(vec![UNBOUND; 3].into_boxed_slice());
+        let words: &'static mut [u64] =
+            Box::leak(vec![NAMESPACE_SLOT_UNBOUND; 3].into_boxed_slice());
         let block = words.as_mut_ptr();
         unsafe {
             release(dict);
@@ -184,7 +185,10 @@ fn retirement_stores_none_into_bound_cells_and_keeps_unbound_ones() {
         let none = MoltObject::none().bits();
         let word = |k: usize| unsafe { *block.add(k) };
         assert!(retire_static_cells(py, dict), "two bound cells released");
-        assert_eq!([word(0), word(1), word(2)], [none, UNBOUND, none]);
+        assert_eq!(
+            [word(0), word(1), word(2)],
+            [none, NAMESPACE_SLOT_UNBOUND, none]
+        );
         assert!(
             !retire_static_cells(py, dict),
             "a second pass finds nothing to release"
@@ -208,7 +212,8 @@ fn namespace_exact_value_reads_cells_before_the_dictionary() {
     crate::with_gil_entry_nopanic!(py, {
         let dict = crate::builtins::binding_guards::alloc_namespace_dict(py);
         assert!(!dict.is_null());
-        let words: &'static mut [u64] = Box::leak(vec![UNBOUND; 2].into_boxed_slice());
+        let words: &'static mut [u64] =
+            Box::leak(vec![NAMESPACE_SLOT_UNBOUND; 2].into_boxed_slice());
         let block = words.as_mut_ptr();
         unsafe {
             release(dict);

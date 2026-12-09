@@ -500,7 +500,10 @@ fn increment_scalar_result_respects_inline_carrier_boundary() {
     let _transaction = crate::test_support::RuntimeTestTransaction::new();
     crate::with_gil_entry_nopanic!(py, {
         for lane in 0..5 {
-            for (current, delta) in [((1i64 << 46) - 1, 1), (-(1i64 << 46), -1)] {
+            for (current, delta) in [
+                (molt_codegen_abi::INT_MAX_INLINE, 1),
+                (molt_codegen_abi::INT_MIN_INLINE, -1),
+            ] {
                 let key = MoltObject::from_ptr(alloc_string(py, b"item")).bits();
                 let dictionary = MoltObject::from_ptr(alloc_dict_with_pairs(
                     py,

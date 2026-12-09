@@ -18,18 +18,7 @@ use std::mem::ManuallyDrop;
 use std::ops::{Deref, DerefMut};
 use std::ptr::NonNull;
 
-#[repr(C)]
-pub struct MoltVec<T> {
-    data: NonNull<T>,
-    #[cfg(target_pointer_width = "32")]
-    _data_high: u32,
-    len: usize,
-    #[cfg(target_pointer_width = "32")]
-    _len_high: u32,
-    cap: usize,
-    #[cfg(target_pointer_width = "32")]
-    _cap_high: u32,
-}
+molt_codegen_abi::define_molt_vec!();
 
 /// The upper halves of the 64-bit field words on a 32-bit target: always zero,
 /// so a 64-bit load of a field reads its value on every target.
@@ -39,20 +28,6 @@ const HIGH: u32 = 0;
 // The same auto-trait contract as `Vec<T>`, which owns the same buffer.
 unsafe impl<T: Send> Send for MoltVec<T> {}
 unsafe impl<T: Sync> Sync for MoltVec<T> {}
-
-const _: () = {
-    assert!(
-        std::mem::offset_of!(MoltVec<u64>, data) as i32
-            == molt_codegen_abi::LIST_STORAGE_DATA_OFFSET
-    );
-    assert!(
-        std::mem::offset_of!(MoltVec<u64>, len) as i32 == molt_codegen_abi::LIST_STORAGE_LEN_OFFSET
-    );
-    assert!(
-        std::mem::offset_of!(MoltVec<u64>, cap) as i32 == molt_codegen_abi::LIST_STORAGE_CAP_OFFSET
-    );
-    assert!(std::mem::size_of::<MoltVec<u64>>() == 24);
-};
 
 impl<T> MoltVec<T> {
     #[inline]
@@ -223,6 +198,25 @@ impl<T> MoltVec<T> {
             let value = at.read();
             std::ptr::copy(at.add(1), at, self.len - index - 1);
             self.len -= 1;
+            value
+        }
+    }
+
+    #[inline]
+    pub fn swap_remove(&mut self, index: usize) -> T {
+        assert!(
+            index < self.len,
+            "removal index {index} exceeds length {}",
+            self.len
+        );
+        self.len -= 1;
+        // Both positions are in the previously initialized prefix.
+        unsafe {
+            let at = self.data.as_ptr().add(index);
+            let value = at.read();
+            if index != self.len {
+                at.write(self.data.as_ptr().add(self.len).read());
+            }
             value
         }
     }

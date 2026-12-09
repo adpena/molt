@@ -300,7 +300,7 @@ fn plain_trampoline_boxes_bool_return_into_i64_abi() {
     backend.module.verify().expect("llvm module should verify");
     let ir = trampoline.print_to_string().to_string();
     // The raw bool is widened and tagged: a quiet NaN with the bool tag (2).
-    let bool_tag: u64 = (0x7ff8 << 48) | (2 << 48);
+    let bool_tag: u64 = molt_codegen_abi::box_bool_bits(0) as u64;
     assert!(
         ir.contains(&format!("or i64 %zext_i64, {bool_tag}")),
         "{ir}"
@@ -395,7 +395,7 @@ fn late_lowered_boxed_add_selects_the_inline_int_lane() {
 
     let llvm_fn = lower_tir_to_llvm(&func, &backend);
     let ir = llvm_fn.print_to_string().to_string();
-    let int_tag = format!(", {}", nanbox::QNAN | nanbox::TAG_INT);
+    let int_tag = format!(", {}", molt_codegen_abi::box_int_bits(0) as u64);
     assert!(
         ir.contains_execution("icmp eq i64 %word_and") && ir.contains_execution(&int_tag),
         "shared inline-int tag test: {ir}"
@@ -460,7 +460,7 @@ fn late_lowered_boxed_comparison_selects_a_signed_compare() {
 
     let llvm_fn = lower_tir_to_llvm(&func, &backend);
     let ir = llvm_fn.print_to_string().to_string();
-    let int_tag = format!(", {}", nanbox::QNAN | nanbox::TAG_INT);
+    let int_tag = format!(", {}", molt_codegen_abi::box_int_bits(0) as u64);
     assert!(
         ir.contains_execution(&int_tag),
         "shared inline-int tag test: {ir}"
@@ -516,8 +516,8 @@ fn late_lowered_truthiness_tests_bool_and_int_words_inline() {
 
     let llvm_fn = lower_tir_to_llvm(&func, &backend);
     let ir = llvm_fn.print_to_string().to_string();
-    let bool_tag = format!(", {}", nanbox::QNAN | nanbox::TAG_BOOL);
-    let int_tag = format!(", {}", nanbox::QNAN | nanbox::TAG_INT);
+    let bool_tag = format!(", {}", molt_codegen_abi::box_bool_bits(0) as u64);
+    let int_tag = format!(", {}", molt_codegen_abi::box_int_bits(0) as u64);
     assert!(ir.contains_execution(&bool_tag), "bool tag test: {ir}");
     assert!(
         ir.contains_execution("and i64 %0, 1"),

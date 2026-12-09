@@ -4,6 +4,7 @@ use std::cmp::Ordering;
 use std::mem;
 use std::sync::atomic::Ordering as AtomicOrdering;
 
+use molt_codegen_abi::{INT_MAX_INLINE, INT_MIN_INLINE, fits_inline_int};
 use molt_cpython_abi::slot_result::SlotResult;
 use molt_obj_model::MoltObject;
 use num_bigint::{BigInt, Sign};
@@ -12,9 +13,9 @@ use num_traits::ToPrimitive;
 use crate::object::class_layout::{ScalarValueKind, scalar_value_bits};
 use crate::object::ops::{as_float_extended, is_float_extended};
 use crate::{
-    INLINE_INT_MAX_I128, INLINE_INT_MIN_I128, MoltHeader, TYPE_ID_BIGINT, TYPE_ID_COMPLEX,
-    alloc_object, call_callable0, class_name_for_error, exception_pending, maybe_ptr_from_bits,
-    obj_from_bits, object_type_id, raise_exception, runtime_state_for_gil, type_of_bits,
+    MoltHeader, TYPE_ID_BIGINT, TYPE_ID_COMPLEX, alloc_object, call_callable0,
+    class_name_for_error, exception_pending, maybe_ptr_from_bits, obj_from_bits, object_type_id,
+    raise_exception, runtime_state_for_gil, type_of_bits,
 };
 
 #[repr(C)]
@@ -625,11 +626,7 @@ pub(crate) fn bigint_num_bits(value: &BigInt) -> Option<usize> {
 
 pub(crate) fn bigint_to_inline(value: &BigInt) -> Option<i64> {
     let val = value.to_i64()?;
-    if (val as i128) >= INLINE_INT_MIN_I128 && (val as i128) <= INLINE_INT_MAX_I128 {
-        Some(val)
-    } else {
-        None
-    }
+    fits_inline_int(val).then_some(val)
 }
 
 pub(crate) fn int_bits_from_bigint(_py: &PyToken<'_>, value: BigInt) -> u64 {
@@ -640,7 +637,7 @@ pub(crate) fn int_bits_from_bigint(_py: &PyToken<'_>, value: BigInt) -> u64 {
 }
 
 pub(crate) fn inline_int_from_i128(val: i128) -> Option<i64> {
-    if (INLINE_INT_MIN_I128..=INLINE_INT_MAX_I128).contains(&val) {
+    if (i128::from(INT_MIN_INLINE)..=i128::from(INT_MAX_INLINE)).contains(&val) {
         Some(val as i64)
     } else {
         None

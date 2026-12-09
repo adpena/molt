@@ -66,7 +66,7 @@ impl<'b> NativeCodegen<'_, 'b> {
         &mut self,
         profile_enabled: Value,
     ) -> molt_codegen_abi::object_lifecycle::LifecycleWords<Value> {
-        use molt_codegen_abi::thread_record::ThreadRecordWord;
+        use molt_codegen_abi::ThreadRecordWord;
         let record = self.thread_record_word();
         let word = |this: &mut Self, word: ThreadRecordWord| {
             this.ins()
@@ -403,9 +403,10 @@ impl CodegenBuilder for NativeCodegen<'_, '_> {
     /// load); a plain load would let GVN or LICM reuse it across a request.
     fn async_work_pending(&mut self) -> Value {
         let address = self.imports.pending_work(self.words.builder);
-        let word = self
-            .ins()
-            .atomic_load(types::I32, MemFlagsData::trusted(), address);
+        let bits = molt_codegen_abi::THREAD_RECORD_PENDING_WORK_WORD_BYTES * u8::BITS;
+        let ty = cranelift_codegen::ir::Type::int(bits as u16)
+            .expect("the atomic eval-breaker has a supported machine width");
+        let word = self.ins().atomic_load(ty, MemFlagsData::trusted(), address);
         self.ins().icmp_imm_s(IntCC::NotEqual, word, 0)
     }
     fn recursion_charge(
@@ -642,7 +643,7 @@ impl CodegenBuilder for NativeCodegen<'_, '_> {
     }
     fn profile_enabled(&mut self) -> Value {
         let record = self.thread_record_word();
-        let offset = molt_codegen_abi::thread_record::ThreadRecordWord::ProfileEnabled.offset();
+        let offset = molt_codegen_abi::ThreadRecordWord::ProfileEnabled.offset();
         self.ins()
             .load(types::I64, MemFlagsData::trusted(), record, offset)
     }
@@ -701,7 +702,7 @@ impl CodegenBuilder for NativeCodegen<'_, '_> {
                         builder.ins().call(cold, &[pointer, offset, value]);
                     },
                 );
-                self.constant(molt_codegen_abi::QNAN | molt_codegen_abi::TAG_NONE)
+                self.constant(molt_codegen_abi::box_none_bits() as u64)
             }
             (SiteBody::ItemGet { containers, cold }, &[sequence, index, _]) => {
                 let cold = self.runtime_callee(cold);
@@ -757,7 +758,7 @@ impl CodegenBuilder for NativeCodegen<'_, '_> {
                     types::I64,
                     MemFlagsData::trusted(),
                     record,
-                    molt_codegen_abi::thread_record::ThreadRecordWord::TerminalRelease.offset(),
+                    molt_codegen_abi::ThreadRecordWord::TerminalRelease.offset(),
                 );
                 emit_release_terminal(
                     self.words.builder,
@@ -772,12 +773,12 @@ impl CodegenBuilder for NativeCodegen<'_, '_> {
                         builder.ins().call(cold, &[bits]);
                     },
                 );
-                self.constant(molt_codegen_abi::QNAN | molt_codegen_abi::TAG_NONE)
+                self.constant(molt_codegen_abi::box_none_bits() as u64)
             }
             (SiteBody::ReleaseFields, &[pointer, fields, _]) => {
                 let dec_ref = self.runtime_callee(RuntimeFn::DecRefObj);
                 emit_release_fields(self.words.builder, sites, pointer, fields, dec_ref);
-                self.constant(molt_codegen_abi::QNAN | molt_codegen_abi::TAG_NONE)
+                self.constant(molt_codegen_abi::box_none_bits() as u64)
             }
             (SiteBody::TypeOf, &[value, _]) => {
                 let cold = self.runtime_callee(RuntimeFn::TypeOf);
@@ -793,7 +794,7 @@ impl CodegenBuilder for NativeCodegen<'_, '_> {
                     types::I64,
                     MemFlagsData::trusted(),
                     record,
-                    molt_codegen_abi::thread_record::ThreadRecordWord::ObjectClass.offset(),
+                    molt_codegen_abi::ThreadRecordWord::ObjectClass.offset(),
                 );
                 emit_builtin_type(self.words.builder, sites, tag, object_class, |builder| {
                     let call = builder.ins().call(cold, &[tag]);
@@ -807,7 +808,7 @@ impl CodegenBuilder for NativeCodegen<'_, '_> {
                     types::I64,
                     MemFlagsData::trusted(),
                     record,
-                    molt_codegen_abi::thread_record::ThreadRecordWord::MissingSlot.offset(),
+                    molt_codegen_abi::ThreadRecordWord::MissingSlot.offset(),
                 );
                 emit_missing(self.words.builder, sites, missing_slot, |builder| {
                     let call = builder.ins().call(cold, &[]);
@@ -822,11 +823,11 @@ impl CodegenBuilder for NativeCodegen<'_, '_> {
                 emit_closure_store(self.words.builder, sites, owner, offset, value, |builder| {
                     builder.ins().call(cold, &[owner, offset, value]);
                 });
-                self.constant(molt_codegen_abi::QNAN | molt_codegen_abi::TAG_NONE)
+                self.constant(molt_codegen_abi::box_none_bits() as u64)
             }
             (SiteBody::ListItemSet, &[list, index, value, _]) => {
                 let cold = self.runtime_callee(RuntimeFn::SetitemMethod);
-                let none = self.constant(molt_codegen_abi::QNAN | molt_codegen_abi::TAG_NONE);
+                let none = self.constant(molt_codegen_abi::box_none_bits() as u64);
                 emit_list_item_set(
                     self.words.builder,
                     sites,
@@ -842,7 +843,7 @@ impl CodegenBuilder for NativeCodegen<'_, '_> {
             }
             (SiteBody::ListAppend, &[list, value, _]) => {
                 let cold = self.runtime_callee(RuntimeFn::ListAppend);
-                let none = self.constant(molt_codegen_abi::QNAN | molt_codegen_abi::TAG_NONE);
+                let none = self.constant(molt_codegen_abi::box_none_bits() as u64);
                 emit_list_append(self.words.builder, sites, list, value, none, |builder| {
                     let call = builder.ins().call(cold, &[list, value]);
                     builder.inst_results(call)[0]
@@ -889,7 +890,7 @@ impl CodegenBuilder for NativeCodegen<'_, '_> {
                     sites.retain,
                     sites.release,
                 );
-                self.constant(molt_codegen_abi::QNAN | molt_codegen_abi::TAG_NONE)
+                self.constant(molt_codegen_abi::box_none_bits() as u64)
             }
             (SiteBody::ModuleImportClosed, &[id, _]) => {
                 let cold = self.runtime_callee(RuntimeFn::ModuleEnsure);
@@ -1232,8 +1233,7 @@ pub(crate) mod machine {
     /// record's last word (the virtual exception depth); each is zero unless
     /// the run sets it. A shorter array let a thread-record read (the
     /// `MissingSlot` word, the exception depths) load past it.
-    const RECORD_WORDS: usize =
-        molt_codegen_abi::THREAD_RECORD_VIRTUAL_EXCEPTION_DEPTH_OFFSET as usize / 8 + 1;
+    const RECORD_WORDS: usize = molt_codegen_abi::THREAD_RECORD_BYTES / size_of::<u64>();
 
     /// A Cranelift SSA value (the walker tests name their model value `Value`).
     type Value_ = cranelift_codegen::ir::Value;
@@ -1315,13 +1315,17 @@ pub(crate) mod machine {
         module.finalize_definitions().unwrap();
         let code = module.get_finalized_function(id);
         let mut record = [0u64; RECORD_WORDS];
-        record[molt_codegen_abi::THREAD_RECORD_FRAME_TOP_OFFSET as usize / 8] = state.frame_top;
+        record[molt_codegen_abi::THREAD_RECORD_FRAME_TOP_OFFSET as usize / size_of::<u64>()] =
+            state.frame_top;
         let work = Box::new(state.work);
         let limit = Box::new(state.limit);
-        record[molt_codegen_abi::THREAD_RECORD_RECURSION_LIMIT_PTR_OFFSET as usize / 8] =
-            std::ptr::from_ref(&*limit) as u64;
-        record[molt_codegen_abi::THREAD_RECORD_RECURSION_DEPTH_OFFSET as usize / 8] = state.depth;
-        record[molt_codegen_abi::THREAD_RECORD_PENDING_WORK_PTR_OFFSET as usize / 8] =
+        record[molt_codegen_abi::THREAD_RECORD_RECURSION_LIMIT_PTR_OFFSET as usize
+            / size_of::<u64>()] = std::ptr::from_ref(&*limit) as u64;
+        record
+            [molt_codegen_abi::THREAD_RECORD_RECURSION_DEPTH_OFFSET as usize / size_of::<u64>()] =
+            state.depth;
+        record
+            [molt_codegen_abi::THREAD_RECORD_PENDING_WORK_PTR_OFFSET as usize / size_of::<u64>()] =
             std::ptr::from_ref(&*work) as u64;
         let mut bytes = record[0].to_ne_bytes();
         bytes[molt_codegen_abi::THREAD_RECORD_EXCEPTION_PENDING_OFFSET as usize] = state.hint;

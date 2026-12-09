@@ -36,7 +36,7 @@ lean_lib MoltTIR where
              `MoltTIR.AbstractInterp.AbsValue,
              `MoltTIR.AbstractInterp.Widening,
              `MoltTIR.AbstractInterp.DiscoveryCertificate,
-             `MoltTIR.Runtime.NanBox, `MoltTIR.Runtime.NanBoxCorrect,
+             `MoltTIR.Runtime.NanBoxFacts, `MoltTIR.Runtime.NanBox, `MoltTIR.Runtime.NanBoxCorrect,
              `MoltTIR.Runtime.BoxedWordContract,
              `MoltTIR.Runtime.Refcount,
              `MoltTIR.Optimization.RefcountElision,
