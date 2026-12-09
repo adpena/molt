@@ -20,6 +20,14 @@ impl ClassDefinition {
         }
     }
 
+    pub(super) fn remap_name(&mut self, remap: &super::names::TirNameRemap) {
+        self.name = remap.resolve(self.name);
+    }
+
+    pub fn name_id(&self) -> TirNameId {
+        self.name
+    }
+
     pub fn id(&self) -> ClassId {
         self.id
     }
@@ -202,7 +210,7 @@ impl OpRouting {
             }
         }
         if let Some(class) = &mut self.class_definition {
-            class.name = remap.resolve(class.name);
+            class.remap_name(remap);
         }
     }
 

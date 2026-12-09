@@ -262,13 +262,13 @@ pub fn verify_operation_shapes(func: &TirFunction) -> Result<(), Vec<VerifyError
 
             let facts = op.definition_facts();
             if let Some(method) = &facts.exact_method
-                && let Err(error) = method.validate_tir(op)
+                && let Err(error) = method.validate_tir(op, func.names())
             {
                 errors.push(VerifyError::op(*bid, op_index, error));
                 continue;
             }
             if let Some(owners) = &facts.super_owners
-                && let Err(error) = owners.validate_tir(op)
+                && let Err(error) = owners.validate_tir(op, func.names())
             {
                 errors.push(VerifyError::op(*bid, op_index, error));
                 continue;

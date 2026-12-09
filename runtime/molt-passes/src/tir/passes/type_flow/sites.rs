@@ -190,7 +190,8 @@ pub(super) fn sites_of<'a>(
     if members.has_methods() {
         for op in func.blocks().flat_map(|block| &block.ops) {
             if let Some((pair, receiver, lookup)) = method_load(op, func.names())
-                && let Some(candidates) = members.candidates(&lookup)
+                && let Some(lookup) = members.scope_lookup(lookup, func.names())
+                && let Some(candidates) = members.candidates(lookup)
             {
                 loads.insert(pair, (receiver, candidates));
             }

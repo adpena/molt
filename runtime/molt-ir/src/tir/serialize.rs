@@ -18,6 +18,7 @@ use super::values::{TirValue, ValueId};
 use crate::{ExecutionContextPolicy, FunctionReturnAbi};
 use std::sync::Arc;
 
+/// v31: method declarations and super owners are content-relocated class/name identities.
 /// v30: call binding names are stored by content with typed signatures.
 /// v29: global-slot facts use typed routing and name relocations.
 /// v28: frame guards carry typed admission conditions.
@@ -43,7 +44,7 @@ use std::sync::Arc;
 /// v8: definition facts are stored as typed payloads.
 /// v7: a specialized clone carries its exact parameter types (HF-847 slice 3);
 /// v6 made callees relocations into `callee_symbols` (slice 1, I5).
-const TIR_FUNCTION_CACHE_MAGIC: &[u8] = b"MOLT:TIRFUNC:v30\0";
+const TIR_FUNCTION_CACHE_MAGIC: &[u8] = b"MOLT:TIRFUNC:v31\0";
 
 #[derive(Serialize, Deserialize)]
 struct TirFunctionArtifact {
@@ -109,7 +110,7 @@ struct TirOpArtifact {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     callee: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    definition_facts: Option<Box<OpDefinitionFacts<String>>>,
+    definition_facts: Option<Box<OpDefinitionFacts<String, String>>>,
     #[serde(default, skip_serializing_if = "TirOpFlags::is_empty")]
     flags: TirOpFlags,
     #[serde(default)]
@@ -198,7 +199,7 @@ struct TirOpArtifactRef<'a> {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     callee: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    definition_facts: Option<OpDefinitionFacts<&'a str>>,
+    definition_facts: Option<OpDefinitionFacts<&'a str, &'a str>>,
     #[serde(skip_serializing_if = "TirOpFlags::is_empty")]
     flags: TirOpFlags,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -417,7 +418,7 @@ impl TirOpArtifact {
             },
             definition_facts: op
                 .definition_facts
-                .map(|facts| Box::new(facts.map_field_names(|name| names.intern(name)))),
+                .map(|facts| Box::new(facts.intern(names))),
             flags: op.flags,
             exact_result: op.exact_result,
             argument_custody: op.argument_custody,

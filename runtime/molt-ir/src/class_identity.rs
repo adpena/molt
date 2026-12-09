@@ -10,6 +10,8 @@
 //! class statements of one program whose ids collide ([`check_class_identities`]).
 
 use crate::deterministic_hash::HashMap;
+use crate::tir::names::{TirNameId, TirNameInterner};
+use crate::tir::op_routing::ClassDefinition;
 use crate::tir::ops::{AttrValue, TirOp};
 
 use sha2::{Digest, Sha256};
@@ -101,42 +103,75 @@ pub fn stable_allocation_class(op: &TirOp) -> Option<ClassId> {
 /// function object. The operation's relocated callee and positional arity
 /// identify the entry; the class statement and attribute name identify lookup.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct ExactMethod(
-    pub String,
-    pub String,
+#[serde(bound(deserialize = "N: serde::Deserialize<'de>, C: serde::Deserialize<'de>"))]
+pub struct ExactMethod<N = String, C = String>(
+    pub C,
+    pub N,
     /// The sole run-once maker in a cell-eligible module. A later proven
     /// call can request a cell for this object from the owning document.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub Option<String>,
+    pub Option<N>,
 );
 
-impl ExactMethod {
-    pub fn validate(&self, kind: Option<crate::OpKind>, arity: Option<i64>) -> Result<(), String> {
+impl<N: AsRef<str>, C: AsRef<str>> ExactMethod<N, C> {
+    pub fn validate(
+        &self,
+        kind: Option<crate::OpKind>,
+        arity: Option<i64>,
+    ) -> Result<(), &'static str> {
         if !matches!(
             kind,
             Some(crate::OpKind::FuncNew | crate::OpKind::FuncNewClosure)
-        ) || self.0.is_empty()
-            || self.1.is_empty()
-            || self.2.as_deref().is_some_and(str::is_empty)
+        ) || self.0.as_ref().is_empty()
+            || self.1.as_ref().is_empty()
+            || self.2.as_ref().is_some_and(|name| name.as_ref().is_empty())
             || arity.is_none_or(|n| n < 1)
         {
-            return Err("exact_method requires a class statement, member name and a function creation with positive positional arity".into());
+            return Err(
+                "exact_method requires a class statement, member name and a function creation with positive positional arity",
+            );
         }
         Ok(())
     }
 
-    pub fn validate_tir(&self, op: &TirOp) -> Result<(), String> {
+    pub(crate) fn intern(
+        &self,
+        names: &mut TirNameInterner,
+    ) -> ExactMethod<TirNameId, ClassDefinition> {
+        ExactMethod(
+            ClassDefinition::intern(self.0.as_ref(), names),
+            names.intern(self.1.as_ref()),
+            self.2.as_ref().map(|name| names.intern(name.as_ref())),
+        )
+    }
+}
+
+impl ExactMethod<TirNameId, ClassDefinition> {
+    pub(crate) fn project_names<'a, N>(
+        &self,
+        names: &'a TirNameInterner,
+        mut project: impl FnMut(&'a str) -> N,
+    ) -> ExactMethod<N, N> {
+        ExactMethod(
+            project(self.0.symbol(names)),
+            project(names.resolve(self.1)),
+            self.2.map(|name| project(names.resolve(name))),
+        )
+    }
+
+    pub fn validate_tir(&self, op: &TirOp, names: &TirNameInterner) -> Result<(), &'static str> {
         if op.opcode != crate::tir::ops::OpCode::Copy
             || op.task_kind().is_some()
             || op.results.len() != 1
         {
-            return Err("exact_method must describe a synchronous function creation".into());
+            return Err("exact_method must describe a synchronous function creation");
         }
         let arity = match op.attrs.get("value") {
             Some(AttrValue::Int(n)) => Some(*n),
             _ => None,
         };
-        self.validate(op.origin, arity)
+        self.project_names(names, std::convert::identity)
+            .validate(op.origin, arity)
     }
 }
 
@@ -152,31 +187,83 @@ impl ExactMethod {
 /// only in a context that proves the receiver's exact class.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct SuperOwners {
-    pub defining: String,
-    pub owners: Vec<(String, String)>,
+pub struct SuperOwners<C = String> {
+    pub defining: C,
+    pub owners: Vec<(C, C)>,
 }
 
-impl SuperOwners {
-    pub fn validate(&self, kind: Option<crate::OpKind>) -> Result<(), String> {
+impl<C> SuperOwners<C> {
+    fn validate_with(
+        &self,
+        kind: Option<crate::OpKind>,
+        has_name: impl Fn(&C) -> bool,
+    ) -> Result<(), &'static str> {
         if kind != Some(crate::OpKind::LoadSuperMethod)
-            || self.defining.is_empty()
+            || !has_name(&self.defining)
             || self.owners.is_empty()
             || self
                 .owners
                 .iter()
-                .any(|(receiver, owner)| receiver.is_empty() || owner.is_empty())
+                .any(|(receiver, owner)| !has_name(receiver) || !has_name(owner))
         {
-            return Err("super_owners requires a super method load, its defining class statement and at least one (receiver, owner) pair".into());
+            return Err(
+                "super_owners requires a super method load, its defining class statement and at least one (receiver, owner) pair",
+            );
         }
         Ok(())
     }
+}
 
-    pub fn validate_tir(&self, op: &TirOp) -> Result<(), String> {
-        if op.opcode != crate::tir::ops::OpCode::LoadSuperMethod {
-            return Err("super_owners must describe a super method load".into());
+impl SuperOwners {
+    pub fn validate(&self, kind: Option<crate::OpKind>) -> Result<(), &'static str> {
+        self.validate_with(kind, |symbol| !symbol.is_empty())
+    }
+
+    pub(crate) fn intern(&self, names: &mut TirNameInterner) -> SuperOwners<ClassDefinition> {
+        SuperOwners {
+            defining: ClassDefinition::intern(&self.defining, names),
+            owners: self
+                .owners
+                .iter()
+                .map(|(receiver, owner)| {
+                    (
+                        ClassDefinition::intern(receiver, names),
+                        ClassDefinition::intern(owner, names),
+                    )
+                })
+                .collect(),
         }
-        self.validate(Some(crate::OpKind::LoadSuperMethod))
+    }
+}
+
+impl SuperOwners<ClassDefinition> {
+    pub(crate) fn project_names<'a, N>(
+        &self,
+        names: &'a TirNameInterner,
+        mut project: impl FnMut(&'a str) -> N,
+    ) -> SuperOwners<N> {
+        SuperOwners {
+            defining: project(self.defining.symbol(names)),
+            owners: self
+                .owners
+                .iter()
+                .map(|(receiver, owner)| {
+                    (
+                        project(receiver.symbol(names)),
+                        project(owner.symbol(names)),
+                    )
+                })
+                .collect(),
+        }
+    }
+
+    pub fn validate_tir(&self, op: &TirOp, names: &TirNameInterner) -> Result<(), &'static str> {
+        if op.opcode != crate::tir::ops::OpCode::LoadSuperMethod {
+            return Err("super_owners must describe a super method load");
+        }
+        self.validate_with(Some(crate::OpKind::LoadSuperMethod), |class| {
+            !class.symbol(names).is_empty()
+        })
     }
 }
 

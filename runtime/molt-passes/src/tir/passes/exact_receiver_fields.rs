@@ -29,42 +29,27 @@ use crate::tir::function::{TirFunction, TirModule};
 use crate::tir::op_kinds_generated::{MethodLookupRule, opcode_method_lookup_rule_table};
 use crate::tir::ops::{AttrValue, OpCode, TirOp};
 use crate::tir::types::TirType;
-use molt_ir::tir::names::TirNameId;
+use molt_ir::tir::names::{TirNameId, TirNameInterner};
 
 /// The members whose lookup on an exact instance has a closed source proof.
 #[derive(Default)]
 pub struct ExactMembers {
-    cell_names: std::sync::Arc<molt_ir::tir::names::TirNameInterner>,
+    names: std::sync::Arc<TirNameInterner>,
     fields: HashMap<ClassId, HashMap<TirNameId, i64>>,
     /// The class statement each stamp names, for diagnostics.
-    definitions: HashMap<ClassId, String>,
-    methods: HashMap<String, MethodCandidates>,
+    definitions: HashMap<ClassId, TirNameId>,
+    methods: HashMap<TirNameId, MethodCandidates>,
+    initializer_name: Option<TirNameId>,
     /// Per zero-argument `super()` lookup (defining class, name): the entry
     /// each exact receiver's lookup after the defining class selects.
-    supers: HashMap<(ClassId, String), MethodCandidates>,
+    supers: HashMap<(ClassId, TirNameId), MethodCandidates>,
     /// Why a lookup has no entry for any receiver (HF-940).
-    lookup_refusals: HashMap<LookupKey, Refusal>,
+    lookup_refusals: HashMap<Lookup, Refusal>,
     /// Why a lookup has no entry for one receiver class (HF-940).
-    receiver_refusals: HashMap<(LookupKey, ClassId), Refusal>,
+    receiver_refusals: HashMap<(Lookup, ClassId), Refusal>,
     /// Per body, the dropped method creations and the `super()` loads whose
     /// lookup some receiver refuses.
     refused: Vec<(usize, RefusedLoad)>,
-}
-
-/// A lookup as a table key: `Lookup` borrows its name from the op.
-#[derive(Clone, PartialEq, Eq, Hash)]
-enum LookupKey {
-    Own(String),
-    Super(ClassId, String),
-}
-
-impl LookupKey {
-    fn of(lookup: &Lookup<'_>) -> Self {
-        match *lookup {
-            Lookup::Own(name) => Self::Own(name.to_owned()),
-            Lookup::Super(defining, name) => Self::Super(defining, name.to_owned()),
-        }
-    }
 }
 
 /// Why a method or `super()` load on an exact receiver keeps its runtime
@@ -152,9 +137,19 @@ impl RefusedLoad {
 
 /// The lookup a method load performs: ordinary lookup of a name on the
 /// receiver, or `super()` lookup past the method's defining class.
-pub(super) enum Lookup<'o> {
-    Own(&'o str),
-    Super(ClassId, &'o str),
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum Lookup {
+    Own(TirNameId),
+    Super(ClassId, TirNameId),
+}
+
+impl Lookup {
+    fn describe(self, names: &TirNameInterner) -> String {
+        match self {
+            Self::Own(name) => names.resolve(name).to_owned(),
+            Self::Super(_, name) => format!("super().{}", names.resolve(name)),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -179,19 +174,43 @@ impl MethodCandidates {
 }
 
 impl ExactMembers {
-    pub(super) fn candidates(&self, lookup: &Lookup<'_>) -> Option<&MethodCandidates> {
-        match *lookup {
-            Lookup::Own(name) => self.methods.get(name),
-            Lookup::Super(defining, name) => self.supers.get(&(defining, name.to_owned())),
+    pub(super) fn names(&self) -> &TirNameInterner {
+        self.names.as_ref()
+    }
+
+    pub(super) fn scope_name(
+        &self,
+        name: TirNameId,
+        source: &TirNameInterner,
+    ) -> Option<TirNameId> {
+        if std::ptr::eq(self.names(), source) {
+            Some(name)
+        } else {
+            self.names.find(source.resolve(name))
+        }
+    }
+
+    pub(super) fn scope_lookup(&self, lookup: Lookup, source: &TirNameInterner) -> Option<Lookup> {
+        match lookup {
+            Lookup::Own(name) => Some(Lookup::Own(self.scope_name(name, source)?)),
+            Lookup::Super(defining, name) => {
+                Some(Lookup::Super(defining, self.scope_name(name, source)?))
+            }
+        }
+    }
+
+    pub(super) fn candidates(&self, lookup: Lookup) -> Option<&MethodCandidates> {
+        match lookup {
+            Lookup::Own(name) => self.methods.get(&name),
+            Lookup::Super(defining, name) => self.supers.get(&(defining, name)),
         }
     }
 
     /// Why `lookup` has no entry for an exact `receiver`.
-    fn refusal(&self, lookup: &Lookup<'_>, receiver: ClassId) -> Refusal {
-        let key = LookupKey::of(lookup);
+    fn refusal(&self, lookup: Lookup, receiver: ClassId) -> Refusal {
         self.receiver_refusals
-            .get(&(key.clone(), receiver))
-            .or_else(|| self.lookup_refusals.get(&key))
+            .get(&(lookup, receiver))
+            .or_else(|| self.lookup_refusals.get(&lookup))
             .copied()
             .unwrap_or(Refusal::NotPublished)
     }
@@ -212,25 +231,32 @@ impl ExactMembers {
 
     /// The class statement `class` names, for diagnostics.
     pub(super) fn definition(&self, class: ClassId) -> &str {
-        self.definitions.get(&class).map_or("?", String::as_str)
+        self.definitions
+            .get(&class)
+            .map_or("?", |&name| self.names.resolve(name))
     }
 
     /// The body `__init__` selects on an exact instance of `class`.
     pub(super) fn initializer(&self, class: ClassId) -> Option<FunctionId> {
-        Some(self.methods.get("__init__")?.entry(class)?.callee)
+        Some(
+            self.methods
+                .get(&self.initializer_name?)?
+                .entry(class)?
+                .callee,
+        )
     }
 
-    pub(super) fn late_modules(&self) -> impl Iterator<Item = &str> {
+    pub(super) fn late_modules(&self) -> impl Iterator<Item = TirNameId> + '_ {
         self.methods
             .values()
             .flat_map(|methods| methods.0.values().flatten())
-            .filter_map(|entry| entry.maker.as_ref().map(|maker| maker.module.as_str()))
+            .filter_map(|entry| entry.maker.as_ref().map(|maker| maker.module))
     }
 }
 
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone)]
 struct Maker {
-    module: String,
+    module: TirNameId,
     body: usize,
     block: BlockId,
     value: ValueId,
@@ -312,19 +338,27 @@ fn declared_entry(op: &TirOp, module: &TirModule, bodies: &[Option<usize>]) -> O
 
 pub fn exact_members(module: &TirModule, bodies: &[Option<usize>]) -> ExactMembers {
     let mut table = ExactMembers {
-        cell_names: module.shared_names(),
+        names: module.shared_names(),
         ..Default::default()
     };
     let mut stamps = HashMap::default();
     let mut cell_stores = HashMap::default();
     // (defining, name) -> the (receiver, owner) pairs every site agrees on.
-    let mut super_owners: HashMap<(ClassId, String), Option<Vec<(ClassId, ClassId)>>> =
+    let mut super_owners: HashMap<(ClassId, TirNameId), Option<Vec<(ClassId, ClassId)>>> =
         HashMap::default();
     let mut super_sites = Vec::new();
     let mut refused = Vec::new();
     for (body_index, function) in module.functions.iter().enumerate() {
-        let shares_cell_names = std::ptr::eq(table.cell_names.as_ref(), function.names());
-        let mut slot_modules = HashMap::default();
+        let shares_names = std::ptr::eq(table.names.as_ref(), function.names());
+        let mut imported_names = HashMap::default();
+        let mut relocate = |name| {
+            if shares_names {
+                return name;
+            }
+            *imported_names.entry(name).or_insert_with(|| {
+                std::sync::Arc::make_mut(&mut table.names).intern(function.names().resolve(name))
+            })
+        };
         let mut publications = HashMap::default();
         let mut class_points = HashMap::default();
         let mut methods = Vec::new();
@@ -336,26 +370,27 @@ pub fn exact_members(module: &TirModule, bodies: &[Option<usize>]) -> ExactMembe
                     let class = definition.id();
                     table
                         .definitions
-                        .insert(class, definition.symbol(function.names()).to_owned());
+                        .insert(class, relocate(definition.name_id()));
                     stamps
                         .entry(class)
                         .and_modify(|unique| *unique = false)
                         .or_insert(true);
                     class_points.insert(class, (block, index));
                     if let Some(slots) = &op.definition_facts().exact_field_slots {
-                        table.fields.insert(class, slots.iter().copied().collect());
+                        table.fields.insert(
+                            class,
+                            slots
+                                .iter()
+                                .map(|&(name, offset)| (relocate(name), offset))
+                                .collect(),
+                        );
                     }
                 } else if (op.opcode == OpCode::StaticCellSet
                     || matches!(op.origin, Some(OpKind::ModuleSetAttr | OpKind::DictSet)))
                     && let Some(mut slot) = op.global_slot()
                     && slot.cell
                 {
-                    if !shares_cell_names {
-                        slot.module = *slot_modules.entry(slot.module).or_insert_with(|| {
-                            std::sync::Arc::make_mut(&mut table.cell_names)
-                                .intern(function.names().resolve(slot.module))
-                        });
-                    }
+                    slot.module = relocate(slot.module);
                     *cell_stores
                         .entry((slot.module, slot.index))
                         .or_insert(0usize) += 1;
@@ -366,28 +401,19 @@ pub fn exact_members(module: &TirModule, bodies: &[Option<usize>]) -> ExactMembe
                         publications.insert(value, (block, index, slot));
                     }
                 } else if let Some(owners) = &op.definition_facts().super_owners
-                    && owners.validate_tir(op).is_ok()
-                    && let Some(name) = op.name(function.names())
+                    && owners.validate_tir(op, function.names()).is_ok()
+                    && let Some(name) = op.name_id()
                 {
-                    let pairs: Vec<(ClassId, ClassId)> = owners
+                    let defining = owners.defining.id();
+                    let name = relocate(name);
+                    let pairs = owners
                         .owners
                         .iter()
-                        .map(|(receiver, owner)| {
-                            (
-                                ClassId::of_definition(receiver),
-                                ClassId::of_definition(owner),
-                            )
-                        })
+                        .map(|(receiver, owner)| (receiver.id(), owner.id()))
                         .collect();
-                    super_sites.push((
-                        body_index,
-                        block,
-                        index,
-                        ClassId::of_definition(&owners.defining),
-                        name.to_owned(),
-                    ));
+                    super_sites.push((body_index, block, index, defining, name));
                     super_owners
-                        .entry((ClassId::of_definition(&owners.defining), name.to_owned()))
+                        .entry((defining, name))
                         .and_modify(|agreed| {
                             if agreed.as_ref() != Some(&pairs) {
                                 *agreed = None;
@@ -395,14 +421,14 @@ pub fn exact_members(module: &TirModule, bodies: &[Option<usize>]) -> ExactMembe
                         })
                         .or_insert(Some(pairs));
                 } else if let Some(method) = &op.definition_facts().exact_method
-                    && method.validate_tir(op).is_ok()
+                    && method.validate_tir(op, function.names()).is_ok()
                 {
                     let ExactMethod(definition, name, owner) = method;
                     methods.push((
                         op,
-                        ClassId::of_definition(definition),
-                        name.clone(),
-                        owner.clone(),
+                        definition.id(),
+                        relocate(*name),
+                        owner.map(&mut relocate),
                         block,
                         index,
                     ));
@@ -458,7 +484,7 @@ pub fn exact_members(module: &TirModule, bodies: &[Option<usize>]) -> ExactMembe
                             RefusedLoad {
                                 block,
                                 index,
-                                lookup: format!("creation of {name}"),
+                                lookup: format!("creation of {}", table.names.resolve(name)),
                                 receiver: Some(class),
                                 reason,
                             },
@@ -466,7 +492,7 @@ pub fn exact_members(module: &TirModule, bodies: &[Option<usize>]) -> ExactMembe
                     }
                 }
             }
-            let key = (LookupKey::Own(name.clone()), class);
+            let key = (Lookup::Own(name), class);
             match table.methods.entry(name).or_default().0.entry(class) {
                 std::collections::hash_map::Entry::Occupied(mut previous) => {
                     previous.insert(None);
@@ -497,8 +523,7 @@ pub fn exact_members(module: &TirModule, bodies: &[Option<usize>]) -> ExactMembe
             }
             let unique = stamps.get(class) == Some(&true);
             if !unique {
-                receiver_refusals
-                    .insert((LookupKey::Own(name.clone()), *class), Refusal::Ambiguous);
+                receiver_refusals.insert((Lookup::Own(*name), *class), Refusal::Ambiguous);
             }
             unique
         });
@@ -507,7 +532,7 @@ pub fn exact_members(module: &TirModule, bodies: &[Option<usize>]) -> ExactMembe
     // A super lookup enters the owner's own published entry, for receivers
     // whose class statement is stamped once, through its function cell.
     for ((defining, name), pairs) in super_owners {
-        let key = LookupKey::Super(defining, name.clone());
+        let key = Lookup::Super(defining, name);
         let Some(pairs) = pairs else {
             table.lookup_refusals.insert(key, Refusal::OwnersDisagree);
             continue;
@@ -518,7 +543,7 @@ pub fn exact_members(module: &TirModule, bodies: &[Option<usize>]) -> ExactMembe
                 Err(Refusal::ReceiverRestamped)
             } else {
                 match table.methods.get(&name).and_then(|own| own.entry(owner)) {
-                    None => Err(table.refusal(&Lookup::Own(&name), owner)),
+                    None => Err(table.refusal(Lookup::Own(name), owner)),
                     // Only a function cell lets the load go (`run_with_cells`).
                     Some(entry) if entry.cell.is_none() && entry.maker.is_none() => {
                         Err(entry.unpublished.unwrap_or(Refusal::NotPublished))
@@ -531,9 +556,7 @@ pub fn exact_members(module: &TirModule, bodies: &[Option<usize>]) -> ExactMembe
                     candidates.insert(receiver, Some(entry));
                 }
                 Err(reason) => {
-                    table
-                        .receiver_refusals
-                        .insert((key.clone(), receiver), reason);
+                    table.receiver_refusals.insert((key, receiver), reason);
                 }
             }
         }
@@ -545,15 +568,15 @@ pub fn exact_members(module: &TirModule, bodies: &[Option<usize>]) -> ExactMembe
     }
     // Each `super()` load the frontend resolved names every receiver its
     // lookup refuses, exact at this site or not (HF-940).
-    let mut by_lookup: HashMap<&LookupKey, Vec<(ClassId, Refusal)>> = HashMap::default();
+    let mut by_lookup: HashMap<&Lookup, Vec<(ClassId, Refusal)>> = HashMap::default();
     for ((key, receiver), reason) in &table.receiver_refusals {
-        if matches!(key, LookupKey::Super(..)) {
+        if matches!(key, Lookup::Super(..)) {
             by_lookup.entry(key).or_default().push((*receiver, *reason));
         }
     }
     for (body, block, index, defining, name) in super_sites {
-        let key = LookupKey::Super(defining, name.clone());
-        let lookup = format!("super().{name}");
+        let key = Lookup::Super(defining, name);
+        let lookup = key.describe(&table.names);
         let refusal = |receiver, reason| RefusedLoad {
             block,
             index,
@@ -572,6 +595,7 @@ pub fn exact_members(module: &TirModule, bodies: &[Option<usize>]) -> ExactMembe
         }
     }
     table.refused = refused;
+    table.initializer_name = table.names.find("__init__");
     table
 }
 
@@ -590,14 +614,14 @@ fn field_rewrite(op: &TirOp) -> Option<(OpKind, bool)> {
 /// A `super()` load reads the `__class__` cell (operand 0) and binds its
 /// second operand; only a load whose selection the frontend resolved for
 /// exact receivers (`SuperOwners`) has a lookup here.
-pub(super) fn method_load<'a>(
+pub(super) fn method_load(
     op: &TirOp,
-    names: &'a molt_ir::tir::names::TirNameInterner,
-) -> Option<((ValueId, ValueId), ValueId, Lookup<'a>)> {
+    names: &TirNameInterner,
+) -> Option<((ValueId, ValueId), ValueId, Lookup)> {
     let [callable, bound_self] = op.results[..] else {
         return None;
     };
-    let name = op.name(names)?;
+    let name = op.name_id()?;
     match opcode_method_lookup_rule_table(op.opcode) {
         // On an exact, closed instance a candidate exists only where no
         // instance field shadows the name, so type-only special lookup
@@ -613,8 +637,8 @@ pub(super) fn method_load<'a>(
                 return None;
             };
             let owners = op.definition_facts().super_owners.as_ref()?;
-            owners.validate_tir(op).ok()?;
-            let defining = ClassId::of_definition(&owners.defining);
+            owners.validate_tir(op, names).ok()?;
+            let defining = owners.defining.id();
             Some((
                 (callable, bound_self),
                 receiver,
@@ -690,10 +714,16 @@ pub(super) fn run_with_cells(
                 let Some(&TirType::Class(class)) = exact.get(&receiver) else {
                     continue;
                 };
-                let selected = match table.candidates(&lookup).and_then(|m| m.entry(class)) {
+                let scoped = table.scope_lookup(lookup, names);
+                let selected = match scoped
+                    .and_then(|key| table.candidates(key))
+                    .and_then(|m| m.entry(class))
+                {
                     // `exact_members` already names a refused super lookup.
                     None if matches!(lookup, Lookup::Super(..)) => continue,
-                    None => Err(table.refusal(&lookup, class)),
+                    None => {
+                        Err(scoped.map_or(Refusal::NotPublished, |key| table.refusal(key, class)))
+                    }
                     Some(entry) if matches!(lookup, Lookup::Own(_)) => Ok(entry),
                     Some(_)
                         if !uses.as_ref().is_some_and(|uses| {
@@ -724,10 +754,7 @@ pub(super) fn run_with_cells(
                     Err(reason) => refused.push(RefusedLoad {
                         block,
                         index,
-                        lookup: match lookup {
-                            Lookup::Own(name) => name.to_owned(),
-                            Lookup::Super(_, name) => format!("super().{name}"),
-                        },
+                        lookup: lookup.describe(names),
                         receiver: Some(class),
                         reason,
                     }),
@@ -736,7 +763,8 @@ pub(super) fn run_with_cells(
         }
     }
     let mut cell_reads = HashMap::default();
-    for (block_id, block) in func.block_entries_mut() {
+    let (names, blocks) = func.block_entries_mut_with_names();
+    for (block_id, block) in blocks {
         for (index, op) in block.ops.iter_mut().enumerate() {
             if let Some((pair, args)) = method_call(op)
                 && let Some(entry) = pairs.get(&pair)
@@ -768,7 +796,7 @@ pub(super) fn run_with_cells(
             let Some(TirType::Class(class)) = exact.get(&op.operands[0]) else {
                 continue;
             };
-            let Some(name) = op.name_id() else {
+            let Some(name) = op.name_id().and_then(|name| table.scope_name(name, names)) else {
                 continue;
             };
             let Some(&offset) = table.fields.get(class).and_then(|slots| slots.get(&name)) else {
@@ -786,7 +814,7 @@ pub(super) fn run_with_cells(
         }
     }
     (
-        rewritten + replace_cell_loads(func, &cell_reads, cells, &table.cell_names),
+        rewritten + replace_cell_loads(func, &cell_reads, cells, table.names()),
         specialized,
     )
 }

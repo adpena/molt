@@ -8,6 +8,7 @@ use crate::tir::types::TirType;
 use molt_ir::deterministic_hash::{HashMap, HashSet};
 use molt_ir::ir::{GlobalSlotRef, ModuleRegistryIR};
 use molt_ir::runtime_fn_generated::RuntimeFn;
+use molt_ir::tir::names::TirNameId;
 use molt_ir::{FunctionId, ModuleId};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -24,7 +25,7 @@ struct Bind {
 #[derive(Default)]
 pub(in crate::tir::passes) struct CellRequests<'a> {
     registry: Option<&'a mut ModuleRegistryIR>,
-    binds: HashMap<ModuleId, Bind>,
+    binds: HashMap<TirNameId, Bind>,
     external: BTreeSet<usize>,
     slots: BTreeMap<(ModuleId, usize, BlockId, ValueId), u32>,
 }
@@ -39,8 +40,8 @@ impl<'a> CellRequests<'a> {
         let Some(registry) = registry else {
             return Self::default();
         };
-        let candidates: HashSet<_> = candidates.late_modules().collect();
-        if candidates.is_empty() {
+        let candidate_names: HashSet<_> = candidates.late_modules().collect();
+        if candidate_names.is_empty() {
             return Self::default();
         }
         let owners: HashMap<_, _> = module
@@ -51,7 +52,10 @@ impl<'a> CellRequests<'a> {
             .collect();
         let mut binds = HashMap::default();
         for (row, entry) in registry.rows_with_ids() {
-            if !candidates.contains(entry.name.as_str()) {
+            let Some(name) = candidates.names().find(&entry.name) else {
+                continue;
+            };
+            if !candidate_names.contains(&name) {
                 continue;
             }
             let (Some(words), Some(init)) = (entry.static_cells, entry.init_symbol.as_deref())
@@ -64,7 +68,7 @@ impl<'a> CellRequests<'a> {
                     binding(&module.functions[body], &entry.name, words)
             {
                 binds.insert(
-                    row,
+                    name,
                     Bind {
                         row,
                         body,
@@ -104,12 +108,12 @@ impl<'a> CellRequests<'a> {
             return None;
         }
         let registry = self.registry.as_deref()?;
-        let module = registry.module_id(&maker.module)?;
+        let bind = self.binds.get_mut(&maker.module)?;
+        let module = bind.row;
         let site = (module, maker.body, maker.block, maker.value);
         let index = match self.slots.entry(site) {
             std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
             std::collections::btree_map::Entry::Vacant(e) => {
-                let bind = self.binds.get_mut(&module)?;
                 let index = bind.words.checked_add(bind.added)?;
                 index.checked_add(1)?;
                 bind.added += 1;

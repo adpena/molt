@@ -302,8 +302,14 @@ impl<'a> SsaContext<'a> {
             ..Default::default()
         });
         tir_op.set_definition_facts(OpDefinitionFacts {
-            exact_method: cold.exact_method.clone(),
-            super_owners: cold.super_owners.clone(),
+            exact_method: cold
+                .exact_method
+                .as_ref()
+                .map(|method| method.intern(&mut self.op_names)),
+            super_owners: cold
+                .super_owners
+                .as_ref()
+                .map(|owners| owners.intern(&mut self.op_names)),
             exact_field_slots: cold.exact_field_slots.as_ref().map(|slots| {
                 slots
                     .iter()

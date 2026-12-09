@@ -115,6 +115,7 @@ pub(in crate::tir) fn run_with_registry(
     report_sites: bool,
     registry: Option<&mut molt_ir::ModuleRegistryIR>,
 ) -> TypeFlowOutcome {
+    module.reconcile_names();
     let mut outcome = TypeFlowOutcome::default();
     let base_rows = module.table.len();
     let body_index = module.body_index();

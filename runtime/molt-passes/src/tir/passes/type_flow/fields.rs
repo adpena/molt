@@ -206,7 +206,10 @@ impl Joins {
                     // instance it may reach (module docs).
                     continue;
                 }
-                let Some(name) = op.name_id() else {
+                let Some(name) = op
+                    .name_id()
+                    .and_then(|name| members.scope_name(name, func.names()))
+                else {
                     continue;
                 };
                 let receiver = op.operands.first().and_then(class_of);
@@ -224,7 +227,7 @@ impl Joins {
                         self.lost_names.entry(name).or_insert_with(|| {
                             FieldRefusal::UnattributedNamedWriter {
                                 site: site(func, op),
-                                name: func.names().resolve(name).to_owned(),
+                                name: members.names().resolve(name).to_owned(),
                             }
                         });
                     }
@@ -457,7 +460,7 @@ pub(super) fn type_field_loads(
                 members.definition(class),
                 names
                     .get(&(class, offset))
-                    .map_or("?", |&name| module.names().resolve(name))
+                    .map_or("?", |&name| members.names().resolve(name))
             );
             match outcome {
                 Ok(ty) => format!("[field_facts] {field}: {ty:?}"),

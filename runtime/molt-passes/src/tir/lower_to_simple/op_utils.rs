@@ -80,16 +80,13 @@ pub(super) fn annotate_lowered_op(
             .class_definition
             .as_ref()
             .map(|name| name.symbol(names).to_owned());
-        let facts = tir_op.definition_facts();
+        let facts = tir_op
+            .definition_facts()
+            .project_names(names, str::to_owned);
         cold.release_plan = facts.release_plan;
-        cold.exact_method = facts.exact_method.clone();
-        cold.super_owners = facts.super_owners.clone();
-        cold.exact_field_slots = facts.exact_field_slots.as_ref().map(|slots| {
-            slots
-                .iter()
-                .map(|&(name, offset)| (names.resolve(name).to_owned(), offset))
-                .collect()
-        });
+        cold.exact_method = facts.exact_method;
+        cold.super_owners = facts.super_owners;
+        cold.exact_field_slots = facts.exact_field_slots;
         // The module global slot a read or store names (call_anatomy.md 4.5)
         // is a typed transport fact; every relift and back-conversion keeps it.
         cold.global_slot = tir_op
