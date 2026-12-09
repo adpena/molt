@@ -27,10 +27,17 @@ import pytest
 
 from molt import python_interpreter
 from molt.python_environment_identity import PythonIdentityVerifier
-from molt.target_python import _SUPPORTED_TARGET_PYTHON_VERSIONS, TargetPythonVersion
+from molt.target_python import TargetPythonVersion, _parse_target_python_version
+from molt.target_python_policy import REQUIRED_TARGET_PYTHON_SHORT_VERSIONS
 from tests.process_guard_common import run_guarded_test_process
 
 ROOT = Path(__file__).resolve().parents[1]
+
+pytestmark = pytest.mark.parametrize(
+    "target",
+    tuple(map(_parse_target_python_version, REQUIRED_TARGET_PYTHON_SHORT_VERSIONS)),
+    ids=lambda target: target.short,
+)
 
 _CORPUS = r"""
 import sys, sysconfig
@@ -272,16 +279,10 @@ def _mismatches(
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize(
-    "target", _SUPPORTED_TARGET_PYTHON_VERSIONS, ids=lambda target: target.short
-)
 def test_rust_tree_matches_cpython_ast(target: TargetPythonVersion) -> None:
     assert _mismatches(target, _TREE, "syntax_dump") == []
 
 
-@pytest.mark.parametrize(
-    "target", _SUPPORTED_TARGET_PYTHON_VERSIONS, ids=lambda target: target.short
-)
 def test_rust_string_literals_keep_python_code_points(
     target: TargetPythonVersion, tmp_path: Path
 ) -> None:
@@ -324,9 +325,6 @@ debug = f"{'\ud800'=}"
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize(
-    "target", _SUPPORTED_TARGET_PYTHON_VERSIONS, ids=lambda target: target.short
-)
 def test_rust_symbols_match_cpython_symtable(target: TargetPythonVersion) -> None:
     programs = tuple(str(path) for path in (ROOT / "tests/differential").rglob("*.py"))
     assert programs

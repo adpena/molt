@@ -14,6 +14,12 @@ from tools.test_dependency_graph import DirectReaders
 from tools.molt_dev_policy import SelectedGate
 
 
+_DISCOVERY_SELECTION_CONTROLS = (
+    ("c787db9dc0^", "c787db9dc0", "tests/test_molt_discovery_parse_acceptance.py"),
+    ("c787db9dc0^", "c787db9dc0", "tests/test_molt_discovery_syntax.py"),
+)
+
+
 @pytest.fixture(autouse=True)
 def _private_host_work_slot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A gate under test takes a slot of its own, not this host's (HF-623)."""
@@ -26,6 +32,22 @@ def _private_host_work_slot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
 
 def _git(root: Path, *args: str) -> str:
     return run_guarded_test_process(["git", "-C", str(root), *args], check=True).stdout
+
+
+@pytest.mark.parametrize(("base", "tip", "test"), _DISCOVERY_SELECTION_CONTROLS)
+def test_discovery_consumes_the_required_target_table(
+    base: str, tip: str, test: str
+) -> None:
+    from tools.test_dependency_graph import cached_graph, git_blob_reader
+
+    root = consumer_gate.ROOT
+    if _git(root, "rev-parse", "--is-shallow-repository").strip() == "true":
+        pytest.skip("historical selection controls require the landing history")
+    changed = consumer_gate.changed_paths(root, tip, base=base)
+    readers = cached_graph(root).direct_readers(
+        changed, before=git_blob_reader(root, base)
+    )
+    assert test in readers.importers
 
 
 @pytest.fixture
