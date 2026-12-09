@@ -2,14 +2,13 @@
 //! one owned result credit. Both fallible producers can return Python None.
 use super::*;
 use crate::tir::dominators::{build_pred_map, exception_label_to_block, exception_successors};
-use crate::tir::ops::ARGUMENT_CUSTODY_ATTR;
 use crate::tir::passes::guarded_value::select_guarded_result;
 
 fn plain(op: &TirOp) -> bool {
     !op.is_async_work_poll()
         && op.callee.is_none()
         && op.routing().runtime_symbol.is_none()
-        && !op.attrs.contains_key(ARGUMENT_CUSTODY_ATTR)
+        && op.argument_custody().is_none()
 }
 
 fn synchronous_check(op: &TirOp) -> bool {

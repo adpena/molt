@@ -1101,6 +1101,7 @@ fn rewrite_as_constant(op: &mut TirOp, constant: &ConstVal) -> bool {
     op.set_simple_ir_var(None);
     op.clear_simple_ir_result_names();
     op.clear_exact_result_proof();
+    op.clear_argument_custody();
     op.attrs = attrs;
     op.set_flags(Default::default());
     op.set_routing(Default::default());

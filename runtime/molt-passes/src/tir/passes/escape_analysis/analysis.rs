@@ -155,10 +155,7 @@ pub(crate) fn operand_binds_noncapturing(
     let Some(position) = operand.checked_sub(usize::from(call.callable.is_some())) else {
         return false;
     };
-    if op
-        .attrs
-        .contains_key(crate::tir::ops::ARGUMENT_CUSTODY_ATTR)
-    {
+    if op.argument_custody().is_some() {
         return false;
     }
     noncapturing.get(bound.first_positional() + position) == Some(&true)

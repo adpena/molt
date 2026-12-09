@@ -119,6 +119,7 @@ pub(crate) fn fold_forwarded_identity(func: &mut TirFunction) -> bool {
             op.set_simple_ir_var(None);
             op.clear_simple_ir_result_names();
             op.clear_exact_result_proof();
+            op.clear_argument_custody();
             op.attrs.clear();
             op.attrs.insert("value".into(), AttrValue::Bool(!negated));
             changed = true;

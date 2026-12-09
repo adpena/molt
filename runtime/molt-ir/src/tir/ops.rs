@@ -722,6 +722,7 @@ pub struct TirOp {
     pub(crate) definition_facts: Option<Box<OpDefinitionFacts>>,
     pub(crate) flags: TirOpFlags,
     pub(crate) exact_result: Option<Box<ExactResultProof>>,
+    pub(crate) argument_custody: Box<[ParameterCustody]>,
     pub(crate) routing: Option<Box<OpRouting>>,
     pub(crate) exception_frame: Option<Box<ExceptionFrameMetadata>>,
     /// Interned Python spelling on a named operation.
@@ -846,6 +847,9 @@ pub(crate) fn validate_op_attr_keys<'a>(
             | "tile_size" => {
                 return Err("retired loop analysis attribute");
             }
+            "argument_custody" => {
+                return Err("legacy argument custody attribute is forbidden; use typed custody");
+            }
             "exact_result_proof" | "exact_result_range" => {
                 return Err("legacy exact result attribute is forbidden; use typed evidence");
             }
@@ -875,10 +879,6 @@ pub const NATIVE_SYMBOL_ATTR: &str = "native_symbol";
 /// The ABI token of a `CallNative` (`crate::native_callable_abi`), which names
 /// the call's machine signature.
 pub const NATIVE_ABI_ATTR: &str = "native_abi";
-/// Attribute projection of a call's typed per-operand custody: the
-/// [`ParameterCustody::encode`] bytes, one per operand, aligned with
-/// `operands`. Absent means the op borrows every operand.
-pub const ARGUMENT_CUSTODY_ATTR: &str = "argument_custody";
 /// The two attributes of a module global slot (`OpIR::global_slot`). One
 /// typed accessor pair reads and writes them; nothing else spells them.
 const GLOBAL_SLOT_MODULE_ATTR: &str = "global_slot_module";
@@ -1211,6 +1211,7 @@ impl TirOp {
             definition_facts: None,
             flags: Default::default(),
             exact_result: None,
+            argument_custody: Box::default(),
             routing: None,
             exception_frame: None,
             name: None,
@@ -1523,22 +1524,10 @@ impl TirOp {
     /// whether or not a callee runs. A projection that does not name every
     /// operand is malformed and is never guessed.
     pub fn operand_custody(&self, index: usize) -> ParameterCustody {
-        let arity = self.operands.len();
-        let custody = match self.attrs.get(ARGUMENT_CUSTODY_ATTR) {
-            None => return ParameterCustody::Borrowed,
-            Some(AttrValue::Bytes(encoded)) => ParameterCustody::decode(encoded, arity, index),
-            Some(_) => None,
-        };
-        custody.unwrap_or_else(|| {
-            panic!(
-                "{:?}: malformed {ARGUMENT_CUSTODY_ATTR} for operand {index} of {arity}",
-                self.opcode
-            )
-        })
+        self.argument_custody()
+            .map_or(ParameterCustody::Borrowed, |custody| custody[index])
     }
 
-    /// Every operand's custody in operand order, or `None` when this op
-    /// borrows every operand: the SimpleIR `argument_custody` projection.
     /// The module global slot this op reads or stores (call_anatomy.md 4.5).
     pub fn global_slot(&self) -> Option<crate::ir::GlobalSlotRef> {
         let module = match self.attrs.get(GLOBAL_SLOT_MODULE_ATTR)? {
@@ -1649,31 +1638,36 @@ impl TirOp {
         }
     }
 
-    pub fn argument_custody(&self) -> Option<Vec<ParameterCustody>> {
-        self.attrs.contains_key(ARGUMENT_CUSTODY_ATTR).then(|| {
-            (0..self.operands.len())
-                .map(|index| self.operand_custody(index))
-                .collect()
-        })
+    /// Every operand's custody in operand order. The fully borrowed case has
+    /// no owned allocation. Callers can inspect custody without decoding it.
+    pub fn argument_custody(&self) -> Option<&[ParameterCustody]> {
+        if self.argument_custody.is_empty() {
+            return None;
+        }
+        assert_eq!(
+            self.argument_custody.len(),
+            self.operands.len(),
+            "{:?}: argument custody must name every operand",
+            self.opcode
+        );
+        Some(&self.argument_custody)
     }
 
-    /// Project `custody`, one entry per operand. All-borrowed custody is the
-    /// absent attribute, so the fact has one encoding.
     pub fn set_argument_custody(&mut self, custody: &[ParameterCustody]) {
         assert_eq!(
             custody.len(),
             self.operands.len(),
             "argument custody must name every operand"
         );
-        match ParameterCustody::encode(custody) {
-            Some(encoded) => {
-                self.attrs
-                    .insert(ARGUMENT_CUSTODY_ATTR.into(), AttrValue::Bytes(encoded));
-            }
-            None => {
-                self.attrs.remove(ARGUMENT_CUSTODY_ATTR);
-            }
+        if custody.contains(&ParameterCustody::Transferred) {
+            self.argument_custody = custody.into();
+        } else {
+            self.clear_argument_custody();
         }
+    }
+
+    pub fn clear_argument_custody(&mut self) {
+        self.argument_custody = Box::default();
     }
 
     /// Whether this op carries the flag proof `kind` (HF-1029). Only the
@@ -1894,6 +1888,7 @@ impl TirOp {
             && !self.has_routing()
             && self.flags.is_empty()
             && self.exact_result.is_none()
+            && self.argument_custody.is_empty()
             && self.attrs.is_empty()
     }
 

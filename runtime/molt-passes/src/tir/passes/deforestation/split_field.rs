@@ -36,10 +36,7 @@ fn replace_kind(op: &mut TirOp, name: molt_ir::OpKind, operands: Vec<ValueId>) {
     op.origin = Some(name);
     op.runtime = None;
     op.operands = operands;
-    op.set_argument_custody(&vec![
-        crate::ir::ParameterCustody::Borrowed;
-        op.operands.len()
-    ]);
+    op.clear_argument_custody();
     // Old inference/fast-path hints describe the removed operation, not the
     // new primitive. Source, context, custody and origin metadata stay intact.
     for key in ["type_hint", "_type_hint"] {

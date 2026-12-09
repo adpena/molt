@@ -669,29 +669,6 @@ pub enum ParameterCustody {
     Transferred = 1,
 }
 
-impl ParameterCustody {
-    /// The TIR attribute encoding of a custody vector: one byte per entry, or
-    /// `None` when every entry is borrowed, which is the absent attribute.
-    pub fn encode(custody: &[Self]) -> Option<Vec<u8>> {
-        custody
-            .contains(&Self::Transferred)
-            .then(|| custody.iter().map(|&entry| entry as u8).collect())
-    }
-
-    /// Entry `index` of an encoded custody vector that must name exactly `len`
-    /// entries; `None` for a malformed encoding.
-    pub fn decode(encoded: &[u8], len: usize, index: usize) -> Option<Self> {
-        if encoded.len() != len {
-            return None;
-        }
-        match *encoded.get(index)? {
-            0 => Some(Self::Borrowed),
-            1 => Some(Self::Transferred),
-            _ => None,
-        }
-    }
-}
-
 /// How much machine code a function's body is worth: one policy that every
 /// backend reads, so no backend keeps a private notion of cold code.
 ///

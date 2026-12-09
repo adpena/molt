@@ -55,7 +55,7 @@ pub(super) fn annotate_lowered_op(
     opir.async_work_poll = tir_op.opcode != OpCode::CheckException && tir_op.is_async_work_poll();
     // A source call's typed operand custody is aligned with its operands,
     // which the call's lowering emits as `args`, in order.
-    let argument_custody = tir_op.argument_custody();
+    let argument_custody = tir_op.argument_custody().map(<[_]>::to_vec);
     if let Some(custody) = &argument_custody {
         assert_eq!(
             opir.args.as_ref().map(Vec::len),

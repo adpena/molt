@@ -18,6 +18,7 @@ use super::values::{TirValue, ValueId};
 use crate::{ExecutionContextPolicy, FunctionReturnAbi};
 use std::sync::Arc;
 
+/// v22: operation custody uses the typed per-operand vector.
 /// v21: exact result proofs carry their typed evidence.
 /// v20: SimpleIR result transport names are stored by content.
 /// v19: SimpleIR variable transport names are stored by content.
@@ -34,7 +35,7 @@ use std::sync::Arc;
 /// v8: definition facts are stored as typed payloads.
 /// v7: a specialized clone carries its exact parameter types (HF-847 slice 3);
 /// v6 made callees relocations into `callee_symbols` (slice 1, I5).
-const TIR_FUNCTION_CACHE_MAGIC: &[u8] = b"MOLT:TIRFUNC:v21\0";
+const TIR_FUNCTION_CACHE_MAGIC: &[u8] = b"MOLT:TIRFUNC:v22\0";
 
 #[derive(Serialize, Deserialize)]
 struct TirFunctionArtifact {
@@ -105,6 +106,8 @@ struct TirOpArtifact {
     flags: TirOpFlags,
     #[serde(default)]
     exact_result: Option<Box<super::ops::ExactResultProof>>,
+    #[serde(default)]
+    argument_custody: Box<[crate::ir::ParameterCustody]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     routing: Option<Box<OpRouting<String, String>>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -192,6 +195,8 @@ struct TirOpArtifactRef<'a> {
     flags: TirOpFlags,
     #[serde(skip_serializing_if = "Option::is_none")]
     exact_result: Option<&'a super::ops::ExactResultProof>,
+    #[serde(skip_serializing_if = "<[crate::ir::ParameterCustody]>::is_empty")]
+    argument_custody: &'a [crate::ir::ParameterCustody],
     #[serde(skip_serializing_if = "Option::is_none")]
     routing: Option<OpRouting<&'a str, &'a str>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -239,6 +244,11 @@ impl TirFunctionArtifact {
                     && block.ops.iter().all(|op| {
                         keys_are_strictly_sorted(&op.attrs)
                             && op.simple_ir_results.last() != Some(&None)
+                            && (op.argument_custody.is_empty()
+                                || (op.argument_custody.len() == op.operands.len()
+                                    && op
+                                        .argument_custody
+                                        .contains(&crate::ir::ParameterCustody::Transferred)))
                     })
             })
             && (self.parameter_custody.is_empty()
@@ -291,6 +301,7 @@ fn artifact_op_ref<'a>(
             .map(|facts| facts.by_content(names)),
         flags: op.flags,
         exact_result: op.exact_result.as_deref(),
+        argument_custody: op.argument_custody().unwrap_or_default(),
         routing: op
             .routing
             .as_deref()
@@ -401,6 +412,7 @@ impl TirOpArtifact {
                 .map(|facts| Box::new(facts.map_field_names(|name| names.intern(name)))),
             flags: op.flags,
             exact_result: op.exact_result,
+            argument_custody: op.argument_custody,
             routing: op.routing.map(|routing| {
                 let class = routing
                     .class_definition
@@ -997,6 +1009,11 @@ mod tests {
         invalid_variable.blocks[0].1.ops[0].simple_ir_var =
             Some(SimpleIrVar::new("source".into(), Some(99)));
         assert!(deserialize(&encode_owned_artifact(&invalid_variable)).is_none());
+
+        let mut invalid_argument = decode_owned_artifact(&function);
+        invalid_argument.blocks[0].1.ops[0].argument_custody =
+            Box::new([crate::ir::ParameterCustody::Transferred]);
+        assert!(deserialize(&encode_owned_artifact(&invalid_argument)).is_none());
 
         let mut duplicate = decode_owned_artifact(&function);
         duplicate.attrs.insert(0, duplicate.attrs[0].clone());

@@ -364,6 +364,16 @@ pub fn verify_operation_shapes(func: &TirFunction) -> Result<(), Vec<VerifyError
 fn verify_op_attributes(func: &TirFunction, errors: &mut Vec<VerifyError>) {
     for (bid, block) in &func.blocks {
         for (op_idx, op) in block.ops.iter().enumerate() {
+            if !op.argument_custody.is_empty()
+                && let Err(error) = crate::ir_schema::validate_custody_projection(
+                    &op.argument_custody,
+                    op.operands.len(),
+                    "TIR argument custody",
+                )
+            {
+                errors.push(VerifyError::op(*bid, op_idx, error));
+                continue;
+            }
             if let Some(index) = op.simple_ir_var().and_then(|var| var.operand_index())
                 && index >= op.operands.len()
             {

@@ -97,7 +97,7 @@ fn a_proven_keyword_call_becomes_the_proven_positional_call() {
     assert_eq!(call.operands, vec![ValueId(0), ValueId(2), ValueId(1)]);
     assert_eq!(
         call.argument_custody(),
-        Some(vec![Borrowed, Transferred, Transferred])
+        Some([Borrowed, Transferred, Transferred].as_slice())
     );
 }
 
@@ -292,7 +292,7 @@ fn surplus_arguments_and_unmatched_keywords_are_collected_before_the_call() {
     );
     assert_eq!(
         call.argument_custody(),
-        Some(vec![Borrowed, Transferred, Transferred, Transferred])
+        Some([Borrowed, Transferred, Transferred, Transferred].as_slice())
     );
 }
 
@@ -423,7 +423,7 @@ fn captured_fixed_entry_reads_the_live_default_and_preserves_the_original_refusa
         direct.operands,
         vec![captured, ValueId(0), probe.results[0]]
     );
-    assert_eq!(direct.argument_custody(), Some(vec![Transferred; 3]));
+    assert_eq!(direct.argument_custody(), Some([Transferred; 3].as_slice()));
     let generic = ops()
         .find(|op| op.origin == Some(OpKind::CallFunc))
         .unwrap();

@@ -1681,7 +1681,7 @@ pub(in crate::tir) fn lower_static_call_arguments_with_shape(
                     target.index()
                 )
             });
-            let custody = op.argument_custody();
+            let custody = op.argument_custody().map(<[_]>::to_vec);
             op.operands.insert(0, *seed);
             if let Some(mut custody) = custody {
                 custody.insert(0, molt_ir::ParameterCustody::Borrowed);
@@ -2570,7 +2570,7 @@ fn captured_direct_call(
 ) -> (Option<TirOp>, TirOp) {
     call.opcode = OpCode::DirectCall;
     call.origin = None;
-    let mut custody = call.argument_custody();
+    let mut custody = call.argument_custody().map(<[_]>::to_vec);
     if let Some(custody) = custody.as_mut() {
         custody[0] = crate::ir::ParameterCustody::Borrowed;
     }

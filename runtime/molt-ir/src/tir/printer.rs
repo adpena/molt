@@ -149,6 +149,10 @@ fn print_op(op: &TirOp, names: &TirNameInterner) -> String {
     } else {
         format!(" flags={:?}{attrs_str}", op.flags())
     };
+    let attrs_str = match op.argument_custody() {
+        Some(custody) => format!(" argument_custody={custody:?}{attrs_str}"),
+        None => attrs_str,
+    };
     let attrs_str = match &op.exact_result {
         Some(proof) => format!(" exact_result={proof:?}{attrs_str}"),
         None => attrs_str,

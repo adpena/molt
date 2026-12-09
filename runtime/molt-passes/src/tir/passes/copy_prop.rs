@@ -30,7 +30,7 @@ use crate::tir::values::ValueId;
 fn removable_copy_source(op: &TirOp) -> Option<ValueId> {
     let source = super::value_identity::copy_value_source(op)?;
     if op.operands.len() != 1
-        || op.operand_custody(0) != crate::ir::ParameterCustody::Borrowed
+        || op.argument_custody().is_some()
         || !op.origin.is_none_or(|kind| {
             matches!(
                 kind,

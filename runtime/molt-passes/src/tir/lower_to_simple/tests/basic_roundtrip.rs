@@ -422,7 +422,7 @@ fn positional_runtime_candidate_keeps_dynamic_callee_and_custody() {
             assert_eq!(call.runtime, None);
             assert_eq!(call.callee, None);
             assert_eq!(call.operands.len(), 2);
-            assert_eq!(call.argument_custody(), Some(vec![Transferred; 2]));
+            assert_eq!(call.argument_custody(), Some([Transferred; 2].as_slice()));
             assert_eq!(
                 call.definition_facts().runtime_candidate,
                 admitted.then_some(candidate)
@@ -517,7 +517,10 @@ fn source_call_argument_custody_survives_tir_roundtrip() {
         })
         .map(TirOp::argument_custody)
         .collect::<Vec<_>>();
-    assert_eq!(lifted, expected);
+    assert_eq!(
+        lifted,
+        expected.each_ref().map(|custody| custody.as_deref())
+    );
 
     let lowered = lower_to_simple_ir(&Default::default(), &tir)
         .into_iter()
