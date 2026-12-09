@@ -30,6 +30,7 @@ from molt.process_environment import ProcessEnvironment, ProcessEnvironmentBuild
 
 RECORD = "molt-environment.json"
 SCHEMA = "molt.uv-environment.v1"
+_BYTECODE_DIRNAME = ".bytecode"
 _MAX_RECORD_BYTES = 64 * 1024
 SYNC_TIMEOUT_S = 1800.0
 # The record's mtime is the environment's last use, refreshed at most daily.
@@ -223,7 +224,7 @@ def bytecode_prefix(root: Path) -> Path:
     so checkouts and interpreters never collide. Bytecode stays out of the
     checkouts and out of the environments.
     """
-    return root.parent / ".bytecode"
+    return root.parent / _BYTECODE_DIRNAME
 
 
 def bytecode_arguments(root: Path) -> tuple[str, str]:
@@ -454,24 +455,36 @@ def _source_of(prefix: Path, cache: Path) -> Path:
     return Path("/").joinpath(*cache.relative_to(prefix).parts)
 
 
-def _prune_bytecode(prefix: Path, apply: bool) -> list[dict[str, str]]:
+def _prune_bytecode(
+    prefix: Path, apply: bool, *, source_parent: Path | None = None
+) -> list[dict[str, str]]:
     """Delete each cache subtree whose mirrored source directory is gone (a
     retired worktree's, a deleted package's). CPython names cache files by
     absolute source path, so the mirror is exact on POSIX; Windows prefixes
     differ by drive and are left alone."""
     from molt.file_deletion import delete_path
+    from molt.file_publication import resolve_owned_path
 
     pruned: list[dict[str, str]] = []
     if os.name == "nt" or not prefix.is_dir():
         return pruned
-    pending = [prefix]
+    if source_parent is None:
+        pending = [prefix]
+    else:
+        parent = prefix.joinpath(*source_parent.relative_to(source_parent.anchor).parts)
+        try:
+            parent = resolve_owned_path(parent)
+        except ValueError:
+            return pruned
+        pending = [parent] if parent.is_relative_to(prefix) and parent.is_dir() else []
     while pending:
         directory = pending.pop()
         for child in sorted(directory.iterdir()):
             if child.is_symlink() or not child.is_dir():
                 continue
             if _source_of(prefix, child).is_dir():
-                pending.append(child)
+                if source_parent is None:
+                    pending.append(child)
                 continue
             if apply:
                 delete_path(child, owning_root=prefix)
@@ -479,6 +492,26 @@ def _prune_bytecode(prefix: Path, apply: bool) -> list[dict[str, str]]:
                 {"path": str(child), "reason": "its source directory is gone"}
             )
     return pruned
+
+
+def retire_checkout_bytecode(
+    checkout: Path, checkout_parent: Path, *, custody: Path, environ: Mapping[str, str]
+) -> list[dict[str, str]]:
+    """Prune only immediate mirrors of removed checkouts on the custody volume."""
+    from molt.file_publication import resolve_owned_path
+
+    try:
+        prefix = resolve_owned_path(
+            environments_root(checkout, environ) / _BYTECODE_DIRNAME
+        )
+        if (
+            not prefix.is_relative_to(custody)
+            or prefix.stat().st_dev != custody.stat().st_dev
+        ):
+            return []
+    except (FileNotFoundError, ValueError):
+        return []
+    return _prune_bytecode(prefix, True, source_parent=checkout_parent)
 
 
 def retire_unused(
@@ -531,7 +564,7 @@ def retire_unused(
             retired.append(
                 {"path": str(environment_dir), "reason": "unused for 30 days"}
             )
-        retired.extend(_prune_bytecode(root / ".bytecode", apply))
+        retired.extend(_prune_bytecode(root / _BYTECODE_DIRNAME, apply))
     # The images the shared environments replaced: one directory per checkout.
     live = {checkout_component(path): path for path in checkouts}
     legacy = artifact_root / "build-environments" / "development"

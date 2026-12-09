@@ -297,8 +297,9 @@ record publication and reader use. Native links and shared-image construction
 hold the archive generation's shared lock through linker exit. The collector
 reads flat metadata and acquires the prune and exclusive publication locks
 before removal.
-It measures free space after each retirement. A remaining shortfall lets the
-build-record store trim entries at its usual retention age and cadence.
+It measures free space after each retirement. Under pressure it retires
+bytecode mirrors of absent farm worktrees without walking live checkout caches
+and lets the build-record store trim entries at its usual retention age and cadence.
 If more space is needed, the
 collector tries each recorded slot flock in last-use order, including slots
 removed from the current inventory. It uses the newer of the record and the

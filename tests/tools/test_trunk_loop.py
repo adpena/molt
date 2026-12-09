@@ -459,6 +459,43 @@ def test_farm_shortfall_trims_idle_build_records(tmp_path: Path) -> None:
     assert active.exists() and transient.exists()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="CPython POSIX bytecode mirror")
+def test_farm_shortfall_retires_bytecode_only_for_absent_worktrees(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from molt import uv_environment
+
+    host = cross_run.Host(
+        name="farm",
+        target="aarch64-unknown-linux-gnu",
+        transport="ssh",
+        os=cross_run.HostOS.LINUX,
+        custody_root=str(tmp_path),
+        remote_dir=str(tmp_path),
+        checkout=str(tmp_path / "molt-src"),
+    )
+    store = tmp_path / "python-environments"
+    monkeypatch.setattr(uv_environment, "environments_root", lambda *_args: store)
+    prefix = uv_environment.bytecode_prefix(store / "python")
+    worktrees = tmp_path / "worktrees"
+    live_checkout = worktrees / "live"
+    live_checkout.mkdir(parents=True)
+    live = prefix.joinpath(*live_checkout.parts[1:], "old-package")
+    dead = prefix.joinpath(*worktrees.parts[1:], "dead")
+    foreign = prefix.joinpath(*tmp_path.parts[1:], "another-source")
+    for path in (live, dead, foreign):
+        path.mkdir(parents=True)
+        (path / "entry.pyc").write_bytes(b"bytecode")
+
+    trunk_loop.collect_farm_targets(
+        host,
+        required_free_bytes=1 << 20,
+        measure_free=lambda _: 0 if dead.exists() else 1 << 30,
+    )
+    assert not dead.exists()
+    assert live.exists() and foreign.exists()
+
+
 def test_wsl_capacity_credits_the_images_own_slack(tmp_path: Path) -> None:
     """A guest build's room on the Windows drive is the drive's free space plus
     the bytes the dynamic image already holds that ext4 does not use: freed

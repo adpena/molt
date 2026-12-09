@@ -2853,6 +2853,20 @@ def collect_farm_targets(
                         ):
                             trim_if_due(records)
                             free = measure(custody)
+            if free < required_free_bytes:
+                from molt.uv_environment import retire_checkout_bytecode
+
+                retired = retire_checkout_bytecode(
+                    Path(host.checkout),
+                    custody / "worktrees",
+                    custody=custody,
+                    environ=env,
+                )
+                if retired:
+                    print(
+                        f"{host.name}: retired bytecode of {len(retired)} removed worktree(s)"
+                    )
+                    free = measure(custody)
         if free < required_free_bytes:
             candidates = []
             for slot, lock in recorded_worker_slot_locks(Path(host.remote_dir)):
