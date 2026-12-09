@@ -274,7 +274,7 @@ For IV-SR: `strength_reduction.rs:101-113` contains the deferred `FloorDiv`/`Mod
 **loop_unroll.rs** — add to the existing `#[cfg(test)]` module:
 
 Test name: `test_unroll_survives_check_exception_body`
-Setup: Use `build_test_loop(0, 4, 1, 1)` (from the existing helper at line 1215), then add a `CheckException` op to the body block with `value: AttrValue::Int(99)` and a matching entry in `func.label_id_map`. Set `func.has_exception_handling = true` (which will be true in practice). Assert `stats.ops_added > 0` — the loop IS unrolled despite `has_exception_handling == true`, because `has_exception_handlers()` returns false.
+Setup: Use `build_test_loop(0, 4, 1, 1)` (from the existing helper at line 1215), then add a `CheckException` op to the body block using `with_exception_label(99)` and add the matching `func.label_id_map` entry. Set `func.has_exception_handling = true` (which will be true in practice). Assert `stats.ops_added > 0` — the loop IS unrolled despite `has_exception_handling == true`, because `has_exception_handlers()` returns false.
 
 Test name: `test_unroll_bails_try_in_body`
 Setup: Build same loop, add a `TryStart` op to the body block. Assert `stats.ops_added == 0` — correctly refused.
@@ -558,7 +558,7 @@ Tasks:
 
 **On `loop_unroll` and the header-1-arg requirement:** After Phase 2 fixes range_devirt firing, the loop shape will have exactly 1 block arg (the induction variable). The unroller's requirement at `loop_unroll.rs:271` (`header_block.args.len() != 1`) remains correct and unchanged.
 
-**On the unrolled body's `CheckException` ops:** The current `unroll_candidate` function at `loop_unroll.rs:517` clones body ops verbatim (lines 596-614) via `op.attrs.clone()`. The `value: AttrValue::Int(label)` attribute on `CheckException` ops is preserved in the clone. This is correct: all clones point at the same handler label, which resolves to the same handler block outside the loop. No remapping needed.
+**On the unrolled body's `CheckException` ops:** The shared operation clone preserves the typed exception label on each `CheckException`. This is correct: all clones point at the same handler label, which resolves to the same handler block outside the loop. No remapping needed.
 
 **On Phase 3 IV-SR and Mutates::Cfg:** Adding block arguments to the loop header changes the block structure (block args are part of the block definition), so the pass is `Mutates::Cfg`. The `AnalysisManager::invalidate_cfg` will be called after it runs, clearing LoopForest, PredMap, ImmediateDoms, etc. This is correct — the loop structure is preserved but the AnalysisManager treats the function as potentially restructured.
 
