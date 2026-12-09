@@ -6065,7 +6065,7 @@ def test_the_keepalive_label_names_only_the_gate_commands_first_words(drv, monke
     assert seen == ["gate python tools/a.py --one --two ...", "gate cargo test"]
 
 
-@pytest.mark.usefixtures("roomy_test_host")
+@pytest.mark.usefixtures("ample_host_memory")
 def test_gates_overlap_across_classes_and_rules_cargo_gates_overlap(
     drv: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -6258,7 +6258,7 @@ def test_landing_gate_executor_projects_the_live_host_grant(
 
 
 @pytest.fixture
-def roomy_test_host(monkeypatch: pytest.MonkeyPatch) -> None:
+def ample_host_memory(monkeypatch: pytest.MonkeyPatch) -> None:
     """Give synthetic gate batches a fixed CPU and memory budget."""
     from molt import host_capacity
 
@@ -6306,7 +6306,7 @@ def _heavy_runtime(molt_dev_gates, tmp_path, gates, run_captured_gate):
     )
 
 
-@pytest.mark.usefixtures("roomy_test_host")
+@pytest.mark.usefixtures("ample_host_memory")
 def test_a_building_pytest_session_counts_as_a_session_and_waits_for_earlier_builds(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -6387,7 +6387,7 @@ def test_the_stdlib_intrinsic_audit_runs_after_the_backend_prebuild() -> None:
     assert audit.dependencies == (prebuild.id,)
 
 
-@pytest.mark.usefixtures("roomy_test_host")
+@pytest.mark.usefixtures("ample_host_memory")
 def test_python_selector_overlaps_its_rules_cargo_writer_without_overlapping_writers(
     tmp_path,
 ):
