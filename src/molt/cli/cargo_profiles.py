@@ -10,6 +10,8 @@ import re
 from molt.cli.build_request import BuildProfile
 
 _CARGO_PROFILE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
+BACKEND_PROFILE_ENV = "MOLT_BACKEND_PROFILE"
+RELEASE_BACKEND_CARGO_PROFILE_ENV = "MOLT_RELEASE_BACKEND_CARGO_PROFILE"
 
 
 @typed_cache(maxsize=32)
@@ -27,7 +29,7 @@ def _resolve_backend_profile_cached(
 def _resolve_backend_profile() -> tuple[BuildProfile, str | None]:
     """Select the host compiler independently of the guest build profile."""
     return _resolve_backend_profile_cached(
-        os.environ.get("MOLT_BACKEND_PROFILE"),
+        os.environ.get(BACKEND_PROFILE_ENV),
     )
 
 
@@ -89,7 +91,7 @@ def _resolve_backend_cargo_profile_name_cached(
     backend_env_var = (
         "MOLT_DEV_BACKEND_CARGO_PROFILE"
         if build_profile == "dev"
-        else "MOLT_RELEASE_BACKEND_CARGO_PROFILE"
+        else RELEASE_BACKEND_CARGO_PROFILE_ENV
     )
     normalized_backend = backend_raw.strip()
     default_profile = "dev-fast" if build_profile == "dev" else "release"
@@ -105,7 +107,7 @@ def _resolve_backend_cargo_profile_name(
     backend_env_var = (
         "MOLT_DEV_BACKEND_CARGO_PROFILE"
         if build_profile == "dev"
-        else "MOLT_RELEASE_BACKEND_CARGO_PROFILE"
+        else RELEASE_BACKEND_CARGO_PROFILE_ENV
     )
     return _resolve_backend_cargo_profile_name_cached(
         build_profile,

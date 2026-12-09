@@ -19,7 +19,13 @@ tail.
 
 from __future__ import annotations
 
-from tools.molt_dev_policy import Deferred, GateEnvironment, LandingMode
+from tools.molt_dev_policy import (
+    Deferred,
+    GateEnvironment,
+    LandingBackendCargoProfile,
+    LandingMode,
+    backend_prebuild_command,
+)
 from tools.proof_plan import CargoTargetAccess
 
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
@@ -404,6 +410,29 @@ class GateRuntime:
     capacity_recovery_lock: LockType = field(default_factory=threading.Lock)
     failed_capacity_roots: set[Path] = field(default_factory=set)
 
+    def backend_cargo_profile(self, gate: Gate) -> LandingBackendCargoProfile | None:
+        if gate.backend or gate.pytest or gate.command == backend_prebuild_command():
+            return self.mode.backend_cargo_profile
+        return None
+
+    def environment_for(
+        self, gate: Gate, profile: LandingBackendCargoProfile | None
+    ) -> GateEnvironment:
+        environment = self.environments[gate.toolchains]
+        if profile is None:
+            return environment
+        from molt.cli.cargo_profiles import (
+            BACKEND_PROFILE_ENV,
+            RELEASE_BACKEND_CARGO_PROFILE_ENV,
+        )
+
+        return environment.overlay(
+            {
+                BACKEND_PROFILE_ENV: "release",
+                RELEASE_BACKEND_CARGO_PROFILE_ENV: profile.value,
+            }
+        )
+
 
 def gate_runs_pytest(gate: Gate, *, repo: Path) -> bool:
     """Structured cohorts and literal rule commands share the argv authority."""
@@ -772,8 +801,6 @@ def _shared_target_order(commands: list[_LocalGateCommand]) -> list[_LocalGateCo
     (``with_backend_prebuild``), whatever its own Cargo access: they admit
     that backend.
     """
-    from tools.molt_dev_policy import backend_prebuild_command
-
     prebuild = backend_prebuild_command()
     first = tuple(c.id for c in commands if c.gate.command == prebuild)
     ordered: list[_LocalGateCommand] = []
@@ -1017,8 +1044,6 @@ def run_selected_gates(
         ),
     )
     # The backend prebuild leads: no pytest batch may start before it.
-    from tools.molt_dev_policy import backend_prebuild_command
-
     prebuild = backend_prebuild_command()
     heavy.sort(key=lambda entry: entry[1].command != prebuild)
     block = 0
@@ -1087,8 +1112,6 @@ def _run_heavy_batches(
     keep_going: bool,
 ) -> list[CandidateFailure]:
     from molt import host_capacity
-    from tools.molt_dev_policy import backend_prebuild_command
-
     prebuild = backend_prebuild_command()
     failures: list[CandidateFailure] = []
     continuation = 0
@@ -1707,10 +1730,13 @@ def _run_serial_gate(
         else runtime.cargo_outputs.get(gate.toolchains, ())
     )
     required = runtime.capacity_requirements.get(gate.toolchains, 0)
-    environment = runtime.environments[gate.toolchains]
+    profile = runtime.backend_cargo_profile(gate)
+    environment = runtime.environment_for(gate, profile)
     before = _admit_gate_launch_capacity(runtime, paths, environment, shown)
     started = time.monotonic()
     details = gate_details(ordinal, gate)
+    if profile is not None:
+        details["backend_cargo_profile"] = profile.value
     if collection:
         details["command"] = {"kind": "argv", "argv": list(cmd)}
     runtime.progress.emit(f"{phase}_started", **details)
@@ -1987,6 +2013,9 @@ def _run_executor_block(
                 "skip_reason": "executor global stop before launch",
             }
         shown = display(command.gate.command)
+        profile = runtime.backend_cargo_profile(command.gate)
+        if profile is not None:
+            record["backend_cargo_profile"] = profile.value
         paths = (
             runtime.cargo_outputs.get(command.gate.toolchains, ())
             if command.gate.cargo_target_access is CargoTargetAccess.SHARED
@@ -2010,9 +2039,7 @@ def _run_executor_block(
             }
             if allocation.memory_bytes is not None:
                 overrides[host_capacity.MEMORY_SLICE_ENV] = str(allocation.memory_bytes)
-            environment = runtime.environments[command.gate.toolchains].overlay(
-                overrides
-            )
+            environment = runtime.environment_for(command.gate, profile).overlay(overrides)
             if (
                 cargo_jobs is not None
                 and command.gate.cargo_target_access is not CargoTargetAccess.NONE
