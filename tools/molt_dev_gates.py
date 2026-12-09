@@ -420,6 +420,13 @@ class GateRuntime:
         self, gate: Gate, profile: LandingBackendCargoProfile | None
     ) -> GateEnvironment:
         environment = self.environments[gate.toolchains]
+        if self.try_run is not None:
+            # A local try run binds its own pytest argv and source import root.
+            # Outer farm telemetry belongs to the parent's invocation.
+            environment = replace(
+                environment,
+                environment=environment.environment.without(("PYTEST_ADDOPTS",)),
+            )
         if profile is None:
             return environment
         from molt.cli.cargo_profiles import (
