@@ -457,7 +457,8 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
             .map(|&operand| view.operand(b, &mut custody, operand))
             .collect();
         let mut spilled = words[1..].to_vec();
-        for name in &names.0 {
+        for &name in &names.0 {
+            let name = self.func.names().resolve(name);
             let literal = super::constants::literal(
                 b,
                 molt_codegen_abi::literal_cell::LiteralKind::Str,

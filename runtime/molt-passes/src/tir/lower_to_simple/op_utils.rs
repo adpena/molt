@@ -97,8 +97,12 @@ pub(super) fn annotate_lowered_op(
             .map(|slot| slot.map_module(|name| names.resolve(*name).to_owned()));
         cold.method_site = tir_op.method_site();
         cold.runtime_candidate = facts.runtime_candidate;
-        cold.python_signature = tir_op.python_signature();
-        cold.keyword_names = tir_op.keyword_names();
+        cold.python_signature = tir_op
+            .python_signature()
+            .map(|signature| signature.map_names(|&name| names.resolve(name).to_owned()));
+        cold.keyword_names = tir_op
+            .keyword_names()
+            .map(|keywords| keywords.map_names(|&name| names.resolve(name).to_owned()));
         cold.exception_source = tir_op.exception_source_kind();
         cold.frame_location = tir_op.frame_location();
         if argument_custody.is_some() {

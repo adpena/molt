@@ -34,9 +34,10 @@ pub use captured::bind_captured_calls;
 
 use molt_ir::FunctionId;
 use molt_ir::OpKind;
-use molt_ir::call_binding::{ParameterSource, PythonSignature, bind_static_call};
+use molt_ir::call_binding::{BindingRefusal, ParameterSource, PythonSignature, bind_static_call};
 use molt_ir::deterministic_hash::{HashMap, HashSet};
 use molt_ir::linkage_abi::FunctionSignatures;
+use molt_ir::tir::names::{TirNameId, TirNameInterner};
 
 use crate::ir::ParameterCustody;
 use crate::tir::function::TirModule;
@@ -76,14 +77,14 @@ impl CallBindingReport {
 }
 
 /// The parameter shape each function's `func_new` publishes in this module.
-fn published_signatures(module: &TirModule) -> HashMap<FunctionId, PythonSignature> {
+fn published_signatures(module: &TirModule) -> HashMap<FunctionId, PythonSignature<TirNameId>> {
     let mut signatures = HashMap::default();
     for function in &module.functions {
         for op in function.blocks().flat_map(|block| &block.ops) {
             if matches!(op.origin, Some(OpKind::FuncNew | OpKind::FuncNewClosure))
                 && let (Some(callee), Some(signature)) = (op.callee, op.python_signature())
             {
-                signatures.insert(callee, signature);
+                signatures.insert(callee, signature.clone());
             }
         }
     }
@@ -107,48 +108,81 @@ impl EntryParameters<'_> {
     }
 }
 
+enum KeywordRefusal {
+    UnlinkedCallee,
+    MissingSignature,
+    MissingEntry,
+    Arity { entry: usize, signature: usize },
+    Arguments(BindingRefusal),
+    KeywordDefault(TirNameId),
+    PositionalDefault,
+    MissingObservation,
+}
+
+impl KeywordRefusal {
+    fn describe(&self, names: &TirNameInterner) -> String {
+        match self {
+            Self::UnlinkedCallee => "the call names no compiled callee".into(),
+            Self::MissingSignature => {
+                "no signature reached the call (callee outside this document)".into()
+            }
+            Self::MissingEntry => "the callee's entry is outside this document's linkage".into(),
+            Self::Arity { entry, signature } => {
+                format!("the callee's entry takes {entry} parameters, its signature {signature}")
+            }
+            Self::Arguments(why) => why.describe(names),
+            Self::KeywordDefault(name) => format!(
+                "keyword-only parameter `{}` is left to its default",
+                names.resolve(*name)
+            ),
+            Self::PositionalDefault => "a parameter is left to its positional default".into(),
+            Self::MissingObservation => {
+                "no exception check follows the call to observe a collected *args or **kwargs"
+                    .into()
+            }
+        }
+    }
+}
+
 /// Why a proven keyword call keeps its keyword form, or the source of each
 /// parameter of the callee's entry, in entry order.
 fn binding(
     op: &TirOp,
-    signatures: &HashMap<FunctionId, PythonSignature>,
+    signatures: &HashMap<FunctionId, PythonSignature<TirNameId>>,
     parameters: &EntryParameters<'_>,
-) -> Result<Vec<ParameterSource>, String> {
+) -> Result<Vec<ParameterSource>, KeywordRefusal> {
     let names = op
         .keyword_names()
         .expect("a call_keywords carries its names");
-    let callee = op.callee.ok_or("the call names no compiled callee")?;
+    let callee = op.callee.ok_or(KeywordRefusal::UnlinkedCallee)?;
     let signature = op
         .python_signature()
-        .or_else(|| signatures.get(&callee).cloned())
-        .ok_or("no signature reached the call (callee outside this document)")?;
-    let entry = parameters
-        .of(callee)
-        .ok_or("the callee's entry is outside this document's linkage")?;
+        .or_else(|| signatures.get(&callee))
+        .ok_or(KeywordRefusal::MissingSignature)?;
+    let entry = parameters.of(callee).ok_or(KeywordRefusal::MissingEntry)?;
     if entry != signature.parameter_count() {
-        return Err(format!(
-            "the callee's entry takes {entry} parameters, its signature {}",
-            signature.parameter_count()
-        ));
+        return Err(KeywordRefusal::Arity {
+            entry,
+            signature: signature.parameter_count(),
+        });
     }
     let supplied = op.operands.len() - 1;
     let positional = supplied - names.len();
     let sources =
-        bind_static_call(&signature, positional, &names).map_err(|refusal| refusal.describe())?;
+        bind_static_call(signature, positional, &names.0).map_err(KeywordRefusal::Arguments)?;
     if let Some(index) = sources.iter().find_map(|source| match source {
         ParameterSource::KeywordOnlyDefault(index) => Some(*index),
         _ => None,
     }) {
-        return Err(format!(
-            "keyword-only parameter `{}` is left to its default",
-            signature.keyword_only[index]
+        return Err(KeywordRefusal::KeywordDefault(
+            signature.keyword_only[index],
         ));
     }
     if sources
         .iter()
         .any(|source| matches!(source, ParameterSource::PositionalDefault(_)))
     {
-        return Err("a parameter is left to its positional default".to_string());
+        return Err(KeywordRefusal::PositionalDefault);
     }
     Ok(sources)
 }
@@ -183,6 +217,7 @@ fn rewrite_positional(
     ops: &mut [TirOp],
     call: usize,
     sources: &[ParameterSource],
+    name_table: &TirNameInterner,
     mut fresh: impl FnMut() -> ValueId,
 ) -> Vec<TirOp> {
     let op = &ops[call];
@@ -229,7 +264,11 @@ fn rewrite_positional(
                     constant.inherit_source_from(op);
                     constant.attrs.insert(
                         "s_value".into(),
-                        AttrValue::Str(names.0[argument - positional].clone()),
+                        AttrValue::Str(
+                            name_table
+                                .resolve(names.0[argument - positional])
+                                .to_owned(),
+                        ),
                     );
                     built.push(constant);
                     pairs.extend([key, arguments[argument]]);
@@ -267,6 +306,8 @@ fn rewrite_positional(
 
 /// Bind every proven keyword call whose callee's signature reaches it.
 pub fn run(module: &mut TirModule, linkage: Option<&FunctionSignatures>) -> CallBindingReport {
+    module.reconcile_names();
+    let name_table = module.shared_names();
     let signatures = published_signatures(module);
     let parameters = EntryParameters {
         bodies: module
@@ -323,9 +364,7 @@ pub fn run(module: &mut TirModule, linkage: Option<&FunctionSignatures>) -> Call
                                 )
                             });
                             if collects && call_observation(&ops, call).is_none() {
-                                Err("no exception check follows the call to observe a \
-                                     collected *args or **kwargs"
-                                    .to_string())
+                                Err(KeywordRefusal::MissingObservation)
                             } else {
                                 Ok(sources)
                             }
@@ -333,9 +372,13 @@ pub fn run(module: &mut TirModule, linkage: Option<&FunctionSignatures>) -> Call
                         changed = true;
                         match bound {
                             Ok(sources) => {
-                                let built = rewrite_positional(&mut ops, call, &sources, || {
-                                    function.fresh_value()
-                                });
+                                let built = rewrite_positional(
+                                    &mut ops,
+                                    call,
+                                    &sources,
+                                    &name_table,
+                                    || function.fresh_value(),
+                                );
                                 spliced.extend(built);
                                 report.bound += 1;
                             }
@@ -346,6 +389,7 @@ pub fn run(module: &mut TirModule, linkage: Option<&FunctionSignatures>) -> Call
                                 let op = &mut ops[call];
                                 op.set_proven_target(false);
                                 op.set_python_signature(None);
+                                let reason = reason.describe(&name_table);
                                 report.refused.push(format!(
                                     "{} line {}: keyword call stays generic: {reason}",
                                     function.name,

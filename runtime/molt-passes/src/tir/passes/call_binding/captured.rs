@@ -1,11 +1,12 @@
 //! Bind fixed positional calls of an actual captured function object.
 
 use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
-use molt_ir::call_binding::{KeywordNames, ParameterSource, PythonSignature, bind_static_call};
+use molt_ir::call_binding::{BindingRefusal, ParameterSource, PythonSignature, bind_static_call};
 use molt_ir::deterministic_hash::HashMap;
 use molt_ir::ir::ParameterCustody;
 use molt_ir::tir::blocks::BlockId;
 use molt_ir::tir::function::TirFunction;
+use molt_ir::tir::names::{TirNameId, TirNameInterner};
 use molt_ir::tir::ops::{OpCode, TirOp};
 use molt_ir::tir::values::ValueId;
 use molt_ir::{FunctionId, FunctionSet, OpKind};
@@ -25,7 +26,7 @@ struct Binding {
     observed: usize,
 }
 
-fn published_function(op: &TirOp) -> Option<(ValueId, (FunctionId, PythonSignature))> {
+fn published_function(op: &TirOp) -> Option<(ValueId, (FunctionId, &PythonSignature<TirNameId>))> {
     if !matches!(op.opcode, OpCode::ModuleGetGlobal | OpCode::StaticCellLoad)
         || !op
             .global_slot()
@@ -42,17 +43,17 @@ fn published_function(op: &TirOp) -> Option<(ValueId, (FunctionId, PythonSignatu
 enum Refusal {
     Variadic,
     EntryShape,
-    Arguments(molt_ir::call_binding::BindingRefusal),
+    Arguments(BindingRefusal),
     Custody,
     Observation(super::expand::ObservationShape),
 }
 
 impl Refusal {
-    fn describe(self) -> String {
+    fn describe(self, names: &TirNameInterner) -> String {
         match self {
             Self::Variadic => "the compiled entry packs variadic arguments".into(),
             Self::EntryShape => "the physical entry has a closure or different arity".into(),
-            Self::Arguments(why) => why.describe(),
+            Self::Arguments(why) => why.describe(names),
             Self::Custody => "the physical entry and supplied values have different custody".into(),
             Self::Observation(shape) => shape.describe().into(),
         }
@@ -62,7 +63,7 @@ impl Refusal {
 fn fixed_entry(
     call: &TirOp,
     supplied: usize,
-    signature: &PythonSignature,
+    signature: &PythonSignature<TirNameId>,
     entry: &TirFunction,
 ) -> Result<(Vec<ParameterSource>, Vec<ParameterCustody>), Refusal> {
     if signature.var_keyword || signature.var_positional {
@@ -71,8 +72,7 @@ fn fixed_entry(
     if entry.has_closure_parameter() || entry.param_types.len() != signature.parameter_count() {
         return Err(Refusal::EntryShape);
     }
-    let sources = bind_static_call(signature, supplied, &KeywordNames(Vec::new()))
-        .map_err(Refusal::Arguments)?;
+    let sources = bind_static_call(signature, supplied, &[]).map_err(Refusal::Arguments)?;
     let custody: Vec<_> = (0..signature.parameter_count())
         .map(|position| entry.parameter_custody(position))
         .collect();
@@ -176,7 +176,7 @@ pub fn bind_captured_calls(
                                 "{} line {line}: captured {} stays generic: {}",
                                 body.name,
                                 rows[target.index()].1.name,
-                                why.describe()
+                                why.describe(body.names())
                             )
                             .expect("write to string");
                         }

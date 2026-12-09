@@ -14,34 +14,30 @@
 //! Physical entry order (after any closure parameter): `positional`, then
 //! `*args`, then `keyword_only`, then `**kwargs`.
 
-use crate::tir::ops::{AttrValue, TirOp};
-
-/// TIR attribute projection of a definition's [`PythonSignature`] on its creation,
-/// a proven call or a read proved to load that exact published function.
-pub const PYTHON_SIGNATURE_ATTR: &str = "python_signature";
-/// TIR attribute projection of [`KeywordNames`] on a `call_keywords`.
-pub const KEYWORD_NAMES_ATTR: &str = "keyword_names";
+use crate::deterministic_hash::{HashMap, HashSet};
+use crate::tir::names::{TirNameId, TirNameInterner};
+use crate::tir::ops::TirOp;
 
 /// A def's parameter shape, built once by the frontend from its
 /// `ast.arguments` (`molt.compiler_analysis.python_signature`).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct PythonSignature {
+pub struct PythonSignature<N = String> {
     /// Positional-only names, then positional-or-keyword names.
-    pub positional: Vec<String>,
+    pub positional: Vec<N>,
     /// How many leading `positional` names are positional-only.
     pub positional_only: u32,
     /// Keyword-only names, in source order.
-    pub keyword_only: Vec<String>,
+    pub keyword_only: Vec<N>,
     /// How many trailing `positional` names have defaults.
     pub positional_defaults: u32,
     /// The keyword-only names that have defaults, in source order.
-    pub keyword_only_defaults: Vec<String>,
+    pub keyword_only_defaults: Vec<N>,
     pub var_positional: bool,
     pub var_keyword: bool,
 }
 
-impl PythonSignature {
+impl<N> PythonSignature<N> {
     /// A full-arity positional call fits the physical entry without binding.
     pub fn direct_shape(&self) -> bool {
         !self.var_positional && !self.var_keyword && self.keyword_only.is_empty()
@@ -55,57 +51,43 @@ impl PythonSignature {
             + usize::from(self.var_keyword)
     }
 
-    /// Whether the shape is internally consistent: counts within their lists,
-    /// keyword-only defaults among the keyword-only names, no name twice.
+    pub fn map_names<M>(&self, mut map: impl FnMut(&N) -> M) -> PythonSignature<M> {
+        PythonSignature {
+            positional: self.positional.iter().map(&mut map).collect(),
+            positional_only: self.positional_only,
+            keyword_only: self.keyword_only.iter().map(&mut map).collect(),
+            positional_defaults: self.positional_defaults,
+            keyword_only_defaults: self.keyword_only_defaults.iter().map(map).collect(),
+            var_positional: self.var_positional,
+            var_keyword: self.var_keyword,
+        }
+    }
+}
+
+impl<N: Ord> PythonSignature<N> {
+    /// Counts fit their lists, keyword defaults name keyword-only parameters,
+    /// and every parameter has a unique name.
     pub fn is_well_formed(&self) -> bool {
-        let names = self.positional.iter().chain(&self.keyword_only);
-        let mut seen = std::collections::BTreeSet::new();
-        names.into_iter().all(|name| seen.insert(name.as_str()))
+        let mut keywords: Vec<_> = self.keyword_only.iter().collect();
+        keywords.sort_unstable();
+        let unique_names = names_are_unique(self.positional.iter().chain(&self.keyword_only));
+        unique_names
             && self.positional_only as usize <= self.positional.len()
             && self.positional_defaults as usize <= self.positional.len()
             && self
                 .keyword_only_defaults
                 .iter()
-                .all(|name| self.keyword_only.contains(name))
-    }
-
-    pub fn encode(&self) -> Vec<u8> {
-        let mut bytes = Vec::new();
-        put_names(&mut bytes, &self.positional);
-        bytes.extend_from_slice(&self.positional_only.to_le_bytes());
-        put_names(&mut bytes, &self.keyword_only);
-        bytes.extend_from_slice(&self.positional_defaults.to_le_bytes());
-        put_names(&mut bytes, &self.keyword_only_defaults);
-        bytes.push(u8::from(self.var_positional) | (u8::from(self.var_keyword) << 1));
-        bytes
-    }
-
-    pub fn decode(mut bytes: &[u8]) -> Option<Self> {
-        let positional = take_names(&mut bytes)?;
-        let positional_only = take_u32(&mut bytes)?;
-        let keyword_only = take_names(&mut bytes)?;
-        let positional_defaults = take_u32(&mut bytes)?;
-        let keyword_only_defaults = take_names(&mut bytes)?;
-        let (&flags, rest) = bytes.split_first()?;
-        (rest.is_empty() && flags <= 0b11).then_some(Self {
-            positional,
-            positional_only,
-            keyword_only,
-            positional_defaults,
-            keyword_only_defaults,
-            var_positional: flags & 1 != 0,
-            var_keyword: flags & 2 != 0,
-        })
+                .all(|name| keywords.binary_search(&name).is_ok())
     }
 }
 
-/// A `call_keywords`'s keyword identifiers in source order; its last
-/// `len()` argument operands are their values.
+/// A keyword call's identifiers in source order. Its final `len()` arguments
+/// are their values.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(transparent)]
-pub struct KeywordNames(pub Vec<String>);
+pub struct KeywordNames<N = String>(pub Vec<N>);
 
-impl KeywordNames {
+impl<N> KeywordNames<N> {
     pub fn len(&self) -> usize {
         self.0.len()
     }
@@ -114,51 +96,22 @@ impl KeywordNames {
         self.0.is_empty()
     }
 
-    /// Non-empty, and no name twice: CPython refuses a repeated keyword at
-    /// compile time (`SyntaxError: keyword argument repeated`).
+    pub fn map_names<M>(&self, map: impl FnMut(&N) -> M) -> KeywordNames<M> {
+        KeywordNames(self.0.iter().map(map).collect())
+    }
+}
+
+impl<N: Ord> KeywordNames<N> {
+    /// CPython disallows repeated explicit keyword arguments.
     pub fn is_well_formed(&self) -> bool {
-        let mut seen = std::collections::BTreeSet::new();
-        !self.0.is_empty() && self.0.iter().all(|name| seen.insert(name.as_str()))
-    }
-
-    pub fn encode(&self) -> Vec<u8> {
-        let mut bytes = Vec::new();
-        put_names(&mut bytes, &self.0);
-        bytes
-    }
-
-    pub fn decode(mut bytes: &[u8]) -> Option<Self> {
-        let names = take_names(&mut bytes)?;
-        bytes.is_empty().then_some(Self(names))
+        !self.is_empty() && names_are_unique(self.0.iter())
     }
 }
 
-fn put_names(bytes: &mut Vec<u8>, names: &[String]) {
-    let count = u32::try_from(names.len()).expect("a parameter list fits u32");
-    bytes.extend_from_slice(&count.to_le_bytes());
-    for name in names {
-        let length = u32::try_from(name.len()).expect("an identifier fits u32");
-        bytes.extend_from_slice(&length.to_le_bytes());
-        bytes.extend_from_slice(name.as_bytes());
-    }
-}
-
-fn take_u32(bytes: &mut &[u8]) -> Option<u32> {
-    let value = u32::from_le_bytes(bytes.get(..4)?.try_into().ok()?);
-    *bytes = &bytes[4..];
-    Some(value)
-}
-
-fn take_names(bytes: &mut &[u8]) -> Option<Vec<String>> {
-    let count = take_u32(bytes)? as usize;
-    let mut names = Vec::with_capacity(count.min(bytes.len()));
-    for _ in 0..count {
-        let length = take_u32(bytes)? as usize;
-        let name = std::str::from_utf8(bytes.get(..length)?).ok()?.to_owned();
-        *bytes = &bytes[length..];
-        names.push(name);
-    }
-    Some(names)
+fn names_are_unique<'a, N: Ord + 'a>(names: impl Iterator<Item = &'a N>) -> bool {
+    let mut names: Vec<_> = names.collect();
+    names.sort_unstable();
+    names.windows(2).all(|pair| pair[0] != pair[1])
 }
 
 /// Which source arguments fill one parameter of the callee's entry.
@@ -185,30 +138,37 @@ pub enum ParameterSource {
 /// and the runtime binds it, raising CPython's `TypeError` where CPython
 /// does, so every refusal is a performance diagnostic, never an error.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum BindingRefusal {
+pub enum BindingRefusal<N = TirNameId> {
     /// A keyword names no parameter of a callee without `**kwargs`.
-    UnknownKeyword(String),
+    UnknownKeyword(N),
     /// A keyword names a positional-only parameter of a callee without
     /// `**kwargs`.
-    PositionalOnlyKeyword(String),
+    PositionalOnlyKeyword(N),
     /// A parameter is supplied both positionally and by keyword.
-    Duplicate(String),
+    Duplicate(N),
     /// More positional arguments than positional parameters, and no `*args`.
     Surplus,
     /// A parameter without a default is not supplied.
-    Missing(String),
+    Missing(N),
 }
 
 impl BindingRefusal {
-    pub fn describe(&self) -> String {
+    pub fn describe(&self, names: &TirNameInterner) -> String {
         match self {
-            Self::UnknownKeyword(name) => format!("keyword `{name}` names no parameter"),
-            Self::PositionalOnlyKeyword(name) => {
-                format!("keyword `{name}` names a positional-only parameter")
+            Self::UnknownKeyword(name) => {
+                format!("keyword `{}` names no parameter", names.resolve(*name))
             }
-            Self::Duplicate(name) => format!("parameter `{name}` is supplied twice"),
+            Self::PositionalOnlyKeyword(name) => {
+                format!(
+                    "keyword `{}` names a positional-only parameter",
+                    names.resolve(*name)
+                )
+            }
+            Self::Duplicate(name) => {
+                format!("parameter `{}` is supplied twice", names.resolve(*name))
+            }
             Self::Surplus => "more positional arguments than parameters".into(),
-            Self::Missing(name) => format!("parameter `{name}` is not supplied"),
+            Self::Missing(name) => format!("parameter `{}` is not supplied", names.resolve(*name)),
         }
     }
 }
@@ -229,9 +189,9 @@ impl BindingRefusal {
 /// default fills only a trailing positional parameter. On refusal, the
 /// reason, for the build diagnostic.
 pub fn bind_static_call(
-    signature: &PythonSignature,
+    signature: &PythonSignature<TirNameId>,
     positional: usize,
-    keywords: &KeywordNames,
+    keywords: &[TirNameId],
 ) -> Result<Vec<ParameterSource>, BindingRefusal> {
     let positional_names = signature.positional.len();
     if positional > positional_names && !signature.var_positional {
@@ -248,26 +208,41 @@ pub fn bind_static_call(
             Some(ParameterSource::VarPositional(bound_positional..positional));
     }
     let mut extra_keywords = Vec::new();
-    for (offset, name) in keywords.0.iter().enumerate() {
+    let mut by_name = HashMap::default();
+    if !keywords.is_empty() {
+        by_name.extend(
+            signature
+                .positional
+                .iter()
+                .copied()
+                .enumerate()
+                .map(|(index, name)| (name, index)),
+        );
+        by_name.extend(
+            signature
+                .keyword_only
+                .iter()
+                .copied()
+                .enumerate()
+                .map(|(index, name)| (name, keyword_only_base + index)),
+        );
+    }
+    for (offset, &name) in keywords.iter().enumerate() {
         let argument = positional + offset;
-        let parameter = match signature.positional.iter().position(|p| p == name) {
+        let parameter = match by_name.get(&name).copied() {
             Some(index) if index >= signature.positional_only as usize => Some(index),
             Some(_) if !signature.var_keyword => {
-                return Err(BindingRefusal::PositionalOnlyKeyword(name.clone()));
+                return Err(BindingRefusal::PositionalOnlyKeyword(name));
             }
-            Some(_) => None,
-            None => match signature.keyword_only.iter().position(|p| p == name) {
-                Some(index) => Some(keyword_only_base + index),
-                None if signature.var_keyword => None,
-                None => return Err(BindingRefusal::UnknownKeyword(name.clone())),
-            },
+            None if !signature.var_keyword => return Err(BindingRefusal::UnknownKeyword(name)),
+            _ => None,
         };
         let Some(parameter) = parameter else {
             extra_keywords.push(argument);
             continue;
         };
         if sources[parameter].is_some() {
-            return Err(BindingRefusal::Duplicate(name.clone()));
+            return Err(BindingRefusal::Duplicate(name));
         }
         sources[parameter] = Some(ParameterSource::Supplied(argument));
     }
@@ -276,6 +251,7 @@ pub fn bind_static_call(
         sources[last] = Some(ParameterSource::VarKeyword(extra_keywords));
     }
     let first_default = positional_names - signature.positional_defaults as usize;
+    let keyword_defaults: HashSet<_> = signature.keyword_only_defaults.iter().copied().collect();
     sources
         .into_iter()
         .enumerate()
@@ -285,17 +261,17 @@ pub fn bind_static_call(
                 Ok(ParameterSource::PositionalDefault(positional_names - index))
             }
             None if index < positional_names => {
-                Err(BindingRefusal::Missing(signature.positional[index].clone()))
+                Err(BindingRefusal::Missing(signature.positional[index]))
             }
             None => {
                 // The `*args` and `**kwargs` slots are always filled above.
                 let name = &signature.keyword_only[index - keyword_only_base];
-                if signature.keyword_only_defaults.contains(name) {
+                if keyword_defaults.contains(name) {
                     Ok(ParameterSource::KeywordOnlyDefault(
                         index - keyword_only_base,
                     ))
                 } else {
-                    Err(BindingRefusal::Missing(name.clone()))
+                    Err(BindingRefusal::Missing(*name))
                 }
             }
         })
@@ -303,52 +279,22 @@ pub fn bind_static_call(
 }
 
 impl TirOp {
-    /// The parameter shape a function-creation op publishes (HF-670).
-    pub fn python_signature(&self) -> Option<PythonSignature> {
-        match self.attrs.get(PYTHON_SIGNATURE_ATTR)? {
-            AttrValue::Bytes(bytes) => Some(
-                PythonSignature::decode(bytes)
-                    .unwrap_or_else(|| panic!("{:?}: malformed python signature", self.opcode)),
-            ),
-            other => panic!("{:?}: malformed python signature {other:?}", self.opcode),
-        }
+    /// The parameter shape a function creation or proven reference publishes.
+    pub fn python_signature(&self) -> Option<&PythonSignature<TirNameId>> {
+        self.routing().python_signature.as_deref()
     }
 
-    pub fn set_python_signature(&mut self, signature: Option<&PythonSignature>) {
-        match signature {
-            Some(signature) => {
-                self.attrs.insert(
-                    PYTHON_SIGNATURE_ATTR.into(),
-                    AttrValue::Bytes(signature.encode()),
-                );
-            }
-            None => {
-                self.attrs.remove(PYTHON_SIGNATURE_ATTR);
-            }
-        }
+    pub fn set_python_signature(&mut self, signature: Option<&PythonSignature<TirNameId>>) {
+        self.update_routing(|routing| routing.python_signature = signature.cloned().map(Box::new));
     }
 
-    /// The keyword identifiers of a `call_keywords` (HF-670).
-    pub fn keyword_names(&self) -> Option<KeywordNames> {
-        match self.attrs.get(KEYWORD_NAMES_ATTR)? {
-            AttrValue::Bytes(bytes) => Some(
-                KeywordNames::decode(bytes)
-                    .unwrap_or_else(|| panic!("{:?}: malformed keyword names", self.opcode)),
-            ),
-            other => panic!("{:?}: malformed keyword names {other:?}", self.opcode),
-        }
+    /// Keyword identifiers in the order of their corresponding operands.
+    pub fn keyword_names(&self) -> Option<&KeywordNames<TirNameId>> {
+        self.routing().keyword_names.as_deref()
     }
 
-    pub fn set_keyword_names(&mut self, names: Option<&KeywordNames>) {
-        match names {
-            Some(names) => {
-                self.attrs
-                    .insert(KEYWORD_NAMES_ATTR.into(), AttrValue::Bytes(names.encode()));
-            }
-            None => {
-                self.attrs.remove(KEYWORD_NAMES_ATTR);
-            }
-        }
+    pub fn set_keyword_names(&mut self, names: Option<KeywordNames<TirNameId>>) {
+        self.update_routing(|routing| routing.keyword_names = names.map(Box::new));
     }
 }
 

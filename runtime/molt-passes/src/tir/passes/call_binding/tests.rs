@@ -36,9 +36,10 @@ fn caller(names: &[&str], positional: usize, carried: Option<&PythonSignature>) 
     call.origin = Some(OpKind::CallKeywords);
     call.callee = Some(FunctionId(0));
     call.set_proven_target(true);
-    call.set_python_signature(carried);
-    call.set_keyword_names(Some(&KeywordNames(
-        names.iter().map(|name| (*name).to_owned()).collect(),
+    let carried = carried.map(|signature| signature.map_names(|name| caller.intern_name(name)));
+    call.set_python_signature(carried.as_ref());
+    call.set_keyword_names(Some(KeywordNames(
+        names.iter().map(|name| caller.intern_name(name)).collect(),
     )));
     let mut custody = vec![Transferred; 1 + supplied];
     custody[0] = Borrowed;
@@ -68,7 +69,8 @@ fn module(names: &[&str], positional: usize, publish: bool) -> TirModule {
     func_new.origin = Some(OpKind::FuncNew);
     func_new.callee = Some(FunctionId(0));
     if publish {
-        func_new.set_python_signature(Some(&two_args()));
+        let shape = two_args().map_names(|name| chunk.intern_name(name));
+        func_new.set_python_signature(Some(&shape));
     }
     let entry = chunk.entry_block;
     chunk.block_mut(entry).ops.push(func_new);
@@ -345,6 +347,7 @@ fn captured_fixed_entry_reads_the_live_default_and_preserves_the_original_refusa
     body.value_types.insert(captured, TirType::DynBox);
     let mut read = TirOp::new(OpCode::StaticCellLoad, vec![], vec![captured]);
     read.callee = Some(FunctionId(0));
+    let shape = shape.map_names(|name| body.intern_name(name));
     read.set_python_signature(Some(&shape));
     read.set_global_slot(Some(slot));
     let result = body.fresh_value();
@@ -458,6 +461,7 @@ fn observed_captured_call(observation_in_next_block: bool) -> Vec<(bool, TirFunc
     body.value_types.insert(captured, TirType::DynBox);
     let mut read = TirOp::new(OpCode::StaticCellLoad, vec![], vec![captured]);
     read.callee = Some(FunctionId(0));
+    let shape = shape.map_names(|name| body.intern_name(name));
     read.set_python_signature(Some(&shape));
     read.set_global_slot(Some(GlobalSlotRef {
         module: body.intern_name("provider"),

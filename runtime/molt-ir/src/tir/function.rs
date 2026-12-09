@@ -678,6 +678,11 @@ impl TirModule {
         Arc::clone(&self.names)
     }
 
+    /// Merge locally extended name tables before module-wide name comparisons.
+    pub fn reconcile_names(&mut self) {
+        self.names = Self::merge_names(&mut self.functions);
+    }
+
     fn merge_names(functions: &mut [TirFunction]) -> Arc<TirNameInterner> {
         if let Some(first) = functions.first()
             && functions

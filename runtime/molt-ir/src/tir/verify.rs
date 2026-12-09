@@ -203,6 +203,34 @@ pub fn verify_operation_shapes(func: &TirFunction) -> Result<(), Vec<VerifyError
                 ));
                 continue;
             }
+            if op
+                .python_signature()
+                .is_some_and(|sig| !sig.is_well_formed())
+            {
+                errors.push(VerifyError::op(*bid, op_index, "invalid Python signature"));
+            }
+            let callee_words = match (op.opcode, op.origin) {
+                (OpCode::Call, Some(crate::OpKind::CallKeywords)) => Some(1),
+                (OpCode::CallLoadedMethod, _) => Some(2),
+                _ => None,
+            };
+            if let Some(names) = op.keyword_names() {
+                if !names.is_well_formed()
+                    || callee_words.is_none_or(|words| op.operands.len() < words + names.len())
+                    || op.argument_custody.is_empty()
+                    || op
+                        .argument_custody
+                        .contains(&crate::ParameterCustody::Borrowed)
+                {
+                    errors.push(VerifyError::op(
+                        *bid,
+                        op_index,
+                        "invalid keyword call operands",
+                    ));
+                }
+            } else if op.origin == Some(crate::OpKind::CallKeywords) {
+                errors.push(VerifyError::op(*bid, op_index, "keyword call has no names"));
+            }
             if op.has_checked_invocation_binding()
                 && super::call_targets::bound_invocation(&block.ops[..op_index], op).is_none()
             {

@@ -876,6 +876,9 @@ pub(crate) fn validate_op_attr_keys<'a>(
                     "legacy global-slot attributes are forbidden; use the typed slot reference",
                 );
             }
+            "python_signature" | "keyword_names" => {
+                return Err("legacy call binding attributes are forbidden; use typed routing");
+            }
             "callee" => {
                 return Err(
                     "legacy callee attribute is forbidden; use the typed function reference",
@@ -1190,6 +1193,19 @@ impl TirOp {
         }
     }
 
+    pub(crate) fn update_routing(&mut self, update: impl FnOnce(&mut OpRouting)) {
+        if let Some(routing) = &mut self.routing {
+            update(routing);
+            if **routing == OpRouting::EMPTY {
+                self.routing = None;
+            }
+        } else {
+            let mut routing = OpRouting::EMPTY;
+            update(&mut routing);
+            self.set_routing(routing);
+        }
+    }
+
     #[must_use]
     pub fn with_routing(mut self, routing: OpRouting) -> Self {
         self.set_routing(routing);
@@ -1424,10 +1440,8 @@ impl TirOp {
         self.origin
             .or_else(|| super::op_kinds_generated::opcode_canonical_kind_table(self.opcode))
             .map_or(crate::FunctionReferenceRole::None, |kind| {
-                kind.function_reference_role().with_python_signature(|| {
-                    self.attrs
-                        .contains_key(crate::call_binding::PYTHON_SIGNATURE_ATTR)
-                })
+                kind.function_reference_role()
+                    .with_python_signature(|| self.python_signature().is_some())
             })
     }
 
@@ -1574,15 +1588,11 @@ impl TirOp {
     }
 
     pub fn set_method_site(&mut self, site: Option<MethodSiteId>) {
-        let mut routing = self.routing().clone();
-        routing.method_site = site;
-        self.set_routing(routing);
+        self.update_routing(|routing| routing.method_site = site);
     }
 
     pub fn set_global_slot(&mut self, slot: Option<crate::ir::GlobalSlotRef<TirNameId>>) {
-        let mut routing = self.routing().clone();
-        routing.global_slot = slot;
-        self.set_routing(routing);
+        self.update_routing(|routing| routing.global_slot = slot);
     }
 
     /// Every operand's custody in operand order. The fully borrowed case has

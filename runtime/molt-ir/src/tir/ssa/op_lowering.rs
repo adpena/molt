@@ -323,8 +323,6 @@ impl<'a> SsaContext<'a> {
             }
         }
         tir_op.set_proven_target(op.proven_target);
-        tir_op.set_python_signature(op.cold().python_signature.as_ref());
-        tir_op.set_keyword_names(op.cold().keyword_names.as_ref());
         // A source call's typed operand custody is aligned with `args`,
         // which are exactly the call's operands.
         if let Some(custody) = &op.cold().argument_custody {

@@ -9,6 +9,28 @@ fn keywords(list: &[&str]) -> KeywordNames {
     KeywordNames(names(list))
 }
 
+fn bind_static_call(
+    signature: &PythonSignature,
+    positional: usize,
+    keywords: &KeywordNames,
+) -> Result<Vec<ParameterSource>, BindingRefusal<String>> {
+    let mut names = TirNameInterner::default();
+    let signature = signature.map_names(|name| names.intern(name));
+    let arguments = keywords.map_names(|name| names.intern(name));
+    super::bind_static_call(&signature, positional, &arguments.0).map_err(|reason| {
+        let spelling = |name| names.resolve(name).to_owned();
+        match reason {
+            BindingRefusal::UnknownKeyword(name) => BindingRefusal::UnknownKeyword(spelling(name)),
+            BindingRefusal::PositionalOnlyKeyword(name) => {
+                BindingRefusal::PositionalOnlyKeyword(spelling(name))
+            }
+            BindingRefusal::Duplicate(name) => BindingRefusal::Duplicate(spelling(name)),
+            BindingRefusal::Missing(name) => BindingRefusal::Missing(spelling(name)),
+            BindingRefusal::Surplus => BindingRefusal::Surplus,
+        }
+    })
+}
+
 /// `def f(a, b, /, c, d=4, *, e, g=7)`.
 fn mixed() -> PythonSignature {
     PythonSignature {
@@ -193,15 +215,57 @@ fn variadic_callees_still_refuse_what_cpython_rejects() {
 }
 
 #[test]
-fn signatures_and_keyword_names_round_trip_their_attribute_encoding() {
-    let mut sig = mixed();
-    sig.var_positional = true;
-    assert_eq!(PythonSignature::decode(&sig.encode()), Some(sig.clone()));
-    let mut truncated = sig.encode();
-    truncated.pop();
-    assert_eq!(PythonSignature::decode(&truncated), None);
-    let names = keywords(&["memo", "é"]);
-    assert_eq!(KeywordNames::decode(&names.encode()), Some(names));
+fn signatures_and_keyword_names_reintern_at_the_cache_boundary() {
+    use crate::function_table::FunctionRowKind;
+    use crate::tir::blocks::Terminator;
+    use crate::tir::function::TirFunction;
+    use crate::tir::ops::OpCode;
+    use crate::tir::serialize::{deserialize_tir_function, serialize_tir_function};
+    use crate::tir::types::TirType;
+    use crate::tir::values::ValueId;
+
+    let mut function = TirFunction::new(
+        "caller".into(),
+        vec![TirType::DynBox; 3],
+        TirType::DynBox,
+        crate::FunctionReturnAbi::Value,
+    );
+    function.intern_name("unused");
+    let mut signature = two_args();
+    signature.positional[1] = "é".into();
+    let signature = signature.map_names(|name| function.intern_name(name));
+    let keyword = function.intern_name("é");
+    let result = function.fresh_value();
+    let mut call = TirOp::new(
+        OpCode::Call,
+        vec![ValueId(0), ValueId(1), ValueId(2)],
+        vec![result],
+    )
+    .with_origin(Some(crate::OpKind::CallKeywords))
+    .with_callee(crate::FunctionId(0));
+    call.set_proven_target(true);
+    call.set_python_signature(Some(&signature));
+    call.set_keyword_names(Some(KeywordNames(vec![keyword])));
+    call.set_argument_custody(&[crate::ParameterCustody::Transferred; 3]);
+    let block = function.block_mut(function.entry_block);
+    block.ops.push(call);
+    block.terminator = Terminator::Return {
+        values: vec![result],
+    };
+    let table = crate::FunctionTable::from_rows([("two_args", FunctionRowKind::Extern)]);
+    let encoded = serialize_tir_function(&function, &table).unwrap();
+    let restored = deserialize_tir_function(&encoded, &|_| Some(crate::FunctionId(0))).unwrap();
+    let call = &restored.block(restored.entry_block).ops[0];
+    let keywords = call.keyword_names().unwrap();
+    assert_eq!(restored.names().resolve(keywords.0[0]), "é");
+    assert_ne!(
+        keywords.0[0], keyword,
+        "the cache stores content instead of indices"
+    );
+    assert_eq!(
+        super::bind_static_call(call.python_signature().unwrap(), 1, &keywords.0),
+        Ok(vec![Supplied(0), Supplied(1)])
+    );
 }
 
 #[test]

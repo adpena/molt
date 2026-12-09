@@ -1,4 +1,5 @@
 use super::names::{TirNameId, TirNameInterner};
+use crate::call_binding::{KeywordNames, PythonSignature};
 use crate::class_identity::ClassId;
 use crate::ir::GlobalSlotRef;
 use crate::native_callable_abi::NativeCallableAbi;
@@ -151,6 +152,10 @@ pub struct OpRouting<N = TirNameId, C = ClassDefinition> {
     pub method_site: Option<MethodSiteId>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub global_slot: Option<GlobalSlotRef<N>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub python_signature: Option<Box<PythonSignature<N>>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keyword_names: Option<Box<KeywordNames<N>>>,
 }
 
 impl OpRouting {
@@ -180,6 +185,21 @@ impl OpRouting {
         }
         if let Some(slot) = &mut self.global_slot {
             slot.module = remap.resolve(slot.module);
+        }
+        if let Some(signature) = &mut self.python_signature {
+            for name in signature
+                .positional
+                .iter_mut()
+                .chain(&mut signature.keyword_only)
+                .chain(&mut signature.keyword_only_defaults)
+            {
+                *name = remap.resolve(*name);
+            }
+        }
+        if let Some(names) = &mut self.keyword_names {
+            for name in &mut names.0 {
+                *name = remap.resolve(*name);
+            }
         }
         if let Some(class) = &mut self.class_definition {
             class.name = remap.resolve(class.name);
@@ -227,6 +247,14 @@ impl OpRouting {
                     .expect("SimpleIR admits callable ABI")
             }),
             method_site: cold.method_site,
+            python_signature: cold
+                .python_signature
+                .as_ref()
+                .map(|signature| Box::new(signature.map_names(|text| names.intern(text)))),
+            keyword_names: cold
+                .keyword_names
+                .as_ref()
+                .map(|keywords| Box::new(keywords.map_names(|text| names.intern(text)))),
             global_slot: cold
                 .global_slot
                 .as_ref()
@@ -255,6 +283,8 @@ impl<N, C> OpRouting<N, C> {
         native_callable_abi: None,
         method_site: None,
         global_slot: None,
+        python_signature: None,
+        keyword_names: None,
     };
 
     pub(super) fn map_names<M, D>(
@@ -274,7 +304,18 @@ impl<N, C> OpRouting<N, C> {
             native_callable_symbol: self.native_callable_symbol.as_ref().map(&mut name),
             native_callable_abi: self.native_callable_abi,
             method_site: self.method_site,
-            global_slot: self.global_slot.as_ref().map(|slot| slot.map_module(name)),
+            global_slot: self
+                .global_slot
+                .as_ref()
+                .map(|slot| slot.map_module(&mut name)),
+            python_signature: self
+                .python_signature
+                .as_ref()
+                .map(|signature| Box::new(signature.map_names(&mut name))),
+            keyword_names: self
+                .keyword_names
+                .as_ref()
+                .map(|keywords| Box::new(keywords.map_names(name))),
         }
     }
 }
