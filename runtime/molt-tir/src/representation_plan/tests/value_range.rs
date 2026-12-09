@@ -4,6 +4,7 @@
 //! native projection and value-keyed WASM/LLVM consumers share that authority.
 
 use molt_ir::deterministic_hash::HashMap;
+use molt_ir::tir::op_flags::TirOpFlag;
 
 use super::super::*;
 use crate::tir::values::ValueId;
@@ -31,8 +32,7 @@ fn tir_op(opcode: TirOpCode, operands: Vec<ValueId>, results: Vec<ValueId>) -> T
 }
 fn tir_op_nsw(opcode: TirOpCode, operands: Vec<ValueId>, results: Vec<ValueId>) -> TirOp {
     let mut o = tir_op(opcode, operands, results);
-    o.attrs
-        .insert("no_signed_wrap".into(), TirAttrValue::Bool(true));
+    o.set_flag(TirOpFlag::NoSignedWrap, true);
     o
 }
 fn tir_cint(result: ValueId, value: i64) -> TirOp {
@@ -572,7 +572,7 @@ fn range_loop_floordiv_const_is_raw_i64_safe_from_value_range() {
         .find(|(_, b)| {
             b.ops
                 .iter()
-                .any(|o| o.opcode == TirOpCode::Add && o.attrs.contains_key("no_signed_wrap"))
+                .any(|o| o.opcode == TirOpCode::Add && o.has_flag(TirOpFlag::NoSignedWrap))
         })
         .map(|(id, _)| id)
         .expect("loop body with the nsw IV update");

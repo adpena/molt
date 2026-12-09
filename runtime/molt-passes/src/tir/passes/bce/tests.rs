@@ -6,6 +6,7 @@ use crate::tir::op_kinds_generated::ProofKind;
 use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::{TirValue, ValueId};
+use molt_ir::tir::op_flags::TirOpFlag;
 
 // ------------------------------------------------------------------
 // Helpers
@@ -17,8 +18,7 @@ fn make_op(opcode: OpCode, operands: Vec<ValueId>, results: Vec<ValueId>) -> Tir
 
 fn make_nsw_add(operands: Vec<ValueId>, results: Vec<ValueId>) -> TirOp {
     let mut o = make_op(OpCode::Add, operands, results);
-    o.attrs
-        .insert("no_signed_wrap".into(), AttrValue::Bool(true));
+    o.set_flag(TirOpFlag::NoSignedWrap, true);
     o
 }
 
@@ -464,7 +464,7 @@ fn guard_index_keeps_bounds_check_while_success_body_elides_it() {
             .ops
             .insert(1, make_op(OpCode::CheckException, vec![], vec![]));
         if !nsw {
-            func.block_mut(body).ops[1].attrs.remove("no_signed_wrap");
+            func.block_mut(body).ops[1].set_flag(TirOpFlag::NoSignedWrap, false);
         }
         run_bce(&mut func);
         assert!(

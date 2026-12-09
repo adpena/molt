@@ -17,6 +17,8 @@ pub enum TirOpFlag {
     FrameSlotRelease,
     /// The callee receives the caller’s execution context.
     PassesExecutionContext,
+    /// The signed result fits in i64 without wrapping.
+    NoSignedWrap,
 }
 
 impl TirOpFlag {
@@ -36,7 +38,8 @@ impl TirOpFlags {
     const FLAG_MASK: u64 = TirOpFlag::DefinesDel.mask()
         | TirOpFlag::BoundLocal.mask()
         | TirOpFlag::FrameSlotRelease.mask()
-        | TirOpFlag::PassesExecutionContext.mask();
+        | TirOpFlag::PassesExecutionContext.mask()
+        | TirOpFlag::NoSignedWrap.mask();
 
     pub const fn is_empty(&self) -> bool {
         self.0 == 0
@@ -95,6 +98,7 @@ impl fmt::Debug for TirOpFlags {
             TirOpFlag::BoundLocal,
             TirOpFlag::FrameSlotRelease,
             TirOpFlag::PassesExecutionContext,
+            TirOpFlag::NoSignedWrap,
         ] {
             if self.contains(flag) {
                 flags.entry(&flag);

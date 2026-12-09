@@ -3,6 +3,7 @@ use crate::tir::function::TirFunction;
 use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::{TirValue, ValueId};
+use molt_ir::tir::op_flags::TirOpFlag;
 use molt_ir::tir::op_routing::OpRouting;
 
 use super::PassStats;
@@ -141,11 +142,7 @@ pub(super) fn apply_transform(
             // `for x in seq:` index counter has no proven range, blocking SROA
             // hot-loop field promotion and BCE on devirtualized iterators.
             let add_op = TirOp::new(OpCode::Add, vec![idx_var, one_val], vec![next_val])
-                .with_attrs({
-                    let mut a = AttrDict::default();
-                    a.insert("no_signed_wrap".to_string(), AttrValue::Bool(true));
-                    a
-                });
+                .with_flag(TirOpFlag::NoSignedWrap, true);
             block.ops.push(add_op);
             stats.ops_added += 1;
 

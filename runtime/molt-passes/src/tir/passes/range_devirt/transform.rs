@@ -2,9 +2,10 @@ use molt_ir::deterministic_hash::HashSet;
 
 use crate::tir::blocks::{BlockId, LoopBreakKind, LoopRole, Terminator};
 use crate::tir::function::TirFunction;
-use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
+use crate::tir::ops::{AttrValue, OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::{TirValue, ValueId};
+use molt_ir::tir::op_flags::TirOpFlag;
 
 use super::super::PassStats;
 use super::candidate::{RangeBounds, RangeLoopCandidate};
@@ -114,14 +115,13 @@ pub(super) fn apply_transform(
     }
     // A unit step stops at the bound itself. An indexed selection also proved
     // the entire counter interval, including the update after its last item.
-    let mut attrs = AttrDict::default();
-    if matches!(c.step_const, 1 | -1) || matches!(c.bounds, RangeBounds::UniformTuple(_)) {
-        attrs.insert("no_signed_wrap".to_string(), AttrValue::Bool(true));
-    }
+    let no_signed_wrap =
+        matches!(c.step_const, 1 | -1) || matches!(c.bounds, RangeBounds::UniformTuple(_));
     stats.ops_added += 1;
     (
         step.next,
-        TirOp::new(OpCode::Add, vec![counter, step_val], vec![next]).with_attrs(attrs),
+        TirOp::new(OpCode::Add, vec![counter, step_val], vec![next])
+            .with_flag(TirOpFlag::NoSignedWrap, no_signed_wrap),
     )
 }
 

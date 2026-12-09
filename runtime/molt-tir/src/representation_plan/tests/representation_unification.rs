@@ -8,6 +8,7 @@ use crate::tir::function::TirFunction;
 use crate::tir::ops::{AttrValue, OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::{TirValue, ValueId};
+use molt_ir::tir::op_flags::TirOpFlag;
 
 #[derive(Clone, Copy)]
 struct IntOp {
@@ -77,8 +78,7 @@ fn tir_op(opcode: OpCode, operands: Vec<ValueId>, results: Vec<ValueId>) -> TirO
 
 fn tir_op_nsw(opcode: OpCode, operands: Vec<ValueId>, results: Vec<ValueId>) -> TirOp {
     let mut o = tir_op(opcode, operands, results);
-    o.attrs
-        .insert("no_signed_wrap".into(), AttrValue::Bool(true));
+    o.set_flag(TirOpFlag::NoSignedWrap, true);
     o
 }
 

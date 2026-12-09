@@ -5,6 +5,7 @@ use crate::tir::numeric_facts::IntRange;
 use crate::tir::ops::{AttrValue, OpCode};
 use crate::tir::passes::scev::compute_scev;
 use crate::tir::values::ValueId;
+use molt_ir::tir::op_flags::TirOpFlag;
 
 #[test]
 fn proves_in_bounds_const_index() {
@@ -80,8 +81,7 @@ fn op(opcode: OpCode, operands: Vec<ValueId>, results: Vec<ValueId>) -> TirOp {
 }
 fn op_nsw(opcode: OpCode, operands: Vec<ValueId>, results: Vec<ValueId>) -> TirOp {
     let mut o = op(opcode, operands, results);
-    o.attrs
-        .insert("no_signed_wrap".into(), AttrValue::Bool(true));
+    o.set_flag(TirOpFlag::NoSignedWrap, true);
     o
 }
 fn cint(result: ValueId, value: i64) -> TirOp {
@@ -219,7 +219,7 @@ fn ranged_counter(
     }
     func.block_mut(header).ops[0].opcode = if step > 0 { OpCode::Lt } else { OpCode::Gt };
     if !nsw {
-        func.block_mut(body).ops[1].attrs.remove("no_signed_wrap");
+        func.block_mut(body).ops[1].set_flag(TirOpFlag::NoSignedWrap, false);
     }
     (func, header, body, array, iv)
 }
@@ -460,7 +460,7 @@ fn e2e_counted_loop_const_bound_proven_without_nsw() {
     let (mut func, body, a, iv) = range_loop_vr(10, 10);
     for op in func.block_mut(body).ops.iter_mut() {
         if op.opcode == OpCode::Add {
-            op.attrs.remove("no_signed_wrap");
+            op.set_flag(TirOpFlag::NoSignedWrap, false);
         }
     }
     let scev = compute_scev(&func);
@@ -483,7 +483,7 @@ fn counted_loop_fallback_uses_loopforest_without_loop_roles() {
     func.loop_roles.clear();
     for op in func.block_mut(body).ops.iter_mut() {
         if op.opcode == OpCode::Add {
-            op.attrs.remove("no_signed_wrap");
+            op.set_flag(TirOpFlag::NoSignedWrap, false);
         }
     }
 
@@ -521,7 +521,7 @@ fn e2e_nonconst_bound_no_nsw_not_proven() {
     // Strip nsw so SCEV cannot form the AddRec either.
     for op in func.block_mut(body).ops.iter_mut() {
         if op.opcode == OpCode::Add {
-            op.attrs.remove("no_signed_wrap");
+            op.set_flag(TirOpFlag::NoSignedWrap, false);
         }
     }
     let scev = compute_scev(&func);
@@ -1407,7 +1407,7 @@ fn counted_loop_with_break(both_sides_stay: bool) -> (TirFunction, BlockId, Bloc
     let other = func.fresh_block();
     let body_block = func.block_mut(body);
     for op in &mut body_block.ops {
-        op.attrs.remove("no_signed_wrap");
+        op.set_flag(TirOpFlag::NoSignedWrap, false);
     }
     let back = std::mem::replace(
         &mut body_block.terminator,

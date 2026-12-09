@@ -773,7 +773,8 @@ pub(crate) fn validate_op_attr_keys<'a>(
             | "bound_local"
             | "frame_slot_release"
             | "passes_execution_context"
-            | "runtime_requirement_bits" => {
+            | "runtime_requirement_bits"
+            | "no_signed_wrap" => {
                 return Err("legacy flag attribute is forbidden; use typed op flags");
             }
             "name" | "method" => {
@@ -937,6 +938,11 @@ impl TirOp {
 
     pub fn set_flag(&mut self, flag: TirOpFlag, enabled: bool) {
         self.flags.set(flag, enabled);
+    }
+
+    pub fn with_flag(mut self, flag: TirOpFlag, enabled: bool) -> Self {
+        self.set_flag(flag, enabled);
+        self
     }
 
     pub fn set_runtime_requirements(

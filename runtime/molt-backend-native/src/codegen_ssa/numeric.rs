@@ -20,6 +20,7 @@ use crate::tir::ops::{AttrValue, OpCode, TirOp};
 use crate::tir::values::ValueId;
 use molt_codegen_abi as nanbox;
 use molt_ir::runtime_fn_generated::RuntimeFn;
+use molt_ir::tir::op_flags::TirOpFlag;
 
 /// One operand of a numeric op as the backend holds it.
 #[derive(Clone, Copy)]
@@ -113,7 +114,7 @@ pub(crate) fn binary_arith<B: CodegenBuilder>(
         }
         // `no_signed_wrap` comes from a TIR range analysis (bounded induction
         // increments); it lets the backend reason about trip counts.
-        let no_signed_wrap = flag(op, "no_signed_wrap") || exact;
+        let no_signed_wrap = op.has_flag(TirOpFlag::NoSignedWrap) || exact;
         let value = b.int_binary(int_op, left, right, no_signed_wrap);
         return Some((b.word_value(value), HeldCarrier::RawI64));
     }

@@ -18,6 +18,7 @@ use super::values::{TirValue, ValueId};
 use crate::{ExecutionContextPolicy, FunctionReturnAbi};
 use std::sync::Arc;
 
+/// v13: signed-wrap proof is carried in the typed operation flags.
 /// v12: operations carry a typed flag word.
 /// v11: routing fields use typed metadata.
 /// v10: exception and frame facts use a typed record.
@@ -25,7 +26,7 @@ use std::sync::Arc;
 /// v8: definition facts are stored as typed payloads.
 /// v7: a specialized clone carries its exact parameter types (HF-847 slice 3);
 /// v6 made callees relocations into `callee_symbols` (slice 1, I5).
-const TIR_FUNCTION_CACHE_MAGIC: &[u8] = b"MOLT:TIRFUNC:v12\0";
+const TIR_FUNCTION_CACHE_MAGIC: &[u8] = b"MOLT:TIRFUNC:v13\0";
 
 #[derive(Serialize, Deserialize)]
 struct TirFunctionArtifact {

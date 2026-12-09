@@ -5,6 +5,7 @@ use crate::tir::numeric_facts::{ScevExpr, TripCount};
 use crate::tir::ops::{AttrValue, OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::{TirValue, ValueId};
+use molt_ir::tir::op_flags::TirOpFlag;
 
 fn op(opcode: OpCode, operands: Vec<ValueId>, results: Vec<ValueId>) -> TirOp {
     TirOp::new(opcode, operands, results)
@@ -12,8 +13,7 @@ fn op(opcode: OpCode, operands: Vec<ValueId>, results: Vec<ValueId>) -> TirOp {
 
 fn op_nsw(opcode: OpCode, operands: Vec<ValueId>, results: Vec<ValueId>) -> TirOp {
     let mut o = op(opcode, operands, results);
-    o.attrs
-        .insert("no_signed_wrap".into(), AttrValue::Bool(true));
+    o.set_flag(TirOpFlag::NoSignedWrap, true);
     o
 }
 
