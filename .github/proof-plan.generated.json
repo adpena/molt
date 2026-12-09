@@ -9856,12 +9856,14 @@
       "local.tinygrad-op-contract.pytest": "none",
       "local.tir-midend.0": "shared",
       "local.tir-midend.1": "shared",
+      "local.tir-structural-ratchet.0": "none",
       "local.typed-facts-gate.pytest": "none",
       "local.wasm-facts-host-tool.0": "shared",
       "local.wasm-facts-host-tool.1": "shared",
       "local.wasm-host.0": "shared",
       "local.wasm-host.1": "shared",
-      "local.wasm-optimizer-policy.0": "none"
+      "local.wasm-optimizer-policy.0": "none",
+      "local.wasm-split-runtime-bootstrap.0": "shared"
     },
     "commands": {
       "local.always.0": "python -m ruff check .",
@@ -10015,12 +10017,14 @@
       "local.tinygrad-op-contract.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=2.5 tests/test_gen_gpu_op_contract.py",
       "local.tir-midend.0": "cargo clippy --config 'build.warnings=\"deny\"' --locked --profile dev-fast -p molt-ir -p molt-passes -p molt-tir --all-targets --all-features",
       "local.tir-midend.1": "cargo test --locked --profile dev-fast -p molt-ir -p molt-passes -p molt-tir --all-features --no-fail-fast",
+      "local.tir-structural-ratchet.0": "python tools/structural_audit.py --check",
       "local.typed-facts-gate.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=0.5 tests/tools/test_check_typed_facts.py",
       "local.wasm-facts-host-tool.0": "cargo test --locked --profile release-fast -p molt-wasm-facts -p molt-artifact-publish -p molt-host-process --features molt-wasm-facts/host-tool --lib --bins --test wasm_link_facts_cli --no-fail-fast",
       "local.wasm-facts-host-tool.1": "python -m pytest -q tests/tools/test_wasm_link_fact_provider.py tests/test_wasm_link_validation.py::test_wasm_facts_decoder_rejects_schema_ambiguity",
       "local.wasm-host.0": "cargo build --locked --profile release-fast -p molt-wasm-host",
       "local.wasm-host.1": "cargo test --locked --profile dev-fast -p molt-wasm-host --bin molt-wasm-host --test host_diagnostics --no-fail-fast -- --nocapture --test-threads=1",
-      "local.wasm-optimizer-policy.0": "python -m pytest -q tests/test_wasm_optimization_policy.py tests/test_wasm_optimization_imported_memory.py"
+      "local.wasm-optimizer-policy.0": "python -m pytest -q tests/test_wasm_optimization_policy.py tests/test_wasm_optimization_imported_memory.py",
+      "local.wasm-split-runtime-bootstrap.0": "python -m pytest -q tests/test_wasm_linked_runner_node_flags.py::test_run_wasm_direct_bootstraps_split_runtime_before_main"
     },
     "pinned_assets": {
       "local.tinygrad-op-contract.0": [
@@ -11390,6 +11394,30 @@
       },
       {
         "command_ids": [
+          "local.tir-structural-ratchet.0"
+        ],
+        "description": "Check the structural ratchet when TIR classification or its audit changes.",
+        "gates": [
+          "python tools/structural_audit.py --check"
+        ],
+        "globs": [
+          "runtime/molt-ir/src/tir/ops.rs",
+          "runtime/molt-ir/src/tir/verify.rs",
+          "tools/structural_audit.py",
+          "tools/structural_audit_baseline.json"
+        ],
+        "modes": [
+          "presubmit"
+        ],
+        "name": "tir-structural-ratchet",
+        "precheck": true,
+        "toolchains": [
+          "python",
+          "git"
+        ]
+      },
+      {
+        "command_ids": [
           "local.rust-source-scan-consumers.pytest"
         ],
         "description": "Structural audit parsers and the shared Rust lexer select every parser consumer.",
@@ -11545,6 +11573,34 @@
           "wasm-ld",
           "wasm-tools",
           "wasi-clang"
+        ]
+      },
+      {
+        "cargo_target_access": "shared",
+        "command_ids": [
+          "local.wasm-split-runtime-bootstrap.0"
+        ],
+        "description": "Prove that the browser split build publishes and starts its runtime before main.",
+        "gates": [
+          "python -m pytest -q tests/test_wasm_linked_runner_node_flags.py::test_run_wasm_direct_bootstraps_split_runtime_before_main"
+        ],
+        "globs": [
+          "src/molt/cli/cargo_build_reads.py",
+          "src/molt/cli/runtime_wasm_pair_build.py",
+          "tests/test_wasm_linked_runner_node_flags.py"
+        ],
+        "name": "wasm-split-runtime-bootstrap",
+        "precheck": true,
+        "toolchains": [
+          "python",
+          "uv",
+          "rustc",
+          "cargo",
+          "node",
+          "wasm-ld",
+          "wasm-tools",
+          "wasi-clang",
+          "wasm-opt"
         ]
       },
       {
@@ -14109,6 +14165,10 @@
         "git",
         "kache"
       ],
+      "local.tir-structural-ratchet.0": [
+        "python",
+        "git"
+      ],
       "local.typed-facts-gate.pytest": [
         "python"
       ],
@@ -14144,6 +14204,19 @@
         "python",
         "uv",
         "node",
+        "wasm-opt"
+      ],
+      "local.wasm-split-runtime-bootstrap.0": [
+        "python",
+        "uv",
+        "rustc",
+        "cargo",
+        "git",
+        "kache",
+        "node",
+        "wasm-ld",
+        "wasm-tools",
+        "wasi-clang",
         "wasm-opt"
       ]
     }
