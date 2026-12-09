@@ -68,9 +68,8 @@ pub fn lower_to_simple_ir(environment: &BackendEnvironment, func: &TirFunction) 
     // Project the shared full-CFG order with suspension layout preserved.
     let rpo = lowering_block_order(func, &state_yield_resume_after);
     let debug_lower_func = environment.var(BackendEnv::MOLT_DEBUG_LOWER_FUNC).ok();
-    let debug_loop_if_return = func.name == "loop_if_return_continue_roundtrip"
-        || debug_lower_func.as_deref() == Some(func.name.as_str());
-    if debug_loop_if_return {
+    let debug_lowering = debug_lower_func.as_deref() == Some(func.name.as_str());
+    if debug_lowering {
         eprintln!("LOWER_DEBUG_RPO: {:?}", rpo);
     }
 
@@ -128,7 +127,7 @@ pub fn lower_to_simple_ir(environment: &BackendEnvironment, func: &TirFunction) 
             .get(block)
             .unwrap_or_else(|| panic!("missing conditional trampoline label for {block}"))
     };
-    if debug_loop_if_return {
+    if debug_lowering {
         eprintln!("LOWER_DEBUG_LABEL_MAP: {:?}", label_id_for_block);
     }
 
@@ -203,7 +202,7 @@ pub fn lower_to_simple_ir(environment: &BackendEnvironment, func: &TirFunction) 
     };
 
     for bid in &rpo {
-        if debug_loop_if_return {
+        if debug_lowering {
             eprintln!(
                 "LOWER_DEBUG_PRE_IFPATTERN bid={:?} role={:?} loop_consumed={}",
                 bid,
@@ -434,7 +433,7 @@ pub fn lower_to_simple_ir(environment: &BackendEnvironment, func: &TirFunction) 
                 then_args.clone(),
             )
         };
-        if debug_loop_if_return {
+        if debug_lowering {
             eprintln!(
                 "LOWER_DEBUG_REGION bid={:?} cond_bid={:?} break_kind={:?} body_entry={:?} exit_block={:?} then={:?} else={:?}",
                 bid, cond_bid, break_kind, body_entry, exit_block, then_block, else_block
@@ -733,7 +732,7 @@ pub fn lower_to_simple_ir(environment: &BackendEnvironment, func: &TirFunction) 
             }
         }
         if_patterns.insert(*bid, IfPattern { then_bid, else_bid });
-        if debug_loop_if_return {
+        if debug_lowering {
             eprintln!(
                 "LOWER_DEBUG_IF_PATTERN bid={:?} then={:?} else={:?} join={:?}",
                 bid, then_bid, else_bid, join_bid
@@ -757,7 +756,7 @@ pub fn lower_to_simple_ir(environment: &BackendEnvironment, func: &TirFunction) 
         emit_block_arg_stores(func.entry_block, &args, &value_names, &mut out);
     }
     for bid in &rpo {
-        if debug_loop_if_return {
+        if debug_lowering {
             eprintln!(
                 "LOWER_DEBUG_EMIT bid={:?} loop_consumed={} role={:?} if_inlined={}",
                 bid,
@@ -940,7 +939,7 @@ pub fn lower_to_simple_ir(environment: &BackendEnvironment, func: &TirFunction) 
         switch.cold_mut().task_closure_size = Some(frame_layout.frame_size);
     }
 
-    if debug_loop_if_return {
+    if debug_lowering {
         eprintln!("LOWER_DEBUG_PRE_ELIM: {out:#?}");
     }
     eliminate_dead_labels(&mut out);
