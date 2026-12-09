@@ -439,6 +439,9 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
         let names = op
             .keyword_names()
             .expect("admission gives every keyword call its names");
+        let callee_words = op
+            .keyword_call_callee_words()
+            .expect("admission gives every keyword call its callable prefix");
         let loaded = op.opcode == OpCode::CallLoadedMethod;
         let view = self.operands();
         let mut custody = view.begin_call(
@@ -464,7 +467,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
             spilled.push(b.expect_word(literal));
         }
         let (words_ptr, _) = spill_words(b, &spilled, "keyword_call_words");
-        let positional = op.operands.len() - 1 - usize::from(loaded) - names.len();
+        let positional = op.operands.len() - callee_words - names.len();
         let npos = b.constant(positional as u64);
         let nkw = b.constant(names.len() as u64);
         let entry = b.runtime_callee(if loaded {

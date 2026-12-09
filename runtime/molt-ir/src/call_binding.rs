@@ -16,7 +16,17 @@
 
 use crate::deterministic_hash::{HashMap, HashSet};
 use crate::tir::names::{TirNameId, TirNameInterner};
+use crate::tir::op_kinds_generated::{kind_to_opcode_table, opcode_canonical_kind_table};
 use crate::tir::ops::TirOp;
+
+/// Operand words before the values handed to a keyword call.
+pub(crate) fn keyword_call_callee_words(kind: crate::OpKind) -> Option<usize> {
+    match kind {
+        crate::OpKind::CallKeywords => Some(1),
+        crate::OpKind::CallLoadedMethod => Some(2),
+        _ => None,
+    }
+}
 
 /// A def's parameter shape, built once by the frontend from its
 /// `ast.arguments` (`molt.compiler_analysis.python_signature`).
@@ -291,6 +301,14 @@ impl TirOp {
     /// Keyword identifiers in the order of their corresponding operands.
     pub fn keyword_names(&self) -> Option<&KeywordNames<TirNameId>> {
         self.routing().keyword_names.as_deref()
+    }
+
+    /// The callable prefix of a TIR keyword call, including the loaded receiver when present.
+    pub fn keyword_call_callee_words(&self) -> Option<usize> {
+        self.origin
+            .filter(|kind| kind_to_opcode_table(*kind) == Some(self.opcode))
+            .or_else(|| opcode_canonical_kind_table(self.opcode))
+            .and_then(keyword_call_callee_words)
     }
 
     pub fn set_keyword_names(&mut self, names: Option<KeywordNames<TirNameId>>) {

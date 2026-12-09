@@ -600,15 +600,6 @@ pub(crate) fn validate_function_param_types(
     Ok(())
 }
 
-/// Operand words before the values handed to a keyword call.
-pub(crate) fn keyword_call_callee_words(kind: crate::OpKind) -> Option<usize> {
-    match kind {
-        crate::OpKind::CallKeywords => Some(1),
-        crate::OpKind::CallLoadedMethod => Some(2),
-        _ => None,
-    }
-}
-
 fn validate_representation_fields(op: &OpIR) -> Result<(), String> {
     if simpleir_var_field_role_table(op.kind) == SimpleIrVarFieldRole::Forbidden && op.var.is_some()
     {
@@ -757,7 +748,10 @@ fn validate_representation_fields(op: &OpIR) -> Result<(), String> {
             return Err(format!("invalid python_signature on op `{}`", op.kind));
         }
     }
-    match (&op.cold().keyword_names, keyword_call_callee_words(op.kind)) {
+    match (
+        &op.cold().keyword_names,
+        crate::call_binding::keyword_call_callee_words(op.kind),
+    ) {
         (None, _) if op.kind != crate::OpKind::CallKeywords => {}
         // A keyword CALL adopts its whole value stack: the callable and
         // every value (the vector entry's custody contract, HF-670).

@@ -16,11 +16,10 @@ use super::blocks::{BlockId, Terminator};
 use super::dominators::{self, ProgramPointDominance};
 use super::function::TirFunction;
 use super::op_kinds_generated::{
-    MethodLookupRule, MethodPairUse, TirVerifyAttrRule, kind_to_opcode_table,
-    opcode_accepts_operand_count, opcode_accepts_result_count, opcode_canonical_kind_table,
-    opcode_fixed_result_count_table, opcode_is_late_compiled_function_reference_table,
-    opcode_method_lookup_rule_table, opcode_method_pair_use_table,
-    opcode_tir_verify_attr_rule_table,
+    MethodLookupRule, MethodPairUse, TirVerifyAttrRule, opcode_accepts_operand_count,
+    opcode_accepts_result_count, opcode_canonical_kind_table, opcode_fixed_result_count_table,
+    opcode_is_late_compiled_function_reference_table, opcode_method_lookup_rule_table,
+    opcode_method_pair_use_table, opcode_tir_verify_attr_rule_table,
 };
 use super::ops::{AttrValue, OpCode, OpPayload, TirOp};
 use super::types::TirType;
@@ -213,13 +212,10 @@ pub fn verify_operation_shapes(func: &TirFunction) -> Result<(), Vec<VerifyError
                 errors.push(VerifyError::op(*bid, op_index, "invalid Python signature"));
             }
             if let Some(names) = op.keyword_names() {
-                let callee_words = op
-                    .origin
-                    .filter(|kind| kind_to_opcode_table(*kind) == Some(op.opcode))
-                    .or_else(|| opcode_canonical_kind_table(op.opcode))
-                    .and_then(crate::ir_schema::keyword_call_callee_words);
                 if !names.is_well_formed()
-                    || callee_words.is_none_or(|words| op.operands.len() < words + names.len())
+                    || op
+                        .keyword_call_callee_words()
+                        .is_none_or(|words| op.operands.len() < words + names.len())
                     || op.argument_custody.is_empty()
                     || op
                         .argument_custody
