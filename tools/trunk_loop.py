@@ -3563,7 +3563,7 @@ def worker(record_path: Path) -> int:
         slot_acquired_at = datetime.now(UTC)
         from molt.file_locks import _release_file_lock
 
-        def release_host_lock():
+        def release_host_lock() -> None:
             _release_file_lock(lock, unlock=not inherited_slot)
 
         # The canonical waiter registers its wait later: on shutdown the
