@@ -17250,3 +17250,40 @@ def test_postsubmit_retries_the_older_publication_before_testing_the_newest(
         row["commit"]
         for row in queue.postsubmit_results(paths, statuses=queue.DECISIVE_POSTSUBMIT)
     } == {older, newest}
+
+
+def test_inconclusive_postsubmit_hands_off_a_publication_that_missed_launch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tools import molt_dev_queue as queue
+
+    _init_repo(tmp_path)
+    older = _commit_file(tmp_path, "first", "a\n", "first publication")
+    newest = _commit_file(tmp_path, "second", "b\n", "second publication")
+    ref = "refs/remotes/origin/main"
+    _git(tmp_path, "update-ref", ref, older)
+    paths = queue.QueuePaths(tmp_path / "queue", tmp_path, tmp_path / "evidence")
+    args = argparse.Namespace(repo=str(tmp_path), remote="origin", branch="main")
+    monkeypatch.setattr(queue, "queue_paths", lambda _repo: paths)
+    monkeypatch.setattr(queue, "integration_controller", lambda _args: None)
+    monkeypatch.setattr(molt_dev.Git, "fetch", lambda *_args: None)
+    attempted = []
+
+    def fail_current_attempt(
+        args: argparse.Namespace, git: molt_dev.Git, paths: queue.QueuePaths
+    ) -> queue.PostsubmitStatus:
+        attempted.append(git.rev_parse(ref))
+        if attempted == [older]:
+            _git(tmp_path, "update-ref", ref, newest)
+            queue._start_postsubmit(paths, tmp_path, args)
+        return queue.PostsubmitStatus.INCONCLUSIVE
+
+    def repin(args: argparse.Namespace, argv: list[str]) -> int:
+        assert argv[:2] == ["queue", "postsubmit"]
+        assert attempted == [older]
+        return queue.cmd_queue_postsubmit(args)
+
+    monkeypatch.setattr(queue, "_postsubmit", fail_current_attempt)
+    monkeypatch.setattr(queue, "run_from_pinned_controller", repin)
+    assert queue.cmd_queue_postsubmit(args) == EXIT_FAIL
+    assert attempted == [older, newest]
