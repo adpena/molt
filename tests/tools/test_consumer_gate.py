@@ -526,6 +526,56 @@ def test_importers_needing_landing_built_artifacts_are_left_to_the_landing() -> 
     }
 
 
+_UNICODE_SELECTION_CONTROLS = (
+    (
+        "c787db9dc0^",
+        "c787db9dc0",
+        "tests/differential/basic/unicode_surrogate_handling.py",
+    ),
+)
+
+
+@pytest.mark.parametrize(("base", "tip", "case"), _UNICODE_SELECTION_CONTROLS)
+def test_required_target_change_selects_unicode_differential(
+    base: str, tip: str, case: str
+) -> None:
+    import shlex
+
+    from tools.molt_dev import Git
+    from tools.molt_dev_policy import select_landing_gates
+    from tools.proof_plan import ProofPlan
+
+    root = consumer_gate.ROOT
+    if _git(root, "rev-parse", "--is-shallow-repository").strip() == "true":
+        pytest.skip("historical selection controls require the landing history")
+    upstream = _git(root, "rev-parse", base).strip()
+    tree = consumer_gate.commit_tree(root, ["tools/proof_plan.toml"])
+    changed = consumer_gate.changed_paths(root, tip, base=base)
+    _, _, _, gates, _ = select_landing_gates(
+        Git(root),
+        root,
+        tree,
+        upstream,
+        extra=[],
+        trigger_paths=changed,
+        reuse_local_results=False,
+    )
+    (command,) = (
+        argv
+        for gate in gates
+        if isinstance(gate.command, str) and case in (argv := shlex.split(gate.command))
+    )
+    fixture = "tests/fixtures/unicode_surrogate_docstring.py"
+    assert fixture not in command
+    assert command[command.index("--target") + 1] == "native,wasm"
+    lane = ProofPlan.load(root / "tools/proof_plan.toml").named_lane(
+        "r6.target-version-parity.py312-surrogate-docstring"
+    )
+    assert lane.differential_cases == (fixture,)
+    assert lane.argv[lane.argv.index("--python-version") + 1] == "3.12"
+    assert lane.argv[lane.argv.index("--target") + 1] == "native,wasm"
+
+
 def test_the_default_importer_run_is_presubmits() -> None:
     """Without --pytest-arg the gate runs importers as presubmit does: in
     parallel, under their declared worker memory, and without `slow` tests,
