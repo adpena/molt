@@ -427,6 +427,38 @@ def test_farm_shortfall_reclaims_an_idle_shared_stdlib_generation_without_sizing
     assert not expired.exists()
 
 
+def test_farm_shortfall_trims_idle_build_records(tmp_path: Path) -> None:
+    from molt.build_record import record_path, transient_root
+
+    host = cross_run.Host(
+        name="farm",
+        target="aarch64-unknown-linux-gnu",
+        transport="ssh",
+        os=cross_run.HostOS.LINUX,
+        custody_root=str(tmp_path),
+        remote_dir=str(tmp_path),
+        checkout=str(tmp_path),
+    )
+    cache = tmp_path / ".molt_cache"
+    idle = record_path(cache, "a" * 64)
+    active = record_path(cache, "b" * 64)
+    transient = transient_root(cache) / "build-worker"
+    for path in (idle, active, transient):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"build data")
+    os.utime(idle, (1, 1))
+    os.utime(transient, (1, 1))
+
+    trunk_loop.collect_farm_targets(
+        host,
+        required_free_bytes=1 << 20,
+        measure_free=lambda _: 0 if idle.exists() else 1 << 30,
+        environ={"MOLT_CACHE": str(cache)},
+    )
+    assert not idle.exists()
+    assert active.exists() and transient.exists()
+
+
 def test_wsl_capacity_credits_the_images_own_slack(tmp_path: Path) -> None:
     """A guest build's room on the Windows drive is the drive's free space plus
     the bytes the dynamic image already holds that ext4 does not use: freed

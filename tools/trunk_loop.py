@@ -2842,6 +2842,17 @@ def collect_farm_targets(
                     measure_free=measure,
                     environ=env,
                 )
+                if free < required_free_bytes:
+                    from molt.build_record import records_root, trim_if_due
+
+                    with contextlib.suppress(FileNotFoundError, ValueError):
+                        records = resolve_owned_path(records_root(cache))
+                        if (
+                            records.is_dir()
+                            and records.stat().st_dev == custody.stat().st_dev
+                        ):
+                            trim_if_due(records)
+                            free = measure(custody)
         if free < required_free_bytes:
             candidates = []
             for slot, lock in recorded_worker_slot_locks(Path(host.remote_dir)):
