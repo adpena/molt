@@ -360,7 +360,6 @@ def test_run_against_a_base_gates_a_committed_stack(
     """Measured from HEAD, committed work is no change and runs nothing; a
     stack names the main it lands on and runs the tests its commits reach."""
     seen = _graph(monkeypatch, ("tests/test_lib.py",))
-    monkeypatch.setattr(consumer_gate, "static_gates", lambda root, tree, base: [])
     main = _git(repo, "rev-parse", "HEAD").strip()
     (repo / "lib.py").write_text("VALUE = 2\n", encoding="utf-8")
     _commit(repo, "change lib")
@@ -388,7 +387,7 @@ def test_a_failing_static_gate_blocks_the_receipt_before_any_test(repo, monkeypa
     seen = _graph(monkeypatch, ("tests/test_lib.py",))
     failing = 'python -c "import sys; sys.exit(3)"'
     monkeypatch.setattr(
-        consumer_gate, "static_gates", lambda root, tree, base="HEAD": [failing]
+        consumer_gate, "_selected", lambda *_: (SelectedGate(failing, ("python",)),)
     )
     (repo / "lib.py").write_text("VALUE = 2\n", encoding="utf-8")
 
@@ -401,7 +400,7 @@ def test_a_passing_run_records_its_static_gates(repo, monkeypatch):
     _graph(monkeypatch, ())
     passing = 'python -c "pass"'
     monkeypatch.setattr(
-        consumer_gate, "static_gates", lambda root, tree, base="HEAD": [passing]
+        consumer_gate, "_selected", lambda *_: (SelectedGate(passing, ("python",)),)
     )
     (repo / "lib.py").write_text("VALUE = 2\n", encoding="utf-8")
 
@@ -446,19 +445,18 @@ def test_a_tool_change_selects_the_repository_policy_gates(
         ).stdout.strip()
     git = consumer_gate._git
 
-    def read_tree(
-        repo: Path, *args: str, env: dict[str, str] | None = None
-    ) -> str:
+    def read_tree(repo: Path, *args: str, env: dict[str, str] | None = None) -> str:
         assert args[0] != "commit-tree", "selection must leave no probe commit"
         return git(repo, *args, env=env)
 
     monkeypatch.setattr(consumer_gate, "_git", read_tree)
-    selected = consumer_gate.static_gates(root, tree)
+    selected = [
+        gate for gate in consumer_gate._selected(root, tree, "HEAD") if gate.static
+    ]
     # Which policy checks a tool change selects is the landing policy's
     # contract (tests/test_committed_gate_policy.py); the gate's contract is
     # that it runs that non-empty static selection before any test.
     assert selected
-    assert all(isinstance(command, str) and command for command in selected)
 
 
 def test_importers_needing_landing_built_artifacts_are_left_to_the_landing() -> None:
@@ -502,6 +500,50 @@ def test_the_default_importer_run_is_presubmits() -> None:
     assert argv[-1] == "tests/tools/test_consumer_gate.py"
 
 
+def test_selected_data_reader_keeps_its_landing_command_and_producers(
+    repo: Path,
+) -> None:
+    from tools.molt_dev_gates import gate_dependency_closure
+    from tools.molt_dev_policy import with_backend_prebuild
+    from tools.proof_plan import CargoTargetAccess
+    from tools.test_dependency_graph import load_graph
+
+    (repo / "pyproject.toml").write_text(
+        "[tool.pytest.ini_options]\n"
+        'addopts = "-p molt.pytest_memory_guard_config_plugin -p molt.pytest_capacity_plugin"\n',
+        encoding="utf-8",
+    )
+    (repo / "source.rs").write_text("fn example() {}\n", encoding="utf-8")
+    (repo / "tests/test_lib.py").write_text(
+        "from pathlib import Path\n"
+        "ROOT = Path(__file__).resolve().parents[1]\n"
+        "def test_reads_source():\n"
+        "    assert (ROOT / 'source.rs').read_text()\n",
+        encoding="utf-8",
+    )
+    _commit_all(repo, "add source reader")
+    readers = load_graph(repo).direct_readers(["source.rs"])
+    assert readers == DirectReaders(importers=(), data_readers=("tests/test_lib.py",))
+
+    producer = SelectedGate(("cargo", "build"), ("cargo",))
+    test = SelectedGate(
+        ("python", "-m", "pytest", "-k", "reads_source", "tests/test_lib.py"),
+        ("python", "cargo"),
+        pytest=True,
+        cargo_target_access=CargoTargetAccess.SHARED,
+    )
+    unrelated = SelectedGate(("cargo", "check"), ("cargo",))
+    gates = with_backend_prebuild([producer, test, unrelated])
+    required = consumer_gate.selected_reader_gates(repo, gates, readers.data_readers)
+
+    assert tuple(required) == (test,)
+    assert gate_dependency_closure(gates, required.keys(), repo=repo) == (
+        gates[0],
+        producer,
+        test,
+    )
+
+
 def _pytest_gate(*args: str) -> SelectedGate:
     command = ("python", "-m", "pytest", "-q", "-n", "auto", *args)
     return SelectedGate(command=command, toolchains=(), pytest=True, try_run=True)
@@ -533,7 +575,7 @@ def test_a_receipt_proves_the_gates_it_ran_and_no_other(
     _graph(monkeypatch, ("tests/test_lib.py",))
     passing = 'python -c "pass"'
     monkeypatch.setattr(
-        consumer_gate, "static_gates", lambda root, tree, base="HEAD": [passing]
+        consumer_gate, "_selected", lambda *_: (SelectedGate(passing, ("python",)),)
     )
     (repo / "lib.py").write_text("VALUE = 2\n", encoding="utf-8")
     tree = consumer_gate.commit_tree(repo, ["lib.py"])
@@ -571,10 +613,12 @@ def test_a_scoped_or_legacy_receipt_cannot_prove_a_whole_importer_file(
     passing = 'python -c "pass"'
     commit = 'python -c "assert True"'
     monkeypatch.setattr(
-        consumer_gate, "static_gates", lambda root, tree, base="HEAD": [passing]
-    )
-    monkeypatch.setattr(
-        consumer_gate, "commit_gates", lambda root, tree, base="HEAD": [commit]
+        consumer_gate,
+        "_selected",
+        lambda *_: (
+            SelectedGate(passing, ("python",)),
+            SelectedGate(commit, ("python", "cargo"), commit=True),
+        ),
     )
     (repo / "lib.py").write_text("VALUE = 2\n", encoding="utf-8")
     (repo / "tests/test_lib.py").write_text(
@@ -611,14 +655,16 @@ def test_a_failing_commit_gate_blocks_the_receipt_and_a_passing_one_proves_itsel
     repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _graph(monkeypatch, ())
-    monkeypatch.setattr(
-        consumer_gate, "static_gates", lambda root, tree, base="HEAD": []
-    )
     failing = 'python -c "import sys; sys.exit(4)"'
     passing = 'python -c "pass"'
     commits = [failing]
     monkeypatch.setattr(
-        consumer_gate, "commit_gates", lambda root, tree, base="HEAD": list(commits)
+        consumer_gate,
+        "_selected",
+        lambda *_: tuple(
+            SelectedGate(command, ("python", "cargo"), commit=True)
+            for command in commits
+        ),
     )
     (repo / "lib.py").write_text("VALUE = 2\n", encoding="utf-8")
     tree = consumer_gate.commit_tree(repo, ["lib.py"])
@@ -670,7 +716,13 @@ def test_a_runtime_change_selects_the_reached_lib_tests_before_commit() -> None:
         tree = run_guarded_test_process(
             ["git", "-C", str(root), "write-tree"], env=env, check=True
         ).stdout.strip()
-    selected = consumer_gate.commit_gates(root, tree)
+    from tools.molt_dev_gates import display
+
+    selected = [
+        display(gate.command)
+        for gate in consumer_gate._selected(root, tree, "HEAD")
+        if gate.commit and not gate.static
+    ]
     assert any("tools/run_runtime_test_gate.py" in command for command in selected)
     assert any("tools/check_changed_clippy.py" in command for command in selected)
 
@@ -679,9 +731,6 @@ def test_the_batch_reuses_only_a_receipt_run_on_exactly_the_tree(
     repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _graph(monkeypatch, ("tests/test_lib.py",))
-    monkeypatch.setattr(
-        consumer_gate, "static_gates", lambda root, tree, base="HEAD": []
-    )
     (repo / ".gitignore").write_text("__pycache__/\n", encoding="utf-8")
     (repo / "lib.py").write_text("VALUE = 2\n", encoding="utf-8")
     paths = [".gitignore", "lib.py"]
