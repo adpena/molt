@@ -9856,6 +9856,7 @@
       "local.tinygrad-op-contract.pytest": "none",
       "local.tir-midend.0": "shared",
       "local.tir-midend.1": "shared",
+      "local.tir-structural-ratchet.0": "none",
       "local.typed-facts-gate.pytest": "none",
       "local.wasm-facts-host-tool.0": "shared",
       "local.wasm-facts-host-tool.1": "shared",
@@ -10015,6 +10016,7 @@
       "local.tinygrad-op-contract.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=2.5 tests/test_gen_gpu_op_contract.py",
       "local.tir-midend.0": "cargo clippy --config 'build.warnings=\"deny\"' --locked --profile dev-fast -p molt-ir -p molt-passes -p molt-tir --all-targets --all-features",
       "local.tir-midend.1": "cargo test --locked --profile dev-fast -p molt-ir -p molt-passes -p molt-tir --all-features --no-fail-fast",
+      "local.tir-structural-ratchet.0": "python tools/structural_audit.py --check",
       "local.typed-facts-gate.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=0.5 tests/tools/test_check_typed_facts.py",
       "local.wasm-facts-host-tool.0": "cargo test --locked --profile release-fast -p molt-wasm-facts -p molt-artifact-publish -p molt-host-process --features molt-wasm-facts/host-tool --lib --bins --test wasm_link_facts_cli --no-fail-fast",
       "local.wasm-facts-host-tool.1": "python -m pytest -q tests/tools/test_wasm_link_fact_provider.py tests/test_wasm_link_validation.py::test_wasm_facts_decoder_rejects_schema_ambiguity",
@@ -11386,6 +11388,30 @@
         ],
         "toolchains": [
           "python"
+        ]
+      },
+      {
+        "command_ids": [
+          "local.tir-structural-ratchet.0"
+        ],
+        "description": "Check the structural ratchet when TIR classification or its audit changes.",
+        "gates": [
+          "python tools/structural_audit.py --check"
+        ],
+        "globs": [
+          "runtime/molt-ir/src/tir/ops.rs",
+          "runtime/molt-ir/src/tir/verify.rs",
+          "tools/structural_audit.py",
+          "tools/structural_audit_baseline.json"
+        ],
+        "modes": [
+          "presubmit"
+        ],
+        "name": "tir-structural-ratchet",
+        "precheck": true,
+        "toolchains": [
+          "python",
+          "git"
         ]
       },
       {
@@ -14108,6 +14134,10 @@
         "cargo",
         "git",
         "kache"
+      ],
+      "local.tir-structural-ratchet.0": [
+        "python",
+        "git"
       ],
       "local.typed-facts-gate.pytest": [
         "python"
