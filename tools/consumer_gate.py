@@ -17,9 +17,9 @@ tree; it reads no test and runs nothing. A change that touches only generator
 outputs (``tools/generator_manifest.toml``) needs no receipt: the generator
 gates check those bytes.
 
-Presubmit runs importers. Data readers run in postsubmit (owner decision
-2026-11-06, docs/design/landing_queue.md 9.10). The receipt retains all file
-lists and the exact importer command.
+Presubmit runs importers. An exact committed tree also runs landing-selected
+commands for data readers and importers that need build artifacts. Remaining
+data readers run in postsubmit. The receipt records the commands that ran.
 Prior art: pytest-testmon and Bazel ``rdeps`` select tests by dependency; this
 tool only moves that selection before the commit.
 """
@@ -337,10 +337,12 @@ def run_static_gates(
     return failed
 
 
-def selected_data_readers(
+def selected_reader_gates(
     root: Path, gates: Sequence[SelectedGate], readers: Sequence[str]
 ) -> dict[SelectedGate, tuple[str, ...]]:
-    """Keep the landing's commands, tools and selectors for changed data inputs."""
+    """Keep the landing's commands, tools and selectors for these readers."""
+    if not readers:
+        return {}
     from tools.proof_command_argv import pytest_arguments, pytest_run_selections
 
     selected = {}
@@ -362,7 +364,7 @@ def selected_data_readers(
     return selected
 
 
-def _run_selected_data_gates(
+def _run_selected_reader_gates(
     root: Path, head: str, base: str, gates: tuple[SelectedGate, ...]
 ) -> list[str]:
     from tools.driver_errors import DriverError
@@ -381,7 +383,7 @@ def _run_selected_data_gates(
     )
     absent = [display(gate.command) for gate in gates if gate not in outcome.passed]
     if absent:
-        raise DriverError("selected data gates did not pass: " + ", ".join(absent))
+        raise DriverError("selected reader gates did not pass: " + ", ".join(absent))
     return [display(gate.command) for gate in gates]
 
 
@@ -558,12 +560,11 @@ def run(
     readers = load_graph(root).direct_readers(
         changed, before=git_blob_reader(root, base)
     )
+    landing_built = landing_built_tests(root, readers.importers)
     data_readers = readers.data_readers
-    data_gates: list[str] = []
-    deferred_data_readers: list[str] = []
-    required = (
-        selected_data_readers(root, selected, data_readers) if data_readers else {}
-    )
+    reader_gates: list[str] = []
+    deferred_readers: list[str] = []
+    required = selected_reader_gates(root, selected, (*data_readers, *landing_built))
     if required:
         mandatory = frozenset(
             target for targets in required.values() for target in targets
@@ -583,20 +584,19 @@ def run(
                 if not gate.static and not gate.commit
             )
             try:
-                data_gates = _run_selected_data_gates(root, head, base, pending)
+                reader_gates = _run_selected_reader_gates(root, head, base, pending)
             except DriverError as exc:
                 return refuse(
-                    f"consumer-gate: selected data gates failed: {exc}",
+                    f"consumer-gate: selected reader gates failed: {exc}",
                     failed_tests=sorted(mandatory),
                 )
         else:
-            deferred_data_readers = sorted(mandatory)
+            deferred_readers = sorted(mandatory)
             print(
-                "consumer-gate: mandatory data readers await the exact landing: "
-                + ", ".join(deferred_data_readers),
+                "consumer-gate: selected readers await the exact landing: "
+                + ", ".join(deferred_readers),
                 flush=True,
             )
-    landing_built = landing_built_tests(root, readers.importers)
     run_now = [test for test in readers.importers if test not in landing_built]
     bypassed: list[str] = []
     if bypass_importers is not None:
@@ -827,8 +827,8 @@ def run(
             test: list(deps) for test, deps in landing_built.items()
         },
         "data_readers": list(data_readers),
-        "data_gates": data_gates,
-        "landing_data_readers": deferred_data_readers,
+        "reader_gates": reader_gates,
+        "landing_readers": deferred_readers,
         # Tests that failed beside the suite's load and passed alone (Chromium's
         # retry rule); tests/ owners replace their wall-clock waits.
         "flaky_reruns": flaky_reruns,

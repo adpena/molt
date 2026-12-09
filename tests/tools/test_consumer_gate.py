@@ -445,9 +445,7 @@ def test_a_tool_change_selects_the_repository_policy_gates(
         ).stdout.strip()
     git = consumer_gate._git
 
-    def read_tree(
-        repo: Path, *args: str, env: dict[str, str] | None = None
-    ) -> str:
+    def read_tree(repo: Path, *args: str, env: dict[str, str] | None = None) -> str:
         assert args[0] != "commit-tree", "selection must leave no probe commit"
         return git(repo, *args, env=env)
 
@@ -536,7 +534,7 @@ def test_selected_data_reader_keeps_its_landing_command_and_producers(
     )
     unrelated = SelectedGate(("cargo", "check"), ("cargo",))
     gates = with_backend_prebuild([producer, test, unrelated])
-    required = consumer_gate.selected_data_readers(repo, gates, readers.data_readers)
+    required = consumer_gate.selected_reader_gates(repo, gates, readers.data_readers)
 
     assert tuple(required) == (test,)
     assert gate_dependency_closure(gates, required.keys(), repo=repo) == (
