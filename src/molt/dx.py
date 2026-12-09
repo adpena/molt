@@ -2918,7 +2918,8 @@ class RunContext:
         root_keys = tuple(
             key
             for key in CANONICAL_ROOT_ENV_KEYS
-            if admit_toolchain_root or key != "MOLT_TARGET_ROOT"
+            if key not in {"CARGO_TARGET_DIR", "MOLT_DIFF_CARGO_TARGET_DIR"}
+            and (admit_toolchain_root or key != "MOLT_TARGET_ROOT")
         )
         run_scratch = _scratch_root_for(Path(env[ARTIFACT_ROOT_ENV]), self.root, env)
         # A selected scratch namespace is materialized only by its owner
@@ -2952,9 +2953,7 @@ class RunContext:
 
                 with checkout_state_use(((Path(value).expanduser(), None),)):
                     Path(value).expanduser().mkdir(parents=True, exist_ok=True)
-        # Record this checkout as the owner and a user of its state under
-        # a shared root, and a pinned session as a user of the target it
-        # selects. Global collection belongs after result publication.
+        # Cargo creates its selected output roots when a build needs them.
         from molt.checkout_state import stamp_checkout_state
 
         stamp_checkout_state(self.root, env)

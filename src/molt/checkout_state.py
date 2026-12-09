@@ -849,6 +849,11 @@ def checkout_state_command_roots(
     enclosing published-image coordinate, or a launch that addresses a
     provisioned package directory, enters the existing custody authority.
     """
+    from .cargo_execution_policy import (
+        cargo_compiles,
+        cargo_output_paths,
+        cargo_target_checkout_lease,
+    )
     from .process_launch import command_resources
 
     roots = dict(
@@ -860,6 +865,15 @@ def checkout_state_command_roots(
         )
     )
     working = Path.cwd() if cwd is None else Path(cwd).absolute()
+    if cargo_compiles(command):
+        target = cargo_output_paths(command, cwd=working, env=environment)[0]
+        if target.parent.name == "sessions":
+            lease = cargo_target_checkout_lease(target, working)
+            # Hold the session before Cargo writes. The use publishes its owner
+            # and last use as soon as the target exists, before releasing custody.
+            roots[target] = (
+                None if lease is None else CheckoutOwner(lease, "cargo-target")
+            )
     # Executing a provisioned tool retains the exact version, rather than
     # pinning every old toolchain merely because MOLT_TARGET_ROOT is set.
     for resource in command_resources(command, environment, cwd=working):
@@ -1171,11 +1185,12 @@ def checkout_state_roots(
 def stamp_checkout_state(
     source_root: Path, environment: Mapping[str, str]
 ) -> tuple[CheckoutStateRoot, ...]:
-    """Record the owner of ``source_root``'s existing roots, and a use of each.
+    """Record use of existing state without creating or refreshing Cargo shells.
 
     A uv environment is stamped only once uv created it, so no file of ours
     precedes ``pyvenv.cfg``. Returns the roots it stamped.
     """
+    from .artifact_index import _is_cargo_target, indexed_target
     from .dx import (
         artifact_root,
         cargo_target_dir_for_environment,
@@ -1193,19 +1208,20 @@ def stamp_checkout_state(
             source_root=source_root,
         )
     )
-    # The selected target, explicit or not, records its use; a checkout's
-    # Cargo target takes an artifact record, never an owner record (HF-1047).
-    record_checkout_target_use(selected, checkout=source_root)
-    from .artifact_index import indexed_target
-
-    located = indexed_target(selected)
-    recorded = None if located is None else located[0]
+    # Only Cargo's own markers establish that a selected target has been used.
+    cargo_used = _is_cargo_target(selected)
+    recorded = None
+    if cargo_used:
+        record_checkout_target_use(selected, checkout=source_root)
+        located = indexed_target(selected)
+        if located is not None:
+            recorded = located[0]
     stamped: list[CheckoutStateRoot] = []
     for root in checkout_state_roots(
         source_root, environment, selected_target=selected
     ):
-        if root.kind == "cargo-target" and root.path.parent.name != "sessions":
-            if recorded is not None and root.path == recorded:
+        if root.kind == "cargo-target":
+            if cargo_used and root.path in (selected, recorded):
                 stamped.append(root)
             continue
         with checkout_state_use(((root.path, CheckoutOwner(root.owner, root.kind)),)):

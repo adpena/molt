@@ -188,16 +188,24 @@ def test_target_dir_stable_by_default_session_scoped_only_when_pinned(
     assert "MOLT_SESSION_ID_GENERATED" not in pinned
 
 
-def test_a_pinned_session_stamps_the_target_it_selects(tmp_path: Path) -> None:
-    # The disk guard retires a pinned session's target once it is idle past
-    # MOLT_SESSION_TARGET_IDLE_HOURS (HF-313), so selecting it records a use.
-    # A caller's explicit target outside the session layout is not stamped.
+def test_a_pinned_session_stamps_its_target_after_cargo_use(tmp_path: Path) -> None:
+    # Idle session retirement reads last use (HF-313). A new selection has
+    # nothing to retire. Once Cargo writes there, the guard stamps its use.
     from molt.checkout_state import LAST_USE_STAMP
+    from molt.checkout_state import checkout_state_command_roots, checkout_state_use
 
     ctx = RunContext(tmp_path, session_prefix="test")
     lane = ctx.canonical_env({"PATH": "/usr/bin", "MOLT_SESSION_ID": "shard-7"})
     session = tmp_path.resolve() / "target" / "sessions" / "shard-7"
     assert Path(lane["CARGO_TARGET_DIR"]) == session
+    assert not session.exists()
+    roots = checkout_state_command_roots(
+        tmp_path, lane, ("cargo", "build"), cwd=tmp_path
+    )
+    with checkout_state_use(roots):
+        assert not session.exists()
+        session.mkdir(parents=True)
+        (session / "CACHEDIR.TAG").touch()
     assert (session / LAST_USE_STAMP).is_file()
 
     persistent = tmp_path / "persistent-target"
@@ -375,10 +383,14 @@ def test_canonical_env_stamps_shared_checkout_state_with_its_owner(
     env = context.canonical_env(base, create_dirs=True)
     target = Path(env["CARGO_TARGET_DIR"])
     owner = checkout_state.CheckoutOwner(repo_root.resolve(), "cargo-target")
+    artifact = Path(env["MOLT_EXT_ROOT"])
+    assert not target.exists()
+    assert checkout_state.bound_checkout_owner(target, artifact) is None
+    target.mkdir(parents=True)
+    (target / "CACHEDIR.TAG").touch()
+    context.canonical_env(base, create_dirs=True)
     # A checkout target's owner is its artifact record's lease (HF-1047).
-    assert (
-        checkout_state.bound_checkout_owner(target, Path(env["MOLT_EXT_ROOT"])) == owner
-    )
+    assert checkout_state.bound_checkout_owner(target, artifact) == owner
     assert "UV_PROJECT_ENVIRONMENT" not in env
     shared = shared_environment(tmp_path, repo_root, Path(env["MOLT_EXT_ROOT"]))
     image_env = {
@@ -2734,6 +2746,7 @@ def test_capsule_selected_session_records_only_its_canonical_checkout_state(
     _clear_run_context_env(monkeypatch)
     source = tmp_path / "source"
     source.mkdir()
+    _git(source, "init", "-q", "-b", "main")
     ext = tmp_path / "artifacts"
     base = {
         "MOLT_EXT_ROOT": str(ext),
@@ -2749,12 +2762,24 @@ def test_capsule_selected_session_records_only_its_canonical_checkout_state(
     assert not selected.exists()
     actual = RunContext(source).canonical_env(capsule, create_dirs=True)
     assert Path(actual["CARGO_TARGET_DIR"]) == selected
+    assert not selected.exists()
+    assert checkout_state.bound_checkout_owner(selected, ext) is None
+    # Incremental retirement requires the session's bound owner immediately
+    # after the guard closes, without another RunContext materialization.
+    roots = checkout_state.checkout_state_command_roots(
+        source, actual, ("cargo", "build"), cwd=source
+    )
+    with checkout_state.checkout_state_use(roots):
+        assert not selected.exists()
+        selected.mkdir(parents=True)
+        (selected / "CACHEDIR.TAG").touch()
     assert checkout_state.bound_checkout_owner(selected, ext).path == source.resolve()
+    assert (selected / checkout_state.LAST_USE_STAMP).is_file()
+    RunContext(source).canonical_env(capsule, create_dirs=True)
     assert (
         checkout_state.bound_checkout_owner(selected.parent.parent, ext).path
         == source.resolve()
     )
-    assert (selected / checkout_state.LAST_USE_STAMP).is_file()
     # The enclosing checkout target's use lives in its artifact record.
     from molt import artifact_index
 
@@ -2768,8 +2793,7 @@ def test_capsule_selected_session_records_only_its_canonical_checkout_state(
     RunContext(source).canonical_env(
         {**base, "CARGO_TARGET_DIR": str(foreign)}, create_dirs=True
     )
-    assert foreign.is_dir()
-    assert not (foreign / checkout_state.OWNER_RECORD).exists()
+    assert not foreign.exists()
 
 
 def test_scratch_writers_bind_the_root_before_allocating(

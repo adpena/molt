@@ -15561,9 +15561,14 @@ class TestStorageAuthority:
         )
         context.materialize_environment(selected, protected_python_root=image)
         assert selected == before
-        assert Path(selected["CARGO_TARGET_DIR"]).is_dir()
+        assert not Path(selected["CARGO_TARGET_DIR"]).exists()
+        assert not Path(selected["MOLT_DIFF_CARGO_TARGET_DIR"]).exists()
         assert Path(selected["RUFF_CACHE_DIR"]).is_dir()
         assert not (image / "bytecode").exists()
+        unused_target = Path(selected["CARGO_TARGET_DIR"])
+        unused_target.mkdir(parents=True)
+        context.materialize_environment(selected, protected_python_root=image)
+        assert not list(unused_target.iterdir())
 
     def test_retirement_archives_ignored_signal_and_keeps_a_surviving_index(
         self, tmp_path, monkeypatch
