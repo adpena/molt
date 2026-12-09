@@ -189,6 +189,7 @@ pub fn verify_operation_shapes(func: &TirFunction) -> Result<(), Vec<VerifyError
         for (op_index, op) in block.ops.iter().enumerate() {
             if let Err(error) = super::ops::validate_op_attr_keys(
                 Some(op.opcode),
+                op.origin,
                 op.attrs.keys().map(String::as_str),
             ) {
                 errors.push(VerifyError::op(*bid, op_index, error));
@@ -286,6 +287,8 @@ pub fn verify_operation_shapes(func: &TirFunction) -> Result<(), Vec<VerifyError
             };
             let value = if super::op_kinds_generated::opcode_has_exception_label_table(op.opcode) {
                 op.exception_label()
+            } else if super::ops::has_field_offset(op.opcode, op.origin) {
+                op.field_offset()
             } else {
                 match op.attrs.get("value") {
                     Some(AttrValue::Int(value)) => Some(*value),
@@ -571,6 +574,7 @@ fn verify_op_attributes(func: &TirFunction, errors: &mut Vec<VerifyError>) {
                 OpPayload::ExceptionLabel(_) => {
                     super::op_kinds_generated::opcode_has_exception_label_table(op.opcode)
                 }
+                OpPayload::FieldOffset(_) => super::ops::has_field_offset(op.opcode, op.origin),
                 OpPayload::Star(_) => op.opcode == OpCode::UnpackStar,
                 OpPayload::FloatBits(_) => {
                     op.opcode == OpCode::ConstFloat

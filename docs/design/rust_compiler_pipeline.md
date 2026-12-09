@@ -1032,13 +1032,20 @@ key, pre-order ordinal of the call, decorator or class build in the function's o
 
 Rule 1 (HF-1068): the emitter writes no string-keyed attr. Every payload is a typed field or a typed side
 table keyed by op or value id. Debt, which only shrinks (HF-1068's first evidence): the SSA lift
-wrote 34 keys backends read at the start of this migration. The remaining literal keys are `s_value` and `bytes`. Integer and boolean constants carry
-inline scalars and float constants carry exact IEEE bits in `OpPayload`. Constant folding, value
-numbering, cache replay, and shared native lowering read these immediates directly. The old
-`value` field still transports other opcode roles, including exception labels and offsets.
+wrote 34 keys backends read at the start of this migration. Remaining literal keys include
+`s_value` and `bytes`. Integer and boolean constants carry inline scalars and float constants
+carry exact IEEE bits in `OpPayload`. Exception edges and field access carry their own label and
+byte-offset payloads. The field payload preserves the plain access, guarded fallback and probe
+contracts through TIR verification, optimization, serialization and shared lowering.
 Cranelift similarly models fixed-width instruction immediates as typed values
 ([immediate operands](https://docs.rs/cranelift-codegen/0.126.1/cranelift_codegen/ir/immediates/index.html)).
 Prepared TIR cache keys include the serializer's wire-format identity even in explicit directories.
+The remaining spelling-based identity joins (HF-1086) need typed admission at the producer.
+Resolve definition references to the module or function table's IDs, runtime calls to generated
+`RuntimeFn` variants, and Python names to the existing module-owned name pool. Keep literal text
+as data. At cache replay, relocate named references through the destination pool and check
+scope and signature evidence before any direct binding. Prove this with shadowed definitions
+and cross-pool replay of a body that refers to the same spelling in distinct scopes.
 Origin, runtime entry and callee
 are typed. Named operations carry a `TirNameId` interned during SSA construction. Definition,
 allocation and runtime-candidate facts live in `OpDefinitionFacts`. Exception and frame facts

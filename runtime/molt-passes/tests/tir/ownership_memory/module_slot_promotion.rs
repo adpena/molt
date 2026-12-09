@@ -368,7 +368,7 @@ fn typed_field_initialization_loop() -> TirFunction {
     allocation.attrs.insert("value".into(), AttrValue::Int(8));
     let mut fset = op(OpCode::StoreAttr, vec![inst, val], vec![]);
     fset.origin = Some(molt_ir::OpKind::Store);
-    fset.attrs.insert("value".into(), AttrValue::Int(0));
+    fset.payload = molt_ir::tir::ops::OpPayload::FieldOffset(0);
     // Every iteration owns fresh storage. The shared exact-site analysis proves
     // this ordinary store release-neutral; no spelling or synthetic class
     // annotation is allowed to assert initialization.

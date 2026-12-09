@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::tir::blocks::Terminator;
-use crate::tir::ops::{AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 
 fn llvm() -> TargetInfo {
     TargetInfo::llvm_release_fast()
@@ -197,7 +197,7 @@ fn id_of(module: &TirModule, name: &str) -> FunctionId {
 fn factory_result_specializes_a_field_only_clone() {
     use molt_ir::OpKind;
     use molt_ir::tir::op_kinds_generated::kind_to_opcode_table;
-    use molt_ir::tir::ops::OpDefinitionFacts;
+    use molt_ir::tir::ops::{AttrValue, OpDefinitionFacts};
 
     let symbol = "class:m:Point";
     let class = TirType::Class(molt_ir::ClassId::of_definition(symbol));
@@ -249,11 +249,13 @@ fn factory_result_specializes_a_field_only_clone() {
     let result = read.fresh_value();
     let mut get = field_op(OpKind::GetAttrGenericObj, vec![point], vec![result]);
     get.set_name(Some(read.intern_name("x")));
+    get.attrs.insert("value".into(), AttrValue::Int(0));
     push(&mut read, entry, get);
     observe(&mut read, entry);
     read.block_mut(entry).terminator = Terminator::Return {
         values: vec![result],
     };
+    molt_ir::tir::verify::verify_operation_shapes(&read).unwrap();
 
     let mut main = function("main", 1);
     let entry = main.entry_block;
@@ -284,12 +286,13 @@ fn factory_result_specializes_a_field_only_clone() {
             .blocks()
             .flat_map(|block| &block.ops)
             .any(|op| {
-                op.origin == Some(kind)
-                    && (kind != OpKind::Load || op.attrs.get("value") == Some(&AttrValue::Int(8)))
+                op.origin == Some(kind) && (kind != OpKind::Load || op.field_offset() == Some(8))
             })
     };
     assert!(has_get("read", OpKind::GetAttrGenericObj));
     assert!(has_get(module.table.symbol(clone.id), OpKind::Load));
+    molt_ir::tir::verify::verify_operation_shapes(body(&module, module.table.symbol(clone.id)))
+        .unwrap();
 }
 
 #[test]

@@ -258,12 +258,12 @@ pub fn run(
         };
         if diag {
             eprintln!(
-                "[MEMGVN_USE0] fn={} blk={} op={op_idx} opcode={:?} nops={} value_attr={:?} kind={:?} typed_slot={:?}",
+                "[MEMGVN_USE0] fn={} blk={} op={op_idx} opcode={:?} nops={} offset={:?} kind={:?} typed_slot={:?}",
                 func.name,
                 block.0,
                 load_op.opcode,
                 load_op.operands.len(),
-                load_op.attrs.get("value"),
+                load_op.field_offset(),
                 load_op.origin,
                 load_op.plain_typed_slot_load(),
             );

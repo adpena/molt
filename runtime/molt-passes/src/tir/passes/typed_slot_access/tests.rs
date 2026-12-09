@@ -103,7 +103,7 @@ fn field(opcode: OpCode, object: ValueId, value: ValueId, offset: i64) -> TirOp 
     } else {
         op(opcode, vec![object, value], vec![])
     };
-    access.attrs.insert("value".into(), AttrValue::Int(offset));
+    access.payload = molt_ir::tir::ops::OpPayload::FieldOffset(offset);
     access.origin = Some(if load {
         molt_ir::OpKind::Load
     } else {

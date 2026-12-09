@@ -26,7 +26,7 @@ fn raw_alloc(result: ValueId, payload: i64) -> TirOp {
 /// `obj.<offset> = val` typed-slot store (`origin = store`).
 fn store(obj: ValueId, val: ValueId, offset: i64) -> TirOp {
     let mut o = op(OpCode::StoreAttr, vec![obj, val], vec![]);
-    o.attrs.insert("value".into(), AttrValue::Int(offset));
+    o.payload = molt_ir::tir::ops::OpPayload::FieldOffset(offset);
     o.origin = Some(molt_ir::OpKind::Store);
     o
 }
@@ -34,7 +34,7 @@ fn store(obj: ValueId, val: ValueId, offset: i64) -> TirOp {
 /// `r = obj.<offset>` proven-pure typed-slot load.
 fn load(obj: ValueId, offset: i64, r: ValueId) -> TirOp {
     let mut o = op(OpCode::LoadAttr, vec![obj], vec![r]);
-    o.attrs.insert("value".into(), AttrValue::Int(offset));
+    o.payload = molt_ir::tir::ops::OpPayload::FieldOffset(offset);
     o.origin = Some(molt_ir::OpKind::Load);
     o
 }

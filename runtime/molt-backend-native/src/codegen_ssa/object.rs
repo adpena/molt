@@ -59,14 +59,6 @@ pub(crate) fn with_name<B: CodegenBuilder>(
     b.expect_word(result)
 }
 
-/// The op's integer `value` attribute, or 0.
-fn int_attr(op: &TirOp) -> i64 {
-    match op.attrs.get("value") {
-        Some(AttrValue::Int(value)) => *value,
-        _ => 0,
-    }
-}
-
 /// The class statement's program slot a layout op names (HF-220).
 pub(crate) fn class_definition_slot<B: CodegenBuilder>(
     b: &mut B,
@@ -227,12 +219,10 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
     }
 
     fn probe_inline_field(&mut self, b: &mut B, op: &TirOp) {
-        let offset = match op.attrs.get("value") {
-            Some(AttrValue::Int(offset)) => i32::try_from(*offset)
-                .ok()
-                .filter(|offset| *offset >= 0 && offset % 8 == 0),
-            _ => None,
-        };
+        let offset = op
+            .field_offset()
+            .and_then(|offset| i32::try_from(offset).ok())
+            .filter(|offset| *offset >= 0 && offset % 8 == 0);
         let operands = self.operands();
         let receiver = op.operands[0];
         let word = if let Some(offset) = offset
@@ -314,7 +304,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
             let name = op.name(self.func.names()).unwrap_or("<unknown>");
             let (name_ptr, name_len) = raw_name(b, name);
             let callee = CallTarget::Callee(b.runtime_callee(RuntimeFn::GuardedFieldGet));
-            let offset = b.constant(int_attr(op) as u64);
+            let offset = b.constant(op.field_offset().unwrap_or(0) as u64);
             let slot = class_definition_slot(b, op, self.func.names());
             let args = [
                 RuntimeArg::Operand(op.operands[0]),
@@ -421,7 +411,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
             let name = op.name(self.func.names()).unwrap_or("<unknown>");
             let (name_ptr, name_len) = raw_name(b, name);
             let callee = CallTarget::Callee(b.runtime_callee(RuntimeFn::GuardedFieldSet));
-            let offset = b.constant(int_attr(op) as u64);
+            let offset = b.constant(op.field_offset().unwrap_or(0) as u64);
             let slot = class_definition_slot(b, op, self.func.names());
             let args = [
                 RuntimeArg::Operand(op.operands[0]),
@@ -642,7 +632,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
     }
 }
 
-/// A proven field's byte offset (the op's `value` attribute).
+/// The generated member ID of a proven exception field.
 fn exception_field(op: &TirOp) -> molt_codegen_abi::exception_layout::ExceptionTypedField {
     match op.attrs.get("value") {
         Some(AttrValue::Int(tag)) => u8::try_from(*tag)
@@ -654,12 +644,11 @@ fn exception_field(op: &TirOp) -> molt_codegen_abi::exception_layout::ExceptionT
 }
 
 fn field_offset(op: &TirOp) -> i32 {
-    match op.attrs.get("value") {
-        Some(AttrValue::Int(offset)) => {
-            i32::try_from(*offset).expect("a proven field offset fits an i32")
-        }
-        _ => panic!("a proven field access carries its offset"),
-    }
+    i32::try_from(
+        op.field_offset()
+            .expect("a proven field access carries its offset"),
+    )
+    .expect("a proven field offset fits an i32")
 }
 
 /// `name`'s bytes as a private constant: its address and its length.
@@ -900,9 +889,9 @@ mod tests {
                 &expected
             ))]
         );
-        let mut guarded =
-            op(OpCode::LoadAttr, Some(OpKind::GuardedFieldGet), 2, true).with_name(field);
-        guarded.attrs.insert("value".into(), AttrValue::Int(24));
+        let mut guarded = op(OpCode::LoadAttr, Some(OpKind::GuardedFieldGet), 2, true)
+            .with_name(field)
+            .with_field_offset(24);
         guarded.set_routing(molt_ir::tir::op_routing::OpRouting {
             class_definition: Some(molt_ir::tir::op_routing::ClassDefinition::intern(
                 "Point", &mut names,
@@ -935,8 +924,7 @@ mod tests {
 
     #[test]
     fn a_site_body_takes_its_documented_arm_for_a_non_object() {
-        let mut field = op(OpCode::LoadAttr, Some(OpKind::Load), 1, true);
-        field.attrs.insert("value".into(), AttrValue::Int(16));
+        let field = op(OpCode::LoadAttr, Some(OpKind::Load), 1, true).with_field_offset(16);
         let run = object_op(
             field,
             TirType::DynBox,

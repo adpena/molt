@@ -2,6 +2,7 @@ use super::*;
 use crate::tir::analysis::AnalysisManager;
 use crate::tir::blocks::{Terminator, TirBlock};
 use crate::tir::op_kinds_generated::ProofKind;
+use crate::tir::ops::AttrValue;
 use crate::tir::passes::frame_home_placement::{self, Bindings};
 use molt_ir::ExecutionContextPolicy;
 
@@ -40,7 +41,7 @@ fn const_int(value: i64, result: ValueId) -> TirOp {
 fn field_store(object: ValueId, value: ValueId, offset: i64) -> TirOp {
     let mut op = op(OpCode::StoreAttr, vec![object, value], vec![]);
     op.origin = Some(OpKind::Store);
-    op.attrs.insert("value".into(), AttrValue::Int(offset));
+    op.payload = molt_ir::tir::ops::OpPayload::FieldOffset(offset);
     op.mark_proof(ProofKind::Nothrow);
     op.mark_proof(ProofKind::CallbackFree);
     op
@@ -700,7 +701,7 @@ fn an_object_returned_after_its_loop_is_built_once_after_it() {
 fn a_field_access_after_a_publication_keeps_the_object_on_the_heap() {
     let mut load = op(OpCode::LoadAttr, vec![ValueId(10)], vec![ValueId(12)]);
     load.origin = Some(OpKind::Load);
-    load.attrs.insert("value".into(), AttrValue::Int(0));
+    load.payload = molt_ir::tir::ops::OpPayload::FieldOffset(0);
     func_with_load_after_write(load);
 }
 

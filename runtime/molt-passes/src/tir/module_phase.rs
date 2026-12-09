@@ -570,7 +570,7 @@ pub fn run_module_pipeline(
 /// zero numerator is diagnosable. Writes to stderr (the `MOLT_INLINE_STATS`
 /// channel convention).
 fn report_memgvn_producer_effect(environment: &BackendEnvironment, module: &TirModule) {
-    use crate::tir::ops::{AttrValue, OpCode};
+    use crate::tir::ops::OpCode;
     use crate::tir::passes::alias_analysis::{AliasAnalysisResult, MemRegion};
     use crate::tir::passes::memory_ssa::{MemAccess, compute_standalone};
 
@@ -651,9 +651,8 @@ fn report_memgvn_producer_effect(environment: &BackendEnvironment, module: &TirM
                 continue;
             };
             let root = alias.root(obj);
-            let offset = match op.attrs.get("value") {
-                Some(AttrValue::Int(v)) => *v,
-                _ => continue,
+            let Some(offset) = op.field_offset() else {
+                continue;
             };
             typed_load_count += 1;
             *keyed.entry((def_ver.0, root.0, offset)).or_insert(0) += 1;

@@ -186,23 +186,23 @@ fn check_exception_callback_effect_is_instance_sensitive() {
 
 #[test]
 fn local_memory_operations_cannot_claim_async_work_observation_role() {
-    let mut load = op_kind(
+    let load = op_kind(
         OpCode::LoadAttr,
         vec![ValueId(0)],
         vec![ValueId(1)],
         molt_ir::OpKind::Load,
-    );
-    load.attrs.insert("value".into(), AttrValue::Int(0));
+    )
+    .with_field_offset(0);
     assert!(!load.can_carry_async_work_poll());
     assert_eq!(load.plain_typed_slot_load(), Some((ValueId(0), 0)));
 
-    let mut store = op_kind(
+    let store = op_kind(
         OpCode::StoreAttr,
         vec![ValueId(0), ValueId(2)],
         vec![],
         molt_ir::OpKind::Store,
-    );
-    store.attrs.insert("value".into(), AttrValue::Int(0));
+    )
+    .with_field_offset(0);
     assert!(!store.can_carry_async_work_poll());
     assert_eq!(store.plain_typed_slot_store(), Some((ValueId(0), 0)));
 }
@@ -220,7 +220,7 @@ fn typed_slot_store_requires_contextual_release_proof() {
         alloc_roots: HashSet::default(),
     };
     let mut store = op(OpCode::StoreAttr, vec![root, val], vec![]);
-    store.attrs.insert("value".into(), AttrValue::Int(0));
+    store.payload = molt_ir::tir::ops::OpPayload::FieldOffset(0);
     store.origin = Some(molt_ir::OpKind::Store);
     assert!(
         res.may_observe_slot(&store, root),
@@ -237,9 +237,7 @@ fn typed_slot_store_requires_contextual_release_proof() {
     // store that USES root as the stored value (target != root) observes it.
     let other = ValueId(8);
     let mut escape_store = op(OpCode::StoreAttr, vec![other, root], vec![]);
-    escape_store
-        .attrs
-        .insert("value".into(), AttrValue::Int(16));
+    escape_store.payload = molt_ir::tir::ops::OpPayload::FieldOffset(16);
     escape_store.origin = Some(molt_ir::OpKind::Store);
     assert!(
         res.may_observe_slot(&escape_store, root),
@@ -253,15 +251,13 @@ fn typed_slot_store_requires_contextual_release_proof() {
 fn default_plan_keeps_plain_and_guarded_loads_may_dispatch() {
     let plan = super::super::typed_slot_access::TypedSlotAccessPlan::default();
     let res = empty_res();
-    let load = with_field_attrs(
-        op_kind(
-            OpCode::LoadAttr,
-            vec![ValueId(0)],
-            vec![ValueId(1)],
-            molt_ir::OpKind::Load,
-        ),
-        8,
-    );
+    let load = op_kind(
+        OpCode::LoadAttr,
+        vec![ValueId(0)],
+        vec![ValueId(1)],
+        molt_ir::OpKind::Load,
+    )
+    .with_field_offset(8);
     assert_eq!(
         plan.load_purity_at((BlockId(0), 0), &load),
         LoadPurity::MayDispatch
@@ -272,15 +268,13 @@ fn default_plan_keeps_plain_and_guarded_loads_may_dispatch() {
         "an unadmitted load fallback may observe a root absent from its operands"
     );
 
-    let guarded = with_field_attrs(
-        op_kind(
-            OpCode::LoadAttr,
-            vec![ValueId(0), ValueId(3)],
-            vec![ValueId(1)],
-            molt_ir::OpKind::GuardedFieldGet,
-        ),
-        8,
-    );
+    let guarded = op_kind(
+        OpCode::LoadAttr,
+        vec![ValueId(0), ValueId(3)],
+        vec![ValueId(1)],
+        molt_ir::OpKind::GuardedFieldGet,
+    )
+    .with_field_offset(8);
     assert_eq!(
         plan.load_purity_at((BlockId(0), 1), &guarded),
         LoadPurity::MayDispatch
@@ -960,15 +954,13 @@ fn raw_allocation_writes_share_proven_local_storage_without_erasing_effects() {
             ),
             "storage disjointness must not make allocation pure or movable"
         );
-        let field = with_field_attrs(
-            op_kind(
-                OpCode::StoreAttr,
-                vec![root, ValueId(1)],
-                vec![],
-                molt_ir::OpKind::Store,
-            ),
-            0,
-        );
+        let field = op_kind(
+            OpCode::StoreAttr,
+            vec![root, ValueId(1)],
+            vec![],
+            molt_ir::OpKind::Store,
+        )
+        .with_field_offset(0);
         assert_eq!(res.region_of(&field), MemRegion::GenericHeap);
 
         let mut captured = res.clone();
@@ -1011,12 +1003,6 @@ fn fresh_result_identity_does_not_disprove_constructor_or_poll_callbacks() {
 
 // ── region_of: direct physical field regions ─────────────────────
 
-/// Set the physical offset on a field op.
-fn with_field_attrs(mut o: TirOp, offset: i64) -> TirOp {
-    o.attrs.insert("value".into(), AttrValue::Int(offset));
-    o
-}
-
 fn empty_res() -> AliasAnalysisResult {
     AliasAnalysisResult {
         exact_scalar_types: Default::default(),
@@ -1029,15 +1015,13 @@ fn empty_res() -> AliasAnalysisResult {
 #[test]
 fn plain_load_has_physical_projection_but_context_free_accesses_are_generic() {
     let res = empty_res();
-    let load = with_field_attrs(
-        op_kind(
-            OpCode::LoadAttr,
-            vec![ValueId(0)],
-            vec![ValueId(1)],
-            molt_ir::OpKind::Load,
-        ),
-        8,
-    );
+    let load = op_kind(
+        OpCode::LoadAttr,
+        vec![ValueId(0)],
+        vec![ValueId(1)],
+        molt_ir::OpKind::Load,
+    )
+    .with_field_offset(8);
     assert_eq!(
         res.typed_slot_region(&load),
         MemRegion::Field {
@@ -1046,15 +1030,13 @@ fn plain_load_has_physical_projection_but_context_free_accesses_are_generic() {
         }
     );
     assert_eq!(res.region_of(&load), MemRegion::GenericHeap);
-    let store = with_field_attrs(
-        op_kind(
-            OpCode::StoreAttr,
-            vec![ValueId(0), ValueId(2)],
-            vec![],
-            molt_ir::OpKind::Store,
-        ),
-        16,
-    );
+    let store = op_kind(
+        OpCode::StoreAttr,
+        vec![ValueId(0), ValueId(2)],
+        vec![],
+        molt_ir::OpKind::Store,
+    )
+    .with_field_offset(16);
     // Store release behavior is site-contextual, so only the retained typed
     // store plan may refine it beyond GenericHeap.
     assert_eq!(res.region_of(&store), MemRegion::GenericHeap);
@@ -1063,24 +1045,20 @@ fn plain_load_has_physical_projection_but_context_free_accesses_are_generic() {
 #[test]
 fn loads_of_one_offset_share_one_physical_field() {
     let res = empty_res();
-    let base_load = with_field_attrs(
-        op_kind(
-            OpCode::LoadAttr,
-            vec![ValueId(0)],
-            vec![ValueId(1)],
-            molt_ir::OpKind::Load,
-        ),
-        24,
-    );
-    let derived_load = with_field_attrs(
-        op_kind(
-            OpCode::LoadAttr,
-            vec![ValueId(0)],
-            vec![ValueId(2)],
-            molt_ir::OpKind::Load,
-        ),
-        24,
-    );
+    let base_load = op_kind(
+        OpCode::LoadAttr,
+        vec![ValueId(0)],
+        vec![ValueId(1)],
+        molt_ir::OpKind::Load,
+    )
+    .with_field_offset(24);
+    let derived_load = op_kind(
+        OpCode::LoadAttr,
+        vec![ValueId(0)],
+        vec![ValueId(2)],
+        molt_ir::OpKind::Load,
+    )
+    .with_field_offset(24);
     let base_region = res.typed_slot_region(&base_load);
     let derived_region = res.typed_slot_region(&derived_load);
     assert_eq!(
@@ -1173,15 +1151,13 @@ fn guarded_field_get_abi_falls_back_to_generic_heap() {
     // `guarded_field_get` ABI (HF-220): operands [obj, expected_version],
     // offset in `value`, class statement in `class_definition`.
     let res = empty_res();
-    let get = with_field_attrs(
-        op_kind(
-            OpCode::LoadAttr,
-            vec![ValueId(0), ValueId(2)], // obj, version
-            vec![ValueId(3)],
-            molt_ir::OpKind::GuardedFieldGet,
-        ),
-        24,
-    );
+    let get = op_kind(
+        OpCode::LoadAttr,
+        vec![ValueId(0), ValueId(2)], // obj, version
+        vec![ValueId(3)],
+        molt_ir::OpKind::GuardedFieldGet,
+    )
+    .with_field_offset(24);
     assert_eq!(res.region_of(&get), MemRegion::GenericHeap);
     assert_eq!(
         super::super::typed_slot_access::TypedSlotAccessPlan::default()
@@ -1195,15 +1171,13 @@ fn guarded_field_set_abi_falls_back_to_generic_heap() {
     // `guarded_field_set` ABI (HF-220): operands [obj, expected_version, val],
     // offset in `value`, class statement in `class_definition`.
     let res = empty_res();
-    let set = with_field_attrs(
-        op_kind(
-            OpCode::StoreAttr,
-            vec![ValueId(0), ValueId(2), ValueId(3)],
-            vec![],
-            molt_ir::OpKind::GuardedFieldSet,
-        ),
-        32,
-    );
+    let set = op_kind(
+        OpCode::StoreAttr,
+        vec![ValueId(0), ValueId(2), ValueId(3)],
+        vec![],
+        molt_ir::OpKind::GuardedFieldSet,
+    )
+    .with_field_offset(32);
     assert_eq!(res.region_of(&set), MemRegion::GenericHeap);
 }
 
@@ -1213,15 +1187,13 @@ fn direct_field_uses_unknown_allocation_identity() {
     // not mint object identity. Ordinary stores remain GenericHeap without
     // site-specific release-neutral proof.
     let res = empty_res();
-    let load = with_field_attrs(
-        op_kind(
-            OpCode::LoadAttr,
-            vec![ValueId(0)],
-            vec![ValueId(1)],
-            molt_ir::OpKind::Load,
-        ),
-        8,
-    );
+    let load = op_kind(
+        OpCode::LoadAttr,
+        vec![ValueId(0)],
+        vec![ValueId(1)],
+        molt_ir::OpKind::Load,
+    )
+    .with_field_offset(8);
     assert_eq!(
         res.typed_slot_region(&load),
         MemRegion::Field {
@@ -1230,15 +1202,13 @@ fn direct_field_uses_unknown_allocation_identity() {
         }
     );
     assert_eq!(res.region_of(&load), MemRegion::GenericHeap);
-    let store = with_field_attrs(
-        op_kind(
-            OpCode::StoreAttr,
-            vec![ValueId(0), ValueId(2)],
-            vec![],
-            molt_ir::OpKind::Store,
-        ),
-        8,
-    );
+    let store = op_kind(
+        OpCode::StoreAttr,
+        vec![ValueId(0), ValueId(2)],
+        vec![],
+        molt_ir::OpKind::Store,
+    )
+    .with_field_offset(8);
     assert_eq!(res.region_of(&store), MemRegion::GenericHeap);
 }
 
@@ -1248,25 +1218,21 @@ fn opaque_attr_spelling_is_generic_heap_even_with_field_attrs() {
     // may dispatch a dunder), so it is GenericHeap regardless of any stray
     // field attrs.
     let res = empty_res();
-    let ga = with_field_attrs(
-        op_kind(
-            OpCode::LoadAttr,
-            vec![ValueId(0)],
-            vec![ValueId(1)],
-            molt_ir::OpKind::GetAttr,
-        ),
-        8,
-    );
+    let ga = op_kind(
+        OpCode::LoadAttr,
+        vec![ValueId(0)],
+        vec![ValueId(1)],
+        molt_ir::OpKind::GetAttr,
+    )
+    .with_field_offset(8);
     assert_eq!(res.region_of(&ga), MemRegion::GenericHeap);
-    let sa = with_field_attrs(
-        op_kind(
-            OpCode::StoreAttr,
-            vec![ValueId(0), ValueId(2)],
-            vec![],
-            molt_ir::OpKind::SetAttrGenericPtr,
-        ),
-        8,
-    );
+    let sa = op_kind(
+        OpCode::StoreAttr,
+        vec![ValueId(0), ValueId(2)],
+        vec![],
+        molt_ir::OpKind::SetAttrGenericPtr,
+    )
+    .with_field_offset(8);
     assert_eq!(res.region_of(&sa), MemRegion::GenericHeap);
 }
 
@@ -1283,15 +1249,13 @@ fn exact_allocation_field_keeps_identity_independent_of_escape() {
         escape,
         alloc_roots: [root].into_iter().collect(),
     };
-    let load = with_field_attrs(
-        op_kind(
-            OpCode::LoadAttr,
-            vec![root],
-            vec![ValueId(1)],
-            molt_ir::OpKind::Load,
-        ),
-        8,
-    );
+    let load = op_kind(
+        OpCode::LoadAttr,
+        vec![root],
+        vec![ValueId(1)],
+        molt_ir::OpKind::Load,
+    )
+    .with_field_offset(8);
     assert_eq!(
         res.typed_slot_region(&load),
         MemRegion::Field {
@@ -1301,15 +1265,13 @@ fn exact_allocation_field_keeps_identity_independent_of_escape() {
     );
     assert_eq!(res.region_of(&load), MemRegion::GenericHeap);
     // Class metadata cannot change allocation identity.
-    let load_c = with_field_attrs(
-        op_kind(
-            OpCode::LoadAttr,
-            vec![root],
-            vec![ValueId(1)],
-            molt_ir::OpKind::Load,
-        ),
-        8,
-    );
+    let load_c = op_kind(
+        OpCode::LoadAttr,
+        vec![root],
+        vec![ValueId(1)],
+        molt_ir::OpKind::Load,
+    )
+    .with_field_offset(8);
     assert_eq!(
         res.typed_slot_region(&load_c),
         MemRegion::Field {
@@ -1352,15 +1314,15 @@ fn cfg_parameter_that_may_select_external_does_not_mint_allocation_identity() {
             id: parameter,
             ty: TirType::DynBox,
         }],
-        ops: vec![with_field_attrs(
+        ops: vec![
             op_kind(
                 OpCode::LoadAttr,
                 vec![parameter],
                 vec![loaded],
                 molt_ir::OpKind::Load,
-            ),
-            0,
-        )],
+            )
+            .with_field_offset(0),
+        ],
         terminator: Terminator::Return {
             values: vec![loaded],
         },

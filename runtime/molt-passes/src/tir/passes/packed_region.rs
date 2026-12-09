@@ -576,13 +576,10 @@ fn view_source(
     if let Some(def) = def
         && def.opcode == OpCode::ProbeInlineField
     {
-        let Some(AttrValue::Int(offset)) = def.attrs.get("value") else {
-            return None;
-        };
         field_read = Some((block, value));
         source = Source {
             owner: root(def.operands[0]),
-            field: Some(*offset),
+            field: Some(def.field_offset()?),
         };
     }
     let &(definition, _) = defs.get(&source.owner)?;
@@ -838,9 +835,10 @@ fn apply(
         let mut ops = Vec::new();
         let backing = if let Some(offset) = source.field {
             let field = fresh(func, TirType::DynBox);
-            let mut probe = TirOp::new(OpCode::ProbeInlineField, vec![source.owner], vec![field]);
-            probe.attrs.insert("value".into(), AttrValue::Int(offset));
-            ops.push(probe);
+            ops.push(
+                TirOp::new(OpCode::ProbeInlineField, vec![source.owner], vec![field])
+                    .with_field_offset(offset),
+            );
             field
         } else {
             source.owner
@@ -1209,8 +1207,8 @@ mod tests {
         };
         let owner = func.block(func.entry_block).args[0].id;
         let backing = fresh(&mut func, TirType::DynBox);
-        let mut probe = TirOp::new(OpCode::ProbeInlineField, vec![owner], vec![backing]);
-        probe.attrs.insert("value".into(), AttrValue::Int(0));
+        let probe =
+            TirOp::new(OpCode::ProbeInlineField, vec![owner], vec![backing]).with_field_offset(0);
         for block in [header, store] {
             func.block_mut(block).ops[0].operands[0] = backing;
         }

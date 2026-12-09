@@ -389,7 +389,10 @@ mod tests {
         ] {
             assert!(validate_tir_literal(&tir(op.opcode, AttrDict::default())).is_err());
             assert!(validate_tir_literal(&op).is_ok());
-            assert!(crate::tir::ops::validate_op_attr_keys(Some(op.opcode), ["value"]).is_err());
+            assert!(
+                crate::tir::ops::validate_op_attr_keys(Some(op.opcode), op.origin, ["value"])
+                    .is_err()
+            );
         }
         assert!(validate_tir_literal(&tir(OpCode::ConstFloat, AttrDict::default())).is_err());
         assert!(validate_tir_literal(&TirOp::const_float(-0.0, ValueId(0))).is_ok());

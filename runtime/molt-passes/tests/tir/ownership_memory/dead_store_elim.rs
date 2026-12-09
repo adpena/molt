@@ -50,7 +50,7 @@ fn allocate(func: &mut TirFunction) -> ValueId {
 
 fn make_store(object: ValueId, value: ValueId, offset: i64, kind: molt_ir::OpKind) -> TirOp {
     let mut op = make_op(OpCode::StoreAttr, vec![object, value], vec![]);
-    op.attrs.insert("value".into(), AttrValue::Int(offset));
+    op.payload = molt_ir::tir::ops::OpPayload::FieldOffset(offset);
     op.origin = Some(kind);
     op
 }
@@ -76,7 +76,7 @@ fn typed_load(func: &mut TirFunction, object: ValueId) -> TirOp {
     let result = func.fresh_value();
     let mut op = make_op(OpCode::LoadAttr, vec![object], vec![result]);
     op.origin = Some(molt_ir::OpKind::Load);
-    op.attrs.insert("value".into(), AttrValue::Int(0));
+    op.payload = molt_ir::tir::ops::OpPayload::FieldOffset(0);
     op
 }
 
@@ -425,7 +425,7 @@ fn malformed_or_result_producing_store_cannot_orphan_a_definition() {
         match defect {
             "result" => op.results.push(func.fresh_value()),
             "offset" => {
-                op.attrs.remove("value");
+                op.payload = molt_ir::tir::ops::OpPayload::None;
             }
             "arity" => {
                 op.operands.pop();
@@ -468,7 +468,7 @@ fn known_boxed_bool_float_and_none_values_remain_optimizable() {
         (
             OpCode::ConstBool,
             TirType::Bool,
-            Some(AttrValue::Bool(true)),
+            Some(molt_ir::tir::ops::OpPayload::Bool(true)),
         ),
         (OpCode::ConstFloat, TirType::F64, None),
         (OpCode::ConstNone, TirType::None, None),
@@ -482,7 +482,7 @@ fn known_boxed_bool_float_and_none_values_remain_optimizable() {
             make_op(opcode, vec![], vec![result])
         };
         if let Some(value) = value {
-            op.attrs.insert("value".into(), value);
+            op.payload = value;
         }
         push(&mut func, op);
         let object = allocate(&mut func);
