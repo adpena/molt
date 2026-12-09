@@ -3415,6 +3415,7 @@ def test_stock_reference_wheel_is_bound_to_only_its_cpython_command(
             timeout_s=10,
             label="admitted-reference-wheel",
             capture_output=True,
+            require_peak_rss=False,
         )
         assert result.ok
         assert (result.stdout, result.stderr) == ("800\n", "")
