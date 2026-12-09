@@ -371,15 +371,11 @@ fn inlined_ops_do_not_inherit_callee_simple_out_names() {
     let cv = callee.fresh_value();
     {
         let entry = callee.entry_block;
-        let mut attrs = AttrDict::default();
-        attrs.insert("value".into(), AttrValue::Int(1));
         let authored = callee.intern_name("collide");
         let block = callee.block_mut(entry);
-        block.ops.push(
-            TirOp::new(OpCode::ConstInt, vec![], vec![cv])
-                .with_attrs(attrs)
-                .with_simple_ir_out(authored),
-        );
+        block
+            .ops
+            .push(TirOp::const_int(1, cv).with_simple_ir_out(authored));
         block.terminator = Terminator::Return { values: vec![cv] };
     }
     callee.value_types.insert(cv, TirType::I64);
@@ -395,17 +391,13 @@ fn inlined_ops_do_not_inherit_callee_simple_out_names() {
     let call_res = g.fresh_value();
     {
         let entry = g.entry_block;
-        let mut own_attrs = AttrDict::default();
-        own_attrs.insert("value".into(), AttrValue::Int(9));
         let authored = g.intern_name("collide");
         let mut call_attrs = AttrDict::default();
         call_attrs.insert("s_value".into(), AttrValue::Str("c".into()));
         let block = g.block_mut(entry);
-        block.ops.push(
-            TirOp::new(OpCode::ConstInt, vec![], vec![own])
-                .with_attrs(own_attrs)
-                .with_simple_ir_out(authored),
-        );
+        block
+            .ops
+            .push(TirOp::const_int(9, own).with_simple_ir_out(authored));
         block
             .ops
             .push(TirOp::new(OpCode::Call, vec![], vec![call_res]).with_attrs(call_attrs));

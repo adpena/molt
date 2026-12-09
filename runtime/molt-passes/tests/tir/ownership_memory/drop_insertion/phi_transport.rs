@@ -37,7 +37,7 @@ fn consume(value: ValueId) -> TirOp {
 
 fn observe(label: i64, payload: Vec<ValueId>) -> TirOp {
     let mut check = op(OpCode::CheckException, payload, vec![]);
-    check.attrs.insert("value".into(), AttrValue::Int(label));
+    check.set_exception_label(Some(label));
     check
 }
 
@@ -645,10 +645,7 @@ fn dead_handler_argument_unbound_at_region_entry_releases_what_its_check_moved()
         entry,
         vec![],
         vec![
-            op(OpCode::ConstBool, vec![], vec![unbound]).with_attrs(AttrDict::from_iter([(
-                "value".into(),
-                molt_ir::tir::ops::AttrValue::Bool(true),
-            )])),
+            TirOp::const_bool(true, unbound),
             protect(51, vec![unbound]),
             produce(root),
             observe(51, vec![root]),
@@ -721,10 +718,7 @@ fn equivalent_exception_cleanups_share_code_but_keep_each_edges_values() {
                 .flat_map(|source| {
                     func.block(*source).ops.iter().filter_map(|op| {
                         if op.opcode == OpCode::CheckException {
-                            match op.attrs.get("value") {
-                                Some(AttrValue::Int(label)) => Some(*label),
-                                _ => panic!("observation lost its handler"),
-                            }
+                            Some(op.exception_label().expect("observation lost its handler"))
                         } else {
                             None
                         }

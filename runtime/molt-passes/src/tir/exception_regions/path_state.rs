@@ -68,10 +68,13 @@ fn lazy_regions(func: &TirFunction) -> (BTreeSet<i64>, BTreeSet<ExceptionOpPosit
         .filter(|op| {
             op.opcode == OpCode::TryStart && op.exception_frame_metadata().lazy_handler_level
         })
-        .filter_map(label_value)
+        .filter_map(TirOp::exception_label)
         .collect();
     let ends_lazy = |op: &TirOp| {
-        op.opcode == OpCode::TryEnd && label_value(op).is_some_and(|label| labels.contains(&label))
+        op.opcode == OpCode::TryEnd
+            && op
+                .exception_label()
+                .is_some_and(|label| labels.contains(&label))
     };
     let mut pushes = BTreeSet::new();
     for (block, body) in func.block_entries() {
@@ -111,13 +114,6 @@ pub(super) fn iter_ops(func: &TirFunction) -> impl Iterator<Item = (ExceptionOpP
 
 pub(super) fn original_kind(op: &TirOp) -> Option<molt_ir::OpKind> {
     op.origin
-}
-
-pub(super) fn label_value(op: &TirOp) -> Option<i64> {
-    match op.attrs.get("value") {
-        Some(AttrValue::Int(label)) => Some(*label),
-        _ => None,
-    }
 }
 
 pub(super) fn is_match_ref_source(kind: molt_ir::OpKind) -> bool {
@@ -177,7 +173,7 @@ fn op_exception_successors_with_state(
     if !dominators::is_exception_transfer_edge(op.opcode) {
         return Vec::new();
     }
-    let Some(label) = label_value(op) else {
+    let Some(label) = op.exception_label() else {
         return Vec::new();
     };
     let Some(&target) = label_to_block.get(&label) else {
@@ -343,7 +339,8 @@ impl ExceptionPathState {
             return next;
         }
         if op.opcode == OpCode::TryStart {
-            let token = label_value(op)
+            let token = op
+                .exception_label()
                 .map(ExceptionRegionToken::Labeled)
                 .unwrap_or(ExceptionRegionToken::Anonymous(position));
             let level = match token {
@@ -362,7 +359,8 @@ impl ExceptionPathState {
             return next;
         }
         if op.opcode == OpCode::TryEnd {
-            let token = label_value(op)
+            let token = op
+                .exception_label()
                 .map(ExceptionRegionToken::Labeled)
                 .or_else(|| {
                     next.regions
@@ -473,7 +471,7 @@ fn collect_const_int_values(func: &TirFunction) -> ConstIntValues {
         if op.opcode != OpCode::ConstInt {
             continue;
         }
-        let (Some(&result), Some(value)) = (op.results.first(), label_value(op)) else {
+        let (Some(&result), Some(value)) = (op.results.first(), op.payload.int_value()) else {
             continue;
         };
         values.insert(result, value);
@@ -482,10 +480,12 @@ fn collect_const_int_values(func: &TirFunction) -> ConstIntValues {
 }
 
 fn state_id(op: &TirOp, const_int_values: &ConstIntValues) -> Result<Option<i64>, &'static str> {
+    let saved_state = || match op.attrs.get("value") {
+        Some(AttrValue::Int(state)) => Ok(Some(*state)),
+        _ => Err("saved-state value attribute is not an integer"),
+    };
     if op.opcode == OpCode::StateSet {
-        return label_value(op)
-            .map(Some)
-            .ok_or("saved-state value attribute is not an integer");
+        return saved_state();
     }
 
     let Some(kind) = opcode_canonical_kind_table(op.opcode) else {
@@ -505,9 +505,7 @@ fn state_id(op: &TirOp, const_int_values: &ConstIntValues) -> Result<Option<i64>
             .map(Some)
             .ok_or("pending-state operand is not a statically known integer constant")
     } else {
-        label_value(op)
-            .map(Some)
-            .ok_or("saved-state value attribute is not an integer")
+        saved_state()
     }
 }
 

@@ -218,7 +218,7 @@ fn exception_edge_borrowed_payload_retains_for_owned_handler_arg() {
 
     let param = func.block(func.entry_block).args[0].id;
     let mut check = op(OpCode::CheckException, vec![param], vec![]);
-    check.attrs.insert("value".into(), AttrValue::Int(4));
+    check.set_exception_label(Some(4));
     {
         let entry = func.block_mut(func.entry_block);
         entry.ops = vec![try_start(4), check];
@@ -257,7 +257,7 @@ fn exception_edge_borrowed_payload_retains_for_owned_handler_arg() {
         .find(|op| op.opcode == OpCode::CheckException)
         .expect("check_exception survives");
     assert_eq!(check.operands, vec![param]);
-    let Some(&AttrValue::Int(label)) = check.attrs.get("value") else {
+    let Some(label) = check.exception_label() else {
         panic!("the check keeps a handler label");
     };
     let landing = func
@@ -303,10 +303,9 @@ fn try_start_registration_retains_nothing_for_its_payload() {
     func.label_id_map.insert(handler.0, 4);
 
     let param = func.block(func.entry_block).args[0].id;
-    let mut start = op(OpCode::TryStart, vec![param], vec![]);
-    start.attrs.insert("value".into(), AttrValue::Int(4));
+    let start = op(OpCode::TryStart, vec![param], vec![]).with_exception_label(4);
     let mut check = op(OpCode::CheckException, vec![param], vec![]);
-    check.attrs.insert("value".into(), AttrValue::Int(4));
+    check.set_exception_label(Some(4));
     {
         let entry = func.block_mut(func.entry_block);
         entry.ops = vec![
@@ -891,8 +890,7 @@ fn exception_region_match_release_remaps_dominated_successor_uses() {
             let protected_entry = func.entry_block;
             let outer_entry = func.fresh_block();
             func.label_id_map.insert(protected_entry.0, 77);
-            let mut observe = op(OpCode::CheckException, vec![], vec![]);
-            observe.attrs.insert("value".into(), AttrValue::Int(77));
+            let observe = op(OpCode::CheckException, vec![], vec![]).with_exception_label(77);
             func.insert_block(TirBlock {
                 id: outer_entry,
                 args: vec![],

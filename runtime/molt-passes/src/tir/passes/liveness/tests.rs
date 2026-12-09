@@ -200,14 +200,8 @@ fn raw_i64_excluded_from_live_sets() {
     let entry = func.entry_block;
     {
         let b = func.block_mut(entry);
-        let mut a0 = AttrDict::default();
-        a0.insert("value".into(), AttrValue::Int(3));
-        b.ops
-            .push(TirOp::new(OpCode::ConstInt, vec![], vec![c0]).with_attrs(a0));
-        let mut a1 = AttrDict::default();
-        a1.insert("value".into(), AttrValue::Int(4));
-        b.ops
-            .push(TirOp::new(OpCode::ConstInt, vec![], vec![c1]).with_attrs(a1));
+        b.ops.push(TirOp::const_int(3, c0));
+        b.ops.push(TirOp::const_int(4, c1));
         b.ops.push(op(OpCode::Add, vec![c0, c1], vec![s]));
         b.terminator = Terminator::Return { values: vec![s] };
     }
@@ -232,12 +226,7 @@ fn bool_excluded_from_live_sets() {
     let entry = func.entry_block;
     {
         let b = func.block_mut(entry);
-        b.ops.push(
-            op(OpCode::ConstBool, vec![], vec![c]).with_attrs(AttrDict::from_iter([(
-                "value".into(),
-                molt_ir::tir::ops::AttrValue::Bool(true),
-            )])),
-        );
+        b.ops.push(TirOp::const_bool(true, c));
         b.terminator = Terminator::Return { values: vec![c] };
     }
     let res = compute_liveness(&func);
@@ -380,11 +369,7 @@ fn exact_float_copy_excludes_heap_obligation_without_refinement() {
             func.value_types.insert(copied, ty);
         }
         let block = func.block_mut(func.entry_block);
-        let mut float_attrs = AttrDict::default();
-        float_attrs.insert("f_value".into(), AttrValue::Float(1.0));
-        block
-            .ops
-            .push(TirOp::new(OpCode::ConstFloat, vec![], vec![constant]).with_attrs(float_attrs));
+        block.ops.push(TirOp::const_float(1.0, constant));
         block
             .ops
             .push(op(OpCode::Copy, vec![constant], vec![copied]));
@@ -442,8 +427,7 @@ fn exceptional_demand_uses_its_observation_and_normal_arcs_union_payloads() {
     let dead = func.fresh_block();
     let selector = func.fresh_value();
     func.value_types.insert(selector, TirType::I64);
-    let mut selector_def = op(OpCode::ConstInt, vec![], vec![selector]);
-    selector_def.attrs.insert("value".into(), AttrValue::Int(0));
+    let selector_def = TirOp::const_int(0, selector);
     let [
         kept,
         ordinary,
@@ -464,7 +448,7 @@ fn exceptional_demand_uses_its_observation_and_normal_arcs_union_payloads() {
     };
     let observe = |label, payload| {
         let mut check = op(OpCode::CheckException, payload, vec![]);
-        check.attrs.insert("value".into(), AttrValue::Int(label));
+        check.set_exception_label(Some(label));
         check
     };
     let entry_block = func.block_mut(entry);

@@ -742,13 +742,13 @@ def _render_rs_unformatted(data: dict) -> str:
     out.append(_render_opcode_bool_arms(opcodes, i64_shift_count_guards))
     out.append("    }\n}\n\n")
 
-    exception_label_attrs = list(data.get("exception_label_attr_opcodes", []))
+    exception_label_attrs = list(data.get("exception_label_opcodes", []))
     out.append(
         "/// Whether an opcode's `value` attr is a SimpleIR exception label id.\n"
         "/// EXHAUSTIVE over OpCode so cloning/lowering/remapping consumers share\n"
         "/// one source of truth for label-valued exception metadata.\n"
         "#[inline]\n"
-        "pub fn opcode_has_exception_label_attr_table(opcode: OpCode) -> bool {\n"
+        "pub fn opcode_has_exception_label_table(opcode: OpCode) -> bool {\n"
         "    match opcode {\n"
     )
     out.append(_render_opcode_bool_arms(opcodes, exception_label_attrs))
@@ -2073,10 +2073,10 @@ def _render_gvn_value_key_spec(opcodes: list[dict], data: dict) -> str:
         "/// The registry supplies constant payloads and SSA names.\n",
         "#[derive(Clone, Copy, Debug, PartialEq, Eq)]\n",
         "pub enum GvnValueKeyKind {\n",
-        "    I64Attr,\n",
-        "    BoolAttr,\n",
+        "    IntPayload,\n",
+        "    BoolPayload,\n",
         "    NoneSingleton,\n",
-        "    F64BitsAttr,\n",
+        "    FloatPayload,\n",
         "    StrAttr,\n",
         "    BytesAttr,\n",
         "    OpName,\n",

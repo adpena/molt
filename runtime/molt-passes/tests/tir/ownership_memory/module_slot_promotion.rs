@@ -19,8 +19,7 @@ fn const_str(func: &mut TirFunction, s: &str) -> (TirOp, ValueId) {
 
 fn const_int(func: &mut TirFunction, v: i64) -> (TirOp, ValueId) {
     let r = func.fresh_value();
-    let mut o = op(OpCode::ConstInt, vec![], vec![r]);
-    o.attrs.insert("value".into(), AttrValue::Int(v));
+    let o = TirOp::const_int(v, r);
     func.value_types.insert(r, TirType::I64);
     (o, r)
 }
@@ -101,7 +100,7 @@ fn module_loop_func() -> TirFunction {
     let ni = f.fresh_value();
     let (ci2, ci2v) = const_str(&mut f, "i");
     let mut check = op(OpCode::CheckException, vec![], vec![]);
-    check.attrs.insert("value".into(), AttrValue::Int(7));
+    check.set_exception_label(Some(7));
     // Lifted checks name their edge kind; promotion deletes the name constants
     // in front of this one, which were its only untyped source.
     check.set_exception_edge_kind(molt_passes::tir::op_kinds_generated::ExceptionEdgeKind::Origin);
@@ -253,7 +252,7 @@ fn unknown_loop_writer_refuses_transaction_without_mutation() {
 fn preheader_async_work_poll_refuses_transaction_without_mutation() {
     let mut f = module_loop_func();
     let mut poll = op(OpCode::CheckException, vec![], vec![]);
-    poll.attrs.insert("value".into(), AttrValue::Int(7));
+    poll.set_exception_label(Some(7));
     assert!(poll.mark_async_work_poll());
     f.block_mut(f.entry_block).ops.push(poll);
     molt_passes::tir::verify::verify_function(&f)
@@ -488,7 +487,7 @@ fn field_initialization_does_not_hide_allocation_or_old_value_callbacks() {
 fn polled_module_loop_func() -> TirFunction {
     let mut f = module_loop_func();
     let mut poll = op(OpCode::CheckException, vec![], vec![]);
-    poll.attrs.insert("value".into(), AttrValue::Int(7));
+    poll.set_exception_label(Some(7));
     assert!(poll.mark_async_work_poll());
     f.block_mut(BlockId(2)).ops.push(poll);
     molt_passes::tir::verify::verify_function(&f).expect("valid polled loop fixture");

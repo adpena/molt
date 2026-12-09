@@ -216,7 +216,7 @@ layer (charter §loop step 4: "facts silently die at REPRESENTATION BOUNDARIES")
   has this (§1.1) and the *top runtime frame* has it (§1.2), but it **dies at the IR
   boundaries** for interior frames ("Most module-level exceptions ... lack traceback
   objects", `exceptions.rs:4002`). The fact must round-trip: frontend op spans →
-  TIR (carried as an op attribute, like the existing exception-label attrs in op_kinds.toml)
+  TIR (carried as a typed operation field)
   → SimpleIR → LIR → a **per-backend source-map artifact** (native: a side table keyed by
   return-address/frame-id; WASM: the names/DWARF-line custom section; LLVM: debug-loc;
   Luau: line-mapped source).

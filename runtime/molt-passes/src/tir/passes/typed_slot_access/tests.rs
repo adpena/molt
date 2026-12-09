@@ -299,8 +299,7 @@ fn linear_normal_edges_transfer_access_facts_not_exception_or_back_edges() {
             args: vec![],
         };
         if boundary == "exception" {
-            let mut transfer = op(OpCode::CheckException, vec![], vec![]);
-            transfer.attrs.insert("value".into(), AttrValue::Int(42));
+            let transfer = op(OpCode::CheckException, vec![], vec![]).with_exception_label(42);
             // A later allocation cannot lend end-of-block facts to this edge.
             entry.ops.insert(0, transfer);
             func.label_id_map.insert(successor.0, 42);
@@ -354,10 +353,7 @@ fn mid_block_exception_exit_keeps_stores_visible_to_handler() {
     let numerator = func.fresh_value();
     let denominator = func.fresh_value();
     for (result, integer) in [(numerator, 1), (denominator, 0)] {
-        let mut constant = op(OpCode::ConstInt, vec![], vec![result]);
-        constant
-            .attrs
-            .insert("value".into(), AttrValue::Int(integer));
+        let constant = TirOp::const_int(integer, result);
         append(&mut func, constant);
     }
     let quotient = func.fresh_value();
@@ -366,7 +362,7 @@ fn mid_block_exception_exit_keeps_stores_visible_to_handler() {
         op(OpCode::Div, vec![numerator, denominator], vec![quotient]),
     );
     let mut check = op(OpCode::CheckException, vec![], vec![]);
-    check.attrs.insert("value".into(), AttrValue::Int(42));
+    check.set_exception_label(Some(42));
     append(&mut func, check);
     let normal_read = read(&mut func, object, 0);
     let second = append(&mut func, field(OpCode::StoreAttr, object, value, 0));
@@ -457,8 +453,7 @@ fn storing_an_escaped_allocation_keeps_presence_not_pristine_identity() {
 
 fn int(func: &mut TirFunction, value: i64) -> ValueId {
     let result = func.fresh_value();
-    let mut constant = op(OpCode::ConstInt, vec![], vec![result]);
-    constant.attrs.insert("value".into(), AttrValue::Int(value));
+    let constant = TirOp::const_int(value, result);
     append(func, constant);
     result
 }
@@ -469,7 +464,7 @@ fn store(func: &mut TirFunction, object: ValueId, value: ValueId, offset: i64) -
 
 fn check(func: &mut TirFunction) {
     let mut check = op(OpCode::CheckException, vec![], vec![]);
-    check.attrs.insert("value".into(), AttrValue::Int(7));
+    check.set_exception_label(Some(7));
     append(func, check);
 }
 
@@ -560,10 +555,7 @@ fn a_join_keeps_only_what_every_path_proves() {
     let (mut func, object) = fixture(true);
     let zero = int(&mut func, 0);
     let flag = func.fresh_value();
-    let mut condition = op(OpCode::ConstBool, vec![], vec![flag]);
-    condition
-        .attrs
-        .insert("value".into(), AttrValue::Bool(true));
+    let condition = TirOp::const_bool(true, flag);
     append(&mut func, condition);
     let then_block = func.fresh_block();
     let else_block = func.fresh_block();

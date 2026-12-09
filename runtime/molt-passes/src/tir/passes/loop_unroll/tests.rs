@@ -6,11 +6,7 @@ use crate::tir::types::TirType;
 use crate::tir::values::{TirValue, ValueId};
 
 fn const_int_op(result: ValueId, value: i64) -> TirOp {
-    TirOp::new(OpCode::ConstInt, vec![], vec![result]).with_attrs({
-        let mut m = AttrDict::default();
-        m.insert("value".into(), AttrValue::Int(value));
-        m
-    })
+    TirOp::const_int(value, result)
 }
 
 fn add_op(lhs: ValueId, rhs: ValueId, result: ValueId) -> TirOp {
@@ -141,13 +137,6 @@ fn build_test_loop(start: i64, stop: i64, step: i64, body_op_count: usize) -> Te
     }
 }
 
-fn attr_int(op: &TirOp, name: &str) -> Option<i64> {
-    match op.attrs.get(name) {
-        Some(AttrValue::Int(value)) => Some(*value),
-        _ => None,
-    }
-}
-
 #[test]
 fn unrolls_small_range_loop_into_four_body_copies() {
     // for i in range(0, 4, 1): body_op(i)
@@ -197,7 +186,7 @@ fn unrolls_small_range_loop_into_four_body_copies() {
         .ops
         .iter()
         .filter(|op| op.opcode == OpCode::ConstInt)
-        .filter_map(|op| attr_int(op, "value"))
+        .filter_map(|op| op.payload.int_value())
         .collect();
     // The first 4 ConstInts are the per-iteration induction values.
     assert!(
@@ -271,7 +260,7 @@ fn unrolls_loop_with_explicit_start_and_step() {
         .ops
         .iter()
         .filter(|op| op.opcode == OpCode::ConstInt)
-        .filter_map(|op| attr_int(op, "value"))
+        .filter_map(|op| op.payload.int_value())
         .collect();
     assert!(
         iteration_constants.starts_with(&[2, 4, 6, 8]),
@@ -383,7 +372,7 @@ fn unrolls_loop_with_negative_step() {
         .ops
         .iter()
         .filter(|op| op.opcode == OpCode::ConstInt)
-        .filter_map(|op| attr_int(op, "value"))
+        .filter_map(|op| op.payload.int_value())
         .collect();
     assert!(
         iteration_constants.starts_with(&[5, 4, 3, 2, 1]),
@@ -605,7 +594,7 @@ fn unroll_rejects_external_label_and_loop_metadata_obligations_before_mutation()
             func.label_id_map.insert(header.0, 99);
             func.block_mut(func.entry_block).ops.push(
                 TirOp::new(OpCode::CheckException, vec![], vec![])
-                    .with_attrs(AttrDict::from_iter([("value".into(), AttrValue::Int(99))]))
+                    .with_exception_label(99)
                     .with_exception_edge_kind(
                         crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin,
                     ),
@@ -738,7 +727,7 @@ fn structural_detector_unrolls_real_range_devirt_shape() {
         .ops
         .iter()
         .filter(|op| op.opcode == OpCode::ConstInt)
-        .filter_map(|op| attr_int(op, "value"))
+        .filter_map(|op| op.payload.int_value())
         .collect();
     assert!(
         iter_consts.starts_with(&[0, 1, 2, 3, 4, 5, 6, 7]),
@@ -1040,7 +1029,7 @@ fn counted_side_exit_ranges_do_not_authorize_final_carried_state_rewrite() {
     let check = func.block_mut(body).ops.last_mut().unwrap();
     check.opcode = OpCode::CheckException;
     check.results.clear();
-    check.attrs.insert("value".into(), AttrValue::Int(991));
+    check.set_exception_label(Some(991));
     check.set_exception_edge_kind(crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin);
     crate::tir::verify::verify_function(&func).expect("valid explicit exceptional side exit");
     let info = counted_loop::recognize_counted_loop(None, &func, header).unwrap();
@@ -1083,9 +1072,7 @@ fn counted_paths_reject_side_entry_and_unmodeled_argument_transport() {
             let mut observation = func.block(cond).ops.last().unwrap().clone();
             observation.opcode = OpCode::CheckException;
             observation.results.clear();
-            observation
-                .attrs
-                .insert("value".into(), AttrValue::Int(992));
+            observation.set_exception_label(Some(992));
             observation
                 .set_exception_edge_kind(crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin);
             func.block_mut(func.entry_block).ops.push(observation);
@@ -1150,7 +1137,7 @@ fn counted_unroll_checks_final_guard_domain_without_intermediate_overflow() {
     assert!(
         func.blocks()
             .flat_map(|block| &block.ops)
-            .any(|op| op.opcode == OpCode::ConstInt && attr_int(op, "value") == Some(i64::MAX - 1))
+            .any(|op| op.opcode == OpCode::ConstInt && op.payload.int_value() == Some(i64::MAX - 1))
     );
     crate::tir::verify::verify_function(&func).unwrap();
 }
@@ -1223,7 +1210,7 @@ fn unrolls_real_multiarg_header_with_accumulator() {
         .ops
         .iter()
         .filter(|op| op.opcode == OpCode::ConstInt)
-        .filter_map(|op| attr_int(op, "value"))
+        .filter_map(|op| op.payload.int_value())
         .collect();
     assert!(
         consts.starts_with(&[0, 1, 2, 3]),
@@ -1268,7 +1255,7 @@ fn unrolls_real_multiarg_header_negative_step() {
         .ops
         .iter()
         .filter(|op| op.opcode == OpCode::ConstInt)
-        .filter_map(|op| attr_int(op, "value"))
+        .filter_map(|op| op.payload.int_value())
         .collect();
     assert!(consts.starts_with(&[3, 2, 1]), "got {consts:?}");
     crate::tir::verify::verify_function(&func).expect("verifier");
@@ -1659,10 +1646,7 @@ fn does_not_unroll_a_body_with_a_conditional_exit() {
     } = build_test_loop(0, 4, 1, 1);
     let flag = func.fresh_value();
     func.value_types.insert(flag, TirType::Bool);
-    let mut constant = TirOp::new(OpCode::ConstBool, vec![], vec![flag]);
-    constant
-        .attrs
-        .insert("value".into(), AttrValue::Bool(false));
+    let constant = TirOp::const_bool(false, flag);
     func.block_mut(func.entry_block).ops.push(constant);
     let latch = func.fresh_block();
     let back = std::mem::replace(

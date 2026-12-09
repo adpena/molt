@@ -893,12 +893,7 @@ mod tests {
         func.value_types.insert(c, TirType::I64);
         func.value_types.insert(sum, TirType::I64);
         let block = func.block_mut(entry);
-        block.ops.push(
-            op(OpCode::ConstInt, vec![], vec![c]).with_attrs(AttrDict::from_iter([(
-                "value".into(),
-                molt_ir::tir::ops::AttrValue::Int(13),
-            )])),
-        );
+        block.ops.push(TirOp::const_int(13, c));
         block
             .ops
             .push(op(OpCode::Add, vec![ValueId(0), c], vec![sum]));

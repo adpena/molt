@@ -1,6 +1,5 @@
 use crate::tir::blocks::{BlockId, Terminator, TirBlock};
 use crate::tir::dominators::exception_edge_binds_handler_arguments;
-use crate::tir::ops::AttrValue;
 use crate::tir::values::ValueId;
 
 /// A stable identifier for ONE outgoing arc of a terminator, so the mixed-
@@ -250,14 +249,7 @@ pub(super) fn exception_arcs_for_block(
         .iter()
         .enumerate()
         .filter_map(|(op_index, op)| {
-            if !crate::tir::dominators::is_exception_transfer_edge(op.opcode) {
-                return None;
-            }
-            let target_label = match op.attrs.get("value") {
-                Some(AttrValue::Int(label)) => *label,
-                _ => return None,
-            };
-            let target = *label_to_block.get(&target_label)?;
+            let target = crate::tir::dominators::exception_transfer_target(op, label_to_block)?;
             Some(ExceptionArc {
                 op_index,
                 target,

@@ -4,7 +4,6 @@ use crate::deterministic_hash::HashSet;
 
 use super::TirFunction;
 use crate::tir::blocks::{BlockId, LoopRole};
-use crate::tir::clone_support::exception_label_of;
 use crate::tir::dominators::exception_label_to_block;
 
 impl TirFunction {
@@ -95,7 +94,7 @@ impl TirFunction {
         ids.sort_unstable();
         for id in ids {
             for (index, op) in self.blocks[&id].ops.iter().enumerate() {
-                if let Some(label) = exception_label_of(op) {
+                if let Some(label) = op.exception_label() {
                     let target = targets.get(&label).ok_or_else(|| format!(
                         "function `{}` retirement sees ambiguous or missing label {label} in block ^{} op {index}", self.name, id.0
                     ))?;
@@ -222,7 +221,7 @@ impl TirFunction {
                 }
             }
             for (index, op) in block.ops.iter().enumerate() {
-                if let Some(label) = exception_label_of(op) {
+                if let Some(label) = op.exception_label() {
                     let target = labels.get(&label).ok_or_else(|| format!(
                         "function `{}` retained block ^{} op {index} references exception label {label} without a unique target",
                         self.name, id.0
@@ -260,7 +259,7 @@ impl TirFunction {
 mod tests {
     use super::*;
     use crate::tir::blocks::{LoopBreakKind, Terminator, TirBlock};
-    use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
+    use crate::tir::ops::{OpCode, TirOp};
     use crate::tir::serialize::serialize_tir_function;
     use crate::tir::types::TirType;
     use crate::tir::values::ValueId;
@@ -290,10 +289,7 @@ mod tests {
     }
 
     fn labelled_op(opcode: OpCode, label: i64) -> TirOp {
-        TirOp::new(opcode, vec![], vec![]).with_attrs(AttrDict::from_iter([(
-            "value".into(),
-            AttrValue::Int(label),
-        )]))
+        TirOp::new(opcode, vec![], vec![]).with_exception_label(label)
     }
 
     #[test]

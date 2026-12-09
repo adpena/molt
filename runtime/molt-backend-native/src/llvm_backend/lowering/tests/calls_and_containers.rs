@@ -489,14 +489,10 @@ fn callable_dispatch_retires_only_discarded_owned_results() {
                 // the method-site pass stamps both with one site.
                 let pair = vec![func.fresh_value(), func.fresh_value()];
                 let method = func.intern_name("m");
-                func.block_mut(func.entry_block).ops.push(
-                    TirOp::new(OpCode::LoadMethod, vec![input], pair.clone())
-                        .with_name(method)
-                        .with_attrs(AttrDict::from_iter([(
-                            "method_site".into(),
-                            AttrValue::Int(0),
-                        )])),
-                );
+                let mut load = TirOp::new(OpCode::LoadMethod, vec![input], pair.clone())
+                    .with_name(method);
+                load.set_method_site(Some(molt_ir::tir::op_routing::MethodSiteId::from_index(0)));
+                func.block_mut(func.entry_block).ops.push(load);
                 pair
             } else {
                 vec![input; argc]
@@ -1562,14 +1558,9 @@ fn loaded_method_call_function(argc: usize) -> TirFunction {
     let method = func.intern_name("m");
     let entry = func.block_mut(func.entry_block);
     entry.ops.push(const_none_def(receiver));
-    entry.ops.push(
-        TirOp::new(OpCode::LoadMethod, vec![receiver], pair.clone())
-            .with_name(method)
-            .with_attrs(AttrDict::from_iter([(
-                "method_site".into(),
-                AttrValue::Int(0),
-            )])),
-    );
+    let mut load = TirOp::new(OpCode::LoadMethod, vec![receiver], pair.clone()).with_name(method);
+    load.set_method_site(Some(molt_ir::tir::op_routing::MethodSiteId::from_index(0)));
+    entry.ops.push(load);
     for &argument in &arguments {
         entry.ops.push(const_none_def(argument));
     }

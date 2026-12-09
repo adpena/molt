@@ -10,11 +10,8 @@ const BINARY_CASES: [(OpCode, TirType); 5] = [
 
 fn integer_constant(id: u32, ty: &TirType) -> TirOp {
     let (opcode, attrs) = match ty {
-        TirType::I64 => (OpCode::ConstInt, int_attr(5)),
-        TirType::Bool => (
-            OpCode::ConstBool,
-            AttrDict::from_iter([("value".into(), AttrValue::Bool(true))]),
-        ),
+        TirType::I64 => return TirOp::const_int(5, ValueId(id)),
+        TirType::Bool => return TirOp::const_bool(true, ValueId(id)),
         TirType::BigInt => (
             OpCode::ConstBigInt,
             AttrDict::from_iter([(
@@ -195,8 +192,8 @@ fn shift_integer_result_provenance_does_not_elide_count_or_magnitude_guards() {
         ] {
             let mut func = single_block_func(
                 vec![
-                    make_op(OpCode::ConstInt, vec![], vec![ValueId(0)], int_attr(lhs)),
-                    make_op(OpCode::ConstInt, vec![], vec![ValueId(1)], int_attr(count)),
+                    TirOp::const_int(lhs, ValueId(0)),
+                    TirOp::const_int(count, ValueId(1)),
                     make_op(
                         opcode,
                         vec![ValueId(0), ValueId(1)],
@@ -232,8 +229,8 @@ fn shift_integer_result_provenance_does_not_elide_count_or_magnitude_guards() {
     }
     let func = single_block_func(
         vec![
-            make_op(OpCode::ConstInt, vec![], vec![ValueId(0)], int_attr(1)),
-            make_op(OpCode::ConstInt, vec![], vec![ValueId(1)], int_attr(46)),
+            TirOp::const_int(1, ValueId(0)),
+            TirOp::const_int(46, ValueId(1)),
             make_op(
                 OpCode::Shl,
                 vec![ValueId(0), ValueId(1)],
@@ -266,7 +263,7 @@ fn checked_runtime_integer(runtime: molt_ir::runtime_fn_generated::RuntimeFn) ->
         vec![
             integer_constant(0, &TirType::BigInt),
             call,
-            make_op(OpCode::CheckException, vec![], vec![], int_attr(70)),
+            TirOp::new(OpCode::CheckException, vec![], vec![]).with_exception_label(70),
             make_op(
                 OpCode::BitOr,
                 vec![big, result],
@@ -335,7 +332,7 @@ fn checked_runtime_integer_requires_the_actual_target_check_and_only_successful_
                 }
             }
             "late check" => body.ops.swap(2, 3),
-            "wrong label" => body.ops[2].attrs = int_attr(71),
+            "wrong label" => body.ops[2].set_exception_label(Some(71)),
             "wrong arity" => body.ops[1].operands.clear(),
             "callable object" => body.ops[1].origin = Some(molt_ir::OpKind::BuiltinFunc),
             "other target" => body.ops[1].runtime = Some(RuntimeFn::SysIntern),

@@ -2,7 +2,7 @@ use super::compute_scev;
 use crate::tir::blocks::{BlockId, LoopRole, Terminator, TirBlock};
 use crate::tir::function::TirFunction;
 use crate::tir::numeric_facts::{ScevExpr, TripCount};
-use crate::tir::ops::{AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::{TirValue, ValueId};
 use molt_ir::tir::op_flags::TirOpFlag;
@@ -18,9 +18,7 @@ fn op_nsw(opcode: OpCode, operands: Vec<ValueId>, results: Vec<ValueId>) -> TirO
 }
 
 fn const_int(result: ValueId, value: i64) -> TirOp {
-    let mut o = op(OpCode::ConstInt, vec![], vec![result]);
-    o.attrs.insert("value".into(), AttrValue::Int(value));
-    o
+    TirOp::const_int(value, result)
 }
 
 /// Build the canonical post-range_devirt shape for `for i in range(stop)`:
@@ -259,8 +257,8 @@ fn non_unit_step_constant_trip_count() {
     {
         let entry = func.block_mut(func.entry_block);
         for o in entry.ops.iter_mut() {
-            if o.opcode == OpCode::ConstInt && o.attrs.get("value") == Some(&AttrValue::Int(1)) {
-                o.attrs.insert("value".into(), AttrValue::Int(2));
+            if o.opcode == OpCode::ConstInt && o.payload.int_value() == Some(1) {
+                o.payload = crate::tir::ops::OpPayload::Int(2);
             }
         }
     }

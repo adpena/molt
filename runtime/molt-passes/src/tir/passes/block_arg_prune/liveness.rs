@@ -6,7 +6,7 @@ use crate::tir::dominators;
 use crate::tir::function::TirFunction;
 use crate::tir::values::ValueId;
 
-use super::edge::exception_transfer_target;
+use crate::tir::dominators::exception_transfer_target;
 
 fn real_uses_in_terminator(term: &Terminator, uses: &mut HashSet<ValueId>) {
     match term {
@@ -125,8 +125,7 @@ fn propagate_exception_liveness(
     let mut changed = false;
     for block in func.blocks() {
         for op in &block.ops {
-            let Some(target) = exception_transfer_target(op.opcode, &op.attrs, label_to_block)
-            else {
+            let Some(target) = exception_transfer_target(op, label_to_block) else {
                 continue;
             };
             changed |= propagate_edge_payload_liveness(func, live, target, &op.operands);

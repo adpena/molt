@@ -521,7 +521,7 @@ fn recognize_iteration(caller: &TirFunction, iter_val: ValueId) -> Option<Iterat
     {
         return None;
     }
-    let check_label = crate::tir::clone_support::exception_label_of(check)?;
+    let check_label = check.exception_label()?;
     // Follow argument-less branches through empty blocks to the done test.
     let mut chain = Vec::new();
     let mut current = block;

@@ -893,8 +893,8 @@ impl<'a> Planner<'a> {
             let block = func.block(*bid);
             for op in &block.ops {
                 if dominators::is_exception_transfer_edge(op.opcode)
-                    && let Some(AttrValue::Int(label)) = op.attrs.get("value")
-                    && let Some(&target) = labels.get(label)
+                    && let Some(label) = op.exception_label()
+                    && let Some(&target) = labels.get(&label)
                 {
                     incoming
                         .entry(target)
@@ -1791,23 +1791,18 @@ fn home_writes(
 /// A zero of a carriable type: the value an edge from outside the loop
 /// passes for a carried slot. No write reads it.
 fn zero_of(ty: &TirType, result: ValueId) -> TirOp {
-    let (opcode, key, value) = match ty {
-        TirType::I64 => (OpCode::ConstInt, "value", AttrValue::Int(0)),
-        TirType::F64 => (OpCode::ConstFloat, "f_value", AttrValue::Float(0.0)),
-        TirType::Bool => (OpCode::ConstBool, "value", AttrValue::Bool(false)),
-        // An owned carried binding: `None` owns no reference to release.
-        TirType::DynBox => return TirOp::new(OpCode::ConstNone, vec![], vec![result]),
+    match ty {
+        TirType::I64 => TirOp::const_int(0, result),
+        TirType::F64 => TirOp::const_float(0.0, result),
+        TirType::Bool => TirOp::const_bool(false, result),
+        // An owned carried binding: None owns no reference to release.
+        TirType::DynBox => TirOp::new(OpCode::ConstNone, vec![], vec![result]),
         _ => unreachable!("a carried slot has a carriable type"),
-    };
-    let mut op = TirOp::new(opcode, vec![], vec![result]);
-    op.attrs.insert(key.into(), value);
-    op
+    }
 }
 
 fn const_flag(value: bool, result: ValueId) -> TirOp {
-    let mut op = TirOp::new(OpCode::ConstBool, vec![], vec![result]);
-    op.attrs.insert("value".into(), AttrValue::Bool(value));
-    op
+    TirOp::const_bool(value, result)
 }
 
 /// Give each carrying header its parameters and each edge into it the
@@ -1908,8 +1903,8 @@ fn apply(func: &mut TirFunction, plan: &Plan, stats: &mut PassStats) -> Vec<Valu
         for op in &block.ops {
             // An exception target is never an edge's private block.
             if dominators::is_exception_transfer_edge(op.opcode)
-                && let Some(AttrValue::Int(label)) = op.attrs.get("value")
-                && let Some(&target) = labels.get(label)
+                && let Some(label) = op.exception_label()
+                && let Some(&target) = labels.get(&label)
             {
                 *ways_in.entry(target).or_default() += 2;
             }
@@ -2084,9 +2079,7 @@ fn apply(func: &mut TirFunction, plan: &Plan, stats: &mut PassStats) -> Vec<Valu
         });
         let label = fresh_labels.fresh();
         func.label_id_map.insert(cold.0, label);
-        func.get_block_mut(bid).expect("planned block").ops[index]
-            .attrs
-            .insert("value".into(), AttrValue::Int(label));
+        func.get_block_mut(bid).expect("planned block").ops[index].set_exception_label(Some(label));
         stats.ops_added += 1;
     }
 

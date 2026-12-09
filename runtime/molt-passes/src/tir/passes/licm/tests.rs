@@ -5,16 +5,12 @@ use crate::tir::analysis::AnalysisManager;
 use crate::tir::blocks::{BlockId, LoopRole, Terminator, TirBlock};
 use crate::tir::function::TirFunction;
 use crate::tir::numeric_facts::IntRange;
-use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
+use crate::tir::ops::{AttrDict, OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::{TirValue, ValueId};
 
 fn make_const_int(value: i64, result: ValueId) -> TirOp {
-    TirOp::new(OpCode::ConstInt, vec![], vec![result]).with_attrs({
-        let mut m = AttrDict::default();
-        m.insert("value".into(), AttrValue::Int(value));
-        m
-    })
+    TirOp::const_int(value, result)
 }
 
 fn make_binop(opcode: OpCode, lhs: ValueId, rhs: ValueId, result: ValueId) -> TirOp {

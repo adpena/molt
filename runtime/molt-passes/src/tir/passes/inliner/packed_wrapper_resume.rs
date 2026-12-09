@@ -105,7 +105,7 @@ impl Resume<'_, '_> {
         ops.extend(enter);
         let mut check = TirOp::new(OpCode::CheckException, vec![], vec![]);
         check.source_span = self.span;
-        check.attrs.insert("value".into(), AttrValue::Int(label));
+        check.set_exception_label(Some(label));
         check.set_exception_edge_kind(poll.origin);
         check.mark_async_work_poll();
         ops.push(check);

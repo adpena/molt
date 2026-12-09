@@ -361,7 +361,7 @@ fn transfer_family_keeps_point_specific_handler_values_and_join_arguments() {
                 .iter()
                 .find(|op| {
                     op.opcode == OpCode::ConstInt
-                        && op.attrs.get("value") == Some(&AttrValue::Int(expected_literal))
+                        && op.payload.int_value() == Some(expected_literal)
                 })
                 .expect("definition preceding this transfer");
             let transfer = block.ops.last().expect("transfer ends block");
@@ -672,24 +672,20 @@ fn disconnected_exception_transfers_use_their_own_cfg_target_environment() {
                 .iter()
                 .find(|block| {
                     block.ops.iter().any(|op| {
-                        op.opcode == OpCode::ConstInt
-                            && op.attrs.get("value") == Some(&AttrValue::Int(literal))
+                        op.opcode == OpCode::ConstInt && op.payload.int_value() == Some(literal)
                     })
                 })
                 .expect("disconnected transfer source");
             let definition = block
                 .ops
                 .iter()
-                .find(|op| {
-                    op.opcode == OpCode::ConstInt
-                        && op.attrs.get("value") == Some(&AttrValue::Int(literal))
-                })
+                .find(|op| op.opcode == OpCode::ConstInt && op.payload.int_value() == Some(literal))
                 .unwrap();
             let transfer = block.ops.last().unwrap();
             assert!(crate::tir::dominators::is_exception_transfer_edge(
                 transfer.opcode
             ));
-            assert_eq!(transfer.attrs.get("value"), Some(&AttrValue::Int(label)));
+            assert_eq!(transfer.exception_label(), Some(label));
             assert_eq!(
                 transfer.operands, definition.results,
                 "{kind}: label {label}"
@@ -719,9 +715,7 @@ fn low_level_ssa_uses_cfg_duplicate_label_resolution_for_handler_arguments() {
     let y = entry
         .ops
         .iter()
-        .find(|op| {
-            op.opcode == OpCode::ConstInt && op.attrs.get("value") == Some(&AttrValue::Int(22))
-        })
+        .find(|op| op.opcode == OpCode::ConstInt && op.payload.int_value() == Some(22))
         .unwrap()
         .results[0];
     let transfer = entry.ops.last().unwrap();

@@ -1,7 +1,7 @@
 use super::*;
 use crate::tir::blocks::Terminator;
 use crate::tir::function::TirFunction;
-use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
+use crate::tir::ops::{AttrValue, OpCode, TirOp};
 use crate::tir::passes::alias_analysis::build_alias_union_find;
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
@@ -155,7 +155,7 @@ fn iter_next_region(
     if body_has_exception_entry {
         f.label_id_map.insert(test_block.0, 5);
         let mut check = op(OpCode::CheckException, vec![], vec![]);
-        check.attrs.insert("value".into(), AttrValue::Int(5));
+        check.set_exception_label(Some(5));
         exit_ops.push(check);
     }
     for (id, ops) in [(exit, exit_ops), (body, Vec::new())] {
@@ -462,12 +462,7 @@ fn drop_eligibility_combines_root_facts_and_raw_scalar_filter() {
         vec![heap],
         vec![heap_alias],
     ));
-    entry.ops.push(
-        op(OpCode::ConstInt, vec![], vec![raw]).with_attrs(AttrDict::from_iter([(
-            "value".into(),
-            molt_ir::tir::ops::AttrValue::Int(27),
-        )])),
-    );
+    entry.ops.push(TirOp::const_int(27, raw));
     entry.ops.push(original_kind_copy(
         molt_ir::OpKind::FunctionClosureBits,
         vec![heap],
@@ -1309,7 +1304,7 @@ fn immortal_literals_keep_the_mortal_release_at_a_mixed_join() {
         .attrs
         .insert("s_value".into(), AttrValue::Str("fixture_mortal".into()));
     let mut check = op(OpCode::CheckException, vec![text], vec![]);
-    check.attrs.insert("value".into(), AttrValue::Int(17));
+    check.set_exception_label(Some(17));
     f.label_id_map.insert(join.0, 17);
     f.has_exception_handling = true;
 
@@ -1425,9 +1420,8 @@ fn binding_views_join_through_block_arguments() {
     let mut load = original_kind_copy(molt_ir::OpKind::FrameHomeLoad, vec![], vec![rebound]);
     load.attrs.insert("value".into(), AttrValue::Int(0));
     let mut check = op(OpCode::CheckException, vec![first], vec![]);
-    check.attrs.insert("value".into(), AttrValue::Int(61));
-    let mut constant = op(OpCode::ConstInt, vec![], vec![raw]);
-    constant.attrs.insert("value".into(), AttrValue::Int(3));
+    check.set_exception_label(Some(61));
+    let constant = TirOp::const_int(3, raw);
     let entry = f.block_mut(f.entry_block);
     entry.ops = vec![
         op(OpCode::Call, vec![], vec![value]),

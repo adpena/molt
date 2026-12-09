@@ -10,7 +10,7 @@ use crate::tir::values::ValueId;
 
 use super::cfg::collect_guard_raise_path_blocks;
 use super::op_lowering::lower_op_many;
-use super::op_utils::{annotate_lowered_op, attr_int};
+use super::op_utils::annotate_lowered_op;
 
 /// A detected natural-loop region, keyed by the loop header block.
 /// Used by structured loop emission to re-wrap linearised TIR control
@@ -657,9 +657,8 @@ pub(super) fn emit_block_ops_inner(
     out: &mut Vec<OpIR>,
 ) {
     for op in &block.ops {
-        if dominators::is_exception_transfer_edge(op.opcode)
-            && let Some(orig_id) = attr_int(&op.attrs, "value")
-            && let Some(&handler_block) = original_label_to_block.get(&orig_id)
+        if let Some(handler_block) =
+            dominators::exception_transfer_target(op, original_label_to_block)
         {
             emit_block_arg_stores(handler_block, op.exception_payload(), value_names, out);
         }

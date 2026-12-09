@@ -32,7 +32,7 @@ fn loop_iv_block_arg_seeded_to_entry_type() {
     let entry = TirBlock {
         id: entry_id,
         args: vec![],
-        ops: vec![make_op(OpCode::ConstInt, vec![], vec![i_init], int_attr(0))],
+        ops: vec![TirOp::const_int(0, i_init)],
         terminator: Terminator::Branch {
             target: header_id,
             args: vec![i_init],
@@ -44,11 +44,7 @@ fn loop_iv_block_arg_seeded_to_entry_type() {
             id: i,
             ty: TirType::DynBox, // intentionally pessimistic — the seeding fix narrows it
         }],
-        ops: vec![make_op(OpCode::ConstBool, vec![], vec![cond], {
-            let mut a = AttrDict::default();
-            a.insert("value".into(), AttrValue::Bool(true));
-            a
-        })],
+        ops: vec![TirOp::const_bool(true, cond)],
         terminator: Terminator::CondBranch {
             cond,
             then_block: body_id,
@@ -61,7 +57,7 @@ fn loop_iv_block_arg_seeded_to_entry_type() {
         id: body_id,
         args: vec![],
         ops: vec![
-            make_op(OpCode::ConstInt, vec![], vec![one], int_attr(1)),
+            TirOp::const_int(1, one),
             make_op(OpCode::Add, vec![i, one], vec![i_next], AttrDict::default()),
         ],
         terminator: Terminator::Branch {
@@ -132,7 +128,7 @@ fn loop_iv_seed_widens_to_dynbox_when_backedge_is_dynamic() {
     let entry = TirBlock {
         id: entry_id,
         args: vec![],
-        ops: vec![make_op(OpCode::ConstInt, vec![], vec![i_init], int_attr(0))],
+        ops: vec![TirOp::const_int(0, i_init)],
         terminator: Terminator::Branch {
             target: header_id,
             args: vec![i_init],
@@ -144,11 +140,7 @@ fn loop_iv_seed_widens_to_dynbox_when_backedge_is_dynamic() {
             id: i,
             ty: TirType::DynBox,
         }],
-        ops: vec![make_op(OpCode::ConstBool, vec![], vec![cond], {
-            let mut a = AttrDict::default();
-            a.insert("value".into(), AttrValue::Bool(true));
-            a
-        })],
+        ops: vec![TirOp::const_bool(true, cond)],
         terminator: Terminator::CondBranch {
             cond,
             then_block: body_id,
@@ -258,7 +250,7 @@ fn unreachable_loop_end_edge_does_not_widen_reachable_loop_arg() {
     let entry = TirBlock {
         id: entry_id,
         args: vec![],
-        ops: vec![make_op(OpCode::ConstInt, vec![], vec![i_init], int_attr(0))],
+        ops: vec![TirOp::const_int(0, i_init)],
         terminator: Terminator::Branch {
             target: header_id,
             args: vec![i_init],
@@ -270,11 +262,7 @@ fn unreachable_loop_end_edge_does_not_widen_reachable_loop_arg() {
             id: i,
             ty: TirType::DynBox,
         }],
-        ops: vec![make_op(OpCode::ConstBool, vec![], vec![cond], {
-            let mut a = AttrDict::default();
-            a.insert("value".into(), AttrValue::Bool(true));
-            a
-        })],
+        ops: vec![TirOp::const_bool(true, cond)],
         terminator: Terminator::CondBranch {
             cond,
             then_block: body_id,
@@ -287,7 +275,7 @@ fn unreachable_loop_end_edge_does_not_widen_reachable_loop_arg() {
         id: body_id,
         args: vec![],
         ops: vec![
-            make_op(OpCode::ConstInt, vec![], vec![one], int_attr(1)),
+            TirOp::const_int(1, one),
             make_op(OpCode::Add, vec![i, one], vec![i_next], AttrDict::default()),
         ],
         terminator: Terminator::Branch {

@@ -800,17 +800,13 @@ mod tests {
         let entry = kernel.entry_block;
         let [word, two, three, sum] = [(); 4].map(|()| kernel.fresh_value());
         let exit = kernel.fresh_block();
-        let int = |value: i64, result| {
-            let mut op = TirOp::new(OpCode::ConstInt, vec![], vec![result]);
-            op.attrs.insert("value".into(), AttrValue::Int(value));
-            op
-        };
+        let int = |value: i64, result| TirOp::const_int(value, result);
         let mut call = TirOp::new(OpCode::Call, vec![word, two, three], vec![sum]);
         call.origin = Some(molt_ir::OpKind::CallGuarded);
         call.callee = Some(molt_ir::FunctionId(0));
         call.set_proven_target(true);
         let mut check = TirOp::new(OpCode::CheckException, vec![], vec![]);
-        check.attrs.insert("value".into(), AttrValue::Int(900));
+        check.set_exception_label(Some(900));
         check.set_exception_edge_kind(crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin);
         let body = kernel.block_mut(entry);
         body.ops = vec![

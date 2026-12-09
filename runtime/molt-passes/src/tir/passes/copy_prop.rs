@@ -152,12 +152,7 @@ mod tests {
         let c = func.fresh_value();
 
         let entry = func.block_mut(func.entry_block);
-        entry.ops.push(
-            make_op(OpCode::ConstInt, vec![], vec![a]).with_attrs(AttrDict::from_iter([(
-                "value".into(),
-                molt_ir::tir::ops::AttrValue::Int(14),
-            )])),
-        );
+        entry.ops.push(TirOp::const_int(14, a));
         entry.ops.push(make_op(OpCode::Copy, vec![a], vec![b]));
         entry.ops.push(make_op(OpCode::Copy, vec![b], vec![c]));
         entry.terminator = Terminator::Return { values: vec![c] };
@@ -187,12 +182,7 @@ mod tests {
         let b = func.fresh_value();
 
         let entry = func.block_mut(func.entry_block);
-        entry.ops.push(
-            make_op(OpCode::ConstInt, vec![], vec![a]).with_attrs(AttrDict::from_iter([(
-                "value".into(),
-                molt_ir::tir::ops::AttrValue::Int(15),
-            )])),
-        );
+        entry.ops.push(TirOp::const_int(15, a));
         // Copy with a fused attribute — must NOT be propagated.
         entry
             .ops
@@ -269,12 +259,7 @@ mod tests {
         let a = func.fresh_value();
 
         let entry = func.block_mut(func.entry_block);
-        entry.ops.push(
-            make_op(OpCode::ConstInt, vec![], vec![a]).with_attrs(AttrDict::from_iter([(
-                "value".into(),
-                molt_ir::tir::ops::AttrValue::Int(16),
-            )])),
-        );
+        entry.ops.push(TirOp::const_int(16, a));
         entry.terminator = Terminator::Return { values: vec![a] };
 
         let stats = run(&mut func);

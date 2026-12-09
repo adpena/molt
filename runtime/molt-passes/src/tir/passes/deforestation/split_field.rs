@@ -11,7 +11,7 @@ use super::super::PassStats;
 use crate::tir::dominators::ProgramPointDominance;
 use crate::tir::function::TirFunction;
 use crate::tir::op_kinds_generated::opcode_canonical_kind_table;
-use crate::tir::ops::{AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::values::ValueId;
 
 fn kind(op: &TirOp) -> Option<molt_ir::OpKind> {
@@ -100,7 +100,7 @@ pub fn run_split_field_reads(
             };
             if check.opcode != OpCode::CheckException
                 || check.is_async_work_poll()
-                || !matches!(check.attrs.get("value"), Some(AttrValue::Int(_)))
+                || !check.exception_label().is_some()
                 || escaped.contains(&value)
             {
                 continue;

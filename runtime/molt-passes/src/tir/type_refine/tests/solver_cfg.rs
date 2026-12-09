@@ -16,8 +16,8 @@ fn exception_label_forwarding_args_widen_downstream_merge_args() {
             id: entry,
             args: vec![],
             ops: vec![
-                make_op(OpCode::TryStart, vec![], vec![], int_attr(10)),
-                make_op(OpCode::ConstInt, vec![], vec![normal_value], int_attr(1)),
+                TirOp::new(OpCode::TryStart, vec![], vec![]).with_exception_label(10),
+                TirOp::const_int(1, normal_value),
             ],
             terminator: Terminator::Branch {
                 target: merge,
@@ -126,12 +126,7 @@ fn block_arg_meet_same_types() {
         TirBlock {
             id: then_id,
             args: vec![],
-            ops: vec![make_op(
-                OpCode::ConstInt,
-                vec![],
-                vec![ValueId(1)],
-                int_attr(10),
-            )],
+            ops: vec![TirOp::const_int(10, ValueId(1))],
             terminator: Terminator::Branch {
                 target: join_id,
                 args: vec![ValueId(1)],
@@ -145,12 +140,7 @@ fn block_arg_meet_same_types() {
         TirBlock {
             id: else_id,
             args: vec![],
-            ops: vec![make_op(
-                OpCode::ConstInt,
-                vec![],
-                vec![ValueId(2)],
-                int_attr(20),
-            )],
+            ops: vec![TirOp::const_int(20, ValueId(2))],
             terminator: Terminator::Branch {
                 target: join_id,
                 args: vec![ValueId(2)],
@@ -232,12 +222,7 @@ fn block_arg_meet_different_types_produces_union() {
         TirBlock {
             id: then_id,
             args: vec![],
-            ops: vec![make_op(
-                OpCode::ConstInt,
-                vec![],
-                vec![ValueId(1)],
-                int_attr(10),
-            )],
+            ops: vec![TirOp::const_int(10, ValueId(1))],
             terminator: Terminator::Branch {
                 target: join_id,
                 args: vec![ValueId(1)],
@@ -250,12 +235,7 @@ fn block_arg_meet_different_types_produces_union() {
         TirBlock {
             id: else_id,
             args: vec![],
-            ops: vec![make_op(
-                OpCode::ConstFloat,
-                vec![],
-                vec![ValueId(2)],
-                float_attr(PI),
-            )],
+            ops: vec![TirOp::const_float(PI, ValueId(2))],
             terminator: Terminator::Branch {
                 target: join_id,
                 args: vec![ValueId(2)],
@@ -312,8 +292,8 @@ fn block_arg_meet_different_types_produces_union() {
 fn fixpoint_converges() {
     // Chain: ConstInt → Add → Add — all should resolve in ≤2 rounds.
     let ops = vec![
-        make_op(OpCode::ConstInt, vec![], vec![ValueId(0)], int_attr(1)),
-        make_op(OpCode::ConstInt, vec![], vec![ValueId(1)], int_attr(2)),
+        TirOp::const_int(1, ValueId(0)),
+        TirOp::const_int(2, ValueId(1)),
         make_op(
             OpCode::Add,
             vec![ValueId(0), ValueId(1)],
@@ -436,12 +416,7 @@ fn never_bottom_waits_for_late_dominator_and_drops_stale_result_fact() {
     let entry = TirBlock {
         id: entry_id,
         args: vec![],
-        ops: vec![make_op(
-            OpCode::ConstInt,
-            vec![],
-            vec![source],
-            int_attr(41),
-        )],
+        ops: vec![TirOp::const_int(41, source)],
         terminator: Terminator::Branch {
             target: body_id,
             args: vec![],

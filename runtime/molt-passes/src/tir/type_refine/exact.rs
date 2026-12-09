@@ -760,7 +760,6 @@ impl<'a> ExactScalarPlan<'a> {
 #[cfg(test)]
 mod builtin_join_tests {
     use super::*;
-    use crate::tir::ops::AttrValue;
     use crate::tir::values::TirValue;
 
     /// entry: one = 1; check (payload one) -> handler h(x); return. The
@@ -779,10 +778,9 @@ mod builtin_join_tests {
         let handler = func.fresh_block();
         func.label_id_map.insert(handler.0, 5);
         let entry = func.entry_block;
-        let mut one_op = TirOp::new(OpCode::ConstInt, vec![], vec![one]);
-        one_op.attrs.insert("value".into(), AttrValue::Int(1));
+        let one_op = TirOp::const_int(1, one);
         let mut check = TirOp::new(OpCode::CheckException, vec![one], vec![]);
-        check.attrs.insert("value".into(), AttrValue::Int(5));
+        check.set_exception_label(Some(5));
         check.set_exception_edge_kind(crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin);
         let block = func.block_mut(entry);
         block.ops = vec![one_op, check];
@@ -825,8 +823,7 @@ mod builtin_join_tests {
             target: header,
             args: vec![start],
         };
-        let mut one_op = TirOp::new(OpCode::ConstInt, vec![], vec![one]);
-        one_op.attrs.insert("value".into(), AttrValue::Int(1));
+        let one_op = TirOp::const_int(1, one);
         func.insert_block(TirBlock {
             id: header,
             args: vec![TirValue {
@@ -865,8 +862,7 @@ mod builtin_join_tests {
         let next = func.fresh_value();
         let header = func.fresh_block();
         let entry = func.entry_block;
-        let mut one_op = TirOp::new(OpCode::ConstInt, vec![], vec![one]);
-        one_op.attrs.insert("value".into(), AttrValue::Int(1));
+        let one_op = TirOp::const_int(1, one);
         let block = func.block_mut(entry);
         block.ops = vec![TirOp::new(OpCode::ConstNone, vec![], vec![none]), one_op];
         block.terminator = Terminator::Branch {

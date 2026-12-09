@@ -5,7 +5,7 @@ use crate::repr::Repr;
 use crate::representation_plan::{repr_by_value_for, value_range_for};
 use crate::tir::blocks::{LoopRole, Terminator, TirBlock};
 use crate::tir::function::TirFunction;
-use crate::tir::ops::{AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::{TirValue, ValueId};
 use molt_ir::tir::op_flags::TirOpFlag;
@@ -83,9 +83,7 @@ fn tir_op_nsw(opcode: OpCode, operands: Vec<ValueId>, results: Vec<ValueId>) -> 
 }
 
 fn tir_cint(result: ValueId, value: i64) -> TirOp {
-    let mut o = tir_op(OpCode::ConstInt, vec![], vec![result]);
-    o.attrs.insert("value".into(), AttrValue::Int(value));
-    o
+    TirOp::const_int(value, result)
 }
 
 /// Build `for i in range(0, stop): body = i <op> const` directly in TIR: a

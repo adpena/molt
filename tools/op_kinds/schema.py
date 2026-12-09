@@ -110,10 +110,10 @@ _TERMINATOR_OWNERSHIP_LEAVES = {"borrowed", "transferred", "none"}
 _RESULT_VALIDITY_VALUES = {"conditional_valid_only_on_edge"}
 
 _GVN_VALUE_KEY_KINDS = {
-    "i64_attr": "I64Attr",
-    "bool_attr": "BoolAttr",
+    "int_payload": "IntPayload",
+    "bool_payload": "BoolPayload",
     "none_singleton": "NoneSingleton",
-    "f64_bits_attr": "F64BitsAttr",
+    "float_payload": "FloatPayload",
     "str_attr": "StrAttr",
     "bytes_attr": "BytesAttr",
 }
@@ -166,9 +166,9 @@ _TYPE_REFINE_OPERAND_RULE_ARITIES = {
     "unbox_val": 1,
 }
 _SCCP_CONSTANT_SEED_RULES = {
-    "int_attr": "IntAttr",
-    "float_attr": "FloatAttr",
-    "bool_attr": "BoolAttr",
+    "int_payload": "IntPayload",
+    "float_payload": "FloatPayload",
+    "bool_payload": "BoolPayload",
     "str_attr": "StrAttr",
     "none_singleton": "NoneSingleton",
 }
@@ -483,7 +483,7 @@ _OPCODE_FACT_SETS = (
     "gvn_always_numberable_opcodes",
     "gvn_type_gated_numberable_opcodes",
     "proven_result_type_seed_opcodes",
-    "exception_label_attr_opcodes",
+    "exception_label_opcodes",
     "exception_transfer_edge_opcodes",
     *(key for key, _field in _PASS_DELTA_FACT_FIELDS),
 )

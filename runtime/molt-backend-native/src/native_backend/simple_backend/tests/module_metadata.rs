@@ -6,7 +6,7 @@ use molt_ir::runtime_callable_abi_generated::compiled_execution_symbol;
 fn checked_private_entry_requires_every_incoming_reference_to_check_its_result() {
     use crate::representation_plan::ProducerCarrierPlan;
     use crate::tir::blocks::{Terminator, TirBlock};
-    use crate::tir::ops::{AttrValue, OpCode, TirOp};
+    use crate::tir::ops::{OpCode, TirOp};
     use crate::tir::types::TirType;
     use molt_ir::{FunctionId, FunctionReturnAbi};
 
@@ -29,7 +29,7 @@ fn checked_private_entry_requires_every_incoming_reference_to_check_its_result()
         let result = body.fresh_value();
         let entry = body.block_mut(body.entry_block);
         let mut check = TirOp::new(OpCode::CheckException, vec![], vec![]);
-        check.attrs.insert("value".into(), AttrValue::Int(42));
+        check.set_exception_label(Some(42));
         entry.ops.push(check);
         entry.terminator = Terminator::Return {
             values: vec![result],
@@ -37,8 +37,7 @@ fn checked_private_entry_requires_every_incoming_reference_to_check_its_result()
         (body, handler, result)
     };
     let (mut callee, _, result) = make_body("private");
-    let mut constant = TirOp::new(OpCode::ConstBool, vec![], vec![result]);
-    constant.attrs.insert("value".into(), AttrValue::Bool(true));
+    let constant = TirOp::const_bool(true, result);
     callee.block_mut(callee.entry_block).ops.push(constant);
     let provider = ProducerCarrierPlan::build(&callee);
     assert_eq!(provider.checked_return_type(&callee), Some(TirType::Bool));

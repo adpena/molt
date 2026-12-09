@@ -575,9 +575,9 @@ using the broader state-machine legality set as a proxy.
 IncRef/DecRef/Free rails as the single registry-owned answer for roots that
 cannot be extended to return-boundary cleanup.
 Exception metadata has separate generated facts for separate invariants:
-`exception_label_attr_opcodes` owns which ops carry a SimpleIR exception-label
-attr, `exception_transfer_edge_opcodes` owns the subset that contributes
-implicit CFG transfer edges, and `exception_region_nesting_roles` feeds
+`exception_label_opcodes` identifies which TIR ops may carry a typed function-local
+exception label. `exception_transfer_edge_opcodes` owns the subset that contributes
+implicit CFG transfer edges. `exception_region_nesting_roles` feeds
 `opcode_exception_region_nesting_role_table` for TryStart/TryEnd lexical
 nesting. DCE and SCCP own their try-depth traversal and dead-op/constant-fold
 policy; the registry owns only the Enter/Exit role for the closed opcode set,

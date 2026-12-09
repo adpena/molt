@@ -197,7 +197,14 @@ fn print_op(op: &TirOp, names: &TirNameInterner) -> String {
     };
     let attrs_str = match op.payload {
         super::ops::OpPayload::None => attrs_str,
+        super::ops::OpPayload::Int(value) | super::ops::OpPayload::ExceptionLabel(value) => {
+            format!(" value={value}{attrs_str}")
+        }
+        super::ops::OpPayload::Bool(value) => format!(" value={value}{attrs_str}"),
         super::ops::OpPayload::Star(shape) => format!(" star={}{attrs_str}", shape.before),
+        super::ops::OpPayload::FloatBits(bits) => {
+            format!(" float={:?}{attrs_str}", f64::from_bits(bits))
+        }
     };
 
     // Source span.
@@ -579,7 +586,6 @@ pub fn print_terminator(term: &Terminator) -> String {
 pub fn print_attr_value(val: &AttrValue) -> String {
     match val {
         AttrValue::Int(i) => i.to_string(),
-        AttrValue::Float(f) => format!("{:?}", f),
         AttrValue::Str(s) => format!("{:?}", s),
         AttrValue::Bool(b) => b.to_string(),
         AttrValue::Bytes(bytes) => format!("bytes<{}>", bytes.len()),
@@ -595,7 +601,7 @@ mod tests {
     use super::*;
     use crate::tir::blocks::{BlockId, Terminator};
     use crate::tir::function::{TirFunction, TirModule};
-    use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
+    use crate::tir::ops::{OpCode, TirOp};
     use crate::tir::types::TirType;
     use crate::tir::values::ValueId;
 
@@ -748,12 +754,8 @@ mod tests {
     }
 
     #[test]
-    fn print_op_with_attrs() {
-        let op = TirOp::new(OpCode::ConstInt, vec![], vec![ValueId(3)]).with_attrs({
-            let mut m = AttrDict::default();
-            m.insert("value".into(), AttrValue::Int(42));
-            m
-        });
+    fn print_op_with_immediate() {
+        let op = TirOp::const_int(42, ValueId(3));
         let s = print_op(&op, &TirNameInterner::default());
         assert!(s.contains("%3"), "{}", s);
         assert!(s.contains("const_int"), "{}", s);

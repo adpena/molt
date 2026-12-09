@@ -3,7 +3,7 @@
 //! matching module initializer cannot change its layout.
 use super::{BlockId, Maker, ValueId};
 use crate::tir::function::{TirFunction, TirModule};
-use crate::tir::ops::{AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::types::TirType;
 use molt_ir::deterministic_hash::{HashMap, HashSet};
 use molt_ir::ir::{GlobalSlotRef, ModuleRegistryIR};
@@ -179,11 +179,7 @@ impl<'a> CellRequests<'a> {
                 .position(|op| op.results == [bind.result])
                 .expect("admitted cell bind remains in its block");
             // The previous constant may have other uses after CSE.
-            let mut length = TirOp::new(OpCode::ConstInt, vec![], vec![count]);
-            length.attrs.insert(
-                "value".into(),
-                AttrValue::Int(i64::from(bind.function_cells + bind.added)),
-            );
+            let mut length = TirOp::const_int(i64::from(bind.function_cells + bind.added), count);
             length.inherit_source_from(&ops[at]);
             ops[at].operands[3] = count;
             ops.insert(at, length);
@@ -216,7 +212,7 @@ fn binding(f: &TirFunction, owner: &str, words: u32) -> Option<(BlockId, ValueId
         }
         if op.results == [*count]
             && op.opcode == OpCode::ConstInt
-            && let Some(AttrValue::Int(value)) = op.attrs.get("value")
+            && let crate::tir::ops::OpPayload::Int(value) = &op.payload
         {
             function_cells = u32::try_from(*value).ok().filter(|n| *n <= words);
         }

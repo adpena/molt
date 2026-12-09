@@ -4,7 +4,7 @@ use molt_ir::deterministic_hash::HashMap;
 use molt_ir::{OpKind, ParameterCustody};
 
 use crate::tir::function::TirFunction;
-use crate::tir::ops::{AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::passes::value_identity::{build_copy_map, resolve_copy};
 use crate::tir::types::TirType;
 
@@ -45,7 +45,7 @@ pub(super) fn fold_exact_isinstance(func: &mut TirFunction) -> bool {
             // reading __class__. Keep the producers and their custody intact.
             let mut constant =
                 TirOp::new(OpCode::ConstBool, vec![], std::mem::take(&mut op.results));
-            constant.attrs.insert("value".into(), AttrValue::Bool(true));
+            constant.payload = crate::tir::ops::OpPayload::Bool(true);
             constant.source_span = op.source_span;
             *op = constant;
             changed = true;
@@ -92,7 +92,9 @@ mod tests {
                 .count(),
             2
         );
-        assert!(ops.iter().any(|op| op.opcode == OpCode::ConstBool
-            && op.attrs.get("value") == Some(&AttrValue::Bool(true))));
+        assert!(
+            ops.iter()
+                .any(|op| op.opcode == OpCode::ConstBool && op.payload.bool_value() == Some(true))
+        );
     }
 }

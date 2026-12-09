@@ -41,14 +41,9 @@ fn entry_reentry_seeds_once_and_reloads_parallel_arguments_in_both_lowering_form
             },
         );
         let stop_name = func.intern_name("stop");
-        body_block.ops.push(
-            TirOp::new(OpCode::ConstBool, vec![], vec![stop])
-                .with_attrs(AttrDict::from_iter([(
-                    "value".into(),
-                    AttrValue::Bool(false),
-                )]))
-                .with_simple_ir_out(stop_name),
-        );
+        body_block
+            .ops
+            .push(TirOp::const_bool(false, stop).with_simple_ir_out(stop_name));
         func.insert_block(body_block);
         func.insert_block(block(
             exit,
@@ -387,9 +382,8 @@ fn missing_label_after_lowering_is_never_an_optional_warning() {
         TirType::None,
         molt_ir::FunctionReturnAbi::Void,
     );
-    func.block_mut(func.entry_block).ops.push(
-        TirOp::new(OpCode::CheckException, vec![], vec![])
-            .with_attrs(AttrDict::from_iter([("value".into(), AttrValue::Int(999))])),
-    );
+    func.block_mut(func.entry_block)
+        .ops
+        .push(TirOp::new(OpCode::CheckException, vec![], vec![]).with_exception_label(999));
     lower_to_simple_ir(&Default::default(), &func);
 }

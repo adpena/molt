@@ -11,7 +11,7 @@ use crate::tir::numeric_facts::IntRange;
 use crate::tir::op_kinds_generated::{
     ValueRangeTransferRule, opcode_value_range_transfer_rule_table,
 };
-use crate::tir::ops::{AttrValue, OpCode};
+use crate::tir::ops::OpCode;
 use crate::tir::passes::value_identity::forwarded_python_value_source;
 use crate::tir::passes::value_range::{ValueRangeResult, transfer_op_range};
 use crate::tir::types::TirType;
@@ -145,10 +145,7 @@ fn summarize(
                 continue;
             }
             let range = if op.opcode == OpCode::ConstInt {
-                match op.attrs.get("value") {
-                    Some(AttrValue::Int(value)) => Some(IntRange::point(*value)),
-                    _ => None,
-                }
+                op.payload.int_value().map(IntRange::point)
             } else if let Some(source) = forwarded_python_value_source(op) {
                 ranges.global_range_of(source)
             } else {

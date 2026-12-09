@@ -1537,10 +1537,10 @@ def _validate_gvn_value_keyed_constant_facts(
                 f"{sorted(_GVN_VALUE_KEY_KINDS)}"
             )
         attrs = row.get("attrs", [])
-        if key == "none_singleton":
+        if key in {"none_singleton", "int_payload", "bool_payload", "float_payload"}:
             if attrs not in ([], None):
                 raise OpKindTableError(
-                    f"gvn_value_keyed_constant_opcodes {opcode}: none_singleton "
+                    f"gvn_value_keyed_constant_opcodes {opcode}: {key} "
                     "must not declare attrs"
                 )
             continue
@@ -2240,7 +2240,7 @@ def _validate_simpleir_control_kinds(data: dict) -> None:
             "SimpleIR label kinds cannot both define and reference labels: "
             f"{sorted(overlap)}"
         )
-    exception_label_opcodes = set(data.get("exception_label_attr_opcodes", []))
+    exception_label_opcodes = set(data.get("exception_label_opcodes", []))
     exception_label_kinds = {
         row["canonical"]
         for row in data.get("kind", [])

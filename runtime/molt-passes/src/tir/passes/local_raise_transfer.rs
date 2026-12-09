@@ -59,7 +59,7 @@ struct LocalRaise {
     exception: ValueId,
 }
 
-fn label_of(op: &TirOp) -> Option<i64> {
+fn builtin_code(op: &TirOp) -> Option<i64> {
     match op.attrs.get("value") {
         Some(AttrValue::Int(label)) => Some(*label),
         _ => None,
@@ -87,7 +87,7 @@ fn handler_pending_read(block: &TirBlock, label: i64) -> Option<HandlerPrologue>
         return None;
     };
     (try_end.opcode == OpCode::TryEnd
-        && label_of(try_end) == Some(label)
+        && try_end.exception_label() == Some(label)
         && is_copy_of(read, OpKind::ExceptionLastPending)
         && read.results.len() == 1
         && is_copy_of(clear, OpKind::ExceptionClear))
@@ -125,7 +125,8 @@ fn local_raises(func: &TirFunction) -> Vec<LocalRaise> {
         if raise_op.opcode != OpCode::Raise || !is_unwind_check(check) {
             continue;
         }
-        let ([exception], Some(label)) = (raise_op.operands.as_slice(), label_of(check)) else {
+        let ([exception], Some(label)) = (raise_op.operands.as_slice(), check.exception_label())
+        else {
             continue;
         };
         if prepared.contains(exception) {
@@ -306,9 +307,7 @@ fn transfer(func: &mut TirFunction, site: &LocalRaise, h2: BlockId, arity: usize
         }
     }
     let mut try_end = TirOp::new(OpCode::TryEnd, vec![], vec![]);
-    try_end
-        .attrs
-        .insert("value".into(), AttrValue::Int(site.label));
+    try_end.set_exception_label(Some(site.label));
     block.ops[site.raise] = chain;
     // The check now observes the chain call: an error it raises originates
     // here, so the edge is an origin edge that records this frame.
@@ -357,7 +356,7 @@ mod tests {
             let mut prepare = TirOp::new(OpCode::Call, vec![source, seed], vec![result]);
             prepare.runtime = Some(RuntimeFn::ExceptionPrepareRaise);
             let mut check = TirOp::new(OpCode::CheckException, vec![argument], vec![]);
-            check.attrs.insert("value".into(), AttrValue::Int(label));
+            check.set_exception_label(Some(label));
             check.set_exception_edge_kind(ExceptionEdgeKind::Unwind);
             [
                 prepare,
@@ -373,7 +372,7 @@ mod tests {
         ] {
             func.label_id_map.insert(id.0, label);
             let mut end = TirOp::new(OpCode::TryEnd, vec![], vec![]);
-            end.attrs.insert("value".into(), AttrValue::Int(label));
+            end.set_exception_label(Some(label));
             let read = TirOp::new(OpCode::Copy, vec![], vec![pending])
                 .with_origin(OpKind::ExceptionLastPending);
             let clear =

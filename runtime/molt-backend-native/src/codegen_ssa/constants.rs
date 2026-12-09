@@ -110,26 +110,19 @@ pub(crate) fn lower<B: CodegenBuilder>(cx: &mut FunctionCx<'_, B>, b: &mut B, op
     }
     let (value, ty) = match op.opcode {
         OpCode::ConstInt => {
-            let value = match op.attrs.get("value") {
-                Some(AttrValue::Int(value)) => *value,
-                other => panic!("ConstInt missing integer value attribute: {other:?}"),
-            };
+            let value = op.payload.int_value().expect("verified ConstInt payload");
             let word = b.constant(value as u64);
             (b.word_value(word), TirType::I64)
         }
         OpCode::ConstFloat => {
-            let value = match op.attrs.get("f_value").or_else(|| op.attrs.get("value")) {
-                Some(AttrValue::Float(value)) => *value,
-                other => panic!("ConstFloat missing float value attribute: {other:?}"),
-            };
+            let value = op
+                .payload
+                .float_value()
+                .expect("verified ConstFloat payload");
             (b.float_constant(value), TirType::F64)
         }
         OpCode::ConstBool => {
-            let value = match op.attrs.get("value") {
-                Some(AttrValue::Bool(value)) => *value,
-                Some(AttrValue::Int(value)) => *value != 0,
-                other => panic!("ConstBool missing bool value attribute: {other:?}"),
-            };
+            let value = op.payload.bool_value().expect("verified ConstBool payload");
             let bit = b.bit_constant(value);
             (b.bit_value(bit), TirType::Bool)
         }
@@ -214,27 +207,22 @@ mod tests {
     #[test]
     fn a_scalar_literal_is_a_machine_constant_in_its_raw_carrier() {
         for value in [0, -5, i64::MIN, i64::MAX] {
-            let run = constant(OpCode::ConstInt, &[("value", AttrValue::Int(value))]);
+            let run = lower_named_constant(TirOp::const_int(value, ValueId(0)), Default::default());
             assert_eq!(run.fact, Some(HeldCarrier::RawI64));
             assert_eq!(run.results, [Value::Word(value as u64)]);
         }
         for value in [1.5, -0.0, f64::INFINITY, f64::NAN] {
-            for key in ["f_value", "value"] {
-                let run = constant(OpCode::ConstFloat, &[(key, AttrValue::Float(value))]);
-                assert_eq!(run.fact, Some(HeldCarrier::RawF64));
-                let [Value::Float(bound)] = run.results[..] else {
-                    panic!("{:?} is not a float", run.results);
-                };
-                assert_eq!(bound.to_bits(), value.to_bits());
-            }
+            let run =
+                lower_named_constant(TirOp::const_float(value, ValueId(0)), Default::default());
+            assert_eq!(run.fact, Some(HeldCarrier::RawF64));
+            let [Value::Float(bound)] = run.results[..] else {
+                panic!("{:?} is not a float", run.results);
+            };
+            assert_eq!(bound.to_bits(), value.to_bits());
         }
-        for (attr, expected) in [
-            (AttrValue::Bool(true), true),
-            (AttrValue::Bool(false), false),
-            (AttrValue::Int(2), true),
-            (AttrValue::Int(0), false),
-        ] {
-            let run = constant(OpCode::ConstBool, &[("value", attr)]);
+        for expected in [true, false] {
+            let run =
+                lower_named_constant(TirOp::const_bool(expected, ValueId(0)), Default::default());
             assert_eq!(run.fact, Some(HeldCarrier::RawBool));
             assert_eq!(run.results, [Value::Bit(expected)]);
         }

@@ -85,9 +85,7 @@ fn op_nsw(opcode: OpCode, operands: Vec<ValueId>, results: Vec<ValueId>) -> TirO
     o
 }
 fn cint(result: ValueId, value: i64) -> TirOp {
-    let mut o = op(OpCode::ConstInt, vec![], vec![result]);
-    o.attrs.insert("value".into(), AttrValue::Int(value));
-    o
+    TirOp::const_int(value, result)
 }
 
 fn mark_i64_values(func: &mut TirFunction, values: impl IntoIterator<Item = ValueId>) {
@@ -211,10 +209,10 @@ fn ranged_counter(
     let step_id = func.block(body).ops[1].operands[1];
     for op in &mut func.block_mut(func.entry_block).ops {
         if op.results == [start_id] {
-            op.attrs.insert("value".into(), AttrValue::Int(start));
+            op.payload = crate::tir::ops::OpPayload::Int(start);
         }
         if op.results == [step_id] {
-            op.attrs.insert("value".into(), AttrValue::Int(step));
+            op.payload = crate::tir::ops::OpPayload::Int(step);
         }
     }
     func.block_mut(header).ops[0].opcode = if step > 0 { OpCode::Lt } else { OpCode::Gt };
@@ -388,7 +386,7 @@ fn recurrence_exception_exits_do_not_transfer_guard_facts_to_bypasses() {
             };
             func.label_id_map.insert(target.0, 791);
             let mut poll = op(OpCode::CheckException, vec![], vec![]);
-            poll.attrs.insert("value".into(), AttrValue::Int(791));
+            poll.set_exception_label(Some(791));
             func.block_mut(header).ops.insert(0, poll);
             let vr = compute_value_range(None, &func, &compute_scev(&func));
             if target_kind == 0 {
@@ -611,7 +609,7 @@ fn e2e_shl_past_inline_window_not_proven_inline() {
     for block in func.blocks_mut() {
         for op in block.ops.iter_mut() {
             if op.opcode == OpCode::ConstInt && op.results.first() == Some(&sh_id) {
-                op.attrs.insert("value".into(), AttrValue::Int(45));
+                op.payload = crate::tir::ops::OpPayload::Int(45);
             }
         }
     }
@@ -1395,13 +1393,9 @@ fn counted_loop_with_break(both_sides_stay: bool) -> (TirFunction, BlockId, Bloc
     };
     let flag = func.fresh_value();
     mark_bool_values(&mut func, [flag]);
-    func.block_mut(func.entry_block).ops.push(
-        op(OpCode::ConstBool, vec![], vec![flag]).with_attrs(
-            [("value".to_string(), AttrValue::Bool(false))]
-                .into_iter()
-                .collect(),
-        ),
-    );
+    func.block_mut(func.entry_block)
+        .ops
+        .push(TirOp::const_bool(false, flag));
     let latch = func.fresh_block();
     let other = func.fresh_block();
     let body_block = func.block_mut(body);

@@ -375,8 +375,8 @@ the separate [packaging acceptance contract](../../packaging/PACKAGING.md).
   reordering, comparison swaps, and ordered binary algebraic folds use adjacent
   generated canonicalize tables. `canonicalize.rs` owns only live operand/type
   checks and rewrites, not private opcode lists.
-- Exception label metadata is registry-owned: `exception_label_attr_opcodes`
-  identifies ops whose `value` attr carries a SimpleIR exception label id, and
+- Exception label metadata is registry-owned: `exception_label_opcodes`
+  identifies which TIR ops may carry the typed exception-label payload, and
   `exception_transfer_edge_opcodes` is the generated subset that contributes
   implicit CFG transfer edges. Inliner, generator fusion, lower-to-simple, and
   dominator construction consume those generated tables. Lexical try-region

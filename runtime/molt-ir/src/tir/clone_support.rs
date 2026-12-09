@@ -13,20 +13,8 @@ use crate::ir::FunctionIR;
 
 use super::blocks::{BlockId, Terminator};
 use super::function::TirFunction;
-use super::op_kinds_generated::opcode_has_exception_label_attr_table;
-use super::ops::{AttrDict, AttrValue, TirOp};
+use super::ops::{AttrDict, TirOp};
 use super::values::ValueId;
-
-/// Read an exception operation's function-local label, if present.
-pub fn exception_label_of(op: &TirOp) -> Option<i64> {
-    if !opcode_has_exception_label_attr_table(op.opcode) {
-        return None;
-    }
-    match op.attrs.get("value") {
-        Some(AttrValue::Int(label)) => Some(*label),
-        _ => None,
-    }
-}
 
 /// Every exception label used or defined by `func`, in deterministic order.
 pub fn function_label_ids(func: &TirFunction) -> BTreeSet<i64> {
@@ -35,7 +23,7 @@ pub fn function_label_ids(func: &TirFunction) -> BTreeSet<i64> {
         func.blocks
             .values()
             .flat_map(|block| &block.ops)
-            .filter_map(exception_label_of),
+            .filter_map(TirOp::exception_label),
     );
     labels
 }
@@ -132,23 +120,14 @@ pub fn build_label_remap(source: &TirFunction, target: &TirFunction) -> HashMap<
     remap
 }
 
-/// Rewrite an exception label attribute through the complete clone map.
-pub fn remap_exception_label_attr(
-    opcode: super::ops::OpCode,
-    attrs: &mut AttrDict,
-    label_remap: &HashMap<i64, i64>,
-    context: &str,
-) {
-    if !opcode_has_exception_label_attr_table(opcode) {
-        return;
+/// Rewrite the operation's exception label through the complete clone map.
+pub fn remap_exception_label(op: &mut TirOp, label_remap: &HashMap<i64, i64>, context: &str) {
+    if let Some(old_label) = op.exception_label() {
+        let new_label = *label_remap
+            .get(&old_label)
+            .unwrap_or_else(|| panic!("{context}: exception label {old_label} has no clone remap"));
+        op.set_exception_label(Some(new_label));
     }
-    let Some(AttrValue::Int(old_label)) = attrs.get("value") else {
-        return;
-    };
-    let new_label = *label_remap
-        .get(old_label)
-        .unwrap_or_else(|| panic!("{context}: exception label {old_label} has no clone remap"));
-    attrs.insert("value".into(), AttrValue::Int(new_label));
 }
 
 /// Transfer every label-bearing block through the same complete remap.

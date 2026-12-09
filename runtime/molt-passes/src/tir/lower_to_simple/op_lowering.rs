@@ -5,11 +5,11 @@ use crate::tir::op_kinds_generated::{
 use crate::tir::op_kinds_generated::{
     SimpleIrVarFieldRole, simpleir_first_trailing_result_arg_table, simpleir_var_field_role_table,
 };
-use crate::tir::ops::{AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::simple_value_names::SimpleValueNames;
 
 use super::op_utils::{
-    attr_bytes, attr_float, attr_int, attr_str, operand_args, operand_op, result_or_stream_out,
+    attr_bytes, attr_int, attr_str, operand_args, operand_op, result_or_stream_out,
 };
 
 // ---------------------------------------------------------------------------
@@ -121,7 +121,7 @@ fn lower_op(
         }),
         OpCode::ConstInt => Some(OpIR {
             kind: molt_ir::OpKind::Const,
-            value: attr_int(&op.attrs, "value"),
+            value: op.payload.int_value(),
             out: out_var,
             ..OpIR::new(molt_ir::OpKind::Const)
         }),
@@ -132,8 +132,7 @@ fn lower_op(
                 ..OpIR::new(molt_ir::OpKind::ConstFloat)
             }
             .with_cold(|cold| {
-                cold.f_value =
-                    attr_float(&op.attrs, "f_value").or_else(|| attr_float(&op.attrs, "value"));
+                cold.f_value = op.payload.float_value();
             }),
         ),
         OpCode::ConstStr | OpCode::ConstBytes | OpCode::ConstBigInt => Some(
@@ -142,14 +141,7 @@ fn lower_op(
         ),
         OpCode::ConstBool => Some(OpIR {
             kind: molt_ir::OpKind::ConstBool,
-            // Both the SSA lift and SCCP store ConstBool values as
-            // AttrValue::Bool.  Legacy AttrValue::Int is handled for
-            // backward compatibility with cached TIR artifacts.
-            value: Some(match op.attrs.get("value") {
-                Some(AttrValue::Bool(b)) => u8::from(*b) as i64,
-                Some(AttrValue::Int(i)) => u8::from(*i != 0) as i64,
-                _ => 0,
-            }),
+            value: op.payload.bool_value().map(i64::from),
             out: out_var,
             ..OpIR::new(molt_ir::OpKind::ConstBool)
         }),
@@ -540,7 +532,7 @@ fn lower_op(
                         ..OpIR::new(original_kind)
                     }
                     .with_cold(|cold| {
-                        cold.f_value = attr_float(&op.attrs, "f_value");
+                        cold.f_value = op.payload.float_value();
                         cold.task_kind = op.task_kind().map(|kind| kind.token().to_owned());
                         cold.task_closure_size = op.routing().task_closure_size;
                         cold.container_type = op
@@ -789,7 +781,7 @@ fn lower_op(
             // handling state with inflated argument lists.
             args: None,
             out: out_var,
-            value: attr_int(&op.attrs, "value"),
+            value: op.exception_label(),
             ..OpIR::new(if op.is_async_work_poll() {
                 molt_ir::OpKind::AsyncWorkPoll
             } else {
@@ -828,7 +820,7 @@ fn lower_op(
         OpCode::TryStart => {
             let mut start = OpIR {
                 kind: molt_ir::OpKind::TryStart,
-                value: attr_int(&op.attrs, "value"),
+                value: op.exception_label(),
                 ..OpIR::new(molt_ir::OpKind::TryStart)
             };
             if op.exception_frame_metadata().lazy_handler_level {
@@ -838,7 +830,7 @@ fn lower_op(
         }
         OpCode::TryEnd => Some(OpIR {
             kind: molt_ir::OpKind::TryEnd,
-            value: attr_int(&op.attrs, "value"),
+            value: op.exception_label(),
             ..OpIR::new(molt_ir::OpKind::TryEnd)
         }),
         OpCode::StateBlockStart => Some(OpIR {

@@ -220,7 +220,7 @@ fn collecting_module(names: &[&str], positional: usize, observed: bool) -> TirMo
     let mut body = caller(names, positional, Some(&signature));
     if observed {
         let mut check = TirOp::new(OpCode::CheckException, vec![], vec![]);
-        check.attrs.insert("value".into(), AttrValue::Int(7));
+        check.set_exception_label(Some(7));
         // A call's check is also its async poll (the frontend's shape).
         check.mark_async_work_poll();
         let entry = body.entry_block;
@@ -279,7 +279,7 @@ fn surplus_arguments_and_unmatched_keywords_are_collected_before_the_call() {
         ops[3].operands,
         vec![ops[1].results[0], ValueId(3), ops[2].results[0], ValueId(4)]
     );
-    assert_eq!(ops[4].attrs.get("value"), Some(&AttrValue::Int(7)));
+    assert_eq!(ops[4].exception_label(), Some(7));
     assert!(
         !ops[4].is_async_work_poll(),
         "the collected arguments' check adds no poll point"
@@ -475,7 +475,7 @@ fn observed_captured_call(observation_in_next_block: bool) -> Vec<(bool, TirFunc
     call.origin = Some(OpKind::CallFunc);
     call.set_argument_custody(&[Transferred, Transferred]);
     let mut check = TirOp::new(OpCode::CheckException, vec![], vec![]);
-    check.attrs.insert("value".into(), AttrValue::Int(7));
+    check.set_exception_label(Some(7));
     check.mark_async_work_poll();
     let entry = body.entry_block;
     let ret = Terminator::Return {

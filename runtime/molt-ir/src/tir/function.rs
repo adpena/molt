@@ -723,7 +723,7 @@ impl TirModule {
 mod tests {
     use super::*;
     use crate::tir::blocks::{BlockId, Terminator};
-    use crate::tir::ops::{AttrDict, OpCode, TirOp};
+    use crate::tir::ops::TirOp;
     use crate::tir::types::TirType;
     use crate::tir::values::ValueId;
 
@@ -785,13 +785,7 @@ mod tests {
         let then_block = TirBlock {
             id: then_id,
             args: vec![],
-            ops: vec![
-                TirOp::new(OpCode::ConstInt, vec![], vec![ret_val_then]).with_attrs({
-                    let mut m = AttrDict::default();
-                    m.insert("value".into(), crate::tir::ops::AttrValue::Int(1));
-                    m
-                }),
-            ],
+            ops: vec![TirOp::const_int(1, ret_val_then)],
             terminator: Terminator::Return {
                 values: vec![ret_val_then],
             },
@@ -800,13 +794,7 @@ mod tests {
         let else_block = TirBlock {
             id: else_id,
             args: vec![],
-            ops: vec![
-                TirOp::new(OpCode::ConstInt, vec![], vec![ret_val_else]).with_attrs({
-                    let mut m = AttrDict::default();
-                    m.insert("value".into(), crate::tir::ops::AttrValue::Int(0));
-                    m
-                }),
-            ],
+            ops: vec![TirOp::const_int(0, ret_val_else)],
             terminator: Terminator::Return {
                 values: vec![ret_val_else],
             },

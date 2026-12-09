@@ -1,6 +1,6 @@
 use crate::tir::blocks::Terminator;
 use crate::tir::function::TirFunction;
-use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
 use crate::tir::verify::verify_function;
@@ -84,7 +84,7 @@ fn full_width_box_keeps_its_cross_block_exception_observer() {
                 .with_opcode(OpCode::CheckException)
                 .with_operands(vec![])
                 .with_results(vec![])
-                .with_attrs(AttrDict::from_iter([("value".into(), AttrValue::Int(17))]))
+                .with_exception_label(17)
                 .with_exception_edge_kind(
                     crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin,
                 ),
@@ -105,26 +105,20 @@ fn full_width_box_keeps_its_cross_block_exception_observer() {
     verify_function(&func).expect("valid cross-block allocation exception successor");
     assert_eq!(run(&mut func).ops_removed, 0);
     assert_eq!(func.block(next).ops[0].opcode, OpCode::CheckException);
-    assert_eq!(func.block(next).ops[0].attrs["value"], AttrValue::Int(17));
+    assert_eq!(func.block(next).ops[0].exception_label(), Some(17));
     assert_eq!(func.label_id_map[&handler.0], 17);
     assert!(verify_function(&func).is_ok());
 }
 
 #[test]
 fn proven_nonallocating_scalar_pairs_remain_optimizable() {
-    for (opcode, value, ty) in [
-        (OpCode::ConstInt, Some(AttrValue::Int(42)), TirType::I64),
-        (
-            OpCode::ConstBool,
-            Some(AttrValue::Bool(true)),
-            TirType::Bool,
-        ),
-        (
-            OpCode::ConstFloat,
-            Some(AttrValue::Float(1.25)),
-            TirType::F64,
-        ),
-        (OpCode::ConstNone, None, TirType::None),
+    use crate::tir::ops::OpPayload;
+
+    for (opcode, payload, ty) in [
+        (OpCode::ConstInt, OpPayload::Int(42), TirType::I64),
+        (OpCode::ConstBool, OpPayload::Bool(true), TirType::Bool),
+        (OpCode::ConstFloat, OpPayload::float(1.25), TirType::F64),
+        (OpCode::ConstNone, OpPayload::None, TirType::None),
     ] {
         let mut func = TirFunction::new(
             "safe_box".into(),
@@ -139,12 +133,7 @@ fn proven_nonallocating_scalar_pairs_remain_optimizable() {
         func.value_types
             .insert(boxed, TirType::Box(Box::new(ty.clone())));
         func.value_types.insert(unboxed, ty);
-        let mut constant = const_int_op(raw, 0);
-        constant.opcode = opcode;
-        constant.attrs.clear();
-        if let Some(value) = value {
-            constant.attrs.insert("value".into(), value);
-        }
+        let constant = TirOp::new(opcode, vec![], vec![raw]).with_payload(payload);
         let entry = func.block_mut(func.entry_block);
         entry
             .ops
@@ -189,9 +178,7 @@ fn unbox_op(operand: ValueId, result: ValueId) -> TirOp {
 }
 
 fn const_int_op(result: ValueId, value: i64) -> TirOp {
-    let mut attrs = AttrDict::default();
-    attrs.insert("value".into(), AttrValue::Int(value));
-    TirOp::new(OpCode::ConstInt, vec![], vec![result]).with_attrs(attrs)
+    TirOp::const_int(value, result)
 }
 
 fn add_op(lhs: ValueId, rhs: ValueId, result: ValueId) -> TirOp {

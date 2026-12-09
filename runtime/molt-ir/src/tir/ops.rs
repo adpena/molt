@@ -509,7 +509,6 @@ pub enum OpCode {
 #[derive(Debug, Clone, PartialEq, serde::Deserialize, serde::Serialize)]
 pub enum AttrValue {
     Int(i64),
-    Float(f64),
     Str(String),
     Bool(bool),
     Bytes(Vec<u8>),
@@ -816,11 +815,41 @@ pub enum OpPayload {
     None,
     /// `UnpackStar`: where the starred target sits.
     Star(StarShape),
+    /// Exact IEEE representation, including the sign of zero and NaN payloads.
+    FloatBits(u64),
+    Int(i64),
+    Bool(bool),
+    ExceptionLabel(i64),
 }
 
 impl OpPayload {
     pub fn is_none(&self) -> bool {
         matches!(self, Self::None)
+    }
+
+    pub fn int_value(self) -> Option<i64> {
+        match self {
+            Self::Int(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    pub fn bool_value(self) -> Option<bool> {
+        match self {
+            Self::Bool(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    pub fn float(value: f64) -> Self {
+        Self::FloatBits(value.to_bits())
+    }
+
+    pub fn float_value(self) -> Option<f64> {
+        match self {
+            Self::FloatBits(bits) => Some(f64::from_bits(bits)),
+            _ => None,
+        }
     }
 }
 
@@ -843,10 +872,23 @@ impl StarShape {
 /// Legacy identity metadata is rejected, never interpreted as a second kind channel.
 /// Retired dictionary keys cannot be used to smuggle a second payload.
 pub(crate) fn validate_op_attr_keys<'a>(
+    opcode: Option<OpCode>,
     keys: impl IntoIterator<Item = &'a str>,
 ) -> Result<(), &'static str> {
     for key in keys {
         match key {
+            "value" if matches!(opcode, Some(OpCode::ConstInt | OpCode::ConstBool)) => {
+                return Err("legacy value attr is forbidden on scalar literals");
+            }
+            "value"
+                if opcode
+                    .is_some_and(super::op_kinds_generated::opcode_has_exception_label_table) =>
+            {
+                return Err("legacy value attr is forbidden on exception labels");
+            }
+            "f_value" => {
+                return Err("legacy float attribute is forbidden; use the typed float payload");
+            }
             "_original_kind" => {
                 return Err(
                     "legacy _original_kind attribute is forbidden; use the typed origin field",
@@ -1338,6 +1380,35 @@ impl TirOp {
     #[must_use]
     pub fn with_payload(mut self, payload: OpPayload) -> Self {
         self.payload = payload;
+        self
+    }
+
+    pub fn const_int(value: i64, result: ValueId) -> Self {
+        Self::new(OpCode::ConstInt, vec![], vec![result]).with_payload(OpPayload::Int(value))
+    }
+
+    pub fn const_bool(value: bool, result: ValueId) -> Self {
+        Self::new(OpCode::ConstBool, vec![], vec![result]).with_payload(OpPayload::Bool(value))
+    }
+
+    pub fn const_float(value: f64, result: ValueId) -> Self {
+        Self::new(OpCode::ConstFloat, vec![], vec![result]).with_payload(OpPayload::float(value))
+    }
+
+    /// The function-local label named by an exception operation.
+    pub fn exception_label(&self) -> Option<i64> {
+        match self.payload {
+            OpPayload::ExceptionLabel(label) => Some(label),
+            _ => None,
+        }
+    }
+
+    pub fn set_exception_label(&mut self, label: Option<i64>) {
+        self.payload = label.map_or(OpPayload::None, OpPayload::ExceptionLabel);
+    }
+
+    pub fn with_exception_label(mut self, label: i64) -> Self {
+        self.set_exception_label(Some(label));
         self
     }
 
@@ -1918,25 +1989,12 @@ impl TirOp {
 /// lane, while reference-like or otherwise dynamic continuations receive
 /// `ConstNone`.
 pub fn dead_placeholder_const_for_type(ty: &TirType, result: ValueId) -> TirOp {
-    let (opcode, attrs) = match ty {
-        TirType::I64 | TirType::BigInt => {
-            let mut attrs = AttrDict::default();
-            attrs.insert("value".into(), AttrValue::Int(0));
-            (OpCode::ConstInt, attrs)
-        }
-        TirType::Bool => {
-            let mut attrs = AttrDict::default();
-            attrs.insert("value".into(), AttrValue::Bool(false));
-            (OpCode::ConstBool, attrs)
-        }
-        TirType::F64 => {
-            let mut attrs = AttrDict::default();
-            attrs.insert("f_value".into(), AttrValue::Float(0.0));
-            (OpCode::ConstFloat, attrs)
-        }
-        _ => (OpCode::ConstNone, AttrDict::default()),
-    };
-    TirOp::new(opcode, Vec::new(), vec![result]).with_attrs(attrs)
+    match ty {
+        TirType::I64 | TirType::BigInt => TirOp::const_int(0, result),
+        TirType::Bool => TirOp::const_bool(false, result),
+        TirType::F64 => TirOp::const_float(0.0, result),
+        _ => TirOp::new(OpCode::ConstNone, Vec::new(), vec![result]),
+    }
 }
 
 #[cfg(test)]
@@ -2049,7 +2107,7 @@ mod tests {
     #[test]
     fn retiring_poll_role_preserves_exception_payload_and_source() {
         let original = TirOp::new(OpCode::CheckException, vec![ValueId(7), ValueId(8)], vec![])
-            .with_attrs(AttrDict::from_iter([("value".into(), AttrValue::Int(90))]))
+            .with_exception_label(90)
             .with_exception_edge_kind(ExceptionEdgeKind::Origin)
             .with_span((10, 20));
         let mut observation = original.clone();
@@ -2060,6 +2118,7 @@ mod tests {
         assert_eq!(observation.dialect, original.dialect);
         assert_eq!(observation.operands, original.operands);
         assert_eq!(observation.results, original.results);
+        assert_eq!(observation.exception_label(), Some(90));
         assert_eq!(observation.attrs, original.attrs);
         assert_eq!(observation.source_span, original.source_span);
     }
@@ -2069,17 +2128,17 @@ mod tests {
         for ty in [TirType::I64, TirType::BigInt] {
             let op = dead_placeholder_const_for_type(&ty, ValueId(7));
             assert_eq!(op.opcode, OpCode::ConstInt);
-            assert_eq!(op.attrs.get("value"), Some(&AttrValue::Int(0)));
+            assert_eq!(op.payload.int_value(), Some(0));
             assert_eq!(op.results, vec![ValueId(7)]);
         }
 
         let bool_op = dead_placeholder_const_for_type(&TirType::Bool, ValueId(8));
         assert_eq!(bool_op.opcode, OpCode::ConstBool);
-        assert_eq!(bool_op.attrs.get("value"), Some(&AttrValue::Bool(false)));
+        assert_eq!(bool_op.payload.bool_value(), Some(false));
 
         let float_op = dead_placeholder_const_for_type(&TirType::F64, ValueId(9));
         assert_eq!(float_op.opcode, OpCode::ConstFloat);
-        assert_eq!(float_op.attrs.get("f_value"), Some(&AttrValue::Float(0.0)));
+        assert_eq!(float_op.payload, OpPayload::float(0.0));
 
         let dynbox_op = dead_placeholder_const_for_type(&TirType::DynBox, ValueId(10));
         assert_eq!(dynbox_op.opcode, OpCode::ConstNone);

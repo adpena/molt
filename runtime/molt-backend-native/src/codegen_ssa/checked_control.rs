@@ -153,7 +153,7 @@ mod tests {
     use crate::tir::dominators::{
         build_pred_map, exception_label_to_block, executable_reverse_postorder,
     };
-    use crate::tir::ops::{AttrValue, TirOp};
+    use crate::tir::ops::TirOp;
     use crate::tir::types::TirType;
 
     #[test]
@@ -216,7 +216,7 @@ mod tests {
         }
         func.block_mut(miss).terminator = Terminator::Unreachable;
         let mut bypass = TirOp::new(OpCode::CheckException, vec![], vec![]);
-        bypass.attrs.insert("value".into(), AttrValue::Int(42));
+        bypass.set_exception_label(Some(42));
         func.label_id_map.insert(hit.0, 42);
         func.block_mut(source).ops.insert(0, bypass);
         assert!(!admitted(&func));

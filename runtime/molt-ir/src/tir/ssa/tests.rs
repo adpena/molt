@@ -2,7 +2,6 @@ use super::*;
 use crate::deterministic_hash::HashSet;
 use crate::ir::OpIR;
 use crate::tir::cfg::CFG;
-use crate::tir::ops::AttrDict;
 
 /// Helper to create an `OpIR` with just a `kind`.
 pub(super) fn op(kind: crate::OpKind) -> OpIR {
@@ -113,10 +112,6 @@ mod iter_next_fusion {
     }
 
     fn direct_guarded_blocks(names: &mut crate::tir::names::TirNameInterner) -> Vec<TirBlock> {
-        let mut idx1_attrs = AttrDict::default();
-        idx1_attrs.insert("value".into(), AttrValue::Int(1));
-        let mut idx0_attrs = AttrDict::default();
-        idx0_attrs.insert("value".into(), AttrValue::Int(0));
         let pair_name = names.intern("pair");
         let done_name = names.intern("done");
         let value_name = names.intern("value");
@@ -126,8 +121,8 @@ mod iter_next_fusion {
                 id: BlockId(0),
                 args: vec![],
                 ops: vec![
-                    TirOp::new(OpCode::ConstInt, vec![], vec![ValueId(1)]).with_attrs(idx1_attrs),
-                    TirOp::new(OpCode::ConstInt, vec![], vec![ValueId(2)]).with_attrs(idx0_attrs),
+                    TirOp::const_int(1, ValueId(1)),
+                    TirOp::const_int(0, ValueId(2)),
                     TirOp::new(OpCode::IterNext, vec![ValueId(0)], vec![ValueId(3)])
                         .with_simple_ir_out(pair_name),
                     TirOp::new(
@@ -482,10 +477,6 @@ mod iter_next_fusion {
         let mut context = SsaContext::new("mixed_forwarding", &cfg, &cfg_ops, &[]);
         context.build_augmented_cfg();
 
-        let mut idx1_attrs = AttrDict::default();
-        idx1_attrs.insert("value".into(), AttrValue::Int(1));
-        let mut idx0_attrs = AttrDict::default();
-        idx0_attrs.insert("value".into(), AttrValue::Int(0));
         let names = &mut context.op_names;
         let iter_name = names.intern("pair");
         let done_name = names.intern("done");
@@ -496,8 +487,8 @@ mod iter_next_fusion {
                 id: BlockId(0),
                 args: vec![],
                 ops: vec![
-                    TirOp::new(OpCode::ConstInt, vec![], vec![ValueId(1)]).with_attrs(idx1_attrs),
-                    TirOp::new(OpCode::ConstInt, vec![], vec![ValueId(2)]).with_attrs(idx0_attrs),
+                    TirOp::const_int(1, ValueId(1)),
+                    TirOp::const_int(0, ValueId(2)),
                     TirOp::new(OpCode::IterNext, vec![ValueId(0)], vec![ValueId(3)])
                         .with_simple_ir_out(iter_name),
                     TirOp::new(
@@ -847,10 +838,7 @@ fn ssa_lift_stamps_source_op_index_on_ops_and_inline_consts() {
         .blocks
         .iter()
         .flat_map(|block| block.ops.iter())
-        .find(|op| {
-            op.opcode == OpCode::ConstInt
-                && matches!(op.attrs.get("value"), Some(AttrValue::Int(5)))
-        })
+        .find(|op| op.opcode == OpCode::ConstInt && op.payload.int_value() == Some(5))
         .expect("literal const op should be emitted");
     assert_eq!(const_five.source_op_index(), Some(0));
 
@@ -858,10 +846,7 @@ fn ssa_lift_stamps_source_op_index_on_ops_and_inline_consts() {
         .blocks
         .iter()
         .flat_map(|block| block.ops.iter())
-        .find(|op| {
-            op.opcode == OpCode::ConstInt
-                && matches!(op.attrs.get("value"), Some(AttrValue::Int(3)))
-        })
+        .find(|op| op.opcode == OpCode::ConstInt && op.payload.int_value() == Some(3))
         .expect("inline const arg should be emitted");
     assert_eq!(inline_three.source_op_index(), Some(1));
 
@@ -894,10 +879,7 @@ fn ssa_lift_preserves_transport_source_op_index() {
         .blocks
         .iter()
         .flat_map(|block| block.ops.iter())
-        .find(|op| {
-            op.opcode == OpCode::ConstInt
-                && matches!(op.attrs.get("value"), Some(AttrValue::Int(3)))
-        })
+        .find(|op| op.opcode == OpCode::ConstInt && op.payload.int_value() == Some(3))
         .expect("inline const arg should be emitted");
     assert_eq!(inline_three.source_op_index(), Some(41));
 

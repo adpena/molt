@@ -72,11 +72,7 @@ fn block_argument_roundtrip_uses_valid_local_slot_transport() {
     let joined = func.fresh_value();
 
     let entry = func.block_mut(func.entry_block);
-    let mut value = AttrDict::default();
-    value.insert("value".into(), AttrValue::Int(42));
-    entry
-        .ops
-        .push(TirOp::new(OpCode::ConstInt, vec![], vec![incoming]).with_attrs(value));
+    entry.ops.push(TirOp::const_int(42, incoming));
     entry.terminator = Terminator::Branch {
         target: join,
         args: vec![incoming],
@@ -147,22 +143,14 @@ fn canonical_name_collision_with_override_is_resolved() {
     let b = ValueId(5);
 
     let b_name = func.intern_name("_v2");
-    let b_attrs = AttrDict::from_iter([("value".into(), AttrValue::Int(11))]);
 
     let entry = func.block_mut(func.entry_block);
     // A is a const result (canonical-named).
-    entry.ops.push(
-        TirOp::new(OpCode::ConstInt, vec![], vec![a]).with_attrs(AttrDict::from_iter([(
-            "value".into(),
-            molt_ir::tir::ops::AttrValue::Int(9),
-        )])),
-    );
+    entry.ops.push(TirOp::const_int(9, a));
     // B carries the explicit override "_v2".
-    entry.ops.push(
-        TirOp::new(OpCode::ConstInt, vec![], vec![b])
-            .with_attrs(b_attrs)
-            .with_simple_ir_out(b_name),
-    );
+    entry
+        .ops
+        .push(TirOp::const_int(11, b).with_simple_ir_out(b_name));
     entry.terminator = Terminator::Return { values: vec![b] };
 
     let names = SimpleValueNames::for_function(&func);
@@ -801,18 +789,9 @@ fn type_propagation_types_integer_arithmetic_as_i64() {
     let v2 = ValueId(func.next_value);
     func.next_value += 1;
 
-    let mut attrs0 = AttrDict::default();
-    attrs0.insert("value".into(), AttrValue::Int(10));
-    let mut attrs1 = AttrDict::default();
-    attrs1.insert("value".into(), AttrValue::Int(20));
-
     let entry = func.block_mut(func.entry_block);
-    entry
-        .ops
-        .push(TirOp::new(OpCode::ConstInt, vec![], vec![v0]).with_attrs(attrs0));
-    entry
-        .ops
-        .push(TirOp::new(OpCode::ConstInt, vec![], vec![v1]).with_attrs(attrs1));
+    entry.ops.push(TirOp::const_int(10, v0));
+    entry.ops.push(TirOp::const_int(20, v1));
     entry
         .ops
         .push(TirOp::new(OpCode::Add, vec![v0, v1], vec![v2]));
@@ -858,18 +837,9 @@ fn type_propagation_types_float_arithmetic_as_f64() {
     let v2 = ValueId(func.next_value);
     func.next_value += 1;
 
-    let mut attrs0 = AttrDict::default();
-    attrs0.insert("f_value".into(), AttrValue::Float(1.5));
-    let mut attrs1 = AttrDict::default();
-    attrs1.insert("f_value".into(), AttrValue::Float(2.5));
-
     let entry = func.block_mut(func.entry_block);
-    entry
-        .ops
-        .push(TirOp::new(OpCode::ConstFloat, vec![], vec![v0]).with_attrs(attrs0));
-    entry
-        .ops
-        .push(TirOp::new(OpCode::ConstFloat, vec![], vec![v1]).with_attrs(attrs1));
+    entry.ops.push(TirOp::const_float(1.5, v0));
+    entry.ops.push(TirOp::const_float(2.5, v1));
     entry
         .ops
         .push(TirOp::new(OpCode::Add, vec![v0, v1], vec![v2]));
@@ -906,18 +876,9 @@ fn type_propagation_does_not_emit_type_hint_for_bool() {
     let v2 = ValueId(func.next_value);
     func.next_value += 1;
 
-    let mut attrs0 = AttrDict::default();
-    attrs0.insert("value".into(), AttrValue::Int(1));
-    let mut attrs1 = AttrDict::default();
-    attrs1.insert("value".into(), AttrValue::Int(2));
-
     let entry = func.block_mut(func.entry_block);
-    entry
-        .ops
-        .push(TirOp::new(OpCode::ConstInt, vec![], vec![v0]).with_attrs(attrs0));
-    entry
-        .ops
-        .push(TirOp::new(OpCode::ConstInt, vec![], vec![v1]).with_attrs(attrs1));
+    entry.ops.push(TirOp::const_int(1, v0));
+    entry.ops.push(TirOp::const_int(2, v1));
     entry
         .ops
         .push(TirOp::new(OpCode::Eq, vec![v0, v1], vec![v2]));

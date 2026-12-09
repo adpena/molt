@@ -1,6 +1,6 @@
 use super::*;
 use crate::tir::blocks::{Terminator, TirBlock};
-use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::verify::verify_function;
 
 fn function() -> TirFunction {
@@ -19,16 +19,11 @@ fn int_value(func: &mut TirFunction) -> ValueId {
 }
 
 fn const_int(value: i64, result: ValueId) -> TirOp {
-    let mut op = TirOp::new(OpCode::ConstInt, vec![], vec![result]);
-    op.attrs.insert("value".into(), AttrValue::Int(value));
-    op
+    TirOp::const_int(value, result)
 }
 
 fn check_exception(label: i64) -> TirOp {
-    let mut attrs = AttrDict::default();
-    attrs.insert("value".into(), AttrValue::Int(label));
-    let mut op = TirOp::new(OpCode::CheckException, vec![], vec![]);
-    op.attrs = attrs;
+    let mut op = TirOp::new(OpCode::CheckException, vec![], vec![]).with_exception_label(label);
     op.set_exception_edge_kind(crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin);
     op
 }
@@ -281,7 +276,7 @@ fn executable_exception_edges_carry_the_reaching_definition() {
     func.block_mut(join).terminator = Terminator::Return { values: vec![] };
     let mut with_registration = func.clone();
     let mut register = TirOp::new(OpCode::TryStart, vec![], vec![]);
-    register.attrs.insert("value".into(), AttrValue::Int(7));
+    register.set_exception_label(Some(7));
     with_registration.block_mut(then_block).ops.push(register);
     let variable = Variable {
         names: vec![v1, v2],

@@ -1070,7 +1070,7 @@ mod tests {
 
     fn labeled_op(opcode: OpCode, label: i64) -> TirOp {
         let mut op = op(opcode);
-        op.attrs.insert("value".into(), AttrValue::Int(label));
+        op.set_exception_label(Some(label));
         op
     }
 
@@ -1753,8 +1753,7 @@ mod tests {
         let (mut func, first, second) = call_then_latch("two_entries");
         let entry = func.fresh_block();
         let cond = func.fresh_value();
-        let mut constant = TirOp::new(OpCode::ConstBool, vec![], vec![cond]);
-        constant.attrs.insert("value".into(), AttrValue::Bool(true));
+        let constant = TirOp::const_bool(true, cond);
         func.insert_block(TirBlock {
             id: entry,
             args: vec![],
@@ -1775,9 +1774,7 @@ mod tests {
         assert_eq!(check_coverage(&Default::default(), &func), Ok(()));
 
         let mut registration = TirOp::new(OpCode::TryStart, vec![], vec![]);
-        registration
-            .attrs
-            .insert("value".into(), AttrValue::Int(71));
+        registration.set_exception_label(Some(71));
         func.label_id_map.insert(second.0, 71);
         func.block_mut(second).ops.insert(0, registration);
         // A try region registration is not a jump past its own poll.
@@ -2674,8 +2671,7 @@ mod tests {
         add_handler(&mut func, 1, vec![]);
         let value = func.fresh_value();
         func.value_types.insert(value, TirType::I64);
-        let mut constant = labeled_op(OpCode::ConstInt, 7);
-        constant.results.push(value);
+        let constant = TirOp::const_int(7, value);
         func.block_mut(entry).ops = vec![call(), check(1), constant];
         func.block_mut(entry).terminator = Terminator::Return {
             values: vec![value],

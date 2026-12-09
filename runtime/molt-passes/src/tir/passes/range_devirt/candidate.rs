@@ -1,7 +1,7 @@
 use crate::tir::function::TirFunction;
 use crate::tir::numeric_facts::{IntRange, affine_iv_hull, python_range_len};
 use crate::tir::op_kinds_generated::{RangeDevirtRole, opcode_range_devirt_role_table};
-use crate::tir::ops::{AttrValue, FreshContainer, OpCode, TirOp};
+use crate::tir::ops::{FreshContainer, OpCode, TirOp};
 use crate::tir::type_refine::{ExactScalarPlan, exact_scalar_map_from_plan};
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
@@ -28,9 +28,10 @@ pub(super) enum RangeBounds {
 }
 
 fn literal(op: &TirOp) -> Option<i64> {
-    match (op.opcode, op.attrs.get("value")) {
-        (OpCode::ConstInt, Some(AttrValue::Int(value))) => Some(*value),
-        _ => None,
+    if op.opcode == OpCode::ConstInt {
+        op.payload.int_value()
+    } else {
+        None
     }
 }
 

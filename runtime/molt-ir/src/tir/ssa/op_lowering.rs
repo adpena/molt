@@ -7,8 +7,8 @@ use super::super::call_targets::{gpu_runtime_fn_for_simple_kind, ingest_runtime_
 use super::super::dominators;
 use super::super::op_flags::TirOpFlag;
 use super::super::op_kinds_generated::{
-    SimpleIrRuntimeRequirements, kind_to_opcode_table, opcode_has_ssa_name_table,
-    simpleir_first_trailing_result_arg_table,
+    SimpleIrRuntimeRequirements, kind_to_opcode_table, opcode_has_exception_label_table,
+    opcode_has_ssa_name_table, simpleir_first_trailing_result_arg_table,
 };
 use super::super::ops::{
     AttrDict, AttrValue, ExceptionFrameMetadata, OpCode, OpPayload, StarShape, TirOp,
@@ -44,13 +44,14 @@ impl<'a> SsaContext<'a> {
 
     fn materialize_simple_literal(&mut self, op_idx: usize, value: &str) -> ValueId {
         let mut attrs = AttrDict::default();
+        let mut payload = OpPayload::None;
         let opcode = if value == "none" {
             OpCode::ConstNone
         } else if let Ok(value) = value.parse::<i64>() {
-            attrs.insert("value".into(), AttrValue::Int(value));
+            payload = OpPayload::Int(value);
             OpCode::ConstInt
         } else if let Ok(value) = value.parse::<f64>() {
-            attrs.insert("f_value".into(), AttrValue::Float(value));
+            payload = OpPayload::float(value);
             OpCode::ConstFloat
         } else {
             // Existing nonnumeric metadata literals (for example class names)
@@ -59,7 +60,9 @@ impl<'a> SsaContext<'a> {
             OpCode::ConstStr
         };
         let result = self.fresh_value_typed();
-        let mut constant = TirOp::new(opcode, vec![], vec![result]).with_attrs(attrs);
+        let mut constant = TirOp::new(opcode, vec![], vec![result])
+            .with_payload(payload)
+            .with_attrs(attrs);
         self.stamp_source_identity(&mut constant, op_idx);
         self.pending_inline_consts.push(constant);
         result
@@ -149,30 +152,32 @@ impl<'a> SsaContext<'a> {
                 Some(Ok(before)) => OpPayload::Star(StarShape { before }),
                 _ => OpPayload::None,
             },
+            _ if opcode == OpCode::ConstInt => op.value.map_or(OpPayload::None, OpPayload::Int),
+            _ if opcode == OpCode::ConstBool => op
+                .value
+                .map_or(OpPayload::None, |value| OpPayload::Bool(value != 0)),
+            _ if opcode == OpCode::ConstFloat || (opcode == OpCode::Copy && !mapped_kind) => {
+                op.cold().f_value.map_or(OpPayload::None, OpPayload::float)
+            }
+            _ if opcode_has_exception_label_table(opcode) => {
+                op.value.map_or(OpPayload::None, OpPayload::ExceptionLabel)
+            }
             _ => OpPayload::None,
         };
         let value = match op.kind {
             crate::OpKind::UnpackSequence | crate::OpKind::UnpackStar => None,
+            _ if matches!(opcode, OpCode::ConstInt | OpCode::ConstBool)
+                || opcode_has_exception_label_table(opcode) =>
+            {
+                None
+            }
             _ => op.value,
         };
 
         // Build attrs from literal values on the op.
         let mut attrs = AttrDict::default();
         if let Some(v) = value {
-            // ConstBool values must be stored as AttrValue::Bool so that
-            // downstream passes (SCCP, canonicalize, GVN) can read the
-            // boolean constant correctly.  The SSA lift previously stored
-            // all values as AttrValue::Int, which made ConstBool(True)
-            // and ConstBool(False) indistinguishable to passes that only
-            // pattern-matched on AttrValue::Bool.
-            if op.kind == crate::OpKind::ConstBool {
-                attrs.insert("value".into(), AttrValue::Bool(v != 0));
-            } else {
-                attrs.insert("value".into(), AttrValue::Int(v));
-            }
-        }
-        if let Some(v) = op.cold().f_value {
-            attrs.insert("f_value".into(), AttrValue::Float(v));
+            attrs.insert("value".into(), AttrValue::Int(v));
         }
         if let Some(ref v) = op.s_value
             && !matches!(opcode, OpCode::ModuleSlot | OpCode::StaticCellBase)

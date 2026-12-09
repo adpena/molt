@@ -339,7 +339,7 @@ impl<'a> SsaContext<'a> {
                     break;
                 };
                 let selector_op = &blocks[selector_location.block].ops[selector_location.op];
-                let Some(AttrValue::Int(selector_value)) = selector_op.attrs.get("value") else {
+                let crate::tir::ops::OpPayload::Int(selector_value) = &selector_op.payload else {
                     done = None;
                     value = None;
                     break;

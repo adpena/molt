@@ -49,7 +49,7 @@ use super::PassStats;
 use super::value_identity::copy_value_source;
 use crate::tir::blocks::{BlockId, Terminator, TirBlock};
 use crate::tir::function::TirFunction;
-use crate::tir::ops::{AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::{TirValue, ValueId};
 use molt_ir::OpKind;
@@ -209,10 +209,7 @@ impl<'f> Facts<'f> {
     fn const_int(&self, value: ValueId) -> Option<i64> {
         let op = self.op(self.canon(value))?;
         if op.opcode == OpCode::ConstInt {
-            return match op.attrs.get("value") {
-                Some(AttrValue::Int(constant)) => Some(*constant),
-                _ => None,
-            };
+            return op.payload.int_value();
         }
         if op.opcode == OpCode::Neg && op.operands.len() == 1 {
             return self.const_int(op.operands[0])?.checked_neg();
@@ -475,8 +472,7 @@ fn apply(func: &mut TirFunction, rewrite: Rewrite) {
     let mut constant = |value: i64| {
         let result = func.fresh_value();
         func.value_types.insert(result, TirType::I64);
-        let mut op = TirOp::new(OpCode::ConstInt, vec![], vec![result]);
-        op.attrs.insert("value".into(), AttrValue::Int(value));
+        let mut op = TirOp::const_int(value, result);
         op.source_span = span;
         (op, result)
     };

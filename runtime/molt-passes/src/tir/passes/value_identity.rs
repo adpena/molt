@@ -95,8 +95,6 @@ pub(crate) fn build_copy_map(func: &TirFunction) -> HashMap<ValueId, ValueId> {
 /// when its raw machine representation would need a new heap box at each use.
 /// Distinct producers keep the object-word comparison.
 pub(crate) fn fold_forwarded_identity(func: &mut TirFunction) -> bool {
-    use crate::tir::ops::AttrValue;
-
     if !func
         .blocks()
         .flat_map(|block| &block.ops)
@@ -121,7 +119,7 @@ pub(crate) fn fold_forwarded_identity(func: &mut TirFunction) -> bool {
             op.clear_exact_result_proof();
             op.clear_argument_custody();
             op.attrs.clear();
-            op.attrs.insert("value".into(), AttrValue::Bool(!negated));
+            op.payload = crate::tir::ops::OpPayload::Bool(!negated);
             changed = true;
         }
     }

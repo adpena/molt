@@ -813,8 +813,7 @@ fn apply(
             } = &block.terminator
             && op.results.as_slice() == [*cond]
         {
-            let mut ready = TirOp::new(OpCode::ConstBool, vec![], vec![*cond]);
-            ready.attrs.insert("value".into(), AttrValue::Bool(true));
+            let ready = TirOp::const_bool(true, *cond);
             *op = ready;
             block.terminator = Terminator::Branch {
                 target: *then_block,
@@ -909,8 +908,7 @@ fn apply(
         literal_entries
             .entry((provider.0, bytes.clone()))
             .or_insert_with(|| op.clone());
-        let mut ready = TirOp::new(OpCode::ConstBool, vec![], vec![*cond]);
-        ready.attrs.insert("value".into(), AttrValue::Bool(true));
+        let ready = TirOp::const_bool(true, *cond);
         *op = ready;
         block.terminator = Terminator::Branch {
             target: *then_block,

@@ -6,18 +6,14 @@
 use super::check_exception_elim::classify::{RaiseFacts, op_clears_pending_exception};
 use crate::tir::blocks::{BlockId, Terminator};
 use crate::tir::function::TirFunction;
-use crate::tir::ops::{AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use molt_ir::deterministic_hash::HashMap;
 use std::collections::BTreeSet;
 
 pub(super) fn check_label(op: &TirOp) -> Option<i64> {
-    if op.opcode != OpCode::CheckException {
-        return None;
-    }
-    match op.attrs.get("value") {
-        Some(AttrValue::Int(label)) => Some(*label),
-        _ => None,
-    }
+    (op.opcode == OpCode::CheckException)
+        .then(|| op.exception_label())
+        .flatten()
 }
 
 /// A lexical region boundary: a check past it observes another region.

@@ -8,7 +8,7 @@ use crate::tir::op_kinds_generated::{
     ReprRawI64FullDeoptSeedRule, opcode_repr_raw_i64_full_deopt_seed_rule_table,
     opcode_requires_i64_shift_count_guard_table,
 };
-use crate::tir::ops::{AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::passes::value_identity::ScalarFacts;
 use crate::tir::passes::value_range::compute_with_scalar_facts;
 use crate::tir::types::TirType;
@@ -105,10 +105,7 @@ pub fn packed_buffer_extents(tir_func: &TirFunction) -> HashMap<ValueId, [u64; 2
             if op.opcode != OpCode::ConstInt || !op.has_valid_shape() {
                 return None;
             }
-            let AttrValue::Int(n) = op.attrs.get("value")? else {
-                return None;
-            };
-            Some((op.results[0], u64::try_from(*n).ok()?))
+            Some((op.results[0], u64::try_from(op.payload.int_value()?).ok()?))
         })
         .collect();
     let constructors: HashMap<_, _> = operations()
@@ -1263,8 +1260,8 @@ pub(crate) fn block_arg_incomings_for(
         }
         for op in &block.ops {
             if crate::tir::dominators::exception_edge_binds_handler_arguments(op.opcode)
-                && let Some(AttrValue::Int(label)) = op.attrs.get("value")
-                && let Some(&target) = labels.get(label)
+                && let Some(label) = op.exception_label()
+                && let Some(&target) = labels.get(&label)
             {
                 add_edge(target, op.exception_payload());
             }
@@ -1534,6 +1531,8 @@ fn raw_carrier_worklist_requires_support_and_seed_reachability() {
 #[cfg(test)]
 #[test]
 fn word_predicate_keeps_full_width_frame_view_raw_until_object_use() {
+    use crate::tir::ops::AttrValue;
+
     for observes_object in [false, true] {
         let mut func = TirFunction::new(
             "word_predicate".into(),

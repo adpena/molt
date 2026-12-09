@@ -1032,8 +1032,14 @@ key, pre-order ordinal of the call, decorator or class build in the function's o
 
 Rule 1 (HF-1068): the emitter writes no string-keyed attr. Every payload is a typed field or a typed side
 table keyed by op or value id. Debt, which only shrinks (HF-1068's first evidence): the SSA lift
-wrote 34 keys backends read at the start of this migration. The remaining keys are the literal
-keys (`value`, `f_value`, `s_value`, `bytes`) and `_type_hint`. Origin, runtime entry and callee
+wrote 34 keys backends read at the start of this migration. The remaining literal keys are `s_value` and `bytes`. Integer and boolean constants carry
+inline scalars and float constants carry exact IEEE bits in `OpPayload`. Constant folding, value
+numbering, cache replay, and shared native lowering read these immediates directly. The old
+`value` field still transports other opcode roles, including exception labels and offsets.
+Cranelift similarly models fixed-width instruction immediates as typed values
+([immediate operands](https://docs.rs/cranelift-codegen/0.126.1/cranelift_codegen/ir/immediates/index.html)).
+Prepared TIR cache keys include the serializer's wire-format identity even in explicit directories.
+Origin, runtime entry and callee
 are typed. Named operations carry a `TirNameId` interned during SSA construction. Definition,
 allocation and runtime-candidate facts live in `OpDefinitionFacts`. Exception and frame facts
 live in `ExceptionFrameMetadata`. `OpRouting` carries typed task, container, class, builtin,

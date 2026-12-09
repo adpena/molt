@@ -285,8 +285,7 @@ fn retire_identity(
                 && let Some(target) = exception_transfer_target(op, &labels)
                 && is_exit(target)
             {
-                op.attrs
-                    .insert("value".into(), AttrValue::Int(landing(target).1));
+                op.set_exception_label(Some(landing(target).1));
             }
         }
         caller.insert_block(block);

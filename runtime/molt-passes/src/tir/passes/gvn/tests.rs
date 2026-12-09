@@ -8,11 +8,7 @@ use crate::tir::types::TirType;
 use crate::tir::values::{TirValue, ValueId};
 
 fn make_const_int(value: i64, result: ValueId) -> TirOp {
-    TirOp::new(OpCode::ConstInt, vec![], vec![result]).with_attrs({
-        let mut m = AttrDict::default();
-        m.insert("value".into(), AttrValue::Int(value));
-        m
-    })
+    TirOp::const_int(value, result)
 }
 
 fn make_binop(opcode: OpCode, lhs: ValueId, rhs: ValueId, result: ValueId) -> TirOp {
@@ -20,11 +16,7 @@ fn make_binop(opcode: OpCode, lhs: ValueId, rhs: ValueId, result: ValueId) -> Ti
 }
 
 fn make_const_bool(value: bool, result: ValueId) -> TirOp {
-    TirOp::new(OpCode::ConstBool, vec![], vec![result]).with_attrs({
-        let mut m = AttrDict::default();
-        m.insert("value".into(), AttrValue::Bool(value));
-        m
-    })
+    TirOp::const_bool(value, result)
 }
 
 fn make_const_bytes(bytes: &[u8], result: ValueId) -> TirOp {
@@ -947,7 +939,7 @@ fn heap_literals_keep_sibling_and_exception_only_definitions() {
         let first = func.fresh_value();
         let second = func.fresh_value();
         let mut check = TirOp::new(OpCode::CheckException, vec![], vec![]);
-        check.attrs.insert("value".into(), AttrValue::Int(70));
+        check.set_exception_label(Some(70));
         check.set_exception_edge_kind(crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin);
         let entry = func.block_mut(func.entry_block);
         entry.ops = vec![heap_literal(opcode, first, false), check];

@@ -33624,9 +33624,9 @@ pub fn opcode_type_refine_operand_type_rule_table(opcode: OpCode) -> TypeRefineO
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SccpConstantSeedRule {
     None,
-    BoolAttr,
-    FloatAttr,
-    IntAttr,
+    BoolPayload,
+    FloatPayload,
+    IntPayload,
     NoneSingleton,
     StrAttr,
 }
@@ -33764,11 +33764,11 @@ pub fn opcode_sccp_constant_seed_rule_table(opcode: OpCode) -> SccpConstantSeedR
         OpCode::StateBlockStart => SccpConstantSeedRule::None,
         OpCode::StateBlockEnd => SccpConstantSeedRule::None,
         OpCode::ModuleSlot => SccpConstantSeedRule::None,
-        OpCode::ConstInt => SccpConstantSeedRule::IntAttr,
+        OpCode::ConstInt => SccpConstantSeedRule::IntPayload,
         OpCode::ConstBigInt => SccpConstantSeedRule::None,
-        OpCode::ConstFloat => SccpConstantSeedRule::FloatAttr,
+        OpCode::ConstFloat => SccpConstantSeedRule::FloatPayload,
         OpCode::ConstStr => SccpConstantSeedRule::StrAttr,
-        OpCode::ConstBool => SccpConstantSeedRule::BoolAttr,
+        OpCode::ConstBool => SccpConstantSeedRule::BoolPayload,
         OpCode::ConstNone => SccpConstantSeedRule::NoneSingleton,
         OpCode::ConstBytes => SccpConstantSeedRule::None,
         OpCode::Copy => SccpConstantSeedRule::None,
@@ -35984,10 +35984,10 @@ pub fn opcode_gvn_numbering_role_table(opcode: OpCode) -> GvnNumberingRole {
 /// The registry supplies constant payloads and SSA names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GvnValueKeyKind {
-    I64Attr,
-    BoolAttr,
+    IntPayload,
+    BoolPayload,
     NoneSingleton,
-    F64BitsAttr,
+    FloatPayload,
     StrAttr,
     BytesAttr,
     OpName,
@@ -35999,11 +35999,11 @@ pub struct GvnValueKeySpec {
     pub attrs: &'static [&'static str],
 }
 
-const GVN_VALUE_KEY_ATTRS_CONST_INT: &[&str] = &["value"];
+const GVN_VALUE_KEY_ATTRS_CONST_INT: &[&str] = &[];
 const GVN_VALUE_KEY_ATTRS_CONST_BIG_INT: &[&str] = &["bytes"];
-const GVN_VALUE_KEY_ATTRS_CONST_BOOL: &[&str] = &["value"];
+const GVN_VALUE_KEY_ATTRS_CONST_BOOL: &[&str] = &[];
 const GVN_VALUE_KEY_ATTRS_CONST_NONE: &[&str] = &[];
-const GVN_VALUE_KEY_ATTRS_CONST_FLOAT: &[&str] = &["f_value", "value"];
+const GVN_VALUE_KEY_ATTRS_CONST_FLOAT: &[&str] = &[];
 const GVN_VALUE_KEY_ATTRS_CONST_STR: &[&str] = &["s_value", "value"];
 const GVN_VALUE_KEY_ATTRS_CONST_BYTES: &[&str] = &["bytes", "value"];
 
@@ -36145,7 +36145,7 @@ pub fn opcode_gvn_value_key_spec_table(opcode: OpCode) -> Option<GvnValueKeySpec
             attrs: &[],
         }),
         OpCode::ConstInt => Some(GvnValueKeySpec {
-            kind: GvnValueKeyKind::I64Attr,
+            kind: GvnValueKeyKind::IntPayload,
             attrs: GVN_VALUE_KEY_ATTRS_CONST_INT,
         }),
         OpCode::ConstBigInt => Some(GvnValueKeySpec {
@@ -36153,7 +36153,7 @@ pub fn opcode_gvn_value_key_spec_table(opcode: OpCode) -> Option<GvnValueKeySpec
             attrs: GVN_VALUE_KEY_ATTRS_CONST_BIG_INT,
         }),
         OpCode::ConstFloat => Some(GvnValueKeySpec {
-            kind: GvnValueKeyKind::F64BitsAttr,
+            kind: GvnValueKeyKind::FloatPayload,
             attrs: GVN_VALUE_KEY_ATTRS_CONST_FLOAT,
         }),
         OpCode::ConstStr => Some(GvnValueKeySpec {
@@ -36161,7 +36161,7 @@ pub fn opcode_gvn_value_key_spec_table(opcode: OpCode) -> Option<GvnValueKeySpec
             attrs: GVN_VALUE_KEY_ATTRS_CONST_STR,
         }),
         OpCode::ConstBool => Some(GvnValueKeySpec {
-            kind: GvnValueKeyKind::BoolAttr,
+            kind: GvnValueKeyKind::BoolPayload,
             attrs: GVN_VALUE_KEY_ATTRS_CONST_BOOL,
         }),
         OpCode::ConstNone => Some(GvnValueKeySpec {
@@ -41904,7 +41904,7 @@ pub fn opcode_requires_i64_shift_count_guard_table(opcode: OpCode) -> bool {
 /// EXHAUSTIVE over OpCode so cloning/lowering/remapping consumers share
 /// one source of truth for label-valued exception metadata.
 #[inline]
-pub fn opcode_has_exception_label_attr_table(opcode: OpCode) -> bool {
+pub fn opcode_has_exception_label_table(opcode: OpCode) -> bool {
     match opcode {
         OpCode::FrameSetLocation => false,
         OpCode::SplicedFrameSlot => false,

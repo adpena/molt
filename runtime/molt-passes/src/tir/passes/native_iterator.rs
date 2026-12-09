@@ -11,7 +11,7 @@ use crate::tir::blocks::{BlockId, Terminator};
 use crate::tir::dominators::ProgramPointDominance;
 use crate::tir::function::TirFunction;
 use crate::tir::numeric_facts::{IntRange, TripCount, affine_recurrence_range, python_range_len};
-use crate::tir::ops::{AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::type_refine::{ExactScalarPlan, exact_scalar_map_from_plan};
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
@@ -110,7 +110,7 @@ impl<'a> Sources<'a> {
     fn literal_item_range(&self, arguments: &[ValueId]) -> Option<IntRange> {
         let literal = |v: &ValueId| {
             let op = self.ops.get(v)?;
-            let Some(AttrValue::Int(x)) = op.attrs.get("value") else {
+            let crate::tir::ops::OpPayload::Int(x) = &op.payload else {
                 return None;
             };
             (op.opcode == OpCode::ConstInt).then_some(*x)
@@ -218,7 +218,10 @@ impl<'a> Sources<'a> {
                 }
                 Origin::InlineInt => {
                     if !(op.opcode == OpCode::ConstInt
-                        && matches!(op.attrs.get("value"), Some(AttrValue::Int(x)) if IntRange::point(*x).fits_inline_int()))
+                        && op
+                            .payload
+                            .int_value()
+                            .is_some_and(|x| IntRange::point(x).fits_inline_int()))
                     {
                         return None;
                     }
@@ -444,11 +447,7 @@ mod tests {
                 std::array::from_fn(|_| func.fresh_value());
             let success = func.fresh_block();
             let failure = func.fresh_block();
-            let lit = |result, value| {
-                let mut op = TirOp::new(OpCode::ConstInt, vec![], vec![result]);
-                op.attrs.insert("value".into(), AttrValue::Int(value));
-                op
-            };
+            let lit = |result, value| TirOp::const_int(value, result);
             let range_op = TirOp::new(OpCode::CallBuiltin, vec![start, stop, step], vec![range])
                 .with_origin(OpKind::RangeNew);
             let second = if all_elements_are_ranges {
@@ -514,11 +513,7 @@ mod tests {
             of_tuple,
             of_param,
         ] = std::array::from_fn(|_| func.fresh_value());
-        let konst = |result, value| {
-            let mut op = TirOp::new(OpCode::ConstInt, vec![], vec![result]);
-            op.attrs.insert("value".into(), AttrValue::Int(value));
-            op
-        };
+        let konst = |result, value| TirOp::const_int(value, result);
         let mut range_op = TirOp::new(OpCode::CallBuiltin, vec![start, stop, step], vec![range]);
         range_op.origin = Some(OpKind::RangeNew);
         range_op.set_name(Some(func.intern_name("range")));

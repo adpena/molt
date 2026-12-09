@@ -15,7 +15,7 @@ use super::op_kinds_generated::{
     ExceptionRegionNestingRole, kind_to_opcode_table, opcode_exception_region_nesting_role_table,
     opcode_is_exception_transfer_edge_table,
 };
-use super::ops::{AttrValue, OpCode, TirOp};
+use super::ops::{OpCode, TirOp};
 
 mod indexed;
 mod points;
@@ -144,10 +144,8 @@ pub fn exception_transfer_target(
     if !is_exception_transfer_edge(op.opcode) {
         return None;
     }
-    match op.attrs.get("value") {
-        Some(AttrValue::Int(target_label)) => label_to_block.get(target_label).copied(),
-        _ => None,
-    }
+    op.exception_label()
+        .and_then(|label| label_to_block.get(&label).copied())
 }
 
 /// A resolved executable exception observer. The normal continuation starts
@@ -159,7 +157,7 @@ pub fn checked_exception_observer(
     if op.opcode != OpCode::CheckException || !op.has_valid_shape() {
         return None;
     }
-    super::clone_support::exception_label_of(op).and_then(resolve_label)
+    op.exception_label().and_then(resolve_label)
 }
 
 /// The two executable continuations of a bound invocation observation.
@@ -241,7 +239,7 @@ fn append_block_successors(
                 block
                     .ops
                     .iter()
-                    .filter_map(super::clone_support::exception_label_of)
+                    .filter_map(TirOp::exception_label)
                     .filter_map(|label| label_to_block.get(&label).copied()),
             );
         }
@@ -775,10 +773,9 @@ mod tests {
         // Entry has a ConstBool to use as condition.
         {
             let entry = func.blocks.get_mut(&func.entry_block).unwrap();
-            entry.ops.push(
-                crate::tir::ops::TirOp::new(crate::tir::ops::OpCode::ConstBool, vec![], vec![cond])
-                    .with_attrs(crate::tir::ops::AttrDict::default()),
-            );
+            entry
+                .ops
+                .push(crate::tir::ops::TirOp::const_bool(true, cond));
             entry.terminator = Terminator::CondBranch {
                 cond,
                 then_block: bb1,
@@ -838,7 +835,7 @@ mod tests {
 
     #[test]
     fn exception_edge_target_is_reachable_for_dominance() {
-        use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
+        use crate::tir::ops::{OpCode, TirOp};
         use crate::tir::values::TirValue;
 
         let mut func = TirFunction::new(
@@ -853,10 +850,9 @@ mod tests {
 
         {
             let entry = func.blocks.get_mut(&func.entry_block).unwrap();
-            let mut attrs = AttrDict::default();
-            attrs.insert("value".into(), AttrValue::Int(100));
             entry.ops.push(
-                TirOp::new(OpCode::CheckException, vec![entry_arg], vec![]).with_attrs(attrs),
+                TirOp::new(OpCode::CheckException, vec![entry_arg], vec![])
+                    .with_exception_label(100),
             );
             entry.terminator = Terminator::Branch {
                 target: normal,
@@ -916,7 +912,7 @@ mod tests {
 
     #[test]
     fn try_end_label_is_not_an_exception_transfer_edge() {
-        use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
+        use crate::tir::ops::{OpCode, TirOp};
 
         let mut func = TirFunction::new(
             "f".into(),
@@ -929,11 +925,9 @@ mod tests {
 
         {
             let entry = func.blocks.get_mut(&func.entry_block).unwrap();
-            let mut attrs = AttrDict::default();
-            attrs.insert("value".into(), AttrValue::Int(200));
             entry
                 .ops
-                .push(TirOp::new(OpCode::TryEnd, vec![], vec![]).with_attrs(attrs));
+                .push(TirOp::new(OpCode::TryEnd, vec![], vec![]).with_exception_label(200));
             entry.terminator = Terminator::Branch {
                 target: normal,
                 args: vec![],

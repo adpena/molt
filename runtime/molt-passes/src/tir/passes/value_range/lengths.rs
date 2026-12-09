@@ -3,7 +3,7 @@ use crate::tir::op_kinds_generated::{
     ValueRangeConstFoldRule, ValueRangeContainerLengthRule,
     opcode_value_range_const_fold_rule_table, opcode_value_range_container_length_rule_table,
 };
-use crate::tir::ops::{AttrValue, OpCode};
+use crate::tir::ops::OpCode;
 
 use super::ValueRangeResult;
 
@@ -13,7 +13,7 @@ pub(super) fn collect_constants_and_lengths(func: &TirFunction, result: &mut Val
     for block in func.blocks() {
         for op in &block.ops {
             if op.opcode == OpCode::ConstInt
-                && let Some(AttrValue::Int(v)) = op.attrs.get("value")
+                && let crate::tir::ops::OpPayload::Int(v) = &op.payload
             {
                 for &r in &op.results {
                     result.record_const_int(r, *v);

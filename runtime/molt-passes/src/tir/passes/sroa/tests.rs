@@ -4,7 +4,7 @@ use crate::tir::analysis::AnalysisManager;
 use crate::tir::blocks::{Terminator, TirBlock};
 use crate::tir::function::TirFunction;
 use crate::tir::numeric_facts::IntRange;
-use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
+use crate::tir::ops::{AttrValue, OpCode, TirOp};
 use crate::tir::passes::PassStats;
 use crate::tir::passes::value_identity::ScalarFacts;
 use crate::tir::types::TirType;
@@ -41,9 +41,7 @@ fn load(obj: ValueId, offset: i64, r: ValueId) -> TirOp {
 
 /// `r = ConstInt(v)`.
 fn const_int(v: i64, r: ValueId) -> TirOp {
-    let mut o = op(OpCode::ConstInt, vec![], vec![r]);
-    o.attrs.insert("value".into(), AttrValue::Int(v));
-    o
+    TirOp::const_int(v, r)
 }
 
 fn run_fresh(func: &mut TirFunction) -> PassStats {
@@ -197,12 +195,7 @@ fn exact_bool_store_value_is_neutral() {
     let obj = func.fresh_value();
     {
         let entry = func.block_mut(func.entry_block);
-        entry.ops.push(
-            op(OpCode::ConstBool, vec![], vec![b]).with_attrs(AttrDict::from_iter([(
-                "value".into(),
-                molt_ir::tir::ops::AttrValue::Bool(true),
-            )])),
-        );
+        entry.ops.push(TirOp::const_bool(true, b));
         entry.ops.push(raw_alloc(obj, 32));
         entry.ops.push(store(obj, b, 0));
         entry.terminator = Terminator::Return { values: vec![] };
@@ -693,7 +686,7 @@ fn materialized_tuple_reads_require_a_reference_neutral_member() {
     let constructor =
         op(OpCode::Copy, vec![opaque, two], vec![tuple]).with_origin(OpKind::TupleNew);
     let mut check = op(OpCode::CheckException, vec![], vec![]);
-    check.attrs.insert("value".into(), AttrValue::Int(42));
+    check.set_exception_label(Some(42));
     check.set_exception_edge_kind(crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin);
     let mut store = op(OpCode::Copy, vec![tuple], vec![home]).with_origin(OpKind::FrameHomeStore);
     store.attrs.insert("value".into(), AttrValue::Int(0));

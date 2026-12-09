@@ -24,7 +24,7 @@ pub(super) fn metadata_preserving_reachable_blocks(func: &TirFunction) -> HashSe
 mod tests {
     use super::*;
     use crate::tir::blocks::{LoopBreakKind, LoopRole, Terminator, TirBlock};
-    use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
+    use crate::tir::ops::{OpCode, TirOp};
     use crate::tir::types::TirType;
     use crate::tir::values::ValueId;
 
@@ -50,19 +50,17 @@ mod tests {
         func.loop_cond_blocks.insert(BlockId(1), BlockId(3));
         func.loop_break_kinds
             .insert(BlockId(4), LoopBreakKind::BreakIfFalse);
-        func.block_mut(BlockId(3)).ops.push(
-            TirOp::new(OpCode::TryEnd, vec![], vec![])
-                .with_attrs(AttrDict::from_iter([("value".into(), AttrValue::Int(50))])),
-        );
+        func.block_mut(BlockId(3))
+            .ops
+            .push(TirOp::new(OpCode::TryEnd, vec![], vec![]).with_exception_label(50));
         func.label_id_map.extend([(5, 50), (6, 60), (7, 70)]);
         func.block_mut(BlockId(5)).terminator = Terminator::Branch {
             target: BlockId(6),
             args: vec![],
         };
-        func.block_mut(BlockId(6)).ops.push(
-            TirOp::new(OpCode::CheckException, vec![], vec![])
-                .with_attrs(AttrDict::from_iter([("value".into(), AttrValue::Int(50))])),
-        );
+        func.block_mut(BlockId(6))
+            .ops
+            .push(TirOp::new(OpCode::CheckException, vec![], vec![]).with_exception_label(50));
         func
     }
 
@@ -97,11 +95,7 @@ mod tests {
             let mut func = fixture();
             // Force SCCP's branch-fold cleanup, while keeping all structural roots.
             let entry = func.block_mut(func.entry_block);
-            entry.ops.push(
-                TirOp::new(OpCode::ConstBool, vec![], vec![ValueId(0)]).with_attrs(
-                    AttrDict::from_iter([("value".into(), AttrValue::Bool(true))]),
-                ),
-            );
+            entry.ops.push(TirOp::const_bool(true, ValueId(0)));
             entry.terminator = Terminator::CondBranch {
                 cond: ValueId(0),
                 then_block: BlockId(6),

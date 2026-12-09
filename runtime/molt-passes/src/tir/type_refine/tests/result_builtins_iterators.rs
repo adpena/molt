@@ -26,7 +26,7 @@ fn public_builtin_names_never_refine_replacement_results() {
             let mut function = single_block_func(
                 vec![
                     make_op(OpCode::ConstStr, vec![], vec![name_value], str_attr(name)),
-                    make_op(OpCode::ConstInt, vec![], vec![argument], int_attr(1)),
+                    TirOp::const_int(1, argument),
                     call,
                 ],
                 3,

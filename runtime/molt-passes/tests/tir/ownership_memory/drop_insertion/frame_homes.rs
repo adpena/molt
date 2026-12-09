@@ -57,9 +57,7 @@ fn flag(func: &mut TirFunction) -> ValueId {
 }
 
 fn int(value: i64, result: ValueId) -> TirOp {
-    let mut constant = op(OpCode::ConstInt, vec![], vec![result]);
-    constant.attrs.insert("value".into(), AttrValue::Int(value));
-    constant
+    TirOp::const_int(value, result)
 }
 
 /// An observable statement that reads `values`.
@@ -69,7 +67,7 @@ fn read(values: Vec<ValueId>) -> TirOp {
 
 fn observe(label: i64) -> TirOp {
     let mut check = op(OpCode::CheckException, vec![], vec![]);
-    check.attrs.insert("value".into(), AttrValue::Int(label));
+    check.set_exception_label(Some(label));
     check
 }
 
@@ -1010,8 +1008,7 @@ fn store_failure_edge_preserves_handler_and_custody_before_later_effects() {
     let view = owned(&mut func);
     let handler = func.fresh_block();
     func.label_id_map.insert(handler.0, 51);
-    let mut end = op(OpCode::TryEnd, vec![], vec![]);
-    end.attrs.insert("value".into(), AttrValue::Int(51));
+    let end = op(OpCode::TryEnd, vec![], vec![]).with_exception_label(51);
     body(
         &mut func,
         vec![
@@ -1103,8 +1100,7 @@ fn dead_loop_payload_does_not_retain_a_home_view() {
     func.label_id_map.insert(handler.0, 93);
     // The RC oracle uses Bool as the initialized non-heap placeholder. Its
     // value never controls the loop, and the mixed phi is still DynBox.
-    let mut initial = op(OpCode::ConstBool, vec![], vec![placeholder]);
-    initial.attrs.insert("value".into(), AttrValue::Bool(false));
+    let initial = TirOp::const_bool(false, placeholder);
     body(&mut func, vec![initial], jump(header, vec![placeholder]));
     let mut head = block(
         header,

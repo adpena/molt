@@ -37,9 +37,7 @@ fn tir_op_nsw(opcode: TirOpCode, operands: Vec<ValueId>, results: Vec<ValueId>) 
     o
 }
 fn tir_cint(result: ValueId, value: i64) -> TirOp {
-    let mut o = tir_op(TirOpCode::ConstInt, vec![], vec![result]);
-    o.attrs.insert("value".into(), TirAttrValue::Int(value));
-    o
+    TirOp::const_int(value, result)
 }
 
 fn binding_store(source: ValueId, view: ValueId, slot: i64) -> TirOp {
@@ -373,7 +371,7 @@ fn boxed_handler_payload_observes_the_original_binding() {
     func.has_exception_handling = true;
     func.label_id_map.insert(handler.0, 51);
     let mut check = tir_op(TirOpCode::CheckException, vec![alias], vec![]);
-    check.attrs.insert("value".into(), TirAttrValue::Int(51));
+    check.set_exception_label(Some(51));
     func.block_mut(func.entry_block).ops.push(check);
     func.insert_block(TirBlock {
         id: handler,
@@ -662,18 +660,8 @@ fn bool_select_range_proof_does_not_promote_to_raw_i64() {
     let right = func.fresh_value();
     let entry = func.block_mut(func.entry_block);
     entry.ops[0].operands = vec![left, right];
-    entry
-        .ops
-        .insert(0, tir_op(TirOpCode::ConstBool, vec![], vec![left]));
-    entry
-        .ops
-        .insert(1, tir_op(TirOpCode::ConstBool, vec![], vec![right]));
-    entry.ops[0]
-        .attrs
-        .insert("value".into(), TirAttrValue::Bool(true));
-    entry.ops[1]
-        .attrs
-        .insert("value".into(), TirAttrValue::Bool(false));
+    entry.ops.insert(0, TirOp::const_bool(true, left));
+    entry.ops.insert(1, TirOp::const_bool(false, right));
     crate::tir::type_refine::refine_types(&mut func);
     let vr = value_range_for(&func);
     let repr = repr_by_value_for(&func, Some(&vr));
@@ -808,19 +796,8 @@ fn exact_scalar_phi_carriers_require_every_executable_incoming() {
             let right_block = func.fresh_block();
             let join = func.fresh_block();
             let constant = |value, second| match ty {
-                TirType::Bool => {
-                    let mut op = tir_op(TirOpCode::ConstBool, vec![], vec![value]);
-                    op.attrs.insert("value".into(), TirAttrValue::Bool(second));
-                    op
-                }
-                TirType::F64 => {
-                    let mut op = tir_op(TirOpCode::ConstFloat, vec![], vec![value]);
-                    op.attrs.insert(
-                        "f_value".into(),
-                        TirAttrValue::Float(if second { 2.5 } else { 1.25 }),
-                    );
-                    op
-                }
+                TirType::Bool => TirOp::const_bool(second, value),
+                TirType::F64 => TirOp::const_float(if second { 2.5 } else { 1.25 }, value),
                 TirType::I64 => tir_cint(value, if second { 2 } else { 1 }),
                 _ => unreachable!(),
             };

@@ -76,13 +76,7 @@ fn f64_add_requires_exact_producers() {
             let right = func.fresh_value();
             let entry = func.block_mut(func.entry_block);
             for (id, value) in [(left, 1.25), (right, 2.5)] {
-                entry.ops.push(
-                    TirOp::new(OpCode::ConstFloat, vec![], vec![id]).with_attrs(
-                        [("f_value".into(), AttrValue::Float(value))]
-                            .into_iter()
-                            .collect(),
-                    ),
-                );
+                entry.ops.push(TirOp::const_float(value, id));
             }
             vec![left, right]
         } else {
@@ -164,13 +158,7 @@ fn lower_conditional_branch() {
     func.insert_block(TirBlock {
         id: then_id,
         args: vec![],
-        ops: vec![
-            TirOp::new(OpCode::ConstInt, vec![], vec![v_one]).with_attrs({
-                let mut m = AttrDict::default();
-                m.insert("value".into(), AttrValue::Int(1));
-                m
-            }),
-        ],
+        ops: vec![TirOp::const_int(1, v_one)],
         terminator: Terminator::Return {
             values: vec![v_one],
         },
@@ -180,13 +168,7 @@ fn lower_conditional_branch() {
     func.insert_block(TirBlock {
         id: else_id,
         args: vec![],
-        ops: vec![
-            TirOp::new(OpCode::ConstInt, vec![], vec![v_zero]).with_attrs({
-                let mut m = AttrDict::default();
-                m.insert("value".into(), AttrValue::Int(0));
-                m
-            }),
-        ],
+        ops: vec![TirOp::const_int(0, v_zero)],
         terminator: Terminator::Return {
             values: vec![v_zero],
         },

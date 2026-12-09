@@ -12,7 +12,7 @@ use crate::tir::analysis::AnalysisManager;
 use crate::tir::dominators::ProgramPointDominance;
 use crate::tir::function::TirFunction;
 use crate::tir::op_kinds_generated::{kind_to_opcode_table, opcode_canonical_kind_table};
-use crate::tir::ops::{AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::passes::PassStats;
 use crate::tir::passes::typed_slot_access::fixed_layout_inputs;
 use crate::tir::passes::value_identity::{
@@ -75,7 +75,7 @@ pub(crate) fn forward_materialized_tuple_fields(
             match lifted_kind(op) {
                 Some(OpKind::Const) => {
                     if op.operands.is_empty()
-                        && let Some(AttrValue::Int(value)) = op.attrs.get("value")
+                        && let crate::tir::ops::OpPayload::Int(value) = &op.payload
                     {
                         constants.insert(*result, *value);
                     }

@@ -407,11 +407,7 @@ fn trace<'a>(
                 sources.insert(op.results[0], value);
                 events.push(Event::Transport);
             } else if op.opcode == OpCode::ConstBool {
-                let flag = match op.attrs.get("value")? {
-                    AttrValue::Bool(v) => *v,
-                    AttrValue::Int(v) => *v != 0,
-                    _ => return None,
-                };
+                let flag = op.payload.bool_value()?;
                 sources.insert(op.results[0], Source::Flag(flag));
                 events.push(Event::Transport);
             } else if role == Role::Wrapper

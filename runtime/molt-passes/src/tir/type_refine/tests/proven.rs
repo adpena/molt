@@ -3,13 +3,8 @@ use super::*;
 #[test]
 fn constants_are_proven() {
     let ops = vec![
-        make_op(OpCode::ConstInt, vec![], vec![ValueId(0)], int_attr(42)),
-        make_op(
-            OpCode::ConstFloat,
-            vec![],
-            vec![ValueId(1)],
-            float_attr(2.5),
-        ),
+        TirOp::const_int(42, ValueId(0)),
+        TirOp::const_float(2.5, ValueId(1)),
         make_op(
             OpCode::ConstStr,
             vec![],
@@ -30,8 +25,8 @@ fn constants_are_proven() {
 #[test]
 fn arithmetic_on_proven_is_proven() {
     let ops = vec![
-        make_op(OpCode::ConstInt, vec![], vec![ValueId(0)], int_attr(1)),
-        make_op(OpCode::ConstInt, vec![], vec![ValueId(1)], int_attr(2)),
+        TirOp::const_int(1, ValueId(0)),
+        TirOp::const_int(2, ValueId(1)),
         make_op(
             OpCode::Add,
             vec![ValueId(0), ValueId(1)],

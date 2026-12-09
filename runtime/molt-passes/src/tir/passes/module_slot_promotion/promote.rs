@@ -472,7 +472,7 @@ fn version_loop_at_polls(func: &mut TirFunction, lp: &mut LoopInfo) -> Result<()
     let targeted: HashSet<i64> = func
         .blocks()
         .flat_map(|block| &block.ops)
-        .filter_map(crate::tir::clone_support::exception_label_of)
+        .filter_map(TirOp::exception_label)
         .collect();
     if lp.blocks.iter().any(|bid| {
         func.label_id_map
@@ -659,14 +659,11 @@ fn candidate_is_legal(
                     return false;
                 }
                 if any_dirty {
-                    let compensation = match op.attrs.get("value") {
-                        Some(AttrValue::Int(label)) => {
-                            func.label_id_map.iter().find_map(|(block, candidate)| {
-                                (candidate == label).then_some(BlockId(*block))
-                            })
-                        }
-                        _ => None,
-                    };
+                    let compensation = op.exception_label().and_then(|label| {
+                        func.label_id_map.iter().find_map(|(block, candidate)| {
+                            (*candidate == label).then_some(BlockId(*block))
+                        })
+                    });
                     if compensation.is_none_or(|block| !evidence.inserted_blocks.contains(&block)) {
                         dbg.note(format!(
                             "{} loop@{:?}: refused (dirty CheckException lacks compensation)",
@@ -882,13 +879,9 @@ fn apply_promotion(
                 continue;
             }
             if op.opcode == OpCode::CheckException && any_dirty {
-                let label = match op.attrs.get("value") {
-                    Some(AttrValue::Int(l)) => *l,
-                    _ => {
-                        // No label → keep as-is (defensive; nothing to retarget).
-                        new_ops.push(op.clone());
-                        continue;
-                    }
+                let Some(label) = op.exception_label() else {
+                    new_ops.push(op.clone());
+                    continue;
                 };
                 compensations.push(Compensation {
                     check_block: bid,
@@ -1055,7 +1048,7 @@ fn apply_promotion(
             let block = func.get_block_mut(c.check_block).expect("check block");
             let op = &mut block.ops[c.check_op_index];
             debug_assert_eq!(op.opcode, OpCode::CheckException);
-            op.attrs.insert("value".into(), AttrValue::Int(fresh_label));
+            op.set_exception_label(Some(fresh_label));
             op.operands.clear();
         }
     }

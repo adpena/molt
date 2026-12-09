@@ -20,9 +20,8 @@ use super::values::ValueId;
 
 use self::path_state::{
     AnonymousHandlerDestinations, ExceptionPathInputs, StateResumeStacks,
-    compute_state_resume_stacks, is_match_ref_source, iter_ops, label_value,
-    lexical_handlers_before, match_ref_release_owner, original_kind, path_states_before,
-    reachable_region_pops,
+    compute_state_resume_stacks, is_match_ref_source, iter_ops, lexical_handlers_before,
+    match_ref_release_owner, original_kind, path_states_before, reachable_region_pops,
 };
 
 mod path_state;
@@ -203,8 +202,8 @@ fn observe_anonymous_handler_destinations(
         };
         let candidate = block.ops.get(position.op_index).and_then(|op| {
             if dominators::is_exception_transfer_edge(op.opcode) {
-                label_value(op)
-            } else if op.opcode == super::ops::OpCode::TryEnd && label_value(op).is_none() {
+                op.exception_label()
+            } else if op.opcode == super::ops::OpCode::TryEnd && op.exception_label().is_none() {
                 func.label_id_map.get(&position.block.0).copied()
             } else {
                 None

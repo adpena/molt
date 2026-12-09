@@ -3,7 +3,7 @@ use molt_ir::deterministic_hash::HashMap;
 use crate::tir::analysis::LoopForestResult;
 use crate::tir::blocks::{BlockId, Terminator};
 use crate::tir::function::TirFunction;
-use crate::tir::ops::{AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::values::ValueId;
 
 /// Whole-function map of `ValueId -> i64` for every `ConstInt` definition.
@@ -13,7 +13,7 @@ pub(super) fn build_const_int_map(func: &TirFunction) -> HashMap<ValueId, i64> {
         for op in &block.ops {
             if op.opcode == OpCode::ConstInt
                 && op.results.len() == 1
-                && let Some(AttrValue::Int(v)) = op.attrs.get("value")
+                && let crate::tir::ops::OpPayload::Int(v) = &op.payload
             {
                 map.insert(op.results[0], *v);
             }

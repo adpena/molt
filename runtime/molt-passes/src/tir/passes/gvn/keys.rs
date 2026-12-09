@@ -3,7 +3,7 @@ use molt_ir::tir::names::TirNameId;
 use crate::tir::op_kinds_generated::{
     GvnValueKeyKind, GvnValueKeySpec, opcode_gvn_value_key_spec_table,
 };
-use crate::tir::ops::{AttrValue, OpCode, TirOp};
+use crate::tir::ops::{AttrValue, OpCode, OpPayload, TirOp};
 use crate::tir::values::ValueId;
 
 /// Exact literal payload identity for scoped heap / block-local immediate numbering.
@@ -37,18 +37,11 @@ fn attr_for_gvn_value_key(op: &TirOp, spec: GvnValueKeySpec) -> Option<&AttrValu
 pub(super) fn gvn_value_key_from_spec(op: &TirOp, spec: GvnValueKeySpec) -> Option<GvnValueKey> {
     match spec.kind {
         GvnValueKeyKind::OpName => op.name_id().map(GvnValueKey::OpName),
-        GvnValueKeyKind::I64Attr => match attr_for_gvn_value_key(op, spec) {
-            Some(AttrValue::Int(i)) => Some(GvnValueKey::I64(*i)),
-            _ => None,
-        },
-        GvnValueKeyKind::BoolAttr => match attr_for_gvn_value_key(op, spec) {
-            Some(AttrValue::Bool(b)) => Some(GvnValueKey::Bool(*b)),
-            Some(AttrValue::Int(i)) => Some(GvnValueKey::Bool(*i != 0)),
-            _ => None,
-        },
+        GvnValueKeyKind::IntPayload => op.payload.int_value().map(GvnValueKey::I64),
+        GvnValueKeyKind::BoolPayload => op.payload.bool_value().map(GvnValueKey::Bool),
         GvnValueKeyKind::NoneSingleton => Some(GvnValueKey::NoneSingleton),
-        GvnValueKeyKind::F64BitsAttr => match attr_for_gvn_value_key(op, spec) {
-            Some(AttrValue::Float(f)) => Some(GvnValueKey::F64Bits(f.to_bits())),
+        GvnValueKeyKind::FloatPayload => match op.payload {
+            OpPayload::FloatBits(bits) => Some(GvnValueKey::F64Bits(bits)),
             _ => None,
         },
         GvnValueKeyKind::StrAttr => match attr_for_gvn_value_key(op, spec) {

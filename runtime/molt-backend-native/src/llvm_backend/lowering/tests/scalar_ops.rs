@@ -530,8 +530,7 @@ fn synthesized_name_consumers_run_only_with_a_filled_name_cell() {
             .with_name(name),
         );
         // The enclosing operation, not a private return, owns exception routing.
-        let mut check = TirOp::new(OpCode::CheckException, vec![], vec![])
-            .with_attrs(AttrDict::from_iter([("value".into(), AttrValue::Int(17))]));
+        let mut check = TirOp::new(OpCode::CheckException, vec![], vec![]).with_exception_label(17);
         check.set_exception_edge_kind(ExceptionEdgeKind::Origin);
         entry.ops.push(check);
         entry.terminator = Terminator::Return {
@@ -1202,13 +1201,7 @@ fn masked_shift_loop_phi_promoted_to_raw_i64_lane() {
     let body = func.fresh_block();
     let exit = func.fresh_block();
 
-    let mk_int = |result: ValueId, v: i64| {
-        TirOp::new(OpCode::ConstInt, vec![], vec![result]).with_attrs({
-            let mut m = AttrDict::default();
-            m.insert("value".into(), AttrValue::Int(v));
-            m
-        })
-    };
+    let mk_int = |result: ValueId, v: i64| TirOp::const_int(v, result);
     let mk_bin = |opcode: OpCode, a: ValueId, b: ValueId, r: ValueId| {
         TirOp::new(opcode, vec![a, b], vec![r])
     };

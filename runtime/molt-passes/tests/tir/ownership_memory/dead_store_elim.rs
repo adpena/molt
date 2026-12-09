@@ -35,8 +35,7 @@ fn push(func: &mut TirFunction, op: TirOp) {
 fn integer(func: &mut TirFunction, value: i64) -> ValueId {
     let result = func.fresh_value();
     func.value_types.insert(result, TirType::I64);
-    let mut op = make_op(OpCode::ConstInt, vec![], vec![result]);
-    op.attrs.insert("value".into(), AttrValue::Int(value));
+    let op = TirOp::const_int(value, result);
     push(func, op);
     result
 }
@@ -471,17 +470,17 @@ fn known_boxed_bool_float_and_none_values_remain_optimizable() {
             TirType::Bool,
             Some(AttrValue::Bool(true)),
         ),
-        (
-            OpCode::ConstFloat,
-            TirType::F64,
-            Some(AttrValue::Float(1.5)),
-        ),
+        (OpCode::ConstFloat, TirType::F64, None),
         (OpCode::ConstNone, TirType::None, None),
     ] {
         let mut func = fixture();
         let result = func.fresh_value();
         func.value_types.insert(result, ty);
-        let mut op = make_op(opcode, vec![], vec![result]);
+        let mut op = if opcode == OpCode::ConstFloat {
+            TirOp::const_float(1.5, result)
+        } else {
+            make_op(opcode, vec![], vec![result])
+        };
         if let Some(value) = value {
             op.attrs.insert("value".into(), value);
         }

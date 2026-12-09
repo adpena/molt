@@ -81,10 +81,7 @@ pub(super) fn expose_activation_exits(func: &mut TirFunction) -> usize {
                 if op.opcode != OpCode::ConstInt {
                     return None;
                 }
-                match (op.results.first(), op.attrs.get("value")) {
-                    (Some(&value), Some(AttrValue::Int(state))) => Some((value, *state)),
-                    _ => None,
-                }
+                Some((*op.results.first()?, op.payload.int_value()?))
             })
         })
         .collect();

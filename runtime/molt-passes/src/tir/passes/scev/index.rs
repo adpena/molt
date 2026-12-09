@@ -4,7 +4,7 @@ use molt_ir::tir::op_flags::TirOpFlag;
 
 use crate::tir::analysis::LoopForestResult;
 use crate::tir::blocks::BlockId;
-use crate::tir::ops::{AttrValue, OpCode};
+use crate::tir::ops::OpCode;
 use crate::tir::values::ValueId;
 
 use super::super::value_identity::ScalarFacts;
@@ -83,7 +83,7 @@ pub(super) fn build_def_index<'a>(
             // it did not wrap.
             let nsw = op.has_flag(TirOpFlag::NoSignedWrap) || op.has_proof(ProofKind::InlineInt);
             if op.opcode == OpCode::ConstInt
-                && let Some(AttrValue::Int(v)) = op.attrs.get("value")
+                && let crate::tir::ops::OpPayload::Int(v) = &op.payload
             {
                 for &r in &op.results {
                     const_int.insert(r, *v);

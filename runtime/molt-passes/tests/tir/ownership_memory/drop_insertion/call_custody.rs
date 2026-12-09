@@ -66,7 +66,7 @@ fn bind_local(result: ValueId) -> [TirOp; 2] {
 
 fn observe(label: i64) -> TirOp {
     let mut check = op(OpCode::CheckException, vec![], vec![]);
-    check.attrs.insert("value".into(), AttrValue::Int(label));
+    check.set_exception_label(Some(label));
     check
 }
 
@@ -256,13 +256,7 @@ fn raw_operand_carries_no_reference_into_the_call() {
     let raw = flag(&mut func);
     body(
         &mut func,
-        vec![
-            op(OpCode::ConstBool, vec![], vec![raw]).with_attrs(AttrDict::from_iter([(
-                "value".into(),
-                molt_ir::tir::ops::AttrValue::Bool(true),
-            )])),
-            transfer(vec![raw]),
-        ],
+        vec![TirOp::const_bool(true, raw), transfer(vec![raw])],
         done(vec![]),
     );
     insert(&mut func);
@@ -1022,10 +1016,10 @@ fn inlined_raise_clears_the_frame_before_the_caller_handler() {
     caller.insert_block(block(handler, vec![marker()], done(vec![])));
     let merged = inline(caller, callee);
     assert!(
-        !merged.blocks().flat_map(|b| &b.ops).any(|op| {
-            op.opcode == OpCode::CheckException
-                && op.attrs.get("value") == Some(&AttrValue::Int(44))
-        }),
+        !merged
+            .blocks()
+            .flat_map(|b| &b.ops)
+            .any(|op| { op.opcode == OpCode::CheckException && op.exception_label() == Some(44) }),
         "no callee op can raise, so the callee's own check is dead after inlining"
     );
     // The caller's post-call check delivers the exception after the callee's

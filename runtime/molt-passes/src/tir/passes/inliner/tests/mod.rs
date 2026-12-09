@@ -5,7 +5,7 @@ use super::clone_body::clone_function_body_with_fresh_ids;
 use super::splice::splice_call_site;
 use super::*;
 use crate::tir::clone_support::clone_op_with;
-use crate::tir::clone_support::{exception_label_of, function_label_ids};
+use crate::tir::clone_support::function_label_ids;
 
 use crate::tir::blocks::{BlockId, LoopBreakKind, LoopRole, Terminator, TirBlock};
 use crate::tir::call_graph::CallGraph;
@@ -74,12 +74,8 @@ fn const_callee() -> TirFunction {
     );
     let v = f.fresh_value();
     let entry = f.entry_block;
-    let mut attrs = AttrDict::default();
-    attrs.insert("value".into(), AttrValue::Int(42));
     let block = f.block_mut(entry);
-    block
-        .ops
-        .push(TirOp::new(OpCode::ConstInt, vec![], vec![v]).with_attrs(attrs));
+    block.ops.push(TirOp::const_int(42, v));
     block.terminator = Terminator::Return { values: vec![v] };
     f.value_types.insert(v, TirType::I64);
     f
@@ -100,15 +96,11 @@ fn caller_calling_const(callee_name: &str) -> TirFunction {
     let entry = g.entry_block;
     let mut call_attrs = AttrDict::default();
     call_attrs.insert("s_value".into(), AttrValue::Str(callee_name.to_string()));
-    let mut one_attrs = AttrDict::default();
-    one_attrs.insert("value".into(), AttrValue::Int(1));
     let block = g.block_mut(entry);
     block
         .ops
         .push(TirOp::new(OpCode::Call, vec![], vec![call_res]).with_attrs(call_attrs));
-    block
-        .ops
-        .push(TirOp::new(OpCode::ConstInt, vec![], vec![one]).with_attrs(one_attrs));
+    block.ops.push(TirOp::const_int(1, one));
     block
         .ops
         .push(TirOp::new(OpCode::Add, vec![call_res, one], vec![y]));
@@ -127,11 +119,9 @@ fn over_base_budget_float_callee_with_return_type(name: &str, return_type: TirTy
     let mut last = ValueId(0);
     for i in 0..31 {
         let value = f.fresh_value();
-        let mut attrs = AttrDict::default();
-        attrs.insert("f_value".into(), AttrValue::Float(i as f64));
         f.block_mut(entry)
             .ops
-            .push(TirOp::new(OpCode::ConstFloat, vec![], vec![value]).with_attrs(attrs));
+            .push(TirOp::const_float(i as f64, value));
         f.value_types.insert(value, TirType::F64);
         last = value;
     }
@@ -156,15 +146,11 @@ fn loop_numeric_caller(callee_name: &str) -> TirFunction {
     let entry = g.entry_block;
     let mut call_attrs = AttrDict::default();
     call_attrs.insert("s_value".into(), AttrValue::Str(callee_name.to_string()));
-    let mut scale_attrs = AttrDict::default();
-    scale_attrs.insert("f_value".into(), AttrValue::Float(2.0));
     let block = g.block_mut(entry);
     block
         .ops
         .push(TirOp::new(OpCode::Call, vec![], vec![call_res]).with_attrs(call_attrs));
-    block
-        .ops
-        .push(TirOp::new(OpCode::ConstFloat, vec![], vec![scale]).with_attrs(scale_attrs));
+    block.ops.push(TirOp::const_float(2.0, scale));
     block.ops.push(TirOp::new(
         OpCode::Mul,
         vec![call_res, scale],
@@ -245,13 +231,11 @@ fn observation_callee_with_type(name: &str, exc_label: i64, ty: TirType) -> TirF
     let exc_exit = f.fresh_block();
     let entry = f.entry_block;
     {
-        let mut ce_attrs = AttrDict::default();
-        ce_attrs.insert("value".into(), AttrValue::Int(exc_label));
         // An operation-local observation: its exceptional edge is Origin.
         let block = f.block_mut(entry);
         block.ops.push(
             TirOp::new(OpCode::CheckException, vec![], vec![])
-                .with_attrs(ce_attrs)
+                .with_exception_label(exc_label)
                 .with_exception_edge_kind(
                     crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin,
                 ),
@@ -314,8 +298,6 @@ fn caller_calling_obs_with_label_and_type(
     {
         let mut call_attrs = AttrDict::default();
         call_attrs.insert("s_value".into(), AttrValue::Str(callee_name.to_string()));
-        let mut ce_attrs = AttrDict::default();
-        ce_attrs.insert("value".into(), AttrValue::Int(caller_label));
         // The caller's post-call observation: the callee's failure is Origin.
         let block = c.block_mut(entry);
         block.ops.push(dead_placeholder_const_for_type(&ty, arg));
@@ -325,7 +307,7 @@ fn caller_calling_obs_with_label_and_type(
         // The caller's own post-call exception observation.
         block.ops.push(
             TirOp::new(OpCode::CheckException, vec![], vec![])
-                .with_attrs(ce_attrs)
+                .with_exception_label(caller_label)
                 .with_exception_edge_kind(
                     crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin,
                 ),

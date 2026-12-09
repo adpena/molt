@@ -26,19 +26,19 @@ fn original(kind: molt_ir::OpKind, results: Vec<ValueId>) -> TirOp {
 
 fn try_start(label: i64) -> TirOp {
     let mut op = op(OpCode::TryStart);
-    op.attrs.insert("value".into(), AttrValue::Int(label));
+    op.set_exception_label(Some(label));
     op
 }
 
 fn try_end(label: i64) -> TirOp {
     let mut op = op(OpCode::TryEnd);
-    op.attrs.insert("value".into(), AttrValue::Int(label));
+    op.set_exception_label(Some(label));
     op
 }
 
 fn check_exception(label: i64) -> TirOp {
     let mut op = op(OpCode::CheckException);
-    op.attrs.insert("value".into(), AttrValue::Int(label));
+    op.set_exception_label(Some(label));
     op.set_exception_edge_kind(crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin);
     op
 }
@@ -166,10 +166,7 @@ fn immediate_exception_test_clears_only_its_false_edge() {
 }
 
 fn const_int(result: ValueId, value: i64) -> TirOp {
-    let mut op = op(OpCode::ConstInt);
-    op.results = vec![result];
-    op.attrs.insert("value".into(), AttrValue::Int(value));
-    op
+    TirOp::const_int(value, result)
 }
 
 fn state_yield(state: i64) -> TirOp {

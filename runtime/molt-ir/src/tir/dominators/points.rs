@@ -192,7 +192,7 @@ mod tests {
     use super::*;
     use crate::tir::blocks::{Terminator, TirBlock};
     use crate::tir::dominators::exception_label_to_block;
-    use crate::tir::ops::{AttrValue, OpCode, TirOp};
+    use crate::tir::ops::{OpCode, TirOp};
     use crate::tir::types::TirType;
 
     #[test]
@@ -208,14 +208,9 @@ mod tests {
         let disconnected = func.fresh_block();
         func.label_id_map.insert(handler.0, 7);
         let operation = |opcode, label: Option<i64>| {
-            TirOp::new(opcode, vec![], vec![]).with_attrs(label.map_or_else(
-                Default::default,
-                |label| {
-                    [("value".into(), AttrValue::Int(label))]
-                        .into_iter()
-                        .collect()
-                },
-            ))
+            let mut op = TirOp::new(opcode, vec![], vec![]);
+            op.set_exception_label(label);
+            op
         };
         let entry = func.blocks.get_mut(&func.entry_block).unwrap();
         entry.ops = vec![
@@ -257,14 +252,9 @@ mod tests {
     }
 
     fn point_op(opcode: OpCode, label: Option<i64>) -> TirOp {
-        TirOp::new(opcode, vec![], vec![]).with_attrs(label.map_or_else(
-            Default::default,
-            |label| {
-                [("value".into(), AttrValue::Int(label))]
-                    .into_iter()
-                    .collect()
-            },
-        ))
+        let mut op = TirOp::new(opcode, vec![], vec![]);
+        op.set_exception_label(label);
+        op
     }
 
     /// The program points `(block, position)` of a function as an explicit
@@ -290,8 +280,8 @@ mod tests {
                         exception_edge_binds_handler_arguments(op.opcode)
                     } else {
                         is_exception_transfer_edge(op.opcode)
-                    }) && let Some(AttrValue::Int(label)) = op.attrs.get("value")
-                        && let Some(&target) = labels.get(label)
+                    }) && let Some(label) = op.exception_label()
+                        && let Some(&target) = labels.get(&label)
                         && func.blocks.contains_key(&target)
                     {
                         next.push((target, 0));

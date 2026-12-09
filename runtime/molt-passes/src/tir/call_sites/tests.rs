@@ -30,8 +30,7 @@ fn append(func: &mut TirFunction, operation: TirOp) -> (BlockId, usize) {
 
 fn integer(func: &mut TirFunction, value: i64) -> ValueId {
     let result = func.fresh_value();
-    let mut constant = op(OpCode::ConstInt, &[], &[result]);
-    constant.attrs.insert("value".into(), AttrValue::Int(value));
+    let constant = TirOp::const_int(value, result);
     append(func, constant);
     result
 }

@@ -78,10 +78,7 @@ fn check_handler(op: &TirOp, labels: &HashMap<i64, BlockId>) -> Option<BlockId> 
     {
         return None;
     }
-    match op.attrs.get("value") {
-        Some(AttrValue::Int(label)) => labels.get(label).copied(),
-        _ => None,
-    }
+    dominators::exception_transfer_target(op, labels)
 }
 
 pub(super) fn home_slot(op: &TirOp) -> Option<usize> {

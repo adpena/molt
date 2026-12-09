@@ -328,7 +328,7 @@ fn constructed_source(
         && op.results == [source]
         && op.runtime.is_none()
         && !op.is_async_work_poll()
-        && label_of(op).is_some_and(is_static_base_layout_builtin))
+        && builtin_code(op).is_some_and(is_static_base_layout_builtin))
     .then_some((*block, *index))
 }
 
@@ -507,7 +507,7 @@ fn admit(
         continuation: *target,
         handler_args: handler_args.to_vec(),
         exception: VirtualException {
-            code: label_of(constructor)?,
+            code: builtin_code(constructor)?,
             operand: constructor.operands.first().copied(),
             constructor: constructor.clone(),
             trace,
@@ -900,10 +900,7 @@ fn taken_successors(terminator: &Terminator, constants: &HashMap<ValueId, bool>)
 fn unbased_flags(func: &TirFunction) -> HashSet<ValueId> {
     func.blocks()
         .flat_map(|block| &block.ops)
-        .filter(|op| {
-            op.opcode == OpCode::ConstBool
-                && matches!(op.attrs.get("value"), Some(AttrValue::Bool(false)))
-        })
+        .filter(|op| op.opcode == OpCode::ConstBool && op.payload.bool_value() == Some(false))
         .flat_map(|op| op.results.iter().copied())
         .collect()
 }
@@ -951,7 +948,7 @@ fn classify(
         // Only the clause bracket's region opens here: a nested try pushes
         // first, and that push is an observer. The bracket's first marker
         // names its label; any other region marker is an observer.
-        let label = label_of(op);
+        let label = op.exception_label();
         match facts.bracket {
             Bracket::Pushed
                 if label.is_some()
@@ -1031,7 +1028,7 @@ fn classify(
                 return OpRole::Keep;
             }
             Some(OpKind::ExceptionMatchBuiltin) if uses_virtual => {
-                return match (op.operands.len(), label_of(op)) {
+                return match (op.operands.len(), builtin_code(op)) {
                     (1, Some(base)) => OpRole::FoldBool(is_builtin_subclass(code, base)),
                     _ => OpRole::Observer,
                 };
@@ -1239,9 +1236,7 @@ fn apply(func: &mut TirFunction, site: &VirtualSite, plan: &Plan, stats: &mut Pa
                         op.results.iter().map(|v| map(v, &value_map)).collect(),
                     );
                     constant.inherit_source_from(op);
-                    constant
-                        .attrs
-                        .insert("value".into(), AttrValue::Bool(*value));
+                    constant.payload = crate::tir::ops::OpPayload::Bool(*value);
                     current.ops.push(constant);
                 }
                 OpRole::RenderStr => {
@@ -1519,9 +1514,7 @@ mod tests {
     }
 
     fn region(opcode: OpCode, label: i64) -> TirOp {
-        let mut op = TirOp::new(opcode, vec![], vec![]);
-        op.attrs.insert("value".into(), AttrValue::Int(label));
-        op
+        TirOp::new(opcode, vec![], vec![]).with_exception_label(label)
     }
 
     #[test]

@@ -42,7 +42,7 @@ use crate::tir::op_kinds_generated::{
     opcode_owned_literal_payload_kind_table, opcode_result_absorbs_operand_ownership_table,
     opcode_result_is_conditionally_valid_only_on_edge, terminator_operand_is_transferred,
 };
-use crate::tir::ops::{AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::values::ValueId;
 
 use super::alias_analysis::{
@@ -319,8 +319,8 @@ pub(super) fn conditionally_valid_regions(
         }
         for op in &block.ops {
             if crate::tir::dominators::is_exception_transfer_edge(op.opcode)
-                && let Some(AttrValue::Int(label)) = op.attrs.get("value")
-                && let Some(&target) = labels.get(label)
+                && let Some(label) = op.exception_label()
+                && let Some(&target) = labels.get(&label)
             {
                 *entries.entry(target).or_default() += 1;
             }
@@ -536,8 +536,8 @@ pub(crate) fn binding_view_roots(func: &TirFunction, aliases: &AliasUnionFind) -
     for block in func.blocks() {
         for op in &block.ops {
             if crate::tir::dominators::exception_edge_binds_handler_arguments(op.opcode)
-                && let Some(AttrValue::Int(label)) = op.attrs.get("value")
-                && let Some(&target) = labels.get(label)
+                && let Some(label) = op.exception_label()
+                && let Some(&target) = labels.get(&label)
             {
                 bind(target, op.operands.as_slice());
             }

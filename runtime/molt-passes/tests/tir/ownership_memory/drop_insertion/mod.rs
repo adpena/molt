@@ -188,9 +188,7 @@ pub(super) fn original_store_var(
 }
 
 pub(super) fn try_start(label: i64) -> TirOp {
-    let mut start = op(OpCode::TryStart, vec![], vec![]);
-    start.attrs.insert("value".into(), AttrValue::Int(label));
-    start
+    op(OpCode::TryStart, vec![], vec![]).with_exception_label(label)
 }
 
 /// A real zero-operand observable primitive. `WarnStderr` requires an input.
@@ -450,11 +448,11 @@ pub(super) fn execute(
                 OpCode::TryStart => {}
                 OpCode::CheckException => {
                     if choices.next().unwrap_or(false) {
-                        let Some(AttrValue::Int(label)) = op.attrs.get("value") else {
+                        let Some(label) = op.exception_label() else {
                             return Err("observation without a handler label".into());
                         };
                         let handler = labels
-                            .get(label)
+                            .get(&label)
                             .copied()
                             .ok_or_else(|| format!("unresolved handler label {label}"))?;
                         raised = Some((handler, op.operands.clone()));

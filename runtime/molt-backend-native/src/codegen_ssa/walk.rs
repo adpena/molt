@@ -391,7 +391,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
     /// the frame's homes, or none when the function has none.
     fn check_exception_op(&mut self, b: &mut B, at: &Position<'_, B>, op: &TirOp) {
         use molt_ir::tir::op_kinds_generated::ExceptionEdgeKind;
-        let Some(&AttrValue::Int(label)) = op.attrs.get("value") else {
+        let Some(label) = op.exception_label() else {
             self.fatal("check_exception requires an explicit exceptional successor label");
             return;
         };
@@ -1156,7 +1156,7 @@ mod tests {
         func.insert_block(TirBlock {
             id: seed,
             args: vec![],
-            ops: vec![op(OpCode::ConstBool, &[], &[stop.0], Some(0))],
+            ops: vec![TirOp::const_bool(false, stop)],
             terminator: Terminator::Branch {
                 target: entry,
                 args: vec![stop, ValueId(1), ValueId(1)],
@@ -1205,9 +1205,7 @@ mod tests {
         let seven = func.fresh_value();
         func.value_types.insert(seven, TirType::I64);
         let entry = func.block_mut(func.entry_block);
-        entry
-            .ops
-            .push(op(OpCode::ConstInt, &[], &[seven.0], Some(7)));
+        entry.ops.push(TirOp::const_int(7, seven));
         entry.terminator = Terminator::Return {
             values: vec![seven],
         };
@@ -1398,7 +1396,7 @@ mod tests {
         let none = func.fresh_value();
         func.value_types.insert(caught, TirType::DynBox);
         func.value_types.insert(none, TirType::None);
-        let mut check = op(OpCode::CheckException, &[0], &[], Some(7));
+        let mut check = op(OpCode::CheckException, &[0], &[], None).with_exception_label(7);
         check.set_exception_edge_kind(ExceptionEdgeKind::Unwind);
         let entry = func.block_mut(func.entry_block);
         entry.ops.push(check);

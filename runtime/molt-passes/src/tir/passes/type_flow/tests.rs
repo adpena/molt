@@ -28,8 +28,7 @@ fn push(func: &mut TirFunction, block: crate::tir::blocks::BlockId, op: TirOp) {
 
 fn const_int(func: &mut TirFunction, block: crate::tir::blocks::BlockId, value: i64) -> ValueId {
     let result = func.fresh_value();
-    let mut op = TirOp::new(OpCode::ConstInt, vec![], vec![result]);
-    op.attrs.insert("value".into(), AttrValue::Int(value));
+    let op = TirOp::const_int(value, result);
     push(func, block, op);
     func.value_types.insert(result, TirType::I64);
     result
@@ -37,9 +36,7 @@ fn const_int(func: &mut TirFunction, block: crate::tir::blocks::BlockId, value: 
 
 fn const_float(func: &mut TirFunction, block: crate::tir::blocks::BlockId, value: f64) -> ValueId {
     let result = func.fresh_value();
-    let mut op = TirOp::new(OpCode::ConstFloat, vec![], vec![result]);
-    op.attrs.insert("f_value".into(), AttrValue::Float(value));
-    push(func, block, op);
+    push(func, block, TirOp::const_float(value, result));
     func.value_types.insert(result, TirType::F64);
     result
 }
@@ -104,9 +101,7 @@ fn observe(func: &mut TirFunction, block: crate::tir::blocks::BlockId) {
     }
     func.has_exception_handling = true;
     let mut check = TirOp::new(OpCode::CheckException, vec![], vec![]);
-    check
-        .attrs
-        .insert("value".into(), AttrValue::Int(EXCEPTION_LABEL));
+    check.set_exception_label(Some(EXCEPTION_LABEL));
     check.set_exception_edge_kind(crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin);
     push(func, block, check);
 }
@@ -1944,11 +1939,11 @@ fn late_method_cell_is_allocated_only_by_the_matching_storage_owner_and_use() {
                 ops.iter()
                     .find(|op| op.results == [v])
                     .unwrap()
-                    .attrs
-                    .get("value")
+                    .payload
+                    .int_value()
             };
-            assert_eq!(definition(bind.operands[2]), Some(&AttrValue::Int(1)));
-            assert_eq!(definition(bind.operands[3]), Some(&AttrValue::Int(2)));
+            assert_eq!(definition(bind.operands[2]), Some(1));
+            assert_eq!(definition(bind.operands[3]), Some(2));
         }
     }
 }
