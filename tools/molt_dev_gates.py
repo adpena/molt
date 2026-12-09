@@ -2155,6 +2155,7 @@ def _run_executor_block(
         else proof_executor.FailurePolicy.CANCEL_REMAINING,
         granted_memory_bytes=memory_budget,
         granted_cpus=pytest_cpu_budget,
+        distribute_spare_memory=runtime.mode is LandingMode.POSTSUBMIT,
         _source_tree_changes=runtime.source_changes,
         toolchain_fingerprints=lambda _policies, _names: dict(runtime.toolchains),
         _authority_sha256=lambda _plan: authority.hexdigest(),

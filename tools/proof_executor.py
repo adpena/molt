@@ -88,6 +88,7 @@ def execute_commands(
     failure_policy: FailurePolicy = FailurePolicy.COLLECT_INDEPENDENT,
     granted_cpus: int | None = None,
     granted_memory_bytes: int | None = None,
+    distribute_spare_memory: bool = False,
     _source_tree_changes: Callable[[], tuple[str, ...]],
     toolchain_fingerprints: Callable[
         [Iterable[ToolchainPolicy], tuple[str, ...]], dict[str, dict[str, Any]]
@@ -408,7 +409,7 @@ def execute_commands(
                         )
                         memory_bytes = None
                         if available_memory is not None and cpus is not None:
-                            # A pytest command's grant is its declared demand.
+                            # The worker estimate is the admission demand.
                             # Each resource class offers only its first ready
                             # command. One that does not fit waits, and its
                             # class launches nothing more until a running
@@ -428,8 +429,12 @@ def execute_commands(
                                     file=sys.stderr,
                                 )
                             memory_bytes = min(demand, available_memory)
-                        elif available_memory is not None:
-                            # Commands with no declared demand split the rest.
+                        if available_memory is not None and (
+                            memory_bytes is None or distribute_spare_memory
+                        ):
+                            # Divide the remaining budget among eligible gates.
+                            # Postsubmit can use spare capacity for compilers
+                            # that pytest launches inside its process tree.
                             ready_slots = sum(
                                 min(
                                     len(ready_by_resource[name]),
@@ -440,7 +445,9 @@ def execute_commands(
                             slots = min(
                                 plan.executor_max_workers - len(active), ready_slots
                             )
-                            memory_bytes = max(1, available_memory // slots)
+                            memory_bytes = max(
+                                memory_bytes or 1, available_memory // slots
+                            )
                         heapq.heappop(ready_by_resource[resource])
                         pending_ids.remove(command.id)
                         allocation = CommandAllocation(
