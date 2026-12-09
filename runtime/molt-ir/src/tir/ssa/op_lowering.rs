@@ -257,21 +257,15 @@ impl<'a> SsaContext<'a> {
             None
         };
 
-        // Preserve the SimpleIR `var` spelling as transport metadata for
-        // re-emission. For `copy_var`/`load_var` it is both resolved into an SSA
-        // operand above and carried here as the original local-name fact; the
-        // operand is value authority, `_var` is stream-identity authority.
-        if simple_var_field_is_transport_fact(op.kind)
-            && let Some(ref v) = op.var
-        {
-            attrs.insert("_var".into(), AttrValue::Str(v.clone()));
-            // Record only a value actually resolved above. Unresolved var
-            // spellings remain transport metadata; lowering must
-            // never guess that the final positional argument came from var.
-            if let Some(index) = var_operand_index {
-                attrs.insert("_simple_var_operand".into(), AttrValue::Int(index as i64));
-            }
-        }
+        // A SimpleIR read may supply an SSA operand. Preserve its exact slot
+        // so a relift never consumes an unrelated positional argument.
+        let simple_ir_var = op
+            .var
+            .as_deref()
+            .filter(|_| simple_var_field_is_transport_fact(op.kind))
+            .map(|var| {
+                super::super::ops::SimpleIrVar::new(self.op_names.intern(var), var_operand_index)
+            });
 
         // Preserve specialization identity on Copy carriers and mapped aliases.
         let origin = ((opcode == OpCode::Copy && !mapped_kind)
@@ -285,6 +279,7 @@ impl<'a> SsaContext<'a> {
             .with_payload(payload)
             .with_attrs(attrs);
         tir_op.set_name(name);
+        tir_op.set_simple_ir_var(simple_ir_var);
         let cold = op.cold();
         tir_op.set_flag(TirOpFlag::DefinesDel, op.defines_del == Some(true));
         tir_op.set_flag(TirOpFlag::BoundLocal, op.bound_local == Some(true));

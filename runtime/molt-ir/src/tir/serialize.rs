@@ -18,6 +18,7 @@ use super::values::{TirValue, ValueId};
 use crate::{ExecutionContextPolicy, FunctionReturnAbi};
 use std::sync::Arc;
 
+/// v19: SimpleIR variable transport names are stored by content.
 /// v18: independent boolean proofs use packed operation flags.
 /// v17: frame-home placement has typed owned and unowned facts.
 /// v16: terminal and exception-region drop placement are typed facts.
@@ -31,7 +32,7 @@ use std::sync::Arc;
 /// v8: definition facts are stored as typed payloads.
 /// v7: a specialized clone carries its exact parameter types (HF-847 slice 3);
 /// v6 made callees relocations into `callee_symbols` (slice 1, I5).
-const TIR_FUNCTION_CACHE_MAGIC: &[u8] = b"MOLT:TIRFUNC:v18\0";
+const TIR_FUNCTION_CACHE_MAGIC: &[u8] = b"MOLT:TIRFUNC:v19\0";
 
 #[derive(Serialize, Deserialize)]
 struct TirFunctionArtifact {
@@ -106,6 +107,8 @@ struct TirOpArtifact {
     exception_frame: Option<Box<ExceptionFrameMetadata>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     name: Option<String>,
+    #[serde(default)]
+    simple_ir_var: Option<super::ops::SimpleIrVar<String>>,
     operands: Vec<ValueId>,
     results: Vec<ValueId>,
     #[serde(default, skip_serializing_if = "OpPayload::is_none")]
@@ -185,6 +188,8 @@ struct TirOpArtifactRef<'a> {
     exception_frame: Option<&'a ExceptionFrameMetadata>,
     #[serde(skip_serializing_if = "Option::is_none")]
     name: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    simple_ir_var: Option<super::ops::SimpleIrVar<&'a str>>,
     operands: &'a [ValueId],
     results: &'a [ValueId],
     #[serde(skip_serializing_if = "OpPayload::is_none")]
@@ -277,6 +282,9 @@ fn artifact_op_ref<'a>(
             .map(|routing| routing.by_content(names)),
         exception_frame: op.exception_frame.as_deref(),
         name: op.name(names),
+        simple_ir_var: op
+            .simple_ir_var()
+            .map(|var| var.map_name(|name| names.resolve(name))),
         operands: &op.operands,
         results: &op.results,
         payload: op.payload,
@@ -383,6 +391,9 @@ impl TirOpArtifact {
             }),
             exception_frame: op.exception_frame,
             name: op.name.as_ref().map(|name| names.intern(name.as_str())),
+            simple_ir_var: op
+                .simple_ir_var
+                .map(|var| var.map_name(|name| names.intern(&name))),
             operands: op.operands,
             results: op.results,
             payload: op.payload,
@@ -507,6 +518,7 @@ pub fn deserialize_tir_function(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tir::ops::SimpleIrVar;
 
     fn serialize(function: &TirFunction) -> Result<Vec<u8>, rmp_serde::encode::Error> {
         serialize_tir_function(function, &crate::FunctionTable::default())
@@ -952,6 +964,11 @@ mod tests {
         let mut incomplete_custody = decode_owned_artifact(&function);
         incomplete_custody.parameter_custody = Box::new([crate::ir::ParameterCustody::Transferred]);
         assert!(deserialize(&encode_owned_artifact(&incomplete_custody)).is_none());
+
+        let mut invalid_variable = decode_owned_artifact(&function);
+        invalid_variable.blocks[0].1.ops[0].simple_ir_var =
+            Some(SimpleIrVar::new("source".into(), Some(99)));
+        assert!(deserialize(&encode_owned_artifact(&invalid_variable)).is_none());
 
         let mut duplicate = decode_owned_artifact(&function);
         duplicate.attrs.insert(0, duplicate.attrs[0].clone());

@@ -478,6 +478,8 @@ fn packed_numeric_demand_crosses_only_transparent_normal_continuations() {
                 vec![],
                 Terminator::Unreachable,
             ));
+            let publication =
+                (observer == Some(OpKind::StoreVar)).then(|| func.intern_name("published"));
             let body = func.block_mut(body_id);
             let index = body.ops[0].operands[1];
             let mut rest = std::mem::take(&mut body.ops);
@@ -506,9 +508,8 @@ fn packed_numeric_demand_crosses_only_transparent_normal_continuations() {
                 .set_exception_edge_kind(crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin);
             let mut copy = op(OpCode::Copy, vec![result], vec![copied]);
             copy.origin = observer;
-            if observer == Some(OpKind::StoreVar) {
-                copy.attrs
-                    .insert("_var".into(), AttrValue::Str("published".into()));
+            if let Some(name) = publication {
+                copy.set_simple_ir_var(Some(molt_ir::tir::ops::SimpleIrVar::new(name, None)));
             }
             body.ops = vec![call, check, copy];
             func.insert_block(block(continuation, vec![arg(merged)], rest, terminator));

@@ -76,6 +76,7 @@ fn canonicalize_initialized_read(op: &mut TirOp) -> bool {
     op.origin = None;
     op.opcode = OpCode::StaticCellLoad;
     op.operands.clear();
+    op.set_simple_ir_var(None);
     true
 }
 
@@ -135,6 +136,8 @@ pub fn run(func: &mut TirFunction) -> PassStats {
                 rewritten.push(unchanged);
                 continue;
             }
+            // Slot operations have explicit operands and no original SimpleIR var role.
+            op.set_simple_ir_var(None);
             let span = op.source_span;
             if slot.cell {
                 // A static cell (call_anatomy.md 4.5a): the block's address

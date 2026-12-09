@@ -43,7 +43,8 @@ fn removable_copy_source(op: &TirOp) -> Option<ValueId> {
     {
         return None;
     }
-    if op.name_id().is_some()
+    if op.simple_ir_var().is_some()
+        || op.name_id().is_some()
         || op.has_definition_facts()
         || !op.flags().is_empty()
         || op.has_routing()
@@ -336,8 +337,14 @@ mod final_projection_tests {
 
     #[test]
     fn mutable_owned_observable_and_unknown_copies_are_not_erased() {
+        let mut local = function_with_copy(None, AttrDict::default());
+        let name = local.intern_name("mutable_slot");
+        local.block_mut(local.entry_block).ops[0]
+            .set_simple_ir_var(Some(molt_ir::tir::ops::SimpleIrVar::new(name, None)));
+        let before = local.clone();
+        assert_eq!(run(&mut local).total_changes(), 0);
+        assert_eq!(local, before);
         for (origin, key, value) in [
-            (None, "_var", AttrValue::Str("mutable_slot".into())),
             (
                 Some(molt_ir::OpKind::StoreVar),
                 "_simple_out",

@@ -207,16 +207,14 @@ fn authored_names_are_provenance_not_shared_value_or_storage_transports() {
         "_simple_result_1".into(),
         AttrValue::Str("_bb1_arg0".into()),
     );
-    let mut store_attrs = AttrDict::default();
-
-    store_attrs.insert("_var".into(), AttrValue::Str("value".into()));
+    let slot = func.intern_name("value");
     func.block_mut(func.entry_block).ops = vec![
         TirOp::new(OpCode::ConstNone, vec![], vec![first]).with_attrs(single_attrs),
         TirOp::new(OpCode::CheckedAdd, vec![first, first], vec![second, third])
             .with_attrs(multi_attrs),
         TirOp::new(OpCode::Copy, vec![first], vec![slot_value])
             .with_origin(molt_ir::OpKind::StoreVar)
-            .with_attrs(store_attrs),
+            .with_simple_ir_var(SimpleIrVar::new(slot, None)),
     ];
     func.insert_block(TirBlock {
         id: join,
@@ -251,9 +249,12 @@ fn authored_names_are_provenance_not_shared_value_or_storage_transports() {
         "synthetic names are not authored identities"
     );
     assert!(names.ambiguous_source_names().any(|name| name == "value"));
-    assert!(!transports.contains(&names.local_slot("value")));
+    assert!(!transports.contains(&names.local_slot(slot, func.names())));
     assert!(!transports.contains(&names.block_arg_slot(join, 0)));
-    assert_ne!(names.local_slot("value"), names.block_arg_slot(join, 0));
+    assert_ne!(
+        names.local_slot(slot, func.names()),
+        names.block_arg_slot(join, 0)
+    );
 
     // Definition movement does not change allocation priority or consumer
     // identity: names are allocated from ValueIds, not current textual order.
@@ -382,18 +383,15 @@ fn local_rebind_and_delete_cannot_overwrite_a_live_abi_parameter() {
     let replacement = func.block(func.entry_block).args[1].id;
     let stored = func.fresh_value();
     let missing = func.fresh_value();
-    let mut store_attrs = AttrDict::default();
-
-    store_attrs.insert("_var".into(), AttrValue::Str("value".into()));
-    let mut delete_attrs = AttrDict::default();
-    delete_attrs.insert("_var".into(), AttrValue::Str("value".into()));
+    let slot = func.intern_name("value");
     let entry = func.block_mut(func.entry_block);
     entry.ops = vec![
         TirOp::new(OpCode::Copy, vec![replacement], vec![stored])
             .with_origin(molt_ir::OpKind::StoreVar)
-            .with_attrs(store_attrs),
+            .with_simple_ir_var(SimpleIrVar::new(slot, None)),
         TirOp::new(OpCode::ConstNone, vec![], vec![missing]),
-        TirOp::new(OpCode::DeleteVar, vec![missing, stored], vec![]).with_attrs(delete_attrs),
+        TirOp::new(OpCode::DeleteVar, vec![missing, stored], vec![])
+            .with_simple_ir_var(SimpleIrVar::new(slot, None)),
         TirOp::new(OpCode::ModuleCacheSet, vec![old, replacement], vec![]),
     ];
     entry.terminator = Terminator::Return { values: vec![old] };
@@ -414,8 +412,8 @@ fn local_rebind_and_delete_cannot_overwrite_a_live_abi_parameter() {
         .unwrap();
     assert_eq!(effect.args.as_ref().unwrap()[0], "value");
     assert_eq!(
-        func.block(func.entry_block).ops[0].attrs.get("_var"),
-        Some(&AttrValue::Str("value".into())),
+        func.block(func.entry_block).ops[0].simple_ir_var_spelling(func.names()),
+        Some("value"),
         "authored binding metadata is not rewritten in TIR"
     );
 }
@@ -547,8 +545,8 @@ fn passthrough_var_read_uses_its_resolved_ssa_operand_after_renaming() {
         .find(|op| op.origin == Some(molt_ir::OpKind::Cast))
         .unwrap();
     assert_eq!(
-        probe.attrs.get("_simple_var_operand"),
-        Some(&AttrValue::Int(1))
+        probe.simple_ir_var().and_then(|var| var.operand_index()),
+        Some(1)
     );
     assert_eq!(probe.operands[1], produced);
     let lowered = lower_to_simple_ir(&Default::default(), &tir);
@@ -620,7 +618,10 @@ fn passthrough_unresolved_var_preserves_metadata_and_all_positional_arguments() 
                     .find(|op| op.origin == Some(molt_ir::OpKind::Cast))
                     .unwrap();
                 assert!(
-                    !probe.attrs.contains_key("_simple_var_operand"),
+                    probe
+                        .simple_ir_var()
+                        .and_then(|var| var.operand_index())
+                        .is_none(),
                     "unresolved metadata became an SSA read: {case}"
                 );
                 assert_eq!(probe.source_op_index(), Some(701), "{case}");

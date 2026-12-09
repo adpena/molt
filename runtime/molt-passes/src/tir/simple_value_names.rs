@@ -1,5 +1,5 @@
 use molt_ir::deterministic_hash::{HashMap, HashSet};
-use std::collections::BTreeSet;
+use molt_ir::tir::names::{TirNameId, TirNameInterner};
 
 use crate::tir::blocks::BlockId;
 use crate::tir::function::TirFunction;
@@ -17,7 +17,7 @@ pub struct SimpleValueNames {
     value_names: HashMap<ValueId, String>,
     source_names: HashMap<ValueId, String>,
     ambiguous_source_names: HashSet<String>,
-    local_slots: HashMap<String, String>,
+    local_slots: HashMap<TirNameId, String>,
     block_arg_slots: HashMap<BlockId, Vec<String>>,
 }
 
@@ -26,7 +26,7 @@ impl SimpleValueNames {
         let mut names = Self::default();
         let mut occupied = HashSet::default();
         let mut values = Vec::new();
-        let mut slots = BTreeSet::new();
+        let mut slots = Vec::new();
         let mut blocks: Vec<_> = func.block_ids().collect();
         blocks.sort_unstable_by_key(|id| id.0);
 
@@ -69,9 +69,9 @@ impl SimpleValueNames {
                 let kind = op.origin.or_else(|| opcode_canonical_kind_table(op.opcode));
                 if kind.is_some_and(|kind| {
                     simpleir_var_field_role_table(kind) == SimpleIrVarFieldRole::Definition
-                }) && let Some(AttrValue::Str(slot)) = op.attrs.get("_var")
+                }) && let Some(var) = op.simple_ir_var()
                 {
-                    slots.insert(slot.clone());
+                    slots.push(var.name);
                 }
             }
         }
@@ -83,7 +83,13 @@ impl SimpleValueNames {
         // kept separately even when its emitted value name must change.
         let mut reserved = occupied.clone();
         reserved.extend(names.source_names.values().cloned());
-        reserved.extend(slots.iter().cloned());
+        slots.sort_unstable_by_key(|&slot| func.names().resolve(slot));
+        slots.dedup();
+        reserved.extend(
+            slots
+                .iter()
+                .map(|&slot| func.names().resolve(slot).to_owned()),
+        );
         let mut source_owners = HashMap::default();
         for (&value, source) in &names.source_names {
             if source_owners.insert(source, value).is_some() {
@@ -91,10 +97,11 @@ impl SimpleValueNames {
             }
         }
         for slot in slots {
-            let transport = if occupied.insert(slot.clone()) {
-                slot.clone()
+            let authored = func.names().resolve(slot);
+            let transport = if occupied.insert(authored.to_owned()) {
+                authored.to_owned()
             } else {
-                Self::allocate_fresh(&format!("_slot_{slot}"), &mut reserved)
+                Self::allocate_fresh(&format!("_slot_{authored}"), &mut reserved)
             };
             occupied.insert(transport.clone());
             names.local_slots.insert(slot, transport);
@@ -176,11 +183,11 @@ impl SimpleValueNames {
             .unwrap_or_else(|| self.value_name(id))
     }
 
-    pub fn local_slot(&self, source: &str) -> String {
+    pub fn local_slot(&self, source: TirNameId, names: &TirNameInterner) -> String {
         self.local_slots
-            .get(source)
+            .get(&source)
             .cloned()
-            .unwrap_or_else(|| source.to_string())
+            .unwrap_or_else(|| names.resolve(source).to_owned())
     }
 
     #[cfg(test)]

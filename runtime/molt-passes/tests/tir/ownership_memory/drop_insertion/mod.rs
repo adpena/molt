@@ -178,11 +178,13 @@ pub(super) fn python_local_store(operands: Vec<ValueId>, results: Vec<ValueId>) 
     copy
 }
 
-pub(super) fn original_store_var(var: &str, operand: ValueId, result: ValueId) -> TirOp {
-    let mut copy =
-        original_copy_with_operands(molt_ir::OpKind::StoreVar, vec![operand], vec![result]);
-    copy.attrs.insert("_var".into(), AttrValue::Str(var.into()));
-    copy
+pub(super) fn original_store_var(
+    var: molt_ir::tir::names::TirNameId,
+    operand: ValueId,
+    result: ValueId,
+) -> TirOp {
+    original_copy_with_operands(molt_ir::OpKind::StoreVar, vec![operand], vec![result])
+        .with_simple_ir_var(molt_ir::tir::ops::SimpleIrVar::new(var, None))
 }
 
 pub(super) fn try_start(label: i64) -> TirOp {

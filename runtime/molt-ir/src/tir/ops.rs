@@ -657,6 +657,42 @@ pub struct ExceptionFrameMetadata {
     pub async_work_poll: bool,
 }
 
+/// The SimpleIR `var` field and the operand it supplied during SSA lift.
+/// The spelling is transported separately from SSA value identity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+pub struct SimpleIrVar<N = TirNameId> {
+    pub name: N,
+    /// One-based so the absent operand has a niche.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    operand: Option<std::num::NonZeroU32>,
+}
+
+const _: () = assert!(std::mem::size_of::<Option<SimpleIrVar>>() == 8);
+
+impl<N> SimpleIrVar<N> {
+    pub fn new(name: N, operand: Option<usize>) -> Self {
+        Self {
+            name,
+            operand: operand.map(|index| {
+                let index = u32::try_from(index).expect("SimpleIR operand index exceeds u32");
+                std::num::NonZeroU32::new(index.checked_add(1).expect("operand index exhausted"))
+                    .expect("encoded operand index is one-based")
+            }),
+        }
+    }
+
+    pub fn operand_index(&self) -> Option<usize> {
+        self.operand.map(|index| (index.get() - 1) as usize)
+    }
+
+    pub(crate) fn map_name<T>(self, map: impl FnOnce(N) -> T) -> SimpleIrVar<T> {
+        SimpleIrVar {
+            name: map(self.name),
+            operand: self.operand,
+        }
+    }
+}
+
 /// A single operation in the TIR.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TirOp {
@@ -677,6 +713,7 @@ pub struct TirOp {
     pub(crate) exception_frame: Option<Box<ExceptionFrameMetadata>>,
     /// Interned Python spelling on a named operation.
     pub(crate) name: Option<TirNameId>,
+    pub(crate) simple_ir_var: Option<SimpleIrVar>,
     /// Dialect this operation belongs to.
     pub dialect: Dialect,
     /// The operation code.
@@ -793,6 +830,9 @@ pub(crate) fn validate_op_attr_keys<'a>(
             | "polyhedral_tileable"
             | "tile_size" => {
                 return Err("retired loop analysis attribute");
+            }
+            "_var" | "_simple_var_operand" => {
+                return Err("legacy SimpleIR var attribute is forbidden; use typed transport");
             }
             "name" | "method" => {
                 return Err("legacy name or method attribute is forbidden; use the typed op name");
@@ -987,8 +1027,28 @@ impl TirOp {
         self
     }
 
+    pub fn simple_ir_var(&self) -> Option<SimpleIrVar> {
+        self.simple_ir_var
+    }
+
+    pub fn set_simple_ir_var(&mut self, var: Option<SimpleIrVar>) {
+        self.simple_ir_var = var;
+    }
+
+    pub fn with_simple_ir_var(mut self, var: SimpleIrVar) -> Self {
+        self.simple_ir_var = Some(var);
+        self
+    }
+
+    pub fn simple_ir_var_spelling<'a>(&self, names: &'a TirNameInterner) -> Option<&'a str> {
+        self.simple_ir_var().map(|var| names.resolve(var.name))
+    }
+
     pub fn remap_names(&mut self, remap: &TirNameRemap) {
         self.name = self.name.map(|name| remap.resolve(name));
+        self.simple_ir_var = self
+            .simple_ir_var
+            .map(|var| var.map_name(|name| remap.resolve(name)));
         if let Some(routing) = &mut self.routing {
             routing.remap_names(remap);
         }
@@ -1083,6 +1143,7 @@ impl TirOp {
             routing: None,
             exception_frame: None,
             name: None,
+            simple_ir_var: None,
             dialect: Dialect::Molt,
             opcode,
             operands,
@@ -1766,6 +1827,7 @@ impl TirOp {
             && self.results.len() == 1
             && self.origin.is_none()
             && self.name.is_none()
+            && self.simple_ir_var.is_none()
             && !self.has_definition_facts()
             && self.exception_frame.is_none()
             && !self.has_routing()

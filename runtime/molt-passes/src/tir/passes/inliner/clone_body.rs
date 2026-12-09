@@ -1,11 +1,12 @@
 use molt_ir::deterministic_hash::{HashMap, HashSet};
+use molt_ir::tir::names::TirNameId;
 
 use crate::tir::blocks::{BlockId, LoopBreakKind, LoopRole, TirBlock};
 use crate::tir::function::TirFunction;
 use crate::tir::op_kinds_generated::{
     SimpleIrVarFieldRole, opcode_canonical_kind_table, simpleir_var_field_role_table,
 };
-use crate::tir::ops::{AttrDict, AttrValue, TirOp};
+use crate::tir::ops::TirOp;
 use crate::tir::values::{TirValue, ValueId};
 
 use crate::tir::clone_support::{
@@ -33,78 +34,63 @@ pub(super) struct ClonedCallee {
     pub(super) sources: HashMap<BlockId, Vec<usize>>,
 }
 
-fn clone_attrs_for_inlined_body(
-    op: &TirOp,
-    var_remap: &mut HashMap<String, String>,
-    occupied_vars: &mut HashSet<String>,
+fn rebind_inlined_var(
+    op: &mut TirOp,
+    caller: &mut TirFunction,
+    var_remap: &mut HashMap<TirNameId, TirNameId>,
+    occupied_vars: &mut HashSet<TirNameId>,
     inline_var_namespace: &str,
-) -> AttrDict {
-    let mut cloned = clone_attrs_without_simple_names(&op.attrs);
+) {
     let kind = original_kind(op).or_else(|| opcode_canonical_kind_table(op.opcode));
-    // A read's value is remapped in operands, at the preserved transport index.
-    // Its raw spelling may instead be an unresolved literal/sentinel. Only
-    // generated local-storage/metadata roles belong to the inline slot namespace.
+    // Reads already refer to remapped SSA operands. Storage declarations and
+    // active local metadata need a private destination in the caller's table.
     if matches!(
         kind.map(simpleir_var_field_role_table),
         Some(SimpleIrVarFieldRole::Definition | SimpleIrVarFieldRole::MetadataWhenArgs)
-    ) && let Some(AttrValue::Str(var)) = cloned.get("_var").cloned()
+    ) && let Some(mut var) = op.simple_ir_var()
     {
-        let private = private_inline_var_name(&var, var_remap, occupied_vars, inline_var_namespace);
-        cloned.insert("_var".into(), AttrValue::Str(private));
-    }
-    cloned
-}
-
-fn private_inline_var_name(
-    var: &str,
-    var_remap: &mut HashMap<String, String>,
-    occupied_vars: &mut HashSet<String>,
-    inline_var_namespace: &str,
-) -> String {
-    if let Some(existing) = var_remap.get(var) {
-        return existing.clone();
-    }
-
-    let mut candidate = format!("{inline_var_namespace}{var}");
-    let mut disambiguator = 0;
-    while occupied_vars.contains(&candidate) {
-        disambiguator += 1;
-        candidate = format!("{inline_var_namespace}r{disambiguator}_{var}");
-    }
-    occupied_vars.insert(candidate.clone());
-    var_remap.insert(var.to_string(), candidate.clone());
-    candidate
-}
-
-fn collect_local_var_attrs(func: &TirFunction) -> HashSet<String> {
-    let mut vars = HashSet::default();
-    for block in func.blocks() {
-        for op in &block.ops {
-            if let Some(AttrValue::Str(var)) = op.attrs.get("_var") {
-                vars.insert(var.clone());
+        let private = *var_remap.entry(var.name).or_insert_with(|| {
+            let spelling = caller.names().resolve(var.name);
+            let mut candidate = format!("{inline_var_namespace}{spelling}");
+            let mut disambiguator = 0;
+            while caller
+                .names()
+                .find(&candidate)
+                .is_some_and(|id| occupied_vars.contains(&id))
+            {
+                disambiguator += 1;
+                candidate = format!("{inline_var_namespace}r{disambiguator}_{spelling}");
             }
-        }
+            let name = caller.intern_name(&candidate);
+            occupied_vars.insert(name);
+            name
+        });
+        var.name = private;
+        op.set_simple_ir_var(Some(var));
     }
-    vars
+}
+
+fn collect_local_vars(func: &TirFunction) -> HashSet<TirNameId> {
+    func.blocks()
+        .flat_map(|block| &block.ops)
+        .filter_map(var_id)
+        .collect()
 }
 
 fn original_kind(op: &TirOp) -> Option<molt_ir::OpKind> {
     op.origin
 }
 
-fn var_attr(op: &TirOp) -> Option<&str> {
-    match op.attrs.get("_var") {
-        Some(AttrValue::Str(var)) => Some(var.as_str()),
-        _ => None,
-    }
+fn var_id(op: &TirOp) -> Option<TirNameId> {
+    op.simple_ir_var().map(|var| var.name)
 }
 
 fn is_store_var(op: &TirOp) -> bool {
     original_kind(op) == Some(molt_ir::OpKind::StoreVar)
 }
 
-fn op_reads_var(op: &TirOp, var: &str) -> bool {
-    var_attr(op) == Some(var)
+fn op_reads_var(op: &TirOp, var: TirNameId) -> bool {
+    var_id(op) == Some(var)
         && matches!(
             original_kind(op),
             Some(molt_ir::OpKind::LoadVar | molt_ir::OpKind::CopyVar | molt_ir::OpKind::DeleteVar)
@@ -129,14 +115,14 @@ fn store_source_is_missing(op: &TirOp, missing_values: &HashSet<ValueId>) -> boo
 fn missing_store_is_overwritten_before_read(
     block: &TirBlock,
     op_index: usize,
-    var: &str,
+    var: TirNameId,
     missing_values: &HashSet<ValueId>,
 ) -> bool {
     for op in block.ops.iter().skip(op_index + 1) {
         if op_reads_var(op, var) {
             return false;
         }
-        if is_store_var(op) && var_attr(op) == Some(var) {
+        if is_store_var(op) && var_id(op) == Some(var) {
             return !store_source_is_missing(op, missing_values);
         }
     }
@@ -157,7 +143,7 @@ fn dead_initial_missing_store_indices(block: &TirBlock) -> HashSet<usize> {
             if !is_store_var(op) || !store_source_is_missing(op, &missing_values) {
                 return None;
             }
-            let var = var_attr(op)?;
+            let var = var_id(op)?;
             missing_store_is_overwritten_before_read(block, index, var, &missing_values)
                 .then_some(index)
         })
@@ -229,8 +215,8 @@ pub(super) fn clone_function_body_with_fresh_ids(
         block_map.insert(bid, caller.fresh_block());
     }
     let inline_var_namespace = format!("__molt_inline_b{}_", block_map[&callee.entry_block].0);
-    let mut var_remap: HashMap<String, String> = HashMap::default();
-    let mut occupied_vars = collect_local_var_attrs(caller);
+    let mut var_remap: HashMap<TirNameId, TirNameId> = HashMap::default();
+    let mut occupied_vars = collect_local_vars(caller);
 
     // Mint fresh value ids for every non-parameter callee result and every
     // non-entry block argument, in a deterministic walk (blocks sorted; within a
@@ -308,7 +294,7 @@ pub(super) fn clone_function_body_with_fresh_ids(
         // Cloned ops with operands/results remapped. The SimpleIR value-name
         // annotations are dropped (see `clone_attrs_without_simple_names`): they
         // describe callee producers, not original caller producers with the
-        // same spelling. `_var` local-slot names are remapped into a
+        // same spelling. Authored local-slot names are remapped into a
         // private per-inline namespace because store_var/load_var/
         // copy_var/delete_var carry Python local identity through round-trips,
         // and a callee `i` must not become the caller's `i` after splicing.
@@ -331,12 +317,7 @@ pub(super) fn clone_function_body_with_fresh_ids(
                 if dead_missing_stores.contains(&op_index) {
                     return None;
                 }
-                let mut attrs = clone_attrs_for_inlined_body(
-                    op,
-                    &mut var_remap,
-                    &mut occupied_vars,
-                    &inline_var_namespace,
-                );
+                let mut attrs = clone_attrs_without_simple_names(&op.attrs);
                 remap_exception_label_attr(op.opcode, &mut attrs, &label_remap, &callee.name);
                 let mut cloned = clone_op_with(
                     op,
@@ -347,6 +328,13 @@ pub(super) fn clone_function_body_with_fresh_ids(
                 if let Some(remap) = &name_remap {
                     cloned.remap_names(remap);
                 }
+                rebind_inlined_var(
+                    &mut cloned,
+                    caller,
+                    &mut var_remap,
+                    &mut occupied_vars,
+                    &inline_var_namespace,
+                );
                 Some(cloned)
             })
             .collect();
@@ -487,24 +475,29 @@ mod transport_tests {
             (OpCode::ScfFor, None, "metadata", "metadata"),
             (OpCode::ScfWhile, None, "metadata", "metadata"),
         ] {
-            let mut attrs = AttrDict::default();
-
-            attrs.insert("_var".into(), AttrValue::Str(raw.into()));
-            let op = TirOp::new(opcode, vec![ValueId(0)], vec![])
+            let mut caller = TirFunction::new(
+                "caller".into(),
+                vec![],
+                crate::tir::types::TirType::None,
+                molt_ir::FunctionReturnAbi::Void,
+            );
+            let raw = caller.intern_name(raw);
+            let mut op = TirOp::new(opcode, vec![ValueId(0)], vec![])
                 .with_origin(origin)
                 .with_dialect(if matches!(opcode, OpCode::ScfFor | OpCode::ScfWhile) {
                     Dialect::Scf
                 } else {
                     Dialect::Molt
                 })
-                .with_attrs(attrs);
-            let cloned = clone_attrs_for_inlined_body(
-                &op,
+                .with_simple_ir_var(molt_ir::tir::ops::SimpleIrVar::new(raw, None));
+            rebind_inlined_var(
+                &mut op,
+                &mut caller,
                 &mut HashMap::default(),
                 &mut HashSet::default(),
                 "inline_",
             );
-            assert_eq!(cloned.get("_var"), Some(&AttrValue::Str(expected.into())));
+            assert_eq!(op.simple_ir_var_spelling(caller.names()), Some(expected));
         }
     }
 }

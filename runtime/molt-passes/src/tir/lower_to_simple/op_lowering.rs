@@ -16,11 +16,19 @@ use super::op_utils::{
 // Op lowering
 // ---------------------------------------------------------------------------
 
-fn local_destination(op: &TirOp, value_names: &SimpleValueNames) -> String {
-    let source = attr_str(&op.attrs, "_var")
-        .filter(|name| !name.is_empty())
-        .expect("named-local mutation requires an explicit _var destination");
-    value_names.local_slot(&source)
+fn local_destination(
+    op: &TirOp,
+    names: &molt_ir::tir::names::TirNameInterner,
+    value_names: &SimpleValueNames,
+) -> String {
+    let var = op
+        .simple_ir_var()
+        .expect("named-local mutation requires an explicit SimpleIR var destination");
+    assert!(
+        !names.resolve(var.name).is_empty(),
+        "named-local destination is empty"
+    );
+    value_names.local_slot(var.name, names)
 }
 
 fn assign_multi_result_transport(simple: &mut OpIR, op: &TirOp, value_names: &SimpleValueNames) {
@@ -62,7 +70,7 @@ pub(super) fn lower_op_many(
         let mut lowered = vec![OpIR {
             kind: molt_ir::OpKind::StoreVar,
             args: Some(operand_args(op, value_names)),
-            var: Some(local_destination(op, value_names)),
+            var: Some(local_destination(op, names, value_names)),
             ..OpIR::new(molt_ir::OpKind::StoreVar)
         }];
         if let Some(result) = op.results.first() {
@@ -347,7 +355,7 @@ fn lower_op(
         OpCode::DeleteVar => Some(OpIR {
             kind: molt_ir::OpKind::DeleteVar,
             args: Some(operand_args(op, value_names)),
-            var: Some(local_destination(op, value_names)),
+            var: Some(local_destination(op, names, value_names)),
             ..OpIR::new(molt_ir::OpKind::DeleteVar)
         }),
 
@@ -487,36 +495,27 @@ fn lower_op(
                 // records the exact operand only when var resolved to an SSA
                 // read; sentinel/literal metadata must not consume an argument.
                 // A definition is independent mutable storage.
-                let original_var = attr_str(&op.attrs, "_var");
                 let var_role = simpleir_var_field_role_table(original_kind);
-                let var_operand = match op.attrs.get("_simple_var_operand") {
-                    Some(AttrValue::Int(index)) => {
-                        assert!(
-                            var_role == SimpleIrVarFieldRole::Read && original_var.is_some(),
-                            "passthrough var operand requires an authored read field"
-                        );
-                        let index = usize::try_from(*index)
-                            .expect("passthrough var operand index must be nonnegative");
-                        assert!(
-                            index < op.operands.len(),
-                            "passthrough var operand index is out of bounds"
-                        );
-                        Some(index)
-                    }
-                    None => None,
-                    _ => panic!("passthrough var operand index must be an integer"),
-                };
-                let var = match (var_role, original_var) {
-                    (SimpleIrVarFieldRole::Definition, Some(source)) => {
-                        Some(value_names.local_slot(&source))
-                    }
-                    (SimpleIrVarFieldRole::Read, Some(source)) => Some(
-                        var_operand
-                            .map(|index| value_names.value_name(op.operands[index]))
-                            .unwrap_or(source),
-                    ),
-                    (_, original) => original,
-                };
+                let original_var = op.simple_ir_var();
+                let var_operand = original_var.and_then(|var| var.operand_index());
+                if let Some(index) = var_operand {
+                    assert_eq!(
+                        var_role,
+                        SimpleIrVarFieldRole::Read,
+                        "passthrough var operand belongs to a read"
+                    );
+                    assert!(
+                        index < op.operands.len(),
+                        "passthrough var operand index is out of bounds"
+                    );
+                }
+                let var = original_var.map(|var| match var_role {
+                    SimpleIrVarFieldRole::Definition => value_names.local_slot(var.name, names),
+                    SimpleIrVarFieldRole::Read => var_operand
+                        .map(|index| value_names.value_name(op.operands[index]))
+                        .unwrap_or_else(|| names.resolve(var.name).to_owned()),
+                    _ => names.resolve(var.name).to_owned(),
+                });
                 let args: Vec<_> = op
                     .operands
                     .iter()

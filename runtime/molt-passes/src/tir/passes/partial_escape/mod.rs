@@ -1949,6 +1949,7 @@ fn materialize(
             func.value_types.insert(object, TirType::DynBox);
             let mut allocation = TirOp::new(OpCode::ObjectAllocPlanned, vec![*class], vec![object]);
             allocation.attrs = template.attrs.clone();
+            allocation.set_simple_ir_var(template.simple_ir_var());
             allocation.set_definition_facts(template.definition_facts().clone());
             allocation.set_routing(template.routing().clone());
             allocation.set_flags(template.flags());

@@ -364,6 +364,15 @@ pub fn verify_operation_shapes(func: &TirFunction) -> Result<(), Vec<VerifyError
 fn verify_op_attributes(func: &TirFunction, errors: &mut Vec<VerifyError>) {
     for (bid, block) in &func.blocks {
         for (op_idx, op) in block.ops.iter().enumerate() {
+            if let Some(index) = op.simple_ir_var().and_then(|var| var.operand_index())
+                && index >= op.operands.len()
+            {
+                errors.push(VerifyError::op(
+                    *bid,
+                    op_idx,
+                    "SimpleIR variable operand index is out of bounds",
+                ));
+            }
             if !opcode_accepts_operand_count(op.opcode, op.operands.len()) {
                 errors.push(VerifyError::op(
                     *bid,

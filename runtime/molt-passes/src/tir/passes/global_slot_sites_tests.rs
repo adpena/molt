@@ -284,6 +284,8 @@ fn a_cell_read_reads_the_static_block_and_a_cell_store_makes_no_call() {
 #[test]
 fn an_init_dominated_cell_read_is_one_load_without_operands() {
     let mut func = function();
+    let name = func.intern_name("name");
+    let original_var = crate::tir::ops::SimpleIrVar::new(name, Some(1));
     let (dominated, checked) = (func.fresh_value(), func.fresh_value());
     func.value_types.insert(dominated, TirType::DynBox);
     func.value_types.insert(checked, TirType::DynBox);
@@ -296,12 +298,16 @@ fn an_init_dominated_cell_read_is_one_load_without_operands() {
         vec![ValueId(0), ValueId(1)],
         vec![dominated],
     );
+    first.origin = Some(molt_ir::OpKind::ModuleGetGlobal);
+    first.set_simple_ir_var(Some(original_var));
     first.set_global_slot(Some(&once));
     let mut second = TirOp::new(
         OpCode::ModuleGetGlobal,
         vec![ValueId(0), ValueId(1)],
         vec![checked],
     );
+    second.origin = Some(molt_ir::OpKind::ModuleGetGlobal);
+    second.set_simple_ir_var(Some(original_var));
     second.set_global_slot(Some(&cell(5)));
     let entry = func.entry_block;
     let block = func.block_mut(entry);
@@ -314,6 +320,7 @@ fn an_init_dominated_cell_read_is_one_load_without_operands() {
         values: vec![dominated],
     };
 
+    verify(&func);
     super::run(&mut func);
     verify(&func);
     let ops = entry_ops(&func);
@@ -331,6 +338,8 @@ fn an_init_dominated_cell_read_is_one_load_without_operands() {
     assert_eq!(ops[0].results, [dominated]);
     assert_eq!(ops[0].global_slot(), Some(once));
     assert_eq!(ops[0].origin, None);
+    assert!(ops[0].simple_ir_var().is_none());
+    assert!(ops[2].simple_ir_var().is_none());
     assert_eq!(ops[2].operands, [ops[1].results[0], ValueId(0), ValueId(1)]);
     assert_eq!(ops[2].results, [checked]);
 }

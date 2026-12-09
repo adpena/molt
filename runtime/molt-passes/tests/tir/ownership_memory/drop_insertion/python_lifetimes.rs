@@ -839,6 +839,7 @@ fn store_var_rebind_epoch_closes_old_scope_cleanup_candidate() {
     func.value_types.insert(cond, TirType::Bool);
     func.value_types.insert(old_truth, TirType::Bool);
 
+    let slot = func.intern_name("or_clause");
     let entry = func.entry_block;
     {
         let b = func.block_mut(entry);
@@ -847,8 +848,7 @@ fn store_var_rebind_epoch_closes_old_scope_cleanup_candidate() {
             vec![],
             vec![old_owner],
         ));
-        b.ops
-            .push(original_store_var("or_clause", old_owner, old_stored));
+        b.ops.push(original_store_var(slot, old_owner, old_stored));
         b.ops.push(op(OpCode::Copy, vec![cond_input], vec![cond]));
         b.terminator = Terminator::CondBranch {
             cond,
@@ -867,7 +867,7 @@ fn store_var_rebind_epoch_closes_old_scope_cleanup_candidate() {
         ops: vec![
             op(OpCode::Bool, vec![rebind_current], vec![old_truth]),
             original_copy_with_operands(molt_ir::OpKind::ListNew, vec![], vec![new_owner]),
-            original_store_var("or_clause", new_owner, new_stored),
+            original_store_var(slot, new_owner, new_stored),
         ],
         terminator: Terminator::Branch {
             target: join,
@@ -980,6 +980,7 @@ fn store_var_origin_carrier_live_to_return_cleanup_suppresses_source_release() {
         func.value_types.insert(value, TirType::DynBox);
     }
 
+    let slot = func.intern_name("args");
     let entry = func.entry_block;
     {
         let block = func.block_mut(entry);
@@ -988,7 +989,7 @@ fn store_var_origin_carrier_live_to_return_cleanup_suppresses_source_release() {
             vec![],
             vec![owner],
         ));
-        block.ops.push(original_store_var("args", owner, stored));
+        block.ops.push(original_store_var(slot, owner, stored));
         block.terminator = Terminator::Branch {
             target: carrier_a_block,
             args: vec![stored],
@@ -2247,6 +2248,7 @@ fn delete_var_releases_old_slot_at_delete_boundary() {
     func.value_types.insert(missing, TirType::None);
     func.value_types.insert(item, TirType::DynBox);
     func.value_types.insert(deleted, TirType::None);
+    let slot = func.intern_name("item");
     let entry = func.entry_block;
     {
         let finalizer_item = finalizer_object(&mut func, item);
@@ -2256,9 +2258,7 @@ fn delete_var_releases_old_slot_at_delete_boundary() {
         b.ops.push(missing_op);
         b.ops.push(finalizer_item);
         let mut delete = op(OpCode::DeleteVar, vec![missing, item], vec![deleted]);
-        delete
-            .attrs
-            .insert("_var".into(), AttrValue::Str("item".into()));
+        delete.set_simple_ir_var(Some(molt_ir::tir::ops::SimpleIrVar::new(slot, None)));
         b.ops.push(delete);
         b.ops.push(marker());
         b.terminator = Terminator::Return { values: vec![] };

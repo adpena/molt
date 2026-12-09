@@ -294,12 +294,13 @@ fn value_read_after_its_store_keeps_its_own_reference() {
 #[should_panic(expected = "stale Python binding custody")]
 fn cached_parameter_read_after_home_store_is_refused() {
     let mut func = function("cached_parameter_after_store", &[TRANSFERRED]);
+    let slot = func.intern_name("parameter");
     let param = parameter(&func, 0);
     let (cached, view) = (owned(&mut func), owned(&mut func));
     body(
         &mut func,
         vec![
-            original_store_var("parameter", param, cached),
+            original_store_var(slot, param, cached),
             store(0, param, view),
             read(vec![cached]),
             exit(),

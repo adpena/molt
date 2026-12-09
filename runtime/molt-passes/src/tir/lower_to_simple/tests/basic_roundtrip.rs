@@ -778,18 +778,16 @@ fn result_carrying_store_var_lowers_to_defined_alias_value() {
     let source = func.fresh_value();
     let stored = func.fresh_value();
     let entry = func.entry_block;
+    let slot = func.intern_name("slot");
     {
         let block = func.block_mut(entry);
         block
             .ops
             .push(TirOp::new(OpCode::ConstNone, vec![], vec![source]));
-        let mut attrs = AttrDict::default();
-
-        attrs.insert("_var".into(), AttrValue::Str("slot".into()));
         block.ops.push(
             TirOp::new(OpCode::Copy, vec![source], vec![stored])
                 .with_origin(molt_ir::OpKind::StoreVar)
-                .with_attrs(attrs),
+                .with_simple_ir_var(SimpleIrVar::new(slot, None)),
         );
         block.terminator = Terminator::Return {
             values: vec![stored],
@@ -853,7 +851,7 @@ fn result_carrying_store_var_lowers_to_defined_alias_value() {
                         op.origin,
                         Some(kind) if kind == molt_ir::OpKind::StoreVar
                     )
-                    && matches!(op.attrs.get("_var"), Some(AttrValue::Str(var)) if var == "slot")
+                    && op.simple_ir_var_spelling(relifted.names()) == Some("slot")
             })
         }),
         "store_var lifetime marker must survive a SimpleIR relift"
@@ -887,16 +885,16 @@ fn copy_var_reemission_uses_ssa_source_not_preserved_local_metadata() {
     let source = func.fresh_value();
     let copied = func.fresh_value();
     let entry = func.entry_block;
+    let slot = func.intern_name("x");
     {
         let block = func.block_mut(entry);
         block
             .ops
             .push(TirOp::new(OpCode::ConstNone, vec![], vec![source]));
-        let mut attrs = AttrDict::default();
-        attrs.insert("_var".into(), AttrValue::Str("x".into()));
-        block
-            .ops
-            .push(TirOp::new(OpCode::Copy, vec![source], vec![copied]).with_attrs(attrs));
+        block.ops.push(
+            TirOp::new(OpCode::Copy, vec![source], vec![copied])
+                .with_simple_ir_var(SimpleIrVar::new(slot, None)),
+        );
         block.terminator = Terminator::Return {
             values: vec![copied],
         };
@@ -934,18 +932,19 @@ fn copy_source_substitution_never_revives_transport_metadata() {
             Some("stale_local".to_string()),
             Some(SimpleValueNames::canonical_value_name(ValueId(1))),
         ] {
-            let mut attrs = AttrDict::default();
-            if let Some(metadata) = metadata {
-                attrs.insert("_var".into(), AttrValue::Str(metadata));
-            }
-            let mut op = TirOp::new(OpCode::Copy, vec![ValueId(1)], vec![ValueId(2)])
-                .with_origin(kind)
-                .with_attrs(attrs);
+            let mut names = molt_ir::tir::names::TirNameInterner::default();
+            let mut op =
+                TirOp::new(OpCode::Copy, vec![ValueId(1)], vec![ValueId(2)]).with_origin(kind);
+            op.set_simple_ir_var(
+                metadata
+                    .as_deref()
+                    .map(|metadata| SimpleIrVar::new(names.intern(metadata), None)),
+            );
             for source in [ValueId(1), ValueId(3)] {
                 op.operands[0] = source;
                 let lowered = super::super::op_lowering::lower_op_many(
                     &op,
-                    &Default::default(),
+                    &names,
                     &SimpleValueNames::default(),
                 );
                 assert_eq!(lowered.len(), 1, "{op:?}");
@@ -967,20 +966,16 @@ fn copy_source_substitution_never_revives_transport_metadata() {
 
 #[test]
 fn named_store_substitution_changes_source_but_not_destination() {
+    let mut names = molt_ir::tir::names::TirNameInterner::default();
+    let destination = names.intern("destination");
     for results in [vec![], vec![ValueId(2)]] {
         let mut op = TirOp::new(OpCode::Copy, vec![ValueId(1)], results)
             .with_origin(molt_ir::OpKind::StoreVar)
-            .with_attrs(AttrDict::from_iter([(
-                "_var".into(),
-                AttrValue::Str("destination".into()),
-            )]));
+            .with_simple_ir_var(SimpleIrVar::new(destination, None));
         for source in [ValueId(1), ValueId(3)] {
             op.operands[0] = source;
-            let lowered = super::super::op_lowering::lower_op_many(
-                &op,
-                &Default::default(),
-                &SimpleValueNames::default(),
-            );
+            let lowered =
+                super::super::op_lowering::lower_op_many(&op, &names, &SimpleValueNames::default());
             assert_eq!(lowered.len(), 1 + op.results.len());
             assert_eq!(lowered[0].kind, molt_ir::OpKind::StoreVar);
             assert_eq!(
@@ -1006,7 +1001,7 @@ fn named_store_substitution_changes_source_but_not_destination() {
 }
 
 #[test]
-#[should_panic(expected = "named-local mutation requires an explicit _var destination")]
+#[should_panic(expected = "named-local mutation requires an explicit SimpleIR var destination")]
 fn named_store_cannot_invent_a_destination_from_its_result() {
     super::super::op_lowering::lower_op_many(
         &TirOp::new(OpCode::Copy, vec![ValueId(1)], vec![ValueId(2)])
@@ -1018,7 +1013,7 @@ fn named_store_cannot_invent_a_destination_from_its_result() {
 }
 
 #[test]
-#[should_panic(expected = "named-local mutation requires an explicit _var destination")]
+#[should_panic(expected = "named-local mutation requires an explicit SimpleIR var destination")]
 fn named_delete_cannot_invent_a_destination_from_its_result() {
     super::super::op_lowering::lower_op_many(
         &TirOp::new(OpCode::DeleteVar, vec![], vec![ValueId(2)]),

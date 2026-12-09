@@ -951,7 +951,7 @@ fn store_var_survives_ssa_as_local_lifetime_marker() {
                     op.origin,
                     Some(kind) if kind == crate::OpKind::StoreVar
                 )
-                && matches!(op.attrs.get("_var"), Some(AttrValue::Str(var)) if var == "bag")
+                && op.simple_ir_var_spelling(&output.names) == Some("bag")
         })
         .collect();
     assert!(
@@ -962,7 +962,7 @@ fn store_var_survives_ssa_as_local_lifetime_marker() {
     assert_eq!(marker.operands.len(), 1);
     assert_eq!(marker.results.len(), 1);
     assert!(
-        matches!(marker.attrs.get("_var"), Some(AttrValue::Str(var)) if var == "bag"),
+        marker.simple_ir_var_spelling(&output.names) == Some("bag"),
         "store_var marker must preserve the Python local name"
     );
 }
@@ -999,7 +999,7 @@ fn copy_var_preserves_source_local_name_as_transport_attr() {
         .find(|op| {
             op.opcode == OpCode::Copy
                 && !op.origin.is_some()
-                && matches!(op.attrs.get("_var"), Some(AttrValue::Str(var)) if var == "x")
+                && op.simple_ir_var_spelling(&output.names) == Some("x")
         })
         .expect("copy_var must carry its original SimpleIR source-local name");
     assert_eq!(
@@ -1047,7 +1047,7 @@ fn copy_var_with_args_treats_var_as_transport_not_second_operand() {
         .find(|op| {
             op.opcode == OpCode::Copy
                 && !op.origin.is_some()
-                && matches!(op.attrs.get("_var"), Some(AttrValue::Str(var)) if var == "x")
+                && op.simple_ir_var_spelling(&output.names) == Some("x")
         })
         .expect("args-based copy_var must still carry its local-name metadata");
 

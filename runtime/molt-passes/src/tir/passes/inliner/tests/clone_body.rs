@@ -188,7 +188,7 @@ fn clone_attrs_without_simple_names_drops_only_value_names() {
 }
 
 #[test]
-fn clone_remaps_callee_local_var_attrs_to_private_namespace() {
+fn clone_remaps_callee_local_vars_to_private_namespace() {
     // A callee-local `i` slot must not become the caller's `i` after cloning.
     // The failed spectral_norm unlock exposed exactly this shape: inlined
     // callee store_var/load_var markers clobbered the caller loop locals when
@@ -204,22 +204,17 @@ fn clone_remaps_callee_local_var_attrs_to_private_namespace() {
     let loaded = callee.fresh_value();
     {
         let entry = callee.entry_block;
-        let mut store_attrs = AttrDict::default();
-
-        store_attrs.insert("_var".into(), AttrValue::Str("i".into()));
-        let mut load_attrs = AttrDict::default();
-
-        load_attrs.insert("_var".into(), AttrValue::Str("i".into()));
+        let slot = callee.intern_name("i");
         let block = callee.block_mut(entry);
         block.ops.push(
             TirOp::new(OpCode::Copy, vec![param], vec![stored])
                 .with_origin(molt_ir::OpKind::StoreVar)
-                .with_attrs(store_attrs),
+                .with_simple_ir_var(molt_ir::tir::ops::SimpleIrVar::new(slot, None)),
         );
         block.ops.push(
             TirOp::new(OpCode::Copy, vec![stored], vec![loaded])
                 .with_origin(molt_ir::OpKind::LoadVar)
-                .with_attrs(load_attrs),
+                .with_simple_ir_var(molt_ir::tir::ops::SimpleIrVar::new(slot, None)),
         );
         block.terminator = Terminator::Return {
             values: vec![loaded],
@@ -238,25 +233,20 @@ fn clone_remaps_callee_local_var_attrs_to_private_namespace() {
     let caller_slot = caller.fresh_value();
     {
         let entry = caller.entry_block;
-        let mut attrs = AttrDict::default();
-
-        attrs.insert("_var".into(), AttrValue::Str("i".into()));
+        let slot = caller.intern_name("i");
         caller.block_mut(entry).ops.push(
             TirOp::new(OpCode::Copy, vec![arg], vec![caller_slot])
                 .with_origin(molt_ir::OpKind::StoreVar)
-                .with_attrs(attrs),
+                .with_simple_ir_var(molt_ir::tir::ops::SimpleIrVar::new(slot, None)),
         );
     }
 
     let cloned = clone_function_body_with_fresh_ids(&callee, &mut caller, &[arg]);
     let cloned_entry = caller.block(cloned.entry);
-    let cloned_vars: Vec<String> = cloned_entry
+    let cloned_vars: Vec<&str> = cloned_entry
         .ops
         .iter()
-        .filter_map(|op| match op.attrs.get("_var") {
-            Some(AttrValue::Str(var)) => Some(var.clone()),
-            _ => None,
-        })
+        .filter_map(|op| op.simple_ir_var_spelling(caller.names()))
         .collect();
 
     assert_eq!(
@@ -278,7 +268,7 @@ fn clone_remaps_callee_local_var_attrs_to_private_namespace() {
     let caller_i_count = caller
         .blocks()
         .flat_map(|b| b.ops.iter())
-        .filter(|op| op.attrs.get("_var") == Some(&AttrValue::Str("i".into())))
+        .filter(|op| op.simple_ir_var_spelling(caller.names()) == Some("i"))
         .count();
     assert_eq!(
         caller_i_count, 1,
@@ -308,15 +298,7 @@ fn clone_drops_dead_initial_missing_store_to_private_callee_local() {
         let entry = callee.entry_block;
         let missing_attrs = AttrDict::default();
 
-        let mut missing_store_attrs = AttrDict::default();
-
-        missing_store_attrs.insert("_var".into(), AttrValue::Str("ij".into()));
-        let mut assigned_store_attrs = AttrDict::default();
-
-        assigned_store_attrs.insert("_var".into(), AttrValue::Str("ij".into()));
-        let mut load_attrs = AttrDict::default();
-
-        load_attrs.insert("_var".into(), AttrValue::Str("ij".into()));
+        let slot = callee.intern_name("ij");
         let block = callee.block_mut(entry);
         block.ops.push(
             TirOp::new(OpCode::Copy, vec![], vec![missing])
@@ -326,17 +308,17 @@ fn clone_drops_dead_initial_missing_store_to_private_callee_local() {
         block.ops.push(
             TirOp::new(OpCode::Copy, vec![missing], vec![missing_store])
                 .with_origin(molt_ir::OpKind::StoreVar)
-                .with_attrs(missing_store_attrs),
+                .with_simple_ir_var(molt_ir::tir::ops::SimpleIrVar::new(slot, None)),
         );
         block.ops.push(
             TirOp::new(OpCode::Copy, vec![param], vec![assigned])
                 .with_origin(molt_ir::OpKind::StoreVar)
-                .with_attrs(assigned_store_attrs),
+                .with_simple_ir_var(molt_ir::tir::ops::SimpleIrVar::new(slot, None)),
         );
         block.ops.push(
             TirOp::new(OpCode::Copy, vec![assigned], vec![loaded])
                 .with_origin(molt_ir::OpKind::LoadVar)
-                .with_attrs(load_attrs),
+                .with_simple_ir_var(molt_ir::tir::ops::SimpleIrVar::new(slot, None)),
         );
         block.terminator = Terminator::Return {
             values: vec![loaded],
@@ -359,9 +341,9 @@ fn clone_drops_dead_initial_missing_store_to_private_callee_local() {
     let private_slot_ops: Vec<&TirOp> = cloned_entry
         .ops
         .iter()
-        .filter(|op| match op.attrs.get("_var") {
-            Some(AttrValue::Str(var)) => var.starts_with("__molt_inline_b") && var.ends_with("_ij"),
-            _ => false,
+        .filter(|op| {
+            op.simple_ir_var_spelling(caller.names())
+                .is_some_and(|var| var.starts_with("__molt_inline_b") && var.ends_with("_ij"))
         })
         .collect();
 

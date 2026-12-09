@@ -694,12 +694,13 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
         if let Some(runtime) = op.runtime {
             return Some(runtime.symbol().to_owned());
         }
-        ["s_value", "_var"]
-            .iter()
-            .find_map(|key| match op.attrs.get(*key) {
-                Some(AttrValue::Str(symbol)) if !symbol.is_empty() => Some(symbol.clone()),
-                _ => None,
-            })
+        match op.attrs.get("s_value") {
+            Some(AttrValue::Str(symbol)) if !symbol.is_empty() => Some(symbol.clone()),
+            _ => op
+                .simple_ir_var_spelling(self.func.names())
+                .filter(|symbol| !symbol.is_empty())
+                .map(str::to_owned),
+        }
     }
 
     /// `value`, held as `source`, converted for a destination of type
@@ -1699,16 +1700,21 @@ mod tests {
     }
 
     /// A direct call of `target` with operands %0.. and result %`result`.
-    fn direct_call(target: &str, operands: u32, result: u32) -> TirOp {
-        let mut call = op(
+    fn direct_call(
+        target: &str,
+        operands: u32,
+        result: u32,
+    ) -> (TirOp, molt_ir::tir::names::TirNameInterner) {
+        let mut names = molt_ir::tir::names::TirNameInterner::default();
+        let target = names.intern(target);
+        let call = op(
             OpCode::Call,
             None,
             &(0..operands).collect::<Vec<_>>(),
             &[result],
-        );
-        call.attrs
-            .insert("_var".into(), AttrValue::Str(target.into()));
-        call
+        )
+        .with_simple_ir_var(molt_ir::tir::ops::SimpleIrVar::new(target, None));
+        (call, names)
     }
 
     /// One compiled function `symbol` of `params` returning `result`.
@@ -1740,7 +1746,7 @@ mod tests {
             .get_mut(symbol)
             .unwrap()
             .set_checked_raw_return(TirType::Bool);
-        let call = direct_call(symbol, 0, 0);
+        let (call, names) = direct_call(symbol, 0, 0);
         let run = lower_linked(
             Family::Call,
             call,
@@ -1748,7 +1754,7 @@ mod tests {
             program,
             Some(Repr::Bool),
             false,
-            Default::default(),
+            names,
         );
         assert!(
             run.fact
@@ -1770,7 +1776,7 @@ mod tests {
             vec![TirType::DynBox, TirType::I64],
             Some(TirType::DynBox),
         );
-        let call = direct_call(symbol, 2, 2);
+        let (call, names) = direct_call(symbol, 2, 2);
         let run = lower_linked(
             Family::Call,
             call,
@@ -1778,7 +1784,7 @@ mod tests {
             program,
             None,
             false,
-            Default::default(),
+            names,
         );
         assert!(run.fact.is_empty(), "{:?}", run.fact);
         assert_eq!(
@@ -1791,7 +1797,7 @@ mod tests {
     fn a_raw_direct_call_result_is_boxed_only_when_required_by_the_caller() {
         let symbol = "walker_compiled_raw";
         let program = linked(symbol, vec![TirType::I64, TirType::I64], Some(TirType::I64));
-        let call = direct_call(symbol, 2, 2);
+        let (call, names) = direct_call(symbol, 2, 2);
         let raw = compiled_result(symbol, &[2, 3]);
         for (repr, expected) in [(None, inline(raw as i64)), (Some(Repr::RawI64Safe), raw)] {
             let run = lower_linked(
@@ -1801,7 +1807,7 @@ mod tests {
                 program.clone(),
                 repr,
                 false,
-                Default::default(),
+                names.clone(),
             );
             assert!(run.fact.is_empty(), "{:?}", run.fact);
             assert_eq!(run.results, [Value::Word(expected)]);
@@ -1814,7 +1820,7 @@ mod tests {
         // the invocation word on entry; the enclosing call's word comes back.
         let symbol = "walker_compiled_handoff";
         let program = linked(symbol, vec![TirType::DynBox], Some(TirType::DynBox));
-        let mut call = direct_call(symbol, 2, 2);
+        let (mut call, names) = direct_call(symbol, 2, 2);
         call.opcode = OpCode::DirectCall;
         // Both machines: the interpreter and Cranelift machine code.
         let run = lower_linked(
@@ -1824,7 +1830,7 @@ mod tests {
             program,
             None,
             false,
-            Default::default(),
+            names,
         );
         assert!(run.fact.is_empty(), "{:?}", run.fact);
         assert_eq!(
@@ -1839,7 +1845,16 @@ mod tests {
 
     #[test]
     fn a_direct_call_of_an_unlinked_target_is_refused() {
-        let run = lower(Family::Call, direct_call("f", 1, 1), &[OBJECT], false);
+        let (call, names) = direct_call("f", 1, 1);
+        let run = lower_linked(
+            Family::Call,
+            call,
+            &[OBJECT],
+            BTreeMap::new(),
+            None,
+            false,
+            names,
+        );
         assert!(
             run.fact.len() == 1 && run.fact[0].contains("`f` has no exact native linkage ABI"),
             "{:?}",
