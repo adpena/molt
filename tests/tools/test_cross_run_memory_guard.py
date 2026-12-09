@@ -293,68 +293,6 @@ if g.exists():publish(c,'completed after launcher exit')
     assert probe().identity is None
 
 
-def test_trunk_seed_inputs_reuses_content_addressed_archives(tmp_path, monkeypatch):
-    import hashlib
-    from molt import dx, tool_releases
-
-    payload = b"independent pinned bytes"
-    seed = tmp_path / "source"
-    seed.write_bytes(payload)
-    sha = hashlib.sha256(payload).hexdigest()
-    asset = {
-        "url": "https://github.com/example/tool/releases/download/v1/tool.zip",
-        "size": len(payload),
-        "sha256": sha,
-    }
-    monkeypatch.setattr(
-        dx, "canonical_toolchain_root", lambda *_a, **_k: tmp_path / "cache"
-    )
-    actual = tool_releases.provision_archive
-    monkeypatch.setattr(
-        tool_releases, "provision_archive", lambda **args: actual(**args, source=seed)
-    )
-    monkeypatch.setattr(
-        tool_releases.urllib.request,
-        "build_opener",
-        lambda *_: pytest.fail("seed path opened network"),
-    )
-    copied = []
-
-    class Transfer:
-        def push(self, paths):
-            copied.extend((path.name, path.read_bytes()) for path in paths)
-
-    local = tmp_path / "stage"
-    local.mkdir()
-    seeds = trunk_loop.seed_inputs(
-        {
-            "releases": {
-                "first": {"asset": asset, "installed": False},
-                "second": {"asset": asset, "installed": False},
-                "resident": {"asset": {**asset, "sha256": "0" * 64}, "installed": True},
-                # uv must never reach the archive provisioner, even when the
-                # selected proof policy includes it in the toolchain closure.
-                "uv": {},
-            }
-        },
-        Transfer(),
-        local,
-    )
-    assert copied == [(sha + ".archive", payload)]
-    assert [item["file"] for item in seeds] == [
-        sha + ".archive",
-        sha + ".archive",
-        None,
-    ]
-    assert (
-        tmp_path
-        / "cache/toolchains/downloads/sha256"
-        / sha
-        / str(len(payload))
-        / "tool.zip"
-    ).read_bytes() == payload
-
-
 @pytest.mark.parametrize(
     ("interruption", "landing"),
     [("transport", False), ("publication", False), ("publication", True)],

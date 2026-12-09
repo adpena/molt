@@ -10,8 +10,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 from pathlib import Path
-from typing import Any, Literal, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Literal, Mapping, Sequence
 
 from molt.source_root import compiler_source_root
 from molt.host_python import FRONTEND_PYTHON_REQUIREMENT, frontend_python_supported
@@ -44,6 +45,9 @@ from molt.llvm_toolchain import (
 from molt.process_guard import run_completed_command as _run_completed_command
 from molt.process_guard import FRESH_EXECUTABLE_TIMEOUT_S
 from molt.process_environment import ProcessEnvironment
+
+if TYPE_CHECKING:
+    from tools.proof_plan import AdmittedToolchains, ToolchainPolicy
 
 
 @dataclass(frozen=True)
@@ -311,6 +315,43 @@ def _collect_setup_actions(checks: Sequence[Mapping[str, Any]]) -> list[dict[str
             seen.add(key)
             actions.append({"check": name, "level": level, "command": action})
     return actions
+
+
+def proof_toolchain_policies(
+    root: Path, names: tuple[str, ...] | None = None
+) -> tuple[ToolchainPolicy, ...]:
+    from tools.proof_plan import load_toolchain_policies
+
+    with (root / "tools" / "proof_plan.toml").open("rb") as manifest:
+        return load_toolchain_policies(tomllib.load(manifest), root=root, names=names)
+
+
+def probe_proof_toolchains(
+    root: Path,
+    policies: tuple[ToolchainPolicy, ...],
+    names: tuple[str, ...],
+    environment: Mapping[str, str],
+) -> AdmittedToolchains:
+    """Use the proof selectors and fingerprints without provisioning providers."""
+    from tools.proof_plan import (
+        AdmittedToolchains,
+        _not_provisioned,
+        project_toolchains,
+        toolchain_closure,
+        toolchain_fingerprints,
+    )
+
+    names = toolchain_closure(policies, names)
+    projection = project_toolchains(policies, names, environ=environment, root=root)
+    if projection.missing:
+        raise ValueError(_not_provisioned(projection.missing))
+    fingerprints = toolchain_fingerprints(
+        policies,
+        names,
+        python_executable=Path(sys.executable),
+        environment={**environment, **projection.delta},
+    )
+    return AdmittedToolchains(fingerprints=fingerprints, environment=projection.delta)
 
 
 def _build_toolchain_report(root: Path) -> _ToolchainReport:
@@ -918,6 +959,32 @@ def _build_toolchain_report(root: Path) -> _ToolchainReport:
             "dev": bool(cargo_path),
             "release": bool(cargo_path),
         }
+    if source_checkout and (root / "tools" / "proof_plan.toml").is_file():
+        try:
+            policies = proof_toolchain_policies(root)
+            groups: dict[str, list[str]] = {}
+            for policy in policies:
+                projection = policy.projection
+                # Host-only executables belong to their selected proof cells.
+                # Provider projections cover the managed source toolchain.
+                if policy.identity_kind == "executable" and projection is not None:
+                    groups.setdefault(projection, []).append(policy.name)
+            for group, names in groups.items():
+                label = f"proof-toolchains ({group})"
+                try:
+                    admitted = probe_proof_toolchains(
+                        root,
+                        policies,
+                        tuple(names),
+                        {**os.environ, "RUSTUP_AUTO_INSTALL": "0"},
+                    )
+                except (OSError, ValueError) as exc:
+                    record(label, False, str(exc))
+                else:
+                    record(label, True, ", ".join(admitted.fingerprints))
+        except (OSError, ValueError) as exc:
+            record("proof-toolchain-policy", False, str(exc))
+
     actions = _collect_setup_actions(checks)
     return _ToolchainReport(
         checks=checks,
