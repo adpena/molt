@@ -1,21 +1,14 @@
-"""``molt_dev.py storage``: the storage CLI and compile-cache pruning.
-
-The storage library (tools/molt_dev_storage.py) is imported by checkout
-maintenance, which ``molt.dx`` schedules, so it stays free of the compiler's
-cache stores. Compile-cache pruning reads those stores (molt.cache_eviction
-imports molt.cli), so it lives here, with the command that runs it.
-"""
+"""The ``molt_dev.py storage`` CLI for checkout storage."""
 
 from __future__ import annotations
 
 import argparse
-from collections.abc import Mapping
 import json
 import os
 from pathlib import Path
 import sys
 
-from molt.dx import artifact_root, storage_path
+from molt.dx import artifact_root
 from tools.molt_dev_storage import (
     inventory,
     migrate,
@@ -23,27 +16,6 @@ from tools.molt_dev_storage import (
     rebind_hot_state,
     trim,
 )
-
-
-def trim_compile_cache(
-    repo: Path, environment: Mapping[str, str], *, apply: bool
-) -> list[dict[str, object]]:
-    """Run the compile cache's own size and age retention."""
-    from molt.cache_eviction import _prune
-    from molt.default_paths import resolve_budget
-
-    max_gb, max_days = resolve_budget(None, None, environment)
-    return [
-        dict(
-            _prune(
-                storage_path(repo, "compile-cache", environment),
-                max_bytes=int(max_gb * 1024**3),
-                max_age_days=max_days,
-                dry_run=not apply,
-                environ=environment,
-            )
-        )
-    ]
 
 
 def cmd_storage(args: argparse.Namespace) -> int:
@@ -59,14 +31,7 @@ def cmd_storage(args: argparse.Namespace) -> int:
         )
     elif args.storage_command == "trim":
         result = provision_hot_state(artifact_root(repo, os.environ), apply=args.apply)
-        result += trim_compile_cache(repo, os.environ, apply=args.apply)
-        result += trim(
-            repo,
-            os.environ,
-            apply=args.apply,
-            legacy_temp=args.legacy_temp_root,
-            include_shared_preimages=True,
-        )
+        result += trim(repo, os.environ, apply=args.apply)
     else:
         result = provision_hot_state(artifact_root(repo, os.environ), apply=args.apply)
         result += migrate(
@@ -100,8 +65,9 @@ def add_arguments(subparsers: argparse._SubParsersAction) -> None:
     for name in ("inventory", "migrate", "trim"):
         command = commands.add_parser(name)
         command.add_argument("--repo", default=".")
-        if name != "inventory":
+        if name == "migrate":
             command.add_argument("--legacy-temp-root", type=Path)
+        if name != "inventory":
             modes = command.add_mutually_exclusive_group()
             modes.add_argument(
                 "--apply",

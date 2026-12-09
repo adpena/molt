@@ -396,8 +396,6 @@ def trim(
     *,
     apply: bool,
     policy_source: Path | None = None,
-    legacy_temp: Path | None = None,
-    include_shared_preimages: bool = False,
 ) -> list[dict[str, object]]:
     """Run existing provider GC and version retention, never sweep evidence."""
     from molt.tool_releases import load_tool_releases, tool_prefix
@@ -609,18 +607,6 @@ def trim(
                 }
             )
     result.extend(_collect_cargo_targets(repo, environment, apply=apply))
-    # Repository preimages have one Git custody owner. Historical user-cache
-    # and host-temp preimages require the operator's explicit inventory scope;
-    # a test/SDK checkout never takes custody of the account's global history.
-    result.extend(
-        migrate(
-            repo,
-            environment,
-            apply=apply,
-            legacy_temp=legacy_temp,
-            repository_only=not include_shared_preimages,
-        )
-    )
     return result
 
 

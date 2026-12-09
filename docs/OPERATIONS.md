@@ -668,7 +668,8 @@ controllers and pinned toolchains stay; browser/Edgebox input trees use their
 lock-file producer and command lifetime locks; an exclusive lifetime lock is required
 to retire any older proven generation. Provider caches retain their own
 protocols: uv uses `uv cache prune`, and an unsatisfied byte budget is reported.
-Compile-cache selection honors the family artifact binding even when
+Use `molt cache prune --dry-run` to inspect the compiler cache. Its scheduled
+retention and explicit prune honor the family artifact binding even when
 `MOLT_EXT_ROOT` is unset. Toolchain providers publish last use only after exact
 receipt/hash validation, with external locks covering publication and readers.
 
