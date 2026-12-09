@@ -17266,6 +17266,7 @@ def test_postsubmit_cannot_switch_a_sandbox_with_unclosed_source_readers(
 ) -> None:
     from molt.memory_guard_paths import active_guard_marker_dir
     from molt.process_model import sample_processes
+    from tests.process_guard_common import install_module_view
     from tools import molt_dev_queue as queue
     from tools.molt_dev_gates import CancelReason, GateCancellation
     from tools.memory_guard_core.active_custody import (
@@ -17334,7 +17335,7 @@ def test_postsubmit_cannot_switch_a_sandbox_with_unclosed_source_readers(
 
         monkeypatch.setattr(queue, "_run_postsubmit_gates", cancel)
         monkeypatch.setattr(queue, "run_from_pinned_controller", hand_off)
-        monkeypatch.setattr(queue.time, "sleep", close)
+        install_module_view(monkeypatch, "time", queue.time, queue, sleep=close)
         assert queue.cmd_queue_postsubmit(args) == EXIT_OK
         expected = ("cancelled", older, "reader")
     else:
