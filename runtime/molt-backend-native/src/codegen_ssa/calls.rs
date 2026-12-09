@@ -1879,7 +1879,7 @@ mod tests {
             index: 0,
         };
         let reader = molt_codegen_abi::box_ptr_bits((&raw mut cursor).expose_provenance() as u64);
-        let inputs = [reader as u64, NONE_WORD];
+        let inputs = [reader as u64, molt_codegen_abi::box_none_bits() as u64];
         let mut call = op(OpCode::Call, None, &[0, 1], &[2]);
         call.runtime = Some(RuntimeFn::NextBuiltin);
 
