@@ -256,16 +256,16 @@ def test_guest_packages_script_installs_only_missing_packages(tmp_path):
     ]
 
 
-def test_guest_missing_uuid_mapping_refuses_on_ready_guest():
+def test_guest_missing_uuid_mapping_refuses_on_ready_guest() -> None:
     class Transport:
-        def shell_command(self, script):
+        def shell_command(self, script: str) -> str:
             if "flock -n" in script:
                 return ""
             raise RuntimeError(
                 "Missing root filesystem UUID mapping: /dev/disk/by-uuid/ for /dev/sdd"
             )
 
-        def wsl_root_command(self, script, *, timeout=60):
+        def wsl_root_command(self, script: str, *, timeout: int = 60) -> str:
             if "dpkg-query" in script:
                 return '{"installed":""}'
             return '{"changed":false,"restart":false}'
@@ -459,12 +459,12 @@ def test_wsl_admission_runs_once_per_guest_state_and_headroom_every_run(
 
 
 @pytest.mark.parametrize("pending", [False, True])
-def test_wsl_disk_maintenance_requires_an_operator(pending):
+def test_wsl_disk_maintenance_requires_an_operator(pending: bool) -> None:
     host = host_named("molt-gate")
     cap = host.wsl_disk_gb * 1024**3
 
     class Transport:
-        def windows_command(self, script):
+        def windows_command(self, script: str) -> str:
             if script == "wsl.exe --version":
                 return "WSL version: 3.0.3.0"
             assert "Get-ChildItem" in script
@@ -475,7 +475,7 @@ def test_wsl_disk_maintenance_requires_an_operator(pending):
                 }
             )
 
-        def shell_command(self, script):
+        def shell_command(self, script: str) -> str:
             if "lsblk -bdno SIZE" in script:
                 return str(cap if pending else 2 * cap)
             assert script.startswith("df -Pk / |")

@@ -701,6 +701,12 @@ def test_cancel_requires_the_owned_service_before_sending_a_stop(
     marker.write_text(nonce, encoding="ascii")
     description = tmp_path / "description"
     stopped = tmp_path / "stopped"
+    loginctl = tmp_path / "loginctl"
+    loginctl.write_text(
+        f"#!/bin/sh\nprintf '%s\\n' {shlex.quote(str(tmp_path))}\n",
+        encoding="utf-8",
+    )
+    loginctl.chmod(0o755)
     executable = tmp_path / "systemctl"
     executable.write_text(
         "#!/bin/sh\n"
