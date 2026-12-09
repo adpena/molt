@@ -37,6 +37,27 @@ from tests.uv_environment_test_support import shared_environment
 
 
 @pytest.mark.parametrize(
+    ("kind", "key"), [("pip-cache", "PIP_CACHE_DIR"), ("ruff-cache", "RUFF_CACHE_DIR")]
+)
+def test_declared_external_provider_cache_can_publish_its_owner(
+    tmp_path: Path, kind: custody_layout.ProviderCacheKind, key: str
+) -> None:
+    from molt.checkout_state import materialize_provider_cache, read_checkout_owner
+
+    repo = tmp_path / "source"
+    repo.mkdir()
+    provider = tmp_path / "provider"
+    provider.mkdir()
+    cache = provider.joinpath(*custody_layout.storage_rule(kind).relative)
+    env = ProcessEnvironment({key: str(cache)})
+
+    with dx.storage_write_check(repo, env, molt_only=False):
+        materialize_provider_cache(cache, kind=kind)
+    owner = read_checkout_owner(cache)
+    assert owner is not None and owner.path == provider and owner.kind == kind
+
+
+@pytest.mark.parametrize(
     ("path", "parent", "expected"),
     [
         (r"C:\root\child", r"\\?\c:\ROOT", True),

@@ -5801,7 +5801,8 @@ def test_scratch_rules_have_independent_mutation_oracles(tmp_path, monkeypatch, 
 def test_external_llvm_use_writes_only_admitted_control_files(
     tmp_path: Path, selector: str
 ) -> None:
-    from molt.checkout_state import checkout_state_control_files, toolchain_state_use
+    from molt.checkout_state import checkout_state_control_claims, toolchain_state_use
+    from molt.dx import storage_write_check
     from molt.llvm_toolchain import required_llvm_backend_pin
 
     owner = tmp_path / "sdk-owner"
@@ -5814,13 +5815,16 @@ def test_external_llvm_use_writes_only_admitted_control_files(
         "LLVM_SYS": pin.env_var,
     }[selector]
     environment = {name: str(prefix)}
-    with toolchain_state_use((prefix,), create=True):
+    with storage_write_check(ROOT, environment), toolchain_state_use(
+        (prefix,), create=True
+    ):
         pass
     written = {path for path in (owner / "target").rglob("*") if path.is_file()}
     assert written
-    admitted = set(checkout_state_control_files(ROOT, environment))
-    assert written <= admitted
-    assert all(prefix not in path.parents for path in admitted)
+    assert all(
+        not claim.path.is_relative_to(prefix)
+        for claim in checkout_state_control_claims(ROOT, environment)
+    )
 
 
 def test_an_explicit_wasi_sdk_use_writes_only_admitted_control_files(
@@ -5831,18 +5835,19 @@ def test_an_explicit_wasi_sdk_use_writes_only_admitted_control_files(
     file that use writes must be a control file the environment declares,
     which the storage-write authority admits (run 44486207951 refused
     .../molt-toolchains/target/.disk_guard/checkout-state-locks)."""
-    from molt.checkout_state import checkout_state_control_files, toolchain_state_use
+    from molt.checkout_state import toolchain_state_use
+    from molt.dx import storage_write_check
 
     toolchains = tmp_path / "runner-temp/molt-toolchains"
     prefix = toolchains / "toolchains/wasi-sdk-34.0-x86_64-linux-d34e38d01e428fe3"
     (prefix / "sdk").mkdir(parents=True)
     environment = {"WASI_SDK_PATH": str(prefix / "sdk")}
-    with toolchain_state_use((prefix,), create=True):
+    with storage_write_check(ROOT, environment), toolchain_state_use(
+        (prefix,), create=True
+    ):
         pass
     written = {path for path in (toolchains / "target").rglob("*") if path.is_file()}
     assert written
-    admitted = set(checkout_state_control_files(ROOT, environment))
-    assert written <= admitted, sorted(map(str, written - admitted))
 
 
 @pytest.mark.parametrize("over_budget", [False, True])
