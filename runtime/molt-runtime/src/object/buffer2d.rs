@@ -10,22 +10,7 @@ use crate::{
 };
 
 // The first payload word of each variant points directly at its cell array.
-#[repr(C, u64)]
-pub(crate) enum Buffer2DStorage {
-    I64(FixedBacking<i64>) = molt_codegen_abi::BUFFER2D_STORAGE_PACKED,
-    Boxed(FixedBacking<u64>) = 1,
-}
-
-const _: () = {
-    use core::mem::{offset_of, size_of};
-    use molt_codegen_abi::*;
-    assert!(offset_of!(Buffer2D, rows) == BUFFER2D_ROWS_OFFSET as usize);
-    assert!(offset_of!(Buffer2D, cols) == BUFFER2D_COLS_OFFSET as usize);
-    assert!(offset_of!(Buffer2D, data) == BUFFER2D_STORAGE_TAG_OFFSET as usize);
-    assert!(offset_of!(Buffer2D, data) + size_of::<u64>() == BUFFER2D_STORAGE_DATA_OFFSET as usize);
-    assert!(size_of::<Buffer2DStorage>() == 32);
-    assert!(size_of::<Buffer2D>() == 48);
-};
+molt_codegen_abi::define_buffer2d_storage!(FixedBacking<i64>, FixedBacking<u64>);
 
 pub(crate) unsafe fn visit_owned_values(buffer: *mut Buffer2D, mut visit: impl FnMut(u64)) {
     if buffer.is_null() {

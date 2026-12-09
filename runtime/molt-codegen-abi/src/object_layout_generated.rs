@@ -265,13 +265,67 @@ pub const RANGE_STEP_OFFSET: i32 = ::core::mem::offset_of!(RangePayload, step) a
 pub const ITERATOR_PAYLOAD_ABI: u64 =
     crate::fingerprint_words([0, 8, 12, 16, 24, 32, 0, 8, 16, 24, 32, 40, 0, 8, 16, 24]);
 
-pub const GENERATED_OBJECT_ABI_FINGERPRINT: u64 = 0x45424b236163cc81;
-pub const GENERATED_OBJECT_ABI_REVISION: u32 = 25;
+pub const BUFFER2D_ROWS_OFFSET: i32 = 0;
+pub const BUFFER2D_COLS_OFFSET: i32 = 8;
+pub const BUFFER2D_STORAGE_TAG_OFFSET: i32 = 16;
+pub const BUFFER2D_STORAGE_DATA_OFFSET: i32 =
+    BUFFER2D_STORAGE_TAG_OFFSET + SEQUENCE_STORAGE_WORD_BYTES as i32;
+pub const BUFFER2D_STORAGE_BOXED: u64 = 1;
+pub const BUFFER2D_STORAGE_PACKED: u64 = 2;
+pub const BUFFER2D_STORAGE_BYTES: usize = SEQUENCE_STORAGE_WORD_BYTES + LIST_STORAGE_BYTES;
+pub const BUFFER2D_PAYLOAD_BYTES: usize =
+    BUFFER2D_STORAGE_TAG_OFFSET as usize + BUFFER2D_STORAGE_BYTES;
+pub const BUFFER2D_STORAGE_ABI: u64 = crate::fingerprint_words([
+    BUFFER2D_STORAGE_BOXED,
+    BUFFER2D_STORAGE_BYTES as u64,
+    BUFFER2D_PAYLOAD_BYTES as u64,
+]);
+
+/// Declare the tagged storage around runtime-owned contiguous buffers.
+#[macro_export]
+macro_rules! define_buffer2d_storage {
+    ($packed:ty, $boxed:ty $(,)?) => {
+        #[repr(C, u64)]
+        pub(crate) enum Buffer2DStorage {
+            I64($packed) = $crate::BUFFER2D_STORAGE_PACKED,
+            Boxed($boxed) = $crate::BUFFER2D_STORAGE_BOXED,
+        }
+        const _: () = {
+            use ::core::mem::{align_of, size_of};
+            assert!(align_of::<$packed>() <= align_of::<u64>());
+            assert!(align_of::<$boxed>() <= align_of::<u64>());
+            assert!(size_of::<Buffer2DStorage>() == $crate::BUFFER2D_STORAGE_BYTES);
+        };
+    };
+}
+
+/// Declare the Buffer2D object payload with the runtime's backing.
+#[macro_export]
+macro_rules! define_buffer2d {
+    ($storage:ty $(,)?) => {
+        #[repr(C)]
+        pub(crate) struct Buffer2D {
+            pub(crate) rows: u64,
+            pub(crate) cols: u64,
+            pub(crate) data: $storage,
+        }
+        const _: () = {
+            use ::core::mem::{offset_of, size_of};
+            assert!(offset_of!(Buffer2D, rows) as i32 == $crate::BUFFER2D_ROWS_OFFSET);
+            assert!(offset_of!(Buffer2D, cols) as i32 == $crate::BUFFER2D_COLS_OFFSET);
+            assert!(offset_of!(Buffer2D, data) as i32 == $crate::BUFFER2D_STORAGE_TAG_OFFSET);
+            assert!(size_of::<Buffer2D>() == $crate::BUFFER2D_PAYLOAD_BYTES);
+        };
+    };
+}
+
+pub const GENERATED_OBJECT_ABI_FINGERPRINT: u64 = 0xa2e6403bf9809f09;
+pub const GENERATED_OBJECT_ABI_REVISION: u32 = 26;
 
 /// Name the link witness shared by compiled code and its runtime.
 #[macro_export]
 macro_rules! generated_object_abi_link_symbol {
     ($mode:literal) => {
-        concat!("molt_generated_object_abi_45424b236163cc81_", $mode, "_v25")
+        concat!("molt_generated_object_abi_a2e6403bf9809f09_", $mode, "_v26")
     };
 }

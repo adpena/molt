@@ -472,14 +472,6 @@ pub const fn refcount_word_with_owners(word: u32, owners: u32) -> u32 {
     }
 }
 
-/// Buffer2D payload words, checked next to the runtime storage definition.
-pub const BUFFER2D_ROWS_OFFSET: i32 = 0;
-pub const BUFFER2D_COLS_OFFSET: i32 = 8;
-pub const BUFFER2D_STORAGE_TAG_OFFSET: i32 = 16;
-pub const BUFFER2D_STORAGE_DATA_OFFSET: i32 = 24;
-/// Packed now points at cells directly. The old packed tag pointed to a vector.
-pub const BUFFER2D_STORAGE_PACKED: u64 = 2;
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct GeneratedObjectAbiFacts {
     pub header_size: i32,
@@ -578,12 +570,13 @@ pub struct GeneratedObjectAbiFacts {
     pub specialized_list_object_pointer_words: usize,
     pub list_object_trailer_words: usize,
     pub iterator_payload_abi: u64,
+    pub buffer2d_storage_abi: u64,
     pub header_layout_fingerprint: u64,
     pub value_boxing_fingerprint: u64,
 }
 
 impl GeneratedObjectAbiFacts {
-    pub const fn words(self) -> [u64; 98] {
+    pub const fn words(self) -> [u64; 99] {
         [
             self.header_size as i64 as u64,
             self.header_align as u64,
@@ -681,6 +674,7 @@ impl GeneratedObjectAbiFacts {
             self.specialized_list_object_pointer_words as u64,
             self.list_object_trailer_words as u64,
             self.iterator_payload_abi,
+            self.buffer2d_storage_abi,
             self.header_layout_fingerprint,
             self.value_boxing_fingerprint,
         ]
@@ -803,6 +797,7 @@ pub const GENERATED_OBJECT_ABI_FACTS: GeneratedObjectAbiFacts = GeneratedObjectA
     specialized_list_object_pointer_words: SPECIALIZED_LIST_OBJECT_POINTER_WORDS,
     list_object_trailer_words: LIST_OBJECT_TRAILER_WORDS,
     iterator_payload_abi: ITERATOR_PAYLOAD_ABI,
+    buffer2d_storage_abi: BUFFER2D_STORAGE_ABI,
     header_layout_fingerprint: HEADER_LAYOUT_FINGERPRINT,
     value_boxing_fingerprint: fingerprint_words([
         QNAN,
@@ -872,6 +867,7 @@ pub const RUNTIME_CALLABLE_KEY_SCHEME: u64 = runtime_callable_key("molt_func_new
 /// generated header layout. Revision 23 also binds the remainder of the
 /// sequence layout and its shared word width.
 /// Revision 24 binds the range and iterator layouts for both pointer widths.
+/// Revision 25 binds the Buffer2D storage layout and tags.
 const _: () = assert!(
     GENERATED_OBJECT_ABI_FACTS.fingerprint() == GENERATED_OBJECT_ABI_FINGERPRINT,
     "native generated-object ABI changed: update generated_object_identity",

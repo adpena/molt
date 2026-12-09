@@ -48,6 +48,7 @@ from tools.wasm_abi_gen.attached_entries import (  # noqa: E402
 from tools.wasm_abi_gen import compiled_declaration  # noqa: E402
 from tools.wasm_abi_gen.object_layout import (  # noqa: E402
     lean_header_facts,
+    render_rust_buffer2d_layout,
     render_rust_header,
     render_rust_iterator_storage,
     render_rust_object_identity,
@@ -1780,6 +1781,8 @@ def render_outputs(data: dict) -> dict[Path, str]:
         + render_rust_sequence_storage(data)
         + "\n"
         + render_rust_iterator_storage(data)
+        + "\n"
+        + render_rust_buffer2d_layout(data)
         + "\n"
         + render_rust_object_identity(data),
         label=OUT_OBJECT_LAYOUT_RS.name,

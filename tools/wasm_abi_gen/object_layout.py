@@ -398,3 +398,85 @@ def render_rust_iterator_storage(data: dict) -> str:
         + ["]);"]
     )
     return "\n".join(lines) + "\n"
+
+
+def render_rust_buffer2d_layout(data: dict) -> str:
+    layout = data["buffer2d_storage"]
+    dimensions = layout["dimension_words"]
+    tags = (layout["boxed_tag"], layout["packed_tag"])
+    if (
+        dimensions != ["rows", "cols"]
+        or any(type(tag) is not int or not 0 < tag < (1 << 64) for tag in tags)
+        or len(set(tags)) != len(tags)
+    ):
+        raise WasmAbiManifestError("invalid buffer2d_storage fields or tags")
+    word = data["sequence_storage"]["word_bytes"]
+    lines = [
+        f"pub const BUFFER2D_{field.upper()}_OFFSET: i32 = {index * word};"
+        for index, field in enumerate(dimensions)
+    ]
+    lines.extend(
+        [
+            f"pub const BUFFER2D_STORAGE_TAG_OFFSET: i32 = {len(dimensions) * word};",
+            "pub const BUFFER2D_STORAGE_DATA_OFFSET: i32 =",
+            "    BUFFER2D_STORAGE_TAG_OFFSET + SEQUENCE_STORAGE_WORD_BYTES as i32;",
+            f"pub const BUFFER2D_STORAGE_BOXED: u64 = {tags[0]};",
+            f"pub const BUFFER2D_STORAGE_PACKED: u64 = {tags[1]};",
+            "pub const BUFFER2D_STORAGE_BYTES: usize = SEQUENCE_STORAGE_WORD_BYTES + LIST_STORAGE_BYTES;",
+            "pub const BUFFER2D_PAYLOAD_BYTES: usize =",
+            "    BUFFER2D_STORAGE_TAG_OFFSET as usize + BUFFER2D_STORAGE_BYTES;",
+            "pub const BUFFER2D_STORAGE_ABI: u64 = crate::fingerprint_words([",
+            "    BUFFER2D_STORAGE_BOXED,",
+            "    BUFFER2D_STORAGE_BYTES as u64,",
+            "    BUFFER2D_PAYLOAD_BYTES as u64,",
+            "]);",
+            "",
+            "/// Declare the tagged storage around runtime-owned contiguous buffers.",
+            "#[macro_export]",
+            "macro_rules! define_buffer2d_storage {",
+            "    ($packed:ty, $boxed:ty $(,)?) => {",
+            "        #[repr(C, u64)]",
+            "        pub(crate) enum Buffer2DStorage {",
+            "            I64($packed) = $crate::BUFFER2D_STORAGE_PACKED,",
+            "            Boxed($boxed) = $crate::BUFFER2D_STORAGE_BOXED,",
+            "        }",
+            "        const _: () = {",
+            "            use ::core::mem::{align_of, size_of};",
+            "            assert!(align_of::<$packed>() <= align_of::<u64>());",
+            "            assert!(align_of::<$boxed>() <= align_of::<u64>());",
+            "            assert!(size_of::<Buffer2DStorage>() == $crate::BUFFER2D_STORAGE_BYTES);",
+            "        };",
+            "    };",
+            "}",
+            "",
+            "/// Declare the Buffer2D object payload with the runtime's backing.",
+            "#[macro_export]",
+            "macro_rules! define_buffer2d {",
+            "    ($storage:ty $(,)?) => {",
+            "        #[repr(C)]",
+            "        pub(crate) struct Buffer2D {",
+            *(f"            pub(crate) {field}: u64," for field in dimensions),
+            "            pub(crate) data: $storage,",
+            "        }",
+            "        const _: () = {",
+            "            use ::core::mem::{offset_of, size_of};",
+        ]
+    )
+    for field in dimensions:
+        lines.extend(
+            [
+                "            assert!(",
+                f"                offset_of!(Buffer2D, {field}) as i32 == $crate::BUFFER2D_{field.upper()}_OFFSET",
+                "            );",
+            ]
+        )
+    lines.extend(
+        [
+            "            assert!(offset_of!(Buffer2D, data) as i32 == $crate::BUFFER2D_STORAGE_TAG_OFFSET);",
+            "            assert!(size_of::<Buffer2D>() == $crate::BUFFER2D_PAYLOAD_BYTES);",
+            "        };",
+            "    };",
+            "}",
+        ]
+    )
+    return "\n".join(lines) + "\n"

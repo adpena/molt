@@ -171,9 +171,14 @@ forward = ["cached_tuple"]
 weak_container = ["expected_version", "projection"]
 range = ["start", "stop", "step"]
 
+[buffer2d_storage]
+dimension_words = ["rows", "cols"]
+boxed_tag = 1
+packed_tag = 2
+
 [generated_object_identity]
-revision = 25
-fingerprint = "45424b236163cc81"
+revision = 26
+fingerprint = "a2e6403bf9809f09"
 
 [[import]]
 name = "type_call"

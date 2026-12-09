@@ -934,12 +934,7 @@ pub(crate) struct PtrSlot(pub(crate) *mut u8);
 unsafe impl Send for PtrSlot {}
 unsafe impl Sync for PtrSlot {}
 
-#[repr(C)]
-pub(crate) struct Buffer2D {
-    pub(crate) rows: u64,
-    pub(crate) cols: u64,
-    pub(crate) data: buffer2d::Buffer2DStorage,
-}
+molt_codegen_abi::define_buffer2d!(buffer2d::Buffer2DStorage);
 
 /// Ownership of a memoryview descriptor, carried in the existing status byte.
 /// Callback descendants retain their root as an ordinary GC edge; that edge
