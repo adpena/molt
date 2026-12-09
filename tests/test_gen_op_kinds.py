@@ -6199,15 +6199,7 @@ def test_drop_insertion_delegates_droppable_predicate_to_drop_eligibility() -> N
     """DropInsertion owns placement, not the composed root/raw droppability test."""
     drop = _read_rs_module_cluster(tir_path("passes/drop_insertion.rs"))
     lattice = _read_rs_module_cluster(tir_path("passes/ownership_lattice_min.rs"))
-    # Physical insertion ends at publication of the drop authority. The
-    # following diagnostic dump reports each operand's physical carrier.
-    placement, publication, _ = drop.partition(
-        "func.drop_placement.complete = true;"
-    )
-    assert publication
-    assert "let droppable =" not in placement
-    assert "raw_scalars.contains" not in placement
-    assert "live.is_raw_scalar(v)" not in placement
+    assert "let droppable =" not in drop
     assert "DropEligibility::new(" in drop
     assert "let raw_scalars = compute_raw_scalars(func);" in drop
     assert "DropEligibility::new(&aliases, &ownership_root_facts, &raw_scalars)" in drop

@@ -29,7 +29,7 @@
 //!   * `next = Add(iv, step)` computed on the back-edge block, where `step` is
 //!     loop-invariant.
 //!
-//! When the back-edge increment carries the `no_signed_wrap` attribute (set by
+//! When the back-edge increment carries the `TirOpFlag::NoSignedWrap` flag (set by
 //! `range_devirt` for unit steps) — or is otherwise proven not to wrap — the
 //! recurrence is a sound `AddRec`. Without that proof we must NOT construct an
 //! `AddRec`: a wrapping increment is not affine over the integers, and a
@@ -39,7 +39,7 @@
 //! ## <a name="soundness"></a>Soundness rules (each one prevents a miscompile)
 //!
 //!   1. **No-wrap requirement for `AddRec`.** A back-edge `Add(iv, step)` only
-//!      forms an `AddRec` when it carries `no_signed_wrap`. Otherwise the value
+//!      forms an `AddRec` when it carries `TirOpFlag::NoSignedWrap`. Otherwise the value
 //!      is `Unknown`.
 //!   2. **Loop-invariant `step`.** The step must be loop-invariant (defined
 //!      outside the loop or a constant). A step that itself varies per-iteration

@@ -386,7 +386,7 @@ fn generate_unbound_homes<B: FrameBuilder>(b: &mut B, base: B::Word, homes: Home
             }
         }
         HomeCount::Dynamic(count) => b.counted_loop(count, false, |b, index| {
-            let offset = b.shift_left(index, 4);
+            let offset = b.shift_left(index, FRAME_HOME_SHIFT);
             let home = b.add(base, offset);
             let zero = b.constant(0);
             b.store_word(home, FRAME_HOME_KIND_OFFSET, zero);
@@ -451,7 +451,7 @@ pub fn generate_frame_pop<B: FrameBuilder>(
                             HomeCount::Dynamic(count) => count,
                         };
                         b.counted_loop(count, descending, |b, index| {
-                            let offset = b.shift_left(index, 4);
+                            let offset = b.shift_left(index, FRAME_HOME_SHIFT);
                             let home = b.add(base, offset);
                             generate_home_release(b, home, 0);
                         });
