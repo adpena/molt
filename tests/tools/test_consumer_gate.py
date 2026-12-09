@@ -413,7 +413,9 @@ def test_a_passing_run_records_its_static_gates(repo, monkeypatch):
     assert receipt["static_gates"] == [passing]
 
 
-def test_a_tool_change_selects_the_repository_policy_gates():
+def test_a_tool_change_selects_the_repository_policy_gates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     # The checks that cost landings 42-44 on 2026-11-07: the landing selects
     # them for any tool change, and now the gate runs them before commit.
     root = consumer_gate.ROOT
@@ -442,6 +444,15 @@ def test_a_tool_change_selects_the_repository_policy_gates():
         tree = run_guarded_test_process(
             ["git", "-C", str(root), "write-tree"], env=env, check=True
         ).stdout.strip()
+    git = consumer_gate._git
+
+    def read_tree(
+        repo: Path, *args: str, env: dict[str, str] | None = None
+    ) -> str:
+        assert args[0] != "commit-tree", "selection must leave no probe commit"
+        return git(repo, *args, env=env)
+
+    monkeypatch.setattr(consumer_gate, "_git", read_tree)
     selected = consumer_gate.static_gates(root, tree)
     # Which policy checks a tool change selects is the landing policy's
     # contract (tests/test_committed_gate_policy.py); the gate's contract is

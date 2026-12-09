@@ -388,9 +388,13 @@ def report_python_startup() -> None:
         input_report.refuse("Python usercustomize executed")
 
 
+def records_root(state_root: Path) -> Path:
+    return state_root / "build_records" / _RECORD_NAMESPACE
+
+
 def transient_root(state_root: Path) -> Path:
     """Where recorded builds keep their transient files: a product root."""
-    return state_root / "build_records" / _RECORD_NAMESPACE / _TRANSIENT_DIRNAME
+    return records_root(state_root) / _TRANSIENT_DIRNAME
 
 
 @contextmanager
@@ -438,13 +442,7 @@ def recording(
 
 
 def record_path(state_root: Path, key: str) -> Path:
-    return (
-        state_root
-        / "build_records"
-        / _RECORD_NAMESPACE
-        / key[:2]
-        / f"{key}{_RECORD_SUFFIX}"
-    )
+    return records_root(state_root) / key[:2] / f"{key}{_RECORD_SUFFIX}"
 
 
 def _publication_custody(paths: set[str], outputs: tuple[Path, ...]) -> set[str]:

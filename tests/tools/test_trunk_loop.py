@@ -103,6 +103,47 @@ class _Probe:
         return self.answer
 
 
+@pytest.mark.parametrize("discard_suffices", [True, False])
+def test_lima_backing_refusal_recovers_only_the_remaining_guest_deficit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, discard_suffices: bool
+) -> None:
+    from molt import disk_capacity
+
+    gib = 1024**3
+    host = cross_run.Host(
+        name="farm",
+        target="aarch64-unknown-linux-gnu",
+        transport="ssh",
+        os=cross_run.HostOS.LINUX,
+        lima_vm="farm",
+        custody_root="/home/u/Molt",
+        checkout="/home/u/Molt/molt-src",
+        remote_dir="/home/u/Molt/tmp/trunk-loop",
+    )
+    free = iter([40, 45] if discard_suffices else [40, 43, 45])
+    transport = _Probe("")
+
+    def admit(_paths: tuple[Path, ...], **_options: object) -> None:
+        available = next(free)
+        if available < 45:
+            probe = disk_capacity.DiskCapacityProbe(
+                tmp_path, tmp_path, available * gib, 45 * gib
+            )
+            raise disk_capacity.DiskCapacityError("shortfall", {}, rejected=(probe,))
+
+    monkeypatch.setattr(disk_capacity, "require_storage_capacity", admit)
+    trunk_loop.require_lima_backing_room(host, transport)
+    assert len(transport.scripts) == (1 if discard_suffices else 2)
+    assert "fstrim" in transport.scripts[0]
+    assert "disk_guard" not in transport.scripts[0]
+    if not discard_suffices:
+        assert "disk_guard.py --root /home/u/Molt --ensure-free" in transport.scripts[1]
+        assert f"available_kib * 1024 + {2 * gib}" in transport.scripts[1]
+        assert transport.scripts[1].index("disk_guard.py") < transport.scripts[1].index(
+            "fstrim"
+        )
+
+
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux farm flock")
 def test_host_busy_keeps_a_live_slot_removed_from_inventory(tmp_path: Path) -> None:
     from molt.file_locks import _release_file_lock, _try_acquire_file_lock
@@ -226,10 +267,12 @@ def test_a_busy_farm_host_queues_runs_across_its_worker_slots(
 
 
 @pytest.mark.parametrize("stalled", [False, True])
+@pytest.mark.parametrize("active_slots", [1, 4])
 def test_farm_collection_keeps_foreign_locks_and_stops_at_measured_headroom(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], stalled: bool
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], stalled: bool, active_slots: int
 ) -> None:
     from contextlib import ExitStack
+    from dataclasses import replace
 
     from molt.artifact_index import record_artifact
     from molt.checkout_state import LAST_USE_STAMP
@@ -271,7 +314,7 @@ def test_farm_collection_keeps_foreign_locks_and_stops_at_measured_headroom(
             return 0 if stalled or targets[2].exists() else 1 << 30
 
         trunk_loop.collect_farm_targets(
-            host,
+            replace(host, max_workers=active_slots),
             required_free_bytes=1 << 20,
             measure_free=measure,
         )
@@ -297,6 +340,45 @@ def test_farm_collection_keeps_foreign_locks_and_stops_at_measured_headroom(
     assert "record-held" in output
     assert ("collector stopped after low reclamation gain" in output) is stalled
     assert f"free bytes before=0 after={0 if stalled else 1 << 30}" in output
+
+
+def test_farm_shortfall_retires_old_compiler_partition_before_the_target(
+    tmp_path: Path,
+) -> None:
+    from molt.artifact_index import record_artifact
+
+    host = cross_run.Host(
+        name="farm",
+        target="aarch64-unknown-linux-gnu",
+        transport="ssh",
+        os=cross_run.HostOS.LINUX,
+        custody_root=str(tmp_path),
+        remote_dir=str(tmp_path),
+        max_workers=1,
+    )
+    target = trunk_loop.slot_cargo_target(tmp_path, 0)
+    old = target / ".molt-toolchains" / ("a" * 64)
+    current = target / ".molt-toolchains" / ("b" * 64)
+    for path in (old, current):
+        path.mkdir(parents=True)
+        (path / "object").write_bytes(b"compiled bytecode")
+    os.utime(old / "object", (1, 1))
+    os.utime(old, (1, 1))
+    trunk_loop.worker_slot_locks(host)[0].touch()
+    assert (
+        record_artifact(
+            target, root=target.parent.parent, lease=None, used_at=time.time()
+        )
+        is not None
+    )
+
+    trunk_loop.collect_farm_targets(
+        host,
+        required_free_bytes=1 << 20,
+        measure_free=lambda _: 0 if old.exists() else 1 << 30,
+    )
+    assert not old.exists()
+    assert current.is_dir() and target.is_dir()
 
 
 def test_farm_shortfall_reclaims_an_idle_shared_stdlib_generation_without_sizing(
@@ -343,6 +425,113 @@ def test_farm_shortfall_reclaims_an_idle_shared_stdlib_generation_without_sizing
         _release_file_lock(handle)
     assert old.is_dir() and used.is_dir()
     assert not expired.exists()
+
+
+def test_farm_shortfall_trims_idle_build_records(tmp_path: Path) -> None:
+    from molt.build_record import record_path, transient_root
+
+    host = cross_run.Host(
+        name="farm",
+        target="aarch64-unknown-linux-gnu",
+        transport="ssh",
+        os=cross_run.HostOS.LINUX,
+        custody_root=str(tmp_path),
+        remote_dir=str(tmp_path),
+        checkout=str(tmp_path),
+    )
+    cache = tmp_path / ".molt_cache"
+    idle = record_path(cache, "a" * 64)
+    active = record_path(cache, "b" * 64)
+    transient = transient_root(cache) / "build-worker"
+    for path in (idle, active, transient):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"build data")
+    os.utime(idle, (1, 1))
+    os.utime(transient, (1, 1))
+
+    trunk_loop.collect_farm_targets(
+        host,
+        required_free_bytes=1 << 20,
+        measure_free=lambda _: 0 if idle.exists() else 1 << 30,
+        environ={"MOLT_CACHE": str(cache)},
+    )
+    assert not idle.exists()
+    assert active.exists() and transient.exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="CPython POSIX bytecode mirror")
+def test_farm_shortfall_retires_bytecode_only_for_absent_worktrees(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from molt import uv_environment
+
+    host = cross_run.Host(
+        name="farm",
+        target="aarch64-unknown-linux-gnu",
+        transport="ssh",
+        os=cross_run.HostOS.LINUX,
+        custody_root=str(tmp_path),
+        remote_dir=str(tmp_path),
+        checkout=str(tmp_path / "molt-src"),
+    )
+    store = tmp_path / "python-environments"
+    monkeypatch.setattr(uv_environment, "environments_root", lambda *_args: store)
+    prefix = uv_environment.bytecode_prefix(store / "python")
+    worktrees = tmp_path / "worktrees"
+    live_checkout = worktrees / "live"
+    live_checkout.mkdir(parents=True)
+    live = prefix.joinpath(*live_checkout.parts[1:], "old-package")
+    dead = prefix.joinpath(*worktrees.parts[1:], "dead")
+    foreign = prefix.joinpath(*tmp_path.parts[1:], "another-source")
+    for path in (live, dead, foreign):
+        path.mkdir(parents=True)
+        (path / "entry.pyc").write_bytes(b"bytecode")
+
+    trunk_loop.collect_farm_targets(
+        host,
+        required_free_bytes=1 << 20,
+        measure_free=lambda _: 0 if dead.exists() else 1 << 30,
+    )
+    assert not dead.exists()
+    assert live.exists() and foreign.exists()
+
+
+def test_farm_scratch_reclamation_uses_closed_run_owners_and_usage_records(
+    tmp_path: Path,
+) -> None:
+    from molt.checkout_state import LAST_USE_STAMP, scratch_state_root
+
+    custody = tmp_path.resolve()
+    host = cross_run.Host(
+        name="farm",
+        target="aarch64-unknown-linux-gnu",
+        transport="ssh",
+        os=cross_run.HostOS.LINUX,
+        custody_root=str(custody),
+        checkout=str(custody / "molt-src"),
+        remote_dir=str(custody / "tmp" / "trunk-loop"),
+    )
+    live, retired = (
+        Path(trunk_loop.host_paths(host, token * 32)[0]) for token in ("a", "b")
+    )
+    live.mkdir(parents=True)
+    foreign = custody / "worktrees" / ("lane-" + "c" * 32)
+    container = custody / "tmp"
+    roots = [
+        scratch_state_root(container, owner=owner) for owner in (live, retired, foreign)
+    ]
+    idle = time.time() - 86400
+    for root in roots:
+        (root / "payload").write_text("scratch", encoding="utf-8")
+        os.utime(root / LAST_USE_STAMP, (idle, idle))
+    kept_live, old, kept_foreign = roots
+    trunk_loop.collect_farm_targets(
+        host,
+        required_free_bytes=1 << 20,
+        measure_free=lambda _: 0 if old.exists() else 1 << 30,
+    )
+    assert kept_live.is_dir() and kept_foreign.is_dir()
+    assert not old.exists()
 
 
 def test_wsl_capacity_credits_the_images_own_slack(tmp_path: Path) -> None:

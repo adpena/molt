@@ -20,6 +20,7 @@ import os
 from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
 import shlex
+import stat
 import subprocess
 import sys
 import time
@@ -515,7 +516,9 @@ printf '{"systemd":true,"root_uuid":"%s"}\n' "$uuid"
     )
 
 
-def require_lima_backing_room(host: cross_run.Host) -> None:
+def require_lima_backing_room(
+    host: cross_run.Host, transport: cross_run.SSHTransport
+) -> None:
     """Refuse a Lima host unless this machine's disk can hold one more build.
 
     The guest's disk is a sparse image on this machine's disk, so the guest's
@@ -526,13 +529,68 @@ def require_lima_backing_room(host: cross_run.Host) -> None:
     growth is its Cargo targets, so the image admits as that class: the build
     floor plus one proof build.
     """
-    from molt.disk_capacity import require_storage_capacity
+    from molt.disk_capacity import DiskCapacityError, require_storage_capacity
 
-    require_storage_capacity(
-        (host.lima_dir,),
-        kind="cargo-target",
-        additional_bytes=host.proof_build_gb * 1024**3,
+    def admit() -> None:
+        require_storage_capacity(
+            (host.lima_dir,),
+            kind="cargo-target",
+            additional_bytes=host.proof_build_gb * 1024**3,
+        )
+
+    try:
+        admit()
+        return
+    except DiskCapacityError as refusal:
+        if (
+            host.custody_root is None
+            or host.checkout is None
+            or not refusal.rejected
+            or refusal.rejected[0].error is not None
+            or refusal.rejected[0].available_bytes is None
+        ):
+            raise
+
+    discard = shlex.join(lima_discard_argv(host.custody_root))
+    print(transport.shell_command(discard, timeout=_RETIREMENT_TIMEOUT_S))
+    try:
+        admit()
+        return
+    except DiskCapacityError as refusal:
+        if not refusal.rejected:
+            raise
+        (probe,) = refusal.rejected
+        if probe.error is not None or probe.available_bytes is None:
+            raise
+        deficit = probe.required_bytes - probe.available_bytes
+
+    # Translate the remaining Mac deficit into an additional guest free-space
+    # demand. The guest's storage policy chooses what it may reclaim.
+    custody = shlex.quote(host.custody_root)
+    reclaim = remote_argv(
+        host,
+        checkout_python(
+            host_uv(host),
+            "tools/disk_guard.py",
+            "--root",
+            host.custody_root,
+            "--ensure-free",
+        ),
+        cwd=host.checkout,
     )
+    result = transport.shell_command(
+        f"""set -eu
+available_kib=$(df -Pk {custody} | awk 'END {{print $4}}')
+test -n "$available_kib"
+gib=1073741824
+target=$(((available_kib * 1024 + {deficit} + gib - 1) / gib))
+{reclaim} "$target"
+{discard}
+""",
+        timeout=_RETIREMENT_TIMEOUT_S,
+    )
+    print(result)
+    admit()
 
 
 def require_wsl_headroom(host: cross_run.Host, used: int) -> int:
@@ -643,7 +701,7 @@ def provision_host(args, *, transport=None) -> dict:
     transport = transport or cross.SSHTransport(host)
     # Report capacity BEFORE downloading a toolchain or cloning the repository.
     if host.lima_vm is not None:
-        require_lima_backing_room(host)
+        require_lima_backing_room(host, transport)
     if host.is_windows:
         disk = "$d=Get-PSDrive C; [pscustomobject]@{free=$d.Free} | ConvertTo-Json -Compress"
         free = json.loads(transport.shell_command(disk))["free"]
@@ -1463,11 +1521,11 @@ def start(
         ]
     )
     transport = cross.SSHTransport(host)
+    checkout, control = host_paths(host, transport._nonce)
     if host.wsl_distribution:
         admit_wsl_host(host, transport)
     if host.lima_vm is not None:
-        require_lima_backing_room(host)
-    checkout, control = host_paths(host, transport._nonce)
+        require_lima_backing_room(host, transport)
     from molt.disk_capacity import require_build_capacity
     from molt.dx import artifact_root
 
@@ -2632,12 +2690,197 @@ def slot_cargo_target(custody_root: Path, slot: int) -> Path:
 
 
 def worker_slot_locks(host: cross_run.Host) -> tuple[Path, ...]:
-    """The host's slot locks, shared by admission and both retirement paths."""
+    """The host's slot locks for the currently admitted worker slots."""
     stage = Path(host.remote_dir)
     return tuple(
         stage / ("trunk-worker.lock" if slot == 0 else f"trunk-worker.{slot}.lock")
         for slot in range(host.max_workers)
     )
+
+
+def lima_discard_argv(custody: str) -> list[str]:
+    return [
+        "/bin/sh",
+        "-ec",
+        'mount=$(findmnt --first-only --noheadings --output TARGET --target "$1")\n'
+        'exec sudo -n fstrim --verbose -- "$mount"',
+        "farm-discard",
+        custody,
+    ]
+
+
+def discard_lima_free_blocks(custody: Path) -> None:
+    from tools.command_execution import CommandExecutor
+
+    commands = CommandExecutor.for_file(__file__, stem="MOLT_CROSS")
+    process = commands.start_owned(lima_discard_argv(str(custody)))
+    status = commands.wait_owned(process, timeout=_RETIREMENT_TIMEOUT_S)
+    if status != 0:
+        print(
+            f"Lima guest discard failed for {custody}: exit {status}", file=sys.stderr
+        )
+
+
+
+def recorded_worker_slot_locks(stage: Path) -> Iterator[tuple[int, Path]]:
+    """Discover occupied or ended slots from their persistent lock files."""
+    yield 0, stage / "trunk-worker.lock"
+    for path in stage.glob("trunk-worker.*.lock"):
+        slot = path.name.removeprefix("trunk-worker.").removesuffix(".lock")
+        with contextlib.suppress(FileNotFoundError):
+            if re.fullmatch(r"[1-9][0-9]*", slot) and stat.S_ISREG(
+                path.lstat().st_mode
+            ):
+                yield int(slot), path
+
+
+
+def reclaim_slot_toolchain_partitions(
+    target: Path,
+    *,
+    custody: Path,
+    free: int,
+    required_free_bytes: int,
+    measure: Callable[[Path], int],
+    environ: Mapping[str, str],
+) -> int:
+    """Reclaim older compiler inputs while retaining the newest target graph."""
+    from tools import disk_guard
+
+    partitions = disk_guard.stale_toolchain_partitions(
+        target, now=time.time(), idle_s=0.0
+    )
+    if not partitions:
+        return free
+    root = target.parent.parent
+    scope = (custody, root)
+    config = disk_guard.GuardConfig.from_env(environ)
+    protected = disk_guard._protected_paths(scope, environ)
+    result = disk_guard.ReclaimResult("pressure", str(root), True, free, free)
+    device = custody.stat().st_dev
+
+    def still_eligible(candidate: disk_guard.Candidate, now: float) -> str | None:
+        if disk_guard._device_of(candidate.path) != device:
+            return "pressure-volume-changed"
+        if candidate.path not in disk_guard.stale_toolchain_partitions(
+            target, now=now, idle_s=0.0
+        ):
+            return "toolchain-partition-became-newest"
+        return disk_guard._pressure_skip_reason(
+            candidate, now=now, min_idle_s=config.min_idle_s, protected=protected
+        )
+
+    for path, used in sorted(partitions.items(), key=lambda row: row[1]):
+        if free >= required_free_bytes:
+            break
+        candidate = disk_guard.Candidate(path, "toolchain-partition", used)
+        removed, error, skipped = disk_guard._retire_candidate(
+            candidate,
+            root,
+            config,
+            scope_roots=scope,
+            now_fn=time.time,
+            eligible=still_eligible,
+            result=result,
+        )
+        if removed:
+            print(f"{path}: replaced toolchain partition")
+            free = measure(custody)
+        elif error is not None or skipped is not None:
+            print(f"{path}: retained ({error or skipped})")
+    return free
+
+
+def reclaim_farm_scratch(
+    host: cross_run.Host,
+    custody: Path,
+    free: int,
+    required_free_bytes: int,
+    measure: Callable[[Path], int],
+) -> int:
+    """Retire recorded scratch whose nonce-owned source allocation is gone."""
+    from molt.checkout_state import (
+        LAST_USE_STAMP,
+        PROTECTION_WINDOW_S,
+        bound_checkout_owner,
+        checkout_state_retirement,
+        owner_is_absent,
+    )
+    from molt.custody_layout import disk_scratch_roots_of
+    from molt.file_publication import (
+        durable_remove_path,
+        reclaim_retired_paths,
+        resolve_owned_path,
+    )
+    from tools.disk_guard import _guard_protection, assert_safe_to_delete
+
+    container, _ = disk_scratch_roots_of(custody)
+    if (
+        not container.is_dir()
+        or container.is_symlink()
+        or container.stat().st_dev != custody.stat().st_dev
+    ):
+        return free
+
+    if reclaim_retired_paths(container, retirement_scope="scratch"):
+        free = measure(custody)
+        if free >= required_free_bytes:
+            return free
+
+    def last_use(path: Path) -> float | None:
+        owner = bound_checkout_owner(path, custody)
+        if owner is None or owner.kind != "scratch":
+            return None
+        nonce = owner.path.name.rsplit("-", 1)[-1]
+        if re.fullmatch(r"[0-9a-f]{32}", nonce) is None:
+            return None
+        if str(owner.path) not in host_paths(host, nonce):
+            return None
+        # An extant source allocation can still have a detached reader.
+        if not owner_is_absent(owner, custody):
+            return None
+        stamp = (path / LAST_USE_STAMP).lstat()
+        if not stat.S_ISREG(stamp.st_mode):
+            return None
+        return stamp.st_mtime
+
+    cutoff = time.time() - PROTECTION_WINDOW_S
+    candidates: list[tuple[float, Path]] = []
+    with os.scandir(container) as entries:
+        for entry in entries:
+            if not entry.is_dir(follow_symlinks=False):
+                continue
+            path = Path(entry.path)
+            with contextlib.suppress(FileNotFoundError):
+                used = last_use(path)
+                if used is not None and used <= cutoff:
+                    candidates.append((used, path))
+    for used, path in sorted(candidates):
+        if free >= required_free_bytes:
+            break
+        with checkout_state_retirement(path) as exclusive:
+            if not exclusive:
+                continue
+            try:
+                if (
+                    resolve_owned_path(path) != path
+                    or path.stat().st_dev != custody.stat().st_dev
+                    or last_use(path) != used
+                    or _guard_protection((custody,)).protects(path, custody)
+                ):
+                    continue
+                assert_safe_to_delete(path, custody)
+                durable_remove_path(
+                    path, retirement_scope="scratch", reclaim_existing=False
+                )
+            except (OSError, ValueError) as error:
+                print(f"{host.name}: scratch {path} retained: {error}")
+                continue
+        measured = measure(custody)
+        if measured <= free:
+            return measured
+        free = measured
+    return free
 
 
 def collect_farm_targets(
@@ -2676,8 +2919,8 @@ def collect_farm_targets(
     try:
         before = measure(custody)
         free = before
+        env = os.environ if environ is None else environ
         if free < required_free_bytes and host.checkout is not None:
-            env = os.environ if environ is None else environ
             cache = _default_molt_cache(environ=env, cwd=Path(host.checkout))
             if (
                 cache.is_relative_to(custody)
@@ -2691,9 +2934,38 @@ def collect_farm_targets(
                     measure_free=measure,
                     environ=env,
                 )
+                if free < required_free_bytes:
+                    from molt.build_record import records_root, trim_if_due
+
+                    with contextlib.suppress(FileNotFoundError, ValueError):
+                        records = resolve_owned_path(records_root(cache))
+                        if (
+                            records.is_dir()
+                            and records.stat().st_dev == custody.stat().st_dev
+                        ):
+                            trim_if_due(records)
+                            free = measure(custody)
+            if free < required_free_bytes:
+                from molt.uv_environment import retire_checkout_bytecode
+
+                retired = retire_checkout_bytecode(
+                    Path(host.checkout),
+                    custody / "worktrees",
+                    custody=custody,
+                    environ=env,
+                )
+                if retired:
+                    print(
+                        f"{host.name}: retired bytecode of {len(retired)} removed worktree(s)"
+                    )
+                    free = measure(custody)
+        if free < required_free_bytes and host.checkout is not None:
+            free = reclaim_farm_scratch(
+                host, custody, free, required_free_bytes, measure
+            )
         if free < required_free_bytes:
             candidates = []
-            for slot, lock in enumerate(worker_slot_locks(host)):
+            for slot, lock in recorded_worker_slot_locks(Path(host.remote_dir)):
                 target = slot_cargo_target(custody, slot)
                 root = target.parent.parent
                 index = artifact_index.index_for(root)
@@ -2742,6 +3014,25 @@ def collect_farm_targets(
                             f"{host.name}: slot {slot} skipped: target record differs"
                         )
                         continue
+                    with (
+                        artifact_index._run_owner_lock(index, records[0].key) as owner,
+                        artifact_index.exclusive_artifact_use(target) as admitted,
+                    ):
+                        if (
+                            owner is not None
+                            and admitted
+                            and artifact_index.read_records(index) == records
+                        ):
+                            free = reclaim_slot_toolchain_partitions(
+                                target,
+                                custody=custody,
+                                free=free,
+                                required_free_bytes=required_free_bytes,
+                                measure=measure,
+                                environ=env,
+                            )
+                    if free >= required_free_bytes:
+                        break
                     report = artifact_index.collect_cargo_targets(
                         (root,),
                         mode=artifact_index.CollectMode.APPLY,
@@ -2760,7 +3051,10 @@ def collect_farm_targets(
                         break
                 finally:
                     _release_file_lock(handle)
-        print(f"{host.name}: free bytes before={before} after={measure(custody)}")
+        after = measure(custody)
+        print(f"{host.name}: free bytes before={before} after={after}")
+        if host.lima_vm is not None and after > before:
+            discard_lima_free_blocks(custody)
     finally:
         _release_file_lock(collector)
 

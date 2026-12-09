@@ -297,17 +297,30 @@ record publication and reader use. Native links and shared-image construction
 hold the archive generation's shared lock through linker exit. The collector
 reads flat metadata and acquires the prune and exclusive publication locks
 before removal.
-It measures free space after each retirement. If more space is needed, the
-collector tries each slot flock in last-use
-order, using the newer of the record and the target's last-use stamp, and
-hands only its single recorded coordinate to the existing Cargo
-collector. It keeps a target held by a build or record lock and measures free
-bytes after collection. The previous slot locations are outside this
-collector's custody. Existing guarded-controller cache retention remains enabled;
+It measures free space after each retirement. Under pressure it retires
+bytecode mirrors of absent farm worktrees without walking live checkout caches
+and lets the build-record store trim entries at its usual retention age and cadence.
+Recorded farm scratch is eligible when its checkout owner is gone, its use
+stamp is idle, and its guard and use locks are clear. Eligibility uses the
+record and stamp. If more space is needed, the collector tries each recorded slot flock in last-use order, including slots
+removed from the current inventory. It uses the newer of the record and the
+target's last-use stamp. It tries stale toolchain partitions under the target's
+lock before handing the recorded coordinate to the Cargo collector. The newest
+partition stays with a retained target. A build or record lock protects the
+target. The collector measures free
+bytes after collection. On Lima, a collection that regained guest space runs
+`fstrim` on the filesystem holding the farm's custody root, so the Mac can
+reuse those blocks from the sparse VM image. The previous slot locations are
+outside this collector's custody. Existing guarded-controller cache retention remains enabled;
 its budgets cover classified evictable entries, not a hard quota on all Cargo
 outputs. Reuse and retention qualification on the live hosts remain separate
 from this path selection. Existing hand-made environments remain in custody
 until the replacement passes on their host.
+
+Lima backing-volume admission discards guest free blocks after a measured
+shortfall. If the Mac still lacks space, the guest's existing pressure
+collector reclaims by last use toward the remaining deficit, then issues
+discard again. A fresh Mac measurement decides whether the build can start.
 
 The selected command/dependency closure supplies required toolchains. Existing
 `ProofPlan`, `toolchain_env.selected_toolchains`, `molt.checkout_provisioning`
