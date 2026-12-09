@@ -3,19 +3,19 @@ repos:
     hooks:
       - id: public-source-boundary
         name: reject tracked files outside public source (docs/ROOT_LAYOUT.md)
-        entry: uv run python tools/check_public_source_boundary.py
+        entry: python -B tools/check_public_source_boundary.py
         language: system
         pass_filenames: false
         always_run: true
       - id: proof-plan-freshness
         name: generated proof-plan freshness
-        entry: uv run python tools/gen_proof_plan.py --check --from-index
+        entry: python -B tools/gen_proof_plan.py --check --from-index
         language: system
         pass_filenames: false
         always_run: true
       - id: numeric-error-policy-freshness
         name: numeric exception policy freshness
-        entry: uv run python3 tools/gen_python_numeric_errors.py --check
+        entry: python -B tools/gen_python_numeric_errors.py --check
         language: system
         pass_filenames: false
         always_run: true
@@ -24,22 +24,22 @@ repos:
         # --force-exclude: the hook passes staged paths explicitly, and ruff only
         # honours pyproject's extend-exclude (generated modules) for explicit paths
         # with this flag.
-        entry: uv run ruff check --force-exclude
+        entry: ruff check --force-exclude
         language: system
         types_or: [python, pyi]
       - id: ruff-format
         name: ruff format check
-        entry: uv run ruff format --check --force-exclude
+        entry: ruff format --check --force-exclude
         language: system
         types_or: [python, pyi]
       - id: ty
         name: ty
-        entry: uv run ty check src tests/findings
+        entry: ty check src tests/findings
         language: system
         pass_filenames: false
       - id: secret-guard
         name: secret guard
-        entry: uv run python3 tools/secret_guard.py --staged
+        entry: python -B tools/secret_guard.py --staged
         language: system
         pass_filenames: false
       - id: staged-whitespace-check
@@ -49,7 +49,7 @@ repos:
         pass_filenames: false
       - id: actionlint
         name: GitHub Actions static validation
-        entry: uv run python3 tools/check_github_actions.py
+        entry: python -B tools/check_github_actions.py
         language: system
         files: ^\.github/(?:actions|workflows)/.*\.ya?ml$
         pass_filenames: false

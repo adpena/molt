@@ -4202,12 +4202,13 @@ def test_pre_commit_hooks_are_read_only_by_default() -> None:
     assert "repo: https://github.com/astral-sh/ruff-pre-commit" not in pre_commit_text
     # The hooks pass staged paths explicitly; only --force-exclude makes ruff
     # honour pyproject's extend-exclude (generated modules) for explicit paths.
-    assert "uv run ruff check --force-exclude" in pre_commit_text
+    assert "entry: ruff check --force-exclude" in pre_commit_text
     assert f"--python {default_python}" not in pre_commit_text
     assert "--fix" not in pre_commit_text
     assert "- id: ruff-format" in pre_commit_text
-    assert "uv run ruff format --check --force-exclude" in pre_commit_text
-    assert "uv run ty check src" in pre_commit_text
+    assert "entry: ruff format --check --force-exclude" in pre_commit_text
+    assert "entry: ty check src" in pre_commit_text
+    assert "entry: uv run" not in pre_commit_text
     assert "tools/secret_guard.py --staged" in pre_commit_text
     assert "- id: end-of-file-fixer" not in pre_commit_text
     assert "- id: trailing-whitespace" not in pre_commit_text
@@ -4246,7 +4247,10 @@ def test_default_ci_python_version_comes_from_single_file() -> None:
 def test_repo_githook_delegates_to_pre_commit_authority() -> None:
     hook_text = _read(".githooks/pre-commit")
 
-    assert "pre-commit run --hook-stage pre-commit" in hook_text
+    assert (
+        "uv run --no-project python -B tools/venv_exec.py pre-commit run --hook-stage pre-commit"
+        in hook_text
+    )
     assert "tools/secret_guard.py" not in hook_text
 
 

@@ -880,8 +880,8 @@ Build knobs (optional):
 
 ### Pre-commit (Read-only checks)
 ```bash
-uv run pre-commit install
-uv run pre-commit run -a
+uv run --no-project python -B tools/venv_exec.py pre-commit install
+uv run --no-project python -B tools/venv_exec.py pre-commit run -a
 ```
 
 Default pre-commit hooks are check-only. Use explicit commands such as
