@@ -53,6 +53,7 @@ from tools.wasm_abi_gen.object_layout import (  # noqa: E402
     render_rust_class_storage,
     render_rust_header,
     render_rust_iterator_storage,
+    render_rust_method_site_storage,
     render_rust_object_identity,
     render_rust_sequence_storage,
 )
@@ -1789,6 +1790,8 @@ def render_outputs(data: dict) -> dict[Path, str]:
         + render_rust_c_heap_header(data)
         + "\n"
         + render_rust_class_storage(data)
+        + "\n"
+        + render_rust_method_site_storage(data)
         + "\n"
         + render_rust_object_identity(data),
         label=OUT_OBJECT_LAYOUT_RS.name,

@@ -685,3 +685,60 @@ def render_rust_class_storage(data: dict) -> str:
         "}",
     ]
     return "\n".join(lines) + "\n"
+
+
+def render_rust_method_site_storage(data: dict) -> str:
+    layout = data["method_site_storage"]
+    fields = layout["fields"]
+    defaults = layout["max_defaults"]
+    empty = layout["empty_class"]
+    lookups = layout["lookups"]
+    lookup_order = ("ordinary", "enter", "exit")
+    if (
+        len(fields) != len(set(fields))
+        or any(not re.fullmatch(r"[a-z][a-z0-9_]*", field) for field in fields)
+        or "defaults" not in fields
+        or type(defaults) is not int
+        or not 0 < defaults <= 0xFF
+        or type(empty) is not int
+        or not 0 < empty < (1 << 64)
+        or set(lookups) != set(lookup_order)
+        or any(type(value) is not int or not 0 <= value < 1 << 64 for value in lookups.values())
+        or len(set(lookups.values())) != len(lookups)
+    ):
+        raise WasmAbiManifestError("invalid method_site_storage record")
+    lines = [
+        f"pub const METHOD_SITE_MAX_DEFAULTS: usize = {defaults};",
+        f"pub const METHOD_SITE_EMPTY_CLASS: u64 = {empty};",
+        "pub const METHOD_SITE_NO_DICT: u64 = u64::MAX;",
+        *(f"pub const METHOD_SITE_LOOKUP_{key.upper()}: u64 = {lookups[key]};" for key in lookup_order),
+        "",
+        "#[repr(C)]",
+        "struct MethodSiteRecord {",
+    ]
+    for field in fields:
+        slot_type = "[u64; METHOD_SITE_MAX_DEFAULTS]" if field == "defaults" else "u64"
+        lines.append(f"    {field}: {slot_type},")
+    lines.extend(["}", ""])
+    for field in fields:
+        lines.extend(
+            [
+                f"pub const METHOD_SITE_{field.upper()}_OFFSET: i32 =",
+                f"    ::core::mem::offset_of!(MethodSiteRecord, {field}) as i32;",
+            ]
+        )
+    lines.extend(
+        [
+            "pub const METHOD_SITE_RECORD_BYTES: usize = ::core::mem::size_of::<MethodSiteRecord>();",
+            "pub const METHOD_SITE_NAME_BYTES_OFFSET: i32 = METHOD_SITE_RECORD_BYTES as i32;",
+            "pub const METHOD_SITE_LAYOUT_ABI: u64 = crate::fingerprint_words([",
+            *(f"    METHOD_SITE_{field.upper()}_OFFSET as u64," for field in sorted(fields)),
+            "    METHOD_SITE_RECORD_BYTES as u64,",
+            "    METHOD_SITE_MAX_DEFAULTS as u64,",
+            "    METHOD_SITE_EMPTY_CLASS,",
+            "    METHOD_SITE_NO_DICT,",
+            *(f"    METHOD_SITE_LOOKUP_{key.upper()}," for key in lookup_order),
+            "]);",
+        ]
+    )
+    return "\n".join(lines) + "\n"

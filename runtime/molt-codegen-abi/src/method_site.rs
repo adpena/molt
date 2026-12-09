@@ -34,52 +34,15 @@ use crate::word::WordComparison;
 use crate::{
     CLASS_LAYOUT_VERSION_OFFSET, HEADER_AUX_KIND_CLASS_INLINE, HEADER_AUX_OFFSET,
     HEADER_CLASS_WORD_BITS_MASK, HEADER_SIZE_CLASS_AUX_KIND_SHIFT, HEADER_SIZE_CLASS_OFFSET,
+    METHOD_SITE_ARITY_OFFSET, METHOD_SITE_CLASS_OFFSET, METHOD_SITE_DEFAULT_COUNT_OFFSET,
+    METHOD_SITE_DEFAULTS_OFFSET, METHOD_SITE_DICT_OFFSET, METHOD_SITE_EMPTY_CLASS,
+    METHOD_SITE_ENTRY_OFFSET, METHOD_SITE_FUNCTION_OFFSET, METHOD_SITE_LOOKUP_ENTER,
+    METHOD_SITE_LOOKUP_EXIT, METHOD_SITE_LOOKUP_OFFSET, METHOD_SITE_LOOKUP_ORDINARY,
+    METHOD_SITE_MAX_DEFAULTS, METHOD_SITE_NAME_BYTES_OFFSET, METHOD_SITE_NAME_LEN_OFFSET,
+    METHOD_SITE_NAME_OFFSET, METHOD_SITE_NO_DICT, METHOD_SITE_RECORD_BYTES,
+    METHOD_SITE_REGISTERED_OFFSET, METHOD_SITE_SHAPE_OFFSET, METHOD_SITE_VERSION_OFFSET,
     THREAD_RECORD_PENDING_INVOCATION_OFFSET,
 };
-
-/// Words in a site record before its name bytes. Every word is 8-byte
-/// aligned.
-pub const METHOD_SITE_RECORD_WORDS: usize = 14;
-pub const METHOD_SITE_RECORD_BYTES: usize = METHOD_SITE_RECORD_WORDS * 8;
-/// The receiver's class: the masked class word of its header, a boxed class
-/// object the record owns a reference to. `METHOD_SITE_EMPTY_CLASS` when the
-/// record is empty: its low bit is set, so it equals no masked class word.
-pub const METHOD_SITE_CLASS_OFFSET: i32 = 0;
-/// The receiver header's 32-bit word at `HEADER_SIZE_CLASS_OFFSET`
-/// (size class, then aux kind): the auxiliary word holds the class inline,
-/// and every instance of the class has the same allocation size.
-pub const METHOD_SITE_SHAPE_OFFSET: i32 = 8;
-/// The class's layout version when the record was filled. The runtime bumps
-/// it on every mutation of the class or of a class in its MRO (HF-812).
-pub const METHOD_SITE_VERSION_OFFSET: i32 = 16;
-/// The byte offset of the instance-dictionary word from the object address,
-/// or `METHOD_SITE_NO_DICT` when instances of the class have none.
-pub const METHOD_SITE_DICT_OFFSET: i32 = 24;
-/// The plain function the class resolves the name to (owned).
-pub const METHOD_SITE_FUNCTION_OFFSET: i32 = 32;
-/// The function's fixed-arity entry, `entry(context, args..)`: a code address
-/// on native targets, a table index on wasm32. Zero: the call takes the
-/// runtime.
-pub const METHOD_SITE_ENTRY_OFFSET: i32 = 40;
-/// The entry's positional arity.
-pub const METHOD_SITE_ARITY_OFFSET: i32 = 48;
-/// How many of the function's trailing positional defaults the record holds,
-/// at most `METHOD_SITE_MAX_DEFAULTS`.
-pub const METHOD_SITE_DEFAULT_COUNT_OFFSET: i32 = 56;
-/// The function's last `METHOD_SITE_MAX_DEFAULTS` positional defaults, right
-/// aligned: the last default is the last word. Each is owned.
-pub const METHOD_SITE_DEFAULTS_OFFSET: i32 = 64;
-/// Nonzero once the runtime has registered the record for teardown and
-/// function-mutation invalidation.
-pub const METHOD_SITE_REGISTERED_OFFSET: i32 = 80;
-/// The interned attribute name (owned), or zero until the site's first miss.
-pub const METHOD_SITE_NAME_OFFSET: i32 = 88;
-/// The byte length of the attribute name; its UTF-8 bytes follow the record
-/// words. Both are fixed when the program is built.
-pub const METHOD_SITE_NAME_LEN_OFFSET: i32 = 96;
-/// The site's lookup (`MethodSiteLookup`), fixed when the program is built.
-pub const METHOD_SITE_LOOKUP_OFFSET: i32 = 104;
-pub const METHOD_SITE_NAME_BYTES_OFFSET: i32 = 112;
 
 /// A special method a special site loads: a typed identity, never a spelled
 /// name at run time (the runtime maps each to its `NameId`).
@@ -115,26 +78,22 @@ impl MethodSiteLookup {
     /// The record's `METHOD_SITE_LOOKUP_OFFSET` word.
     pub const fn word(self) -> u64 {
         match self {
-            Self::Ordinary => 0,
-            Self::Special(SpecialMethod::Enter) => 1,
-            Self::Special(SpecialMethod::Exit) => 2,
+            Self::Ordinary => METHOD_SITE_LOOKUP_ORDINARY,
+            Self::Special(SpecialMethod::Enter) => METHOD_SITE_LOOKUP_ENTER,
+            Self::Special(SpecialMethod::Exit) => METHOD_SITE_LOOKUP_EXIT,
         }
     }
 
     /// The lookup a record's `METHOD_SITE_LOOKUP_OFFSET` word names.
     pub const fn from_word(word: u64) -> Option<Self> {
         match word {
-            0 => Some(Self::Ordinary),
-            1 => Some(Self::Special(SpecialMethod::Enter)),
-            2 => Some(Self::Special(SpecialMethod::Exit)),
+            METHOD_SITE_LOOKUP_ORDINARY => Some(Self::Ordinary),
+            METHOD_SITE_LOOKUP_ENTER => Some(Self::Special(SpecialMethod::Enter)),
+            METHOD_SITE_LOOKUP_EXIT => Some(Self::Special(SpecialMethod::Exit)),
             _ => None,
         }
     }
 }
-
-pub const METHOD_SITE_EMPTY_CLASS: u64 = 1;
-pub const METHOD_SITE_NO_DICT: u64 = u64::MAX;
-pub const METHOD_SITE_MAX_DEFAULTS: usize = 2;
 
 /// The shape word of an object whose auxiliary word holds its class inline.
 pub const fn method_site_header_shape(size_class: u16) -> u64 {
@@ -144,7 +103,14 @@ pub const fn method_site_header_shape(size_class: u16) -> u64 {
 /// The size of the record of a site whose attribute name is `name_len`
 /// bytes: the words, then the name, padded to a whole word.
 pub const fn method_site_record_size(name_len: usize) -> usize {
-    METHOD_SITE_RECORD_BYTES + name_len.div_ceil(8) * 8
+    let word = core::mem::size_of::<u64>();
+    METHOD_SITE_RECORD_BYTES + name_len.div_ceil(word) * word
+}
+
+/// The byte offset of one owned entry in the defaults array.
+pub const fn method_site_default_offset(slot: usize) -> i32 {
+    assert!(slot < METHOD_SITE_MAX_DEFAULTS);
+    METHOD_SITE_DEFAULTS_OFFSET + (core::mem::size_of::<u64>() * slot) as i32
 }
 
 /// Write the initial record of a site that loads `name` by `lookup` into
@@ -160,7 +126,8 @@ pub fn write_method_site_record_image(name: &[u8], lookup: MethodSiteLookup, ima
     image.fill(0);
     let word = |image: &mut [u8], offset: i32, value: u64| {
         let at = offset as usize;
-        image[at..at + 8].copy_from_slice(&value.to_le_bytes());
+        let bytes = value.to_le_bytes();
+        image[at..at + bytes.len()].copy_from_slice(&bytes);
     };
     word(image, METHOD_SITE_CLASS_OFFSET, METHOD_SITE_EMPTY_CLASS);
     word(image, METHOD_SITE_NAME_LEN_OFFSET, name.len() as u64);
@@ -170,15 +137,15 @@ pub fn write_method_site_record_image(name: &[u8], lookup: MethodSiteLookup, ima
 }
 
 const _: () = {
-    assert!(METHOD_SITE_NAME_BYTES_OFFSET as usize == METHOD_SITE_RECORD_BYTES);
-    assert!(METHOD_SITE_REGISTERED_OFFSET + 8 == METHOD_SITE_NAME_OFFSET);
+    let word = core::mem::size_of::<u64>() as i32;
+    assert!(METHOD_SITE_REGISTERED_OFFSET + word == METHOD_SITE_NAME_OFFSET);
     assert!(
-        METHOD_SITE_DEFAULTS_OFFSET as usize + METHOD_SITE_MAX_DEFAULTS * 8
-            == METHOD_SITE_REGISTERED_OFFSET as usize
+        METHOD_SITE_DEFAULTS_OFFSET + METHOD_SITE_MAX_DEFAULTS as i32 * word
+            == METHOD_SITE_REGISTERED_OFFSET
     );
-    assert!(METHOD_SITE_NAME_OFFSET + 8 == METHOD_SITE_NAME_LEN_OFFSET);
-    assert!(METHOD_SITE_NAME_LEN_OFFSET + 8 == METHOD_SITE_LOOKUP_OFFSET);
-    assert!(METHOD_SITE_LOOKUP_OFFSET + 8 == METHOD_SITE_NAME_BYTES_OFFSET);
+    assert!(METHOD_SITE_NAME_OFFSET + word == METHOD_SITE_NAME_LEN_OFFSET);
+    assert!(METHOD_SITE_NAME_LEN_OFFSET + word == METHOD_SITE_LOOKUP_OFFSET);
+    assert!(METHOD_SITE_LOOKUP_OFFSET + word == METHOD_SITE_NAME_BYTES_OFFSET);
     assert!(METHOD_SITE_EMPTY_CLASS & !HEADER_CLASS_WORD_BITS_MASK != 0);
 };
 
@@ -315,8 +282,7 @@ pub fn generate_method_site_call<B: MethodSiteBuilder>(
                     for (index, slot) in
                         (METHOD_SITE_MAX_DEFAULTS - k..METHOD_SITE_MAX_DEFAULTS).enumerate()
                     {
-                        let default =
-                            b.load_word(record, METHOD_SITE_DEFAULTS_OFFSET + 8 * slot as i32);
+                        let default = b.load_word(record, method_site_default_offset(slot));
                         b.retain(default);
                         defaults[index] = default;
                     }

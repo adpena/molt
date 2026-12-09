@@ -209,9 +209,25 @@ reference_order = [
 ]
 optional_tail = "struct_sequence"
 
+# The entry is a native code address or a wasm table index. The writable
+# prefix before registered owns the class, function and right-aligned defaults.
+# Shape captures the receiver header's allocation class and auxiliary kind.
+# Version is the admitting class layout epoch. Dict is the instance dictionary
+# offset, or the no-dictionary sentinel. Registered marks teardown custody.
+# Name owns the interned attribute, initialized on the first miss.
+# Name length and lookup are immutable, followed by the UTF-8 name bytes.
+[method_site_storage]
+fields = [
+  "class", "shape", "version", "dict", "function", "entry", "arity",
+  "default_count", "defaults", "registered", "name", "name_len", "lookup",
+]
+max_defaults = 2
+empty_class = 1
+lookups = { ordinary = 0, enter = 1, exit = 2 }
+
 [generated_object_identity]
-revision = 28
-fingerprint = "ba85e919f23bd115"
+revision = 29
+fingerprint = "b67b7b441cb2c3e0"
 
 [[import]]
 name = "type_call"

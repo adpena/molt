@@ -470,13 +470,81 @@ macro_rules! define_class_reference_slots {
     };
 }
 
-pub const GENERATED_OBJECT_ABI_FINGERPRINT: u64 = 0xba85e919f23bd115;
-pub const GENERATED_OBJECT_ABI_REVISION: u32 = 28;
+pub const METHOD_SITE_MAX_DEFAULTS: usize = 2;
+pub const METHOD_SITE_EMPTY_CLASS: u64 = 1;
+pub const METHOD_SITE_NO_DICT: u64 = u64::MAX;
+pub const METHOD_SITE_LOOKUP_ORDINARY: u64 = 0;
+pub const METHOD_SITE_LOOKUP_ENTER: u64 = 1;
+pub const METHOD_SITE_LOOKUP_EXIT: u64 = 2;
+
+#[repr(C)]
+struct MethodSiteRecord {
+    class: u64,
+    shape: u64,
+    version: u64,
+    dict: u64,
+    function: u64,
+    entry: u64,
+    arity: u64,
+    default_count: u64,
+    defaults: [u64; METHOD_SITE_MAX_DEFAULTS],
+    registered: u64,
+    name: u64,
+    name_len: u64,
+    lookup: u64,
+}
+
+pub const METHOD_SITE_CLASS_OFFSET: i32 = ::core::mem::offset_of!(MethodSiteRecord, class) as i32;
+pub const METHOD_SITE_SHAPE_OFFSET: i32 = ::core::mem::offset_of!(MethodSiteRecord, shape) as i32;
+pub const METHOD_SITE_VERSION_OFFSET: i32 =
+    ::core::mem::offset_of!(MethodSiteRecord, version) as i32;
+pub const METHOD_SITE_DICT_OFFSET: i32 = ::core::mem::offset_of!(MethodSiteRecord, dict) as i32;
+pub const METHOD_SITE_FUNCTION_OFFSET: i32 =
+    ::core::mem::offset_of!(MethodSiteRecord, function) as i32;
+pub const METHOD_SITE_ENTRY_OFFSET: i32 = ::core::mem::offset_of!(MethodSiteRecord, entry) as i32;
+pub const METHOD_SITE_ARITY_OFFSET: i32 = ::core::mem::offset_of!(MethodSiteRecord, arity) as i32;
+pub const METHOD_SITE_DEFAULT_COUNT_OFFSET: i32 =
+    ::core::mem::offset_of!(MethodSiteRecord, default_count) as i32;
+pub const METHOD_SITE_DEFAULTS_OFFSET: i32 =
+    ::core::mem::offset_of!(MethodSiteRecord, defaults) as i32;
+pub const METHOD_SITE_REGISTERED_OFFSET: i32 =
+    ::core::mem::offset_of!(MethodSiteRecord, registered) as i32;
+pub const METHOD_SITE_NAME_OFFSET: i32 = ::core::mem::offset_of!(MethodSiteRecord, name) as i32;
+pub const METHOD_SITE_NAME_LEN_OFFSET: i32 =
+    ::core::mem::offset_of!(MethodSiteRecord, name_len) as i32;
+pub const METHOD_SITE_LOOKUP_OFFSET: i32 = ::core::mem::offset_of!(MethodSiteRecord, lookup) as i32;
+pub const METHOD_SITE_RECORD_BYTES: usize = ::core::mem::size_of::<MethodSiteRecord>();
+pub const METHOD_SITE_NAME_BYTES_OFFSET: i32 = METHOD_SITE_RECORD_BYTES as i32;
+pub const METHOD_SITE_LAYOUT_ABI: u64 = crate::fingerprint_words([
+    METHOD_SITE_ARITY_OFFSET as u64,
+    METHOD_SITE_CLASS_OFFSET as u64,
+    METHOD_SITE_DEFAULT_COUNT_OFFSET as u64,
+    METHOD_SITE_DEFAULTS_OFFSET as u64,
+    METHOD_SITE_DICT_OFFSET as u64,
+    METHOD_SITE_ENTRY_OFFSET as u64,
+    METHOD_SITE_FUNCTION_OFFSET as u64,
+    METHOD_SITE_LOOKUP_OFFSET as u64,
+    METHOD_SITE_NAME_OFFSET as u64,
+    METHOD_SITE_NAME_LEN_OFFSET as u64,
+    METHOD_SITE_REGISTERED_OFFSET as u64,
+    METHOD_SITE_SHAPE_OFFSET as u64,
+    METHOD_SITE_VERSION_OFFSET as u64,
+    METHOD_SITE_RECORD_BYTES as u64,
+    METHOD_SITE_MAX_DEFAULTS as u64,
+    METHOD_SITE_EMPTY_CLASS,
+    METHOD_SITE_NO_DICT,
+    METHOD_SITE_LOOKUP_ORDINARY,
+    METHOD_SITE_LOOKUP_ENTER,
+    METHOD_SITE_LOOKUP_EXIT,
+]);
+
+pub const GENERATED_OBJECT_ABI_FINGERPRINT: u64 = 0xb67b7b441cb2c3e0;
+pub const GENERATED_OBJECT_ABI_REVISION: u32 = 29;
 
 /// Name the link witness shared by compiled code and its runtime.
 #[macro_export]
 macro_rules! generated_object_abi_link_symbol {
     ($mode:literal) => {
-        concat!("molt_generated_object_abi_ba85e919f23bd115_", $mode, "_v28")
+        concat!("molt_generated_object_abi_b67b7b441cb2c3e0_", $mode, "_v29")
     };
 }
