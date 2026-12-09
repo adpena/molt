@@ -58,11 +58,6 @@ def _driver() -> ModuleType:
     return molt_dev
 
 
-class Publication(StrEnum):
-    LANDED = "landed"
-    MAIN_MOVED = "main moved"
-
-
 class FastStage(StrEnum):
     """Where a fast landing was when it stopped."""
 
@@ -459,18 +454,19 @@ def _publish(
     receipt: dict,
     subject: str,
     common_dir: Path,
-) -> Publication:
+) -> str | None:
     """Publish this exact candidate against the tested base using Git's lease.
 
     The local checkout belongs to this landing. Other checkouts can test or
     submit concurrently because the lease and the hook bind the remote base.
+    Return the published commit, or None if the lease moved.
     """
     _driver()._assert_integration_source(git, head)
     git.fetch(remote, branch)
     current = git.rev_parse(f"{remote}/{branch}")
     if current != base:
         _warn(f"{remote}/{branch} moved {git.short(base)} -> {git.short(current)}")
-        return Publication.MAIN_MOVED
+        return None
     if head != receipt["tested_commit"] and head in receipt["commits"]:
         landing = head  # an earlier run's unpublished landing commit
     else:
@@ -516,7 +512,7 @@ def _publish(
         current = git.rev_parse(f"{remote}/{branch}")
         if git.is_ancestor(landing, current):
             _ok(f"confirmed: {remote}/{branch} contains {git.short(landing)}")
-            return Publication.LANDED
+            return landing
         if observed == landing or pushed.returncode == 0:
             raise DriverError(
                 f"the push reported {git.short(landing)} published, but the "
@@ -536,7 +532,7 @@ def _publish(
     if git.head_sha() == landing:
         git._run(["reset", "--quiet", "--keep", head])
     _warn(f"main moved to {observed[:12]} during the push")
-    return Publication.MAIN_MOVED
+    return None
 
 
 def _land_fast(args: argparse.Namespace, progress: _Progress) -> int:
@@ -790,7 +786,7 @@ def _land_fast(args: argparse.Namespace, progress: _Progress) -> int:
             )
             return EXIT_OK
         progress.stage = FastStage.PUBLISH
-        outcome = _publish(
+        landed = _publish(
             git,
             remote=args.remote,
             branch=args.branch,
@@ -801,11 +797,11 @@ def _land_fast(args: argparse.Namespace, progress: _Progress) -> int:
             subject=subject,
             common_dir=common_dir,
         )
-        if outcome is Publication.LANDED:
+        if landed is not None:
             _ok(f"landed in {time.monotonic() - started:.0f} s")
             follow_main(git, remote=args.remote, branch=args.branch)
             _start_postsubmit(git, args)
-            _retire_landed(git, repo, lane, args)
+            _retire_landed(repo, lane, args, tip=landed)
             return EXIT_OK
         head = git.head_sha()
     return progress.stop(
@@ -814,7 +810,9 @@ def _land_fast(args: argparse.Namespace, progress: _Progress) -> int:
     )
 
 
-def _retire_landed(git: Git, repo: Path, lane: str, args: argparse.Namespace) -> None:
+def _retire_landed(
+    repo: Path, lane: str, args: argparse.Namespace, *, tip: str
+) -> None:
     """End the lane this landing published, as the queue runner does: the
     landing is a managed lane's terminal event on every route."""
     if not lane.startswith("lane/"):
@@ -831,7 +829,7 @@ def _retire_landed(git: Git, repo: Path, lane: str, args: argparse.Namespace) ->
         slug=slug,
         remote=args.remote,
         branch=args.branch,
-        tip=git.head_sha(),
+        tip=tip,
         worktree=repo,
     )
     if kept is None:

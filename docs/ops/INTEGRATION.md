@@ -277,6 +277,10 @@ hash, fsync, environment dump or retained per-gate state. No emitted program
 executes this development telemetry. It establishes cost attribution, not an
 integration speedup.
 
+Landing leaves unmanaged branches and worktrees with their owners. Managed
+lane retirement checks the SHA confirmed by publication, including when
+the fast landing's checkout advances before retirement.
+
 ## The hazard → countermeasure table (as implemented)
 
 | # | Hazard | Countermeasure in the driver |

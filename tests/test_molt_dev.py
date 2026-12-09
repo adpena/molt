@@ -16926,7 +16926,7 @@ def test_named_node_collections_overlap_before_test_execution(
 def test_fast_submit_checks_the_remote_base_while_integration_gates_hold_the_lock(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from tools.molt_dev_land_fast import Publication, _publish
+    from tools.molt_dev_land_fast import _publish
 
     _init_repo(tmp_path)
     base = _commit_file(tmp_path, "README", "base\n", "base")
@@ -16954,7 +16954,7 @@ def test_fast_submit_checks_the_remote_base_while_integration_gates_hold_the_loc
                 subject="land",
                 common_dir=tmp_path / ".git",
             )
-            is Publication.MAIN_MOVED
+            is None
         )
     finally:
         molt_dev._release_file_lock(handle)
@@ -17032,7 +17032,7 @@ def test_queue_carries_the_tested_tree_when_main_moves_at_submit(
 def test_fast_submit_confirms_landing_when_main_advances_after_push(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from tools.molt_dev_land_fast import Publication, _publish
+    from tools.molt_dev_land_fast import _publish
 
     _init_repo(tmp_path)
     base = _commit_file(tmp_path, "README", "base\n", "base")
@@ -17069,7 +17069,7 @@ def test_fast_submit_confirms_landing_when_main_advances_after_push(
             subject="land",
             common_dir=tmp_path / ".git",
         )
-        is Publication.LANDED
+        == landing
     )
     assert git.head_sha() == landing
 
