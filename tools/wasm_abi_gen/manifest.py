@@ -2111,6 +2111,7 @@ MANIFEST_FIELDS = frozenset(
         "method_site_storage",
         "allocator_layout",
         "class_lifecycle_plan",
+        "gc_layout",
         "generated_object_identity",
         "value_boxing",
         "compiled_declaration",

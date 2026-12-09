@@ -66,18 +66,23 @@ use crate::inline_refcount::{RefcountStorage, plain_admitted};
 use crate::list_item::ListLocking;
 use crate::word::WordComparison;
 use crate::{
-    CLASS_LIFECYCLE_PLAN_OFFSET, COMPILED_PLAIN_REFCOUNT_WINDOW, HEADER_AUX_KIND_CLASS_INLINE,
+    CLASS_LIFECYCLE_PLAN_OFFSET, COMPILED_PLAIN_REFCOUNT_WINDOW, GC_HEAD_BYTES,
+    GC_HEAD_GENERATION_MASK, GC_HEAD_GENERATION_SHIFT, GC_HEAD_POSITION_SHIFT, GC_HEAD_TRACKED,
+    GC_MEMBER_BYTES, GC_MEMBER_LIST_BYTES, GC_MEMBER_ORDINAL_OFFSET, GC_MEMBER_SLOT_OFFSET,
+    GC_RECORD_COUNT0_OFFSET, GC_RECORD_MEMBERS_OFFSET, GC_RECORD_NEXT_ORDINAL_OFFSET,
+    GC_RECORD_THRESHOLD0_OFFSET, GC_RECORD_WATCH_ARMED_OFFSET, HEADER_AUX_KIND_CLASS_INLINE,
     HEADER_AUX_OFFSET, HEADER_CLASS_WORD_BITS_MASK, HEADER_CLASS_WORD_BORROWED,
     HEADER_FLAG_DEALLOCATING, HEADER_FLAG_GC_ACCOUNTED, HEADER_FLAG_GC_HEAD,
     HEADER_FLAG_HAS_ABI_VIEW, HEADER_FLAG_HAS_INSTANCE_DICT, HEADER_FLAG_HAS_PTRS,
     HEADER_FLAG_HAS_WEAKREF, HEADER_FLAG_SCOPED, HEADER_FLAG_SPAWN_RETAIN,
     HEADER_FLAGS_AUX_KIND_SHIFT, HEADER_FLAGS_OFFSET, HEADER_FLAGS_SIZE_CLASS_SHIFT,
     HEADER_REFCOUNT_OFFSET, HEADER_SIZE_BYTES, HEADER_TYPE_ID_OFFSET,
-    HEADER_TYPE_ID_REFCOUNT_SHIFT, IMMORTAL_REFCOUNT, NO_SIZE_CLASS, PLAN_FIELD_WORDS_SHIFT,
+    HEADER_TYPE_ID_REFCOUNT_SHIFT, IMMORTAL_REFCOUNT, LIST_STORAGE_CAP_OFFSET,
+    LIST_STORAGE_DATA_OFFSET, LIST_STORAGE_LEN_OFFSET, NO_SIZE_CLASS, PLAN_FIELD_WORDS_SHIFT,
     PLAN_FINALIZER, PLAN_INLINE_ALLOC, PLAN_OBJECT_BYTES_SHIFT, PLAN_PLAIN, PLAN_PRESENT,
     PLAN_SIZE_CLASS_SHIFT, PLAN_UNTRACKED, PLAN_VALUE_BITS, PLAN_VALUE_MASK,
-    SIZE_CLASS_LARGE_GRANULE, SIZE_CLASS_SMALL_GRANULE, SIZE_CLASS_SMALL_LIMIT, SIZE_CLASS_TABLE,
-    TYPE_ID_FOREIGN, TYPE_ID_OBJECT, TYPE_ID_TYPE,
+    SEQUENCE_STORAGE_WORD_SHIFT, SIZE_CLASS_LARGE_GRANULE, SIZE_CLASS_SMALL_GRANULE,
+    SIZE_CLASS_SMALL_LIMIT, SIZE_CLASS_TABLE, TYPE_ID_FOREIGN, TYPE_ID_OBJECT, TYPE_ID_TYPE,
 };
 
 const LARGEST_CLASS: usize = SIZE_CLASS_TABLE[SIZE_CLASS_TABLE.len() - 1];
@@ -152,34 +157,6 @@ pub const fn plain_instance_plan(field_words: usize, may_inline: bool) -> u64 {
 /// asserts it when the class seals; compiled `object()` allocates from it.
 pub const ROOT_OBJECT_PLAN: u64 = plain_instance_plan(0, true) | PLAN_UNTRACKED;
 
-// The GC record: the head of a runtime's `GcRuntimeState` (molt-runtime
-// `object/gc.rs`), whose address the thread record lends for the bound runtime
-// (`THREAD_RECORD_GC_RECORD_OFFSET`). The runtime asserts every offset.
-/// u64 x 3: the generation thresholds; generation 0 first.
-pub const GC_RECORD_THRESHOLD0_OFFSET: i32 = 0;
-/// u64 x 3: the generation counts; count 0 is GC allocations minus frees.
-pub const GC_RECORD_COUNT0_OFFSET: i32 = 24;
-/// One member list (`ptr`, `len`, `cap`) per generation, permanent last.
-pub const GC_RECORD_MEMBERS_OFFSET: i32 = 48;
-/// Bytes of one member list.
-pub const GC_MEMBER_LIST_BYTES: i32 = 24;
-/// The generation lists, the permanent one included.
-pub const GC_GENERATION_LISTS: i32 = 4;
-/// u64: the next allocation ordinal.
-pub const GC_RECORD_NEXT_ORDINAL_OFFSET: i32 =
-    GC_RECORD_MEMBERS_OFFSET + GC_GENERATION_LISTS * GC_MEMBER_LIST_BYTES;
-/// u64: nonzero while a retirement watch is armed (untracks go cold).
-pub const GC_RECORD_WATCH_ARMED_OFFSET: i32 = GC_RECORD_NEXT_ORDINAL_OFFSET + 8;
-/// Bytes of one member: the object's data address, then its ordinal.
-pub const GC_MEMBER_BYTES: i32 = 16;
-/// Bytes of the GC head before a tracked object's header.
-pub const GC_HEAD_BYTES: i32 = 8;
-// The GC head word: bit 0 tracked, bits 1..=2 generation, bits 3.. position.
-pub const GC_HEAD_TRACKED: u64 = 1;
-pub const GC_HEAD_GENERATION_SHIFT: u32 = 1;
-pub const GC_HEAD_GENERATION_MASK: u64 = 0b11;
-pub const GC_HEAD_POSITION_SHIFT: u32 = 3;
-
 /// The flags whose presence makes a death observable or the storage not the
 /// allocator's: the release takes the runtime.
 pub const OBSERVED_DEATH_FLAGS: u32 = HEADER_FLAG_HAS_WEAKREF
@@ -245,9 +222,6 @@ const INLINE_ALLOC_MASK: u64 = PLAN_PRESENT | PLAN_INLINE_ALLOC;
 /// finalizer.
 const INLINE_FREE_MASK: u64 = PLAN_PRESENT | PLAN_PLAIN | PLAN_FINALIZER;
 const INLINE_FREE_EXPECTED: u64 = PLAN_PRESENT | PLAN_PLAIN;
-// `PLAN_UNTRACKED` is the GC head's size, so `(plan & UNTRACKED) ^ UNTRACKED`
-// is the head bytes of an instance.
-const _: () = assert!(PLAN_UNTRACKED == GC_HEAD_BYTES as u64);
 /// The header flags of a tracked planned allocation: a head, and the count the
 /// admission adds.
 pub const TRACKED_HEADER_FLAGS: u32 = HEADER_FLAG_GC_HEAD | HEADER_FLAG_GC_ACCOUNTED;
@@ -266,9 +240,10 @@ pub struct LifecycleWords<W> {
 
 /// `index * 24`, the byte offset of a member list.
 fn list_offset<B: FrameBuilder>(b: &mut B, index: B::Word) -> B::Word {
-    let sixteen = b.shift_left(index, 4);
-    let eight = b.shift_left(index, 3);
-    b.add(sixteen, eight)
+    const _: () = assert!(GC_MEMBER_LIST_BYTES.count_ones() == 2);
+    let high = b.shift_left(index, GC_MEMBER_LIST_BYTES.ilog2());
+    let low = b.shift_left(index, GC_MEMBER_LIST_BYTES.trailing_zeros());
+    b.add(high, low)
 }
 
 /// Where an allocation site finds its class's plan (call_anatomy.md 4.5,
@@ -359,8 +334,8 @@ pub fn generate_object_alloc<B: FrameBuilder>(
             b.if_then(tracked, |b| {
                 let lent = compare_immediate(b, NotEqual, gc, 0);
                 b.require(lent);
-                let length = b.load_word(gc, GC_RECORD_MEMBERS_OFFSET + 8);
-                let capacity = b.load_word(gc, GC_RECORD_MEMBERS_OFFSET + 16);
+                let length = b.load_word(gc, GC_RECORD_MEMBERS_OFFSET + LIST_STORAGE_LEN_OFFSET);
+                let capacity = b.load_word(gc, GC_RECORD_MEMBERS_OFFSET + LIST_STORAGE_CAP_OFFSET);
                 let room = b.compare(UnsignedLessThan, length, capacity);
                 b.require(room);
                 let count = b.load_word(gc, GC_RECORD_COUNT0_OFFSET);
@@ -399,31 +374,35 @@ pub fn generate_object_alloc<B: FrameBuilder>(
             let payload = b.add_immediate(object, -(HEADER_SIZE_BYTES as i64));
             let count = b.shift_right_arithmetic(payload, 3);
             b.counted_loop(count, false, |b, index| {
-                let offset = b.shift_left(index, 3);
+                let offset = b.shift_left(index, SEQUENCE_STORAGE_WORD_SHIFT);
                 let address = b.add(data, offset);
                 let zero = b.constant(0);
                 b.store_word(address, 0, zero);
             });
             let missing = b.get(missing);
             b.counted_loop(fields, false, |b, index| {
-                let offset = b.shift_left(index, 3);
+                let offset = b.shift_left(index, SEQUENCE_STORAGE_WORD_SHIFT);
                 let address = b.add(data, offset);
                 b.store_word(address, 0, missing);
             });
             // Admission: head, entry, ordinal, length and count 0.
             b.if_then(tracked, |b| {
-                let length = b.load_word(gc, GC_RECORD_MEMBERS_OFFSET + 8);
-                let members = b.load_word(gc, GC_RECORD_MEMBERS_OFFSET);
+                let length = b.load_word(gc, GC_RECORD_MEMBERS_OFFSET + LIST_STORAGE_LEN_OFFSET);
+                let members = b.load_word(gc, GC_RECORD_MEMBERS_OFFSET + LIST_STORAGE_DATA_OFFSET);
                 let ordinal = b.load_word(gc, GC_RECORD_NEXT_ORDINAL_OFFSET);
                 let position = b.shift_left(length, GC_HEAD_POSITION_SHIFT);
                 let head = b.or(position, GC_HEAD_TRACKED);
                 b.store_word(base, 0, head);
-                let entry = b.shift_left(length, 4);
+                let entry = b.shift_left(length, GC_MEMBER_BYTES.ilog2());
                 let entry = b.add(members, entry);
-                b.store_word(entry, 0, data);
-                b.store_word(entry, 8, ordinal);
+                b.store_word(entry, GC_MEMBER_SLOT_OFFSET, data);
+                b.store_word(entry, GC_MEMBER_ORDINAL_OFFSET, ordinal);
                 let length = b.add_immediate(length, 1);
-                b.store_word(gc, GC_RECORD_MEMBERS_OFFSET + 8, length);
+                b.store_word(
+                    gc,
+                    GC_RECORD_MEMBERS_OFFSET + LIST_STORAGE_LEN_OFFSET,
+                    length,
+                );
                 let ordinal = b.add_immediate(ordinal, 1);
                 b.store_word(gc, GC_RECORD_NEXT_ORDINAL_OFFSET, ordinal);
                 let count = b.load_word(gc, GC_RECORD_COUNT0_OFFSET);
@@ -538,7 +517,7 @@ pub fn generate_release_terminal<B: FrameBuilder>(
                 let quiet = compare_immediate(b, Equal, watching, 0);
                 b.require(quiet);
                 let head_at =
-                    b.add_immediate(pointer, -((HEADER_SIZE_BYTES + GC_HEAD_BYTES) as i64));
+                    b.add_immediate(pointer, -(HEADER_SIZE_BYTES as i64 + GC_HEAD_BYTES as i64));
                 let head = b.load_word(head_at, 0);
                 let tracked = masked_equals(b, head, GC_HEAD_TRACKED, GC_HEAD_TRACKED);
                 b.if_then(tracked, |b| {
@@ -547,21 +526,23 @@ pub fn generate_release_terminal<B: FrameBuilder>(
                     let position = b.shift_right_arithmetic(head, GC_HEAD_POSITION_SHIFT);
                     let list = list_offset(b, generation);
                     let list = b.add(gc, list);
-                    let length = b.load_word(list, GC_RECORD_MEMBERS_OFFSET + 8);
+                    let length =
+                        b.load_word(list, GC_RECORD_MEMBERS_OFFSET + LIST_STORAGE_LEN_OFFSET);
                     let inside = b.compare(UnsignedLessThan, position, length);
                     b.require(inside);
-                    let members = b.load_word(list, GC_RECORD_MEMBERS_OFFSET);
+                    let members =
+                        b.load_word(list, GC_RECORD_MEMBERS_OFFSET + LIST_STORAGE_DATA_OFFSET);
                     let last = b.add_immediate(length, -1);
                     let moves = b.compare(NotEqual, position, last);
                     b.if_then(moves, |b| {
-                        let from = b.shift_left(last, 4);
+                        let from = b.shift_left(last, GC_MEMBER_BYTES.ilog2());
                         let from = b.add(members, from);
-                        let moved_slot = b.load_word(from, 0);
-                        let moved_ordinal = b.load_word(from, 8);
-                        let to = b.shift_left(position, 4);
+                        let moved_slot = b.load_word(from, GC_MEMBER_SLOT_OFFSET);
+                        let moved_ordinal = b.load_word(from, GC_MEMBER_ORDINAL_OFFSET);
+                        let to = b.shift_left(position, GC_MEMBER_BYTES.ilog2());
                         let to = b.add(members, to);
-                        b.store_word(to, 0, moved_slot);
-                        b.store_word(to, 8, moved_ordinal);
+                        b.store_word(to, GC_MEMBER_SLOT_OFFSET, moved_slot);
+                        b.store_word(to, GC_MEMBER_ORDINAL_OFFSET, moved_ordinal);
                         // The moved member's head names its new position.
                         let generation_bits = b.shift_left(generation, GC_HEAD_GENERATION_SHIFT);
                         let position_bits = b.shift_left(position, GC_HEAD_POSITION_SHIFT);
@@ -569,11 +550,15 @@ pub fn generate_release_terminal<B: FrameBuilder>(
                         let moved_head = b.add(moved_head, generation_bits);
                         let moved_head_at = b.add_immediate(
                             moved_slot,
-                            -((HEADER_SIZE_BYTES + GC_HEAD_BYTES) as i64),
+                            -(HEADER_SIZE_BYTES as i64 + GC_HEAD_BYTES as i64),
                         );
                         b.store_word(moved_head_at, 0, moved_head);
                     });
-                    b.store_word(list, GC_RECORD_MEMBERS_OFFSET + 8, last);
+                    b.store_word(
+                        list,
+                        GC_RECORD_MEMBERS_OFFSET + LIST_STORAGE_LEN_OFFSET,
+                        last,
+                    );
                     let cleared = b.constant(0);
                     b.store_word(head_at, 0, cleared);
                 });
@@ -616,7 +601,7 @@ pub fn generate_release_fields<B: FrameBuilder>(
 ) {
     use WordComparison::*;
     b.counted_loop(fields, false, |b, index| {
-        let offset = b.shift_left(index, 3);
+        let offset = b.shift_left(index, SEQUENCE_STORAGE_WORD_SHIFT);
         let at = b.add(pointer, offset);
         let word = b.load_word(at, 0);
         let is_pointer = generate_has_tag(b, word, BoxTag::Ptr);

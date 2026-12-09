@@ -247,9 +247,15 @@ flag_bits = 16
 fields = ["size_class", "field_words", "object_bytes"]
 field_bits = 16
 
+[gc_layout]
+generations = 3
+generation_bits = 2
+tracked_bit = 0
+member_words = ["slot", "ordinal"]
+
 [generated_object_identity]
-revision = 31
-fingerprint = "b8430fe0c4d1427e"
+revision = 32
+fingerprint = "38868ed7218a139d"
 
 [[import]]
 name = "type_call"

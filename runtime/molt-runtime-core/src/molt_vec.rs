@@ -203,6 +203,25 @@ impl<T> MoltVec<T> {
     }
 
     #[inline]
+    pub fn swap_remove(&mut self, index: usize) -> T {
+        assert!(
+            index < self.len,
+            "removal index {index} exceeds length {}",
+            self.len
+        );
+        self.len -= 1;
+        // Both positions are in the previously initialized prefix.
+        unsafe {
+            let at = self.data.as_ptr().add(index);
+            let value = at.read();
+            if index != self.len {
+                at.write(self.data.as_ptr().add(self.len).read());
+            }
+            value
+        }
+    }
+
+    #[inline]
     pub fn truncate(&mut self, len: usize) {
         if len >= self.len {
             return;

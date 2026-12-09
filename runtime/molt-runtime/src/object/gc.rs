@@ -94,11 +94,11 @@ use molt_cpython_abi::{NativeGcEdge, NativeGcEdgeKind};
 
 mod membership;
 use membership::Generation;
-pub(crate) use membership::{GC_HEAD_BYTES, Membership};
+pub(crate) use membership::Membership;
 
-pub(crate) const NUM_GENERATIONS: usize = 3;
-pub(crate) const OLDEST_GENERATION: u8 = (NUM_GENERATIONS - 1) as u8;
-pub(crate) const PERMANENT_GENERATION: u8 = NUM_GENERATIONS as u8;
+use molt_codegen_abi::{GC_GENERATION_LISTS, GC_GENERATIONS};
+pub(crate) const OLDEST_GENERATION: u8 = (GC_GENERATIONS - 1) as u8;
+pub(crate) const PERMANENT_GENERATION: u8 = GC_GENERATIONS as u8;
 const DEBUG_STATS: i64 = 1;
 
 /// The collector defaults a CPython minor version starts its interpreter with:
@@ -112,7 +112,7 @@ const DEBUG_STATS: i64 = 1;
 /// (`GcRuntimeState::adopt_target`).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct GcTargetPolicy {
-    thresholds: [i64; NUM_GENERATIONS],
+    thresholds: [i64; GC_GENERATIONS],
     features: GcTargetFeatures,
 }
 
@@ -368,31 +368,27 @@ pub(crate) struct GcRuntimeTestSnapshot {
     enabled: u64,
     pending: u64,
     debug_flags: u64,
-    thresholds: [u64; NUM_GENERATIONS],
+    thresholds: [u64; GC_GENERATIONS],
     thresholds_explicit: u64,
     target_features: u64,
-    counts: [u64; NUM_GENERATIONS],
-    stats: [GenerationStats; NUM_GENERATIONS],
+    counts: [u64; GC_GENERATIONS],
+    stats: [GenerationStats; GC_GENERATIONS],
     long_lived_total: u64,
     long_lived_pending: u64,
 }
 
-/// Per-runtime GC authority: scheduling policy, counters, and the membership of
-/// this runtime's tracked objects ([`Membership`]). It is embedded in
-/// `RuntimeState`, so shutdown/re-init cannot inherit thresholds, pending work,
-/// statistics or members from a prior embedded interpreter, and an isolate's
-/// objects never share a table with another runtime's.
-///
-/// The thresholds, the counts and the membership lead a fixed layout, the GC
-/// record: compiled code tracks and untracks a plain instance inline at these
-/// offsets (`molt_codegen_abi::object_lifecycle`), through the record address
-/// the thread record lends for the bound runtime, so each isolate's code
-/// reaches its own record.
-#[repr(C)]
-pub(crate) struct GcRuntimeState {
-    thresholds: [GcWord; NUM_GENERATIONS],
-    counts: [GcWord; NUM_GENERATIONS],
-    membership: std::cell::UnsafeCell<Membership>,
+// Per-runtime GC authority: scheduling policy, counters, and the membership of
+// this runtime's tracked objects ([`Membership`]). It is embedded in
+// `RuntimeState`, so shutdown/re-init cannot inherit thresholds, pending work,
+// statistics or members from a prior embedded interpreter, and an isolate's
+// objects never share a table with another runtime's.
+//
+// The thresholds, the counts and the membership lead a fixed layout, the GC
+// record: compiled code tracks and untracks a plain instance inline at these
+// offsets (`molt_codegen_abi::object_lifecycle`), through the record address
+// the thread record lends for the bound runtime, so each isolate's code
+// reaches its own record.
+molt_codegen_abi::define_gc_runtime_state!(GcWord, Membership;
     pending_work: std::sync::Arc<crate::state::pending_work::PendingWork>,
     enabled: GcWord,
     pending: GcWord,
@@ -402,24 +398,13 @@ pub(crate) struct GcRuntimeState {
     thresholds_explicit: GcWord,
     /// The target's `GcTargetFeatures` bits.
     target_features: GcWord,
-    stats: [GenerationStatsWords; NUM_GENERATIONS],
+    stats: [GenerationStatsWords; GC_GENERATIONS],
     long_lived_total: GcWord,
     long_lived_pending: GcWord,
     api_roots: Mutex<GcApiRoots>,
     #[cfg(debug_assertions)]
     membership_borrowed: std::sync::atomic::AtomicBool,
-}
-
-const _: () = {
-    use molt_codegen_abi::object_lifecycle::{
-        GC_RECORD_COUNT0_OFFSET, GC_RECORD_MEMBERS_OFFSET, GC_RECORD_THRESHOLD0_OFFSET,
-    };
-    use std::mem::{offset_of, size_of};
-    assert!(size_of::<GcWord>() == 8);
-    assert!(offset_of!(GcRuntimeState, thresholds) == GC_RECORD_THRESHOLD0_OFFSET as usize);
-    assert!(offset_of!(GcRuntimeState, counts) == GC_RECORD_COUNT0_OFFSET as usize);
-    assert!(offset_of!(GcRuntimeState, membership) == GC_RECORD_MEMBERS_OFFSET as usize);
-};
+);
 
 // Cell-backed words are accessed only while `PyToken` proves the deterministic
 // runtime GIL. The free-threaded representation of the control words is
@@ -442,19 +427,13 @@ impl GcRuntimeState {
             enabled: GcWord::new(1),
             pending: GcWord::new(0),
             debug_flags: GcWord::new(0),
-            thresholds: [
-                GcWord::new(policy.thresholds[0] as u64),
-                GcWord::new(policy.thresholds[1] as u64),
-                GcWord::new(policy.thresholds[2] as u64),
-            ],
+            thresholds: policy
+                .thresholds
+                .map(|threshold| GcWord::new(threshold as u64)),
             thresholds_explicit: GcWord::new(0),
             target_features: GcWord::new(policy.features.0),
-            counts: [GcWord::new(0), GcWord::new(0), GcWord::new(0)],
-            stats: [
-                GenerationStatsWords::new(),
-                GenerationStatsWords::new(),
-                GenerationStatsWords::new(),
-            ],
+            counts: [const { GcWord::new(0) }; GC_GENERATIONS],
+            stats: std::array::from_fn(|_| GenerationStatsWords::new()),
             long_lived_total: GcWord::new(0),
             long_lived_pending: GcWord::new(0),
             api_roots: Mutex::new(GcApiRoots {
@@ -508,18 +487,18 @@ impl GcRuntimeState {
         }
     }
 
-    pub(crate) fn thresholds(&self) -> [i64; NUM_GENERATIONS] {
+    pub(crate) fn thresholds(&self) -> [i64; GC_GENERATIONS] {
         Self::assert_custody();
         std::array::from_fn(|index| self.thresholds[index].load(AtomicOrdering::Relaxed) as i64)
     }
 
-    pub(crate) fn set_thresholds(&self, thresholds: [i64; NUM_GENERATIONS]) {
+    pub(crate) fn set_thresholds(&self, thresholds: [i64; GC_GENERATIONS]) {
         Self::assert_custody();
         self.thresholds_explicit.store(1, AtomicOrdering::Relaxed);
         self.store_thresholds(thresholds);
     }
 
-    fn store_thresholds(&self, thresholds: [i64; NUM_GENERATIONS]) {
+    fn store_thresholds(&self, thresholds: [i64; GC_GENERATIONS]) {
         for (word, threshold) in self.thresholds.iter().zip(thresholds) {
             word.store(threshold as u64, AtomicOrdering::Relaxed);
         }
@@ -544,7 +523,7 @@ impl GcRuntimeState {
     /// Test fixtures that swap the committed target adopt its policy here and
     /// hand back the prior policy words for [`Self::restore_test_target`].
     #[cfg(test)]
-    pub(crate) fn enter_test_target(&self, minor: i64) -> [u64; NUM_GENERATIONS + 2] {
+    pub(crate) fn enter_test_target(&self, minor: i64) -> [u64; GC_GENERATIONS + 2] {
         Self::assert_custody();
         let prior = [
             self.thresholds[0].load(AtomicOrdering::Relaxed),
@@ -556,7 +535,7 @@ impl GcRuntimeState {
         let policy = GcTargetPolicy::for_minor(minor);
         self.target_features
             .store(policy.features.0, AtomicOrdering::Relaxed);
-        if prior[NUM_GENERATIONS] == 0 {
+        if prior[GC_GENERATIONS] == 0 {
             for (word, threshold) in self.thresholds.iter().zip(policy.thresholds) {
                 word.store(threshold as u64, AtomicOrdering::Relaxed);
             }
@@ -565,15 +544,15 @@ impl GcRuntimeState {
     }
 
     #[cfg(test)]
-    pub(crate) fn restore_test_target(&self, prior: [u64; NUM_GENERATIONS + 2]) {
+    pub(crate) fn restore_test_target(&self, prior: [u64; GC_GENERATIONS + 2]) {
         Self::assert_custody();
-        for (word, threshold) in self.thresholds.iter().zip(&prior[..NUM_GENERATIONS]) {
+        for (word, threshold) in self.thresholds.iter().zip(&prior[..GC_GENERATIONS]) {
             word.store(*threshold, AtomicOrdering::Relaxed);
         }
         self.thresholds_explicit
-            .store(prior[NUM_GENERATIONS], AtomicOrdering::Relaxed);
+            .store(prior[GC_GENERATIONS], AtomicOrdering::Relaxed);
         self.target_features
-            .store(prior[NUM_GENERATIONS + 1], AtomicOrdering::Relaxed);
+            .store(prior[GC_GENERATIONS + 1], AtomicOrdering::Relaxed);
     }
 
     /// Whether the target tracks an empty dict from creation (3.14+); before
@@ -604,7 +583,7 @@ impl GcRuntimeState {
         GcTargetFeatures(self.target_features.load(AtomicOrdering::Relaxed))
     }
 
-    pub(crate) fn counts(&self) -> [i64; NUM_GENERATIONS] {
+    pub(crate) fn counts(&self) -> [i64; GC_GENERATIONS] {
         Self::assert_custody();
         std::array::from_fn(|index| self.counts[index].load(AtomicOrdering::Relaxed) as i64)
     }
@@ -620,7 +599,7 @@ impl GcRuntimeState {
             .store(flags as u64, AtomicOrdering::Relaxed);
     }
 
-    pub(crate) fn generation_stats(&self) -> [GenerationStats; NUM_GENERATIONS] {
+    pub(crate) fn generation_stats(&self) -> [GenerationStats; GC_GENERATIONS] {
         Self::assert_custody();
         std::array::from_fn(|index| self.stats[index].snapshot())
     }
@@ -657,7 +636,7 @@ impl GcRuntimeState {
             .store(snapshot.thresholds_explicit, AtomicOrdering::Relaxed);
         self.target_features
             .store(snapshot.target_features, AtomicOrdering::Relaxed);
-        for index in 0..NUM_GENERATIONS {
+        for index in 0..GC_GENERATIONS {
             self.thresholds[index].store(snapshot.thresholds[index], AtomicOrdering::Relaxed);
             self.counts[index].store(snapshot.counts[index], AtomicOrdering::Relaxed);
             self.stats[index].restore(snapshot.stats[index]);
@@ -716,13 +695,13 @@ impl GcRuntimeState {
         if self.pending.swap(0, AtomicOrdering::AcqRel) == 0 || !self.enabled() {
             return None;
         }
-        for generation in (0..NUM_GENERATIONS).rev() {
+        for generation in (0..GC_GENERATIONS).rev() {
             let count = self.counts[generation].load(AtomicOrdering::Relaxed) as i64;
             let threshold = self.thresholds[generation].load(AtomicOrdering::Relaxed) as i64;
             if count <= threshold {
                 continue;
             }
-            if generation == NUM_GENERATIONS - 1 {
+            if generation == GC_GENERATIONS - 1 {
                 let pending = self.long_lived_pending.load(AtomicOrdering::Relaxed);
                 let total = self.long_lived_total.load(AtomicOrdering::Relaxed);
                 if pending < total / 4 {
@@ -744,7 +723,7 @@ impl GcRuntimeState {
     fn begin_collection(&self, generation: u8) {
         Self::assert_custody();
         let generation = generation as usize;
-        if generation + 1 < NUM_GENERATIONS {
+        if generation + 1 < GC_GENERATIONS {
             self.counts[generation + 1]
                 .try_update(AtomicOrdering::Relaxed, AtomicOrdering::Relaxed, |count| {
                     count.checked_add(1)
@@ -762,13 +741,13 @@ impl GcRuntimeState {
         Self::assert_custody();
         let generation = generation as usize;
         self.stats[generation].add(collection);
-        if generation == NUM_GENERATIONS - 2 {
+        if generation == GC_GENERATIONS - 2 {
             self.long_lived_pending
                 .try_update(AtomicOrdering::Relaxed, AtomicOrdering::Relaxed, |value| {
                     value.checked_add(survivors as u64)
                 })
                 .unwrap_or_else(|_| std::process::abort());
-        } else if generation == NUM_GENERATIONS - 1 {
+        } else if generation == GC_GENERATIONS - 1 {
             self.long_lived_pending.store(0, AtomicOrdering::Relaxed);
             self.long_lived_total
                 .store(survivors as u64, AtomicOrdering::Relaxed);
@@ -2501,7 +2480,7 @@ struct GcScratch {
     /// After finalizers: per generation, member position to unreachable
     /// candidate index (`NOT_CANDIDATE` elsewhere). Read through
     /// [`CandidateLookup`].
-    positions: [Vec<u32>; membership::GENERATION_LISTS],
+    positions: [Vec<u32>; GC_GENERATION_LISTS],
     /// Native candidates by address; native nodes carry no Molt GC head.
     natives: HashMap<usize, usize, ScratchAddressHash>,
     queue: Vec<usize>,
@@ -3200,8 +3179,8 @@ const NOT_CANDIDATE: u32 = u32::MAX;
 /// candidate `bases[g] + p`. Lists outside the collection have length zero.
 #[derive(Clone, Copy, Default)]
 struct CohortPlaces {
-    bases: [usize; membership::GENERATION_LISTS],
-    lens: [usize; membership::GENERATION_LISTS],
+    bases: [usize; GC_GENERATION_LISTS],
+    lens: [usize; GC_GENERATION_LISTS],
 }
 
 /// How a runtime child's GC head maps to a candidate index.
@@ -3211,7 +3190,7 @@ enum CandidatePlaces<'a> {
     Cohort(CohortPlaces),
     /// The unreachable set after finalizers moved members: one table per
     /// list maps a position to its candidate.
-    Reindexed(&'a [Vec<u32>; membership::GENERATION_LISTS]),
+    Reindexed(&'a [Vec<u32>; GC_GENERATION_LISTS]),
 }
 
 /// Find a traversed child among this collection's candidates, as CPython keeps
@@ -3822,7 +3801,7 @@ fn retired_native_count(scratch: &GcScratch) -> usize {
 pub(crate) unsafe fn collect_generation(py: &PyToken<'_>, generation: u8) -> CollectStats {
     unsafe {
         crate::gil_assert();
-        debug_assert!((generation as usize) < NUM_GENERATIONS);
+        debug_assert!((generation as usize) < GC_GENERATIONS);
 
         if cfg!(feature = "free-threaded") {
             // Raw candidate traversal requires a runtime-owned stop-the-world

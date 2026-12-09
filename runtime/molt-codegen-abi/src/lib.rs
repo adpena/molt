@@ -575,13 +575,14 @@ pub struct GeneratedObjectAbiFacts {
     pub method_site_layout_abi: u64,
     pub exception_payload_abi: u64,
     pub allocation_layout_abi: u64,
+    pub gc_layout_abi: u64,
     pub header_layout_fingerprint: u64,
     pub c_heap_header_abi: u64,
     pub value_boxing_fingerprint: u64,
 }
 
 impl GeneratedObjectAbiFacts {
-    pub const fn words(self) -> [u64; 104] {
+    pub const fn words(self) -> [u64; 105] {
         [
             self.header_size as i64 as u64,
             self.header_align as u64,
@@ -684,6 +685,7 @@ impl GeneratedObjectAbiFacts {
             self.method_site_layout_abi,
             self.exception_payload_abi,
             self.allocation_layout_abi,
+            self.gc_layout_abi,
             self.header_layout_fingerprint,
             self.c_heap_header_abi,
             self.value_boxing_fingerprint,
@@ -812,6 +814,7 @@ pub const GENERATED_OBJECT_ABI_FACTS: GeneratedObjectAbiFacts = GeneratedObjectA
     method_site_layout_abi: METHOD_SITE_LAYOUT_ABI,
     exception_payload_abi: exception_layout::EXCEPTION_PAYLOAD_ABI,
     allocation_layout_abi: ALLOCATION_LAYOUT_ABI,
+    gc_layout_abi: GC_LAYOUT_ABI,
     header_layout_fingerprint: HEADER_LAYOUT_FINGERPRINT,
     c_heap_header_abi: C_HEAP_HEADER_ABI,
     value_boxing_fingerprint: fingerprint_words([
@@ -888,6 +891,7 @@ pub const RUNTIME_CALLABLE_KEY_SCHEME: u64 = runtime_callable_key("molt_func_new
 /// Revision 29 binds method cache records.
 /// Revision 30 binds exception prefix slots and layout tags.
 /// Revision 31 binds allocator size classes and class lifecycle plan facts.
+/// Revision 32 binds the GC record and membership layout.
 const _: () = assert!(
     GENERATED_OBJECT_ABI_FACTS.fingerprint() == GENERATED_OBJECT_ABI_FINGERPRINT,
     "native generated-object ABI changed: update generated_object_identity",

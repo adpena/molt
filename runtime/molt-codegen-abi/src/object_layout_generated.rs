@@ -738,13 +738,124 @@ pub const ALLOCATION_LAYOUT_ABI: u64 = crate::fingerprint_words([
     PLAN_IDENTITY_FACTS,
 ]);
 
-pub const GENERATED_OBJECT_ABI_FINGERPRINT: u64 = 0xb8430fe0c4d1427e;
-pub const GENERATED_OBJECT_ABI_REVISION: u32 = 31;
+pub const GC_GENERATIONS: usize = 3;
+pub const GC_GENERATION_LISTS: usize = GC_GENERATIONS + 1;
+pub const GC_RECORD_THRESHOLD0_OFFSET: i32 = 0;
+pub const GC_RECORD_COUNT0_OFFSET: i32 = (GC_GENERATIONS * SEQUENCE_STORAGE_WORD_BYTES) as i32;
+pub const GC_RECORD_MEMBERS_OFFSET: i32 = 2 * GC_RECORD_COUNT0_OFFSET;
+pub const GC_MEMBER_BYTES: i32 = 16;
+pub const GC_MEMBER_LIST_BYTES: i32 = LIST_STORAGE_BYTES as i32;
+pub const GC_RECORD_NEXT_ORDINAL_OFFSET: i32 =
+    GC_RECORD_MEMBERS_OFFSET + GC_GENERATION_LISTS as i32 * GC_MEMBER_LIST_BYTES;
+pub const GC_RECORD_WATCH_ARMED_OFFSET: i32 =
+    GC_RECORD_NEXT_ORDINAL_OFFSET + SEQUENCE_STORAGE_WORD_BYTES as i32;
+pub const GC_HEAD_BYTES: usize = SEQUENCE_STORAGE_WORD_BYTES;
+pub const GC_HEAD_TRACKED: u64 = 1 << 0;
+pub const GC_HEAD_GENERATION_SHIFT: u32 = 1;
+pub const GC_HEAD_GENERATION_MASK: u64 = (1 << 2) - 1;
+pub const GC_HEAD_POSITION_SHIFT: u32 = 3;
+pub const GC_MEMBER_SLOT_OFFSET: i32 = 0;
+pub const GC_MEMBER_ORDINAL_OFFSET: i32 = 8;
+pub const GC_LAYOUT_ABI: u64 = crate::fingerprint_words([
+    GC_GENERATIONS as u64,
+    GC_GENERATION_LISTS as u64,
+    GC_RECORD_THRESHOLD0_OFFSET as u64,
+    GC_RECORD_COUNT0_OFFSET as u64,
+    GC_RECORD_MEMBERS_OFFSET as u64,
+    GC_RECORD_NEXT_ORDINAL_OFFSET as u64,
+    GC_RECORD_WATCH_ARMED_OFFSET as u64,
+    GC_MEMBER_BYTES as u64,
+    GC_MEMBER_LIST_BYTES as u64,
+    GC_HEAD_BYTES as u64,
+    GC_HEAD_TRACKED,
+    GC_HEAD_GENERATION_SHIFT as u64,
+    GC_HEAD_GENERATION_MASK,
+    GC_HEAD_POSITION_SHIFT as u64,
+    GC_MEMBER_SLOT_OFFSET as u64,
+    GC_MEMBER_ORDINAL_OFFSET as u64,
+]);
+
+/// Declare the GC head with the runtime's atomic storage word.
+#[macro_export]
+macro_rules! define_gc_head {
+    ($word:ty) => {
+        #[repr(transparent)]
+        struct GcHead($word);
+        const _: () = assert!(::core::mem::size_of::<GcHead>() == $crate::GC_HEAD_BYTES);
+    };
+}
+
+/// Declare a tracked address and its retirement ordinal.
+#[macro_export]
+macro_rules! define_gc_member {
+    ($slot:ty) => {
+        #[derive(Clone, Copy)]
+        #[repr(C)]
+        pub(super) struct GcMember {
+            pub(super) slot: $slot,
+            pub(super) ordinal: u64,
+        }
+        #[cfg(target_pointer_width = "64")]
+        const _: () = {
+            use ::core::mem::{offset_of, size_of};
+            assert!(size_of::<GcMember>() == $crate::GC_MEMBER_BYTES as usize);
+            assert!(offset_of!(GcMember, slot) as i32 == $crate::GC_MEMBER_SLOT_OFFSET);
+            assert!(offset_of!(GcMember, ordinal) as i32 == $crate::GC_MEMBER_ORDINAL_OFFSET);
+        };
+    };
+}
+
+/// Prefix of the runtime's GC membership, before collection-local state.
+#[macro_export]
+macro_rules! define_gc_membership {
+    ($list:ty; $($tail:tt)*) => {
+        #[repr(C)]
+        pub(crate) struct Membership {
+            members: [$list; $crate::GC_GENERATION_LISTS],
+            next_ordinal: u64,
+            watch_armed: u64,
+            $($tail)*
+        }
+        const _: () = {
+            use ::core::mem::{offset_of, size_of};
+            assert!(size_of::<$list>() == $crate::GC_MEMBER_LIST_BYTES as usize);
+            assert!(offset_of!(Membership, members) == 0);
+            assert!(offset_of!(Membership, next_ordinal) as i32
+                == $crate::GC_RECORD_NEXT_ORDINAL_OFFSET - $crate::GC_RECORD_MEMBERS_OFFSET);
+            assert!(offset_of!(Membership, watch_armed) as i32
+                == $crate::GC_RECORD_WATCH_ARMED_OFFSET - $crate::GC_RECORD_MEMBERS_OFFSET);
+        };
+    };
+}
+
+/// Prefix of the GC runtime, before policy and scheduling state.
+#[macro_export]
+macro_rules! define_gc_runtime_state {
+    ($word:ty, $membership:ty; $($tail:tt)*) => {
+        #[repr(C)]
+        pub(crate) struct GcRuntimeState {
+            thresholds: [$word; $crate::GC_GENERATIONS],
+            counts: [$word; $crate::GC_GENERATIONS],
+            membership: ::core::cell::UnsafeCell<$membership>,
+            $($tail)*
+        }
+        const _: () = {
+            use ::core::mem::{offset_of, size_of};
+            assert!(size_of::<$word>() == $crate::SEQUENCE_STORAGE_WORD_BYTES);
+            assert!(offset_of!(GcRuntimeState, thresholds) as i32 == $crate::GC_RECORD_THRESHOLD0_OFFSET);
+            assert!(offset_of!(GcRuntimeState, counts) as i32 == $crate::GC_RECORD_COUNT0_OFFSET);
+            assert!(offset_of!(GcRuntimeState, membership) as i32 == $crate::GC_RECORD_MEMBERS_OFFSET);
+        };
+    };
+}
+
+pub const GENERATED_OBJECT_ABI_FINGERPRINT: u64 = 0x38868ed7218a139d;
+pub const GENERATED_OBJECT_ABI_REVISION: u32 = 32;
 
 /// Name the link witness shared by compiled code and its runtime.
 #[macro_export]
 macro_rules! generated_object_abi_link_symbol {
     ($mode:literal) => {
-        concat!("molt_generated_object_abi_b8430fe0c4d1427e_", $mode, "_v31")
+        concat!("molt_generated_object_abi_38868ed7218a139d_", $mode, "_v32")
     };
 }

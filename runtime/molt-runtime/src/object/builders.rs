@@ -141,7 +141,7 @@ pub(crate) unsafe fn alloc_planned_instance(
 ) -> u64 {
     debug_assert!(plan.allocates_inline());
     let gc_head = !plan.instances_untracked();
-    let head_bytes = if gc_head { super::gc::GC_HEAD_BYTES } else { 0 };
+    let head_bytes = if gc_head { molt_codegen_abi::GC_HEAD_BYTES } else { 0 };
     let size_class = plan.size_class();
     let object_size = super::SIZE_CLASS_TABLE[size_class as usize];
     let alloc_size = object_size + head_bytes;

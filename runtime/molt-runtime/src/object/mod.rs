@@ -1168,7 +1168,7 @@ pub(crate) use molt_codegen_abi::HEADER_FLAG_CORO_RUNNING;
 /// A native coroutine's body has run at least once.
 pub(crate) use molt_codegen_abi::HEADER_FLAG_CORO_STARTED;
 pub(crate) use molt_codegen_abi::HEADER_FLAG_COROUTINE;
-/// The allocation reserved a GC head (`gc::GC_HEAD_BYTES`) before this header: the
+/// The allocation reserved a GC head (`molt_codegen_abi::GC_HEAD_BYTES`) before this header: the
 /// word that records the object's collector membership. Set once, before
 /// publication, by the allocator, and read by tracking and by deallocation.
 pub(crate) use molt_codegen_abi::HEADER_FLAG_GC_HEAD;
@@ -1805,7 +1805,7 @@ pub(crate) fn total_size_from_header(header: &MoltHeader, _data_ptr: *mut u8) ->
 }
 
 /// One object allocation: `head_bytes` of GC head (zero or
-/// [`gc::GC_HEAD_BYTES`]), then the header and payload, whose rounded extent
+/// [`molt_codegen_abi::GC_HEAD_BYTES`]), then the header and payload, whose rounded extent
 /// is `object_size` and whose size class the header records. `alloc_size`
 /// covers both, and the layout is the allocator's.
 #[derive(Clone, Copy)]
@@ -2272,7 +2272,7 @@ pub(crate) fn molt_obj_set_state_attached_body(
 ///
 /// # Safety
 /// `storage` must identify 8-byte-aligned exclusively writable storage of at
-/// least `gc::GC_HEAD_BYTES + MoltHeader::SIZE + payload_size_bytes` bytes: the
+/// least `molt_codegen_abi::GC_HEAD_BYTES + MoltHeader::SIZE + payload_size_bytes` bytes: the
 /// instance is cycle-capable, so its GC head precedes its header. The caller must keep it
 /// valid until every owner, including cyclic/internal owners, has been released
 /// and terminal cleanup has completed. Neither returning a boxed reference nor
@@ -2310,12 +2310,12 @@ pub(crate) unsafe fn molt_object_init_stack_attached_body(
             }
             const _: () = assert!(kind_reserves_gc_head(TYPE_ID_OBJECT));
             let Some(total) =
-                (gc::GC_HEAD_BYTES + std::mem::size_of::<MoltHeader>()).checked_add(payload)
+                (molt_codegen_abi::GC_HEAD_BYTES + std::mem::size_of::<MoltHeader>()).checked_add(payload)
             else {
                 return MoltObject::none().bits();
             };
             std::ptr::write_bytes(storage, 0, total);
-            let header = storage.add(gc::GC_HEAD_BYTES) as *mut MoltHeader;
+            let header = storage.add(molt_codegen_abi::GC_HEAD_BYTES) as *mut MoltHeader;
             (*header).type_id = class_instance_type_id(cls_ptr);
             MoltHeader::initialize_refcount_before_publication(header, 1);
             MoltHeader::initialize_flags_gc_unpublished(
@@ -2420,7 +2420,7 @@ pub(crate) const fn kind_reserves_gc_head(type_id: u32) -> bool {
 /// Bytes an allocation reserves before its header.
 #[inline(always)]
 const fn gc_head_bytes(gc_head: bool) -> usize {
-    if gc_head { gc::GC_HEAD_BYTES } else { 0 }
+    if gc_head { molt_codegen_abi::GC_HEAD_BYTES } else { 0 }
 }
 
 /// Bytes an allocation with these header flags reserves before its header.

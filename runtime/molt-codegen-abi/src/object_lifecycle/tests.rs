@@ -9,6 +9,7 @@
 //! rewrites the moved member's head; count 0 counts allocations minus frees).
 
 use super::*;
+use crate::GC_GENERATION_LISTS;
 use crate::inline_refcount::CompiledRefcountAdmission;
 use crate::test_machine::{Event, Machine};
 use crate::{
@@ -32,7 +33,7 @@ const MISSING: u64 = 0x7_0000;
 const POINT_BYTES: u64 = 48;
 const POINT_SIZE_CLASS: u64 = 6;
 /// A tracked object's data address: past its head and header.
-const TRACKED: u64 = BASE + (GC_HEAD_BYTES + HEADER_SIZE_BYTES) as u64;
+const TRACKED: u64 = BASE + (GC_HEAD_BYTES + HEADER_SIZE_BYTES as usize) as u64;
 
 fn boxed(address: u64) -> u64 {
     crate::box_ptr_bits(address) as u64
@@ -108,7 +109,7 @@ impl Machine {
         self.write_word(members + 16 * position, 8, ordinal);
         self.write_word(
             slot,
-            -(HEADER_SIZE_BYTES + GC_HEAD_BYTES),
+            -(HEADER_SIZE_BYTES + GC_HEAD_BYTES as i32),
             head_word(generation, position),
         );
     }
@@ -622,7 +623,7 @@ fn a_member_leaves_its_list_and_the_moved_member_follows() {
     assert_eq!(m.read_bytes(MEMBERS + 16, 0, 8), moved);
     assert_eq!(m.read_bytes(MEMBERS + 16, 8, 8), 3);
     assert_eq!(
-        m.read_bytes(moved, -(HEADER_SIZE_BYTES + GC_HEAD_BYTES), 8),
+        m.read_bytes(moved, -(HEADER_SIZE_BYTES + GC_HEAD_BYTES as i32), 8),
         head_word(0, 1)
     );
     assert_eq!(

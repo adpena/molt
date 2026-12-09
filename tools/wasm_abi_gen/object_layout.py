@@ -809,3 +809,138 @@ def render_rust_allocation_layout(data: dict) -> str:
         "]);",
     ]
     return "\n".join(lines) + "\n"
+
+
+def render_rust_gc_layout(data: dict) -> str:
+    layout = data["gc_layout"]
+    generations = layout["generations"]
+    generation_bits = layout["generation_bits"]
+    tracked = layout["tracked_bit"]
+    members = layout["member_words"]
+    if (
+        generation_bits not in range(1, 8)
+        or not 0 < generations < 1 << generation_bits
+        or not 0 <= tracked < 64 - generation_bits - 1
+        or members != ["slot", "ordinal"]
+    ):
+        raise WasmAbiManifestError("invalid GC membership layout")
+    word = data["sequence_storage"]["word_bytes"]
+    generation_shift = tracked + 1
+    lines = [
+        f"pub const GC_GENERATIONS: usize = {generations};",
+        "pub const GC_GENERATION_LISTS: usize = GC_GENERATIONS + 1;",
+        "pub const GC_RECORD_THRESHOLD0_OFFSET: i32 = 0;",
+        "pub const GC_RECORD_COUNT0_OFFSET: i32 = (GC_GENERATIONS * SEQUENCE_STORAGE_WORD_BYTES) as i32;",
+        "pub const GC_RECORD_MEMBERS_OFFSET: i32 = 2 * GC_RECORD_COUNT0_OFFSET;",
+        f"pub const GC_MEMBER_BYTES: i32 = {len(members) * word};",
+        "pub const GC_MEMBER_LIST_BYTES: i32 = LIST_STORAGE_BYTES as i32;",
+        "pub const GC_RECORD_NEXT_ORDINAL_OFFSET: i32 =",
+        "    GC_RECORD_MEMBERS_OFFSET + GC_GENERATION_LISTS as i32 * GC_MEMBER_LIST_BYTES;",
+        "pub const GC_RECORD_WATCH_ARMED_OFFSET: i32 =",
+        "    GC_RECORD_NEXT_ORDINAL_OFFSET + SEQUENCE_STORAGE_WORD_BYTES as i32;",
+        "pub const GC_HEAD_BYTES: usize = SEQUENCE_STORAGE_WORD_BYTES;",
+        f"pub const GC_HEAD_TRACKED: u64 = 1 << {tracked};",
+        f"pub const GC_HEAD_GENERATION_SHIFT: u32 = {generation_shift};",
+        f"pub const GC_HEAD_GENERATION_MASK: u64 = (1 << {generation_bits}) - 1;",
+        f"pub const GC_HEAD_POSITION_SHIFT: u32 = {generation_shift + generation_bits};",
+        *(f"pub const GC_MEMBER_{member.upper()}_OFFSET: i32 = {index * word};" for index, member in enumerate(members)),
+        "pub const GC_LAYOUT_ABI: u64 = crate::fingerprint_words([",
+        "    GC_GENERATIONS as u64,",
+        "    GC_GENERATION_LISTS as u64,",
+        "    GC_RECORD_THRESHOLD0_OFFSET as u64,",
+        "    GC_RECORD_COUNT0_OFFSET as u64,",
+        "    GC_RECORD_MEMBERS_OFFSET as u64,",
+        "    GC_RECORD_NEXT_ORDINAL_OFFSET as u64,",
+        "    GC_RECORD_WATCH_ARMED_OFFSET as u64,",
+        "    GC_MEMBER_BYTES as u64,",
+        "    GC_MEMBER_LIST_BYTES as u64,",
+        "    GC_HEAD_BYTES as u64,",
+        "    GC_HEAD_TRACKED,",
+        "    GC_HEAD_GENERATION_SHIFT as u64,",
+        "    GC_HEAD_GENERATION_MASK,",
+        "    GC_HEAD_POSITION_SHIFT as u64,",
+        *(f"    GC_MEMBER_{member.upper()}_OFFSET as u64," for member in members),
+        "]);",
+        "",
+        "/// Declare the GC head with the runtime's atomic storage word.",
+        "#[macro_export]",
+        "macro_rules! define_gc_head {",
+        "    ($word:ty) => {",
+        "        #[repr(transparent)]",
+        "        struct GcHead($word);",
+        "        const _: () = assert!(::core::mem::size_of::<GcHead>() == $crate::GC_HEAD_BYTES);",
+        "    };",
+        "}",
+        "",
+        "/// Declare a tracked address and its retirement ordinal.",
+        "#[macro_export]",
+        "macro_rules! define_gc_member {",
+        "    ($slot:ty) => {",
+        "        #[derive(Clone, Copy)]",
+        "        #[repr(C)]",
+        "        pub(super) struct GcMember {",
+    ]
+    for member in members:
+        ty = "$slot" if member == "slot" else "u64"
+        lines.append(f"            pub(super) {member}: {ty},")
+    lines.extend(
+        [
+            "        }",
+            "        #[cfg(target_pointer_width = \"64\")]",
+            "        const _: () = {",
+            "            use ::core::mem::{offset_of, size_of};",
+            "            assert!(size_of::<GcMember>() == $crate::GC_MEMBER_BYTES as usize);",
+            *(
+                f"            assert!(offset_of!(GcMember, {member}) as i32 == $crate::GC_MEMBER_{member.upper()}_OFFSET);"
+                for member in members
+            ),
+            "        };",
+            "    };",
+            "}",
+            "",
+            "/// Prefix of the runtime's GC membership, before collection-local state.",
+            "#[macro_export]",
+            "macro_rules! define_gc_membership {",
+            "    ($list:ty; $($tail:tt)*) => {",
+            "        #[repr(C)]",
+            "        pub(crate) struct Membership {",
+            "            members: [$list; $crate::GC_GENERATION_LISTS],",
+            "            next_ordinal: u64,",
+            "            watch_armed: u64,",
+            "            $($tail)*",
+            "        }",
+            "        const _: () = {",
+            "            use ::core::mem::{offset_of, size_of};",
+            "            assert!(size_of::<$list>() == $crate::GC_MEMBER_LIST_BYTES as usize);",
+            "            assert!(offset_of!(Membership, members) == 0);",
+            "            assert!(offset_of!(Membership, next_ordinal) as i32",
+            "                == $crate::GC_RECORD_NEXT_ORDINAL_OFFSET - $crate::GC_RECORD_MEMBERS_OFFSET);",
+            "            assert!(offset_of!(Membership, watch_armed) as i32",
+            "                == $crate::GC_RECORD_WATCH_ARMED_OFFSET - $crate::GC_RECORD_MEMBERS_OFFSET);",
+            "        };",
+            "    };",
+            "}",
+            "",
+            "/// Prefix of the GC runtime, before policy and scheduling state.",
+            "#[macro_export]",
+            "macro_rules! define_gc_runtime_state {",
+            "    ($word:ty, $membership:ty; $($tail:tt)*) => {",
+            "        #[repr(C)]",
+            "        pub(crate) struct GcRuntimeState {",
+            "            thresholds: [$word; $crate::GC_GENERATIONS],",
+            "            counts: [$word; $crate::GC_GENERATIONS],",
+            "            membership: ::core::cell::UnsafeCell<$membership>,",
+            "            $($tail)*",
+            "        }",
+            "        const _: () = {",
+            "            use ::core::mem::{offset_of, size_of};",
+            "            assert!(size_of::<$word>() == $crate::SEQUENCE_STORAGE_WORD_BYTES);",
+            "            assert!(offset_of!(GcRuntimeState, thresholds) as i32 == $crate::GC_RECORD_THRESHOLD0_OFFSET);",
+            "            assert!(offset_of!(GcRuntimeState, counts) as i32 == $crate::GC_RECORD_COUNT0_OFFSET);",
+            "            assert!(offset_of!(GcRuntimeState, membership) as i32 == $crate::GC_RECORD_MEMBERS_OFFSET);",
+            "        };",
+            "    };",
+            "}",
+        ]
+    )
+    return "\n".join(lines) + "\n"
