@@ -2734,6 +2734,63 @@ def recorded_worker_slot_locks(stage: Path) -> Iterator[tuple[int, Path]]:
                 yield int(slot), path
 
 
+
+def reclaim_slot_toolchain_partitions(
+    target: Path,
+    *,
+    custody: Path,
+    free: int,
+    required_free_bytes: int,
+    measure: Callable[[Path], int],
+    environ: Mapping[str, str],
+) -> int:
+    """Reclaim older compiler inputs while retaining the newest target graph."""
+    from tools import disk_guard
+
+    partitions = disk_guard.stale_toolchain_partitions(
+        target, now=time.time(), idle_s=0.0
+    )
+    if not partitions:
+        return free
+    root = target.parent.parent
+    scope = (custody, root)
+    config = disk_guard.GuardConfig.from_env(environ)
+    protected = disk_guard._protected_paths(scope, environ)
+    result = disk_guard.ReclaimResult("pressure", str(root), True, free, free)
+    device = custody.stat().st_dev
+
+    def still_eligible(candidate: disk_guard.Candidate, now: float) -> str | None:
+        if disk_guard._device_of(candidate.path) != device:
+            return "pressure-volume-changed"
+        if candidate.path not in disk_guard.stale_toolchain_partitions(
+            target, now=now, idle_s=0.0
+        ):
+            return "toolchain-partition-became-newest"
+        return disk_guard._pressure_skip_reason(
+            candidate, now=now, min_idle_s=config.min_idle_s, protected=protected
+        )
+
+    for path, used in sorted(partitions.items(), key=lambda row: row[1]):
+        if free >= required_free_bytes:
+            break
+        candidate = disk_guard.Candidate(path, "toolchain-partition", used)
+        removed, error, skipped = disk_guard._retire_candidate(
+            candidate,
+            root,
+            config,
+            scope_roots=scope,
+            now_fn=time.time,
+            eligible=still_eligible,
+            result=result,
+        )
+        if removed:
+            print(f"{path}: replaced toolchain partition")
+            free = measure(custody)
+        elif error is not None or skipped is not None:
+            print(f"{path}: retained ({error or skipped})")
+    return free
+
+
 def collect_farm_targets(
     host: cross_run.Host,
     *,
@@ -2770,8 +2827,8 @@ def collect_farm_targets(
     try:
         before = measure(custody)
         free = before
+        env = os.environ if environ is None else environ
         if free < required_free_bytes and host.checkout is not None:
-            env = os.environ if environ is None else environ
             cache = _default_molt_cache(environ=env, cwd=Path(host.checkout))
             if (
                 cache.is_relative_to(custody)
@@ -2836,6 +2893,25 @@ def collect_farm_targets(
                             f"{host.name}: slot {slot} skipped: target record differs"
                         )
                         continue
+                    with (
+                        artifact_index._run_owner_lock(index, records[0].key) as owner,
+                        artifact_index.exclusive_artifact_use(target) as admitted,
+                    ):
+                        if (
+                            owner is not None
+                            and admitted
+                            and artifact_index.read_records(index) == records
+                        ):
+                            free = reclaim_slot_toolchain_partitions(
+                                target,
+                                custody=custody,
+                                free=free,
+                                required_free_bytes=required_free_bytes,
+                                measure=measure,
+                                environ=env,
+                            )
+                    if free >= required_free_bytes:
+                        break
                     report = artifact_index.collect_cargo_targets(
                         (root,),
                         mode=artifact_index.CollectMode.APPLY,

@@ -342,6 +342,45 @@ def test_farm_collection_keeps_foreign_locks_and_stops_at_measured_headroom(
     assert f"free bytes before=0 after={0 if stalled else 1 << 30}" in output
 
 
+def test_farm_shortfall_retires_old_compiler_partition_before_the_target(
+    tmp_path: Path,
+) -> None:
+    from molt.artifact_index import record_artifact
+
+    host = cross_run.Host(
+        name="farm",
+        target="aarch64-unknown-linux-gnu",
+        transport="ssh",
+        os=cross_run.HostOS.LINUX,
+        custody_root=str(tmp_path),
+        remote_dir=str(tmp_path),
+        max_workers=1,
+    )
+    target = trunk_loop.slot_cargo_target(tmp_path, 0)
+    old = target / ".molt-toolchains" / ("a" * 64)
+    current = target / ".molt-toolchains" / ("b" * 64)
+    for path in (old, current):
+        path.mkdir(parents=True)
+        (path / "object").write_bytes(b"compiled bytecode")
+    os.utime(old / "object", (1, 1))
+    os.utime(old, (1, 1))
+    trunk_loop.worker_slot_locks(host)[0].touch()
+    assert (
+        record_artifact(
+            target, root=target.parent.parent, lease=None, used_at=time.time()
+        )
+        is not None
+    )
+
+    trunk_loop.collect_farm_targets(
+        host,
+        required_free_bytes=1 << 20,
+        measure_free=lambda _: 0 if old.exists() else 1 << 30,
+    )
+    assert not old.exists()
+    assert current.is_dir() and target.is_dir()
+
+
 def test_farm_shortfall_reclaims_an_idle_shared_stdlib_generation_without_sizing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

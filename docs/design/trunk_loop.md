@@ -300,9 +300,10 @@ before removal.
 It measures free space after each retirement. If more space is needed, the
 collector tries each recorded slot flock in last-use order, including slots
 removed from the current inventory. It uses the newer of the record and the
-target's last-use stamp and
-hands only its single recorded coordinate to the existing Cargo
-collector. It keeps a target held by a build or record lock and measures free
+target's last-use stamp. It tries stale toolchain partitions under the target's
+lock before handing the recorded coordinate to the Cargo collector. The newest
+partition stays with a retained target. A build or record lock protects the
+target. The collector measures free
 bytes after collection. On Lima, a collection that regained guest space runs
 `fstrim` on the filesystem holding the farm's custody root, so the Mac can
 reuse those blocks from the sparse VM image. The previous slot locations are
