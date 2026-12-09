@@ -3274,7 +3274,7 @@ def preflight_worker(
         env.get("PATH", ""), host_uv(record_host(record)), record["host"]["name"]
     )
     # The subject owns the manifests and interpreter. The controller owns the
-    # check, so publications predating it can still be qualified.
+    # checking code and its subprocess guard, including for older publications.
     # -P keeps the subject cwd from selecting tools over the controller path.
     result = authorities()._guarded_run(
         [
@@ -3291,7 +3291,7 @@ def preflight_worker(
         cwd=checkout,
         env={
             **env,
-            MOLT_SOURCE_ROOT_ENV: str(checkout),
+            MOLT_SOURCE_ROOT_ENV: str(_REPO_ROOT),
             "PYTHONPATH": os.pathsep.join((str(_REPO_ROOT), str(_REPO_ROOT / "src"))),
         },
         timeout=900,
