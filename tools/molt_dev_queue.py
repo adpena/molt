@@ -2642,15 +2642,18 @@ def cmd_queue_postsubmit(args: argparse.Namespace) -> int:
     if handle is None:
         _ok("a postsubmit runner is active; it qualifies the next owed publication")
         return EXIT_OK
+    upstream_ref = f"refs/remotes/{args.remote}/{args.branch}"
     try:
+        before = git.rev_parse(upstream_ref)
         health = _postsubmit(args, git, paths)
     finally:
         drv._release_file_lock(handle)
-    if health is PostsubmitStatus.INCONCLUSIVE:
-        # The runner does not retry infrastructure in a loop.
-        return EXIT_FAIL
     git.fetch(args.remote, args.branch)
-    newest = git.rev_parse(f"refs/remotes/{args.remote}/{args.branch}")
+    newest = git.rev_parse(upstream_ref)
+    if health is PostsubmitStatus.INCONCLUSIVE and newest == before:
+        # A landing may have skipped its launch while we held the lock.
+        # Retry owed work on a new publication, once per change of main.
+        return EXIT_FAIL
     if health is PostsubmitStatus.GREEN and last_green(git) == newest:
         return EXIT_OK
     red = _last_decisive_red(paths)
