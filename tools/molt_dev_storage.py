@@ -674,18 +674,29 @@ def retire_regenerable(
         raise ValueError(f"durable evidence cannot be retired: {kind}")
     entries = sorted(
         (
-            (checkout_state_last_use(root), root, allocated_bytes(root))
+            (checkout_state_last_use(root), root)
             for root in roots
             if (root.is_dir() or root.is_file()) and not root.is_symlink()
         ),
         reverse=True,
     )
-    total = sum(size for _, _, size in entries)
-    kept = current | frozenset(root for _, root, _ in entries[: policy.keep_recent])
+    kept = current | frozenset(root for _, root in entries[: policy.keep_recent])
+    # A protected root cannot retire at any byte count. Size the budget only
+    # when an unprotected root could use it to decide retirement.
+    sizes = (
+        {root: allocated_bytes(root) for _, root in entries}
+        if any(
+            root not in kept and now - last_use >= PROTECTION_WINDOW_S
+            for last_use, root in entries
+        )
+        else {}
+    )
+    total = sum(sizes.get(root, 0) for _, root in entries)
     rows: list[dict[str, object]] = []
-    for last_use, root, size in reversed(entries):
+    for last_use, root in reversed(entries):
         from molt.checkout_state import _managed_coordinate, read_checkout_owner
 
+        size = sizes.get(root)
         coordinate = _managed_coordinate(root)
         owner = read_checkout_owner(root)
         if (
@@ -698,7 +709,7 @@ def retire_regenerable(
                 {
                     "class": kind,
                     "path": str(root),
-                    "bytes": size,
+                    "bytes": allocated_bytes(root) if size is None else size,
                     "last_use": last_use,
                     "action": "unproven-preimage",
                 }
@@ -712,7 +723,7 @@ def retire_regenerable(
                     {
                         "class": kind,
                         "path": str(root),
-                        "bytes": size,
+                        "bytes": allocated_bytes(root) if size is None else size,
                         "last_use": last_use,
                         "action": "unproven-preimage",
                     }
@@ -757,7 +768,7 @@ def retire_regenerable(
                         ok, error = delete_path(owned, owning_root=owned.parent)
                         if not ok:
                             raise OSError(error)
-                    total -= size
+                    total -= sizes[root]
         rows.append(
             {
                 "class": kind,

@@ -178,12 +178,14 @@ no second table of former locations. A standalone clone's former sandbox stays
 outside the source checkout, just as the original producer placed it. Selecting
 a replaced coordinate grants no new write custody. Daily maintenance uses
 the migration inventory and last-use policy for repository-owned preimages.
-`storage trim` runs regenerable-state retention. Historical user-cache and
-host-temp preimages require an explicit `storage migrate` scope. An arbitrary
-SDK or test checkout cannot adopt an account's global history. Old temp names
-select signal for preservation, not disposable data. Full recursive metadata
-observes payload reads and writes. Held native locks, guards, sockets and
-recent use retain the source. Raw bytes
+`storage trim` runs regenerable-state retention. When current selections
+or recent use protect every recorded root in a class, their byte counts are
+left unset. Unproven roots still report their observed size. Historical
+user-cache and host-temp preimages require an explicit `storage migrate` scope.
+An arbitrary SDK or test checkout cannot adopt an account's global history.
+Old temp names select signal for preservation, not disposable data. Full
+recursive metadata observes payload reads and writes. Held native locks,
+guards, sockets and recent use retain the source. Raw bytes
 are collected only after lossless archive verification. Source indices remain
 durable in surviving Git custody, allowing even empty legacy temp directories
 to leave the host temp namespace. Empty directories are not mistaken for
