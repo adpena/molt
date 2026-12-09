@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 import os
 from pathlib import Path
 import tempfile
@@ -301,7 +302,9 @@ def _parse_wasm_export_signatures(
     return signatures
 
 
-def _runtime_signature_generation(project_root: Path) -> SourceRuntimeWasmGeneration:
+def _runtime_signature_generation(
+    project_root: Path, producer_environment: Mapping[str, str]
+) -> SourceRuntimeWasmGeneration:
     """This checkout's dev/full runtime pair, admitted from the product store.
 
     The proof plan's wasm.build.shared-runtime builds exactly this pair first,
@@ -311,7 +314,7 @@ def _runtime_signature_generation(project_root: Path) -> SourceRuntimeWasmGenera
     from molt.cli.cargo_profiles import _resolve_cargo_profile_name
     from molt.cli.product_store import LAYOUT_VERSION, ProductStore, ProductStoreError
     from molt.cli.runtime_wasm_generation import stored_runtime_wasm_generation
-    from molt.dx import product_store_dir
+    from molt.dx import StorageWriteClaim, grant_storage_writes, product_store_dir
     from molt.cli.runtime_wasm_pair_build import (
         resolve_runtime_wasm_pair_identity,
         resolve_runtime_wasm_pair_specs,
@@ -334,10 +337,10 @@ def _runtime_signature_generation(project_root: Path) -> SourceRuntimeWasmGenera
     if shared_spec.cargo_plan is None:
         pytest.fail("the dev/full runtime WASM spec resolved no Cargo plan")
     identity = resolve_runtime_wasm_pair_identity(project_root, shared_spec, reloc_spec)
-    # The proof cell's build published into the host store; the suite's
-    # per-test store isolation must not hide it from this read-only gate.
     store = ProductStore(
-        product_store_dir(project_root, os.environ) / LAYOUT_VERSION / "wasm-runtime"
+        product_store_dir(project_root, producer_environment)
+        / LAYOUT_VERSION
+        / "wasm-runtime"
     )
     reason = (
         "candidate-runtime-wasm-pair-unavailable: build this checkout's dev/full "
@@ -345,8 +348,9 @@ def _runtime_signature_generation(project_root: Path) -> SourceRuntimeWasmGenera
         f"(expected {store.entry(identity.shared.family_digest)})"
     )
     try:
-        # Admission verifies the build's own resolved Cargo environment, as the
-        # pair builder does, not the developer environment of this process.
+        # Keep the published entry live through the signature comparison.
+        with grant_storage_writes(StorageWriteClaim("products", store.root)):
+            present = store.record_use(identity.shared.family_digest)
         generation = (
             stored_runtime_wasm_generation(
                 store,
@@ -354,7 +358,7 @@ def _runtime_signature_generation(project_root: Path) -> SourceRuntimeWasmGenera
                 reloc_identity=identity.reloc,
                 environment=shared_spec.cargo_plan.environment,
             )
-            if store.record_use(identity.shared.family_digest)
+            if present
             else None
         )
     except (ProductStoreError, OSError) as exc:
@@ -379,6 +383,7 @@ def test_runtime_wasm_export_signatures_match_import_registry(
         runtime_execution_abi,
     )
     from molt.dx import SCRATCH_ENV_KEYS, RunContext
+    from tests.conftest import _HOST_ENVIRONMENT
     from tools.wasm_abi_gen.manifest import load_manifest
 
     # The test's scratch storage can differ from the producer's. Keep its
@@ -390,7 +395,8 @@ def test_runtime_wasm_export_signatures_match_import_registry(
         monkeypatch.setenv(key, scratch[key])
     monkeypatch.setattr(tempfile, "tempdir", None)
 
-    selected_runtime = _runtime_signature_generation(ROOT).shared
+    # The producer runs before pytest rebinds the session's artifact roots.
+    selected_runtime = _runtime_signature_generation(ROOT, _HOST_ENVIRONMENT).shared
     runtime_signatures = _parse_wasm_export_signatures(selected_runtime)
     assert len(runtime_signatures) > 1000, (
         "runtime export signature parse collapsed; the gate would pass vacuously"
