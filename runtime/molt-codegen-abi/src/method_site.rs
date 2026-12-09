@@ -90,19 +90,14 @@ pub enum SpecialMethod {
 }
 
 impl SpecialMethod {
+    pub const ALL: [Self; 2] = [Self::Enter, Self::Exit];
+
     /// The attribute the method is, which the record's name bytes spell.
     pub const fn name(self) -> &'static str {
         match self {
             Self::Enter => "__enter__",
             Self::Exit => "__exit__",
         }
-    }
-
-    /// The special method a compile-time attribute name denotes.
-    pub fn from_name(name: &str) -> Option<Self> {
-        [Self::Enter, Self::Exit]
-            .into_iter()
-            .find(|method| method.name() == name)
     }
 }
 

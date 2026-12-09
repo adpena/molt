@@ -1127,27 +1127,25 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
         b: &mut B,
         site: molt_ir::tir::op_routing::MethodSiteId,
     ) -> Option<B::Word> {
-        let (name, lookup) =
-            self.func
-                .blocks()
-                .flat_map(|block| &block.ops)
-                .find_map(|op| match op.name(self.func.names()) {
-                    Some(name) if op.method_site() == Some(site) => {
-                        let lookup = match opcode_method_lookup_rule_table(op.opcode) {
-                            MethodLookupRule::Own => MethodSiteLookup::Ordinary,
-                            // The compile-time name decides the typed identity
-                            // once; the record carries it, never the spelling.
-                            MethodLookupRule::Special => {
-                                MethodSiteLookup::Special(SpecialMethod::from_name(name)?)
-                            }
-                            MethodLookupRule::None | MethodLookupRule::ZeroArgumentSuper => {
-                                return None;
-                            }
-                        };
-                        Some((name, lookup))
-                    }
-                    _ => None,
-                })?;
+        let names = self.func.names();
+        let (name, lookup) = self
+            .func
+            .blocks()
+            .flat_map(|block| &block.ops)
+            .filter(|op| op.method_site() == Some(site))
+            .find_map(|op| {
+                let name = op.name_id()?;
+                let lookup = match opcode_method_lookup_rule_table(op.opcode) {
+                    MethodLookupRule::Own => MethodSiteLookup::Ordinary,
+                    MethodLookupRule::Special => MethodSiteLookup::Special(
+                        SpecialMethod::ALL
+                            .into_iter()
+                            .find(|method| names.find(method.name()) == Some(name))?,
+                    ),
+                    MethodLookupRule::None | MethodLookupRule::ZeroArgumentSuper => return None,
+                };
+                Some((names.resolve(name), lookup))
+            })?;
         let mut image = vec![0u8; method_site_record_size(name.len())];
         write_method_site_record_image(name.as_bytes(), lookup, &mut image);
         let symbol = format!("__molt_method_site_{}_{site}", self.func.name);
