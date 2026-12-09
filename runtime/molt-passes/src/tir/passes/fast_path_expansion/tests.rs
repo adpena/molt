@@ -654,10 +654,7 @@ fn truthiness_of_a_boxed_word_tests_bool_then_int_tags() {
 fn truthiness_of_raw_scalars_keeps_its_lowering() {
     // Parameters travel as boxed words (the parameter ABI); values whose
     // producers make them raw carriers are not boxed words.
-    for (opcode, ty, value) in [
-        (OpCode::ConstBool, TirType::Bool, AttrValue::Bool(true)),
-        (OpCode::ConstFloat, TirType::F64, AttrValue::Float(1.5)),
-    ] {
+    for ty in [TirType::Bool, TirType::F64] {
         let mut func = TirFunction::new(
             "t".into(),
             vec![],
@@ -666,19 +663,18 @@ fn truthiness_of_raw_scalars_keeps_its_lowering() {
         );
         let scalar = func.fresh_value();
         let truth = func.fresh_value();
+        let literal = match ty {
+            TirType::Bool => TirOp::new(OpCode::ConstBool, vec![], vec![scalar]).with_attrs(
+                AttrDict::from_iter([("value".into(), AttrValue::Bool(true))]),
+            ),
+            _ => TirOp::const_float(1.5, scalar),
+        };
+        let opcode = literal.opcode;
         func.value_types.insert(scalar, ty);
         func.value_types.insert(truth, TirType::Bool);
-        let key = if opcode == OpCode::ConstFloat {
-            "f_value"
-        } else {
-            "value"
-        };
         let entry = func.entry_block;
         let block = func.block_mut(entry);
-        block.ops.push(
-            TirOp::new(opcode, vec![], vec![scalar])
-                .with_attrs(AttrDict::from_iter([(key.into(), value)])),
-        );
+        block.ops.push(literal);
         block
             .ops
             .push(TirOp::new(OpCode::Bool, vec![scalar], vec![truth]));
@@ -1438,12 +1434,7 @@ fn exact_operand_kinds_select_the_arms() {
     func.value_types.insert(float_const, TirType::F64);
     let entry = func.entry_block;
     let block = func.block_mut(entry);
-    block.ops.insert(
-        0,
-        TirOp::new(OpCode::ConstFloat, vec![], vec![float_const]).with_attrs(AttrDict::from_iter(
-            [("f_value".into(), AttrValue::Float(0.5))],
-        )),
-    );
+    block.ops.insert(0, TirOp::const_float(0.5, float_const));
     block.ops[1].operands[1] = float_const;
     assert_eq!(run(&mut func).values_changed, 1);
     assert_valid(&func);
@@ -2354,8 +2345,7 @@ fn cold_module_expands_typed_sqrt_only_in_repeated_blocks() {
         op
     };
     let entry_block = func.block_mut(entry);
-    let mut value = TirOp::new(OpCode::ConstFloat, Vec::new(), vec![input]);
-    value.attrs.insert("f_value".into(), AttrValue::Float(9.0));
+    let value = TirOp::const_float(9.0, input);
     entry_block.ops.extend([value, sqrt(prefix)]);
     entry_block.terminator = super::branch_to(loop_body);
     func.insert_block(super::new_block(

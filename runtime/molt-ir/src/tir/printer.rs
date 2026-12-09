@@ -198,6 +198,9 @@ fn print_op(op: &TirOp, names: &TirNameInterner) -> String {
     let attrs_str = match op.payload {
         super::ops::OpPayload::None => attrs_str,
         super::ops::OpPayload::Star(shape) => format!(" star={}{attrs_str}", shape.before),
+        super::ops::OpPayload::FloatBits(bits) => {
+            format!(" float={:?}{attrs_str}", f64::from_bits(bits))
+        }
     };
 
     // Source span.
@@ -579,7 +582,6 @@ pub fn print_terminator(term: &Terminator) -> String {
 pub fn print_attr_value(val: &AttrValue) -> String {
     match val {
         AttrValue::Int(i) => i.to_string(),
-        AttrValue::Float(f) => format!("{:?}", f),
         AttrValue::Str(s) => format!("{:?}", s),
         AttrValue::Bool(b) => b.to_string(),
         AttrValue::Bytes(bytes) => format!("bytes<{}>", bytes.len()),

@@ -858,18 +858,9 @@ fn type_propagation_types_float_arithmetic_as_f64() {
     let v2 = ValueId(func.next_value);
     func.next_value += 1;
 
-    let mut attrs0 = AttrDict::default();
-    attrs0.insert("f_value".into(), AttrValue::Float(1.5));
-    let mut attrs1 = AttrDict::default();
-    attrs1.insert("f_value".into(), AttrValue::Float(2.5));
-
     let entry = func.block_mut(func.entry_block);
-    entry
-        .ops
-        .push(TirOp::new(OpCode::ConstFloat, vec![], vec![v0]).with_attrs(attrs0));
-    entry
-        .ops
-        .push(TirOp::new(OpCode::ConstFloat, vec![], vec![v1]).with_attrs(attrs1));
+    entry.ops.push(TirOp::const_float(1.5, v0));
+    entry.ops.push(TirOp::const_float(2.5, v1));
     entry
         .ops
         .push(TirOp::new(OpCode::Add, vec![v0, v1], vec![v2]));

@@ -4,12 +4,7 @@ use super::*;
 fn constants_are_proven() {
     let ops = vec![
         make_op(OpCode::ConstInt, vec![], vec![ValueId(0)], int_attr(42)),
-        make_op(
-            OpCode::ConstFloat,
-            vec![],
-            vec![ValueId(1)],
-            float_attr(2.5),
-        ),
+        TirOp::const_float(2.5, ValueId(1)),
         make_op(
             OpCode::ConstStr,
             vec![],

@@ -3,7 +3,7 @@ use molt_ir::tir::names::TirNameId;
 use crate::tir::op_kinds_generated::{
     GvnValueKeyKind, GvnValueKeySpec, opcode_gvn_value_key_spec_table,
 };
-use crate::tir::ops::{AttrValue, OpCode, TirOp};
+use crate::tir::ops::{AttrValue, OpCode, OpPayload, TirOp};
 use crate::tir::values::ValueId;
 
 /// Exact literal payload identity for scoped heap / block-local immediate numbering.
@@ -47,8 +47,8 @@ pub(super) fn gvn_value_key_from_spec(op: &TirOp, spec: GvnValueKeySpec) -> Opti
             _ => None,
         },
         GvnValueKeyKind::NoneSingleton => Some(GvnValueKey::NoneSingleton),
-        GvnValueKeyKind::F64BitsAttr => match attr_for_gvn_value_key(op, spec) {
-            Some(AttrValue::Float(f)) => Some(GvnValueKey::F64Bits(f.to_bits())),
+        GvnValueKeyKind::FloatPayload => match op.payload {
+            OpPayload::FloatBits(bits) => Some(GvnValueKey::F64Bits(bits)),
             _ => None,
         },
         GvnValueKeyKind::StrAttr => match attr_for_gvn_value_key(op, spec) {

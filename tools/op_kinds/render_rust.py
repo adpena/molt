@@ -2076,7 +2076,7 @@ def _render_gvn_value_key_spec(opcodes: list[dict], data: dict) -> str:
         "    I64Attr,\n",
         "    BoolAttr,\n",
         "    NoneSingleton,\n",
-        "    F64BitsAttr,\n",
+        "    FloatPayload,\n",
         "    StrAttr,\n",
         "    BytesAttr,\n",
         "    OpName,\n",

@@ -8,7 +8,7 @@ use molt_backend::tir::function::TirFunction;
 use molt_backend::tir::op_kinds_generated::{
     FUZZ_TIR_OPCODE_SHAPES, FuzzTirAttrPayloadRule, opcode_fixed_result_count_table,
 };
-use molt_backend::tir::ops::{AttrDict, AttrValue, TirOp};
+use molt_backend::tir::ops::{AttrDict, AttrValue, OpPayload, TirOp};
 use molt_backend::tir::passes;
 use molt_backend::tir::target_info::TargetInfo;
 use molt_backend::tir::types::TirType;
@@ -42,7 +42,11 @@ fn eat(data: &mut &[u8]) -> Option<u8> {
     }
 }
 
-fn populate_fuzz_attrs(rule: FuzzTirAttrPayloadRule, data: &mut &[u8], attrs: &mut AttrDict) {
+fn populate_fuzz_payload(
+    rule: FuzzTirAttrPayloadRule,
+    data: &mut &[u8],
+    attrs: &mut AttrDict,
+) -> OpPayload {
     match rule {
         FuzzTirAttrPayloadRule::None => {}
         FuzzTirAttrPayloadRule::I64Value => {
@@ -51,13 +55,14 @@ fn populate_fuzz_attrs(rule: FuzzTirAttrPayloadRule, data: &mut &[u8], attrs: &m
         }
         FuzzTirAttrPayloadRule::F64Value => {
             let byte = eat(data).unwrap_or(0);
-            attrs.insert("f_value".to_string(), AttrValue::Float(byte as f64 / 10.0));
+            return OpPayload::float(f64::from(byte) / 10.0);
         }
         FuzzTirAttrPayloadRule::BoolValue => {
             let b = (eat(data).unwrap_or(0) & 1) != 0;
             attrs.insert("value".to_string(), AttrValue::Bool(b));
         }
     }
+    OpPayload::None
 }
 
 /// Build a TirFunction from raw fuzz bytes.  The function will have a
@@ -150,9 +155,13 @@ fn build_function(data: &mut &[u8]) -> Option<TirFunction> {
             }
 
             let mut attrs: AttrDict = HashMap::default();
-            populate_fuzz_attrs(shape.attr_payload, data, &mut attrs);
+            let payload = populate_fuzz_payload(shape.attr_payload, data, &mut attrs);
 
-            ops.push(TirOp::new(opcode, operands, results).with_attrs(attrs));
+            ops.push(
+                TirOp::new(opcode, operands, results)
+                    .with_payload(payload)
+                    .with_attrs(attrs),
+            );
         }
 
         if let Some(block) = func.get_block_mut(bid) {

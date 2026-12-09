@@ -1114,11 +1114,7 @@ fn zero_for(ty: &TirType, result: ValueId) -> TirOp {
             op.attrs.insert("value".into(), AttrValue::Int(0));
             op
         }
-        TirType::F64 => {
-            let mut op = TirOp::new(OpCode::ConstFloat, vec![], vec![result]);
-            op.attrs.insert("f_value".into(), AttrValue::Float(0.0));
-            op
-        }
+        TirType::F64 => TirOp::const_float(0.0, result),
         TirType::Bool => {
             let mut op = TirOp::new(OpCode::ConstBool, vec![], vec![result]);
             op.attrs.insert("value".into(), AttrValue::Bool(false));

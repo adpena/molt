@@ -876,10 +876,7 @@ fn expand_float_sqrt(
     };
     let zero = fresh_typed(func, TirType::F64);
     let nonnegative = fresh_typed(func, TirType::Bool);
-    let mut zero_op = new_op(OpCode::ConstFloat, Vec::new(), vec![zero], span);
-    zero_op
-        .attrs
-        .insert("f_value".into(), AttrValue::Float(0.0));
+    let zero_op = TirOp::const_float(0.0, zero).with_span(span);
     func.insert_block(new_block(
         domain,
         vec![

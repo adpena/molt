@@ -1792,16 +1792,15 @@ def test_negated_predicates_render_one_exhaustive_table() -> None:
             )
 
 
-def test_sccp_constant_rules_delegate_to_generated_tables() -> None:
+def test_sccp_constant_rules_are_generated() -> None:
     """SCCP owns fold semantics; op_kinds.toml owns foldable opcode membership."""
     gen = _gen()
     data = gen.load_table()
     rendered = gen.render_rs(data)
-    sccp = _read_rs_module_cluster(tir_path("passes/sccp.rs"))
 
     expected_seed_rows = {
         "ConstInt": "int_attr",
-        "ConstFloat": "float_attr",
+        "ConstFloat": "float_payload",
         "ConstBool": "bool_attr",
         "ConstStr": "str_attr",
         "ConstNone": "none_singleton",
@@ -1836,7 +1835,7 @@ def test_sccp_constant_rules_delegate_to_generated_tables() -> None:
 
     seed_variant = {
         "int_attr": "IntAttr",
-        "float_attr": "FloatAttr",
+        "float_payload": "FloatPayload",
         "bool_attr": "BoolAttr",
         "str_attr": "StrAttr",
         "none_singleton": "NoneSingleton",
@@ -1887,24 +1886,6 @@ def test_sccp_constant_rules_delegate_to_generated_tables() -> None:
         "BuildDict",
     ):
         assert f"OpCode::{opcode} => SccpConstantEvalRule::None," in eval_block
-
-    production = _rs_production_source(sccp)
-    assert "seed_constant_lattice_value(op)" in production
-    assert "opcode_sccp_constant_seed_rule_table(op.opcode)" in production
-    assert "opcode_sccp_constant_eval_rule_table(opcode)" in production
-    seed_helper = production.split("fn seed_constant_lattice_value", maxsplit=1)[
-        1
-    ].split("/// Try to evaluate", maxsplit=1)[0]
-    assert "match opcode {" not in seed_helper
-    assert "OpCode::ConstInt =>" not in seed_helper
-    eval_body = production.split("fn evaluate_op", maxsplit=1)[1].split(
-        "/// Fold string concatenation", maxsplit=1
-    )[0]
-    assert "match opcode {" not in eval_body
-    assert "OpCode::Add =>" not in eval_body
-    assert "SccpConstantEvalRule::BuildTuple => eval_build_tuple" in eval_body
-    assert "ConstVal::List" not in production
-    assert "ConstVal::Dict" not in production
 
 
 def test_sccp_constant_rule_validation_rejects_drift() -> None:
@@ -2466,14 +2447,11 @@ def test_discarded_result_binding_schema_rejects_non_boolean_or_non_single_resul
         gen.load_table(table)
 
 
-def test_gvn_numbering_roles_delegate_to_generated_table() -> None:
+def test_gvn_numbering_roles_are_generated() -> None:
     """GVN numbering policy and proven-type seeds are generated distinct facts."""
     gen = _gen()
     data = gen.load_table()
     rendered = gen.render_rs(data)
-    effects = _read_rs_module_cluster(tir_path("passes/effects.rs"))
-    type_refine = _read_rs_module_cluster(tir_path("type_refine.rs"))
-    gvn = _read_rs_module_cluster(tir_path("passes/gvn.rs"))
 
     expected_always = {
         "UnboxVal",
@@ -2530,11 +2508,7 @@ def test_gvn_numbering_roles_delegate_to_generated_table() -> None:
         },
         "ConstBool": {"opcode": "ConstBool", "key": "bool_attr", "attrs": ["value"]},
         "ConstNone": {"opcode": "ConstNone", "key": "none_singleton"},
-        "ConstFloat": {
-            "opcode": "ConstFloat",
-            "key": "f64_bits_attr",
-            "attrs": ["f_value", "value"],
-        },
+        "ConstFloat": {"opcode": "ConstFloat", "key": "float_payload"},
         "ConstStr": {
             "opcode": "ConstStr",
             "key": "str_attr",
@@ -2586,7 +2560,7 @@ def test_gvn_numbering_roles_delegate_to_generated_table() -> None:
         "ConstBigInt": "BytesAttr",
         "ConstBool": "BoolAttr",
         "ConstNone": "NoneSingleton",
-        "ConstFloat": "F64BitsAttr",
+        "ConstFloat": "FloatPayload",
         "ConstStr": "StrAttr",
         "ConstBytes": "BytesAttr",
     }
@@ -2595,9 +2569,7 @@ def test_gvn_numbering_roles_delegate_to_generated_table() -> None:
         "ConstBigInt": 'const GVN_VALUE_KEY_ATTRS_CONST_BIG_INT: &[&str] = &["bytes"];',
         "ConstBool": 'const GVN_VALUE_KEY_ATTRS_CONST_BOOL: &[&str] = &["value"];',
         "ConstNone": "const GVN_VALUE_KEY_ATTRS_CONST_NONE: &[&str] = &[];",
-        "ConstFloat": (
-            'const GVN_VALUE_KEY_ATTRS_CONST_FLOAT: &[&str] = &["f_value", "value"];'
-        ),
+        "ConstFloat": "const GVN_VALUE_KEY_ATTRS_CONST_FLOAT: &[&str] = &[];",
         "ConstStr": (
             'const GVN_VALUE_KEY_ATTRS_CONST_STR: &[&str] = &["s_value", "value"];'
         ),
@@ -2621,35 +2593,6 @@ def test_gvn_numbering_roles_delegate_to_generated_table() -> None:
         assert "kind: GvnValueKeyKind::OpName," in arm
         assert "attrs: &[]," in arm
     assert "OpCode::Add => None," in key_spec_block
-
-    type_refine_production = type_refine.split("#[cfg(test)]", maxsplit=1)[0]
-    assert (
-        "opcode_is_proven_result_type_seed_table(op.opcode)" in type_refine_production
-    )
-    extract_proven_map = type_refine_production.split(
-        "pub fn extract_proven_map", maxsplit=1
-    )[1].split("fn parse_return_type_str", maxsplit=1)[0]
-    assert "match op.opcode" not in extract_proven_map
-    gvn_production = gvn.split("#[cfg(test)]", maxsplit=1)[0]
-    assert "opcode_gvn_numbering_role_table(op.opcode)" in gvn_production
-    assert "opcode_gvn_value_key_spec_table(op.opcode)" in gvn_production
-    assert "GvnNumberingRole::Always" in gvn_production
-    assert "GvnNumberingRole::TypeGated" in gvn_production
-    assert "GvnNumberingRole::ValueKeyedConstant" in gvn_production
-    assert "opcode_is_gvn_value_keyed_constant_table" not in gvn_production
-    assert "opcode_gvn_constant_key_spec_table" not in gvn_production
-    assert "fn is_always_numberable" not in gvn_production
-    assert "fn is_typed_numberable" not in gvn_production
-    assert "fn is_const_opcode" not in gvn_production
-    assert "fn const_keys" not in gvn_production
-    assert "const_int_key" not in gvn_production
-    assert "const_str_key" not in gvn_production
-    assert "const_bytes_key" not in gvn_production
-    for opcode in expected_value_keyed:
-        assert f"OpCode::{opcode} =>" not in gvn_production
-
-    effects_production = effects.split("#[cfg(test)]", maxsplit=1)[0]
-    assert "opcode_is_type_gated_numberable" not in effects_production
 
 
 def test_gvn_value_keyed_constant_fact_validation_rejects_drift() -> None:

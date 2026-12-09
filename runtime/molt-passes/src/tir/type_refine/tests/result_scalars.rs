@@ -74,16 +74,19 @@ fn home_publication_preserves_exact_scalars_without_alias_or_effect_permission()
         let publish = |operands, results| {
             make_op(OpCode::Copy, operands, results, int_attr(0)).with_origin(publication)
         };
-        for (opcode, attrs, expected) in [
-            (OpCode::ConstInt, int_attr(17), TirType::I64),
-            (OpCode::ConstFloat, float_attr(1.25), TirType::F64),
+        for (literal, expected) in [
             (
-                OpCode::ConstBool,
-                {
-                    let mut attrs = AttrDict::default();
-                    attrs.insert("value".into(), AttrValue::Bool(true));
-                    attrs
-                },
+                make_op(OpCode::ConstInt, vec![], vec![ValueId(0)], int_attr(17)),
+                TirType::I64,
+            ),
+            (TirOp::const_float(1.25, ValueId(0)), TirType::F64),
+            (
+                make_op(
+                    OpCode::ConstBool,
+                    vec![],
+                    vec![ValueId(0)],
+                    AttrDict::from_iter([("value".into(), AttrValue::Bool(true))]),
+                ),
                 TirType::Bool,
             ),
         ] {
@@ -110,7 +113,7 @@ fn home_publication_preserves_exact_scalars_without_alias_or_effect_permission()
             );
             let mut func = single_block_func(
                 vec![
-                    make_op(opcode, vec![], vec![ValueId(0)], attrs),
+                    literal,
                     store,
                     make_op(
                         OpCode::Copy,
@@ -527,16 +530,16 @@ fn exact_labelled_loop_facts_only_widen_for_admitted_exception_edges() {
         (BlockId(2), BlockId(1), BlockId(0)),
     ] {
         for scalar in [TirType::I64, TirType::F64] {
-            let constant = if scalar == TirType::F64 {
-                OpCode::ConstFloat
-            } else {
-                OpCode::ConstInt
-            };
-            let attr = |value| {
+            let constant = |result, value| {
                 if scalar == TirType::F64 {
-                    float_attr(f64::from(value))
+                    TirOp::const_float(f64::from(value), result)
                 } else {
-                    int_attr(i64::from(value))
+                    make_op(
+                        OpCode::ConstInt,
+                        vec![],
+                        vec![result],
+                        int_attr(i64::from(value)),
+                    )
                 }
             };
             for header_entry in [
@@ -545,13 +548,8 @@ fn exact_labelled_loop_facts_only_widen_for_admitted_exception_edges() {
                 HeaderEntry::Binding,
             ] {
                 let has_exception_edge = header_entry != HeaderEntry::Label;
-                let mut func = single_block_func(
-                    vec![
-                        make_op(constant, vec![], vec![ValueId(0)], attr(0)),
-                        make_op(constant, vec![], vec![ValueId(1)], attr(10)),
-                    ],
-                    9,
-                );
+                let mut func =
+                    single_block_func(vec![constant(ValueId(0), 0), constant(ValueId(1), 10)], 9);
                 let mut entry = func.remove_block(func.entry_block).unwrap();
                 entry.id = entry_id;
                 func.entry_block = entry_id;
@@ -611,7 +609,7 @@ fn exact_labelled_loop_facts_only_widen_for_admitted_exception_edges() {
                             AttrDict::default(),
                         )
                         .with_origin(molt_ir::OpKind::BindingAlias),
-                        make_op(constant, vec![], vec![ValueId(3)], attr(1)),
+                        constant(ValueId(3), 1),
                         make_op(
                             OpCode::InplaceAdd,
                             vec![ValueId(6), ValueId(3)],
@@ -691,7 +689,7 @@ fn exact_labelled_loop_facts_only_widen_for_admitted_exception_edges() {
 fn constants_resolve_to_concrete_types() {
     let ops = vec![
         make_op(OpCode::ConstInt, vec![], vec![ValueId(0)], int_attr(42)),
-        make_op(OpCode::ConstFloat, vec![], vec![ValueId(1)], float_attr(PI)),
+        TirOp::const_float(PI, ValueId(1)),
         make_op(
             OpCode::ConstStr,
             vec![],
@@ -822,12 +820,7 @@ fn module_lookup_results_stay_dynbox() {
 fn mixed_arithmetic_promotes_to_f64() {
     let ops = vec![
         make_op(OpCode::ConstInt, vec![], vec![ValueId(0)], int_attr(1)),
-        make_op(
-            OpCode::ConstFloat,
-            vec![],
-            vec![ValueId(1)],
-            float_attr(2.0),
-        ),
+        TirOp::const_float(2.0, ValueId(1)),
         make_op(
             OpCode::Add,
             vec![ValueId(0), ValueId(1)],
@@ -1010,27 +1003,12 @@ fn exact_scalar_provenance_survives_arithmetic_and_comparison_chains() {
 fn power_result_domain_does_not_invent_scalar_comparison_proofs() {
     for (base, exponent) in [
         (
-            make_op(
-                OpCode::ConstFloat,
-                vec![],
-                vec![ValueId(0)],
-                float_attr(-1.0),
-            ),
-            make_op(
-                OpCode::ConstFloat,
-                vec![],
-                vec![ValueId(1)],
-                float_attr(0.5),
-            ),
+            TirOp::const_float(-1.0, ValueId(0)),
+            TirOp::const_float(0.5, ValueId(1)),
         ),
         (
             make_op(OpCode::ConstInt, vec![], vec![ValueId(0)], int_attr(-1)),
-            make_op(
-                OpCode::ConstFloat,
-                vec![],
-                vec![ValueId(1)],
-                float_attr(0.5),
-            ),
+            TirOp::const_float(0.5, ValueId(1)),
         ),
         (
             make_op(OpCode::ConstInt, vec![], vec![ValueId(0)], int_attr(2)),
@@ -1314,12 +1292,7 @@ fn inplace_add_typed_to_i64_for_int_operands() {
 fn int_from_obj_copy_of_float_is_i64_not_aliased_to_operand() {
     let ops = vec![
         // t = <float> (a const float stands in for the float parameter).
-        make_op(
-            OpCode::ConstFloat,
-            vec![],
-            vec![ValueId(0)],
-            AttrDict::from_iter([("f_value".into(), molt_ir::tir::ops::AttrValue::Float(1.25))]),
-        ),
+        TirOp::const_float(1.25, ValueId(0)),
         // sec = int(t)  →  Copy[int_from_obj](t). MUST type to I64, not F64.
         make_op(
             OpCode::Copy,
@@ -1739,12 +1712,7 @@ fn container_constructor_types_survive_retained_binding_snapshots() {
 
         let mut func = single_block_func(
             vec![
-                make_op(
-                    OpCode::ConstFloat,
-                    vec![],
-                    vec![ValueId(0)],
-                    float_attr(1.25),
-                ),
+                TirOp::const_float(1.25, ValueId(0)),
                 make_op(
                     OpCode::Copy,
                     vec![ValueId(0)],

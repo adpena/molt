@@ -20,6 +20,7 @@ use std::sync::Arc;
 
 /// Wire-format identity shared by the function codec and prepared cache keys.
 ///
+/// v32: float immediates travel as typed IEEE bit payloads.
 /// v31: method declarations and super owners are content-relocated class/name identities.
 /// v30: call binding names are stored by content with typed signatures.
 /// v29: global-slot facts use typed routing and name relocations.
@@ -46,7 +47,7 @@ use std::sync::Arc;
 /// v8: definition facts are stored as typed payloads.
 /// v7: a specialized clone carries its exact parameter types (HF-847 slice 3);
 /// v6 made callees relocations into `callee_symbols` (slice 1, I5).
-pub const TIR_FUNCTION_CACHE_MAGIC: &[u8] = b"MOLT:TIRFUNC:v31\0";
+pub const TIR_FUNCTION_CACHE_MAGIC: &[u8] = b"MOLT:TIRFUNC:v32\0";
 
 #[derive(Serialize, Deserialize)]
 struct TirFunctionArtifact {
@@ -894,21 +895,22 @@ mod tests {
             crate::FunctionReturnAbi::Void,
         );
         let nan = f64::from_bits(0x7ff8_0000_0000_0042);
-        let mut op_attrs = AttrDict::default();
-        let attrs = vec![
-            ("zeta".to_string(), AttrValue::Int(9)),
-            ("f_value".to_string(), AttrValue::Float(nan)),
-        ];
-        for (key, value) in ordered(attrs, reverse) {
-            op_attrs.insert(key, value);
-        }
         for spelling in ordered(vec!["unused", "call"], reverse) {
             function.intern_name(spelling);
         }
         let name = function.names().find("call").unwrap();
         let mut entry = function.blocks.remove(&function.entry_block).unwrap();
+        let attrs = vec![
+            (super::super::ops::SOURCE_LINE_ATTR, AttrValue::Int(9)),
+            (super::super::ops::SOURCE_COL_ATTR, AttrValue::Int(4)),
+        ];
+        let op_attrs = AttrDict::from_iter(
+            ordered(attrs, reverse)
+                .into_iter()
+                .map(|(key, value)| (key.to_owned(), value)),
+        );
         entry.ops.push(
-            TirOp::new(OpCode::ConstFloat, vec![], vec![ValueId(2)])
+            TirOp::const_float(nan, ValueId(2))
                 .with_attrs(op_attrs)
                 .with_span((4, 8)),
         );
@@ -990,10 +992,14 @@ mod tests {
             restored.block(BlockId(0)).ops[1].name(restored.names()),
             Some("call")
         );
-        let AttrValue::Float(nan) = &restored.blocks[&BlockId(0)].ops[0].attrs["f_value"] else {
-            panic!("missing float attr")
-        };
-        assert_eq!(nan.to_bits(), 0x7ff8_0000_0000_0042);
+        assert_eq!(
+            restored.block(BlockId(0)).ops[0].payload,
+            OpPayload::FloatBits(0x7ff8_0000_0000_0042)
+        );
+        assert_eq!(
+            restored.block(BlockId(0)).ops[0].attrs,
+            first.block(BlockId(0)).ops[0].attrs
+        );
     }
 
     fn encode_owned_artifact(artifact: &TirFunctionArtifact) -> Vec<u8> {

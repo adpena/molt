@@ -9,7 +9,7 @@ use crate::tir::ops::{AttrValue, OpCode, TirOp};
 use crate::tir::simple_value_names::SimpleValueNames;
 
 use super::op_utils::{
-    attr_bytes, attr_float, attr_int, attr_str, operand_args, operand_op, result_or_stream_out,
+    attr_bytes, attr_int, attr_str, operand_args, operand_op, result_or_stream_out,
 };
 
 // ---------------------------------------------------------------------------
@@ -132,8 +132,7 @@ fn lower_op(
                 ..OpIR::new(molt_ir::OpKind::ConstFloat)
             }
             .with_cold(|cold| {
-                cold.f_value =
-                    attr_float(&op.attrs, "f_value").or_else(|| attr_float(&op.attrs, "value"));
+                cold.f_value = op.payload.float_value();
             }),
         ),
         OpCode::ConstStr | OpCode::ConstBytes | OpCode::ConstBigInt => Some(
@@ -540,7 +539,7 @@ fn lower_op(
                         ..OpIR::new(original_kind)
                     }
                     .with_cold(|cold| {
-                        cold.f_value = attr_float(&op.attrs, "f_value");
+                        cold.f_value = op.payload.float_value();
                         cold.task_kind = op.task_kind().map(|kind| kind.token().to_owned());
                         cold.task_closure_size = op.routing().task_closure_size;
                         cold.container_type = op

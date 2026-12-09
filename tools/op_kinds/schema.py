@@ -113,7 +113,7 @@ _GVN_VALUE_KEY_KINDS = {
     "i64_attr": "I64Attr",
     "bool_attr": "BoolAttr",
     "none_singleton": "NoneSingleton",
-    "f64_bits_attr": "F64BitsAttr",
+    "float_payload": "FloatPayload",
     "str_attr": "StrAttr",
     "bytes_attr": "BytesAttr",
 }
@@ -167,7 +167,7 @@ _TYPE_REFINE_OPERAND_RULE_ARITIES = {
 }
 _SCCP_CONSTANT_SEED_RULES = {
     "int_attr": "IntAttr",
-    "float_attr": "FloatAttr",
+    "float_payload": "FloatPayload",
     "bool_attr": "BoolAttr",
     "str_attr": "StrAttr",
     "none_singleton": "NoneSingleton",

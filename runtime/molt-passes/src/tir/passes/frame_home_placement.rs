@@ -1791,16 +1791,16 @@ fn home_writes(
 /// A zero of a carriable type: the value an edge from outside the loop
 /// passes for a carried slot. No write reads it.
 fn zero_of(ty: &TirType, result: ValueId) -> TirOp {
-    let (opcode, key, value) = match ty {
-        TirType::I64 => (OpCode::ConstInt, "value", AttrValue::Int(0)),
-        TirType::F64 => (OpCode::ConstFloat, "f_value", AttrValue::Float(0.0)),
-        TirType::Bool => (OpCode::ConstBool, "value", AttrValue::Bool(false)),
+    let (opcode, value) = match ty {
+        TirType::I64 => (OpCode::ConstInt, AttrValue::Int(0)),
+        TirType::F64 => return TirOp::const_float(0.0, result),
+        TirType::Bool => (OpCode::ConstBool, AttrValue::Bool(false)),
         // An owned carried binding: `None` owns no reference to release.
         TirType::DynBox => return TirOp::new(OpCode::ConstNone, vec![], vec![result]),
         _ => unreachable!("a carried slot has a carriable type"),
     };
     let mut op = TirOp::new(opcode, vec![], vec![result]);
-    op.attrs.insert(key.into(), value);
+    op.attrs.insert("value".into(), value);
     op
 }
 

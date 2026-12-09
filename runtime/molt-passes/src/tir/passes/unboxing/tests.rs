@@ -119,11 +119,7 @@ fn proven_nonallocating_scalar_pairs_remain_optimizable() {
             Some(AttrValue::Bool(true)),
             TirType::Bool,
         ),
-        (
-            OpCode::ConstFloat,
-            Some(AttrValue::Float(1.25)),
-            TirType::F64,
-        ),
+        (OpCode::ConstFloat, None, TirType::F64),
         (OpCode::ConstNone, None, TirType::None),
     ] {
         let mut func = TirFunction::new(
@@ -139,9 +135,11 @@ fn proven_nonallocating_scalar_pairs_remain_optimizable() {
         func.value_types
             .insert(boxed, TirType::Box(Box::new(ty.clone())));
         func.value_types.insert(unboxed, ty);
-        let mut constant = const_int_op(raw, 0);
-        constant.opcode = opcode;
-        constant.attrs.clear();
+        let mut constant = if opcode == OpCode::ConstFloat {
+            TirOp::const_float(1.25, raw)
+        } else {
+            TirOp::new(opcode, vec![], vec![raw])
+        };
         if let Some(value) = value {
             constant.attrs.insert("value".into(), value);
         }

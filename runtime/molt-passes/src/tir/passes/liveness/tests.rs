@@ -380,11 +380,7 @@ fn exact_float_copy_excludes_heap_obligation_without_refinement() {
             func.value_types.insert(copied, ty);
         }
         let block = func.block_mut(func.entry_block);
-        let mut float_attrs = AttrDict::default();
-        float_attrs.insert("f_value".into(), AttrValue::Float(1.0));
-        block
-            .ops
-            .push(TirOp::new(OpCode::ConstFloat, vec![], vec![constant]).with_attrs(float_attrs));
+        block.ops.push(TirOp::const_float(1.0, constant));
         block
             .ops
             .push(op(OpCode::Copy, vec![constant], vec![copied]));

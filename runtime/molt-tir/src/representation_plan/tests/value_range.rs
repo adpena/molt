@@ -813,14 +813,7 @@ fn exact_scalar_phi_carriers_require_every_executable_incoming() {
                     op.attrs.insert("value".into(), TirAttrValue::Bool(second));
                     op
                 }
-                TirType::F64 => {
-                    let mut op = tir_op(TirOpCode::ConstFloat, vec![], vec![value]);
-                    op.attrs.insert(
-                        "f_value".into(),
-                        TirAttrValue::Float(if second { 2.5 } else { 1.25 }),
-                    );
-                    op
-                }
+                TirType::F64 => TirOp::const_float(if second { 2.5 } else { 1.25 }, value),
                 TirType::I64 => tir_cint(value, if second { 2 } else { 1 }),
                 _ => unreachable!(),
             };

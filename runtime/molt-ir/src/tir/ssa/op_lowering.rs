@@ -44,13 +44,14 @@ impl<'a> SsaContext<'a> {
 
     fn materialize_simple_literal(&mut self, op_idx: usize, value: &str) -> ValueId {
         let mut attrs = AttrDict::default();
+        let mut payload = OpPayload::None;
         let opcode = if value == "none" {
             OpCode::ConstNone
         } else if let Ok(value) = value.parse::<i64>() {
             attrs.insert("value".into(), AttrValue::Int(value));
             OpCode::ConstInt
         } else if let Ok(value) = value.parse::<f64>() {
-            attrs.insert("f_value".into(), AttrValue::Float(value));
+            payload = OpPayload::float(value);
             OpCode::ConstFloat
         } else {
             // Existing nonnumeric metadata literals (for example class names)
@@ -59,7 +60,9 @@ impl<'a> SsaContext<'a> {
             OpCode::ConstStr
         };
         let result = self.fresh_value_typed();
-        let mut constant = TirOp::new(opcode, vec![], vec![result]).with_attrs(attrs);
+        let mut constant = TirOp::new(opcode, vec![], vec![result])
+            .with_payload(payload)
+            .with_attrs(attrs);
         self.stamp_source_identity(&mut constant, op_idx);
         self.pending_inline_consts.push(constant);
         result
@@ -149,6 +152,9 @@ impl<'a> SsaContext<'a> {
                 Some(Ok(before)) => OpPayload::Star(StarShape { before }),
                 _ => OpPayload::None,
             },
+            _ if opcode == OpCode::ConstFloat || (opcode == OpCode::Copy && !mapped_kind) => {
+                op.cold().f_value.map_or(OpPayload::None, OpPayload::float)
+            }
             _ => OpPayload::None,
         };
         let value = match op.kind {
@@ -170,9 +176,6 @@ impl<'a> SsaContext<'a> {
             } else {
                 attrs.insert("value".into(), AttrValue::Int(v));
             }
-        }
-        if let Some(v) = op.cold().f_value {
-            attrs.insert("f_value".into(), AttrValue::Float(v));
         }
         if let Some(ref v) = op.s_value
             && !matches!(opcode, OpCode::ModuleSlot | OpCode::StaticCellBase)

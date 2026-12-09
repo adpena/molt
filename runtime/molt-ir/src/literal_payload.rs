@@ -208,10 +208,11 @@ pub fn validate_tir_literal(op: &TirOp) -> Result<(), String> {
             Some(AttrValue::Int(_)) => Ok(()),
             _ => Err("integer literal requires Int attr value".into()),
         },
-        Some(LiteralPayloadKind::Float) => match op.attrs.get("f_value") {
-            Some(AttrValue::Float(_)) => Ok(()),
-            _ => Err("float literal requires Float attr f_value".into()),
-        },
+        Some(LiteralPayloadKind::Float) => op
+            .payload
+            .float_value()
+            .map(|_| ())
+            .ok_or_else(|| "float literal requires a typed FloatBits payload".into()),
         Some(LiteralPayloadKind::Bool) => match op.attrs.get("value") {
             Some(AttrValue::Bool(_) | AttrValue::Int(_)) => Ok(()),
             _ => Err("bool literal requires Bool or Int attr value".into()),
@@ -382,7 +383,6 @@ mod tests {
         );
         for (opcode, key, attr) in [
             (OpCode::ConstInt, "value", AttrValue::Int(1)),
-            (OpCode::ConstFloat, "f_value", AttrValue::Float(-0.0)),
             (OpCode::ConstBool, "value", AttrValue::Bool(true)),
         ] {
             assert!(validate_tir_literal(&tir(opcode, AttrDict::default())).is_err());
@@ -398,6 +398,8 @@ mod tests {
                 .is_err()
             );
         }
+        assert!(validate_tir_literal(&tir(OpCode::ConstFloat, AttrDict::default())).is_err());
+        assert!(validate_tir_literal(&TirOp::const_float(-0.0, ValueId(0))).is_ok());
         assert!(validate_tir_literal(&tir(OpCode::ConstNone, AttrDict::default())).is_ok());
     }
 

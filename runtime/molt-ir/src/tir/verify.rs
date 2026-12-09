@@ -562,6 +562,13 @@ fn verify_op_attributes(func: &TirFunction, errors: &mut Vec<VerifyError>) {
             let payload_admitted = match op.payload {
                 OpPayload::None => true,
                 OpPayload::Star(_) => op.opcode == OpCode::UnpackStar,
+                OpPayload::FloatBits(_) => {
+                    op.opcode == OpCode::ConstFloat
+                        || (op.opcode == OpCode::Copy
+                            && op.origin.is_some_and(|kind| {
+                                super::op_kinds_generated::kind_to_opcode_table(kind).is_none()
+                            }))
+                }
             };
             if !payload_admitted {
                 errors.push(VerifyError::op(

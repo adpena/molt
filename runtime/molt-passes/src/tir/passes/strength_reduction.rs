@@ -260,9 +260,7 @@ mod tests {
     }
 
     fn make_const_float(result: u32, value: f64) -> TirOp {
-        let mut attrs = AttrDict::default();
-        attrs.insert("f_value".into(), AttrValue::Float(value));
-        TirOp::new(OpCode::ConstFloat, vec![], vec![ValueId(result)]).with_attrs(attrs)
+        TirOp::const_float(value, ValueId(result))
     }
 
     fn make_binop(opcode: OpCode, result: u32, lhs: u32, rhs: u32) -> TirOp {

@@ -1073,24 +1073,30 @@ fn rewrites_to_constant(op: &TirOp) -> bool {
 /// Rewrite `op` as the constant constructor of `constant`; false when TIR has
 /// no constructor for it (immutable compounds keep their runtime producer).
 fn rewrite_as_constant(op: &mut TirOp, constant: &ConstVal) -> bool {
-    let (opcode, attrs) = match constant {
+    use molt_ir::tir::ops::OpPayload;
+
+    let (opcode, payload, attrs) = match constant {
         ConstVal::Int(value) => (
             OpCode::ConstInt,
+            OpPayload::None,
             AttrDict::from_iter([("value".into(), AttrValue::Int(*value))]),
         ),
         ConstVal::Float(value) => (
             OpCode::ConstFloat,
-            AttrDict::from_iter([("f_value".into(), AttrValue::Float(*value))]),
+            OpPayload::float(*value),
+            AttrDict::default(),
         ),
         ConstVal::Bool(value) => (
             OpCode::ConstBool,
+            OpPayload::None,
             AttrDict::from_iter([("value".into(), AttrValue::Bool(*value))]),
         ),
         ConstVal::Str(value) => (
             OpCode::ConstStr,
+            OpPayload::None,
             AttrDict::from_iter([("s_value".into(), AttrValue::Str(value.clone()))]),
         ),
-        ConstVal::None => (OpCode::ConstNone, AttrDict::default()),
+        ConstVal::None => (OpCode::ConstNone, OpPayload::None, AttrDict::default()),
         // Immutable compounds inform downstream value observations, but their
         // producers retain runtime allocation/identity. TIR has no ConstTuple
         // or ConstRange materialization opcode.
@@ -1103,6 +1109,7 @@ fn rewrite_as_constant(op: &mut TirOp, constant: &ConstVal) -> bool {
     op.clear_exact_result_proof();
     op.clear_argument_custody();
     op.attrs = attrs;
+    op.payload = payload;
     op.set_flags(Default::default());
     op.set_routing(Default::default());
     op.origin = None;
@@ -1120,10 +1127,13 @@ fn seed_constant_lattice_value(op: &TirOp) -> Option<Lattice> {
             Some(AttrValue::Int(v)) => Lattice::Constant(ConstVal::Int(*v)),
             _ => Lattice::Overdefined,
         }),
-        SccpConstantSeedRule::FloatAttr => Some(match attrs.get("f_value") {
-            Some(AttrValue::Float(v)) => Lattice::Constant(ConstVal::Float(*v)),
-            _ => Lattice::Overdefined,
-        }),
+        SccpConstantSeedRule::FloatPayload => Some(
+            op.payload
+                .float_value()
+                .map_or(Lattice::Overdefined, |value| {
+                    Lattice::Constant(ConstVal::Float(value))
+                }),
+        ),
         SccpConstantSeedRule::BoolAttr => Some(match attrs.get("value") {
             Some(AttrValue::Bool(v)) => Lattice::Constant(ConstVal::Bool(*v)),
             _ => Lattice::Overdefined,

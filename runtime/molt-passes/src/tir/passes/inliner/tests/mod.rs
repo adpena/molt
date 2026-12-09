@@ -127,11 +127,9 @@ fn over_base_budget_float_callee_with_return_type(name: &str, return_type: TirTy
     let mut last = ValueId(0);
     for i in 0..31 {
         let value = f.fresh_value();
-        let mut attrs = AttrDict::default();
-        attrs.insert("f_value".into(), AttrValue::Float(i as f64));
         f.block_mut(entry)
             .ops
-            .push(TirOp::new(OpCode::ConstFloat, vec![], vec![value]).with_attrs(attrs));
+            .push(TirOp::const_float(i as f64, value));
         f.value_types.insert(value, TirType::F64);
         last = value;
     }
@@ -156,15 +154,11 @@ fn loop_numeric_caller(callee_name: &str) -> TirFunction {
     let entry = g.entry_block;
     let mut call_attrs = AttrDict::default();
     call_attrs.insert("s_value".into(), AttrValue::Str(callee_name.to_string()));
-    let mut scale_attrs = AttrDict::default();
-    scale_attrs.insert("f_value".into(), AttrValue::Float(2.0));
     let block = g.block_mut(entry);
     block
         .ops
         .push(TirOp::new(OpCode::Call, vec![], vec![call_res]).with_attrs(call_attrs));
-    block
-        .ops
-        .push(TirOp::new(OpCode::ConstFloat, vec![], vec![scale]).with_attrs(scale_attrs));
+    block.ops.push(TirOp::const_float(2.0, scale));
     block.ops.push(TirOp::new(
         OpCode::Mul,
         vec![call_res, scale],

@@ -37,9 +37,7 @@ fn const_int(func: &mut TirFunction, block: crate::tir::blocks::BlockId, value: 
 
 fn const_float(func: &mut TirFunction, block: crate::tir::blocks::BlockId, value: f64) -> ValueId {
     let result = func.fresh_value();
-    let mut op = TirOp::new(OpCode::ConstFloat, vec![], vec![result]);
-    op.attrs.insert("f_value".into(), AttrValue::Float(value));
-    push(func, block, op);
+    push(func, block, TirOp::const_float(value, result));
     func.value_types.insert(result, TirType::F64);
     result
 }

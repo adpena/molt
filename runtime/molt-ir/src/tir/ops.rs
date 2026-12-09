@@ -509,7 +509,6 @@ pub enum OpCode {
 #[derive(Debug, Clone, PartialEq, serde::Deserialize, serde::Serialize)]
 pub enum AttrValue {
     Int(i64),
-    Float(f64),
     Str(String),
     Bool(bool),
     Bytes(Vec<u8>),
@@ -816,11 +815,24 @@ pub enum OpPayload {
     None,
     /// `UnpackStar`: where the starred target sits.
     Star(StarShape),
+    /// Exact IEEE representation, including the sign of zero and NaN payloads.
+    FloatBits(u64),
 }
 
 impl OpPayload {
     pub fn is_none(&self) -> bool {
         matches!(self, Self::None)
+    }
+
+    pub fn float(value: f64) -> Self {
+        Self::FloatBits(value.to_bits())
+    }
+
+    pub fn float_value(self) -> Option<f64> {
+        match self {
+            Self::FloatBits(bits) => Some(f64::from_bits(bits)),
+            _ => None,
+        }
     }
 }
 
@@ -847,6 +859,9 @@ pub(crate) fn validate_op_attr_keys<'a>(
 ) -> Result<(), &'static str> {
     for key in keys {
         match key {
+            "f_value" => {
+                return Err("legacy float attribute is forbidden; use the typed float payload");
+            }
             "_original_kind" => {
                 return Err(
                     "legacy _original_kind attribute is forbidden; use the typed origin field",
@@ -1339,6 +1354,10 @@ impl TirOp {
     pub fn with_payload(mut self, payload: OpPayload) -> Self {
         self.payload = payload;
         self
+    }
+
+    pub fn const_float(value: f64, result: ValueId) -> Self {
+        Self::new(OpCode::ConstFloat, vec![], vec![result]).with_payload(OpPayload::float(value))
     }
 
     /// The op with these attributes (HF-1068: string-keyed payloads only
@@ -1929,11 +1948,7 @@ pub fn dead_placeholder_const_for_type(ty: &TirType, result: ValueId) -> TirOp {
             attrs.insert("value".into(), AttrValue::Bool(false));
             (OpCode::ConstBool, attrs)
         }
-        TirType::F64 => {
-            let mut attrs = AttrDict::default();
-            attrs.insert("f_value".into(), AttrValue::Float(0.0));
-            (OpCode::ConstFloat, attrs)
-        }
+        TirType::F64 => return TirOp::const_float(0.0, result),
         _ => (OpCode::ConstNone, AttrDict::default()),
     };
     TirOp::new(opcode, Vec::new(), vec![result]).with_attrs(attrs)
@@ -2079,7 +2094,7 @@ mod tests {
 
         let float_op = dead_placeholder_const_for_type(&TirType::F64, ValueId(9));
         assert_eq!(float_op.opcode, OpCode::ConstFloat);
-        assert_eq!(float_op.attrs.get("f_value"), Some(&AttrValue::Float(0.0)));
+        assert_eq!(float_op.payload, OpPayload::float(0.0));
 
         let dynbox_op = dead_placeholder_const_for_type(&TirType::DynBox, ValueId(10));
         assert_eq!(dynbox_op.opcode, OpCode::ConstNone);

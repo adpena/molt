@@ -33625,7 +33625,7 @@ pub fn opcode_type_refine_operand_type_rule_table(opcode: OpCode) -> TypeRefineO
 pub enum SccpConstantSeedRule {
     None,
     BoolAttr,
-    FloatAttr,
+    FloatPayload,
     IntAttr,
     NoneSingleton,
     StrAttr,
@@ -33766,7 +33766,7 @@ pub fn opcode_sccp_constant_seed_rule_table(opcode: OpCode) -> SccpConstantSeedR
         OpCode::ModuleSlot => SccpConstantSeedRule::None,
         OpCode::ConstInt => SccpConstantSeedRule::IntAttr,
         OpCode::ConstBigInt => SccpConstantSeedRule::None,
-        OpCode::ConstFloat => SccpConstantSeedRule::FloatAttr,
+        OpCode::ConstFloat => SccpConstantSeedRule::FloatPayload,
         OpCode::ConstStr => SccpConstantSeedRule::StrAttr,
         OpCode::ConstBool => SccpConstantSeedRule::BoolAttr,
         OpCode::ConstNone => SccpConstantSeedRule::NoneSingleton,
@@ -35987,7 +35987,7 @@ pub enum GvnValueKeyKind {
     I64Attr,
     BoolAttr,
     NoneSingleton,
-    F64BitsAttr,
+    FloatPayload,
     StrAttr,
     BytesAttr,
     OpName,
@@ -36003,7 +36003,7 @@ const GVN_VALUE_KEY_ATTRS_CONST_INT: &[&str] = &["value"];
 const GVN_VALUE_KEY_ATTRS_CONST_BIG_INT: &[&str] = &["bytes"];
 const GVN_VALUE_KEY_ATTRS_CONST_BOOL: &[&str] = &["value"];
 const GVN_VALUE_KEY_ATTRS_CONST_NONE: &[&str] = &[];
-const GVN_VALUE_KEY_ATTRS_CONST_FLOAT: &[&str] = &["f_value", "value"];
+const GVN_VALUE_KEY_ATTRS_CONST_FLOAT: &[&str] = &[];
 const GVN_VALUE_KEY_ATTRS_CONST_STR: &[&str] = &["s_value", "value"];
 const GVN_VALUE_KEY_ATTRS_CONST_BYTES: &[&str] = &["bytes", "value"];
 
@@ -36153,7 +36153,7 @@ pub fn opcode_gvn_value_key_spec_table(opcode: OpCode) -> Option<GvnValueKeySpec
             attrs: GVN_VALUE_KEY_ATTRS_CONST_BIG_INT,
         }),
         OpCode::ConstFloat => Some(GvnValueKeySpec {
-            kind: GvnValueKeyKind::F64BitsAttr,
+            kind: GvnValueKeyKind::FloatPayload,
             attrs: GVN_VALUE_KEY_ATTRS_CONST_FLOAT,
         }),
         OpCode::ConstStr => Some(GvnValueKeySpec {

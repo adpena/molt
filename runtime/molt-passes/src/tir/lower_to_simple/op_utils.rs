@@ -159,13 +159,6 @@ pub(super) fn attr_int(attrs: &AttrDict, key: &str) -> Option<i64> {
     }
 }
 
-pub(super) fn attr_float(attrs: &AttrDict, key: &str) -> Option<f64> {
-    match attrs.get(key) {
-        Some(AttrValue::Float(f)) => Some(*f),
-        _ => None,
-    }
-}
-
 pub(super) fn attr_str(attrs: &AttrDict, key: &str) -> Option<String> {
     match attrs.get(key) {
         Some(AttrValue::Str(s)) => Some(s.clone()),

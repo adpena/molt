@@ -250,12 +250,7 @@ fn block_arg_meet_different_types_produces_union() {
         TirBlock {
             id: else_id,
             args: vec![],
-            ops: vec![make_op(
-                OpCode::ConstFloat,
-                vec![],
-                vec![ValueId(2)],
-                float_attr(PI),
-            )],
+            ops: vec![TirOp::const_float(PI, ValueId(2))],
             terminator: Terminator::Branch {
                 target: join_id,
                 args: vec![ValueId(2)],

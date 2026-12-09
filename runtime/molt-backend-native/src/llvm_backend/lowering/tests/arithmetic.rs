@@ -76,13 +76,7 @@ fn f64_add_requires_exact_producers() {
             let right = func.fresh_value();
             let entry = func.block_mut(func.entry_block);
             for (id, value) in [(left, 1.25), (right, 2.5)] {
-                entry.ops.push(
-                    TirOp::new(OpCode::ConstFloat, vec![], vec![id]).with_attrs(
-                        [("f_value".into(), AttrValue::Float(value))]
-                            .into_iter()
-                            .collect(),
-                    ),
-                );
+                entry.ops.push(TirOp::const_float(value, id));
             }
             vec![left, right]
         } else {

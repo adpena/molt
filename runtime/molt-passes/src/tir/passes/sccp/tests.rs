@@ -54,9 +54,7 @@ fn make_const_int(result: u32, value: i64) -> TirOp {
 }
 
 fn make_const_float(result: u32, value: f64) -> TirOp {
-    let mut attrs = AttrDict::default();
-    attrs.insert("f_value".into(), AttrValue::Float(value));
-    TirOp::new(OpCode::ConstFloat, vec![], vec![ValueId(result)]).with_attrs(attrs)
+    TirOp::const_float(value, ValueId(result))
 }
 
 fn make_const_bool(result: u32, value: bool) -> TirOp {
@@ -275,10 +273,7 @@ fn fold_float_multiplication() {
     ];
     let (result_ops, _) = run_sccp_on_ops(ops, 3);
     assert_eq!(result_ops[2].opcode, OpCode::ConstFloat);
-    assert_eq!(
-        result_ops[2].attrs.get("f_value"),
-        Some(&AttrValue::Float(2.0))
-    );
+    assert_eq!(result_ops[2].payload.float_value(), Some(2.0));
 }
 
 // --- Concrete eval tests for effects-driven constant folding ---
