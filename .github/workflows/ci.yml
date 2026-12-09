@@ -1,8 +1,8 @@
 name: CI
 
 on:
-  push:
-    branches: [main]
+  # No push trigger (owner, 2026-12-09): main takes many landings a day and the
+  # farm's post-submit run owns the per-tip verdict. Dispatch proves a chosen tip.
   pull_request:
     branches: [main]
   merge_group:
