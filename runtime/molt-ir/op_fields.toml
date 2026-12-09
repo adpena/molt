@@ -421,7 +421,7 @@ the generated `GLOBAL_SLOT_KINDS` carry it."""
 
 [[field]]
 name = "method_site"
-type = "Option<u32>"
+type = "Option<crate::tir::op_routing::MethodSiteId>"
 place = "cold"
 transport = "skip_none"
 doc = """

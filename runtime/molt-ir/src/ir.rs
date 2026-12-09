@@ -2786,7 +2786,7 @@ mod json_parse_tests {
                 cell: false,
                 init_once: false,
             });
-            cold.method_site = Some(6);
+            cold.method_site = Some(crate::tir::op_routing::MethodSiteId::from_index(6));
         });
 
         let encoded = serde_json::to_value(&op).expect("serialize OpIR transport");
@@ -3828,18 +3828,19 @@ mod json_parse_tests {
             r#"{"functions":[{"return_abi": "void", "name":"f","params":["o"],"ops":[{"kind":"load_method","args":["o"],"s_value":"m","var":"c","out":"s","method_site":2},{"kind":"call_loaded_method","args":["c","s"],"argument_custody":["transferred","transferred"],"out":"r","method_site":2},{"kind":"ret_void"}]}]}"#,
         )
         .expect("a method site's load and call parse");
+        let site = crate::tir::op_routing::MethodSiteId::from_index(2);
         let sites: Vec<_> = accepted.functions[0].ops[..2]
             .iter()
             .map(|op| op.cold().method_site)
             .collect();
-        assert_eq!(sites, [Some(2), Some(2)]);
+        assert_eq!(sites, [Some(site), Some(site)]);
         let mut tir = crate::tir::ops::TirOp::new(
             crate::tir::ops::OpCode::LoadMethod,
             Vec::new(),
             Vec::new(),
         );
-        tir.set_method_site(Some(2));
-        assert_eq!(tir.method_site(), Some(2));
+        tir.set_method_site(Some(site));
+        assert_eq!(tir.method_site(), Some(site));
         tir.set_method_site(None);
         assert_eq!(tir.method_site(), None);
         let wrong_op = SimpleIR::from_json_str(

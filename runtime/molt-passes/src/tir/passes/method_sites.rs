@@ -14,6 +14,7 @@
 //! zero-argument `super()` load) keeps the runtime call.
 
 use molt_ir::deterministic_hash::HashMap;
+use molt_ir::tir::op_routing::MethodSiteId;
 
 use super::PassStats;
 use crate::tir::function::TirFunction;
@@ -45,13 +46,14 @@ pub fn run(func: &mut TirFunction) -> PassStats {
     if numbered {
         return stats;
     }
-    let mut pairs: HashMap<(ValueId, ValueId), u32> = HashMap::default();
+    let mut pairs: HashMap<(ValueId, ValueId), MethodSiteId> = HashMap::default();
     let mut next = 0u32;
     for &block in &block_ids {
         for op in &mut func.block_mut(block).ops {
             if is_site_load(op.opcode) && op.results.len() == 2 {
-                op.set_method_site(Some(next));
-                pairs.insert((op.results[0], op.results[1]), next);
+                let site = MethodSiteId::from_index(next);
+                op.set_method_site(Some(site));
+                pairs.insert((op.results[0], op.results[1]), site);
                 next += 1;
                 stats.values_changed += 1;
             }

@@ -178,7 +178,7 @@ pub struct OpCold {
     /// loaded pair, belongs to (call_anatomy.md 4.5 "Methods"): the site's
     /// index within its function, which names the site's record. Only the
     /// generated `METHOD_SITE_KINDS` carry it.
-    pub method_site: Option<u32>,
+    pub method_site: Option<crate::tir::op_routing::MethodSiteId>,
     /// The parameter shape of the def a `func_new` or `func_new_closure`
     /// creates (HF-670): TIR binds keyword calls of that function against it.
     pub python_signature: Option<crate::call_binding::PythonSignature>,
@@ -1088,10 +1088,11 @@ impl<'de> Deserialize<'de> for OpIR {
                         Some(value) => value,
                         None => Default::default(),
                     };
-                let method_site: Option<u32> = match seq.next_element::<Option<u32>>()? {
-                    Some(value) => value,
-                    None => Default::default(),
-                };
+                let method_site: Option<crate::tir::op_routing::MethodSiteId> =
+                    match seq.next_element::<Option<crate::tir::op_routing::MethodSiteId>>()? {
+                        Some(value) => value,
+                        None => Default::default(),
+                    };
                 let proven_target: bool = match seq.next_element::<bool>()? {
                     Some(value) => value,
                     None => Default::default(),
@@ -1233,7 +1234,7 @@ impl<'de> Deserialize<'de> for OpIR {
                 let mut source_line: Option<Option<i64>> = None;
                 let mut bce_safe: Option<Option<bool>> = None;
                 let mut global_slot: Option<Option<GlobalSlotRef>> = None;
-                let mut method_site: Option<Option<u32>> = None;
+                let mut method_site: Option<Option<crate::tir::op_routing::MethodSiteId>> = None;
                 let mut proven_target: Option<bool> = None;
                 let mut direct_shape: Option<bool> = None;
                 let mut python_signature: Option<Option<crate::call_binding::PythonSignature>> =
@@ -1558,7 +1559,9 @@ impl<'de> Deserialize<'de> for OpIR {
                             if method_site.is_some() {
                                 return Err(serde::de::Error::duplicate_field("method_site"));
                             }
-                            method_site = Some(map.next_value::<Option<u32>>()?);
+                            method_site = Some(
+                                map.next_value::<Option<crate::tir::op_routing::MethodSiteId>>()?,
+                            );
                         }
                         OpField::ProvenTarget => {
                             if proven_target.is_some() {

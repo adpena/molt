@@ -1,7 +1,7 @@
 use super::names::{TirNameId, TirNameInterner, TirNameRemap};
 use super::op_flags::{TirOpFlag, TirOpFlags};
 use super::op_kinds_generated::{ExceptionEdgeKind, ProofKind};
-use super::op_routing::OpRouting;
+use super::op_routing::{MethodSiteId, OpRouting};
 use crate::deterministic_hash::HashMap;
 
 use super::types::TirType;
@@ -850,6 +850,9 @@ pub(crate) fn validate_op_attr_keys<'a>(
             | "tile_size" => {
                 return Err("retired loop analysis attribute");
             }
+            "method_site" => {
+                return Err("legacy method site attribute is forbidden; use typed routing");
+            }
             "native_symbol" | "native_abi" => {
                 return Err("legacy native-call attributes are forbidden; use typed routing");
             }
@@ -887,10 +890,6 @@ const GLOBAL_SLOT_CELL_ATTR: &str = "global_slot_cell";
 /// Present on a read of a static cell that its InitOnce store dominates
 /// (HF-846, `GlobalSlotRef::init_once`).
 const GLOBAL_SLOT_INIT_ONCE_ATTR: &str = "global_slot_init_once";
-/// The compiled method site of a method load or of the call that consumes its
-/// pair (`OpIR::method_site`); only its typed accessor pair spells it.
-const METHOD_SITE_ATTR: &str = "method_site";
-
 /// Executable builtin identity, separate from positional arguments. A name
 /// selects runtime builtin lookup; it does not prove a fixed callable, purity,
 /// argument admission, or the result type.
@@ -1556,15 +1555,8 @@ impl TirOp {
     }
 
     /// The compiled method site this op belongs to (call_anatomy.md 4.5).
-    pub fn method_site(&self) -> Option<u32> {
-        match self.attrs.get(METHOD_SITE_ATTR)? {
-            &AttrValue::Int(site) => {
-                Some(u32::try_from(site).unwrap_or_else(|_| {
-                    panic!("{:?}: method site {site} out of range", self.opcode)
-                }))
-            }
-            other => panic!("{:?}: malformed method site {other:?}", self.opcode),
-        }
+    pub fn method_site(&self) -> Option<MethodSiteId> {
+        self.routing().method_site
     }
 
     /// Whether the program proved this guarded call's callee is its target's
@@ -1578,16 +1570,10 @@ impl TirOp {
         self.set_flag(TirOpFlag::ProvenTarget, proven);
     }
 
-    pub fn set_method_site(&mut self, site: Option<u32>) {
-        match site {
-            Some(site) => {
-                self.attrs
-                    .insert(METHOD_SITE_ATTR.into(), AttrValue::Int(i64::from(site)));
-            }
-            None => {
-                self.attrs.remove(METHOD_SITE_ATTR);
-            }
-        }
+    pub fn set_method_site(&mut self, site: Option<MethodSiteId>) {
+        let mut routing = self.routing().clone();
+        routing.method_site = site;
+        self.set_routing(routing);
     }
 
     pub fn set_global_slot(&mut self, slot: Option<&crate::ir::GlobalSlotRef>) {

@@ -1125,7 +1125,11 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
     /// The address of method site `site`'s record in this function, as a
     /// word: one writable record per site, created with the image of the
     /// site's load (its attribute name). None when no load names the site.
-    pub(crate) fn method_site_record(&self, b: &mut B, site: u32) -> Option<B::Word> {
+    pub(crate) fn method_site_record(
+        &self,
+        b: &mut B,
+        site: molt_ir::tir::op_routing::MethodSiteId,
+    ) -> Option<B::Word> {
         let (name, lookup) =
             self.func
                 .blocks()

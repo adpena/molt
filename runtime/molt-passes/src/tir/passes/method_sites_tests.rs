@@ -3,6 +3,7 @@ use crate::tir::function::TirFunction;
 use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
+use molt_ir::tir::op_routing::MethodSiteId;
 
 /// A function over (receiver, argument) parameters.
 fn function() -> TirFunction {
@@ -67,7 +68,9 @@ fn each_load_and_the_call_of_its_whole_pair_share_one_site() {
         .iter()
         .map(|op| op.method_site())
         .collect();
-    assert_eq!(sites, [Some(0), Some(1), None, Some(1), Some(0), None]);
+    let a = Some(MethodSiteId::from_index(0));
+    let b = Some(MethodSiteId::from_index(1));
+    assert_eq!(sites, [a, b, None, b, a, None]);
     // The numbers are stable: a second run changes nothing.
     assert_eq!(super::run(&mut func).values_changed, 0);
     let again: Vec<_> = func

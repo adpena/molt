@@ -104,6 +104,24 @@ impl ContainerType {
     }
 }
 
+/// A method-cache record in one function. A method load and the call of
+/// its complete pair use the same identity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Deserialize, serde::Serialize)]
+#[serde(transparent)]
+pub struct MethodSiteId(u32);
+
+impl MethodSiteId {
+    pub const fn from_index(index: u32) -> Self {
+        Self(index)
+    }
+}
+
+impl std::fmt::Display for MethodSiteId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
 /// Routing fields decoded once from their SimpleIR transport.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(default, deny_unknown_fields)]
@@ -128,6 +146,8 @@ pub struct OpRouting<N = TirNameId, C = ClassDefinition> {
     pub native_callable_symbol: Option<N>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native_callable_abi: Option<NativeCallableAbi>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub method_site: Option<MethodSiteId>,
 }
 
 impl OpRouting {
@@ -200,6 +220,7 @@ impl OpRouting {
                 crate::native_callable_abi::parse_native_callable_abi(abi)
                     .expect("SimpleIR admits callable ABI")
             }),
+            method_site: cold.method_site,
         }
     }
 }
@@ -222,6 +243,7 @@ impl<N, C> OpRouting<N, C> {
         native_callable_binding: None,
         native_callable_symbol: None,
         native_callable_abi: None,
+        method_site: None,
     };
 
     pub(super) fn map_names<M, D>(
@@ -240,6 +262,7 @@ impl<N, C> OpRouting<N, C> {
             native_callable_binding: self.native_callable_binding,
             native_callable_symbol: self.native_callable_symbol.as_ref().map(name),
             native_callable_abi: self.native_callable_abi,
+            method_site: self.method_site,
         }
     }
 }

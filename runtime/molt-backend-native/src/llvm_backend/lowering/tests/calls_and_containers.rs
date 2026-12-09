@@ -491,7 +491,7 @@ fn callable_dispatch_retires_only_discarded_owned_results() {
             }
             if opcode == OpCode::CallLoadedMethod {
                 call.set_argument_custody(&[molt_ir::ParameterCustody::Transferred; 2]);
-                call.set_method_site(Some(0));
+                call.set_method_site(Some(molt_ir::tir::op_routing::MethodSiteId::from_index(0)));
             }
             let entry = func.block_mut(func.entry_block);
             entry.ops.push(call);
@@ -1557,7 +1557,7 @@ fn loaded_method_call_function(argc: usize) -> TirFunction {
     let operands: Vec<_> = pair.into_iter().chain(arguments).collect();
     let mut call = TirOp::new(OpCode::CallLoadedMethod, operands, vec![result]);
     call.set_argument_custody(&vec![molt_ir::ParameterCustody::Transferred; argc + 2]);
-    call.set_method_site(Some(0));
+    call.set_method_site(Some(molt_ir::tir::op_routing::MethodSiteId::from_index(0)));
     entry.ops.push(call);
     entry.terminator = Terminator::Return {
         values: vec![result],
