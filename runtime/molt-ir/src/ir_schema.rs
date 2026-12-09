@@ -748,14 +748,10 @@ fn validate_representation_fields(op: &OpIR) -> Result<(), String> {
             return Err(format!("invalid python_signature on op `{}`", op.kind));
         }
     }
-    // The callee words before a keyword CALL's values: the callable, or a
-    // method load's callable and self_or_null.
-    let callee_words = match op.kind {
-        crate::OpKind::CallKeywords => Some(1),
-        crate::OpKind::CallLoadedMethod => Some(2),
-        _ => None,
-    };
-    match (&op.cold().keyword_names, callee_words) {
+    match (
+        &op.cold().keyword_names,
+        crate::call_binding::keyword_call_callee_words(op.kind),
+    ) {
         (None, _) if op.kind != crate::OpKind::CallKeywords => {}
         // A keyword CALL adopts its whole value stack: the callable and
         // every value (the vector entry's custody contract, HF-670).

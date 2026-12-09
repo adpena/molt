@@ -839,6 +839,11 @@ def test_committed_gate_manifest_selects_tir_midend_ratchet(path):
     _, presubmit = cfg.select([path])
     assert [r.name for r in presubmit] == [
         *registry_rules,
+        *(
+            ["tir-structural-ratchet"]
+            if path == "runtime/molt-ir/src/tir/ops.rs"
+            else []
+        ),
         "rust-closed-domains",
         "rust-clippy-changed",
     ]

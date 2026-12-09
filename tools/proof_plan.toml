@@ -5382,6 +5382,20 @@ pytest = [
   "tests/test_memory_guard_wiring.py::test_minimal_guard_environment_audit_has_teeth",
 ]
 
+[[rule]]
+name = "tir-structural-ratchet"
+modes = ["presubmit"]
+toolchains = ["python", "git"]
+description = "Check the structural ratchet when TIR classification or its audit changes."
+globs = [
+  "runtime/molt-ir/src/tir/ops.rs",
+  "runtime/molt-ir/src/tir/verify.rs",
+  "tools/structural_audit.py",
+  "tools/structural_audit_baseline.json",
+]
+gates = ["python tools/structural_audit.py --check"]
+precheck = true
+
 # The structural audit parsers and the shared Rust lexer also feed the lexer
 # tests; a test edit selects only itself.
 [[rule]]

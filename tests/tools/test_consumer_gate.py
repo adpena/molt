@@ -59,6 +59,28 @@ def repo(tmp_path: Path) -> Path:
     return root
 
 
+_TIR_STRUCTURAL_SELECTION_CONTROLS = (
+    ("413fdad6b6^", "413fdad6b6", "python tools/structural_audit.py --check"),
+    ("d0e4a9cb12^", "d0e4a9cb12", "python tools/structural_audit.py --check"),
+)
+
+
+@pytest.mark.parametrize(("base", "tip", "command"), _TIR_STRUCTURAL_SELECTION_CONTROLS)
+def test_tir_classification_changes_select_the_structural_ratchet(
+    base: str, tip: str, command: str
+) -> None:
+    from tools.molt_dev_policy import GateConfig
+
+    root = consumer_gate.ROOT
+    if _git(root, "rev-parse", "--is-shallow-repository").strip() == "true":
+        pytest.skip("historical selection controls require the landing history")
+    changed = consumer_gate.changed_paths(root, tip, base=base)
+    plan = root / "tools/proof_plan.toml"
+    policy = GateConfig.parse(plan.read_text(encoding="utf-8"), str(plan), root=root)
+    gates, _ = policy.select(changed)
+    assert any(gate.command == command and gate.try_run for gate in gates)
+
+
 def _graph(monkeypatch, importers: tuple[str, ...]) -> list[list[str]]:
     from tools import test_dependency_graph
 

@@ -1017,16 +1017,17 @@ pub(crate) fn validate_op_attr_keys<'a>(
 /// Byte offsets used by field load, store and probe operations.
 pub fn has_field_offset(opcode: OpCode, origin: Option<crate::OpKind>) -> bool {
     use crate::OpKind;
-    matches!(
-        (opcode, origin),
-        (
-            OpCode::LoadAttr,
-            Some(OpKind::Load | OpKind::GuardedLoad | OpKind::GuardedFieldGet)
-        ) | (
-            OpCode::StoreAttr,
-            Some(OpKind::Store | OpKind::GuardedFieldSet)
-        ) | (OpCode::ProbeInlineField, _)
-    )
+    opcode == OpCode::ProbeInlineField
+        || origin.is_some_and(|kind| {
+            matches!(
+                kind,
+                OpKind::Load
+                    | OpKind::GuardedLoad
+                    | OpKind::GuardedFieldGet
+                    | OpKind::Store
+                    | OpKind::GuardedFieldSet
+            ) && super::op_kinds_generated::kind_to_opcode_table(kind) == Some(opcode)
+        })
 }
 
 /// Executable builtin identity, separate from positional arguments. A name

@@ -211,14 +211,11 @@ pub fn verify_operation_shapes(func: &TirFunction) -> Result<(), Vec<VerifyError
             {
                 errors.push(VerifyError::op(*bid, op_index, "invalid Python signature"));
             }
-            let callee_words = match (op.opcode, op.origin) {
-                (OpCode::Call, Some(crate::OpKind::CallKeywords)) => Some(1),
-                (OpCode::CallLoadedMethod, _) => Some(2),
-                _ => None,
-            };
             if let Some(names) = op.keyword_names() {
                 if !names.is_well_formed()
-                    || callee_words.is_none_or(|words| op.operands.len() < words + names.len())
+                    || op
+                        .keyword_call_callee_words()
+                        .is_none_or(|words| op.operands.len() < words + names.len())
                     || op.argument_custody.is_empty()
                     || op
                         .argument_custody
