@@ -16305,6 +16305,9 @@ def test_backend_source_paths_are_feature_aware() -> None:
         # Declared shared inputs for generated output and artifact publication.
         "runtime/build_support/out_file.rs",
         "runtime/build_support/windows_file_identity.rs",
+        # molt-ir reads the generated inline integer bounds from the ABI
+        # crate's source as a declared shared input (runtime/molt-ir/Cargo.toml).
+        "runtime/molt-codegen-abi/src/inline_int_generated.rs",
         # Maintained [patch.crates-io] sources: molt-backend always links
         # `object`, and the lock closure is conservative over features.
         "vendor/rust/cranelift-object",
