@@ -496,6 +496,44 @@ def test_farm_shortfall_retires_bytecode_only_for_absent_worktrees(
     assert live.exists() and foreign.exists()
 
 
+def test_farm_scratch_reclamation_uses_closed_run_owners_and_usage_records(
+    tmp_path: Path,
+) -> None:
+    from molt.checkout_state import LAST_USE_STAMP, scratch_state_root
+
+    custody = tmp_path.resolve()
+    host = cross_run.Host(
+        name="farm",
+        target="aarch64-unknown-linux-gnu",
+        transport="ssh",
+        os=cross_run.HostOS.LINUX,
+        custody_root=str(custody),
+        checkout=str(custody / "molt-src"),
+        remote_dir=str(custody / "tmp" / "trunk-loop"),
+    )
+    live, retired = (
+        Path(trunk_loop.host_paths(host, token * 32)[0]) for token in ("a", "b")
+    )
+    live.mkdir(parents=True)
+    foreign = custody / "worktrees" / ("lane-" + "c" * 32)
+    container = custody / "tmp"
+    roots = [
+        scratch_state_root(container, owner=owner) for owner in (live, retired, foreign)
+    ]
+    idle = time.time() - 86400
+    for root in roots:
+        (root / "payload").write_text("scratch", encoding="utf-8")
+        os.utime(root / LAST_USE_STAMP, (idle, idle))
+    kept_live, old, kept_foreign = roots
+    trunk_loop.collect_farm_targets(
+        host,
+        required_free_bytes=1 << 20,
+        measure_free=lambda _: 0 if old.exists() else 1 << 30,
+    )
+    assert kept_live.is_dir() and kept_foreign.is_dir()
+    assert not old.exists()
+
+
 def test_wsl_capacity_credits_the_images_own_slack(tmp_path: Path) -> None:
     """A guest build's room on the Windows drive is the drive's free space plus
     the bytes the dynamic image already holds that ext4 does not use: freed

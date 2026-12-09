@@ -2791,6 +2791,98 @@ def reclaim_slot_toolchain_partitions(
     return free
 
 
+def reclaim_farm_scratch(
+    host: cross_run.Host,
+    custody: Path,
+    free: int,
+    required_free_bytes: int,
+    measure: Callable[[Path], int],
+) -> int:
+    """Retire recorded scratch whose nonce-owned source allocation is gone."""
+    from molt.checkout_state import (
+        LAST_USE_STAMP,
+        PROTECTION_WINDOW_S,
+        bound_checkout_owner,
+        checkout_state_retirement,
+        owner_is_absent,
+    )
+    from molt.custody_layout import disk_scratch_roots_of
+    from molt.file_publication import (
+        durable_remove_path,
+        reclaim_retired_paths,
+        resolve_owned_path,
+    )
+    from tools.disk_guard import _guard_protection, assert_safe_to_delete
+
+    container, _ = disk_scratch_roots_of(custody)
+    if (
+        not container.is_dir()
+        or container.is_symlink()
+        or container.stat().st_dev != custody.stat().st_dev
+    ):
+        return free
+
+    if reclaim_retired_paths(container, retirement_scope="scratch"):
+        free = measure(custody)
+        if free >= required_free_bytes:
+            return free
+
+    def last_use(path: Path) -> float | None:
+        owner = bound_checkout_owner(path, custody)
+        if owner is None or owner.kind != "scratch":
+            return None
+        nonce = owner.path.name.rsplit("-", 1)[-1]
+        if re.fullmatch(r"[0-9a-f]{32}", nonce) is None:
+            return None
+        if str(owner.path) not in host_paths(host, nonce):
+            return None
+        # An extant source allocation can still have a detached reader.
+        if not owner_is_absent(owner, custody):
+            return None
+        stamp = (path / LAST_USE_STAMP).lstat()
+        if not stat.S_ISREG(stamp.st_mode):
+            return None
+        return stamp.st_mtime
+
+    cutoff = time.time() - PROTECTION_WINDOW_S
+    candidates: list[tuple[float, Path]] = []
+    with os.scandir(container) as entries:
+        for entry in entries:
+            if not entry.is_dir(follow_symlinks=False):
+                continue
+            path = Path(entry.path)
+            with contextlib.suppress(FileNotFoundError):
+                used = last_use(path)
+                if used is not None and used <= cutoff:
+                    candidates.append((used, path))
+    for used, path in sorted(candidates):
+        if free >= required_free_bytes:
+            break
+        with checkout_state_retirement(path) as exclusive:
+            if not exclusive:
+                continue
+            try:
+                if (
+                    resolve_owned_path(path) != path
+                    or path.stat().st_dev != custody.stat().st_dev
+                    or last_use(path) != used
+                    or _guard_protection((custody,)).protects(path, custody)
+                ):
+                    continue
+                assert_safe_to_delete(path, custody)
+                durable_remove_path(
+                    path, retirement_scope="scratch", reclaim_existing=False
+                )
+            except (OSError, ValueError) as error:
+                print(f"{host.name}: scratch {path} retained: {error}")
+                continue
+        measured = measure(custody)
+        if measured <= free:
+            return measured
+        free = measured
+    return free
+
+
 def collect_farm_targets(
     host: cross_run.Host,
     *,
@@ -2867,6 +2959,10 @@ def collect_farm_targets(
                         f"{host.name}: retired bytecode of {len(retired)} removed worktree(s)"
                     )
                     free = measure(custody)
+        if free < required_free_bytes and host.checkout is not None:
+            free = reclaim_farm_scratch(
+                host, custody, free, required_free_bytes, measure
+            )
         if free < required_free_bytes:
             candidates = []
             for slot, lock in recorded_worker_slot_locks(Path(host.remote_dir)):

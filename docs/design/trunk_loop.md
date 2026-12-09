@@ -300,8 +300,9 @@ before removal.
 It measures free space after each retirement. Under pressure it retires
 bytecode mirrors of absent farm worktrees without walking live checkout caches
 and lets the build-record store trim entries at its usual retention age and cadence.
-If more space is needed, the
-collector tries each recorded slot flock in last-use order, including slots
+Recorded farm scratch is eligible when its checkout owner is gone, its use
+stamp is idle, and its guard and use locks are clear. Eligibility uses the
+record and stamp. If more space is needed, the collector tries each recorded slot flock in last-use order, including slots
 removed from the current inventory. It uses the newer of the record and the
 target's last-use stamp. It tries stale toolchain partitions under the target's
 lock before handing the recorded coordinate to the Cargo collector. The newest
