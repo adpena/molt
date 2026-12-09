@@ -6353,7 +6353,7 @@ def test_a_building_pytest_session_counts_as_a_session_and_waits_for_earlier_bui
         "python-tests",
         "compiler-build-resource",
     ]
-    assert receipt["execution"]["resource_limits"]["python-tests"] == 2
+    assert receipt["execution"]["peak_active_by_resource"]["python-tests"] == 2
     assert [row["dependencies"] for row in receipt["commands"]] == [
         [],
         ["local.gate.1"],
