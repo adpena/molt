@@ -8,7 +8,9 @@ from typing import Literal
 import msgspec
 
 # Which target analysis refused a source.
-type SyntaxRefusalKind = Literal["parse", "symbol_table", "module_scope_nonlocal"]
+type SyntaxRefusalKind = Literal[
+    "parse", "symbol_table", "module_scope_nonlocal", "docstring_encoding"
+]
 
 # How one row reaches a module namespace (`PythonNamespaceWriteConstruct`).
 type NamespaceWriteConstruct = Literal[
@@ -247,6 +249,8 @@ class SyntaxRefusal(
     lineno: int
     # Zero-based UTF-8 byte column.
     col_offset: int
+    # Original Python text for a docstring encoding refusal.
+    docstring_code_points: tuple[int, ...] | None
 
 
 class ModuleSyntaxFacts(

@@ -461,6 +461,27 @@ def _prepare_frontend_analysis(
                 }
             if names is None or authority.body_selection.roots and functions is None:
                 refused = syntax_facts.source_refusal(source_text, target_python)
+                if refused is not None and refused.kind == "docstring_encoding":
+                    points = refused.docstring_code_points
+                    assert points is not None
+                    try:
+                        "".join(map(chr, points)).expandtabs().encode("utf-8")
+                    except UnicodeEncodeError as error:
+                        if module_name == entry_module:
+                            return None, _fail(
+                                f"  File {filename!r}, line {refused.lineno}\n"
+                                f"UnicodeEncodeError: {error}",
+                                json_output,
+                                code=1,
+                                command="build",
+                            )
+                        syntax_error_modules[module_name] = ModuleSyntaxErrorInfo(
+                            "UnicodeEncodeError", error.args, ()
+                        )
+                        continue
+                    raise AssertionError(
+                        "admitted docstring encoding refusal was encodable"
+                    )
                 if refused is not None and refused.kind == "module_scope_nonlocal":
                     raise_compatibility_error(
                         CompatibilityReporter(source_path=filename),

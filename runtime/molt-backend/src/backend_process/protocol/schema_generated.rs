@@ -10,6 +10,7 @@ pub(crate) enum SyntaxRefusalKind {
     Parse,
     SymbolTable,
     ModuleScopeNonlocal,
+    DocstringEncoding,
 }
 
 /// How one row reaches a module namespace (`PythonNamespaceWriteConstruct`).
@@ -281,6 +282,8 @@ pub(crate) struct SyntaxRefusal {
     pub(crate) lineno: u32,
     /// Zero-based UTF-8 byte column.
     pub(crate) col_offset: u32,
+    /// Original Python text for a docstring encoding refusal.
+    pub(crate) docstring_code_points: Option<Vec<u32>>,
 }
 
 /// One source's module-local syntax facts for one target minor, package and selection: the stored table record.

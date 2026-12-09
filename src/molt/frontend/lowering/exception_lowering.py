@@ -34,7 +34,9 @@ from molt.frontend.diagnostics import FrontendDiagnostic as Diagnostic
 from molt.frontend.diagnostics import FrontendRejection, raise_compatibility_error
 
 
-SyntaxErrorName = Literal["SyntaxError", "IndentationError", "TabError"]
+SyntaxErrorName = Literal[
+    "SyntaxError", "IndentationError", "TabError", "UnicodeEncodeError"
+]
 
 
 SyntaxErrorAttribute = Literal[
@@ -53,7 +55,7 @@ SYNTAX_ERROR_ATTRIBUTES: tuple[SyntaxErrorAttribute, ...] = get_args(
 
 
 class MoltSyntaxError(ast.expr):
-    """Compiler-owned parser failure; never a mutable Python builtin lookup.
+    """Compiler-owned source rejection with a fixed builtin identity.
 
     Ordinary AST argument children retain normal constant/tuple lowering and
     lexical/source traversal. Only the exception class identity is protected.

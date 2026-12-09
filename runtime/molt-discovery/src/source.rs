@@ -35,6 +35,10 @@ impl TargetMinor {
         Self::ALL.into_iter().find(|target| target.minor() == minor)
     }
 
+    pub(crate) fn docstrings_require_utf8(self) -> bool {
+        self >= Self::Py313
+    }
+
     fn python_version(self) -> PythonVersion {
         match self {
             Self::Py312 => PythonVersion::PY312,

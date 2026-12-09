@@ -2563,6 +2563,9 @@ def run_cpython(
     )
 
 
+_ORACLE_COMPILE_REJECTION = "\x1eMOLT_DIFF_COMPILE_REJECTION\n"
+
+
 def _run_cpython_owned(
     file_path,
     *,
@@ -2723,9 +2726,12 @@ def _molt_diff_execute_script():
         _machinery.ExtensionFileLoader.exec_module = _molt_diff_exec_module
 
     _script_loader = _machinery.SourceFileLoader("__main__", _script_path)
-    _script_code = compile(
-        _script_loader.get_data(_script_path), _script_path, "exec"
-    )
+    _script_bytes = _script_loader.get_data(_script_path)
+    try:
+        _script_code = compile(_script_bytes, _script_path, "exec")
+    except UnicodeEncodeError:
+        _sys.stderr.write("@COMPILE_REJECTION@")
+        raise
     _main_globals = vars(_sys.modules["__main__"])
     _main_globals.update(
         __name__="__main__",
@@ -2746,6 +2752,9 @@ def _molt_diff_execute_script():
 
 _molt_diff_execute_script()
 """
+    bootstrap = bootstrap.replace(
+        '"@COMPILE_REJECTION@"', repr(_ORACLE_COMPILE_REJECTION)
+    )
     timeout = budget.limit(budget.policy.cpython)
     if timeout == 0:
         return budget.exhausted_result()
@@ -2754,7 +2763,16 @@ _molt_diff_execute_script()
         env=env,
         timeout=timeout,
     )
-    return compat_backends.BackendResult.from_process(result)
+    outcome = compat_backends.BackendResult.from_process(result)
+    child_stderr = outcome.child_stderr or ""
+    if _ORACLE_COMPILE_REJECTION in child_stderr:
+        return replace(
+            outcome,
+            build_failed=True,
+            stderr=outcome.stderr.replace(_ORACLE_COMPILE_REJECTION, "", 1),
+            child_stderr=child_stderr.replace(_ORACLE_COMPILE_REJECTION, "", 1),
+        )
+    return outcome
 
 
 def run_molt(
@@ -3899,6 +3917,17 @@ def diff_test(
             """(ok, detail) for one backend vs CPython under the one law."""
             if outcome.timed_out:
                 return False, "backend timed out"
+            if cpython.build_failed:
+                if not outcome.build_failed:
+                    return False, "Molt accepted source CPython rejected at compilation"
+                verdict = compat_comparison.compare_outputs(
+                    compat_comparison.Outputs(cp_out, cp_err, cp_ret),
+                    compat_comparison.Outputs(
+                        "", outcome.child_stderr or "", outcome.returncode
+                    ),
+                    stderr_mode="exception_signature",
+                )
+                return verdict.equal, verdict.detail
             if outcome.stdout is None:
                 # Build failure. Mirror the historical parity case: a CPython
                 # compile error that Molt also rejects at build time is a PASS.

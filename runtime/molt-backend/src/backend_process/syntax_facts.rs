@@ -366,21 +366,26 @@ fn compute(
     };
     let syntax = match ProgramSyntax::parse(text, target) {
         Ok(syntax) => syntax,
-        Err(refusal) => {
-            return (
-                record(
-                    None,
-                    None,
-                    None,
-                    Some(SyntaxRefusal {
-                        kind: SyntaxRefusalKind::Parse,
-                        message: format!("{refusal:?}"),
-                        lineno: 0,
-                        col_offset: 0,
-                    }),
+        Err(error) => {
+            use molt_discovery::closed_world::program::ProgramSourceRefusal;
+            let (kind, message, lineno, col_offset, docstring_code_points) = match error {
+                ProgramSourceRefusal::DocstringEncoding { position, text } => (
+                    SyntaxRefusalKind::DocstringEncoding,
+                    String::new(),
+                    position.line,
+                    position.col,
+                    Some(text.code_points().collect()),
                 ),
-                None,
-            );
+                error => (SyntaxRefusalKind::Parse, format!("{error:?}"), 0, 0, None),
+            };
+            let refusal = SyntaxRefusal {
+                kind,
+                message,
+                lineno,
+                col_offset,
+                docstring_code_points,
+            };
+            return (record(None, None, None, Some(refusal)), None);
         }
     };
     let (names, refusal) = match syntax.declarations() {
@@ -397,6 +402,7 @@ fn compute(
                 message: error.message.clone(),
                 lineno: error.line,
                 col_offset,
+                docstring_code_points: None,
             };
             (None, Some(refusal))
         }

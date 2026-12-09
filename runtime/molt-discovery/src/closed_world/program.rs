@@ -17,8 +17,8 @@ use crate::closed_world::scope::{CodeNameLayout, ScopeId, ScopeKind, ScopeTree, 
 use crate::closed_world::table::{ModuleTable, module_table_with_scopes, source_scopes};
 use crate::closed_world::transfer::{ModuleEvaluation, UnitPolicy, UnitPolicyInputs};
 use crate::module_names::{InitializerShape, ModuleFunction, initializer_shape};
-use crate::tree::{Node, NodeId, SourceKey, Tree};
-use crate::{ParseRefusal, TargetMinor, canonical, lower, parse_module, symtable};
+use crate::tree::{Constant, Node, NodeId, Position, SourceKey, Tree};
+use crate::{ParseRefusal, PythonString, TargetMinor, canonical, lower, parse_module, symtable};
 
 mod call_sites;
 mod demand;
@@ -111,6 +111,10 @@ pub struct CallableStatementPlan<'a> {
 pub enum ProgramSourceRefusal {
     Parse(ParseRefusal),
     SymbolTable(symtable::SymtableError),
+    DocstringEncoding {
+        position: Position,
+        text: PythonString,
+    },
     UnknownSupportRoots(Vec<Box<str>>),
 }
 
@@ -127,10 +131,33 @@ pub struct ProgramSyntax {
 pub struct CanonicalProgramSyntax(ProgramSyntax);
 
 impl ProgramSyntax {
-    pub fn parse(text: &str, target: TargetMinor) -> Result<Self, ParseRefusal> {
-        let parsed = parse_module(text, target)?;
+    pub fn parse(text: &str, target: TargetMinor) -> Result<Self, ProgramSourceRefusal> {
+        let parsed = parse_module(text, target).map_err(ProgramSourceRefusal::Parse)?;
         let tree = lower::lower_module(parsed.parsed.syntax(), text, parsed.target);
         let symbols = symtable::build(&tree, target);
+        // CPython's code generator cleans module, class and function docstrings
+        // through strict UTF-8. Ordinary string constants keep their surrogates.
+        if symbols.is_ok() && target.docstrings_require_utf8() {
+            for node in &tree.nodes {
+                let body = match node {
+                    Node::Module { body }
+                    | Node::FunctionDef { body, .. }
+                    | Node::ClassDef { body, .. } => body,
+                    _ => continue,
+                };
+                if let Some(&statement) = body.first()
+                    && let Some(Constant::Str(doc)) = tree.statement_docstring(statement)
+                    && doc.as_utf8().is_none()
+                {
+                    return Err(ProgramSourceRefusal::DocstringEncoding {
+                        position: tree
+                            .position(statement)
+                            .expect("docstring has a source position"),
+                        text: doc.clone(),
+                    });
+                }
+            }
+        }
         Ok(Self {
             target,
             tree,
@@ -221,9 +248,7 @@ impl ProgramSource {
         target: TargetMinor,
         roots: &[Box<str>],
     ) -> Result<Self, ProgramSourceRefusal> {
-        let mut syntax = ProgramSyntax::parse(text, target)
-            .map_err(ProgramSourceRefusal::Parse)?
-            .into_canonical();
+        let mut syntax = ProgramSyntax::parse(text, target)?.into_canonical();
         if !roots.is_empty() {
             syntax
                 .prune_support(roots)

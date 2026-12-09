@@ -14,7 +14,7 @@
 # The compile request and response envelopes (`jobs`, `health`, ...) are still
 # hand-written on both sides; HF-994 migrates them here.
 
-version = 27
+version = 28
 
 [[enum]]
 name = "SyntaxRefusalKind"
@@ -26,6 +26,8 @@ variants = [
   "symbol_table",
   # Module-scope nonlocal keeps its public lowering diagnostic and location.
   "module_scope_nonlocal",
+  # The target code generator refuses the decoded docstring.
+  "docstring_encoding",
 ]
 
 [[enum]]
@@ -228,6 +230,7 @@ fields = [
   { name = "message", type = "str" },
   { name = "lineno", type = "u32", doc = "One-based source line, or zero when not recorded." },
   { name = "col_offset", type = "u32", doc = "Zero-based UTF-8 byte column." },
+  { name = "docstring_code_points", type = "[u32]?", doc = "Original Python text for a docstring encoding refusal." },
 ]
 
 [[struct]]

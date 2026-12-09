@@ -532,6 +532,11 @@ _UNICODE_SELECTION_CONTROLS = (
         "c787db9dc0",
         "tests/differential/basic/unicode_surrogate_handling.py",
     ),
+    (
+        "c787db9dc0^",
+        "c787db9dc0",
+        "tests/fixtures/unicode_surrogate_docstring.py",
+    ),
 )
 
 
@@ -566,7 +571,7 @@ def test_required_target_change_selects_unicode_differential(
         if isinstance(gate.command, str) and case in (argv := shlex.split(gate.command))
     )
     fixture = "tests/fixtures/unicode_surrogate_docstring.py"
-    assert fixture not in command
+    assert fixture in command
     assert command[command.index("--target") + 1] == "native,wasm"
     lane = ProofPlan.load(root / "tools/proof_plan.toml").named_lane(
         "r6.target-version-parity.py312-surrogate-docstring"
