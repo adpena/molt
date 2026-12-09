@@ -3278,6 +3278,7 @@ def worker(record_path: Path) -> int:
     cells = []
     lock = None
     target = None
+    slot_acquired_at: datetime | None = None
     unresolved_child = False
     # A landing waits for the host's integration slot before it takes a
     # worker slot, so a queued landing holds no slot another run could use.
@@ -3317,6 +3318,7 @@ def worker(record_path: Path) -> int:
             ),
         )
         lock = slot.lock
+        slot_acquired_at = datetime.now(UTC)
         from molt.file_locks import _release_file_lock
 
         def release_host_lock():
@@ -3456,7 +3458,14 @@ def worker(record_path: Path) -> int:
     finally:
         if not unresolved_child:
             terminal = SERVICE_TERMINAL_RECORD if inherited_slot else TERMINAL_RECORD
-            publish_worker_result(record, stage, cells, status, terminal=terminal)
+            publish_worker_result(
+                record,
+                stage,
+                cells,
+                status,
+                terminal=terminal,
+                slot_acquired_at=slot_acquired_at,
+            )
             if target is not None:
                 try:
                     artifact_index.touch_artifact(target, root=target.parent.parent)
@@ -3493,7 +3502,13 @@ def copy_declared_evidence(receipt: dict, checkout: Path, directory: Path) -> No
 
 
 def publish_worker_result(
-    record: dict, stage: Path, cells: list, status: TerminalStatus, *, terminal: str
+    record: dict,
+    stage: Path,
+    cells: list,
+    status: TerminalStatus,
+    *,
+    terminal: str,
+    slot_acquired_at: datetime | None,
 ) -> None:
     """Publish completion only after the existing detached owner closed."""
     sys.stdout.flush()
@@ -3524,6 +3539,9 @@ def publish_worker_result(
             "status": status,
             "cells": cells,
             "archive_sha256": digest(archive),
+            "slot_acquired_at": slot_acquired_at.isoformat()
+            if slot_acquired_at is not None
+            else None,
             "finished_at": datetime.now(UTC).isoformat(),
             "largest_process_peak_rss_kb": _largest_child_peak_rss_kb(),
         },

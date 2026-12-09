@@ -447,6 +447,11 @@ retain the run if they lack a terminal receipt. A receipt that arrived first
 is collected. A verified result that refuses admission closes the run with
 `result_refused`. A transport or archive error retains the launched record.
 
+The collected terminal receipt records `slot_acquired_at` before worker
+provisioning. Compare it with launch and the first gate's start to measure
+the slot wait and the subsequent preparation separately. An admission that
+stopped before taking a worker slot records a null timestamp.
+
 Each run's request names its `FarmPurpose`. Waiters take worker slots by
 purpose (landing and precheck, then post-submit, then exec), then by recorded creation
 time. Only a landing or a precheck holds the host's integration slot, and it waits for that
