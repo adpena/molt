@@ -251,7 +251,6 @@ def test_guard_admits_the_managed_artifact_volume_only_for_hot_pressure(
 
 def test_storage_trim_sees_both_managed_guard_roots_under_queue_custody(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from tools import molt_dev_storage as storage
 
@@ -264,7 +263,6 @@ def test_storage_trim_sees_both_managed_guard_roots_under_queue_custody(
         root.mkdir(parents=True)
     source = tmp_path / "source"
     source.mkdir()
-    monkeypatch.setattr(storage, "migrate", lambda *args, **kwargs: [])
     rows = storage.trim(
         source,
         {
@@ -273,7 +271,6 @@ def test_storage_trim_sees_both_managed_guard_roots_under_queue_custody(
         },
         apply=False,
         policy_source=Path(__file__).resolve().parents[2],
-        legacy_temp=tmp_path / "empty",
     )
     scratch_rows = [row for row in rows if row["class"] == "guard-scratch"]
     assert [(row["path"], row["action"], row["errors"]) for row in scratch_rows] == [

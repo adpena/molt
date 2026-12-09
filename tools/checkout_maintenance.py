@@ -33,7 +33,7 @@ def main(argv: list[str] | None = None) -> int:
 
     def auxiliary() -> None:
         from tools.controller_source import controller_common_dir
-        from tools.molt_dev_storage import trim
+        from tools.molt_dev_storage import migrate, trim
 
         directories = git_directories(_REPO_ROOT)
         common = (
@@ -41,13 +41,12 @@ def main(argv: list[str] | None = None) -> int:
             if directories is not None
             else controller_common_dir(_REPO_ROOT)
         )
+        environment = ProcessEnvironment(os.environ)
         auxiliary_results.extend(
-            trim(
-                common.parent,
-                ProcessEnvironment(os.environ),
-                apply=True,
-                policy_source=_REPO_ROOT,
-            )
+            trim(common.parent, environment, apply=True, policy_source=_REPO_ROOT)
+        )
+        auxiliary_results.extend(
+            migrate(common.parent, environment, apply=True, repository_only=True)
         )
 
     results = collect_due(
