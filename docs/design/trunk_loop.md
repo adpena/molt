@@ -300,8 +300,10 @@ Each farm worker slot builds into its own Cargo target,
 On a measured shortfall the collector tries one host-wide flock and exits
 successfully if it is held. It first retires idle shared-stdlib generations
 on the short volume, in last-use order. The canonical generation directories
-record publication and reader use. The collector reads their flat metadata
-and acquires the existing cache prune and publication locks before removal.
+record publication and reader use. Native links and shared-image construction
+hold the archive generation's shared lock through linker exit. The collector
+reads flat metadata and acquires the prune and exclusive publication locks
+before removal.
 It measures free space after each retirement. If more space is needed, the
 collector tries each slot flock in last-use
 order, using the newer of the record and the target's last-use stamp, and

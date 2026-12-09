@@ -24,6 +24,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from molt import file_publication
+from molt.cli.backend_cache import _shared_stdlib_cache_lock
 from molt.cli.command_runtime import _run_completed_command
 from molt.cli.native_link_command import (
     _build_native_runtime_image_link_plan,
@@ -112,58 +113,60 @@ def ensure_shared_stdlib_image(
     profile: str,
     link_timeout: float | None,
 ) -> SharedStdlibImage:
-    # Link the existing stdlib archive against its runtime, once.
-    stdlib = _native_archive_global_symbol_facts(
-        stdlib_archive, target_triple=target.triple
-    )
-    program_symbols = (
-        _native_archive_global_symbol_facts
-        if program_kind is NativeArtifactKind.ARCHIVE
-        else _native_object_global_symbol_facts
-    )
-    program = program_symbols(program_artifact, target_triple=target.triple)
-    # A reverse link edge is allowed only for program-owned storage. The
-    # backend has already validated closure over compiled stdlib functions.
-    imports = (stdlib.undefined - stdlib.defined) & program.defined
-    invalid = sorted(
-        name
-        for name in imports
-        if name in program.defined_functions or not _NATIVE_IDENTIFIER.fullmatch(name)
-    )
-    if invalid:
-        raise ValueError(
-            f"Invalid application data import for the stdlib image: {invalid[0]}"
+    with _shared_stdlib_cache_lock(stdlib_archive, shared=True):
+        # Link the existing stdlib archive against its runtime, once.
+        stdlib = _native_archive_global_symbol_facts(
+            stdlib_archive, target_triple=target.triple
         )
-    if stdlib.artifact_digest is None:
-        raise ValueError(
-            f"Shared stdlib archive has no admitted digest: {stdlib_archive}"
+        program_symbols = (
+            _native_archive_global_symbol_facts
+            if program_kind is NativeArtifactKind.ARCHIVE
+            else _native_object_global_symbol_facts
         )
-    program_data = tuple(sorted(imports))
-    store = ProductStore(runtime_image.parent.parent)
-    path = _ensure_image(
-        store,
-        stem="libmolt_stdlib",
-        suffix=runtime_image_suffix(target),
-        identity={
-            "schema": STDLIB_IMAGE_SCHEMA,
-            "archive_sha256": stdlib.artifact_digest,
-            "runtime_image": str(runtime_image),
-            "target": target.triple,
-            "profile": profile,
-        },
-        archive=stdlib_archive,
-        link_timeout=link_timeout,
-        plan_for=lambda output: _build_native_program_image_link_plan(
-            input_artifact=stdlib_archive,
-            input_kind=NativeArtifactKind.ARCHIVE,
-            runtime_image=runtime_image,
-            image=SharedStdlibImage(output, program_data),
-            target=target,
-            sysroot_path=sysroot_path,
-            profile=profile,
-        ),
-    )
-    return SharedStdlibImage(path, program_data)
+        program = program_symbols(program_artifact, target_triple=target.triple)
+        # A reverse link edge is allowed only for program-owned storage. The
+        # backend has already validated closure over compiled stdlib functions.
+        imports = (stdlib.undefined - stdlib.defined) & program.defined
+        invalid = sorted(
+            name
+            for name in imports
+            if name in program.defined_functions
+            or not _NATIVE_IDENTIFIER.fullmatch(name)
+        )
+        if invalid:
+            raise ValueError(
+                f"Invalid application data import for the stdlib image: {invalid[0]}"
+            )
+        if stdlib.artifact_digest is None:
+            raise ValueError(
+                f"Shared stdlib archive has no admitted digest: {stdlib_archive}"
+            )
+        program_data = tuple(sorted(imports))
+        store = ProductStore(runtime_image.parent.parent)
+        path = _ensure_image(
+            store,
+            stem="libmolt_stdlib",
+            suffix=runtime_image_suffix(target),
+            identity={
+                "schema": STDLIB_IMAGE_SCHEMA,
+                "archive_sha256": stdlib.artifact_digest,
+                "runtime_image": str(runtime_image),
+                "target": target.triple,
+                "profile": profile,
+            },
+            archive=stdlib_archive,
+            link_timeout=link_timeout,
+            plan_for=lambda output: _build_native_program_image_link_plan(
+                input_artifact=stdlib_archive,
+                input_kind=NativeArtifactKind.ARCHIVE,
+                runtime_image=runtime_image,
+                image=SharedStdlibImage(output, program_data),
+                target=target,
+                sysroot_path=sysroot_path,
+                profile=profile,
+            ),
+        )
+        return SharedStdlibImage(path, program_data)
 
 
 def ensure_jit_program_data_image(

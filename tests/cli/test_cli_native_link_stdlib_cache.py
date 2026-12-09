@@ -172,7 +172,18 @@ def test_prepare_native_link_keeps_current_keyed_stdlib_when_runtime_is_newer(
         json_output: bool,
         link_timeout: float | None,
     ) -> subprocess.CompletedProcess[str]:
+        from molt.default_paths import shared_stdlib_publish_lock_path
+        from molt.file_locks import _release_file_lock, _try_acquire_file_lock
+
         del json_output, link_timeout
+        publish_lock = shared_stdlib_publish_lock_path(stdlib_obj)
+        reader = _try_acquire_file_lock(publish_lock, shared=True)
+        assert reader is not None
+        _release_file_lock(reader)
+        writer = _try_acquire_file_lock(publish_lock)
+        if writer is not None:
+            _release_file_lock(writer)
+        assert writer is None
         captured_link_cmd[:] = link_cmd
         return subprocess.CompletedProcess(link_cmd, 0, "", "")
 

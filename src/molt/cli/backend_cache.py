@@ -1384,12 +1384,15 @@ def _shared_stdlib_manifest(
 
 
 @contextmanager
-def _shared_stdlib_cache_lock(stdlib_object_path: Path) -> Generator[None]:
+def _shared_stdlib_cache_lock(
+    stdlib_object_path: Path, *, shared: bool = False
+) -> Generator[None]:
     lock_path = shared_stdlib_publish_lock_path(stdlib_object_path)
     handle = _acquire_file_lock(
         lock_path,
         timeout_s=None,
         timeout_message=f"Timed out waiting for shared stdlib cache lock {lock_path}.",
+        shared=shared,
     )
     try:
         yield
