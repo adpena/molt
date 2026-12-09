@@ -25,6 +25,8 @@ pub enum TirOpFlag {
     CheckedCallResult,
     /// The guarded callee or method member is the proven compiled target.
     ProvenTarget,
+    /// The iterator of a next call was produced by itertools.tee.
+    InlineTeeStep,
 }
 
 impl TirOpFlag {
@@ -51,7 +53,8 @@ impl TirOpFlags {
         | TirOpFlag::NoSignedWrap.mask()
         | TirOpFlag::CheckedInvocation.mask()
         | TirOpFlag::CheckedCallResult.mask()
-        | TirOpFlag::ProvenTarget.mask();
+        | TirOpFlag::ProvenTarget.mask()
+        | TirOpFlag::InlineTeeStep.mask();
 
     const PROOF_SHIFT: u32 = 48;
     const PROOF_MASK: u64 = Self::proof_mask(ProofKind::Nothrow)
@@ -150,6 +153,7 @@ impl fmt::Debug for TirOpFlags {
             TirOpFlag::CheckedInvocation,
             TirOpFlag::CheckedCallResult,
             TirOpFlag::ProvenTarget,
+            TirOpFlag::InlineTeeStep,
         ] {
             if self.contains(flag) {
                 flags.entry(&flag);

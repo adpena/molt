@@ -1198,6 +1198,7 @@ pub(crate) mod tests {
                 | RuntimeFn::FunctionClosureBits
                 | RuntimeFn::IterChecked
                 | RuntimeFn::IterNext
+                | RuntimeFn::NextBuiltin
                 | RuntimeFn::Len
                 | RuntimeFn::LenList
                 | RuntimeFn::LocalsBuiltin

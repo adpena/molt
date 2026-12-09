@@ -295,6 +295,9 @@ extern "C" fn guarded_class_def(
 ) -> u64 {
     runtime(RuntimeFn::GuardedClassDef, &[a, b, c, d, e, f, g, h])
 }
+extern "C" fn next_builtin(_: u64, a: u64, b: u64) -> u64 {
+    two(RuntimeFn::NextBuiltin, a, b)
+}
 extern "C" fn iter_next_unboxed(_: u64, a: u64, b: u64) -> u64 {
     runtime(RuntimeFn::IterNextUnboxed, &[a, b])
 }
@@ -589,6 +592,7 @@ fn lookup_runtime(function: RuntimeFn) -> Option<*const u8> {
         RuntimeFn::DictLiteral => dict_literal as *const u8,
         RuntimeFn::SliceNew => slice_new as *const u8,
         RuntimeFn::GuardedClassDef => guarded_class_def as *const u8,
+        RuntimeFn::NextBuiltin => next_builtin as *const u8,
         RuntimeFn::IterNextUnboxed => iter_next_unboxed as *const u8,
         RuntimeFn::IterNextUnpack2 => iter_next_unpack2 as *const u8,
         RuntimeFn::GlobalSlotBase => global_slot_base as *const u8,

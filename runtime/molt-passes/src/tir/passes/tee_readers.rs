@@ -8,7 +8,7 @@
 //! unpacking that tuple is a tee reader.
 //!
 //! A `next(reader)` on such a value (the runtime `molt_next_builtin` call)
-//! carries [`INLINE_TEE_STEP`]; the shared walker then emits
+//! carries [`TirOpFlag::InlineTeeStep`]; the shared walker then emits
 //! `molt_codegen_abi::tee_step::generate_tee_next`, whose miss is the same
 //! runtime call. The proof is the value's producer: no name decides it.
 //!
@@ -21,17 +21,15 @@
 
 use molt_ir::deterministic_hash::HashMap;
 use molt_ir::runtime_fn_generated::RuntimeFn;
+use molt_ir::tir::op_flags::TirOpFlag;
 
 use crate::tir::function::{TirFunction, TirModule};
-use crate::tir::ops::{AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::passes::value_identity::{
     build_forwarding_map, copy_value_source, forwarded_python_value_source, resolve_copy,
 };
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
-
-/// Set on a `molt_next_builtin` call whose iterator is a proven tee reader.
-pub const INLINE_TEE_STEP: &str = "inline_tee_step";
 
 /// Mark every `next` of a proven tee reader in `func`; answer how many.
 pub fn mark_function(func: &mut TirFunction) -> usize {
@@ -80,9 +78,8 @@ pub fn mark_function(func: &mut TirFunction) -> usize {
             continue;
         };
         let mut changed = false;
-        if op.attrs.get(INLINE_TEE_STEP) != Some(&AttrValue::Bool(true)) {
-            op.attrs
-                .insert(INLINE_TEE_STEP.into(), AttrValue::Bool(true));
+        if !op.has_flag(TirOpFlag::InlineTeeStep) {
+            op.set_flag(TirOpFlag::InlineTeeStep, true);
             changed = true;
         }
         if over_range && op.exact_result_proof() != Some(TirType::I64) {
@@ -130,7 +127,7 @@ mod tests {
     fn marked(func: &TirFunction) -> usize {
         func.blocks()
             .flat_map(|block| &block.ops)
-            .filter(|op| op.attrs.get(INLINE_TEE_STEP) == Some(&AttrValue::Bool(true)))
+            .filter(|op| op.has_flag(TirOpFlag::InlineTeeStep))
             .count()
     }
 

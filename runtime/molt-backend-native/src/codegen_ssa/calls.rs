@@ -602,11 +602,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
         } else if let Some(abi) = runtime_target.and_then(RuntimeFn::boxed_abi) {
             if abi.function == RuntimeFn::NextBuiltin
                 && self.runtime.contains(abi.function)
-                && matches!(
-                    op.attrs
-                        .get(crate::tir::passes::tee_readers::INLINE_TEE_STEP),
-                    Some(AttrValue::Bool(true))
-                )
+                && op.has_flag(molt_ir::tir::op_flags::TirOpFlag::InlineTeeStep)
             {
                 // A proven tee reader steps inline (`molt_codegen_abi::
                 // tee_step`); its miss is this same entry.
@@ -1866,6 +1862,41 @@ mod tests {
         );
         assert_eq!(run.results, [Value::Word(NONE_WORD)]);
         assert!(run.runtime_calls.is_empty());
+    }
+
+    #[test]
+    fn a_proven_tee_reader_steps_without_a_runtime_next_call() {
+        use molt_codegen_abi::tee_step::{TeeBlock, TeeCursor};
+        use molt_ir::tir::op_flags::TirOpFlag;
+
+        if molt_codegen_abi::MOLT_REFCOUNT_ATOMIC {
+            return;
+        }
+        let item = inline(41);
+        let mut block = TeeBlock::new(0);
+        block.values[0] = item;
+        block.len = 1;
+        let mut cursor = TeeCursor {
+            block_bits: molt_codegen_abi::box_ptr_bits((&raw mut block).expose_provenance() as u64)
+                as u64,
+            index: 0,
+        };
+        let reader = molt_codegen_abi::box_ptr_bits((&raw mut cursor).expose_provenance() as u64);
+        let inputs = [reader as u64, NONE_WORD];
+        let mut call = op(OpCode::Call, None, &[0, 1], &[2]);
+        call.runtime = Some(RuntimeFn::NextBuiltin);
+
+        let ordinary = lower(Family::Call, call.clone(), &inputs, true);
+        assert_eq!(ordinary.runtime_calls, [RuntimeFn::NextBuiltin]);
+        assert_eq!(cursor.index, 0);
+
+        call.set_flag(TirOpFlag::InlineTeeStep, true);
+        let inline = lower(Family::Call, call, &inputs, true);
+        assert!(inline.fact.is_empty(), "{:?}", inline.fact);
+        assert!(inline.runtime_calls.is_empty());
+        assert_eq!(inline.results, [Value::Word(item)]);
+        assert_eq!(cursor.index, 1);
+        assert_eq!(block.len, 1);
     }
 
     #[test]

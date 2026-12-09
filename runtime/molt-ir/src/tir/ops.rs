@@ -830,7 +830,8 @@ pub(crate) fn validate_op_attr_keys<'a>(
             | "no_signed_wrap"
             | "checked_invocation"
             | "checked_call_result"
-            | "proven_target" => {
+            | "proven_target"
+            | "inline_tee_step" => {
                 return Err("legacy flag attribute is forbidden; use typed op flags");
             }
             "nothrow_proof"
