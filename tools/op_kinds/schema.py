@@ -123,7 +123,6 @@ _BOXED_ALLOCATION_LAYOUT_RULES = {
 }
 _TYPE_REFINE_ATTR_RESULT_TYPE_RULES = {
     "object_class_definition": "ObjectClassDefinition",
-    "call_return_type": "CallReturnType",
     "copy_original_kind": "CopyOriginalKind",
 }
 _TYPE_REFINE_OPERAND_TYPE_RULES = {

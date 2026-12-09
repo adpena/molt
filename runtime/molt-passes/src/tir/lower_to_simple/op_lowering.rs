@@ -1004,12 +1004,6 @@ fn lower_op(
                 kind: molt_ir::OpKind::ObjectNewBound,
                 args: Some(operand_args(op, value_names)),
                 out: out_var,
-                // The frontend stores the result class id in the SimpleIR
-                // `type_hint` field (`type_hint=class_id`).  The SSA lift
-                // round-trips it through the `_type_hint` attribute (see
-                // `tir/ssa.rs:1133`); restore it here so downstream backend
-                // preanalysis still sees the class identity.
-                type_hint: attr_str(&op.attrs, "_type_hint"),
                 // Carry the static class-instance payload size in bytes
                 // (header NOT included).  The heap arm ignores it; the
                 // stack arm (rewritten by escape analysis) uses it to size

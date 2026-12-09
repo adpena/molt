@@ -172,14 +172,8 @@ impl TirType {
         matches!(self, TirType::I64 | TirType::F64 | TirType::Bool)
     }
 
-    /// Map a frontend `_type_hint` attribute string to a `TirType`.
-    ///
-    /// This is the single source of truth for the SSA lift's type-
-    /// refinement of result values: the frontend stores its
-    /// inferred type as a string on the SimpleIR `type_hint` field
-    /// (and the SSA lift round-trips it through the `_type_hint`
-    /// attr at `tir/ssa.rs:1133`), and downstream type-refine wants
-    /// to make decisions on a structured `TirType`.
+    /// Decode an annotation type at the SimpleIR boundary.
+    /// Result facts come from typed TIR values and their producers.
     ///
     /// Builtin-tag mapping (these strings are produced by the
     /// frontend's `BUILTIN_TYPE_TAGS` set):

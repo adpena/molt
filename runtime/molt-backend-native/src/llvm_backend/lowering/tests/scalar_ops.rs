@@ -41,11 +41,7 @@ fn none_annotation_cannot_replace_a_borrowed_boxed_word() {
 
 #[test]
 fn annotation_only_unbox_preserves_a_boxed_owner_and_its_refcounts() {
-    for (annotation, wire_type) in [
-        (TirType::I64, "i64"),
-        (TirType::F64, "f64"),
-        (TirType::Bool, "bool"),
-    ] {
+    for annotation in [TirType::I64, TirType::F64, TirType::Bool] {
         let ctx = Context::create();
         let mut backend = make_backend(&ctx);
         let mut func = TirFunction::new(
@@ -57,13 +53,9 @@ fn annotation_only_unbox_preserves_a_boxed_owner_and_its_refcounts() {
         let result = func.fresh_value();
         func.value_types.insert(result, annotation);
         let entry = func.block_mut(func.entry_block);
-        entry.ops.push(
-            TirOp::new(OpCode::UnboxVal, vec![ValueId(0)], vec![result]).with_attrs(
-                [("type".into(), AttrValue::Str(wire_type.into()))]
-                    .into_iter()
-                    .collect(),
-            ),
-        );
+        entry
+            .ops
+            .push(TirOp::new(OpCode::UnboxVal, vec![ValueId(0)], vec![result]));
         entry
             .ops
             .push(TirOp::new(OpCode::DecRef, vec![result], vec![]));

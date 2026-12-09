@@ -1,11 +1,10 @@
 use super::facts::{contains_bottom_type, is_bottom_type};
-use super::hints::parse_return_type_str;
 use crate::tir::op_kinds_generated::{
     TypeRefineAttrResultTypeRule, TypeRefineOperandTypeRule, opcode_accepts_shape,
     opcode_operand_independent_result_tir_type, opcode_type_refine_attr_result_type_rule_table,
     opcode_type_refine_operand_type_rule_table,
 };
-use crate::tir::ops::{AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::types::TirType;
 
 pub(super) fn infer_result_facts_with_attrs(
@@ -58,12 +57,6 @@ pub(super) fn attr_result_type_override<T>(op: &TirOp, operands: &[T]) -> Option
         // The allocation's class statement (I6, C1).
         TypeRefineAttrResultTypeRule::ObjectClassDefinition => {
             molt_ir::class_identity::stable_allocation_class(op).map(TirType::Class)
-        }
-        TypeRefineAttrResultTypeRule::CallReturnType => {
-            op.attrs.get("return_type").and_then(|v| match v {
-                AttrValue::Str(s) => parse_return_type_str(s.as_str()),
-                _ => None,
-            })
         }
         TypeRefineAttrResultTypeRule::CopyOriginalKind => {
             let original_kind = op.origin;

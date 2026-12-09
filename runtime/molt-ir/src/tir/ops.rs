@@ -854,6 +854,9 @@ pub(crate) fn validate_op_attr_keys<'a>(
             "method_site" => {
                 return Err("legacy method site attribute is forbidden; use typed routing");
             }
+            "_type_hint" | "type_hint" | "return_type" | "type" => {
+                return Err("retired string type attribute; use typed SSA facts");
+            }
             "callee" => {
                 return Err(
                     "legacy callee attribute is forbidden; use the typed function reference",

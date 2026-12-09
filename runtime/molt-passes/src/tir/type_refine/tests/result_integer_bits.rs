@@ -147,17 +147,16 @@ fn integer_bitwise_result_rules_reject_unknown_domains_and_invalid_shapes() {
                 );
             }
         }
-        // An int/bool annotation (or a persisted result hint) is not an exact
-        // built-in producer and cannot authorize result or physical facts.
+        // Scalar annotations and an existing SSA result type cannot prove
+        // the inputs' exact runtime types or the result's physical carrier.
         for annotation in [TirType::I64, TirType::Bool, TirType::BigInt] {
             let mut func = single_block_func(
                 vec![
                     integer_constant(1, &TirType::I64),
-                    make_op(
+                    TirOp::new(
                         opcode,
                         (0..arity as u32).map(ValueId).collect(),
                         vec![ValueId(2)],
-                        AttrDict::from_iter([("return_type".into(), AttrValue::Str("int".into()))]),
                     ),
                 ],
                 3,

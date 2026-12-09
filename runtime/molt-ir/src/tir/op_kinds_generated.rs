@@ -33255,7 +33255,6 @@ pub fn opcode_operand_independent_result_tir_type(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TypeRefineAttrResultTypeRule {
     None,
-    CallReturnType,
     CopyOriginalKind,
     ObjectClassDefinition,
 }
@@ -33316,13 +33315,13 @@ pub fn opcode_type_refine_attr_result_type_rule_table(
         OpCode::StoreIndex => TypeRefineAttrResultTypeRule::None,
         OpCode::DelIndex => TypeRefineAttrResultTypeRule::None,
         OpCode::DeleteVar => TypeRefineAttrResultTypeRule::None,
-        OpCode::Call => TypeRefineAttrResultTypeRule::CallReturnType,
+        OpCode::Call => TypeRefineAttrResultTypeRule::None,
         OpCode::CallClassCandidate => TypeRefineAttrResultTypeRule::None,
-        OpCode::CallMethod => TypeRefineAttrResultTypeRule::CallReturnType,
+        OpCode::CallMethod => TypeRefineAttrResultTypeRule::None,
         OpCode::LoadMethod => TypeRefineAttrResultTypeRule::None,
         OpCode::LoadSpecialMethod => TypeRefineAttrResultTypeRule::None,
         OpCode::LoadSuperMethod => TypeRefineAttrResultTypeRule::None,
-        OpCode::CallLoadedMethod => TypeRefineAttrResultTypeRule::CallReturnType,
+        OpCode::CallLoadedMethod => TypeRefineAttrResultTypeRule::None,
         OpCode::CallargsPushMethodReceiver => TypeRefineAttrResultTypeRule::None,
         OpCode::CallBuiltin => TypeRefineAttrResultTypeRule::None,
         OpCode::OrdAt => TypeRefineAttrResultTypeRule::None,

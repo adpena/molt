@@ -37,11 +37,6 @@ fn replace_kind(op: &mut TirOp, name: molt_ir::OpKind, operands: Vec<ValueId>) {
     op.runtime = None;
     op.operands = operands;
     op.clear_argument_custody();
-    // Old inference/fast-path hints describe the removed operation, not the
-    // new primitive. Source, context, custody and origin metadata stay intact.
-    for key in ["type_hint", "_type_hint"] {
-        op.attrs.remove(key);
-    }
 }
 
 pub fn run_split_field_reads(

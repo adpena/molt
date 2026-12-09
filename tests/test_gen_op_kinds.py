@@ -1590,9 +1590,6 @@ def test_type_refine_result_type_rules_delegate_to_generated_tables() -> None:
     expected_attr_rows = {
         "ObjectNewBound": "object_class_definition",
         "ObjectAllocPlanned": "object_class_definition",
-        "Call": "call_return_type",
-        "CallMethod": "call_return_type",
-        "CallLoadedMethod": "call_return_type",
         "Copy": "copy_original_kind",
     }
     expected_operand_rows = {
@@ -1625,10 +1622,8 @@ def test_type_refine_result_type_rules_delegate_to_generated_tables() -> None:
         "BoxVal": "box_val",
         "UnboxVal": "unbox_val",
     }
-    # An attr-result rule reads a result type the op names in an attribute:
-    # a class allocation names its class, a call its callee's return type,
-    # a preserved carrier its original kind. Each rule's opcodes have exactly
-    # that shape, read from the table.
+    # The class definition and a preserved carrier's original kind establish
+    # their result types. Each opcode in the table has the corresponding shape.
     attr_rows = {
         row["opcode"]: row["rule"] for row in data["type_refine_attr_result_type_rules"]
     }
@@ -1636,18 +1631,11 @@ def test_type_refine_result_type_rules_delegate_to_generated_tables() -> None:
     layouts = {
         row["opcode"]: row["rule"] for row in data["boxed_allocation_layout_rules"]
     }
-    call_ops = {
-        name
-        for name in rows
-        if name.startswith("Call") and name != "CallargsPushMethodReceiver"
-    }
     assert set(attr_rows) <= set(rows)
     for opcode, rule in attr_rows.items():
         assert rows[opcode]["result_arity"] in {"one", "variable"}, opcode
         if rule == "object_class_definition":
             assert layouts.get(opcode) == "class_missing", opcode
-        elif rule == "call_return_type":
-            assert opcode in call_ops, opcode
         else:
             assert (rule, opcode) == ("copy_original_kind", "Copy"), opcode
     for opcode, rule in expected_attr_rows.items():
@@ -1658,7 +1646,6 @@ def test_type_refine_result_type_rules_delegate_to_generated_tables() -> None:
 
     attr_variant = {
         "object_class_definition": "ObjectClassDefinition",
-        "call_return_type": "CallReturnType",
         "copy_original_kind": "CopyOriginalKind",
     }
     operand_variant = {

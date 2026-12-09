@@ -2,7 +2,6 @@ use molt_ir::deterministic_hash::{HashMap, HashSet};
 
 use crate::tir::blocks::BlockId;
 use crate::tir::function::TirFunction;
-use crate::tir::ops::AttrValue;
 use crate::tir::ops::OpCode;
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
@@ -128,18 +127,6 @@ fn all_uses_are_unboxes(
         }
         if types.get(&use_op.results[0]) != Some(source_type) {
             return None;
-        }
-        if let Some(target) = use_op.attrs.get("type") {
-            let matches = match (target, source_type) {
-                (AttrValue::Str(name), TirType::I64) => name == "i64",
-                (AttrValue::Str(name), TirType::F64) => name == "f64",
-                (AttrValue::Str(name), TirType::Bool) => name == "bool",
-                (AttrValue::Str(name), TirType::None) => name == "none",
-                _ => false,
-            };
-            if !matches {
-                return None;
-            }
         }
         unbox_ops.push((use_bid, use_op_idx));
     }

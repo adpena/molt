@@ -22,7 +22,7 @@ use super::scalar;
 use super::value_table::{HeldCarrier, ValueTable};
 use crate::representation_plan::ProducerCarrierPlan;
 use crate::tir::function::TirFunction;
-use crate::tir::ops::{AttrValue, TirOp};
+use crate::tir::ops::TirOp;
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
 
@@ -248,25 +248,15 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
         };
         let operand = op.operands[0];
         let value = self.operands().resolve(b, operand);
-        let target = match op.attrs.get("type") {
-            Some(AttrValue::Str(name)) => match name.as_str() {
-                "i64" => TirType::I64,
-                "f64" => TirType::F64,
-                "bool" => TirType::Bool,
-                _ => TirType::DynBox,
-            },
-            // The boxed operand's inner type is a TIR fact; read it from TIR,
-            // where a boxed transport cannot have erased it.
-            _ => self
-                .values
-                .repr(result)
-                .map(HeldCarrier::machine_type)
-                .or_else(|| match self.func.value_types.get(&operand) {
-                    Some(TirType::Box(inner)) => Some(inner.as_ref().clone()),
-                    _ => None,
-                })
-                .unwrap_or(TirType::I64),
-        };
+        let target = self
+            .values
+            .repr(result)
+            .map(HeldCarrier::machine_type)
+            .or_else(|| match self.func.value_types.get(&operand) {
+                Some(TirType::Box(inner)) => Some(inner.as_ref().clone()),
+                _ => None,
+            })
+            .unwrap_or(TirType::I64);
         let target = self.plan.effective_value_type(result, &target);
         let unboxed = scalar::unbox_value(b, value, &target);
         let carrier = HeldCarrier::of(&target);

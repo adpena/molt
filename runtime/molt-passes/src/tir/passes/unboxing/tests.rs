@@ -157,34 +157,27 @@ fn proven_nonallocating_scalar_pairs_remain_optimizable() {
 }
 
 #[test]
-fn box_unbox_elision_requires_matching_semantic_result_and_target() {
-    for mismatch_hint in [false, true] {
-        let mut func = TirFunction::new(
-            "mismatched_unbox".into(),
-            vec![],
-            TirType::F64,
-            molt_ir::FunctionReturnAbi::Value,
-        );
-        let raw = func.fresh_value();
-        let boxed = func.fresh_value();
-        let unboxed = func.fresh_value();
-        let mut unbox = unbox_op(boxed, unboxed);
-        if mismatch_hint {
-            unbox
-                .attrs
-                .insert("type".into(), AttrValue::Str("f64".into()));
-        } else {
-            func.value_types.insert(unboxed, TirType::F64);
-        }
-        let entry = func.block_mut(func.entry_block);
-        entry
-            .ops
-            .extend([const_int_op(raw, 1), box_op(raw, boxed), unbox]);
-        entry.terminator = Terminator::Return {
-            values: vec![unboxed],
-        };
-        assert_eq!(run(&mut func).ops_removed, 0);
-    }
+fn box_unbox_elision_requires_matching_semantic_result() {
+    let mut func = TirFunction::new(
+        "mismatched_unbox".into(),
+        vec![],
+        TirType::F64,
+        molt_ir::FunctionReturnAbi::Value,
+    );
+    let raw = func.fresh_value();
+    let boxed = func.fresh_value();
+    let unboxed = func.fresh_value();
+    func.value_types.insert(unboxed, TirType::F64);
+    let entry = func.block_mut(func.entry_block);
+    entry.ops.extend([
+        const_int_op(raw, 1),
+        box_op(raw, boxed),
+        unbox_op(boxed, unboxed),
+    ]);
+    entry.terminator = Terminator::Return {
+        values: vec![unboxed],
+    };
+    assert_eq!(run(&mut func).ops_removed, 0);
 }
 
 fn box_op(operand: ValueId, result: ValueId) -> TirOp {

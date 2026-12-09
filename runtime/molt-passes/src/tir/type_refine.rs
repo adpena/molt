@@ -12,7 +12,6 @@ mod cfg_edges;
 mod checked_results;
 mod exact;
 mod facts;
-mod hints;
 mod proven;
 mod result_inference;
 #[cfg(test)]
@@ -36,8 +35,6 @@ use self::facts::{
     fact_or_bottom, is_bottom_type, is_refined_public_type, join_assign_type_fact,
     publish_fact_type,
 };
-#[cfg(test)]
-use self::hints::parse_return_type_str;
 pub use self::proven::extract_proven_map;
 use self::result_inference::{
     attr_result_type_override, infer_result_facts_with_attrs, infer_result_types_with_attrs,
@@ -214,10 +211,8 @@ pub fn refine_types(func: &mut TirFunction) -> usize {
     // Pre-compute op snapshots once (ops don't change during refinement,
     // only the type environment does). Avoids O(ops × rounds) Vec allocations.
     //
-    // We snapshot the `return_type` attr (when present) into a typed
-    // `TirType` rather than carrying the full `AttrDict` — the attr is
-    // immutable across rounds and cloning AttrDict per op per round
-    // would dominate the refinement cost.
+    // Snapshot result types that the operation itself establishes. This
+    // keeps the fixed point independent of mutable operation storage.
     let ops_by_block: HashMap<BlockId, Vec<(OpCode, Vec<ValueId>, Vec<ValueId>, Option<TirType>)>> =
         block_order
             .iter()
@@ -227,20 +222,10 @@ pub fn refine_types(func: &mut TirFunction) -> usize {
                     .ops
                     .iter()
                     .map(|op| {
-                        // The attr-derived AUTHORITATIVE result-type override: a
-                        // type the OP ITSELF determines, which must win over
-                        // operand-based inference. Producers (attr-keyed, so
-                        // pre-extracted HERE — the fixpoint snapshot drops attrs):
-                        //
-                        //  1. Object allocation `_type_hint` — structural class
-                        //     identity minted by the allocator itself.
-                        //  2. Call/CallMethod `return_type` — the
-                        //     frontend's structural return type. (Legacy
-                        //     `_type_hint` is semantic transport metadata and must
-                        //     NOT refine representation, so it is ignored.)
-                        //  3. Public builtin lookup has no name-derived
-                        //     result proof; arbitrary replacements stay dynamic.
-                        //  4. A `Copy`-spelled owned value (the SSA converter's
+                        // Stable allocations prove the class named by their
+                        // class statement. Ordinary calls and public builtin
+                        // lookups are dynamic without separate result evidence.
+                        // A `Copy`-spelled owned value (the SSA converter's
                         //     fallback for ops without a dedicated OpCode). Two
                         //     classifier-backed cases, in priority order:
                         //     (a) RAW-CARRIER scalar conversions

@@ -229,12 +229,6 @@ impl<'a> SsaContext<'a> {
                 }
             });
         }
-        // Preserve only the structural class-id hint needed by object
-        // allocation round-trips. TIR scalar authority lives in `value_types`
-        // and the refined LIR facts.
-        if let Some(ref th) = op.type_hint {
-            attrs.insert("_type_hint".into(), AttrValue::Str(th.clone()));
-        }
         if op.async_work_poll {
             assert!(
                 op.kind.may_carry_async_work_poll_marker(),

@@ -15,17 +15,13 @@ fn public_builtin_names_never_refine_replacement_results() {
             let name_value = ValueId(0);
             let argument = ValueId(1);
             let result = ValueId(2);
-            let attrs = AttrDict::from_iter([
-                ("return_type".into(), AttrValue::Str("int".into())),
-                ("_type_hint".into(), AttrValue::Str("str".into())),
-            ]);
             let operands = if dynamic {
                 vec![name_value, argument]
             } else {
                 vec![argument]
             };
             let mut names = molt_ir::tir::names::TirNameInterner::default();
-            let mut call = make_op(OpCode::CallBuiltin, operands, vec![result], attrs);
+            let mut call = TirOp::new(OpCode::CallBuiltin, operands, vec![result]);
             call.set_name((!dynamic).then(|| names.intern(name)));
             let mut function = single_block_func(
                 vec![
@@ -89,18 +85,11 @@ fn unknown_builtin_return_stays_dynbox() {
 #[test]
 fn mutable_builtin_names_and_conflicting_dispatch_do_not_prove_results() {
     for name in ["bool", "int", "float", "str", "range", "math.floor"] {
-        let mut attrs = AttrDict::default();
-        attrs.insert("return_type".into(), AttrValue::Str("bool".into()));
         let mut names = molt_ir::tir::names::TirNameInterner::default();
         let mut func = single_block_func(
             vec![
-                make_op(
-                    OpCode::CallBuiltin,
-                    vec![ValueId(0)],
-                    vec![ValueId(1)],
-                    attrs,
-                )
-                .with_name(names.intern(name)),
+                TirOp::new(OpCode::CallBuiltin, vec![ValueId(0)], vec![ValueId(1)])
+                    .with_name(names.intern(name)),
             ],
             2,
         )
