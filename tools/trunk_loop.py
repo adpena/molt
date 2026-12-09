@@ -2640,6 +2640,27 @@ def worker_slot_locks(host: cross_run.Host) -> tuple[Path, ...]:
     )
 
 
+def discard_lima_free_blocks(custody: Path) -> None:
+    from tools.command_execution import CommandExecutor
+
+    commands = CommandExecutor.for_file(__file__, stem="MOLT_CROSS")
+    process = commands.start_owned(
+        [
+            "/bin/sh",
+            "-ec",
+            'mount=$(findmnt --first-only --noheadings --output TARGET --target "$1")\n'
+            'exec sudo -n fstrim --verbose -- "$mount"',
+            "farm-discard",
+            str(custody),
+        ]
+    )
+    status = commands.wait_owned(process, timeout=_RETIREMENT_TIMEOUT_S)
+    if status != 0:
+        print(
+            f"Lima guest discard failed for {custody}: exit {status}", file=sys.stderr
+        )
+
+
 def collect_farm_targets(
     host: cross_run.Host,
     *,
@@ -2760,7 +2781,10 @@ def collect_farm_targets(
                         break
                 finally:
                     _release_file_lock(handle)
-        print(f"{host.name}: free bytes before={before} after={measure(custody)}")
+        after = measure(custody)
+        print(f"{host.name}: free bytes before={before} after={after}")
+        if host.lima_vm is not None and after > before:
+            discard_lima_free_blocks(custody)
     finally:
         _release_file_lock(collector)
 

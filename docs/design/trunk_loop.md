@@ -302,8 +302,10 @@ collector tries each slot flock in last-use
 order, using the newer of the record and the target's last-use stamp, and
 hands only its single recorded coordinate to the existing Cargo
 collector. It keeps a target held by a build or record lock and measures free
-bytes after collection. The previous slot locations are outside this
-collector's custody. Existing guarded-controller cache retention remains enabled;
+bytes after collection. On Lima, a collection that regained guest space runs
+`fstrim` on the filesystem holding the farm's custody root, so the Mac can
+reuse those blocks from the sparse VM image. The previous slot locations are
+outside this collector's custody. Existing guarded-controller cache retention remains enabled;
 its budgets cover classified evictable entries, not a hard quota on all Cargo
 outputs. Reuse and retention qualification on the live hosts remain separate
 from this path selection. Existing hand-made environments remain in custody
