@@ -558,7 +558,7 @@ fn verify_op_attributes(func: &TirFunction, errors: &mut Vec<VerifyError>) {
                 }
                 TirVerifyAttrRule::CallMethod
                     if op.name_id().is_none()
-                        && !op.attrs.contains_key("callee")
+                        && op.callee.is_none()
                         && !op.attrs.contains_key("s_value")
                         && op.operands.is_empty() =>
                 {
@@ -2236,11 +2236,18 @@ mod tests {
                     false,
                 );
             }
-            let attrs = AttrDict::from_iter([("callee".into(), AttrValue::Str("len".into()))]);
-            check(None, None, attrs.clone(), operands, 1, false);
-            check(None, Some("len"), attrs, operands, 1, false);
             let mut names = TirNameInterner::default();
             let len = names.intern("len");
+            for name in [None, Some(len)] {
+                let mut op = TirOp::new(
+                    OpCode::CallBuiltin,
+                    vec![ValueId(0); operands],
+                    vec![ValueId(1)],
+                )
+                .with_callee(crate::FunctionId(0));
+                op.set_name(name);
+                assert!(op.builtin_call(&names).is_none());
+            }
             for routing in [
                 crate::tir::op_routing::OpRouting {
                     runtime_symbol: Some(len),

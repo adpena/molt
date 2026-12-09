@@ -73,11 +73,8 @@ fn exceptional_check_rejects_mixed_origin_and_unwind_predecessors() {
         else_block: unwind,
         else_args: vec![],
     };
-    let mut fresh_error = op(OpCode::Call);
+    let mut fresh_error = op(OpCode::Call).with_callee(molt_ir::FunctionId(0));
     fresh_error.results.push(func.fresh_value());
-    fresh_error
-        .attrs
-        .insert("callee".into(), AttrValue::Str("source_operation".into()));
     let mut forwarded = op(OpCode::Raise);
     forwarded.operands.push(error);
     for (block, producer) in [(origin, fresh_error), (unwind, forwarded)] {
@@ -129,12 +126,7 @@ fn immediate_exception_test_clears_only_its_false_edge() {
         let exit = func.fresh_block();
         func.label_id_map.insert(exit.0, 9);
         let pending = func.fresh_value();
-        let source = || {
-            let mut call = op(OpCode::Call);
-            call.attrs
-                .insert("callee".into(), AttrValue::Str("source_operation".into()));
-            call
-        };
+        let source = || op(OpCode::Call).with_callee(molt_ir::FunctionId(0));
         let block = func.block_mut(func.entry_block);
         block.ops.push(source());
         block

@@ -1021,20 +1021,18 @@ fn builtin_dispatch_view_separates_name_and_arguments_and_rejects_conflicts() {
         );
         assert_eq!(after[2].opcode, OpCode::CallBuiltin);
     }
-    for (origin, invalid_attr) in [
-        (Some(molt_ir::OpKind::Print), None),
-        (Some(molt_ir::OpKind::Add), None),
-        (None, Some(("s_value", AttrValue::Str("abs".into())))),
-        (
-            None,
-            Some(("callee", AttrValue::Str("molt_is_truthy".into()))),
-        ),
+    for (origin, conflicting_name, callee) in [
+        (Some(molt_ir::OpKind::Print), None, None),
+        (Some(molt_ir::OpKind::Add), None, None),
+        (None, Some("abs"), None),
+        (None, None, Some(molt_ir::FunctionId(0))),
     ] {
         let mut call = make_call_builtin(&mut names, 1, "len", vec![0]);
         call.origin = origin;
-        let key = invalid_attr.as_ref().map_or("origin", |(key, _)| *key);
-        if let Some((key, value)) = invalid_attr {
-            call.attrs.insert(key.into(), value);
+        call.callee = callee;
+        if let Some(name) = conflicting_name {
+            call.attrs
+                .insert("s_value".into(), AttrValue::Str(name.into()));
         }
         // These are deliberately malformed local-analysis inputs, not
         // admitted pipeline fixtures. Prove rejection at the real boundary
@@ -1056,11 +1054,12 @@ fn builtin_dispatch_view_separates_name_and_arguments_and_rejects_conflicts() {
             errors
                 .iter()
                 .any(|error| error.message.contains("CallBuiltin op has no callee")),
-            "{key}: {errors:?}"
+            "{call:?}: {errors:?}"
         );
         run(&Default::default(), &mut rejected);
         let after = &rejected.block(rejected.entry_block).ops;
-        assert_eq!(after[1].opcode, call.opcode, "{key}");
+        assert_eq!(after[1].opcode, call.opcode, "{call:?}");
+        assert_eq!(after[1].callee, callee);
         assert_eq!(after[1].attrs, call.attrs);
         assert_eq!(after[1].operands, call.operands);
         assert_eq!(after[1].results, call.results);

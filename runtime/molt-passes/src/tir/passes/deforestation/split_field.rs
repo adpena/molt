@@ -22,7 +22,7 @@ fn kind(op: &TirOp) -> Option<molt_ir::OpKind> {
 /// runtime target override cannot be copied onto a different primitive.
 fn has_target_override(op: &TirOp) -> bool {
     let routing = op.routing();
-    op.attrs.contains_key("callee")
+    op.callee.is_some()
         || op.name_id().is_some()
         || routing.runtime_symbol.is_some()
         || routing.builtin_name.is_some()

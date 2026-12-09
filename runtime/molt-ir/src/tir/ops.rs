@@ -853,6 +853,11 @@ pub(crate) fn validate_op_attr_keys<'a>(
             "method_site" => {
                 return Err("legacy method site attribute is forbidden; use typed routing");
             }
+            "callee" => {
+                return Err(
+                    "legacy callee attribute is forbidden; use the typed function reference",
+                );
+            }
             "native_symbol" | "native_abi" => {
                 return Err("legacy native-call attributes are forbidden; use typed routing");
             }
@@ -927,7 +932,7 @@ pub fn builtin_call_view<'a, T>(
     operands: &'a [T],
 ) -> Option<BuiltinCallView<'a, T>> {
     if op.opcode != OpCode::CallBuiltin
-        || op.attrs.contains_key("callee")
+        || op.callee.is_some()
         || op.routing().runtime_symbol.is_some()
         || op.routing().native_callable_symbol.is_some()
         || op.routing().native_callable_export.is_some()
@@ -1961,10 +1966,7 @@ mod tests {
                 "s_value".into(),
                 AttrValue::Str("print".into()),
             )])),
-            op.with_attrs(AttrDict::from_iter([(
-                "callee".into(),
-                AttrValue::Str("evil".into()),
-            )])),
+            op.with_callee(crate::FunctionId(0)),
         ] {
             assert!(
                 builtin_call_view(&malformed, &names, &operands).is_none(),
