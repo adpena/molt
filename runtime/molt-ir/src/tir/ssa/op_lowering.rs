@@ -7,8 +7,9 @@ use super::super::call_targets::{gpu_runtime_fn_for_simple_kind, ingest_runtime_
 use super::super::dominators;
 use super::super::op_flags::TirOpFlag;
 use super::super::op_kinds_generated::{
-    SimpleIrRuntimeRequirements, kind_to_opcode_table, opcode_has_exception_label_table,
-    opcode_has_ssa_name_table, simpleir_first_trailing_result_arg_table,
+    LiteralPayloadKind, SimpleIrRuntimeRequirements, kind_to_opcode_table,
+    opcode_has_exception_label_table, opcode_has_ssa_name_table, opcode_literal_payload_kind_table,
+    simpleir_first_trailing_result_arg_table,
 };
 use super::super::ops::{
     AttrDict, AttrValue, ExceptionFrameMetadata, OpCode, OpPayload, StarShape, TirOp,
@@ -147,31 +148,41 @@ impl<'a> SsaContext<'a> {
 
         // An unpack's arity is its result count; a starred unpack's wire
         // `value` is the typed star position. Neither becomes an attr.
-        let payload = match op.kind {
-            crate::OpKind::UnpackStar => match op.value.map(u32::try_from) {
+        let (payload, value) = if op.kind == crate::OpKind::UnpackStar {
+            let payload = match op.value.map(u32::try_from) {
                 Some(Ok(before)) => OpPayload::Star(StarShape { before }),
                 _ => OpPayload::None,
-            },
-            _ if opcode == OpCode::ConstInt => op.value.map_or(OpPayload::None, OpPayload::Int),
-            _ if opcode == OpCode::ConstBool => op
-                .value
-                .map_or(OpPayload::None, |value| OpPayload::Bool(value != 0)),
-            _ if opcode == OpCode::ConstFloat || (opcode == OpCode::Copy && !mapped_kind) => {
-                op.cold().f_value.map_or(OpPayload::None, OpPayload::float)
+            };
+            (payload, None)
+        } else {
+            match opcode_literal_payload_kind_table(opcode) {
+                Some(LiteralPayloadKind::Int) => {
+                    (op.value.map_or(OpPayload::None, OpPayload::Int), None)
+                }
+                Some(LiteralPayloadKind::Bool) => (
+                    op.value
+                        .map_or(OpPayload::None, |value| OpPayload::Bool(value != 0)),
+                    None,
+                ),
+                Some(LiteralPayloadKind::Float) => (
+                    op.cold().f_value.map_or(OpPayload::None, OpPayload::float),
+                    op.value,
+                ),
+                None if opcode == OpCode::Copy && !mapped_kind => (
+                    op.cold().f_value.map_or(OpPayload::None, OpPayload::float),
+                    op.value,
+                ),
+                None if opcode_has_exception_label_table(opcode) => (
+                    op.value.map_or(OpPayload::None, OpPayload::ExceptionLabel),
+                    None,
+                ),
+                Some(LiteralPayloadKind::None | LiteralPayloadKind::Owned(_)) | None => {
+                    let value = op
+                        .value
+                        .filter(|_| op.kind != crate::OpKind::UnpackSequence);
+                    (OpPayload::None, value)
+                }
             }
-            _ if opcode_has_exception_label_table(opcode) => {
-                op.value.map_or(OpPayload::None, OpPayload::ExceptionLabel)
-            }
-            _ => OpPayload::None,
-        };
-        let value = match op.kind {
-            crate::OpKind::UnpackSequence | crate::OpKind::UnpackStar => None,
-            _ if matches!(opcode, OpCode::ConstInt | OpCode::ConstBool)
-                || opcode_has_exception_label_table(opcode) =>
-            {
-                None
-            }
-            _ => op.value,
         };
 
         // Build attrs from literal values on the op.

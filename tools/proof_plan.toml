@@ -5587,6 +5587,18 @@ pytest_select = [
 
 # --- Rust toolchain authority -------------------------------------------
 [[rule]]
+name = "rust-closed-domains"
+toolchains = ["python"]
+modes = ["presubmit"]
+precheck = true
+commit = true
+description = "Audit closed-domain matches when Rust source in the generator manifest audit's source roots changes."
+globs = ["runtime/**/*.rs", "src/**/*.rs", "tools/**/*.rs"]
+gates = [
+  "python -m pytest -q -n 0 --skip-slow tests/test_generator_manifest.py::test_live_gate_has_no_gating_violations",
+]
+
+[[rule]]
 name = "cargo-lock-consistency"
 toolchains = ["python", "rustc", "cargo"]
 commit = true

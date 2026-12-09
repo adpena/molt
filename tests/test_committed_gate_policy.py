@@ -833,18 +833,20 @@ def test_committed_gate_manifest_selects_tir_midend_ratchet(path):
     reads_op_kind_sources = path.startswith(
         ("runtime/molt-passes/src/tir/", "runtime/molt-tir/src/tir/")
     )
-    shared = [
-        *(["op-kind-registry"] if reads_op_kind_sources else []),
-        "rust-clippy-changed",
-    ]
+    registry_rules = ["op-kind-registry"] if reads_op_kind_sources else []
     # Gate yield moved tir-midend, pending-call-source-authority and the
     # changed-crate lib tests to postsubmit (no real presubmit catch).
     _, presubmit = cfg.select([path])
-    assert [r.name for r in presubmit] == shared
+    assert [r.name for r in presubmit] == [
+        *registry_rules,
+        "rust-closed-domains",
+        "rust-clippy-changed",
+    ]
     gates, matched = cfg.select([path], mode=LandingMode.POSTSUBMIT)
     gates = [gate.command for gate in gates]
     assert [r.name for r in matched if r.name != "backend-native"] == [
-        *shared,
+        *registry_rules,
+        "rust-clippy-changed",
         "rust-test-changed",
         "tir-midend",
         # The pending-call authority test reads ops.rs (21c55b2710).
@@ -970,6 +972,7 @@ def test_committed_source_checks_precede_complete_native_build_selection():
     # affected backend owner and its complete Cargo test/build requirements.
     source_names = {
         "op-kind-registry",
+        "rust-closed-domains",
         "source-extension-package-sets",
         "source-extension-proof-policy",
         "committed-gate-policy",
@@ -1040,6 +1043,7 @@ def test_committed_gate_manifest_selects_backend_native_llvm():
     _, presubmit = cfg.select([path])
     assert [r.name for r in presubmit] == [
         "op-kind-registry",
+        "rust-closed-domains",
         "rust-clippy-changed",
     ]
     # backend-llvm's release-fast tests are postsubmit-only (HF-1047).
@@ -1101,7 +1105,10 @@ def test_committed_gate_manifest_selects_wasm_host_ratchet():
     cfg = GateConfig.load(COMMITTED_GATES)
     _, presubmit = cfg.select(["runtime/molt-wasm-host/src/main.rs"])
     # Gate yield moved wasm-host to postsubmit.
-    assert [r.name for r in presubmit] == ["rust-clippy-changed"]
+    assert [r.name for r in presubmit] == [
+        "rust-closed-domains",
+        "rust-clippy-changed",
+    ]
     gates, matched = cfg.select(
         ["runtime/molt-wasm-host/src/main.rs"], mode=LandingMode.POSTSUBMIT
     )
@@ -1163,6 +1170,14 @@ def test_land_precheck_runs_static_gates_and_the_lane_try_run():
     # there, not in a landing attempt; the landing reuses that receipt.
     assert shown[clippy].commit
     assert shown[runtime].commit
+    closed_domain_gate = next(
+        name for name, gate in shown.items() if "rust-closed-domains" in gate.rules
+    )
+    assert (
+        "tests/test_generator_manifest.py::test_live_gate_has_no_gating_violations"
+        in _gate_args(shown[closed_domain_gate].command)
+    )
+    assert shown[closed_domain_gate].commit
     for name, gate in shown.items():
         args = _gate_args(gate.command)
         tests = {arg for arg in args if arg.startswith("tests/")}
@@ -1178,6 +1193,9 @@ def test_land_precheck_runs_static_gates_and_the_lane_try_run():
         if runs_pytest(gate) and gate.cells:
             # Another OS's portability cell runs with the batch on that OS.
             assert name not in pre, name
+        elif name == closed_domain_gate:
+            # The closed-domain audit reads Rust source through the scanner.
+            assert name in pre
         elif runs_pytest(gate):
             # A curated rule cohort runs in the lane exactly when it holds the
             # direct readers the graph selected; the rest waits for the batch.
@@ -1262,7 +1280,9 @@ def test_an_unreadable_plan_change_selects_every_rule():
         plan_changes=EVERY_PLAN_ENTITY,
         mode=LandingMode.POSTSUBMIT,
     )
-    assert {rule.name for rule in post} == {rule.name for rule in cfg.rules}
+    assert {rule.name for rule in post} == {
+        rule.name for rule in cfg.rules if "postsubmit" in rule.modes
+    }
 
 
 def test_every_plan_section_has_a_consumer_and_no_rule_globs_the_plan():
