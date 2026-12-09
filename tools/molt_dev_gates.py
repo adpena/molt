@@ -1036,13 +1036,16 @@ def run_selected_gates(
         for ordinal, gate in ordered
         if gate_resource_class(gate) != GATE_RESOURCE_CLASS
     ]
-    history = recorded_gate_seconds(runtime.receipt_path.parent.glob("*.heavy.json"))
-    heavy = cost_order(
-        heavy,
-        lambda gate: history.get(
-            gate_cost_key(_local_command(0, gate, "", repo=runtime.repo).argv), 0.0
-        ),
-    )
+    if len(heavy) > 1:
+        history = recorded_gate_seconds(
+            runtime.receipt_path.parent.glob("*.heavy.json")
+        )
+        heavy = cost_order(
+            heavy,
+            lambda gate: history.get(
+                gate_cost_key(_local_command(0, gate, "", repo=runtime.repo).argv), 0.0
+            ),
+        )
     # The backend prebuild leads: no pytest batch may start before it.
     prebuild = backend_prebuild_command()
     heavy.sort(key=lambda entry: entry[1].command != prebuild)
@@ -1853,6 +1856,15 @@ def _local_plan(
     def limit(name: str) -> int:
         if name == CARGO_GATE_RESOURCE_CLASS:
             return min(ceiling, _local_cargo_gates())
+        if (
+            name == PYTEST_GATE_RESOURCE_CLASS
+            and runtime.integration
+            and runtime.mode is LandingMode.PRESUBMIT
+        ):
+            # The landing already owns this host's grant. Its Python sessions
+            # share that grant through the executor's CPU and memory admission.
+            # The proof plan's Python slot count still models CI.
+            return ceiling
         return min(ceiling, runtime.resource_limits.get(name, ceiling))
 
     return _LocalGatePlan(
