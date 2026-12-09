@@ -58,7 +58,6 @@
 
 use super::function::{TirFunction, TirModule};
 use super::ops::AttrValue;
-use super::passes::drop_insertion::DROP_INSERTED_ATTR;
 use super::passes::fast_path_expansion::{self, CalleeFacts, GuardedTargets};
 use super::passes::ip_summary::LocalFunctionSummary;
 use super::target_info::TargetInfo;
@@ -628,18 +627,12 @@ impl<'a> FinalizationCache<'a> {
 }
 
 fn callback_free_leaf(func: &TirFunction) -> bool {
-    matches!(
-        func.attrs.get(DROP_INSERTED_ATTR),
-        Some(AttrValue::Bool(true))
-    ) && !super::call_sites::may_call_python(func)
+    func.drop_placement.complete && !super::call_sites::may_call_python(func)
 }
 
 fn assert_before_terminal_drops(func: &TirFunction) {
     debug_assert!(
-        !matches!(
-            func.attrs.get(DROP_INSERTED_ATTR),
-            Some(AttrValue::Bool(true))
-        ),
+        !func.drop_placement.complete,
         "function '{}' is already drop-inserted before the terminal drop phase \
          — drops were placed mid-transform or the finalizer ran twice",
         func.name,
@@ -1103,15 +1096,7 @@ fn finalize_with_guarded_targets(
     lowering_changed |= super::pass_manager::run_global_slot_sites(environment, func, tti);
     lowering_changed |= super::passes::method_sites::run(func).total_changes() > 0;
     let audit_start = Instant::now();
-    let had_drop_inserted = matches!(
-        func.attrs.get(DROP_INSERTED_ATTR),
-        Some(AttrValue::Bool(true))
-    );
-    let had_exception_region_drops = matches!(
-        func.attrs
-            .get(super::passes::drop_insertion::EXCEPTION_REGION_DROPS_INSERTED_ATTR),
-        Some(AttrValue::Bool(true))
-    );
+    let previous_drop_placement = func.drop_placement;
     // Drop placement keys on repr facts (`TirLivenessResult::is_raw_scalar`
     // distinguishes raw-i64/bool/float carriers — which hold no refcount and must
     // NOT be dropped — from heap-carrying values). Those facts are derived from
@@ -1193,19 +1178,7 @@ fn finalize_with_guarded_targets(
         .iter()
         .map(super::passes::PassStats::total_changes)
         .sum();
-    let has_drop_inserted = matches!(
-        func.attrs.get(DROP_INSERTED_ATTR),
-        Some(AttrValue::Bool(true))
-    );
-    let has_exception_region_drops = matches!(
-        func.attrs
-            .get(super::passes::drop_insertion::EXCEPTION_REGION_DROPS_INSERTED_ATTR),
-        Some(AttrValue::Bool(true))
-    );
-    let changed = lowering_changed
-        || changed > 0
-        || had_drop_inserted != has_drop_inserted
-        || had_exception_region_drops != has_exception_region_drops;
+    let changed = lowering_changed || changed > 0 || previous_drop_placement != func.drop_placement;
     emit_drop_function_audit(
         environment,
         "after-change-count",
@@ -2607,10 +2580,7 @@ mod tests {
         let mut module = TirModule::with_own_table("m", vec![tir]);
         let changed = finalize_module_drops(&Default::default(), &mut module, &target, None, None);
         assert_eq!(changed, vec!["trivial"]);
-        assert!(matches!(
-            module.functions[0].attrs.get(DROP_INSERTED_ATTR),
-            Some(AttrValue::Bool(true))
-        ));
+        assert!(module.functions[0].drop_placement.complete);
         assert!(
             module.functions[0]
                 .blocks()
@@ -2703,9 +2673,8 @@ mod tests {
             &TargetInfo::native_release_fast(),
             &mut custody,
             |function| {
-                assert_eq!(
-                    function.attrs.get(DROP_INSERTED_ATTR),
-                    Some(&AttrValue::Bool(true)),
+                assert!(
+                    function.drop_placement.complete,
                     "consumer must observe final lifetime authority"
                 );
                 consumed.push(function.name.clone());

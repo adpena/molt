@@ -18,6 +18,7 @@ use super::values::{TirValue, ValueId};
 use crate::{ExecutionContextPolicy, FunctionReturnAbi};
 use std::sync::Arc;
 
+/// v16: terminal and exception-region drop placement are typed facts.
 /// v15: stateful frame layout is a typed pair.
 /// v14: function ABI and observer facts use typed fields.
 /// v13: signed-wrap proof is carried in the typed operation flags.
@@ -28,7 +29,7 @@ use std::sync::Arc;
 /// v8: definition facts are stored as typed payloads.
 /// v7: a specialized clone carries its exact parameter types (HF-847 slice 3);
 /// v6 made callees relocations into `callee_symbols` (slice 1, I5).
-const TIR_FUNCTION_CACHE_MAGIC: &[u8] = b"MOLT:TIRFUNC:v15\0";
+const TIR_FUNCTION_CACHE_MAGIC: &[u8] = b"MOLT:TIRFUNC:v16\0";
 
 #[derive(Serialize, Deserialize)]
 struct TirFunctionArtifact {
@@ -53,6 +54,8 @@ struct TirFunctionArtifact {
     next_block: u32,
     #[serde(default)]
     stateful_frame_layout: Option<super::function::StatefulFrameLayout>,
+    #[serde(default)]
+    drop_placement: super::function::DropPlacement,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     codegen_partition: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -128,6 +131,8 @@ struct TirFunctionArtifactRef<'a> {
     next_block: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     stateful_frame_layout: Option<super::function::StatefulFrameLayout>,
+    #[serde(skip_serializing_if = "super::function::DropPlacement::is_empty")]
+    drop_placement: super::function::DropPlacement,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     codegen_partition: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -326,6 +331,7 @@ impl<'a> TirFunctionArtifactRef<'a> {
             next_value: function.next_value,
             next_block: function.next_block,
             stateful_frame_layout: function.stateful_frame_layout,
+            drop_placement: function.drop_placement,
             codegen_partition: function.is_codegen_partition(),
             entries_resolved: function.entries_resolved(),
             frame_locals_exposed: function.frame_locals_exposed(),
@@ -430,6 +436,7 @@ impl TirFunctionArtifact {
             next_value: function.next_value,
             next_block: function.next_block,
             stateful_frame_layout: function.stateful_frame_layout,
+            drop_placement: function.drop_placement,
             codegen_partition: function.codegen_partition,
             entries_resolved: function.entries_resolved,
             frame_locals_exposed: function.frame_locals_exposed,

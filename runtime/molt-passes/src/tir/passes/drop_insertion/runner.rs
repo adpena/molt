@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use crate::tir::analysis::AnalysisManager;
 use crate::tir::blocks::{BlockId, Terminator};
 use crate::tir::function::TirFunction;
-use crate::tir::ops::{AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::passes::liveness::{compute_liveness_in_domain, compute_raw_scalars};
 use crate::tir::passes::ownership_lattice_min::{
     DropEligibility, OperandTransfer, OwnershipLattice, OwnershipRootFacts, PythonLifetimeFacts,
@@ -25,10 +25,9 @@ use super::exception_region::{
 };
 use super::transfers::TransferPlan;
 use super::util::{
-    attr_is_true, is_return_deferral_barrier, make_op, ordered_unique_after_op_values,
-    sorted_unique_values, sorted_values,
+    is_return_deferral_barrier, make_op, ordered_unique_after_op_values, sorted_unique_values,
+    sorted_values,
 };
-use super::{DROP_INSERTED_ATTR, EXCEPTION_REGION_DROPS_INSERTED_ATTR};
 use crate::tir::passes::PassStats;
 
 /// Run drop insertion. See module docs for the algorithm.
@@ -106,7 +105,7 @@ fn run_planned(
         .var(BackendEnv::MOLT_DEBUG_DROP)
         .map(|p| p == "ALL" || func.name.contains(&p))
         .unwrap_or(false);
-    if attr_is_true(func, DROP_INSERTED_ATTR) {
+    if func.drop_placement.complete {
         return stats;
     }
     let audit_start = std::time::Instant::now();
@@ -140,8 +139,7 @@ fn run_planned(
         stats.values_changed += pruned.values_changed;
         am.invalidate_cfg();
     }
-    let exception_region_drops_already_inserted =
-        attr_is_true(func, EXCEPTION_REGION_DROPS_INSERTED_ATTR);
+    let exception_region_drops_already_inserted = func.drop_placement.exception_regions;
     let exception_creation_drops = if exception_region_drops_already_inserted {
         0
     } else {
@@ -158,10 +156,7 @@ fn run_planned(
     let pre_bail_drops = exception_creation_drops + exception_region_inserted.dec_refs_added;
     if pre_bail_drops > 0 {
         stats.ops_added += pre_bail_drops;
-        func.attrs.insert(
-            EXCEPTION_REGION_DROPS_INSERTED_ATTR.to_string(),
-            AttrValue::Bool(true),
-        );
+        func.drop_placement.exception_regions = true;
         if exception_region_inserted.cfg_changed {
             am.invalidate_cfg();
         } else {
@@ -1711,8 +1706,7 @@ fn run_planned(
     // release at scope exit. Mark every non-bailed function that reaches this
     // point so native has exactly one RC authority even when the correct TIR
     // edit is the empty edit.
-    func.attrs
-        .insert(DROP_INSERTED_ATTR.to_string(), AttrValue::Bool(true));
+    func.drop_placement.complete = true;
     stats.facts_changed += 1;
     if debug_this {
         let mut out = format!("[DROP] {} inserted={} blocks:\n", func.name, inserted);

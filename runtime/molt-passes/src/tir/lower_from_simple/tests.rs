@@ -952,38 +952,22 @@ fn empty_function() {
 
 #[test]
 fn phase_only_functions_preserve_markers_without_phantom_exact_facts() {
-    use crate::tir::passes::drop_insertion::{
-        DROP_INSERTED_ATTR, EXCEPTION_REGION_DROPS_INSERTED_ATTR,
-    };
+    use molt_ir::OpKind::{DropInserted, ExceptionRegionDropsInserted};
     for markers in [
-        vec![(molt_ir::OpKind::DropInserted, DROP_INSERTED_ATTR)],
-        vec![(
-            molt_ir::OpKind::ExceptionRegionDropsInserted,
-            EXCEPTION_REGION_DROPS_INSERTED_ATTR,
-        )],
-        vec![
-            (molt_ir::OpKind::DropInserted, DROP_INSERTED_ATTR),
-            (
-                molt_ir::OpKind::ExceptionRegionDropsInserted,
-                EXCEPTION_REGION_DROPS_INSERTED_ATTR,
-            ),
-        ],
+        vec![DropInserted],
+        vec![ExceptionRegionDropsInserted],
+        vec![DropInserted, ExceptionRegionDropsInserted],
     ] {
-        let func_ir = make_func(
-            "phase_only",
-            &[],
-            markers.iter().map(|(kind, _)| op(*kind)).collect(),
-        );
+        let func_ir = make_func("phase_only", &[], markers.iter().copied().map(op).collect());
         let tir = lower_to_tir(&Default::default(), &func_ir);
         assert!(tir.block_count() == 0);
         assert!(crate::tir::type_refine::extract_exact_scalar_map(&tir).is_empty());
         assert!(crate::tir::type_refine::extract_proven_map(&tir).is_empty());
-        for (_, marker) in markers {
-            assert_eq!(
-                tir.attrs.get(marker),
-                Some(&crate::tir::ops::AttrValue::Bool(true))
-            );
-        }
+        assert_eq!(tir.drop_placement.complete, markers.contains(&DropInserted));
+        assert_eq!(
+            tir.drop_placement.exception_regions,
+            markers.contains(&ExceptionRegionDropsInserted)
+        );
     }
 }
 
@@ -1136,14 +1120,9 @@ fn exception_region_drop_marker_round_trips_without_full_drop_gate() {
 
     let tir = lower_to_tir(&Default::default(), &func_ir);
 
-    assert!(matches!(
-        tir.attrs
-            .get(crate::tir::passes::drop_insertion::EXCEPTION_REGION_DROPS_INSERTED_ATTR),
-        Some(crate::tir::ops::AttrValue::Bool(true))
-    ));
+    assert!(tir.drop_placement.exception_regions);
     assert!(
-        !tir.attrs
-            .contains_key(crate::tir::passes::drop_insertion::DROP_INSERTED_ATTR),
+        !tir.drop_placement.complete,
         "exception-only marker must not be promoted to the native full-RC gate"
     );
     assert!(

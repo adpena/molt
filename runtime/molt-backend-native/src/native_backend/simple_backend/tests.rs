@@ -656,14 +656,7 @@ fn graph_leaf_oracle(
     bodies: impl Iterator<Item = (molt_ir::FunctionId, crate::tir::TirFunction)>,
 ) -> BTreeSet<String> {
     let bodies = bodies
-        .filter(|(_, function)| {
-            matches!(
-                function
-                    .attrs
-                    .get(crate::tir::passes::drop_insertion::DROP_INSERTED_ATTR),
-                Some(crate::tir::ops::AttrValue::Bool(true)),
-            )
-        })
+        .filter(|(_, function)| function.drop_placement.complete)
         .collect();
     let module =
         crate::tir::TirModule::from_document("native_leaf_test_oracle", table.clone(), bodies);

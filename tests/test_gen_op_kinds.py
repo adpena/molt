@@ -6523,7 +6523,7 @@ def test_drop_insertion_delegates_droppable_predicate_to_drop_eligibility() -> N
     # Physical insertion ends at publication of the drop authority. The
     # following diagnostic dump reports each operand's physical carrier.
     placement, publication, _ = drop.partition(
-        "insert(DROP_INSERTED_ATTR.to_string(), AttrValue::Bool(true));"
+        "func.drop_placement.complete = true;"
     )
     assert publication
     assert "let droppable =" not in placement

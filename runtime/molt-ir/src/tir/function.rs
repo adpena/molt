@@ -23,6 +23,22 @@ pub struct StatefulFrameLayout {
     pub frame_size: i64,
 }
 
+/// Lifetime placement owned by a function. The exception-region pass can run
+/// independently before full placement, and each stage runs at most once.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+pub struct DropPlacement {
+    /// The terminal plan owns all reference-count operations in this body.
+    pub complete: bool,
+    /// The raise and handler regions already own their local drops.
+    pub exception_regions: bool,
+}
+
+impl DropPlacement {
+    pub fn is_empty(&self) -> bool {
+        !self.complete && !self.exception_regions
+    }
+}
+
 /// A function in TIR: a collection of basic blocks in SSA form.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TirFunction {
@@ -63,6 +79,7 @@ pub struct TirFunction {
     /// Counter for allocating fresh BlockIds.
     pub next_block: u32,
     pub stateful_frame_layout: Option<StatefulFrameLayout>,
+    pub drop_placement: DropPlacement,
     pub(super) codegen_partition: bool,
     pub(super) entries_resolved: bool,
     pub(super) frame_locals_exposed: bool,
@@ -395,6 +412,7 @@ impl TirFunction {
             next_value: 0,
             next_block: 0,
             stateful_frame_layout: None,
+            drop_placement: DropPlacement::default(),
             codegen_partition: false,
             entries_resolved: false,
             frame_locals_exposed: false,

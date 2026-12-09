@@ -42,9 +42,9 @@ use crate::tir::function::TirFunction;
 use crate::tir::op_kinds_generated::{
     ExplicitReleaseOperands, opcode_explicit_release_operands_table,
 };
-use crate::tir::ops::{AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::passes::alias_analysis::{AliasUnionFind, build_alias_union_find};
-use crate::tir::passes::drop_insertion::{DROP_INSERTED_ATTR, frame_clear};
+use crate::tir::passes::drop_insertion::frame_clear;
 use crate::tir::passes::escape_analysis::{ParameterCapture, op_result_defines_del};
 use crate::tir::passes::frame_home_placement::{HomeBinding, HomeBindings, JoinPolicy};
 use crate::tir::passes::liveness::{TirLivenessResult, surviving_read_liveness};
@@ -331,10 +331,7 @@ fn prepare_activation(
 ) -> Option<TirFunction> {
     // The module phase inlines before terminal DropInsertion. A body whose RC
     // is already placed for its own frame has no plan left to reproduce.
-    if matches!(
-        callee.attrs.get(DROP_INSERTED_ATTR),
-        Some(AttrValue::Bool(true))
-    ) {
+    if callee.drop_placement.complete {
         return None;
     }
     let owns = |position: usize| {

@@ -1,14 +1,8 @@
 use molt_ir::deterministic_hash::HashSet;
 
-use crate::tir::function::TirFunction;
 use crate::tir::op_kinds_generated::opcode_is_drop_insertion_return_deferral_barrier_table;
-use crate::tir::ops::{AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::values::ValueId;
-
-#[inline]
-pub(crate) fn attr_is_true(func: &TirFunction, name: &str) -> bool {
-    matches!(func.attrs.get(name), Some(AttrValue::Bool(true)))
-}
 
 pub(super) fn make_op(opcode: OpCode, operands: Vec<ValueId>) -> TirOp {
     TirOp::new(opcode, operands, vec![])

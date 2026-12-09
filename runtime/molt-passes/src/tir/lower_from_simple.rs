@@ -23,7 +23,7 @@ use crate::ir::FunctionIR;
 
 use super::blocks::BlockId;
 use super::cfg::CFG;
-use super::function::{TirFunction, TirModule};
+use super::function::{DropPlacement, TirFunction, TirModule};
 use super::ssa::{SsaOutput, convert_to_ssa_with_name_and_params};
 use super::target_info::TargetInfo;
 use super::types::TirType;
@@ -135,14 +135,14 @@ fn lower_to_tir_impl(
         ops: mut working_ops,
         layout: stateful_frame,
     } = split_stateful_frame(&ir.name, &ir.params, working_ops, observe_async_work);
-    // RC drop-insertion substrate (design 20): function-level attrs do not live
-    // in FunctionIR, so drop facts round-trip as leading SimpleIR marker ops. The
+    // RC drop-insertion substrate (design 20): drop facts round-trip
+    // as leading SimpleIR marker ops. The
     // full `drop_inserted` marker tells native to disable its legacy value-tracker
     // because TIR owns the whole function's RC. The narrower exception-region
     // marker only protects already-inserted CreationRef/MatchRef releases across
     // relifts and optimizer re-runs; native deliberately ignores it as an RC
     // suppression signal. Both markers carry no per-op TIR semantics, so strip
-    // them before CFG/SSA construction and preserve them as function attrs.
+    // them before CFG/SSA construction and preserve them as typed function facts.
     let had_drop_inserted_marker = working_ops
         .iter()
         .any(|op| op.kind == molt_ir::OpKind::DropInserted);
@@ -188,19 +188,10 @@ fn lower_to_tir_impl(
         super::passes::global_slot_sites::canonicalize_initialized_reads(&mut tir_func);
     }
     tir_func.stateful_frame_layout = stateful_frame;
-    // Preserve the RC drop-insertion marker across the round-trip (see above).
-    if had_drop_inserted_marker {
-        tir_func.attrs.insert(
-            crate::tir::passes::drop_insertion::DROP_INSERTED_ATTR.to_string(),
-            crate::tir::ops::AttrValue::Bool(true),
-        );
-    }
-    if had_exception_region_drops_marker {
-        tir_func.attrs.insert(
-            crate::tir::passes::drop_insertion::EXCEPTION_REGION_DROPS_INSERTED_ATTR.to_string(),
-            crate::tir::ops::AttrValue::Bool(true),
-        );
-    }
+    tir_func.drop_placement = DropPlacement {
+        complete: had_drop_inserted_marker,
+        exception_regions: had_exception_region_drops_marker,
+    };
     tir_func
 }
 

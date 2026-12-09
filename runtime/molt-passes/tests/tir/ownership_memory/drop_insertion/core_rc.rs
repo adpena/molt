@@ -899,7 +899,7 @@ fn straight_line_temp_dropped_once() {
     assert!(decrefs.contains(&a), "a must be dropped at last use");
     assert!(decrefs.contains(&v1), "v1 must be dropped at last use");
     assert!(!decrefs.contains(&v2), "returned value must not be dropped");
-    assert!(func.attrs.contains_key(DROP_INSERTED_ATTR));
+    assert!(func.drop_placement.complete);
 }
 
 /// `list_pop` removes an element from the list and returns a fresh owned

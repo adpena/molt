@@ -9,7 +9,7 @@ use crate::tir::function::TirFunction;
 use crate::tir::op_kinds_generated::{
     opcode_has_exception_label_attr_table, opcode_is_structured_scf_marker_table,
 };
-use crate::tir::ops::{AttrValue, OpCode};
+use crate::tir::ops::OpCode;
 
 use super::cfg::{collect_guard_raise_path_blocks, lowering_block_order, successor_reaches_header};
 use super::cleanup::{eliminate_dead_labels, missing_label_references};
@@ -52,21 +52,13 @@ pub fn lower_to_simple_ir(environment: &BackendEnvironment, func: &TirFunction) 
     // FunctionIR has no function attributes. Preserve both drop facts as
     // leading markers so projecting and re-lifting a body is idempotent.
     // The exception-region marker covers only handler-safe releases.
-    if matches!(
-        func.attrs
-            .get(crate::tir::passes::drop_insertion::DROP_INSERTED_ATTR),
-        Some(AttrValue::Bool(true))
-    ) {
+    if func.drop_placement.complete {
         out.push(OpIR {
             kind: molt_ir::OpKind::DropInserted,
             ..OpIR::new(molt_ir::OpKind::DropInserted)
         });
     }
-    if matches!(
-        func.attrs
-            .get(crate::tir::passes::drop_insertion::EXCEPTION_REGION_DROPS_INSERTED_ATTR),
-        Some(AttrValue::Bool(true))
-    ) {
+    if func.drop_placement.exception_regions {
         out.push(OpIR {
             kind: molt_ir::OpKind::ExceptionRegionDropsInserted,
             ..OpIR::new(molt_ir::OpKind::ExceptionRegionDropsInserted)

@@ -75,10 +75,7 @@ fn zero_insertion_borrowed_param_function_still_marks_drop_inserted() {
     assert_eq!(count_decrefs(&func), 0);
     assert_eq!(count_increfs(&func), 0);
     assert!(
-        matches!(
-            func.attrs.get(DROP_INSERTED_ATTR),
-            Some(AttrValue::Bool(true))
-        ),
+        func.drop_placement.complete,
         "zero-insertion full analysis must still disable native legacy RC cleanup"
     );
 }
@@ -131,15 +128,9 @@ fn exception_region_match_release_inserts_before_handler_full_drop() {
     let stats = run(&Default::default(), &mut func, &mut am);
 
     assert_eq!(stats.ops_added, 1);
-    assert!(matches!(
-        func.attrs.get(EXCEPTION_REGION_DROPS_INSERTED_ATTR),
-        Some(AttrValue::Bool(true))
-    ));
+    assert!(func.drop_placement.exception_regions);
     assert!(
-        matches!(
-            func.attrs.get(DROP_INSERTED_ATTR),
-            Some(AttrValue::Bool(true))
-        ),
+        func.drop_placement.complete,
         "handler functions now run on full shared DropInsertion ownership"
     );
     assert_eq!(
@@ -198,15 +189,9 @@ fn exception_creation_ref_releases_at_raise_with_handler_full_drop() {
     let stats = run(&Default::default(), &mut func, &mut am);
 
     assert_eq!(stats.ops_added, 1);
-    assert!(matches!(
-        func.attrs.get(EXCEPTION_REGION_DROPS_INSERTED_ATTR),
-        Some(AttrValue::Bool(true))
-    ));
+    assert!(func.drop_placement.exception_regions);
     assert!(
-        matches!(
-            func.attrs.get(DROP_INSERTED_ATTR),
-            Some(AttrValue::Bool(true))
-        ),
+        func.drop_placement.complete,
         "raise-path CreationRef release composes with full handler DropInsertion"
     );
     let entry_ops = &func.block(func.entry_block).ops;

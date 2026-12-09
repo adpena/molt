@@ -311,10 +311,7 @@ fn drop_inserted_lowering_rejects_a_hidden_suspension() {
         molt_ir::FunctionReturnAbi::Value,
     );
     func.param_names[0] = "frame".into();
-    func.attrs.insert(
-        crate::tir::passes::drop_insertion::DROP_INSERTED_ATTR.into(),
-        AttrValue::Bool(true),
-    );
+    func.drop_placement.complete = true;
     let first = func.fresh_block();
     let resume = func.fresh_block();
     let none = func.fresh_value();

@@ -209,17 +209,5 @@ mod runner;
 mod transfers;
 mod util;
 
-/// The function-level attr the pass sets (round-tripped to the native backend as
-/// a marker op) so the SimpleIR `loop_reassign_old_val` ad-hoc dec-ref path is
-/// disabled for drop-inserted functions — preventing the R1 double-drop.
-pub const DROP_INSERTED_ATTR: &str = "drop_inserted";
-
-/// Function-level attr for the exception-region-only pre-bail slice. It protects
-/// CreationRef/MatchRef `DecRef`s across TIR<->SimpleIR round-trips and
-/// `refcount_elim` re-runs, but native MUST NOT interpret it as full-function RC
-/// ownership: handlers/state machines still need the legacy native value tracker
-/// until shared DropInsertion covers their complete lifetime graph.
-pub const EXCEPTION_REGION_DROPS_INSERTED_ATTR: &str = "exception_region_drops_inserted";
-
 pub(crate) use self::runner::frame_clear;
 pub use self::runner::run;

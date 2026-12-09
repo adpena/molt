@@ -656,14 +656,8 @@ fn lower_to_simple_emits_separate_drop_fact_markers() {
         TirType::None,
         molt_ir::FunctionReturnAbi::Void,
     );
-    func.attrs.insert(
-        crate::tir::passes::drop_insertion::DROP_INSERTED_ATTR.to_string(),
-        AttrValue::Bool(true),
-    );
-    func.attrs.insert(
-        crate::tir::passes::drop_insertion::EXCEPTION_REGION_DROPS_INSERTED_ATTR.to_string(),
-        AttrValue::Bool(true),
-    );
+    func.drop_placement.complete = true;
+    func.drop_placement.exception_regions = true;
     func.block_mut(func.entry_block).terminator = Terminator::Return { values: vec![] };
 
     let ops = lower_to_simple_ir(&Default::default(), &func);

@@ -111,7 +111,7 @@ fn activation_yield_transfers_pair_and_releases_element_owner_before_suspending(
         values: vec![reloaded],
     };
     run(&Default::default(), &mut func, &mut AnalysisManager::new());
-    assert_eq!(func.attrs[DROP_INSERTED_ATTR], AttrValue::Bool(true));
+    assert!(func.drop_placement.complete);
     let first = func.block(first);
     assert!(matches!(&first.terminator, Terminator::Return { values } if values == &[pair]));
     assert_eq!(

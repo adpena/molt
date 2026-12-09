@@ -689,10 +689,7 @@ fn exception_region_drop_marker_protects_lone_decref_without_full_drop_gate() {
     let mut func = make_func();
     let v = func.fresh_value();
 
-    func.attrs.insert(
-        molt_passes::tir::passes::drop_insertion::EXCEPTION_REGION_DROPS_INSERTED_ATTR.to_string(),
-        molt_passes::tir::ops::AttrValue::Bool(true),
-    );
+    func.drop_placement.exception_regions = true;
     let entry = func.block_mut(func.entry_block);
     entry.ops.push(make_op(OpCode::DecRef, vec![v], vec![]));
     entry.terminator = Terminator::Return { values: vec![] };
@@ -707,9 +704,7 @@ fn exception_region_drop_marker_protects_lone_decref_without_full_drop_gate() {
         "exception-only pre-bail drops must receive post-drop protection in refcount_elim"
     );
     assert!(
-        !func
-            .attrs
-            .contains_key(molt_passes::tir::passes::drop_insertion::DROP_INSERTED_ATTR),
+        !func.drop_placement.complete,
         "exception-only protection must not set native's full drop_inserted gate"
     );
     assert_eq!(func.block(func.entry_block).ops.len(), 1);

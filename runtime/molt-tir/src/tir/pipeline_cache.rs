@@ -2249,8 +2249,8 @@ mod tests {
                 assert!(cache.contains_function(&function.name));
                 assert!(
                     !cache.optimized_tir_by_name[&function.name]
-                        .attrs
-                        .contains_key(super::super::passes::drop_insertion::DROP_INSERTED_ATTR)
+                        .drop_placement
+                        .complete
                 );
             }
             let signatures = molt_ir::linkage_abi::document_signatures(&ir.functions);
@@ -2267,10 +2267,8 @@ mod tests {
                 },
             );
             for (_, body) in final_module.functions {
-                assert_eq!(
-                    body.attrs
-                        .get(super::super::passes::drop_insertion::DROP_INSERTED_ATTR),
-                    Some(&super::super::ops::AttrValue::Bool(true)),
+                assert!(
+                    body.drop_placement.complete,
                     "{} must receive its own terminal drop plan",
                     body.name
                 );

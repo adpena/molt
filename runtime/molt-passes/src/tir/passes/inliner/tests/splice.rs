@@ -748,10 +748,7 @@ fn refused_closure_splices_preserve_the_complete_caller() {
             },
         };
         if matches!(refusal, Refusal::PreparedDrops) {
-            callee.attrs.insert(
-                crate::tir::passes::drop_insertion::DROP_INSERTED_ATTR.into(),
-                AttrValue::Bool(true),
-            );
+            callee.drop_placement.complete = true;
         }
 
         let mut caller = TirFunction::new(
