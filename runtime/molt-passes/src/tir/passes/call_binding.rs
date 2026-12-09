@@ -109,6 +109,7 @@ impl EntryParameters<'_> {
 }
 
 enum KeywordRefusal {
+    UnsupportedCallablePrefix,
     UnlinkedCallee,
     MissingSignature,
     MissingEntry,
@@ -122,6 +123,9 @@ enum KeywordRefusal {
 impl KeywordRefusal {
     fn describe(&self, names: &TirNameInterner) -> String {
         match self {
+            Self::UnsupportedCallablePrefix => {
+                "the callable prefix does not fit the guarded call entry".into()
+            }
             Self::UnlinkedCallee => "the call names no compiled callee".into(),
             Self::MissingSignature => {
                 "no signature reached the call (callee outside this document)".into()
@@ -144,13 +148,19 @@ impl KeywordRefusal {
     }
 }
 
+struct BoundKeywordCall {
+    callee_words: usize,
+    positional: usize,
+    sources: Vec<ParameterSource>,
+}
+
 /// Why a proven keyword call keeps its keyword form, or the source of each
 /// parameter of the callee's entry, in entry order.
 fn binding(
     op: &TirOp,
     signatures: &HashMap<FunctionId, PythonSignature<TirNameId>>,
     parameters: &EntryParameters<'_>,
-) -> Result<Vec<ParameterSource>, KeywordRefusal> {
+) -> Result<BoundKeywordCall, KeywordRefusal> {
     let names = op
         .keyword_names()
         .expect("a call_keywords carries its names");
@@ -166,7 +176,14 @@ fn binding(
             signature: signature.parameter_count(),
         });
     }
-    let supplied = op.operands.len() - 1;
+    let callee_words = op
+        .keyword_call_callee_words()
+        .ok_or(KeywordRefusal::UnsupportedCallablePrefix)?;
+    if !matches!(op.operands.get(..callee_words), Some([_])) {
+        // The guarded positional call takes one callable before its arguments.
+        return Err(KeywordRefusal::UnsupportedCallablePrefix);
+    }
+    let supplied = op.operands.len() - callee_words;
     let positional = supplied - names.len();
     let sources =
         bind_static_call(signature, positional, &names.0).map_err(KeywordRefusal::Arguments)?;
@@ -184,7 +201,11 @@ fn binding(
     {
         return Err(KeywordRefusal::PositionalDefault);
     }
-    Ok(sources)
+    Ok(BoundKeywordCall {
+        callee_words,
+        positional,
+        sources,
+    })
 }
 
 /// The pending-exception check that observes `call`'s own failure, when it
@@ -209,14 +230,14 @@ fn binding_observation(check: &TirOp) -> TirOp {
 }
 
 /// Rewrite `ops[call]`, a proven `call_keywords` whose entry parameters come
-/// from `sources`, into the proven positional call. A `*args` or `**kwargs`
+/// from `bound`, into the proven positional call. A `*args` or `**kwargs`
 /// parameter receives a fresh tuple or dict built right before the call
 /// (keys are `const_str` of the keyword names), followed by a copy of the
 /// call's exception check. Returns the ops to splice in before the call.
 fn rewrite_positional(
     ops: &mut [TirOp],
     call: usize,
-    sources: &[ParameterSource],
+    bound: &BoundKeywordCall,
     name_table: &TirNameInterner,
     mut fresh: impl FnMut() -> ValueId,
 ) -> Vec<TirOp> {
@@ -224,26 +245,30 @@ fn rewrite_positional(
     let names = op
         .keyword_names()
         .expect("a call_keywords carries its names");
-    let positional = op.operands.len() - 1 - names.len();
+    let callee_words = bound.callee_words;
     let custody = op.argument_custody();
     // A source call's entry adopts every Python argument or none
     // (`_function_binds_homes`): a collected argument follows the others.
     let adopted = custody.as_ref().map(|custody| {
-        if custody[1..].contains(&ParameterCustody::Transferred) {
+        if custody[callee_words..].contains(&ParameterCustody::Transferred) {
             ParameterCustody::Transferred
         } else {
             ParameterCustody::Borrowed
         }
     });
-    let arguments = op.operands[1..].to_vec();
+    let (prefix, arguments) = op.operands.split_at(callee_words);
     let mut built: Vec<TirOp> = Vec::new();
-    let mut operands = vec![op.operands[0]];
-    let mut permuted = custody.as_ref().map(|custody| vec![custody[0]]);
-    for source in sources {
+    let mut operands = prefix.to_vec();
+    let mut permuted = custody
+        .as_ref()
+        .map(|custody| custody[..callee_words].to_vec());
+    for source in &bound.sources {
         let (operand, argument_custody) = match source {
             ParameterSource::Supplied(argument) => (
                 arguments[*argument],
-                custody.as_ref().map(|custody| custody[1 + argument]),
+                custody
+                    .as_ref()
+                    .map(|custody| custody[callee_words + argument]),
             ),
             ParameterSource::VarPositional(range) => {
                 let tuple = fresh();
@@ -266,7 +291,7 @@ fn rewrite_positional(
                         "s_value".into(),
                         AttrValue::Str(
                             name_table
-                                .resolve(names.0[argument - positional])
+                                .resolve(names.0[argument - bound.positional])
                                 .to_owned(),
                         ),
                     );
@@ -355,8 +380,8 @@ pub fn run(module: &mut TirModule, linkage: Option<&FunctionSignatures>) -> Call
                     if !op.proven_target() {
                         report.unproven += 1;
                     } else {
-                        let bound = binding(op, &signatures, &parameters).and_then(|sources| {
-                            let collects = sources.iter().any(|source| {
+                        let bound = binding(op, &signatures, &parameters).and_then(|bound| {
+                            let collects = bound.sources.iter().any(|source| {
                                 matches!(
                                     source,
                                     ParameterSource::VarPositional(_)
@@ -366,19 +391,16 @@ pub fn run(module: &mut TirModule, linkage: Option<&FunctionSignatures>) -> Call
                             if collects && call_observation(&ops, call).is_none() {
                                 Err(KeywordRefusal::MissingObservation)
                             } else {
-                                Ok(sources)
+                                Ok(bound)
                             }
                         });
                         changed = true;
                         match bound {
-                            Ok(sources) => {
-                                let built = rewrite_positional(
-                                    &mut ops,
-                                    call,
-                                    &sources,
-                                    &name_table,
-                                    || function.fresh_value(),
-                                );
+                            Ok(bound) => {
+                                let built =
+                                    rewrite_positional(&mut ops, call, &bound, &name_table, || {
+                                        function.fresh_value()
+                                    });
                                 spliced.extend(built);
                                 report.bound += 1;
                             }
