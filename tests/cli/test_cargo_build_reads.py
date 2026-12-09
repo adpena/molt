@@ -1311,6 +1311,7 @@ def test_hardlinked_output_uses_owned_file_identity_without_hashing(
     tmp_path, monkeypatch
 ):
     deps = tmp_path / "deps"
+    _uplifted_candidate(deps, "old", ["src/old.rs"], {".a": "same inode"})
     expected = _uplifted_candidate(deps, "one", ["src/lib.rs"], {".a": "same inode"})
     output = tmp_path / "libcrate.a"
     try:

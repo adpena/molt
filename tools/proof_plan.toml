@@ -5499,6 +5499,21 @@ gates = [
 ]
 pytest = ["tests/test_wasm_runtime_call_signature_authority.py"]
 
+[[rule]]
+name = "wasm-split-runtime-bootstrap"
+description = "Prove that the browser split build publishes and starts its runtime before main."
+toolchains = ["python", "uv", "rustc", "cargo", "node", "wasm-ld", "wasm-tools", "wasi-clang", "wasm-opt"]
+cargo_target_access = "shared"
+precheck = true
+globs = [
+  "src/molt/cli/cargo_build_reads.py",
+  "src/molt/cli/runtime_wasm_pair_build.py",
+  "tests/test_wasm_linked_runner_node_flags.py",
+]
+gates = [
+  "python -m pytest -q tests/test_wasm_linked_runner_node_flags.py::test_run_wasm_direct_bootstraps_split_runtime_before_main",
+]
+
 # --- Runtime Cargo input custody ----------------------------------------
 [[rule]]
 name = "runtime-cargo-input-custody"

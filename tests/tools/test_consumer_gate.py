@@ -544,6 +544,47 @@ def test_the_default_importer_run_is_presubmits() -> None:
     assert argv[-1] == "tests/tools/test_consumer_gate.py"
 
 
+_WASM_SELECTION_CONTROLS = (
+    (
+        "733a2a500b^",
+        "733a2a500b",
+        "tests/test_wasm_linked_runner_node_flags.py::test_run_wasm_direct_bootstraps_split_runtime_before_main",
+    ),
+)
+
+
+@pytest.mark.parametrize(("base", "tip", "node"), _WASM_SELECTION_CONTROLS)
+def test_cargo_layout_change_selects_split_runtime_bootstrap(
+    base: str, tip: str, node: str
+) -> None:
+    from tools.molt_dev import Git
+    from tools.molt_dev_policy import select_landing_gates
+
+    root = consumer_gate.ROOT
+    if _git(root, "rev-parse", "--is-shallow-repository").strip() == "true":
+        pytest.skip("historical selection controls require the landing history")
+    upstream = _git(root, "rev-parse", base).strip()
+    tree = consumer_gate.commit_tree(root, ["tools/proof_plan.toml"])
+    changed = [
+        path
+        for path in consumer_gate.changed_paths(root, tip, base=base)
+        if path.startswith("src/")
+    ]
+    _, _, _, gates, _ = select_landing_gates(
+        Git(root),
+        root,
+        tree,
+        upstream,
+        extra=[],
+        trigger_paths=changed,
+        reuse_local_results=False,
+    )
+    assert any(
+        gate.try_run and gate.command == f"python -m pytest -q {node}"
+        for gate in gates
+    )
+
+
 def test_selected_data_reader_keeps_its_landing_command_and_producers(
     repo: Path,
 ) -> None:
