@@ -318,19 +318,19 @@ from this path selection. Existing hand-made environments remain in custody
 until the replacement passes on their host.
 
 Lima backing-volume admission discards guest free blocks after a measured
-shortfall. If the Mac still lacks space, the staged controller runs the farm
-collector against the remaining deficit before launching the worker. A fresh
-Mac measurement decides whether the build can start. The inventory checkout
-provides Git objects and worktree registrations. Gate and collector code run
-from exact staged checkouts. Explicit host provisioning checks out its selected
-commit before running doctor.
+shortfall. If the Mac still lacks space, the collector in the provisioned
+inventory checkout reclaims against the remaining deficit without staging
+source or syncing an environment. A fresh Mac measurement decides whether
+staging can start. Gate code runs from exact staged checkouts. Explicit host
+provisioning checks out its selected commit before running doctor.
 
 The selected command and dependency closure supplies required toolchains.
 The worker probes their pins with the same policy used by `molt doctor`,
 using the selected child interpreter and PATH before taking an integration
-or worker slot. An explicit farm exec carries the declared toolchain projection
-into its child. A refused provider either defers its gates to another host or
-stops the request before tests start. Retirement accepts a closed Linux service's
+or worker slot. Farm exec uses the same executor as a landing, which projects
+admitted toolchains into each gate and records gates whose providers were refused.
+A standalone proof cell requires its entire closure before execution.
+Retirement accepts a closed Linux service's
 explicit pre-slot refusal when both the terminal receipt and stage agree that
 it acquired no slot. Use `molt doctor --strict` in the worker environment and
 `molt setup` for provisioning instructions.

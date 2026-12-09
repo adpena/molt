@@ -533,7 +533,9 @@ def require_lima_backing_room(host: cross_run.Host) -> None:
     )
 
 
-def lima_backing_deficit(host: cross_run.Host, transport: cross_run.SSHTransport) -> int:
+def lima_backing_deficit(
+    host: cross_run.Host, transport: cross_run.SSHTransport
+) -> int:
     from molt.disk_capacity import DiskCapacityError
 
     try:
@@ -567,24 +569,31 @@ def reclaim_lima_backing(
     transport: cross_run.SSHTransport,
     *,
     deficit: int,
-    controller_checkout: str,
 ) -> None:
-    # Translate the remaining Mac deficit into an additional guest free-space
-    # demand. Use the run's pinned controller and inventory for the collector.
-    assert host.custody_root is not None
+    # This runs before staging. Use the resident checkout and the host's
+    # declared interpreter, with Python downloads and project sync disabled.
+    assert host.custody_root is not None and host.checkout is not None
     custody = shlex.quote(host.custody_root)
     reclaim = remote_argv(
         host,
-        checkout_python(
+        [
             host_uv(host),
+            "run",
+            "--no-project",
+            "--no-python-downloads",
+            "python",
+            "-B",
             "-c",
-            "import json,sys; from pathlib import Path; "
-            "from tools.trunk_loop import collect_farm_targets,record_host; "
-            "record=json.loads(Path(sys.argv[1]).read_text(encoding='utf-8')); "
-            "collect_farm_targets(record_host(record),required_free_bytes=int(sys.argv[2]))",
-            transport.remote_path("run.json"),
-        ),
-        cwd=controller_checkout,
+            "import json, sys\n"
+            "from tools import trunk_loop\n"
+            "if not hasattr(trunk_loop, 'collect_farm_targets'):\n"
+            "    sys.exit('the inventoried checkout predates farm storage collection')\n"
+            "trunk_loop.collect_farm_targets("
+            "trunk_loop.record_host(json.loads(sys.argv[1])), "
+            "required_free_bytes=int(sys.argv[2]))",
+            json.dumps({"host": asdict(host)}),
+        ],
+        cwd=host.checkout,
     )
     result = transport.shell_command(
         f"""set -eu
@@ -1460,9 +1469,8 @@ def start(
     checkout, control = host_paths(host, transport._nonce)
     if host.wsl_distribution:
         admit_wsl_host(host, transport)
-    backing_deficit = (
-        lima_backing_deficit(host, transport) if host.lima_vm is not None else 0
-    )
+    if host.lima_vm is not None and (deficit := lima_backing_deficit(host, transport)):
+        reclaim_lima_backing(host, transport, deficit=deficit)
     from molt.disk_capacity import require_build_capacity
     from molt.dx import artifact_root
 
@@ -1507,7 +1515,6 @@ def start(
                 repo,
                 landing,
                 controller_revision=revision,
-                backing_deficit=backing_deficit,
             )
         except BaseException as exc:
             # No worker was launched: the run is over, with its reason.
@@ -1616,7 +1623,6 @@ def _prepare_launch(
     landing,
     *,
     controller_revision: str = "HEAD",
-    backing_deficit: int = 0,
 ) -> str:
     """Everything before the launch command; returns the launch script."""
     from concurrent.futures import ThreadPoolExecutor
@@ -1683,10 +1689,6 @@ def _prepare_launch(
         )
         pushed.append(launch)
     transport.push(pushed)
-    if backing_deficit:
-        reclaim_lima_backing(
-            host, transport, deficit=backing_deficit, controller_checkout=control
-        )
     return script
 
 
@@ -3302,11 +3304,6 @@ def preflight_worker(
             f"selected toolchain admission refused. {instruction}\n{result.stderr[-4000:]}"
         )
     admission, projected = json.loads(result.stdout)
-    if admission["refused"] and not admission["toolchains"]:
-        refused = "\n".join(admission["refused"].values())
-        raise ValueError(
-            f"selected toolchain admission refused. {instruction}\n{refused}"
-        )
     for name, reason in admission["refused"].items():
         admission["refused"][name] = f"{reason}\n{instruction}"
     # Split gates project each admitted closure from the original baseline.
@@ -3542,7 +3539,7 @@ def worker(record_path: Path) -> int:
             ):
                 raise ValueError("remote source has tracked edits")
         env, admission = preflight_worker(
-            record, stage, allow_split=purpose is not FarmPurpose.EXEC
+            record, stage, allow_split="landing" in record
         )
         if purpose.integration:
             held_work_dir = host_capacity.host_work_dir(Path(record["checkout"]), env)
