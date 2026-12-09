@@ -11053,8 +11053,9 @@ def test_selected_runtime_fingerprint_and_receipt_bind_consumed_unicode(
         )
 
 
+@pytest.mark.parametrize("postsubmit", [False, True])
 def test_executor_charges_live_memory_and_reuses_the_whole_budget_when_alone(
-    tmp_path: Path,
+    tmp_path: Path, postsubmit: bool,
 ) -> None:
     reservations: dict[str, int | None] = {}
     lock = threading.Lock()
@@ -11065,6 +11066,12 @@ def test_executor_charges_live_memory_and_reuses_the_whole_budget_when_alone(
         "synthetic.last", dependencies=[first.id, peer.id]
     )
     commands = (first, peer, last)
+    if postsubmit:
+        # A one-worker postsubmit gate also owns the compiler child.
+        commands = tuple(
+            replace(command, data={**command.data, "pytest": ["t.py"]})
+            for command in commands
+        )
     plan = _synthetic_executor_plan(commands, limits={"resource-a": 2}, max_workers=4)
     budget = 12 * 1024**3
 
@@ -11083,7 +11090,14 @@ def test_executor_charges_live_memory_and_reuses_the_whole_budget_when_alone(
     report = tmp_path / "receipt.json"
     assert (
         _execute_synthetic_policy_commands(
-            plan, commands, report, run, granted_memory_bytes=budget
+            plan,
+            commands,
+            report,
+            run,
+            granted_cpus=2,
+            granted_memory_bytes=budget,
+            distribute_spare_memory=postsubmit,
+            _pytest_worker_bytes=lambda _command: 7 * 1024**3 // 4,
         )
         == 0
     )

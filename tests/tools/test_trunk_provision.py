@@ -175,26 +175,19 @@ def test_guest_boot_configuration_restart_and_root_uuid_admission(changed, resta
             events.append("configure")
             return json.dumps({"changed": changed, "restart": restart})
 
-        def windows_command(self, script):
-            events.append("restart")
-            assert "--terminate 'molt-gate'" in script
-            assert "--shutdown" not in script and "MoltCodonUbuntu" not in script
-
-    result = trunk_loop.provision_wsl_guest(host_named("molt-gate"), Transport())
-    assert events == [
-        "lock",
-        "packages",
-        "configure",
-        *(["restart"] if restart else []),
-        "admit",
-    ]
-    assert result == {
+    host = host_named("molt-gate")
+    if restart:
+        with pytest.raises(ValueError, match="farm operator restart"):
+            trunk_loop.provision_wsl_guest(host, Transport())
+        assert events == ["lock", "packages", "configure"]
+        return
+    assert trunk_loop.provision_wsl_guest(host, Transport()) == {
         "systemd": True,
         "root_uuid": "root-uuid",
         "packages_installed": [],
         "config_changed": changed,
-        "restarted": restart,
     }
+    assert events == ["lock", "packages", "configure", "admit"]
 
 
 @pytest.mark.parametrize("approved", [True, False])
@@ -263,22 +256,19 @@ def test_guest_packages_script_installs_only_missing_packages(tmp_path):
     ]
 
 
-def test_guest_missing_uuid_mapping_refuses_after_restart():
+def test_guest_missing_uuid_mapping_refuses_on_ready_guest() -> None:
     class Transport:
-        def shell_command(self, script):
+        def shell_command(self, script: str) -> str:
             if "flock -n" in script:
                 return ""
             raise RuntimeError(
                 "Missing root filesystem UUID mapping: /dev/disk/by-uuid/ for /dev/sdd"
             )
 
-        def wsl_root_command(self, script, *, timeout=60):
+        def wsl_root_command(self, script: str, *, timeout: int = 60) -> str:
             if "dpkg-query" in script:
                 return '{"installed":""}'
-            return '{"changed":true,"restart":true}'
-
-        def windows_command(self, script):
-            pass
+            return '{"changed":false,"restart":false}'
 
     with pytest.raises(
         RuntimeError, match="Missing root filesystem UUID mapping: /dev/disk/by-uuid/"
@@ -468,81 +458,31 @@ def test_wsl_admission_runs_once_per_guest_state_and_headroom_every_run(
         runs()
 
 
-@pytest.mark.parametrize("interrupted", [False, True])
-def test_wsl_shrink_trim_compact_then_readmit_and_second_admission_does_nothing(
-    interrupted,
-):
-    events = []
-    disk = 1024**4
-    pending = False
-    fail_compact = interrupted
-    cap = host_named("molt-gate").wsl_disk_gb
+@pytest.mark.parametrize("pending", [False, True])
+def test_wsl_disk_maintenance_requires_an_operator(pending: bool) -> None:
+    host = host_named("molt-gate")
+    cap = host.wsl_disk_gb * 1024**3
 
     class Transport:
-        def windows_command(self, script, **kwargs):
-            nonlocal disk, pending, fail_compact
-            if "Get-ChildItem" in script:
-                return json.dumps(
-                    {
-                        "config": "[wsl2]\nmemory=24GB\nswap=4GB\nvmIdleTimeout=-1\n",
-                        "pending": pending,
-                    }
-                )
+        def windows_command(self, script: str) -> str:
             if script == "wsl.exe --version":
                 return "WSL version: 3.0.3.0"
-            events.append(script)
-            assert "sparse" not in script
-            assert "MoltCodonUbuntu" not in script
-            assert (
-                script.index("--terminate")
-                < script.index("--list --running --quiet")
-                < script.index("if ($running.Count)")
-                < script.index("--shutdown")
-                < script.index("--manage")
+            assert "Get-ChildItem" in script
+            return json.dumps(
+                {
+                    "config": "[wsl2]\nmemory=24GB\nswap=4GB\nvmIdleTimeout=-1\n",
+                    "pending": pending,
+                }
             )
-            if f"--resize {cap}GB" in script:
-                assert "WriteAllText" in script
-                pending = True
-                assert "--terminate 'molt-gate'" in script
-                disk = cap * 1024**3
-            else:
-                assert "--user root -- fstrim -av" in script
-                assert (
-                    script.index("fstrim")
-                    < script.index("--terminate")
-                    < script.index("--compact")
-                )
-                if fail_compact:
-                    fail_compact = False
-                    raise RuntimeError("compaction interrupted")
-                assert "Remove-Item -LiteralPath" in script
-                pending = False
-            return ""
 
-        def shell_command(self, script):
+        def shell_command(self, script: str) -> str:
             if "lsblk -bdno SIZE" in script:
-                return str(disk)
-            if "flock -n" in script:
-                return ""
+                return str(cap if pending else 2 * cap)
             assert script.startswith("df -Pk / |")
             return str(2 * 1024**2)
 
-    transport = Transport()
-    if interrupted:
-        with pytest.raises(RuntimeError, match="compaction interrupted"):
-            trunk_loop.admit_wsl_profile(
-                host_named("molt-gate"), transport, provision_disk=True
-            )
-        assert pending
-    first = trunk_loop.admit_wsl_profile(
-        host_named("molt-gate"), transport, provision_disk=True
-    )
-    second = trunk_loop.admit_wsl_profile(
-        host_named("molt-gate"), transport, provision_disk=True
-    )
-    assert first == second
-    assert first["disk_bytes"] == cap * 1024**3
-    assert len(events) == (3 if interrupted else 2)
+    with pytest.raises(ValueError, match="finish WSL disk maintenance"):
+        trunk_loop.admit_wsl_profile(host, Transport(), provision_disk=True)
 
 
 def test_low_physical_space_refuses_before_install():
@@ -604,18 +544,23 @@ def test_worker_capacity_boundary_precedes_tool_installation(
     )
     record = {
         "checkout": str(checkout),
-        "host": {
-            "wsl_distribution": "molt-gate" if wsl else None,
-            "wsl_vhdx": r"C:\Molt\wsl\molt-gate\ext4.vhdx" if wsl else None,
-            "proof_build_gb": 40,
-        },
+        "host": asdict(
+            replace(
+                host_named("molt-gate" if wsl else "molt-linux"),
+                custody_root=str(tmp_path),
+                proof_build_gb=40,
+            )
+        ),
         "seeds": [],
     }
-    monkeypatch.setattr(trunk_loop, "worker_environment", lambda _record, _slot: {})
+    target = trunk_loop.slot_cargo_target(tmp_path.resolve(), 0)
+    monkeypatch.setattr(
+        trunk_loop, "worker_environment", lambda *_: {"CARGO_TARGET_DIR": str(target)}
+    )
     monkeypatch.setattr(dx, "canonical_toolchain_root", lambda *_args, **_kwargs: tools)
 
     def capacity(paths: object, **kwargs: object) -> None:
-        assert set(paths) == {stage, checkout, tools} | (
+        assert set(paths) == {stage, checkout, tools, target} | (
             {Path("/mnt/c")} if wsl else set()
         )
         # The Windows drive's room credits the WSL image's own slack.
@@ -624,7 +569,7 @@ def test_worker_capacity_boundary_precedes_tool_installation(
             assert disk_capacity.minimum_headroom_bytes(kwargs["env"]) == 40 * 1024**3
         raise RuntimeError("physical capacity refused")
 
-    monkeypatch.setattr(disk_capacity, "require_build_capacity", capacity)
+    monkeypatch.setattr(disk_capacity, "build_capacity_shortfall", capacity)
     monkeypatch.setattr(
         checkout_provisioning,
         "ensure",
@@ -640,7 +585,7 @@ def test_worker_capacity_boundary_precedes_tool_installation(
 def test_worker_readmits_the_reported_resident_tool(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, resident: bool
 ) -> None:
-    from molt import checkout_provisioning, disk_capacity, dx, tool_releases
+    from molt import checkout_provisioning, dx, tool_releases
 
     tool_root = tmp_path / "tools"
     release = SimpleNamespace(name="tool", runtime=None)
@@ -651,14 +596,16 @@ def test_worker_readmits_the_reported_resident_tool(
     installation = SimpleNamespace(asset=asset, executable=executable)
     record = {
         "checkout": str(tmp_path / "subject"),
-        "host": {},
+        "host": asdict(host_named("molt-linux")),
         "seeds": [{"name": "tool", "asset": asdict(asset), "file": None}],
     }
-    monkeypatch.setattr(trunk_loop, "worker_environment", lambda *_: {})
-    monkeypatch.setattr(dx, "canonical_toolchain_root", lambda *_a, **_kw: tool_root)
     monkeypatch.setattr(
-        disk_capacity, "require_build_capacity", lambda *_a, **_kw: None
+        trunk_loop,
+        "worker_environment",
+        lambda *_: {"CARGO_TARGET_DIR": str(trunk_loop.slot_cargo_target(tmp_path, 0))},
     )
+    monkeypatch.setattr(dx, "canonical_toolchain_root", lambda *_a, **_kw: tool_root)
+    monkeypatch.setattr(trunk_loop, "require_worker_capacity", lambda *_: None)
     monkeypatch.setattr(tool_releases, "tool_release", lambda *_: release)
     monkeypatch.setattr(tool_releases, "host_asset", lambda _: asset)
 
@@ -1129,20 +1076,20 @@ def test_prepare_checkouts_adds_both_worktrees_and_returns_the_description(
     monkeypatch.setattr(trunk_loop, "remote_argv", lambda _host, argv: shlex.join(argv))
     host = replace(host_named("macmini"), checkout=str(worker))
     subject, control = tmp_path / "s", tmp_path / "c"
-    # The bundle brings the commit the host lacks; both worktrees are added
-    # concurrently, and the last line ``then`` prints is the answer.
+    # A historical publication is the subject. The named controller is newer
+    # and only its bundle brings the commit the host lacks.
     described = trunk_loop.prepare_checkouts(
         host,
         Transport(),
         bundle,
-        new,
         old,
+        new,
         str(subject),
         str(control),
         then="echo noise; git -C {} rev-parse HEAD".format(shlex.quote(str(subject))),
     )
-    assert described == new
-    for path, commit in ((subject, new), (control, old)):
+    assert described == old
+    for path, commit in ((subject, old), (control, new)):
         head = run(["git", "-C", str(path), "rev-parse", "HEAD"], check=True)
         assert head.stdout.strip() == commit
     # A failed add stops the script before ``then``, even with the other

@@ -474,7 +474,12 @@ def _prepare_native_link(
             link_selection_candidate = file_publication.staged_file_path(
                 selection_output, purpose="native-link"
             )
+        archive_use = contextlib.ExitStack()
         try:
+            if link_stdlib_obj is not None:
+                archive_use.enter_context(
+                    _shared_stdlib_cache_lock(link_stdlib_obj, shared=True)
+                )
             if capture_link_inputs:
                 selected_tools = native_link_tool_facts(link_plan)
                 selected_linkers = [
@@ -553,16 +558,15 @@ def _prepare_native_link(
                     from molt.toolchain_identity import capture_stable_regular_file
                     from molt.exact_json import loads_exact
 
-                    with _shared_stdlib_cache_lock(link_stdlib_obj):
-                        _, data = capture_stable_regular_file(
-                            link_stdlib_obj.with_suffix(".origin.json"),
-                            label="shared stdlib emission origin",
-                            max_bytes=64 * 1024 * 1024,
-                        )
-                        stdlib_origin = BackendStdlibOrigin.from_payload(
-                            loads_exact(data.decode("utf-8"))
-                        )
-                        stdlib_origin.verify_output(link_stdlib_obj)
+                    _, data = capture_stable_regular_file(
+                        link_stdlib_obj.with_suffix(".origin.json"),
+                        label="shared stdlib emission origin",
+                        max_bytes=64 * 1024 * 1024,
+                    )
+                    stdlib_origin = BackendStdlibOrigin.from_payload(
+                        loads_exact(data.decode("utf-8"))
+                    )
+                    stdlib_origin.verify_output(link_stdlib_obj)
                     capture_expected["stdlib"] = (
                         lld_archive_path(link_stdlib_obj),
                         {
@@ -671,6 +675,8 @@ def _prepare_native_link(
                 else str(exc)
             )
             return None, _fail(message, json_output, command="build")
+        finally:
+            archive_use.close()
         if link_process.returncode != 0:
             with contextlib.suppress(OSError):
                 link_output.unlink()

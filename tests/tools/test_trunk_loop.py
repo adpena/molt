@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import dataclasses
 import json
 import os
 import subprocess
@@ -9,7 +8,6 @@ import time
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
 
 import pytest
 
@@ -19,7 +17,7 @@ from tests.process_guard_common import (
     run_custody_subject_process,
     start_owned_test_process,
 )
-from tools import trunk_loop
+from tools import cross_run, trunk_loop
 
 CELLS = ("portability.queue.linux",)
 
@@ -105,15 +103,39 @@ class _Probe:
         return self.answer
 
 
-def test_host_busy_reads_the_worker_lock_with_the_maintenance_probe() -> None:
-    host = SimpleNamespace(remote_dir="/home/u/Molt/tmp/trunk-loop", is_windows=False)
-    for answer, busy in (("busy", True), ("idle", False)):
-        probe = _Probe(answer)
-        assert trunk_loop.host_busy(host, probe) is busy
-        assert "/home/u/Molt/tmp/trunk-loop/trunk-worker.lock" in probe.scripts[0]
-        assert 'flock -n "$lock" true' in probe.scripts[0]
-        # Every worker slot's lock, not only the first slot's.
-        assert "/home/u/Molt/tmp/trunk-loop/trunk-worker.*.lock" in probe.scripts[0]
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux farm flock")
+def test_host_busy_keeps_a_live_slot_removed_from_inventory(tmp_path: Path) -> None:
+    from molt.file_locks import _release_file_lock, _try_acquire_file_lock
+
+    host = cross_run.Host(
+        name="farm",
+        target="aarch64-unknown-linux-gnu",
+        transport="ssh",
+        os=cross_run.HostOS.LINUX,
+        custody_root="/home/u/Molt",
+        remote_dir=str(tmp_path),
+        max_workers=1,
+    )
+
+    class Transport:
+        def shell_command(self, script: str, *, timeout: int = 60) -> str:
+            return run_custody_subject_process(
+                ["/bin/sh", "-c", script],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=timeout,
+                check=True,
+            ).stdout.strip()
+
+    transport = Transport()
+    lock = _try_acquire_file_lock(tmp_path / "trunk-worker.1.lock")
+    assert lock is not None
+    try:
+        assert trunk_loop.host_busy(host, transport)
+    finally:
+        _release_file_lock(lock)
+    assert not trunk_loop.host_busy(host, transport)
 
 
 def test_host_busy_dispatches_to_the_native_windows_probe() -> None:
@@ -154,28 +176,32 @@ def test_a_busy_farm_host_queues_runs_across_its_worker_slots(
     from molt.file_locks import FileLockTimeout, _release_file_lock
     from tools import trunk_loop
 
-    first = trunk_loop._acquire_worker_slot(tmp_path, 2, rank=2, arrival_ns=10)
-    second = trunk_loop._acquire_worker_slot(tmp_path, 2, rank=2, arrival_ns=20)
+    host = cross_run.Host(
+        name="farm",
+        target="aarch64-unknown-linux-gnu",
+        transport="ssh",
+        os=cross_run.HostOS.LINUX,
+        custody_root=str(tmp_path),
+        remote_dir=str(tmp_path),
+        max_workers=2,
+    )
+    locks = trunk_loop.worker_slot_locks(host)
+    first = trunk_loop._acquire_worker_slot(tmp_path, locks, rank=2, arrival_ns=10)
+    second = trunk_loop._acquire_worker_slot(tmp_path, locks, rank=2, arrival_ns=20)
 
-    def name(slot: trunk_loop.WorkerSlot) -> str:
-        return Path(slot.lock.registry_key).name
-
-    assert {name(first), name(second)} == {
-        "trunk-worker.lock",
-        "trunk-worker.1.lock",
-    }
     # Concurrent slots never share a Cargo target: one worktree's crates
     # would overwrite the other's between a build and its link.
     targets = {
         trunk_loop.slot_cargo_target(tmp_path, slot.index) for slot in (first, second)
     }
     assert targets == {
-        tmp_path / "target" / "farm-slot-0",
-        tmp_path / "target" / "farm-slot-1",
+        tmp_path / "target" / ".farm-slot-0" / "target" / "cargo",
+        tmp_path / "target" / ".farm-slot-1" / "target" / "cargo",
     }
+    assert {Path(slot.lock.registry_key) for slot in (first, second)} == set(locks)
     monkeypatch.setattr(trunk_loop, "WORKER_SLOT_WAIT_S", 0)
     try:
-        trunk_loop._acquire_worker_slot(tmp_path, 2, rank=2, arrival_ns=30)
+        trunk_loop._acquire_worker_slot(tmp_path, locks, rank=2, arrival_ns=30)
     except FileLockTimeout as exc:
         assert "2 trunk worker slot(s)" in str(exc)
     else:
@@ -185,18 +211,138 @@ def test_a_busy_farm_host_queues_runs_across_its_worker_slots(
     queue = tmp_path / "trunk-worker.queue"
     older, older_handle = host_capacity._take_ticket(queue, 0, arrival_ns=25)
     with pytest.raises(FileLockTimeout):
-        trunk_loop._acquire_worker_slot(tmp_path, 2, rank=2, arrival_ns=30)
+        trunk_loop._acquire_worker_slot(tmp_path, locks, rank=2, arrival_ns=30)
     host_capacity._drop_ticket(older, older_handle)
     # A younger landing outranks an older exec.
     landing, landing_handle = host_capacity._take_ticket(queue, 0, arrival_ns=40)
     with pytest.raises(FileLockTimeout):
-        trunk_loop._acquire_worker_slot(tmp_path, 2, rank=2, arrival_ns=30)
+        trunk_loop._acquire_worker_slot(tmp_path, locks, rank=2, arrival_ns=30)
     host_capacity._drop_ticket(landing, landing_handle)
-    third = trunk_loop._acquire_worker_slot(tmp_path, 2, rank=2, arrival_ns=30)
-    assert name(third) == name(first)
+    third = trunk_loop._acquire_worker_slot(tmp_path, locks, rank=2, arrival_ns=30)
+    assert third.lock.registry_key == first.lock.registry_key
     assert third.index == first.index
     _release_file_lock(second.lock)
     _release_file_lock(third.lock)
+
+
+@pytest.mark.parametrize("stalled", [False, True])
+def test_farm_collection_keeps_foreign_locks_and_stops_at_measured_headroom(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], stalled: bool
+) -> None:
+    from contextlib import ExitStack
+
+    from molt.artifact_index import record_artifact
+    from molt.checkout_state import LAST_USE_STAMP
+    from molt.file_locks import _release_file_lock, _try_acquire_file_lock
+
+    host = cross_run.Host(
+        name="farm",
+        target="aarch64-unknown-linux-gnu",
+        transport="ssh",
+        os=cross_run.HostOS.LINUX,
+        custody_root=str(tmp_path),
+        remote_dir=str(tmp_path),
+        max_workers=4,
+    )
+    locks = trunk_loop.worker_slot_locks(host)
+    targets = []
+    records = []
+    for slot, lock in enumerate(locks):
+        root = trunk_loop.slot_cargo_target(tmp_path, slot)
+        root.mkdir(parents=True)
+        (root / "payload").write_bytes(b"warm target")
+        age = time.time() - (5 - slot) * 86400
+        record = record_artifact(root, root=root.parent.parent, lease=None, used_at=age)
+        assert record is not None
+        os.utime(root / "payload", (age, age))
+        os.utime(root, (age, age))
+        lock.touch()
+        targets.append(root)
+        records.append(record)
+
+    # A Cargo use can renew the target's stamp after the record was written.
+    newer_target_use = targets[3] / LAST_USE_STAMP
+    newer_target_use.touch()
+    before_slot_two = time.time() - 4 * 86400
+    os.utime(records[3].index.record_path(records[3].key), (before_slot_two,) * 2)
+
+    def collect() -> None:
+        def measure(_: Path) -> int:
+            return 0 if stalled or targets[2].exists() else 1 << 30
+
+        trunk_loop.collect_farm_targets(
+            host,
+            required_free_bytes=1 << 20,
+            measure_free=measure,
+        )
+
+    def hold(stack: ExitStack, path: Path) -> None:
+        lock = _try_acquire_file_lock(path)
+        assert lock is not None
+        stack.callback(_release_file_lock, lock)
+
+    with ExitStack() as held:
+        hold(held, locks[0])
+        hold(held, records[1].index.lock_path(records[1].key))
+        with ExitStack() as competing:
+            hold(competing, tmp_path / "storage-collector.lock")
+            collect()
+            assert capsys.readouterr().out == "farm: collector already running\n"
+            assert all(target.exists() for target in targets)
+        collect()
+
+    assert [target.is_dir() for target in targets] == [True, True, False, True]
+    output = capsys.readouterr().out
+    assert "slot 0 skipped: slot in use" in output
+    assert "record-held" in output
+    assert ("collector stopped after low reclamation gain" in output) is stalled
+    assert f"free bytes before=0 after={0 if stalled else 1 << 30}" in output
+
+
+def test_farm_shortfall_reclaims_an_idle_shared_stdlib_generation_without_sizing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from molt import cache_eviction
+    from molt.default_paths import shared_stdlib_cache_entry
+    from molt.file_locks import _release_file_lock, _try_acquire_file_lock
+
+    host = cross_run.Host(
+        name="farm",
+        target="aarch64-unknown-linux-gnu",
+        transport="ssh",
+        os=cross_run.HostOS.LINUX,
+        custody_root=str(tmp_path),
+        remote_dir=str(tmp_path),
+        checkout=str(tmp_path),
+    )
+    cache = tmp_path / ".molt_cache"
+    old, held_lock = shared_stdlib_cache_entry(cache, "a" * 64)
+    expired, _ = shared_stdlib_cache_entry(cache, "b" * 64)
+    used, _ = shared_stdlib_cache_entry(cache, "c" * 64)
+    for days, root in [(4, old), (3, expired), (2, used)]:
+        root.mkdir(parents=True)
+        (root / "stdlib.a").write_bytes(b"archive")
+        idle = time.time() - days * 86400
+        os.utime(root, (idle, idle))
+    cache_eviction.refresh_cache_entry_recency(used)
+
+    def no_size_walk(_path: Path) -> int:
+        pytest.fail("farm reclamation must measure free space without sizing archives")
+
+    monkeypatch.setattr(cache_eviction, "_entry_size_bytes", no_size_walk)
+    handle = _try_acquire_file_lock(held_lock)
+    assert handle is not None
+    try:
+        trunk_loop.collect_farm_targets(
+            host,
+            required_free_bytes=1 << 20,
+            measure_free=lambda _: 0 if expired.exists() else 1 << 30,
+            environ={"MOLT_CACHE": str(cache)},
+        )
+    finally:
+        _release_file_lock(handle)
+    assert old.is_dir() and used.is_dir()
+    assert not expired.exists()
 
 
 def test_wsl_capacity_credits_the_images_own_slack(tmp_path: Path) -> None:
@@ -288,7 +434,12 @@ def test_the_retirement_sweep_resolves_runs_that_lost_their_collector(
         record_path.write_text(json.dumps(record), encoding="utf-8")
         raise trunk_loop.WorkerVanished("gone")
 
-    def retire(record_path: Path, record: dict) -> str:
+    def retire(
+        record_path: Path,
+        record: dict,
+        *,
+        inventory: tuple[cross_run.Host, ...] | None = None,
+    ) -> str:
         retired.append(record["run_id"])
         return "retired"
 
@@ -330,7 +481,8 @@ def test_a_waiting_collector_survives_an_unreachable_host(
             raise cross_run.HostUnreachable("fixture: Read from remote host")
         return None, {"commit": "other", "run_id": "r"}
 
-    monkeypatch.setattr(trunk_loop, "transfer_for_record", lambda record: (None, None))
+    host = SimpleNamespace(os=cross_run.HostOS.MACOS)
+    monkeypatch.setattr(trunk_loop, "transfer_for_record", lambda record: (host, None))
     monkeypatch.setattr(trunk_loop, "observe", observe)
     monkeypatch.setattr(trunk_loop, "UNREACHABLE_POLL_S", 0)
     record = {"run_id": "r", "commit": "c", "worker": None}
@@ -359,7 +511,8 @@ def test_cancel_closes_a_run_whose_finished_result_is_refused(
             "collected proof receipt has different or dirty source"
         )
 
-    monkeypatch.setattr(trunk_loop, "transfer_for_record", lambda record: (None, None))
+    host = SimpleNamespace(os=cross_run.HostOS.MACOS)
+    monkeypatch.setattr(trunk_loop, "transfer_for_record", lambda record: (host, None))
     monkeypatch.setattr(trunk_loop, "observe", lambda *_a: (None, {"status": "x"}))
     monkeypatch.setattr(trunk_loop, "_collect_live", refuse)
     monkeypatch.setattr(
@@ -535,103 +688,72 @@ def test_prepare_checkouts_batches_git_and_stops_on_failure(
         assert len(commands) == 2
 
 
-def _local_host() -> SimpleNamespace:
-    cross = trunk_loop.authorities()
-    os_name = cross.HostOS.MACOS if sys.platform == "darwin" else cross.HostOS.LINUX
-    return SimpleNamespace(os=os_name)
-
-
-def _probe(host: SimpleNamespace, pid: int) -> trunk_loop.ProcessProbe:
-    out = check_output_guarded_test_process(
-        ["/bin/sh", "-c", trunk_loop.posix_probe(host) + f"molt_probe {pid}"]
-    )
-    return trunk_loop.ProcessProbe.parse(str(out))
-
-
-def _stop(host: SimpleNamespace, worker: trunk_loop.ProcessProbe) -> dict:
-    out = check_output_guarded_test_process(
-        ["/bin/sh", "-c", trunk_loop.posix_stop_tree_script(host, worker)],
-        timeout=120,
-    )
-    return json.loads(str(out).strip().splitlines()[-1])
-
-
-def _tree(script: str) -> tuple[subprocess.Popen[Any], list[int]]:
-    """A worker whose shell has two sleeping children, as a farm worker has gates."""
-    worker = start_owned_test_process(["/bin/sh", "-c", script])
-    deadline = time.monotonic() + 10
-    while time.monotonic() < deadline:
-        children = run_custody_subject_process(
-            ["pgrep", "-P", str(worker.pid)],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            timeout=10,
-        ).stdout.split()
-        if len(children) == 2:
-            return worker, [int(pid) for pid in children]
-        time.sleep(0.05)
-    close_owned_test_process(worker)
-    raise AssertionError("the test tree did not start")
-
-
-def _gone(pid: int) -> bool:
-    state = run_custody_subject_process(
-        ["ps", "-o", "stat=", "-p", str(pid)],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        timeout=10,
-    ).stdout.strip()
-    return not state or state.startswith("Z")
-
-
-@pytest.mark.skipif(os.name == "nt", reason="POSIX process tree")
-def test_cancel_stops_the_recorded_worker_and_every_descendant() -> None:
-    """The stop script signals the worker matched by its start stamp and the
-    descendants it started; nothing else (2026-11-30: a stopped landing's farm
-    run held a worker slot for 90 minutes)."""
-    host = _local_host()
-    worker, children = _tree("sleep 300 & sleep 300 & wait")
-    bystander, _ = _tree("sleep 300 & sleep 300 & wait")
-    try:
-        summary = _stop(host, _probe(host, worker.pid))
-        worker.wait(timeout=30)
-        assert summary["root"] == "stopped"
-        assert summary["signalled"] == 3
-        assert all(_gone(pid) for pid in children)
-        assert bystander.poll() is None
-    finally:
-        for process in (worker, bystander):
-            close_owned_test_process(process)
-
-
-@pytest.mark.skipif(os.name == "nt", reason="POSIX process tree")
-def test_cancel_kills_a_tree_that_ignores_sigterm(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.skipif(os.name == "nt", reason="POSIX farm shell")
+def test_cancel_requires_the_owned_service_before_sending_a_stop(
+    tmp_path: Path,
 ) -> None:
-    host = _local_host()
-    monkeypatch.setattr(trunk_loop, "CANCEL_GRACE_S", 1)
-    worker, children = _tree("trap '' TERM; sleep 300 & sleep 300 & wait")
-    try:
-        summary = _stop(host, _probe(host, worker.pid))
-        worker.wait(timeout=30)
-        assert summary["killed"] >= 1
-        assert all(_gone(pid) for pid in children)
-    finally:
-        close_owned_test_process(worker)
+    import shlex
 
+    nonce = "1" * 32
+    stage = tmp_path / f"molt-cross-{nonce}"
+    stage.mkdir()
+    marker = stage / ".molt-owner"
+    marker.write_text(nonce, encoding="ascii")
+    description = tmp_path / "description"
+    stopped = tmp_path / "stopped"
+    loginctl = tmp_path / "loginctl"
+    loginctl.write_text(
+        f"#!/bin/sh\nprintf '%s\\n' {shlex.quote(str(tmp_path))}\n",
+        encoding="utf-8",
+    )
+    loginctl.chmod(0o755)
+    executable = tmp_path / "systemctl"
+    executable.write_text(
+        "#!/bin/sh\n"
+        + f'case "$2" in show) cat {shlex.quote(str(description))};; '
+        + f'stop) printf "%s" "$4" > {shlex.quote(str(stopped))};; esac\n',
+        encoding="utf-8",
+    )
+    executable.chmod(0o755)
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX process tree")
-def test_cancel_signals_nothing_when_the_pid_names_another_process() -> None:
-    host = _local_host()
-    worker, _ = _tree("sleep 300 & sleep 300 & wait")
-    try:
-        stale = dataclasses.replace(_probe(host, worker.pid), started="1")
-        assert _stop(host, stale) == {"root": "changed", "signalled": 0, "killed": 0}
-        assert worker.poll() is None
-    finally:
-        close_owned_test_process(worker)
+    class Transport:
+        def shell_command(self, script: str, *, timeout: int) -> str:
+            return run_custody_subject_process(
+                ["/bin/sh", "-c", script],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=timeout,
+                env={
+                    **os.environ,
+                    "PATH": str(tmp_path) + os.pathsep + os.environ["PATH"],
+                },
+                check=True,
+            ).stdout
+
+    host = cross_run.Host(
+        name="farm",
+        target="aarch64-unknown-linux-gnu",
+        transport="ssh",
+        os=cross_run.HostOS.LINUX,
+    )
+    transport = Transport()
+    record = {"stage": str(stage), "nonce": nonce}
+    description.write_text("ambiguous service", encoding="ascii")
+    with pytest.raises(subprocess.CalledProcessError):
+        trunk_loop.stop_farm_service(host, transport, record)
+    assert not stopped.exists()
+
+    service = trunk_loop.farm_service(str(stage))
+    description.write_text(service, encoding="ascii")
+    marker.write_text("foreign", encoding="ascii")
+    with pytest.raises(subprocess.CalledProcessError):
+        trunk_loop.stop_farm_service(host, transport, record)
+    assert not stopped.exists()
+
+    marker.write_text(nonce, encoding="ascii")
+    assert trunk_loop.stop_farm_service(host, transport, record) == service
+    assert stopped.read_text(encoding="ascii") == service
 
 
 def test_a_collector_lease_dies_with_its_holder(tmp_path: Path) -> None:
@@ -672,6 +794,8 @@ def test_a_collector_lease_dies_with_its_holder(tmp_path: Path) -> None:
 
 
 def test_farm_request_launch_uses_the_inventory_it_routed_with(tmp_path: Path) -> None:
+    from tomllib import TOMLDecodeError
+
     from tools import trunk_landing
     from tools.cross_run import FarmPurpose, HostOS
 
@@ -695,3 +819,9 @@ def test_farm_request_launch_uses_the_inventory_it_routed_with(tmp_path: Path) -
     assert trunk_loop.selected_host(
         pinned, host, ["landing"], landing=True
     ).checkout == ("/proof/molt-src")
+
+    trunk_landing._default_gate_host.cache_clear()
+    with pytest.raises(TOMLDecodeError):
+        trunk_landing.gate_host(
+            tmp_path, FarmPurpose.LANDING, {trunk_landing.HOST_SETTING: "farm"}
+        )

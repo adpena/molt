@@ -396,7 +396,7 @@ def admit_wsl_profile(host, transport, *, provision_disk: bool = False) -> dict:
     if profile["disk_bytes"] != budget or profile["pending"]:
         if not provision_disk:
             raise ValueError(
-                f"{host.name}: disk cap differs; run trunk_loop.py provision --host {host.name}"
+                f"{host.name}: WSL disk maintenance required; contact the farm operator"
             )
         # The reviewed WSL engine shrinks ext4 before its VHDX (see the owning
         # design). Refuse unknown implementations rather than probing by mutation.
@@ -410,42 +410,10 @@ def admit_wsl_profile(host, transport, *, provision_disk: bool = False) -> dict:
                 f"disk provisioning requires the reviewed WSL {reviewed} implementation "
                 f"(tools/cross_hosts.toml wsl_engine_version for {host.name})"
             )
-        name = ps(host.wsl_distribution)
-        pending = ps(
-            str(PureWindowsPath(host.wsl_vhdx).parent / ".molt-disk-maintenance")
+        raise ValueError(
+            f"{host.name}: stop admissions and finish WSL disk maintenance as the "
+            f"farm operator before retrying provision (required disk cap: {host.wsl_disk_gb} GiB)"
         )
-        stopped = (
-            f"& wsl.exe --terminate {name}\nif ($LASTEXITCODE) {{ exit $LASTEXITCODE }}\n"
-            "$running=@(& wsl.exe --list --running --quiet)\n"
-            "if ($LASTEXITCODE) { exit $LASTEXITCODE }\n"
-            "$running=@($running | ForEach-Object { ($_.Replace([string][char]0,'')).Trim() } | Where-Object { $_ })\n"
-            "if ($running.Count) { throw ('Other WSL distributions are running; cannot release the VM for disk maintenance: '+($running -join ', ')) }\n"
-            # vmIdleTimeout=-1 retains the VM's internal disk attachment even
-            # after termination. Release only an idle VM with no running distro.
-            "& wsl.exe --shutdown\nif ($LASTEXITCODE) { exit $LASTEXITCODE }"
-        )
-        # Do not interrupt an existing farm proof in any worker slot
-        # (`_acquire_worker_slot`). Only this distro is stopped; an idle VM
-        # release is refused if another distribution is running.
-        transport.shell_command(worker_slots_idle_script(host.remote_dir))
-        if profile["disk_bytes"] != budget:
-            transport.windows_command(
-                f"$ErrorActionPreference='Stop'\n"
-                f"[IO.File]::WriteAllText({pending},'molt.wsl-disk-maintenance.v1')\n"
-                f"{stopped}\n"
-                f"& wsl.exe --manage {name} --resize {host.wsl_disk_gb}GB\n"
-                "if ($LASTEXITCODE) { exit $LASTEXITCODE }",
-                timeout=900,
-            )
-        transport.windows_command(
-            f"$ErrorActionPreference='Stop'\n& wsl.exe -d {name} --user root -- fstrim -av\n"
-            "if ($LASTEXITCODE) { exit $LASTEXITCODE }\n"
-            f"{stopped}\n"
-            f"& wsl.exe --manage {name} --compact\nif ($LASTEXITCODE) {{ exit $LASTEXITCODE }}\n"
-            f"Remove-Item -LiteralPath {pending} -ErrorAction Stop",
-            timeout=900,
-        )
-        return admit_wsl_profile(host, transport)
     return profile
 
 
@@ -625,14 +593,14 @@ def admit_wsl_host(host: cross_run.Host, transport: cross_run.SSHTransport) -> N
     )
 
 
-def worker_slots_idle_script(remote_dir: str) -> str:
+def worker_slots_idle_script(host: cross_run.Host) -> str:
     """A shell command that fails while any worker slot holds its lock.
 
     Every slot (`_acquire_worker_slot`) has its own lock file; a check of the
     first one alone let maintenance stop the distro under a run in another
-    slot. A missing lock file is an idle slot.
+    slot. A slot removed from the inventory may still hold its lock.
     """
-    stage = shlex.quote(remote_dir)
+    stage = shlex.quote(host.remote_dir)
     return (
         f"( for lock in {stage}/trunk-worker.lock {stage}/trunk-worker.*.lock; do "
         'if test -f "$lock"; then flock -n "$lock" true || exit 1; fi; done )'
@@ -640,8 +608,8 @@ def worker_slots_idle_script(remote_dir: str) -> str:
 
 
 def provision_wsl_guest(host, transport) -> dict:
-    # As for disk maintenance, never restart an active farm proof.
-    transport.shell_command(worker_slots_idle_script(host.remote_dir))
+    # Refuse configuration while a farm proof owns a slot.
+    transport.shell_command(worker_slots_idle_script(host))
     # The owner approves package installation per host (its inventory record);
     # elsewhere system packages stay an operator step.
     installed = (
@@ -653,15 +621,14 @@ def provision_wsl_guest(host, transport) -> dict:
     )
     state = json.loads(transport.wsl_root_command(wsl_guest_configuration_script()))
     if state["restart"]:
-        transport.windows_command(
-            f"& wsl.exe --terminate {ps(host.wsl_distribution)}\n"
-            "if ($LASTEXITCODE) { exit $LASTEXITCODE }"
+        raise ValueError(
+            f"{host.name}: WSL boot configuration requires a restart. "
+            "Stop admissions, drain the distribution, and have the farm operator restart it."
         )
     return {
         **admit_wsl_guest(host, transport),
         "packages_installed": installed,
         "config_changed": state["changed"],
-        "restarted": state["restart"],
     }
 
 
@@ -805,14 +772,7 @@ def remote_argv(host, argv: list[str], *, cwd: str | None = None) -> str:
 
 @dataclass(frozen=True)
 class ProcessProbe:
-    """One observation of the process at a pid, as the remote OS stores it.
-
-    ``started`` is the start stamp the kernel recorded at process creation; it
-    is never recomputed from the wall clock, so it cannot drift. On Linux,
-    ``instance`` names the PID namespace's instance: the kernel boot id and
-    PID 1's start ticks. A restarted WSL distro is a new init under the same VM
-    kernel, so its instance differs. ``instance_started_at`` is diagnostic only.
-    """
+    """A read-only native macOS or Windows worker observation."""
 
     pid: int
     state: str
@@ -844,28 +804,18 @@ class ProcessProbe:
         return (self.pid, self.started, self.instance)
 
 
-def posix_probe(host) -> str:
+def macos_probe() -> str:
     """Define ``molt_probe PID``, which prints one ProcessProbe JSON line.
 
     Every printed value is digits, hex, a state letter or a timestamp, so
     printf needs no JSON escaping. A missing pid prints empty state and start.
     """
-    if host.os == authorities().HostOS.MACOS:
-        # kern.boottime moves with sleep and clock steps: diagnostic only.
-        return r"""molt_probe() {
+    # kern.boottime moves with sleep and clock steps: diagnostic only.
+    return r"""molt_probe() {
  state=$(ps -o stat= -p "$1" 2>/dev/null || true)
  started=$(LC_ALL=C TZ=UTC ps -o lstart= -p "$1" 2>/dev/null || true)
  boot=$(sysctl -n kern.boottime | sed 's/^{ sec = \([0-9]*\),.*/\1/')
  printf '{"pid":%s,"state":"%s","started":"%s","instance":"","instance_started_at":"%s"}\n' "$1" "$(echo $state)" "$(echo $started)" "$(date -u -r "$boot" +%Y-%m-%dT%H:%M:%SZ)"
-}
-"""
-    # proc(5): the fields after the last ") " start with state; starttime is
-    # the 20th of them, in clock ticks since the kernel booted.
-    return r"""molt_probe() {
- fields=$(sed -n 's/.*) //p' "/proc/$1/stat" 2>/dev/null || true)
- init=$(sed -n 's/.*) //p' /proc/1/stat | cut -d' ' -f20)
- btime=$(awk '$1 == "btime" {print $2}' /proc/stat)
- printf '{"pid":%s,"state":"%s","started":"%s","instance":"%s/%s","instance_started_at":"%s"}\n' "$1" "${fields%% *}" "$(printf '%s\n' "$fields" | cut -d' ' -f20)" "$(cat /proc/sys/kernel/random/boot_id)" "$init" "$(date -u -d "@$((btime + init / $(getconf CLK_TCK)))" +%Y-%m-%dT%H:%M:%SZ)"
 }
 """
 
@@ -891,22 +841,98 @@ def windows_probe(pid: str) -> str:
 _WSL_WORD = re.compile(r"[A-Za-z0-9_./-]+")
 
 
-def wsl_launch_script(host, argv: list[str], directory: str, stage: str) -> str:
-    """The script wsl.exe runs: publish identity, then become the worker.
+CANCEL_GRACE_S: Final = 20
+TERMINAL_RECORD: Final = "terminal.json"
+SERVICE_TERMINAL_RECORD: Final = "terminal.json.pending"
+# Bound admission and every command, even after its collector disappears.
+ORPHANED_RUN_AGE = timedelta(hours=12)
 
-    ``exec`` keeps the pid and start stamp, so the published identity is the
-    worker's own. Its exit ends the wsl.exe client that holds the instance.
-    """
+
+def farm_service(stage: str) -> str:
+    match = re.fullmatch(r"molt-cross-([0-9a-f]{32})", PurePosixPath(stage).name)
+    if match is None:
+        raise ValueError("farm service requires a nonce-owned stage")
+    return f"molt-trunk-{match[1]}.service"
+
+
+def user_service_environment() -> str:
+    # A CIM-launched WSL shell has no login session environment. Logind
+    # supplies the runtime directory of the existing per-user manager.
+    return (
+        'XDG_RUNTIME_DIR=$(loginctl show-user "$(id -u)" '
+        "--property=RuntimePath --value)\n"
+        'test -n "$XDG_RUNTIME_DIR"\n'
+        "export XDG_RUNTIME_DIR\n"
+    )
+
+
+def linux_worker_service(
+    host: cross_run.Host,
+    argv: list[str],
+    directory: str,
+    stage: str,
+    *,
+    acknowledge_start: bool = True,
+) -> list[str]:
+    """Start one user service whose lifetime includes every worker descendant."""
     stage_path = PurePosixPath(stage)
     identity = shlex.quote(str(stage_path / "worker.identity"))
-    return f"""set -eu
-exec </dev/null >>{shlex.quote(str(stage_path / "worker.log"))} 2>&1
-{posix_probe(host)}molt_probe $$ > {identity}.partial
+    identity_publication = (
+        f"""printf '{{"ReturnValue":0,"ProcessId":%s}}\\n' "$$" > {identity}.partial
 mv -- {identity}.partial {identity}
-{posix_path_head(host)}
+"""
+        if acknowledge_start
+        else ""
+    )
+    body = f"""set -eu
+exec </dev/null >>{shlex.quote(str(stage_path / "worker.log"))} 2>&1
+{identity_publication}{posix_path_head(host)}
 cd {shlex.quote(directory)}
 exec {shlex.join(argv)}
 """
+    pending = shlex.quote(str(stage_path / SERVICE_TERMINAL_RECORD))
+    terminal = shlex.quote(str(stage_path / TERMINAL_RECORD))
+    # ExecStopPost runs after the worker and its descendants have stopped.
+    # A collector using the launcher PID can also trust this publication.
+    publish = shlex.join(
+        ["/bin/sh", "-c", f"if test -f {pending}; then mv -- {pending} {terminal}; fi"]
+    )
+    return [
+        "systemd-run",
+        "--user",
+        "--quiet",
+        "--collect",
+        "--expand-environment=no",
+        *(("--wait",) if host.wsl_distribution or not acknowledge_start else ()),
+        f"--unit={farm_service(stage)}",
+        f"--description={farm_service(stage)}",
+        f"--property=RuntimeMaxSec={int(ORPHANED_RUN_AGE.total_seconds())}s",
+        f"--property=TimeoutStopSec={CANCEL_GRACE_S}s",
+        "--property=KillMode=control-group",
+        "--property=Type=exec",
+        "--property=ExitType=main",
+        "--property=NotifyAccess=all",
+        "--property=FileDescriptorStoreMax=1",
+        "--property=FileDescriptorStorePreserve=no",
+        f"--property=ExecStopPost={publish}",
+        "/bin/sh",
+        "-c",
+        body,
+    ]
+
+
+def wsl_launch_script(
+    host: cross_run.Host, argv: list[str], directory: str, stage: str
+) -> str:
+    # --wait keeps the CIM-launched wsl.exe client around for the whole
+    # service stop, so WSL cannot stop the distro during descendant cleanup.
+    return (
+        "set -eu\n"
+        + user_service_environment()
+        + "exec "
+        + shlex.join(linux_worker_service(host, argv, directory, stage))
+        + "\n"
+    )
 
 
 def detached_script(host, argv: list[str], directory: str, stage: str) -> str:
@@ -917,10 +943,9 @@ def detached_script(host, argv: list[str], directory: str, stage: str) -> str:
     Win32_Process.Create documentation; CIM avoids the OpenSSH session job.
     """
     cross = authorities()
-    created = (
+    require_process = (
         "if ($result.ReturnValue -ne 0 -or $result.ProcessId -le 0) "
         '{ throw "CIM creation refused: $($result.ReturnValue)" }; '
-        "$result | Select-Object ReturnValue,ProcessId | ConvertTo-Json -Compress; "
     )
     if host.launcher == cross.DetachedLauncher.WINDOWS_CIM:
         return (
@@ -931,7 +956,8 @@ def detached_script(host, argv: list[str], directory: str, stage: str) -> str:
             + ";CurrentDirectory="
             + ps(directory)
             + "}; "
-            + created
+            + require_process
+            + "$result | Select-Object ReturnValue,ProcessId | ConvertTo-Json -Compress; "
             + windows_probe("$result.ProcessId")
         )
     if host.launcher == cross.DetachedLauncher.WSL_SESSION:
@@ -951,13 +977,26 @@ def detached_script(host, argv: list[str], directory: str, stage: str) -> str:
             "-Arguments @{CommandLine="
             + ps(f"wsl.exe -d {host.wsl_distribution} --exec /bin/sh {launch}")
             + "}; "
-            + created
+            + require_process
             + "do { $alive=[bool](Get-Process -Id $result.ProcessId -ErrorAction SilentlyContinue); "
             f"{wsl} test -s {identity}; "
             f"if ($LASTEXITCODE -eq 0) {{ {wsl} cat {identity}; exit $LASTEXITCODE }}; "
             "Start-Sleep -Milliseconds 250 } while ($alive)"
         )
     if host.launcher == cross.DetachedLauncher.POSIX_SESSION:
+        if host.os is cross.HostOS.LINUX:
+            identity = shlex.quote(str(PurePosixPath(stage) / "worker.identity"))
+            unit = shlex.quote(farm_service(stage))
+            return (
+                "set -eu\n"
+                + user_service_environment()
+                + shlex.join(linux_worker_service(host, argv, directory, stage))
+                + "\n"
+                + f"until test -s {identity}; do\n"
+                + f"systemctl --user is-active --quiet {unit} || test -s {identity}\n"
+                + "sleep 0.1; done\n"
+                + f"cat {identity}\n"
+            )
         code = (
             "import subprocess,sys; "
             "p=subprocess.Popen(sys.argv[2:],cwd=sys.argv[1],start_new_session=True,"
@@ -968,7 +1007,7 @@ def detached_script(host, argv: list[str], directory: str, stage: str) -> str:
             host, uv_python(host_uv(host), "-c", code, directory, *argv), cwd=directory
         )
         return (
-            f"set -eu\n{posix_probe(host)}pid=$({launch})\n"
+            f"set -eu\n{macos_probe()}pid=$({launch})\n"
             'printf \'{"ReturnValue":0,"ProcessId":%s}\\n\' "$pid"\n'
             'molt_probe "$pid"\n'
         )
@@ -978,7 +1017,7 @@ def detached_script(host, argv: list[str], directory: str, stage: str) -> str:
 def acknowledge(raw: str) -> tuple[int, ProcessProbe | None]:
     """The launcher's process id and the worker's launch-time identity.
 
-    No identity means the worker exited before publishing one.
+    Linux services acknowledge a launch without a process snapshot.
     """
     first, _, rest = raw.strip().partition("\n")
     result = json.loads(first)
@@ -1246,33 +1285,26 @@ def host_busy(host: "cross_run.Host", transport: "cross_run.Transport") -> bool:
     if host.is_windows:
         script = windows_worker_slots_probe(host.remote_dir)
     else:
-        script = (
-            worker_slots_idle_script(host.remote_dir) + " && echo idle || echo busy"
-        )
+        script = worker_slots_idle_script(host) + " && echo idle || echo busy"
     state = transport.shell_command(script)
     if state not in {"idle", "busy"}:
         raise ValueError(f"unexpected worker-slot probe result: {state!r}")
     return state == "busy"
 
 
-# One read of a POSIX host's work state. A lock's holder is the process with
-# the lock file open: the lock helpers close a file they fail to lock. A
-# ticket names its waiter's pid. Durations streams log finished tests, so a
-# running stage shows each worker's last finished test and its age.
+# Probe the same locks as admission. Durations streams show the last test
+# each stage finished without trying to attribute a lock to a process ID.
 _STATUS_SCRIPT = r"""set -u
-R=$1 W=$2 now=$(date +%s) tab=$(printf '\t')
-proc() { ps -o etimes= -o args= -p "$1" 2>/dev/null | sed 's/^ *//'; }
-for f in "$R"/trunk-worker*.lock "$W"/*.lock; do
-  test -e "$f" && printf 'lock\t%s\n' "$f"
-done
-find /proc -maxdepth 3 -path '/proc/[0-9]*/fd/*' \( -lname "$R/*.lock" -o -lname "$W/*.lock" \) \
-  -printf '%h\t%l\n' 2>/dev/null | while IFS=$tab read -r fd target; do
-  pid=${fd#/proc/}; pid=${pid%/fd}
-  printf 'holder\t%s\t%s\t%s\n' "$target" "$pid" "$(proc "$pid")"
+R=$1 W=$2 now=$(date +%s)
+shift 2
+for f in "$@" "$W"/*.lock; do
+  test -f "$f" || continue
+  if flock -n "$f" true; then state=free; else state=held; fi
+  printf 'lock\t%s\t%s\n' "$f" "$state"
 done
 for t in "$R"/*.queue/*.ticket "$W"/*.queue/*.ticket; do
   test -e "$t" || continue
-  printf 'ticket\t%s\t%s\n' "$t" "$(proc "$(basename "$t" | cut -d- -f3)")"
+  flock -n "$t" true || printf 'ticket\t%s\n' "$t"
 done
 for s in "$R"/*/*/durations-*.jsonl; do
   test -e "$s" && ! test -e "${s%/*/*}/terminal.json" || continue
@@ -1298,28 +1330,28 @@ def host_status(
         or host.os is not cross.HostOS.LINUX
         or not host.custody_root
     ):
-        raise ValueError(f"status reads /proc: {name!r} is no Linux SSH farm host")
+        raise ValueError(f"{name!r} is no Linux SSH farm host")
     # The worker resolves host-work through the artifact root, which a farm
     # binds to its custody root (molt.dx.control_state_dir).
     work = PurePosixPath(host.custody_root) / SCRATCH_DIRNAME / HOST_WORK_DIRNAME
     transport = transport or cross.SSHTransport(host)
+    locks = [path.as_posix() for path in worker_slot_locks(host)]
     output = transport.shell_command(
-        "set -- " + shlex.join([host.remote_dir, str(work)]) + "\n" + _STATUS_SCRIPT
+        "set -- "
+        + shlex.join([host.remote_dir, str(work), *locks])
+        + "\n"
+        + _STATUS_SCRIPT
     )
-    holders: dict[str, list[str]] = {}
-    tickets: list[tuple[str, str]] = []
+    holders: dict[str, str] = {}
+    tickets: list[str] = []
     streams: list[str] = []
     for line in output.splitlines():
         kind, _, rest = line.partition("\t")
         fields_ = rest.split("\t")
         if kind == "lock":
-            holders.setdefault(fields_[0], [])
-        elif kind == "holder":
-            holders.setdefault(fields_[0], []).append(
-                f"pid {fields_[1]}: {fields_[2] if len(fields_) > 2 else 'gone'}"
-            )
+            holders[fields_[0]] = fields_[1]
         elif kind == "ticket":
-            tickets.append((fields_[0], fields_[1] if len(fields_) > 1 else ""))
+            tickets.append(fields_[0])
         elif kind == "stream":
             # The stream's writer may be mid-line; an unfinished row has no
             # test to report yet.
@@ -1334,10 +1366,10 @@ def host_status(
             )
     lines = [f"{host.name} (max_workers {host.max_workers})"]
     for lock, held in sorted(holders.items()):
-        lines.append(f"  {lock}: " + ("; ".join(sorted(set(held))) or "free"))
+        lines.append(f"  {lock}: {held}")
     # Ticket names sort by rank, then arrival: the order waiters admit in.
-    for ticket, process in sorted(tickets, key=lambda item: Path(item[0]).name):
-        lines.append(f"  queued {ticket}: {process or 'dead waiter'}")
+    for ticket in sorted(tickets, key=lambda item: Path(item).name):
+        lines.append(f"  queued {ticket}")
     lines += [f"  last finished {stream}" for stream in streams]
     git = ["git", "-C", str(_REPO_ROOT)]
     green = cross._guarded_run(
@@ -1389,16 +1421,30 @@ Write-Output 'idle'
 """
 
 
-def start(args, *, landing: dict | None = None, repo: Path = _REPO_ROOT) -> Path:
+class ControllerRef(NamedTuple):
+    ref: str
+    commit: str
+
+
+def start(
+    args: argparse.Namespace,
+    *,
+    landing: dict | None = None,
+    repo: Path = _REPO_ROOT,
+    controller_ref: ControllerRef | None = None,
+) -> Path:
     cross = authorities()
     host = selected_host(
         args.inventory, args.host, args.cell, landing=landing is not None
     )
-    # The owned retry: earlier terminal runs give back their allocations
-    # before this run allocates (failures are recorded, never raised here).
-    retire_terminal_runs(host.name, repo=repo)
+    # Gate requests retire their own completed run after collection.
+    if landing is None and host.os is not cross.HostOS.LINUX:
+        retire_terminal_runs(host.name, repo=repo)
     subject = exact_commit(args.commit, repo)
-    controller = exact_commit("HEAD", repo)
+    revision = "HEAD" if controller_ref is None else controller_ref.ref
+    controller = exact_commit(revision, repo)
+    if controller_ref is not None and controller_ref.commit != controller:
+        raise ValueError("published controller moved before farm launch")
     # The controller must be committed: copying dirty source would make the
     # worker identity fictional. Test the clean named controller, not a tar overlay.
     if checked(
@@ -1457,7 +1503,15 @@ def start(args, *, landing: dict | None = None, repo: Path = _REPO_ROOT) -> Path
         print(f"trunk-loop: recovery record {record_path}", flush=True)
         try:
             script = _prepare_launch(
-                args, host, transport, record, record_path, run_root, repo, landing
+                args,
+                host,
+                transport,
+                record,
+                record_path,
+                run_root,
+                repo,
+                landing,
+                controller_revision=revision,
             )
         except BaseException as exc:
             # No worker was launched: the run is over, with its reason.
@@ -1495,9 +1549,9 @@ def start(args, *, landing: dict | None = None, repo: Path = _REPO_ROOT) -> Path
             launched_at=datetime.now(UTC).isoformat(),
         )
         write_json(record_path, record)
+        owner = farm_service(record["stage"]) if host.os is cross.HostOS.LINUX else pid
         print(
-            f"trunk-loop: launched {host.name} pid={pid} "
-            f"worker={worker.pid if worker is not None else 'exited'}; "
+            f"trunk-loop: launched {host.name} worker {owner}; "
             f"collect --record {record_path}",
             flush=True,
         )
@@ -1564,6 +1618,8 @@ def _prepare_launch(
     run_root: Path,
     repo,
     landing,
+    *,
+    controller_revision: str = "HEAD",
 ) -> str:
     """Everything before the launch command; returns the launch script."""
     from concurrent.futures import ThreadPoolExecutor
@@ -1588,7 +1644,7 @@ def _prepare_launch(
                 "bundle",
                 "create",
                 str(bundle),
-                "HEAD",
+                controller_revision,
                 "^" + base,
             ],
             timeout=600,
@@ -1617,7 +1673,7 @@ def _prepare_launch(
     argv = checkout_python(
         host_uv(host),
         str(path_type(control) / "tools" / "trunk_loop.py"),
-        "_worker",
+        "_service-worker" if host.os is cross.HostOS.LINUX else "_worker",
         "--record",
         transport.remote_path("run.json"),
     )
@@ -1730,82 +1786,29 @@ def collector_alive(record_path: Path, *, lease: str = COLLECTOR_LEASE) -> bool 
     return False
 
 
-# A cancelled worker gets this long to exit on SIGTERM before SIGKILL.
-CANCEL_GRACE_S: Final = 20
-
-
-def posix_stop_tree_script(host: "cross_run.Host", worker: ProcessProbe) -> str:
-    """Stop the worker and every descendant still bearing its recorded start
-    stamp; print one JSON summary line.
-
-    Each pid is matched to its snapshot stamp again before every signal, so a
-    reused pid is never signalled. A zombie or exited pid no longer counts.
-    """
-    return (
-        posix_probe(host)
-        + rf"""live_started() {{
- out=$(molt_probe "$1")
- case $(printf '%s' "$out" | sed -n 's/.*"state":"\([^"]*\)".*/\1/p') in
-  ''|Z*|X*) ;;
-  *) printf '%s' "$out" | sed -n 's/.*"started":"\([^"]*\)".*/\1/p' | tr ' ' _ ;;
- esac
-}}
-root={int(worker.pid)}
-if [ "$(live_started $root)" != {shlex.quote(worker.started.replace(" ", "_"))} ]; then
- echo '{{"root":"changed","signalled":0,"killed":0}}'
- exit 0
-fi
-tree=$root
-frontier=$root
-while [ -n "$frontier" ]; do
- frontier=$(ps -A -o pid= -o ppid= | awk -v f=" $frontier " 'index(f, " " $2 " ") {{print $1}}' | tr '\n' ' ' | sed 's/ *$//')
- if [ -n "$frontier" ]; then tree="$tree $frontier"; fi
-done
-snap=""
-for p in $tree; do s=$(live_started $p); if [ -n "$s" ]; then snap="$snap $p:$s"; fi; done
-same() {{ [ "$(live_started "${{1%%:*}}")" = "${{1#*:}}" ]; }}
-signalled=0
-for e in $snap; do if same $e; then kill -TERM "${{e%%:*}}" 2>/dev/null && signalled=$((signalled + 1)); fi; done
-waited=0
-while [ $waited -lt {CANCEL_GRACE_S} ]; do
- alive=0
- for e in $snap; do if same $e; then alive=1; break; fi; done
- if [ $alive -eq 0 ]; then break; fi
- sleep 1
- waited=$((waited + 1))
-done
-killed=0
-for e in $snap; do if same $e; then kill -KILL "${{e%%:*}}" 2>/dev/null && killed=$((killed + 1)); fi; done
-printf '{{"root":"stopped","signalled":%s,"killed":%s}}
-' $signalled $killed
-"""
+def stop_farm_service(
+    host: cross_run.Host, transport: cross_run.SSHTransport, record: dict
+) -> str:
+    """Stop the exact systemd-owned cgroup, including descendants of an exited worker."""
+    if host.os is not authorities().HostOS.LINUX:
+        raise ValueError(f"{host.name}: cancellation has no owned OS service")
+    stage = PurePosixPath(record["stage"])
+    unit = farm_service(str(stage))
+    owner = shlex.quote(str(stage / ".molt-owner"))
+    expected = shlex.quote(record["nonce"])
+    service = shlex.quote(unit)
+    stage_word = shlex.quote(str(stage))
+    transport.shell_command(
+        f"set -eu\n"
+        f"test ! -L {stage_word}\n"
+        f"test ! -L {owner}\n"
+        f'test "$(cat {owner})" = {expected}\n'
+        f"{user_service_environment()}"
+        f'test "$(systemctl --user show --property=Description --value -- {service})" = {service}\n'
+        f"systemctl --user stop -- {service}\n",
+        timeout=CANCEL_GRACE_S + 120,
     )
-
-
-def windows_stop_tree_script(worker: ProcessProbe) -> str:
-    """The Windows form of `posix_stop_tree_script`: CIM creation stamps
-    identify every process; a child must start after its parent, so a reused
-    parent pid adopts no unrelated process. Windows has no SIGTERM for console
-    processes, so the tree is stopped at once."""
-    pid = int(worker.pid)
-    return (
-        "$ErrorActionPreference='Stop'; "
-        "$all=@(Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,CreationDate); "
-        f"$root=$all | Where-Object {{ $_.ProcessId -eq {pid} }}; "
-        "if (-not $root -or $root.CreationDate.ToUniversalTime().ToString('o') -ne "
-        + ps(worker.started)
-        + ') { \'{"root":"changed","signalled":0,"killed":0}\'; exit 0 }; '
-        "$tree=@($root); $frontier=@($root); "
-        "while ($frontier.Count) { $next=@(); foreach ($parent in $frontier) { "
-        "$next+=@($all | Where-Object { $_.ParentProcessId -eq $parent.ProcessId "
-        "-and $_.ProcessId -ne $parent.ProcessId -and $_.CreationDate -ge $parent.CreationDate }) }; "
-        "$tree+=$next; $frontier=$next }; "
-        "$killed=0; foreach ($p in $tree) { "
-        '$now=Get-CimInstance Win32_Process -Filter "ProcessId=$($p.ProcessId)"; '
-        "if ($now -and $now.CreationDate -eq $p.CreationDate) { "
-        "Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue; $killed++ } }; "
-        '\'{"root":"stopped","signalled":0,"killed":\' + $killed + \'}\''
-    )
+    return unit
 
 
 def cancel(record_path: Path, *, reason: str) -> RunState:
@@ -1814,8 +1817,8 @@ def cancel(record_path: Path, *, reason: str) -> RunState:
     A run that published its terminal receipt first is collected instead; the
     answer is the state the record ends in. A refused result (ResultRefused)
     still ends the run as CANCELLED, with the refusal recorded; any other
-    collection fault raises and leaves the run LAUNCHED. Only the recorded worker and its
-    descendants, each matched to its start stamp, are signalled. Cancelling
+    collection fault raises and leaves the run LAUNCHED. The user manager
+    stops only the service derived from the owned stage. Cancelling
     takes the collector lease, so a run with a live collector is refused: stop
     the collector, which cancels its run.
     """
@@ -1831,10 +1834,7 @@ def _cancel_leased(record_path: Path, *, reason: str) -> RunState:
             f"{record['run_id']}: only a launched run is cancelled ({state})"
         )
     host, transport = transfer_for_record(record)
-    launched = (
-        ProcessProbe(**record["worker"]) if record.get("worker") is not None else None
-    )
-    current, terminal = observe(host, transport, launched)
+    _, terminal = observe(host, transport, None)
     refused = None
     if terminal is not None:
         try:
@@ -1846,21 +1846,7 @@ def _cancel_leased(record_path: Path, *, reason: str) -> RunState:
             # The caller abandons this run, and its worker is done: a refused
             # result still closes the run, or every later start collects it.
             refused = failure_text(exc)
-    stopped = None
-    if (
-        refused is None
-        and launched is not None
-        and launched.identity is not None
-        and current is not None
-        and current.identity == launched.identity
-    ):
-        script = (
-            windows_stop_tree_script(launched)
-            if host.is_windows
-            else posix_stop_tree_script(host, launched)
-        )
-        raw = transport.shell_command(script, timeout=CANCEL_GRACE_S + 120)
-        stopped = json.loads(raw.strip().splitlines()[-1])
+    stopped = stop_farm_service(host, transport, record) if refused is None else None
     transition(
         record,
         RunState.CANCELLED,
@@ -1877,7 +1863,8 @@ def _cancel_leased(record_path: Path, *, reason: str) -> RunState:
         + (f"; result refused: {refused}" if refused else ""),
         flush=True,
     )
-    retire_remote_run(record_path, record)
+    if "landing" not in record:
+        retire_remote_run(record_path, record)
     return RunState.CANCELLED
 
 
@@ -1915,6 +1902,53 @@ UNREACHABLE_LIMIT_S = 600
 UNREACHABLE_POLL_S = 10
 
 
+def observe_farm_service(
+    transport: cross_run.SSHTransport, stage: str, *, wait_s: int
+) -> tuple[bool, dict | None]:
+    """Read the Linux cgroup's lifetime and the terminal receipt in one trip."""
+    unit = shlex.quote(farm_service(stage))
+    marker = shlex.quote(transport.remote_path(TERMINAL_RECORD))
+    reply = transport.shell_command(
+        f"""set -eu
+{user_service_environment()}waited=0
+while :; do
+ state=$(systemctl --user show --property=ActiveState --value -- {unit})
+ case "$state" in
+  inactive|failed)
+   if test -f {marker}; then
+     printf '%s\\n' terminal
+     cat {marker}
+     exit 0
+   fi
+   break;;
+  activating|active|deactivating|reloading|refreshing|maintenance) ;;
+  *) echo "unknown farm service state: $state" >&2; exit 1;;
+ esac
+ if test "$waited" -ge {int(wait_s)}; then break; fi
+ sleep 1
+ waited=$((waited+1))
+done
+printf '%s\\n' "$state"
+""",
+        timeout=60 + wait_s,
+    )
+    state, _, body = reply.partition("\n")
+    if state == "terminal":
+        return False, json.loads(body)
+    if state in {"inactive", "failed"}:
+        return False, None
+    if state in {
+        "activating",
+        "active",
+        "deactivating",
+        "reloading",
+        "refreshing",
+        "maintenance",
+    }:
+        return True, None
+    raise ValueError(f"farm service observation omitted its state: {state!r}")
+
+
 def observe(
     host: cross_run.Host,
     transport: cross_run.SSHTransport,
@@ -1945,7 +1979,7 @@ def observe(
             f"{{ Get-Content -Raw -LiteralPath {ps(marker)} }}"
         )
     else:
-        probe = f"{posix_probe(host)}molt_probe {pid}" if worker else "echo null"
+        probe = f"{macos_probe()}molt_probe {pid}" if worker else "echo null"
         wait = (
             f"waited=0; while test ! -f {shlex.quote(marker)} && "
             f"kill -0 {pid} 2>/dev/null && test $waited -lt {int(wait_s)}; "
@@ -1971,9 +2005,13 @@ def worker_vanished(
     transport,
     launched: ProcessProbe | None,
     current: ProcessProbe | None,
+    *,
+    closed_service: str | None = None,
 ) -> NoReturn:
     """Record the evidence and fail at once; never wait on a vanished worker."""
-    if launched is None or launched.identity is None:
+    if closed_service is not None:
+        reason = f"service {closed_service} exited"
+    elif launched is None or launched.identity is None:
         reason = "it exited before publishing its identity"
     elif current is not None and current.instance != launched.instance:
         scope = "distro" if host.wsl_distribution else "host"
@@ -2040,31 +2078,40 @@ def collect(
     inventory: tuple[cross_run.Host, ...] | None = None,
 ) -> int:
     record = json.loads(record_path.read_text(encoding="utf-8"))
-    match RunState(record["state"]):
-        case RunState.COLLECTED:
-            # Terminal: answer from the record; the remote stage may be gone.
-            return _recorded_collection(record_path, record, inventory=inventory)
-        case RunState.VANISHED:
-            raise WorkerVanished(
-                f"{record['run_id']}: recorded vanished at "
-                f"{record['vanished']['observed_at']}: {record['vanished']['reason']}"
-            )
-        case RunState.ABANDONED:
-            raise RuntimeError(
-                f"{record['run_id']}: start was abandoned before any launch "
-                f"({record['abandoned']['error']}); nothing to collect"
-            )
-        case RunState.CANCELLED:
-            raise RunCancelled(
-                f"{record['run_id']}: cancelled at "
-                f"{record['cancelled']['observed_at']}: {record['cancelled']['reason']}"
-            )
-        case RunState.PREPARING | RunState.LAUNCHED:
-            pass
-    if not wait:
-        return _collect_live(record_path, record, inventory=inventory)
-    with collector_lease(record_path):
-        return _collect_live(record_path, record, wait=True, inventory=inventory)
+    if RunState(record["state"]) is RunState.COLLECTED and "landing" in record:
+        # Landing replay only reads the durable local archive.
+        return _recorded_collection(record_path, record, inventory=inventory)
+    # Unattended measurements use the absence of an owning collector lease
+    # to distinguish their next poll from a crashed waiting collector.
+    lease = (
+        collector_lease(record_path)
+        if wait or "landing" in record
+        else contextlib.nullcontext()
+    )
+    with lease:
+        record = json.loads(record_path.read_text(encoding="utf-8"))
+        match RunState(record["state"]):
+            case RunState.COLLECTED:
+                return _recorded_collection(record_path, record, inventory=inventory)
+            case RunState.VANISHED:
+                raise WorkerVanished(
+                    f"{record['run_id']}: recorded vanished at "
+                    f"{record['vanished']['observed_at']}: {record['vanished']['reason']}"
+                )
+            case RunState.ABANDONED:
+                raise RuntimeError(
+                    f"{record['run_id']}: start was abandoned before any launch "
+                    f"({record['abandoned']['error']}); nothing to collect"
+                )
+            case RunState.CANCELLED:
+                raise RunCancelled(
+                    f"{record['run_id']}: cancelled at "
+                    f"{record['cancelled']['observed_at']}: {record['cancelled']['reason']}"
+                )
+            case RunState.PREPARING | RunState.LAUNCHED:
+                return _collect_live(
+                    record_path, record, wait=wait, inventory=inventory
+                )
 
 
 def _collect_live(
@@ -2078,12 +2125,24 @@ def _collect_live(
     launched = (
         ProcessProbe(**record["worker"]) if record.get("worker") is not None else None
     )
+    linux = host.os is authorities().HostOS.LINUX
     blind_since: float | None = None
     while True:
         try:
-            current, terminal = observe(
-                host, transport, launched, wait_s=REMOTE_WAIT_S if wait else 0
-            )
+            wait_s = REMOTE_WAIT_S if wait else 0
+            if linux:
+                alive, terminal = observe_farm_service(
+                    transport, record["stage"], wait_s=wait_s
+                )
+                current = None
+            else:
+                current, terminal = observe(host, transport, launched, wait_s=wait_s)
+                alive = (
+                    launched is not None
+                    and launched.identity is not None
+                    and current is not None
+                    and current.identity == launched.identity
+                )
         except (authorities().HostUnreachable, subprocess.TimeoutExpired) as exc:
             # An observation only reads, and the run is detached: a failed
             # round trip says nothing about it (2026-12-08: one dropped SSH
@@ -2107,18 +2166,22 @@ def _collect_live(
                 f"identity exists and no terminal receipt was published; remote "
                 f"stage {record['stage']} retained"
             )
-        if (
-            launched is None
-            or launched.identity is None
-            or current is None
-            or current.identity != launched.identity
-        ):
-            worker_vanished(record_path, record, host, transport, launched, current)
+        if not alive:
+            worker_vanished(
+                record_path,
+                record,
+                host,
+                transport,
+                launched,
+                current,
+                closed_service=farm_service(record["stage"]) if linux else None,
+            )
         if not wait:
             print("trunk-loop: completion unknown; retain stage and collect later")
             return 3
+        owner = farm_service(record["stage"]) if linux else record["launcher_pid"]
         print(
-            f"trunk-loop: {record['run_id']} worker {launched.pid} alive; "
+            f"trunk-loop: {record['run_id']} worker {owner} alive; "
             "waiting for terminal receipt",
             flush=True,
         )
@@ -2165,7 +2228,8 @@ def _collect_live(
         raise ResultRefused(f"verified result archive refused: {exc}") from exc
     transition(record, RunState.COLLECTED, terminal=terminal)
     write_json(record_path, record)
-    retire_remote_run(record_path, record, inventory=inventory)
+    if "landing" not in record:
+        retire_remote_run(record_path, record, inventory=inventory)
     print(f"trunk-loop: collected {root}; status={status}", flush=True)
     return 0 if status is TerminalStatus.SUCCESS else 1
 
@@ -2222,7 +2286,8 @@ def _recorded_collection(
     print(
         f"trunk-loop: {record['run_id']} already collected; status={status}", flush=True
     )
-    retire_remote_run(record_path, record, inventory=inventory)
+    if "landing" not in record:
+        retire_remote_run(record_path, record, inventory=inventory)
     return 0 if status is TerminalStatus.SUCCESS else 1
 
 
@@ -2235,7 +2300,7 @@ class RemoteRetirement(StrEnum):
     """
 
     RETIRED = "retired"  # stage, worktrees and proof roots removed
-    DEFERRED = "deferred"  # the worker still runs; retried by the next sweep
+    DEFERRED = "deferred"  # the run may still use its allocations
     FAILED = "failed"  # an allocation refused removal; retried by the next sweep
 
 
@@ -2297,10 +2362,11 @@ def _retire_allocations(
     )
     trusted = next((item for item in hosts if item.name == host.name), None)
     if trusted is None or (
+        trusted.os,
         trusted.custody_root,
         trusted.checkout,
         trusted.remote_dir,
-    ) != (host.custody_root, host.checkout, host.remote_dir):
+    ) != (host.os, host.custody_root, host.checkout, host.remote_dir):
         raise ValueError(
             f"{host.name}: the run record's custody paths differ from the inventory"
         )
@@ -2308,32 +2374,85 @@ def _retire_allocations(
         parts = (PureWindowsPath if host.is_windows else PurePosixPath)(path).parts
         if ".." in parts:
             raise ValueError(f"run allocation path is not normalized: {path}")
-    worker = record.get("worker")
-    if worker is not None:
-        launched = ProcessProbe(**worker)
-        current, _terminal = observe(host, transport, launched)
-        if (
-            launched.identity is not None
-            and current is not None
-            and current.identity == launched.identity
-        ):
-            return RemoteRetirement.DEFERRED, f"worker {launched.pid} still runs"
+    allocations = [
+        (record["checkout"], record["commit"]),
+        (record["controller"], record["controller_commit"]),
+    ]
+    never_launched = (
+        RunState(record["state"]) is RunState.ABANDONED
+        and "launch_attempted_at" not in record
+    )
+    if not never_launched and host.os is not authorities().HostOS.LINUX:
+        return RemoteRetirement.DEFERRED, "host has no inherited farm slot lock"
     log = record_path.parent / "worker.log"
     if not log.exists():
         with contextlib.suppress(
             OSError, RuntimeError, ValueError, subprocess.SubprocessError
         ):
             transport.pull("worker.log", log)
-    allocations = [(record["checkout"], record["commit"])]
-    if record.get("controller_commit"):
-        allocations.append((record["controller"], record["controller_commit"]))
     script = worktree_retirement_script(host, allocations)
+    if not never_launched:
+        script = slot_retirement_script(host, record, allocations, script)
+        result = transport.shell_command(
+            script + transport.cleanup_script() + "\nprintf '%s\\n' retired\n",
+            timeout=_RETIREMENT_TIMEOUT_S,
+        )
+        match result.splitlines()[-1:]:
+            case ["busy"]:
+                return RemoteRetirement.DEFERRED, "the run's slot is still held"
+            case ["retired"]:
+                return RemoteRetirement.RETIRED, "stage and worktrees removed"
+            case _:
+                raise ValueError("farm retirement omitted the slot lock verdict")
     if host.is_windows:
         transport.windows_command(script, timeout=_RETIREMENT_TIMEOUT_S)
     else:
         transport.shell_command(script, timeout=_RETIREMENT_TIMEOUT_S)
     transport.cleanup()
     return RemoteRetirement.RETIRED, "stage and worktrees removed"
+
+
+def slot_retirement_script(
+    host: cross_run.Host, record: dict, allocations: list[tuple[str, str]], script: str
+) -> str:
+    stage = PurePosixPath(record["stage"])
+    stage_word = shlex.quote(str(stage))
+    slot = shlex.quote(str(stage / "worker-slot.json"))
+    owner = shlex.quote(str(stage / ".molt-owner"))
+    check_absent = " && ".join(
+        f"test ! -e {shlex.quote(path)} && test ! -L {shlex.quote(path)}"
+        for path, _ in allocations
+    )
+    choices = "\n".join(
+        f" {index}) lock={shlex.quote(path.as_posix())};;"
+        for index, path in enumerate(worker_slot_locks(host))
+    )
+    return f"""set -eu
+if test ! -e {stage_word} && test ! -L {stage_word}; then
+  if ! ( {check_absent} ); then
+    echo 'farm stage missing while its worktrees remain; retained' >&2
+    exit 1
+  fi
+  printf '%s\\n' retired
+  exit 0
+fi
+test ! -L {stage_word}
+test ! -L {owner}
+test ! -L {slot}
+test "$(cat {owner})" = {shlex.quote(record["nonce"])}
+case "$(cat {slot})" in
+{choices}
+ *) echo 'missing or invalid farm slot; allocations retained' >&2; exit 1;;
+esac
+exec 9<"$lock"
+if flock -n -E 75 9; then :
+else
+  status=$?
+  if test "$status" != 75; then exit "$status"; fi
+  printf '%s\\n' busy
+  exit 0
+fi
+{script}"""
 
 
 def worktree_retirement_script(host, allocations: list[tuple[str, str]]) -> str:
@@ -2374,13 +2493,12 @@ def worktree_retirement_script(host, allocations: list[tuple[str, str]]) -> str:
     return "\n".join(lines) + "\n"
 
 
-# A launched run older than this has outlived any collector of it (the
-# slot wait plus a cold landing's budget), so the sweep resolves it.
-ORPHANED_RUN_AGE = timedelta(hours=12)
-
-
 def retire_terminal_runs(
-    host_name: str, *, repo: Path = _REPO_ROOT, now: datetime | None = None
+    host_name: str,
+    *,
+    repo: Path = _REPO_ROOT,
+    inventory: tuple[cross_run.Host, ...] | None = None,
+    now: datetime | None = None,
 ) -> dict[str, RemoteRetirement]:
     """The owned retry: retire every terminal run of ``host_name`` not yet retired.
 
@@ -2455,8 +2573,48 @@ def retire_terminal_runs(
             continue
         retired = (record.get("remote_retirement") or {}).get("status")
         if terminal and retired != RemoteRetirement.RETIRED:
-            outcomes[record["run_id"]] = retire_remote_run(record_path, record)
+            try:
+                outcomes[record["run_id"]] = retire_record(
+                    record_path, inventory=inventory
+                )
+            except RuntimeError as exc:
+                print(f"trunk-loop: {record_path}: {exc}", file=sys.stderr)
     return outcomes
+
+
+def retire_record(
+    record_path: Path, *, inventory: tuple[cross_run.Host, ...] | None = None
+) -> RemoteRetirement:
+    with collector_lease(record_path):
+        record = json.loads(record_path.read_text(encoding="utf-8"))
+        return retire_remote_run(record_path, record, inventory=inventory)
+
+
+def start_retirement(record_path: Path, *, inventory_path: Path) -> None:
+    """Hand one terminal run to the existing detached supervisor."""
+    from tools.detached_execution import launch_detached, python_command
+    from tools.driver_errors import DriverError
+
+    state = record_path.parent / "retirement"
+    try:
+        launch_detached(
+            state,
+            python_command(
+                str(Path(__file__).resolve()),
+                "retire",
+                "--record",
+                str(record_path),
+                "--inventory",
+                str(inventory_path),
+            ),
+            cwd=record_path.parent,
+            environment=os.environ,
+        )
+    except (DriverError, OSError, RuntimeError, ValueError) as exc:
+        print(
+            f"trunk-loop: retirement not started for {record_path}: {exc}",
+            file=sys.stderr,
+        )
 
 
 def slot_cargo_target(custody_root: Path, slot: int) -> Path:
@@ -2467,11 +2625,144 @@ def slot_cargo_target(custody_root: Path, slot: int) -> Path:
     artifact names. Two concurrent workers sharing one target therefore
     overwrite each other's crates between a build and the link that uses it
     (2026-11-29: a run linked another commit's molt-codegen-abi and failed
-    with E0432). Each slot keeps its own reusable target, at a coordinate of
-    the host's storage record (``artifact_index.indexed_target``): every
-    canonical Cargo launch leases it, and the collector can retire it.
+    with E0432). A slot's index has its own root, so only the collector
+    holding the slot can select it for retirement or adoption.
     """
-    return custody_root / "target" / f"farm-slot-{slot}"
+    return custody_root / "target" / f".farm-slot-{slot}" / "target" / "cargo"
+
+
+def worker_slot_locks(host: cross_run.Host) -> tuple[Path, ...]:
+    """The host's slot locks, shared by admission and both retirement paths."""
+    stage = Path(host.remote_dir)
+    return tuple(
+        stage / ("trunk-worker.lock" if slot == 0 else f"trunk-worker.{slot}.lock")
+        for slot in range(host.max_workers)
+    )
+
+
+def collect_farm_targets(
+    host: cross_run.Host,
+    *,
+    required_free_bytes: int,
+    measure_free: Callable[[Path], int] | None = None,
+    environ: Mapping[str, str] | None = None,
+) -> None:
+    """Reclaim farm artifacts from their recorded last use on one host."""
+    from molt import artifact_index
+    from molt.cache_eviction import reclaim_shared_stdlib
+    from molt.checkout_state import LAST_USE_STAMP
+    from molt.default_paths import _default_molt_cache
+    from molt.disk_capacity import _default_measure_free_bytes
+    from molt.file_locks import _release_file_lock, _try_acquire_file_lock
+    from molt.file_publication import resolve_owned_path
+
+    def last_use(record_path: Path, target: Path) -> float:
+        used = record_path.stat().st_mtime
+        with contextlib.suppress(FileNotFoundError):
+            used = max(used, (target / LAST_USE_STAMP).stat().st_mtime)
+        return used
+
+    if host.os is not authorities().HostOS.LINUX:
+        print(f"{host.name}: farm targets retained without an inherited slot lock")
+        return
+    if host.custody_root is None:
+        raise ValueError(f"{host.name}: no admitted farm custody root")
+    custody = resolve_owned_path(Path(host.custody_root))
+    measure = _default_measure_free_bytes if measure_free is None else measure_free
+    collector = _try_acquire_file_lock(Path(host.remote_dir) / "storage-collector.lock")
+    if collector is None:
+        print(f"{host.name}: collector already running")
+        return
+    try:
+        before = measure(custody)
+        free = before
+        if free < required_free_bytes and host.checkout is not None:
+            env = os.environ if environ is None else environ
+            cache = _default_molt_cache(environ=env, cwd=Path(host.checkout))
+            if (
+                cache.is_relative_to(custody)
+                and cache.is_dir()
+                and cache.stat().st_dev == custody.stat().st_dev
+            ):
+                free = reclaim_shared_stdlib(
+                    cache,
+                    free_bytes=free,
+                    required_free_bytes=required_free_bytes,
+                    measure_free=measure,
+                    environ=env,
+                )
+        if free < required_free_bytes:
+            candidates = []
+            for slot, lock in enumerate(worker_slot_locks(host)):
+                target = slot_cargo_target(custody, slot)
+                root = target.parent.parent
+                index = artifact_index.index_for(root)
+                if index is None:
+                    continue
+                key = artifact_index.artifact_key(
+                    "cargo-target", PurePosixPath(target.relative_to(root).as_posix())
+                )
+                record_path = index.record_path(key)
+                try:
+                    used = last_use(record_path, target)
+                except FileNotFoundError:
+                    if target.exists():
+                        print(
+                            f"{host.name}: slot {slot} skipped: missing target record"
+                        )
+                    continue
+                candidates.append((used, slot, lock, target, record_path))
+            for used, slot, lock, target, record_path in sorted(candidates):
+                if free >= required_free_bytes:
+                    break
+                try:
+                    handle = _try_acquire_file_lock(lock, create=False)
+                except OSError as error:
+                    print(f"{host.name}: slot {slot} skipped: {error}")
+                    continue
+                if handle is None:
+                    print(f"{host.name}: slot {slot} skipped: slot in use")
+                    continue
+                try:
+                    root = resolve_owned_path(target.parent.parent)
+                    index = artifact_index.index_for(root)
+                    if index is None:
+                        continue
+                    records = artifact_index.read_records(index)
+                    # Workers publish the one record under the slot lock.
+                    # Unknown coordinates would require blocking adoption.
+                    if (
+                        len(records) != 1
+                        or records[0].path != target
+                        or records[0].lease is not None
+                        or last_use(record_path, target) != used
+                        or any(p != target for p in artifact_index.cargo_targets(root))
+                    ):
+                        print(
+                            f"{host.name}: slot {slot} skipped: target record differs"
+                        )
+                        continue
+                    report = artifact_index.collect_cargo_targets(
+                        (root,),
+                        mode=artifact_index.CollectMode.APPLY,
+                        required_free_bytes=required_free_bytes,
+                        measure_free=measure,
+                    )
+                    free = report.free_after
+                    for decision in report.decisions:
+                        verdict = decision.retire or decision.keep
+                        if verdict is not None:
+                            print(f"{decision.record.path}: {verdict.value}")
+                    if report.stall is not None:
+                        print(
+                            f"{host.name}: collector stopped after low reclamation gain: {report.stall}"
+                        )
+                        break
+                finally:
+                    _release_file_lock(handle)
+        print(f"{host.name}: free bytes before={before} after={measure(custody)}")
+    finally:
+        _release_file_lock(collector)
 
 
 def worker_environment(record: dict, slot: int) -> dict[str, str]:
@@ -2501,7 +2792,7 @@ def worker_environment(record: dict, slot: int) -> dict[str, str]:
     )
     root = Path(record["host"]["custody_root"])
     # One reusable Cargo workspace domain per worker slot, independent of run
-    # worktree; concurrent slots never share a target.
+    # worktree; concurrent slots never share a target or storage index.
     baseline["CARGO_TARGET_DIR"] = str(slot_cargo_target(root, slot))
     baseline["MOLT_DIFF_CARGO_TARGET_DIR"] = baseline["CARGO_TARGET_DIR"]
     # Each run builds a different commit, so incremental state is rarely
@@ -2596,45 +2887,89 @@ def wsl_host_room(
     return measure
 
 
-def require_worker_capacity(record: dict, stage: Path, env: Mapping[str, str]) -> None:
+def require_worker_capacity(
+    host: cross_run.Host,
+    checkout: Path,
+    stage: Path,
+    target: Path,
+    env: Mapping[str, str],
+) -> None:
     """The run's build capacity: its stage, checkout and toolchain volumes.
 
     Admit once after the worker takes its slot and before provisioning. A
     capacity observation before slot acquisition can expire while waiting.
 
-    A shortfall runs the Cargo target collector in APPLY mode while other
-    runs build. It cannot retire a target in use: ``artifact_index._retire``
-    takes the target's record lock exclusively and without waiting, and
-    every canonical Cargo launch holds that lock shared until its process
-    exits (``hold_artifact_use``); a raw cargo holds the build lock
-    ``_retire`` also takes.
+    Only a measurable shortfall that an idle farm slot could relieve starts
+    collection, followed by another admission measurement.
     """
     from molt.disk_capacity import (
         DISK_GUARD_HIGH_WATER_ENV,
+        DiskCapacityError,
+        build_capacity_shortfall,
         minimum_headroom_bytes,
+        reclaim_target_bytes,
         require_build_capacity,
     )
     from molt.dx import canonical_toolchain_root
 
-    checkout = Path(record["checkout"])
     paths = [
         stage,
         checkout,
+        target,
         canonical_toolchain_root(checkout, env, require_exists=False),
     ]
     measure = None
-    if record["host"].get("wsl_distribution"):
-        proof_build_gb = record["host"]["proof_build_gb"]
-        if proof_build_gb * 1024**3 > minimum_headroom_bytes(env):
-            env = {**env, DISK_GUARD_HIGH_WATER_ENV: str(proof_build_gb)}
-        paths.append(Path("/mnt/c"))
-        measure = wsl_host_room(record["host"]["wsl_vhdx"])
-    require_build_capacity(tuple(paths), env=env, measure_free_bytes=measure)
+    wsl_mount = None
+    if host.wsl_distribution:
+        if host.wsl_vhdx is None:
+            raise ValueError(f"{host.name}: WSL capacity requires the admitted VHDX")
+        if host.proof_build_gb * 1024**3 > minimum_headroom_bytes(env):
+            env = {**env, DISK_GUARD_HIGH_WATER_ENV: str(host.proof_build_gb)}
+        wsl_mount = Path("/mnt/c")
+        paths.append(wsl_mount)
+        measure = wsl_host_room(host.wsl_vhdx)
+    if host.os is not authorities().HostOS.LINUX:
+        require_build_capacity(paths, env=env, measure_free_bytes=measure)
+        return
+    if host.custody_root is None:
+        raise ValueError(f"{host.name}: no admitted farm custody root")
+    root = Path(host.custody_root)
+    admission = build_capacity_shortfall(
+        paths, env=env, artifact_root=root, measure_free_bytes=measure
+    )
+    if not isinstance(admission, DiskCapacityError):
+        return
+    device = root.stat().st_dev
+    for probe in admission.rejected:
+        if probe.error is not None or probe.measured_path is None:
+            raise admission
+        if (
+            probe.measured_path != wsl_mount
+            and probe.measured_path.stat().st_dev != device
+        ):
+            raise admission
+
+    def wsl_room(path: Path) -> int:
+        assert measure is not None and wsl_mount is not None
+        return min(measure(path), measure(wsl_mount))
+
+    collect_farm_targets(
+        host,
+        required_free_bytes=reclaim_target_bytes(env),
+        measure_free=wsl_room if measure is not None else None,
+        environ=env,
+    )
+    second = build_capacity_shortfall(
+        paths, env=env, artifact_root=root, measure_free_bytes=measure
+    )
+    if isinstance(second, DiskCapacityError):
+        raise second
 
 
 def provision(record: dict, stage: Path, slot: int) -> dict[str, str]:
-    from molt import checkout_provisioning
+    from molt import artifact_index, checkout_provisioning
     from molt.dx import canonical_toolchain_root
+    from molt.file_publication import resolve_owned_path
     from molt.tool_releases import (
         discover_tool,
         provision_archive,
@@ -2646,9 +2981,20 @@ def provision(record: dict, stage: Path, slot: int) -> dict[str, str]:
 
     checkout = Path(record["checkout"])
     env = worker_environment(record, slot)
-    roots = fixture_roots(record, env)
+    target = resolve_owned_path(Path(env["CARGO_TARGET_DIR"]))
     tool_root = canonical_toolchain_root(checkout, env, require_exists=False)
-    require_worker_capacity(record, stage, env)
+    require_worker_capacity(record_host(record), checkout, stage, target, env)
+    roots = fixture_roots(record, env)
+    root = target.parent.parent
+    root.mkdir(parents=True, exist_ok=True)
+    if (
+        artifact_index.record_artifact(
+            target, root=root, lease=None, used_at=time.time()
+        )
+        is None
+    ):
+        raise RuntimeError(f"farm slot {target} is outside its storage index")
+    artifact_index.touch_artifact(target, root=root)
     for seed in record["seeds"]:
         release = tool_release(seed["name"], checkout)
         asset = host_asset(release)
@@ -2800,9 +3146,9 @@ class WorkerSlot(NamedTuple):
 
 
 def _acquire_worker_slot(
-    stage_root: Path, slots: int, *, rank: int, arrival_ns: int
+    stage_root: Path, locks: tuple[Path, ...], *, rank: int, arrival_ns: int
 ) -> WorkerSlot:
-    """One of the host's ``slots`` worker locks; waits for a free one.
+    """Take one of the host's worker locks, waiting for a free one.
 
     Each run has its own staged worktree, so runs are independent; the slot
     count bounds the host's concurrent memory (``max_workers`` in
@@ -2816,27 +3162,107 @@ def _acquire_worker_slot(
     from molt.host_capacity import _drop_ticket, _first_in_line, _take_ticket
 
     deadline = time.monotonic() + WORKER_SLOT_WAIT_S
-    names = [
-        "trunk-worker.lock" if slot == 0 else f"trunk-worker.{slot}.lock"
-        for slot in range(max(1, slots))
-    ]
     queue = stage_root / "trunk-worker.queue"
     ticket, held = _take_ticket(queue, rank, arrival_ns=arrival_ns)
     try:
         while True:
             if _first_in_line(queue, ticket):
-                for index, name in enumerate(names):
-                    handle = _try_acquire_file_lock(stage_root / name)
+                for index, path in enumerate(locks):
+                    handle = _try_acquire_file_lock(path)
                     if handle is not None:
                         return WorkerSlot(handle, index)
             if time.monotonic() >= deadline:
                 raise FileLockTimeout(
-                    f"all {len(names)} trunk worker slot(s) on this host stayed "
+                    f"all {len(locks)} trunk worker slot(s) on this host stayed "
                     f"busy for {WORKER_SLOT_WAIT_S} s"
                 )
             time.sleep(5)
     finally:
         _drop_ticket(ticket, held)
+
+
+def retain_linux_slot(stage: Path, lock: _FileLockHandle) -> None:
+    """Store a copy of the held flock through the service's stop operation."""
+    from tools.command_execution import CommandExecutor
+
+    fd = lock.file.fileno()
+    commands = CommandExecutor.for_file(__file__, stem="MOLT_CROSS")
+    proc = commands.start_owned(
+        ["systemd-notify", f"--fd={fd}", "--fdname=slot", "FDSTORE=1"],
+        pass_fds=(fd,),
+    )
+    if proc.wait() != 0:
+        raise RuntimeError("the farm service refused its worker slot lock")
+    query = commands.start_owned(
+        [
+            "systemctl",
+            "--user",
+            "show",
+            "--property=NFileDescriptorStore",
+            "--value",
+            farm_service(str(stage)),
+        ],
+        stdout=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+    )
+    output, _ = query.communicate()
+    if query.returncode != 0 or output.strip() != "1":
+        raise RuntimeError("the farm service did not retain its worker slot lock")
+
+
+def launch_worker(record_path: Path) -> int:
+    """A process launcher can hand its worker to the same Linux service."""
+    from tools.command_execution import CommandExecutor
+
+    stage = record_path.parent
+    record = json.loads(record_path.read_text(encoding="utf-8"))
+    host, _ = transfer_for_record(record)
+    if host.os is not authorities().HostOS.LINUX:
+        return worker(record_path)
+    if (stage / ".molt-owner").read_text(encoding="utf-8").strip() != record["nonce"]:
+        raise ValueError("remote staging ownership changed")
+    argv = [
+        sys.executable,
+        "-B",
+        str(Path(__file__).resolve()),
+        "_service-worker",
+        "--record",
+        str(record_path),
+    ]
+    commands = CommandExecutor.for_file(__file__, stem="MOLT_CROSS")
+    session = [
+        "/bin/sh",
+        "-ec",
+        user_service_environment() + 'exec "$@"',
+        "farm-service",
+    ]
+    with interrupt_on_termination():
+        process = commands.start_owned(
+            [
+                *session,
+                *linux_worker_service(
+                    host, argv, str(_REPO_ROOT), str(stage), acknowledge_start=False
+                ),
+            ]
+        )
+        try:
+            return process.wait()
+        except KeyboardInterrupt:
+            stop = commands.start_owned(
+                [
+                    *session,
+                    "systemctl",
+                    "--user",
+                    "stop",
+                    "--",
+                    farm_service(str(stage)),
+                ]
+            )
+            if stop.wait() != 0:
+                raise RuntimeError("could not stop the farm worker service")
+            process.wait()
+            raise
 
 
 def worker(record_path: Path) -> int:
@@ -2846,10 +3272,13 @@ def worker(record_path: Path) -> int:
     bind_standard_streams(stage / "worker.log")
     authorities()
     record = json.loads(record_path.read_text(encoding="utf-8"))
-    transfer_for_record(record)
+    host, _ = transfer_for_record(record)
+    inherited_slot = host.os is authorities().HostOS.LINUX
     status = TerminalStatus.INFRASTRUCTURE
     cells = []
     lock = None
+    target = None
+    slot_acquired_at: datetime | None = None
     unresolved_child = False
     # A landing waits for the host's integration slot before it takes a
     # worker slot, so a queued landing holds no slot another run could use.
@@ -2860,7 +3289,7 @@ def worker(record_path: Path) -> int:
             "nonce"
         ]:
             raise ValueError("remote staging ownership changed")
-        from molt import host_capacity
+        from molt import artifact_index, host_capacity
         from tools.cross_run import FarmPurpose
 
         purpose = (
@@ -2882,21 +3311,25 @@ def worker(record_path: Path) -> int:
             )
         slot = _acquire_worker_slot(
             stage.parent,
-            record_host(record).max_workers,
+            worker_slot_locks(host),
             rank=purpose.slot_rank,
             arrival_ns=int(
                 datetime.fromisoformat(record["created_at"]).timestamp() * 1e9
             ),
         )
         lock = slot.lock
+        slot_acquired_at = datetime.now(UTC)
         from molt.file_locks import _release_file_lock
 
         def release_host_lock():
-            _release_file_lock(lock)
+            _release_file_lock(lock, unlock=not inherited_slot)
 
         # The canonical waiter registers its wait later: on shutdown the
         # child closes before its source use and then this host lease.
         atexit.register(release_host_lock)
+        if inherited_slot:
+            retain_linux_slot(stage, lock)
+            write_json(stage / "worker-slot.json", slot.index)
         for path, commit in (
             (Path(record["checkout"]), record["commit"]),
             (_REPO_ROOT, record["controller_commit"]),
@@ -2915,6 +3348,7 @@ def worker(record_path: Path) -> int:
             ):
                 raise ValueError("remote source has tracked edits")
         env = provision(record, stage, slot.index)
+        target = Path(env["CARGO_TARGET_DIR"])
         if held_work_dir is not None:
             # The executor's own request must see this hold, or it would wait
             # for its own worker forever.
@@ -2923,6 +3357,7 @@ def worker(record_path: Path) -> int:
             ):
                 raise ValueError("the executor resolves another host-work directory")
             env.update(host_capacity.held_slot_environment())
+        from molt.dx import bind_repo_src_pythonpath
         from tools.venv_exec import venv_python
 
         python = str(venv_python(Path(env["UV_PROJECT_ENVIRONMENT"])))
@@ -2932,6 +3367,7 @@ def worker(record_path: Path) -> int:
         for cell in record["cells"]:
             directory = stage / cell
             directory.mkdir(exist_ok=False)
+            child = dict(env)
             argv = [
                 python,
                 "-B",
@@ -2942,11 +3378,11 @@ def worker(record_path: Path) -> int:
                 str(directory / "receipt.json"),
             ]
             if "landing" in record:
+                bind_repo_src_pythonpath(_REPO_ROOT, child)
                 argv = [
                     python,
                     "-B",
-                    "-m",
-                    "tools.trunk_landing",
+                    str(_REPO_ROOT / "tools" / "trunk_landing.py"),
                     "--record",
                     str(record_path),
                     "--output",
@@ -2956,7 +3392,6 @@ def worker(record_path: Path) -> int:
                 directory / "cmd.json",
                 {"argv": argv, "commit": record["commit"], "cwd": record["checkout"]},
             )
-            child = dict(env)
             child["PYTEST_ADDOPTS"] = (
                 "--junitxml="
                 + shlex.quote(str(directory / "junit.xml"))
@@ -3022,7 +3457,20 @@ def worker(record_path: Path) -> int:
         raise
     finally:
         if not unresolved_child:
-            publish_worker_result(record, stage, cells, status)
+            terminal = SERVICE_TERMINAL_RECORD if inherited_slot else TERMINAL_RECORD
+            publish_worker_result(
+                record,
+                stage,
+                cells,
+                status,
+                terminal=terminal,
+                slot_acquired_at=slot_acquired_at,
+            )
+            if target is not None:
+                try:
+                    artifact_index.touch_artifact(target, root=target.parent.parent)
+                except OSError as error:
+                    print(f"farm slot last use: {error}", file=sys.stderr)
             if lock is not None:
                 atexit.unregister(release_host_lock)
                 release_host_lock()
@@ -3054,7 +3502,13 @@ def copy_declared_evidence(receipt: dict, checkout: Path, directory: Path) -> No
 
 
 def publish_worker_result(
-    record: dict, stage: Path, cells: list, status: TerminalStatus
+    record: dict,
+    stage: Path,
+    cells: list,
+    status: TerminalStatus,
+    *,
+    terminal: str,
+    slot_acquired_at: datetime | None,
 ) -> None:
     """Publish completion only after the existing detached owner closed."""
     sys.stdout.flush()
@@ -3077,7 +3531,7 @@ def publish_worker_result(
                         item, cell + "/" + item.relative_to(stage / cell).as_posix()
                     )
     write_json(
-        stage / "terminal.json",
+        stage / terminal,
         {
             "schema": SCHEMA,
             "commit": record["commit"],
@@ -3085,6 +3539,9 @@ def publish_worker_result(
             "status": status,
             "cells": cells,
             "archive_sha256": digest(archive),
+            "slot_acquired_at": slot_acquired_at.isoformat()
+            if slot_acquired_at is not None
+            else None,
             "finished_at": datetime.now(UTC).isoformat(),
             "largest_process_peak_rss_kb": _largest_child_peak_rss_kb(),
         },
@@ -3160,7 +3617,10 @@ def main(argv: list[str] | None = None) -> int:
     retire = sub.add_parser(
         "retire", help="retire every terminal run of a host that is not yet retired"
     )
-    retire.add_argument("--host", required=True)
+    retirement_subject = retire.add_mutually_exclusive_group(required=True)
+    retirement_subject.add_argument("--host")
+    retirement_subject.add_argument("--record", type=Path)
+    retire.add_argument("--inventory", type=Path)
     stop = sub.add_parser(
         "cancel", help="stop a launched run's worker tree and close it as cancelled"
     )
@@ -3171,10 +3631,13 @@ def main(argv: list[str] | None = None) -> int:
         "--inventory", type=Path, default=_REPO_ROOT / "tools/cross_hosts.toml"
     )
     show.add_argument("--host", required=True)
-    internal = sub.add_parser("_worker", help=argparse.SUPPRESS)
-    internal.add_argument("--record", type=Path, required=True)
+    for entry in ("_worker", "_service-worker"):
+        internal = sub.add_parser(entry, help=argparse.SUPPRESS)
+        internal.add_argument("--record", type=Path, required=True)
     args = parser.parse_args(argv)
     if args.action == "_worker":
+        return launch_worker(args.record)
+    if args.action == "_service-worker":
         return worker(args.record)
     authorities()
     try:
@@ -3190,7 +3653,16 @@ def main(argv: list[str] | None = None) -> int:
             state = cancel(args.record, reason=args.reason)
             return 0 if state is RunState.CANCELLED else 1
         if args.action == "retire":
-            outcomes = retire_terminal_runs(args.host)
+            inventory = (
+                None
+                if args.inventory is None
+                else tuple(authorities().parse_inventory(args.inventory))
+            )
+            if args.record is not None:
+                status = retire_record(args.record, inventory=inventory)
+                print(f"trunk-loop: {args.record} {status}")
+                return 0 if status is RemoteRetirement.RETIRED else 1
+            outcomes = retire_terminal_runs(args.host, inventory=inventory)
             for run_id, status in outcomes.items():
                 print(f"trunk-loop: {run_id} {status}")
             return (

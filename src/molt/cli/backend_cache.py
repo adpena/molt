@@ -26,6 +26,7 @@ from molt.default_paths import (
     shared_stdlib_cache_entry,
     native_stdlib_archive_cache_entry,
     shared_stdlib_publish_lock_path,
+    stdlib_archive_cache_root,
 )
 
 from molt.backend_protocol import BackendEmissionOrigin, BackendStdlibOrigin
@@ -1383,12 +1384,15 @@ def _shared_stdlib_manifest(
 
 
 @contextmanager
-def _shared_stdlib_cache_lock(stdlib_object_path: Path) -> Generator[None]:
+def _shared_stdlib_cache_lock(
+    stdlib_object_path: Path, *, shared: bool = False
+) -> Generator[None]:
     lock_path = shared_stdlib_publish_lock_path(stdlib_object_path)
     handle = _acquire_file_lock(
         lock_path,
         timeout_s=None,
         timeout_message=f"Timed out waiting for shared stdlib cache lock {lock_path}.",
+        shared=shared,
     )
     try:
         yield
@@ -1869,6 +1873,11 @@ def _shared_stdlib_cache_validation_token(
                 stdlib_object_path,
                 ["shared stdlib generation changed during locked validation"],
             )
+        if (
+            after is not None
+            and stdlib_archive_cache_root(stdlib_object_path) is not None
+        ):
+            refresh_cache_entry_recency(stdlib_object_path.parent)
         return after
 
 

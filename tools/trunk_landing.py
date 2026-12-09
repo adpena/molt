@@ -40,6 +40,7 @@ from tools.proof_receipts import SourceTreeState  # noqa: E402
 
 if TYPE_CHECKING:
     from tools.cross_run import HostOS
+    from tools.trunk_loop import ControllerRef
 
 SCHEMA = "molt.remote-landing.v2"
 HOST_SETTING = "MOLT_LANDING_GATE_HOST"
@@ -55,9 +56,18 @@ def _inventory_path(repo: Path) -> Path:
     return (controller.root if controller else repo) / "tools/cross_hosts.toml"
 
 
-@functools.cache
+_HOST_SNAPSHOTS: dict[Path, tuple[Host, ...]] = {}
+
+
+def _pin_hosts(inventory: Path) -> tuple[Host, ...]:
+    hosts = tuple(parse_inventory(inventory)) if inventory.is_file() else ()
+    _HOST_SNAPSHOTS[inventory] = hosts
+    return hosts
+
+
 def _pinned_hosts(inventory: Path) -> tuple[Host, ...]:
-    return tuple(parse_inventory(inventory)) if inventory.is_file() else ()
+    hosts = _HOST_SNAPSHOTS.get(inventory)
+    return _pin_hosts(inventory) if hosts is None else hosts
 
 
 def gate_host(
@@ -76,20 +86,23 @@ def gate_host(
     env = os.environ if environ is None else environ
     explicit = env.get(HOST_SETTING, "").strip()
     inventory = _inventory_path(repo)
-    if explicit:
-        if explicit != LOCAL_GATES:
-            _pinned_hosts(inventory)
-        return None if explicit == LOCAL_GATES else explicit
-    return _default_gate_host(inventory, purpose)
+    if explicit == LOCAL_GATES:
+        return None
+    return _default_gate_host(inventory, purpose, explicit)
 
 
 @functools.cache
-def _default_gate_host(inventory: Path, purpose: FarmPurpose) -> str | None:
+def _default_gate_host(
+    inventory: Path, purpose: FarmPurpose, explicit: str
+) -> str | None:
     from tools import cross_run
 
+    hosts = _pin_hosts(inventory)
+    if explicit:
+        return explicit
     # parse_inventory refuses two hosts for one purpose.
     host = next(
-        (h for h in _pinned_hosts(inventory) if purpose in h.gate_purposes),
+        (h for h in hosts if purpose in h.gate_purposes),
         None,
     )
     if host is None:
@@ -202,6 +215,10 @@ def request_digest(request: dict) -> str:
     ).hexdigest()
 
 
+class RemoteGateStopped(DriverError):
+    """Farm admission refused or the run closed without deciding the candidate."""
+
+
 def admit_result(receipt: dict, request: dict, *, config: GateConfig) -> None:
     expected = {
         "schema": SCHEMA,
@@ -222,7 +239,7 @@ def admit_result(receipt: dict, request: dict, *, config: GateConfig) -> None:
             f"remote landing receipt has an unknown status: {receipt.get('status')!r}"
         ) from exc
     if status is TerminalStatus.INFRASTRUCTURE:
-        raise DriverError(
+        raise RemoteGateStopped(
             f"remote landing infrastructure stopped: {receipt.get('error')}"
         )
     if receipt.get("source_tree_state") != SourceTreeState.CLEAN:
@@ -315,11 +332,19 @@ def run_remote_keep_going(
     host: str,
     config: GateConfig,
     purpose: FarmPurpose,
+    controller_ref: ControllerRef | None = None,
 ) -> RemoteRun:
     """Run every gate on ``host`` even after a failure (postsubmit): a red run
     returns its logs and failure so the caller attributes every failing test."""
     return _remote_run(
-        repo, commit, gates, host=host, config=config, keep_going=True, purpose=purpose
+        repo,
+        commit,
+        gates,
+        host=host,
+        config=config,
+        keep_going=True,
+        purpose=purpose,
+        controller_ref=controller_ref,
     )
 
 
@@ -332,7 +357,10 @@ def _remote_run(
     config: GateConfig,
     keep_going: bool,
     purpose: FarmPurpose,
+    controller_ref: ControllerRef | None = None,
 ) -> RemoteRun:
+    from molt.disk_capacity import DiskCapacityError
+
     try:
         return _run_remote(
             repo,
@@ -342,7 +370,12 @@ def _remote_run(
             config=config,
             keep_going=keep_going,
             purpose=purpose,
+            controller_ref=controller_ref,
         )
+    except DiskCapacityError as exc:
+        raise RemoteGateStopped(
+            f"remote landing capacity refused on {host}: {exc}"
+        ) from exc
     except DriverError:
         raise
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
@@ -351,17 +384,23 @@ def _remote_run(
         ) from exc
 
 
-def _cancel_abandoned(record_path: Path, reason: str) -> None:
-    """Cancel a still-launched run whose collector gave up; never mask the
-    collector's own error with the cancellation's."""
+def _cancel_abandoned(record_path: Path, reason: str) -> bool:
+    """Close a stopped collector's own run and report whether it can retire."""
     from tools import trunk_loop
 
     try:
-        state = json.loads(record_path.read_text(encoding="utf-8"))["state"]
-        if trunk_loop.RunState(state) is trunk_loop.RunState.LAUNCHED:
-            trunk_loop.cancel(record_path, reason=reason)
+        record = json.loads(record_path.read_text(encoding="utf-8"))
+        state = trunk_loop.RunState(record["state"])
+        if state is trunk_loop.RunState.LAUNCHED:
+            state = trunk_loop.cancel(record_path, reason=reason)
+        return state in {
+            trunk_loop.RunState.CANCELLED,
+            trunk_loop.RunState.COLLECTED,
+            trunk_loop.RunState.VANISHED,
+        }
     except Exception as exc:  # noqa: BLE001 - reported; the caller re-raises
         print(f"farm: could not cancel {record_path}: {exc}", file=sys.stderr)
+        return False
 
 
 def terminal_exception(log: Path) -> str | None:
@@ -402,6 +441,7 @@ def _run_remote(
     config: GateConfig,
     keep_going: bool,
     purpose: FarmPurpose,
+    controller_ref: ControllerRef | None = None,
 ) -> RemoteRun:
     from molt.dx import artifact_root
     from tools import trunk_loop
@@ -412,7 +452,8 @@ def _run_remote(
         recorded_gate_seconds,
     )
 
-    inventory = _pinned_hosts(_inventory_path(repo))
+    inventory_path = _inventory_path(repo)
+    inventory = _pinned_hosts(inventory_path)
     # The farm keeps no run history, so this Mac orders the request from the
     # host's collected receipts: cheap gates first, within each rule's order.
     # The farm keeps the order it is sent (an unseen gate counts as 0 s).
@@ -441,7 +482,12 @@ def _run_remote(
         commit=commit,
         cell=["landing"],
     )
-    record_path = trunk_loop.start(args, landing=request, repo=repo)
+    if controller_ref is None:
+        record_path = trunk_loop.start(args, landing=request, repo=repo)
+    else:
+        record_path = trunk_loop.start(
+            args, landing=request, repo=repo, controller_ref=controller_ref
+        )
     try:
         with trunk_loop.interrupt_on_termination():
             rc = trunk_loop.collect(record_path, inventory=inventory)
@@ -451,11 +497,13 @@ def _run_remote(
         # signal reaches the collector as KeyboardInterrupt, but a guard that
         # stops the collector's SSH child first surfaces as a transport error
         # (2026-12-07: a run so orphaned stayed launched and waited for a slot).
-        _cancel_abandoned(record_path, f"its landing driver stopped: {exc!r}")
+        if _cancel_abandoned(record_path, f"its landing driver stopped: {exc!r}"):
+            trunk_loop.start_retirement(record_path, inventory_path=inventory_path)
         raise
     record = json.loads(record_path.read_text(encoding="utf-8"))
     if record.get("state") != "collected":
         raise DriverError(f"remote landing completion unknown: {record_path}")
+    trunk_loop.start_retirement(record_path, inventory_path=inventory_path)
     result = record_path.parents[2] / "landing" / record["run_id"] / "receipt.json"
     if not result.is_file():
         # No receipt: the worker failed before the landing cell (provision,
@@ -463,7 +511,7 @@ def _run_remote(
         # carries holds the first; the cell's run.log, when present, the second.
         log = result.parent / "worker.log"
         run_log = result.parent / "run.log"
-        raise DriverError(
+        raise RemoteGateStopped(
             "remote landing published no receipt: "
             + (terminal_exception(log) or "no exception logged")
             + f"; worker log {log}"
@@ -471,8 +519,7 @@ def _run_remote(
         )
     receipt = json.loads(result.read_text(encoding="utf-8"))
     if "error" in receipt:
-        # The farm names its logs under the run's stage, which retirement
-        # removed; the reader has the collected copy.
+        # The stage is eligible for retirement; point at the collected copy.
         sep = "\\" if trunk_loop.record_host(record).is_windows else "/"
         remote_output = record["stage"].rstrip("/\\") + sep + "landing"
         receipt["error"] = str(receipt["error"]).replace(
@@ -519,7 +566,7 @@ def execute(record: dict, output: Path) -> int:
     from tools import molt_dev as drv, trunk_loop
     from tools.molt_dev_gates import admit_selected_output_capacity, run_selected_gates
     from tools.trunk_loop import TerminalStatus
-    from molt.dx import RunContext
+    from molt.dx import RunContext, bind_repo_src_pythonpath
 
     request = record["landing"]
     repo = Path(record["checkout"])
@@ -553,6 +600,10 @@ def execute(record: dict, output: Path) -> int:
         result["refused_toolchains"] = refused_reasons(output)
         runnable = [g for ordinal, g in enumerate(gates) if ordinal not in deferred]
         env = dict(os.environ)
+        bind_repo_src_pythonpath(repo, env)
+        env["PYTHONPATH"] = os.pathsep.join(
+            (str(repo), env["PYTHONPATH"], str(output.parent))
+        )
         # The farm host runs its gates itself; it never routes them onward.
         env[HOST_SETTING] = LOCAL_GATES
         prepared = config.prepare(

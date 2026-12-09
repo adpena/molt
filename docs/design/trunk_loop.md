@@ -149,20 +149,13 @@ The inventory declares the WSL VHDX's C: identity, 120 GiB disk budget, 24 GiB
 memory, 4 GiB swap and a minimum 20 GiB proof-build headroom. Admission verifies
 the distribution's registered VHDX path and reads free space through `/mnt/c`,
 never the virtual ext4 free-space report. A mismatched Windows profile stops
-before installation. Under the owner's 2026-11-02 approval, `provision` caps
-`molt-gate` at 120 GiB (raised from 80 GiB on 2026-11-09 for the runtime release-output
-cell, under the owner's HF-706 approval), trims its filesystem and compacts its VHDX. Root used bytes
-(including Cargo/uv caches) plus 20 GiB build headroom must fit the cap. Only
-`molt-gate` is stopped. With the correct block-device size a subsequent run
-performs no disk mutation; `run` admits but never changes the cap. The declared
-`vmIdleTimeout=-1` retains WSL's internal attachment after distro termination.
-Disk maintenance releases the idle utility VM only after `--list --running
---quiet` proves no distribution is running; it refuses if another distro is
-active. Neither
-`.wslconfig` nor sparse mode is changed.
-A pending marker beside the registered VHDX survives an interrupted shrink or
-compaction. It is removed only after successful compaction, so a resumed
-provision cannot mistake a resized disk for completed disk maintenance.
+before installation. Root used bytes (including Cargo/uv caches) plus 20 GiB
+build headroom must fit the cap. If the virtual disk differs from the cap or
+there is a pending maintenance marker, provisioning refuses. The farm operator
+stops admissions, drains farm and interactive sessions, and performs the
+resize, trim and compaction offline. The operator clears an existing maintenance
+marker after successful compaction. A subsequent provision verifies the cap
+and marker before installation.
 
 The reviewed [WSL 3.0.3 resize implementation, lines 1813-1870](https://github.com/microsoft/WSL/blob/3.0.3/src/windows/service/exe/LxssUserSession.cpp#L1813-L1870)
 checks that the VHD is detached, resizes ext4 first when shrinking, ejects it,
@@ -185,33 +178,62 @@ purpose and selected gate inputs. Routing, launch, collection and retirement
 use the admitted inventory. Admission names any missing capability. Each
 transition has one owner.
 
+After the terminal record and archive are durable, the farm gate delegates
+retirement of that exact run to the detached supervisor. The supervisor
+records its log and exit status under the run's `retirement` directory.
+The run's collector lease excludes archive transfers and retirement from
+each other. Failed or abandoned cleanup remains in the run record for
+`trunk_loop retire --host HOST` to retry outside the landing path.
+
 | From | To | Writer and condition |
 | --- | --- | --- |
 | Request | Refused | The requester cannot bind the inputs or admit a host. |
 | Request | Preparing | The requester records the pinned inputs and selected host. |
-| Preparing | Launched | The launcher records the acknowledged worker identity. |
+| Preparing | Launched | The launcher records the OS acknowledgement for the run. |
 | Preparing | Abandoned | The launcher or recovery owner proves that launch was never attempted. |
-| Launched | Leased | The worker acquires the eligible slot and records its PID, process start and expiry. |
+| Launched | Leased | The worker acquires the eligible slot and records its number while holding the flock. |
 | Leased | Running | The worker admits capacity once and starts the selected gates. |
 | Running | Terminal | The worker records success, candidate failure or infrastructure failure after the execution tree closes. |
 | Terminal | Collected | The collector validates the request, source and evidence bindings and records the outcome. |
 | Preparing or Launched | Collected | The collector validates terminal evidence after a lost launch acknowledgement. |
 | Launched, Leased or Running | Vanished | The collector confirms the worker and its execution tree closed without a terminal record. |
-| Launched, Leased or Running | Cancelled | The cancellation owner proves worker identity and confirms the execution tree closed. |
+| Launched, Leased or Running | Cancelled | The cancellation owner binds the nonce-owned OS service and stops its execution tree. |
 
 Each landing host reserves slot zero for landing and precheck. Exec waits for an available slot.
 Postsubmit waits for a slot outside the reservation. An inventory that routes
 both classes to a host needs at least two slots. A worker owns its lease until
-closure. Recovery can reclaim an expired lease only after it proves the owner
-and execution tree have closed. Collection and cancellation serialize on the
-run record. Recovery validates the host and recorded process identity before
-signalling a worker.
+closure. Collection and cancellation serialize on the run record. Recovery
+validates the host and nonce-owned service before stopping a worker.
 
 If main moves at submit, the integration driver prepares a new candidate.
 Previously passed gates carry only when their declared inputs match. A changed
 input or selection reruns the affected gate. A failed batch bisects at its
 stack boundaries. Publication leaves each commit's postsubmit gates owed until
 a verdict closes them. An infrastructure failure retains that obligation.
+
+Linux workers run in a nonce-named user service with `ExitType=main` and
+`KillMode=control-group`. Worker exit stops the whole service, including a
+cache daemon started by a cold Cargo gate. Systemd bounds the service,
+including slot admission and any gate, to 12 hours. Linux startup relies on
+that deadline and skips the sweep of other runs.
+The process entry point also starts and waits for that same service when a
+pinned controller launches the worker directly. It preserves the controller's
+original process acknowledgement. This lets a landing test a candidate's
+worker under main's controller.
+Before running commands the worker stores its held slot flock in that service
+and durably publishes its slot number. The manager keeps the flock through
+service stop, including while stopping descendants that closed their inherited
+descriptor. WSL keeps its client waiting for the service. Reusing the slot,
+reclaiming its Cargo target, and retiring a run's stage and worktrees use that
+flock. Retirement refuses a launched run with a missing slot record.
+The service publishes the terminal receipt after its worker tree stops.
+Collection accepts it after the service stops. Cancellation
+uses the nonce-owned service's stop operation. Native Windows and macOS
+retain their runs if a cancellation would need to signal a process.
+
+Each slot's Cargo target has its own storage index under the host custody
+root. Windows and macOS lack this farm lock handoff. Their slot targets and
+launched run allocations stay outside automatic farm reclamation.
 
 `tools/trunk_landing.gate_host` routes each farm run by its typed purpose
 (`cross_run.FarmPurpose`: landing, precheck, postsubmit, exec) to the one inventory
@@ -267,9 +289,21 @@ spent 23,156 gate-seconds (about 4 hours wall) on the CPU-saturated Mac while
 molt-gate's 24 cores were idle.
 
 Each farm worker slot builds into its own Cargo target,
-`<custody_root>/target/farm-slot-<N>`, across run worktrees. It is a
-coordinate of the host's storage record, so launches lease it and the
-collector can retire it. Existing guarded-controller cache retention remains enabled;
+`<custody_root>/target/.farm-slot-<N>/target/cargo`, across run worktrees.
+On a measured shortfall the collector tries one host-wide flock and exits
+successfully if it is held. It first retires idle shared-stdlib generations
+on the short volume, in last-use order. The canonical generation directories
+record publication and reader use. Native links and shared-image construction
+hold the archive generation's shared lock through linker exit. The collector
+reads flat metadata and acquires the prune and exclusive publication locks
+before removal.
+It measures free space after each retirement. If more space is needed, the
+collector tries each slot flock in last-use
+order, using the newer of the record and the target's last-use stamp, and
+hands only its single recorded coordinate to the existing Cargo
+collector. It keeps a target held by a build or record lock and measures free
+bytes after collection. The previous slot locations are outside this
+collector's custody. Existing guarded-controller cache retention remains enabled;
 its budgets cover classified evictable entries, not a hard quota on all Cargo
 outputs. Reuse and retention qualification on the live hosts remain separate
 from this path selection. Existing hand-made environments remain in custody
@@ -287,9 +321,9 @@ by [durable file identity](durable_file_identity.md). WSL images without
 `molt-gate`'s `/etc/wsl.conf`, preserving other sections and publishing only
 changed bytes. This follows Microsoft's
 [documented WSL systemd mechanism](https://learn.microsoft.com/windows/wsl/systemd#how-to-enable-systemd).
-It restarts only `molt-gate` when the declaration changes or PID 1 has not yet
-become systemd; it never restarts another distribution. An active farm-worker
-lock refuses the restart. Provisioning and proof-run admission wait for udev
+If systemd requires a distribution restart, provisioning asks the farm
+operator to stop admissions and drain the distribution first. Provisioning
+and proof-run admission wait for udev
 and require the root filesystem's real `/dev/disk/by-uuid/<UUID>` block-device
 mapping. A missing or mismatched mapping refuses with its path before install
 or proof staging. The systemd/udev packages are host prerequisites; no UUID link
@@ -399,36 +433,24 @@ writer's own encoding, not decoded evidence.
 
 ### Worker liveness
 
-Every launcher acknowledges the worker's identity: pid, the start stamp that
-the OS stored at process creation, and on Linux the PID-namespace instance
-(kernel boot id and PID 1's start ticks). A restarted WSL distro has a new init
-under the same VM kernel, so its instance differs. macOS uses `ps` `lstart`;
-Windows uses the CIM `CreationDate`. These stamps are stored, never recomputed
-from the clock. The boot times that `kern.boottime` and `LastBootUpTime` report
-move with clock steps, so the collector uses them only as diagnostics. Each
-collector round trip probes that identity first and reads `terminal.json`
-second. A receipt that is still absent after the worker was seen gone can never
-appear. In that case the collector pulls `worker.log` beside the run record,
-records `state = "vanished"` with the observation, and fails at once. Its
-message names the pid, the instance restart time or the process change, and
-the retained stage. A launch that was never acknowledged has no identity; it
-fails as unknown and never waits. A live worker without a receipt stays
-unknown (exit 3 with `--no-wait`).
+On Linux and WSL the collector observes the nonce-owned user service and
+then reads `terminal.json`. Native macOS and Windows collectors observe their
+own worker's identity through `ps` or CIM before reading the receipt. A
+closed worker with no receipt leaves `worker.log` and a `vanished` record. A
+launch without an acknowledgement or terminal receipt fails as unknown. An
+active service without a receipt stays unknown (exit 3 with `--no-wait`).
 
-`trunk_loop cancel --record RUN --reason TEXT` stops a launched run: it takes
-the collector lease (refused while a collector lives), signals the recorded
-worker and every descendant that still bears its snapshot start stamp with
-SIGTERM, then SIGKILL after `CANCEL_GRACE_S`, records `state = "cancelled"`
-with the summary, and retires the run's allocations. A run that published its
-receipt first is collected instead; if collection refuses that result
-(`ResultRefused`: it does not bind the run, or a receipt has another or dirty
-source), the run is still cancelled, with the refusal recorded as
-`result_refused`, and retired. A transport or archive fault during that
-collection raises and leaves the run launched and collectable (2026-12-07: two refused runs stayed launched, and later starts
-collected each again for 35 s). A stopped landing driver cancels its own
-run, and the sweep cancels a run whose collector lease is free, so a dead
-collector never holds a worker slot (2026-11-30: an orphan held one of the two
-molt-gate slots for 90 minutes while nine runs queued).
+`trunk_loop cancel --record RUN --reason TEXT` takes the nonblocking collector
+lease. The Linux or WSL user manager stops the exact nonce-owned service and
+its cgroup before the caller records `cancelled`. Native macOS and Windows
+retain the run if they lack a terminal receipt. A receipt that arrived first
+is collected. A verified result that refuses admission closes the run with
+`result_refused`. A transport or archive error retains the launched record.
+
+The collected terminal receipt records `slot_acquired_at` before worker
+provisioning. Compare it with launch and the first gate's start to measure
+the slot wait and the subsequent preparation separately. An admission that
+stopped before taking a worker slot records a null timestamp.
 
 Each run's request names its `FarmPurpose`. Waiters take worker slots by
 purpose (landing and precheck, then post-submit, then exec), then by recorded creation

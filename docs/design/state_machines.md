@@ -147,9 +147,12 @@ writes `run.json` before any remote work; `collect` reads the worker's
   molt-gate held 26 worktrees and 13 stages of collected runs (~7.5 GB), and
   bat00's C: drive filled with Molt data. Retirement is now a typed field of a
   terminal record (`RemoteRetirement`: `RETIRED`, `DEFERRED` while the worker
-  runs, `FAILED`), never a new `RunState`. `collect` retires after the
-  `COLLECTED` record is durable; `start()` and `trunk_loop retire --host`
-  sweep unretired terminal runs. Allocations come only from a record whose host
+  runs, `FAILED`), never a new `RunState`. A farm gate returns its durable
+  `COLLECTED` result after handing that run's retirement to the existing
+  detached supervisor. Linux startup skips whole-host sweeps. Its systemd
+  service deadline closes a stuck worker even after its collector exits.
+  Explicit maintenance uses `trunk_loop retire --host HOST` or
+  `trunk_loop retire --record RUN`. Allocations come only from a record whose host
   matches the inventory; a worktree is removed only when `git worktree list`
   registers that exact path at the run's commit; the stage goes through the
   transport's owner-checked cleanup. Tests:

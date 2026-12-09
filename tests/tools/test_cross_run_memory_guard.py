@@ -186,8 +186,8 @@ def test_windows_sftp_source_and_destination_use_forward_slashes(tmp_path, monke
     assert transport.remote_path("results.zip") == r"C:\Molt\scratch\owned\results.zip"
 
 
-def _local_probe(host, pid):
-    """Run the real POSIX identity probe for a local pid; its output is the subject."""
+def _local_probe(pid: int) -> trunk_loop.ProcessProbe:
+    """Run the native macOS identity probe for a local pid."""
     from tests.process_guard_common import check_output_custody_subject_process
 
     return trunk_loop.ProcessProbe.parse(
@@ -195,7 +195,7 @@ def _local_probe(host, pid):
             [
                 "/bin/sh",
                 "-c",
-                f"set -eu\n{trunk_loop.posix_probe(host)}molt_probe {pid}",
+                f"set -eu\n{trunk_loop.macos_probe()}molt_probe {pid}",
             ],
             text=True,
         )
@@ -269,7 +269,7 @@ if g.exists():publish(c,'completed after launcher exit')
     from molt.process_model import pid_alive
 
     def probe():
-        return _local_probe(host, pid)
+        return _local_probe(pid)
 
     # The detached child's liveness is the progress signal; the harness's
     # per-test timeout owns hang detection, so load cannot fail a slow start.
@@ -355,10 +355,16 @@ def test_trunk_seed_inputs_reuses_content_addressed_archives(tmp_path, monkeypat
     ).read_bytes() == payload
 
 
-@pytest.mark.parametrize("interruption", ["transport", "publication"])
+@pytest.mark.parametrize(
+    ("interruption", "landing"),
+    [("transport", False), ("publication", False), ("publication", True)],
+)
 def test_trunk_collect_recovers_interrupted_transfer_and_preserves_evidence(
-    tmp_path, monkeypatch, interruption
-):
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    interruption: str,
+    landing: bool,
+) -> None:
     import hashlib
     import io
     import json
@@ -383,6 +389,15 @@ def test_trunk_collect_recovers_interrupted_transfer_and_preserves_evidence(
         "launcher_pid": 592,
         "worker": worker,
     }
+    if landing:
+        record["landing"] = {}
+        monkeypatch.setattr(
+            trunk_loop,
+            "retire_remote_run",
+            lambda *_a, **_k: pytest.fail(
+                "landing collection waited for remote retirement"
+            ),
+        )
     record_path.write_text(json.dumps(record), encoding="utf-8")
     output = io.BytesIO()
     with zipfile.ZipFile(output, "w") as archive:
@@ -444,6 +459,12 @@ def test_trunk_collect_recovers_interrupted_transfer_and_preserves_evidence(
         return actual_publish(path, payload, **kwargs)
 
     monkeypatch.setattr(file_publication, "atomic_write_bytes", publish)
+    if landing:
+        with trunk_loop.collector_lease(record_path):
+            with pytest.raises(
+                RuntimeError, match="another process holds collector.lock"
+            ):
+                trunk_loop.collect(record_path, wait=False)
     with pytest.raises(OSError, match="interrupted"):
         trunk_loop.collect(record_path, wait=False)
     assert (record_path.parent / "results.zip").exists() == (
@@ -454,6 +475,13 @@ def test_trunk_collect_recovers_interrupted_transfer_and_preserves_evidence(
     evidence = tmp_path / commit / "host/cell" / run_id / "run.log"
     assert evidence.read_bytes() == b"retained original bytes\r\n"
     assert json.loads(record_path.read_text(encoding="utf-8"))["state"] == "collected"
+    if landing:
+        with trunk_loop.collector_lease(record_path):
+            assert trunk_loop.collect(record_path, wait=False) == 1
+            with pytest.raises(
+                RuntimeError, match="another process holds collector.lock"
+            ):
+                trunk_loop.retire_record(record_path)
     assert transport.calls == (2 if interruption == "transport" else 1)
 
 
@@ -489,32 +517,37 @@ def test_wsl_launcher_holds_one_wsl_client_for_the_worker_lifetime():
     for forbidden in ("--shutdown", "--terminate", "MoltCodonUbuntu", ".wslconfig"):
         assert forbidden not in script
     launch = trunk_loop.wsl_launch_script(host, argv, "/w", stage)
-    assert launch.startswith("set -eu\nexec </dev/null >>")
-    assert launch.rstrip().endswith("exec " + shlex.join(argv))
-    assert launch.index("molt_probe $$") < launch.index("exec " + argv[0])
+    assert "loginctl show-user" in launch
+    *shell, body = shlex.split(launch[launch.index("exec systemd-run") :])
+    assert shell[:2] == ["exec", "systemd-run"] and "--wait" in shell
+    assert "--expand-environment=no" in shell
+    assert "--property=ExitType=main" in shell
+    assert "--property=KillMode=control-group" in shell
+    assert "--property=RuntimeMaxSec=43200s" in shell
+    assert "--property=FileDescriptorStoreMax=1" in shell
+    assert body.startswith("set -eu\nexec </dev/null >>")
+    assert body.rstrip().endswith("exec " + shlex.join(argv))
+    assert body.index('"$$" >') < body.index("exec " + argv[0])
+    assert "/proc/" not in body
     # The worker resolves the host's pinned uv first, never the user's own.
     assert ".local" not in launch
-    assert "export PATH=" + str(Path(argv[0]).parent) + ':"$HOME/.cargo/bin' in launch
+    assert "export PATH=" + str(Path(argv[0]).parent) + ':"$HOME/.cargo/bin' in body
     for unsafe in ("/home/a b", "/home/a'b"):
         with pytest.raises(ValueError, match="need no quoting"):
             trunk_loop.detached_script(host, argv, "/w", unsafe)
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX launch script execution")
-def test_wsl_launch_script_publishes_the_worker_identity_then_becomes_it(tmp_path):
-    """Run the real launch script under a stand-in for wsl.exe's session root."""
+def test_wsl_launch_script_acknowledges_its_worker_then_execs_it(
+    tmp_path: Path,
+) -> None:
+    """The service acknowledges its own worker without a start stamp."""
+    import shlex
     import sys
     import time
-    from dataclasses import replace
 
-    # The local OS selects its own probe; molt-gate's Linux probe runs in Linux cells.
-    host = replace(
-        _wsl_gate(),
-        os=cross_run.HostOS.MACOS
-        if sys.platform == "darwin"
-        else cross_run.HostOS.LINUX,
-    )
-    stage = tmp_path / "stage"
+    host = _wsl_gate()
+    stage = tmp_path / ("molt-cross-" + "0" * 32)
     stage.mkdir()
     release = tmp_path / "release"
     child = (
@@ -522,24 +555,18 @@ def test_wsl_launch_script_publishes_the_worker_identity_then_becomes_it(tmp_pat
         "print('worker', os.getpid(), repr(sys.stdin.read()), flush=True)\n"
         "while not pathlib.Path(sys.argv[1]).exists(): time.sleep(0.01)\n"
     )
-    launch = stage / "launch.sh"
-    launch.write_text(
+    service = shlex.split(
         trunk_loop.wsl_launch_script(
             host, [sys.executable, "-c", child, str(release)], str(tmp_path), str(stage)
-        ),
-        encoding="utf-8",
+        )
     )
-
-    def probe(pid):
-        return _local_probe(host, pid)
 
     from tests.process_guard_common import (
         close_owned_test_process,
         start_owned_test_process,
     )
 
-    # wsl.exe holds the instance exactly while this root process lives.
-    root = start_owned_test_process(["/bin/sh", str(launch)], stdin=subprocess.PIPE)
+    root = start_owned_test_process(service[-3:], stdin=subprocess.PIPE)
     try:
         identity_path = stage / "worker.identity"
         log = stage / "worker.log"
@@ -547,14 +574,12 @@ def test_wsl_launch_script_publishes_the_worker_identity_then_becomes_it(tmp_pat
             identity_path.exists() and b"worker" in log.read_bytes()
         ):
             time.sleep(0.01)
-        published = trunk_loop.ProcessProbe.parse(
+        acknowledgement = trunk_loop.acknowledge(
             identity_path.read_text(encoding="utf-8")
         )
-        # exec kept the pid: the identity is the worker's own, not a wrapper's.
-        assert published.pid == root.pid
+        assert acknowledgement == (root.pid, None)
         assert log.read_text(encoding="utf-8") == f"worker {root.pid} ''\n"
         assert not (stage / "worker.identity.partial").exists()
-        assert probe(root.pid).identity == published.identity is not None
     finally:
         release.write_text("done", encoding="utf-8")
         try:
@@ -562,7 +587,6 @@ def test_wsl_launch_script_publishes_the_worker_identity_then_becomes_it(tmp_pat
         finally:
             close_owned_test_process(root)
     assert root.returncode == 0
-    assert probe(root.pid).identity is None
 
 
 def _launched_record(tmp_path, *, worker=True):
@@ -573,7 +597,7 @@ def _launched_record(tmp_path, *, worker=True):
         "commit": "1" * 40,
         "run_id": "owned-run",
         "cells": ["portability.queue.linux"],
-        "stage": "/home/adpena/Molt/scratch/trunk-loop/molt-cross-owned",
+        "stage": "/home/adpena/Molt/scratch/trunk-loop/molt-cross-" + "a" * 32,
         "state": "launched",
         "launcher_pid": 7804,
         "worker": {
@@ -604,79 +628,46 @@ class _ObservedTransport:
     def shell_command(self, script: str, *, timeout: int = 60) -> str:
         self.scripts.append(script)
         probe, terminal = self.observations.pop(0)
-        return json.dumps(probe) + ("\n" + json.dumps(terminal) if terminal else "")
+        return probe + ("\n" + json.dumps(terminal) if terminal else "")
 
     def pull(self, name, target):
         self.pulled.append(name)
         target.write_bytes(b"uv sync finished\n")
 
 
-@pytest.mark.parametrize(
-    "change,reason",
-    [
-        # The distro idled out and the collector's own probe booted a new one.
-        (
-            {
-                "state": "",
-                "started": "",
-                "instance": "boot/7200000",
-                "instance_started_at": "2026-11-04T08:48:35Z",
-            },
-            "distro restarted at 2026-11-04T08:48:35Z (worker launched under "
-            "the instance started at 2026-11-04T08:20:00Z)",
-        ),
-        ({"state": "", "started": ""}, "the process no longer exists"),
-        ({"state": "Z"}, "the process exited (state Z)"),
-        ({"started": "9999999"}, "the pid now names another process started 9999999"),
-    ],
-)
-def test_collect_fails_at_once_with_evidence_when_the_worker_vanishes(
-    tmp_path, monkeypatch, change, reason
-):
+@pytest.mark.parametrize("state", ["inactive", "failed"])
+def test_collect_records_the_service_closure_without_a_pid_snapshot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
     record_path, record = _launched_record(tmp_path)
-    transport = _ObservedTransport([({**record["worker"], **change}, None)])
+    transport = _ObservedTransport([(state, None)])
     monkeypatch.setattr(
         trunk_loop, "transfer_for_record", lambda _record: (_wsl_gate(), transport)
     )
-    import time
-
-    install_module_view(
-        monkeypatch,
-        "time",
-        time,
-        trunk_loop,
-        sleep=lambda _s: pytest.fail("waited on a gone worker"),
-    )
-    with pytest.raises(trunk_loop.WorkerVanished) as failure:
+    unit = trunk_loop.farm_service(record["stage"])
+    with pytest.raises(trunk_loop.WorkerVanished, match=f"service {unit} exited"):
         trunk_loop.collect(record_path)
-    message = str(failure.value)
-    assert message.startswith(
-        "worker 592 on molt-gate is gone with no terminal receipt: " + reason
-    )
-    assert record["stage"] in message
-    # Evidence is durable beside the record; the remote stage is retained.
     assert transport.pulled == ["worker.log"]
     assert (record_path.parent / "worker.log").read_bytes() == b"uv sync finished\n"
     saved = json.loads(record_path.read_text(encoding="utf-8"))
     assert saved["state"] == "vanished"
-    assert saved["vanished"]["reason"] == reason
-    assert saved["vanished"]["current"]["pid"] == 592
-    # One round trip probes the worker before it reads the receipt (after
-    # the host's wait, which only tests for it).
-    script = transport.scripts[0]
-    assert script.index("molt_probe 592") < script.index("if test -f")
+    assert saved["vanished"]["reason"] == f"service {unit} exited"
+    assert saved["vanished"]["current"] is None
+    (script,) = transport.scripts
+    assert f"systemctl --user show --property=ActiveState --value -- {unit}" in script
+    assert "molt_probe" not in script
 
 
 def test_collect_fails_at_once_when_the_worker_never_published_identity(
     tmp_path, monkeypatch
 ):
     record_path, _record = _launched_record(tmp_path, worker=False)
-    transport = _ObservedTransport([(None, None)])
+    transport = _ObservedTransport([("inactive", None)])
     monkeypatch.setattr(
         trunk_loop, "transfer_for_record", lambda _record: (_wsl_gate(), transport)
     )
     with pytest.raises(
-        trunk_loop.WorkerVanished, match="worker 7804 .*before publishing"
+        trunk_loop.WorkerVanished, match="worker 7804 .*service .* exited"
     ):
         trunk_loop.collect(record_path)
     assert "molt_probe" not in transport.scripts[0]
@@ -689,7 +680,7 @@ def test_collect_refuses_an_unacknowledged_launch_without_waiting(
     del record["launcher_pid"], record["worker"]
     record["state"] = "preparing"
     record_path.write_text(json.dumps(record), encoding="utf-8")
-    transport = _ObservedTransport([(None, None)])
+    transport = _ObservedTransport([("inactive", None)])
     monkeypatch.setattr(
         trunk_loop, "transfer_for_record", lambda _record: (_wsl_gate(), transport)
     )
@@ -698,10 +689,11 @@ def test_collect_refuses_an_unacknowledged_launch_without_waiting(
     assert json.loads(record_path.read_text(encoding="utf-8"))["state"] == "preparing"
 
 
-def test_collect_waits_only_while_the_worker_identity_holds(tmp_path, monkeypatch):
+def test_collect_waits_only_while_the_farm_service_is_active(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     record_path, record = _launched_record(tmp_path)
-    alive = record["worker"]
-    transport = _ObservedTransport([(alive, None), (alive, None)])
+    transport = _ObservedTransport([("active", None), ("active", None)])
     monkeypatch.setattr(
         trunk_loop, "transfer_for_record", lambda _record: (_wsl_gate(), transport)
     )
@@ -712,15 +704,14 @@ def test_collect_waits_only_while_the_worker_identity_holds(tmp_path, monkeypatc
     slept = []
     install_module_view(monkeypatch, "time", time, trunk_loop, sleep=slept.append)
     # The worker exits after publishing; the receipt then wins over its absence.
-    transport.observations.append(
-        ({**alive, "state": "", "started": ""}, {"commit": "different"})
-    )
+    transport.observations.append(("terminal", {"commit": "different"}))
     with pytest.raises(ValueError, match="does not bind this run"):
         trunk_loop.collect(record_path)
     # The wait is on the host, a second at a time; the collector never sleeps.
     assert slept == []
-    assert "kill -0" not in transport.scripts[0]
-    assert "kill -0 592" in transport.scripts[-1]
+    assert 'test "$waited" -ge 0' in transport.scripts[0]
+    assert f'test "$waited" -ge {trunk_loop.REMOTE_WAIT_S}' in transport.scripts[-1]
+    assert all("kill -0" not in script for script in transport.scripts)
     assert json.loads(record_path.read_text(encoding="utf-8"))["state"] == "launched"
 
 
@@ -2407,6 +2398,7 @@ def test_start_closes_a_failed_preparation_and_keeps_a_failed_launch_collectable
     class Authorities:
         SSHTransport = Transport
         DetachedLauncher = cross_run.DetachedLauncher
+        HostOS = cross_run.HostOS
 
     monkeypatch.setattr(trunk_loop, "authorities", lambda: Authorities)
     monkeypatch.setattr(trunk_loop, "selected_host", lambda *_a, **_k: host)
@@ -2464,16 +2456,12 @@ def _retirement_record(tmp_path, *, state="collected", worker=None):
 
 
 class _RetirementTransport:
-    def __init__(self, probe="null"):
-        self.scripts, self.cleaned, self.probe = [], 0, probe
+    def __init__(self, verdict: str = "retired"):
+        self.scripts, self.cleaned, self.verdict = [], 0, verdict
 
     def shell_command(self, script: str, *, timeout: int = 60) -> str:
         self.scripts.append(script)
-        return (
-            self.probe + "\n"
-            if script.startswith("set -eu\n") and "molt_probe" in script
-            else ""
-        )
+        return self.verdict
 
     def pull(self, name, target):
         target.write_text("worker log\n", encoding="utf-8")
@@ -2484,12 +2472,16 @@ class _RetirementTransport:
     def cleanup(self):
         self.cleaned += 1
 
+    def cleanup_script(self) -> str:
+        return "echo cleanup-stage"
+
 
 def _retirement_host(monkeypatch, transport, *, inventory_matches=True):
     host = cross_run.Host(
         name="farm",
         target="x86_64-unknown-linux-gnu",
         transport="ssh",
+        os=cross_run.HostOS.LINUX,
         custody_root="/home/u/Molt",
         checkout="/home/u/Molt/molt-src",
         remote_dir="/home/u/Molt/scratch/trunk-loop",
@@ -2522,7 +2514,8 @@ def test_retirement_removes_only_the_runs_registered_worktrees_then_its_stage(
     ):
         assert f"path={path}; head={commit}" in script
     assert "worktree remove --force" in script and "prune" not in script
-    assert transport.cleaned == 1
+    assert script.index("flock -n -E 75 9") < script.index("worktree remove --force")
+    assert script.index("worktree remove --force") < script.index("echo cleanup-stage")
     stored = json.loads(record_path.read_text(encoding="utf-8"))
     assert stored["state"] == "collected"
     assert stored["remote_retirement"]["status"] == trunk_loop.RemoteRetirement.RETIRED
@@ -2537,9 +2530,9 @@ def test_retirement_removes_only_the_runs_registered_worktrees_then_its_stage(
     )
 
 
-def test_retirement_defers_while_the_worker_runs_and_refuses_live_runs(
-    tmp_path, monkeypatch
-):
+def test_retirement_defers_while_the_slot_is_held_and_refuses_live_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     worker = {
         "pid": 7,
         "state": "S",
@@ -2548,15 +2541,16 @@ def test_retirement_defers_while_the_worker_runs_and_refuses_live_runs(
         "instance_started_at": "t",
     }
     record_path, record = _retirement_record(tmp_path, worker=worker)
-    transport = _RetirementTransport()
+    transport = _RetirementTransport(verdict="busy")
     _retirement_host(monkeypatch, transport)
-    alive = trunk_loop.ProcessProbe(**worker)
-    monkeypatch.setattr(trunk_loop, "observe", lambda _h, _t, _w: (alive, None))
+    monkeypatch.setattr(
+        trunk_loop, "observe", lambda *_: pytest.fail("retirement examined a PID")
+    )
     assert (
         trunk_loop.retire_remote_run(record_path, record)
         is trunk_loop.RemoteRetirement.DEFERRED
     )
-    assert transport.scripts == [] and transport.cleaned == 0
+    assert len(transport.scripts) == 1 and transport.cleaned == 0
     live_path, live = _retirement_record(tmp_path / "live", state="launched")
     with pytest.raises(trunk_loop.InvalidRunTransition):
         trunk_loop.retire_remote_run(live_path, live)
@@ -2602,7 +2596,7 @@ def test_sweep_retires_only_terminal_unretired_runs_of_its_host(tmp_path, monkey
     monkeypatch.setattr(
         trunk_loop,
         "retire_remote_run",
-        lambda path, record: (
+        lambda path, record, **_kwargs: (
             done.append(record["run_id"]) or trunk_loop.RemoteRetirement.RETIRED
         ),
     )
