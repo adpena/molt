@@ -296,7 +296,7 @@ the separate [packaging acceptance contract](../../packaging/PACKAGING.md).
   carried by `_original_kind`.
 - GVN numbering policy is registry-owned:
   `gvn_always_numberable_opcodes`, `gvn_type_gated_numberable_opcodes`, and
-  `gvn_value_keyed_constant_opcodes` plus `gvn_numberable_attr_key_opcodes`
+  `gvn_value_keyed_constant_opcodes` and `ssa_name_opcodes`
   generate the exhaustive
   `opcode_gvn_numbering_role_table` and
   `opcode_gvn_value_key_spec_table`, so unconditional value transforms,

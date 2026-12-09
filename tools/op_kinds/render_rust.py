@@ -2061,20 +2061,16 @@ def _render_gvn_numbering_role(opcodes: list[dict], data: dict) -> str:
     return "".join(lines)
 
 
-def _gvn_value_key_rows(data: dict) -> list[dict]:
-    return list(data.get("gvn_value_keyed_constant_opcodes", [])) + list(
-        data.get("gvn_numberable_attr_key_opcodes", [])
-    )
-
-
 def _render_gvn_value_key_spec(opcodes: list[dict], data: dict) -> str:
-    rows = _gvn_value_key_rows(data)
+    rows = data.get("gvn_value_keyed_constant_opcodes", [])
     rows_by_opcode = {row["opcode"]: row for row in rows}
+    numberable = set(data["gvn_always_numberable_opcodes"]) | set(
+        data["gvn_type_gated_numberable_opcodes"]
+    )
+    named = numberable & set(data["ssa_name_opcodes"])
     lines = [
-        "/// Exact payload shape for attrs that participate in GVN value identity.\n",
-        "/// Generated from gvn_value_keyed_constant_opcodes and\n",
-        "/// gvn_numberable_attr_key_opcodes so gvn.rs never carries a private\n",
-        "/// opcode/attribute hand-set beside the registry.\n",
+        "/// Exact payload shape for facts that participate in GVN value identity.\n",
+        "/// The registry supplies constant payloads and SSA names.\n",
         "#[derive(Clone, Copy, Debug, PartialEq, Eq)]\n",
         "pub enum GvnValueKeyKind {\n",
         "    I64Attr,\n",
@@ -2083,6 +2079,7 @@ def _render_gvn_value_key_spec(opcodes: list[dict], data: dict) -> str:
         "    F64BitsAttr,\n",
         "    StrAttr,\n",
         "    BytesAttr,\n",
+        "    OpName,\n",
         "}\n\n",
         "#[derive(Clone, Copy, Debug, PartialEq, Eq)]\n",
         "pub struct GvnValueKeySpec {\n",
@@ -2112,7 +2109,13 @@ def _render_gvn_value_key_spec(opcodes: list[dict], data: dict) -> str:
         opcode = row["name"]
         spec = rows_by_opcode.get(opcode)
         if spec is None:
-            lines.append(f"        OpCode::{opcode} => None,\n")
+            if opcode in named:
+                lines.append(
+                    f"        OpCode::{opcode} => Some(GvnValueKeySpec {{ "
+                    "kind: GvnValueKeyKind::OpName, attrs: &[] }),\n"
+                )
+            else:
+                lines.append(f"        OpCode::{opcode} => None,\n")
             continue
         variant = _GVN_VALUE_KEY_KINDS[spec["key"]]
         const_name = _gvn_value_key_attrs_const(opcode)

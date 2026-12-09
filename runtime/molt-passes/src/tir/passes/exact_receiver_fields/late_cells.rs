@@ -5,14 +5,14 @@ use super::{BlockId, Maker, ValueId};
 use crate::tir::function::{TirFunction, TirModule};
 use crate::tir::ops::{AttrValue, OpCode, TirOp};
 use crate::tir::types::TirType;
-use molt_ir::FunctionId;
 use molt_ir::deterministic_hash::{HashMap, HashSet};
 use molt_ir::ir::{GlobalSlotRef, ModuleRegistryIR};
 use molt_ir::runtime_fn_generated::RuntimeFn;
+use molt_ir::{FunctionId, ModuleId};
 use std::collections::{BTreeMap, BTreeSet};
 
 struct Bind {
-    row: molt_ir::ModuleId,
+    row: ModuleId,
     body: usize,
     block: BlockId,
     result: ValueId,
@@ -24,9 +24,9 @@ struct Bind {
 #[derive(Default)]
 pub(in crate::tir::passes) struct CellRequests<'a> {
     registry: Option<&'a mut ModuleRegistryIR>,
-    binds: HashMap<String, Bind>,
+    binds: HashMap<ModuleId, Bind>,
     external: BTreeSet<usize>,
-    slots: BTreeMap<Maker, GlobalSlotRef>,
+    slots: BTreeMap<(ModuleId, usize, BlockId, ValueId), u32>,
 }
 
 impl<'a> CellRequests<'a> {
@@ -64,7 +64,7 @@ impl<'a> CellRequests<'a> {
                     binding(&module.functions[body], &entry.name, words)
             {
                 binds.insert(
-                    entry.name.clone(),
+                    row,
                     Bind {
                         row,
                         body,
@@ -99,26 +99,29 @@ impl<'a> CellRequests<'a> {
             .retain(|_, bind| !self.external.contains(&bind.body));
     }
 
-    pub(super) fn request(&mut self, maker: &Maker) -> Option<&GlobalSlotRef> {
+    pub(super) fn request(&mut self, maker: &Maker) -> Option<GlobalSlotRef<&str>> {
         if self.external.contains(&maker.body) {
             return None;
         }
-        let slot = match self.slots.entry(maker.clone()) {
+        let registry = self.registry.as_deref()?;
+        let module = registry.module_id(&maker.module)?;
+        let site = (module, maker.body, maker.block, maker.value);
+        let index = match self.slots.entry(site) {
             std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
             std::collections::btree_map::Entry::Vacant(e) => {
-                let bind = self.binds.get_mut(&maker.module)?;
+                let bind = self.binds.get_mut(&module)?;
                 let index = bind.words.checked_add(bind.added)?;
                 index.checked_add(1)?;
                 bind.added += 1;
-                e.insert(GlobalSlotRef {
-                    module: maker.module.clone(),
-                    index,
-                    cell: true,
-                    init_once: true,
-                })
+                e.insert(index)
             }
         };
-        Some(slot)
+        Some(GlobalSlotRef {
+            module: registry.row(module).name.as_str(),
+            index: *index,
+            cell: true,
+            init_once: true,
+        })
     }
 
     pub(in crate::tir::passes) fn publish(
@@ -129,33 +132,38 @@ impl<'a> CellRequests<'a> {
         let Some(registry) = self.registry else {
             return;
         };
-        for (maker, slot) in self.slots {
-            let f = &mut module.functions[maker.body];
+        for ((owner, body, block, value), index) in self.slots {
+            let f = &mut module.functions[body];
             // A failing maker or initialization transfers at the
             // initialization's check without publishing its result. Both new
             // operations run on that check's normal continuation.
-            let (check_block, check) = super::publication_check(f, maker.value)
+            let (check_block, check) = super::publication_check(f, value)
                 .expect("admitted maker keeps its checked initialization");
             let creation = f
-                .block(maker.block)
+                .block(block)
                 .ops
                 .iter()
-                .find(|op| op.results == [maker.value])
+                .find(|op| op.results == [value])
                 .expect("admitted maker remains in its block")
                 .clone();
             let base = f.fresh_value();
             f.value_types.insert(base, TirType::I64);
+            let owner = &registry.row(owner).name;
+            let module_name = f.intern_name(owner);
             let mut address = TirOp::new(OpCode::StaticCellBase, vec![], vec![base]);
-            address
-                .attrs
-                .insert("s_value".into(), AttrValue::Str(slot.module.clone()));
+            address.set_name(Some(module_name));
             address.inherit_source_from(&creation);
-            let mut store = TirOp::new(OpCode::StaticCellSet, vec![base, maker.value], vec![]);
-            store.set_global_slot(Some(&slot));
+            let mut store = TirOp::new(OpCode::StaticCellSet, vec![base, value], vec![]);
+            store.set_global_slot(Some(GlobalSlotRef {
+                module: module_name,
+                index,
+                cell: true,
+                init_once: true,
+            }));
             store.inherit_source_from(&creation);
             let ops = &mut f.block_mut(check_block).ops;
             ops.splice(check + 1..check + 1, [address, store]);
-            changed.insert(module.ids[maker.body]);
+            changed.insert(module.ids[body]);
         }
         for bind in self.binds.into_values().filter(|bind| bind.added > 0) {
             let f = &mut module.functions[bind.body];
@@ -184,6 +192,7 @@ impl<'a> CellRequests<'a> {
 /// Locate the call that binds this very module's static block. A count with
 /// any other producer, or a second bind in this initializer, leaves it closed.
 fn binding(f: &TirFunction, owner: &str, words: u32) -> Option<(BlockId, ValueId, u32)> {
+    let owner = f.names().find(owner)?;
     let mut calls = f
         .block_entries()
         .flat_map(|(id, b)| b.ops.iter().map(move |op| (id, op)))
@@ -199,8 +208,7 @@ fn binding(f: &TirFunction, owner: &str, words: u32) -> Option<(BlockId, ValueId
     let mut function_cells = None;
     for op in f.blocks().flat_map(|b| &b.ops) {
         if op.results == [*base] && op.opcode == OpCode::StaticCellBase {
-            module_base =
-                matches!(op.attrs.get("s_value"), Some(AttrValue::Str(name)) if name == owner);
+            module_base = op.name_id() == Some(owner);
         }
         if op.results == [*count]
             && op.opcode == OpCode::ConstInt

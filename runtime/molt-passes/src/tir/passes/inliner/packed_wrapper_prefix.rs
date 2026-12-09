@@ -4,6 +4,7 @@
 
 use molt_ir::frame_entry::{FrameAdmission, FramePrefix};
 use molt_ir::ir::GlobalSlotRef;
+use molt_ir::tir::names::{TirNameId, TirNameInterner};
 
 use super::packed_splice::test_block;
 use super::packed_wrapper::{Check, Event, Frame, PackedWrapper, Source};
@@ -19,8 +20,9 @@ pub(super) struct Prefix<'p> {
     summary: &'p PackedWrapper,
     wrapper_function: ValueId,
     arguments: Vec<ValueId>,
-    helper_cell: &'p GlobalSlotRef,
-    leaf_cell: &'p GlobalSlotRef,
+    helper_cell: &'p GlobalSlotRef<TirNameId>,
+    leaf_cell: &'p GlobalSlotRef<TirNameId>,
+    cell_names: &'p TirNameInterner,
     literal: &'p [u8],
     observations: Observations<'p>,
     reservation: FramePrefix,
@@ -91,7 +93,7 @@ impl<'p> Prefix<'p> {
     /// or its result projected into a scalar continuation.
     pub(super) fn prepare(
         summary: &'p PackedWrapper,
-        body: &TirFunction,
+        body: &'p TirFunction,
         op: &TirOp,
     ) -> Option<Self> {
         let call = static_call(op)?;
@@ -295,6 +297,7 @@ impl<'p> Prefix<'p> {
             arguments,
             helper_cell,
             leaf_cell,
+            cell_names: body.names(),
             literal: bytes,
             observations,
             reservation,
@@ -361,7 +364,11 @@ impl<'p> Prefix<'p> {
             let next = super::packed_wrapper_resume::branch_on_pending(caller, miss, ready);
             let next = conversion.proof.admit(caller, function, value, next, miss);
             let mut load = TirOp::new(OpCode::StaticCellLoad, vec![], vec![function]);
-            load.set_global_slot(Some(&conversion.cell));
+            load.set_global_slot(Some(
+                conversion
+                    .cell
+                    .map_module(|name| caller.intern_name(conversion.cell_names.resolve(*name))),
+            ));
             let literal_ready = caller.fresh_value();
             let mut literal =
                 TirOp::new(OpCode::StringLiteralCellReady, vec![], vec![literal_ready]);
@@ -373,6 +380,8 @@ impl<'p> Prefix<'p> {
         } else {
             ready
         };
+        let [helper_slot, leaf_slot] = [self.helper_cell, self.leaf_cell]
+            .map(|slot| slot.map_module(|name| caller.intern_name(self.cell_names.resolve(*name))));
         let mut test =
             |opcode, inputs, attrs: Vec<(&str, AttrValue)>, reservation, ops, yes, no| {
                 let mut op = TirOp::new(opcode, inputs, vec![caller.fresh_value()]);
@@ -388,7 +397,7 @@ impl<'p> Prefix<'p> {
                     .extend(attrs.into_iter().map(|(k, v)| (k.to_owned(), v)));
                 test_block(caller, ops, op, yes, no)
             };
-        let cell = |slot: &GlobalSlotRef, word| {
+        let cell = |slot: GlobalSlotRef<TirNameId>, word| {
             let mut op = TirOp::new(OpCode::StaticCellLoad, vec![], vec![word]);
             op.set_global_slot(Some(slot));
             op.source_span = self.span;
@@ -403,7 +412,7 @@ impl<'p> Prefix<'p> {
             vec![leaf],
             entry(&p.leaf),
             FramePrefix::default(),
-            vec![cell(self.leaf_cell, leaf)],
+            vec![cell(leaf_slot, leaf)],
             ready,
             miss,
         );
@@ -430,7 +439,7 @@ impl<'p> Prefix<'p> {
             vec![],
             vec![("bytes", AttrValue::Bytes(self.literal.to_vec()))],
             FramePrefix::default(),
-            vec![cell(self.helper_cell, helper)],
+            vec![cell(helper_slot, helper)],
             helper_entry,
             miss,
         );

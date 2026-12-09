@@ -301,8 +301,7 @@ fn threading_import_disables_promotion_module_wide() {
     );
     let imp_res = g.fresh_value();
     let mut imp = op(OpCode::ModuleSlot, vec![], vec![imp_res]);
-    imp.attrs
-        .insert("s_value".into(), AttrValue::Str("threading".into()));
+    imp.set_name(Some(g.intern_name("threading")));
     {
         let e = g.entry_block;
         let entry = g.block_mut(e);

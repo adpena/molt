@@ -1,3 +1,5 @@
+use molt_ir::tir::names::TirNameId;
+
 use crate::tir::op_kinds_generated::{
     GvnValueKeyKind, GvnValueKeySpec, opcode_gvn_value_key_spec_table,
 };
@@ -13,6 +15,7 @@ pub(super) enum GvnValueKey {
     F64Bits(u64),
     Str(String),
     Bytes(Vec<u8>),
+    OpName(TirNameId),
 }
 
 /// A hashable representation of a computation for value numbering.
@@ -33,6 +36,7 @@ fn attr_for_gvn_value_key(op: &TirOp, spec: GvnValueKeySpec) -> Option<&AttrValu
 
 pub(super) fn gvn_value_key_from_spec(op: &TirOp, spec: GvnValueKeySpec) -> Option<GvnValueKey> {
     match spec.kind {
+        GvnValueKeyKind::OpName => op.name_id().map(GvnValueKey::OpName),
         GvnValueKeyKind::I64Attr => match attr_for_gvn_value_key(op, spec) {
             Some(AttrValue::Int(i)) => Some(GvnValueKey::I64(*i)),
             _ => None,

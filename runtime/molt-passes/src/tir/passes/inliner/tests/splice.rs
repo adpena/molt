@@ -36,8 +36,8 @@ fn a_frameless_splice_borrows_its_callable_from_an_immutable_cell() {
     let callable = caller.fresh_value();
     caller.value_types.insert(callable, TirType::DynBox);
     let mut load = TirOp::new(OpCode::StaticCellLoad, vec![], vec![callable]);
-    load.set_global_slot(Some(&molt_ir::ir::GlobalSlotRef {
-        module: "provider".into(),
+    load.set_global_slot(Some(molt_ir::ir::GlobalSlotRef {
+        module: caller.intern_name("provider"),
         index: 0,
         cell: true,
         init_once: true,

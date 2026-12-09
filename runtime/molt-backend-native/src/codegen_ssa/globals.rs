@@ -14,7 +14,7 @@ use super::custody::{CallTarget, RuntimeArg};
 use super::function::{FunctionCx, ResultCustody};
 use super::scalar;
 use super::value_table::HeldCarrier;
-use crate::tir::ops::{AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
 
@@ -57,7 +57,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
     /// `StaticCellBase`: the module's cell block, a link-time constant
     /// address, as the boxed inline int `GlobalSlotGet` takes for its base.
     fn static_cell_base(&mut self, b: &mut B, op: &TirOp) {
-        let Some(AttrValue::Str(module)) = op.attrs.get("s_value") else {
+        let Some(module) = op.name(self.func.names()) else {
             self.fatal("StaticCellBase names no module");
             return;
         };
@@ -83,7 +83,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
             self.fatal("StaticCellLoad carries no slot");
             return;
         };
-        let block = b.static_cell_block(&slot.module);
+        let block = b.static_cell_block(self.func.names().resolve(slot.module));
         let word = generate_static_cell_load(slot.index, |offset| b.load_word(block, offset));
         let value = b.word_value(word);
         b.set_name(value, "static_cell_word");

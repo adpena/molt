@@ -1,3 +1,5 @@
+use molt_ir::tir::names::TirNameId;
+
 use super::run;
 use crate::tir::blocks::{Terminator, TirBlock};
 use crate::tir::function::TirFunction;
@@ -33,12 +35,8 @@ fn make_const_bytes(bytes: &[u8], result: ValueId) -> TirOp {
     })
 }
 
-fn make_static_cell_base(module: &str, result: ValueId) -> TirOp {
-    TirOp::new(OpCode::StaticCellBase, vec![], vec![result]).with_attrs({
-        let mut m = AttrDict::default();
-        m.insert("s_value".into(), AttrValue::Str(module.to_string()));
-        m
-    })
+fn make_static_cell_base(module: TirNameId, result: ValueId) -> TirOp {
+    TirOp::new(OpCode::StaticCellBase, vec![], vec![result]).with_name(module)
 }
 
 #[test]
@@ -233,9 +231,10 @@ fn duplicate_static_cell_bases_of_one_module_are_deduped() {
     let g1 = func.fresh_value();
     let g2 = func.fresh_value();
 
+    let module = func.intern_name("m");
     let entry = func.block_mut(func.entry_block);
-    entry.ops.push(make_static_cell_base("m", g1));
-    entry.ops.push(make_static_cell_base("m", g2));
+    entry.ops.push(make_static_cell_base(module, g1));
+    entry.ops.push(make_static_cell_base(module, g2));
     entry.terminator = Terminator::Return { values: vec![g2] };
 
     let stats = run(&mut func, &mut crate::tir::analysis::AnalysisManager::new());
@@ -257,9 +256,11 @@ fn static_cell_base_value_key_includes_its_module() {
     let is_int = func.fresh_value();
     let is_str = func.fresh_value();
 
+    let first = func.intern_name("m");
+    let second = func.intern_name("n");
     let entry = func.block_mut(func.entry_block);
-    entry.ops.push(make_static_cell_base("m", is_int));
-    entry.ops.push(make_static_cell_base("n", is_str));
+    entry.ops.push(make_static_cell_base(first, is_int));
+    entry.ops.push(make_static_cell_base(second, is_str));
     entry.terminator = Terminator::Return {
         values: vec![is_str],
     };
@@ -270,10 +271,7 @@ fn static_cell_base_value_key_includes_its_module() {
     let ops = &func.block(func.entry_block).ops;
     assert_eq!(ops[0].opcode, OpCode::StaticCellBase);
     assert_eq!(ops[1].opcode, OpCode::StaticCellBase);
-    assert_eq!(
-        ops[1].attrs.get("s_value"),
-        Some(&AttrValue::Str("n".to_string()))
-    );
+    assert_eq!(ops[1].name_id(), Some(second));
 }
 
 // ── Cross-block dominator-scoped GVN tests ──────────────────────────

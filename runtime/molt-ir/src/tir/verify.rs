@@ -259,9 +259,13 @@ pub fn verify_operation_shapes(func: &TirFunction) -> Result<(), Vec<VerifyError
                 Some(AttrValue::Int(value)) => Some(*value),
                 _ => None,
             };
-            let symbol = match op.attrs.get("s_value") {
-                Some(AttrValue::Str(symbol)) => Some(symbol.as_str()),
-                _ => None,
+            let symbol = if super::op_kinds_generated::opcode_has_ssa_name_table(op.opcode) {
+                op.name(func.names())
+            } else {
+                match op.attrs.get("s_value") {
+                    Some(AttrValue::Str(symbol)) => Some(symbol.as_str()),
+                    _ => None,
+                }
             };
             if let Some(kind) = kind {
                 if let Err(error) =
@@ -2321,7 +2325,14 @@ mod tests {
                 crate::OpKind::ModuleSlot | crate::OpKind::StaticCellBase => Some("fixture.module"),
                 _ => None,
             };
-            if let Some(symbol) = symbol {
+            let module_slot = matches!(
+                shape.kind,
+                crate::OpKind::ModuleSlot | crate::OpKind::StaticCellBase
+            );
+            let name = symbol
+                .filter(|_| module_slot)
+                .map(|symbol| func.intern_name(symbol));
+            if let Some(symbol) = symbol.filter(|_| !module_slot) {
                 attrs.insert("s_value".into(), AttrValue::Str(symbol.into()));
             }
             let routing = crate::tir::op_routing::OpRouting {
@@ -2333,27 +2344,24 @@ mod tests {
                 }),
                 ..Default::default()
             };
-            func.blocks.get_mut(&func.entry_block).unwrap().ops.push(
-                TirOp::new(
-                    match shape.kind {
-                        crate::OpKind::ModuleSlot => OpCode::ModuleSlot,
-                        crate::OpKind::StaticCellBase => OpCode::StaticCellBase,
-                        _ => OpCode::Copy,
-                    },
-                    (0..shape.operands).map(|i| ValueId(i as u32)).collect(),
-                    if matches!(
-                        shape.kind,
-                        crate::OpKind::ModuleSlot | crate::OpKind::StaticCellBase
-                    ) {
-                        vec![ValueId(100)]
-                    } else {
-                        vec![]
-                    },
-                )
-                .with_origin(origin)
-                .with_attrs(attrs)
-                .with_routing(routing),
-            );
+            let mut op = TirOp::new(
+                match shape.kind {
+                    crate::OpKind::ModuleSlot => OpCode::ModuleSlot,
+                    crate::OpKind::StaticCellBase => OpCode::StaticCellBase,
+                    _ => OpCode::Copy,
+                },
+                (0..shape.operands).map(|i| ValueId(i as u32)).collect(),
+                if module_slot {
+                    vec![ValueId(100)]
+                } else {
+                    vec![]
+                },
+            )
+            .with_origin(origin)
+            .with_attrs(attrs)
+            .with_routing(routing);
+            op.set_name(name);
+            func.blocks.get_mut(&func.entry_block).unwrap().ops.push(op);
             assert!(verify_operation_shapes(&func).is_ok(), "{}", shape.kind);
             func.blocks.get_mut(&func.entry_block).unwrap().ops[0]
                 .operands
@@ -2378,17 +2386,24 @@ mod tests {
                     Some(AttrValue::Str(String::new())),
                     Some(AttrValue::Int(0)),
                 ] {
+                    let name = match &symbol {
+                        Some(AttrValue::Str(symbol)) if module_slot => {
+                            Some(func.intern_name(symbol))
+                        }
+                        _ => None,
+                    };
                     let op = &mut func.blocks.get_mut(&func.entry_block).unwrap().ops[0];
-                    op.attrs.remove("s_value");
-                    if let Some(symbol) = symbol {
-                        op.attrs.insert("s_value".into(), symbol);
+                    if module_slot {
+                        op.set_name(name);
+                    } else {
+                        op.attrs.remove("s_value");
+                        if let Some(symbol) = symbol {
+                            op.attrs.insert("s_value".into(), symbol);
+                        }
                     }
                     let errors = verify_operation_shapes(&func).unwrap_err();
                     assert_eq!(errors.len(), 1);
-                    let expected = if matches!(
-                        shape.kind,
-                        crate::OpKind::ModuleSlot | crate::OpKind::StaticCellBase
-                    ) {
+                    let expected = if module_slot {
                         "nonempty canonical module name"
                     } else {
                         "nonempty code-owner symbol"

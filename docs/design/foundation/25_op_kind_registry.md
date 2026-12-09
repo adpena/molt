@@ -494,7 +494,7 @@ and lazy value-range proof, requiring a nonallocating inline counter increment
 and exclusive CFG arm predecessors instead of maintaining its own type map.
 GVN numbering eligibility is also table-owned as a role lattice:
 `gvn_always_numberable_opcodes`, `gvn_type_gated_numberable_opcodes`, and
-`gvn_value_keyed_constant_opcodes` plus `gvn_numberable_attr_key_opcodes` generate
+`gvn_value_keyed_constant_opcodes` and `ssa_name_opcodes` generate
 `opcode_gvn_numbering_role_table` plus
 `opcode_gvn_value_key_spec_table`, keeping unconditional CSE, primitive-gated
 CSE, same-block constant payload keys, and attr-sensitive numbered ops separate.

@@ -336,7 +336,7 @@ fn captured_fixed_entry_reads_the_live_default_and_preserves_the_original_refusa
         FunctionReturnAbi::Value,
     );
     let mut slot = GlobalSlotRef {
-        module: "provider".into(),
+        module: body.intern_name("provider"),
         index: 4,
         cell: true,
         init_once: true,
@@ -346,7 +346,7 @@ fn captured_fixed_entry_reads_the_live_default_and_preserves_the_original_refusa
     let mut read = TirOp::new(OpCode::StaticCellLoad, vec![], vec![captured]);
     read.callee = Some(FunctionId(0));
     read.set_python_signature(Some(&shape));
-    read.set_global_slot(Some(&slot));
+    read.set_global_slot(Some(slot));
     let result = body.fresh_value();
     body.value_types.insert(result, TirType::DynBox);
     let site = SourceSite {
@@ -367,7 +367,7 @@ fn captured_fixed_entry_reads_the_live_default_and_preserves_the_original_refusa
     let mut rows = vec![(true, callee), (false, body)];
     let mut open = rows.clone();
     slot.init_once = false;
-    open[1].1.block_mut(entry).ops[0].set_global_slot(Some(&slot));
+    open[1].1.block_mut(entry).ops[0].set_global_slot(Some(slot));
     assert!(bind_captured_calls(&Default::default(), &mut open).is_empty());
     let mut different_custody = rows.clone();
     different_custody[0]
@@ -459,8 +459,8 @@ fn observed_captured_call(observation_in_next_block: bool) -> Vec<(bool, TirFunc
     let mut read = TirOp::new(OpCode::StaticCellLoad, vec![], vec![captured]);
     read.callee = Some(FunctionId(0));
     read.set_python_signature(Some(&shape));
-    read.set_global_slot(Some(&GlobalSlotRef {
-        module: "provider".into(),
+    read.set_global_slot(Some(GlobalSlotRef {
+        module: body.intern_name("provider"),
         index: 4,
         cell: true,
         init_once: true,

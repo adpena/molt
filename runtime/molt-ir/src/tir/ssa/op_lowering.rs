@@ -174,7 +174,9 @@ impl<'a> SsaContext<'a> {
         if let Some(v) = op.cold().f_value {
             attrs.insert("f_value".into(), AttrValue::Float(v));
         }
-        if let Some(ref v) = op.s_value {
+        if let Some(ref v) = op.s_value
+            && !matches!(opcode, OpCode::ModuleSlot | OpCode::StaticCellBase)
+        {
             attrs.insert("s_value".into(), AttrValue::Str(v.clone()));
         }
         if op.s_value.is_none()
@@ -320,7 +322,6 @@ impl<'a> SsaContext<'a> {
                 self.value_types.insert(result, TirType::Class(id));
             }
         }
-        tir_op.set_global_slot(op.cold().global_slot.as_ref());
         tir_op.set_proven_target(op.proven_target);
         tir_op.set_python_signature(op.cold().python_signature.as_ref());
         tir_op.set_keyword_names(op.cold().keyword_names.as_ref());

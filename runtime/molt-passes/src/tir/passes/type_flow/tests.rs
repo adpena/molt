@@ -1728,7 +1728,12 @@ fn late_exact_method_reads_its_published_object_before_arguments() {
             assert!(load + 2 < callback);
             let slot = ops[load].global_slot().unwrap();
             assert_eq!(
-                (slot.module.as_str(), slot.index, slot.cell, slot.init_once),
+                (
+                    caller.names().resolve(slot.module),
+                    slot.index,
+                    slot.cell,
+                    slot.init_once
+                ),
                 ("m", 4, true, true)
             );
             let callable = &ops[load + 1];

@@ -303,9 +303,7 @@ fn namespace_base_addresses_are_always_boxed_without_heap_ownership() {
         let static_base = body.fresh_value();
         let wide = body.fresh_value();
         let mut static_op = TirOp::new(OpCode::StaticCellBase, vec![], vec![static_base]);
-        static_op
-            .attrs
-            .insert("s_value".into(), AttrValue::Str("fixture".into()));
+        static_op.set_name(Some(body.intern_name("fixture")));
         let mut wide_op = TirOp::new(OpCode::ConstBigInt, vec![], vec![wide]);
         wide_op.attrs.insert(
             "s_value".into(),

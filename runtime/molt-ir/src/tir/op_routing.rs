@@ -1,5 +1,6 @@
 use super::names::{TirNameId, TirNameInterner};
 use crate::class_identity::ClassId;
+use crate::ir::GlobalSlotRef;
 use crate::native_callable_abi::NativeCallableAbi;
 use crate::task_kind::TaskKind;
 
@@ -148,6 +149,8 @@ pub struct OpRouting<N = TirNameId, C = ClassDefinition> {
     pub native_callable_abi: Option<NativeCallableAbi>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub method_site: Option<MethodSiteId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub global_slot: Option<GlobalSlotRef<N>>,
 }
 
 impl OpRouting {
@@ -174,6 +177,9 @@ impl OpRouting {
         .filter_map(Option::as_mut)
         {
             *name = remap.resolve(*name);
+        }
+        if let Some(slot) = &mut self.global_slot {
+            slot.module = remap.resolve(slot.module);
         }
         if let Some(class) = &mut self.class_definition {
             class.name = remap.resolve(class.name);
@@ -221,6 +227,10 @@ impl OpRouting {
                     .expect("SimpleIR admits callable ABI")
             }),
             method_site: cold.method_site,
+            global_slot: cold
+                .global_slot
+                .as_ref()
+                .map(|slot| slot.map_module(|module| names.intern(module))),
         }
     }
 }
@@ -244,6 +254,7 @@ impl<N, C> OpRouting<N, C> {
         native_callable_symbol: None,
         native_callable_abi: None,
         method_site: None,
+        global_slot: None,
     };
 
     pub(super) fn map_names<M, D>(
@@ -260,9 +271,10 @@ impl<N, C> OpRouting<N, C> {
             class_definition: self.class_definition.as_ref().map(class),
             native_callable_export: self.native_callable_export.as_ref().map(&mut name),
             native_callable_binding: self.native_callable_binding,
-            native_callable_symbol: self.native_callable_symbol.as_ref().map(name),
+            native_callable_symbol: self.native_callable_symbol.as_ref().map(&mut name),
             native_callable_abi: self.native_callable_abi,
             method_site: self.method_site,
+            global_slot: self.global_slot.as_ref().map(|slot| slot.map_module(name)),
         }
     }
 }

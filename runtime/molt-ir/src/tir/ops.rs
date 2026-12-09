@@ -868,6 +868,14 @@ pub(crate) fn validate_op_attr_keys<'a>(
             | "frame_prefix_depth" => {
                 return Err("legacy frame attributes are forbidden; use typed frame admission");
             }
+            "global_slot_module"
+            | "global_slot_index"
+            | "global_slot_cell"
+            | "global_slot_init_once" => {
+                return Err(
+                    "legacy global-slot attributes are forbidden; use the typed slot reference",
+                );
+            }
             "callee" => {
                 return Err(
                     "legacy callee attribute is forbidden; use the typed function reference",
@@ -900,16 +908,6 @@ pub(crate) fn validate_op_attr_keys<'a>(
     Ok(())
 }
 
-/// The two attributes of a module global slot (`OpIR::global_slot`). One
-/// typed accessor pair reads and writes them; nothing else spells them.
-const GLOBAL_SLOT_MODULE_ATTR: &str = "global_slot_module";
-const GLOBAL_SLOT_INDEX_ATTR: &str = "global_slot_index";
-/// Present when the slot is a static cell of a cell-eligible module
-/// (call_anatomy.md 4.5a), absent for a namespace slot table.
-const GLOBAL_SLOT_CELL_ATTR: &str = "global_slot_cell";
-/// Present on a read of a static cell that its InitOnce store dominates
-/// (HF-846, `GlobalSlotRef::init_once`).
-const GLOBAL_SLOT_INIT_ONCE_ATTR: &str = "global_slot_init_once";
 /// Executable builtin identity, separate from positional arguments. A name
 /// selects runtime builtin lookup; it does not prove a fixed callable, purity,
 /// argument admission, or the result type.
@@ -1555,36 +1553,8 @@ impl TirOp {
     }
 
     /// The module global slot this op reads or stores (call_anatomy.md 4.5).
-    pub fn global_slot(&self) -> Option<crate::ir::GlobalSlotRef> {
-        let module = match self.attrs.get(GLOBAL_SLOT_MODULE_ATTR)? {
-            AttrValue::Str(module) => module.clone(),
-            other => panic!("{:?}: malformed global slot module {other:?}", self.opcode),
-        };
-        let index = match self.attrs.get(GLOBAL_SLOT_INDEX_ATTR) {
-            Some(&AttrValue::Int(index)) => u32::try_from(index).unwrap_or_else(|_| {
-                panic!("{:?}: global slot index {index} out of range", self.opcode)
-            }),
-            other => panic!("{:?}: malformed global slot index {other:?}", self.opcode),
-        };
-        let cell = match self.attrs.get(GLOBAL_SLOT_CELL_ATTR) {
-            None => false,
-            Some(&AttrValue::Bool(true)) => true,
-            other => panic!("{:?}: malformed global slot cell {other:?}", self.opcode),
-        };
-        let init_once = match self.attrs.get(GLOBAL_SLOT_INIT_ONCE_ATTR) {
-            None => false,
-            Some(&AttrValue::Bool(true)) => true,
-            other => panic!(
-                "{:?}: malformed global slot init_once {other:?}",
-                self.opcode
-            ),
-        };
-        Some(crate::ir::GlobalSlotRef {
-            module,
-            index,
-            cell,
-            init_once,
-        })
+    pub fn global_slot(&self) -> Option<crate::ir::GlobalSlotRef<TirNameId>> {
+        self.routing().global_slot
     }
 
     /// The compiled method site this op belongs to (call_anatomy.md 4.5).
@@ -1609,37 +1579,10 @@ impl TirOp {
         self.set_routing(routing);
     }
 
-    pub fn set_global_slot(&mut self, slot: Option<&crate::ir::GlobalSlotRef>) {
-        match slot {
-            Some(slot) => {
-                self.attrs.insert(
-                    GLOBAL_SLOT_MODULE_ATTR.into(),
-                    AttrValue::Str(slot.module.clone()),
-                );
-                self.attrs.insert(
-                    GLOBAL_SLOT_INDEX_ATTR.into(),
-                    AttrValue::Int(i64::from(slot.index)),
-                );
-                if slot.cell {
-                    self.attrs
-                        .insert(GLOBAL_SLOT_CELL_ATTR.into(), AttrValue::Bool(true));
-                } else {
-                    self.attrs.remove(GLOBAL_SLOT_CELL_ATTR);
-                }
-                if slot.init_once {
-                    self.attrs
-                        .insert(GLOBAL_SLOT_INIT_ONCE_ATTR.into(), AttrValue::Bool(true));
-                } else {
-                    self.attrs.remove(GLOBAL_SLOT_INIT_ONCE_ATTR);
-                }
-            }
-            None => {
-                self.attrs.remove(GLOBAL_SLOT_MODULE_ATTR);
-                self.attrs.remove(GLOBAL_SLOT_INDEX_ATTR);
-                self.attrs.remove(GLOBAL_SLOT_CELL_ATTR);
-                self.attrs.remove(GLOBAL_SLOT_INIT_ONCE_ATTR);
-            }
-        }
+    pub fn set_global_slot(&mut self, slot: Option<crate::ir::GlobalSlotRef<TirNameId>>) {
+        let mut routing = self.routing().clone();
+        routing.global_slot = slot;
+        self.set_routing(routing);
     }
 
     /// Every operand's custody in operand order. The fully borrowed case has

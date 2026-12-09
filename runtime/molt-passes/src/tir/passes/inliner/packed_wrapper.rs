@@ -7,6 +7,7 @@ use molt_ir::deterministic_hash::{HashMap, HashSet};
 use molt_ir::frame_entry::{FrameEntryKind, FramePrefix, FrameShape};
 use molt_ir::ir::GlobalSlotRef;
 use molt_ir::literal_payload::LiteralPayload;
+use molt_ir::tir::names::TirNameId;
 use molt_ir::{ClassId, FunctionId, OpKind};
 
 use crate::tir::blocks::{BlockId, Terminator};
@@ -91,7 +92,7 @@ pub(crate) enum Event {
     },
     Cell {
         site: Site,
-        slot: GlobalSlotRef,
+        slot: GlobalSlotRef<TirNameId>,
     },
     Literal {
         site: Site,
@@ -780,6 +781,7 @@ mod tests {
 
         let first_cell = wrapper.names().find("first_cell");
         let second_cell = wrapper.names().find("second_cell");
+        let fixture_module = wrapper.intern_name("fixture");
         // Install the same typed publications supplied by module integration.
         for op in wrapper.blocks_mut().flat_map(|b| &mut b.ops) {
             if op.origin == Some(OpKind::TraceEnterSlot) {
@@ -794,8 +796,8 @@ mod tests {
                     _ => continue,
                 };
                 *op = TirOp::new(OpCode::StaticCellLoad, vec![], op.results.clone());
-                op.set_global_slot(Some(&GlobalSlotRef {
-                    module: "fixture".into(),
+                op.set_global_slot(Some(GlobalSlotRef {
+                    module: fixture_module,
                     index,
                     cell: true,
                     init_once: true,

@@ -1616,10 +1616,10 @@ fn physical_release_does_not_invent_or_erase_python_binding_provenance() {
 fn static_cell_views_are_retained_at_each_escape() {
     use crate::tir::passes::drop_insertion;
 
-    fn load(result: ValueId) -> TirOp {
+    fn load(module: molt_ir::tir::names::TirNameId, result: ValueId) -> TirOp {
         let mut load = op(OpCode::StaticCellLoad, vec![], vec![result]);
-        load.set_global_slot(Some(&molt_ir::ir::GlobalSlotRef {
-            module: "demo".into(),
+        load.set_global_slot(Some(molt_ir::ir::GlobalSlotRef {
+            module,
             index: 0,
             cell: true,
             init_once: true,
@@ -1650,17 +1650,18 @@ fn static_cell_views_are_retained_at_each_escape() {
         TirType::DynBox,
         molt_ir::FunctionReturnAbi::Value,
     );
+    let cell_module = f.intern_name("demo");
     let view = f.fresh_value();
     f.value_types.insert(view, TirType::DynBox);
     let entry = f.block_mut(f.entry_block);
-    entry.ops.push(load(view));
+    entry.ops.push(load(cell_module, view));
     entry.terminator = Terminator::Return { values: vec![view] };
     let aliases = build_alias_union_find(&f);
     let root_facts = OwnershipRootFacts::compute(&f, &aliases);
     assert!(root_facts.is_held_view_root(view));
     assert!(!root_facts.is_drop_owned_root_candidate(view));
     assert!(!OwnershipRootFacts::result_holds_own_reference(
-        &load(view),
+        &load(cell_module, view),
         view,
         &aliases
     ));
@@ -1670,13 +1671,16 @@ fn static_cell_views_are_retained_at_each_escape() {
 
     // Passed to an adopting call, then to a borrowing one.
     let mut f = func();
+    let cell_module = f.intern_name("demo");
     let view = f.fresh_value();
     f.value_types.insert(view, TirType::DynBox);
     let mut adopting = op(OpCode::Call, vec![view], vec![]);
     adopting.set_argument_custody(&[ParameterCustody::Transferred]);
     let borrowing = op(OpCode::Call, vec![view], vec![]);
     let entry = f.block_mut(f.entry_block);
-    entry.ops.extend([load(view), adopting, borrowing]);
+    entry
+        .ops
+        .extend([load(cell_module, view), adopting, borrowing]);
     entry.terminator = Terminator::Return { values: vec![] };
     assert_eq!(
         run(&mut f),
@@ -1686,6 +1690,7 @@ fn static_cell_views_are_retained_at_each_escape() {
 
     // Stored into a frame home, and into a module namespace by the runtime.
     let mut f = func();
+    let cell_module = f.intern_name("demo");
     let (view, home, module, name) = (
         f.fresh_value(),
         f.fresh_value(),
@@ -1701,7 +1706,7 @@ fn static_cell_views_are_retained_at_each_escape() {
     entry.ops.extend([
         op(OpCode::ObjectNewBound, vec![], vec![module]),
         op(OpCode::ObjectNewBound, vec![], vec![name]),
-        load(view),
+        load(cell_module, view),
         store,
         namespace_store,
     ]);

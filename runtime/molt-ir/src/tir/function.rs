@@ -135,6 +135,10 @@ impl TirFunction {
         &self.names
     }
 
+    pub fn shared_names(&self) -> Arc<TirNameInterner> {
+        Arc::clone(&self.names)
+    }
+
     /// Extend the spelling table for this body, retaining the indices already
     /// assigned to its operations.
     pub fn names_mut(&mut self) -> &mut TirNameInterner {
@@ -668,6 +672,10 @@ impl TirModule {
 
     pub fn names(&self) -> &TirNameInterner {
         &self.names
+    }
+
+    pub fn shared_names(&self) -> Arc<TirNameInterner> {
+        Arc::clone(&self.names)
     }
 
     fn merge_names(functions: &mut [TirFunction]) -> Arc<TirNameInterner> {

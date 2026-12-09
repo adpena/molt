@@ -20235,7 +20235,7 @@ pub fn opcode_has_ssa_name_table(opcode: OpCode) -> bool {
         OpCode::TryEnd => false,
         OpCode::StateBlockStart => false,
         OpCode::StateBlockEnd => false,
-        OpCode::ModuleSlot => false,
+        OpCode::ModuleSlot => true,
         OpCode::ConstInt => false,
         OpCode::ConstBigInt => false,
         OpCode::ConstFloat => false,
@@ -20253,7 +20253,7 @@ pub fn opcode_has_ssa_name_table(opcode: OpCode) -> bool {
         OpCode::ModuleImportFrom => false,
         OpCode::ModuleGetGlobal => false,
         OpCode::GlobalSlotBase => false,
-        OpCode::StaticCellBase => false,
+        OpCode::StaticCellBase => true,
         OpCode::StaticCellLoad => false,
         OpCode::StaticCellSet => false,
         OpCode::GlobalSlotGet => false,
@@ -35980,10 +35980,8 @@ pub fn opcode_gvn_numbering_role_table(opcode: OpCode) -> GvnNumberingRole {
     }
 }
 
-/// Exact payload shape for attrs that participate in GVN value identity.
-/// Generated from gvn_value_keyed_constant_opcodes and
-/// gvn_numberable_attr_key_opcodes so gvn.rs never carries a private
-/// opcode/attribute hand-set beside the registry.
+/// Exact payload shape for facts that participate in GVN value identity.
+/// The registry supplies constant payloads and SSA names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GvnValueKeyKind {
     I64Attr,
@@ -35992,6 +35990,7 @@ pub enum GvnValueKeyKind {
     F64BitsAttr,
     StrAttr,
     BytesAttr,
+    OpName,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36007,8 +36006,6 @@ const GVN_VALUE_KEY_ATTRS_CONST_NONE: &[&str] = &[];
 const GVN_VALUE_KEY_ATTRS_CONST_FLOAT: &[&str] = &["f_value", "value"];
 const GVN_VALUE_KEY_ATTRS_CONST_STR: &[&str] = &["s_value", "value"];
 const GVN_VALUE_KEY_ATTRS_CONST_BYTES: &[&str] = &["bytes", "value"];
-const GVN_VALUE_KEY_ATTRS_MODULE_SLOT: &[&str] = &["s_value"];
-const GVN_VALUE_KEY_ATTRS_STATIC_CELL_BASE: &[&str] = &["s_value"];
 
 /// GVN value-key payload spec. EXHAUSTIVE over OpCode; opcodes whose
 /// value identity has no attr payload map to None instead of pass-local
@@ -36144,8 +36141,8 @@ pub fn opcode_gvn_value_key_spec_table(opcode: OpCode) -> Option<GvnValueKeySpec
         OpCode::StateBlockStart => None,
         OpCode::StateBlockEnd => None,
         OpCode::ModuleSlot => Some(GvnValueKeySpec {
-            kind: GvnValueKeyKind::StrAttr,
-            attrs: GVN_VALUE_KEY_ATTRS_MODULE_SLOT,
+            kind: GvnValueKeyKind::OpName,
+            attrs: &[],
         }),
         OpCode::ConstInt => Some(GvnValueKeySpec {
             kind: GvnValueKeyKind::I64Attr,
@@ -36186,8 +36183,8 @@ pub fn opcode_gvn_value_key_spec_table(opcode: OpCode) -> Option<GvnValueKeySpec
         OpCode::ModuleGetGlobal => None,
         OpCode::GlobalSlotBase => None,
         OpCode::StaticCellBase => Some(GvnValueKeySpec {
-            kind: GvnValueKeyKind::StrAttr,
-            attrs: GVN_VALUE_KEY_ATTRS_STATIC_CELL_BASE,
+            kind: GvnValueKeyKind::OpName,
+            attrs: &[],
         }),
         OpCode::StaticCellLoad => None,
         OpCode::StaticCellSet => None,

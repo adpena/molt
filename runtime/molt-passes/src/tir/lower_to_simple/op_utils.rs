@@ -92,7 +92,9 @@ pub(super) fn annotate_lowered_op(
         });
         // The module global slot a read or store names (call_anatomy.md 4.5)
         // is a typed transport fact; every relift and back-conversion keeps it.
-        cold.global_slot = tir_op.global_slot();
+        cold.global_slot = tir_op
+            .global_slot()
+            .map(|slot| slot.map_module(|name| names.resolve(*name).to_owned()));
         cold.method_site = tir_op.method_site();
         cold.runtime_candidate = facts.runtime_candidate;
         cold.python_signature = tir_op.python_signature();

@@ -143,10 +143,9 @@ pub(crate) fn lower<B: CodegenBuilder>(cx: &mut FunctionCx<'_, B>, b: &mut B, op
             (b.bit_value(ready), TirType::Bool)
         }
         OpCode::ModuleSlot => {
-            let owner = match op.attrs.get("s_value") {
-                Some(AttrValue::Str(owner)) => owner.as_str(),
-                _ => panic!("admitted program-slot owner"),
-            };
+            let owner = op
+                .name(cx.func.names())
+                .expect("admitted program-slot owner");
             let word = b.program_slot(ProgramSlotKind::Module, owner);
             (b.word_value(word), TirType::I64)
         }
@@ -179,13 +178,20 @@ mod tests {
             dict.insert((*key).into(), value.clone());
         }
         let op = TirOp::new(opcode, vec![], vec![ValueId(0)]).with_attrs(dict);
-        let lower_one = kernel!(op: TirOp = op; |b, inputs| -> Option<HeldCarrier> {
+        lower_named_constant(op, molt_ir::tir::names::TirNameInterner::default())
+    }
+
+    fn lower_named_constant(
+        op: TirOp,
+        names: molt_ir::tir::names::TirNameInterner,
+    ) -> Run<Option<HeldCarrier>> {
+        let lower_one = kernel!(op: TirOp = op, names: molt_ir::tir::names::TirNameInterner = names; |b, inputs| -> Option<HeldCarrier> {
             let func = TirFunction::new(
                 "f".into(),
                 vec![],
                 TirType::None,
                 molt_ir::FunctionReturnAbi::Value,
-            );
+            ).with_name_table(names.clone());
             let plan = ProducerCarrierPlan::default();
             let mut values = ValueTable::with_capacity(1);
             let diagnostics = RefCell::new(Vec::new());
@@ -384,10 +390,10 @@ mod tests {
 
     #[test]
     fn a_module_slot_reads_the_word_its_owner_binds() {
-        let run = constant(
-            OpCode::ModuleSlot,
-            &[("s_value", AttrValue::Str("pkg.mod".into()))],
-        );
+        let mut names = molt_ir::tir::names::TirNameInterner::default();
+        let owner = names.intern("pkg.mod");
+        let op = TirOp::new(OpCode::ModuleSlot, vec![], vec![ValueId(0)]).with_name(owner);
+        let run = lower_named_constant(op, names);
         assert_eq!(run.fact, Some(HeldCarrier::RawI64));
         let symbol = molt_ir::code_slots::program_slot_symbol(ProgramSlotKind::Module, "pkg.mod");
         assert_eq!(run.results, [Value::Word(program_slot_word(&symbol))]);

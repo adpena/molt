@@ -936,16 +936,27 @@ pub use op_fields_generated::{OpCold, OpIR};
 /// program's sole run-once publication. On a read, it marks a cell whose one
 /// store, at initialization, dominates the read (HF-846): the cell is bound
 /// and never written again, so the read is one load (`StaticCellLoad`).
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct GlobalSlotRef {
-    pub module: String,
+pub struct GlobalSlotRef<N = String> {
+    pub module: N,
     pub index: u32,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cell: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub init_once: bool,
 }
+impl<N> GlobalSlotRef<N> {
+    pub fn map_module<M>(&self, map: impl FnOnce(&N) -> M) -> GlobalSlotRef<M> {
+        GlobalSlotRef {
+            module: map(&self.module),
+            index: self.index,
+            cell: self.cell,
+            init_once: self.init_once,
+        }
+    }
+}
+
 /// Parse only at transport admission, preserving actionable retirement hints.
 fn deserialize_wire_kind<'de, D: serde::Deserializer<'de>>(
     decoder: D,
@@ -3871,8 +3882,14 @@ mod json_parse_tests {
             Vec::new(),
             Vec::new(),
         );
-        tir.set_global_slot(op.cold().global_slot.as_ref());
-        assert_eq!(tir.global_slot(), op.cold().global_slot);
+        let mut names = crate::tir::names::TirNameInterner::default();
+        let slot = op
+            .cold()
+            .global_slot
+            .as_ref()
+            .map(|slot| slot.map_module(|name| names.intern(name)));
+        tir.set_global_slot(slot);
+        assert_eq!(tir.global_slot(), slot);
         tir.set_global_slot(None);
         assert_eq!(tir.global_slot(), None);
 

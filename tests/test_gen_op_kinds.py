@@ -1120,6 +1120,8 @@ def test_ssa_attr_transport_delegates_to_generated_tables() -> None:
         "LoadMethod",
         "LoadSpecialMethod",
         "LoadSuperMethod",
+        "ModuleSlot",
+        "StaticCellBase",
     }
     assert set(data["ssa_name_opcodes"]) == expected_names
 
@@ -2544,18 +2546,6 @@ def test_gvn_numbering_roles_delegate_to_generated_table() -> None:
             "attrs": ["bytes", "value"],
         },
     }
-    expected_attr_key_rows = {
-        "ModuleSlot": {
-            "opcode": "ModuleSlot",
-            "key": "str_attr",
-            "attrs": ["s_value"],
-        },
-        "StaticCellBase": {
-            "opcode": "StaticCellBase",
-            "key": "str_attr",
-            "attrs": ["s_value"],
-        },
-    }
     expected_value_keyed = set(expected_value_keyed_rows)
     expected_proven_seeds = expected_value_keyed - {"ConstBigInt"}
     assert set(data["gvn_always_numberable_opcodes"]) == expected_always
@@ -2563,9 +2553,6 @@ def test_gvn_numbering_roles_delegate_to_generated_table() -> None:
     assert {
         row["opcode"]: row for row in data["gvn_value_keyed_constant_opcodes"]
     } == expected_value_keyed_rows
-    assert {
-        row["opcode"]: row for row in data["gvn_numberable_attr_key_opcodes"]
-    } == expected_attr_key_rows
     assert set(data["proven_result_type_seed_opcodes"]) == expected_proven_seeds
 
     gvn_block = rendered.split("fn opcode_gvn_numbering_role_table")[1].split(
@@ -2602,8 +2589,6 @@ def test_gvn_numbering_roles_delegate_to_generated_table() -> None:
         "ConstFloat": "F64BitsAttr",
         "ConstStr": "StrAttr",
         "ConstBytes": "BytesAttr",
-        "ModuleSlot": "StrAttr",
-        "StaticCellBase": "StrAttr",
     }
     expected_attr_consts = {
         "ConstInt": 'const GVN_VALUE_KEY_ATTRS_CONST_INT: &[&str] = &["value"];',
@@ -2619,10 +2604,6 @@ def test_gvn_numbering_roles_delegate_to_generated_table() -> None:
         "ConstBytes": (
             'const GVN_VALUE_KEY_ATTRS_CONST_BYTES: &[&str] = &["bytes", "value"];'
         ),
-        "ModuleSlot": 'const GVN_VALUE_KEY_ATTRS_MODULE_SLOT: &[&str] = &["s_value"];',
-        "StaticCellBase": (
-            'const GVN_VALUE_KEY_ATTRS_STATIC_CELL_BASE: &[&str] = &["s_value"];'
-        ),
     }
     for opcode, variant in expected_key_variants.items():
         const_decl = expected_attr_consts[opcode]
@@ -2633,6 +2614,12 @@ def test_gvn_numbering_roles_delegate_to_generated_table() -> None:
         )[1].split("}),", maxsplit=1)[0]
         assert f"kind: GvnValueKeyKind::{variant}," in arm
         assert f"attrs: {const_name}," in arm
+    for opcode in ("ModuleSlot", "StaticCellBase"):
+        arm = key_spec_block.split(
+            f"OpCode::{opcode} => Some(GvnValueKeySpec {{", maxsplit=1
+        )[1].split("}),", maxsplit=1)[0]
+        assert "kind: GvnValueKeyKind::OpName," in arm
+        assert "attrs: &[]," in arm
     assert "OpCode::Add => None," in key_spec_block
 
     type_refine_production = type_refine.split("#[cfg(test)]", maxsplit=1)[0]
@@ -2698,36 +2685,6 @@ def test_gvn_value_keyed_constant_fact_validation_rejects_drift() -> None:
         assert "duplicate gvn_value_keyed_constant_opcodes opcode" in str(e)
     else:
         raise AssertionError("duplicate GVN constant key row was accepted")
-
-    attr_bad_opcode = json.loads(json.dumps(data))
-    attr_bad_opcode["gvn_numberable_attr_key_opcodes"].append(
-        {"opcode": "Call", "key": "str_attr", "attrs": ["name"]}
-    )
-    try:
-        gen._validate_gvn_numberable_attr_key_facts(attr_bad_opcode, opcodes)
-    except gen.OpKindTableError as e:
-        assert "opcode must be in gvn_always_numberable_opcodes" in str(e)
-    else:
-        raise AssertionError("GVN attr key for non-numbered opcode was accepted")
-
-    attr_none_key = json.loads(json.dumps(data))
-    attr_none_key["gvn_numberable_attr_key_opcodes"][0]["key"] = "none_singleton"
-    try:
-        gen._validate_gvn_numberable_attr_key_facts(attr_none_key, opcodes)
-    except gen.OpKindTableError as e:
-        assert "key must be one of" in str(e)
-    else:
-        raise AssertionError("GVN attr key row accepted none_singleton")
-
-    attr_missing_attrs = json.loads(json.dumps(data))
-    attr_missing_attrs["gvn_numberable_attr_key_opcodes"][0]["attrs"] = []
-    try:
-        gen._validate_gvn_numberable_attr_key_facts(attr_missing_attrs, opcodes)
-    except gen.OpKindTableError as e:
-        assert "requires a non-empty attrs list" in str(e)
-    else:
-        raise AssertionError("GVN attr key row without attrs was accepted")
-
 
 def test_local_only_operand_authority_is_generated_and_fail_closed() -> None:
     gen = _gen()

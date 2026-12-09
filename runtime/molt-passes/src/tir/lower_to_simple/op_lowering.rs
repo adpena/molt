@@ -109,13 +109,13 @@ fn lower_op(
         // Constants.
         OpCode::ModuleSlot => Some(OpIR {
             kind: molt_ir::OpKind::ModuleSlot,
-            s_value: attr_str(&op.attrs, "s_value"),
+            s_value: op.name(names).map(str::to_owned),
             out: out_var,
             ..OpIR::new(molt_ir::OpKind::ModuleSlot)
         }),
         OpCode::StaticCellBase => Some(OpIR {
             kind: molt_ir::OpKind::StaticCellBase,
-            s_value: attr_str(&op.attrs, "s_value"),
+            s_value: op.name(names).map(str::to_owned),
             out: out_var,
             ..OpIR::new(molt_ir::OpKind::StaticCellBase)
         }),

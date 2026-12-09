@@ -6,7 +6,9 @@ use molt_ir::backend_environment::BackendEnvironment;
 use molt_ir::deterministic_hash::{HashMap, HashSet};
 use molt_ir::ir::GlobalSlotRef;
 use molt_ir::literal_payload::LiteralPayload;
+use molt_ir::tir::names::{TirNameId, TirNameInterner};
 use molt_ir::{ClassId, FunctionId, OpKind};
+use std::sync::Arc;
 
 use crate::tir::blocks::{BlockId, Terminator};
 use crate::tir::call_targets::static_call;
@@ -75,7 +77,8 @@ pub(super) struct PackedRead {
 #[derive(Clone, Debug)]
 pub(super) struct Conversion {
     pub proof: CheckedScalar,
-    pub cell: GlobalSlotRef,
+    pub cell: GlobalSlotRef<TirNameId>,
+    pub cell_names: Arc<TirNameInterner>,
     pub literal: Vec<u8>,
     pub formal: usize,
 }
@@ -319,6 +322,7 @@ pub(super) fn extract<'a>(
                 conversion = Some(Conversion {
                     proof,
                     cell: cell.take()?,
+                    cell_names: func.shared_names(),
                     literal: literal.take()?,
                     formal,
                 });

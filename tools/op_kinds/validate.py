@@ -766,7 +766,6 @@ def load_table(table_path: Path = TABLE) -> dict:
     )
     _validate_gvn_always_numberable_facts(data, opcodes_by_name)
     _validate_gvn_value_keyed_constant_facts(data, opcodes_by_name)
-    _validate_gvn_numberable_attr_key_facts(data, opcodes_by_name)
     _validate_opcode_rule_rows(
         data,
         "type_refine_attr_result_type_rules",
@@ -1561,89 +1560,6 @@ def _validate_gvn_value_keyed_constant_facts(
         if len(set(attrs)) != len(attrs):
             raise OpKindTableError(
                 f"gvn_value_keyed_constant_opcodes {opcode}: duplicate attrs"
-            )
-
-
-def _validate_gvn_numberable_attr_key_facts(
-    data: dict, opcodes: dict[str, dict]
-) -> None:
-    rows = data.get("gvn_numberable_attr_key_opcodes", [])
-    if not isinstance(rows, list):
-        raise OpKindTableError(
-            "gvn_numberable_attr_key_opcodes must be an array of tables"
-        )
-    numberable = set(data.get("gvn_always_numberable_opcodes", [])) | set(
-        data.get("gvn_type_gated_numberable_opcodes", [])
-    )
-    constant_keyed = {
-        row["opcode"]
-        for row in data.get("gvn_value_keyed_constant_opcodes", [])
-        if isinstance(row, dict) and isinstance(row.get("opcode"), str)
-    }
-    seen: set[str] = set()
-    for row in rows:
-        if not isinstance(row, dict):
-            raise OpKindTableError(
-                "gvn_numberable_attr_key_opcodes rows must be inline tables"
-            )
-        unknown = set(row) - {"opcode", "key", "attrs"}
-        if unknown:
-            raise OpKindTableError(
-                "gvn_numberable_attr_key_opcodes row has unknown fields "
-                f"{sorted(unknown)}: {row}"
-            )
-        opcode = row.get("opcode")
-        if not isinstance(opcode, str) or not opcode:
-            raise OpKindTableError(
-                f"gvn_numberable_attr_key_opcodes row missing opcode: {row}"
-            )
-        opcode_row = opcodes.get(opcode)
-        if opcode_row is None:
-            raise OpKindTableError(
-                f"gvn_numberable_attr_key_opcodes opcode {opcode!r} is not a known OpCode"
-            )
-        if opcode in seen:
-            raise OpKindTableError(
-                f"duplicate gvn_numberable_attr_key_opcodes opcode: {opcode}"
-            )
-        seen.add(opcode)
-        if opcode in constant_keyed:
-            raise OpKindTableError(
-                f"gvn_numberable_attr_key_opcodes {opcode}: constants must use "
-                "gvn_value_keyed_constant_opcodes"
-            )
-        if opcode not in numberable:
-            raise OpKindTableError(
-                f"gvn_numberable_attr_key_opcodes {opcode}: opcode must be in "
-                "gvn_always_numberable_opcodes or gvn_type_gated_numberable_opcodes"
-            )
-        if opcode_row.get("result_arity") != "one":
-            raise OpKindTableError(
-                f"gvn_numberable_attr_key_opcodes {opcode}: opcode must be single-result"
-            )
-        key = row.get("key")
-        if key not in _GVN_VALUE_KEY_KINDS or key == "none_singleton":
-            raise OpKindTableError(
-                f"gvn_numberable_attr_key_opcodes {opcode}: key must be one of "
-                f"{sorted(k for k in _GVN_VALUE_KEY_KINDS if k != 'none_singleton')}"
-            )
-        attrs = row.get("attrs")
-        if not isinstance(attrs, list) or not attrs:
-            raise OpKindTableError(
-                f"gvn_numberable_attr_key_opcodes {opcode}: key {key!r} "
-                "requires a non-empty attrs list"
-            )
-        if not all(
-            isinstance(attr, str) and re.fullmatch(r"[_a-z][a-z0-9_]*", attr)
-            for attr in attrs
-        ):
-            raise OpKindTableError(
-                f"gvn_numberable_attr_key_opcodes {opcode}: attrs must be "
-                "attribute-name strings"
-            )
-        if len(set(attrs)) != len(attrs):
-            raise OpKindTableError(
-                f"gvn_numberable_attr_key_opcodes {opcode}: duplicate attrs"
             )
 
 

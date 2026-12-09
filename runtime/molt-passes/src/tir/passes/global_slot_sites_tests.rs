@@ -4,10 +4,11 @@ use crate::tir::ops::{AttrValue, OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
 use molt_ir::ir::GlobalSlotRef;
+use molt_ir::tir::names::TirNameId;
 
-fn slot(index: u32) -> GlobalSlotRef {
+fn slot(module: TirNameId, index: u32) -> GlobalSlotRef<TirNameId> {
     GlobalSlotRef {
-        module: "demo".into(),
+        module,
         index,
         cell: false,
         init_once: false,
@@ -35,6 +36,7 @@ fn verify(func: &TirFunction) {
 #[test]
 fn a_slotted_read_becomes_a_base_and_a_slot_read_with_the_by_name_operands() {
     let mut func = function();
+    let module = func.intern_name("demo");
     let read = func.fresh_value();
     func.value_types.insert(read, TirType::DynBox);
     let mut op = TirOp::new(
@@ -42,7 +44,7 @@ fn a_slotted_read_becomes_a_base_and_a_slot_read_with_the_by_name_operands() {
         vec![ValueId(0), ValueId(1)],
         vec![read],
     );
-    op.set_global_slot(Some(&slot(3)));
+    op.set_global_slot(Some(slot(module, 3)));
     let entry = func.entry_block;
     let block = func.block_mut(entry);
     block.ops.push(op);
@@ -60,26 +62,24 @@ fn a_slotted_read_becomes_a_base_and_a_slot_read_with_the_by_name_operands() {
             OpCode::GlobalSlotGet
         ]
     );
-    assert_eq!(
-        ops[0].attrs.get("s_value"),
-        Some(&AttrValue::Str("demo".into()))
-    );
+    assert_eq!(ops[0].name_id(), Some(module));
     assert_eq!(ops[1].operands, [ops[0].results[0]]);
     let get = &ops[2];
     assert_eq!(get.operands, [ops[1].results[0], ValueId(0), ValueId(1)]);
     assert_eq!(get.results, [read], "the read keeps its result identity");
-    assert_eq!(get.global_slot(), Some(slot(3)));
+    assert_eq!(get.global_slot(), Some(slot(module, 3)));
 }
 
 #[test]
 fn slotted_stores_call_the_store_by_index_with_their_by_name_fallback() {
     let mut func = function();
+    let module = func.intern_name("demo");
     let mut module_store = TirOp::new(
         OpCode::ModuleSetAttr,
         vec![ValueId(0), ValueId(1), ValueId(2)],
         vec![],
     );
-    module_store.set_global_slot(Some(&slot(1)));
+    module_store.set_global_slot(Some(slot(module, 1)));
     let dict_result = func.fresh_value();
     func.value_types.insert(dict_result, TirType::DynBox);
     let mut frame_store = TirOp::new(
@@ -88,7 +88,7 @@ fn slotted_stores_call_the_store_by_index_with_their_by_name_fallback() {
         vec![dict_result],
     );
     frame_store.origin = Some(molt_ir::OpKind::DictSet);
-    frame_store.set_global_slot(Some(&slot(2)));
+    frame_store.set_global_slot(Some(slot(module, 2)));
     let entry = func.entry_block;
     let block = func.block_mut(entry);
     block.ops.push(module_store);
@@ -125,6 +125,7 @@ fn slotted_stores_call_the_store_by_index_with_their_by_name_fallback() {
 #[test]
 fn a_store_whose_result_is_read_keeps_its_by_name_op() {
     let mut func = function();
+    let module = func.intern_name("demo");
     let dict_result = func.fresh_value();
     func.value_types.insert(dict_result, TirType::DynBox);
     let mut frame_store = TirOp::new(
@@ -133,7 +134,7 @@ fn a_store_whose_result_is_read_keeps_its_by_name_op() {
         vec![dict_result],
     );
     frame_store.origin = Some(molt_ir::OpKind::DictSet);
-    frame_store.set_global_slot(Some(&slot(2)));
+    frame_store.set_global_slot(Some(slot(module, 2)));
     let entry = func.entry_block;
     let block = func.block_mut(entry);
     block.ops.push(frame_store);
@@ -151,6 +152,7 @@ fn a_store_whose_result_is_read_keeps_its_by_name_op() {
 #[test]
 fn reads_of_one_module_share_one_base_after_the_cleanup_round() {
     let mut func = function();
+    let module = func.intern_name("demo");
     let first = func.fresh_value();
     let second = func.fresh_value();
     func.value_types.insert(first, TirType::DynBox);
@@ -163,7 +165,7 @@ fn reads_of_one_module_share_one_base_after_the_cleanup_round() {
             vec![ValueId(0), ValueId(1)],
             vec![result],
         );
-        op.set_global_slot(Some(&slot(index)));
+        op.set_global_slot(Some(slot(module, index)));
         block.ops.push(op);
     }
     block.terminator = Terminator::Return {
@@ -207,16 +209,17 @@ fn reads_of_one_module_share_one_base_after_the_cleanup_round() {
     );
 }
 
-fn cell(index: u32) -> GlobalSlotRef {
+fn cell(module: TirNameId, index: u32) -> GlobalSlotRef<TirNameId> {
     GlobalSlotRef {
         cell: true,
-        ..slot(index)
+        ..slot(module, index)
     }
 }
 
 #[test]
 fn a_cell_read_reads_the_static_block_and_a_cell_store_makes_no_call() {
     let mut func = function();
+    let module = func.intern_name("demo");
     let read = func.fresh_value();
     func.value_types.insert(read, TirType::DynBox);
     let mut get = TirOp::new(
@@ -224,13 +227,13 @@ fn a_cell_read_reads_the_static_block_and_a_cell_store_makes_no_call() {
         vec![ValueId(0), ValueId(1)],
         vec![read],
     );
-    get.set_global_slot(Some(&cell(4)));
+    get.set_global_slot(Some(cell(module, 4)));
     let mut module_store = TirOp::new(
         OpCode::ModuleSetAttr,
         vec![ValueId(0), ValueId(1), ValueId(2)],
         vec![],
     );
-    module_store.set_global_slot(Some(&cell(1)));
+    module_store.set_global_slot(Some(cell(module, 1)));
     let dict_result = func.fresh_value();
     func.value_types.insert(dict_result, TirType::DynBox);
     let mut frame_store = TirOp::new(
@@ -239,7 +242,7 @@ fn a_cell_read_reads_the_static_block_and_a_cell_store_makes_no_call() {
         vec![dict_result],
     );
     frame_store.origin = Some(molt_ir::OpKind::DictSet);
-    frame_store.set_global_slot(Some(&cell(2)));
+    frame_store.set_global_slot(Some(cell(module, 2)));
     let entry = func.entry_block;
     let block = func.block_mut(entry);
     block.ops.extend([get, module_store, frame_store]);
@@ -262,18 +265,15 @@ fn a_cell_read_reads_the_static_block_and_a_cell_store_makes_no_call() {
         "no runtime call, no module id, no slot base"
     );
     for base in [&ops[0], &ops[2], &ops[4]] {
-        assert_eq!(
-            base.attrs.get("s_value"),
-            Some(&AttrValue::Str("demo".into()))
-        );
+        assert_eq!(base.name_id(), Some(module));
     }
     assert_eq!(ops[1].operands, [ops[0].results[0], ValueId(0), ValueId(1)]);
     assert_eq!(ops[1].results, [read]);
-    assert_eq!(ops[1].global_slot(), Some(cell(4)));
+    assert_eq!(ops[1].global_slot(), Some(cell(module, 4)));
     for (store, base, index) in [(&ops[3], &ops[2], 1), (&ops[5], &ops[4], 2)] {
         assert_eq!(store.operands, [base.results[0], ValueId(2)]);
         assert!(store.results.is_empty());
-        assert_eq!(store.global_slot(), Some(cell(index)));
+        assert_eq!(store.global_slot(), Some(cell(module, index)));
         assert_eq!(store.origin, None);
     }
 }
@@ -284,6 +284,7 @@ fn a_cell_read_reads_the_static_block_and_a_cell_store_makes_no_call() {
 #[test]
 fn an_init_dominated_cell_read_is_one_load_without_operands() {
     let mut func = function();
+    let module = func.intern_name("demo");
     let name = func.intern_name("name");
     let original_var = crate::tir::ops::SimpleIrVar::new(name, Some(1));
     let (dominated, checked) = (func.fresh_value(), func.fresh_value());
@@ -291,7 +292,7 @@ fn an_init_dominated_cell_read_is_one_load_without_operands() {
     func.value_types.insert(checked, TirType::DynBox);
     let once = GlobalSlotRef {
         init_once: true,
-        ..cell(5)
+        ..cell(module, 5)
     };
     let mut first = TirOp::new(
         OpCode::ModuleGetGlobal,
@@ -300,7 +301,7 @@ fn an_init_dominated_cell_read_is_one_load_without_operands() {
     );
     first.origin = Some(molt_ir::OpKind::ModuleGetGlobal);
     first.set_simple_ir_var(Some(original_var));
-    first.set_global_slot(Some(&once));
+    first.set_global_slot(Some(once));
     let mut second = TirOp::new(
         OpCode::ModuleGetGlobal,
         vec![ValueId(0), ValueId(1)],
@@ -308,7 +309,7 @@ fn an_init_dominated_cell_read_is_one_load_without_operands() {
     );
     second.origin = Some(molt_ir::OpKind::ModuleGetGlobal);
     second.set_simple_ir_var(Some(original_var));
-    second.set_global_slot(Some(&cell(5)));
+    second.set_global_slot(Some(cell(module, 5)));
     let entry = func.entry_block;
     let block = func.block_mut(entry);
     block.ops.extend([
@@ -351,22 +352,21 @@ fn an_init_dominated_cell_read_is_one_load_without_operands() {
 #[test]
 fn function_cell_ops_arrive_final_and_keep_their_slots() {
     let mut func = function();
+    let module = func.intern_name("demo");
     let (base, read) = (func.fresh_value(), func.fresh_value());
     func.value_types.insert(base, TirType::I64);
     func.value_types.insert(read, TirType::DynBox);
-    let store_slot = cell(7);
+    let store_slot = cell(module, 7);
     let read_slot = GlobalSlotRef {
         init_once: true,
-        ..cell(7)
+        ..cell(module, 7)
     };
     let mut block_op = TirOp::new(OpCode::StaticCellBase, vec![], vec![base]);
-    block_op
-        .attrs
-        .insert("s_value".into(), AttrValue::Str(store_slot.module.clone()));
+    block_op.set_name(Some(store_slot.module));
     let mut store = TirOp::new(OpCode::StaticCellSet, vec![base, ValueId(1)], vec![]);
-    store.set_global_slot(Some(&store_slot));
+    store.set_global_slot(Some(store_slot));
     let mut load = TirOp::new(OpCode::StaticCellLoad, vec![], vec![read]);
-    load.set_global_slot(Some(&read_slot));
+    load.set_global_slot(Some(read_slot));
     let entry = func.entry_block;
     let block = func.block_mut(entry);
     block.ops.extend([block_op, store, load]);

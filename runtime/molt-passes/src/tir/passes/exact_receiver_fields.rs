@@ -34,6 +34,7 @@ use molt_ir::tir::names::TirNameId;
 /// The members whose lookup on an exact instance has a closed source proof.
 #[derive(Default)]
 pub struct ExactMembers {
+    cell_names: std::sync::Arc<molt_ir::tir::names::TirNameInterner>,
     fields: HashMap<ClassId, HashMap<TirNameId, i64>>,
     /// The class statement each stamp names, for diagnostics.
     definitions: HashMap<ClassId, String>,
@@ -239,7 +240,7 @@ struct Maker {
 struct MethodEntry {
     callee: FunctionId,
     arity: usize,
-    cell: Option<GlobalSlotRef>,
+    cell: Option<GlobalSlotRef<TirNameId>>,
     maker: Option<Maker>,
     /// Why neither a cell nor the maker publishes the object: a `super()`
     /// load needs one of them (`run_with_cells`).
@@ -310,7 +311,10 @@ fn declared_entry(op: &TirOp, module: &TirModule, bodies: &[Option<usize>]) -> O
 }
 
 pub fn exact_members(module: &TirModule, bodies: &[Option<usize>]) -> ExactMembers {
-    let mut table = ExactMembers::default();
+    let mut table = ExactMembers {
+        cell_names: module.shared_names(),
+        ..Default::default()
+    };
     let mut stamps = HashMap::default();
     let mut cell_stores = HashMap::default();
     // (defining, name) -> the (receiver, owner) pairs every site agrees on.
@@ -319,6 +323,8 @@ pub fn exact_members(module: &TirModule, bodies: &[Option<usize>]) -> ExactMembe
     let mut super_sites = Vec::new();
     let mut refused = Vec::new();
     for (body_index, function) in module.functions.iter().enumerate() {
+        let shares_cell_names = std::ptr::eq(table.cell_names.as_ref(), function.names());
+        let mut slot_modules = HashMap::default();
         let mut publications = HashMap::default();
         let mut class_points = HashMap::default();
         let mut methods = Vec::new();
@@ -341,11 +347,17 @@ pub fn exact_members(module: &TirModule, bodies: &[Option<usize>]) -> ExactMembe
                     }
                 } else if (op.opcode == OpCode::StaticCellSet
                     || matches!(op.origin, Some(OpKind::ModuleSetAttr | OpKind::DictSet)))
-                    && let Some(slot) = op.global_slot()
+                    && let Some(mut slot) = op.global_slot()
                     && slot.cell
                 {
+                    if !shares_cell_names {
+                        slot.module = *slot_modules.entry(slot.module).or_insert_with(|| {
+                            std::sync::Arc::make_mut(&mut table.cell_names)
+                                .intern(function.names().resolve(slot.module))
+                        });
+                    }
                     *cell_stores
-                        .entry((slot.module.clone(), slot.index))
+                        .entry((slot.module, slot.index))
                         .or_insert(0usize) += 1;
                     if op.opcode == OpCode::StaticCellSet
                         && slot.init_once
@@ -410,7 +422,7 @@ pub fn exact_members(module: &TirModule, bodies: &[Option<usize>]) -> ExactMembe
                     .get_or_insert_with(|| ProgramPointDominance::compute(function))
                     .definition_available(*store_block, Some(*store), stamp_block, stamp)
             {
-                entry.cell = Some(slot.clone());
+                entry.cell = Some(*slot);
             }
             if let Some(entry) = entry.as_mut()
                 && entry.cell.is_none()
@@ -478,7 +490,7 @@ pub fn exact_members(module: &TirModule, bodies: &[Option<usize>]) -> ExactMembe
             if entry
                 .cell
                 .as_ref()
-                .is_some_and(|slot| cell_stores.get(&(slot.module.clone(), slot.index)) != Some(&1))
+                .is_some_and(|slot| cell_stores.get(&(slot.module, slot.index)) != Some(&1))
             {
                 entry.cell = None;
                 entry.unpublished = Some(Refusal::CellRewritten);
@@ -774,7 +786,7 @@ pub(super) fn run_with_cells(
         }
     }
     (
-        rewritten + replace_cell_loads(func, &cell_reads, cells),
+        rewritten + replace_cell_loads(func, &cell_reads, cells, &table.cell_names),
         specialized,
     )
 }
@@ -783,6 +795,7 @@ fn replace_cell_loads(
     func: &mut TirFunction,
     reads: &HashMap<(ValueId, ValueId), &MethodEntry>,
     cells: &mut CellRequests,
+    cell_names: &molt_ir::tir::names::TirNameInterner,
 ) -> usize {
     if reads.is_empty() {
         return 0;
@@ -801,7 +814,13 @@ fn replace_cell_loads(
                 // any additional consumer which still needs the loaded pair.
                 && uses.get(&callable) == Some(&1)
                 && uses.get(&bound_self) == Some(&1)
-                && let Some(slot) = entry.cell.as_ref().or_else(|| cells.request(entry.maker.as_ref()?))
+                && let Some(slot) = entry.cell.map(|slot| {
+                    slot.map_module(|name| func.intern_name(cell_names.resolve(*name)))
+                }).or_else(|| {
+                    cells.request(entry.maker.as_ref()?).map(|slot| {
+                        slot.map_module(|name| func.intern_name(name))
+                    })
+                })
             {
                 let view = func.fresh_value();
                 func.value_types.insert(view, TirType::DynBox);

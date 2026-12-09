@@ -126,8 +126,7 @@ primitive_operator_effect_cases = [
 #   - literal_payload_opcodes - opcode literal payload facts consumed by
 #                  canonicalize.rs and check_exception_elim.rs.
 #   - gvn_always_numberable_opcodes / gvn_type_gated_numberable_opcodes /
-#                  gvn_value_keyed_constant_opcodes /
-#                  gvn_numberable_attr_key_opcodes - opcode-role and value-key
+#                  gvn_value_keyed_constant_opcodes - opcode-role and value-key
 #                  facts for GVN numbering policy. Always-numberable ops need no
 #                  operand type gate, type-gated ops require primitive operands,
 #                  and value-keyed constants get same-block local value numbers
@@ -742,6 +741,8 @@ ssa_name_opcodes = [
     "LoadMethod",
     "LoadSpecialMethod",
     "LoadSuperMethod",
+    "ModuleSlot",
+    "StaticCellBase",
 ]
 
 ssa_original_kind_preserving_kinds = [
@@ -1471,11 +1472,9 @@ literal_payload_opcodes = [
 # operands are primitive; gvn.rs checks that per value. Value-keyed constants
 # use the generated owned-literal classifier to admit heap payloads to the
 # scoped table; immediate constants keep same-block local numbers because their
-# backend-native materialization is representation-sensitive. gvn_numberable_attr_key_opcodes
-# covers non-constant numbered ops whose semantic equivalence includes an attr
-# payload (a module or static cell name). Each row names the exact payload
-# key GVN may extract; omitted/malformed attrs fail closed to identity numbering
-# rather than colliding through a pass-local default.
+# backend-native materialization is representation-sensitive. A numberable
+# operation with a typed SSA name keys on that name. A missing name keeps
+# the operation out of the scoped value table.
 gvn_always_numberable_opcodes = [
     "UnboxVal",
     # Late-TIR primitives: pure and total on every word (HF-821).
@@ -1538,11 +1537,6 @@ gvn_value_keyed_constant_opcodes = [
     { opcode = "ConstFloat", key = "f64_bits_attr", attrs = ["f_value", "value"] },
     { opcode = "ConstStr", key = "str_attr", attrs = ["s_value", "value"] },
     { opcode = "ConstBytes", key = "bytes_attr", attrs = ["bytes", "value"] },
-]
-
-gvn_numberable_attr_key_opcodes = [
-    { opcode = "ModuleSlot", key = "str_attr", attrs = ["s_value"] },
-    { opcode = "StaticCellBase", key = "str_attr", attrs = ["s_value"] },
 ]
 
 # final_tir_opcodes: produced only by the terminal phase of TIR for targets

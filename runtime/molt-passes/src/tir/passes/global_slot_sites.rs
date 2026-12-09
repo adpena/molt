@@ -145,9 +145,7 @@ pub fn run(func: &mut TirFunction) -> PassStats {
                 // inline swap, not a runtime call.
                 let base = fresh(func, TirType::I64);
                 let mut block = new_op(OpCode::StaticCellBase, vec![], vec![base], span);
-                block
-                    .attrs
-                    .insert("s_value".into(), AttrValue::Str(slot.module.clone()));
+                block.set_name(Some(slot.module));
                 rewritten.push(block);
                 let mut site = op;
                 site.origin = None;
@@ -167,9 +165,7 @@ pub fn run(func: &mut TirFunction) -> PassStats {
             }
             let module_id = fresh(func, TirType::I64);
             let mut module_slot = new_op(OpCode::ModuleSlot, vec![], vec![module_id], span);
-            module_slot
-                .attrs
-                .insert("s_value".into(), AttrValue::Str(slot.module.clone()));
+            module_slot.set_name(Some(slot.module));
             rewritten.push(module_slot);
             if site_kind == Site::Read {
                 let base = fresh(func, TirType::I64);
