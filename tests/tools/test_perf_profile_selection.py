@@ -110,7 +110,7 @@ def test_perfscore_uses_admitted_artifacts_for_explicit_lane(
     assert env["MOLT_EXT_ROOT"] == str(artifact_root)
     assert env["CARGO_TARGET_DIR"] == str(expected_target)
     assert env["MOLT_DIFF_CARGO_TARGET_DIR"] == str(expected_target)
-    assert expected_target.is_dir()
+    assert not expected_target.exists()
     assert not old_target.exists() and not old_diff_target.exists()
     assert env["MOLT_SESSION_ID"] == "perfscore"
     assert "MOLT_SESSION_ID_GENERATED" not in env
