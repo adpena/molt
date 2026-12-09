@@ -560,6 +560,19 @@ Gates run on a Linux farm host by default. `tools/cross_hosts.toml` owns the
 hosts, their worker slots and the purposes each host takes.
 [trunk_loop.md](../design/trunk_loop.md#remote-landing-gates) owns the routing.
 
+To gate a farm toolchain-admission change, run the consumer gate on
+`molt-linux` with both compiler providers in the outer farm request. Set
+`base` to the stack's full base commit and list the changed admission paths
+after `--`. For a change in `tools/trunk_loop.py`:
+
+```sh
+uv run --no-project python -B tools/venv_exec.py python tools/trunk_landing.py exec \
+  --repo "$PWD" --host molt-linux --toolchain uv --toolchain cargo \
+  --toolchain hosted-clang --toolchain llvm-sdk -- \
+  bash -c 'uv run --no-project python -B tools/venv_exec.py python tools/consumer_gate.py run --base "$1" -- tools/trunk_loop.py' \
+  _ "$base"
+```
+
 Approved replacement (owner, 2026-12-08; not built): one lease-based queue as
 one closed typed state machine.
 
