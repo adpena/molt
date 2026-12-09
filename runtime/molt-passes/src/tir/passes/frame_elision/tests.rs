@@ -107,7 +107,7 @@ fn a_leaf_over_exact_ints_links_no_record() {
     let _ = crate::tir::passes::reoptimize(
         &Default::default(),
         &mut f,
-        &TargetInfo::from_llvm_feature_string(""),
+        &TargetInfo::llvm_release_fast(),
     );
     crate::tir::verify::verify_function(&f).expect("an elided body verifies");
     assert_eq!(

@@ -150,10 +150,6 @@ primitive_operator_effect_cases = [
 #                  which string-payload attr key and which SimpleIR spellings
 #                  must be carried as `_original_kind`; ssa.rs owns live value
 #                  resolution and attr insertion.
-#   - polyhedral_loop_header_opcodes / polyhedral_affine_body_opcodes -
-#                  generated opcode-only facts for polyhedral.rs loop-header
-#                  annotation and affine-body eligibility. The pass owns body
-#                  traversal and Copy refinement; the registry owns membership.
 #   - negated_predicates - generated opcode -> the predicate it negates
 #                  (`IsNot` negates `Is`). One authority for canonical
 #                  predicate polarity: truth-wrapper peeling, None tests and
@@ -178,11 +174,6 @@ primitive_operator_effect_cases = [
 #                  runtime/molt-backend/fuzz/fuzz_tir_passes.rs. Result counts
 #                  come from `result_arity` through
 #                  `opcode_fixed_result_count_table`.
-#   - vectorize_opcode_facts - generated opcode-to-fact lattice for
-#                  vectorize.rs body eligibility, annotation targets, and
-#                  reduction-family hints. The registry owns opcode membership;
-#                  LoopForest owns loop shape; vectorize.rs owns accumulator
-#                  recognition, lane typing, and hint emission.
 #   - repr_raw_i64_full_deopt_seed_rules - full-range integer producers used
 #                  by representation_facts.rs.
 #   - counted_loop_comparison_roles - generated ordered-comparison role +
@@ -789,43 +780,6 @@ ssa_original_kind_preserving_kinds = [
     "del_attr_generic_ptr",
     "del_attr_generic_obj",
     "index_set",
-]
-
-# ===========================================================================
-# Polyhedral loop classification.
-#
-# The loop-header set drives which loop ops receive tiling annotations. The
-# affine-body set is intentionally opcode-only and excludes Copy; polyhedral.rs
-# layers `op.is_plain_value_copy()` on top because Copy eligibility depends on
-# live attrs, not only the opcode.
-# ===========================================================================
-
-polyhedral_loop_header_opcodes = ["ForIter", "ScfFor"]
-
-polyhedral_affine_body_opcodes = [
-    "Add",
-    "Sub",
-    "Mul",
-    "Div",
-    "FloorDiv",
-    "Mod",
-    "Index",
-    "StoreIndex",
-    "ConstInt",
-    "ConstFloat",
-    "ConstBool",
-    "ConstNone",
-    "Lt",
-    "Le",
-    "Gt",
-    "Ge",
-    "Eq",
-    "Ne",
-    "ForIter",
-    "ScfFor",
-    "ScfYield",
-    "GetIter",
-    "IterNext",
 ]
 
 # ===========================================================================
@@ -1825,49 +1779,6 @@ value_range_container_length_rules = [
     { opcode = "BuildTuple", rule = "fixed_literal" },
     { opcode = "Mul", rule = "list_repeat" },
     { opcode = "Copy", rule = "len_call" },
-]
-
-# vectorize_opcode_facts: all opcode-level facts consumed by vectorize.rs. This
-# deliberately covers body eligibility, non-semantic loop machinery skips,
-# annotation target selection, and reduction family in one table so vectorize.rs
-# cannot grow parallel hand-maintained taxonomies. Loop shape is owned by
-# AnalysisManager/LoopForest.
-# Omitted opcodes reject vectorization by default. Copy remains a row with
-# `copy_if_plain` because eligibility depends on live attrs (`is_plain_value_copy`).
-vectorize_opcode_facts = [
-    { opcode = "Add", body = "scalar_arithmetic", reduction = "sum" },
-    { opcode = "Sub", body = "scalar_arithmetic" },
-    { opcode = "Mul", body = "scalar_arithmetic", reduction = "product" },
-    { opcode = "Div", body = "scalar_arithmetic" },
-    { opcode = "FloorDiv", body = "scalar_arithmetic" },
-    { opcode = "Mod", body = "scalar_arithmetic" },
-    { opcode = "Pow", body = "scalar_arithmetic" },
-    { opcode = "Neg", body = "scalar_arithmetic" },
-    { opcode = "Pos", body = "scalar_arithmetic" },
-    { opcode = "BitAnd", body = "scalar_arithmetic", reduction = "and" },
-    { opcode = "BitOr", body = "scalar_arithmetic", reduction = "or" },
-    { opcode = "BitXor", body = "scalar_arithmetic" },
-    { opcode = "BitNot", body = "scalar_arithmetic" },
-    { opcode = "Shl", body = "scalar_arithmetic" },
-    { opcode = "Shr", body = "scalar_arithmetic" },
-    { opcode = "Eq", body = "scalar_arithmetic" },
-    { opcode = "Ne", body = "scalar_arithmetic" },
-    { opcode = "Lt", body = "scalar_arithmetic", reduction = "min" },
-    { opcode = "Le", body = "scalar_arithmetic", reduction = "min" },
-    { opcode = "Gt", body = "scalar_arithmetic", reduction = "max" },
-    { opcode = "Ge", body = "scalar_arithmetic", reduction = "max" },
-    { opcode = "ConstInt", body = "scalar_arithmetic" },
-    { opcode = "ConstFloat", body = "scalar_arithmetic" },
-    { opcode = "ConstBool", body = "scalar_arithmetic" },
-    { opcode = "UnboxVal", body = "scalar_arithmetic" },
-    { opcode = "BoxVal", body = "scalar_arithmetic" },
-    { opcode = "Copy", body = "copy_if_plain" },
-    { opcode = "GetIter", body = "iteration_control", annotation_target = true },
-    { opcode = "IterNext", body = "iteration_control" },
-    { opcode = "IterNextUnboxed", body = "iteration_control" },
-    { opcode = "IterNextUnpack2", body = "iteration_control" },
-    { opcode = "ForIter", body = "iteration_control", annotation_target = true },
-    { opcode = "ScfFor", body = "iteration_control", annotation_target = true },
 ]
 
 repr_raw_i64_full_deopt_seed_rules = [

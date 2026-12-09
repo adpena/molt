@@ -831,7 +831,7 @@ mod tests {
         kernel.has_exception_handling = true;
         let mut module = TirModule::with_own_table("m", vec![add, kernel]);
         // Every body arrives optimized, as the per-function pipeline leaves it.
-        let llvm = TargetInfo::from_llvm_feature_string("");
+        let llvm = TargetInfo::llvm_release_fast();
         for func in &mut module.functions {
             crate::tir::type_refine::refine_types(func);
             let _ = crate::tir::passes::run_pipeline(&Default::default(), func, &llvm);
@@ -850,7 +850,7 @@ mod tests {
     #[test]
     fn a_proven_call_inlines_its_frameless_clone() {
         let mut module = proven_add_module();
-        let llvm = TargetInfo::from_llvm_feature_string("");
+        let llvm = TargetInfo::llvm_release_fast();
         let outcome = run_module_pipeline(
             &Default::default(),
             &mut module,
@@ -886,7 +886,7 @@ mod tests {
     #[test]
     fn every_target_elides_unobserved_frame_records() {
         for tti in [
-            TargetInfo::from_llvm_feature_string(""),
+            TargetInfo::llvm_release_fast(),
             TargetInfo::native_release_fast(),
         ] {
             let leaf = crate::tir::passes::frame_elision::tests::framed_add("leaf", true);

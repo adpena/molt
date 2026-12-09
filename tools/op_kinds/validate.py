@@ -75,8 +75,6 @@ from .schema import (
     _FAST_PATH_EXPANSION_RULES,
     _VARIABLE_RESULT_ARITY_OPCODES,
     _VARIABLE_OPERAND_ARITIES,
-    _VECTORIZE_BODY_ACTIONS,
-    _VECTOR_REDUCTION_RULES,
 )
 
 from .errors import OpKindTableError
@@ -835,7 +833,6 @@ def load_table(table_path: Path = TABLE) -> dict:
     )
     _validate_range_devirt_roles(data, seen_opcodes)
     _validate_generator_fusion_iter_use_roles(data, seen_opcodes)
-    _validate_vectorize_opcode_facts(data, seen_opcodes)
     _validate_opcode_rule_rows(
         data,
         "repr_raw_i64_full_deopt_seed_rules",
@@ -1853,67 +1850,6 @@ def _validate_module_slot_access_roles(data: dict, opcodes: set[str]) -> None:
             raise OpKindTableError(
                 f"module_slot_access_roles {opcode}: role must be one of "
                 f"{sorted(k for k in _MODULE_SLOT_ACCESS_ROLES if k != 'none')}"
-            )
-
-
-def _validate_vectorize_opcode_facts(data: dict, opcodes: set[str]) -> None:
-    rows = data.get("vectorize_opcode_facts", [])
-    if not isinstance(rows, list) or not rows:
-        raise OpKindTableError(
-            "vectorize_opcode_facts must be a non-empty array of tables"
-        )
-    seen: set[str] = set()
-    for row in rows:
-        if not isinstance(row, dict):
-            raise OpKindTableError("vectorize_opcode_facts rows must be inline tables")
-        unknown = set(row) - {
-            "opcode",
-            "body",
-            "reduction",
-            "annotation_target",
-        }
-        if unknown:
-            raise OpKindTableError(
-                f"vectorize_opcode_facts row has unknown fields "
-                f"{sorted(unknown)}: {row}"
-            )
-        opcode = row.get("opcode")
-        if not isinstance(opcode, str) or not opcode:
-            raise OpKindTableError(f"vectorize_opcode_facts row missing opcode: {row}")
-        if opcode not in opcodes:
-            raise OpKindTableError(
-                f"vectorize_opcode_facts opcode {opcode!r} is not a known OpCode"
-            )
-        if opcode in seen:
-            raise OpKindTableError(f"duplicate vectorize_opcode_facts opcode: {opcode}")
-        seen.add(opcode)
-
-        body = row.get("body", "reject")
-        if body not in _VECTORIZE_BODY_ACTIONS or body == "reject":
-            allowed = sorted(k for k in _VECTORIZE_BODY_ACTIONS if k != "reject")
-            raise OpKindTableError(
-                f"vectorize_opcode_facts {opcode}: body must be one of "
-                f"{allowed}, got {body!r}"
-            )
-        reduction = row.get("reduction")
-        if reduction is not None and reduction not in _VECTOR_REDUCTION_RULES:
-            raise OpKindTableError(
-                f"vectorize_opcode_facts {opcode}: reduction must be one of "
-                f"{sorted(_VECTOR_REDUCTION_RULES)}, got {reduction!r}"
-            )
-        if not isinstance(row.get("annotation_target", False), bool):
-            raise OpKindTableError(
-                f"vectorize_opcode_facts {opcode}: annotation_target must be bool"
-            )
-        if reduction is not None and body != "scalar_arithmetic":
-            raise OpKindTableError(
-                f"vectorize_opcode_facts {opcode}: reduction requires "
-                "body='scalar_arithmetic'"
-            )
-        if row.get("annotation_target", False) and body != "iteration_control":
-            raise OpKindTableError(
-                f"vectorize_opcode_facts {opcode}: annotation_target requires "
-                "body='iteration_control'"
             )
 
 

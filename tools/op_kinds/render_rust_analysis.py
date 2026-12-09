@@ -28,8 +28,6 @@ from .schema import (
     _VALUE_RANGE_CONTAINER_LENGTH_RULES,
     _VALUE_RANGE_TRANSFER_RULES,
     _FAST_PATH_EXPANSION_RULES,
-    _VECTORIZE_BODY_ACTIONS,
-    _VECTOR_REDUCTION_RULES,
 )
 
 _OPERAND_INDEPENDENT_RESULT_TYPE_VARIANTS = {
@@ -641,71 +639,6 @@ def _render_range_devirt_role(opcodes: list[dict], data: dict) -> str:
         role = role_by_opcode.get(name, "none")
         variant = _RANGE_DEVIRT_ROLES[role]
         lines.append(f"        OpCode::{name} => RangeDevirtRole::{variant},\n")
-    lines.append("    }\n}\n")
-    return "".join(lines)
-
-
-def _render_vectorize_opcode_facts(opcodes: list[dict], data: dict) -> str:
-    fact_by_opcode = {
-        row["opcode"]: row for row in data.get("vectorize_opcode_facts", [])
-    }
-    lines = [
-        "/// Vectorization body decision by opcode. This table owns opcode-level\n",
-        "/// eligibility facts; vectorize.rs owns CFG, attrs, lane typing, and\n",
-        "/// accumulator proof semantics.\n",
-        "#[derive(Clone, Copy, Debug, PartialEq, Eq)]\n",
-        "pub enum VectorizeBodyAction {\n",
-    ]
-    for variant in _VECTORIZE_BODY_ACTIONS.values():
-        lines.append(f"    {variant},\n")
-    lines.extend(
-        [
-            "}\n\n",
-            "/// Vectorization reduction rule by opcode, folded into VectorizeOpcodeFacts.\n",
-            "/// The table owns opcode-to-family membership; vectorize.rs owns proof that\n",
-            "/// a matching op is actually using the loop accumulator.\n",
-            "#[derive(Clone, Copy, Debug, PartialEq, Eq)]\n",
-            "pub enum VectorReductionRule {\n",
-            "    None,\n",
-        ]
-    )
-    for variant in _VECTOR_REDUCTION_RULES.values():
-        lines.append(f"    {variant},\n")
-    lines.extend(
-        [
-            "}\n\n",
-            "/// All opcode-level facts consumed by vectorize.rs.\n",
-            "///\n",
-            "/// This match is EXHAUSTIVE over OpCode so vectorization cannot grow\n",
-            "/// pass-local opcode taxonomies or silent defaults when new opcodes land.\n",
-            "#[derive(Clone, Copy, Debug, PartialEq, Eq)]\n",
-            "pub struct VectorizeOpcodeFacts {\n",
-            "    pub body_action: VectorizeBodyAction,\n",
-            "    pub reduction_rule: VectorReductionRule,\n",
-            "    pub annotation_target: bool,\n",
-            "}\n\n",
-            "#[inline]\n",
-            "pub fn opcode_vectorize_facts_table(opcode: OpCode) -> VectorizeOpcodeFacts {\n",
-            "    match opcode {\n",
-        ]
-    )
-    for row in opcodes:
-        name = row["name"]
-        fact = fact_by_opcode.get(name, {})
-        body = _VECTORIZE_BODY_ACTIONS[fact.get("body", "reject")]
-        reduction = fact.get("reduction")
-        reduction_variant = (
-            f"VectorReductionRule::{_VECTOR_REDUCTION_RULES[reduction]}"
-            if reduction is not None
-            else "VectorReductionRule::None"
-        )
-        annotation = "true" if fact.get("annotation_target", False) else "false"
-        lines.append(
-            f"        OpCode::{name} => VectorizeOpcodeFacts {{ "
-            f"body_action: VectorizeBodyAction::{body}, "
-            f"reduction_rule: {reduction_variant}, "
-            f"annotation_target: {annotation} }},\n"
-        )
     lines.append("    }\n}\n")
     return "".join(lines)
 

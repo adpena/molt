@@ -551,20 +551,6 @@ CallBuiltin/GetIter/IterNextUnboxed roles in the `range(...)` iterator pattern.
 `range_devirt.rs` owns builtin-name checks, operand/result shape, loop-header
 role, dominance, and CFG validation; the registry owns only the closed
 opcode-role lattice.
-Polyhedral loop classification is generated too:
-`polyhedral_loop_header_opcodes` feeds
-`opcode_is_polyhedral_loop_header_table` for loops that may receive tiling
-annotations, while `polyhedral_affine_body_opcodes` feeds
-`opcode_is_polyhedral_affine_body_table` for the opcode-only affine body
-allowlist. `LoopForest` owns loop headers and body block sets; `polyhedral.rs`
-owns tiling annotation and live Copy refinement, not private loop traversal or
-affine-body opcode lists.
-Vectorization opcode classification is generated too:
-`vectorize_opcode_facts` feeds `opcode_vectorize_facts_table`, so
-`vectorize.rs` owns accumulator recognition, live Copy refinement, min/max
-pattern validation, lane typing, and hint emission while body eligibility,
-annotation targets, and reduction-family membership live in the registry.
-`LoopForest` owns loop headers and bodies.
 SSA attr transport is generated too:
 `ssa_name_opcodes` feeds `opcode_has_ssa_name_table`, and
 `ssa_original_kind_preserving_kinds` feeds

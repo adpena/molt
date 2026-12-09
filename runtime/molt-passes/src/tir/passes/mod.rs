@@ -50,7 +50,6 @@ pub(crate) mod packed_region;
 pub mod pair_unpack;
 pub mod partial_escape;
 pub mod poll_strip_mining;
-pub mod polyhedral;
 pub mod range_devirt;
 mod reachability;
 pub(crate) mod ready_await;
@@ -70,7 +69,6 @@ pub mod typed_slot_access;
 pub mod unboxing;
 pub mod value_identity;
 pub mod value_range;
-pub mod vectorize;
 
 /// Statistics returned by each optimization pass.
 #[derive(Debug, Default, Clone)]

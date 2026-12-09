@@ -344,14 +344,6 @@ the separate [packaging acceptance contract](../../packaging/PACKAGING.md).
   roles in the `range(...)` iterator pattern. `range_devirt.rs` still owns
   builtin-name checks, operand/result shape, loop-header role, dominance, and
   CFG validation.
-- Polyhedral loop classification is registry-owned:
-  `polyhedral_loop_header_opcodes` generates
-  `opcode_is_polyhedral_loop_header_table`, and
-  `polyhedral_affine_body_opcodes` generates
-  `opcode_is_polyhedral_affine_body_table`. `LoopForest` owns loop headers and
-  loop-body block sets; `polyhedral.rs` owns tiling annotation and live Copy
-  refinement, not private loop-header/body traversal or affine-body opcode
-  sets.
 - SSA attr transport is registry-owned:
   `ssa_name_opcodes` generates the exhaustive
   `opcode_has_ssa_name_table`, and
@@ -359,13 +351,6 @@ the separate [packaging acceptance contract](../../packaging/PACKAGING.md).
   `simpleir_kind_preserves_original_kind_for_ssa`. `ssa.rs` owns live operand
   resolution and attr insertion, not private opcode/string sets for string
   payload routing or mapped `_original_kind` preservation.
-- Vectorization opcode classification is registry-owned:
-  `vectorize_opcode_facts` generates the exhaustive
-  `opcode_vectorize_facts_table` consumed by `vectorize.rs`. `LoopForest` owns
-  loop headers and loop-body block sets; the pass owns accumulator recognition,
-  live Copy refinement, min/max pattern validation, lane typing, and hint
-  emission, not private body-eligibility, annotation-target, or reduction opcode
-  lists.
 - TIR pass fuzzing generation shape is registry-owned:
   `fuzz_tir_opcode_shapes` generates `FUZZ_TIR_OPCODE_SHAPES` and
   `opcode_fuzz_tir_operand_count_table` plus

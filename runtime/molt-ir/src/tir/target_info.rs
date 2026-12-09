@@ -4,7 +4,6 @@
 //! pipeline and the SimpleIR inliner was a free-floating magic constant: the
 //! inline budget (`30`), the PGO-hot inline budget (`80`), the PGO-hot call
 //! threshold (`1000`), the unroll trip cap (`8`) and body cap (`20`), the
-//! vectorize SIMD width (`2`), the polyhedral tile size (`32`), and the
 //! branchless-count rewrite (applied unconditionally). Each lived next to the
 //! pass that read it, so there was no single, target-aware, tunable source of
 //! truth — and no way to make a decision depend on the actual backend (native
@@ -23,19 +22,10 @@
 //! literals so that today's decisions are bit-for-bit unchanged. The
 //! [`TargetInfo::native_release_fast`] constructor is the behavioral baseline —
 //! every field equals the constant it replaced (inline `30`, hot-inline `80`,
-//! hot-call `1000`, unroll trip `8` / body `20`, vector width `2`, tile `32`,
+//! hot-call `1000`, unroll trip `8` / body `20`,
 //! branchless rewrite profitable). The
 //! [`tests::native_release_fast_reproduces_legacy_literals`] firewall test pins
 //! this; it must stay green forever.
-//!
-//! Target-aware constructors ([`TargetInfo::native_from_simd_caps`],
-//! [`TargetInfo::from_llvm_feature_string`], [`TargetInfo::llvm_release_fast`])
-//! refine *only* the fields whose
-//! refinement is provably behavior-neutral today (the SIMD vector width is a
-//! dead annotation — written by `vectorize` but read by no backend lowering —
-//! so widening it on an AVX2 host changes no emitted code). They never alter a
-//! field that feeds a live codegen decision out from under the firewall
-//! baseline.
 //!
 //! ## PGO hook (reserved)
 //!
@@ -85,68 +75,6 @@ pub enum BuildProfile {
     DebugWithAsserts,
 }
 
-/// Host SIMD capabilities used to size the vectorizer's lane count.
-///
-/// Decoupled from any backend crate (cranelift / inkwell): the native and LLVM
-/// entry points detect the host's vector features and hand a plain `SimdCaps`
-/// to the constructor, keeping this module free of feature-gated dependencies.
-/// The lane-width mapping is the conventional one: SSE2/NEON 128-bit → 2 i64/f64
-/// lanes, AVX2 256-bit → 4, AVX-512F 512-bit → 8.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct SimdCaps {
-    /// 128-bit vectors (SSE2 on x86, always present on aarch64 NEON). Implied
-    /// by `avx2`/`avx512f`; kept explicit for completeness.
-    pub avx: bool,
-    /// 256-bit integer/float vectors (AVX2).
-    pub avx2: bool,
-    /// 512-bit vectors (AVX-512 Foundation).
-    pub avx512f: bool,
-}
-
-impl SimdCaps {
-    /// The conservative 128-bit baseline (no wide vectors): the lane width the
-    /// pipeline used unconditionally before S2.
-    pub const BASELINE_128: SimdCaps = SimdCaps {
-        avx: false,
-        avx2: false,
-        avx512f: false,
-    };
-
-    /// Detect the host's vector features. On x86_64 this probes AVX/AVX2/
-    /// AVX-512F via `std::arch::is_x86_feature_detected!` (the same mechanism
-    /// the Cranelift ISA builder already uses to enable BMI/POPCNT). On
-    /// aarch64, NEON's 128-bit vectors are baseline, so this reports the
-    /// conservative 128-bit width (2 lanes) — matching the prior behavior and
-    /// not over-claiming SVE.
-    pub fn detect_host() -> SimdCaps {
-        #[cfg(target_arch = "x86_64")]
-        {
-            SimdCaps {
-                avx: std::arch::is_x86_feature_detected!("avx"),
-                avx2: std::arch::is_x86_feature_detected!("avx2"),
-                avx512f: std::arch::is_x86_feature_detected!("avx512f"),
-            }
-        }
-        #[cfg(not(target_arch = "x86_64"))]
-        {
-            SimdCaps::BASELINE_128
-        }
-    }
-
-    /// The i64/f64 lane count these capabilities support. 512-bit → 8, 256-bit
-    /// → 4, otherwise the 128-bit baseline → 2. (i64 and f64 share a lane
-    /// width, so one value covers both.)
-    fn lane_width_64(self) -> u32 {
-        if self.avx512f {
-            8
-        } else if self.avx2 {
-            4
-        } else {
-            2
-        }
-    }
-}
-
 /// Profile-guided-optimization data. **Reserved for Tier-5 W1** — no profiling
 /// pipeline populates this yet, so it is always `None` in every constructor
 /// here. It exists so the cost-model query API (`inline_budget`, `is_pgo_hot`)
@@ -160,8 +88,8 @@ pub struct ProfileData {
 }
 
 /// The unified target plan. One instance describes exact runtime semantics,
-/// latencies, vector widths, cache hierarchy, and profitability thresholds for
-/// a `(target, profile)` pair. Admission, lowering, and passes consult it
+/// latencies, cache hierarchy, and profitability thresholds for a
+/// `(target, profile)` pair. Admission, lowering, and passes consult it
 /// instead of reconstructing target policy.
 ///
 /// Cost fields document the legacy constants they subsume; the
@@ -215,29 +143,6 @@ pub struct TargetInfo {
     /// `MAX_UNROLL_OPS` (20).**
     pub unroll_max_body: usize,
 
-    // -- Vectorization (subsume vectorize.rs simd_width) -------------------
-    /// SIMD lane count for i64 elements. **Subsumes the hardcoded `simd_width
-    /// = 2`.** `native_release_fast` keeps the conservative 2; the
-    /// target-aware native/LLVM constructors widen it from host SIMD caps
-    /// (this attr is currently read by no backend lowering, so widening it is
-    /// behavior-neutral — see the module docs).
-    pub vector_width_i64: u32,
-    /// SIMD lane count for f64 elements. Same width as i64 on every target we
-    /// emit for (128-bit holds 2× f64, 256-bit 4×, 512-bit 8×).
-    pub vector_width_f64: u32,
-
-    // -- Cache hierarchy / tiling (subsume polyhedral.rs tile) -------------
-    /// L1-resident tile size (elements per tile edge). **Subsumes the
-    /// hardcoded `vec![32]` tile.**
-    pub tile_l1: u32,
-    /// L2-resident tile size (elements). Reserved for a future two-level
-    /// tiling scheme; the current polyhedral annotation uses `tile_l1`.
-    pub tile_l2: u32,
-    /// L1 data-cache size in bytes (used to derive tiling that fits L1).
-    pub l1_cache_bytes: u32,
-    /// L2 cache size in bytes.
-    pub l2_cache_bytes: u32,
-
     // -- Global knobs ------------------------------------------------------
     /// When `true`, prefer code size over speed (e.g. WASM payload size).
     /// Reserved as a future gate on size-increasing transforms; not yet read
@@ -286,64 +191,16 @@ impl TargetInfo {
             unroll_max_trip: 8,
             unroll_max_body: 20,
 
-            // Vectorization — the deleted vectorize.rs `simd_width = 2`.
-            vector_width_i64: 2,
-            vector_width_f64: 2,
-
-            // Tiling — the deleted polyhedral.rs `vec![32]`.
-            tile_l1: 32,
-            tile_l2: 256,
-            l1_cache_bytes: 32 * 1024,
-            l2_cache_bytes: 256 * 1024,
-
             optimize_for_size: false,
             profile_data: None,
         }
     }
 
-    /// Native Cranelift `release-fast` refined by detected host SIMD caps.
-    /// Widens the vectorizer lane count (AVX2 → 4, AVX-512F → 8) while leaving
-    /// every other field at the firewall baseline. Behavior-neutral today
-    /// because the SIMD width is a dead annotation (no backend lowering reads
-    /// it); structurally correct for when real SIMD codegen (Tier-4 L2) lands.
-    pub fn native_from_simd_caps(caps: SimdCaps) -> TargetInfo {
-        let width = caps.lane_width_64();
-        TargetInfo {
-            vector_width_i64: width,
-            vector_width_f64: width,
-            ..TargetInfo::native_release_fast()
-        }
-    }
-
-    /// LLVM `release-fast` with the conservative baseline lane width. Prefer
-    /// [`TargetInfo::from_llvm_feature_string`] when the host CPU feature
-    /// string is available.
+    /// LLVM `release-fast` target semantics.
     pub fn llvm_release_fast() -> TargetInfo {
         TargetInfo {
             target: TargetKind::Llvm,
             supported_runtime_semantics: Self::runtime_semantics_for(TargetKind::Llvm),
-            ..TargetInfo::native_release_fast()
-        }
-    }
-
-    /// LLVM `release-fast`, deriving the vectorizer lane width from an LLVM host
-    /// CPU feature string (the `+avx2,+sse4.2,…` form returned by
-    /// `TargetMachine::get_host_cpu_features`). Recognizes `+avx`, `+avx2`, and
-    /// `+avx512f`. Like the native SIMD-caps constructor this only refines the
-    /// (dead-annotation) vector width — every other field is the firewall
-    /// baseline.
-    pub fn from_llvm_feature_string(features: &str) -> TargetInfo {
-        let caps = SimdCaps {
-            avx: feature_present(features, "avx"),
-            avx2: feature_present(features, "avx2"),
-            avx512f: feature_present(features, "avx512f"),
-        };
-        let width = caps.lane_width_64();
-        TargetInfo {
-            target: TargetKind::Llvm,
-            supported_runtime_semantics: Self::runtime_semantics_for(TargetKind::Llvm),
-            vector_width_i64: width,
-            vector_width_f64: width,
             ..TargetInfo::native_release_fast()
         }
     }
@@ -402,28 +259,6 @@ impl TargetInfo {
         self.unroll_max_body
     }
 
-    /// SIMD lane count for the given element type. Returns 1 (scalar) for any
-    /// non-vectorizable element type. i64/f64/bool map to the 64-bit lane
-    /// width; the vectorizer only ever vectorizes i64/f64 lanes (bool collapses
-    /// into the i64 lane category).
-    pub fn vector_width(&self, elem: &crate::tir::types::TirType) -> u32 {
-        use crate::tir::types::TirType;
-        match elem {
-            TirType::I64 | TirType::Bool => self.vector_width_i64,
-            TirType::F64 => self.vector_width_f64,
-            _ => 1,
-        }
-    }
-
-    /// Tile sizes (per loop level, outer→inner) for a loop tiling whose element
-    /// is `elem_size` bytes. The current polyhedral annotation tiles a single
-    /// level at the L1 tile edge, so this returns one size — subsuming the
-    /// hardcoded `vec![32]`. `elem_size` is accepted for the future two-level,
-    /// cache-byte-aware scheme; the L1 tile is the conservative current value.
-    pub fn tile_sizes(&self, _elem_size: usize) -> Vec<u32> {
-        vec![self.tile_l1]
-    }
-
     /// Whether converting an unpredictable conditional branch into branchless
     /// code (the branchless boolean-counting rewrite) pays off on this target.
     /// True iff the branch-misprediction penalty is positive — which it is on
@@ -452,16 +287,6 @@ impl TargetInfo {
     }
 }
 
-/// True if an LLVM CPU feature string contains `+<feature>`. Matches the exact
-/// `+name` token (comma- or boundary-delimited) so `avx` does not spuriously
-/// match `avx2`/`avx512f`.
-fn feature_present(features: &str, feature: &str) -> bool {
-    features.split(',').any(|tok| {
-        let tok = tok.trim();
-        tok.strip_prefix('+').map(str::trim) == Some(feature)
-    })
-}
-
 /// Compiler arena placement requires an owner-lifetime proof, not a boolean hint.
 pub const COMPILER_ARENA_PLACEMENT_UNSUPPORTED: &str =
     "compiler arena placement has no proved owner lifetime";
@@ -469,7 +294,6 @@ pub const COMPILER_ARENA_PLACEMENT_UNSUPPORTED: &str =
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tir::types::TirType;
 
     /// THE BEHAVIORAL FIREWALL. Every field of the native `release-fast`
     /// baseline must equal the exact magic constant S2 deleted. If any of these
@@ -491,13 +315,6 @@ mod tests {
         // loop_unroll.rs constants.
         assert_eq!(t.unroll_max_trip, 8, "MAX_UNROLL_TRIP_COUNT");
         assert_eq!(t.unroll_max_body, 20, "MAX_UNROLL_OPS");
-
-        // vectorize.rs simd_width.
-        assert_eq!(t.vector_width_i64, 2, "vectorize simd_width (i64)");
-        assert_eq!(t.vector_width_f64, 2, "vectorize simd_width (f64)");
-
-        // polyhedral.rs tile.
-        assert_eq!(t.tile_l1, 32, "polyhedral tile size");
 
         // branchless_count: was applied unconditionally → must stay profitable.
         assert!(
@@ -527,15 +344,6 @@ mod tests {
         assert!(!t.should_unroll(4, 21)); // body too big
         assert_eq!(t.unroll_max_trip(), 8);
         assert_eq!(t.unroll_max_body(), 20);
-
-        // Vector width: 2 for i64/f64/bool, 1 (scalar) otherwise.
-        assert_eq!(t.vector_width(&TirType::I64), 2);
-        assert_eq!(t.vector_width(&TirType::F64), 2);
-        assert_eq!(t.vector_width(&TirType::Bool), 2);
-        assert_eq!(t.vector_width(&TirType::Str), 1);
-
-        // Tile sizes: single L1-edge tile of 32.
-        assert_eq!(t.tile_sizes(8), vec![32]);
     }
 
     #[test]
@@ -570,51 +378,5 @@ mod tests {
         assert!(!t.is_pgo_hot("cold_fn"));
         assert_eq!(t.inline_budget("hot_fn"), 80); // max(30, 80)
         assert_eq!(t.inline_budget("cold_fn"), 30);
-    }
-
-    /// SIMD-cap widening maps the conventional lane widths and is consistent
-    /// across the native and LLVM-feature-string constructors.
-    #[test]
-    fn simd_caps_widen_vector_width() {
-        let base = TargetInfo::native_from_simd_caps(SimdCaps::BASELINE_128);
-        assert_eq!(base.vector_width_i64, 2);
-        assert_eq!(base.vector_width_f64, 2);
-
-        let avx2 = TargetInfo::native_from_simd_caps(SimdCaps {
-            avx: true,
-            avx2: true,
-            avx512f: false,
-        });
-        assert_eq!(avx2.vector_width_i64, 4);
-
-        let avx512 = TargetInfo::native_from_simd_caps(SimdCaps {
-            avx: true,
-            avx2: true,
-            avx512f: true,
-        });
-        assert_eq!(avx512.vector_width_i64, 8);
-
-        // Every other field is still the firewall baseline.
-        assert_eq!(avx512.inline_op_limit, 30);
-        assert_eq!(avx512.unroll_max_trip, 8);
-        assert_eq!(avx512.tile_l1, 32);
-    }
-
-    /// LLVM feature-string parsing matches exact `+name` tokens (no `avx`
-    /// matching `avx2`).
-    #[test]
-    fn llvm_feature_string_parses_exact_tokens() {
-        assert!(feature_present("+avx2,+sse4.2,-avx512f", "avx2"));
-        assert!(!feature_present("+avx2,+sse4.2", "avx512f"));
-        // `+avx2` must NOT satisfy a query for `avx` (exact token match).
-        assert!(!feature_present("+avx2", "avx"));
-        assert!(feature_present("+avx,+avx2", "avx"));
-
-        let t = TargetInfo::from_llvm_feature_string("+avx2,+fma,+sse4.2");
-        assert_eq!(t.target, TargetKind::Llvm);
-        assert_eq!(t.vector_width_i64, 4);
-
-        let baseline = TargetInfo::from_llvm_feature_string("+sse2");
-        assert_eq!(baseline.vector_width_i64, 2);
     }
 }

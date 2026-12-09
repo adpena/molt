@@ -56,22 +56,18 @@ impl SimpleBackend {
 
         let (target, cache_flavor, progress, module_name) = match backend {
             NativeCodegenBackend::Cranelift => (
-                TargetInfo::native_from_simd_caps(self.target_simd_caps()),
+                TargetInfo::native_release_fast(),
                 TirPipelineCacheFlavor::Native,
                 "MOLT_BACKEND",
                 "native_module",
             ),
             #[cfg(feature = "llvm")]
-            NativeCodegenBackend::Llvm => {
-                let (_, features) = self.llvm_target.cpu_features(&self.environment);
-                let target = TargetInfo::from_llvm_feature_string(&features);
-                (
-                    target,
-                    TirPipelineCacheFlavor::Llvm,
-                    "MOLT_BACKEND(llvm)",
-                    "llvm_module",
-                )
-            }
+            NativeCodegenBackend::Llvm => (
+                TargetInfo::llvm_release_fast(),
+                TirPipelineCacheFlavor::Llvm,
+                "MOLT_BACKEND(llvm)",
+                "llvm_module",
+            ),
         };
         let application_archive = self.program_scope == NativeProgramScope::ApplicationArchive;
         let options = TirPipelineRunOptions {

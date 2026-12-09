@@ -519,7 +519,7 @@ pub fn build_default_pipeline(target_info: TargetInfo) -> PassManager {
 ///   dead_store_elim, strength_reduction, fast_math, copy_prop,
 ///   tuple_scalarize.
 /// * `ReadOnly` — only marks attrs/metadata, no executable-IR change: bce
-///   (`bce_safe` attr), vectorize, polyhedral.
+///   (typed bounds proof).
 pub fn build_default_pipeline_for(target_info: TargetInfo, entry: PipelineEntry) -> PassManager {
     use Mutates::*;
     // The `am`/`tti`-ignoring adapters wrap legacy passes that consume neither
@@ -622,12 +622,6 @@ pub fn build_default_pipeline_for(target_info: TargetInfo, entry: PipelineEntry)
         }),
         pass("bce", ReadOnly, |_environment, f, am, _tti| {
             passes::bce::run(f, am)
-        }),
-        pass("vectorize", ReadOnly, |_environment, f, am, tti| {
-            passes::vectorize::run(f, am, tti)
-        }),
-        pass("polyhedral", ReadOnly, |_environment, f, am, tti| {
-            passes::polyhedral::run(f, am, tti)
         }),
     ];
     // ── Cleanup ─────────────────────────────────────────────────
@@ -1224,8 +1218,6 @@ mod tests {
                 "fast_math",
                 "branchless_count",
                 "bce",
-                "vectorize",
-                "polyhedral",
                 "async_work_poll",
                 "frame_home_forwarding",
                 "check_exception_elim",

@@ -342,12 +342,10 @@ impl SimpleBackend {
             .into_iter()
             .map(|value| (value.name.to_string(), value.value_string()))
             .collect();
-        let simd = backend.target_simd_caps();
         let identity = serde_json::json!({
             "target": isa.triple().to_string(),
             "shared_flags": flags,
             "isa_flags": isa_flags,
-            "tir_simd": [simd.avx, simd.avx2, simd.avx512f],
             "backend": env_setting(&self.environment, BackendEnv::MOLT_BACKEND),
         });
         #[cfg(feature = "llvm")]
@@ -365,23 +363,6 @@ impl SimpleBackend {
             identity
         };
         identity
-    }
-
-    pub(in crate::native_backend::simple_backend) fn target_simd_caps(
-        &self,
-    ) -> crate::tir::target_info::SimdCaps {
-        let enabled = |name: &str| {
-            self.module
-                .isa()
-                .isa_flags()
-                .into_iter()
-                .any(|value| value.name == name && value.value_string() == "true")
-        };
-        crate::tir::target_info::SimdCaps {
-            avx: enabled("has_avx"),
-            avx2: enabled("has_avx2"),
-            avx512f: enabled("has_avx512f"),
-        }
     }
 
     pub fn prepare_module_context(

@@ -44,7 +44,7 @@
 //! | [`DomChildren`]  | `build_dom_children`                | gvn                              |
 //! | [`ExecReachable`]| `executable_reachable_blocks`       | (full-CFG reachable set)         |
 //! | [`StrictReachable`]| `reachable_blocks_with(TerminatorOnly)` | gvn (cross-block replace) |
-//! | [`LoopForest`]   | executable backedges + `collect_loop_blocks` | licm, bce, vectorize, polyhedral, block-versioning, type-guard-hoist, refcount-elim, scev, value-range, counted-loop, loop-unroll |
+//! | [`LoopForest`]   | executable backedges + `collect_loop_blocks` | licm, checked integer loops, frame-home placement, poll strip mining, scev, value-range |
 //! | [`DefMap`]       | value → defining block              | gvn, licm                        |
 //!
 //! The names map to the S1 spec's `{PredMap, ImmediateDoms, DomChildren,

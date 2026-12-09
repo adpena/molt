@@ -23,7 +23,7 @@ fn target_lift_exposes_only_initialized_immutable_cells() {
     .unwrap();
     for target in [
         TargetInfo::native_release_fast(),
-        TargetInfo::from_llvm_feature_string(""),
+        TargetInfo::llvm_release_fast(),
     ] {
         let tir = lower_to_tir_for_target(&Default::default(), &input, &target);
         for op in tir.blocks().flat_map(|block| &block.ops) {

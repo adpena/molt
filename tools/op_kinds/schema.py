@@ -251,20 +251,6 @@ _RANGE_DEVIRT_ROLES = {
     "iterator_candidate": "IteratorCandidate",
     "next_unboxed_candidate": "NextUnboxedCandidate",
 }
-_VECTORIZE_BODY_ACTIONS = {
-    "reject": "Reject",
-    "scalar_arithmetic": "ScalarArithmetic",
-    "copy_if_plain": "CopyIfPlain",
-    "iteration_control": "IterationControl",
-}
-_VECTOR_REDUCTION_RULES = {
-    "sum": "Sum",
-    "product": "Product",
-    "and": "And",
-    "or": "Or",
-    "min": "Min",
-    "max": "Max",
-}
 _REPR_RAW_I64_FULL_DEOPT_SEED_RULES = {
     "checked_result0": "CheckedResultZero",
     "const_int_not_inline_safe": "ConstIntNotInlineSafe",
@@ -477,8 +463,6 @@ _OPCODE_FACT_SETS = (
     "alias_slot_typed_store_opcodes",
     "alias_slot_never_observer_opcodes",
     "escape_alloc_site_opcodes",
-    "polyhedral_loop_header_opcodes",
-    "polyhedral_affine_body_opcodes",
     "refcount_balance_inc_opcodes",
     "refcount_balance_dec_opcodes",
     "lowered_state_machine_body_opcodes",
@@ -592,6 +576,4 @@ __all__ = (
     "_FAST_PATH_EXPANSION_RULES",
     "_VARIABLE_RESULT_ARITY_OPCODES",
     "_VARIABLE_OPERAND_ARITIES",
-    "_VECTORIZE_BODY_ACTIONS",
-    "_VECTOR_REDUCTION_RULES",
 )

@@ -55,7 +55,6 @@ from .render_rust_analysis import (
     _render_value_range_container_length_rule,
     _render_value_range_transfer_rule,
     _render_fast_path_expansion_rule,
-    _render_vectorize_opcode_facts,
 )
 from .render_rust_common import (
     _opcode_const_suffix,
@@ -492,7 +491,6 @@ def _render_rs_unformatted(data: dict) -> str:
     out.append("\n")
     out.append(_render_range_devirt_role(opcodes, data))
     out.append("\n")
-    out.append(_render_vectorize_opcode_facts(opcodes, data))
     out.append("\n")
     out.append("\n")
     out.append(_render_repr_raw_i64_seed_rules(opcodes, data))
@@ -554,29 +552,6 @@ def _render_rs_unformatted(data: dict) -> str:
     out.append(_render_opcode_bool_arms(opcodes, escape_alloc_sites))
     out.append("    }\n}\n\n")
 
-    polyhedral_loop_headers = list(data.get("polyhedral_loop_header_opcodes", []))
-    out.append(
-        "/// Whether an opcode is a loop header the polyhedral pass can annotate.\n"
-        "/// EXHAUSTIVE over OpCode; the set lives in op_kinds.toml so loop-header\n"
-        "/// recognition cannot drift behind SCF/lowered loop opcodes.\n"
-        "#[inline]\n"
-        "pub fn opcode_is_polyhedral_loop_header_table(opcode: OpCode) -> bool {\n"
-        "    match opcode {\n"
-    )
-    out.append(_render_opcode_bool_arms(opcodes, polyhedral_loop_headers))
-    out.append("    }\n}\n\n")
-
-    polyhedral_affine_body = list(data.get("polyhedral_affine_body_opcodes", []))
-    out.append(
-        "/// Whether an opcode is allowed in a polyhedral affine loop body before\n"
-        "/// live operand/value-copy checks. EXHAUSTIVE over OpCode; the pass owns\n"
-        "/// body traversal and Copy refinement, not opcode membership.\n"
-        "#[inline]\n"
-        "pub fn opcode_is_polyhedral_affine_body_table(opcode: OpCode) -> bool {\n"
-        "    match opcode {\n"
-    )
-    out.append(_render_opcode_bool_arms(opcodes, polyhedral_affine_body))
-    out.append("    }\n}\n\n")
     out.append(
         "/// A true result proves the sole operand carries no heap reference.\n"
         "#[inline]\n"

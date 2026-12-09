@@ -6,7 +6,7 @@ use crate::tir::blocks::Terminator;
 use crate::tir::ops::{AttrValue, OpCode, TirOp};
 
 fn llvm() -> TargetInfo {
-    TargetInfo::from_llvm_feature_string("")
+    TargetInfo::llvm_release_fast()
 }
 
 fn cranelift() -> TargetInfo {

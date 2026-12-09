@@ -32,7 +32,7 @@ pub const TIR_OPTIMIZATION_WORKER_MEMORY_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 pub const TIR_OPTIMIZATION_WAVE_FUNCTIONS_PER_THREAD: usize = 1;
 pub const TIR_OPTIMIZATION_WAVE_OPS_PER_THREAD: usize = 1_000;
 
-const TIR_PIPELINE_SEMANTIC_EPOCH: &[u8] = b"molt-tir-pipeline-semantics-v2";
+const TIR_PIPELINE_SEMANTIC_EPOCH: &[u8] = b"molt-tir-pipeline-semantics-v3";
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum TirPipelineCacheFlavor {
@@ -309,12 +309,6 @@ pub fn tir_pipeline_target_fingerprint(target_info: &TargetInfo) -> String {
         pgo_hot_call_threshold,
         unroll_max_trip,
         unroll_max_body,
-        vector_width_i64,
-        vector_width_f64,
-        tile_l1,
-        tile_l2,
-        l1_cache_bytes,
-        l2_cache_bytes,
         optimize_for_size,
         profile_data,
     } = target_info;
@@ -337,8 +331,7 @@ pub fn tir_pipeline_target_fingerprint(target_info: &TargetInfo) -> String {
             "int_binop={};branch_mispredict={};call_overhead={};",
             "inline={};inline_hot={};pgo_hot={};",
             "unroll_trip={};unroll_body={};",
-            "vec_i64={};vec_f64={};",
-            "tile_l1={};tile_l2={};l1={};l2={};size={};",
+            "size={};",
             "platform={};"
         ),
         target.as_str(),
@@ -353,12 +346,6 @@ pub fn tir_pipeline_target_fingerprint(target_info: &TargetInfo) -> String {
         pgo_hot_call_threshold,
         unroll_max_trip,
         unroll_max_body,
-        vector_width_i64,
-        vector_width_f64,
-        tile_l1,
-        tile_l2,
-        l1_cache_bytes,
-        l2_cache_bytes,
         optimize_for_size,
         platform,
     )
@@ -2621,7 +2608,7 @@ mod tests {
     fn one_semantic_epoch_and_exhaustive_flavor_discriminants_own_cache_invalidation() {
         assert_eq!(
             TIR_PIPELINE_SEMANTIC_EPOCH,
-            b"molt-tir-pipeline-semantics-v2"
+            b"molt-tir-pipeline-semantics-v3"
         );
         let discriminants = [
             TirPipelineCacheFlavor::Native.cache_discriminant(),

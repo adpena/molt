@@ -785,6 +785,15 @@ pub(crate) fn validate_op_attr_keys<'a>(
             | "bce_safe" => {
                 return Err("legacy proof attribute is forbidden; use typed op proofs");
             }
+            "vectorize"
+            | "reduction"
+            | "element_type"
+            | "simd_width"
+            | "promoted"
+            | "polyhedral_tileable"
+            | "tile_size" => {
+                return Err("retired loop analysis attribute");
+            }
             "name" | "method" => {
                 return Err("legacy name or method attribute is forbidden; use the typed op name");
             }
