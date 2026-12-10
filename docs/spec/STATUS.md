@@ -251,9 +251,8 @@ the separate [packaging acceptance contract](../../packaging/PACKAGING.md).
   are not barriers unless they alter cross-iteration/control state or suspend.
 - TIR effect classification is generated from `may_throw`, `side_effecting`,
   and `purity` rows in `runtime/molt-ir/src/tir/op_kinds.toml`. The generator
-  emits exhaustive `opcode_may_throw_table`, `opcode_is_side_effecting_table`,
-  generated `ALL_OPCODES`, and typed `opcode_effects_table` facts, so
-  `effects.rs` no longer carries a pass-local opcode classifier.
+  emits one exhaustive operation definition with effect, throw and alias facts.
+  `effects.rs` uses that definition alongside the shared instance-effect analysis.
 - Refcount elimination preserves runtime destruction in pre- and post-drop
   pipelines. Only proven nonheap/stack references and forward retain/release pairs on
   callback-free, exception-free execution are removed; cross-block pairing

@@ -57,7 +57,7 @@ fn scalar_home_store(operands: Vec<ValueId>, results: Vec<ValueId>) -> TirOp {
 fn home_publication_preserves_exact_scalars_without_alias_or_effect_permission() {
     use crate::tir::op_kinds_generated::{
         copy_kind_is_binding_view_table, copy_kind_mints_owned_alias_ref_table,
-        kind_consumed_operand_table, opcode_effects_table,
+        kind_consumed_operand_table,
     };
     use crate::tir::passes::value_identity::{
         ScalarFacts, copy_value_source, forwarded_python_value_source, no_heap_alias_source,
@@ -83,7 +83,7 @@ fn home_publication_preserves_exact_scalars_without_alias_or_effect_permission()
             }
             assert_eq!(copy_value_source(&store), None);
             assert_eq!(no_heap_alias_source(&store), None);
-            assert!(!opcode_effects_table(store.opcode).effect_free);
+            assert!(!store.opcode.definition().effects.effect_free);
             assert_eq!(
                 copy_kind_is_binding_view_table(publication),
                 publication == molt_ir::OpKind::FrameHomeStore
@@ -357,7 +357,7 @@ fn intrinsic_result_slots_preserve_exact_status_without_payload_or_purity_infere
             assert!(!exact.contains_key(&ValueId(2)));
             assert!(!proven.contains_key(&ValueId(2)));
             if opcode == OpCode::IterNextUnboxed {
-                let effects = crate::tir::op_kinds_generated::opcode_effects_table(opcode);
+                let effects = opcode.definition().effects;
                 assert!(!effects.nothrow && !effects.consistent && !effects.effect_free);
             } else {
                 for (operand, expected) in
@@ -370,8 +370,7 @@ fn intrinsic_result_slots_preserve_exact_status_without_payload_or_purity_infere
                 }
             }
         }
-        let effects =
-            crate::tir::op_kinds_generated::opcode_effects_table(OpCode::ExceptionPending);
+        let effects = OpCode::ExceptionPending.definition().effects;
         assert!(!effects.consistent && !effects.effect_free);
     }
 }

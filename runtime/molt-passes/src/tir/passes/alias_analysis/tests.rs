@@ -103,7 +103,7 @@ fn rc_barrier_is_conservative_superset_of_old_refcount_list() {
     for &opcode in crate::tir::op_kinds_generated::ALL_OPCODES {
         if old_refcount_is_barrier(opcode) {
             assert!(
-                opcode_is_rc_barrier(opcode),
+                opcode.definition().rc_barrier,
                 "{opcode:?}: old refcount is_barrier=true but new is_rc_barrier=false — \
                  UNSOUND (would re-pair across a real barrier ⇒ refcount imbalance)"
             );
@@ -115,12 +115,12 @@ fn rc_barrier_is_conservative_superset_of_old_refcount_list() {
 fn exception_control_transfer_ops_are_rc_barriers() {
     for opcode in [OpCode::Raise, OpCode::CheckException, OpCode::TryStart] {
         assert!(
-            opcode_is_rc_barrier(opcode),
+            opcode.definition().rc_barrier,
             "{opcode:?} must stop IncRef/DecRef pairing across exceptional control transfer"
         );
     }
     assert!(
-        !opcode_is_rc_barrier(OpCode::TryEnd),
+        !OpCode::TryEnd.definition().rc_barrier,
         "TryEnd is structural region-close metadata, not a transfer into the handler"
     );
 }

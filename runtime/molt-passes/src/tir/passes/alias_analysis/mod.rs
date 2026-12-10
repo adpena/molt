@@ -68,8 +68,7 @@ use super::value_identity::{build_forwarding_map, no_heap_alias_source, resolve_
 use crate::tir::analysis::{Analysis, AnalysisId};
 use crate::tir::function::TirFunction;
 use crate::tir::op_kinds_generated::{
-    AliasMemoryRegionClass, AliasSlotObservation, opcode_alias_memory_region_table,
-    opcode_alias_slot_observation_table, opcode_is_escape_alloc_site_table,
+    AliasMemoryRegionClass, AliasSlotObservation, opcode_is_escape_alloc_site_table,
 };
 use crate::tir::ops::TirOp;
 use crate::tir::values::ValueId;
@@ -79,7 +78,7 @@ pub use super::escape_analysis::EscapeState;
 // Regions describe physical footprints. Contextual access admission lives in
 // typed_slot_access, not a second context-free load-purity authority here.
 pub use regions::MemRegion;
-use regions::{opcode_is_rc_barrier, typed_slot_obj_offset};
+use regions::typed_slot_obj_offset;
 
 // Copy-lowering ownership classifiers live in `copy_kind`; the crate-facing
 // classifiers are re-exported so external consumers keep using the
@@ -130,7 +129,7 @@ fn aliasing_op_may_observe_slot(
     aliases: &AliasUnionFind,
     typed_store_release_is_callback_free: bool,
 ) -> bool {
-    match opcode_alias_slot_observation_table(op.opcode) {
+    match op.opcode.definition().slot_observation {
         AliasSlotObservation::DirectObserver | AliasSlotObservation::ConservativeObserver => true,
         AliasSlotObservation::TypedSlotStore if typed_store_release_is_callback_free => {
             match op.plain_typed_slot_store() {
@@ -235,11 +234,11 @@ impl AliasAnalysisResult {
     /// for every value).
     ///
     /// CONSERVATIVE SUPERSET of the old `is_barrier(opcode)`: see
-    /// [`opcode_is_rc_barrier`].
+    /// the operation definition.
     #[inline]
     pub fn is_rc_barrier(&self, op: &TirOp) -> bool {
         let effects = super::effects::op_effects_with_types(op, &self.exact_scalar_types);
-        opcode_is_rc_barrier(op.opcode)
+        op.opcode.definition().rc_barrier
             || matches!(
                 op.opcode,
                 crate::tir::ops::OpCode::DecRef | crate::tir::ops::OpCode::Free
@@ -300,7 +299,7 @@ impl AliasAnalysisResult {
         if op.is_async_work_poll() {
             return MemRegion::GenericHeap;
         }
-        let coarse = opcode_alias_memory_region_table(op.opcode);
+        let coarse = op.opcode.definition().memory_region;
         if coarse == AliasMemoryRegionClass::CopyRefinement {
             let region = Self::copy_region(op);
             if region == MemRegion::ScalarRegister {
@@ -344,7 +343,7 @@ impl AliasAnalysisResult {
     /// The Boolean result also observes thread-local exception state; a heap
     /// reaching definition alone does not authorize eliminating the check.
     pub(super) fn is_read_only_access(op: &TirOp) -> bool {
-        crate::tir::op_kinds_generated::opcode_is_alias_read_only_access_table(op.opcode)
+        op.opcode.definition().read_only_access
     }
 
     pub(super) fn typed_slot_region(&self, op: &TirOp) -> MemRegion {

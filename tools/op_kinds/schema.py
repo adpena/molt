@@ -18,7 +18,7 @@ FRESH_CONTAINER_RULES = {"tuple": "Tuple", "dict": "Dict", "set": "Set"}
 def opcode_raises(row: dict) -> bool:
     """Whether an [[opcode]] row's op may raise: any cause `may_throw` names,
     or a sized allocation's MemoryError. The one throw predicate every reader
-    of the table uses (the Rust projection is `opcode_raises_table`)."""
+    of the table uses (the Rust projection is `OpCode::definition().effects.nothrow`)."""
     return bool(row["may_throw"]) or row["allocation_failure"] == "sized"
 
 

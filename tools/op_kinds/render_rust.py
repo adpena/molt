@@ -320,18 +320,9 @@ def _render_rs_unformatted(data: dict) -> str:
         out.append(_wire.boolean(data, name, data.get(table, [])))
 
     out.append(_render_all_opcodes(opcodes))
-    out.append(_render_opcode_mnemonics(opcodes))
     out.append("\n")
 
-    # -- effect oracle: exhaustive over OpCode -------------------------------
-    # The one throw predicate: every exception the op can raise (`may_throw`)
-    # and a sized allocation's MemoryError. No consumer reads either row.
-    raises = [
-        r["name"]
-        for r in opcodes
-        if r["may_throw"] or r["allocation_failure"] == "sized"
-    ]
-    side = [r["name"] for r in opcodes if r["side_effecting"]]
+    # Allocation failure is also consumed independently of operation effects.
     out.append(_render_allocation_failure_enum())
     out.append(
         "/// What an allocation failure of each `OpCode` does. EXHAUSTIVE over the\n"
@@ -344,42 +335,6 @@ def _render_rs_unformatted(data: dict) -> str:
         variant = ALLOCATION_FAILURE_VALUES[row["allocation_failure"]]
         out.append(f"        OpCode::{row['name']} => AllocationFailure::{variant},\n")
     out.append("    }\n}\n\n")
-    out.append(
-        "/// Whether an `OpCode` may raise an exception: any cause its row names,\n"
-        "/// and a sized allocation's MemoryError (DCE must preserve it even when\n"
-        "/// its result is dead). A fixed allocation's failure ends the process and\n"
-        "/// raises nothing. EXHAUSTIVE over the enum.\n"
-        "#[inline]\n"
-        "pub fn opcode_raises_table(opcode: OpCode) -> bool {\n"
-        "    match opcode {\n"
-    )
-    out.append(_render_opcode_bool_arms(opcodes, raises))
-    out.append("    }\n}\n\n")
-
-    out.append(
-        "/// Whether an `OpCode` has an observable side effect. EXHAUSTIVE over the\n"
-        "/// enum — a new variant fails to compile until it is classified.\n"
-        "#[inline]\n"
-        "pub fn opcode_is_side_effecting_table(opcode: OpCode) -> bool {\n"
-        "    match opcode {\n"
-    )
-    out.append(_render_opcode_bool_arms(opcodes, side))
-    out.append("    }\n}\n\n")
-
-    out.append(
-        "/// Synchronous Python callback capability, including finalizers.\n"
-        "/// Independent from global-memory access and deferred poll references.\n"
-        "#[inline]\n"
-        "pub fn opcode_may_call_python_table(opcode: OpCode) -> bool {\n"
-        "    match opcode {\n"
-    )
-    out.append(
-        _render_opcode_bool_arms(
-            opcodes, [r["name"] for r in opcodes if r["may_call_python"]]
-        )
-    )
-    out.append("    }\n}\n\n")
-
     out.append(
         "/// Effect facts for the LICM/GVN/alias/MemorySSA core. Generated from\n"
         "/// each opcode row's `purity`, `may_throw`, and heap-access facts so\n"
@@ -420,20 +375,6 @@ def _render_rs_unformatted(data: dict) -> str:
         "    may_access_arbitrary_heap: false,\n"
         "    may_call_python: false,\n"
         "};\n\n"
-        "/// Per-OpCode effect facts. EXHAUSTIVE over the enum — a new variant fails\n"
-        "/// to compile until classified in op_kinds.toml.\n"
-        "#[inline]\n"
-        "pub fn opcode_effects_table(opcode: OpCode) -> OpcodeEffects {\n"
-        "    let mut effects = match opcode {\n"
-    )
-    out.append(_render_opcode_effect_arms(opcodes))
-    out.append(
-        "    };\n"
-        "    // Impurity does not imply throwing. Project the same authority\n"
-        "    // used by exception consumers instead of inheriting a preset floor.\n"
-        "    effects.nothrow = !opcode_raises_table(opcode);\n"
-        "    effects.may_call_python = opcode_may_call_python_table(opcode);\n"
-        "    effects\n}\n\n"
     )
     out.append(_render_observation_kind_predicates(data))
     out.append("\n")
@@ -528,17 +469,6 @@ def _render_rs_unformatted(data: dict) -> str:
         "    match opcode {\n"
     )
     out.append(_render_opcode_bool_arms(opcodes, local_only_operands))
-    out.append("    }\n}\n\n")
-
-    alias_rc_barriers = list(data.get("alias_rc_barrier_opcodes", []))
-    out.append(
-        "/// Whether an opcode is an alias-analysis refcount barrier. EXHAUSTIVE\n"
-        "/// over OpCode; the conservative barrier set lives in op_kinds.toml.\n"
-        "#[inline]\n"
-        "pub fn opcode_is_alias_rc_barrier_table(opcode: OpCode) -> bool {\n"
-        "    match opcode {\n"
-    )
-    out.append(_render_opcode_bool_arms(opcodes, alias_rc_barriers))
     out.append("    }\n}\n\n")
 
     escape_alloc_sites = list(data.get("escape_alloc_site_opcodes", []))
@@ -637,10 +567,6 @@ def _render_rs_unformatted(data: dict) -> str:
     out.append("\n")
 
     for key, description in (
-        (
-            "alias_read_only_access",
-            "A checked packed access that only reads backing storage.",
-        ),
         ("ownership_held_view", "A result held by another owner."),
         (
             "late_compiled_function_reference",
@@ -797,11 +723,7 @@ def _render_rs_unformatted(data: dict) -> str:
         )
     out.append("    }\n}\n\n")
 
-    out.append(_render_alias_transparent_alias_role(opcodes, data))
-    out.append("\n")
-    out.append(_render_alias_memory_region(opcodes, data))
-    out.append("\n")
-    out.append(_render_alias_slot_observation(opcodes, data))
+    out.append(_render_opcode_definitions(opcodes, data))
     out.append("\n")
     out.append(_render_pass_delta_opcode_facts(opcodes, data))
     out.append("\n")
@@ -1774,21 +1696,6 @@ def _render_all_opcodes(opcodes: list[dict]) -> str:
     return "".join(lines)
 
 
-def _render_opcode_mnemonics(opcodes: list[dict]) -> str:
-    lines = [
-        "\nimpl OpCode {\n",
-        "    /// The operation's mnemonic in a human-readable TIR dump.\n",
-        "    pub const fn mnemonic(self) -> &'static str {\n",
-        "        match self {\n",
-    ]
-    for row in opcodes:
-        name = row["name"]
-        mnemonic = row.get("mnemonic", _opcode_default_canonical_kind(name))
-        lines.append(f'            Self::{name} => "{mnemonic}",\n')
-    lines.append("        }\n    }\n}\n")
-    return "".join(lines)
-
-
 def _opcode_default_canonical_kind(name: str) -> str:
     first_pass = re.sub(r"(.)([A-Z][a-z]+)", r"\1_\2", name)
     snake = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", first_pass).lower()
@@ -1825,18 +1732,6 @@ def _render_opcode_canonical_kind_table(
         )
         lines.append(f"        OpCode::{name} => {value},\n")
     lines.append("    }\n}\n")
-    return "".join(lines)
-
-
-def _render_opcode_effect_arms(opcodes: list[dict]) -> str:
-    lines = []
-    for row in opcodes:
-        name = row["name"]
-        purity = row["purity"]
-        variant = _PURITY_EFFECTS[purity]
-        if purity == "impure" and not row.get("may_access_arbitrary_heap", True):
-            variant = "OPCODE_EFFECTS_IMPURE_LOCAL"
-        lines.append(f"        OpCode::{name} => {variant},\n")
     return "".join(lines)
 
 
@@ -1894,11 +1789,6 @@ _ALIAS_MEMORY_REGION_VARIANTS = {
     "alias_region_container_element_opcodes": "AliasMemoryRegionClass::ContainerElement",
     "alias_region_module_dict_opcodes": "AliasMemoryRegionClass::ModuleDict",
     "alias_memory_inert_opcodes": "AliasMemoryRegionClass::ScalarRegister",
-}
-
-
-_ALIAS_TRANSPARENT_ALIAS_ROLE_VARIANTS = {
-    "alias_transparent_copy_opcodes": "AliasTransparentAliasRole::Copy",
 }
 
 
@@ -2133,109 +2023,80 @@ def _render_gvn_value_key_spec(opcodes: list[dict], data: dict) -> str:
     return "".join(lines)
 
 
-def _render_alias_transparent_alias_role(opcodes: list[dict], data: dict) -> str:
-    role_by_opcode: dict[str, str] = {}
-    for key, variant in _ALIAS_TRANSPARENT_ALIAS_ROLE_VARIANTS.items():
-        for opcode in data.get(key, []):
-            role_by_opcode[opcode] = variant
-
-    out: list[str] = []
-    out.append(
-        "/// Opcode role for transparent alias-root propagation. Omitted opcodes\n"
-        "/// do not forward object identity through their result.\n"
-        "#[derive(Clone, Copy, PartialEq, Eq)]\n"
-        "pub enum AliasTransparentAliasRole {\n"
-        "    Copy,\n"
-        "    NotTransparentAlias,\n"
-        "}\n\n"
-        "/// Transparent-alias opcode role for alias_analysis.rs. EXHAUSTIVE over OpCode.\n"
-        "#[inline]\n"
-        "pub fn opcode_alias_transparent_alias_role_table(\n"
-        "    opcode: OpCode,\n"
-        ") -> AliasTransparentAliasRole {\n"
-        "    match opcode {\n"
-    )
+def _render_opcode_definitions(opcodes: list[dict], data: dict) -> str:
+    memory_regions = {
+        opcode: variant
+        for key, variant in _ALIAS_MEMORY_REGION_VARIANTS.items()
+        for opcode in data.get(key, ())
+    }
+    slot_observations = {
+        opcode: variant
+        for key, variant in _ALIAS_SLOT_OBSERVATION_VARIANTS.items()
+        for opcode in data.get(key, ())
+    }
+    rc_barriers = set(data.get("alias_rc_barrier_opcodes", ()))
+    read_only = set(data.get("alias_read_only_access_opcodes", ()))
+    lines = [
+        "/// Alias-analysis region before operand and instance-effect refinement.",
+        "#[derive(Clone, Copy, PartialEq, Eq)]",
+        "pub enum AliasMemoryRegionClass {",
+        "    TypedSlotAttr, CopyRefinement, ContainerElement, ModuleDict, ScalarRegister, GenericHeap,",
+        "}",
+        "",
+        "/// Slot observation once an operand is known to alias the root.",
+        "#[derive(Clone, Copy, PartialEq, Eq)]",
+        "pub enum AliasSlotObservation {",
+        "    DirectObserver, TypedSlotStore, TransparentAlias, NeverObserver, ConservativeObserver,",
+        "}",
+        "",
+        "/// Opcode-local facts. Instance effects still come from the runtime ABI,",
+        "/// operand facts and proofs; alias refinement still owns operand identity.",
+        "pub struct OpcodeDefinition {",
+        "    pub mnemonic: &'static str,",
+        "    pub effects: OpcodeEffects,",
+        "    pub side_effecting: bool,",
+        "    pub memory_region: AliasMemoryRegionClass,",
+        "    pub slot_observation: AliasSlotObservation,",
+        "    pub rc_barrier: bool,",
+        "    pub read_only_access: bool,",
+        "}",
+        "",
+        "impl OpCode {",
+        "    #[inline]",
+        "    pub const fn definition(self) -> &'static OpcodeDefinition {",
+        "        match self {",
+    ]
     for row in opcodes:
         name = row["name"]
-        variant = role_by_opcode.get(
-            name, "AliasTransparentAliasRole::NotTransparentAlias"
-        )
-        out.append(f"        OpCode::{name} => {variant},\n")
-    out.append("    }\n}\n")
-    return "".join(out)
-
-
-def _render_alias_memory_region(opcodes: list[dict], data: dict) -> str:
-    class_by_opcode: dict[str, str] = {}
-    for key, variant in _ALIAS_MEMORY_REGION_VARIANTS.items():
-        for opcode in data.get(key, []):
-            class_by_opcode[opcode] = variant
-
-    out: list[str] = []
-    out.append(
-        "/// Alias-analysis memory-region class for an opcode before live\n"
-        "/// operand/attribute refinements. Omitted opcodes conservatively map to\n"
-        "/// GenericHeap.\n"
-        "#[derive(Clone, Copy, PartialEq, Eq)]\n"
-        "pub enum AliasMemoryRegionClass {\n"
-        "    TypedSlotAttr,\n"
-        "    CopyRefinement,\n"
-        "    ContainerElement,\n"
-        "    ModuleDict,\n"
-        "    ScalarRegister,\n"
-        "    GenericHeap,\n"
-        "}\n\n"
-        "/// Memory-region opcode class for alias_analysis.rs. EXHAUSTIVE over\n"
-        "/// OpCode; unlisted opcodes conservatively touch the generic heap.\n"
-        "#[inline]\n"
-        "pub fn opcode_alias_memory_region_table(\n"
-        "    opcode: OpCode,\n"
-        ") -> AliasMemoryRegionClass {\n"
-        "    match opcode {\n"
-    )
-    for row in opcodes:
-        name = row["name"]
-        variant = class_by_opcode.get(name, "AliasMemoryRegionClass::GenericHeap")
-        out.append(f"        OpCode::{name} => {variant},\n")
-    out.append("    }\n}\n")
-    return "".join(out)
-
-
-def _render_alias_slot_observation(opcodes: list[dict], data: dict) -> str:
-    class_by_opcode: dict[str, str] = {}
-    for key, variant in _ALIAS_SLOT_OBSERVATION_VARIANTS.items():
-        for opcode in data.get(key, []):
-            class_by_opcode[opcode] = variant
-
-    out: list[str] = []
-    out.append(
-        "/// Alias-analysis slot observation class for an opcode after the caller\n"
-        "/// has proven that the op aliases the object root. Omitted opcodes are\n"
-        "/// conservative observers.\n"
-        "#[derive(Clone, Copy, PartialEq, Eq)]\n"
-        "pub enum AliasSlotObservation {\n"
-        "    DirectObserver,\n"
-        "    TypedSlotStore,\n"
-        "    TransparentAlias,\n"
-        "    NeverObserver,\n"
-        "    ConservativeObserver,\n"
-        "}\n\n"
-        "/// Slot-observation opcode class for alias_analysis.rs. EXHAUSTIVE over\n"
-        "/// OpCode; unlisted opcodes conservatively observe the slot.\n"
-        "#[inline]\n"
-        "pub fn opcode_alias_slot_observation_table(\n"
-        "    opcode: OpCode,\n"
-        ") -> AliasSlotObservation {\n"
-        "    match opcode {\n"
-    )
-    for row in opcodes:
-        name = row["name"]
-        variant = class_by_opcode.get(
+        purity = row["purity"]
+        effect_floor = _PURITY_EFFECTS[purity]
+        if purity == "impure" and not row.get("may_access_arbitrary_heap", True):
+            effect_floor = "OPCODE_EFFECTS_IMPURE_LOCAL"
+        mnemonic = row.get("mnemonic", _opcode_default_canonical_kind(name))
+        nothrow = not (row["may_throw"] or row["allocation_failure"] == "sized")
+        region = memory_regions.get(name, "AliasMemoryRegionClass::GenericHeap")
+        observation = slot_observations.get(
             name, "AliasSlotObservation::ConservativeObserver"
         )
-        out.append(f"        OpCode::{name} => {variant},\n")
-    out.append("    }\n}\n")
-    return "".join(out)
+        lines.extend(
+            [
+                f"            Self::{name} => &OpcodeDefinition {{",
+                f"                mnemonic: {_rs_string(mnemonic)},",
+                "                effects: OpcodeEffects {",
+                f"                    nothrow: {str(nothrow).lower()},",
+                f"                    may_call_python: {str(row['may_call_python']).lower()},",
+                f"                    ..{effect_floor}",
+                "                },",
+                f"                side_effecting: {str(row['side_effecting']).lower()},",
+                f"                memory_region: {region},",
+                f"                slot_observation: {observation},",
+                f"                rc_barrier: {str(name in rc_barriers).lower()},",
+                f"                read_only_access: {str(name in read_only).lower()},",
+                "            },",
+            ]
+        )
+    lines.extend(["        }", "    }", "}", ""])
+    return "\n".join(lines)
 
 
 def _render_canonicalize_binary_rules(opcodes: list[dict], rows: list[dict]) -> str:

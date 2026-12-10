@@ -107,7 +107,7 @@ fn print_block(block: &TirBlock, names: &TirNameInterner) -> String {
 /// Print a single TirOp.
 fn print_op(op: &TirOp, names: &TirNameInterner) -> String {
     let dialect_prefix = print_dialect(op.dialect);
-    let opcode_name = op.opcode.mnemonic();
+    let opcode_name = op.opcode.definition().mnemonic;
 
     // Results.
     let results_str = if op.results.is_empty() {
@@ -536,9 +536,9 @@ mod tests {
 
     #[test]
     fn print_opcode_spot_checks() {
-        assert_eq!(OpCode::Add.mnemonic(), "add");
-        assert_eq!(OpCode::ConstInt.mnemonic(), "const_int");
-        assert_eq!(OpCode::BuildList.mnemonic(), "build_list");
+        assert_eq!(OpCode::Add.definition().mnemonic, "add");
+        assert_eq!(OpCode::ConstInt.definition().mnemonic, "const_int");
+        assert_eq!(OpCode::BuildList.definition().mnemonic, "build_list");
     }
 
     #[test]

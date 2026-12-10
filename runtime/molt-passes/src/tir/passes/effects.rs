@@ -131,8 +131,7 @@ mod tests {
     use super::*;
     use crate::tir::op_kinds_generated::{
         GvnNumberingRole, TypeRefineOperandTypeRule, opcode_accepts_operand_count,
-        opcode_effects_table, opcode_gvn_numbering_role_table,
-        opcode_type_refine_operand_type_rule_table,
+        opcode_gvn_numbering_role_table, opcode_type_refine_operand_type_rule_table,
     };
 
     #[test]
@@ -181,18 +180,6 @@ mod tests {
         }
     }
 
-    // Unified generated operation-effect oracle.
-    #[test]
-    fn generated_exception_projection_agrees_for_every_opcode() {
-        for &opcode in crate::tir::op_kinds_generated::ALL_OPCODES {
-            assert_eq!(
-                opcode_effects_table(opcode).nothrow,
-                !crate::tir::op_kinds_generated::opcode_raises_table(opcode),
-                "{opcode:?}: effect and exception consumers must share one throw fact",
-            );
-        }
-    }
-
     // Generated pure-op oracle invariants.
     //
     // Opcode membership comes from op_kinds_generated::ALL_OPCODES. The table's
@@ -211,7 +198,7 @@ mod tests {
             let category = crate::tir::op_kinds_generated::opcode_predicate_semantics(op);
             if category == Some(crate::tir::op_kinds_generated::PredicateSemantics::Containment) {
                 assert_eq!(role, GvnNumberingRole::Never);
-                let coarse = opcode_effects_table(op);
+                let coarse = op.definition().effects;
                 assert!(
                     !coarse.consistent || !coarse.effect_free,
                     "{op:?}: generic predicate must not be CSE-safe"
@@ -221,7 +208,7 @@ mod tests {
             if role == GvnNumberingRole::Never {
                 continue;
             }
-            let coarse = opcode_effects_table(op);
+            let coarse = op.definition().effects;
             if coarse.consistent && coarse.effect_free {
                 continue;
             }
@@ -256,14 +243,14 @@ mod tests {
     fn value_selection_requires_exact_left_operand_for_effect_elision() {
         for opcode in [OpCode::And, OpCode::Or] {
             assert!(
-                crate::tir::op_kinds_generated::opcode_raises_table(opcode),
+                !opcode.definition().effects.nothrow,
                 "{opcode:?}: __bool__ can raise"
             );
             assert!(
-                crate::tir::op_kinds_generated::opcode_is_side_effecting_table(opcode),
+                opcode.definition().side_effecting,
                 "{opcode:?}: __bool__ can mutate"
             );
-            let coarse = opcode_effects_table(opcode);
+            let coarse = opcode.definition().effects;
             assert!(!coarse.consistent || !coarse.effect_free);
             let op = TirOp::new(opcode, vec![ValueId(0), ValueId(1)], vec![ValueId(2)]);
             assert!(op_may_throw_with_types(&op, &HashMap::default()));
