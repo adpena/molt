@@ -3504,3 +3504,13 @@ tracks the original source exception and absence of pulls at construction
 or close. This is a bounded reference model, not a heap implementation or
 proof of rich-comparison callbacks, iterator-admission errors, key-triggered
 exceptions, runtime ownership, or native/Wasm correspondence.
+
+The same demand machine has a separate
+[callback admission fixture](../tests/differential/stdlib/heapq_merge_callback_admission.py).
+An initial iterator acquisition raising StopIteration ends the scan without
+discarding previously staged inputs. A key raising StopIteration when seeding
+or refreshing one source removes only that source; a marked non-StopIteration
+error terminates the generator. Surviving tails keep the key-free path. The
+fixture distinguishes which calls occur and whether the error is the original
+marker. It does not model arbitrary key values, failures reopening the delegated
+tail, or user comparison effects.

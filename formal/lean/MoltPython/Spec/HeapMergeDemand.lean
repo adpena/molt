@@ -14,6 +14,8 @@ inductive End where
 structure Source where
   values : Array Nat
   ending : End
+  initial : Option End := none
+  keyFaults : List (Nat × End) := []
   deriving Repr
 
 structure Entry where
@@ -47,15 +49,33 @@ private def cursorAt (sources : Array Source) (s i : Nat) : Except Nat (Option E
 private def keyed (key : Bool) (source index : Nat) : List Event :=
   if key then [.key source index] else []
 
+private def admitKey (sources : Array Source) (key : Bool) (hit : Entry) :
+    Except Nat (Option Entry) :=
+  if !key then .ok (some hit) else
+    match sources[hit.source]? >>= fun source => source.keyFaults.lookup hit.index with
+    | some .stop => .ok none
+    | some .fail => .error hit.source
+    | none => .ok (some hit)
+
 private def seed (sources : Array Source) (key : Bool) :
     List Nat → List Entry → List Event → Except Nat (List Entry) × List Event
   | [], entries, trace => (.ok entries, trace)
   | s :: rest, entries, trace =>
-    let trace := trace ++ [.iter s, .pull s 0]
-    match cursorAt sources s 0 with
-    | .error err => (.error err, trace)
-    | .ok none => seed sources key rest entries trace
-    | .ok (some item) => seed sources key rest (item :: entries) (trace ++ keyed key s 0)
+    let opened := trace ++ [.iter s]
+    match sources[s]? >>= Source.initial with
+    | some .stop => (.ok entries, opened)
+    | some .fail => (.error s, opened)
+    | none =>
+      let trace := opened ++ [.pull s 0]
+      match cursorAt sources s 0 with
+      | .error err => (.error err, trace)
+      | .ok none => seed sources key rest entries trace
+      | .ok (some item) =>
+        let noted := trace ++ keyed key s 0
+        match admitKey sources key item with
+        | .error err => (.error err, noted)
+        | .ok none => seed sources key rest entries noted
+        | .ok (some staged) => seed sources key rest (staged :: entries) noted
 
 private def before (reverse : Bool) (a b : Entry) : Bool :=
   if a.value == b.value then a.source < b.source
@@ -96,7 +116,11 @@ private def nextDemand (sources : Array Source) (key reverse : Bool)
     | .error s => (.marked s, .done, [], trace)
     | .ok none => takeWinner reverse entries trace
     | .ok (some item) =>
-      takeWinner reverse (item :: entries) (trace ++ keyed key winner.source i)
+      let noted := trace ++ keyed key winner.source i
+      match admitKey sources key item with
+      | .ok (some staged) => takeWinner reverse (staged :: entries) noted
+      | .ok none => takeWinner reverse entries noted
+      | .error err => (.marked err, .done, [], noted)
   | .delegate winner | .stream winner =>
     let i := winner.index + 1
     let openTail := match pending with | .delegate _ => [.iter winner.source] | _ => []
@@ -139,7 +163,10 @@ private theorem requeue_visits_only_prior_winner (sources : Array Source)
   | ok result =>
     cases result with
     | none => simp [nextDemand, h, takeWinner_trace]
-    | some entry => cases key <;> simp [nextDemand, h, takeWinner_trace, keyed]
+    | some entry =>
+      cases admission : admitKey sources key entry with
+      | error s => cases key <;> simp [nextDemand, h, admission, keyed]
+      | ok accepted => cases accepted <;> cases key <;> simp [nextDemand, h, admission, takeWinner_trace, keyed]
 
 private theorem prefixed_tail_suppresses_key (sources : Array Source)
     (key rev : Bool) (winner : Entry) :
@@ -159,12 +186,12 @@ private def parseSource (j : Json) : Except String Source := do
     | "fail" => pure .fail
     | _ => throw "unknown iterator terminal behavior"
   unless items.size ≤ 64 do throw "source too long"
-  pure ⟨items, ending⟩
+  pure ⟨items, ending, none, []⟩
 
-private def row (j : Json) : Except String Json := do
+private def row (parse : Json → Except String Source) (j : Json) : Except String Json := do
   let a ← j.getArr?
   unless a.size == 4 do throw "expected sources, keyed, reverse, and demand"
-  let srcs ← (← a[0]!.getArr?).mapM parseSource
+  let srcs ← (← a[0]!.getArr?).mapM parse
   let key ← a[1]!.getBool?
   let rev ← a[2]!.getBool?
   let demand ← a[3]!.getNat?
@@ -173,6 +200,43 @@ private def row (j : Json) : Except String Json := do
     if rev then b ≤ a else a ≤ b) do throw "source is not sorted"
   pure (toJson (observations srcs key rev demand .seed []))
 
-def outputs (rows : List Json) : Except String (List Json) := rows.mapM row
+def outputs (rows : List Json) : Except String (List Json) := rows.mapM (row parseSource)
+
+private def readFault : String → Except String End
+  | "stop" => pure .stop
+  | "fail" => pure .fail
+  | _ => throw "unknown callback fault"
+
+private def parseFaultSource (j : Json) : Except String Source := do
+  let a ← j.getArr?
+  unless a.size == 4 do throw "expected source values, ending, admission, and key faults"
+  let src ← parseSource (.arr #[a[0]!, a[1]!])
+  let kind ← a[2]!.getStr?
+  let initial ← if kind == "normal" then pure none else some <$> readFault kind
+  let faults ← (← a[3]!.getArr?).toList.mapM fun raw => do
+    let pair ← raw.getArr?
+    unless pair.size == 2 do throw "expected key input index and behavior"
+    let i ← pair[0]!.getNat?
+    unless i < src.values.size do throw "key fault index does not identify an admitted value"
+    let fault ← readFault (← pair[1]!.getStr?)
+    pure (i, fault)
+  let indexes := faults.map Prod.fst
+  unless indexes.Nodup do throw "duplicate key fault"
+  pure { src with initial, keyFaults := faults }
+
+private theorem iter_stop_preserves_preceding_frontier
+    (srcs : Array Source) (key : Bool) (s : Nat) (rest : List Nat)
+    (entries : List Entry) (trace : List Event)
+    (h : (srcs[s]? >>= Source.initial) = some .stop) :
+    seed srcs key (s :: rest) entries trace = (.ok entries, trace ++ [.iter s]) := by
+  simp [seed, h]
+
+private theorem key_stop_rejects_only_tested_item
+    (srcs : Array Source) (item : Entry)
+    (h : (srcs[item.source]? >>= fun row => row.keyFaults.lookup item.index) = some .stop) :
+    admitKey srcs true item = .ok none := by
+  simp [admitKey, h]
+
+def faultOutputs (rows : List Json) : Except String (List Json) := rows.mapM (row parseFaultSource)
 
 end MoltPython.Spec.HeapMergeDemand

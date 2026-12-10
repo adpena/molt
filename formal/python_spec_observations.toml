@@ -2758,3 +2758,15 @@ description = "Observe one staged item per live source, stable exact-key output,
 model = "formal/lean/MoltPython/Spec/HeapMergeDemand.lean"
 checker = "formal/tests/check_python_heapq_merge_demand.py"
 next = "Run the actual public lazy wrapper on native and Wasm. Separately cover callback StopIteration, arbitrary comparison ordering, and heap lifetimes."
+
+[[fixtures]]
+path = "tests/differential/stdlib/heapq_merge_callback_admission.py"
+sha256 = "1bdb3a1c833384d7cae47aeda99fa085c702d80d7efb5a02c458362b1058bc29"
+
+[[fixtures.observations]]
+id = "heapq.merge-callback-admission-stop"
+reference_operation = "heapq.merge_callback_admission"
+description = "Separate initial source admission, cursor exhaustion, and key failure; preserve already staged sources and exact terminal error identity."
+model = "formal/lean/MoltPython/Spec/HeapMergeDemand.lean"
+checker = "formal/tests/check_python_heapq_merge_callback_admission.py"
+next = "Check the exact released product on native and Wasm; separately exercise delegation reopen errors and arbitrary comparison callbacks."
