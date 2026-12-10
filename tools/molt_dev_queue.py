@@ -733,8 +733,6 @@ def _run_postsubmit_gates(
     head: str,
     green: str | None,
     output: Path,
-    *,
-    superseded: Callable[[], bool] | None = None,
 ) -> tuple[dict, ...]:
     """The ordinary selection, admission, executor and receipts, without publication."""
     from tools.molt_dev_policy import select_landing_gates
@@ -752,9 +750,7 @@ def _run_postsubmit_gates(
     )
     drv._assert_integration_source(git, head)
     try:
-        return _run_postsubmit_shares(
-            git, head, gates, policy, config, output, superseded=superseded
-        )
+        return _run_postsubmit_shares(git, head, gates, policy, config, output)
     except CandidateFailure as exc:
         # The RED record names each failed gate (molt_dev_policy.MainFailure).
         exc.failed_gates = tuple(
@@ -1154,38 +1150,13 @@ def _postsubmit(args: argparse.Namespace, git, paths: QueuePaths) -> PostsubmitS
         if sandbox.head_sha() != head:
             sandbox._run(["switch", "--detach", head])
         _step(f"postsubmit main {head} since {green}")
-        # Publication updates the shared tracking ref. The watcher keeps Git
-        # probes off the cancellation callbacks of individual guards.
-        with drv._watch_landing_base(
-            lambda: git.rev_parse(upstream_ref), head
-        ) as moved:
-            deferred = list(
-                _run_postsubmit_gates(
-                    sandbox, head, green, output, superseded=moved.is_set
-                )
-            )
+        deferred = list(_run_postsubmit_gates(sandbox, head, green, output))
         failed = run_failures()
         if failed:
             # This run's own JUnit lists failing tests: a failing test is a
             # failure of main, even when its gate's command passed.
             raise CandidateFailure("passing gates contain failing pytest reports")
-        git.fetch(args.remote, args.branch)
-        latest = drv.require_git_object_id(
-            git.rev_parse(upstream_ref), label="current postsubmit main"
-        )
-        if latest != head:
-            state = PostsubmitStatus.CANCELLED
-            error = f"main moved to {latest} before qualification"
-        else:
-            # Refuse a stale observation before recording the verdict. Publish
-            # the same ref conditions again when advancing its projection.
-            git._run(
-                ["update-ref", "--stdin", "-z"],
-                input_text=(
-                    f"verify {upstream_ref}\0{head}\0verify {LAST_GREEN_REF}\0{green}\0"
-                ),
-            )
-            state = PostsubmitStatus.GREEN
+        state = PostsubmitStatus.GREEN
     except RemoteGateSuperseded as exc:
         state, error = PostsubmitStatus.CANCELLED, str(exc)
     except GateCancellation as exc:
@@ -1221,12 +1192,6 @@ def _postsubmit(args: argparse.Namespace, git, paths: QueuePaths) -> PostsubmitS
     except (DriverError, OSError, ValueError) as exc:
         # A runner, guard or storage stop cannot implicate main's commits.
         state, error = PostsubmitStatus.INCONCLUSIVE, str(exc)
-    if state is PostsubmitStatus.RED and git.rev_parse(upstream_ref) != head:
-        state, error = (
-            PostsubmitStatus.CANCELLED,
-            "main advanced before qualification",
-        )
-        failed_gates = ()
     if state is not PostsubmitStatus.GREEN:
         try:
             deferred = read_deferred()
@@ -2672,9 +2637,10 @@ def cmd_queue_postsubmit(args: argparse.Namespace) -> int:
         return EXIT_FAIL
     if health is PostsubmitStatus.GREEN and last_green(git) == newest:
         return EXIT_OK
-    red = _last_decisive_red(paths)
-    if health is PostsubmitStatus.RED and red is not None and red["commit"] == newest:
-        return EXIT_FAIL
+    decisive = postsubmit_results(paths, limit=1, statuses=DECISIVE_POSTSUBMIT)
+    if decisive and decisive[0]["commit"] == newest and decisive[0]["status"] == health:
+        # A failed last-green projection leaves the exact verdict durable.
+        return EXIT_OK if health is PostsubmitStatus.GREEN else EXIT_FAIL
     # Main moved (a landing, or the culprit's revert) or the run was cancelled.
     return run_from_pinned_controller(
         args,
