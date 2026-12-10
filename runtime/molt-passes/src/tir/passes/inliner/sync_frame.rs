@@ -19,7 +19,7 @@ use crate::tir::dominators::{
     exception_label_to_block, exception_transfer_target, terminator_successors,
 };
 use crate::tir::function::TirFunction;
-use crate::tir::ops::{AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::passes::frame_home_placement::{HomeBinding, HomeBindings, HomeJoin, JoinPolicy};
 use crate::tir::passes::{frame_elision, frame_location_placement, spliced_frame};
 use crate::tir::values::ValueId;
@@ -364,6 +364,7 @@ fn merge(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tir::ops::AttrValue;
 
     fn wrapper() -> TirFunction {
         let ir: crate::ir::FunctionIR = serde_json::from_value(serde_json::json!({
