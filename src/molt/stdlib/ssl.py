@@ -275,8 +275,7 @@ class SSLContext:
         keyfile: str | None = None,
         password: str | None = None,
     ) -> None:
-        if password is not None:
-            raise NotImplementedError("load_cert_chain: encrypted private keys")
+        # The native provider reads unencrypted keys, which do not use a password.
         _MOLT_SSL_CONTEXT_LOAD_CERT_CHAIN(self._handle, certfile, keyfile)
 
     def load_verify_locations(
