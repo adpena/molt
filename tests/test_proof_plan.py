@@ -9402,6 +9402,8 @@ def test_differential_proofs_select_their_host_compiler_profile_explicitly() -> 
         "runtime.public-consumers.wasm": "release",
         # The JIT tier is a development tier: its twin gate runs the dev compiler.
         "native.jit-aot-twins": "dev",
+        # A 3.12-only witness: later versions reject its source.
+        "r6.surrogate-docstring-witness.py312": "dev",
     }
     expected.update(
         (lane.id, "dev")
