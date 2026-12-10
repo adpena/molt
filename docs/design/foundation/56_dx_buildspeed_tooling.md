@@ -2541,7 +2541,9 @@ commands, shell gates, `check_changed_clippy`, `check_changed_crate_tests`,
 landing executors and the farm. The store is `<artifact root>/.kache`, placed
 through `default_paths.hot_path` beside the reusable checkout targets so a
 restore clones. kache never cleans or rewrites a target (`checkout_state` and
-`disk_guard` keep retention) and reads no user, host or remote configuration.
+`disk_guard` keep retention) and reads no user, host or remote configuration files.
+The Cargo policy admits an explicit positive `KACHE_MAX_SIZE` byte limit up to
+the storage ceiling. The WSL farm projects that limit from its admitted disk budget.
 kache evicts its own lowest-value entries while free space on its volume is
 below `disk_capacity.reclaim_target_bytes` (40 GiB by default,
 `MOLT_DISK_GUARD_TARGET_GB`). The same target wakes the after-result pressure

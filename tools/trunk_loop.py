@@ -3019,6 +3019,7 @@ def collect_farm_targets(
 
 
 def worker_environment(record: dict, slot: int) -> dict[str, str]:
+    from molt.cargo_execution_policy import farm_build_cache_environment
     from molt.dx import RunContext
     from molt.process_environment import ProcessEnvironment
 
@@ -3052,12 +3053,13 @@ def worker_environment(record: dict, slot: int) -> dict[str, str]:
     # reused; it held 2.7 GB of a 47 GB slot target (2026-12-08).
     baseline["CARGO_INCREMENTAL"] = "0"
     baseline["RUSTUP_AUTO_INSTALL"] = "0"
+    host = record_host(record)
     # The same PATH head as every farm shell (posix_path_head): the pinned uv,
     # because proof commands run `uv` by name, then rustup's Cargo, which a CIM
     # worker's registry PATH may lack (rustup installs with --no-modify-path).
     baseline["PATH"] = os.pathsep.join(
         (
-            str(Path(host_uv(record_host(record))).parent),
+            str(Path(host_uv(host)).parent),
             str(Path.home() / ".cargo" / "bin"),
             baseline.get("PATH", ""),
         )
@@ -3065,6 +3067,8 @@ def worker_environment(record: dict, slot: int) -> dict[str, str]:
     env = dict(
         RunContext(Path(record["checkout"])).dx_env(ProcessEnvironment(baseline))
     )
+    if host.wsl_disk_gb is not None:
+        env.update(farm_build_cache_environment(host.wsl_disk_gb * 1024**3))
     # dx_env may project an unselected environment address. The existing
     # publisher must choose its immutable generation before venv_env binds it.
     env.pop("UV_PROJECT_ENVIRONMENT", None)
