@@ -1091,14 +1091,7 @@ pub fn operation_carries_name(opcode: OpCode, origin: Option<crate::OpKind>) -> 
         || (opcode == OpCode::Copy
             && origin.is_some_and(|kind| {
                 kind.program_slot_kind().is_some()
-                    || matches!(
-                        kind,
-                        crate::OpKind::GetAttrSpecialObj
-                            | crate::OpKind::ExceptionMatchBuiltin
-                            | crate::OpKind::ExceptionNewBuiltin
-                            | crate::OpKind::ExceptionNewBuiltinEmpty
-                            | crate::OpKind::ExceptionNewBuiltinOne
-                    )
+                    || kind == crate::OpKind::GetAttrSpecialObj
             }))
 }
 

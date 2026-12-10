@@ -6513,6 +6513,7 @@ precheck = true
 commit = true
 description = "Check typed native operands, suspension order, verifier shapes, and typed frame and refinement consumers."
 globs = [
+  "runtime/molt-ir/src/ir_schema.rs",
   "runtime/molt-ir/src/literal_payload.rs",
   "runtime/molt-ir/src/tir/serialize.rs",
   "runtime/molt-ir/src/tir/verify.rs",
@@ -6535,7 +6536,7 @@ globs = [
 ]
 gates = [
   "cargo test --locked --profile dev-fast -p molt-backend-native --features molt-backend-native/native-backend --lib -- probing_a_literal_cell_only_sees_an_actual_fill_of_its_kind_and_payload an_unpacked_sequence_binds_each_target_the_runtime_wrote a_closure_slot_store_is_read_back_from_the_owners_payload",
-  "cargo test --locked --profile dev-fast -p molt-ir -p molt-passes --lib --no-fail-fast -- typed_origin_roundtrips_and_legacy_identity_channels_are_rejected generated_preserved_shapes_fail_before_target_lowering three_suspensions_keep_resume_adjacency_default_and_metadata state_yield_resume_continuation_is_linearized_immediately_after_suspend a_frame_entering_callee_splices_with_its_frame_observable a_joined_home_gains_its_parameter_in_the_spliced_copy_only trace_lifecycle_is_nonowning_but_observes_arbitrary_heap a_leaf_over_exact_ints_links_no_record checked_runtime_integer_success_flows_to_arithmetic_and_keeps_promoted_storage",
+  "cargo test --locked --profile dev-fast -p molt-ir -p molt-passes --lib --no-fail-fast -- typed_origin_roundtrips_and_legacy_identity_channels_are_rejected generated_preserved_shapes_fail_before_target_lowering generated_shapes_reject_incomplete_and_excess_payloads_without_defaults three_suspensions_keep_resume_adjacency_default_and_metadata state_yield_resume_continuation_is_linearized_immediately_after_suspend a_frame_entering_callee_splices_with_its_frame_observable a_joined_home_gains_its_parameter_in_the_spliced_copy_only trace_lifecycle_is_nonowning_but_observes_arbitrary_heap a_leaf_over_exact_ints_links_no_record checked_runtime_integer_success_flows_to_arithmetic_and_keeps_promoted_storage",
   "cargo test --locked --profile dev-fast -p molt-passes --features test-util --test ownership_memory_contracts -- threading_reachability_disables_promotion_module_wide",
 ]
 

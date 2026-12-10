@@ -573,7 +573,7 @@ def test_module_syntax_error_keeps_native_class_args_and_spans(source) -> None:
     assert len(constructors) == 1
     # The class travels as its BuiltinExc tag, never as a spelling.
     metadata = constructors[0].metadata
-    assert metadata["exception_name"] == type(original).__name__
+    assert "exception_name" not in metadata
     assert metadata["exception_tag"] == BUILTIN_EXCEPTION_CODES[type(original).__name__]
     assert any(op.kind == "RAISE" for op in operations)
 

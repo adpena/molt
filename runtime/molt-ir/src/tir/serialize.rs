@@ -17,6 +17,7 @@ use std::sync::Arc;
 
 /// Wire-format identity shared by the function codec and prepared cache keys.
 ///
+/// v43: builtin exception identity has only its numeric tag.
 /// v42: numeric immediates and source coordinates are typed; attribute maps were removed.
 /// v41: program slots and frame admission use interned owners.
 /// v40: runtime entries carry no parallel symbol or bound-method hint.
@@ -54,7 +55,7 @@ use std::sync::Arc;
 /// v8: definition facts are stored as typed payloads.
 /// v7: a specialized clone carries its exact parameter types (HF-847 slice 3);
 /// v6 made callees relocations into `callee_symbols` (slice 1, I5).
-pub const TIR_FUNCTION_CACHE_MAGIC: &[u8] = b"MOLT:TIRFUNC:v42\0";
+pub const TIR_FUNCTION_CACHE_MAGIC: &[u8] = b"MOLT:TIRFUNC:v43\0";
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

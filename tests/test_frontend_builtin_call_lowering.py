@@ -29,6 +29,7 @@ from molt.compiler_analysis.python_identity_catalog_generated import (
 from molt.compiler_analysis.python_identity_catalog_generated import PythonIdentity
 from molt._wasm_abi_generated import wasm_runtime_callable_arity
 from molt.compat import CompatibilityError
+from molt.frontend.exception_kinds_generated import BUILTIN_EXCEPTION_CODES
 from molt.compiler_analysis.python_imports import ModuleSourceRole
 from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise
 from molt.frontend.class_model import (
@@ -5929,7 +5930,8 @@ def test_async_for_termination_matches_canonical_exception_class() -> None:
     matches = [op for op in ops if op["kind"] == "exception_match_builtin"]
     # Acquisition and resumed completion enter the same lexical handler.
     assert len(matches) == 1
-    assert {op["s_value"] for op in matches} == {"StopAsyncIteration"}
+    assert matches[0]["value"] == BUILTIN_EXCEPTION_CODES["StopAsyncIteration"]
+    assert "s_value" not in matches[0]
     anext_index = next(i for i, op in enumerate(ops) if op["kind"] == "anext")
     transfer = ops[anext_index + 1]
     assert transfer["kind"] == "check_exception"

@@ -107,7 +107,6 @@ class SerializationFunctionOpsMixin(GeneratorMixinBase):
                     "kind": "exception_match_builtin",
                     "args": [op.args[0].name],
                     "out": op.result.name,
-                    "s_value": metadata["exception_name"],
                     "value": int(metadata["exception_tag"]),
                 }
             )
