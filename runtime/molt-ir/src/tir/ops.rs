@@ -1678,7 +1678,11 @@ impl TirOp {
             | OpPayload::FrameHome(_)
             | OpPayload::PublishLocation(_)
             | OpPayload::ActivationSlot(_)
-            | OpPayload::ResumeState(_) => None,
+            | OpPayload::ResumeState(_)
+            | OpPayload::CallArgumentForm(_)
+            | OpPayload::ClassLayout(_)
+            | OpPayload::FfiDispatch(_)
+            | OpPayload::CodeSlotCount(_) => None,
         }
     }
 
