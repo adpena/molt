@@ -363,7 +363,7 @@ fn call_guarded_missing_target_symbol_fails_closed_at_codegen() {
 
 #[test]
 #[should_panic(
-    expected = "const_str_missing_payload: [^bb0 op#0] const_str missing bytes or string payload"
+    expected = "const_str_missing_payload: [^bb0 op#0] const_str requires a typed owned literal"
 )]
 fn const_str_missing_payload_fails_closed_at_codegen() {
     compile_function_to_clif_text(

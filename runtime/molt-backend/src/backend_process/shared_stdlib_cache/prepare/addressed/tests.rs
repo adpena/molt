@@ -40,9 +40,18 @@ fn program(with_provider: bool) -> BackendIrDocument {
         function("reader", "lib", vec![call(OpKind::Call, "optional")]),
         function("independent", "lib", Vec::new()),
     ];
-    if with_provider {
-        functions.push(function("optional", "app", Vec::new()));
-    }
+    // The application either defines the provider or only declares it; a
+    // reference always names a row.
+    functions.push(if with_provider {
+        function("optional", "app", Vec::new())
+    } else {
+        FunctionIR {
+            name: "optional".to_owned(),
+            return_abi: FunctionReturnAbi::Void,
+            is_extern: true,
+            ..Default::default()
+        }
+    });
     BackendIrDocument {
         ir: SimpleIR {
             functions,

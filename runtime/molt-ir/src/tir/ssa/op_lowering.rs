@@ -196,6 +196,18 @@ impl<'a> SsaContext<'a> {
                 .map_or(OpPayload::None, |layout| {
                     OpPayload::ClassLayout(Box::new(layout))
                 }),
+            // Only a callable-operand invoke_ffi takes a dispatch mode. A
+            // direct-symbol call names its target in the native routing.
+            crate::OpKind::InvokeFfi
+                if op
+                    .cold()
+                    .native_callable_binding
+                    .as_deref()
+                    .and_then(super::super::op_routing::NativeCallableBinding::from_token)
+                    == Some(super::super::op_routing::NativeCallableBinding::DirectSymbol) =>
+            {
+                payload
+            }
             crate::OpKind::InvokeFfi => op.s_value.as_deref().map_or(payload, |mode| {
                 OpPayload::FfiDispatch(FfiDispatch::from_wire(mode))
             }),

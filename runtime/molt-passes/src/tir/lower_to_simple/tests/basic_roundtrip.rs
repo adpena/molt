@@ -323,7 +323,7 @@ fn callable_provenance_and_execution_context_survive_tir_roundtrip() {
 fn named_builtin_encoding_survives_repeated_tir_roundtrips() {
     for (symbol, builtin_name, arity) in [
         ("molt_len", "len", 1),
-        ("molt_zip", "zip", 1),
+        ("molt_zip_builtin", "zip", 2),
         ("molt_iter_sentinel", "molt_iter_sentinel", 2),
     ] {
         let mut function = FunctionIR {

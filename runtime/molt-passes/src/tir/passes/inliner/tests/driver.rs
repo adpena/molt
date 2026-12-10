@@ -781,7 +781,8 @@ fn try_caller(callee: &str, in_try: bool) -> TirFunction {
         {{"kind":"label","value":5}},{{"kind":"try_end","value":5}},
         {{"kind":"exception_clear"}},{{"kind":"ret","args":["x"]}},
         {{"kind":"label","value":9}},{{"kind":"ret_void","unwind":true}}
-    ]}}]}}"#
+    ]}},
+    {{"name":"{callee}","is_extern":true,"return_abi":"value","params":["x"],"ops":[]}}]}}"#
     ))
     .unwrap();
     crate::tir::lower_from_simple::lower_to_tir(&Default::default(), &program.functions[0])

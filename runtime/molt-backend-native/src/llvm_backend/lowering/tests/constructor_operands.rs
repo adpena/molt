@@ -135,13 +135,19 @@ fn function_with(
     } else {
         Vec::new()
     };
+    let operation = operation(first, second, none, results.clone());
+    let operation = if bound {
+        vec![operation]
+    } else {
+        discarded(&mut func, operation)
+    };
     let entry = func.block_mut(func.entry_block);
     entry.ops.extend([
         const_int_def(first, FIRST_RAW),
         const_int_def(second, SECOND_RAW),
         const_none_def(none),
-        operation(first, second, none, results.clone()),
     ]);
+    entry.ops.extend(operation);
     entry.terminator = Terminator::Return { values: results };
     func
 }
@@ -2581,7 +2587,9 @@ fn borrowed_operand_consumers_execute_custody_and_identity() {
             |_, [first, second, none], results| {
                 vec![family_op(
                     OpCode::Call,
-                    Some(OpKind::Call),
+                    // A first-class call of its callable operand; a source
+                    // CALL names its admitted callee instead.
+                    None,
                     vec![none, first, first, second],
                     results,
                 )]

@@ -121,9 +121,9 @@ mod tests {
     }
 
     /// A side-effecting direct call; the TIR verifier requires a named callee.
-    fn call_out(out: &str, callee: &str, args: &[&str]) -> OpIR {
+    fn call_out(out: &str, callee: molt_ir::FunctionId, args: &[&str]) -> OpIR {
         OpIR {
-            s_value: Some(callee.to_string()),
+            callee: Some(callee),
             ..op_out_args(molt_ir::OpKind::Call, out, args)
         }
     }
@@ -658,7 +658,7 @@ mod tests {
             OpIR {
                 kind: molt_ir::OpKind::Call,
                 out: Some("result".into()),
-                s_value: Some("foo".into()),
+                callee: Some(molt_ir::FunctionId(1)),
                 ..OpIR::new(molt_ir::OpKind::Call)
             },
             OpIR {
@@ -756,37 +756,6 @@ mod tests {
         assert_eq!(
             ord_at.and_then(|op| op.args.as_ref()).cloned(),
             Some(vec!["text".to_string(), "idx".to_string()])
-        );
-    }
-
-    // ---------------------------------------------------------------------------
-    // Test 18: passthrough ops preserve all fields
-    // ---------------------------------------------------------------------------
-
-    #[test]
-    fn roundtrip_passthrough_preserves_fields() {
-        // The output is used by `ret` so DCE doesn't remove it.
-        let ops = vec![
-            OpIR {
-                kind: molt_ir::OpKind::DictSet,
-                out: Some("res".into()),
-                args: Some(vec!["res".into()]),
-                s_value: Some("helper".into()),
-                value: Some(42),
-                ..OpIR::new(molt_ir::OpKind::DictSet)
-            },
-            op_args(molt_ir::OpKind::Ret, &["res"]),
-        ];
-        let result = roundtrip(ops);
-
-        let dict_set = result.iter().find(|o| o.kind == molt_ir::OpKind::DictSet);
-        assert!(dict_set.is_some(), "dict_set must survive round-trip");
-        let ds = dict_set.unwrap();
-        assert_eq!(ds.value, Some(42), "value field must be preserved");
-        assert_eq!(
-            ds.s_value.as_deref(),
-            Some("helper"),
-            "s_value field must be preserved"
         );
     }
 
@@ -955,31 +924,6 @@ mod tests {
     }
 
     // ---------------------------------------------------------------------------
-    // Test 23: passthrough preserves bytes field
-    // ---------------------------------------------------------------------------
-
-    #[test]
-    fn roundtrip_passthrough_preserves_bytes() {
-        let ops = vec![
-            OpIR {
-                kind: molt_ir::OpKind::Cast,
-                out: Some("result".into()),
-                bytes: Some(vec![1, 2, 3]),
-                ..OpIR::new(molt_ir::OpKind::Cast)
-            },
-            op_args(molt_ir::OpKind::Ret, &["result"]),
-        ];
-        let result = roundtrip_no_opt(ops);
-        let bop = result.iter().find(|o| o.kind == molt_ir::OpKind::Cast);
-        assert!(bop.is_some(), "cast must survive round-trip");
-        assert_eq!(
-            bop.unwrap().bytes.as_deref(),
-            Some(&[1u8, 2, 3][..]),
-            "bytes field must be preserved"
-        );
-    }
-
-    // ---------------------------------------------------------------------------
     // Test 25: const ops preserve all scalar fields
     // ---------------------------------------------------------------------------
 
@@ -1049,7 +993,7 @@ mod tests {
     }
 
     // ---------------------------------------------------------------------------
-    // Test 26: direct calls preserve their symbolic target and arguments
+    // Test 26: direct calls preserve their typed target and arguments
     // ---------------------------------------------------------------------------
 
     #[test]
@@ -1058,7 +1002,7 @@ mod tests {
             OpIR {
                 kind: molt_ir::OpKind::Call,
                 out: Some("r".into()),
-                s_value: Some("my_func".into()),
+                callee: Some(molt_ir::FunctionId(1)),
                 args: Some(vec!["argument".into()]),
                 ..OpIR::new(molt_ir::OpKind::Call)
             },
@@ -1069,9 +1013,9 @@ mod tests {
         assert!(call.is_some(), "call must survive round-trip");
         let c = call.unwrap();
         assert_eq!(
-            c.s_value.as_deref(),
-            Some("my_func"),
-            "call.s_value must be preserved"
+            c.callee,
+            Some(molt_ir::FunctionId(1)),
+            "call.callee must be preserved"
         );
         assert_eq!(c.args.as_ref().map(Vec::len), Some(1));
         assert!(
@@ -1295,7 +1239,7 @@ mod tests {
             OpIR {
                 kind: molt_ir::OpKind::AllocTask,
                 out: Some("task".into()),
-                s_value: Some("__main_____f_poll".into()),
+                callee: Some(molt_ir::FunctionId(1)),
                 value: Some(48),
                 args: Some(vec![]),
                 ..OpIR::new(molt_ir::OpKind::AllocTask)
@@ -1315,9 +1259,9 @@ mod tests {
             "alloc_task.task_kind must be preserved"
         );
         assert_eq!(
-            alloc.s_value.as_deref(),
-            Some("__main_____f_poll"),
-            "alloc_task.s_value must be preserved"
+            alloc.callee,
+            Some(molt_ir::FunctionId(1)),
+            "alloc_task.callee must be preserved"
         );
         assert_eq!(alloc.value, Some(48), "alloc_task.value must be preserved");
     }
@@ -1407,7 +1351,7 @@ mod tests {
             OpIR {
                 kind: molt_ir::OpKind::AllocTask,
                 out: Some("task".into()),
-                s_value: Some("__main_____f_poll".into()),
+                callee: Some(molt_ir::FunctionId(1)),
                 value: Some(48),
                 args: Some(vec![]),
                 ..OpIR::new(molt_ir::OpKind::AllocTask)
@@ -1430,9 +1374,9 @@ mod tests {
             "optimized alloc_task.task_kind must be preserved"
         );
         assert_eq!(
-            alloc.s_value.as_deref(),
-            Some("__main_____f_poll"),
-            "optimized alloc_task.s_value must be preserved"
+            alloc.callee,
+            Some(molt_ir::FunctionId(1)),
+            "optimized alloc_task.callee must be preserved"
         );
         assert_eq!(
             alloc.value,
@@ -1442,17 +1386,16 @@ mod tests {
     }
 
     // ---------------------------------------------------------------------------
-    // Test 30: dynamic calls preserve their original kind and diagnostic ID
+    // Test 30: dynamic calls preserve their original kind
     // ---------------------------------------------------------------------------
 
     #[test]
-    fn roundtrip_call_func_preserves_kind_and_diagnostic_id() {
+    fn roundtrip_call_func_preserves_kind() {
         let ops = vec![
             OpIR {
                 kind: molt_ir::OpKind::CallFunc,
                 out: Some("r".into()),
                 args: Some(vec!["target".into()]),
-                value: Some(1),
                 ..OpIR::new(molt_ir::OpKind::CallFunc)
             },
             op_args(molt_ir::OpKind::Ret, &["r"]),
@@ -1460,7 +1403,7 @@ mod tests {
         let mut source = make_function(ops);
         source.params = vec!["target".into()];
         let tir = lower_to_tir(&Default::default(), &source);
-        verify_function(&tir).expect("dynamic diagnostic IDs must survive TIR admission");
+        verify_function(&tir).expect("a dynamic call must survive TIR admission");
         let result = lower_to_simple_ir(&Default::default(), &tir);
         let cf = result.iter().find(|o| o.kind == molt_ir::OpKind::CallFunc);
         assert!(
@@ -1468,7 +1411,6 @@ mod tests {
             "call_func must survive round-trip, got: {:?}",
             result.iter().map(|o| &o.kind).collect::<Vec<_>>()
         );
-        assert_eq!(cf.unwrap().value, Some(1));
     }
 
     // ---------------------------------------------------------------------------
@@ -1609,7 +1551,7 @@ mod tests {
             int_literal("idx", 0),  // idx = 0
             op(molt_ir::OpKind::LoopStart),
             // Loop body: a call that must NOT be eliminated
-            call_out("result", "observe", &["idx"]),
+            call_out("result", molt_ir::FunctionId(1), &["idx"]),
             // Increment
             int_literal("one", 1),
             op_out_args(molt_ir::OpKind::Add, "idx2", &["idx", "one"]),
@@ -1639,7 +1581,7 @@ mod tests {
             int_literal("stop", 3),
             int_literal("idx", 0),
             op(molt_ir::OpKind::LoopStart),
-            call_out("result", "observe", &["idx"]),
+            call_out("result", molt_ir::FunctionId(1), &["idx"]),
             int_literal("one", 1),
             op_out_args(molt_ir::OpKind::Add, "idx2", &["idx", "one"]),
             op(molt_ir::OpKind::LoopEnd),

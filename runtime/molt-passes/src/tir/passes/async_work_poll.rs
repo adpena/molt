@@ -1082,7 +1082,7 @@ mod tests {
     }
 
     fn call() -> TirOp {
-        op(OpCode::Call)
+        op(OpCode::Call).with_callee(molt_ir::FunctionId(0))
     }
 
     // Destinations are explicit fixture data, never inferred from references.
@@ -1170,7 +1170,7 @@ mod tests {
                 },
                 OpIR {
                     kind: molt_ir::OpKind::Call,
-                    s_value: Some("cleanup".into()),
+                    callee: Some(molt_ir::FunctionId(0)),
                     out: Some("cleanup_result".into()),
                     ..OpIR::new(molt_ir::OpKind::Call)
                 },
@@ -1365,7 +1365,7 @@ mod tests {
     fn target_lowering_places_call_poll_after_pre_ssa_loop_rewrite() {
         let call = OpIR {
             kind: molt_ir::OpKind::Call,
-            s_value: Some("work".into()),
+            callee: Some(molt_ir::FunctionId(0)),
             out: Some("result".into()),
             source_op_idx: Some(0),
             ..OpIR::new(molt_ir::OpKind::Call)
@@ -1597,7 +1597,7 @@ mod tests {
             "ops": [
                 {"kind": "trace_enter_slot", "s_value": "frame_publication_resume"},
                 {"kind": "state_switch", "value": 160},
-                {"kind": "call", "s_value": "work", "args": [], "out": "work_result"},
+                {"kind": "call", "callee": 0, "args": [], "out": "work_result"},
                 {"kind": "check_exception","exception_edge":"origin", "value": 70},
                 {"kind": "loop_start"},
                 {"kind": "loop_break_if_false", "args": ["keep_running"]},
@@ -1615,7 +1615,7 @@ mod tests {
                 {"kind": "closure_load", "args": ["self"], "value": 152, "out": "cleanup"},
                 {"kind": "exception_last", "out": "pending_exception"},
                 {"kind": "exception_match_builtin", "args": ["pending_exception"],
-                 "s_value": "StopAsyncIteration", "value": 9, "out": "is_stop"},
+                 "value": 9, "out": "is_stop"},
                 {"kind": "if", "args": ["is_stop"]},
                 {"kind": "exception_clear"},
                 {"kind": "end_if"},
@@ -1838,7 +1838,7 @@ mod tests {
                     execution_kind,
                     ops: vec![
                         OpIR {
-                            s_value: Some("work".into()),
+                            callee: Some(molt_ir::FunctionId(0)),
                             ..OpIR::new(molt_ir::OpKind::Call)
                         },
                         OpIR::new(molt_ir::OpKind::RetVoid),

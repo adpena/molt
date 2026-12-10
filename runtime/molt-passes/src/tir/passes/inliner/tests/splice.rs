@@ -1296,6 +1296,16 @@ fn refused_observable_splice_retries_only_the_ordinary_sibling() {
     block.ops.push(call);
 
     let mut module = module(vec![caller, framed_callee("target"), const_callee()]);
+    // The guarded call's function object comes from an external maker, not
+    // from a module body, so it is no static call site.
+    let maker = module.table.push(&crate::ir::FunctionIR {
+        name: "fixture_make_function".into(),
+        is_extern: true,
+        ..Default::default()
+    });
+    let body = &mut module.functions[0];
+    let entry = body.entry_block;
+    body.block_mut(entry).ops[0].callee = Some(maker);
     let (graph, summaries) = analysis(&module);
     let caller = id_of(&module, "caller");
     assert_eq!(graph.static_call_sites(caller).len(), 2);

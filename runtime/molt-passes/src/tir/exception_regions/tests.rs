@@ -2001,7 +2001,7 @@ fn repoll_loop_custody_survives_target_optimization() {
                 {"kind": "exception_push"},
                 {"kind": "try_start", "value": 310},
                 {"kind": "state_label", "value": 313},
-                {"kind": "call", "s_value": "work", "args": [], "out": "work_result"},
+                {"kind": "call", "callee": 0, "args": [], "out": "work_result"},
                 {"kind": "check_exception","exception_edge":"origin", "value": 310},
                 {"kind": "const", "value": 313, "out": "pending"},
                 {"kind": "state_transition", "value": 314, "await_slot": 0,
@@ -2550,7 +2550,7 @@ fn dead_return_cleanup_repoll_does_not_gain_dispatch_custody_after_target_optimi
                 {"kind": "exception_push"},
                 {"kind": "try_start", "value": 94},
                 {"kind": "br_if", "args": ["return_now"], "value": 92},
-                {"kind": "call", "s_value": "work", "args": [], "out": "work_result"},
+                {"kind": "call", "callee": 0, "args": [], "out": "work_result"},
                 {"kind": "check_exception","exception_edge":"origin", "value": 94},
                 {"kind": "try_end", "value": 94},
                 {"kind": "jump", "value": 95},
@@ -2572,7 +2572,7 @@ fn dead_return_cleanup_repoll_does_not_gain_dispatch_custody_after_target_optimi
                 // clears it before authored finally code, so a fresh Origin
                 // never joins the forwarded Unwind.
                 {"kind": "exception_clear"},
-                {"kind": "call", "s_value": "consume", "args": ["observed"], "out": "consumed"},
+                {"kind": "call", "callee": 0, "args": ["observed"], "out": "consumed"},
                 {"kind": "exception_pop"},
                 {"kind": "ret_void"},
                 {"kind": "label", "value": 93},

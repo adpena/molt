@@ -20,6 +20,19 @@ fn declare_test_callee(backend: &mut LlvmBackend<'_>, name: &str) -> molt_ir::Fu
     })
 }
 
+/// Discard `op`'s result in the shape the registry admits. An operation
+/// whose one result may not be absent binds it and releases it at once, as
+/// drop insertion emits; any other operation keeps no binding.
+pub(super) fn discarded(func: &mut TirFunction, mut op: TirOp) -> Vec<TirOp> {
+    op.results.clear();
+    if molt_ir::tir::op_kinds_generated::opcode_accepts_result_count(op.opcode, 0) {
+        return vec![op];
+    }
+    let result = func.fresh_value();
+    op.results.push(result);
+    vec![op, TirOp::new(OpCode::DecRef, vec![result], vec![])]
+}
+
 /// Admit the runtime entry a test fixture names into the selected runtime
 /// set. Fixtures spell entries; the backend admits only typed identities.
 pub(super) fn admit_runtime_entry(backend: &mut LlvmBackend<'_>, symbol: &str) {
@@ -201,17 +214,28 @@ fn lowering_error_for_single_op(
         molt_ir::FunctionReturnAbi::Value,
     );
     let operands: Vec<ValueId> = (0..operand_count).map(|_| func.fresh_value()).collect();
-    let result = func.fresh_value();
+    // The op takes its registered result count; a zero-result op returns None.
+    let results: Vec<ValueId> = (0
+        ..molt_ir::tir::op_kinds_generated::opcode_fixed_result_count_table(opcode).unwrap_or(1))
+        .map(|_| func.fresh_value())
+        .collect();
+    let returned = results
+        .first()
+        .copied()
+        .unwrap_or_else(|| func.fresh_value());
     {
         let entry = func.block_mut(func.entry_block);
         for &value in &operands {
             entry.ops.push(const_none_def(value));
         }
+        if results.is_empty() {
+            entry.ops.push(const_none_def(returned));
+        }
         entry
             .ops
-            .push(TirOp::new(opcode, operands, vec![result]).with_dialect(dialect));
+            .push(TirOp::new(opcode, operands, results).with_dialect(dialect));
         entry.terminator = Terminator::Return {
-            values: vec![result],
+            values: vec![returned],
         };
     }
 

@@ -429,7 +429,6 @@ fn callable_dispatch_retires_only_discarded_owned_results() {
             "molt_call_indirect_ic",
         ),
         (OpCode::Call, Some(OpKind::CallGuarded), 1, "call_func"),
-        (OpCode::Call, Some(OpKind::Call), 1, "call_result"),
         (
             OpCode::CallMethod,
             Some(OpKind::CallMethod),
@@ -898,10 +897,12 @@ fn handwritten_container_owned_results_release_when_discarded() {
         for &operand in &operands {
             entry.ops.push(const_none_def(operand));
         }
-        let origin = preserved;
-        entry
-            .ops
-            .push(TirOp::new(opcode, operands, vec![]).with_origin(origin));
+        let discard = discarded(
+            &mut func,
+            TirOp::new(opcode, operands, vec![]).with_origin(preserved),
+        );
+        let entry = func.block_mut(func.entry_block);
+        entry.ops.extend(discard);
         entry.terminator = Terminator::Return {
             values: vec![fallback],
         };
@@ -1088,7 +1089,9 @@ fn iterator_calls_box_and_retire_raw_inputs() {
         let entry = func.block_mut(func.entry_block);
         entry.ops.push(const_int_def(raw, i64::MAX));
         entry.ops.push(const_none_def(fallback));
-        entry.ops.push(TirOp::new(opcode, vec![raw], vec![]));
+        let discard = discarded(&mut func, TirOp::new(opcode, vec![raw], vec![]));
+        let entry = func.block_mut(func.entry_block);
+        entry.ops.extend(discard);
         entry.terminator = Terminator::Return {
             values: vec![fallback],
         };

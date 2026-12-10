@@ -414,10 +414,9 @@ fn generated_function_references_retain_exact_symbols_without_guessed_companions
                 profile: None,
             };
             let decoded = ir.resolve_function_references();
-            if kind.function_reference_role() == molt_ir::FunctionReferenceRole::Required
-                && target == "undefined"
-            {
-                // A required reference to no row is a decode error (D2).
+            if target == "undefined" {
+                // A reference to no row and no runtime entry is a decode
+                // error (D2), whatever its role.
                 assert!(decoded.unwrap_err().contains("undefined"), "{kind}");
                 continue;
             }
@@ -428,12 +427,7 @@ fn generated_function_references_retain_exact_symbols_without_guessed_companions
                 .iter()
                 .map(|function| function.name.as_str())
                 .collect();
-            let expected = if target == "undefined" {
-                vec!["entry"]
-            } else {
-                vec!["entry", target]
-            };
-            assert_eq!(retained, expected, "{kind} -> {target}");
+            assert_eq!(retained, ["entry", target], "{kind} -> {target}");
         }
     }
 }

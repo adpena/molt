@@ -318,6 +318,10 @@ fn verify_function(
     errors: &mut Vec<SimpleIrDiagnostic>,
 ) {
     let ops = &function.ops;
+    if ops.is_empty() && function.is_extern {
+        // An extern row declares a linked symbol; it has no body to verify.
+        return;
+    }
     if ops.is_empty() {
         errors.push(diagnostic(
             &function.name,

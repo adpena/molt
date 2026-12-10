@@ -486,7 +486,7 @@ mod tests {
                 "entry",
                 vec![
                     named(OpKind::CallInternal, "helper"),
-                    named(OpKind::Call, "external_entry"),
+                    named(OpKind::Call, "molt_len"),
                 ],
             ),
             function("helper", vec![]),
@@ -494,10 +494,10 @@ mod tests {
         resolve_function_references(&mut functions).unwrap();
         let ops = &functions[0].ops;
         assert_eq!(ops[0].callee, Some(FunctionId(1)));
-        // A symbol outside the table stays: TIR ingest decodes a runtime
-        // target from it (HF-821 B1).
+        // A runtime entry outside the table stays: TIR ingest decodes its
+        // runtime target (HF-821 B1).
         assert_eq!(ops[1].callee, None);
-        assert_eq!(ops[1].s_value.as_deref(), Some("external_entry"));
+        assert_eq!(ops[1].s_value.as_deref(), Some("molt_len"));
     }
 
     #[test]

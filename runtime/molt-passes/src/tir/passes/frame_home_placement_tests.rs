@@ -188,7 +188,7 @@ fn check() -> TirOp {
 }
 
 fn call(result: ValueId) -> TirOp {
-    op(OpCode::Call, vec![], vec![result])
+    op(OpCode::Call, vec![], vec![result]).with_callee(molt_ir::FunctionId(0))
 }
 
 fn block(

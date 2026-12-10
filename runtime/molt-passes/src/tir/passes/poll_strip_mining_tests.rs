@@ -120,7 +120,7 @@ fn counted_loop(variant: Variant) -> Fixture {
         body_ops.insert(0, store);
     }
     if variant == Variant::CallInBody {
-        body_ops.push(op(OpCode::Call, vec![], vec![]));
+        body_ops.push(op(OpCode::Call, vec![], vec![]).with_callee(molt_ir::FunctionId(0)));
         body_ops.push(poll_check(90));
     }
     body_ops.push(poll_check(90));

@@ -249,22 +249,26 @@ fn lower_generic_attribute_sites_follow_executable_order() {
             TirType::DynBox,
             molt_ir::FunctionReturnAbi::Value,
         );
+        // A store binds no result; the function returns its receiver.
+        let bound = opcode != OpCode::StoreAttr;
         let result = func.fresh_value();
         let mut access = TirOp::new(
             opcode,
             (0..operand_count).map(|idx| ValueId(idx as u32)).collect(),
-            vec![result],
+            if bound { vec![result] } else { vec![] },
         )
         .with_origin(kind)
         .with_name(func.intern_name("field"));
         access.set_source_op_index(17);
         let mut inlined_access = access.clone();
         let inlined_result = func.fresh_value();
-        inlined_access.results[0] = inlined_result;
+        if bound {
+            inlined_access.results[0] = inlined_result;
+        }
         let entry = func.block_mut(func.entry_block);
         entry.ops.extend([access, inlined_access]);
         entry.terminator = Terminator::Return {
-            values: vec![inlined_result],
+            values: vec![if bound { inlined_result } else { ValueId(0) }],
         };
 
         let llvm_fn = lower_tir_to_llvm(&func, &backend);
@@ -300,18 +304,17 @@ fn lower_dynamic_set_attr_name_uses_operand_name() {
         TirType::DynBox,
         molt_ir::FunctionReturnAbi::Value,
     );
-    let result = func.fresh_value();
     let entry = func.block_mut(func.entry_block);
     entry.ops.push(
         TirOp::new(
             OpCode::StoreAttr,
             vec![ValueId(0), ValueId(1), ValueId(2)],
-            vec![result],
+            vec![],
         )
         .with_origin(OpKind::SetAttrName),
     );
     entry.terminator = Terminator::Return {
-        values: vec![result],
+        values: vec![ValueId(0)],
     };
 
     let llvm_fn = lower_tir_to_llvm(&func, &backend);
@@ -330,14 +333,13 @@ fn lower_dynamic_del_attr_name_uses_operand_name() {
         TirType::DynBox,
         molt_ir::FunctionReturnAbi::Value,
     );
-    let result = func.fresh_value();
     let entry = func.block_mut(func.entry_block);
     entry.ops.push(
-        TirOp::new(OpCode::DelAttr, vec![ValueId(0), ValueId(1)], vec![result])
+        TirOp::new(OpCode::DelAttr, vec![ValueId(0), ValueId(1)], vec![])
             .with_origin(OpKind::DelAttrName),
     );
     entry.terminator = Terminator::Return {
-        values: vec![result],
+        values: vec![ValueId(0)],
     };
 
     let llvm_fn = lower_tir_to_llvm(&func, &backend);

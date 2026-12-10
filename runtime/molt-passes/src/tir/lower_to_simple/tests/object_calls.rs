@@ -735,10 +735,18 @@ fn tir_round_trip_preserves_object_argument_call_sequence() {
         execution_context: Default::default(),
     };
 
-    for func_ir in [callee_ir, caller_ir] {
+    // Decode as production does: each spelled callee becomes its typed row.
+    let mut document = crate::ir::SimpleIR {
+        functions: vec![callee_ir, caller_ir],
+        profile: None,
+    };
+    document
+        .resolve_function_references()
+        .expect("the fixture names only its own functions");
+    for func_ir in &document.functions {
         let mut tir_func = crate::tir::lower_from_simple::lower_to_tir_for_target(
             &Default::default(),
-            &func_ir,
+            func_ir,
             &crate::tir::target_info::TargetInfo::native_release_fast(),
         );
         refine_types(&mut tir_func);
@@ -776,8 +784,7 @@ fn tir_round_trip_preserves_object_argument_call_sequence() {
             let call = round_tripped
                 .iter()
                 .find(|op| {
-                    op.kind == molt_ir::OpKind::Call
-                        && op.s_value.as_deref() == Some("func_objarg__g")
+                    op.kind == molt_ir::OpKind::Call && op.callee == Some(molt_ir::FunctionId(0))
                 })
                 .expect("caller must preserve direct call to func_objarg__g");
             let call_args = call

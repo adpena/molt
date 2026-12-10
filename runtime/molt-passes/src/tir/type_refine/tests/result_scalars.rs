@@ -1350,10 +1350,14 @@ fn malformed_operand_shapes_never_seed_scalar_results_or_representations() {
             }
             let errors =
                 crate::tir::verify::verify_function(&func).expect_err("shape verifier must reject");
+            // The wire schema owns arity precedence; a kind it does not
+            // shape falls through to the generic operand count rule.
             assert!(
-                errors
-                    .iter()
-                    .any(|error| error.message.contains("invalid operand count"))
+                errors.iter().any(|error| {
+                    error.message.contains("invalid operand count")
+                        || error.message.contains("requires `args` length")
+                }),
+                "{opcode:?}: {operands} operands: {errors:?}"
             );
         }
     }

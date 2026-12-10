@@ -135,40 +135,49 @@ mod tests {
 
     #[test]
     fn fact_graph_emit_writes_precise_compiler_graph() {
-        let ir = SimpleIR {
-            functions: vec![FunctionIR {
-                module: None,
-                return_abi: molt_ir::FunctionReturnAbi::Value,
-                name: "molt_main".to_string(),
-                params: Vec::new(),
-                param_types: None,
-                ops: vec![
-                    OpIR {
-                        s_value: Some("opaque_helper".to_string()),
-                        args: Some(Vec::new()),
-                        out: Some("result".to_string()),
-                        source_line: Some(3),
-                        col_offset: Some(4),
-                        end_col_offset: Some(18),
-                        ..OpIR::new(molt_ir::OpKind::Call)
-                    },
-                    OpIR {
-                        args: Some(vec!["result".to_string()]),
-                        ..OpIR::new(molt_ir::OpKind::Ret)
-                    },
-                ],
-                source_file: Some("app.py".to_string()),
-                is_extern: false,
-                codegen_partition: false,
-                frame_locals_exposed: false,
-                entries_resolved: false,
-                code_temperature: Default::default(),
-                execution_kind: Default::default(),
-                parameter_custody: Vec::new(),
-                execution_context: Default::default(),
-            }],
+        let mut ir = SimpleIR {
+            functions: vec![
+                FunctionIR {
+                    module: None,
+                    return_abi: molt_ir::FunctionReturnAbi::Value,
+                    name: "molt_main".to_string(),
+                    params: Vec::new(),
+                    param_types: None,
+                    ops: vec![
+                        OpIR {
+                            s_value: Some("opaque_helper".to_string()),
+                            args: Some(Vec::new()),
+                            out: Some("result".to_string()),
+                            source_line: Some(3),
+                            col_offset: Some(4),
+                            end_col_offset: Some(18),
+                            ..OpIR::new(molt_ir::OpKind::Call)
+                        },
+                        OpIR {
+                            args: Some(vec!["result".to_string()]),
+                            ..OpIR::new(molt_ir::OpKind::Ret)
+                        },
+                    ],
+                    source_file: Some("app.py".to_string()),
+                    is_extern: false,
+                    codegen_partition: false,
+                    frame_locals_exposed: false,
+                    entries_resolved: false,
+                    code_temperature: Default::default(),
+                    execution_kind: Default::default(),
+                    parameter_custody: Vec::new(),
+                    execution_context: Default::default(),
+                },
+                FunctionIR {
+                    name: "opaque_helper".into(),
+                    is_extern: true,
+                    return_abi: molt_ir::FunctionReturnAbi::Value,
+                    ..FunctionIR::default()
+                },
+            ],
             profile: None,
         };
+        ir.resolve_function_references().unwrap();
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .expect("clock")
