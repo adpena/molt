@@ -3414,5 +3414,13 @@ retirement after each request. A loose short batch preserves the source for a
 later request. An empty stop, a strict short batch, and an arbitrary source
 exception retire the iterator. The reference observes suppressed upstream
 StopIteration payloads and distinguishes upstream errors from the strict
-wrapper error. Constructor conversion order, reference lifetime, reentry
-and compiled Molt behavior are not modeled.
+wrapper error. Reference lifetime, reentry and compiled Molt behavior are not modeled.
+
+`itertools.batched_construction` separately models target-version keyword admission,
+width conversion failure or overflow, truth callback success or failure, body
+width validation, and source acquisition order. Python 3.12 rejects the strict
+keyword before callbacks. Python 3.13 and later convert width, then test strict
+truth before the body, even when the width is invalid or the source would fail.
+The fixture observes up to three callback events and preserves callback exception
+identity. Allocations, subclass routing, truth length fallback, finalizers,
+and compiled Molt behavior remain outside this reference contract.

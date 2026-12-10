@@ -2650,3 +2650,15 @@ description = "Distinguish resumable loose short batches from terminal empty, st
 model = "formal/lean/MoltPython/Spec/Batched.lean"
 checker = "formal/tests/check_python_itertools_batched_custody.py"
 next = "Validate compiled native and Wasm behavior; constructor conversion, callback reentry and destructor ownership are separate."
+
+[[fixtures]]
+path = "tests/differential/stdlib/itertools_batched_constructor_order.py"
+sha256 = "a97fd7ac0f891affb79e7717e17e2f893cdaee8b388024f7fb9434ab458fe979"
+
+[[fixtures.observations]]
+id = "itertools.batched-constructor-order"
+reference_operation = "itertools.batched_construction"
+description = "Check versioned strict keyword admission and ordered width, truth and iterator callbacks."
+model = "formal/lean/MoltPython/Spec/Batched.lean"
+checker = "formal/tests/check_python_itertools_batched_construction.py"
+next = "Validate compiled native and Wasm behavior; cover subclassing and lifetime separately."

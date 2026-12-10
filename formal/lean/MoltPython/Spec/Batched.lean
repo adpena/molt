@@ -103,4 +103,71 @@ private def row (j : Json) : Except String Json := do
 
 def requestOutputs (rows : List Json) : Except String (List Json) := rows.mapM row
 
+inductive Width where
+  | valid | nonpositive | overflow | failure
+  deriving DecidableEq, Repr
+
+inductive StrictInput where
+  | omitted | truthy | falsey | failure
+  deriving DecidableEq, Repr
+
+private def enterBody (width : Width) (sourceOk : Bool) (trace : List String) :
+    String × List String :=
+  if width = .nonpositive then ("ValueError", trace)
+  else (if sourceOk then "OK" else "UnicodeError", trace ++ ["iter"])
+
+def construction (modern : Bool) (width : Width) (strict : StrictInput) (sourceOk : Bool) :
+    String × List String :=
+  if !modern && strict != .omitted then ("TypeError", [])
+  else if width = .failure then ("ArithmeticError", ["index"])
+  else if width = .overflow then ("OverflowError", ["index"])
+  else match strict with
+    | .omitted => enterBody width sourceOk ["index"]
+    | .failure => ("LookupError", ["index", "truth"])
+    | _ => enterBody width sourceOk ["index", "truth"]
+
+theorem legacy_keyword_rejected_before_conversion (w : Width) (s : StrictInput) (ok : Bool)
+    (h : s ≠ .omitted) : construction false w s ok = ("TypeError", []) := by
+  simp [construction, h]
+
+theorem index_failure_precedes_strict (s : StrictInput) (ok : Bool) :
+    construction true .failure s ok = ("ArithmeticError", ["index"]) := by
+  simp [construction]
+
+theorem strict_failure_precedes_width_validation (ok : Bool) :
+    construction true .nonpositive .failure ok = ("LookupError", ["index", "truth"]) := rfl
+
+theorem strict_truth_precedes_iterator_acquisition (ok : Bool) :
+    construction true .valid .truthy ok =
+      (if ok then "OK" else "UnicodeError", ["index", "truth", "iter"]) := rfl
+
+private def widthTag (j : Json) : Except String Width := do
+  match ← j.getStr? with
+  | "valid" => return .valid
+  | "zero" | "negative" => return .nonpositive
+  | "overflow" => return .overflow
+  | "failure" => return .failure
+  | _ => throw "unknown batched constructor width"
+
+private def strictTag (j : Json) : Except String StrictInput := do
+  match ← j.getStr? with
+  | "omitted" => return .omitted
+  | "true" => return .truthy
+  | "false" => return .falsey
+  | "failure" => return .failure
+  | _ => throw "unknown batched constructor strict option"
+
+private def constructorRow (j : Json) : Except String Json := do
+  let a ← j.getArr?
+  unless a.size = 4 do throw "expected target mode, width, strict input and iterator outcome"
+  let modern : Bool ← fromJson? a[0]!
+  let width ← widthTag a[1]!
+  let strict ← strictTag a[2]!
+  let sourceOk : Bool ← fromJson? a[3]!
+  let (result, events) := construction modern width strict sourceOk
+  return Json.arr #[toJson result, toJson events]
+
+def constructionOutputs (rows : List Json) : Except String (List Json) :=
+  rows.mapM constructorRow
+
 end MoltPython.Spec.Batched

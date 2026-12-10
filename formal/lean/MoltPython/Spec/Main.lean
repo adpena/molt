@@ -169,6 +169,7 @@ private def response (args : Json) : Except String Json := do
     | "itertools.cycle_source_release" => args.getObjValAs? (List Json) "inputs" >>= Cycle.requestOutputs
     | "itertools.groupby_custody" => args.getObjValAs? (List Json) "inputs" >>= GroupBy.requestOutputs
     | "itertools.batched_custody" => args.getObjValAs? (List Json) "inputs" >>= Batched.requestOutputs
+    | "itertools.batched_construction" => args.getObjValAs? (List Json) "inputs" >>= Batched.constructionOutputs
     | "itertools.compress_custody" => args.getObjValAs? (List Json) "inputs" >>= Compress.requestOutputs
     | "text.surrogatepass_encoding" => args.getObjValAs? (List Json) "inputs" >>= MoltPython.EncodedText.SurrogatePass.outputs
     | "builtin.character_protocol" => args.getObjValAs? (List Json) "inputs" >>= CharacterProtocol.outputs
