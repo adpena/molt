@@ -7,15 +7,12 @@ import outside the standard library joins that closure in the same change.
 
 from __future__ import annotations
 
-from concurrent.futures import Future
 import functools
 import hashlib
 import ntpath
 import os
 import re
-from shutil import disk_usage
 import sys
-from threading import Thread
 from collections.abc import Mapping
 from pathlib import Path
 from dataclasses import dataclass, replace
@@ -330,49 +327,6 @@ assert isinstance(_CACHE_RETENTION, Regenerable)
 assert _CACHE_RETENTION.max_bytes is not None
 DEFAULT_MOLT_CACHE_MAX_GB = str(int(_CACHE_RETENTION.max_bytes / 1024**3))
 DEFAULT_MOLT_CACHE_MAX_AGE_DAYS = str(int(_CACHE_RETENTION.max_idle_s / 86400))
-
-
-@dataclass(frozen=True)
-class BuildCacheBudget:
-    kache_bytes: int
-    compile_bytes: int
-
-
-def device_build_cache_budget(path: Path) -> BuildCacheBudget:
-    """Split one device's cache pool in proportion to the retention ceilings."""
-    from .disk_capacity import (
-        VOLUME_RESPONSE_DEADLINE_SECONDS,
-        VolumeUnresponsiveError,
-        _nearest_existing_directory,
-    )
-
-    observed: Future[int] = Future()
-
-    def measure() -> None:
-        try:
-            observed.set_result(disk_usage(_nearest_existing_directory(path)).total)
-        except (OSError, ValueError) as error:
-            observed.set_exception(error)
-
-    # Resolve and measure on the reader so a stalled mount cannot keep the
-    # gate waiting before its subprocess guard is armed.
-    Thread(target=measure, name="molt-cache-capacity", daemon=True).start()
-    try:
-        capacity = observed.result(timeout=VOLUME_RESPONSE_DEADLINE_SECONDS)
-    except TimeoutError as error:
-        if observed.done():
-            raise
-        raise VolumeUnresponsiveError(f"device capacity unavailable for {path}") from error
-
-    kache = storage_rule("kache").retention
-    assert isinstance(kache, Regenerable) and kache.max_bytes is not None
-    assert _CACHE_RETENTION.max_bytes is not None
-    ceilings = kache.max_bytes + _CACHE_RETENTION.max_bytes
-    # Cap shared caches at one eighth of the device. Farm build slots and
-    # payloads spend the rest under the existing free-space admission.
-    pool = min(ceilings, capacity // 8)
-    rust_bytes = pool * kache.max_bytes // ceilings
-    return BuildCacheBudget(rust_bytes, pool - rust_bytes)
 
 
 def resolve_budget(

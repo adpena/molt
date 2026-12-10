@@ -294,6 +294,24 @@ RustCompilerCacheMode = Literal["kache", "off"]
 RUST_COMPILER_CACHE_ENV: Final = "MOLT_RUST_COMPILER_CACHE"
 RUST_COMPILER_CACHE_POLICY: Final = "rust-compiler-cache-kache"
 KACHE_TOOL: Final = "kache"
+_KACHE_MAX_SIZE: Final = "KACHE_MAX_SIZE"
+
+
+def farm_build_cache_environment(device_bytes: int) -> dict[str, str]:
+    """Project both cache ceilings from the admitted WSL block-device budget."""
+    from molt.custody_layout import Regenerable, storage_rule
+
+    kache = storage_rule("kache").retention
+    compiled = storage_rule("compile-cache").retention
+    assert isinstance(kache, Regenerable) and kache.max_bytes is not None
+    assert isinstance(compiled, Regenerable) and compiled.max_bytes is not None
+    ceilings = kache.max_bytes + compiled.max_bytes
+    pool = min(ceilings, device_bytes // 8)
+    kache_bytes = pool * kache.max_bytes // ceilings
+    return {
+        _KACHE_MAX_SIZE: str(kache_bytes),
+        "MOLT_CACHE_MAX_GB": str((pool - kache_bytes) / 1024**3),
+    }
 
 
 class RustCompilerCacheRefusal(ValueError):
@@ -309,7 +327,8 @@ class KacheSelection:
     ``select_rust_compiler_cache`` writes these names; I3 the store sits below
     ``default_paths.hot_path`` beside the reusable checkout Cargo targets, so a
     restore clones; I4 kache never cleans or rewrites a Cargo target; I5 no
-    user, host or remote kache configuration applies.
+    user, host or remote kache configuration file applies. An explicit byte
+    ceiling can reduce the retention limit of the selected store.
     """
 
     executable: Path
@@ -323,7 +342,7 @@ class KacheSelection:
         return {
             "RUSTC_WRAPPER": str(self.executable),
             "KACHE_CACHE_DIR": str(self.store),
-            "KACHE_MAX_SIZE": str(self.max_bytes),
+            _KACHE_MAX_SIZE: str(self.max_bytes),
             "KACHE_CONFIG": os.devnull,
             "KACHE_HOST_CONFIG": "",
             "KACHE_LOCAL_ONLY": "1",
@@ -362,8 +381,8 @@ def kache_selection(environ: Mapping[str, str], *, cwd: Path) -> KacheSelection 
     pin refuses (I6, I7).
     """
     from molt import tool_releases
-    from molt.custody_layout import storage_rule
-    from molt.default_paths import device_build_cache_budget, hot_path, hot_state
+    from molt.custody_layout import Regenerable, storage_rule
+    from molt.default_paths import hot_path, hot_state
     from molt.dx import configured_artifact_root
 
     artifact = configured_artifact_root(environ, relative_to=cwd)
@@ -382,6 +401,13 @@ def kache_selection(environ: Mapping[str, str], *, cwd: Path) -> KacheSelection 
             f"{RUST_COMPILER_CACHE_ENV}=off for direct rustc"
         )
     rule = storage_rule("kache")
+    assert isinstance(rule.retention, Regenerable)
+    assert rule.retention.max_bytes is not None
+    limit = rule.retention.max_bytes
+    if requested := environ.get(_KACHE_MAX_SIZE):
+        if not re.fullmatch(r"[1-9][0-9]{0,18}", requested):
+            raise RustCompilerCacheRefusal("KACHE_MAX_SIZE must be a positive byte count")
+        limit = min(limit, int(requested))
     store = hot_path(artifact, *rule.relative)
     if os.name != "nt":
         socket = store / "daemon.sock.ctl"
@@ -394,7 +420,7 @@ def kache_selection(environ: Mapping[str, str], *, cwd: Path) -> KacheSelection 
     return KacheSelection(
         discovery.executable,
         store,
-        device_build_cache_budget(store).kache_bytes,
+        limit,
         reclaim_target_bytes(environ, hot=hot_state(artifact)),
     )
 

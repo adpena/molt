@@ -13,7 +13,6 @@ from pathlib import Path
 import re
 import shutil
 import tempfile
-from threading import Event
 
 import pytest
 
@@ -21,7 +20,6 @@ from molt import default_paths
 from molt.disk_capacity import (
     DISK_GUARD_HIGH_WATER_ENV,
     DISK_GUARD_TARGET_ENV,
-    VolumeUnresponsiveError,
     reclaim_target_bytes,
 )
 from molt.cargo_execution_policy import (
@@ -60,11 +58,10 @@ def test_farm_caches_share_the_small_device_budget(
     from molt.dx import RunContext
     from molt.process_environment import ProcessEnvironment
     from tools import trunk_loop
+    from tools.cross_run import Host
 
     tools, _ = provision_fixture_kache(monkeypatch, tmp_path)
     gib = 1024**3
-    disk = shutil.disk_usage(tmp_path)._replace(total=196 * gib)
-    monkeypatch.setattr(default_paths, "disk_usage", lambda _path: disk)
 
     def dx_env(
         _run: RunContext, baseline: ProcessEnvironment
@@ -79,42 +76,20 @@ def test_farm_caches_share_the_small_device_budget(
         )
 
     monkeypatch.setattr(RunContext, "dx_env", dx_env)
-    monkeypatch.setattr(trunk_loop, "record_host", lambda _record: None)
+    host = Host("fixture", "x86_64-unknown-linux-gnu", "ssh", wsl_disk_gb=200)
+    monkeypatch.setattr(trunk_loop, "record_host", lambda _record: host)
     monkeypatch.setattr(trunk_loop, "host_uv", lambda _host: "/usr/bin/uv")
     env = trunk_loop.worker_environment(
         {"checkout": str(tmp_path), "host": {"custody_root": str(artifact)}}, 0
     )
     cargo, _ = normalize_cargo_environment(env, cwd=tmp_path)
-    assert float(env["MOLT_CACHE_MAX_GB"]) == 10.5
-    assert int(cargo["KACHE_MAX_SIZE"]) == 14 * gib
+    kache_bytes = int(cargo["KACHE_MAX_SIZE"])
+    assert kache_bytes == 15_339_168_914
+    assert int(float(env["MOLT_CACHE_MAX_GB"]) * gib) + kache_bytes == 25 * gib
 
 
 def _environment(**extra: str) -> dict[str, str]:
     return {**os.environ, **extra}
-
-
-def test_cache_budget_refuses_an_unresponsive_device(
-    artifact: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from molt import disk_capacity
-
-    release = Event()
-    finished = Event()
-    usage = shutil.disk_usage(artifact)
-
-    def stalled(_path: Path) -> tuple[int, int, int]:
-        release.wait()
-        finished.set()
-        return usage
-
-    monkeypatch.setattr(default_paths, "disk_usage", stalled)
-    monkeypatch.setattr(disk_capacity, "VOLUME_RESPONSE_DEADLINE_SECONDS", 0.1)
-    try:
-        with pytest.raises(VolumeUnresponsiveError, match="device capacity unavailable"):
-            default_paths.device_build_cache_budget(artifact)
-    finally:
-        release.set()
-        assert finished.wait(timeout=2)
 
 
 def test_selection_names_the_attested_pin_and_the_store_beside_targets(
