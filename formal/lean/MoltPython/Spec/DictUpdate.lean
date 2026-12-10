@@ -1,3 +1,4 @@
+import MoltPython.Spec.NumericDispatch
 import Lean.Data.Json
 
 /-! Source admission and storage selection in update-style dictionary merges.
@@ -168,5 +169,87 @@ private def unionRow (j : Json) : Except String Json := do
   return Json.arr #[toJson events, entriesJson stored, entriesJson plain, toJson result, newRows]
 
 def unionOutputs (inputs : List Json) : Except String (List Json) := inputs.mapM unionRow
+
+end MoltPython.Spec.DictUpdate
+
+namespace MoltPython.Spec.DictUpdate
+open Lean
+open MoltPython.Spec.ReflectedDispatch (Action Direction Relation schedule)
+
+private inductive MixedShape where
+  | exactDerived | inherited | sameType | foreign | forwardExact
+  deriving DecidableEq
+
+private def mixedRelation : MixedShape → Relation
+  | .exactDerived => .overrides
+  | .inherited => .inherits
+  | .sameType => .same
+  | .foreign | .forwardExact => .unrelated
+
+private def nativeResult : Json :=
+  let a := [keyed "order" 1, keyed "left" 2]
+  let b := [keyed "order" 3, keyed "right" 4]
+  .arr #[toJson "dict", toJson true, entriesJson (b.foldl writeEntry a)]
+
+private def mixedAnswer (value : Json) (events : List Json) : Json :=
+  .arr #[value, toJson events]
+
+private def invokeMixed (shape : MixedShape) (action : Action) :
+    List Direction → List Json → Json
+  | [], events => mixedAnswer (toJson ["TypeError"]) events
+  | direction :: rest, events =>
+    let user := match shape, direction with
+      | .exactDerived, .reflected | .foreign, .reflected | .forwardExact, .forward => true
+      | _, _ => false
+    if user then
+      let right := direction == .reflected
+      let dir := if right then "right reflected" else "left forward"
+      let next := events ++ [Json.arr #[toJson dir, toJson right, toJson right]]
+      match action with
+      | .accepts => mixedAnswer (toJson [if right then "right" else "left"]) next
+      | .raises => mixedAnswer (.arr #[toJson "error", toJson true]) next
+      | .declines => invokeMixed shape action rest next
+    else if shape == .foreign then
+      invokeMixed shape action rest events
+    else mixedAnswer nativeResult events
+
+private def mixed (shape : MixedShape) (action : Action) : Json :=
+  invokeMixed shape action (schedule (mixedRelation shape) (shape == .exactDerived)) []
+
+private theorem changed_reflection_declines_into_native_union :
+    mixed .exactDerived .declines =
+      mixedAnswer nativeResult [.arr #[toJson "right reflected", toJson true, toJson true]] := rfl
+
+private theorem inherited_reflection_does_not_run_after_native_accepts (action : Action) :
+    mixed .inherited action = mixedAnswer nativeResult [] := rfl
+
+private theorem forward_decline_can_reach_native_reflected_union :
+    mixed .forwardExact .declines =
+      mixedAnswer nativeResult [.arr #[toJson "left forward", toJson false, toJson false]] := rfl
+
+def mixedSlotRow (j : Json) : Except String Json := do
+  let row ← j.getArr?
+  unless row.size = 2 do throw "expected mixed dictionary slot shape and callback action"
+  let shape : MixedShape ← match ← row[0]!.getStr? with
+    | "exact-derived" => pure .exactDerived
+    | "ancestor-inherited" => pure .inherited
+    | "same" => pure .sameType
+    | "foreign" => pure .foreign
+    | "forward-exact" => pure .forwardExact
+    | _ => throw "unknown mixed dictionary slot shape"
+  let action : Action ← match ← row[1]!.getStr? with
+    | "decline" => pure .declines
+    | "return" => pure .accepts
+    | "error" => pure .raises
+    | _ => throw "unknown mixed dictionary slot action"
+  return mixed shape action
+
+end MoltPython.Spec.DictUpdate
+
+
+namespace MoltPython.Spec.DictUpdate
+open Lean
+
+def mixedSlotOutputs (rows : List Json) : Except String (List Json) := rows.mapM mixedSlotRow
 
 end MoltPython.Spec.DictUpdate

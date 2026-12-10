@@ -3479,3 +3479,14 @@ Lean laws check liveness, bounded fixed points, and a missing cached edge
 under a live wrapper. This GIL CPython witness does not model concurrent
 collection, resurrection, finalizer callbacks, or a general GC algorithm.
 It does not certify Molt guest behavior.
+
+`dict.union_mixed_slots` checks how dictionary union composes the existing
+ordered-write operation with Python forward or reflected hooks. The
+bounded cases distinguish a new reflected subtype override, an inherited
+unchanged reflection, operands of the same type, a foreign right operand
+and a left dictionary subtype with a forward override. Only a declined
+slot reaches the next scheduled direction; an accepted object or the
+original exception ends the operation. The native union observes fresh
+exact-dict identity, earlier key position and later value. The witness
+does not model arbitrary descriptors, live class mutation, custom value
+merging or compiled Molt behavior.

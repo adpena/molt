@@ -2734,3 +2734,15 @@ description = "Distinguish reference-count retirement, held tuple roots, and col
 model = "formal/lean/MoltPython/Spec/Pairwise.lean"
 checker = "formal/tests/check_python_itertools_pairwise_gc.py"
 next = "Check the same ownership edges through compiled native and Wasm consumers and test GC reentry separately."
+
+[[fixtures]]
+path = "tests/differential/basic/dict_union_mixed_slots.py"
+sha256 = "ed2656e81d542dbe9f0b11157c3a8f98048999751e3b538310401d5273bbb4f2"
+
+[[fixtures.observations]]
+id = "dict.union-mixed-native-slots"
+reference_operation = "dict.union_mixed_slots"
+description = "Observe Python forward or reflected hooks composing with built-in dictionary union, including decline and error identity."
+model = "formal/lean/MoltPython/Spec/DictUpdate.lean"
+checker = "formal/tests/check_python_dict_union_mixed_slots.py"
+next = "Run mixed slot cases through the actual native and Wasm product; separately test live slot mutation."
