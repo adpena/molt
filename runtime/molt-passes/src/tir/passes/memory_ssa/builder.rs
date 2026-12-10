@@ -23,11 +23,14 @@ impl IncomingEdge {
     fn version(
         self,
         result: &MemorySsaResult,
-        exception_versions: &HashMap<(BlockId, usize), MemVersion>,
+        exception_versions: &HashMap<(BlockId, usize), Option<MemVersion>>,
     ) -> (BlockId, MemVersion) {
         match self {
             Self::Terminator(block) => (block, result.exit_def[&block]),
-            Self::Exception(block, index) => (block, exception_versions[&(block, index)]),
+            Self::Exception(block, index) => (
+                block,
+                exception_versions[&(block, index)].expect("renamed exception edge"),
+            ),
         }
     }
 }
@@ -80,22 +83,33 @@ pub(super) fn compute_with_cfg(
         ..Default::default()
     };
 
-    // --- Phase A: collect the per-block op roles (in op order). -------------
+    // --- Phase A: identify definition blocks and exceptional transfers. -----
     let labels = exception_label_to_block(func);
     let mut def_blocks: HashSet<BlockId> = HashSet::default();
     let mut early_handlers = HashSet::default();
+    let mut handler_incoming: HashMap<BlockId, Vec<IncomingEdge>> = HashMap::default();
     for &bid in &rpo {
         let block = func.block(bid);
-        if let Some(last_def) = block.ops.iter().enumerate().rposition(|(index, op)| {
+        let last_def = block.ops.iter().enumerate().rposition(|(index, op)| {
             classify(op, alias, &result.slot_access, (bid, index)) == MemRole::Def
-        }) {
+        });
+        if last_def.is_some() {
             def_blocks.insert(bid);
-            if !labels.is_empty() {
-                early_handlers.extend(
-                    block.ops[..last_def]
-                        .iter()
-                        .filter_map(|op| exception_transfer_target(op, &labels)),
-                );
+        }
+        if labels.is_empty() {
+            continue;
+        }
+        for (index, op) in block.ops.iter().enumerate() {
+            if let Some(handler) = exception_transfer_target(op, &labels)
+                && reachable.contains(&handler)
+            {
+                handler_incoming
+                    .entry(handler)
+                    .or_default()
+                    .push(IncomingEdge::Exception(bid, index));
+                if last_def.is_some_and(|last| index < last) {
+                    early_handlers.insert(handler);
+                }
             }
         }
     }
@@ -103,29 +117,25 @@ pub(super) fn compute_with_cfg(
     // A mid-block exit can carry a different version from its block's
     // terminator. Keep the incoming edges distinct even when they share a
     // predecessor, and propagate the handler entry version through joins.
-    let mut handler_incoming = HashMap::default();
+    handler_incoming.retain(|handler, _| early_handlers.contains(handler));
     let mut exception_versions = HashMap::default();
-    for handler in early_handlers {
-        let mut edges = Vec::new();
-        for &pred in pred_map.get(&handler).into_iter().flatten() {
-            if !reachable.contains(&pred) {
-                continue;
-            }
-            let block = func.block(pred);
-            if block.terminator.successors().contains(&handler) {
-                edges.push(IncomingEdge::Terminator(pred));
-            }
-            for (index, op) in block.ops.iter().enumerate() {
-                if exception_transfer_target(op, &labels) == Some(handler) {
-                    edges.push(IncomingEdge::Exception(pred, index));
-                    exception_versions.insert((pred, index), LIVE_ON_ENTRY);
-                }
+    for (&handler, edges) in &mut handler_incoming {
+        def_blocks.insert(handler);
+        for &edge in &*edges {
+            if let IncomingEdge::Exception(pred, index) = edge {
+                exception_versions.insert((pred, index), None);
             }
         }
-        if !edges.is_empty() {
-            def_blocks.insert(handler);
-            handler_incoming.insert(handler, edges);
-        }
+        edges.extend(
+            pred_map[&handler]
+                .iter()
+                .copied()
+                .filter(|pred| {
+                    reachable.contains(pred)
+                        && func.block(*pred).terminator.successors().contains(&handler)
+                })
+                .map(IncomingEdge::Terminator),
+        );
     }
 
     // --- Phase B: iterated dominance frontier phi placement. ----------------
@@ -216,7 +226,7 @@ pub(super) fn compute_with_cfg(
             if !exception_versions.is_empty()
                 && let Some(snapshot) = exception_versions.get_mut(&(bid, op_idx))
             {
-                *snapshot = current;
+                *snapshot = Some(current);
             }
         }
 
