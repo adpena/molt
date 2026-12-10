@@ -692,9 +692,19 @@ def admit_build_capacity(
             mode=CollectMode.APPLY,
             required_free_bytes=required,
             measure_free=measure_free_bytes,
+            refusal_bytes=shortfall.required_bytes,
         )
     except CollectionRefused as refused:
         return error.annotated("artifact_reclaim", {"refused": str(refused)})
+    for decision in report.decisions:
+        if decision.retire is not None:
+            print(
+                f"disk admission: retired {decision.record.path} "
+                f"({decision.size_bytes} bytes, {decision.retire.value}, lease "
+                f"{decision.record.lease}) for {shortfall.required_bytes} bytes "
+                f"free on {shortfall.pressure_root}",
+                file=sys.stderr,
+            )
     second = build_capacity_shortfall(
         outputs,
         env=env,

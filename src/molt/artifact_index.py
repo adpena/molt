@@ -17,7 +17,9 @@ it, so a crash never leaves a partial tree at a reusable coordinate.
 The collector retires for two reasons: the leased checkout is gone, or a
 measured shortfall needs the least recently used unleased targets. A record
 whose target is already gone (a ghost) goes first, at zero bytes. A live
-lease is never retired. No name glob selects a target (I6).
+lease is never retired. Recent use protects an unleased target, except from a
+refused admission's own floor (``refusal_bytes``): a refusal ends the run that
+asked, and a rebuild costs less than that run. No name glob selects a target (I6).
 
 Invariants:
   I1. Only this module reads or writes ``target/.molt-artifacts``.
@@ -76,6 +78,8 @@ class RetireReason(Enum):
     GHOST = "ghost"
     OWNER_GONE = "owner-gone"
     LRU_SHORTFALL = "lru-shortfall"
+    # Recently used but unleased, retired only to meet a refused admission.
+    REFUSAL_SHORTFALL = "refusal-shortfall"
 
 
 class KeepReason(Enum):
@@ -1081,9 +1085,17 @@ def collect_cargo_targets(
     protected: Callable[[Path, Path | None], bool] | None = None,
     now: float | None = None,
     delete: Deleter | None = None,
+    refusal_bytes: int | None = None,
 ) -> CollectionReport:
     """Retire ghosts and orphans, then the least recently used unleased
     targets until ``required_free_bytes`` is free on each index's volume.
+
+    ``refusal_bytes`` is a refused admission's floor. Below it, an unleased
+    target in its recent-use window is a candidate too, oldest first; it is
+    retired only while free space stays under that floor. Locks, run owners
+    and protected paths still keep a target in use (2026-12-08..10: seven farm
+    postsubmit runs ended 0.1-0.8 GB under the 25 GiB floor; e1e4aa6f15 kept
+    two unleased slot targets of 18 and 26 GB as recent-use).
 
     Requires: no caller waits on a build admission (I5).
     Ensures: ELIGIBILITY and DRY_RUN are read-only. ELIGIBILITY reports
@@ -1177,9 +1189,17 @@ def collect_cargo_targets(
                 orphans.append(
                     _Candidate(record, root, used, adopted, RetireReason.OWNER_GONE)
                 )
-            elif idle < PROTECTION_WINDOW_S:
+            elif idle < PROTECTION_WINDOW_S and (
+                lease is not None or refusal_bytes is None
+            ):
                 decisions.append(
                     Decision(record, used, 0, None, KeepReason.RECENT_USE, adopted)
+                )
+            elif idle < PROTECTION_WINDOW_S:
+                lru.append(
+                    _Candidate(
+                        record, root, used, adopted, RetireReason.REFUSAL_SHORTFALL
+                    )
                 )
             elif lease is not None:
                 # A live lease is never retired; only its owner's removal is.
@@ -1195,18 +1215,16 @@ def collect_cargo_targets(
             decisions.append(decision)
         lru.sort(key=lambda c: c.last_use)
         for candidate in lru:
-            if (
-                stall is not None
-                or required_free_bytes is None
-                or (free >= required_free_bytes)
-            ):
+            recent = candidate.reason is RetireReason.REFUSAL_SHORTFALL
+            needed = refusal_bytes if recent else required_free_bytes
+            if stall is not None or needed is None or free >= needed:
                 decisions.append(
                     Decision(
                         candidate.record,
                         candidate.last_use,
                         0,
                         None,
-                        KeepReason.NOT_NEEDED,
+                        KeepReason.RECENT_USE if recent else KeepReason.NOT_NEEDED,
                         candidate.adopted,
                     )
                 )
