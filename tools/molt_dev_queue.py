@@ -158,6 +158,59 @@ def last_green(git) -> str | None:
     return _driver().require_git_object_id(result.stdout.strip(), label="last green")
 
 
+def _advance_last_green(git, upstream_ref: str, commit: str, green: str) -> str | None:
+    """Move last green to a green ``commit`` still in main's history.
+
+    Last green is the newest commit of main's history with a green verdict. A
+    verdict slower than the landing rate still qualifies its commit, so the
+    ref follows any tested commit that main contains. The compare-and-swap
+    on ``green`` (an ancestor of ``commit``) keeps it from moving backward,
+    and ``verify`` binds the observed main. Returns the refusal, or None.
+    """
+    main = git.rev_parse(upstream_ref)
+    if not git.is_ancestor(commit, main):
+        return f"{commit} is outside {upstream_ref} {main}"
+    advanced = git._run(
+        ["update-ref", "--stdin", "-z"],
+        input_text=(
+            f"verify {upstream_ref}\0{main}\0"
+            f"update {LAST_GREEN_REF}\0{commit}\0{green}\0"
+        ),
+        check=False,
+    )
+    if advanced.returncode:
+        return advanced.stderr.strip() or "update-ref failed"
+    return None
+
+
+def _apply_retained_green(
+    git, paths: "QueuePaths", upstream_ref: str, green: str | None
+) -> str | None:
+    """Apply the newest decisive verdict when it is green past the ref."""
+    newest = postsubmit_results(paths, limit=1, statuses=DECISIVE_POSTSUBMIT)
+    if green is None or not newest:
+        return green
+    commit = newest[0]["commit"]
+    if (
+        PostsubmitStatus(newest[0]["status"]) is not PostsubmitStatus.GREEN
+        or commit == green
+    ):
+        return green
+    try:
+        refused = (
+            _advance_last_green(git, upstream_ref, commit, green)
+            if git.is_ancestor(green, commit)
+            else f"{green} is not an ancestor of it"
+        )
+    except DriverError as exc:
+        refused = str(exc)
+    if refused:
+        _warn(f"retained green verdict for {commit} not applied; {refused}")
+        return green
+    _ok(f"{LAST_GREEN_REF} advanced to {commit} from its retained verdict")
+    return commit
+
+
 def postsubmit_results(
     paths: QueuePaths,
     *,
@@ -1092,7 +1145,7 @@ def _postsubmit(args: argparse.Namespace, git, paths: QueuePaths) -> PostsubmitS
     _request_instruction_signal(git.repo)
     # A direct push advances main with no landing step; the pass start sees it.
     follow_main(git, remote=args.remote, branch=args.branch)
-    green = last_green(git)
+    green = _apply_retained_green(git, paths, upstream_ref, last_green(git))
     if green == head:
         return PostsubmitStatus.GREEN
     if args.pinned_controller is not None:
@@ -1226,18 +1279,8 @@ def _postsubmit(args: argparse.Namespace, git, paths: QueuePaths) -> PostsubmitS
         case PostsubmitStatus.GREEN:
             # A worker that loses its receipt write must leave main owing a
             # verdict. Move the ref only after that exact verdict is visible.
-            advanced = git._run(
-                ["update-ref", "--stdin", "-z"],
-                input_text=(
-                    f"verify {upstream_ref}\0{head}\0"
-                    f"update {LAST_GREEN_REF}\0{head}\0{green}\0"
-                ),
-                check=False,
-            )
-            if advanced.returncode:
-                _warn(
-                    f"postsubmit verdict retained at {receipt}; {advanced.stderr.strip()}"
-                )
+            if refused := _advance_last_green(git, upstream_ref, head, green):
+                _warn(f"postsubmit verdict retained at {receipt}; {refused}")
             else:
                 _ok(
                     f"postsubmit runnable commands passed; {len(deferred)} deferred (unproven here); {LAST_GREEN_REF} advanced to {head}"

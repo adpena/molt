@@ -425,6 +425,7 @@ def _commit_file(repo: Path, rel: str, content: str, msg: str) -> str:
         "cas-race",
         "last-green-lock",
         "advanced-publication",
+        "newer-green",
         "rewritten-upstream",
         "upstream-ref-race",
         "missing-baseline",
@@ -520,7 +521,7 @@ def test_postsubmit_records_main_health_and_only_a_pass_advances_green(
             _git(repo, "update-ref", queue.LAST_GREEN_REF, head, base)
         if outcome == "last-green-lock":
             (repo / ".git" / f"{queue.LAST_GREEN_REF}.lock").touch()
-        if outcome in {"upstream-ref-race", "advanced-publication"}:
+        if outcome in {"upstream-ref-race", "advanced-publication", "newer-green"}:
             successor = _git(
                 repo, "commit-tree", f"{head}^{{tree}}", "-p", head, "-m", "new tip"
             ).stdout.strip()
@@ -549,6 +550,8 @@ def test_postsubmit_records_main_health_and_only_a_pass_advances_green(
                 monkeypatch.setattr(git, "_run", publish_before_verify)
             else:
                 _git(repo, "update-ref", "refs/remotes/origin/main", successor, head)
+            if outcome == "newer-green":
+                _git(repo, "update-ref", queue.LAST_GREEN_REF, successor, base)
         if outcome == "rewritten-upstream":
             _git(repo, "update-ref", "refs/remotes/origin/main", base, head)
         return (
@@ -601,6 +604,7 @@ def test_postsubmit_records_main_health_and_only_a_pass_advances_green(
             "cas-race",
             "deferred",
             "last-green-lock",
+            "newer-green",
             "rewritten-upstream",
             "upstream-ref-race",
         }
@@ -629,9 +633,25 @@ def test_postsubmit_records_main_health_and_only_a_pass_advances_green(
             "tests/test_value.py::test_value",
         )
     assert git.head_sha() == head, "postsubmit never reverts main on its own"
-    assert queue.last_green(git) == (
-        head if outcome in {"green", "cas-race", "deferred"} else starting_green
-    )
+    # A green verdict qualifies its commit while main contains it, however
+    # far main moved; the ref never moves backward or off main's history.
+    newest_green = queue.last_green(git)
+    if outcome == "newer-green":
+        assert newest_green != head and git.is_ancestor(head, newest_green)
+    else:
+        assert newest_green == (
+            head
+            if outcome in {"green", "cas-race", "deferred", "advanced-publication"}
+            else starting_green
+        )
+    if outcome == "advanced-publication":
+        # A green receipt retained by a lost race applies on the next pass.
+        _git(repo, "update-ref", queue.LAST_GREEN_REF, base, head)
+        assert (
+            queue._apply_retained_green(git, paths, "refs/remotes/origin/main", base)
+            == head
+            == queue.last_green(git)
+        )
     if outcome == "red":
         red_test = "tests/test_value.py::TestValue::test_value[param]"
         assert record["failures"] == [{"kind": "test", "name": red_test}]

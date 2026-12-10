@@ -201,11 +201,18 @@ After each run the runner fetches main and repins to its current controller.
 When the common tracking ref moves, the controller stops its own local gates
 and the collector cancels its own farm run by record. The controller holds
 the postsubmit lock while the local guard records still protect the sandbox.
-A passing run re-fetches main, verifies that its tested revision is still
-the tip, and checks the tracking ref and baseline. It durably publishes the
-exact-commit verdict, then advances `refs/molt/last-green` in a transaction that
-checks both refs again. A failed final ref transaction preserves the durable
-verdict and existing baseline. A RED
+`refs/molt/last-green` is the newest commit of main's history with a green
+verdict. It need not be main's tip: a verdict slower than the landing rate
+still qualifies its commit. A passing run durably publishes the exact-commit
+verdict. It then advances the ref to its tested commit when main's tracking
+ref still contains that commit. One transaction verifies the observed tracking
+ref and swaps the ref from the old baseline, an ancestor of the tested commit,
+so the ref never moves backward or off main's history. A failed final ref
+transaction preserves the durable verdict and existing baseline. The next pass
+applies the newest decisive verdict when it is green, past the ref and still
+in main's history, before it selects its diff. On 2026-12-10 the
+verifier required main's tip: green `b744c26b72` arrived after 7.8 h and 8
+landings, and the ref stayed at `3b2c0d1801`. A RED
 verdict is visible before culprit isolation begins on the first-parent range.
 An automatic revert requires main still to point to that tested tip.
 
