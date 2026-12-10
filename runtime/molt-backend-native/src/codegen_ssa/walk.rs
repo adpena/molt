@@ -1794,7 +1794,7 @@ mod tests {
             OpCode::UnpackSequence,
             &[0],
             &targets.iter().map(|id| id.0).collect::<Vec<_>>(),
-            Some(3),
+            None,
         ));
         entry.terminator = Terminator::Return {
             values: vec![targets[2]],
@@ -1958,7 +1958,7 @@ mod tests {
             OpCode::ClosureStore,
             &[0, 1],
             &[stored_none.0],
-            Some(16),
+            Some(OpPayload::ActivationSlot(16)),
         ));
         entry.ops.push(op(
             OpCode::ClosureLoad,

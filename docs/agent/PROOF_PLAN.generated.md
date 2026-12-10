@@ -429,7 +429,7 @@ Local commands declare Cargo target access independently of toolchain availabili
 | `maintained-regalloc-moves` | 1 | 1 |
 | `native-object-emission` | 5 | 1 |
 | `maintained-zlib-counters` | 13 | 2 |
-| `native-literal-cell-custody` | 4 | 1 |
+| `native-literal-cell-custody` | 5 | 1 |
 | `backend-llvm` | 8 | 1 |
 | `tir-midend` | 9 | 2 |
 | `wasm-host` | 9 | 2 |

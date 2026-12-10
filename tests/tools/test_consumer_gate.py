@@ -19,17 +19,27 @@ _DISCOVERY_SELECTION_CONTROLS = (
     ("c787db9dc0^", "c787db9dc0", "tests/test_molt_discovery_syntax.py"),
 )
 
-_NATIVE_LITERAL_SELECTION_CONTROLS = (
+_NATIVE_PAYLOAD_SELECTION_CONTROLS = (
     (
         "078ba6b545^",
         "078ba6b545",
         "probing_a_literal_cell_only_sees_an_actual_fill_of_its_kind_and_payload",
     ),
+    (
+        "c125025fd5^",
+        "c125025fd5",
+        "an_unpacked_sequence_binds_each_target_the_runtime_wrote",
+    ),
+    (
+        "c125025fd5^",
+        "c125025fd5",
+        "a_closure_slot_store_is_read_back_from_the_owners_payload",
+    ),
 )
 
 
-@pytest.mark.parametrize(("base", "tip", "test"), _NATIVE_LITERAL_SELECTION_CONTROLS)
-def test_owned_literal_changes_select_the_native_cell_probe(
+@pytest.mark.parametrize(("base", "tip", "test"), _NATIVE_PAYLOAD_SELECTION_CONTROLS)
+def test_typed_payload_changes_select_native_consumers(
     base: str, tip: str, test: str
 ) -> None:
     from tools.molt_dev_policy import GateConfig

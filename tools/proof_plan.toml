@@ -6511,15 +6511,16 @@ toolchains = ["python", "rustc", "cargo"]
 modes = ["presubmit"]
 precheck = true
 commit = true
-description = "Check that a string cell probe observes exactly its provider's typed literal."
+description = "Check typed native operands for string cell probes, exact unpacking, and closure slots."
 globs = [
   "runtime/molt-ir/src/literal_payload.rs",
   "runtime/molt-backend-native/src/codegen_ssa/constants.rs",
+  "runtime/molt-backend-native/src/codegen_ssa/walk.rs",
   "runtime/molt-passes/src/tir/passes/inliner/packed_wrapper_prefix.rs",
   "runtime/molt-passes/src/tir/passes/packed_region.rs",
 ]
 gates = [
-  "cargo test --locked --profile dev-fast -p molt-backend-native --features molt-backend-native/native-backend --lib probing_a_literal_cell_only_sees_an_actual_fill_of_its_kind_and_payload",
+  "cargo test --locked --profile dev-fast -p molt-backend-native --features molt-backend-native/native-backend --lib -- probing_a_literal_cell_only_sees_an_actual_fill_of_its_kind_and_payload an_unpacked_sequence_binds_each_target_the_runtime_wrote a_closure_slot_store_is_read_back_from_the_owners_payload",
 ]
 
 [[rule]]
