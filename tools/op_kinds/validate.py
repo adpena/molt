@@ -78,7 +78,7 @@ from .schema import (
 )
 
 from .errors import OpKindTableError
-from .registration import validate_registration
+from .registration import registered_simpleir_kinds, validate_registration
 from .frontend_validate import (
     _frontend_effect_class_map,  # noqa: F401 - generator facade export
     _frontend_effect_from_opcode,  # noqa: F401 - generator facade export
@@ -1802,6 +1802,22 @@ def _validate_ssa_attr_transport(
             raise OpKindTableError(
                 f"ssa_original_kind_preserving_kinds must not include {forbidden!r}"
             )
+    immediates = data.get("activation_immediate_kinds")
+    kinds = registered_simpleir_kinds(data)
+    payloads = {
+        "FrameEntry",
+        "FrameHome",
+        "PublishLocation",
+        "ActivationSlot",
+        "ResumeState",
+    }
+    if not isinstance(immediates, dict) or any(
+        kind not in kinds or not isinstance(payload, str) or payload not in payloads
+        for kind, payload in immediates.items()
+    ):
+        raise OpKindTableError(
+            "activation_immediate_kinds must map registered kinds to activation payload variants"
+        )
 
 
 def _validate_range_devirt_roles(data: dict, opcodes: set[str]) -> None:

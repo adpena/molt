@@ -1801,6 +1801,23 @@ exception_label_opcodes = [
     "TryEnd",
 ]
 
+# How the legacy integer immediate enters typed frame and activation TIR.
+activation_immediate_kinds.trace_enter_slot = "FrameEntry"
+activation_immediate_kinds.frame_home_store = "FrameHome"
+activation_immediate_kinds.frame_home_load = "FrameHome"
+activation_immediate_kinds.frame_home_cell = "FrameHome"
+activation_immediate_kinds.frame_home_private_cell = "FrameHome"
+activation_immediate_kinds.frame_home_clear = "FrameHome"
+activation_immediate_kinds.frame_home_take = "FrameHome"
+activation_immediate_kinds.frame_set_location = "PublishLocation"
+activation_immediate_kinds.closure_load = "ActivationSlot"
+activation_immediate_kinds.closure_store = "ActivationSlot"
+activation_immediate_kinds.state_transition = "ResumeState"
+activation_immediate_kinds.state_yield = "ResumeState"
+activation_immediate_kinds.state_set = "ResumeState"
+activation_immediate_kinds.state_block_start = "ResumeState"
+activation_immediate_kinds.state_block_end = "ResumeState"
+
 exception_transfer_edge_opcodes = [
     "CheckException",
     "TryStart",

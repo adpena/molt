@@ -1614,6 +1614,20 @@ def _render_ssa_attr_transport(opcodes: list[dict], data: dict) -> str:
             original_kind_preserving,
         )
     )
+    lines.append(
+        _wire.fact(
+            data,
+            "activation_immediate_for_kind_table",
+            "Option<super::ops::OpPayload>",
+            {
+                kind: f"Some(super::ops::OpPayload::{payload}(value))"
+                for kind, payload in data["activation_immediate_kinds"].items()
+            },
+            "None",
+            extra=", value: i64",
+            doc="The typed TIR payload of a SimpleIR frame or activation immediate.",
+        )
+    )
     return "".join(lines)
 
 

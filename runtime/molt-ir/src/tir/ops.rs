@@ -838,32 +838,15 @@ pub enum OwnedLiteral {
 impl OpPayload {
     /// Decode the SimpleIR immediate once, where the op's role is known.
     pub fn activation(opcode: OpCode, origin: Option<crate::OpKind>, value: i64) -> Option<Self> {
-        use crate::OpKind;
-        Some(match (opcode, origin) {
-            (OpCode::Copy, Some(OpKind::TraceEnterSlot)) => Self::FrameEntry(value),
-            (
-                OpCode::Copy,
-                Some(
-                    OpKind::FrameHomeStore
-                    | OpKind::FrameHomeLoad
-                    | OpKind::FrameHomeCell
-                    | OpKind::FrameHomePrivateCell
-                    | OpKind::FrameHomeClear
-                    | OpKind::FrameHomeTake,
-                ),
-            ) => Self::FrameHome(value),
-            (OpCode::FrameSetLocation, _) => Self::PublishLocation(value),
-            (OpCode::ClosureLoad | OpCode::ClosureStore, _) => Self::ActivationSlot(value),
-            (
-                OpCode::StateTransition
-                | OpCode::StateYield
-                | OpCode::StateSet
-                | OpCode::StateBlockStart
-                | OpCode::StateBlockEnd,
-                _,
-            ) => Self::ResumeState(value),
-            _ => return None,
-        })
+        use super::op_kinds_generated::{
+            activation_immediate_for_kind_table, kind_to_opcode_table, opcode_canonical_kind_table,
+        };
+        let kind = if opcode == OpCode::Copy {
+            origin.filter(|&kind| kind_to_opcode_table(kind).is_none())?
+        } else {
+            opcode_canonical_kind_table(opcode)?
+        };
+        activation_immediate_for_kind_table(kind, value)
     }
 
     /// Project an activation immediate only at the legacy wire boundary.
