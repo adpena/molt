@@ -111,6 +111,7 @@ def main() -> None:
                          "check_python_math_prod.py",
                          "check_python_math_sumprod.py",
                          "check_python_math_dist.py",
+                         "check_python_tuple_failure_custody.py",
                          "check_python_math_fsum.py",
                          "check_python_set_pop.py",
                          "check_python_binary_expandtabs.py",

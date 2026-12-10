@@ -2458,3 +2458,15 @@ description = "Unequal point dimensions produce ValueError. Dist custody checks 
 model = "formal/lean/MoltPython/Spec/DistCustody.lean"
 checker = "formal/tests/check_python_math_dist.py"
 next = "Verify actual guest coordinate conversion order, tuple subclass behavior, and tiny distances separately."
+
+[[fixtures]]
+path = "tests/differential/basic/tuple_materialization_failure_finalizers.py"
+sha256 = "00378b8b784526eb7fb50a5f5ccda5bec8adbc83fa691a2908621188b1f7fd84"
+
+[[fixtures.observations]]
+id = "tuple.materialization-failed-next-release-order"
+reference_operation = "tuple.failure_custody"
+description = "Observe versioned iterator and partial-element retirement after a callback failure in tuple or math.dist tuple materialization."
+model = "formal/lean/MoltPython/Spec/TupleFailureCustody.lean"
+checker = "formal/tests/check_python_tuple_failure_custody.py"
+next = "Run actual native/Wasm callbacks and verify resource exhaustion separately."

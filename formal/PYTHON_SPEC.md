@@ -3283,3 +3283,16 @@ error identity and check order, and represents only integral unit differences.
 See CPython's [distance implementation](https://github.com/python/cpython/blob/v3.15.2/Modules/mathmodule.c#L1966-L2041)
 and [tuple materialization](https://github.com/python/cpython/blob/v3.14.10/Objects/abstract.c#L1996-L2040).
 Full floating-point precision and compiled Molt conformance remain separate.
+
+## Failed tuple acquisition and finalizers
+
+`tuple.failure_custody` models the order in which the temporary iterator and
+previously yielded values retire when a next callback raises. CPython 3.12
+and 3.13 release partial tuple values in reverse order before the iterator.
+CPython 3.14 and 3.15 release the iterator first for zero through seven values
+and release the values first at eight and beyond. The change corresponds to
+the buffer-to-list transition in
+[CPython's tuple materialization](https://github.com/python/cpython/blob/v3.15.2/Objects/abstract.c).
+The fixture uses the same checked acquisition rule for `tuple()` and the two
+general iterable operands of `math.dist`. This does not establish memory
+allocation failure handling or compiled Molt conformance.
