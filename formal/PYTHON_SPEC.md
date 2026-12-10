@@ -3400,3 +3400,11 @@ A bounded finalizer can call `next` on the cycle. With the GIL, CPython
 3.12–3.13 use the live index after reentry, while 3.14–3.15 use a saved zero
 index for the outer call. The model excludes non-GIL ownership, externally
 retained sources, cache mutation, and compiled Molt behavior.
+
+`itertools.groupby_custody` specifies bounded sequential requests across a
+parent and its current and stale group cursors. It models resumable ordinary
+source exhaustion, key and source errors, asymmetric target-first equality,
+same-object shortcut, and truth-conversion failure. The reference retains the
+last current value and key when a source request stops. It does not model
+nested callback reentry, finalizer ordering, actual object reference counts,
+or compiled Molt behavior.

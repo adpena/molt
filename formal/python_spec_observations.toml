@@ -2626,3 +2626,15 @@ description = "Publish the replay phase before finalizing a sole-owned exhausted
 model = "formal/lean/MoltPython/Spec/Cycle.lean"
 checker = "formal/tests/check_python_itertools_cycle_source_release.py"
 next = "Verify actual runtime lifecycle and native/Wasm guests. Externally retained sources are covered by a CPython fixture control, not the Lean state machine."
+
+[[fixtures]]
+path = "tests/differential/stdlib/itertools_groupby_custody.py"
+sha256 = "b540dbb50b7c522b2dd454f47ddbd1c884b4216ba881218707fdf5a5a7c3a81e"
+
+[[fixtures.observations]]
+id = "itertools.groupby-sequential-custody"
+reference_operation = "itertools.groupby_custody"
+description = "Preserve parent/child cursor validity, nonsticky source exhaustion, target-first equality, and same-object comparison bypass."
+model = "formal/lean/MoltPython/Spec/GroupBy.lean"
+checker = "formal/tests/check_python_itertools_groupby_custody.py"
+next = "Validate generated native/Wasm and extend separately for callback reentrancy and lifetime effects."
