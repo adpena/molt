@@ -14,13 +14,13 @@ use crate::tir::blocks::{BlockId, Terminator};
 use crate::tir::call_targets::static_call;
 use crate::tir::dominators::{checked_exception_observer, exception_label_to_block};
 use crate::tir::function::TirFunction;
-use crate::tir::names::{TirNameId, TirNameInterner};
 use crate::tir::op_kinds_generated::ExceptionEdgeKind;
 use crate::tir::ops::OpCode;
 use crate::tir::passes::{async_work_poll, value_identity};
 use crate::tir::type_refine::ExactScalarPlan;
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
+use molt_ir::tir::names::{TirNameId, TirNameInterner};
 use std::sync::Arc;
 
 use super::packed_read;

@@ -9,13 +9,13 @@ use crate::tir::blocks::{BlockId, Terminator, TirBlock};
 use crate::tir::call_graph::StaticCallSite;
 use crate::tir::call_targets::static_call;
 use crate::tir::function::TirFunction;
-use crate::tir::names::{TirNameId, TirNameInterner};
 use crate::tir::op_kinds_generated::ExceptionEdgeKind;
 use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::passes::{frame_location_placement, value_identity};
 use crate::tir::type_refine::ExactScalarPlan;
 use crate::tir::types::TirType;
 use crate::tir::values::{TirValue, ValueId};
+use molt_ir::tir::names::{TirNameId, TirNameInterner};
 use std::sync::Arc;
 
 use super::activation::Activations;
