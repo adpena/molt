@@ -3424,3 +3424,12 @@ truth before the body, even when the width is invalid or the source would fail.
 The fixture observes up to three callback events and preserves callback exception
 identity. Allocations, subclass routing, truth length fallback, finalizers,
 and compiled Molt behavior remain outside this reference contract.
+
+`itertools.accumulate_custody` separates two successful release boundaries:
+a source operand's finalizer sees the old total, while a displaced total's
+finalizer sees the replacement. A nested request during the first boundary
+can advance the input and install a total that the outer request overwrites.
+The failed-callback case represents an operand kept alive by its traceback;
+it does not install a replacement. The reference is bounded to these
+sequential GIL traces and does not model arbitrary object aliases, allocation
+failure, free threading, or compiled Molt behavior.

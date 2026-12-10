@@ -2662,3 +2662,15 @@ description = "Check versioned strict keyword admission and ordered width, truth
 model = "formal/lean/MoltPython/Spec/Batched.lean"
 checker = "formal/tests/check_python_itertools_batched_construction.py"
 next = "Validate compiled native and Wasm behavior; cover subclassing and lifetime separately."
+
+[[fixtures]]
+path = "tests/differential/stdlib/itertools_accumulate_operand_retirement.py"
+sha256 = "a37013b742558dcb1d46c5b76559589c3e1e1fee594c9a055a7f46c97d50547b"
+
+[[fixtures.observations]]
+id = "itertools.accumulate-operand-retirement-order"
+reference_operation = "itertools.accumulate_custody"
+description = "Differentiate operand finalization before publication from displaced total finalization after it."
+model = "formal/lean/MoltPython/Spec/AccumulateCustody.lean"
+checker = "formal/tests/check_python_itertools_accumulate_custody.py"
+next = "Run the actual Molt witness on native and Wasm; model broader aliases separately."
