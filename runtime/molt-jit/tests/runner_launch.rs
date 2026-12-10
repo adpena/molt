@@ -330,10 +330,25 @@ fn function(name: &str, returns_value: bool, ops: Vec<OpIR>) -> FunctionIR {
 fn program(extra_import: Option<&str>, filler: usize) -> Vec<u8> {
     let mut main = vec![];
     if let Some(symbol) = extra_import {
+        // A direct native call names a host symbol the runner must import
+        // before relocation.
         main.push(OpIR {
-            s_value: Some(symbol.to_string()),
-            ..op(molt_ir::OpKind::Call)
+            out: Some("argument".to_string()),
+            ..op(molt_ir::OpKind::ConstNone)
         });
+        main.push(
+            OpIR {
+                args: Some(vec!["argument".to_string()]),
+                out: Some("result".to_string()),
+                ..op(molt_ir::OpKind::InvokeFfi)
+            }
+            .with_cold(|cold| {
+                cold.native_callable_export = Some("native.missing".to_string());
+                cold.native_callable_binding = Some("direct_symbol".to_string());
+                cold.native_callable_symbol = Some(symbol.to_string());
+                cold.native_callable_abi = Some("molt.object_call_v1".to_string());
+            }),
+        );
     }
     main.push(op(molt_ir::OpKind::RetVoid));
     let mut functions = vec![
@@ -354,14 +369,6 @@ fn program(extra_import: Option<&str>, filler: usize) -> Vec<u8> {
             ],
         ),
     ];
-    // A program names its callee by a row: an import the runtime lacks is an
-    // extern declaration, linked by symbol.
-    if let Some(symbol) = extra_import {
-        functions.push(FunctionIR {
-            is_extern: true,
-            ..function(symbol, false, Vec::new())
-        });
-    }
     // Keep these bodies reachable through the registry relocations so the
     // compiler-output test exercises compilation after dead-code elimination.
     let mut registry = ModuleRegistryIR {
@@ -639,8 +646,8 @@ fn the_runner_starts_a_program_in_the_aot_stub_order() {
 
 #[test]
 fn a_program_that_cannot_compile_leaves_no_start_receipt() {
-    // The program declares an extern `molt_missing_helper` that the fake
-    // runtime does not define: the runner refuses
+    // The program calls `molt_missing_helper` directly; the fake runtime
+    // defines no such symbol, so the runner refuses
     // the program before relocation, so nothing of the launch runs.
     let run = launch(
         "jit-launch-refused",
