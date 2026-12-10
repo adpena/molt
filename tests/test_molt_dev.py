@@ -8596,16 +8596,36 @@ def test_land_queues_nothing_when_a_static_gate_fails_in_the_lane(
     assert queue.pending(queue.queue_paths(lane)) == []
 
 
-def test_land_precheck_only_runs_static_gates_and_queues_nothing(
-    drv, origin_and_clone, tmp_path, monkeypatch
-):
-    from tools import molt_dev_queue as queue
+@pytest.mark.parametrize("exact", [False, True])
+def test_land_precheck_only_carries_only_exact_statics_and_queues_nothing(
+    drv: ModuleType,
+    origin_and_clone: tuple[Path, Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    exact: bool,
+) -> None:
+    from tools import consumer_gate, molt_dev_queue as queue
 
     _, work = origin_and_clone
     counter = tmp_path / "gate-runs.txt"
     _counting_policy(work, counter)
     _lane(work, "handoff", {"c.py": "c = 3\n"})
     lane = work.parent / "lane-handoff"
+    tree = _git(lane, "rev-parse", "HEAD^{tree}").stdout.strip()
+    policy = GateConfig.load(lane / "tools/proof_plan.toml")
+    gates, _ = policy.select(["c.py"])
+    consumer_gate._write_receipt(
+        lane,
+        tree,
+        {
+            "schema": consumer_gate.SCHEMA,
+            "tree": tree,
+            "status": "success",
+            "exact": exact,
+            "static_gates": [molt_dev_gates.display(gate.command) for gate in gates],
+            "importers": [],
+        },
+    )
     started: list[Path] = []
     monkeypatch.setattr(
         queue, "_start_queue_runner", lambda paths, repo, args: started.append(repo)
@@ -8616,7 +8636,10 @@ def test_land_precheck_only_runs_static_gates_and_queues_nothing(
 
     assert args.func(args) == EXIT_OK
 
-    assert counter.read_text(encoding="utf-8").splitlines() == ["run"]
+    if exact:
+        assert not counter.exists()
+    else:
+        assert counter.read_text(encoding="utf-8").splitlines() == ["run"]
     assert queue.pending(queue.queue_paths(lane)) == []
     assert started == []
     with pytest.raises(SystemExit):
@@ -11829,7 +11852,7 @@ def test_farm_exec_runs_one_command_at_the_exact_commit(
     landing executor: the gate is the command, at the checkout's HEAD."""
     from tools import trunk_landing, trunk_loop
 
-    sent: list[tuple[str, tuple[str, ...], str, str]] = []
+    sent: list[tuple[tuple[str, ...], tuple[str, ...], str, str]] = []
     monkeypatch.setattr(trunk_loop, "checked", lambda _argv: "c" * 40)
 
     def remote(
@@ -11842,10 +11865,13 @@ def test_farm_exec_runs_one_command_at_the_exact_commit(
         purpose: trunk_landing.FarmPurpose,
     ) -> trunk_landing.RemoteRun:
         (gate,) = gates
+        assert isinstance(gate.command, tuple)
         sent.append((gate.command, gate.toolchains, commit, host))
         if fails:
             raise CandidateFailure("remote landing gate failed: exit 1")
-        return trunk_landing.RemoteRun([(12.5, gate.command)], tmp_path, None)
+        return trunk_landing.RemoteRun(
+            [(12.5, molt_dev_gates.display(gate.command))], tmp_path, None
+        )
 
     monkeypatch.setattr(trunk_landing, "run_remote", remote)
     rc = trunk_landing.exec_remote(
@@ -11863,7 +11889,7 @@ def test_farm_exec_runs_one_command_at_the_exact_commit(
         ]
     )
     assert sent == [
-        ("python tests/molt_diff.py 'a b.py'", ("python",), "c" * 40, "molt-gate")
+        (("python", "tests/molt_diff.py", "a b.py"), ("python",), "c" * 40, "molt-gate")
     ]
     output = capsys.readouterr()
     if fails:

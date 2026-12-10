@@ -48,6 +48,7 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol, assert_never
 from tools import harness_memory_guard, proof_executor, proof_receipts
 from tools.driver_errors import CandidateFailure, DriverError, GateFailure  # noqa: E402
 from tools.molt_dev_common import _say, _warn  # noqa: E402
+from tools.proof_command_argv import pytest_timing_options, with_pytest_options
 
 if TYPE_CHECKING:
     from _thread import LockType
@@ -397,6 +398,7 @@ class GateRuntime:
     # A presubmit run with no try-run clock holds the host's integration
     # slot; a farm run for another purpose (`FarmPurpose`) does not.
     integration: bool = True
+    pytest_timing_dir: Path | None = None
     # Every gate that passed, in completion order: the typed outcome a caller
     # reads instead of matching rendered commands.
     passed: list[Gate] = field(default_factory=list)
@@ -420,13 +422,6 @@ class GateRuntime:
         self, gate: Gate, profile: LandingBackendCargoProfile | None
     ) -> GateEnvironment:
         environment = self.environments[gate.toolchains]
-        if self.try_run is not None:
-            # A local try run binds its own pytest argv and source import root.
-            # Outer farm telemetry belongs to the parent's invocation.
-            environment = replace(
-                environment,
-                environment=environment.environment.without(("PYTEST_ADDOPTS",)),
-            )
         if profile is None:
             return environment
         from molt.cli.cargo_profiles import (
@@ -476,11 +471,16 @@ def _pytest_report_command(
         case _:
             assert_never(runtime.mode)
     import shlex
-
     argv = tuple(shlex.split(command)) if isinstance(command, str) else command
-    return _with_pytest_options(
+    timing = (
+        pytest_timing_options(runtime.pytest_timing_dir)
+        if runtime.pytest_timing_dir is not None
+        else ()
+    )
+    return with_pytest_options(
         argv,
         *extra,
+        *timing,
         "-o",
         "junit_family=xunit1",
         "--junitxml=" + str(junit_path(log_dir, ordinal)),
@@ -527,21 +527,6 @@ def last_gate_attempt_directory(log_dir: Path, ordinal: int) -> Path:
         ),
         log_dir,
     )
-
-
-def _with_pytest_options(
-    argv: Sequence[str], *options: str, repo: Path
-) -> tuple[str, ...]:
-    """``argv`` with pytest options added before any ``--``, after which every
-    word is a target."""
-    from tools.proof_command_argv import pytest_arguments
-
-    arguments = pytest_arguments(argv, root=repo)
-    argv = tuple(argv)
-    if arguments is None or "--" not in arguments:
-        return (*argv, *options)
-    boundary = len(argv) - len(arguments) + arguments.index("--")
-    return (*argv[:boundary], *options, *argv[boundary:])
 
 
 def _check_cancellation(runtime: GateRuntime) -> None:
@@ -1508,7 +1493,7 @@ def _isolate_tests(
             + ", ".join(failed[:5])
             + (" ..." if len(failed) > 5 else "")
         )
-        isolated = _with_pytest_options(
+        isolated = with_pytest_options(
             base,
             "-n",
             "0",
@@ -1531,7 +1516,7 @@ def _isolate_tests(
         if not interrupted:
             break
         reported.update(failed)
-        rest = _with_pytest_options(
+        rest = with_pytest_options(
             base,
             "--molt-skip-nodes=" + write(f"skip-{attempt}.json", sorted(reported)),
             repo=runtime.repo,

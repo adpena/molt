@@ -458,11 +458,19 @@ def _rust_cfg_requires_test(attribute: str) -> bool:
         return False
 
 
+_RUST_MODULE_NAME = r"(?:r#)?[A-Za-z_][A-Za-z0-9_]*"
 _RUST_MODULE_OR_SCOPE_RE = re.compile(
     r"(?P<attribute>#\s*!?\s*\[)|"
     r"\b(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?mod\s+"
-    r"(?P<name>r#[A-Za-z_][A-Za-z0-9_]*|[A-Za-z_][A-Za-z0-9_]*)"
+    rf"(?P<name>{_RUST_MODULE_NAME})"
     r"\s*(?P<body>[;{])|(?P<scope>[{}])"
+)
+# The lexer can turn a comment or literal into whitespace between tokens.
+# The fast search admits those uncertain cases for the lexical checker.
+_RUST_MODULE_TRIVIA = r"""(?:/|["']|(?:br|cr|r|b|c)[#"'])"""
+_RUST_EXTERNAL_MODULE_RE = re.compile(
+    rf"\bmod(?:\s+{_RUST_MODULE_NAME}\s*(?:;|{_RUST_MODULE_TRIVIA})"
+    rf"|\s*{_RUST_MODULE_TRIVIA})"
 )
 _RUST_PATH_ATTR_RE = re.compile(r'#\s*\[\s*path\s*=\s*"(?P<path>[^"]+)"\s*\]')
 
@@ -713,6 +721,7 @@ def _rust_module_file(
     name: str,
     *,
     strict: bool,
+    is_file: Callable[[Path], bool] = Path.is_file,
 ) -> Path | None:
     candidates = (
         (explicit_dir / explicit_path,)
@@ -723,7 +732,7 @@ def _rust_module_file(
         )
     )
     matches = tuple(
-        candidate.resolve() for candidate in candidates if candidate.is_file()
+        candidate.resolve() for candidate in candidates if is_file(candidate)
     )
     if len(matches) == 1:
         return matches[0]
@@ -744,6 +753,7 @@ def rust_file_module_declarations(
     *,
     strict: bool = True,
     include_tests: bool = True,
+    is_file: Callable[[Path], bool] = Path.is_file,
 ) -> list[tuple[Path, bool]]:
     """Resolve file-module edges and their lexical test scope.
 
@@ -751,12 +761,15 @@ def rust_file_module_declarations(
     possibility. A missing optional/platform module may be omitted by audits;
     authority readers use strict resolution and fail closed.
     """
+    if _RUST_EXTERNAL_MODULE_RE.search(text) is None:
+        return []
     return _rust_file_module_declarations(
         source,
         text,
         _rust_item_projection(text),
         strict=strict,
         include_tests=include_tests,
+        is_file=is_file,
     )
 
 
@@ -767,6 +780,7 @@ def _rust_file_module_declarations(
     *,
     strict: bool,
     include_tests: bool,
+    is_file: Callable[[Path], bool] = Path.is_file,
 ) -> list[tuple[Path, bool]]:
     code, ends, prefixes = projection
     declarations: list[tuple[Path, bool]] = []
@@ -802,7 +816,13 @@ def _rust_file_module_declarations(
                 modules(declaration.end(), cursor - 1, child_dir, child_dir, test_only)
             else:
                 child = _rust_module_file(
-                    source, module_dir, explicit_dir, explicit_path, name, strict=strict
+                    source,
+                    module_dir,
+                    explicit_dir,
+                    explicit_path,
+                    name,
+                    strict=strict,
+                    is_file=is_file,
                 )
                 if child is not None:
                     declarations.append((child, test_only))
@@ -838,7 +858,12 @@ def read_rust_module_cluster(root_file: Path) -> str:
     return "\n".join(sources[path] for path in [*ordered, root])
 
 
-def rust_test_only_source_files(paths: Iterable[Path]) -> set[Path]:
+def rust_test_only_source_files(
+    paths: Iterable[Path],
+    *,
+    read_source: Callable[[Path], str] | None = None,
+    is_file: Callable[[Path], bool] = Path.is_file,
+) -> set[Path]:
     """Classify declared test graphs; any production ownership wins.
 
     Unreferenced sources remain production candidates. Cargo integration-test
@@ -846,17 +871,23 @@ def rust_test_only_source_files(paths: Iterable[Path]) -> set[Path]:
     or message allowlist. A shared path can be visited under both scope modes.
     """
     files = {path.resolve() for path in paths}
-    edges = {}
-    incoming: set[Path] = set()
+    edges: dict[Path, list[tuple[Path, bool]]] = {}
     for path in files:
-        text = path.read_text(encoding="utf-8", errors="replace")
-        edges[path] = rust_file_module_declarations(path, text, strict=False)
-        incoming.update(child for child, _ in edges[path])
+        text = (
+            path.read_text(encoding="utf-8", errors="replace")
+            if read_source is None
+            else read_source(path)
+        )
+        if declarations := rust_file_module_declarations(
+            path, text, strict=False, is_file=is_file
+        ):
+            edges[path] = declarations
+    incoming = {child for children in edges.values() for child, _ in children}
     cargo_tests = {
         path
         for path in files
         if any(
-            parent.name == "tests" and (parent.parent / "Cargo.toml").is_file()
+            parent.name == "tests" and is_file(parent.parent / "Cargo.toml")
             for parent in path.parents
         )
     }

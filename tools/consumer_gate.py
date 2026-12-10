@@ -48,10 +48,12 @@ from tools.import_file import bind_repository_imports  # noqa: E402
 ROOT = bind_repository_imports(__file__)
 
 from tools.command_execution import CommandExecutor  # noqa: E402
+from tools.proof_command_argv import proof_child_environment  # noqa: E402
 
 if TYPE_CHECKING:
     from molt.host_capacity import HostWorkDemand
     from tools.molt_dev_policy import SelectedGate
+    from tools.trunk_landing import RemoteRun
 
 # Git probes and the importer-test child run under the developer-test guard.
 _COMMANDS = CommandExecutor.for_file(__file__, stem="MOLT_DEV_TEST")
@@ -182,9 +184,8 @@ def proven_gates(
     or cleared in isolation still leaves the original cohort unproven.
 
     ``exact`` accepts only a receipt whose run saw exactly the tree's files
-    (no other tracked edit and no untracked file in the checkout): the
-    queue's batch, the landing's last run, asks for it. The lane precheck
-    does not, because the batch runs after it.
+    (no other tracked edit and no untracked file in the checkout). Lane
+    prechecks and landing batches require it.
     """
     payload = passing_receipt(root, tree)
     if payload is None:
@@ -324,13 +325,14 @@ def run_static_gates(
     """Run each gate command in the checkout; return the commands that failed."""
     import shlex
 
+    environment = proof_child_environment(os.environ)
     failed = []
     for command in commands:
         argv = shlex.split(command)
         if argv and argv[0] == "python":
             argv[0] = sys.executable
         print(f"consumer-gate: {label}: {command}", flush=True)
-        if _COMMANDS.run(argv, cwd=root).returncode != 0:
+        if _COMMANDS.run(argv, cwd=root, env=environment).returncode != 0:
             failed.append(command)
             if fail_fast:
                 break
@@ -644,6 +646,7 @@ def run(
             for test in tests:
                 print(f"  {test}")
     flaky_reruns: list[str] | None = []
+    preexisting: list[str] = []
     slow_cases: list[tuple[str, float]] = []
     importer_argv: list[str] = []
     farm = (
@@ -652,7 +655,35 @@ def run(
         else None
     )
     if farm is not None:
-        failed, report, importer_argv = _run_importers_on_farm(root, run_now, farm)
+        from molt.pytest_junit import PytestOutcome, junit_outcomes
+
+        try:
+            remote, report, importer_argv = _run_importers_on_farm(root, run_now, farm)
+        except DriverError as exc:
+            return refuse(
+                f"consumer-gate: importer tests could not run: {exc}",
+                owed_importers=run_now,
+            )
+        if remote.deferred:
+            return refuse(
+                f"consumer-gate: {farm} deferred required importer proof",
+                owed_importers=run_now,
+            )
+        if remote.failure is not None:
+            # The farm owns its isolation attempts. A local retry cannot
+            # clear a failure from the farm's execution cell.
+            try:
+                outcomes = junit_outcomes(report)
+            except ValueError:
+                outcomes = {}
+            return refuse(
+                f"consumer-gate: importer tests failed on {farm}",
+                failed_tests=[
+                    node
+                    for node, outcome in outcomes.items()
+                    if outcome is PytestOutcome.FAILED
+                ],
+            )
         slow_cases = _slow_cases(report) if report.is_file() else []
         for name, seconds in slow_cases:
             print(
@@ -660,25 +691,6 @@ def run(
                 "mark it @pytest.mark.slow or make it fast",
                 file=sys.stderr,
                 flush=True,
-            )
-        preexisting: list[str] = []
-        still_failing: list[str] = []
-        if failed and report.is_file():
-            # Only the failures rerun here: alone (load or flake), then on base
-            # (main's own defects), as the local path does.
-            flaky_reruns, still_failing = _rerun_failures_alone(
-                root, report, dict(os.environ)
-            )
-            failed = flaky_reruns is None
-            if failed and still_failing:
-                preexisting = _failures_on_base(
-                    root, base, still_failing, dict(os.environ)
-                )
-                failed = preexisting != still_failing
-        if failed:
-            return refuse(
-                f"consumer-gate: importer tests failed on {farm}",
-                failed_tests=[t for t in still_failing if t not in preexisting],
             )
         refused = [
             name
@@ -721,7 +733,10 @@ def run(
                 )
             # The importer tests are the holder's job: a test that runs a
             # consumer gate in a child is admitted inside this slot.
-            env = {**os.environ, **host_capacity.held_slot_environment()}
+            env = {
+                **proof_child_environment(os.environ),
+                **host_capacity.held_slot_environment(),
+            }
             if admission.grant is not None:
                 from tools.proof_command_argv import allocated_pytest_argv
 
@@ -780,7 +795,6 @@ def run(
                     file=sys.stderr,
                     flush=True,
                 )
-            preexisting: list[str] = []
             still_failing: list[str] = []
             if failed:
                 flaky_reruns, still_failing = _rerun_failures_alone(root, report, env)
@@ -837,7 +851,7 @@ def run(
         "flaky_reruns": flaky_reruns,
         # Tests that fail on the base commit too (Chromium's "without patch"
         # retry): main's defects, not this change's; their owners fix main.
-        "preexisting_failures": preexisting if run_now else [],
+        "preexisting_failures": preexisting,
         # Unmarked tests that ran SLOW_TEST_S or more (AGENTS.md 60 s rule).
         "slow_unmarked": [[name, round(seconds, 1)] for name, seconds in slow_cases],
         # The owner's bounded bypass: its reason and the importers not run here.
@@ -866,14 +880,15 @@ def _farm_host_for(root: Path, tree: str) -> str | None:
 
 def _run_importers_on_farm(
     root: Path, tests: Sequence[str], host: str
-) -> tuple[bool, Path, list[str]]:
+) -> tuple[RemoteRun, Path, list[str]]:
     """Run the presubmit importer session on ``host`` at HEAD with keep-going.
 
-    Returns whether it failed, its JUnit report and the command it ran. The
+    Returns the farm result, its JUnit report and the requested command. The
     farm's own interpreter runs it (``python``), so its paths are the farm's.
     """
     from tools.molt_dev_policy import GateConfig, SelectedGate, with_backend_prebuild
     from tools.cross_run import FarmPurpose
+    from tools.driver_errors import DriverError
     from tools.trunk_landing import run_remote_keep_going
 
     command = ["python", *presubmit_pytest_argv(root, tests)[1:]]
@@ -891,6 +906,10 @@ def _run_importers_on_farm(
         purpose=FarmPurpose.EXEC,
     )
     print(f"consumer-gate: {host} logs {run.logs}", flush=True)
+    if not run.deferred and 0 not in run.passed:
+        raise DriverError(
+            f"{host} importer backend prebuild failed: {run.failure}; see {run.logs}"
+        )
     # Gate logs are numbered from 1 in the order sent; the session is last.
     # An exec run groups gates by memory demand, so the session's report can
     # sit in a later group's directory (postsubmit-rest-1 on 2026-12-08).
@@ -905,7 +924,7 @@ def _run_importers_on_farm(
         ),
         run.logs / name,
     )
-    return run.failure is not None, report, command
+    return run, report, command
 
 
 # More failures than this are a broken change, not load: no rerun.

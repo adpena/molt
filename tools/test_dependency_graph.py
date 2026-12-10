@@ -528,6 +528,15 @@ def _git_blob_id(content: bytes) -> str:
     return hashlib.sha1(b"blob %d\0" % len(content) + content).hexdigest()
 
 
+def _worktree_blob(path: Path, *, symlink: bool) -> bytes:
+    if symlink:
+        return os.fsencode(os.readlink(path))
+    from molt.toolchain_identity import open_stable_regular_file
+
+    with open_stable_regular_file(path, label="worktree blob") as opened:
+        return opened.stream.read()
+
+
 @dataclass(frozen=True)
 class RepositoryTree:
     """The tracked files of one source state and their Git blob ids.
@@ -540,47 +549,64 @@ class RepositoryTree:
     root: Path
     blobs: Mapping[str, str]
     commit: str | None = None
+    symlinks: frozenset[str] = frozenset()
 
     @staticmethod
     def from_commit(root: Path, commit: str) -> RepositoryTree:
         listing = _git(root, ["ls-tree", "-r", "-z", "--full-tree", commit])
         blobs: dict[str, str] = {}
+        symlinks: set[str] = set()
         for record in listing.split("\0"):
             if not record:
                 continue
             meta, _, path = record.partition("\t")
-            _mode, kind, oid = meta.split(" ")
+            mode, kind, oid = meta.split(" ")
             if kind == "blob":
                 blobs[path] = oid
-        return RepositoryTree(root, blobs, commit)
+                if mode == "120000":
+                    symlinks.add(path)
+        return RepositoryTree(root, blobs, commit, frozenset(symlinks))
 
     @staticmethod
     def from_worktree(root: Path) -> RepositoryTree:
         blobs: dict[str, str] = {}
+        symlinks: set[str] = set()
         for record in _git(root, ["ls-files", "-s", "-z"]).split("\0"):
             if record:
                 meta, _, path = record.partition("\t")
-                blobs[path] = meta.split(" ")[1]
+                mode, oid, _stage = meta.split(" ")
+                blobs[path] = oid
+                if mode == "120000":
+                    symlinks.add(path)
         for path in _git(root, ["ls-files", "-d", "-z"]).split("\0"):
             blobs.pop(path, None)
+            symlinks.discard(path)
         changed = [
             path
             for path in (
                 *_git(root, ["ls-files", "-m", "-z"]).split("\0"),
                 *_git(root, ["ls-files", "-o", "--exclude-standard", "-z"]).split("\0"),
             )
-            if path and (root / path).is_file()
+            if path and ((root / path).is_symlink() or (root / path).is_file())
         ]
         for path in changed:
-            blobs[path] = _git_blob_id((root / path).read_bytes())
-        return RepositoryTree(root, blobs)
+            link = (root / path).is_symlink()
+            if link:
+                symlinks.add(path)
+            else:
+                symlinks.discard(path)
+            blobs[path] = _git_blob_id(_worktree_blob(root / path, symlink=link))
+        return RepositoryTree(root, blobs, symlinks=frozenset(symlinks))
 
     def read(self, paths: Iterable[str]) -> dict[str, bytes]:
         paths = list(paths)
         if not paths:
             return {}
         if self.commit is None:
-            return {path: (self.root / path).read_bytes() for path in paths}
+            return {
+                path: _worktree_blob(self.root / path, symlink=path in self.symlinks)
+                for path in paths
+            }
         request = "".join(f"{self.blobs[path]}\n" for path in paths).encode()
         result = _COMMANDS.run(
             ["git", "-C", str(self.root), "cat-file", "--batch"],
@@ -1048,6 +1074,11 @@ def source_facts(
     blobs that differ.
     """
     paths = sorted(paths)
+    if linked := tree.symlinks.intersection(paths):
+        raise ValueError(
+            "dependency graph cannot prove linked Python sources: "
+            + ", ".join(sorted(linked))
+        )
     started = time.perf_counter()
     cached = _load_cache(cache)
     loaded = time.perf_counter()
