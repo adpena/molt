@@ -570,13 +570,15 @@ files.
 
 ## Approved landing design (owner 2026-12-08)
 
-Approved, not built. The queue's state machine is in
+Items 1-3 are partly built ([gate keys](#gate-keys-built-2026-12-10)); item 4 is not
+built. The queue's state machine is in
 [INTEGRATION.md](../ops/INTEGRATION.md#the-landing-queue-land-queue-run).
 
 1. **Every gate is a keyed action.** A gate declares its inputs and caches its result. A
-   gate that uses an undeclared input fails.
+   gate that uses an undeclared input fails. Built: keys and pass records. Not built: a
+   gate that reads an undeclared input does not fail yet.
 2. **Every gate result is a receipt.** The receipt binds all the gate's inputs. A later run
-   reuses it only on an exact match.
+   reuses it only on an exact match. Built for passes (`result_key`).
 3. **The finder is untrusted.** The part that finds an answer (selection, planning,
    generated work) decides nothing. A small, listed checker decides.
 4. **Thin presubmit, strong post-submit.** Post-submit reverts a culprit automatically.
