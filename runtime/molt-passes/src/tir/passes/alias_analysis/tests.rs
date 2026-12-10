@@ -1435,7 +1435,7 @@ fn runtime_copy_custody_preserves_borrowed_unpublished_and_move_results() {
 #[test]
 fn trace_lifecycle_is_nonowning_but_observes_arbitrary_heap() {
     let res = empty_res();
-    let mut names = crate::tir::names::TirNameInterner::default();
+    let mut names = molt_ir::tir::names::TirNameInterner::default();
     for kind in [molt_ir::OpKind::TraceEnterSlot, molt_ir::OpKind::TraceExit] {
         assert_eq!(
             classify_copy_kind(Some(kind)),

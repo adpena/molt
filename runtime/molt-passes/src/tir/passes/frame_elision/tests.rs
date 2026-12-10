@@ -45,7 +45,7 @@ pub(crate) fn framed_add(name: &str, exact: bool) -> TirFunction {
     let sum = f.fresh_value();
     let exit = f.fresh_block();
     let mut enter = copy_carrier(OpKind::TraceEnterSlot, vec![], vec![]);
-    enter.set_name(Some(func.intern_name(name)));
+    enter.set_name(Some(f.intern_name(name)));
     enter.payload = OpPayload::FrameEntry(2);
     let home = |value, result, slot| {
         copy_carrier(OpKind::FrameHomeStore, vec![value], vec![result])
