@@ -2614,3 +2614,15 @@ description = "Preserve data-first advancement, failed-selector consumption, and
 model = "formal/lean/MoltPython/Spec/Compress.lean"
 checker = "formal/tests/check_python_itertools_compress_custody.py"
 next = "Run compiled native and Wasm witnesses; object disposal and reentrant lifetime effects are separate."
+
+[[fixtures]]
+path = "tests/differential/basic/itertools_cycle_source_finalizer.py"
+sha256 = "35720780df850e388cd102cfd9f40f2bb388b3dab20df3e6eabee8a59c56689e"
+
+[[fixtures.observations]]
+id = "itertools.cycle-exhausted-source-release"
+reference_operation = "itertools.cycle_source_release"
+description = "Publish the replay phase before finalizing a sole-owned exhausted cycle source and preserve the target's reentrant replay-index rule."
+model = "formal/lean/MoltPython/Spec/Cycle.lean"
+checker = "formal/tests/check_python_itertools_cycle_source_release.py"
+next = "Verify actual runtime lifecycle and native/Wasm guests. Externally retained sources are covered by a CPython fixture control, not the Lean state machine."

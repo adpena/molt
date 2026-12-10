@@ -46,6 +46,7 @@ import MoltPython.Spec.TupleIndex
 import MoltPython.Spec.IsliceCustody
 import MoltPython.Spec.PredicateIterator
 import MoltPython.Spec.Compress
+import MoltPython.Spec.Cycle
 import MoltPython.Spec.StringJoin
 import MoltPython.Spec.StringTranslate
 import MoltPython.Spec.StringPartition
@@ -163,6 +164,7 @@ private def response (args : Json) : Except String Json := do
     | "itertools.islice_constructor" => args.getObjValAs? (List Json) "inputs" >>= IsliceCustody.Constructor.outputs
     | "itertools.predicate_iterator" => args.getObjValAs? (List Json) "inputs" >>= PredicateIterator.requestOutputs
     | "itertools.source_proxy" => args.getObjValAs? (List Json) "inputs" >>= PredicateIterator.proxyOutputs
+    | "itertools.cycle_source_release" => args.getObjValAs? (List Json) "inputs" >>= Cycle.requestOutputs
     | "itertools.compress_custody" => args.getObjValAs? (List Json) "inputs" >>= Compress.requestOutputs
     | "text.surrogatepass_encoding" => args.getObjValAs? (List Json) "inputs" >>= MoltPython.EncodedText.SurrogatePass.outputs
     | "builtin.character_protocol" => args.getObjValAs? (List Json) "inputs" >>= CharacterProtocol.outputs

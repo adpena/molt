@@ -3392,3 +3392,11 @@ and exhaustion prevent a selector read; a failed selector consumes the
 datum. The fixture distinguishes source exception identity from selector
 truth failures and tests resumption. It does not cover destructor order,
 reentrant mutation or actual compiled Molt behavior.
+
+`itertools.cycle_source_release` observes the transition from consuming the
+source to replaying the cache. It models recoverable source errors, the empty
+cache, and the order of a sole-owned source's finalizer relative to replay.
+A bounded finalizer can call `next` on the cycle. With the GIL, CPython
+3.12–3.13 use the live index after reentry, while 3.14–3.15 use a saved zero
+index for the outer call. The model excludes non-GIL ownership, externally
+retained sources, cache mutation, and compiled Molt behavior.

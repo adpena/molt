@@ -140,6 +140,7 @@ def main() -> None:
                          "check_python_itertools_predicate_iterator.py",
                          "check_python_itertools_source_proxy.py",
                          "check_python_itertools_compress_custody.py",
+                         "check_python_itertools_cycle_source_release.py",
                          "check_python_str_join_custody.py",
                          "check_python_list_search_custody.py",
                          "check_python_dict_fromkeys.py",
