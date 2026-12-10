@@ -2746,3 +2746,15 @@ description = "Observe Python forward or reflected hooks composing with built-in
 model = "formal/lean/MoltPython/Spec/DictUpdate.lean"
 checker = "formal/tests/check_python_dict_union_mixed_slots.py"
 next = "Run mixed slot cases through the actual native and Wasm product; separately test live slot mutation."
+
+[[fixtures]]
+path = "tests/differential/stdlib/heapq_merge_demand_frontier.py"
+sha256 = "e71908cd687d8f3faa86ac41d41e111b7d8f88d420008b408c1522ef66b48318"
+
+[[fixtures.observations]]
+id = "heapq.merge-stable-demand-frontier"
+reference_operation = "heapq.merge_demand"
+description = "Observe one staged item per live source, stable exact-key output, the key-free tail, deferred source errors, and bounded prefix demand."
+model = "formal/lean/MoltPython/Spec/HeapMergeDemand.lean"
+checker = "formal/tests/check_python_heapq_merge_demand.py"
+next = "Run the actual public lazy wrapper on native and Wasm. Separately cover callback StopIteration, arbitrary comparison ordering, and heap lifetimes."

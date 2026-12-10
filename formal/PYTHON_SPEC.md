@@ -3490,3 +3490,17 @@ original exception ends the operation. The native union observes fresh
 exact-dict identity, earlier key position and later value. The witness
 does not model arbitrary descriptors, live class mutation, custom value
 merging or compiled Molt behavior.
+
+### Heap merge demand frontier
+
+[HeapMergeDemand.lean](lean/MoltPython/Spec/HeapMergeDemand.lean) observes the
+[CPython heapq.merge protocol](https://github.com/python/cpython/blob/v3.15.2/Lib/heapq.py)
+on sorted exact natural keys. Its frontier holds one staged result per active
+input. A demand after a multiway yield pulls only the previous winner; the
+single-source tail reopens its iterator and does not apply the key again.
+Tied ranks select the earlier source in both directions. The executable
+[fixture](../tests/differential/stdlib/heapq_merge_demand_frontier.py) also
+tracks the original source exception and absence of pulls at construction
+or close. This is a bounded reference model, not a heap implementation or
+proof of rich-comparison callbacks, iterator-admission errors, key-triggered
+exceptions, runtime ownership, or native/Wasm correspondence.

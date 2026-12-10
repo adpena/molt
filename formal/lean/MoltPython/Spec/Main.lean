@@ -60,6 +60,7 @@ import MoltPython.Spec.CharacterProtocol
 import MoltPython.Spec.ListSearchCustody
 import MoltPython.Spec.DictFromKeys
 import MoltPython.Spec.DictUpdate
+import MoltPython.Spec.HeapMergeDemand
 import MoltPython.Spec.SetDisjointness
 import MoltPython.Spec.SetResultCustody
 import MoltPython.Spec.ControlProtocol
@@ -196,6 +197,7 @@ private def response (args : Json) : Except String Json := do
     | "dict.update_admission" => args.getObjValAs? (List Json) "inputs" >>= DictUpdate.outputs
     | "dict.union_admission" => args.getObjValAs? (List Json) "inputs" >>= DictUpdate.unionOutputs
     | "dict.union_mixed_slots" => args.getObjValAs? (List Json) "inputs" >>= DictUpdate.mixedSlotOutputs
+    | "heapq.merge_demand" => args.getObjValAs? (List Json) "inputs" >>= HeapMergeDemand.outputs
     | "dict.fromkeys_custody" => args.getObjValAs? (List Json) "inputs" >>= DictFromKeys.outputs
     | "set.update_publication" => args.getObjValAs? (List Json) "inputs" >>= SetDisjointness.Update.outputs
     | "set.disjointness" => args.getObjValAs? (List Json) "inputs" >>= SetDisjointness.outputs
