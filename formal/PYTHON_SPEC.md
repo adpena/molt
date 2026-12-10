@@ -3408,3 +3408,11 @@ same-object shortcut, and truth-conversion failure. The reference retains the
 last current value and key when a source request stops. It does not model
 nested callback reentry, finalizer ordering, actual object reference counts,
 or compiled Molt behavior.
+
+`itertools.batched_custody` models bounded sequential source polling and
+retirement after each request. A loose short batch preserves the source for a
+later request. An empty stop, a strict short batch, and an arbitrary source
+exception retire the iterator. The reference observes suppressed upstream
+StopIteration payloads and distinguishes upstream errors from the strict
+wrapper error. Constructor conversion order, reference lifetime, reentry
+and compiled Molt behavior are not modeled.
