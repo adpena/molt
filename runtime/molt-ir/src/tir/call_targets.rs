@@ -98,10 +98,18 @@ pub(crate) fn runtime_symbol_for_kind(kind: crate::OpKind, symbol: &str) -> Opti
 
 /// Wire operations whose `s_value` is the runtime entry's link symbol.
 fn carries_runtime_symbol(kind: crate::OpKind) -> bool {
-    matches!(
-        kind,
-        crate::OpKind::AllocTask | crate::OpKind::BuiltinFunc | crate::OpKind::CallAsync
-    ) || simpleir_call_target_role(kind) == Some(SimpleIrCallTargetRole::ExternalOrRuntime)
+    kind == crate::OpKind::AllocTask
+        || constructs_runtime_value(kind)
+        || simpleir_call_target_role(kind) == Some(SimpleIrCallTargetRole::ExternalOrRuntime)
+}
+
+fn constructs_runtime_value(kind: crate::OpKind) -> bool {
+    matches!(kind, crate::OpKind::BuiltinFunc | crate::OpKind::CallAsync)
+}
+
+/// These preserved operations retain a runtime entry for a value they produce.
+pub(super) fn runtime_value_constructor(op: &TirOp) -> bool {
+    op.opcode == OpCode::Copy && op.origin.is_some_and(constructs_runtime_value)
 }
 
 /// Emit the existing SimpleIR spelling from the admitted TIR entry.
