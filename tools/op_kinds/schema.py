@@ -277,7 +277,7 @@ _TIR_VERIFY_ATTR_RULES = {
     "call_callee": "CallCallee",
     "call_method": "CallMethod",
     "method_load": "MethodLoad",
-    "unpack_shape": "UnpackShape",
+    "unpack_star": "UnpackStar",
 }
 _STRENGTH_REDUCTION_RULES = {
     "mul_by_two": "MulByTwo",

@@ -1364,8 +1364,7 @@ tir_verify_attr_rules = [
     { opcode = "LoadMethod", rule = "method_load" },
     { opcode = "LoadSpecialMethod", rule = "method_load" },
     { opcode = "LoadSuperMethod", rule = "method_load" },
-    { opcode = "UnpackSequence", rule = "unpack_shape" },
-    { opcode = "UnpackStar", rule = "unpack_shape" },
+    { opcode = "UnpackStar", rule = "unpack_star" },
 ]
 
 
@@ -2832,6 +2831,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "FloorDiv"
+mnemonic = "floordiv"
 may_call_python = true
 operand_arity = 2
 may_throw = true
@@ -4101,6 +4101,7 @@ result_absorbs_operands = false
 [[opcode]]
 name = "UnpackSequence"
 may_call_python = true
+operand_arity = 1
 may_throw = true
 allocation_failure = "sized"
 side_effecting = true
@@ -4423,6 +4424,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "ConstBigInt"
+mnemonic = "const_bigint"
 may_call_python = false
 operand_arity = 0
 exact_scalar_result_type = "BigInt"

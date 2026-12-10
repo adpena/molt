@@ -320,6 +320,7 @@ def _render_rs_unformatted(data: dict) -> str:
         out.append(_wire.boolean(data, name, data.get(table, [])))
 
     out.append(_render_all_opcodes(opcodes))
+    out.append(_render_opcode_mnemonics(opcodes))
     out.append("\n")
 
     # -- effect oracle: exhaustive over OpCode -------------------------------
@@ -1770,6 +1771,21 @@ def _render_all_opcodes(opcodes: list[dict]) -> str:
     for row in opcodes:
         lines.append(f"    OpCode::{row['name']},\n")
     lines.append("];\n")
+    return "".join(lines)
+
+
+def _render_opcode_mnemonics(opcodes: list[dict]) -> str:
+    lines = [
+        "\nimpl OpCode {\n",
+        "    /// The operation's mnemonic in a human-readable TIR dump.\n",
+        "    pub const fn mnemonic(self) -> &'static str {\n",
+        "        match self {\n",
+    ]
+    for row in opcodes:
+        name = row["name"]
+        mnemonic = row.get("mnemonic", _opcode_default_canonical_kind(name))
+        lines.append(f'            Self::{name} => "{mnemonic}",\n')
+    lines.append("        }\n    }\n}\n")
     return "".join(lines)
 
 

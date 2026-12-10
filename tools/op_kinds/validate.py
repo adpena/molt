@@ -139,6 +139,11 @@ def load_table(table_path: Path = TABLE) -> dict:
             raise OpKindTableError(f"duplicate [[opcode]] name: {name}")
         seen_opcodes.add(name)
         opcodes_by_name[name] = row
+        if "mnemonic" in row and (
+            not isinstance(row["mnemonic"], str)
+            or re.fullmatch(r"[a-z][a-z0-9_]*", row["mnemonic"]) is None
+        ):
+            raise OpKindTableError(f"opcode {name}: invalid mnemonic")
         if not isinstance(row.get("may_throw"), bool):
             raise OpKindTableError(f"opcode {name}: 'may_throw' must be a bool")
         if not isinstance(row.get("side_effecting"), bool):

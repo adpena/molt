@@ -393,6 +393,44 @@ pub fn verify_operation_shapes(func: &TirFunction) -> Result<(), Vec<VerifyError
             if let Err(error) = crate::literal_payload::validate_tir_literal(op) {
                 errors.push(VerifyError::op(*bid, op_index, error));
             }
+            if !opcode_accepts_operand_count(op.opcode, op.operands.len()) {
+                errors.push(VerifyError::op(
+                    *bid,
+                    op_index,
+                    format!(
+                        "{:?} has invalid operand count {}",
+                        op.opcode,
+                        op.operands.len()
+                    ),
+                ));
+            }
+            // Semantic arity remains fixed for inference; binding admission also
+            // accounts for the registry's explicitly discardable result family.
+            let expected_results = opcode_fixed_result_count_table(op.opcode);
+
+            if let Some(expected) = expected_results
+                && !opcode_accepts_result_count(op.opcode, op.results.len())
+            {
+                errors.push(VerifyError::op(
+                    *bid,
+                    op_index,
+                    format!(
+                        "{:?} op has {} results but expected {}",
+                        op.opcode,
+                        op.results.len(),
+                        expected
+                    ),
+                ));
+            }
+            if opcode_tir_verify_attr_rule_table(op.opcode) == TirVerifyAttrRule::UnpackStar
+                && !matches!(op.payload, OpPayload::Star(shape) if shape.after(op.results.len()).is_some())
+            {
+                errors.push(VerifyError::op(
+                    *bid,
+                    op_index,
+                    "unpack_star requires a star that fits its results",
+                ));
+            }
         }
     }
     if errors.is_empty() {
@@ -422,17 +460,6 @@ fn verify_op_attributes(func: &TirFunction, errors: &mut Vec<VerifyError>) {
                     *bid,
                     op_idx,
                     "SimpleIR variable operand index is out of bounds",
-                ));
-            }
-            if !opcode_accepts_operand_count(op.opcode, op.operands.len()) {
-                errors.push(VerifyError::op(
-                    *bid,
-                    op_idx,
-                    format!(
-                        "{:?} has invalid operand count {}",
-                        op.opcode,
-                        op.operands.len()
-                    ),
                 ));
             }
             if let Some(candidate) = op.definition_facts().runtime_candidate
@@ -653,30 +680,6 @@ fn verify_op_attributes(func: &TirFunction, errors: &mut Vec<VerifyError>) {
                         format!("{:?} op has no attribute name", op.opcode),
                     ));
                 }
-                TirVerifyAttrRule::UnpackShape => {
-                    // The results are the arity: one authority, no attr.
-                    // UnpackStar also needs a star that fits the results.
-                    let star_fits = match (op.opcode, &op.payload) {
-                        (OpCode::UnpackStar, OpPayload::Star(shape)) => {
-                            shape.after(op.results.len()).is_some()
-                        }
-                        (OpCode::UnpackStar, _) => false,
-                        _ => true,
-                    };
-                    if op.operands.len() != 1 || !star_fits {
-                        errors.push(VerifyError::op(
-                            *bid,
-                            op_idx,
-                            format!(
-                                "{:?} requires one operand and a star that fits its results (operands={}, results={}, payload={:?})",
-                                op.opcode,
-                                op.operands.len(),
-                                op.results.len(),
-                                op.payload,
-                            ),
-                        ));
-                    }
-                }
                 _ => {}
             }
             if op.is_async_work_poll() && !op.can_carry_async_work_poll() {
@@ -687,25 +690,6 @@ fn verify_op_attributes(func: &TirFunction, errors: &mut Vec<VerifyError>) {
                 ));
             }
             verify_native_callable(*bid, op_idx, op, func.names(), errors);
-
-            // Semantic arity remains fixed for inference; binding admission also
-            // accounts for the registry's explicitly discardable result family.
-            let expected_results = opcode_fixed_result_count_table(op.opcode);
-
-            if let Some(expected) = expected_results
-                && !opcode_accepts_result_count(op.opcode, op.results.len())
-            {
-                errors.push(VerifyError::op(
-                    *bid,
-                    op_idx,
-                    format!(
-                        "{:?} op has {} results but expected {}",
-                        op.opcode,
-                        op.results.len(),
-                        expected
-                    ),
-                ));
-            }
         }
     }
 }
@@ -2829,11 +2813,16 @@ mod tests {
             unpack_function(Star, 1, 2, star(2)),
             unpack_function(Star, 1, 0, star(0)),
         ] {
-            let errors = verify_function(&malformed).expect_err("malformed unpack must fail");
+            let errors = verify_operation_shapes(&malformed).expect_err(
+                "malformed unpack must fail before either backend allocates a function",
+            );
             assert!(
                 errors
                     .iter()
-                    .any(|error| error.message.contains("requires one operand and a star")),
+                    .any(|error| error.message.contains("invalid operand count")
+                        || error
+                            .message
+                            .contains("requires a star that fits its results")),
                 "unexpected errors: {errors:?}"
             );
         }

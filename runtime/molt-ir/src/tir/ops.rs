@@ -835,6 +835,26 @@ pub enum OwnedLiteral {
     Bytes(Box<[u8]>),
 }
 
+impl std::fmt::Display for OpPayload {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::None => Ok(()),
+            Self::Int(value)
+            | Self::ExceptionLabel(value)
+            | Self::FieldOffset(value)
+            | Self::FrameEntry(value)
+            | Self::FrameHome(value)
+            | Self::PublishLocation(value)
+            | Self::ActivationSlot(value)
+            | Self::ResumeState(value) => write!(f, "value={value}"),
+            Self::OwnedLiteral(value) => write!(f, "literal={value:?}"),
+            Self::Bool(value) => write!(f, "value={value}"),
+            Self::Star(shape) => write!(f, "star={}", shape.before),
+            Self::FloatBits(bits) => write!(f, "float={:?}", f64::from_bits(*bits)),
+        }
+    }
+}
+
 impl OpPayload {
     /// Decode the SimpleIR immediate once, where the op's role is known.
     pub fn activation(opcode: OpCode, origin: Option<crate::OpKind>, value: i64) -> Option<Self> {
