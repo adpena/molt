@@ -364,7 +364,6 @@ fn merge(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tir::ops::AttrValue;
 
     fn wrapper() -> TirFunction {
         let ir: crate::ir::FunctionIR = serde_json::from_value(serde_json::json!({
