@@ -598,23 +598,30 @@ def gate_failure(
 
 
 def _gate_work_demand(gate: Gate, repo: Path, worker_limit: int) -> HostWorkDemand:
-    """Use the command's own worker request inside its memory envelope."""
+    """Use the command's own worker request inside its memory envelope.
+
+    A Cargo gate counts one worker for its whole build tree. A pytest session
+    counts its xdist workers at their declared memory, Cargo access or not:
+    the backend prebuild runs first, so its tests reuse that build. Counting
+    such a session as one 8 GiB Cargo tree ran it at `-n 1` (b744c26b72,
+    2026-12-10: 32 sessions, 6,824 s, measured tree peaks 0.17-1.77 GiB).
+    """
     import shlex
 
     from molt.host_capacity import HostWorkDemand
     from tools.proof_command_argv import pytest_allocation_request
 
-    uses_cargo = gate.cargo_target_access is not CargoTargetAccess.NONE
-    memory = LOCAL_CARGO_GATE_BYTES if uses_cargo else CONCURRENT_GATE_BYTES
     if not gate_runs_pytest(gate, repo=repo):
-        return HostWorkDemand(1, memory)
+        uses_cargo = gate.cargo_target_access is not CargoTargetAccess.NONE
+        return HostWorkDemand(
+            1, LOCAL_CARGO_GATE_BYTES if uses_cargo else CONCURRENT_GATE_BYTES
+        )
     argv = shlex.split(gate.command) if isinstance(gate.command, str) else gate.command
     _arguments, worker_memory, requested = pytest_allocation_request(argv, root=repo)
     workers = (
         worker_limit if requested is None else max(1, min(requested, worker_limit))
     )
-    # The Cargo envelope covers the entire build process tree.
-    return HostWorkDemand(1 if uses_cargo else workers, max(memory, worker_memory))
+    return HostWorkDemand(workers, max(CONCURRENT_GATE_BYTES, worker_memory))
 
 
 def cargo_jobs_per_gate(cpus: int, cargo_gates: int) -> int:
@@ -1237,8 +1244,9 @@ def _run_heavy_gates(
     failed a lane outright after 905 s. A failed changed-crate-tests gate
     whose last line names its failed tests reruns only those, alone
     (``_isolate_cargo_tests``): on 2026-11-15 a whole rerun spent 808.2 s to
-    fail the same two tests again. Any other failed gate, and a memory
-    stop, reruns whole and alone, in the first round only. Custody, closure,
+    fail the same two tests again. Any other failed gate reruns whole and
+    alone, in the first round only; a memory stop does so in any round, with
+    the host's free memory as its share (``_retry_whole_gates``). Custody, closure,
     cancellation and runner faults stop at once: a retry must never hide
     them, so a failure retries only with a clean closure. The one exception
     is the cleanup of a gate this block's own stop cancelled: it permits a
@@ -1306,12 +1314,14 @@ def _run_heavy_gates(
                     _isolate_cargo_tests(
                         ordinal, gate, rerun, failure, runtime, gate_seconds
                     )
-                elif rounds == 0 and not tests_only:
+                elif (
+                    rounds == 0 or isinstance(failure, GateMemoryPressure)
+                ) and not tests_only:
                     whole.append((ordinal, gate))
                 else:
                     raise
             if whole:
-                _retry_whole_gates(whole, failure, runtime, gate_seconds)
+                _retry_whole_gates(whole, failure, runtime, gate_seconds, rounds)
         rounds += 1
         # Each round passes or raises on every gate it names as failed.
         block = [
@@ -1321,23 +1331,73 @@ def _run_heavy_gates(
             return
 
 
+#: How long a gate the guard stopped at its memory share waits for the host's
+#: free memory to exceed that share before it reruns alone anyway.
+MEMORY_RETRY_WAIT_SECONDS = 600.0
+_MEMORY_RETRY_POLL_SECONDS = 10.0
+
+
+def _alone_memory_grant(
+    runtime: GateRuntime,
+    *,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+) -> HostWorkGrant | None:
+    """The grant a memory-stopped gate reruns alone with: its workers, and the
+    host's free memory beyond the reserve as its share.
+
+    The guard stops a gate's tree at its share of the batch grant, which is
+    the declared per-worker memory times its workers. Rerun alone at that
+    same share, the gate is stopped again while the host has memory free
+    (2026-12-08..10: five postsubmit runs ended inconclusive this way, with
+    17.8-23.3 of 23.5 GB available at each stop). The rerun waits, bounded,
+    until free memory exceeds the first share, and states why.
+    """
+    from molt.host_capacity import HostWorkGrant
+
+    grant = runtime.host_grant
+    if grant is None:
+        return None  # The executor already sizes the block from free memory.
+    deadline = clock() + MEMORY_RETRY_WAIT_SECONDS
+    while True:
+        free = proof_executor.execution_memory_budget(os.environ)
+        if free is None or free > grant.memory_bytes or clock() >= deadline:
+            break
+        runtime.say(
+            f"    retry waits for memory: {free} bytes free beyond the reserve, "
+            f"not above the first share of {grant.memory_bytes} bytes"
+        )
+        sleep(_MEMORY_RETRY_POLL_SECONDS)
+    memory = grant.memory_bytes if free is None else max(free, grant.memory_bytes)
+    return HostWorkGrant(grant.workers, memory)
+
+
 def _retry_whole_gates(
     failed: list[tuple[int, Gate]],
     first: GateFailure | GateMemoryPressure,
     runtime: GateRuntime,
     gate_seconds: list[tuple[float, str]],
+    rounds: int = 0,
 ) -> None:
     runtime.say(
         f"    retry: {len(failed)} failed heavy gate(s) alone after: "
         f"{str(first).splitlines()[0]}"
     )
+    alone = runtime
+    if isinstance(first, GateMemoryPressure):
+        alone = replace(runtime, host_grant=_alone_memory_grant(runtime))
+        if alone.host_grant is not None:
+            runtime.say(
+                f"    retry share: {alone.host_grant.memory_bytes} bytes, "
+                f"{alone.host_grant.workers} worker(s)"
+            )
     try:
         _run_executor_block(
             failed,
-            runtime,
+            alone,
             gate_seconds,
             1,
-            receipt_kind="heavy-retry",
+            receipt_kind="heavy-retry" + (f"-{rounds}" if rounds else ""),
             log_dir=runtime.output_dir / "heavy-retry",
         )
     except BaseException as second:
@@ -2165,7 +2225,9 @@ def _run_executor_block(
         else proof_executor.FailurePolicy.CANCEL_REMAINING,
         granted_memory_bytes=memory_budget,
         granted_cpus=pytest_cpu_budget,
-        distribute_spare_memory=runtime.mode is LandingMode.POSTSUBMIT,
+        # A block's only command (a rerun alone) takes the whole budget.
+        distribute_spare_memory=runtime.mode is LandingMode.POSTSUBMIT
+        or len(commands) == 1,
         _source_tree_changes=runtime.source_changes,
         toolchain_fingerprints=lambda _policies, _names: dict(runtime.toolchains),
         _authority_sha256=lambda _plan: authority.hexdigest(),
