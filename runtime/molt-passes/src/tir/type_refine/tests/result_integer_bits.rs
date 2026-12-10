@@ -223,12 +223,7 @@ fn shift_integer_result_provenance_does_not_elide_count_or_magnitude_guards() {
 fn checked_runtime_integer(runtime: molt_ir::runtime_fn_generated::RuntimeFn) -> TirFunction {
     let big = ValueId(0);
     let result = ValueId(1);
-    let mut call = make_op(
-        OpCode::Call,
-        vec![big; runtime.params()],
-        vec![result],
-        Default::default(),
-    );
+    let mut call = make_op(OpCode::Call, vec![big; runtime.params()], vec![result]);
     call.runtime = Some(runtime);
     call.origin = Some(molt_ir::OpKind::Call);
     let mut func = single_block_func(
@@ -236,12 +231,7 @@ fn checked_runtime_integer(runtime: molt_ir::runtime_fn_generated::RuntimeFn) ->
             integer_constant(0, &TirType::BigInt),
             call,
             TirOp::new(OpCode::CheckException, vec![], vec![]).with_exception_label(70),
-            make_op(
-                OpCode::BitOr,
-                vec![big, result],
-                vec![ValueId(2)],
-                Default::default(),
-            ),
+            make_op(OpCode::BitOr, vec![big, result], vec![ValueId(2)]),
         ],
         3,
     );
