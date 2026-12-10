@@ -6526,7 +6526,7 @@ globs = [
 ]
 gates = [
   "cargo test --locked --profile dev-fast -p molt-backend-native --features molt-backend-native/native-backend --lib -- probing_a_literal_cell_only_sees_an_actual_fill_of_its_kind_and_payload an_unpacked_sequence_binds_each_target_the_runtime_wrote a_closure_slot_store_is_read_back_from_the_owners_payload",
-  "cargo test --locked --profile dev-fast -p molt-ir -p molt-passes --lib -- typed_origin_roundtrips_and_legacy_identity_channels_are_rejected generated_preserved_shapes_fail_before_target_lowering three_suspensions_keep_resume_adjacency_default_and_metadata state_yield_resume_continuation_is_linearized_immediately_after_suspend",
+  "cargo test --locked --profile dev-fast -p molt-ir -p molt-passes --lib --no-fail-fast -- typed_origin_roundtrips_and_legacy_identity_channels_are_rejected generated_preserved_shapes_fail_before_target_lowering three_suspensions_keep_resume_adjacency_default_and_metadata state_yield_resume_continuation_is_linearized_immediately_after_suspend",
 ]
 
 [[rule]]
