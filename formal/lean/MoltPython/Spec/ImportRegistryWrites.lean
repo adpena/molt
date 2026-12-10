@@ -5,7 +5,7 @@ set_option autoImplicit false
 namespace MoltPython.Spec.ImportRegistryWrites
 
 /-- One cached name and two distinct ordinary dict objects. No custom mapping,
-    reentrant spec-name callback, reload, or multi-module publication is modeled. -/
+    custom key hashing, reload, or multi-module publication is modeled. -/
 inductive Registry where
   | original | replacement
   deriving DecidableEq, Repr
@@ -22,15 +22,20 @@ structure State where
 
 def empty : State := ⟨.original, none, none⟩
 
-def read (state : State) : Option Value :=
-  match state.active with
+def readAt (state : State) (owner : Registry) : Option Value :=
+  match owner with
   | .original => state.original
   | .replacement => state.replacement
 
-def write (state : State) (value : Option Value) : State :=
-  match state.active with
+def writeAt (state : State) (owner : Registry) (value : Option Value) : State :=
+  match owner with
   | .original => {state with original := value}
   | .replacement => {state with replacement := value}
+
+def read (state : State) : Option Value := readAt state state.active
+
+def write (state : State) (value : Option Value) : State :=
+  writeAt state state.active value
 
 def rebind (state : State) : State :=
   {state with active := .replacement}
@@ -68,6 +73,42 @@ theorem failure_leaves_old_registry_and_rolls_back_active_slot :
     (terminal .execRebindError).1.original = some .created ∧
     (terminal .execRebindError).1.replacement = none := ⟨rfl, rfl⟩
 
+/-- A callback on spec.name may rebind the live dict after the expression
+    has already captured its receiver. An insertion name failure is before
+    the loader's rollback handler. Finalizer and general mapping effects are
+    outside this two-dict model. -/
+inductive NameSchedule where
+  | insertError | insertSwitch | popSwitch | setSwitch
+  deriving DecidableEq, Repr
+
+def nameTerminal (mode : NameSchedule) : State × String × Nat :=
+  let insertReceiver := empty.active
+  if mode == .insertError then
+    (writeAt empty insertReceiver (some .substituted), "original-error", 1)
+  else
+    let inserted := writeAt (if mode == .insertSwitch then rebind empty else empty)
+      insertReceiver (some .created)
+    let popReceiver := inserted.active
+    let atPop := if mode == .popSwitch then rebind inserted else inserted
+    match readAt atPop popReceiver with
+    | none => (atPop, "KeyError", 2)
+    | some value =>
+      let popped := writeAt atPop popReceiver none
+      let setReceiver := popped.active
+      let atSet := if mode == .setSwitch then rebind popped else popped
+      (writeAt atSet setReceiver (some value), "module", 4)
+
+theorem insert_name_error_preserves_callback_write :
+    (nameTerminal .insertError).1.original = some .substituted := rfl
+
+theorem pop_reads_captured_receiver_but_set_uses_new_registry :
+    (nameTerminal .popSwitch).1.original = none ∧
+    (nameTerminal .popSwitch).1.replacement = some .created := ⟨rfl, rfl⟩
+
+theorem set_receiver_is_captured_before_name_callback :
+    (nameTerminal .setSwitch).1.original = some .created ∧
+    (nameTerminal .setSwitch).1.replacement = none := ⟨rfl, rfl⟩
+
 open Lean
 
 private def render (label : String) (schedule : Schedule) : Json :=
@@ -84,8 +125,29 @@ private def render (label : String) (schedule : Schedule) : Json :=
     ("final", toJson [last.active == .replacement, last.original == some .created,
       last.replacement == some .created, last.replacement == some .substituted])]
 
+private def nameRender (label : String) (mode : NameSchedule) : Json :=
+  let (state, result, count) := nameTerminal mode
+  let event (n : Nat) := "name:" ++ toString n
+  let events := ["initializing:True", event 1] ++
+    (if count == 1 then [] else ["exec", event 2]) ++
+    (if count == 4 then [event 3, event 4] else []) ++ ["initializing:False"]
+  let slot : Option Value → String
+    | none => "missing"
+    | some .created => "module"
+    | some .substituted => "prior"
+  Json.mkObj [("mode", toJson label), ("events", toJson events),
+    ("result", toJson result), ("final", toJson [slot state.original, slot state.replacement])]
+
 private def row (request : Json) : Except String Json := do
   let label ← request.getObjValAs? String "mode"
+  let nameMode : Option NameSchedule := match label with
+    | "insert-name-error" => some .insertError
+    | "insert-switch" => some .insertSwitch
+    | "pop-switch" => some .popSwitch
+    | "set-switch" => some .setSwitch
+    | _ => none
+  if let some mode := nameMode then
+    return nameRender label mode
   let schedule ← match label with
     | "unchanged" => pure Schedule.unchanged
     | "create-rebind" => pure Schedule.createRebind

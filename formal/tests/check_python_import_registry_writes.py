@@ -11,6 +11,7 @@ import tempfile
 from conformance_evidence import compare_rows, read_reply, record_reference_pass, require_equal
 
 OP = "importlib.live_registry_writes"
+NAME_MODES = ("insert-name-error", "insert-switch", "pop-switch", "set-switch")
 MODES = ("unchanged", "create-rebind", "exec-rebind", "exec-rebind-error")
 
 def run(mode):
@@ -61,12 +62,58 @@ def run(mode):
         original.pop(name,None)
 
 
+def run_name(mode):
+    import importlib.machinery as m
+    import importlib._bootstrap as b
+    name = '_molt_spec_callback_witness'
+    original = sys.modules
+    registries = [{}, {}]
+    events, reads = [], 0
+    class MarkerError(Exception): pass
+    marker = MarkerError()
+    class Loader:
+        def create_module(self, spec): return None
+        def exec_module(self, module):
+            events.append('exec')
+    class Spec(m.ModuleSpec):
+        def __setattr__(self, k, v):
+            if k == '_initializing':
+                events.append('initializing:' + str(v))
+            return super().__setattr__(k, v)
+        def __getattribute__(self, k):
+            nonlocal reads
+            if k == 'name' and object.__getattribute__(self, '__dict__').get('_initializing') is True:
+                reads += 1
+                events.append('name:' + str(reads))
+                if mode == 'insert-name-error' and reads == 1:
+                    registries[0][name] = 'prior'
+                    raise marker
+                if (mode == 'insert-switch' and reads == 1 or
+                    mode == 'pop-switch' and reads == 2 or
+                    mode == 'set-switch' and reads == 3):
+                    sys.modules = registries[1]
+            return super().__getattribute__(k)
+    spec = Spec(name, Loader())
+    sys.modules = registries[0]
+    try:
+        try:
+            ans = b._load_unlocked(spec)
+        except Exception as exc:
+            result = 'original-error' if exc is marker else type(exc).__name__
+        else:
+            result = 'module' if ans.__name__ == name else 'unexpected'
+        values = [('missing' if name not in d else 'prior' if d[name] == 'prior' else 'module') for d in registries]
+        return dict(mode=mode, events=events, result=result, final=values)
+    finally:
+        sys.modules = original
+
+
 def main():
     if len(sys.argv) != 2 or sys.implementation.name != "cpython":
         raise SystemExit("usage: check_python_import_registry_writes.py /path/to/python_spec")
     executable = Path(sys.argv[1]).resolve(strict=True)
-    inputs = [{"mode": mode} for mode in MODES]
-    expected = [run(mode) for mode in MODES]
+    inputs = [{"mode": mode} for mode in (*MODES, *NAME_MODES)]
+    expected = [run(mode) for mode in MODES] + [run_name(mode) for mode in NAME_MODES]
     with tempfile.TemporaryDirectory(prefix="molt-plain-registry-writes-") as folder:
         request = Path(folder) / "request.json"
 

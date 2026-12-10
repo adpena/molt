@@ -3150,7 +3150,13 @@ creation publishes to the registry active after construction, success reads
 the live replacement, and failure rolls back the active entry while preserving
 the old registry. The oracle checks both dicts and the original error identity.
 
+Four additional schedules cover observable `spec.name` reads during insertion,
+completion pop, and reinsertion. A callback can rebind the live registry, but
+each operation uses its already selected receiver. A name-read error during
+insertion retains the callback's prior write and resets initialization without
+entering the loader's rollback handler.
+
 This is a narrow, serial boundary from [CPython's loader transaction](https://github.com/python/cpython/blob/v3.15.2/Lib/importlib/_bootstrap.py).
-It does not prove custom mappings, spec-name callbacks, lock ordering, dotted
-imports, reload, or native and Wasm conformance. Existing import-admission
-observations still own discovery and parent resolution.
+It does not prove arbitrary spec callbacks, custom mappings, lock ordering,
+dotted imports, reload, finalizer order, or native and Wasm conformance.
+Existing import-admission observations still own discovery and parent resolution.
