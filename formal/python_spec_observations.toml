@@ -2698,3 +2698,15 @@ description = "Observe successor publication, old-block finalizer reentry, and r
 model = "formal/lean/MoltPython/Spec/TeeFrontier.lean"
 checker = "formal/tests/check_python_itertools_tee_retirement.py"
 next = "Verify actual product lifetime and callback order through the native and Wasm entry points."
+
+[[fixtures]]
+path = "tests/differential/stdlib/itertools_pairwise_terminal_source.py"
+sha256 = "300ed0aa9df93632dba3e1a2d1bbc0609a5bbc28d8ef0039db606bafc8bd1059"
+
+[[fixtures.observations]]
+id = "itertools.pairwise-source-retirement"
+reference_operation = "itertools.pairwise_custody"
+description = "Check exact overlapping values and terminal source stop or error; the fixture also exercises nested retirement."
+model = "formal/lean/MoltPython/Spec/Pairwise.lean"
+checker = "formal/tests/check_python_itertools_pairwise_custody.py"
+next = "Run native and Wasm and separately model callback reentry and cached tuple lifetime."

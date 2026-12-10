@@ -49,6 +49,7 @@ import MoltPython.Spec.Compress
 import MoltPython.Spec.Cycle
 import MoltPython.Spec.GroupBy
 import MoltPython.Spec.Batched
+import MoltPython.Spec.Pairwise
 import MoltPython.Spec.AccumulateCustody
 import MoltPython.Spec.TeeFrontier
 import MoltPython.Spec.StringJoin
@@ -171,6 +172,7 @@ private def response (args : Json) : Except String Json := do
     | "itertools.cycle_source_release" => args.getObjValAs? (List Json) "inputs" >>= Cycle.requestOutputs
     | "itertools.groupby_custody" => args.getObjValAs? (List Json) "inputs" >>= GroupBy.requestOutputs
     | "itertools.batched_custody" => args.getObjValAs? (List Json) "inputs" >>= Batched.requestOutputs
+    | "itertools.pairwise_custody" => args.getObjValAs? (List Json) "inputs" >>= Pairwise.requestOutputs
     | "itertools.batched_construction" => args.getObjValAs? (List Json) "inputs" >>= Batched.constructionOutputs
     | "itertools.accumulate_custody" => args.getObjValAs? (List Json) "inputs" >>= AccumulateCustody.requestOutputs
     | "itertools.tee_frontier" => args.getObjValAs? (List Json) "inputs" >>= TeeFrontier.requestOutputs

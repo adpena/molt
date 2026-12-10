@@ -3449,3 +3449,14 @@ peer has prefetched a full successor block, a destructor that reads again
 can step past that successor, and the outer request restarts from the live
 block's first value. This models a bounded GIL observation, not arbitrary
 destruction schedules, garbage collection, or compiled backends.
+
+## Pairwise source retirement
+
+`itertools.pairwise_custody` runs a bounded scalar pull model against actual
+CPython. The first pair takes two successful pulls; subsequent pairs use the
+previous item and pull once. A real `None` can be that previous item. The first
+upstream stop or exception is returned with its original exception identity,
+then the wrapper remains exhausted without another source pull. The model does
+not represent callback reentry or result tuple recycling. The independent
+Python fixture includes reentry on the first pull. The tests do not establish
+compiled Molt conformance or target-specific destructor order.
