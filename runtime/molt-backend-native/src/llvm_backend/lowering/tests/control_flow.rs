@@ -27,14 +27,13 @@ fn scoped_frame_record_captures_a_zero_home_owner_and_skips_a_frameless_pop() {
         let mut check = TirOp::new(OpCode::CheckException, vec![], vec![]).with_exception_label(7);
         check.set_exception_edge_kind(ExceptionEdgeKind::Origin);
         if enters {
-            let trace_enter = check
-                .clone()
+            let trace_enter = TirOp::new(OpCode::Copy, vec![], vec![])
                 .with_origin(OpKind::TraceEnterSlot)
-                .with_opcode(OpCode::Copy)
-                .with_attrs(AttrDict::from_iter([
-                    ("s_value".into(), AttrValue::Str(func.name.clone())),
-                    ("value".into(), AttrValue::Int(0)),
-                ]));
+                .with_payload(crate::tir::ops::OpPayload::FrameEntry(0))
+                .with_attrs(AttrDict::from_iter([(
+                    "s_value".into(),
+                    AttrValue::Str(func.name.clone()),
+                )]));
             func.block_mut(func.entry_block).ops.push(trace_enter);
         }
         let entry = func.block_mut(func.entry_block);

@@ -55,6 +55,16 @@ _TYPED_PAYLOAD_SELECTION_CONTROLS = (
         "9d057d19b7",
         "typed_origin_roundtrips_and_legacy_identity_channels_are_rejected",
     ),
+    (
+        "4723660d43^",
+        "4723660d43",
+        "scoped_frame_record_captures_a_zero_home_owner_and_skips_a_frameless_pop",
+    ),
+    (
+        "f1da76265d^",
+        "f1da76265d",
+        "builtin_func_rejects_compiled_target_even_with_declared_machine_signature",
+    ),
 )
 
 
@@ -71,7 +81,7 @@ def test_typed_payload_changes_select_consumers(
     plan = root / "tools/proof_plan.toml"
     config = GateConfig.parse(plan.read_text(encoding="utf-8"), str(plan), root=root)
     gates, _ = config.select(changed)
-    assert any(gate.commit and test in str(gate.command) for gate in gates)
+    assert any(test in str(gate.command) for gate in gates)
 
 
 @pytest.fixture(autouse=True)

@@ -440,7 +440,7 @@ Local commands declare Cargo target access independently of toolchain availabili
 | `python-identity-catalog-authority` | 9 | 0 |
 | `builtin-binding-guard-authority` | 9 | 1 |
 | `wasm-optimizer-policy` | 6 | 1 |
-| `native-callable-abi` | 18 | 1 |
+| `native-callable-abi` | 22 | 1 |
 | `native-launch-abi` | 9 | 1 |
 | `runtime-regex` | 16 | 2 |
 | `stringprep-leaf` | 2 | 1 |
