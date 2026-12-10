@@ -3308,3 +3308,14 @@ The reference checker includes both signs at every exponent, selected
 fraction fields, exact NaN payloads on the four pinned CPython hosts,
 and deterministic raw-bit additions. Conversion effects and compiled
 Molt runtime representation are outside this observation.
+
+### Explicit-step binary64 nextafter
+
+`math.nextafter_steps_binary64` accepts two unsigned binary64 words and a
+nonnegative integer step count; it returns exact binary64 bits. It treats
+both zeros as the same position for distance, but an intermediate zero
+uses the starting sign and arrival uses the destination's exact bits.
+The Lean theorems prove exact arrival, remaining distance, intermediate
+zero sign, and the precedence of zero steps and the first NaN. This
+observation does not cover the one-step library path, argument binding,
+conversion callbacks, or any Molt product execution.

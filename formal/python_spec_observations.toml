@@ -2482,3 +2482,15 @@ description = "Measure spacing on absolute magnitude, including the smallest and
 model = "formal/lean/MoltPython/Spec/FloatUlp.lean"
 checker = "formal/tests/check_python_math_ulp_binary64.py"
 next = "Attach the exact backend result to this observation; keep conversion protocol and target NaN representation separate."
+
+[[fixtures]]
+path = "tests/differential/stdlib/math_nextafter_steps_protocol.py"
+sha256 = "6f9ea2dd89f477966b9038fd7969058d21fcb20e9dac0d313ebdfa8fba6dfbaf"
+
+[[fixtures.observations]]
+id = "math.nextafter-binary64-explicit-steps"
+reference_operation = "math.nextafter_steps_binary64"
+description = "Move by explicit steps towards the destination, preserving raw bits and the source sign at an intermediate zero."
+model = "formal/lean/MoltPython/Spec/FloatNextAfter.lean"
+checker = "formal/tests/check_python_math_nextafter_steps_binary64.py"
+next = "Attach exact native and Wasm results. Public binder, index and conversion callbacks remain separate observations."
