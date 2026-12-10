@@ -5818,13 +5818,10 @@ def test_python_bootstrap_installs_custody_under_isolated_startup(
 
 
 @pytest.mark.slow
-@capability_aware_proof_execution
 def test_real_minimal_cargo_link_has_one_selection_per_unit_and_compact_custody(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # This dependency-free fixture owns its headroom; keep real disk admission.
-    monkeypatch.setenv("MOLT_DISK_GUARD_HIGH_WATER_GB", "1")
     repo = tmp_path / "minimal-cargo-link"
     _initialize_clean_git_repo(repo)
     # Scratch may sit below another Cargo workspace (CI roots it in the
@@ -18013,7 +18010,7 @@ def test_r6_target_version_lanes_cover_every_supported_target_python() -> None:
     lanes = {
         lane.id: lane
         for lane in plan.named_lanes
-        if lane.id.startswith("r6.target-version-parity.")
+        if re.fullmatch(r"r6\.target-version-parity\.py[0-9]+", lane.id)
     }
     expected = {
         "r6.target-version-parity.py" + version.replace(".", ""): version

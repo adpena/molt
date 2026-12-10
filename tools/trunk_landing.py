@@ -14,7 +14,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import shlex
 import subprocess
 import sys
 import time
@@ -722,7 +721,7 @@ def exec_remote(argv: Sequence[str]) -> int:
             f"{exc}; spell the command as the plan's gates are (`python ...` with "
             "--toolchain python), not through a uv launcher"
         )
-    gate = SelectedGate(shlex.join(command), tuple(args.toolchain))
+    gate = SelectedGate(tuple(command), tuple(args.toolchain))
     config = GateConfig.load(repo / "tools/proof_plan.toml")
     try:
         run = run_remote(

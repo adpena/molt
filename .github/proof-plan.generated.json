@@ -9811,6 +9811,7 @@
       "local.process-environment-consumers.pytest-select-1": "none",
       "local.process-forwarding-custody.pytest": "none",
       "local.proof-plan-tests.pytest-select-0": "shared",
+      "local.proof-queue-cargo-link-admission.0": "shared",
       "local.public-contract.0": "none",
       "local.public-contract.pytest": "none",
       "local.python-effect-capability-authority.0": "shared",
@@ -9838,26 +9839,29 @@
       "local.rust-clippy-changed.0": "shared",
       "local.rust-closed-domains.0": "none",
       "local.rust-source-scan-consumers.pytest": "none",
+      "local.rust-structural-ratchet.0": "none",
       "local.rust-test-changed.0": "shared",
       "local.rust-toolchain.0": "none",
       "local.rust-toolchain.pytest": "none",
+      "local.scoreboard-cargo-target-admission.0": "none",
       "local.source-extension-package-sets.pytest": "none",
       "local.source-extension-package-sets.pytest-select-0": "none",
       "local.source-extension-proof-policy.pytest": "none",
       "local.source-extension-proof-policy.pytest-select-0": "none",
       "local.stdlib-intrinsic-contracts.0": "none",
       "local.stringprep-leaf.0": "shared",
+      "local.structural-baseline-validation.0": "none",
       "local.suite-honesty.0": "none",
       "local.suite-honesty.1": "none",
       "local.table-drift.0": "none",
       "local.table-drift.pytest": "none",
       "local.target-python-extension-release-identity.pytest": "none",
+      "local.target-python-parity-lane-coverage.0": "none",
       "local.tinygrad-op-contract.0": "none",
       "local.tinygrad-op-contract.1": "none",
       "local.tinygrad-op-contract.pytest": "none",
       "local.tir-midend.0": "shared",
       "local.tir-midend.1": "shared",
-      "local.tir-structural-ratchet.0": "none",
       "local.typed-facts-gate.pytest": "none",
       "local.wasm-facts-host-tool.0": "shared",
       "local.wasm-facts-host-tool.1": "shared",
@@ -9973,6 +9977,7 @@
       "local.process-environment-consumers.pytest-select-1": "python -m pytest -q -n auto --molt-worker-memory-gb=2.5 -k 'base_env_forces_repo_roots or run_k6_uses_live_tree_guard or k6_failure_retains_full_diagnostic or scenario_routes_its_summary_through_k6 or main_wraps_scenarios_in_repo_sentinel or db_stub_finds_the_worker' tests/test_demo_bench_memory_guard.py",
       "local.process-forwarding-custody.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=0.5 tests/tools/test_command_execution.py tests/tools/test_proof_wrapper_transparency.py",
       "local.proof-plan-tests.pytest-select-0": "python -m pytest -q -n auto --molt-worker-memory-gb=0.5 tests/test_proof_plan.py",
+      "local.proof-queue-cargo-link-admission.0": "python -m pytest -q -n 0 tests/tools/test_proof_queue.py::test_real_minimal_cargo_link_has_one_selection_per_unit_and_compact_custody",
       "local.public-contract.0": "python tools/public_contract_gate.py --check",
       "local.public-contract.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=2.5 tests/tools/test_public_contract_gate.py tests/tools/test_release_exit_gate.py tests/tools/test_release_criterion_receipt.py tests/tools/test_release_matrix_acceptance.py",
       "local.python-effect-capability-authority.0": "cargo test --locked -p molt-ir --lib python_effects_generated",
@@ -10000,26 +10005,29 @@
       "local.rust-clippy-changed.0": "python tools/check_changed_clippy.py --base {integration_upstream_commit} --mode {landing_mode}",
       "local.rust-closed-domains.0": "python -m pytest -q -n 0 --skip-slow tests/test_generator_manifest.py::test_live_gate_has_no_gating_violations",
       "local.rust-source-scan-consumers.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=0.5 tests/test_rust_source_scan.py",
+      "local.rust-structural-ratchet.0": "python tools/structural_audit.py --check --base {integration_upstream_commit}",
       "local.rust-test-changed.0": "python tools/check_changed_crate_tests.py --base {integration_upstream_commit}",
       "local.rust-toolchain.0": "python tools/check_rust_toolchain.py",
       "local.rust-toolchain.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=1.0 tests/tools/test_rust_toolchain_contract.py tests/cli/test_backend_manifest_contract.py",
+      "local.scoreboard-cargo-target-admission.0": "python -m pytest -q -n 0 tests/tools/test_perf_profile_selection.py::test_perfscore_uses_admitted_artifacts_for_explicit_lane",
       "local.source-extension-package-sets.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=1.0 tests/cli/test_source_extension_set_registry.py tests/cli/test_source_extension_manifest_authority.py tests/cli/test_source_extension_link_requirements.py tests/cli/test_source_extension_producer.py tests/cli/test_source_extension_candidate_attestation.py tests/cli/test_source_extension_candidate_transaction.py tests/cli/test_source_package_seal.py tests/test_exact_json.py tests/cli/test_external_native_scipy_package_seal.py tests/cli/test_atomic_io_authority.py tests/cli/test_python_module_names.py tests/cli/test_source_extension_runtime_imports.py tests/cli/test_source_extension_input_custody.py tests/cli/test_source_extension_target.py tests/cli/test_source_extension_language.py tests/cli/test_source_extension_compiler_target.py tests/cli/test_extension_wheel_retained_inputs.py tests/tools/test_native_link_benchmark.py tests/cli/test_cli_extension_commands.py::test_direct_build_audits_and_reseals_extracted_wheel tests/cli/test_source_extension_invocation.py tests/cli/test_source_extension_compiler_inputs.py",
       "local.source-extension-package-sets.pytest-select-0": "python -m pytest -q -n auto --molt-worker-memory-gb=1.0 -m 'not slow' tests/cli/test_source_build_environment_probe.py",
       "local.source-extension-proof-policy.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=1.0 tests/cli/test_source_extension_link_inputs.py tests/tools/test_source_extension_proof_family.py tests/tools/test_target_derived_toolchains.py tests/tools/test_python_custody_bootstrap.py tests/tools/test_scientific_stack_versions.py",
       "local.source-extension-proof-policy.pytest-select-0": "python -m pytest -q -n auto --molt-worker-memory-gb=1.0 -k 'proof_queue_pact_witness or proof_queue_rejects_scipy or proof_queue_requires_explicit_scipy or rejects_expected_extension_identity_drift' tests/tools/test_proof_queue.py",
       "local.stdlib-intrinsic-contracts.0": "python tools/check_stdlib_intrinsics.py --critical-allowlist",
       "local.stringprep-leaf.0": "cargo check --locked --manifest-path Cargo.toml -p molt-runtime-stringprep --lib",
+      "local.structural-baseline-validation.0": "python tools/structural_audit.py --check",
       "local.suite-honesty.0": "python tools/check_differential_suite_layout.py",
       "local.suite-honesty.1": "python tools/check_suite_honesty.py",
       "local.table-drift.0": "python tools/check_table_drift.py --check",
       "local.table-drift.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=2.5 tests/test_table_drift_gate.py tests/tools/test_gen_token_metadata.py tests/tools/test_gen_stdlib_module_union_memory_guard.py tests/test_compat_multibackend_oracle.py tests/test_molt_diff_memory_guard.py tests/test_molt_diff_expected_failures.py tests/test_molt_diff_scheduling.py tests/test_target_python_oracle.py tests/cli/test_cli_target_python.py tests/cli/test_backend_initialization_contract.py tests/cli/test_cli_cache_fingerprint.py",
       "local.target-python-extension-release-identity.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=1.0 tests/cli/test_source_extension_set_registry.py tests/cli/test_source_extension_producer.py",
+      "local.target-python-parity-lane-coverage.0": "python -m pytest -q -n 0 tests/tools/test_proof_queue.py::test_r6_target_version_lanes_cover_every_supported_target_python",
       "local.tinygrad-op-contract.0": "python tools/check_tinygrad_pin.py --check",
       "local.tinygrad-op-contract.1": "python tools/gen_gpu_op_contract.py --check",
       "local.tinygrad-op-contract.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=2.5 tests/test_gen_gpu_op_contract.py",
       "local.tir-midend.0": "cargo clippy --config 'build.warnings=\"deny\"' --locked --profile dev-fast -p molt-ir -p molt-passes -p molt-tir --all-targets --all-features",
       "local.tir-midend.1": "cargo test --locked --profile dev-fast -p molt-ir -p molt-passes -p molt-tir --all-features --no-fail-fast",
-      "local.tir-structural-ratchet.0": "python tools/structural_audit.py --check",
       "local.typed-facts-gate.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=0.5 tests/tools/test_check_typed_facts.py",
       "local.wasm-facts-host-tool.0": "cargo test --locked --profile release-fast -p molt-wasm-facts -p molt-artifact-publish -p molt-host-process --features molt-wasm-facts/host-tool --lib --bins --test wasm_link_facts_cli --no-fail-fast",
       "local.wasm-facts-host-tool.1": "python -m pytest -q tests/tools/test_wasm_link_fact_provider.py tests/test_wasm_link_validation.py::test_wasm_facts_decoder_rejects_schema_ambiguity",
@@ -11396,30 +11404,6 @@
       },
       {
         "command_ids": [
-          "local.tir-structural-ratchet.0"
-        ],
-        "description": "Check the structural ratchet when TIR classification or its audit changes.",
-        "gates": [
-          "python tools/structural_audit.py --check"
-        ],
-        "globs": [
-          "runtime/molt-ir/src/tir/ops.rs",
-          "runtime/molt-ir/src/tir/verify.rs",
-          "tools/structural_audit.py",
-          "tools/structural_audit_baseline.json"
-        ],
-        "modes": [
-          "presubmit"
-        ],
-        "name": "tir-structural-ratchet",
-        "precheck": true,
-        "toolchains": [
-          "python",
-          "git"
-        ]
-      },
-      {
-        "command_ids": [
           "local.rust-source-scan-consumers.pytest"
         ],
         "description": "Structural audit parsers and the shared Rust lexer select every parser consumer.",
@@ -11710,6 +11694,53 @@
         "toolchains": [
           "python",
           "cargo"
+        ]
+      },
+      {
+        "command_ids": [
+          "local.rust-structural-ratchet.0"
+        ],
+        "description": "Compare structural findings on changed Rust paths against the integration base.",
+        "gates": [
+          "python tools/structural_audit.py --check --base {integration_upstream_commit}"
+        ],
+        "globs": [
+          "runtime/**/*.rs",
+          "src/**/*.rs",
+          "tools/**/*.rs"
+        ],
+        "modes": [
+          "presubmit"
+        ],
+        "name": "rust-structural-ratchet",
+        "precheck": true,
+        "toolchains": [
+          "python",
+          "git"
+        ]
+      },
+      {
+        "command_ids": [
+          "local.structural-baseline-validation.0"
+        ],
+        "description": "Check the full ratchet when TIR classification, its baseline or its audit changes.",
+        "gates": [
+          "python tools/structural_audit.py --check"
+        ],
+        "globs": [
+          "runtime/molt-ir/src/tir/ops.rs",
+          "runtime/molt-ir/src/tir/verify.rs",
+          "tools/structural_audit.py",
+          "tools/structural_audit_baseline.json"
+        ],
+        "modes": [
+          "presubmit"
+        ],
+        "name": "structural-baseline-validation",
+        "precheck": true,
+        "toolchains": [
+          "python",
+          "git"
         ]
       },
       {
@@ -12172,6 +12203,69 @@
         "name": "consumer-receipt-encoding",
         "toolchains": [
           "python"
+        ]
+      },
+      {
+        "command_ids": [
+          "local.scoreboard-cargo-target-admission.0"
+        ],
+        "commit": true,
+        "description": "Check that scoreboard lane admission leaves Cargo targets lazy.",
+        "gates": [
+          "python -m pytest -q -n 0 tests/tools/test_perf_profile_selection.py::test_perfscore_uses_admitted_artifacts_for_explicit_lane"
+        ],
+        "globs": [
+          "src/molt/checkout_state.py",
+          "src/molt/dx.py"
+        ],
+        "name": "scoreboard-cargo-target-admission",
+        "precheck": true,
+        "toolchains": [
+          "python"
+        ]
+      },
+      {
+        "command_ids": [
+          "local.target-python-parity-lane-coverage.0"
+        ],
+        "commit": true,
+        "description": "Check that the named lanes cover every supported target Python.",
+        "gates": [
+          "python -m pytest -q -n 0 tests/tools/test_proof_queue.py::test_r6_target_version_lanes_cover_every_supported_target_python"
+        ],
+        "globs": [
+          "src/molt/target_python_policy.py"
+        ],
+        "name": "target-python-parity-lane-coverage",
+        "plan_entities": [
+          "named_lane"
+        ],
+        "precheck": true,
+        "toolchains": [
+          "python"
+        ]
+      },
+      {
+        "command_ids": [
+          "local.proof-queue-cargo-link-admission.0"
+        ],
+        "commit": true,
+        "description": "Exercise a real Cargo link through the guarded proof queue when its launch boundary changes.",
+        "gates": [
+          "python -m pytest -q -n 0 tests/tools/test_proof_queue.py::test_real_minimal_cargo_link_has_one_selection_per_unit_and_compact_custody"
+        ],
+        "globs": [
+          "src/molt/cargo_execution_policy.py",
+          "tools/molt_dev_gates.py",
+          "tools/proof_queue_pkg/guarded_execution.py"
+        ],
+        "name": "proof-queue-cargo-link-admission",
+        "precheck": true,
+        "toolchains": [
+          "python",
+          "git",
+          "cargo",
+          "rustc"
         ]
       },
       {
@@ -13933,6 +14027,13 @@
         "git",
         "kache"
       ],
+      "local.proof-queue-cargo-link-admission.0": [
+        "python",
+        "git",
+        "cargo",
+        "rustc",
+        "kache"
+      ],
       "local.public-contract.0": [
         "python"
       ],
@@ -14110,6 +14211,10 @@
       "local.rust-source-scan-consumers.pytest": [
         "python"
       ],
+      "local.rust-structural-ratchet.0": [
+        "python",
+        "git"
+      ],
       "local.rust-test-changed.0": [
         "python",
         "rustc",
@@ -14121,6 +14226,9 @@
         "python"
       ],
       "local.rust-toolchain.pytest": [
+        "python"
+      ],
+      "local.scoreboard-cargo-target-admission.0": [
         "python"
       ],
       "local.source-extension-package-sets.pytest": [
@@ -14149,6 +14257,10 @@
         "git",
         "kache"
       ],
+      "local.structural-baseline-validation.0": [
+        "python",
+        "git"
+      ],
       "local.suite-honesty.0": [
         "python"
       ],
@@ -14164,6 +14276,9 @@
         "rustfmt"
       ],
       "local.target-python-extension-release-identity.pytest": [
+        "python"
+      ],
+      "local.target-python-parity-lane-coverage.0": [
         "python"
       ],
       "local.tinygrad-op-contract.0": [
@@ -14188,10 +14303,6 @@
         "cargo",
         "git",
         "kache"
-      ],
-      "local.tir-structural-ratchet.0": [
-        "python",
-        "git"
       ],
       "local.typed-facts-gate.pytest": [
         "python"
