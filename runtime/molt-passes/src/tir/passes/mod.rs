@@ -22,7 +22,6 @@ pub mod effects;
 pub mod escape_analysis;
 pub mod exact_receiver_fields;
 mod exception_observation;
-pub mod fast_math;
 pub mod fast_path_expansion;
 pub mod frame_elision;
 pub mod frame_home_placement;

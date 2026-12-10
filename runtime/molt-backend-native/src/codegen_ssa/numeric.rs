@@ -16,7 +16,7 @@ use super::builder::{
 };
 use super::value_table::HeldCarrier;
 use crate::representation_plan::ProducerCarrierPlan;
-use crate::tir::ops::{AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::values::ValueId;
 use molt_codegen_abi as nanbox;
 use molt_ir::runtime_fn_generated::RuntimeFn;
@@ -32,10 +32,6 @@ pub(crate) struct Operand<V> {
 
 /// A raw lane's result and the carrier it is held in.
 pub(crate) type RawResult<V> = Option<(V, HeldCarrier)>;
-
-fn flag(op: &TirOp, key: &str) -> bool {
-    matches!(op.attrs.get(key), Some(AttrValue::Bool(true)))
-}
 
 fn raw_ints<B: CodegenBuilder>(
     b: &B,
@@ -119,7 +115,7 @@ pub(crate) fn binary_arith<B: CodegenBuilder>(
         return Some((b.word_value(value), HeldCarrier::RawI64));
     }
     let (left, right) = raw_floats(lhs, rhs)?;
-    let value = b.float_binary(float_op, left, right, flag(op, "fast_math"));
+    let value = b.float_binary(float_op, left, right);
     Some((value, HeldCarrier::RawF64))
 }
 
@@ -374,7 +370,7 @@ fn integer_quotient<B: CodegenBuilder>(
         OpKind::Div => {
             let left = b.int_to_float(left);
             let right = b.int_to_float(right);
-            let value = b.float_binary(FloatBinary::Divide, left, right, false);
+            let value = b.float_binary(FloatBinary::Divide, left, right);
             b.float_to_bits(value)
         }
         OpKind::Floordiv => {
@@ -415,15 +411,15 @@ fn float_quotient<B: CodegenBuilder>(
     right: B::Value,
 ) -> B::Value {
     match name {
-        OpKind::Div => b.float_binary(FloatBinary::Divide, left, right, false),
+        OpKind::Div => b.float_binary(FloatBinary::Divide, left, right),
         OpKind::Mod => {
             let zero = b.float_constant(0.0);
-            let remainder = b.float_binary(FloatBinary::Remainder, left, right, false);
+            let remainder = b.float_binary(FloatBinary::Remainder, left, right);
             let nonzero = b.float_compare(FloatComparison::UnorderedOrNotEqual, remainder, zero);
             let negative = b.float_compare(FloatComparison::OrderedLess, remainder, zero);
             let divisor_negative = b.float_compare(FloatComparison::OrderedLess, right, zero);
             let differ = b.bit_xor(negative, divisor_negative);
-            let adjusted = b.float_binary(FloatBinary::Add, remainder, right, false);
+            let adjusted = b.float_binary(FloatBinary::Add, remainder, right);
             let signed = b.select(differ, adjusted, remainder);
             let divisor_bits = b.float_to_bits(right);
             let sign = b.and(divisor_bits, 1 << 63);

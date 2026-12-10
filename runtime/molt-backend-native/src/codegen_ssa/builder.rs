@@ -300,14 +300,12 @@ pub(crate) trait CodegenBuilder: BranchBuilder {
     fn int_invert(&mut self, word: Self::Word) -> Self::Word;
     fn bit_not(&mut self, bit: Self::Predicate) -> Self::Predicate;
 
-    /// `fast_math` is a hint that the op carries the fast-math annotation; a
-    /// backend with no relaxed float mode ignores it.
+    /// Strict IEEE floating-point arithmetic.
     fn float_binary(
         &mut self,
         op: FloatBinary,
         left: Self::Value,
         right: Self::Value,
-        fast_math: bool,
     ) -> Self::Value;
     /// Strict IEEE square root; late TIR owns Python domain checking.
     fn float_sqrt(&mut self, value: Self::Value) -> Self::Value;

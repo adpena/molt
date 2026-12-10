@@ -516,7 +516,7 @@ pub fn build_default_pipeline(target_info: TargetInfo) -> PassManager {
 ///   (block removal).
 /// * `OpsOnly` — rewrites/removes ops within blocks, never an exception-edge
 ///   op or terminator: canonicalize (×2), unboxing, gvn, refcount_elim,
-///   dead_store_elim, strength_reduction, fast_math, copy_prop,
+///   dead_store_elim, strength_reduction, copy_prop,
 ///   tuple_scalarize.
 /// * `ReadOnly` — only marks attrs/metadata, no executable-IR change: bce
 ///   (typed bounds proof).
@@ -610,9 +610,6 @@ pub fn build_default_pipeline_for(target_info: TargetInfo, entry: PipelineEntry)
         // the bounds prove equal, becomes one in-place reverse.
         pass("slice_reverse", Cfg, |environment, f, _am, _tti| {
             passes::slice_reverse::run(environment, f)
-        }),
-        pass("fast_math", OpsOnly, |_environment, f, _am, _tti| {
-            passes::fast_math::run(f)
         }),
         // branchless_count rewrites a `CondBranch` cond-block into a `Branch`
         // and removes the then/else blocks → CFG mutation. Gated by the cost
@@ -1215,7 +1212,6 @@ mod tests {
                 "sccp",
                 "strength_reduction",
                 "slice_reverse",
-                "fast_math",
                 "branchless_count",
                 "bce",
                 "async_work_poll",

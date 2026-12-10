@@ -98,7 +98,7 @@ pub struct TirFunction {
     pub(super) entries_resolved: bool,
     pub(super) frame_locals_exposed: bool,
     pub(super) parameter_custody: Box<[ParameterCustody]>,
-    /// Function-level attributes (e.g. "fast_math", "closure_specialized").
+    /// Function-level attributes.
     pub attrs: AttrDict,
     /// Canonical refined type facts for SSA values that are not block
     /// arguments. Block arguments still carry their type on `TirValue`; this

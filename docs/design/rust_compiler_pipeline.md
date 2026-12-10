@@ -1056,6 +1056,48 @@ The SimpleIR keys (`_simple_out`, `_simple_result_N`, `_var`, `_simple_var_opera
 Rule 2 (HF-1068): the emitter builds IR only through a builder (create block, append op, add block
 argument, attach fact), never by constructing `TirOp` or `TirBlock`, so the storage can become an
 arena or a Cranelift-style data-flow graph later.
+
+The `ConstBool` audit at `e137666afe` counts 33 files that encode its shape, classification, or
+execution, including generated copies and source-text test pins. Registry and generator rules
+live in `runtime/molt-ir/src/tir/op_kinds.toml:823,1146,1463,1535,1601,1655,1832,4451,5316,6616`,
+`tools/op_kinds/schema.py:331,346`, and `tools/op_kinds/render_rust.py:2279,2387`. Projections
+live in `runtime/molt-ir/src/tir/op_kinds_generated.rs:292,31967,32245,33771,36163,43364,44003`,
+`src/molt/frontend/lowering/op_kinds_generated.py:1735,4712`, and
+`src/molt/_wasm_abi_generated.py:18449`. The source literal, frontend wire shape, and
+literal classification live in `src/molt/frontend/visitors/expressions.py:392`,
+`src/molt/frontend/lowering/serialization_basic_ops.py:134`, and
+`src/molt/frontend/lowering/serialization.py:69`. Admission, construction, verification,
+printing, cache encoding, and SimpleIR projection are in `runtime/molt-ir/src/literal_payload.rs:129,217`,
+`runtime/molt-ir/src/tir/ssa/op_lowering.rs:162`, `runtime/molt-ir/src/tir/ops.rs:360,813,880,1390`,
+`runtime/molt-ir/src/tir/verify.rs:570`, `runtime/molt-ir/src/tir/printer.rs:203,433`,
+`runtime/molt-ir/src/tir/serialize.rs:140,336,453`, and
+`runtime/molt-passes/src/tir/lower_to_simple/op_lowering.rs:142`. The typed lowering model,
+scalar representation, and frame splitting classify it in
+`runtime/molt-ir/src/tir/lowering_model/ops.rs:64,263`,
+`runtime/molt-passes/src/representation_facts.rs:885`, and
+`runtime/molt-passes/src/tir/lower_from_simple/frame_split.rs:613`. Rewrite decisions consult
+or assign its payload in `runtime/molt-passes/src/tir/passes/canonicalize.rs:66,319`,
+`runtime/molt-passes/src/tir/passes/sccp/mod.rs:1090,1139`,
+`runtime/molt-passes/src/tir/passes/gvn/keys.rs:41`,
+`runtime/molt-passes/src/tir/passes/check_exception_elim/classify.rs:21`,
+`runtime/molt-passes/src/tir/passes/value_identity.rs:113`,
+`runtime/molt-passes/src/tir/passes/type_flow/class_tests.rs:47`,
+`runtime/molt-passes/src/tir/passes/local_raise_transfer/virtualize.rs:903,1234`,
+`runtime/molt-passes/src/tir/passes/inliner/packed_wrapper.rs:409`, and
+`runtime/molt-passes/src/tir/passes/inliner/packed_read.rs:333`. The shared walker and
+constant lowering use `runtime/molt-backend-native/src/codegen_ssa/walk.rs:171` and
+`runtime/molt-backend-native/src/codegen_ssa/constants.rs:124`. Cranelift emits the bit at
+`runtime/molt-backend-native/src/native_backend/codegen_builder.rs:495`. LLVM native and
+Wasm share `runtime/molt-backend-native/src/llvm_backend/lowering/codegen_builder.rs:798`.
+Those immediate paths have no runtime entry. `tests/test_gen_op_kinds.py:1301,1434,1564,1804,2509,2561,2570,3910`
+checks the registry and pins generated text. At the same density, 33 files per operation across
+158 TIR op kinds would mean 5,214 file-operation incidences for generators and ratchets to
+police. The first approved regret, HF-1080, puts the meaning in one definition that the
+reference interpreter, rewrite rules, and lowering all read. HF-821 locates that definition
+in an operation body over a small set of TIR primitives. For `ConstBool`, the definition binds
+the typed boolean immediate to its result. Verification reads the same signature, folding
+reads the same body, and backend builders choose the instruction for the primitive.
+
 Purity: each rule row is a function of (node, its module's symbol table, tables), plus the settled
 import provider for `Import` rows and the module slot table for global routes, both per-module
 inputs. Ids are keyed by symbol-table block, never by a global counter; constants intern in a

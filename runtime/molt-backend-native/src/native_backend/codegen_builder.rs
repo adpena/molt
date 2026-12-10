@@ -295,7 +295,7 @@ impl CodegenBuilder for NativeCodegen<'_, '_> {
         self.ins().sqrt(value)
     }
 
-    fn float_binary(&mut self, op: FloatBinary, left: Value, right: Value, _fast: bool) -> Value {
+    fn float_binary(&mut self, op: FloatBinary, left: Value, right: Value) -> Value {
         match op {
             FloatBinary::Add => self.ins().fadd(left, right),
             FloatBinary::Sub => self.ins().fsub(left, right),

@@ -486,7 +486,11 @@ impl Unpack {
             OpPayload::None => (op.opcode == OpCode::UnpackSequence
                 || op.origin == Some(OpKind::UnpackSequence))
             .then_some(Self::Exact),
-            _ => None,
+            OpPayload::FloatBits(_)
+            | OpPayload::Int(_)
+            | OpPayload::Bool(_)
+            | OpPayload::ExceptionLabel(_)
+            | OpPayload::FieldOffset(_) => None,
         }
     }
 }

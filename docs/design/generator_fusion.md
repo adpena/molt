@@ -44,7 +44,7 @@ backends — Cranelift and LLVM, native and wasm32 — benefit, not just LLVM).
 - **NO TIR function inliner; NO mem2reg/SROA** (pass list passes/mod.rs:156-229: range_devirt,
   iter_devirt, deforestation, loop_unroll, canonicalize, unboxing, block_versioning, gvn, licm,
   escape_analysis, refcount_elim, dead_store_elim, sccp, strength_reduction,
-  fast_math, branchless_count, bce, copy_prop, dce). SCCP + escape_analysis
+  branchless_count, bce, copy_prop, dce). SCCP + escape_analysis
   exist; inliner + SROA do not.
 - **Whole-program TIR**: cli.py `_build_module_code_ops` assembles ALL modules (stdlib + user) into
   ONE IR; every function body (incl. os.walk's poll) is visible to backend/TIR passes. So

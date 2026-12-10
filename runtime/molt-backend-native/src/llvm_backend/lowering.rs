@@ -11,8 +11,6 @@ use crate::llvm_backend::execution_abi::ExecutionModuleExt;
 use molt_ir::OpKind;
 use std::cell::RefCell;
 
-use crate::tir::ops::{AttrValue, TirOp};
-
 #[cfg(feature = "llvm")]
 use crate::llvm_backend::execution_abi::prepend_execution_context;
 #[cfg(feature = "llvm")]
@@ -20,7 +18,7 @@ use inkwell::basic_block::BasicBlock;
 #[cfg(feature = "llvm")]
 use inkwell::types::BasicType;
 #[cfg(feature = "llvm")]
-use inkwell::values::{BasicValueEnum, FastMathFlags, FunctionValue};
+use inkwell::values::{BasicValueEnum, FunctionValue};
 #[cfg(feature = "llvm")]
 use molt_codegen_abi as nanbox;
 #[cfg(feature = "llvm")]
@@ -264,27 +262,6 @@ impl<'ctx> nanbox::word::BranchBuilder for LlvmWords<'_, 'ctx> {
     }
 }
 
-// ── LLVM fast-math flag constants (from llvm-sys LLVMFastMath* definitions) ──
-//
-// AllowReassoc | NoNaNs | NoInfs | NoSignedZeros | AllowReciprocal
-//             | AllowContract | ApproxFunc  (= "fast" in IR text)
-#[cfg(feature = "llvm")]
-fn llvm_fast_math_all() -> FastMathFlags {
-    FastMathFlags::AllowReassoc
-        | FastMathFlags::NoNaNs
-        | FastMathFlags::NoInfs
-        | FastMathFlags::NoSignedZeros
-        | FastMathFlags::AllowReciprocal
-        | FastMathFlags::AllowContract
-        | FastMathFlags::ApproxFunc
-}
-
-/// Return `true` when `op.attrs[key]` is `AttrValue::Bool(true)`.
-#[cfg(feature = "llvm")]
-fn has_attr(op: &TirOp, key: &str) -> bool {
-    matches!(op.attrs.get(key), Some(AttrValue::Bool(true)))
-}
-
 /// Standalone lowering fixtures supply carrier overrides for deliberately
 /// partial test bodies. Production receives the plan with its terminal body.
 #[cfg(test)]
@@ -375,20 +352,6 @@ pub(crate) fn lower_prepared_tir_to_llvm<'ctx>(
             AttributeLoc::Function,
             backend.context.create_enum_attribute(kind, 0),
         );
-    }
-
-    // 7. If any op in this function carries `fast_math = true`, annotate the
-    //    function with `"unsafe-fp-math"="true"`.  This is the function-level
-    //    fallback for LLVM passes that inspect function attributes rather than
-    //    per-instruction fast-math flags.
-    let has_any_fast_math = func
-        .blocks()
-        .any(|blk| blk.ops.iter().any(|op| has_attr(op, "fast_math")));
-    if has_any_fast_math {
-        let attr = backend
-            .context
-            .create_string_attribute("unsafe-fp-math", "true");
-        llvm_fn.add_attribute(AttributeLoc::Function, attr);
     }
 
     Ok(llvm_fn)

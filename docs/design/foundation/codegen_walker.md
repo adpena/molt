@@ -75,9 +75,10 @@ The cost is one large Cranelift change; its proof is the differential suite, not
   dispatch and the diagnostics list. LLVM's own repairs stay in its `finish_function`: the
   `entry_trampoline` (LLVM forbids predecessors of the entry block; Cranelift does not), the
   `unreachable` fill for unterminated blocks, phi incoming wiring, the `noinline` partition
-  attribute and the function-level `unsafe-fp-math` attribute. Two name-keyed reads become typed
-  inputs in W1: the per-op `has_attr(op, "fast_math")` string key becomes a typed op fact, and
-  `function_repr_facts.get(&func.name)` travels with the `TirFunction` instead of a name lookup.
+  attribute. W1 moves the representation facts to the `TirFunction`.
+  HF-1068 retired the fast-math pass and LLVM function scan. The frontend never
+  supplied the function flag the pass read. Cranelift and LLVM both emit strict
+  floating-point operations on this route.
   First piece (2026-11-12): `codegen_ssa::ValueTable`, one dense slot per `ValueId` holding the
   backend value and its `TirType` together, replaces LLVM's two `HashMap`s (94 paired inserts),
   and refuses a value numbered past `next_value` instead of growing. Obligation found doing it:
