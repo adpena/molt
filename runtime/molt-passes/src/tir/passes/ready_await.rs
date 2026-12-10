@@ -14,7 +14,7 @@ use crate::tir::function::{TirFunction, TirModule};
 use crate::tir::op_kinds_generated::{
     copy_kind_mints_owned_alias_ref_table, opcode_is_state_machine_table,
 };
-use crate::tir::ops::{AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::values::ValueId;
 
 #[derive(Clone, Copy)]
@@ -181,9 +181,9 @@ fn specialize(func: &mut TirFunction, ready_bodies: &HashSet<FunctionId>) -> usi
                     pending,
                 });
             } else if (op.opcode == OpCode::StateYield || op.opcode == OpCode::StateSet)
-                && let Some(AttrValue::Int(state)) = op.attrs.get("value")
+                && let Some(state) = op.resume_state()
             {
-                *owners.entry(*state).or_default() += 1;
+                *owners.entry(state).or_default() += 1;
             }
         }
     }

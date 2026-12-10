@@ -86,7 +86,7 @@ use crate::tir::analysis::{AnalysisManager, ImmediateDoms, LoopForest, LoopFores
 use crate::tir::blocks::{BlockId, Terminator, TirBlock};
 use crate::tir::dominators;
 use crate::tir::function::TirFunction;
-use crate::tir::ops::{AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, OpPayload, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
 
@@ -445,12 +445,10 @@ impl HomeBindings {
         {
             return None;
         }
-        let Some(AttrValue::Int(value)) = entry.attrs.get("value") else {
-            return None;
-        };
-        FrameEntryKind::from_entry_value(*value)
+        let value = entry.frame_entry_value()?;
+        FrameEntryKind::from_entry_value(value)
             .shape()
-            .filter(|shape| shape.entry_value() == *value)
+            .filter(|shape| shape.entry_value() == value)
     }
 
     /// The bindings of `func`'s homes, or `None` when the analysis does not
@@ -1025,7 +1023,7 @@ impl<'a> Planner<'a> {
     /// publication.
     fn word_of(&self, op: &TirOp) -> Option<usize> {
         if op.opcode == OpCode::FrameSetLocation {
-            return location_of(op).map(|_| self.slots);
+            return op.published_location().map(|_| self.slots);
         }
         home_slot(op).filter(|slot| *slot < self.slots)
     }
@@ -1053,7 +1051,7 @@ impl<'a> Planner<'a> {
 
     fn is_candidate(&self, bid: BlockId, index: usize, op: &TirOp) -> bool {
         if op.opcode == OpCode::FrameSetLocation {
-            return self.bindings == Bindings::Unowned && location_of(op).is_some();
+            return self.bindings == Bindings::Unowned && op.published_location().is_some();
         }
         if self.bindings == Bindings::Owned
             && !self
@@ -1524,7 +1522,7 @@ impl<'a> Planner<'a> {
             }
             let at = Point::BeforeOp(bid, index);
             if op.opcode == OpCode::FrameSetLocation {
-                if let Some(id) = location_of(op) {
+                if let Some(id) = op.published_location() {
                     state.dirty[location] = candidates.contains(&(bid, index));
                     state.known[location] = Known::Value(Bound::Location(id));
                 }
@@ -1747,13 +1745,7 @@ fn value_source(op: &TirOp) -> Option<ValueId> {
 fn home_write(slot: usize, value: ValueId) -> TirOp {
     let mut op = TirOp::new(OpCode::Copy, vec![value], vec![]);
     op.origin = Some(OpKind::FrameHomeStore);
-    op.attrs.insert("value".into(), AttrValue::Int(slot as i64));
-    op
-}
-
-fn location_write(id: i64) -> TirOp {
-    let mut op = TirOp::new(OpCode::FrameSetLocation, vec![], vec![]);
-    op.attrs.insert("value".into(), AttrValue::Int(id));
+    op.payload = OpPayload::FrameHome(slot as i64);
     op
 }
 
@@ -1774,7 +1766,7 @@ fn home_writes(
     for &(slot, bound) in writes {
         match bound {
             Bound::Value(value) => plain.push(home_write(slot, value)),
-            Bound::Location(id) => plain.push(location_write(id)),
+            Bound::Location(id) => plain.push(TirOp::publish_location(id)),
             Bound::Joined { .. } => unreachable!("placement writes no joined binding"),
             Bound::Carried(header) => {
                 let header = &params[&header];
@@ -1873,14 +1865,6 @@ fn add_carry_params(
         params.insert(header, CarryParams { flag, values });
     }
     (params, grown)
-}
-
-/// The LocationId a publication writes.
-fn location_of(op: &TirOp) -> Option<i64> {
-    match op.attrs.get("value") {
-        Some(AttrValue::Int(id)) => Some(*id),
-        _ => None,
-    }
 }
 
 /// Rewrite `func` by `plan`. Returns the carried parameters it wrote, which

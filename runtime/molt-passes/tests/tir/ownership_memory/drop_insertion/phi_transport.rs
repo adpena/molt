@@ -522,7 +522,7 @@ fn activation_handler_argument_keeps_a_reloaded_frame_value() {
         default_args: vec![],
     };
     let mut reload = op(OpCode::ClosureLoad, vec![frame], vec![loaded]);
-    reload.attrs.insert("value".into(), AttrValue::Int(24));
+    reload.payload = molt_ir::tir::ops::OpPayload::ActivationSlot(24);
     func.insert_block(block(first, vec![], vec![], done()));
     func.insert_block(block(
         resume,

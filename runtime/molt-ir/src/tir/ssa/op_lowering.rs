@@ -148,11 +148,16 @@ impl<'a> SsaContext<'a> {
         // `value` is the typed star position. Neither becomes an attr.
         let literal_kind = opcode_literal_payload_kind_table(opcode);
         let owned_literal = matches!(literal_kind, Some(LiteralPayloadKind::Owned(_)));
+        let activation = op
+            .value
+            .and_then(|value| OpPayload::activation(opcode, Some(op.kind), value));
         let (payload, value) = if op.kind == crate::OpKind::UnpackStar {
             let payload = match op.value.map(u32::try_from) {
                 Some(Ok(before)) => OpPayload::Star(StarShape { before }),
                 _ => OpPayload::None,
             };
+            (payload, None)
+        } else if let Some(payload) = activation {
             (payload, None)
         } else {
             match literal_kind {

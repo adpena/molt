@@ -1089,8 +1089,8 @@ fn short_ascii_region_preserves_the_generic_parser_and_observers() {
         }
         assert!(
             !ops.iter().any(|op| matches!(
-                (op.origin, op.attrs.get("value")),
-                (Some(OpKind::FrameHomeStore), Some(AttrValue::Int(1 | 2)))
+                (op.origin, op.frame_home_index()),
+                (Some(OpKind::FrameHomeStore), Some(1 | 2))
             )),
             "the numeric loop writes a home outside the poll's service block:\n{}",
             crate::tir::printer::print_function(&func)

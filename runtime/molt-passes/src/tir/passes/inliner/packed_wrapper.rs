@@ -136,14 +136,12 @@ fn frame(func: &TirFunction, id: FunctionId, prefix: FramePrefix) -> Option<Fram
     {
         return None;
     }
-    let AttrValue::Int(encoded) = entry.attrs.get("value")? else {
-        return None;
-    };
+    let encoded = entry.frame_entry_value()?;
     let AttrValue::Str(owner) = entry.attrs.get("s_value")? else {
         return None;
     };
-    let shape = FrameEntryKind::from_entry_value(*encoded).shape()?;
-    if owner.is_empty() || shape.entry_value() != *encoded {
+    let shape = FrameEntryKind::from_entry_value(encoded).shape()?;
+    if owner.is_empty() || shape.entry_value() != encoded {
         return None;
     }
     Some(Frame {
@@ -781,7 +779,7 @@ mod tests {
         // Install the same typed publications supplied by module integration.
         for op in wrapper.blocks_mut().flat_map(|b| &mut b.ops) {
             if op.origin == Some(OpKind::TraceEnterSlot) {
-                op.attrs.insert("value".into(), AttrValue::Int(4));
+                op.payload = molt_ir::tir::ops::OpPayload::FrameEntry(4);
             } else if op.opcode == OpCode::ConstNone {
                 let Some(name) = op.simple_ir_out() else {
                     continue;

@@ -12,11 +12,8 @@ fn block(id: BlockId, ops: Vec<TirOp>, terminator: Terminator) -> TirBlock {
 }
 
 fn operation(opcode: OpCode, operands: Vec<ValueId>, value: Option<i64>) -> TirOp {
-    TirOp::new(opcode, operands, vec![]).with_attrs(
-        value
-            .map(|value| AttrDict::from_iter([("value".into(), AttrValue::Int(value))]))
-            .unwrap_or_default(),
-    )
+    TirOp::new(opcode, operands, vec![])
+        .with_payload(value.map_or(OpPayload::None, OpPayload::ResumeState))
 }
 
 fn branch(target: BlockId) -> Terminator {

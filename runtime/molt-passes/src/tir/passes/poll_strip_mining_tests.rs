@@ -117,7 +117,7 @@ fn counted_loop(variant: Variant) -> Fixture {
         func.value_types.insert(home, TirType::I64);
         let mut store = op(OpCode::Copy, vec![induction], vec![home]);
         store.origin = Some(molt_ir::OpKind::FrameHomeStore);
-        store.attrs.insert("value".into(), AttrValue::Int(0));
+        store.payload = molt_ir::tir::ops::OpPayload::FrameHome(0);
         body_ops.insert(0, store);
     }
     if variant == Variant::CallInBody {

@@ -1,9 +1,5 @@
 use super::*;
-
-fn set_state(mut op: TirOp, state: i64) -> TirOp {
-    op.attrs.insert("value".into(), AttrValue::Int(state));
-    op
-}
+use molt_ir::tir::ops::OpPayload;
 
 fn activation() -> (TirFunction, BlockId, BlockId, ValueId) {
     let mut func = TirFunction::new(
@@ -98,15 +94,16 @@ fn activation_yield_transfers_pair_and_releases_element_owner_before_suspending(
     let reloaded = fresh(&mut func, TirType::DynBox);
     func.block_mut(first).ops = vec![
         named_call("fixture_external_call", vec![], vec![element]),
-        set_state(op(OpCode::ClosureStore, vec![frame, element], vec![]), 24),
+        op(OpCode::ClosureStore, vec![frame, element], vec![])
+            .with_payload(OpPayload::ActivationSlot(24)),
         op(OpCode::BuildTuple, vec![element], vec![pair]),
-        set_state(op(OpCode::StateYield, vec![pair], vec![]), 9),
+        op(OpCode::StateYield, vec![pair], vec![]).with_payload(OpPayload::ResumeState(9)),
     ];
     func.block_mut(first).terminator = Terminator::Unreachable;
-    func.block_mut(resume).ops = vec![set_state(
-        op(OpCode::ClosureLoad, vec![frame], vec![reloaded]),
-        24,
-    )];
+    func.block_mut(resume).ops = vec![
+        op(OpCode::ClosureLoad, vec![frame], vec![reloaded])
+            .with_payload(OpPayload::ActivationSlot(24)),
+    ];
     func.block_mut(resume).terminator = Terminator::Return {
         values: vec![reloaded],
     };
@@ -178,16 +175,15 @@ fn activation_wait_pending_and_ready_paths_both_release_invocation_future() {
     let result = fresh(&mut func, TirType::DynBox);
     let block = func.block_mut(resume);
     block.ops = vec![
-        set_state(op(OpCode::ClosureLoad, vec![frame], vec![future]), 24),
-        set_state(TirOp::const_int(35, pending), 9),
-        set_state(
-            op(OpCode::StateTransition, vec![future, pending], vec![result])
-                .with_exception_frame_metadata(molt_ir::tir::ops::ExceptionFrameMetadata {
-                    await_slot: Some(24),
-                    ..Default::default()
-                }),
-            10,
-        ),
+        op(OpCode::ClosureLoad, vec![frame], vec![future])
+            .with_payload(OpPayload::ActivationSlot(24)),
+        TirOp::const_int(35, pending),
+        op(OpCode::StateTransition, vec![future, pending], vec![result])
+            .with_exception_frame_metadata(molt_ir::tir::ops::ExceptionFrameMetadata {
+                await_slot: Some(24),
+                ..Default::default()
+            })
+            .with_payload(OpPayload::ResumeState(10)),
     ];
     block.terminator = Terminator::Return {
         values: vec![result],
@@ -215,7 +211,7 @@ fn activation_wait_pending_and_ready_paths_both_release_invocation_future() {
         let persistent = block.ops.iter().position(|op| {
             op.opcode == OpCode::ClosureStore
                 && op.operands == [frame, future]
-                && op.attrs.get("value") == Some(&molt_ir::tir::ops::AttrValue::Int(24))
+                && op.activation_slot_offset() == Some(24)
         });
         assert_eq!(
             persistent.is_some(),

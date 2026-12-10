@@ -26,8 +26,8 @@ use crate::tir::passes::spliced_frame::{
 use crate::tir::types::TirType;
 use crate::tir::values::{TirValue, ValueId};
 
+use super::attr_original_kind;
 use super::slots::{SlotDef, SlotPlan};
-use super::{attr_original_kind, attr_value_int};
 
 pub(super) fn const_int_op(result: ValueId, value: i64) -> TirOp {
     TirOp::const_int(value, result)
@@ -426,8 +426,9 @@ pub(super) fn clone_and_rewrite_poll(
                     if let Some(&value) = held.get(&(bid, op_index)) {
                         owners.record_held(value);
                         if let Some(state) = state.as_mut()
-                            && let Some(slot) =
-                                attr_value_int(op).and_then(|offset| plan.slot_of(offset))
+                            && let Some(slot) = op
+                                .activation_slot_offset()
+                                .and_then(|offset| plan.slot_of(offset))
                         {
                             state[slot] = Some(SlotDef::Stored {
                                 block: bid,

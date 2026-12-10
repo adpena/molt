@@ -262,7 +262,7 @@ fn check_between(ops: &[TirOp], location: Option<i64>) -> Result<(), Refusal> {
     for op in ops {
         match op.opcode {
             OpCode::FrameSetLocation => {
-                if location.is_none() || frame_location(op) != location {
+                if location.is_none() || op.published_location() != location {
                     return Err(Refusal::LocationDiffers);
                 }
             }
@@ -278,14 +278,7 @@ fn location_before(ops: &[TirOp]) -> Option<i64> {
     ops.iter()
         .rev()
         .find(|op| op.opcode == OpCode::FrameSetLocation)
-        .and_then(frame_location)
-}
-
-fn frame_location(op: &TirOp) -> Option<i64> {
-    match op.attrs.get("value") {
-        Some(AttrValue::Int(location)) => Some(*location),
-        _ => None,
-    }
+        .and_then(TirOp::published_location)
 }
 
 /// The handler identity of an operand-free `CheckException`: its label, its

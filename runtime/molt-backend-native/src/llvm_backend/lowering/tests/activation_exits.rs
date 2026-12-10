@@ -6,6 +6,7 @@
 use super::*;
 #[cfg(feature = "llvm")]
 use crate::llvm_backend::execution_abi::ExecutionModuleExt;
+use molt_ir::tir::ops::OpPayload;
 
 const RESUME_STATE: i64 = 7;
 const RUNNING_STATE: i64 = 9;
@@ -18,10 +19,6 @@ struct NormalizedWait {
 
 fn tir_op(opcode: OpCode, operands: Vec<ValueId>, results: Vec<ValueId>, attrs: AttrDict) -> TirOp {
     TirOp::new(opcode, operands, results).with_attrs(attrs)
-}
-
-fn state_attr(state: i64) -> AttrDict {
-    AttrDict::from_iter([("value".into(), AttrValue::Int(state))])
 }
 
 /// The wait `drop_insertion::activation` exposes, over the poll frame
@@ -50,21 +47,16 @@ fn normalized_wait(name: &str, poll_call: bool) -> NormalizedWait {
     let pending = func.fresh_block();
     let ready = func.fresh_block();
     let mut poll_ops = vec![
-        tir_op(
-            OpCode::ClosureLoad,
-            vec![ValueId(0)],
-            vec![future],
-            state_attr(0),
-        ),
-        tir_op(OpCode::StateSet, vec![], vec![], state_attr(RESUME_STATE)),
+        TirOp::new(OpCode::ClosureLoad, vec![ValueId(0)], vec![future])
+            .with_payload(OpPayload::ActivationSlot(0)),
+        TirOp::new(OpCode::StateSet, vec![], vec![])
+            .with_payload(OpPayload::ResumeState(RESUME_STATE)),
     ];
     if !poll_call {
-        poll_ops.push(tir_op(
-            OpCode::ClosureLoad,
-            vec![ValueId(0)],
-            vec![polled],
-            state_attr(8),
-        ));
+        poll_ops.push(
+            TirOp::new(OpCode::ClosureLoad, vec![ValueId(0)], vec![polled])
+                .with_payload(OpPayload::ActivationSlot(8)),
+        );
     }
     if poll_call {
         poll_ops.push(tir_op(
@@ -112,7 +104,8 @@ fn normalized_wait(name: &str, poll_call: bool) -> NormalizedWait {
         id: ready,
         args: vec![],
         ops: vec![
-            tir_op(OpCode::StateSet, vec![], vec![], state_attr(RUNNING_STATE)),
+            TirOp::new(OpCode::StateSet, vec![], vec![])
+                .with_payload(OpPayload::ResumeState(RUNNING_STATE)),
             tir_op(OpCode::DecRef, vec![future], vec![], AttrDict::default()),
         ],
         terminator: Terminator::Return {
@@ -326,12 +319,10 @@ fn drop_inserted_lowering_rejects_a_hidden_suspension() {
     func.insert_block(TirBlock {
         id: first,
         args: vec![],
-        ops: vec![tir_op(
-            OpCode::StateYield,
-            vec![none],
-            vec![],
-            state_attr(RESUME_STATE),
-        )],
+        ops: vec![
+            TirOp::new(OpCode::StateYield, vec![none], vec![])
+                .with_payload(OpPayload::ResumeState(RESUME_STATE)),
+        ],
         terminator: Terminator::Unreachable,
     });
     func.insert_block(TirBlock {

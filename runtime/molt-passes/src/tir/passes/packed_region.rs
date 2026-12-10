@@ -1403,7 +1403,7 @@ mod tests {
         }
         let mut publish = TirOp::new(OpCode::Copy, vec![owner], vec![view]);
         publish.origin = Some(molt_ir::OpKind::FrameHomeStore);
-        publish.attrs.insert("value".into(), AttrValue::Int(0));
+        publish.payload = molt_ir::tir::ops::OpPayload::FrameHome(0);
         func.block_mut(entry).ops.push(publish);
 
         assert!(run(&Default::default(), &mut func));

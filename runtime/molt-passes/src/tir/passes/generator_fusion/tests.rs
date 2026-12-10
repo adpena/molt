@@ -1,7 +1,7 @@
 use super::*;
 use crate::tir::blocks::{Terminator, TirBlock};
 use crate::tir::function::{TirFunction, TirModule};
-use crate::tir::ops::{AttrValue, OpCode, TirOp};
+use crate::tir::ops::{AttrValue, OpCode, OpPayload, TirOp};
 use crate::tir::target_info::TargetInfo;
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
@@ -41,9 +41,8 @@ fn op(opcode: OpCode, operands: Vec<ValueId>, results: Vec<ValueId>) -> TirOp {
     TirOp::new(opcode, operands, results)
 }
 fn op_v(opcode: OpCode, operands: Vec<ValueId>, results: Vec<ValueId>, value: i64) -> TirOp {
-    let mut o = op(opcode, operands, results);
-    o.attrs.insert("value".into(), AttrValue::Int(value));
-    o
+    op(opcode, operands, results)
+        .with_payload(OpPayload::activation(opcode, None, value).expect("activation fixture"))
 }
 
 #[test]
@@ -98,11 +97,7 @@ fn const_int(f: &mut TirFunction, value: i64) -> ValueId {
 /// The completion report a generator body stores before its normal return
 /// (`molt_codegen_abi::GENERATOR_RESUME_RETURNED`).
 fn completion_report() -> TirOp {
-    let mut report = op(OpCode::StateSet, vec![], vec![]);
-    report
-        .attrs
-        .insert("value".into(), AttrValue::Int(i64::MIN));
-    report
+    op(OpCode::StateSet, vec![], vec![]).with_payload(OpPayload::ResumeState(i64::MIN))
 }
 
 /// Build a `counter(n)`-shaped single-yield-in-loop generator poll:
@@ -1249,10 +1244,7 @@ fn fusion_drops_the_generators_location_stores() {
         func.blocks()
             .flat_map(|block| block.ops.iter())
             .filter(|op| op.opcode == OpCode::FrameSetLocation)
-            .filter_map(|op| match op.attrs.get("value") {
-                Some(AttrValue::Int(location)) => Some(*location),
-                _ => None,
-            })
+            .filter_map(TirOp::published_location)
             .collect()
     };
     let before = stores(&caller);

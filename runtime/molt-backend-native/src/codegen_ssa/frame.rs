@@ -86,10 +86,8 @@ impl FrameLayout {
             let kind = frame_dispatch_kind(op);
             match kind {
                 Some(OpKind::TraceEnterSlot) => {
-                    let declared = match op.attrs.get("value") {
-                        Some(AttrValue::Int(value)) => {
-                            FrameEntry::Inline(FrameEntryKind::from_entry_value(*value))
-                        }
+                    let declared = match op.frame_entry_value() {
+                        Some(value) => FrameEntry::Inline(FrameEntryKind::from_entry_value(value)),
                         _ => FrameEntry::RuntimeLinked,
                     };
                     if entry != FrameEntry::Absent && entry != declared {
@@ -108,10 +106,10 @@ impl FrameLayout {
                     | OpKind::FrameHomeTake
                     | OpKind::FrameHomeClear,
                 ) => {
-                    let Some(AttrValue::Int(slot)) = op.attrs.get("value") else {
+                    let Some(slot) = op.frame_home_index() else {
                         return Err(format!("{}: a frame home needs its slot index", func.name));
                     };
-                    let slot = u64::try_from(*slot)
+                    let slot = u64::try_from(slot)
                         .map_err(|_| format!("{}: negative frame home slot {slot}", func.name))?;
                     homes = Some(homes.unwrap_or(0).max(slot + 1));
                 }
@@ -468,11 +466,7 @@ impl<B: RecordPlacement> super::function::FunctionCx<'_, B> {
         let Some(kind) = frame_dispatch_kind(op) else {
             return false;
         };
-        let integer = || match op.attrs.get("value") {
-            Some(AttrValue::Int(v)) => Some(*v),
-            _ => None,
-        };
-        match kind {
+        let index = match kind {
             OpKind::TraceExit => return true,
             OpKind::TraceEnterSlot => {
                 let Some(owned) = frame.owned() else {
@@ -499,16 +493,16 @@ impl<B: RecordPlacement> super::function::FunctionCx<'_, B> {
                 b.store_slot(owned.slot, base);
                 return true;
             }
-            OpKind::FrameSetLocation
-            | OpKind::FrameHomeStore
+            OpKind::FrameSetLocation => op.published_location(),
+            OpKind::FrameHomeStore
             | OpKind::FrameHomeLoad
             | OpKind::FrameHomeCell
             | OpKind::FrameHomePrivateCell
             | OpKind::FrameHomeClear
-            | OpKind::FrameHomeTake => {}
+            | OpKind::FrameHomeTake => op.frame_home_index(),
             _ => return false,
-        }
-        let (Some(slot), Some(index)) = (frame.record(), integer()) else {
+        };
+        let (Some(slot), Some(index)) = (frame.record(), index) else {
             self.fatal(format!("{kind} needs its frame homes and index"));
             return true;
         };

@@ -281,9 +281,8 @@ impl RcPath {
             }
             return Ok(());
         }
-        let slot = match op.attrs.get("value") {
-            Some(&AttrValue::Int(slot)) => slot,
-            _ => return Err(format!("{op:?} names no home slot")),
+        let Some(slot) = op.frame_home_index() else {
+            return Err(format!("{op:?} names no home slot"));
         };
         let unbound = || format!("home {slot} is unbound at {op:?}");
         match access {

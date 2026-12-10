@@ -283,9 +283,7 @@ impl SyncFrame {
                     }
                     state.published = false;
                 } else if op.opcode == OpCode::FrameSetLocation {
-                    if !state.live
-                        || !matches!(op.attrs.get("value"), Some(AttrValue::Int(value)) if *value >= 0)
-                    {
+                    if !state.live || !op.published_location().is_some_and(|value| value >= 0) {
                         return Err(R::Liveness);
                     }
                     state.had_location = true;
@@ -431,7 +429,7 @@ mod tests {
         func.set_frame_locals_exposed(false);
         // An entry whose shape has no homes leaves the store out of shape.
         let entry = func.block_mut(func.entry_block);
-        entry.ops[0].attrs.insert("value".into(), AttrValue::Int(0));
+        entry.ops[0].payload = molt_ir::tir::ops::OpPayload::FrameEntry(0);
         assert_eq!(
             SyncFrame::analyze(&Default::default(), &func).err(),
             Some(FrameStateRefusal::HomeStore)

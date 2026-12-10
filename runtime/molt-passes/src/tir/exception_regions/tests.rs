@@ -171,7 +171,7 @@ fn const_int(result: ValueId, value: i64) -> TirOp {
 
 fn state_yield(state: i64) -> TirOp {
     let mut op = op(OpCode::StateYield);
-    op.attrs.insert("value".into(), AttrValue::Int(state));
+    op.payload = molt_ir::tir::ops::OpPayload::ResumeState(state);
     op
 }
 
@@ -2475,7 +2475,7 @@ fn reachable_unresolved_saves_fail_closed_for_every_generated_suspend_kind() {
             if kind.is_repoll() {
                 let unknown = func.fresh_value();
                 unresolved.operands = vec![unknown, unknown, unknown];
-                unresolved.attrs.insert("value".into(), AttrValue::Int(7));
+                unresolved.payload = molt_ir::tir::ops::OpPayload::ResumeState(7);
             }
             func.insert_block(TirBlock {
                 id: resume,

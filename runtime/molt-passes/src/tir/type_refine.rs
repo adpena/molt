@@ -596,7 +596,6 @@ pub fn refine_types(func: &mut TirFunction) -> usize {
 /// operation and no runtime path writes a slot at or past the spill base, and a
 /// reload runs only after one of those stores.
 fn spill_slot_sources(func: &TirFunction) -> HashMap<ValueId, Vec<ValueId>> {
-    use super::ops::AttrValue;
     let mut sources = HashMap::default();
     let Some(frame_layout) = func.stateful_frame_layout else {
         return sources;
@@ -608,9 +607,9 @@ fn spill_slot_sources(func: &TirFunction) -> HashMap<ValueId, Vec<ValueId>> {
     else {
         return sources;
     };
-    let spill_offset = |op: &super::ops::TirOp| match op.attrs.get("value") {
-        Some(AttrValue::Int(offset)) if *offset >= frame_layout.spill_base => Some(*offset),
-        _ => None,
+    let spill_offset = |op: &super::ops::TirOp| {
+        op.activation_slot_offset()
+            .filter(|&offset| offset >= frame_layout.spill_base)
     };
     let mut stores: HashMap<i64, Vec<ValueId>> = HashMap::default();
     let mut loads: Vec<(ValueId, i64)> = Vec::new();

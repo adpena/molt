@@ -820,6 +820,11 @@ pub enum OpPayload {
     ExceptionLabel(i64),
     FieldOffset(i64),
     OwnedLiteral(Box<OwnedLiteral>),
+    FrameEntry(i64),
+    FrameHome(i64),
+    PublishLocation(i64),
+    ActivationSlot(i64),
+    ResumeState(i64),
 }
 
 /// Owned literal transport keeps the wire text and byte representations
@@ -831,6 +836,48 @@ pub enum OwnedLiteral {
 }
 
 impl OpPayload {
+    /// Decode the SimpleIR immediate once, where the op's role is known.
+    pub fn activation(opcode: OpCode, origin: Option<crate::OpKind>, value: i64) -> Option<Self> {
+        use crate::OpKind;
+        Some(match (opcode, origin) {
+            (OpCode::Copy, Some(OpKind::TraceEnterSlot)) => Self::FrameEntry(value),
+            (
+                OpCode::Copy,
+                Some(
+                    OpKind::FrameHomeStore
+                    | OpKind::FrameHomeLoad
+                    | OpKind::FrameHomeCell
+                    | OpKind::FrameHomePrivateCell
+                    | OpKind::FrameHomeClear
+                    | OpKind::FrameHomeTake,
+                ),
+            ) => Self::FrameHome(value),
+            (OpCode::FrameSetLocation, _) => Self::PublishLocation(value),
+            (OpCode::ClosureLoad | OpCode::ClosureStore, _) => Self::ActivationSlot(value),
+            (
+                OpCode::StateTransition
+                | OpCode::StateYield
+                | OpCode::StateSet
+                | OpCode::StateBlockStart
+                | OpCode::StateBlockEnd,
+                _,
+            ) => Self::ResumeState(value),
+            _ => return None,
+        })
+    }
+
+    /// Project an activation immediate only at the legacy wire boundary.
+    pub fn activation_wire_value(&self) -> Option<i64> {
+        match *self {
+            Self::FrameEntry(value)
+            | Self::FrameHome(value)
+            | Self::PublishLocation(value)
+            | Self::ActivationSlot(value)
+            | Self::ResumeState(value) => Some(value),
+            _ => None,
+        }
+    }
+
     pub fn is_none(&self) -> bool {
         matches!(self, Self::None)
     }
@@ -932,6 +979,12 @@ pub(crate) fn validate_op_attr_keys<'a>(
 ) -> Result<(), &'static str> {
     for key in keys {
         match key {
+            "value"
+                if opcode
+                    .is_some_and(|opcode| OpPayload::activation(opcode, origin, 0).is_some()) =>
+            {
+                return Err("legacy value attr is forbidden on activation immediates");
+            }
             "value" if opcode.is_some_and(|opcode| has_field_offset(opcode, origin)) => {
                 return Err("legacy value attr is forbidden on field offsets");
             }
@@ -1521,6 +1574,46 @@ impl TirOp {
     pub fn field_offset(&self) -> Option<i64> {
         match self.payload {
             OpPayload::FieldOffset(offset) => Some(offset),
+            _ => None,
+        }
+    }
+
+    pub fn frame_entry_value(&self) -> Option<i64> {
+        match self.payload {
+            OpPayload::FrameEntry(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    pub fn frame_home_index(&self) -> Option<i64> {
+        match self.payload {
+            OpPayload::FrameHome(index) => Some(index),
+            _ => None,
+        }
+    }
+
+    pub fn published_location(&self) -> Option<i64> {
+        match self.payload {
+            OpPayload::PublishLocation(location) => Some(location),
+            _ => None,
+        }
+    }
+
+    pub fn publish_location(location: i64) -> Self {
+        Self::new(OpCode::FrameSetLocation, vec![], vec![])
+            .with_payload(OpPayload::PublishLocation(location))
+    }
+
+    pub fn activation_slot_offset(&self) -> Option<i64> {
+        match self.payload {
+            OpPayload::ActivationSlot(offset) => Some(offset),
+            _ => None,
+        }
+    }
+
+    pub fn resume_state(&self) -> Option<i64> {
+        match self.payload {
+            OpPayload::ResumeState(state) => Some(state),
             _ => None,
         }
     }

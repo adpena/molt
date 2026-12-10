@@ -286,6 +286,8 @@ pub fn verify_operation_shapes(func: &TirFunction) -> Result<(), Vec<VerifyError
                 op.exception_label()
             } else if super::ops::has_field_offset(op.opcode, op.origin) {
                 op.field_offset()
+            } else if let Some(value) = op.payload.activation_wire_value() {
+                Some(value)
             } else {
                 match op.attrs.get("value") {
                     Some(AttrValue::Int(value)) => Some(*value),
@@ -574,6 +576,13 @@ fn verify_op_attributes(func: &TirFunction, errors: &mut Vec<VerifyError>) {
                     super::op_kinds_generated::opcode_has_exception_label_table(op.opcode)
                 }
                 OpPayload::FieldOffset(_) => super::ops::has_field_offset(op.opcode, op.origin),
+                OpPayload::FrameEntry(value)
+                | OpPayload::FrameHome(value)
+                | OpPayload::PublishLocation(value)
+                | OpPayload::ActivationSlot(value)
+                | OpPayload::ResumeState(value) => {
+                    OpPayload::activation(op.opcode, op.origin, value).as_ref() == Some(&op.payload)
+                }
                 OpPayload::Star(_) => op.opcode == OpCode::UnpackStar,
                 OpPayload::OwnedLiteral(_) => {
                     op.opcode == OpCode::StringLiteralCellReady

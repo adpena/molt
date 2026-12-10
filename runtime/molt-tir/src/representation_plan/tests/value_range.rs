@@ -43,7 +43,7 @@ fn tir_cint(result: ValueId, value: i64) -> TirOp {
 fn binding_store(source: ValueId, view: ValueId, slot: i64) -> TirOp {
     let mut op = tir_op(TirOpCode::Copy, vec![source], vec![view]);
     op.origin = Some(molt_ir::OpKind::FrameHomeStore);
-    op.attrs.insert("value".into(), TirAttrValue::Int(slot));
+    op.payload = molt_ir::tir::ops::OpPayload::FrameHome(slot);
     op
 }
 

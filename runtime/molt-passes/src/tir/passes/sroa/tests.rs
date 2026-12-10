@@ -689,7 +689,7 @@ fn materialized_tuple_reads_require_a_reference_neutral_member() {
     check.set_exception_label(Some(42));
     check.set_exception_edge_kind(crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin);
     let mut store = op(OpCode::Copy, vec![tuple], vec![home]).with_origin(OpKind::FrameHomeStore);
-    store.attrs.insert("value".into(), AttrValue::Int(0));
+    store.payload = molt_ir::tir::ops::OpPayload::FrameHome(0);
     let release = op(OpCode::DecRef, vec![tuple], vec![]);
     let read = |receiver, index, result| op(OpCode::Index, vec![receiver, index], vec![result]);
     let success_read = read(home, minus_one, picked);

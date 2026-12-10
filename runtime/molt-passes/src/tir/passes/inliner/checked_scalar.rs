@@ -117,17 +117,15 @@ impl CheckedScalar {
         if head.origin != Some(OpKind::TraceEnterSlot)
             || !head.operands.is_empty()
             || !head.results.is_empty()
-            || !matches!(head.attrs.get("value"), Some(AttrValue::Int(_)))
         {
             return None;
         }
-        let (Some(AttrValue::Int(encoded)), Some(AttrValue::Str(owner))) =
-            (head.attrs.get("value"), head.attrs.get("s_value"))
-        else {
+        let encoded = head.frame_entry_value()?;
+        let Some(AttrValue::Str(owner)) = head.attrs.get("s_value") else {
             return None;
         };
-        let shape = FrameEntryKind::from_entry_value(*encoded).shape()?;
-        if shape.entry_value() != *encoded || owner.is_empty() {
+        let shape = FrameEntryKind::from_entry_value(encoded).shape()?;
+        if shape.entry_value() != encoded || owner.is_empty() {
             return None;
         }
         let mut scope = Scope::Entry;

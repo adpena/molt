@@ -287,7 +287,7 @@ fn unrolling_scalar_binding_views_keeps_every_publication_effect() {
     let mut store = cmp_op(OpCode::Copy, next, next, view);
     store.operands.truncate(1);
     store.origin = Some(molt_ir::OpKind::FrameHomeStore);
-    store.attrs.insert("value".into(), AttrValue::Int(0));
+    store.payload = molt_ir::tir::ops::OpPayload::FrameHome(0);
     func.block_mut(body).ops.push(store);
     if let Terminator::Branch { args, .. } = &mut func.block_mut(body).terminator {
         args[0] = view;
@@ -298,7 +298,7 @@ fn unrolling_scalar_binding_views_keeps_every_publication_effect() {
     let mut guard_store = cmp_op(OpCode::Copy, iv, iv, guard_view);
     guard_store.operands.truncate(1);
     guard_store.origin = Some(molt_ir::OpKind::FrameHomeStore);
-    guard_store.attrs.insert("value".into(), AttrValue::Int(1));
+    guard_store.payload = molt_ir::tir::ops::OpPayload::FrameHome(1);
     let header_block = func.block_mut(header);
     header_block.ops[0].operands[0] = guard_view;
     header_block.ops.insert(0, guard_store);
@@ -342,7 +342,7 @@ fn unrolling_scalar_binding_views_keeps_every_publication_effect() {
     assert!(
         stores
             .iter()
-            .any(|op| op.results == [args[0]] && op.attrs.get("value") == Some(&AttrValue::Int(1))),
+            .any(|op| op.results == [args[0]] && op.frame_home_index() == Some(1)),
         "the exit must carry the cloned guard view, retaining its representation and borrowing"
     );
     crate::tir::verify::verify_function(&func)

@@ -1173,9 +1173,7 @@ fn replaced_results_keep_exactly_the_owners_they_had() {
     let guard = op(OpCode::Copy, vec![text], vec![guarded]);
     let mut borrowed_view =
         original_kind_copy(molt_ir::OpKind::FrameHomeLoad, vec![], vec![borrowed]);
-    borrowed_view
-        .attrs
-        .insert("value".into(), AttrValue::Int(0));
+    borrowed_view.payload = molt_ir::tir::ops::OpPayload::FrameHome(0);
     let mut replaced = vec![
         op(OpCode::Call, vec![text], vec![owned]),
         original_kind_copy(
@@ -1399,9 +1397,9 @@ fn binding_views_join_through_block_arguments() {
     );
     f.label_id_map.insert(handler.0, 61);
     let mut store = original_kind_copy(molt_ir::OpKind::FrameHomeStore, vec![value], vec![first]);
-    store.attrs.insert("value".into(), AttrValue::Int(0));
+    store.payload = molt_ir::tir::ops::OpPayload::FrameHome(0);
     let mut load = original_kind_copy(molt_ir::OpKind::FrameHomeLoad, vec![], vec![rebound]);
-    load.attrs.insert("value".into(), AttrValue::Int(0));
+    load.payload = molt_ir::tir::ops::OpPayload::FrameHome(0);
     let mut check = op(OpCode::CheckException, vec![first], vec![]);
     check.set_exception_label(Some(61));
     let constant = TirOp::const_int(3, raw);

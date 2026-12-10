@@ -20,7 +20,7 @@ fn copy(kind: OpKind, operands: Vec<ValueId>, results: Vec<ValueId>) -> TirOp {
 
 fn home_store(value: ValueId, slot: i64) -> TirOp {
     let mut op = copy(OpKind::FrameHomeStore, vec![value], vec![]);
-    op.attrs.insert("value".into(), AttrValue::Int(slot));
+    op.payload = molt_ir::tir::ops::OpPayload::FrameHome(slot);
     op
 }
 

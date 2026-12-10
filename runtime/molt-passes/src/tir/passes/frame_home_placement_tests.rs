@@ -20,13 +20,13 @@ fn store(value: ValueId, view: Option<ValueId>, slot: i64) -> TirOp {
         vec![value],
         view.into_iter().collect(),
     );
-    op.attrs.insert("value".into(), AttrValue::Int(slot));
+    op.payload = OpPayload::FrameHome(slot);
     op
 }
 
 fn home_load(slot: i64, result: ValueId) -> TirOp {
     let mut op = copy(OpKind::FrameHomeLoad, vec![], vec![result]);
-    op.attrs.insert("value".into(), AttrValue::Int(slot));
+    op.payload = OpPayload::FrameHome(slot);
     op
 }
 
@@ -39,15 +39,12 @@ fn optimize_forwarding_entry(ops: Vec<TirOp>) -> TirFunction {
         .attrs
         .insert("s_value".into(), AttrValue::Str("f".into()));
     entry.ops[1].set_exception_edge_kind(crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin);
-    entry.ops[0].attrs.insert(
-        "value".into(),
-        AttrValue::Int(
-            molt_ir::frame_entry::FrameShape {
-                homes: 1,
-                descending: true,
-            }
-            .entry_value(),
-        ),
+    entry.ops[0].payload = OpPayload::FrameEntry(
+        molt_ir::frame_entry::FrameShape {
+            homes: 1,
+            descending: true,
+        }
+        .entry_value(),
     );
     entry.ops.extend(ops);
     entry.terminator = Terminator::Return { values: vec![] };
@@ -301,10 +298,10 @@ fn home_writes_in(func: &TirFunction, bid: BlockId) -> Vec<(i64, ValueId)> {
         .iter()
         .filter(|op| is_home_store(op))
         .map(|op| {
-            let Some(AttrValue::Int(slot)) = op.attrs.get("value") else {
-                panic!("a home store names its slot");
-            };
-            (*slot, op.operands[0])
+            (
+                op.frame_home_index().expect("a home store names its slot"),
+                op.operands[0],
+            )
         })
         .collect()
 }
@@ -322,8 +319,7 @@ fn poll_blocks(func: &TirFunction) -> Vec<BlockId> {
 #[test]
 fn call_return_poll_checks_exceptions_even_without_async_work() {
     let mut func = loop_function(ValueId(1), vec![call(ValueId(5)), poll()], ValueId(1));
-    let mut location = op(OpCode::FrameSetLocation, vec![], vec![]);
-    location.attrs.insert("value".into(), AttrValue::Int(8));
+    let location = TirOp::publish_location(8);
     func.block_mut(BlockId(2)).ops.insert(1, location);
     place(&mut func);
     let body = &func.block(BlockId(2));
@@ -655,9 +651,7 @@ fn a_line_publication_reads_no_home() {
 }
 
 fn publication(id: i64) -> TirOp {
-    let mut op = op(OpCode::FrameSetLocation, vec![], vec![]);
-    op.attrs.insert("value".into(), AttrValue::Int(id));
-    op
+    TirOp::publish_location(id)
 }
 
 fn publications_in(func: &TirFunction, bid: BlockId) -> Vec<i64> {
@@ -665,7 +659,7 @@ fn publications_in(func: &TirFunction, bid: BlockId) -> Vec<i64> {
         .ops
         .iter()
         .filter(|op| op.opcode == OpCode::FrameSetLocation)
-        .filter_map(location_of)
+        .filter_map(TirOp::published_location)
         .collect()
 }
 
@@ -908,7 +902,7 @@ fn a_strip_mined_loop_writes_its_home_at_the_boundary_poll() {
 #[test]
 fn the_binding_query_names_the_value_or_parameter_each_home_holds() {
     let mut clear = copy(OpKind::FrameHomeClear, vec![], vec![]);
-    clear.attrs.insert("value".into(), AttrValue::Int(1));
+    clear.payload = OpPayload::FrameHome(1);
     let func = loop_function(
         ValueId(1),
         vec![

@@ -199,7 +199,12 @@ fn print_op(op: &TirOp, names: &TirNameInterner) -> String {
         super::ops::OpPayload::None => attrs_str,
         super::ops::OpPayload::Int(value)
         | super::ops::OpPayload::ExceptionLabel(value)
-        | super::ops::OpPayload::FieldOffset(value) => {
+        | super::ops::OpPayload::FieldOffset(value)
+        | super::ops::OpPayload::FrameEntry(value)
+        | super::ops::OpPayload::FrameHome(value)
+        | super::ops::OpPayload::PublishLocation(value)
+        | super::ops::OpPayload::ActivationSlot(value)
+        | super::ops::OpPayload::ResumeState(value) => {
             format!(" value={value}{attrs_str}")
         }
         super::ops::OpPayload::Bool(value) => format!(" value={value}{attrs_str}"),
