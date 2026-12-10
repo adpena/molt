@@ -2710,3 +2710,15 @@ description = "Check exact overlapping values and terminal source stop or error;
 model = "formal/lean/MoltPython/Spec/Pairwise.lean"
 checker = "formal/tests/check_python_itertools_pairwise_custody.py"
 next = "Run native and Wasm and separately model callback reentry and cached tuple lifetime."
+
+[[fixtures]]
+path = "tests/differential/stdlib/itertools_pairwise_cached_lifetime.py"
+sha256 = "4dc6b53f4f9966f72f0668e565e1d07df20d0b9e247d4759e78e26bcb117ac10"
+
+[[fixtures.observations]]
+id = "itertools.pairwise-result-ownership"
+reference_operation = "itertools.pairwise_result_lifetime"
+description = "Observe version-specific retention, alias protection and release of pairwise result operands."
+model = "formal/lean/MoltPython/Spec/Pairwise.lean"
+checker = "formal/tests/check_python_itertools_pairwise_lifetime.py"
+next = "Test actual runtime on native and Wasm; formalize reentrant finalizer and C-visible alias separately."

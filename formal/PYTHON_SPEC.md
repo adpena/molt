@@ -3460,3 +3460,11 @@ then the wrapper remains exhausted without another source pull. The model does
 not represent callback reentry or result tuple recycling. The independent
 Python fixture includes reentry on the first pull. The tests do not establish
 compiled Molt conformance or target-specific destructor order.
+
+`itertools.pairwise_result_lifetime` separately models the prior-value edge,
+a private result-cache edge on CPython 3.13 and later, and an optional held
+first result. A held cache stays unchanged, even when the iterator produces
+new pairs. Source exhaustion clears the previous item but retains the cache
+until wrapper release. A weak-reference observer checks live values, not
+allocator identity. This model assumes regular GIL CPython and no reentrant
+finalizers; the linked fixture includes reentry probes outside that subset.

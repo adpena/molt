@@ -94,3 +94,86 @@ private def row (j : Json) : Except String Json := do
 
 def requestOutputs (rows : List Json) : Except String (List Json) := rows.mapM row
 end MoltPython.Spec.Pairwise
+
+namespace MoltPython.Spec.Pairwise
+open Lean
+
+/-- This model gives each source operand a fresh observable identity. A held
+    first result aliases the private cache exactly when that cache stores it. -/
+structure Custody where
+  cursor : Nat := 0
+  live : Bool := true
+  previous : Option Nat := none
+  cache : Option (Nat × Nat) := none
+  held : Option (Nat × Nat) := none
+  deriving DecidableEq, Repr
+
+private def publishPair (modern keep : Bool) (s : Custody) (pair : Nat × Nat) : Custody :=
+  let pinned := s.cache.isSome && s.cache == s.held
+  { s with
+    cursor := pair.2 + 1
+    previous := some pair.2
+    cache := if modern && !pinned then some pair else s.cache
+    held := if keep then some pair else s.held }
+
+private def nextOwned (length : Nat) (modern keep : Bool) (s : Custody) :
+    Option (Nat × Nat) × Custody :=
+  if !s.live then (none, s)
+  else
+    let first := s.previous.getD s.cursor
+    let second := if s.previous.isSome then s.cursor else s.cursor + 1
+    if second < length then
+      let pair := (first, second)
+      (some pair, publishPair modern keep s pair)
+    else
+      (none, {s with live := false, previous := none})
+
+theorem terminal_keeps_cache (length : Nat) (modern keep : Bool) (s : Custody)
+    (h : (nextOwned length modern keep s).1 = none) :
+    (nextOwned length modern keep s).2.cache = s.cache := by
+  by_cases hl : s.live = false
+  · simp [nextOwned, hl]
+  · by_cases hp : (if s.previous.isSome then s.cursor else s.cursor + 1) < length
+    · simp [nextOwned, hl, hp] at h
+    · simp [nextOwned, hl, hp]
+
+theorem held_alias_blocks_cache_replacement (s : Custody) (p : Nat × Nat)
+    (hc : s.cache.isSome = true) (hh : s.cache = s.held) :
+    (publishPair true false s p).cache = s.cache := by
+  have hh' : s.held.isSome = true := hh ▸ hc
+  simp [publishPair, hh', hh]
+
+private def inPair (id : Nat) (p : Option (Nat × Nat)) : Bool :=
+  p.any fun (a, b) => id == a || id == b
+
+private def observable (length : Nat) (s : Custody) : List Nat :=
+  (List.range length).filter fun id => s.previous == some id || inPair id s.cache || inPair id s.held
+
+private def nSteps (length duration : Nat) (modern : Bool) :
+    Nat → Nat → Custody → List Json
+  | 0, _, s =>
+      [Json.arr #[toJson "release_held", toJson (observable length {s with held := none})],
+       Json.arr #[toJson "release_wrapper", Json.arr #[]]]
+  | remaining + 1, request, s =>
+      let (reply, stepped) := nextOwned length modern (duration > 0 && request == 1) s
+      let edited := if duration == request then {stepped with held := none} else stepped
+      let output := match reply with
+        | some (first, second) => toJson [first, second]
+        | none => .null
+      let trace := Json.arr #[toJson "request", output, toJson (observable length stepped)]
+      let after := if duration == request then
+          [Json.arr #[toJson "release_held", toJson (observable length edited)]]
+        else []
+      [trace] ++ after ++ nSteps length duration modern remaining (request + 1) edited
+
+private def custodyRow (j : Json) : Except String Json := do
+  let row ← j.getArr?
+  unless row.size = 3 do throw "expected pairwise length, holding duration, and version mode"
+  let length ← row[0]!.getNat?
+  let duration ← row[1]!.getNat?
+  let modern : Bool ← fromJson? row[2]!
+  unless length ≤ 10 && duration ≤ length + 3 do throw "outside bounded pairwise ownership schedule"
+  return toJson (nSteps length duration modern (length + 2) 1 {})
+
+def custodyOutputs (rows : List Json) : Except String (List Json) := rows.mapM custodyRow
+end MoltPython.Spec.Pairwise

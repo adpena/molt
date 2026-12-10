@@ -173,6 +173,7 @@ private def response (args : Json) : Except String Json := do
     | "itertools.groupby_custody" => args.getObjValAs? (List Json) "inputs" >>= GroupBy.requestOutputs
     | "itertools.batched_custody" => args.getObjValAs? (List Json) "inputs" >>= Batched.requestOutputs
     | "itertools.pairwise_custody" => args.getObjValAs? (List Json) "inputs" >>= Pairwise.requestOutputs
+    | "itertools.pairwise_result_lifetime" => args.getObjValAs? (List Json) "inputs" >>= Pairwise.custodyOutputs
     | "itertools.batched_construction" => args.getObjValAs? (List Json) "inputs" >>= Batched.constructionOutputs
     | "itertools.accumulate_custody" => args.getObjValAs? (List Json) "inputs" >>= AccumulateCustody.requestOutputs
     | "itertools.tee_frontier" => args.getObjValAs? (List Json) "inputs" >>= TeeFrontier.requestOutputs
