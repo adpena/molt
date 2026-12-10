@@ -17,8 +17,8 @@ Landing checks execute the generator and authority inputs captured from the exac
 | Hand-maintained path-to-proof authorities | 4 | 1 |
 | CI selection families | 5 | 15 |
 | Hashed executable authority inputs | 1 | 459 |
-| Local path rules | 35 | 92 |
-| Unique local commands | 73 | 85 |
+| Local path rules | 35 | 96 |
+| Unique local commands | 73 | 89 |
 | Handwritten Python classifier rule tables | 5 | 0 |
 
 ## CI families
@@ -391,13 +391,14 @@ Local commands declare Cargo target access independently of toolchain availabili
 | `process-environment-consumers` | 9 | 0 |
 | `repository-scan-records` | 4 | 0 |
 | `guard-wiring-source-observation` | 3 | 0 |
-| `tir-structural-ratchet` | 4 | 1 |
 | `rust-source-scan-consumers` | 2 | 0 |
 | `backend-daemon-custody` | 11 | 0 |
 | `build-early-cutoff` | 17 | 0 |
 | `runtime-wasm-signatures` | 29 | 2 |
 | `wasm-split-runtime-bootstrap` | 3 | 1 |
 | `runtime-cargo-input-custody` | 60 | 0 |
+| `rust-structural-ratchet` | 3 | 1 |
+| `structural-baseline-validation` | 4 | 1 |
 | `rust-closed-domains` | 3 | 1 |
 | `cargo-lock-consistency` | 5 | 1 |
 | `rust-toolchain` | 11 | 1 |
@@ -411,6 +412,9 @@ Local commands declare Cargo target access independently of toolchain availabili
 | `apparatus-hooks` | 9 | 1 |
 | `apparatus-learning-protection` | 4 | 1 |
 | `consumer-receipt-encoding` | 2 | 1 |
+| `scoreboard-cargo-target-admission` | 2 | 1 |
+| `target-python-parity-lane-coverage` | 1 | 1 |
+| `proof-queue-cargo-link-admission` | 3 | 1 |
 | `performance-measurement` | 65 | 0 |
 | `apparatus-a11` | 10 | 3 |
 | `apparatus-a8-a12-disk-reclaim` | 13 | 1 |

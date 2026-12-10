@@ -184,9 +184,8 @@ def proven_gates(
     or cleared in isolation still leaves the original cohort unproven.
 
     ``exact`` accepts only a receipt whose run saw exactly the tree's files
-    (no other tracked edit and no untracked file in the checkout): the
-    queue's batch, the landing's last run, asks for it. The lane precheck
-    does not, because the batch runs after it.
+    (no other tracked edit and no untracked file in the checkout). Lane
+    prechecks and landing batches require it.
     """
     payload = passing_receipt(root, tree)
     if payload is None:
@@ -658,7 +657,13 @@ def run(
     if farm is not None:
         from molt.pytest_junit import PytestOutcome, junit_outcomes
 
-        remote, report, importer_argv = _run_importers_on_farm(root, run_now, farm)
+        try:
+            remote, report, importer_argv = _run_importers_on_farm(root, run_now, farm)
+        except DriverError as exc:
+            return refuse(
+                f"consumer-gate: importer tests could not run: {exc}",
+                owed_importers=run_now,
+            )
         if remote.deferred:
             return refuse(
                 f"consumer-gate: {farm} deferred required importer proof",
@@ -883,6 +888,7 @@ def _run_importers_on_farm(
     """
     from tools.molt_dev_policy import GateConfig, SelectedGate, with_backend_prebuild
     from tools.cross_run import FarmPurpose
+    from tools.driver_errors import DriverError
     from tools.trunk_landing import run_remote_keep_going
 
     command = ["python", *presubmit_pytest_argv(root, tests)[1:]]
@@ -900,6 +906,10 @@ def _run_importers_on_farm(
         purpose=FarmPurpose.EXEC,
     )
     print(f"consumer-gate: {host} logs {run.logs}", flush=True)
+    if not run.deferred and 0 not in run.passed:
+        raise DriverError(
+            f"{host} importer backend prebuild failed: {run.failure}; see {run.logs}"
+        )
     # Gate logs are numbered from 1 in the order sent; the session is last.
     # An exec run groups gates by memory demand, so the session's report can
     # sit in a later group's directory (postsubmit-rest-1 on 2026-12-08).

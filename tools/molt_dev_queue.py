@@ -2050,7 +2050,7 @@ def cmd_land(args: argparse.Namespace) -> int:
             session_id=session_id,
             static_only=args.static_only,
             # The consumer gate ran these on this exact tree before commit.
-            proven=proven_gates(repo, git.rev_parse(f"{head}^{{tree}}")),
+            proven=proven_gates(repo, git.rev_parse(f"{head}^{{tree}}"), exact=True),
         )
     if args.static_only:
         _ok(
