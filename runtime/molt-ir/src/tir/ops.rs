@@ -967,7 +967,11 @@ impl OpPayload {
             | Self::FrameHome(_)
             | Self::PublishLocation(_)
             | Self::ActivationSlot(_)
-            | Self::ResumeState(_) => None,
+            | Self::ResumeState(_)
+            | Self::CallArgumentForm(_)
+            | Self::ClassLayout(_)
+            | Self::FfiDispatch(_)
+            | Self::CodeSlotCount(_) => None,
         }
     }
 
@@ -985,7 +989,11 @@ impl OpPayload {
             | Self::FrameHome(_)
             | Self::PublishLocation(_)
             | Self::ActivationSlot(_)
-            | Self::ResumeState(_) => None,
+            | Self::ResumeState(_)
+            | Self::CallArgumentForm(_)
+            | Self::ClassLayout(_)
+            | Self::FfiDispatch(_)
+            | Self::CodeSlotCount(_) => None,
         }
     }
 
@@ -1007,7 +1015,11 @@ impl OpPayload {
             | Self::FrameHome(_)
             | Self::PublishLocation(_)
             | Self::ActivationSlot(_)
-            | Self::ResumeState(_) => None,
+            | Self::ResumeState(_)
+            | Self::CallArgumentForm(_)
+            | Self::ClassLayout(_)
+            | Self::FfiDispatch(_)
+            | Self::CodeSlotCount(_) => None,
         }
     }
 
