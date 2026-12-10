@@ -9762,6 +9762,7 @@
       "local.ci-wiring.pytest-select-0": "shared",
       "local.committed-gate-policy.pytest": "none",
       "local.compression-stream-state.0": "shared",
+      "local.consumer-receipt-encoding.0": "none",
       "local.cpython-abi-authorities.0": "shared",
       "local.dev-tooling.pytest": "none",
       "local.dev-tooling.pytest-select-0": "none",
@@ -9923,6 +9924,7 @@
       "local.ci-wiring.pytest-select-0": "python -m pytest -q -n auto --molt-worker-memory-gb=0.5 tests/test_proof_plan.py",
       "local.committed-gate-policy.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=1.0 tests/test_committed_gate_policy.py tests/test_checkout_provisioning.py tests/tools/test_rust_toolchain_contract.py tests/tools/test_check_rustfmt.py tests/tools/test_check_changed_clippy.py tests/tools/test_check_changed_crate_tests.py",
       "local.compression-stream-state.0": "cargo test --locked --profile dev-fast --no-fail-fast -p molt-runtime-compression -p molt-lang-cpython-abi --lib --test test_numbers -- --test-threads=4",
+      "local.consumer-receipt-encoding.0": "python -m pytest -q -n 0 tests/tools/test_encoding_gate.py::test_clean_tree_passes",
       "local.cpython-abi-authorities.0": "cargo test --locked --no-fail-fast --profile dev-fast -p molt-lang-cpython-abi --tests -- --test-threads=4",
       "local.dev-tooling.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=1.75 tests/tools/test_setup_project_inputs.py tests/test_committed_gate_policy.py tests/test_molt_dev.py tests/tools/test_claim_lane.py tests/test_molt_dev_lanes.py tests/test_checkout_provisioning.py tests/tools/test_rust_toolchain_contract.py tests/tools/test_check_rustfmt.py tests/test_cargo_workspace.py",
       "local.dev-tooling.pytest-select-0": "python -m pytest -q -n auto --molt-worker-memory-gb=0.5 tests/tools/test_checkout_maintenance.py",
@@ -12156,6 +12158,24 @@
       },
       {
         "command_ids": [
+          "local.consumer-receipt-encoding.0"
+        ],
+        "commit": true,
+        "description": "Check the encoding ratchet when the consumer receipt boundary changes.",
+        "gates": [
+          "python -m pytest -q -n 0 tests/tools/test_encoding_gate.py::test_clean_tree_passes"
+        ],
+        "globs": [
+          "tools/consumer_gate.py",
+          "tests/tools/test_consumer_gate.py"
+        ],
+        "name": "consumer-receipt-encoding",
+        "toolchains": [
+          "python"
+        ]
+      },
+      {
+        "command_ids": [
           "local.performance-measurement.pytest-select-0"
         ],
         "description": "Typed sample transport, deployment selection and complete benchmark artifact lifetimes.",
@@ -13662,6 +13682,9 @@
         "cargo",
         "git",
         "kache",
+        "python"
+      ],
+      "local.consumer-receipt-encoding.0": [
         "python"
       ],
       "local.cpython-abi-authorities.0": [

@@ -19,6 +19,14 @@ _DISCOVERY_SELECTION_CONTROLS = (
     ("c787db9dc0^", "c787db9dc0", "tests/test_molt_discovery_syntax.py"),
 )
 
+_RECEIPT_SELECTION_CONTROLS = (
+    (
+        "064e1a4b84",
+        "8e7b154e02",
+        "tests/tools/test_encoding_gate.py::test_clean_tree_passes",
+    ),
+)
+
 
 @pytest.fixture(autouse=True)
 def _private_host_work_slot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -48,6 +56,25 @@ def test_discovery_consumes_the_required_target_table(
         changed, before=git_blob_reader(root, base)
     )
     assert test in readers.importers
+
+
+@pytest.mark.parametrize(("base", "tip", "test"), _RECEIPT_SELECTION_CONTROLS)
+def test_consumer_receipt_changes_run_the_encoding_control(
+    base: str, tip: str, test: str
+) -> None:
+    from shlex import split
+
+    from tools.molt_dev_policy import GateConfig
+
+    root = consumer_gate.ROOT
+    if _git(root, "rev-parse", "--is-shallow-repository").strip() == "true":
+        pytest.skip("historical selection controls require the landing history")
+    changed = consumer_gate.changed_paths(root, tip, base=base)
+    gates, _ = GateConfig.load(root / "tools/proof_plan.toml").select(changed)
+    assert any(
+        gate.commit and isinstance(gate.command, str) and test in split(gate.command)
+        for gate in gates
+    )
 
 
 @pytest.fixture
@@ -1212,5 +1239,7 @@ def test_a_farm_importer_failure_survives_a_local_skip(
     assert consumer_gate.run(repo, [path], pytest_args=None, base="HEAD^") == 1
     tree = consumer_gate.commit_tree(repo, [path])
     assert consumer_gate.passing_receipt(repo, tree) is None
-    receipt = json.loads(consumer_gate.receipt_path(repo, tree).read_text())
+    receipt = json.loads(
+        consumer_gate.receipt_path(repo, tree).read_text(encoding="utf-8")
+    )
     assert receipt["failed_tests"] == [node]

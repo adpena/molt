@@ -5956,6 +5956,17 @@ pytest = [
   "tests/tools/test_memory_graph.py",
 ]
 
+# The consumer receipt writer and its oracle exchange text on every platform.
+[[rule]]
+name = "consumer-receipt-encoding"
+toolchains = ["python"]
+commit = true
+description = "Check the encoding ratchet when the consumer receipt boundary changes."
+globs = ["tools/consumer_gate.py", "tests/tools/test_consumer_gate.py"]
+gates = [
+  "python -m pytest -q -n 0 tests/tools/test_encoding_gate.py::test_clean_tree_passes",
+]
+
 # Measurement producers and their receivers migrate as one boundary.
 [[rule]]
 name = "performance-measurement"
