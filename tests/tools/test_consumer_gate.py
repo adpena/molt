@@ -75,6 +75,21 @@ _TYPED_PAYLOAD_SELECTION_CONTROLS = (
         "f1da76265d",
         "threading_reachability_disables_promotion_module_wide",
     ),
+    (
+        "ba25b94277^",
+        "ba25b94277",
+        "trace_lifecycle_is_nonowning_but_observes_arbitrary_heap",
+    ),
+    (
+        "ba25b94277^",
+        "ba25b94277",
+        "a_leaf_over_exact_ints_links_no_record",
+    ),
+    (
+        "8469ebceb0^",
+        "8469ebceb0",
+        "checked_runtime_integer_success_flows_to_arithmetic_and_keeps_promoted_storage",
+    ),
 )
 
 
