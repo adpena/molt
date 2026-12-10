@@ -54,6 +54,7 @@ from tools.proof_command_argv import proof_child_environment  # noqa: E402
 
 if TYPE_CHECKING:
     from molt.host_capacity import HostWorkDemand
+    from tools.test_dependency_graph import DependencyGraph
     from tools.molt_dev_policy import SelectedGate
     from tools.trunk_landing import RemoteRun
 
@@ -559,9 +560,8 @@ def run(
         )
     # A changed module selects the tests that reach the definitions it
     # changes, not every test below a conftest that uses one of its functions.
-    readers = load_graph(root).direct_readers(
-        changed, before=git_blob_reader(root, base)
-    )
+    graph = load_graph(root)
+    readers = graph.direct_readers(changed, before=git_blob_reader(root, base))
     build_owners = landing_built_tests(root)
     landing_built = {
         test: build_owners[test] for test in readers.importers if test in build_owners
@@ -651,9 +651,16 @@ def run(
     preexisting: list[str] = []
     slow_cases: list[tuple[str, float]] = []
     importer_argv: list[str] = []
-    key = (
-        _importer_key(root, tree, run_now)
+    farm = (
+        _farm_host_for(root, tree)
         if run_now and pytest_args is None and exact
+        else None
+    )
+    # A local canonical run of an exact tree is keyed (tools/gate_result_cache.py);
+    # a farm run proves itself in its own cell.
+    key = (
+        _importer_key(graph, tree, presubmit_pytest_argv(root, run_now), run_now)
+        if farm is None and run_now and pytest_args is None and exact
         else None
     )
     results = gate_result_cache.cache_directory(
@@ -665,11 +672,6 @@ def run(
         gate_result_cache.restore_logs(reused, {"junit.xml": report})
         importer_argv = presubmit_pytest_argv(root, run_now)
         print(f"consumer-gate: importers reused {key} from {reused['path']}")
-    farm = (
-        _farm_host_for(root, tree)
-        if run_now and pytest_args is None and exact and reused is None
-        else None
-    )
     if farm is not None:
         from molt.pytest_junit import PytestOutcome, junit_outcomes
 
@@ -893,17 +895,18 @@ def run(
     return 0
 
 
-def _importer_key(root: Path, tree: str, tests: Sequence[str]) -> str:
+def _importer_key(
+    graph: DependencyGraph, tree: str, argv: Sequence[str], tests: Sequence[str]
+) -> str:
     """The importer session's result key (tools/gate_result_cache.py)."""
     from tools.proof_plan import _normalized_arch, _normalized_os
-    from tools.test_dependency_graph import cached_graph
 
     facts = {
-        "argv": presubmit_pytest_argv(root, tests),
+        "argv": list(argv),
         "mode": "consumer",
         "host": [_normalized_os(), _normalized_arch()],
     }
-    inputs = gate_result_cache.declared_inputs(cached_graph(root), tests, tree)
+    inputs = gate_result_cache.declared_inputs(graph, tests, tree)
     return gate_result_cache.gate_key(facts, inputs)
 
 
