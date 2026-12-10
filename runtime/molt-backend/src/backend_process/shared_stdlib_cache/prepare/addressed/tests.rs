@@ -27,6 +27,10 @@ fn call(kind: OpKind, symbol: &str) -> OpIR {
     }
 }
 
+/// The library calls a runtime entry the application may define itself. An
+/// application body of that name binds the call; otherwise the runtime does.
+const OPTIONAL: &str = "molt_print_newline";
+
 fn program(with_provider: bool) -> BackendIrDocument {
     let mut functions = vec![
         function(
@@ -37,21 +41,12 @@ fn program(with_provider: bool) -> BackendIrDocument {
                 call(OpKind::CallInternal, "independent"),
             ],
         ),
-        function("reader", "lib", vec![call(OpKind::Call, "optional")]),
+        function("reader", "lib", vec![call(OpKind::Call, OPTIONAL)]),
         function("independent", "lib", Vec::new()),
     ];
-    // The application either defines the provider or only declares it; a
-    // reference always names a row.
-    functions.push(if with_provider {
-        function("optional", "app", Vec::new())
-    } else {
-        FunctionIR {
-            name: "optional".to_owned(),
-            return_abi: FunctionReturnAbi::Void,
-            is_extern: true,
-            ..Default::default()
-        }
-    });
+    if with_provider {
+        functions.push(function(OPTIONAL, "app", Vec::new()));
+    }
     BackendIrDocument {
         ir: SimpleIR {
             functions,
@@ -179,7 +174,7 @@ fn profile_layout_rebinds_deferred_source_edges_before_a_local_miss() {
             .map(|row| row.header())
             .collect(),
         profile: Some(molt_backend::PgoProfileIR {
-            hot_functions: vec!["optional".into(), "reader".into()],
+            hot_functions: vec![OPTIONAL.into(), "reader".into()],
             ..Default::default()
         }),
     };
@@ -191,7 +186,7 @@ fn profile_layout_rebinds_deferred_source_edges_before_a_local_miss() {
     assert_eq!(origin, BodyOrigin::ResidentWire);
     assert_eq!(source.name, layout.functions[2].name);
     let rebound = source.ops[0].callee.unwrap();
-    assert_eq!(layout.functions[rebound.index()].name, "optional");
+    assert_eq!(layout.functions[rebound.index()].name, OPTIONAL);
 }
 
 impl RetainedStdlibPartition {
