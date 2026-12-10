@@ -2,7 +2,7 @@
 
 A gate's key names everything its verdict can depend on: its argv, the
 environment facts it declares (toolchains, Cargo access, backend profile,
-mode), the fingerprints of those toolchains, the interpreter environment, the host class and the Git object
+mode), the fingerprints of those toolchains, the interpreter, the host class and the Git object
 ids of its declared inputs. A pytest gate declares its test files' closure in
 ``tools/test_dependency_graph`` plus the compiler surface; every other gate,
 and a pytest target the graph does not know, takes the commit's root tree.
@@ -15,10 +15,10 @@ Prior art: Bazel's action cache, Buck2 ``--skip-cached-tests``, Go's test cache.
 
 from __future__ import annotations
 
-import functools
 import hashlib
 import json
 import shutil
+import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -63,12 +63,11 @@ def declared_inputs(
     return sorted((path, blobs.get(path, "-")) for path in files)
 
 
-@functools.cache
-def environment_key() -> str:
-    """The host environment and interpreter identity a verdict ran under."""
-    from tools.test_environment_identity import environment_identity
-
-    return environment_identity(cwd="<checkout>")
+def environment_key() -> list[str]:
+    """The interpreter a verdict ran under. The managed interpreter's path
+    names its content; the process environment holds per-run values (a farm
+    run's unit and temporary paths), so it is not part of the key."""
+    return [sys.executable, sys.version, sys.platform]
 
 
 def gate_key(facts: Mapping[str, Any], inputs: Sequence[tuple[str, str]]) -> str:

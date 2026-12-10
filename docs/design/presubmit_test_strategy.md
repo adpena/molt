@@ -250,7 +250,7 @@ per-file records, the `tests.result_cache` plugin and the `--molt-result-keys` o
 deleted. Owner, 2026-12-10: "KeyGate design should not be that complex to design and
 implement."
 
-- **Key.** SHA-256 over the schema, the environment identity, the gate's argv, its declared
+- **Key.** SHA-256 over the schema, the interpreter (path, version, platform), the gate's argv, its declared
   toolchains with the runtime's fingerprints, its Cargo target access and backend profile,
   the mode, the host class (OS, arch) and the Git object ids of its declared inputs.
 - **Declared inputs.** A presubmit pytest gate whose targets the dependency graph knows
