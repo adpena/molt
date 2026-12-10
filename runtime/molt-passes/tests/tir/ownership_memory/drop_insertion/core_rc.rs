@@ -3037,9 +3037,7 @@ fn builtin_reference_result_releases_or_transfers_its_independent_owner() {
             let result = function.fresh_value();
             function.value_types.insert(result, TirType::DynBox);
             let mut lookup = original_copy(molt_ir::OpKind::BuiltinFunc, vec![result]);
-            lookup
-                .attrs
-                .insert("s_value".into(), AttrValue::Str("molt_len".into()));
+            lookup.runtime = Some(molt_ir::runtime_fn_generated::RuntimeFn::Len);
             lookup.attrs.insert("value".into(), AttrValue::Int(1));
             if let Some(name) = name {
                 lookup.operands.push(name_value);

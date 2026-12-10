@@ -528,18 +528,20 @@ fn task_allocation_failure_skips_initialization_and_rejoins_cleanup() {
 
 #[test]
 fn llvm_task_producers_emit_runtime_keys_and_compiled_code_addresses() {
-    for (symbol, expected_key) in [
+    for (symbol, runtime, expected_key) in [
         (
             "molt_async_sleep_poll",
+            Some(RuntimeFn::AsyncSleepPoll),
             Some(molt_codegen_abi::runtime_callable_key(
                 "molt_async_sleep_poll",
             )),
         ),
         (
             "molt_promise_poll",
+            Some(RuntimeFn::PromisePoll),
             Some(molt_codegen_abi::runtime_callable_key("molt_promise_poll")),
         ),
-        ("ordinary_poll", None),
+        ("ordinary_poll", None, None),
     ] {
         for call_async in [false, true] {
             let ctx = Context::create();
@@ -566,10 +568,7 @@ fn llvm_task_producers_emit_runtime_keys_and_compiled_code_addresses() {
             );
             let result = function.fresh_value();
             let entry = function.block_mut(function.entry_block);
-            let attrs = AttrDict::from_iter([
-                ("s_value".into(), AttrValue::Str(symbol.into())),
-                ("value".into(), AttrValue::Int(16)),
-            ]);
+            let attrs = AttrDict::from_iter([("value".into(), AttrValue::Int(16))]);
             let origin = call_async.then_some(OpKind::CallAsync);
             entry.ops.push(
                 TirOp::new(
@@ -586,7 +585,7 @@ fn llvm_task_producers_emit_runtime_keys_and_compiled_code_addresses() {
                     vec![result],
                 )
                 .with_origin(origin)
-                .with_runtime(RuntimeFn::from_symbol(symbol))
+                .with_runtime(runtime)
                 .with_callee(callee)
                 .with_attrs(attrs)
                 .with_routing(molt_ir::tir::op_routing::OpRouting {

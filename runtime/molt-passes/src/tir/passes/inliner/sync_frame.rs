@@ -502,13 +502,7 @@ mod tests {
             ]
         }))
         .unwrap();
-        let mut func = crate::tir::lower_from_simple::lower_to_tir(&Default::default(), &ir);
-        for op in func.blocks_mut().flat_map(|block| &mut block.ops) {
-            if op.attrs.get("s_value") == Some(&AttrValue::Str(prepend.into())) {
-                op.runtime = Some(RuntimeFn::ExceptionTracePrepend);
-            }
-        }
-        func
+        crate::tir::lower_from_simple::lower_to_tir(&Default::default(), &ir)
     }
 
     #[test]

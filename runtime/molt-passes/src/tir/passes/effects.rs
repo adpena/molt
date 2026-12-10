@@ -160,7 +160,6 @@ mod tests {
         for named in [false, true] {
             let mut attrs = AttrDict::default();
 
-            attrs.insert("s_value".into(), AttrValue::Str("molt_len".into()));
             attrs.insert("value".into(), AttrValue::Int(1));
             let op = TirOp::new(
                 OpCode::Copy,
@@ -168,6 +167,7 @@ mod tests {
                 vec![ValueId(1)],
             )
             .with_origin(molt_ir::OpKind::BuiltinFunc)
+            .with_runtime(molt_ir::runtime_fn_generated::RuntimeFn::Len)
             .with_attrs(attrs)
             .with_routing(molt_ir::tir::op_routing::OpRouting {
                 builtin_name: named.then(|| names.intern("len")),

@@ -2295,10 +2295,6 @@ fn cold_module_expands_typed_sqrt_only_in_repeated_blocks() {
     let sqrt = |output| {
         let mut op = TirOp::new(OpCode::Call, vec![input], vec![output]);
         op.runtime = Some(RuntimeFn::MathSqrt);
-        op.attrs.insert(
-            "s_value".into(),
-            AttrValue::Str(RuntimeFn::MathSqrt.symbol().into()),
-        );
         op
     };
     let entry_block = func.block_mut(entry);
@@ -2392,10 +2388,6 @@ fn sqrt_does_not_admit_unknown_or_integer_arguments() {
         func.value_types.insert(result, TirType::DynBox);
         let mut call = TirOp::new(OpCode::Call, vec![ValueId(0)], vec![result]);
         call.runtime = Some(RuntimeFn::MathSqrt);
-        call.attrs.insert(
-            "s_value".into(),
-            AttrValue::Str(RuntimeFn::MathSqrt.symbol().into()),
-        );
         let block = func.block_mut(func.entry_block);
         block.ops.push(call);
         block.terminator = Terminator::Return {

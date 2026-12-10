@@ -31,7 +31,7 @@ use molt_ir::runtime_fn_generated::RuntimeFn;
 
 use crate::tir::blocks::{BlockId, Terminator, TirBlock};
 use crate::tir::function::TirFunction;
-use crate::tir::ops::{AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
 
@@ -74,8 +74,7 @@ pub(crate) fn const_int(func: &mut TirFunction, value: i64, ops: &mut Vec<TirOp>
     result
 }
 
-/// The runtime-call form both final-TIR and SimpleIR targets lower: a `Call`
-/// whose typed runtime entry its symbol names.
+/// The runtime-call form both final-TIR and SimpleIR targets lower.
 fn runtime_call(
     runtime: RuntimeFn,
     operands: Vec<ValueId>,
@@ -90,10 +89,6 @@ fn runtime_call(
     op.set_exception_source_kind(Some(
         crate::tir::op_kinds_generated::ExceptionEdgeKind::Unwind,
     ));
-    op.attrs.insert(
-        "s_value".into(),
-        AttrValue::Str(runtime.symbol().to_string()),
-    );
     op.source_span = span;
     ops.push(op);
 }

@@ -52,7 +52,7 @@ use molt_ir::deterministic_hash::HashSet;
 use super::PassStats;
 use crate::tir::blocks::Terminator;
 use crate::tir::function::TirFunction;
-use crate::tir::ops::{AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
 
@@ -199,14 +199,6 @@ pub fn run(func: &mut TirFunction) -> PassStats {
                 store.opcode = OpCode::Call;
                 store.origin = None;
                 store.runtime = Some(molt_ir::runtime_fn_generated::RuntimeFn::GlobalSlotSet);
-                store.attrs.insert(
-                    "s_value".into(),
-                    AttrValue::Str(
-                        molt_ir::runtime_fn_generated::RuntimeFn::GlobalSlotSet
-                            .symbol()
-                            .to_string(),
-                    ),
-                );
                 store.operands = vec![
                     module_id,
                     index,

@@ -741,10 +741,8 @@ fn gpu_thread_id_lowers_to_runtime_backed_call_in_tir() {
         .find(|op| op.opcode == crate::tir::ops::OpCode::Call)
         .expect("expected gpu_thread_id to lower to a call op");
     assert_eq!(
-        call_op.attrs.get("s_value"),
-        Some(&crate::tir::ops::AttrValue::Str(
-            "molt_gpu_thread_id".to_string()
-        ))
+        call_op.runtime,
+        Some(molt_ir::runtime_fn_generated::RuntimeFn::GpuThreadId)
     );
     assert_eq!(call_op.origin, Some(molt_ir::OpKind::GpuThreadId));
 }

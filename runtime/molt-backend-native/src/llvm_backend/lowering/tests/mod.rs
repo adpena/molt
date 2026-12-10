@@ -28,42 +28,6 @@ pub(super) fn admit_runtime_entry(backend: &mut LlvmBackend<'_>, symbol: &str) {
     }
 }
 
-/// Fixtures author TIR directly, past the SimpleIR ingest that types runtime
-/// call targets (HF-821 B1); give them the same decode before lowering. A
-/// `call_internal` target is always a compiled function.
-fn with_typed_runtime_targets(func: &TirFunction) -> TirFunction {
-    let mut func = func.clone();
-    for block in func.blocks_mut() {
-        for op in &mut block.ops {
-            if op.runtime.is_some() || op.origin == Some(OpKind::CallInternal) {
-                continue;
-            }
-            let names_target = crate::tir::call_targets::runtime_call_symbol(op).is_some()
-                || matches!(op.origin, Some(OpKind::BuiltinFunc | OpKind::CallAsync));
-            if let (true, Some(AttrValue::Str(symbol))) = (names_target, op.attrs.get("s_value")) {
-                op.runtime = RuntimeFn::from_symbol(symbol);
-            }
-        }
-    }
-    func
-}
-
-/// The production lowering entry points, over fixtures given their ingest
-/// decode. They shadow the glob-imported originals for every test module.
-fn lower_tir_to_llvm<'ctx>(
-    func: &TirFunction,
-    backend: &LlvmBackend<'ctx>,
-) -> inkwell::values::FunctionValue<'ctx> {
-    super::lower_tir_to_llvm(&with_typed_runtime_targets(func), backend)
-}
-
-fn try_lower_tir_to_llvm<'ctx>(
-    func: &TirFunction,
-    backend: &LlvmBackend<'ctx>,
-) -> Result<inkwell::values::FunctionValue<'ctx>, LlvmLoweringError> {
-    super::try_lower_tir_to_llvm(&with_typed_runtime_targets(func), backend)
-}
-
 /// Withdraw the runtime entry a test fixture names from the selected set.
 pub(super) fn retire_runtime_entry(backend: &mut LlvmBackend<'_>, symbol: &str) {
     if let Some(function) = RuntimeFn::from_symbol(symbol) {

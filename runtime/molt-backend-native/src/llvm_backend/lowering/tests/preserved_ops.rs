@@ -6,7 +6,7 @@ use molt_ir::OpKind;
 fn runtime_call_shape_function(
     opcode: OpCode,
     kind: OpKind,
-    symbol: &str,
+    runtime: Option<RuntimeFn>,
     arity: usize,
     with_result: bool,
     raw_argument: bool,
@@ -38,10 +38,11 @@ fn runtime_call_shape_function(
         } else {
             kind
         })
-        .with_attrs(AttrDict::from_iter([(
-            "s_value".into(),
-            AttrValue::Str(symbol.into()),
-        )])),
+        .with_runtime(if opcode == OpCode::Call || kind == OpKind::BuiltinFunc {
+            runtime
+        } else {
+            None
+        }),
     );
     entry.terminator = Terminator::Return {
         values: vec![if with_result { result } else { fallback }],
@@ -157,11 +158,11 @@ fn lower_preserved_passthrough_class_routes_to_runtime() {
     }
 }
 
-fn builtin_callable_function(symbol: &str, arity: i64, named: bool) -> TirFunction {
+fn builtin_callable_function(runtime: Option<RuntimeFn>, arity: i64, named: bool) -> TirFunction {
     let mut function = runtime_call_shape_function(
         OpCode::Copy,
         OpKind::BuiltinFunc,
-        symbol,
+        runtime,
         usize::from(named),
         true,
         false,
@@ -181,17 +182,18 @@ fn builtin_callable_function(symbol: &str, arity: i64, named: bool) -> TirFuncti
 fn runtime_builtin_callable_uses_manifest_without_compiled_linkage() {
     // Independent signatures of runtime exports, including the five-word
     // __import__ entry that failed in a real shared-stdlib batch.
-    for (symbol, arity) in [
-        ("molt_sys_version", 0),
-        ("molt_abs_builtin", 1),
-        ("molt_socket_drop", 1),
-        ("molt_importlib_import_transaction", 5),
+    for (runtime, arity) in [
+        (RuntimeFn::SysVersion, 0),
+        (RuntimeFn::AbsBuiltin, 1),
+        (RuntimeFn::SocketDrop, 1),
+        (RuntimeFn::ImportlibImportTransaction, 5),
     ] {
+        let symbol = runtime.symbol();
         for named in [false, true] {
             let ctx = Context::create();
             let backend = make_backend(&ctx);
             assert!(backend.function_linkage_abis.is_empty());
-            let function = builtin_callable_function(symbol, arity, named);
+            let function = builtin_callable_function(Some(runtime), arity, named);
             try_lower_tir_to_llvm(&function, &backend).unwrap();
             backend.module.verify().unwrap();
             let target = backend.module.get_compiled_function(symbol).unwrap();
@@ -229,28 +231,39 @@ fn runtime_builtin_callable_uses_manifest_without_compiled_linkage() {
 
 #[test]
 fn runtime_builtin_callable_rejects_unknown_raw_and_wrong_arity() {
-    for (symbol, arity, diagnostic) in [
-        ("user_function", 0, "has no runtime callable ABI"),
-        ("molt_int_from_i64", 1, "has no runtime callable ABI"),
+    for (runtime, arity, diagnostic) in [
+        (None, 0, "has no admitted runtime entry"),
         (
-            "molt_dict_getitem_borrowed",
+            Some(RuntimeFn::IntFromI64),
+            1,
+            "has no runtime callable ABI",
+        ),
+        (
+            Some(RuntimeFn::DictGetitemBorrowed),
             2,
             "has no runtime callable ABI",
         ),
-        ("molt_importlib_import_transaction", 4, "arity mismatch"),
+        (
+            Some(RuntimeFn::ImportlibImportTransaction),
+            4,
+            "arity mismatch",
+        ),
     ] {
         let ctx = Context::create();
         let mut backend = make_backend(&ctx);
         // Neither machine signature nor a compiled linkage row authorizes
         // publication as a runtime builtin.
+        let symbol = runtime.map_or("user_function", RuntimeFn::symbol);
         backend.function_linkage_abis.insert(
             symbol.into(),
             test_native_linkage_abi(vec![TirType::DynBox; arity as usize], Some(TirType::DynBox)),
         );
-        let function = builtin_callable_function(symbol, arity, false);
+        let function = builtin_callable_function(runtime, arity, false);
         let error = try_lower_tir_to_llvm(&function, &backend).unwrap_err();
         assert_lowering_error_contains(&error, diagnostic);
-        assert_lowering_error_contains(&error, symbol);
+        if runtime.is_some() {
+            assert_lowering_error_contains(&error, symbol);
+        }
     }
 }
 
@@ -258,8 +271,9 @@ fn runtime_builtin_callable_rejects_unknown_raw_and_wrong_arity() {
 fn runtime_builtin_call_frame_uses_provider_as_trampoline() {
     let ctx = Context::create();
     let backend = make_backend(&ctx);
-    let symbol = "molt_cpython_abi_cext_call_trampoline_admitted";
-    let function = builtin_callable_function(symbol, 3, false);
+    let runtime = RuntimeFn::CpythonAbiCextCallTrampolineAdmitted;
+    let symbol = runtime.symbol();
+    let function = builtin_callable_function(Some(runtime), 3, false);
     let lowered = try_lower_tir_to_llvm(&function, &backend).unwrap();
     backend.module.verify().unwrap();
     let ir = lowered.print_to_string().to_string();
@@ -579,7 +593,7 @@ fn retired_exact_runtime_kinds_take_the_admitted_boxed_route() {
             if admitted {
                 admit_runtime_entry(&mut backend, &symbol);
             }
-            let func = runtime_call_shape_function(OpCode::Copy, kind, &symbol, arity, true, true);
+            let func = runtime_call_shape_function(OpCode::Copy, kind, None, arity, true, true);
             if !admitted {
                 let error = try_lower_tir_to_llvm(&func, &backend)
                     .expect_err("an exact runtime kind requires runtime admission");
@@ -827,35 +841,42 @@ fn dedicated_object_abi_arms_box_raw_operands_and_keep_raw_words() {
 #[test]
 fn direct_and_preserved_boxed_calls_share_result_custody() {
     for opcode in [OpCode::Call, OpCode::Copy] {
-        for (kind, symbol, arity, shape) in [
-            (OpKind::DictSet, "molt_dict_set", 3, "borrowed"),
-            (OpKind::DictUnpack, "molt_dict_unpack", 2, "owned"),
-            (OpKind::DictUpdate, "molt_dict_update", 2, "owned"),
+        for (kind, runtime, arity, shape) in [
+            (OpKind::DictSet, RuntimeFn::DictSet, 3, "borrowed"),
+            (OpKind::DictUnpack, RuntimeFn::DictUnpack, 2, "owned"),
+            (OpKind::DictUpdate, RuntimeFn::DictUpdate, 2, "owned"),
             (
                 OpKind::DictUpdateKwstar,
-                "molt_dict_update_kwstar",
+                RuntimeFn::DictUpdateKwstar,
                 2,
                 "owned",
             ),
             (
                 OpKind::DictUpdateMissing,
-                "molt_dict_update_missing",
+                RuntimeFn::DictUpdateMissing,
                 3,
                 "borrowed",
             ),
-            (OpKind::ListAppend, "molt_list_append", 2, "owned"),
-            (OpKind::PrintNewline, "molt_print_newline", 0, "void"),
-            (OpKind::VecSum, "molt_vec_sum", 3, "owned"),
-            (OpKind::VecProd, "molt_vec_prod", 3, "owned"),
-            (OpKind::VecMin, "molt_vec_min", 3, "owned"),
-            (OpKind::VecMax, "molt_vec_max", 3, "owned"),
+            (OpKind::ListAppend, RuntimeFn::ListAppend, 2, "owned"),
+            (OpKind::PrintNewline, RuntimeFn::PrintNewline, 0, "void"),
+            (OpKind::VecSum, RuntimeFn::VecSum, 3, "owned"),
+            (OpKind::VecProd, RuntimeFn::VecProd, 3, "owned"),
+            (OpKind::VecMin, RuntimeFn::VecMin, 3, "owned"),
+            (OpKind::VecMax, RuntimeFn::VecMax, 3, "owned"),
         ] {
             for with_result in [false, true] {
                 let ctx = Context::create();
                 let mut backend = make_backend(&ctx);
-                admit_runtime_entry(&mut backend, symbol);
-                let func =
-                    runtime_call_shape_function(opcode, kind, symbol, arity, with_result, false);
+                backend.runtime_callable_symbols.insert(runtime);
+                let symbol = runtime.symbol();
+                let func = runtime_call_shape_function(
+                    opcode,
+                    kind,
+                    Some(runtime),
+                    arity,
+                    with_result,
+                    false,
+                );
 
                 if shape == "void" && with_result {
                     let error = try_lower_tir_to_llvm(&func, &backend)
@@ -920,7 +941,7 @@ fn preserved_vector_reductions_reject_wrong_arity_before_materialization() {
             let ctx = Context::create();
             let mut backend = make_backend(&ctx);
             admit_runtime_entry(&mut backend, &symbol);
-            let func = runtime_call_shape_function(OpCode::Copy, kind, &symbol, arity, true, true);
+            let func = runtime_call_shape_function(OpCode::Copy, kind, None, arity, true, true);
             let error = try_lower_tir_to_llvm(&func, &backend)
                 .expect_err("a preserved reduction must carry exactly three object operands");
             assert_lowering_error_contains(
@@ -947,8 +968,14 @@ fn direct_and_preserved_borrowed_calls_box_raw_arguments_before_cleanup() {
         let ctx = Context::create();
         let mut backend = make_backend(&ctx);
         backend.runtime_callable_symbols.insert(RuntimeFn::DictSet);
-        let func =
-            runtime_call_shape_function(opcode, OpKind::DictSet, "molt_dict_set", 3, true, true);
+        let func = runtime_call_shape_function(
+            opcode,
+            OpKind::DictSet,
+            Some(RuntimeFn::DictSet),
+            3,
+            true,
+            true,
+        );
         let ir = try_lower_tir_to_llvm(&func, &backend)
             .unwrap_or_else(|error| panic!("{opcode:?}: {:?}", error.diagnostics()))
             .print_to_string()
@@ -991,19 +1018,26 @@ fn direct_and_preserved_borrowed_calls_box_raw_arguments_before_cleanup() {
 #[test]
 fn direct_and_preserved_boxed_calls_require_runtime_symbol_admission() {
     for opcode in [OpCode::Call, OpCode::Copy] {
-        for (kind, symbol, arity) in [
-            (OpKind::DictSet, "molt_dict_set", 3),
-            (OpKind::DictUnpack, "molt_dict_unpack", 2),
-            (OpKind::DictUpdate, "molt_dict_update", 2),
-            (OpKind::DictUpdateKwstar, "molt_dict_update_kwstar", 2),
-            (OpKind::DictUpdateMissing, "molt_dict_update_missing", 3),
+        for (kind, runtime, arity) in [
+            (OpKind::DictSet, RuntimeFn::DictSet, 3),
+            (OpKind::DictUnpack, RuntimeFn::DictUnpack, 2),
+            (OpKind::DictUpdate, RuntimeFn::DictUpdate, 2),
+            (OpKind::DictUpdateKwstar, RuntimeFn::DictUpdateKwstar, 2),
+            (OpKind::DictUpdateMissing, RuntimeFn::DictUpdateMissing, 3),
         ] {
             for with_result in [false, true] {
                 let ctx = Context::create();
                 let mut backend = make_backend(&ctx);
-                retire_runtime_entry(&mut backend, symbol);
-                let func =
-                    runtime_call_shape_function(opcode, kind, symbol, arity, with_result, true);
+                backend.runtime_callable_symbols.remove(runtime);
+                let symbol = runtime.symbol();
+                let func = runtime_call_shape_function(
+                    opcode,
+                    kind,
+                    Some(runtime),
+                    arity,
+                    with_result,
+                    true,
+                );
                 let error = try_lower_tir_to_llvm(&func, &backend)
                     .expect_err("generated semantics must not imply runtime availability");
                 assert_lowering_error_contains(
@@ -1941,8 +1975,7 @@ fn shared_boxed_text_calls_use_owned_abi_and_exact_arity() {
             let ctx = Context::create();
             let mut backend = make_backend(&ctx);
             admit_runtime_entry(&mut backend, &symbol);
-            let func =
-                runtime_call_shape_function(OpCode::Copy, kind, &symbol, arity, bound, false);
+            let func = runtime_call_shape_function(OpCode::Copy, kind, None, arity, bound, false);
             let ir = try_lower_tir_to_llvm(&func, &backend)
                 .expect("shared text ABI")
                 .print_to_string()
@@ -1964,7 +1997,7 @@ fn shared_boxed_text_calls_use_owned_abi_and_exact_arity() {
         let ctx = Context::create();
         let mut backend = make_backend(&ctx);
         admit_runtime_entry(&mut backend, &symbol);
-        let func = runtime_call_shape_function(OpCode::Copy, kind, &symbol, arity + 1, true, false);
+        let func = runtime_call_shape_function(OpCode::Copy, kind, None, arity + 1, true, false);
         let error = try_lower_tir_to_llvm(&func, &backend)
             .expect_err("extra operand must not be silently ignored");
         assert_lowering_error_contains(&error, "mismatched arity");
@@ -1988,15 +2021,8 @@ fn generated_runtime_call_agreement_imports_declared_llvm_function() {
                 let ctx = Context::create();
                 let mut backend = make_backend(&ctx);
                 admit_runtime_entry(&mut backend, abi.symbol());
-                // A wrong s_value cannot override the generated op meaning.
-                let mut func = runtime_call_shape_function(
-                    opcode,
-                    kind,
-                    "molt_store_index",
-                    abi.arity(),
-                    bound,
-                    false,
-                );
+                let mut func =
+                    runtime_call_shape_function(opcode, kind, None, abi.arity(), bound, false);
                 if opcode == OpCode::GetIter && !bound {
                     // Typed SSA always defines its iterator; an unused result is
                     // discarded by custody, rather than deleting the definition.

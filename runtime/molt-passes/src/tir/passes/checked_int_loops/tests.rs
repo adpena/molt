@@ -250,8 +250,6 @@ fn the_inline_result_guard_resumes_after_the_call_and_its_exception_check() {
     let entry = RuntimeFn::OperatorIndex;
     call.runtime = Some(entry);
     call.origin = Some(OpKind::Call);
-    call.attrs
-        .insert("s_value".into(), AttrValue::Str(entry.symbol().into()));
     let mut check = op(OpCode::CheckException, vec![], vec![]);
     check.set_exception_label(Some(label));
     check.set_exception_edge_kind(crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin);
@@ -324,10 +322,6 @@ fn packed_buffer_load_enters_before_the_original_call_on_miss() {
         let mut call = op(OpCode::Call, vec![owner, index, index], vec![result]);
         call.runtime = Some(RuntimeFn::Buffer2dGet);
         call.origin = Some(OpKind::Call);
-        call.attrs.insert(
-            "s_value".into(),
-            AttrValue::Str(RuntimeFn::Buffer2dGet.symbol().into()),
-        );
         let mut check = op(OpCode::CheckException, vec![], vec![]);
         check.set_exception_label(Some(label));
         check.set_exception_edge_kind(crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin);
@@ -394,10 +388,6 @@ fn packed_buffer_store_commits_once_before_the_original_observation() {
     let mut call = op(OpCode::Call, vec![owner, index, index, total], vec![result]);
     call.runtime = Some(RuntimeFn::Buffer2dSet);
     call.origin = Some(OpKind::Call);
-    call.attrs.insert(
-        "s_value".into(),
-        AttrValue::Str(RuntimeFn::Buffer2dSet.symbol().into()),
-    );
     let mut check = op(OpCode::CheckException, vec![], vec![]);
     check.set_exception_label(Some(label));
     check.set_exception_edge_kind(ExceptionEdgeKind::Origin);
@@ -490,10 +480,6 @@ fn packed_numeric_demand_crosses_only_transparent_normal_continuations() {
             let mut call = op(OpCode::Call, vec![owner, index, index], vec![result]);
             call.runtime = Some(RuntimeFn::Buffer2dGet);
             call.origin = Some(OpKind::Call);
-            call.attrs.insert(
-                "s_value".into(),
-                AttrValue::Str(RuntimeFn::Buffer2dGet.symbol().into()),
-            );
             let mut check = op(
                 OpCode::CheckException,
                 if payload { vec![result] } else { vec![] },

@@ -89,11 +89,7 @@ impl OperandConstructor {
             Self::PreservedList => (OpCode::Copy, words, AttrDict::default()),
             Self::Slice => (OpCode::BuildSlice, words, AttrDict::default()),
             Self::PreservedSlice => (OpCode::Copy, words, AttrDict::default()),
-            Self::DirectSlice => (
-                OpCode::Call,
-                words,
-                AttrDict::from_iter([("s_value".into(), AttrValue::Str("molt_slice_new".into()))]),
-            ),
+            Self::DirectSlice => (OpCode::Call, words, AttrDict::default()),
             Self::Class => {
                 let mut attrs = AttrDict::default();
                 attrs.insert("s_value".into(), AttrValue::Str("1,1,16,1,0".into()));
@@ -102,6 +98,7 @@ impl OperandConstructor {
         };
         TirOp::new(opcode, operands, results)
             .with_origin(origin)
+            .with_runtime(matches!(self, Self::DirectSlice).then_some(RuntimeFn::SliceNew))
             .with_attrs(attrs)
     }
 }

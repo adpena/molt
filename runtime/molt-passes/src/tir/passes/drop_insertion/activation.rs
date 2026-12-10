@@ -26,8 +26,6 @@ fn future_poll(future: ValueId, result: ValueId, origin: &TirOp) -> TirOp {
     let runtime = molt_ir::runtime_fn_generated::RuntimeFn::FuturePoll;
     let mut poll = make_op(OpCode::Call, vec![future]);
     poll.results.push(result);
-    poll.attrs
-        .insert("s_value".into(), AttrValue::Str(runtime.symbol().into()));
     poll.runtime = Some(runtime);
     poll.source_span = origin.source_span;
     poll

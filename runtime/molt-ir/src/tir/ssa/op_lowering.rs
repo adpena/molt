@@ -4,7 +4,7 @@ use crate::tir::ops::OpDefinitionFacts;
 use crate::ir::OpIR;
 use crate::literal_payload::LiteralPayload;
 
-use super::super::call_targets::{gpu_runtime_fn_for_simple_kind, ingest_runtime_target};
+use super::super::call_targets::ingest_runtime_target;
 use super::super::dominators;
 use super::super::op_flags::TirOpFlag;
 use super::super::op_kinds_generated::{
@@ -201,6 +201,7 @@ impl<'a> SsaContext<'a> {
 
         // Build attrs from literal values on the op.
         let mut attrs = AttrDict::default();
+        let runtime = ingest_runtime_target(op);
         let carries_name = opcode_has_ssa_name_table(opcode);
         if let Some(v) = value {
             attrs.insert("value".into(), AttrValue::Int(v));
@@ -222,16 +223,9 @@ impl<'a> SsaContext<'a> {
             && !owned_literal
             && !carries_name
             && !target_is_operand_or_binding
+            && runtime.is_none()
         {
             attrs.insert("s_value".into(), AttrValue::Str(v.clone()));
-        }
-        if op.s_value.is_none()
-            && let Some(function) = gpu_runtime_fn_for_simple_kind(op.kind)
-        {
-            attrs.insert(
-                "s_value".into(),
-                AttrValue::Str(function.symbol().to_string()),
-            );
         }
         if let Some(ref v) = op.bytes
             && !owned_literal
@@ -313,7 +307,7 @@ impl<'a> SsaContext<'a> {
 
         let mut tir_op = TirOp::new(opcode, operands, results)
             .with_origin(origin)
-            .with_runtime(ingest_runtime_target(op))
+            .with_runtime(runtime)
             .with_callee(op.callee)
             .with_payload(payload)
             .with_attrs(attrs);

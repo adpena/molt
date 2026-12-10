@@ -717,7 +717,9 @@ fn op_has_call_callee(op: &super::ops::TirOp, names: &TirNameInterner) -> bool {
     if op.opcode == super::ops::OpCode::CallBuiltin {
         return op.builtin_call(names).is_some();
     }
-    if super::call_targets::direct_callee(op).is_some() || op.runtime.is_some() {
+    if super::call_targets::direct_callee(op).is_some()
+        || super::call_targets::direct_runtime_entry(op).is_some()
+    {
         return true;
     }
     let kind = op.origin.unwrap_or(crate::OpKind::Call);
@@ -1602,38 +1604,29 @@ fn verify_ssa(func: &TirFunction, errors: &mut Vec<VerifyError>) {
 // Tests
 // ---------------------------------------------------------------------------
 
-/// The operation's call target must authorize its runtime entry. Fixed GPU
-/// calls carry their entry directly. Other calls use the existing name and ABI
-/// admission rules (HF-821 B1).
+/// The typed runtime target must agree with the operation's call role.
 fn names_runtime_target(
     op: &TirOp,
     names: &TirNameInterner,
     runtime: crate::runtime_fn_generated::RuntimeFn,
 ) -> bool {
+    if op.callee.is_some() {
+        return false;
+    }
     if op.opcode == OpCode::CallMethod {
-        return op.callee.is_none()
-            && matches!(op.name(names), Some(hint)
-            if super::call_targets::bound_builtin_method(hint, op.operands.len()) == Some(runtime));
+        return op
+            .name(names)
+            .and_then(|hint| super::call_targets::bound_builtin_method(hint, op.operands.len()))
+            == Some(runtime);
     }
-    if op
-        .origin
-        .and_then(super::call_targets::gpu_runtime_fn_for_simple_kind)
-        .is_some()
-    {
-        return super::call_targets::runtime_call_symbol(op).is_some();
+    if op.attrs.contains_key("s_value") {
+        return false;
     }
-    let target = match op.attrs.get("s_value") {
-        Some(AttrValue::Str(symbol)) => symbol.as_str(),
-        _ => return false,
-    };
-    crate::runtime_fn_generated::RuntimeFn::from_symbol(target) == Some(runtime)
-        && op.callee.is_none()
-        && ((op.opcode == OpCode::AllocTask && runtime.poll_key().is_some())
-            || super::call_targets::runtime_call_symbol(op).is_some()
-            || matches!(
-                op.origin,
-                Some(crate::OpKind::BuiltinFunc | crate::OpKind::CallAsync)
-            ))
+    match (op.opcode, op.origin) {
+        (OpCode::AllocTask, _) => runtime.poll_key().is_some(),
+        (OpCode::Copy, Some(crate::OpKind::BuiltinFunc | crate::OpKind::CallAsync)) => true,
+        _ => super::call_targets::direct_runtime_entry(op).is_some(),
+    }
 }
 
 #[cfg(test)]

@@ -83,7 +83,15 @@ pub(super) fn lower_op_many(
         }
         return lowered;
     }
-    lower_op(op, names, value_names).into_iter().collect()
+    let Some(mut lowered) = lower_op(op, names, value_names) else {
+        return Vec::new();
+    };
+    if let Some(runtime) = op.runtime
+        && molt_ir::tir::call_targets::carries_runtime_symbol(lowered.kind)
+    {
+        lowered.s_value = Some(runtime.symbol().to_owned());
+    }
+    vec![lowered]
 }
 
 fn lower_op(

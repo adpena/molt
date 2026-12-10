@@ -452,20 +452,23 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
     /// representation or parameter custody.
     fn builtin_function(&mut self, b: &mut B, op: &TirOp) -> bool {
         use molt_ir::runtime_callable_abi_generated::RuntimeCallableTrampolineAbi;
-        let Some(AttrValue::Str(name)) = op.attrs.get("s_value") else {
-            return false;
-        };
         let arity = arity_attr(op);
         // The typed runtime entry decoded at TIR ingest (HF-821 B1).
-        let Some((function, key, abi)) = op.runtime.and_then(|function| {
-            let callable = function.callable()?;
-            Some((function, callable.key, callable.trampoline?))
-        }) else {
+        let Some(function) = op.runtime else {
+            self.fatal("builtin_func has no admitted runtime entry");
+            return true;
+        };
+        let Some((key, abi)) = function
+            .callable()
+            .and_then(|callable| callable.trampoline.map(|abi| (callable.key, abi)))
+        else {
             self.fatal(format!(
-                "builtin_func target `{name}` has no runtime callable ABI; use func_new for compiled functions"
+                "builtin_func target `{}` has no runtime callable ABI; use func_new for compiled functions",
+                function.symbol(),
             ));
             return true;
         };
+        let name = function.symbol();
         if function.params() != arity {
             self.fatal(format!(
                 "builtin_func arity mismatch for `{name}`: manifest requires {}, got {arity}",
@@ -793,9 +796,6 @@ mod tests {
         inputs: &[u64],
     ) -> Run<(bool, Vec<String>)> {
         let mut attrs = AttrDict::default();
-        if runtime.is_some() {
-            attrs.insert("s_value".into(), AttrValue::Str(symbol.into()));
-        }
         attrs.insert("value".into(), AttrValue::Int(arity as i64));
         let op = TirOp::new(
             OpCode::Copy,
@@ -805,7 +805,10 @@ mod tests {
         .with_attrs(attrs)
         .with_origin(kind)
         .with_runtime(runtime)
-        .with_callee(runtime.is_none().then_some(molt_ir::FunctionId(0)));
+        .with_callee(
+            matches!(kind, OpKind::FuncNew | OpKind::FuncNewClosure)
+                .then_some(molt_ir::FunctionId(0)),
+        );
         let lowering = kernel!(kind: OpKind = kind, op: TirOp = op, symbol: String = symbol.to_owned(), linkage: std::collections::BTreeMap<String, NativeFunctionLinkageAbi> = linkage; |b, inputs| -> (bool, Vec<String>) {
             let func = TirFunction::new(
                 "callable".into(),
