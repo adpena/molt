@@ -543,7 +543,7 @@ fn verify_op_attributes(func: &TirFunction, errors: &mut Vec<VerifyError>) {
                 ));
             }
             if op.opcode == OpCode::StringLiteralCellReady
-                && !matches!(op.attrs.get("bytes"), Some(AttrValue::Bytes(_)))
+                && op.payload.literal_bytes_value().is_none()
             {
                 errors.push(VerifyError::op(
                     *bid,
@@ -576,7 +576,10 @@ fn verify_op_attributes(func: &TirFunction, errors: &mut Vec<VerifyError>) {
                 OpPayload::FieldOffset(_) => super::ops::has_field_offset(op.opcode, op.origin),
                 OpPayload::Star(_) => op.opcode == OpCode::UnpackStar,
                 OpPayload::OwnedLiteral(_) => {
-                    super::op_kinds_generated::opcode_owned_literal_payload_kind_table(op.opcode)
+                    op.opcode == OpCode::StringLiteralCellReady
+                        || super::op_kinds_generated::opcode_owned_literal_payload_kind_table(
+                            op.opcode,
+                        )
                         .is_some()
                 }
                 OpPayload::FloatBits(_) => {

@@ -939,9 +939,12 @@ pub(crate) fn validate_op_attr_keys<'a>(
                 return Err("legacy value attr is forbidden on scalar literals");
             }
             "s_value" | "bytes"
-                if opcode
-                    .and_then(super::op_kinds_generated::opcode_owned_literal_payload_kind_table)
-                    .is_some() =>
+                if matches!(opcode, Some(OpCode::StringLiteralCellReady))
+                    || opcode
+                        .and_then(
+                            super::op_kinds_generated::opcode_owned_literal_payload_kind_table,
+                        )
+                        .is_some() =>
             {
                 return Err("legacy attribute is forbidden on owned literals");
             }
@@ -1480,6 +1483,17 @@ impl TirOp {
     pub fn const_str(text: impl Into<Box<str>>, result: ValueId) -> Self {
         Self::new(OpCode::ConstStr, vec![], vec![result])
             .with_payload(OpPayload::literal_text(text))
+    }
+
+    pub fn string_literal_cell_ready(
+        provider: crate::FunctionId,
+        bytes: impl Into<Box<[u8]>>,
+        result: ValueId,
+    ) -> Self {
+        let mut op = Self::new(OpCode::StringLiteralCellReady, vec![], vec![result])
+            .with_payload(OpPayload::literal_bytes(bytes));
+        op.callee = Some(provider);
+        op
     }
 
     /// The function-local label named by an exception operation.

@@ -19,6 +19,30 @@ _DISCOVERY_SELECTION_CONTROLS = (
     ("c787db9dc0^", "c787db9dc0", "tests/test_molt_discovery_syntax.py"),
 )
 
+_NATIVE_LITERAL_SELECTION_CONTROLS = (
+    (
+        "078ba6b545^",
+        "078ba6b545",
+        "probing_a_literal_cell_only_sees_an_actual_fill_of_its_kind_and_payload",
+    ),
+)
+
+
+@pytest.mark.parametrize(("base", "tip", "test"), _NATIVE_LITERAL_SELECTION_CONTROLS)
+def test_owned_literal_changes_select_the_native_cell_probe(
+    base: str, tip: str, test: str
+) -> None:
+    from tools.molt_dev_policy import GateConfig
+
+    root = consumer_gate.ROOT
+    if _git(root, "rev-parse", "--is-shallow-repository").strip() == "true":
+        pytest.skip("historical selection controls require the landing history")
+    changed = consumer_gate.changed_paths(root, tip, base=base)
+    plan = root / "tools/proof_plan.toml"
+    config = GateConfig.parse(plan.read_text(encoding="utf-8"), str(plan), root=root)
+    gates, _ = config.select(changed)
+    assert any(gate.commit and test in str(gate.command) for gate in gates)
+
 
 @pytest.fixture(autouse=True)
 def _private_host_work_slot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

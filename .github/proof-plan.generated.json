@@ -9796,6 +9796,7 @@
       "local.native-callable-abi.pytest": "shared",
       "local.native-launch-abi.0": "shared",
       "local.native-launch-abi.pytest": "shared",
+      "local.native-literal-cell-custody.0": "shared",
       "local.native-object-emission.0": "shared",
       "local.native-toolchain-transfer.pytest": "none",
       "local.op-field-table.pytest": "none",
@@ -9957,6 +9958,7 @@
       "local.native-callable-abi.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=0.5 tests/test_gen_native_callable_abi.py",
       "local.native-launch-abi.0": "cargo test --locked --profile dev-fast -p molt-jit --test runner_launch",
       "local.native-launch-abi.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=0.5 tests/test_gen_native_launch_abi.py",
+      "local.native-literal-cell-custody.0": "cargo test --locked --profile dev-fast -p molt-backend-native --features molt-backend-native/native-backend --lib probing_a_literal_cell_only_sees_an_actual_fill_of_its_kind_and_payload",
       "local.native-object-emission.0": "cargo test --locked --profile dev-fast -p object@0.40.0 -p cranelift-object@0.137.4 -p molt-backend --no-default-features --features molt-backend/native-backend --test integration --test basic --test native_extern_linkage --no-fail-fast -- --skip read::coff::coff_extended_relocations --skip read::elf::get_buildid_bad_elf --skip read::elf::get_buildid_less_bad_elf --skip read::elf::zero_sized_section_works --skip read::macho::test_macho_entry_point --skip read::macho::test_go_macho --skip read::macho::test_macho_load_command_offset",
       "local.native-toolchain-transfer.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=1.0 tests/cli/test_native_toolchain_transfer.py tests/tools/test_nightly_runtime_bundle.py tests/tools/test_nightly_prepare.py",
       "local.op-field-table.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=0.5 tests/test_gen_op_fields.py",
@@ -12791,6 +12793,32 @@
       },
       {
         "command_ids": [
+          "local.native-literal-cell-custody.0"
+        ],
+        "commit": true,
+        "description": "Check that a string cell probe observes exactly its provider's typed literal.",
+        "gates": [
+          "cargo test --locked --profile dev-fast -p molt-backend-native --features molt-backend-native/native-backend --lib probing_a_literal_cell_only_sees_an_actual_fill_of_its_kind_and_payload"
+        ],
+        "globs": [
+          "runtime/molt-ir/src/literal_payload.rs",
+          "runtime/molt-backend-native/src/codegen_ssa/constants.rs",
+          "runtime/molt-passes/src/tir/passes/inliner/packed_wrapper_prefix.rs",
+          "runtime/molt-passes/src/tir/passes/packed_region.rs"
+        ],
+        "modes": [
+          "presubmit"
+        ],
+        "name": "native-literal-cell-custody",
+        "precheck": true,
+        "toolchains": [
+          "python",
+          "rustc",
+          "cargo"
+        ]
+      },
+      {
+        "command_ids": [
           "local.backend-llvm.0"
         ],
         "description": "LLVM backend Rust: LLVM-feature lib tests in release-fast.",
@@ -13847,6 +13875,13 @@
         "kache",
         "rustfmt",
         "hosted-clang"
+      ],
+      "local.native-literal-cell-custody.0": [
+        "python",
+        "rustc",
+        "cargo",
+        "git",
+        "kache"
       ],
       "local.native-object-emission.0": [
         "python",

@@ -6506,6 +6506,23 @@ pytest = [
 # --- LLVM backend Rust (adds the +llvm lib test lane) --------------------
 
 [[rule]]
+name = "native-literal-cell-custody"
+toolchains = ["python", "rustc", "cargo"]
+modes = ["presubmit"]
+precheck = true
+commit = true
+description = "Check that a string cell probe observes exactly its provider's typed literal."
+globs = [
+  "runtime/molt-ir/src/literal_payload.rs",
+  "runtime/molt-backend-native/src/codegen_ssa/constants.rs",
+  "runtime/molt-passes/src/tir/passes/inliner/packed_wrapper_prefix.rs",
+  "runtime/molt-passes/src/tir/passes/packed_region.rs",
+]
+gates = [
+  "cargo test --locked --profile dev-fast -p molt-backend-native --features molt-backend-native/native-backend --lib probing_a_literal_cell_only_sees_an_actual_fill_of_its_kind_and_payload",
+]
+
+[[rule]]
 name = "backend-llvm"
 toolchains = ["python", "rustc", "cargo", "llvm-sdk"]
 description = "LLVM backend Rust: LLVM-feature lib tests in release-fast."

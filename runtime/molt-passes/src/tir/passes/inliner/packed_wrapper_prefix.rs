@@ -370,12 +370,11 @@ impl<'p> Prefix<'p> {
                     .map_module(|name| caller.intern_name(conversion.cell_names.resolve(*name))),
             ));
             let literal_ready = caller.fresh_value();
-            let mut literal =
-                TirOp::new(OpCode::StringLiteralCellReady, vec![], vec![literal_ready]);
-            literal.callee = Some(p.leaf.entry.function);
-            literal
-                .attrs
-                .insert("bytes".into(), AttrValue::Bytes(conversion.literal.clone()));
+            let literal = TirOp::string_literal_cell_ready(
+                p.leaf.entry.function,
+                conversion.literal.as_slice(),
+                literal_ready,
+            );
             test_block(caller, vec![load], literal, next, miss)
         } else {
             ready
@@ -384,15 +383,17 @@ impl<'p> Prefix<'p> {
             .map(|slot| slot.map_module(|name| caller.intern_name(self.cell_names.resolve(*name))));
         let mut test =
             |opcode, inputs, attrs: Vec<(&str, AttrValue)>, reservation, ops, yes, no| {
-                let mut op = TirOp::new(opcode, inputs, vec![caller.fresh_value()]);
+                let result = caller.fresh_value();
+                let mut op = if opcode == OpCode::StringLiteralCellReady {
+                    TirOp::string_literal_cell_ready(p.wrapper.entry.function, self.literal, result)
+                } else {
+                    TirOp::new(opcode, inputs, vec![result])
+                };
                 op.source_span = self.span;
                 op.set_frame_admission(FrameAdmission {
                     reservation,
                     ..Default::default()
                 });
-                if opcode == OpCode::StringLiteralCellReady {
-                    op.callee = Some(p.wrapper.entry.function);
-                }
                 op.attrs
                     .extend(attrs.into_iter().map(|(k, v)| (k.to_owned(), v)));
                 test_block(caller, ops, op, yes, no)
@@ -437,7 +438,7 @@ impl<'p> Prefix<'p> {
         let literal = test(
             OpCode::StringLiteralCellReady,
             vec![],
-            vec![("bytes", AttrValue::Bytes(self.literal.to_vec()))],
+            vec![],
             FramePrefix::default(),
             vec![cell(helper_slot, helper)],
             helper_entry,
@@ -534,7 +535,7 @@ pub(super) fn verify_prefix(wrapper: &TirFunction, plan: &PackedWrapper) {
             }
             if op.opcode == OpCode::StringLiteralCellReady {
                 assert_eq!(op.callee, Some(plan.wrapper.entry.function));
-                assert_eq!(op.attrs["bytes"], AttrValue::Bytes(vec![237, 160, 128]));
+                assert_eq!(op.payload.literal_bytes_value(), Some(&[237, 160, 128][..]));
             }
         }
         let Terminator::CondBranch {
