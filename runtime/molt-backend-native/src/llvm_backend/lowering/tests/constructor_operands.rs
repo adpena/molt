@@ -1968,12 +1968,14 @@ fn family_function_with_params(
         const_int_def(second, SECOND_RAW),
         const_none_def(none),
     ];
-    body.extend(ops(
-        &mut func,
-        [first, second, none],
-        &params,
-        results.clone(),
-    ));
+    // A discarded operation takes the result shape the registry admits.
+    for op in ops(&mut func, [first, second, none], &params, results.clone()) {
+        if op.results.is_empty() {
+            body.extend(discarded(&mut func, op));
+        } else {
+            body.push(op);
+        }
+    }
     let entry = func.block_mut(func.entry_block);
     entry.ops.extend(body);
     entry.terminator = Terminator::Return { values: results };

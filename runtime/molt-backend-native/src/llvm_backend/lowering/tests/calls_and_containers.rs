@@ -999,12 +999,14 @@ fn handwritten_container_owned_results_release_when_discarded() {
     );
     let fallback = func.fresh_value();
     let iterator = func.fresh_value();
+    let discard = discarded(
+        &mut func,
+        TirOp::new(OpCode::IterNextUnboxed, vec![iterator], vec![]),
+    );
     let entry = func.block_mut(func.entry_block);
     entry.ops.push(const_none_def(fallback));
     entry.ops.push(const_none_def(iterator));
-    entry
-        .ops
-        .push(TirOp::new(OpCode::IterNextUnboxed, vec![iterator], vec![]));
+    entry.ops.extend(discard);
     entry.terminator = Terminator::Return {
         values: vec![fallback],
     };
@@ -1146,12 +1148,14 @@ fn iterator_calls_box_and_retire_raw_inputs() {
     );
     let raw = func.fresh_value();
     let fallback = func.fresh_value();
+    let discard = discarded(
+        &mut func,
+        TirOp::new(OpCode::IterNextUnboxed, vec![raw], vec![]),
+    );
     let entry = func.block_mut(func.entry_block);
     entry.ops.push(const_int_def(raw, i64::MAX));
     entry.ops.push(const_none_def(fallback));
-    entry
-        .ops
-        .push(TirOp::new(OpCode::IterNextUnboxed, vec![raw], vec![]));
+    entry.ops.extend(discard);
     entry.terminator = Terminator::Return {
         values: vec![fallback],
     };

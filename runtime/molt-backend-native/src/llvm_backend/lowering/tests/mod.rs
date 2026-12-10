@@ -20,17 +20,25 @@ fn declare_test_callee(backend: &mut LlvmBackend<'_>, name: &str) -> molt_ir::Fu
     })
 }
 
-/// Discard `op`'s result in the shape the registry admits. An operation
-/// whose one result may not be absent binds it and releases it at once, as
-/// drop insertion emits; any other operation keeps no binding.
+/// Discard `op`'s results in the shape the registry admits. An operation
+/// whose fixed results may not be absent binds each one and releases it at
+/// once, as drop insertion emits; any other operation keeps no binding.
 pub(super) fn discarded(func: &mut TirFunction, mut op: TirOp) -> Vec<TirOp> {
+    use molt_ir::tir::op_kinds_generated::{
+        opcode_accepts_result_count, opcode_fixed_result_count_table,
+    };
     op.results.clear();
-    if molt_ir::tir::op_kinds_generated::opcode_accepts_result_count(op.opcode, 0) {
+    if opcode_accepts_result_count(op.opcode, 0) {
         return vec![op];
     }
-    let result = func.fresh_value();
-    op.results.push(result);
-    vec![op, TirOp::new(OpCode::DecRef, vec![result], vec![])]
+    let count = opcode_fixed_result_count_table(op.opcode).unwrap_or(1);
+    op.results = (0..count).map(|_| func.fresh_value()).collect();
+    let releases: Vec<_> = op
+        .results
+        .iter()
+        .map(|&result| TirOp::new(OpCode::DecRef, vec![result], vec![]))
+        .collect();
+    std::iter::once(op).chain(releases).collect()
 }
 
 /// Admit the runtime entry a test fixture names into the selected runtime
