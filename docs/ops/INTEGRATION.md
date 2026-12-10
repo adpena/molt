@@ -1004,6 +1004,14 @@ compound commands, so a shell gate's Cargo selects the same kache compiler cache
 arguments, so this projection belongs at the shell boundary. It adds no work to
 emitted programs.
 
+The WSL farm worker divides one cache pool from its admitted guest block-device
+budget. The pool is at most one eighth of that budget and follows the ratio of the
+existing kache and Molt compile-cache ceilings. Cargo admits an explicit positive
+byte limit and clamps it at kache's selected store ceiling. The daemon reads the
+limit at startup. Molt applies its share through compile-cache retention, which
+preserves entries with active owners and durable state. The build admission floor
+also applies to the worker's output device.
+
 CI proof families execute through the same manifest-owned DAG. Commands become
 eligible only after their declared parents succeed; eligible commands are
 admitted in canonical manifest order under both the global worker ceiling and
