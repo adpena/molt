@@ -13,6 +13,7 @@ from pathlib import Path
 import re
 import shutil
 import tempfile
+from threading import Event
 
 import pytest
 
@@ -20,6 +21,7 @@ from molt import default_paths
 from molt.disk_capacity import (
     DISK_GUARD_HIGH_WATER_ENV,
     DISK_GUARD_TARGET_ENV,
+    VolumeUnresponsiveError,
     reclaim_target_bytes,
 )
 from molt.cargo_execution_policy import (
@@ -89,6 +91,30 @@ def test_farm_caches_share_the_small_device_budget(
 
 def _environment(**extra: str) -> dict[str, str]:
     return {**os.environ, **extra}
+
+
+def test_cache_budget_refuses_an_unresponsive_device(
+    artifact: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from molt import disk_capacity
+
+    release = Event()
+    finished = Event()
+    usage = shutil.disk_usage(artifact)
+
+    def stalled(_path: Path) -> tuple[int, int, int]:
+        release.wait()
+        finished.set()
+        return usage
+
+    monkeypatch.setattr(default_paths, "disk_usage", stalled)
+    monkeypatch.setattr(disk_capacity, "VOLUME_RESPONSE_DEADLINE_SECONDS", 0.1)
+    try:
+        with pytest.raises(VolumeUnresponsiveError, match="device capacity unavailable"):
+            default_paths.device_build_cache_budget(artifact)
+    finally:
+        release.set()
+        assert finished.wait(timeout=2)
 
 
 def test_selection_names_the_attested_pin_and_the_store_beside_targets(
