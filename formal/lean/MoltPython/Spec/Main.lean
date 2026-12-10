@@ -32,6 +32,7 @@ import MoltPython.Spec.FormatDispatch
 import MoltPython.Spec.SumLifecycle
 import MoltPython.Spec.ProductLifecycle
 import MoltPython.Spec.SumProdLifecycle
+import MoltPython.Spec.DistCustody
 import MoltPython.Spec.SumCompensated
 import MoltPython.Spec.RoundDispatch
 import MoltPython.Spec.ExceptionState
@@ -140,6 +141,7 @@ private def response (args : Json) : Except String Json := do
     | "builtin.format_dispatch" => args.getObjValAs? (List Json) "inputs" >>= FormatDispatch.outputs
     | "math.fsum_reduction" => args.getObjValAs? (List Json) "inputs" >>= FsumReduction.outputs
     | "math.sumprod_lifecycle" => args.getObjValAs? (List Json) "inputs" >>= SumProdLifecycle.outputs
+    | "math.dist_custody" => args.getObjValAs? (List Json) "inputs" >>= DistCustody.outputs
     | "math.prod_lifecycle" => args.getObjValAs? (List Json) "inputs" >>= ProductLifecycle.outputs
     | "builtin.sum_lifecycle" => args.getObjValAs? (List Json) "inputs" >>= SumLifecycle.outputs
     | "builtin.sum_compensated" => args.getObjValAs? (List Json) "inputs" >>= SumCompensated.outputs

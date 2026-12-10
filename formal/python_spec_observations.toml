@@ -2446,3 +2446,15 @@ next = "Run explicit pull-order, live iterator slot rebinding, arithmetic error 
 id = "public.builtin-metadata-and-adapted-identity"
 description = "Public object metadata, reduction, and nonbinding adapter behavior are separate from pairwise arithmetic."
 next = "Keep exact public-object adapter controls separate from math.sumprod conformance."
+
+[[fixtures]]
+path = "tests/differential/stdlib/math_remaining_intrinsics_basic.py"
+sha256 = "411dbad6204e7b997de20670f471b08ec55969c3dd4f545ef90f8153f482f5b0"
+
+[[fixtures.observations]]
+id = "math.dist-unequal-dimensions"
+reference_operation = "math.dist_custody"
+description = "Unequal point dimensions produce ValueError. Dist custody checks dimension validation before observable float conversions."
+model = "formal/lean/MoltPython/Spec/DistCustody.lean"
+checker = "formal/tests/check_python_math_dist.py"
+next = "Verify actual guest coordinate conversion order, tuple subclass behavior, and tiny distances separately."

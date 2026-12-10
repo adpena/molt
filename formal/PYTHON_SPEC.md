@@ -3269,3 +3269,17 @@ the numeric result. See CPython's
 [`math_sumprod_impl`](https://github.com/python/cpython/blob/v3.15.2/Modules/mathmodule.c#L2138-L2190).
 This covers the listed subclass controls, not arbitrary descriptors,
 other consumers' snapshot rules, or compiled guest execution.
+
+## Distance operand materialization
+
+`math.dist_custody` models materialization of each non-tuple operand before
+dimension validation and before any coordinate conversions. Tuple subclasses
+use their tuple storage without invoking overridden iteration or length.
+For the generic iterable in the oracle, CPython 3.12 and 3.13 request a length
+hint on the source after acquiring its iterator; 3.14 and 3.15 omit that hint.
+After admission, conversions alternate left and right and stop at the
+first failure. The exact reference grid covers lengths zero to two, captures
+error identity and check order, and represents only integral unit differences.
+See CPython's [distance implementation](https://github.com/python/cpython/blob/v3.15.2/Modules/mathmodule.c#L1966-L2041)
+and [tuple materialization](https://github.com/python/cpython/blob/v3.14.10/Objects/abstract.c#L1996-L2040).
+Full floating-point precision and compiled Molt conformance remain separate.
