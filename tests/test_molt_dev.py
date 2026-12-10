@@ -17314,7 +17314,10 @@ def test_postsubmit_publishes_the_running_verdict_then_takes_only_the_newest_tip
         _output: Path,
         **_kwargs: object,
     ) -> tuple[dict, ...]:
-        assert sandbox.head_sha() == head and green == base
+        # A green running verdict qualifies its commit though main moved on,
+        # so the newest tip's diff starts there.
+        advanced = head == newest and verdict == "green"
+        assert sandbox.head_sha() == head and green == (running if advanced else base)
         visited.append(head)
         if head == running:
             _git(repo, "update-ref", upstream, pending, running)
