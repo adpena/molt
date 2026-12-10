@@ -20,7 +20,7 @@ use crate::tir::passes::{async_work_poll, value_identity};
 use crate::tir::type_refine::ExactScalarPlan;
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
-use molt_ir::tir::names::{TirNameId, TirNameInterner};
+use molt_ir::tir::names::TirNameInterner;
 use std::sync::Arc;
 
 use super::packed_read;
