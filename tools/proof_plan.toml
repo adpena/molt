@@ -5496,8 +5496,8 @@ globs = [
 ]
 gates = [
   "python -m molt.cli internal-runtime-wasm-build --build-profile dev --stdlib-profile full --kind both --json",
+  "python -m pytest -q tests/test_wasm_runtime_call_signature_authority.py",
 ]
-pytest = ["tests/test_wasm_runtime_call_signature_authority.py"]
 
 [[rule]]
 name = "wasm-split-runtime-bootstrap"

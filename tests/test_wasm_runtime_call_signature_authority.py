@@ -320,7 +320,9 @@ def _runtime_signature_generation(
         resolve_runtime_wasm_pair_specs,
     )
 
-    cargo_profile, error = _resolve_cargo_profile_name("dev", wasm=True)
+    cargo_profile, error = _resolve_cargo_profile_name(
+        "dev", wasm=True, environ=producer_environment
+    )
     if error is not None:
         pytest.fail(error)
     shared_spec, reloc_spec = resolve_runtime_wasm_pair_specs(
@@ -333,10 +335,14 @@ def _runtime_signature_generation(
         resolved_modules=None,
         required_link_features=frozenset(),
         required_exports=None,
+        environ=producer_environment,
     )
-    if shared_spec.cargo_plan is None:
+    if shared_spec is None or shared_spec.cargo_plan is None:
         pytest.fail("the dev/full runtime WASM spec resolved no Cargo plan")
     identity = resolve_runtime_wasm_pair_identity(project_root, shared_spec, reloc_spec)
+    assert identity.shared is not None
+    # The suite redirects ProductStore.of for builds performed within pytest.
+    # This pair was published by the gate that ran before the pytest session.
     store = ProductStore(
         product_store_dir(project_root, producer_environment)
         / LAYOUT_VERSION

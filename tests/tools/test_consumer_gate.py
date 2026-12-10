@@ -509,21 +509,13 @@ def test_importers_needing_landing_built_artifacts_are_left_to_the_landing() -> 
     # committed tree.
     from tools.consumer_gate import ROOT
 
-    deps = consumer_gate.landing_built_tests(
-        ROOT,
-        [
-            "tests/test_wasm_runtime_call_signature_authority.py",
-            "tests/tools/test_consumer_gate.py",
-            # repository.docs-tests orders after repository checks, which build
-            # nothing: the generator test still runs before the commit.
-            "tests/test_gen_wasm_abi.py",
-        ],
+    deps = consumer_gate.landing_built_tests(ROOT)
+    assert deps["tests/test_wasm_runtime_call_signature_authority.py"] == (
+        "wasm.build.shared-runtime",
     )
-    assert deps == {
-        "tests/test_wasm_runtime_call_signature_authority.py": (
-            "wasm.build.shared-runtime",
-        )
-    }
+    assert "tests/tools/test_consumer_gate.py" not in deps
+    # repository.docs-tests orders after repository checks, which build nothing.
+    assert "tests/test_gen_wasm_abi.py" not in deps
 
 
 _UNICODE_SELECTION_CONTROLS = (
@@ -606,6 +598,57 @@ _WASM_SELECTION_CONTROLS = (
         "tests/test_wasm_linked_runner_node_flags.py::test_run_wasm_direct_bootstraps_split_runtime_before_main",
     ),
 )
+
+_WASM_SIGNATURE_SELECTION_CONTROLS = (
+    (
+        "c1b5e59f6b^",
+        "c1b5e59f6b",
+        "tests/test_wasm_runtime_call_signature_authority.py",
+    ),
+)
+
+
+@pytest.mark.parametrize(("base", "tip", "test"), _WASM_SIGNATURE_SELECTION_CONTROLS)
+def test_wasm_signature_reader_keeps_its_producer_when_the_reader_is_cheaper(
+    base: str, tip: str, test: str
+) -> None:
+    from tools.molt_dev_gates import (
+        _local_command,
+        _shared_target_order,
+        cost_order,
+        gate_dependency_closure,
+    )
+    from tools.molt_dev_policy import GateConfig
+
+    root = consumer_gate.ROOT
+    if _git(root, "rev-parse", "--is-shallow-repository").strip() == "true":
+        pytest.skip("historical selection controls require the landing history")
+    changed = [
+        path
+        for path in consumer_gate.changed_paths(root, tip, base=base)
+        if path.startswith("src/")
+    ]
+    plan = root / "tools/proof_plan.toml"
+    config = GateConfig.parse(plan.read_text(encoding="utf-8"), str(plan), root=root)
+    gates, _ = config.select(changed)
+    readers = consumer_gate.selected_reader_gates(
+        root, gates, tuple(consumer_gate.landing_built_tests(root))
+    )
+    (reader,) = [gate for gate, targets in readers.items() if test in targets]
+    relevant = gate_dependency_closure(gates, (reader,), repo=root)
+    ordered = cost_order(
+        list(enumerate(relevant, start=1)), lambda gate: float(gate != reader)
+    )
+    commands = _shared_target_order(
+        [_local_command(i, gate, "", repo=root) for i, gate in ordered]
+    )
+    (producer,) = [
+        command
+        for command in commands
+        if "internal-runtime-wasm-build" in command.argv[-1]
+    ]
+    (comparison,) = [command for command in commands if command.gate == reader]
+    assert producer.id in comparison.dependencies
 
 
 @pytest.mark.parametrize(("base", "tip", "node"), _WASM_SELECTION_CONTROLS)
@@ -1030,11 +1073,7 @@ def test_the_bypass_leaves_own_landing_built_tests_to_the_landing(
     monkeypatch.setattr(
         consumer_gate,
         "landing_built_tests",
-        lambda root, tests: {
-            test: ("wasm.build.shared-runtime",)
-            for test in tests
-            if test == "tests/test_built.py"
-        },
+        lambda root: {"tests/test_built.py": ("wasm.build.shared-runtime",)},
     )
     (repo / "lib.py").write_text("VALUE = 2\n", encoding="utf-8")
     (repo / "tests/test_built.py").write_text(

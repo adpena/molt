@@ -21,7 +21,7 @@ if TYPE_CHECKING:
     from molt.cli.runtime_cargo_plan import RuntimeCargoPlan
 
 
-def _runtime_build_profile_override() -> str:
+def _runtime_build_profile_override(environ: Mapping[str, str]) -> str:
     """Opt-in iteration-loop override for the runtime-wasm cargo profile.
 
     ``MOLT_RUNTIME_BUILD_PROFILE`` (e.g. ``dev-fast``) explicitly selects the
@@ -31,7 +31,7 @@ def _runtime_build_profile_override() -> str:
     selected. Invalid iteration profile names are ignored; a valid but unknown
     profile is rejected by Cargo.
     """
-    raw = os.environ.get("MOLT_RUNTIME_BUILD_PROFILE", "").strip()
+    raw = environ.get("MOLT_RUNTIME_BUILD_PROFILE", "").strip()
     if raw and _CARGO_PROFILE_NAME_RE.match(raw):
         return raw
     return ""
@@ -66,7 +66,9 @@ def runtime_wasm_simd_policy() -> bool:
     return True
 
 
-def _resolve_wasm_cargo_profile(cargo_profile: str) -> str:
+def _resolve_wasm_cargo_profile(
+    cargo_profile: str, *, environ: Mapping[str, str] | None = None
+) -> str:
     """Map cargo profile for WASM targets.
 
     Uses the explicit ``wasm-release`` profile instead of generic ``release``
@@ -74,10 +76,11 @@ def _resolve_wasm_cargo_profile(cargo_profile: str) -> str:
     staticlib policy. Override with ``MOLT_WASM_CARGO_PROFILE`` (explicit) or the
     iteration-scoped ``MOLT_RUNTIME_BUILD_PROFILE`` (e.g. ``dev-fast``).
     """
+    environ = os.environ if environ is None else environ
     return _resolve_wasm_cargo_profile_cached(
         cargo_profile,
-        os.environ.get("MOLT_WASM_CARGO_PROFILE", "").strip(),
-        _runtime_build_profile_override(),
+        environ.get("MOLT_WASM_CARGO_PROFILE", "").strip(),
+        _runtime_build_profile_override(environ),
     )
 
 
@@ -222,7 +225,9 @@ def _runtime_wasm_family_key(
     return f"{cargo_profile}-{digest}"
 
 
-def _runtime_wasm_family_target_root(project_root: Path, family_key: str) -> Path:
+def _runtime_wasm_family_target_root(
+    project_root: Path, family_key: str, *, environ: Mapping[str, str] | None = None
+) -> Path:
     """Stable, session-independent Cargo target, including nonincremental reuse.
 
     The existing runtime-wasm-incr directory spelling is retained to reuse warm
@@ -236,5 +241,7 @@ def _runtime_wasm_family_target_root(project_root: Path, family_key: str) -> Pat
     serializing divergent sources in one Cargo target does not establish correct
     freshness. Explicit shared target overrides remain caller-owned.
     """
-    base = project_cargo_target_dir(project_root, os.environ, session_scoped=False)
+    base = project_cargo_target_dir(
+        project_root, os.environ if environ is None else environ, session_scoped=False
+    )
     return base / "runtime-wasm-incr" / family_key

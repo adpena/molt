@@ -9833,7 +9833,7 @@
       "local.runtime-vfs.1": "shared",
       "local.runtime-vfs.pytest": "none",
       "local.runtime-wasm-signatures.0": "shared",
-      "local.runtime-wasm-signatures.pytest": "shared",
+      "local.runtime-wasm-signatures.1": "shared",
       "local.rust-clippy-changed.0": "shared",
       "local.rust-closed-domains.0": "none",
       "local.rust-source-scan-consumers.pytest": "none",
@@ -9994,7 +9994,7 @@
       "local.runtime-vfs.1": "cargo test --locked -p molt-runtime-vfs --all-features --no-fail-fast",
       "local.runtime-vfs.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=2.5 tests/test_browser_vfs.py",
       "local.runtime-wasm-signatures.0": "python -m molt.cli internal-runtime-wasm-build --build-profile dev --stdlib-profile full --kind both --json",
-      "local.runtime-wasm-signatures.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=2.5 tests/test_wasm_runtime_call_signature_authority.py",
+      "local.runtime-wasm-signatures.1": "python -m pytest -q tests/test_wasm_runtime_call_signature_authority.py",
       "local.rust-clippy-changed.0": "python tools/check_changed_clippy.py --base {integration_upstream_commit} --mode {landing_mode}",
       "local.rust-closed-domains.0": "python -m pytest -q -n 0 --skip-slow tests/test_generator_manifest.py::test_live_gate_has_no_gating_violations",
       "local.rust-source-scan-consumers.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=0.5 tests/test_rust_source_scan.py",
@@ -11524,11 +11524,12 @@
         "cargo_target_access": "shared",
         "command_ids": [
           "local.runtime-wasm-signatures.0",
-          "local.runtime-wasm-signatures.pytest"
+          "local.runtime-wasm-signatures.1"
         ],
         "description": "Build and compare only the candidate's dev/full runtime WASM input family.",
         "gates": [
-          "python -m molt.cli internal-runtime-wasm-build --build-profile dev --stdlib-profile full --kind both --json"
+          "python -m molt.cli internal-runtime-wasm-build --build-profile dev --stdlib-profile full --kind both --json",
+          "python -m pytest -q tests/test_wasm_runtime_call_signature_authority.py"
         ],
         "globs": [
           "runtime/molt-runtime/**",
@@ -11562,9 +11563,6 @@
           "tests/test_wasm_runtime_call_signature_authority.py"
         ],
         "name": "runtime-wasm-signatures",
-        "pytest": [
-          "tests/test_wasm_runtime_call_signature_authority.py"
-        ],
         "toolchains": [
           "python",
           "uv",
@@ -14065,7 +14063,7 @@
         "wasm-tools",
         "wasi-clang"
       ],
-      "local.runtime-wasm-signatures.pytest": [
+      "local.runtime-wasm-signatures.1": [
         "python",
         "uv",
         "rustc",

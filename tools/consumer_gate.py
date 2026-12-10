@@ -18,7 +18,7 @@ outputs (``tools/generator_manifest.toml``) needs no receipt: the generator
 gates check those bytes.
 
 Presubmit runs importers. An exact committed tree also runs landing-selected
-commands for data readers and importers that need build artifacts. Remaining
+commands for data readers and tests that need build artifacts. Remaining
 data readers run in postsubmit. The receipt records the commands that ran.
 Prior art: pytest-testmon and Bazel ``rdeps`` select tests by dependency; this
 tool only moves that selection before the commit.
@@ -387,10 +387,8 @@ def _run_selected_reader_gates(
     return [display(gate.command) for gate in gates]
 
 
-def landing_built_tests(
-    root: Path, importers: Sequence[str]
-) -> dict[str, tuple[str, ...]]:
-    """Importer test files whose proof-plan command needs a compiler build first.
+def landing_built_tests(root: Path) -> dict[str, tuple[str, ...]]:
+    """Test files whose proof-plan command needs a compiler build first.
 
     A pytest command consumes what its dependency closure in
     tools/proof_plan.toml produces. Only a compiler build (resource class
@@ -428,7 +426,7 @@ def landing_built_tests(
             continue
         for target in command.pytest_targets:
             owners.setdefault(target.split("::", 1)[0], needed)
-    return {test: owners[test] for test in importers if test in owners}
+    return owners
 
 
 def _importer_demand(argv: Sequence[str], files: int, *, root: Path) -> HostWorkDemand:
@@ -560,11 +558,14 @@ def run(
     readers = load_graph(root).direct_readers(
         changed, before=git_blob_reader(root, base)
     )
-    landing_built = landing_built_tests(root, readers.importers)
+    build_owners = landing_built_tests(root)
+    landing_built = {
+        test: build_owners[test] for test in readers.importers if test in build_owners
+    }
     data_readers = readers.data_readers
     reader_gates: list[str] = []
     deferred_readers: list[str] = []
-    required = selected_reader_gates(root, selected, (*data_readers, *landing_built))
+    required = selected_reader_gates(root, selected, (*data_readers, *build_owners))
     if required:
         mandatory = frozenset(
             target for targets in required.values() for target in targets
@@ -610,7 +611,9 @@ def run(
         ]
         # The landing builds what these own tests consume and runs them, as on
         # the importer path; a local run would build the artifacts cold.
-        landing_built |= landing_built_tests(root, own_tests)
+        landing_built |= {
+            test: build_owners[test] for test in own_tests if test in build_owners
+        }
         bypassed = [test for test in run_now if test not in own_tests]
         run_now = [test for test in own_tests if test not in landing_built]
         print(

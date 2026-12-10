@@ -6,6 +6,7 @@ from molt.cargo_execution_policy import cargo_profile_directory
 
 import os
 import re
+from collections.abc import Mapping
 
 from molt.cli.build_request import BuildProfile
 
@@ -70,6 +71,7 @@ def _resolve_cargo_profile_name(
     build_profile: BuildProfile,
     *,
     wasm: bool = False,
+    environ: Mapping[str, str] | None = None,
 ) -> tuple[str, str | None]:
     env_var = (
         "MOLT_DEV_CARGO_PROFILE"
@@ -78,7 +80,7 @@ def _resolve_cargo_profile_name(
     )
     return _resolve_cargo_profile_name_cached(
         build_profile,
-        os.environ.get(env_var, ""),
+        (os.environ if environ is None else environ).get(env_var, ""),
         wasm=wasm,
     )
 

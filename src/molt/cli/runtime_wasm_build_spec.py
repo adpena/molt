@@ -61,6 +61,7 @@ from molt.cli.runtime_cargo_plan import (
     resolve_runtime_cargo_plan,
 )
 from molt.compilation_target import TargetKind
+from molt.dx import project_cargo_target_dir
 from molt.cli.runtime_features import (
     _runtime_builtin_features_for_profile,
     _wasm_runtime_feature_plan,
@@ -468,6 +469,7 @@ def _compute_runtime_wasm_build_spec(
     required_link_features: frozenset[str],
     required_exports: set[str] | frozenset[str] | None,
     full_export_surface: bool = False,
+    environ: Mapping[str, str] | None = None,
 ) -> _RuntimeWasmBuildSpec:
     """Resolve the mode-specific runtime-wasm build spec (see _RuntimeWasmBuildSpec)."""
     # The emitted app import ABI is the final link-time requirement authority.
@@ -481,10 +483,12 @@ def _compute_runtime_wasm_build_spec(
         required_exports, required_link_features
     )
     requested_cargo_profile = cargo_profile
-    cargo_profile = _resolve_wasm_cargo_profile(cargo_profile)
+    cargo_profile = _resolve_wasm_cargo_profile(cargo_profile, environ=environ)
     profile_dir = cargo_profile_directory(cargo_profile)
-    build_policy = resolve_runtime_wasm_build_policy(build_profile, os.environ)
-    env = _cargo_build_env()
+    build_policy = resolve_runtime_wasm_build_policy(
+        build_profile, os.environ if environ is None else environ
+    )
+    env = _cargo_build_env() if environ is None else _cargo_build_env(environ)
     if build_policy.incrementality is RuntimeWasmIncrementality.FORCED_OFF:
         env["CARGO_INCREMENTAL"] = "0"
     cpython_abi_requested_exports = wasm_cpython_abi_requested_export_names(
@@ -549,9 +553,14 @@ def _compute_runtime_wasm_build_spec(
                 simd_enabled=simd_enabled,
                 freestanding=freestanding,
             ),
+            environ=environ,
         )
     else:
-        target_root = _cargo_target_root(root)
+        target_root = (
+            _cargo_target_root(root)
+            if environ is None
+            else project_cargo_target_dir(root, environ)
+        )
     return _RuntimeWasmBuildSpec(
         publication_name=publication_name,
         requested_cargo_profile=requested_cargo_profile,

@@ -11,7 +11,7 @@ import json
 import subprocess
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from functools import partial, wraps
 from pathlib import Path
@@ -695,6 +695,7 @@ def resolve_runtime_wasm_pair_specs(
     required_exports: set[str] | frozenset[str] | None,
     full_export_surface: bool = False,
     codegen_use: RuntimeWasmCodegenUse = RuntimeWasmCodegenUse.DEPLOYED_RUNTIME,
+    environ: Mapping[str, str] | None = None,
 ) -> tuple[_RuntimeWasmBuildSpec | None, _RuntimeWasmBuildSpec]:
     """Resolve the required runtime members through one Cargo plan."""
 
@@ -712,6 +713,7 @@ def resolve_runtime_wasm_pair_specs(
             required_link_features=required_link_features,
             required_exports=required_exports,
             full_export_surface=full_export_surface,
+            environ=environ,
         )
 
     return _resolve_runtime_wasm_cargo_specs(
