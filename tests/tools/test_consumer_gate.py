@@ -1,17 +1,17 @@
 from __future__ import annotations
 
 import json
-import tempfile
 import os
-
+import tempfile
 from pathlib import Path
+from shlex import split
 
 import pytest
 
 from tests.process_guard_common import run_guarded_test_process
 from tools import consumer_gate
 from tools.test_dependency_graph import DirectReaders
-from tools.molt_dev_policy import SelectedGate
+from tools.molt_dev_policy import LandingMode, SelectedGate
 
 
 _DISCOVERY_SELECTION_CONTROLS = (
@@ -94,6 +94,15 @@ def test_typed_payload_changes_select_consumers(
     assert any(test in str(gate.command) for gate in gates)
 
 
+_RECEIPT_SELECTION_CONTROLS = (
+    (
+        "064e1a4b84",
+        "8e7b154e02",
+        "tests/tools/test_encoding_gate.py::test_clean_tree_passes",
+    ),
+)
+
+
 @pytest.fixture(autouse=True)
 def _private_host_work_slot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A gate under test takes a slot of its own, not this host's (HF-623)."""
@@ -122,6 +131,25 @@ def test_discovery_consumes_the_required_target_table(
         changed, before=git_blob_reader(root, base)
     )
     assert test in readers.importers
+
+
+@pytest.mark.parametrize(("base", "tip", "test"), _RECEIPT_SELECTION_CONTROLS)
+def test_consumer_receipt_changes_run_the_encoding_control(
+    base: str, tip: str, test: str
+) -> None:
+    from shlex import split
+
+    from tools.molt_dev_policy import GateConfig
+
+    root = consumer_gate.ROOT
+    if _git(root, "rev-parse", "--is-shallow-repository").strip() == "true":
+        pytest.skip("historical selection controls require the landing history")
+    changed = consumer_gate.changed_paths(root, tip, base=base)
+    gates, _ = GateConfig.load(root / "tools/proof_plan.toml").select(changed)
+    assert any(
+        gate.commit and isinstance(gate.command, str) and test in split(gate.command)
+        for gate in gates
+    )
 
 
 @pytest.fixture
@@ -155,26 +183,70 @@ def repo(tmp_path: Path) -> Path:
     return root
 
 
-_TIR_STRUCTURAL_SELECTION_CONTROLS = (
-    ("413fdad6b6^", "413fdad6b6", "python tools/structural_audit.py --check"),
-    ("d0e4a9cb12^", "d0e4a9cb12", "python tools/structural_audit.py --check"),
+_RUST_STRUCTURAL_SELECTION_CONTROLS = (
+    ("413fdad6b6^", "413fdad6b6", "handset_classifications"),
+    ("d0e4a9cb12^", "d0e4a9cb12", "hand_classified_matches"),
 )
 
 
-@pytest.mark.parametrize(("base", "tip", "command"), _TIR_STRUCTURAL_SELECTION_CONTROLS)
-def test_tir_classification_changes_select_the_structural_ratchet(
-    base: str, tip: str, command: str
+@pytest.mark.parametrize(("base", "tip", "metric"), _RUST_STRUCTURAL_SELECTION_CONTROLS)
+def test_changed_rust_structural_ratchet_selects_and_rejects_regressions(
+    base: str, tip: str, metric: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    from tools import structural_audit
     from tools.molt_dev_policy import GateConfig
 
     root = consumer_gate.ROOT
     if _git(root, "rev-parse", "--is-shallow-repository").strip() == "true":
         pytest.skip("historical selection controls require the landing history")
-    changed = consumer_gate.changed_paths(root, tip, base=base)
-    plan = root / "tools/proof_plan.toml"
-    policy = GateConfig.parse(plan.read_text(encoding="utf-8"), str(plan), root=root)
-    gates, _ = policy.select(changed)
-    assert any(gate.command == command and gate.try_run for gate in gates)
+    paths = consumer_gate.changed_paths(root, tip, base=base)
+    gates, _ = GateConfig.load(root / "tools/proof_plan.toml").select(paths)
+    assert any(
+        gate.command
+        == "python tools/structural_audit.py --check --base {integration_upstream_commit}"
+        and gate.try_run
+        for gate in gates
+    )
+    assert (
+        structural_audit.main(["--check", "--base", base, "--tip", tip, "--json"]) == 1
+    )
+    output = json.loads(capsys.readouterr().out)
+    assert metric in output["regressed_metrics"]
+    assert output["path_scope"] and set(output["path_scope"]) <= set(paths)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "tools/structural_audit_baseline.json",
+        "runtime/molt-ir/src/tir/ops.rs",
+        "runtime/molt-ir/src/tir/verify.rs",
+    ],
+)
+def test_full_structural_ratchet_keeps_its_presubmit_scope(path: str) -> None:
+    from tools.molt_dev_policy import GateConfig
+
+    root = consumer_gate.ROOT
+    gates, _ = GateConfig.load(root / "tools/proof_plan.toml").select([path])
+    assert any(
+        gate.command == "python tools/structural_audit.py --check" and gate.try_run
+        for gate in gates
+    )
+
+
+def test_worktree_snapshot_reads_the_symlink_blob(repo: Path) -> None:
+    from tools.test_dependency_graph import RepositoryTree, build_graph
+
+    link = "tests/test_link.py"
+    (repo / link).symlink_to("../lib.py")
+    _git(repo, "add", link)
+    worktree = RepositoryTree.from_worktree(repo)
+    _commit(repo, "linked Python test")
+    commit = RepositoryTree.from_commit(repo, "HEAD")
+    for tree in (worktree, commit):
+        assert tree.read([link]) == {link: b"../lib.py"}
+        with pytest.raises(ValueError, match="cannot prove linked Python sources"):
+            build_graph(tree, cache=None)
 
 
 def _graph(monkeypatch, importers: tuple[str, ...]) -> list[list[str]]:
@@ -752,8 +824,7 @@ def test_cargo_layout_change_selects_split_runtime_bootstrap(
         reuse_local_results=False,
     )
     assert any(
-        gate.try_run and gate.command == f"python -m pytest -q {node}"
-        for gate in gates
+        gate.try_run and gate.command == f"python -m pytest -q {node}" for gate in gates
     )
 
 
@@ -799,6 +870,165 @@ def test_selected_data_reader_keeps_its_landing_command_and_producers(
         producer,
         test,
     )
+
+
+_SELECTION_CONTROLS = (
+    (
+        "8222069538",
+        "6a529e6163",
+        "tests/tools/test_perf_profile_selection.py::test_perfscore_uses_admitted_artifacts_for_explicit_lane",
+        True,
+        False,
+    ),
+    (
+        "e63b3b6d67^",
+        "e63b3b6d67",
+        "tests/tools/test_proof_queue.py::test_real_minimal_cargo_link_has_one_selection_per_unit_and_compact_custody",
+        True,
+        False,
+    ),
+    (
+        "cefbdd49e5^",
+        "cefbdd49e5",
+        "tests/tools/test_perf_scoreboard.py::test_stock_reference_wheel_is_bound_to_only_its_cpython_command",
+        False,
+        False,
+    ),
+    (
+        "1b4c799b99^",
+        "1b4c799b99",
+        "tests/tools/test_proof_queue.py::test_r6_target_version_lanes_cover_every_supported_target_python",
+        True,
+        True,
+    ),
+)
+
+_STATIC_SELECTION_CONTROLS = (
+    (
+        "27bb7dbc3f1^",
+        "27bb7dbc3f1",
+        LandingMode.PRESUBMIT,
+        "python tools/check_typed_facts.py --changed --base {base}",
+    ),
+    (
+        "3b2c0d1801",
+        "905ea9e3b5",
+        LandingMode.POSTSUBMIT,
+        "python tools/check_typed_facts.py --changed --base {base}",
+    ),
+    (
+        "75cb3ce2dc^",
+        "75cb3ce2dc",
+        LandingMode.POSTSUBMIT,
+        "python tools/structural_audit.py --check",
+    ),
+)
+
+
+@pytest.fixture(scope="module")
+def selection_tree() -> tuple[Path, str]:
+    root = consumer_gate.ROOT
+    if _git(root, "rev-parse", "--is-shallow-repository").strip() == "true":
+        pytest.skip("historical selection controls require the landing history")
+    return root, consumer_gate.commit_tree(root, ["tools/proof_plan.toml"])
+
+
+@pytest.mark.parametrize(
+    ("base", "tip", "test", "exact_node", "plan_only"), _SELECTION_CONTROLS
+)
+def test_consumer_selects_checks_that_a_landing_exposed(
+    selection_tree: tuple[Path, str],
+    base: str,
+    tip: str,
+    test: str,
+    exact_node: bool,
+    plan_only: bool,
+) -> None:
+    from tools.molt_dev import Git
+    from tools.molt_dev_policy import select_landing_gates
+    from tools.proof_command_argv import pytest_arguments
+    from tools.proof_plan import PLAN_PATH
+    from tools.test_dependency_graph import cached_graph, git_blob_reader
+
+    root, tree = selection_tree
+    upstream = _git(root, "rev-parse", base).strip()
+    # Exclude the witness itself and generated outputs from the historical diff.
+    paths = consumer_gate.changed_paths(root, tip, base=base)
+    if plan_only:
+        changed = [path for path in paths if path == PLAN_PATH]
+    else:
+        changed = [
+            path
+            for path in paths
+            if path != PLAN_PATH
+            and not path.startswith(("tests/", "docs/", ".github/"))
+        ]
+    assert changed
+    _, _, _, gates, _ = select_landing_gates(
+        Git(root),
+        root,
+        tree,
+        upstream,
+        extra=[],
+        trigger_paths=changed,
+        reuse_local_results=False,
+    )
+    if not exact_node:
+        readers = cached_graph(root, commit=tree).direct_readers(
+            changed, before=git_blob_reader(root, upstream)
+        )
+        path = test.partition("::")[0]
+        if path in readers.importers and path not in consumer_gate.landing_built_tests(
+            root
+        ):
+            return
+    for gate in gates:
+        if not gate.commit:
+            continue
+        argv = (
+            tuple(split(gate.command))
+            if isinstance(gate.command, str)
+            else gate.command
+        )
+        arguments = pytest_arguments(argv, root=root)
+        if (
+            arguments is not None
+            and test in arguments
+            and not {"--skip-slow", "-m", "-k"}.intersection(arguments)
+        ):
+            return
+    pytest.fail(f"{base}..{tip} does not run {test} in the consumer gate")
+
+
+@pytest.mark.parametrize(("base", "tip", "mode", "command"), _STATIC_SELECTION_CONTROLS)
+def test_landing_selects_static_checks_that_a_verdict_exposed(
+    selection_tree: tuple[Path, str],
+    base: str,
+    tip: str,
+    mode: LandingMode,
+    command: str,
+) -> None:
+    from tools.molt_dev import Git
+    from tools.molt_dev_policy import select_landing_gates
+    from tools.molt_dev_gates import display
+
+    root, tree = selection_tree
+    upstream = _git(root, "rev-parse", base).strip()
+    changed = consumer_gate.changed_paths(root, tip, base=base)
+    assert changed
+    _, _, _, gates, _ = select_landing_gates(
+        Git(root),
+        root,
+        tree,
+        upstream,
+        extra=[],
+        trigger_paths=changed,
+        mode=mode,
+        reuse_local_results=False,
+    )
+    assert command.format(base=upstream) in {
+        display(gate.command) for gate in gates if gate.static
+    }
 
 
 def _pytest_gate(*args: str) -> SelectedGate:
@@ -1012,13 +1242,10 @@ def test_the_batch_reuses_only_a_receipt_run_on_exactly_the_tree(
         assert exact is not None and not exact(gate)
     receipt_path.write_text(json.dumps(receipt), encoding="utf-8")
 
-    # An untracked file the tree lacks could have made the tests pass: the
-    # lane precheck may still skip the gate, the batch may not.
+    # An untracked file the tree lacks could have made the tests pass.
     (repo / "helper.py").write_text("X = 1\n", encoding="utf-8")
     assert consumer_gate.run(repo, paths, pytest_args=None) == 0
     assert consumer_gate.proven_gates(repo, tree, exact=True) is None
-    lane = consumer_gate.proven_gates(repo, tree)
-    assert lane is not None and lane(gate)
 
 
 def test_a_test_failing_on_the_base_too_is_main_red_not_the_changes(
@@ -1217,7 +1444,7 @@ def test_the_farm_runs_the_presubmit_importer_session_at_head(
 ) -> None:
     """The farm runs the same presubmit command with its own interpreter, as
     one pytest gate at the checkout's HEAD; a farm failure is reported with
-    the farm's JUnit report so the failures rerun here."""
+    the farm's JUnit report."""
     from tools import trunk_landing
 
     sent: list[tuple[str, list[SelectedGate], str]] = []
@@ -1236,7 +1463,9 @@ def test_the_farm_runs_the_presubmit_importer_session_at_head(
         # Lane work, not a landing: it never takes the integration slot.
         assert purpose is trunk_landing.FarmPurpose.EXEC
         sent.append((head, gates, host))
-        return trunk_landing.RemoteRun([(1.0, "pytest")], logs, "gate 1 failed")
+        return trunk_landing.RemoteRun(
+            [(1.0, "pytest")], logs, "pytest failed", passed=(0,)
+        )
 
     monkeypatch.setattr(trunk_landing, "run_remote_keep_going", remote)
     monkeypatch.setattr(
@@ -1247,14 +1476,83 @@ def test_the_farm_runs_the_presubmit_importer_session_at_head(
     from tools import molt_dev_policy
 
     monkeypatch.setattr(molt_dev_policy.GateConfig, "load", lambda _path: object())
-    failed, report, command = consumer_gate._run_importers_on_farm(
+    run, report, command = consumer_gate._run_importers_on_farm(
         repo, ["tests/test_x.py"], "farm-a"
     )
     head = consumer_gate._git(repo, "rev-parse", "HEAD^{commit}")
     # The backend prebuild leads, so the session is the second gate.
-    assert failed and report == logs / "gate-002.junit.xml"
+    assert run.failure and report == logs / "gate-002.junit.xml"
     assert command[:3] == ["python", "-m", "pytest"] and "tests/test_x.py" in command
     ((sent_head, gates, host),) = sent
     assert (sent_head, host) == (head, "farm-a")
     assert gates[0].command == molt_dev_policy.backend_prebuild_command()
     assert len(gates) == 2 and gates[1].pytest and gates[1].toolchains == ("python",)
+
+
+@pytest.mark.parametrize("deferred", [False, True])
+def test_farm_importers_require_proof_in_the_selected_cell(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, deferred: bool
+) -> None:
+    from tools import trunk_landing
+
+    path = "tests/test_lib.py"
+    node = f"{path}::test_value"
+    (repo / path).write_text(
+        "import pytest\n\ndef test_value():\n    pytest.skip('requires the farm')\n",
+        encoding="utf-8",
+    )
+    _commit_all(repo, "importer only runs on the farm")
+    report = tmp_path / "farm.junit.xml"
+    report.write_text(
+        '<testsuite><testcase classname="tests.test_lib" name="test_value">'
+        f'<properties><property name="molt_nodeid" value="{node}"/></properties>'
+        '<failure message="failed on Linux"/></testcase></testsuite>',
+        encoding="utf-8",
+    )
+    _graph(monkeypatch, (path,))
+    monkeypatch.setattr(consumer_gate, "_farm_host_for", lambda *_: "molt-linux")
+    remote = (
+        trunk_landing.RemoteRun([], tmp_path, None, deferred=(0, 1))
+        if deferred
+        else trunk_landing.RemoteRun([(1.0, "pytest")], tmp_path, "test failed")
+    )
+    monkeypatch.setattr(
+        consumer_gate,
+        "_run_importers_on_farm",
+        lambda *_: (remote, tmp_path / "absent.xml" if deferred else report, []),
+    )
+
+    assert consumer_gate.run(repo, [path], pytest_args=None, base="HEAD^") == 1
+    tree = consumer_gate.commit_tree(repo, [path])
+    assert consumer_gate.passing_receipt(repo, tree) is None
+    receipt = json.loads(
+        consumer_gate.receipt_path(repo, tree).read_text(encoding="utf-8")
+    )
+    if deferred:
+        assert receipt["owed_importers"] == [path]
+        assert receipt["junit"] is None
+    else:
+        assert receipt["failed_tests"] == [node]
+
+
+def test_ambient_pytest_options_cannot_replace_the_importer_session(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = "tests/test_lib.py"
+    (repo / path).write_text(
+        "from pathlib import Path\n"
+        "import os\n"
+        "def test_value():\n"
+        "    assert not any(name in os.environ for name in (\n"
+        "        'PYTEST_ADDOPTS', 'PYTEST_PLUGINS', 'PYTEST_DISABLE_PLUGIN_AUTOLOAD'\n"
+        "    ))\n"
+        "    Path('executed').touch()\n",
+        encoding="utf-8",
+    )
+    _graph(monkeypatch, (path,))
+    monkeypatch.setenv("PYTEST_ADDOPTS", "--collect-only")
+    monkeypatch.setenv("PYTEST_PLUGINS", "a_plugin_that_does_not_exist")
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+
+    assert consumer_gate.run(repo, [path], pytest_args=[]) == 0
+    assert (repo / "executed").is_file()

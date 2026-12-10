@@ -264,6 +264,7 @@ def test_scanner_gate_edits_select_direct_owners_without_ci_siblings():
             "tests/test_memory_guard_wiring.py",
             "tests/test_proof_plan.py",
             "tests/tools/test_check_memory_guard_wiring.py",
+            "tests/tools/test_consumer_gate.py",
             "tests/tools/test_dev_py.py",
             "tests/tools/test_phase_exit_manifest.py",
             "tests/tools/test_release_criterion_receipt.py",
@@ -839,8 +840,9 @@ def test_committed_gate_manifest_selects_tir_midend_ratchet(path):
     _, presubmit = cfg.select([path])
     assert [r.name for r in presubmit] == [
         *registry_rules,
+        "rust-structural-ratchet",
         *(
-            ["tir-structural-ratchet"]
+            ["structural-baseline-validation"]
             if path == "runtime/molt-ir/src/tir/ops.rs"
             else []
         ),
@@ -977,6 +979,7 @@ def test_committed_source_checks_precede_complete_native_build_selection():
     # affected backend owner and its complete Cargo test/build requirements.
     source_names = {
         "op-kind-registry",
+        "rust-structural-ratchet",
         "rust-closed-domains",
         "source-extension-package-sets",
         "source-extension-proof-policy",
@@ -1048,6 +1051,7 @@ def test_committed_gate_manifest_selects_backend_native_llvm():
     _, presubmit = cfg.select([path])
     assert [r.name for r in presubmit] == [
         "op-kind-registry",
+        "rust-structural-ratchet",
         "rust-closed-domains",
         "rust-clippy-changed",
     ]
@@ -1111,6 +1115,7 @@ def test_committed_gate_manifest_selects_wasm_host_ratchet():
     _, presubmit = cfg.select(["runtime/molt-wasm-host/src/main.rs"])
     # Gate yield moved wasm-host to postsubmit.
     assert [r.name for r in presubmit] == [
+        "rust-structural-ratchet",
         "rust-closed-domains",
         "rust-clippy-changed",
     ]

@@ -28,6 +28,7 @@ Modes (mirrors tools/gen_op_kinds.py / tools/audit_op_kinds.py CI convention):
   structural_audit.py --path FILE      path-scoped diagnostic findings/metrics
   structural_audit.py --write-board    regenerate docs/design/foundation/STRUCTURAL_AUDIT_BOARD.md
   structural_audit.py --check          fail (exit 1) if any ratchet metric regressed vs baseline
+  structural_audit.py --check --base SHA  compare Rust findings in the changed paths
   structural_audit.py --update-baseline  re-pin tools/structural_audit_baseline.json
 
 Wire into .github/workflows/ci.yml next to gen_op_kinds.py --check.
@@ -42,14 +43,14 @@ import json
 import os
 import re
 import sys
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, asdict, field as dataclass_field
 from functools import lru_cache, wraps
 from threading import local
 from pathlib import Path
 import tokenize
-from typing import TypeVar, cast
+from typing import TYPE_CHECKING, TypeVar, cast
 
 _T = TypeVar("_T")
 
@@ -67,6 +68,7 @@ from molt import compiler_process, host_capacity  # noqa: E402,F401
 from molt.rust_source_scan import (  # noqa: E402
     mask_rust_comments_and_strings,
     mask_rust_test_items,
+    rust_file_module_declarations,
     rust_test_only_source_files,
     project_rust_source,
     prewarm_rust_item_projections,
@@ -81,8 +83,12 @@ from tools.scan_records import (  # noqa: E402
     scan_result,
 )
 
+if TYPE_CHECKING:
+    from tools.test_dependency_graph import RepositoryTree
+
 BASELINE_PATH_REL = "tools/structural_audit_baseline.json"
 BOARD_PATH_REL = "docs/design/foundation/STRUCTURAL_AUDIT_BOARD.md"
+_GENERATOR_MANIFEST = "tools/generator_manifest.toml"
 
 # --- scope ----------------------------------------------------------------
 
@@ -155,11 +161,11 @@ def _manifest_declared_outputs(root: Path) -> frozenset[str]:
 
     def read() -> frozenset[str]:
         outputs: set[str] = set()
-        manifest = root / "tools" / "generator_manifest.toml"
+        manifest = root / _GENERATOR_MANIFEST
         try:
             import tomllib
 
-            data = tomllib.loads(manifest.read_text(encoding="utf-8"))
+            data = tomllib.loads(_source_text(manifest))
             for row in data.get("generator", []):
                 for out in row.get("outputs", []):
                     if isinstance(out, str):
@@ -202,6 +208,9 @@ class _AuditOperation:
     path_scope: frozenset[str] | None
     cache: dict[tuple[object, ...], object] = dataclass_field(default_factory=dict)
     records: ScanRecords | None = None
+    snapshot: RepositoryTree | None = None
+    contents: Mapping[Path, bytes] = dataclass_field(default_factory=dict)
+    rust_test_paths: set[Path] | None = None
 
 
 _AUDIT_STATE = local()
@@ -212,6 +221,10 @@ def audit_operation(
     root: Path,
     path_scope: frozenset[str] | None = None,
     records: ScanRecords | None = None,
+    *,
+    snapshot: RepositoryTree | None = None,
+    contents: Mapping[Path, bytes] | None = None,
+    rust_test_paths: set[Path] | None = None,
 ) -> Iterator[None]:
     """Own one synchronous filesystem view and lexical memo in this thread.
 
@@ -221,7 +234,12 @@ def audit_operation(
     """
     previous = getattr(_AUDIT_STATE, "operation", None)
     _AUDIT_STATE.operation = _AuditOperation(
-        root.resolve(), path_scope, records=records
+        root.resolve(),
+        path_scope,
+        records=records,
+        snapshot=snapshot,
+        contents={} if contents is None else contents,
+        rust_test_paths=rust_test_paths,
     )
     try:
         with scan_memo():
@@ -268,6 +286,16 @@ def _resolved(path: Path) -> Path:
 
 def _source_bytes(path: Path) -> bytes:
     """The file's bytes, read once per run_all pass."""
+    operation = getattr(_AUDIT_STATE, "operation", None)
+    if operation is not None and path in operation.contents:
+        return operation.contents[path]
+    if operation is not None and operation.snapshot is not None:
+        relative = path.relative_to(operation.root).as_posix()
+        if relative not in operation.snapshot.blobs:
+            raise FileNotFoundError(path)
+        return _run_cached(
+            ("bytes", path), lambda: operation.snapshot.read((relative,))[relative]
+        )
     return _run_cached(("bytes", path), path.read_bytes)
 
 
@@ -277,6 +305,13 @@ def _source_text(path: Path) -> str:
         ("text", path),
         lambda: decoded_text(_source_bytes(path), encoding="utf-8", errors="replace"),
     )
+
+
+def _source_exists(path: Path, root: Path) -> bool:
+    operation = getattr(_AUDIT_STATE, "operation", None)
+    if operation is not None and operation.snapshot is not None:
+        return _relative_posix(path, root) in operation.snapshot.blobs
+    return path.is_file()
 
 
 def _file_result(
@@ -374,7 +409,7 @@ def _iter_source_files(root: Path, suffixes: tuple[str, ...]) -> list[Path]:
         scoped: list[Path] = []
         for rel_str in sorted(scope):
             path = root / rel_str
-            if not path.is_file() or path.suffix not in suffixes:
+            if path.suffix not in suffixes or not _source_exists(path, root):
                 continue
             if _is_excluded(path, root):
                 continue
@@ -893,16 +928,23 @@ def _scan_large_source_files(
 
 
 def _source_sibling_count(root: Path, directory: Path, suffix: str) -> int:
-    if not directory.is_dir():
+    operation = getattr(_AUDIT_STATE, "operation", None)
+    if operation is not None and operation.snapshot is not None:
+        paths = (
+            root / relative
+            for relative in operation.snapshot.blobs
+            if Path(relative).parent == directory.relative_to(root)
+        )
+    elif directory.is_dir():
+        paths = (path for path in directory.iterdir() if path.is_file())
+    else:
         return 0
-    count = 0
-    for path in directory.iterdir():
-        if not path.is_file() or path.suffix != suffix:
-            continue
-        if _is_excluded(path, root) or _is_generated(path, root):
-            continue
-        count += 1
-    return count
+    return sum(
+        path.suffix == suffix
+        and not _is_excluded(path, root)
+        and not _is_generated(path, root)
+        for path in paths
+    )
 
 
 def _decomposition_context(item: LargeSourceFile, root: Path) -> str | None:
@@ -1454,8 +1496,11 @@ def probe_python_stub_surfaces(root: Path) -> list[Finding]:
     a broad marker count.
     """
     findings: list[Finding] = []
+    paths = _iter_source_files(root, (".py",))
+    if not paths:
+        return findings
     compatibility_proved = not compatibility_errors.projection_errors(root)
-    for path in _iter_source_files(root, (".py",)):
+    for path in paths:
         if (
             _is_generated(path, root)
             and path.relative_to(root).as_posix()
@@ -1531,6 +1576,10 @@ def probe_python_stub_surfaces(root: Path) -> list[Finding]:
 def _rust_test_source_paths(root: Path) -> set[Path]:
     # Ownership must see declarations outside a --path diagnostic selection.
     def compute() -> set[Path]:
+        operation = getattr(_AUDIT_STATE, "operation", None)
+        if operation is not None and operation.snapshot is not None:
+            assert operation.rust_test_paths is not None
+            return operation.rust_test_paths
         paths = [
             path
             for sub in _SOURCE_ROOTS
@@ -1540,6 +1589,98 @@ def _rust_test_source_paths(root: Path) -> set[Path]:
         return rust_test_only_source_files(paths)
 
     return _run_cached(("rust_test_paths", root), compute)
+
+
+def _snapshot_rust_test_source_paths(
+    snapshot: RepositoryTree, scope: frozenset[str]
+) -> set[Path]:
+    if not scope:
+        return set()
+    # Git finds possible module declarations. The Rust lexer still decides
+    # every edge and test scope, including owners outside the changed files.
+    from tools.command_execution import CommandExecutor
+
+    root = snapshot.root
+    revision = [snapshot.commit] if snapshot.commit is not None else []
+    result = CommandExecutor.for_file(__file__, stem="MOLT_DEV").run(
+        [
+            "git",
+            "-C",
+            str(root),
+            "grep",
+            "-a",
+            "-l",
+            "-z",
+            "-w",
+            "mod",
+            *revision,
+            "--",
+            *(f"{sub}/*.rs" for sub in _SOURCE_ROOTS),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    if result.returncode not in (0, 1):
+        raise ValueError(
+            f"cannot find Rust module declarations: {result.stderr.strip()}"
+        )
+    prefix = f"{snapshot.commit}:" if snapshot.commit is not None else ""
+    paths = {
+        rel
+        for rel in snapshot.blobs
+        if rel.endswith(".rs")
+        and rel.partition("/")[0] in _SOURCE_ROOTS
+        and not _is_excluded(root / rel, root)
+    }
+    candidates = {
+        path.removeprefix(prefix) for path in result.stdout.split("\0") if path
+    }
+    contents = {
+        path: decoded_text(data, encoding="utf-8", errors="replace")
+        for path, data in snapshot.read(paths & (candidates | scope)).items()
+    }
+
+    def is_file(path: Path) -> bool:
+        return _relative_posix(path.resolve(), root) in snapshot.blobs
+
+    return rust_test_only_source_files(
+        (root / path for path in paths),
+        read_source=lambda path: contents.get(path.relative_to(root).as_posix(), ""),
+        is_file=is_file,
+    )
+
+
+def _same_rust_test_ownership(
+    before: RepositoryTree, after: RepositoryTree, touched: frozenset[str]
+) -> bool:
+    # Explicit #[path] edges and Cargo test roots also depend on which other
+    # paths exist. Only a stable input namespace lets equal blobs retain edges.
+    if (
+        before.blobs.keys() != after.blobs.keys()
+        or before.symlinks != after.symlinks
+        or any(before.blobs[link] != after.blobs[link] for link in before.symlinks)
+    ):
+        return False
+    root = before.root
+
+    def edges(snapshot: RepositoryTree) -> dict[str, set[tuple[Path, bool]]]:
+        return {
+            path: set(
+                rust_file_module_declarations(
+                    root / path,
+                    decoded_text(data, encoding="utf-8", errors="replace"),
+                    strict=False,
+                    is_file=lambda child: (
+                        _relative_posix(child.resolve(), root) in snapshot.blobs
+                    ),
+                )
+            )
+            for path, data in snapshot.read(touched).items()
+        }
+
+    return edges(before) == edges(after)
 
 
 def _rust_line_is_comment_only(line: str) -> bool:
@@ -2528,7 +2669,7 @@ def _iter_scratch_authority_files(root: Path) -> list[Path]:
         (
             path
             for path in candidates
-            if path.is_file()
+            if _source_exists(path, root)
             and not _is_excluded(path, root)
             and not (_relative_posix(path, root) or "").startswith(
                 _SCRATCH_AUTHORITY_SKIP_PREFIXES
@@ -2687,6 +2828,85 @@ def run_all(
             findings.extend(probe(root))
     findings.sort(key=lambda f: f.sort_key())
     return findings
+
+
+def _rust_snapshot_findings(
+    snapshot: RepositoryTree,
+    scope: frozenset[str],
+    rust_test_paths: set[Path],
+) -> list[Finding]:
+    if not scope:
+        return []
+    root = snapshot.root
+    inputs = scope | ({_GENERATOR_MANIFEST} & snapshot.blobs.keys())
+    contents = {root / path: data for path, data in snapshot.read(inputs).items()}
+    with audit_operation(
+        root,
+        scope,
+        snapshot=snapshot,
+        contents=contents,
+        rust_test_paths=rust_test_paths,
+    ):
+        return [finding for probe in PROBES for finding in probe(root)]
+
+
+def _check_rust_diff(root: Path, base: str, tip: str | None, *, emit_json: bool) -> int:
+    from tools.test_dependency_graph import RepositoryTree, _git
+
+    def commit(ref: str) -> RepositoryTree:
+        sha = _git(
+            root, ["rev-parse", "--verify", "--end-of-options", f"{ref}^{{commit}}"]
+        ).strip()
+        return RepositoryTree.from_commit(root, sha)
+
+    before = commit(base)
+    after = RepositoryTree.from_worktree(root) if tip is None else commit(tip)
+    paths = frozenset(
+        path
+        for path in before.blobs.keys() | after.blobs.keys()
+        if path.endswith(".rs")
+        and path.partition("/")[0] in _SOURCE_ROOTS
+        and before.blobs.get(path) != after.blobs.get(path)
+        and not _is_excluded(root / path, root)
+    )
+    with scan_memo():
+        old, new = [], []
+        if paths:
+            old_scope = frozenset(paths & before.blobs.keys())
+            new_scope = frozenset(paths & after.blobs.keys())
+            old_owners = _snapshot_rust_test_source_paths(before, old_scope)
+            new_owners = (
+                old_owners
+                if _same_rust_test_ownership(before, after, paths)
+                else _snapshot_rust_test_source_paths(after, new_scope)
+            )
+            old = _rust_snapshot_findings(before, old_scope, old_owners)
+            new = _rust_snapshot_findings(after, new_scope, new_owners)
+    baseline, metrics = ratchet_metrics(old), ratchet_metrics(new)
+    regressed = sorted(key for key in _RATCHET_DOWN if metrics[key] > baseline[key])
+    if emit_json:
+        print(
+            json.dumps(
+                {
+                    "path_scope": sorted(paths),
+                    "baseline_metrics": baseline,
+                    "metrics": metrics,
+                    "regressed_metrics": regressed,
+                    "findings": [
+                        asdict(finding) for finding in sorted(new, key=Finding.sort_key)
+                    ],
+                },
+                indent=2,
+            )
+        )
+    elif regressed:
+        print("Changed Rust structural ratchet regressed:", file=sys.stderr)
+        for key in regressed:
+            print(f"  {key}: {baseline[key]:g} -> {metrics[key]:g}", file=sys.stderr)
+        print(format_path_scope_report(new, metrics, paths), file=sys.stderr)
+    else:
+        print(f"Changed Rust structural ratchet OK ({len(paths)} changed files)")
+    return int(bool(regressed))
 
 
 # --- ratchet metrics (the --check gate) -----------------------------------
@@ -3048,6 +3268,13 @@ def main(argv: list[str] | None = None, *, scan_records: bool = False) -> int:
         help="exit 1 if any ratchet metric regressed vs baseline",
     )
     ap.add_argument(
+        "--base",
+        help="with --check, compare only changed Rust paths against this commit",
+    )
+    ap.add_argument(
+        "--tip", help="with --base, inspect this commit instead of the working tree"
+    )
+    ap.add_argument(
         "--update-baseline",
         action="store_true",
         help="re-pin tools/structural_audit_baseline.json to current metrics",
@@ -3061,6 +3288,20 @@ def main(argv: list[str] | None = None, *, scan_records: bool = False) -> int:
     args = ap.parse_args(raw_argv)
 
     root: Path = args.root.resolve()
+    if args.tip is not None and args.base is None:
+        ap.error("--tip requires --base")
+    if args.base is not None:
+        if (
+            not args.check
+            or args.receipt is not None
+            or args.path
+            or args.update_baseline
+            or args.write_board
+        ):
+            ap.error(
+                "--base requires --check without --receipt, --path or artifact writes"
+            )
+        return _check_rust_diff(root, args.base, args.tip, emit_json=args.json)
     if args.receipt is not None and (
         args.path or args.update_baseline or args.write_board
     ):

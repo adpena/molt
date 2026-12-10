@@ -329,7 +329,9 @@ def test_declared_test_module_graph_preserves_shared_production(tmp_path):
     )
     (tmp_path / "specs").mkdir()
     (tmp_path / "specs/mod.rs").write_text(
-        'mod oracle; #[path = "../shared.rs"] mod shared;\n', encoding="utf-8"
+        "mod/* before name */ oracle /* before semicolon */; "
+        '#[path = "../shared.rs"] mod\n shared\n;\n',
+        encoding="utf-8",
     )
     (tmp_path / "specs/oracle.rs").write_text("fn fixture() {}", encoding="utf-8")
     (tmp_path / "shared.rs").write_text("fn live() {}", encoding="utf-8")
