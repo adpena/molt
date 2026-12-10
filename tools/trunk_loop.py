@@ -3021,13 +3021,13 @@ def collect_farm_targets(
 def worker_environment(record: dict, slot: int) -> dict[str, str]:
     from molt.cargo_execution_policy import farm_build_cache_environment
     from molt.dx import RunContext
-    from molt.process_environment import ProcessEnvironment
+    from molt.process_environment import ProcessEnvironment, proof_child_environment
 
     # DX owns source/toolchain/artifact addresses. Do not inherit a service's
     # foreign virtualenv or cross-cell pytest arguments into the task.
     from molt.dx import CANONICAL_RUN_ENV_KEYS, DX_ENV_KEYS
 
-    baseline = dict(os.environ)
+    baseline = dict(proof_child_environment(os.environ))
     for key in {
         *CANONICAL_RUN_ENV_KEYS,
         *DX_ENV_KEYS,
@@ -3035,7 +3035,6 @@ def worker_environment(record: dict, slot: int) -> dict[str, str]:
         "UV_PROJECT_ENVIRONMENT",
         "MOLT_VENV",
         "PYTHONPATH",
-        "PYTEST_ADDOPTS",
         "TMP",
         "TEMP",
         "TMPDIR",
@@ -3644,12 +3643,6 @@ def worker(record_path: Path) -> int:
                 directory / "cmd.json",
                 {"argv": argv, "commit": record["commit"], "cwd": record["checkout"]},
             )
-            child["PYTEST_ADDOPTS"] = (
-                "--junitxml="
-                + shlex.quote(str(directory / "junit.xml"))
-                + " --durations=0 -p trunk_timings --trunk-durations="
-                + shlex.quote(str(directory))
-            )
             from tools.detached_execution import _exec_wait_rc
 
             with (
@@ -3824,10 +3817,6 @@ def pytest_configure(config):
     global _output
     value=config.getoption("--trunk-durations")
     runs_tests=hasattr(config,"workerinput") or not getattr(config.option,"numprocesses",0)
-    if runs_tests:
-        # Configure only this run: a test that launches pytest must not inherit
-        # -p trunk_timings without its path, or this run's --junitxml.
-        os.environ.pop("PYTEST_ADDOPTS",None)
     if value and runs_tests:
         _output=pathlib.Path(value)/("durations-"+str(os.getpid())+".jsonl")
 def pytest_runtest_logreport(report):

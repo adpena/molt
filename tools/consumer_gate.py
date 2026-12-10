@@ -48,10 +48,12 @@ from tools.import_file import bind_repository_imports  # noqa: E402
 ROOT = bind_repository_imports(__file__)
 
 from tools.command_execution import CommandExecutor  # noqa: E402
+from molt.process_environment import proof_child_environment  # noqa: E402
 
 if TYPE_CHECKING:
     from molt.host_capacity import HostWorkDemand
     from tools.molt_dev_policy import SelectedGate
+    from tools.trunk_landing import RemoteRun
 
 # Git probes and the importer-test child run under the developer-test guard.
 _COMMANDS = CommandExecutor.for_file(__file__, stem="MOLT_DEV_TEST")
@@ -324,13 +326,14 @@ def run_static_gates(
     """Run each gate command in the checkout; return the commands that failed."""
     import shlex
 
+    environment = proof_child_environment(os.environ)
     failed = []
     for command in commands:
         argv = shlex.split(command)
         if argv and argv[0] == "python":
             argv[0] = sys.executable
         print(f"consumer-gate: {label}: {command}", flush=True)
-        if _COMMANDS.run(argv, cwd=root).returncode != 0:
+        if _COMMANDS.run(argv, cwd=root, env=environment).returncode != 0:
             failed.append(command)
             if fail_fast:
                 break
@@ -655,8 +658,13 @@ def run(
     if farm is not None:
         from molt.pytest_junit import PytestOutcome, junit_outcomes
 
-        failed, report, importer_argv = _run_importers_on_farm(root, run_now, farm)
-        if failed:
+        remote, report, importer_argv = _run_importers_on_farm(root, run_now, farm)
+        if remote.deferred:
+            return refuse(
+                f"consumer-gate: {farm} deferred required importer proof",
+                owed_importers=run_now,
+            )
+        if remote.failure is not None:
             # The farm owns its isolation attempts. A local retry cannot
             # clear a failure from the farm's execution cell.
             try:
@@ -720,7 +728,10 @@ def run(
                 )
             # The importer tests are the holder's job: a test that runs a
             # consumer gate in a child is admitted inside this slot.
-            env = {**os.environ, **host_capacity.held_slot_environment()}
+            env = {
+                **proof_child_environment(os.environ),
+                **host_capacity.held_slot_environment(),
+            }
             if admission.grant is not None:
                 from tools.proof_command_argv import allocated_pytest_argv
 
@@ -864,10 +875,10 @@ def _farm_host_for(root: Path, tree: str) -> str | None:
 
 def _run_importers_on_farm(
     root: Path, tests: Sequence[str], host: str
-) -> tuple[bool, Path, list[str]]:
+) -> tuple[RemoteRun, Path, list[str]]:
     """Run the presubmit importer session on ``host`` at HEAD with keep-going.
 
-    Returns whether it failed, its JUnit report and the command it ran. The
+    Returns the farm result, its JUnit report and the requested command. The
     farm's own interpreter runs it (``python``), so its paths are the farm's.
     """
     from tools.molt_dev_policy import GateConfig, SelectedGate, with_backend_prebuild
@@ -903,7 +914,7 @@ def _run_importers_on_farm(
         ),
         run.logs / name,
     )
-    return run.failure is not None, report, command
+    return run, report, command
 
 
 # More failures than this are a broken change, not load: no rerun.

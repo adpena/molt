@@ -21,7 +21,7 @@ import subprocess
 import sys
 from typing import Any, BinaryIO, Iterable, Mapping, Sequence, cast
 
-from molt.process_environment import ProcessEnvironment
+from molt.process_environment import PYTEST_OPTION_ENVIRONMENT, ProcessEnvironment
 from molt.toolchain_identity import (
     executable_environment_value,
     find_executable,
@@ -2354,9 +2354,7 @@ _NONDETERMINISTIC_ENV_NAMES = frozenset(
         "PYTHONPATH",
         "PYTHONSTARTUP",
         "PYTHONUSERBASE",
-        "PYTEST_ADDOPTS",
-        "PYTEST_PLUGINS",
-        "PYTEST_DISABLE_PLUGIN_AUTOLOAD",
+        *PYTEST_OPTION_ENVIRONMENT,
         "UV_CONFIG_FILE",
         "UV_DEFAULT_INDEX",
         "UV_ENV_FILE",

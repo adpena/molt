@@ -1200,12 +1200,12 @@ def test_the_farm_runs_the_presubmit_importer_session_at_head(
     from tools import molt_dev_policy
 
     monkeypatch.setattr(molt_dev_policy.GateConfig, "load", lambda _path: object())
-    failed, report, command = consumer_gate._run_importers_on_farm(
+    run, report, command = consumer_gate._run_importers_on_farm(
         repo, ["tests/test_x.py"], "farm-a"
     )
     head = consumer_gate._git(repo, "rev-parse", "HEAD^{commit}")
     # The backend prebuild leads, so the session is the second gate.
-    assert failed and report == logs / "gate-002.junit.xml"
+    assert run.failure and report == logs / "gate-002.junit.xml"
     assert command[:3] == ["python", "-m", "pytest"] and "tests/test_x.py" in command
     ((sent_head, gates, host),) = sent
     assert (sent_head, host) == (head, "farm-a")
@@ -1213,9 +1213,12 @@ def test_the_farm_runs_the_presubmit_importer_session_at_head(
     assert len(gates) == 2 and gates[1].pytest and gates[1].toolchains == ("python",)
 
 
-def test_a_farm_importer_failure_survives_a_local_skip(
-    repo: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+@pytest.mark.parametrize("deferred", [False, True])
+def test_farm_importers_require_proof_in_the_selected_cell(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, deferred: bool
 ) -> None:
+    from tools import trunk_landing
+
     path = "tests/test_lib.py"
     node = f"{path}::test_value"
     (repo / path).write_text(
@@ -1232,8 +1235,15 @@ def test_a_farm_importer_failure_survives_a_local_skip(
     )
     _graph(monkeypatch, (path,))
     monkeypatch.setattr(consumer_gate, "_farm_host_for", lambda *_: "molt-linux")
+    remote = (
+        trunk_landing.RemoteRun([], tmp_path, None, deferred=(0, 1))
+        if deferred
+        else trunk_landing.RemoteRun([(1.0, "pytest")], tmp_path, "test failed")
+    )
     monkeypatch.setattr(
-        consumer_gate, "_run_importers_on_farm", lambda *_: (True, report, [])
+        consumer_gate,
+        "_run_importers_on_farm",
+        lambda *_: (remote, tmp_path / "absent.xml" if deferred else report, []),
     )
 
     assert consumer_gate.run(repo, [path], pytest_args=None, base="HEAD^") == 1
@@ -1242,4 +1252,31 @@ def test_a_farm_importer_failure_survives_a_local_skip(
     receipt = json.loads(
         consumer_gate.receipt_path(repo, tree).read_text(encoding="utf-8")
     )
-    assert receipt["failed_tests"] == [node]
+    if deferred:
+        assert receipt["owed_importers"] == [path]
+        assert receipt["junit"] is None
+    else:
+        assert receipt["failed_tests"] == [node]
+
+
+def test_ambient_pytest_options_cannot_replace_the_importer_session(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = "tests/test_lib.py"
+    (repo / path).write_text(
+        "from pathlib import Path\n"
+        "import os\n"
+        "def test_value():\n"
+        "    assert not any(name in os.environ for name in (\n"
+        "        'PYTEST_ADDOPTS', 'PYTEST_PLUGINS', 'PYTEST_DISABLE_PLUGIN_AUTOLOAD'\n"
+        "    ))\n"
+        "    Path('executed').touch()\n",
+        encoding="utf-8",
+    )
+    _graph(monkeypatch, (path,))
+    monkeypatch.setenv("PYTEST_ADDOPTS", "--collect-only")
+    monkeypatch.setenv("PYTEST_PLUGINS", "a_plugin_that_does_not_exist")
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+
+    assert consumer_gate.run(repo, [path], pytest_args=[]) == 0
+    assert (repo / "executed").is_file()

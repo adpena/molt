@@ -12,6 +12,18 @@ import os
 from types import MappingProxyType
 
 
+PYTEST_OPTION_ENVIRONMENT = (
+    "PYTEST_ADDOPTS",
+    "PYTEST_PLUGINS",
+    "PYTEST_DISABLE_PLUGIN_AUTOLOAD",
+)
+
+
+def proof_child_environment(environment: Mapping[str, str]) -> ProcessEnvironment:
+    """Proofs declare pytest options and plugins in their command arguments."""
+    return ProcessEnvironment(environment).without(PYTEST_OPTION_ENVIRONMENT)
+
+
 class NameRule(Enum):
     EXACT = "exact"
     WINDOWS = "windows"

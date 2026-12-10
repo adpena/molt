@@ -561,6 +561,7 @@ def refused_reasons(output: Path) -> dict[str, str]:
 def execute(record: dict, output: Path) -> int:
     from tools import molt_dev as drv, trunk_loop
     from tools.molt_dev_gates import admit_selected_output_capacity, run_selected_gates
+    from tools.proof_command_argv import staged_pytest_timing_directory
     from tools.trunk_loop import TerminalStatus
     from molt.dx import RunContext, bind_repo_src_pythonpath
 
@@ -637,6 +638,7 @@ def execute(record: dict, output: Path) -> int:
             runtime,
             receipt_path=output / "proof.json",
             output_dir=output,
+            pytest_timing_dir=staged_pytest_timing_directory(output, env),
             mode=landing_mode(purpose),
             integration=purpose.integration,
         )

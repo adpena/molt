@@ -63,13 +63,21 @@ from tools import proof_receipts, toolchain_probe  # noqa: E402
 from tools.proof_command_argv import (  # noqa: E402
     is_python_command,
     pytest_allocation_request,
+    pytest_arguments,
+    pytest_timing_options,
+    staged_pytest_timing_directory,
+    with_pytest_options,
 )
 from molt import python_environment_contract as _contract  # noqa: E402
 from molt import host_capacity  # noqa: E402
 from molt.memory_guard_paths import harness_guard_artifact_dir  # noqa: E402
 from molt.portable_paths import portable_relative_path  # noqa: E402
 from molt.process_guard import run_completed_command  # noqa: E402
-from molt.process_environment import ProcessEnvironment, ProcessEnvironmentBuilder  # noqa: E402
+from molt.process_environment import (  # noqa: E402
+    ProcessEnvironment,
+    ProcessEnvironmentBuilder,
+    proof_child_environment,
+)
 from molt.toolchain_identity import find_executable  # noqa: E402
 from molt.target_python_policy import REQUIRED_TARGET_PYTHON_SHORT_VERSIONS  # noqa: E402
 from tools.git_identity import (  # noqa: E402
@@ -5550,10 +5558,11 @@ def _command_environment(
         {str(name): str(value) for name, value in command.data.get("env", {}).items()}
     )
     child_env[PROOF_COMMAND_TIMEOUT_ENV] = str(timeout)
+    child = proof_child_environment(child_env)
     if "cargo" not in command.toolchains:
-        return ProcessEnvironment(child_env), ()
+        return child, ()
     return normalize_cargo_environment(
-        child_env, cwd=ROOT / str(command.data.get("cwd", "."))
+        child, cwd=ROOT / str(command.data.get("cwd", "."))
     )
 
 
@@ -5711,6 +5720,7 @@ def _run_command(
     environment: Mapping[str, str],
     memory_share: int | None,
     allocation: CommandAllocation | None = None,
+    timing_dir: Path | None = None,
 ) -> dict[str, Any]:
     relative_cwd = str(command.data.get("cwd", "."))
     cache = _cache_disposition(command)
@@ -5759,7 +5769,15 @@ def _run_command(
     custody_error: Exception | None = None
     cancellation_started: float | None = None
     cancellation_elapsed: float | None = None
+    cwd = ROOT / relative_cwd
     executed_argv = resolved_command_argv(command)
+    if timing_dir is not None and pytest_arguments(executed_argv, root=cwd) is not None:
+        executed_argv = with_pytest_options(
+            executed_argv,
+            *pytest_timing_options(timing_dir),
+            f"--junitxml={timing_dir / 'junit.xml'}",
+            repo=cwd,
+        )
     pytest_workers = None
     if allocation is not None and allocation.pytest_cpus is not None:
         from tools.proof_command_argv import allocated_pytest_argv
@@ -5954,6 +5972,12 @@ def execute_commands(
 ) -> int:
     commands = tuple(commands)
     baseline = MappingProxyType(dict(os.environ))
+    timing_dir = staged_pytest_timing_directory(receipt_path.resolve().parent, baseline)
+    run_command = (
+        functools.partial(_run_command, timing_dir=timing_dir)
+        if timing_dir is not None
+        else _run_command
+    )
     # Command profiles are guard evidence: they live under the guard's artifact
     # root, never beside a receipt in the source checkout, where the storage
     # authority refuses them (CI's docs gates failed every test that ran a
@@ -6002,7 +6026,7 @@ def execute_commands(
         _normalized_os=_normalized_os,
         _normalized_arch=_normalized_arch,
         _required_toolchains=lambda command: closures[command.id],
-        _run_command=lambda plan, command, event, allocation: _run_command(
+        _run_command=lambda plan, command, event, allocation: run_command(
             plan,
             command,
             event,

@@ -751,9 +751,12 @@ def _gate_environment(
 ) -> tuple[str | tuple[str, ...], ProcessEnvironment]:
     _validate_gate_image(repo, context)
     from molt import host_capacity
+    from molt.process_environment import proof_child_environment
 
     # A gate that a slot holder starts is part of the holder's job (HF-623).
-    env = context.environment.updated(host_capacity.held_slot_environment())
+    env = proof_child_environment(context.environment).updated(
+        host_capacity.held_slot_environment()
+    )
     shell_syntax = False
     if isinstance(cmd, str):
         try:

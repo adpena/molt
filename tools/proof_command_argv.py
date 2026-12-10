@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import math
+import os
 import re
 from typing import Mapping, Sequence
 
@@ -633,6 +634,34 @@ def pytest_arguments(argv: Sequence[str], *, root: Path) -> tuple[str, ...] | No
     return python_interpreter.parse_python_invocation(
         [payload[0], *payload[offset:]]
     ).arguments
+
+
+def with_pytest_options(
+    argv: Sequence[str], *options: str, repo: Path
+) -> tuple[str, ...]:
+    """Insert options before any ``--`` that ends pytest option parsing."""
+    arguments = pytest_arguments(argv, root=repo)
+    argv = tuple(argv)
+    if arguments is None or "--" not in arguments:
+        return (*argv, *options)
+    boundary = len(argv) - len(arguments) + arguments.index("--")
+    return (*argv[:boundary], *options, *argv[boundary:])
+
+
+def pytest_timing_options(output: Path) -> tuple[str, ...]:
+    return ("--durations=0", "-p", "trunk_timings", f"--trunk-durations={output}")
+
+
+def staged_pytest_timing_directory(
+    output: Path, environment: Mapping[str, str]
+) -> Path | None:
+    """The farm stages its timing plugin beside its cell evidence directories."""
+    stage = output.parent
+    if str(stage) in environment.get("PYTHONPATH", "").split(os.pathsep) and (
+        stage / "trunk_timings.py"
+    ).is_file():
+        return output
+    return None
 
 
 def pytest_run_selections(arguments: Sequence[str], *, root: Path) -> tuple[str, ...]:
