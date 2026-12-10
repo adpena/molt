@@ -15,7 +15,6 @@ use crate::tir::op_kinds_generated::{
 };
 use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::values::ValueId;
-use molt_ir::runtime_fn_generated::RuntimeFn;
 
 use super::super::alias_analysis::AliasAnalysisResult;
 
