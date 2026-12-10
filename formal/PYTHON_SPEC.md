@@ -3162,6 +3162,15 @@ the registry. When the pop succeeds, the local assignment retires a replaced
 original before the reinsertion receiver is selected. The oracle compares
 callback order and which dictionary received the replacement.
 
+Four receiver-lifetime schedules distinguish the ordinary dictionary's
+temporary receiver reference from the originally created module's local
+reference. When a `spec.name` callback replaces the live registry in an
+insertion, completion pop, or final set, a witness owned solely by the old
+dictionary is retired before the next callback. The operation still uses
+the captured receiver. Holding the old dictionary suppresses its retirement
+within the observation interval. These are serial exact-dict observations:
+they do not establish general finalizer liveness or a Rust lifetime proof.
+
 Five versioned legacy schedules exercise a replacement registry, a legacy
 callback error, a missing entry, a read-only loader attribute, and an unrelated
 metadata error. [CPython 3.12–3.14's fallback](https://github.com/python/cpython/blob/v3.14.10/Lib/importlib/_bootstrap.py)

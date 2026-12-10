@@ -13,6 +13,8 @@ from conformance_evidence import compare_rows, read_reply, record_reference_pass
 OP = "importlib.live_registry_writes"
 RETIREMENT_MODES = ("retain-created", "replace-created", "retire-rebind")
 NAME_MODES = ("insert-name-error", "insert-switch", "pop-switch", "set-switch", *RETIREMENT_MODES)
+RECEIVER_MODES = ("release-insert-receiver", "release-pop-receiver",
+                  "release-set-receiver", "hold-pop-receiver")
 LEGACY_MODES = ("legacy-rebind", "legacy-rebind-error", "legacy-missing-entry",
                 "legacy-readonly-loader", "legacy-metadata-error")
 MODES = ("unchanged", "create-rebind", "exec-rebind", "exec-rebind-error")
@@ -201,13 +203,68 @@ def run_legacy(mode):
         sys.modules = original
 
 
+def run_receiver_retirement(mode):
+    import importlib._bootstrap as bootstrap
+    import importlib.machinery as machinery
+    import sys
+    from types import ModuleType
+
+    cutoff = {"release-insert-receiver": 1, "release-pop-receiver": 2,
+              "release-set-receiver": 3, "hold-pop-receiver": 2}[mode]
+    name = "_molt_receiver_retirement_fixture"
+    original = sys.modules
+    alternate = {}
+    trace = []
+    reads = 0
+
+    class Witness:
+        def __del__(self):
+            trace.append("retire-receiver")
+
+    class Loader:
+        def create_module(self, spec):
+            return None
+
+        def exec_module(self, module):
+            trace.append("exec")
+            # After an insertion-time switch, the original dictionary already
+            # received its store and retired. Give the active dict a pop value.
+            if cutoff == 1:
+                alternate[name] = module
+
+    class Spec(machinery.ModuleSpec):
+        def __getattribute__(self, key):
+            nonlocal reads
+            if key == "name" and vars(self).get("_initializing") is True:
+                reads += 1
+                trace.append("name:" + str(reads))
+                if reads == cutoff:
+                    sys.modules = alternate
+                    trace.append("switched")
+            return super().__getattribute__(key)
+
+    # No extra reference to the exact original receiver. The startup
+    # interpreter dictionary is kept separately and is not the receiver.
+    sys.modules = {"_retirement_witness": Witness()}
+    hold = sys.modules if mode == "hold-pop-receiver" else None
+    try:
+        answer = bootstrap._load_unlocked(Spec(name, Loader()))
+        observed = dict(mode=mode, events=trace.copy(), alternate_has_result=alternate.get(name) is answer)
+        if hold is not None:
+            assert "_retirement_witness" in hold
+        return observed
+    finally:
+        sys.modules = original
+
+
 def main():
     if len(sys.argv) != 2 or sys.implementation.name != "cpython":
         raise SystemExit("usage: check_python_import_registry_writes.py /path/to/python_spec")
     executable = Path(sys.argv[1]).resolve(strict=True)
-    inputs = ([{"mode": mode} for mode in (*MODES, *NAME_MODES)] +
+    inputs = ([{"mode": mode} for mode in (*MODES, *NAME_MODES, *RECEIVER_MODES)] +
               [{"mode": mode, "minor": sys.version_info.minor} for mode in LEGACY_MODES])
     expected = ([run(mode) for mode in MODES] + [run_name(mode) for mode in NAME_MODES] +
+                [run_receiver_retirement(mode) for mode in RECEIVER_MODES] +
                 [run_legacy(mode) for mode in LEGACY_MODES])
     with tempfile.TemporaryDirectory(prefix="molt-plain-registry-writes-") as folder:
         request = Path(folder) / "request.json"

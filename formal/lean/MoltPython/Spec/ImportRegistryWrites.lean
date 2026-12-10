@@ -181,6 +181,57 @@ theorem removed_legacy_path_never_calls_legacy_loader (mode : LegacySchedule) :
     (legacyTerminal 15 mode).events = ["create"] ∧
     (legacyTerminal 15 mode).state = empty := ⟨rfl, rfl⟩
 
+/-- A selected exact-dict receiver keeps its witness alive through the
+    operation. Here the public slot and (optionally) a held test reference
+    are its only other owners. This is not a general object-lifetime model. -/
+inductive ReceiverPhase where
+  | insert | pop | finalSet
+  deriving DecidableEq, Repr
+
+def receiverCutoff (phase : ReceiverPhase) : Nat :=
+  match phase with
+  | .insert => 1
+  | .pop => 2
+  | .finalSet => 3
+
+def receive (current : State) (phase : ReceiverPhase) (held : Bool)
+    (ordinal : Nat) (update : State → Registry → State) : State × List String :=
+  let owner := current.active
+  let changed := ordinal == receiverCutoff phase
+  let selected := if changed then rebind current else current
+  let completed := update selected owner
+  let effect := if changed then ["switched"] else []
+  let retirement := if changed && !held && owner == .original then ["retire-receiver"] else []
+  (completed, ["name:" ++ toString ordinal] ++ effect ++ retirement)
+
+def receiverTerminal (phase : ReceiverPhase) (held : Bool) : List String × Bool :=
+  let (inserted, begin) := receive empty phase held 1
+    (fun state owner => writeAt state owner (some .created))
+  -- Only the insertion-switch fixture supplies a value in the new registry.
+  let afterExec := if phase == .insert then write inserted (some .created) else inserted
+  let poppedValue := read afterExec
+  let (popped, during) := receive afterExec phase held 2 (fun state owner => writeAt state owner none)
+  let (written, finish) := receive popped phase held 3 (fun state owner => writeAt state owner poppedValue)
+  (begin ++ ["exec"] ++ during ++ finish ++ ["name:4"],
+    written.replacement == some .created)
+
+theorem insertion_receiver_retires_before_exec :
+    (receiverTerminal .insert false).1.take 4 =
+      ["name:1", "switched", "retire-receiver", "exec"] := rfl
+
+theorem popped_receiver_retires_before_final_set :
+    (receiverTerminal .pop false).1.drop 2 =
+      ["name:2", "switched", "retire-receiver", "name:3", "name:4"] ∧
+    (receiverTerminal .pop false).2 = true := ⟨rfl, rfl⟩
+
+theorem retired_set_receiver_does_not_redirect_store :
+    (receiverTerminal .finalSet false).1.drop 3 =
+      ["name:3", "switched", "retire-receiver", "name:4"] ∧
+    (receiverTerminal .finalSet false).2 = false := ⟨rfl, rfl⟩
+
+theorem holding_popped_receiver_defers_witness :
+    (receiverTerminal .pop true).1.drop 2 = ["name:2", "switched", "name:3", "name:4"] := rfl
+
 open Lean
 
 private def render (label : String) (schedule : Schedule) : Json :=
@@ -223,6 +274,16 @@ private def legacyRender (label : String) (minor : Nat) (schedule : LegacySchedu
 
 private def row (request : Json) : Except String Json := do
   let label ← request.getObjValAs? String "mode"
+  let receiver : Option (ReceiverPhase × Bool) := match label with
+    | "release-insert-receiver" => some (.insert, false)
+    | "release-pop-receiver" => some (.pop, false)
+    | "release-set-receiver" => some (.finalSet, false)
+    | "hold-pop-receiver" => some (.pop, true)
+    | _ => none
+  if let some (phase, held) := receiver then
+    let (events, moved) := receiverTerminal phase held
+    return Json.mkObj [("mode", toJson label), ("events", toJson events),
+      ("alternate_has_result", toJson moved)]
   let legacyMode : Option LegacySchedule := match label with
     | "legacy-rebind" => some .rebind
     | "legacy-rebind-error" => some .rebindError
