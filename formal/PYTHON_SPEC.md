@@ -3258,3 +3258,14 @@ add failure. This model does not certify float products, lifetime ordering
 or the current compiled standard library. A separate source replay can
 test the materializing implementation without confusing it with guest
 execution.
+
+The same operation’s slot-snapshot controls cover a subclass of the native
+`map` iterator on either side of the paired call. The next slots are
+captured after both acquisitions. A concrete native advance survives a
+later class rebind, while a generic Python slot still looks up the current
+method. Rebinding during acquisition is visible to the snapshot. A
+separate callback trace checks this distinction without inferring it from
+the numeric result. See CPython's
+[`math_sumprod_impl`](https://github.com/python/cpython/blob/v3.15.2/Modules/mathmodule.c#L2138-L2190).
+This covers the listed subclass controls, not arbitrary descriptors,
+other consumers' snapshot rules, or compiled guest execution.

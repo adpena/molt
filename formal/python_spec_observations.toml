@@ -2440,7 +2440,7 @@ reference_operation = "math.sumprod_lifecycle"
 description = "Exact integer pair product and final addition in a mixed public-object fixture."
 model = "formal/lean/MoltPython/Spec/SumProdLifecycle.lean"
 checker = "formal/tests/check_python_math_sumprod.py"
-next = "Run explicit pull-order, arithmetic error precedence, and float-precision witnesses beyond this exact integer sample."
+next = "Run explicit pull-order, live iterator slot rebinding, arithmetic error precedence, and float-precision witnesses beyond this exact integer sample."
 
 [[fixtures.observations]]
 id = "public.builtin-metadata-and-adapted-identity"

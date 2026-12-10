@@ -56,9 +56,64 @@ private def entry : String → Except String Entry
   | "invalid" => .ok .invalidIterator
   | _ => .error "unknown sumprod iterator admission"
 
+/-- A native next slot denotes a concrete advance; the generic Python slot
+    resolves the class's current method on each call. It is not a bound method. -/
+inductive NextSlot where
+  | native | generic
+  deriving DecidableEq
+
+def capturedSlot (hadPython acquisitionRebind : Bool) : NextSlot :=
+  if hadPython || acquisitionRebind then .generic else .native
+
+def observedMethod (slot : NextSlot) (rebound : Bool) : Option String :=
+  match slot with
+  | .native => none
+  | .generic => some (if rebound then "new" else "old")
+
+theorem native_slot_survives_mutation (later : Bool) :
+    observedMethod (capturedSlot false false) later = none := rfl
+
+theorem generic_slot_reads_live_replacement :
+    observedMethod (capturedSlot true false) false = some "old" ∧
+    observedMethod (capturedSlot true false) true = some "new" := by decide
+
+theorem mutation_during_both_acquisitions_is_admitted :
+    observedMethod (capturedSlot false true) true = some "new" := rfl
+
+def slotWitness (hadPython acquisitionRebind mapOnRight : Bool) : List String × String :=
+  let slot := capturedSlot hadPython acquisitionRebind
+  let trace := (List.range 3).flatMap fun i =>
+    let method := (observedMethod slot (acquisitionRebind || mapOnRight || i > 0)).toList
+    let mapped := method ++ (if i < 2 then ["map:" ++ toString (3 + 2*i)] else [])
+    let other := ["other:" ++ toString (i+1)]
+    if mapOnRight then other ++ mapped else mapped ++ other
+  let (left, right) : List LeftPull × List RightPull :=
+    if mapOnRight then ([.integer 1, .integer 2], [.integer 3, .integer 5])
+    else ([.integer 3, .integer 5], [.integer 1, .integer 2])
+  (trace, (paired 0 left right).2)
+
+private def observeSlot (row : Json) : Except String Json := do
+  let position ← row.getObjValAs? String "map_side"
+  let right ← match position with
+    | "right" => pure true
+    | "left" => pure false
+    | _ => throw "unknown sumprod map side"
+  let mode ← row.getObjValAs? String "mode"
+  let (hadPython, admission) ← match mode with
+    | "native" => pure (false, false)
+    | "python" => pure (true, false)
+    | "during-acquisition" => pure (false, true)
+    | _ => throw "unknown sumprod slot mode"
+  let (trace, result) := slotWitness hadPython admission right
+  return Json.mkObj [("trace", toJson trace), ("outcome", toJson result)]
+
 private def observe (row : Json) : Except String Json := do
   let minor ← row.getObjValAs? Nat "minor"
   if minor < 12 || minor > 15 then throw "unsupported Python minor"
+  match row.getObjVal? "scenario" with
+  | .ok (.str "slot-snapshot") => return ← observeSlot row
+  | .ok _ => throw "unknown sumprod scenario"
+  | .error _ => pure ()
   let p ← row.getObjValAs? (List String) "p"
   let q ← row.getObjValAs? (List String) "q"
   if p.length > 12 || q.length > 12 then throw "too many sumprod pulls"

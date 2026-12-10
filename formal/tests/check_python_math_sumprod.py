@@ -15,7 +15,53 @@ LEFT = ((), ("small",), ("wide",), ("pull-error",), ("small", "pull-error"),
 RIGHT = ((), ("small",), ("wide",), ("pull-error",), ("small", "pull-error"),
          ("small", "wide"), ("small", "wide", "small"))
 
+def observe_slot(row):
+    """Exercise cached native advance and a late-resolving Python slot separately."""
+    mode, right = row["mode"], row["map_side"] == "right"
+    trace = []
+
+    class Map(map):
+        pass
+
+    def identify(value):
+        trace.append(f"map:{value}")
+        return value
+
+    def old(self):
+        trace.append("old")
+        return map.__next__(self)
+
+    def new(self):
+        trace.append("new")
+        return map.__next__(self)
+
+    if mode == "python":
+        Map.__next__ = old
+
+    class Other:
+        def __iter__(self):
+            self.position = 0
+            if mode == "during-acquisition":
+                Map.__next__ = new
+            return self
+
+        def __next__(self):
+            self.position += 1
+            trace.append(f"other:{self.position}")
+            if self.position == 1 and mode != "during-acquisition":
+                Map.__next__ = new
+            if self.position > 2:
+                raise StopIteration
+            return self.position
+
+    mapped, peer = Map(identify, [3, 5]), Other()
+    result = math.sumprod(peer, mapped) if right else math.sumprod(mapped, peer)
+    return {"trace": trace, "outcome": str(result)}
+
+
 def observe(row):
+    if row.get("scenario") == "slot-snapshot":
+        return observe_slot(row)
     trace = []
     errors = {s: RuntimeError(s) for s in ("LeftIteratorError", "RightIteratorError",
          "LeftPullError", "RightPullError", "MultiplyError", "AdditionError")}
@@ -83,6 +129,9 @@ def main():
     admission = ("ok", "raises", "invalid")
     rows = [dict(minor=sys.version_info.minor, p_entry=pe, q_entry=qe, p=list(p), q=list(q))
             for pe, qe, p, q in product(admission, admission, LEFT, RIGHT)]
+    slots = [dict(minor=sys.version_info.minor, scenario="slot-snapshot", mode=mode, map_side=side)
+             for mode, side in product(("native", "python", "during-acquisition"), ("left", "right"))]
+    rows.extend(slots)
     expected = list(map(observe, rows))
     with tempfile.TemporaryDirectory(prefix="molt-sumprod-") as root:
         request = Path(root) / "request.json"
@@ -91,9 +140,12 @@ def main():
             return subprocess.run([checker, request], capture_output=True, text=True, timeout=15)
         actual = read_reply(checker, OP, replay(rows), len(rows))
         compare_rows(checker, OP, rows, expected, actual)
-        for key, value in (("minor", 16), ("p_entry", "sometimes"), ("q", ["multiply-error"]),
-                           ("p", ["unrecognized"]), ("p", ["small"]*13)):
-            case = {**rows[0], key: value}
+        invalid = [{**rows[0], key: value} for key, value in
+                   (("minor", 16), ("p_entry", "sometimes"), ("q", ["multiply-error"]),
+                    ("p", ["unrecognized"]), ("p", ["small"]*13))]
+        invalid += [{**slots[0], key: value} for key, value in
+                    (("minor", 16), ("scenario", True), ("mode", "invalid"), ("map_side", "top"))]
+        for case in invalid:
             bad = replay([case])
             require_equal(checker, OP, case, 2, bad.returncode, kind="protocol_error")
             require_equal(checker, OP, case, "", bad.stdout, kind="protocol_output")
@@ -101,7 +153,7 @@ def main():
     record_reference_pass(checker, OP, rows, expected, actual, [script,
         script.with_name("conformance_evidence.py"), spec / "Main.lean",
         spec / "SumProdLifecycle.lean", spec / "SumLifecycle.lean"])
-    print(f"{len(rows)} sumprod lifecycle cases matched CPython {sys.version.split()[0]}; five controls rejected")
+    print(f"{len(rows)} sumprod lifecycle cases matched CPython {sys.version.split()[0]}; nine controls rejected")
 
 if __name__ == "__main__":
     main()
