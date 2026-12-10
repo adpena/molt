@@ -956,38 +956,34 @@ impl StarShape {
 /// Legacy identity metadata is rejected, never interpreted as a second kind channel.
 /// Retired dictionary keys cannot be used to smuggle a second payload.
 pub(crate) fn validate_op_attr_keys<'a>(
-    opcode: Option<OpCode>,
+    opcode: OpCode,
     origin: Option<crate::OpKind>,
     keys: impl IntoIterator<Item = &'a str>,
 ) -> Result<(), &'static str> {
     for key in keys {
         match key {
-            "value"
-                if opcode
-                    .is_some_and(|opcode| OpPayload::activation(opcode, origin, 0).is_some()) =>
-            {
+            "s_value" if super::op_kinds_generated::opcode_has_ssa_name_table(opcode) => {
+                return Err("legacy s_value attribute is forbidden on named operations");
+            }
+            "value" if OpPayload::activation(opcode, origin, 0).is_some() => {
                 return Err("legacy value attr is forbidden on activation immediates");
             }
-            "value" if opcode.is_some_and(|opcode| has_field_offset(opcode, origin)) => {
+            "value" if has_field_offset(opcode, origin) => {
                 return Err("legacy value attr is forbidden on field offsets");
             }
-            "value" if matches!(opcode, Some(OpCode::ConstInt | OpCode::ConstBool)) => {
+            "value" if matches!(opcode, OpCode::ConstInt | OpCode::ConstBool) => {
                 return Err("legacy value attr is forbidden on scalar literals");
             }
             "s_value" | "bytes"
-                if matches!(opcode, Some(OpCode::StringLiteralCellReady))
-                    || opcode
-                        .and_then(
-                            super::op_kinds_generated::opcode_owned_literal_payload_kind_table,
-                        )
-                        .is_some() =>
+                if opcode == OpCode::StringLiteralCellReady
+                    || super::op_kinds_generated::opcode_owned_literal_payload_kind_table(
+                        opcode,
+                    )
+                    .is_some() =>
             {
                 return Err("legacy attribute is forbidden on owned literals");
             }
-            "value"
-                if opcode
-                    .is_some_and(super::op_kinds_generated::opcode_has_exception_label_table) =>
-            {
+            "value" if super::op_kinds_generated::opcode_has_exception_label_table(opcode) => {
                 return Err("legacy value attr is forbidden on exception labels");
             }
             "fast_math" => return Err("legacy fast_math attribute is forbidden"),
@@ -1175,12 +1171,7 @@ pub fn builtin_call_view<'a, T>(
         return None;
     }
     let name = op.name_id();
-    if name.is_some_and(|id| names.resolve(id).is_empty())
-        || op.attrs.get("s_value").is_some_and(|spelling| {
-            !matches!(spelling, AttrValue::Str(text)
-                if name.is_some_and(|id| Some(id) == names.find(text)))
-        })
-    {
+    if name.is_some_and(|id| names.resolve(id).is_empty()) {
         return None;
     }
     let (target, arguments, wire_kind) = match op.origin {
@@ -2257,16 +2248,12 @@ mod tests {
     }
 
     #[test]
-    fn builtin_call_rejects_conflicting_or_foreign_dispatch_metadata() {
+    fn builtin_call_rejects_empty_or_foreign_dispatch_metadata() {
         let mut names = TirNameInterner::default();
         let op = TirOp::new(OpCode::CallBuiltin, vec![], vec![]).with_name(names.intern("len"));
         let operands = [ValueId(1)];
         for malformed in [
             op.clone().with_name(names.intern("")),
-            op.clone().with_attrs(AttrDict::from_iter([(
-                "s_value".into(),
-                AttrValue::Str("print".into()),
-            )])),
             op.with_callee(crate::FunctionId(0)),
         ] {
             assert!(

@@ -188,7 +188,7 @@ pub fn verify_operation_shapes(func: &TirFunction) -> Result<(), Vec<VerifyError
     for (bid, block) in &func.blocks {
         for (op_index, op) in block.ops.iter().enumerate() {
             if let Err(error) = super::ops::validate_op_attr_keys(
-                Some(op.opcode),
+                op.opcode,
                 op.origin,
                 op.attrs.keys().map(String::as_str),
             ) {
@@ -639,10 +639,7 @@ fn verify_op_attributes(func: &TirFunction, errors: &mut Vec<VerifyError>) {
                     ));
                 }
                 TirVerifyAttrRule::CallMethod
-                    if op.name_id().is_none()
-                        && op.callee.is_none()
-                        && !op.attrs.contains_key("s_value")
-                        && op.operands.is_empty() =>
+                    if op.name_id().is_none() && op.callee.is_none() && op.operands.is_empty() =>
                 {
                     errors.push(VerifyError::op(
                         *bid,
@@ -2071,7 +2068,9 @@ mod tests {
                 }
                 _ => None,
             };
-            if let Some(value) = target {
+            if let Some(value) = target
+                && name.is_none()
+            {
                 attrs.insert("s_value".into(), value);
             }
             let block = func.blocks.get_mut(&func.entry_block).unwrap();
@@ -2223,6 +2222,11 @@ mod tests {
                      operands: usize,
                      results: usize,
                      valid: bool| {
+            let expected_error = if attrs.is_empty() {
+                "CallBuiltin op has no callee"
+            } else {
+                "legacy s_value attribute is forbidden on named operations"
+            };
             let mut func = TirFunction::new(
                 "builtin_admission".into(),
                 vec![TirType::DynBox; operands],
@@ -2250,7 +2254,7 @@ mod tests {
                 assert!(
                     errors
                         .iter()
-                        .any(|error| error.message.contains("CallBuiltin op has no callee")),
+                        .any(|error| error.message.contains(expected_error)),
                     "{errors:?}"
                 );
             }
@@ -2271,7 +2275,7 @@ mod tests {
                     AttrDict::from_iter([("s_value".into(), AttrValue::Str("len".into()))]),
                     operands,
                     results,
-                    true,
+                    false,
                 );
                 check(
                     None,

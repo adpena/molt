@@ -201,12 +201,13 @@ impl<'a> SsaContext<'a> {
 
         // Build attrs from literal values on the op.
         let mut attrs = AttrDict::default();
+        let carries_name = opcode_has_ssa_name_table(opcode);
         if let Some(v) = value {
             attrs.insert("value".into(), AttrValue::Int(v));
         }
         if let Some(ref v) = op.s_value
             && !owned_literal
-            && !matches!(opcode, OpCode::ModuleSlot | OpCode::StaticCellBase)
+            && !carries_name
         {
             attrs.insert("s_value".into(), AttrValue::Str(v.clone()));
         }
@@ -272,7 +273,7 @@ impl<'a> SsaContext<'a> {
             );
         }
 
-        let name = if opcode_has_ssa_name_table(opcode) {
+        let name = if carries_name {
             op.s_value
                 .as_deref()
                 .or((op.kind == crate::OpKind::RangeNew).then_some("range"))

@@ -20,6 +20,7 @@ use std::sync::Arc;
 
 /// Wire-format identity shared by the function codec and prepared cache keys.
 ///
+/// v38: named operations carry only their interned name.
 /// v37: frame and activation immediates are typed and retired fast-math attributes are refused.
 /// v36: owned literal payloads and string-cell probes.
 /// v35: typed field byte offsets.
@@ -52,7 +53,7 @@ use std::sync::Arc;
 /// v8: definition facts are stored as typed payloads.
 /// v7: a specialized clone carries its exact parameter types (HF-847 slice 3);
 /// v6 made callees relocations into `callee_symbols` (slice 1, I5).
-pub const TIR_FUNCTION_CACHE_MAGIC: &[u8] = b"MOLT:TIRFUNC:v37\0";
+pub const TIR_FUNCTION_CACHE_MAGIC: &[u8] = b"MOLT:TIRFUNC:v38\0";
 
 #[derive(Serialize, Deserialize)]
 struct TirFunctionArtifact {
@@ -141,7 +142,6 @@ struct TirOpArtifact {
     results: Vec<ValueId>,
     #[serde(default, skip_serializing_if = "OpPayload::is_none")]
     payload: OpPayload,
-    #[serde(deserialize_with = "deserialize_op_attr_entries")]
     attrs: Vec<(String, AttrValue)>,
     source_span: Option<(u32, u32)>,
 }
@@ -232,15 +232,6 @@ struct TirOpArtifactRef<'a> {
     payload: &'a OpPayload,
     attrs: Vec<(&'a String, &'a AttrValue)>,
     source_span: Option<(u32, u32)>,
-}
-
-fn deserialize_op_attr_entries<'de, D: serde::Deserializer<'de>>(
-    decoder: D,
-) -> Result<Vec<(String, AttrValue)>, D::Error> {
-    let attrs = <Vec<(String, AttrValue)> as serde::Deserialize>::deserialize(decoder)?;
-    super::ops::validate_op_attr_keys(None, None, attrs.iter().map(|(key, _)| key.as_str()))
-        .map_err(serde::de::Error::custom)?;
-    Ok(attrs)
 }
 
 fn sorted_entry_refs<K: Ord, V>(map: &HashMap<K, V>) -> Vec<(&K, &V)> {
@@ -414,6 +405,12 @@ impl<'a> TirFunctionArtifactRef<'a> {
 
 impl TirOpArtifact {
     fn into_op(self, callees: &[crate::FunctionId], names: &mut TirNameInterner) -> Option<TirOp> {
+        super::ops::validate_op_attr_keys(
+            self.opcode,
+            self.origin,
+            self.attrs.iter().map(|(key, _)| key.as_str()),
+        )
+        .ok()?;
         let op = self;
         Some(TirOp {
             dialect: op.dialect,

@@ -1039,6 +1039,17 @@ and bytes, including the surrogate-safe bytes of a Python string. GVN reads the 
 Exception edges and field access carry their own label and
 byte-offset payloads. The field payload preserves the plain access, guarded fallback and probe
 contracts through TIR verification, optimization, serialization and shared lowering.
+
+The SimpleIR lift admits the text field once under its generated op-kind role.
+Named operations intern it in the existing TIR name table.
+Literal operations own their text or bytes through the literal payload.
+Bound compiled and runtime calls carry FunctionId and RuntimeFn.
+Frame and native routes carry the existing typed routing facts.
+Each role's reader uses that carrier through cloning, optimization and both backends.
+Serialization validates the role and remaps interned names with the function.
+SimpleIR emission projects text from the carrier at the wire boundary.
+Remove map writes and reads together for each complete producer family.
+Retire the attr key after the last family and reject it on typed families during migration.
 Cranelift similarly models fixed-width instruction immediates as typed values
 ([immediate operands](https://docs.rs/cranelift-codegen/0.126.1/cranelift_codegen/ir/immediates/index.html)).
 Prepared TIR cache keys include the serializer's wire-format identity even in explicit directories.

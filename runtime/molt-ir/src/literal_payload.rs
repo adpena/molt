@@ -393,8 +393,7 @@ mod tests {
             assert!(validate_tir_literal(&tir(op.opcode, OpPayload::None)).is_err());
             assert!(validate_tir_literal(&op).is_ok());
             assert!(
-                crate::tir::ops::validate_op_attr_keys(Some(op.opcode), op.origin, ["value"])
-                    .is_err()
+                crate::tir::ops::validate_op_attr_keys(op.opcode, op.origin, ["value"]).is_err()
             );
         }
         assert!(validate_tir_literal(&tir(OpCode::ConstFloat, OpPayload::None)).is_err());
