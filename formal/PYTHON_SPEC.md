@@ -3468,3 +3468,14 @@ new pairs. Source exhaustion clears the previous item but retains the cache
 until wrapper release. A weak-reference observer checks live values, not
 allocator identity. This model assumes regular GIL CPython and no reentrant
 finalizers; the linked fixture includes reentry probes outside that subset.
+
+`itertools.pairwise_cache_gc` starts with the existing custody transition for
+exactly two operands and a terminal pull. It then tracks the two operand
+edges, the optional cache edge, the first operand's optional edge back to
+the wrapper, and an optional caller-held result. Its four observations are
+operand liveness before dropping the wrapper, after dropping the wrapper,
+after dropping the held result, and after explicit cycle collection. The
+Lean laws check liveness, bounded fixed points, and a missing cached edge
+under a live wrapper. This GIL CPython witness does not model concurrent
+collection, resurrection, finalizer callbacks, or a general GC algorithm.
+It does not certify Molt guest behavior.

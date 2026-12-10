@@ -2722,3 +2722,15 @@ description = "Observe version-specific retention, alias protection and release 
 model = "formal/lean/MoltPython/Spec/Pairwise.lean"
 checker = "formal/tests/check_python_itertools_pairwise_lifetime.py"
 next = "Test actual runtime on native and Wasm; formalize reentrant finalizer and C-visible alias separately."
+
+[[fixtures]]
+path = "tests/differential/stdlib/itertools_pairwise_cache_gc.py"
+sha256 = "b24fb9a181fbe992226f5d245605fcf0a7683c9d8cde420a565c06c682aad663"
+
+[[fixtures.observations]]
+id = "itertools.pairwise-cache-gc-edges"
+reference_operation = "itertools.pairwise_cache_gc"
+description = "Distinguish reference-count retirement, held tuple roots, and collection of a cycle through an exhausted pairwise result cache."
+model = "formal/lean/MoltPython/Spec/Pairwise.lean"
+checker = "formal/tests/check_python_itertools_pairwise_gc.py"
+next = "Check the same ownership edges through compiled native and Wasm consumers and test GC reentry separately."

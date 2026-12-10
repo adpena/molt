@@ -177,3 +177,91 @@ private def custodyRow (j : Json) : Except String Json := do
 
 def custodyOutputs (rows : List Json) : Except String (List Json) := rows.mapM custodyRow
 end MoltPython.Spec.Pairwise
+
+namespace MoltPython.Spec.Pairwise
+
+namespace PairwiseGCGraph
+
+inductive Node where
+  | pair | result | first | second
+  deriving BEq, DecidableEq, Repr
+
+def allNodes : List Node := [.pair, .result, .first, .second]
+
+def edges (cache back : Bool) : List (Node × Node) :=
+  [(.result, .first), (.result, .second)] ++
+  (if cache then [(.pair, .result)] else []) ++
+  (if back then [(.first, .pair)] else [])
+
+def step (only : List Node) (graph : List (Node × Node)) (roots : List Node) :
+    List Node :=
+  allNodes.filter (fun x => roots.contains x ||
+    graph.any (fun (u,v) => only.contains u && v == x))
+
+def steps (graph : List (Node × Node)) (roots : List Node) (start : List Node) :
+    List Node :=
+  (List.range 4).foldl (fun state _ => step state graph roots) start
+
+def liveOperands (live : List Node) : Bool × Bool :=
+  (live.contains .first, live.contains .second)
+
+def trace (cache back hold : Bool) : List (Bool × Bool) :=
+  let g := edges cache back
+  let held := if hold then [.result] else []
+  let wrapper := steps g (.pair :: held) allNodes
+  let afterWrapper := steps g held wrapper
+  let afterResult := steps g [] afterWrapper
+  [liveOperands wrapper, liveOperands afterWrapper, liveOperands afterResult,
+    liveOperands (steps g [] [])]
+
+theorem ownershipTrace (cache back hold : Bool) :
+    trace cache back hold =
+      [ (cache || hold, cache || hold)
+      , (hold || (cache && back), hold || (cache && back))
+      , (cache && back, cache && back)
+      , (false, false)] := by
+  cases cache <;> cases back <;> cases hold <;> decide
+
+theorem collectorTracesCacheEdge (back : Bool) :
+    liveOperands (steps (edges true back) [.pair] []) = (true, true) ∧
+    liveOperands (steps (edges false back) [.pair] []) = (false, false) := by
+  cases back <;> decide
+
+theorem fixedPointsForEightTraces (cache back hold : Bool) :
+    let g := edges cache back
+    let held := if hold then [.result] else []
+    let wrapper := steps g (.pair :: held) allNodes
+    let afterWrapper := steps g held wrapper
+    let afterResult := steps g [] afterWrapper
+    step wrapper g (.pair :: held) = wrapper ∧
+    step afterWrapper g held = afterWrapper ∧
+    step afterResult g [] = afterResult := by
+  cases cache <;> cases back <;> cases hold <;> decide
+
+end PairwiseGCGraph
+
+/-- Re-use the existing cache-custody transition, then attach the observed
+two-operand ownership graph at exhaustion. This is not a second iterator. -/
+def exhaustedGraph (modern back hold : Bool) : List (Bool × Bool) :=
+  let yielded := (nextOwned 2 modern hold {}).2
+  let exhausted := (nextOwned 2 modern false yielded).2
+  PairwiseGCGraph.trace exhausted.cache.isSome back exhausted.held.isSome
+
+theorem exhaustedGraphUsesExistingCustody (modern back hold : Bool) :
+    exhaustedGraph modern back hold = PairwiseGCGraph.trace modern back hold := by
+  cases modern <;> cases back <;> cases hold <;> decide
+
+open Lean
+
+private def graphRow (j : Json) : Except String Json := do
+  let row ← j.getArr?
+  unless row.size = 3 do throw "expected version mode, operand backedge, and held result"
+  let modern : Bool ← fromJson? row[0]!
+  let back : Bool ← fromJson? row[1]!
+  let hold : Bool ← fromJson? row[2]!
+  return toJson ((exhaustedGraph modern back hold).map fun (a, b) => [a, b])
+
+def graphOutputs (rows : List Json) : Except String (List Json) :=
+  rows.mapM graphRow
+
+end MoltPython.Spec.Pairwise

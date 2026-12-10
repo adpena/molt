@@ -145,6 +145,7 @@ def main() -> None:
                          "check_python_itertools_batched_custody.py",
                          "check_python_itertools_pairwise_custody.py",
                          "check_python_itertools_pairwise_lifetime.py",
+                         "check_python_itertools_pairwise_gc.py",
                          "check_python_itertools_batched_construction.py",
                          "check_python_itertools_accumulate_custody.py",
                          "check_python_itertools_tee_frontier.py",
