@@ -3370,3 +3370,11 @@ when a direct iterator exception retains its identity and enclosing exception.
 This does not cover arity, subclasses, allocation, target-sized conversion,
 or compiled Molt behavior. The existing custody operation covers bounded
 iterator pulls after admission.
+
+`itertools.predicate_iterator` traces bounded sequential `takewhile` and
+`dropwhile`: source exhaustion may resume, a false predicate latches
+`takewhile` or puts `dropwhile` into direct passing mode, and source exhaustion
+payloads differ from fresh wrapper stops. Predicate, truth and source callbacks
+are observable; the fixture checks that a live wrapper retains both components.
+Reentrancy, destructor order, unbounded schedules and compiled Molt behavior
+are outside this observation.

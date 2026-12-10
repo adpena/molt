@@ -2578,3 +2578,15 @@ description = "Observe bounded start, stop and step coercion order, argument-spe
 model = "formal/lean/MoltPython/Spec/IsliceCustody.lean"
 checker = "formal/tests/check_python_itertools_islice_constructor.py"
 next = "Verify real native and Wasm. Arity, subclasses, reentrancy and target width remain separate."
+
+[[fixtures]]
+path = "tests/differential/stdlib/itertools_predicate_iterator_trace.py"
+sha256 = "f40f5504344f573bc4d266226ebaec933d547b9f50df90c9537ddc8b333b19cc"
+
+[[fixtures.observations]]
+id = "itertools.sequential-predicate-iterator"
+reference_operation = "itertools.predicate_iterator"
+description = "Distinguish source exhaustion and predicate termination, observe callback and truth order, and preserve source payload and predicate ownership while the wrapper lives."
+model = "formal/lean/MoltPython/Spec/PredicateIterator.lean"
+checker = "formal/tests/check_python_itertools_predicate_iterator.py"
+next = "Verify native and Wasm separately. Reentrancy, destruction and scheduler interactions are not modeled."
