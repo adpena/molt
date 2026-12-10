@@ -76,23 +76,23 @@ _TYPED_PAYLOAD_SELECTION_CONTROLS = (
         "threading_reachability_disables_promotion_module_wide",
     ),
     (
-        "ba25b94277^",
-        "ba25b94277",
+        "b53d020d46^",
+        "b53d020d46",
         "trace_lifecycle_is_nonowning_but_observes_arbitrary_heap",
     ),
     (
-        "ba25b94277^",
-        "ba25b94277",
+        "b53d020d46^",
+        "b53d020d46",
         "a_leaf_over_exact_ints_links_no_record",
     ),
     (
-        "8469ebceb0^",
-        "8469ebceb0",
+        "d02218510e^",
+        "d02218510e",
         "checked_runtime_integer_success_flows_to_arithmetic_and_keeps_promoted_storage",
     ),
     (
-        "a60569eb5e^",
-        "a60569eb5e",
+        "bbac245c51^",
+        "bbac245c51",
         "generated_shapes_reject_incomplete_and_excess_payloads_without_defaults",
     ),
 )
