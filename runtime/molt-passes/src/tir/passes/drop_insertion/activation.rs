@@ -9,7 +9,7 @@ use molt_ir::deterministic_hash::HashMap;
 
 use crate::tir::blocks::{BlockId, Terminator, TirBlock};
 use crate::tir::function::TirFunction;
-use crate::tir::ops::{AttrValue, OpCode, OpPayload, TirOp};
+use crate::tir::ops::{OpCode, OpPayload, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
 
