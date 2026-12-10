@@ -174,4 +174,96 @@ private def observeScalar (row : Json) : Except String Json := do
 def scalarOutputs (inputs : List Json) : Except String (List Json) :=
   inputs.mapM observeScalar
 
+namespace HashGeometry
+abbrev Lanes := Nat × Option Int × Option Int
+
+def lanes (length : Nat) (first stride : Int) : Lanes :=
+  match length with
+  | 0 => (0, none, none)
+  | 1 => (1, some first, none)
+  | n+2 => (n+2, some first, some stride)
+
+@[simp] theorem lane_count (n : Nat) (a s : Int) : (lanes n a s).1 = n := by
+  cases n with
+  | zero => rfl
+  | succ n => cases n <;> rfl
+
+theorem lanes_eq_iff (n m : Nat) (a b s t : Int) :
+    lanes n a s = lanes m b t ↔
+      n = m ∧ (n = 0 ∨ a = b ∧ (n = 1 ∨ s = t)) := by
+  constructor
+  · intro h
+    have lens : n = m := by simpa only [lane_count] using congrArg Prod.fst h
+    subst m
+    refine ⟨rfl, ?_⟩
+    cases n with
+    | zero => simp
+    | succ n => cases n <;> simp_all [lanes]
+  · rintro ⟨rfl, h⟩
+    cases n with
+    | zero => rfl
+    | succ n => cases n <;> simp_all [lanes]
+
+def observes (n : Nat) (first stride : Int) : List Int :=
+  (List.range n).map (fun i => first + Int.ofNat i * stride)
+
+theorem equal_lanes_all_observations (n m : Nat) (a b s t : Int)
+    (h : lanes n a s = lanes m b t) :
+    observes n a s = observes m b t := by
+  have shape := (lanes_eq_iff n m a b s t).mp h
+  clear h
+  rcases shape with ⟨rfl, eq⟩
+  rcases eq with h0 | ⟨rfl, h⟩
+  · subst n; rfl
+  · rcases h with h1 | rfl
+    · subst n; simp [observes]
+    · rfl
+
+theorem observes_eq_lanes (n m : Nat) (a b s t : Int)
+    (h : observes n a s = observes m b t) :
+    lanes n a s = lanes m b t := by
+  have nn : n = m := by
+    simpa [observes, List.length_map, List.length_range] using congrArg List.length h
+  subst m
+  apply (lanes_eq_iff n n a b s t).mpr
+  refine ⟨rfl, ?_⟩
+  by_cases zero : n = 0
+  · exact Or.inl zero
+  have p0 : 0 < n := by omega
+  have ab : a = b := by
+    have w := congrArg (fun xs : List Int => xs[0]?) h
+    simpa [observes, List.getElem?_map, List.getElem?_range p0] using w
+  refine Or.inr ⟨ab, ?_⟩
+  by_cases one : n = 1
+  · exact Or.inl one
+  have p1 : 1 < n := by omega
+  have w := congrArg (fun xs : List Int => xs[1]?) h
+  have next : a + s = b + t := by
+    simpa [observes, List.getElem?_map, List.getElem?_range p1] using w
+  exact Or.inr (by omega)
+
+theorem observes_iff_lanes (n m : Nat) (a b s t : Int) :
+    observes n a s = observes m b t ↔ lanes n a s = lanes m b t :=
+  ⟨observes_eq_lanes n m a b s t, equal_lanes_all_observations n m a b s t⟩
+
+theorem equal_lanes_equal_hash {α : Type} (mix : Lanes → α) (n m : Nat) (a b s t : Int)
+    (h : n = m ∧ (n = 0 ∨ a = b ∧ (n = 1 ∨ s = t))) :
+    mix (lanes n a s) = mix (lanes m b t) := congrArg mix ((lanes_eq_iff n m a b s t).mpr h)
+
+private def decodeLanes (values : List Int) : Except String Lanes := do
+  let [start, stop, step] := values | throw "expected three range parameters"
+  if step = 0 then throw "range step must be nonzero"
+  return lanes (length start stop step).toNat start step
+
+private def encode (r : Lanes) : Json :=
+  .arr #[toJson r.1, toJson r.2.1, toJson r.2.2]
+
+private def observePair (row : Json) : Except String Json := do
+  let left ← row.getObjValAs? (List Int) "left" >>= decodeLanes
+  let right ← row.getObjValAs? (List Int) "right" >>= decodeLanes
+  return .arr #[encode left, encode right, toJson (decide (left = right))]
+
+def outputs (rows : List Json) : Except String (List Json) := rows.mapM observePair
+end HashGeometry
+
 end MoltPython.Spec.RangeProtocol

@@ -151,6 +151,7 @@ def main() -> None:
                          "check_python_range_slice.py",
                          "check_python_slice_indices.py",
                          "check_python_range_index.py",
+                         "check_python_range_hash_geometry.py",
                          "check_field_receipt.py",
                          "check_python_deepcopy_entry.py",
                          "check_python_deepcopy_completion.py",

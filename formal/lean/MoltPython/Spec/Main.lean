@@ -177,6 +177,7 @@ private def response (args : Json) : Except String Json := do
     | "builtin.range_slice" => args.getObjValAs? (List Json) "inputs" >>= RangeProtocol.sliceOutputs
     | "builtin.slice_indices" => args.getObjValAs? (List Json) "inputs" >>= RangeProtocol.indicesOutputs
     | "builtin.range_index" => args.getObjValAs? (List Json) "inputs" >>= RangeProtocol.scalarOutputs
+    | "builtin.range_hash_geometry" => args.getObjValAs? (List Json) "inputs" >>= RangeProtocol.HashGeometry.outputs
     | "builtin.bytes_membership" => args.getObjValAs? (List Json) "inputs" >>= BufferCustody.membershipOutputs
     | "builtin.bytes_construction" => args.getObjValAs? (List Json) "inputs" >>= BufferCustody.constructionOutputs
     | "builtin.bytes_join_custody" => args.getObjValAs? (List Json) "inputs" >>= BufferCustody.joinOutputs

@@ -3345,3 +3345,20 @@ the next occupied slot. The reference fixture separately checks identity
 of the returned key and value, and absence of key and subclass hooks.
 These are single-operation observations, not a claim about destructor,
 allocation, garbage collection, or iteration-under-mutation behavior.
+
+### Range sequence equality and hash inputs
+
+`builtin.range_hash_geometry` gives both ranges' normalized hash inputs
+and the resulting equality decision. It uses the existing exact range
+length. Empty ranges ignore both endpoints and step; singletons keep
+only the first value. For longer ranges the first value and step, with
+the length, determine the entire sequence. The Lean proof goes in both
+directions, obtaining the length and the first two available positions
+from equality of the generated sequences. Therefore equal ranges
+produce equal inputs to any deterministic hash combiner.
+
+The oracle observes CPython's iterator length hint and first positions
+without constructing the entire sequence or calling host-sized `len`.
+It also checks that CPython hashes this normalized tuple and uses equal
+ranges interchangeably as dictionary keys. The Lean operation does not
+compute the numeric tuple hash or attest compiled runtime behavior.

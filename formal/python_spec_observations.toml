@@ -2518,3 +2518,15 @@ description = "Pop the newest live entry despite deleted slots, preserving exact
 model = "formal/lean/MoltPython/Spec/DictKeyIdentity.lean"
 checker = "formal/tests/check_python_dict_popitem_custody.py"
 next = "Verify actual native and Wasm witnesses; allocation, GC reentry and iterator behavior remain separate."
+
+[[fixtures]]
+path = "tests/differential/basic/range_hash_equivalence.py"
+sha256 = "fa83463253d4165f2b4f4dfc612e8e24bf6e6540e85b4aeef81fb6ce0f96c20f"
+
+[[fixtures.observations]]
+id = "range.sequence-equality-hash-lanes"
+reference_operation = "builtin.range_hash_geometry"
+description = "Equal range sequences share exact length, optional first element and optional step hash lanes without using host-sized length."
+model = "formal/lean/MoltPython/Spec/RangeProtocol.lean"
+checker = "formal/tests/check_python_range_hash_geometry.py"
+next = "Attach native and Wasm range hash, method descriptor and collection lookup results. Numeric target-width mixing is a separate runtime boundary."
