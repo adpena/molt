@@ -3333,3 +3333,15 @@ quotient law in these units, the special case precedence and signed zero.
 The checker compares the encoded finite results against the actual CPython
 operation. This is not a proof of every binary64 encoding property, a
 specification of NaN payloads, or an observation of a compiled Molt guest.
+
+### Dictionary popitem and deleted slots
+
+`dict.popitem_custody` projects an ordered dictionary with deleted positions.
+It removes the newest live pair, and reports `KeyError` when none remains.
+It uses the same semantic entries as the existing dictionary model. The
+proofs preserve the order of the remaining live entries and show that
+leading holes in the newest-first traversal cannot prevent selecting
+the next occupied slot. The reference fixture separately checks identity
+of the returned key and value, and absence of key and subclass hooks.
+These are single-operation observations, not a claim about destructor,
+allocation, garbage collection, or iteration-under-mutation behavior.

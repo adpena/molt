@@ -253,6 +253,7 @@ private def response (args : Json) : Except String Json := do
     | "object.inplace_dispatch" => args.getObjValAs? (List Json) "inputs" >>= inplaceDispatchOutputs
     | "object.class_annotations" => args.getObjValAs? (List Json) "inputs" >>= classAnnotationOutputs
     | "dict.key_identity" => args.getObjValAs? (List Json) "inputs" >>= DictKeyIdentity.outputs
+    | "dict.popitem_custody" => args.getObjValAs? (List Json) "inputs" >>= DictKeyIdentity.PopItem.outputs
     | "dict.missing" => args.getObjValAs? (List Json) "inputs" >>= DictKeyIdentity.missingOutputs
     | "dict.reentrant" => args.getObjValAs? (List Json) "inputs" >>= DictKeyIdentity.reentrantOutputs
     | "dict.view_refresh" => args.getObjValAs? (List Json) "inputs" >>= DictKeyIdentity.viewRefreshOutputs

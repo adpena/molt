@@ -2506,3 +2506,15 @@ description = "Measure the domain decision, signed zero and exact truncating res
 model = "formal/lean/MoltPython/Spec/FloatFmod.lean"
 checker = "formal/tests/check_python_math_fmod_binary64.py"
 next = "Verify real native and Wasm results; conversion callbacks and nonportable NaN payloads are separate."
+
+[[fixtures]]
+path = "tests/differential/basic/dict_popitem_custody.py"
+sha256 = "4b88893c778603806bd6a3ea82b7a94dc00b78c4375ef99b68eb314a596d9055"
+
+[[fixtures.observations]]
+id = "dict.popitem-newest-live-pair-no-key-callbacks"
+reference_operation = "dict.popitem_custody"
+description = "Pop the newest live entry despite deleted slots, preserving exact key/value identity without any hash, equality or subclass deletion callback."
+model = "formal/lean/MoltPython/Spec/DictKeyIdentity.lean"
+checker = "formal/tests/check_python_dict_popitem_custody.py"
+next = "Verify actual native and Wasm witnesses; allocation, GC reentry and iterator behavior remain separate."

@@ -491,4 +491,52 @@ def outputs (rows : List Json) : Except String (List Json) :=
 
 end ItemMembership
 
+namespace PopItem
+
+/-- Newest-first physical slots. Empty trailing slots cannot be selected. -/
+private def removeNewest : List (Option Entry) → Option Entry × List (Option Entry)
+  | [] => (none, [])
+  | none :: entries => removeNewest entries
+  | some head :: entries => (some head, entries)
+
+private theorem removes_exactly_one_live_entry (slots : List (Option Entry)) :
+    (removeNewest slots).1.toList ++ (removeNewest slots).2.filterMap id =
+      slots.filterMap id := by
+  induction slots with
+  | nil => rfl
+  | cons head tail ih =>
+    cases head with
+    | none => simpa [removeNewest, List.filterMap_cons] using ih
+    | some e => simp [removeNewest]
+
+private theorem newest_live (e : Entry) (suffix older : List (Option Entry))
+    (holes : suffix.filterMap id = []) :
+    removeNewest (suffix ++ some e :: older) = (some e, older) := by
+  induction suffix with
+  | nil => rfl
+  | cons head rest ih =>
+    cases head with
+    | none =>
+      have h : rest.filterMap id = [] := by simpa [List.filterMap_cons] using holes
+      simpa [removeNewest] using ih h
+    | some e' => simp [List.filterMap_cons] at holes
+
+private def parseSlot (i : Nat) (slot : Json) : Except String (Option Entry) := do
+  if slot == .null then return none
+  return some ⟨toString i, ← fromJson? slot⟩
+
+private def probe (row : Json) : Except String Json := do
+  let input ← row.getObjValAs? (List Json) "slots"
+  let slotPairs ← input.zipIdx.mapM (fun (slot,i) => parseSlot i slot)
+  let reverseSlots := slotPairs.reverse
+  let (removed, kept) := removeNewest reverseSlots
+  let result := match removed with
+    | none => .arr #[toJson "raise", toJson "KeyError"]
+    | some e => returnValue (.arr #[toJson e.key, toJson e.value])
+  return answer [] result (kept.filterMap id).reverse
+
+def outputs (rows : List Json) : Except String (List Json) := rows.mapM probe
+
+end PopItem
+
 end MoltPython.Spec.DictKeyIdentity
