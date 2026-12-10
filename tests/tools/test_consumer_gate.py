@@ -90,6 +90,11 @@ _TYPED_PAYLOAD_SELECTION_CONTROLS = (
         "8469ebceb0",
         "checked_runtime_integer_success_flows_to_arithmetic_and_keeps_promoted_storage",
     ),
+    (
+        "a60569eb5e^",
+        "a60569eb5e",
+        "generated_shapes_reject_incomplete_and_excess_payloads_without_defaults",
+    ),
 )
 
 
