@@ -1,5 +1,6 @@
 import Lean.Data.Json
 import MoltPython.Spec.FloatFrexp
+import MoltPython.Spec.FloatUlp
 import MoltPython.Spec.MathRemainder
 import MoltPython.Spec.FsumReduction
 import MoltPython.Spec.CombinatorialSelection
@@ -302,6 +303,7 @@ private def response (args : Json) : Except String Json := do
     | "process.exit" => args.getObjValAs? (List Json) "inputs" >>= processExitOutputs
     | "control.finally" => args.getObjValAs? (List (Json × Json)) "inputs" >>= finallyOutputs
     | "math.frexp_binary64" => args.getObjValAs? (List Json) "inputs" >>= FloatFrexp.outputs
+    | "math.ulp_binary64" => args.getObjValAs? (List Json) "inputs" >>= FloatUlp.outputs
     | "math.gcd_lcm_exact_ints" => args.getObjValAs? (List Json) "inputs" >>= GcdLcm.outputs
     | "math.gcd_lcm_index_protocol" => args.getObjValAs? (List Json) "inputs" >>= GcdLcm.indexOutputs
     | "math.remainder" => args.getObjValAs? (List Json) "inputs" >>= MathRemainder.outputs

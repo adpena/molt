@@ -3296,3 +3296,15 @@ the buffer-to-list transition in
 The fixture uses the same checked acquisition rule for `tuple()` and the two
 general iterable operands of `math.dist`. This does not establish memory
 allocation failure handling or compiled Molt conformance.
+
+## Binary64 spacing
+
+`math.ulp_binary64` accepts an exact binary64 word and returns the exact
+word for the spacing at its absolute value. The finite gap is proved in
+units of the minimum positive subnormal, with the boundary between a
+subnormal result and a normal power of two checked explicitly. The
+largest finite value uses the gap to its predecessor, not infinity.
+The reference checker includes both signs at every exponent, selected
+fraction fields, exact NaN payloads on the four pinned CPython hosts,
+and deterministic raw-bit additions. Conversion effects and compiled
+Molt runtime representation are outside this observation.

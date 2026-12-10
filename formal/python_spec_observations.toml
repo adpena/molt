@@ -2470,3 +2470,15 @@ description = "Observe versioned iterator and partial-element retirement after a
 model = "formal/lean/MoltPython/Spec/TupleFailureCustody.lean"
 checker = "formal/tests/check_python_tuple_failure_custody.py"
 next = "Run actual native/Wasm callbacks and verify resource exhaustion separately."
+
+[[fixtures]]
+path = "tests/differential/stdlib/math_ulp_binary64_boundaries.py"
+sha256 = "46a0d7c0a38217f5b0c27d7be1b3234d3c7e728fe8c7a3420db9c13128f97a4b"
+
+[[fixtures.observations]]
+id = "math.ulp-binary64-gap-exponent-boundaries"
+reference_operation = "math.ulp_binary64"
+description = "Measure spacing on absolute magnitude, including the smallest and largest finite values and signed zero."
+model = "formal/lean/MoltPython/Spec/FloatUlp.lean"
+checker = "formal/tests/check_python_math_ulp_binary64.py"
+next = "Attach the exact backend result to this observation; keep conversion protocol and target NaN representation separate."
