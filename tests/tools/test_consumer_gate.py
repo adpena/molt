@@ -21,38 +21,38 @@ _DISCOVERY_SELECTION_CONTROLS = (
 
 _TYPED_PAYLOAD_SELECTION_CONTROLS = (
     (
-        "078ba6b545^",
-        "078ba6b545",
+        "e3687d2376^",
+        "e3687d2376",
         "probing_a_literal_cell_only_sees_an_actual_fill_of_its_kind_and_payload",
     ),
     (
-        "c125025fd5^",
-        "c125025fd5",
+        "4723660d43^",
+        "4723660d43",
         "an_unpacked_sequence_binds_each_target_the_runtime_wrote",
     ),
     (
-        "c125025fd5^",
-        "c125025fd5",
+        "4723660d43^",
+        "4723660d43",
         "a_closure_slot_store_is_read_back_from_the_owners_payload",
     ),
     (
-        "a2702e9c47^",
-        "a2702e9c47",
+        "4723660d43^",
+        "4723660d43",
         "generated_preserved_shapes_fail_before_target_lowering",
     ),
     (
-        "a2702e9c47^",
-        "a2702e9c47",
+        "4723660d43^",
+        "4723660d43",
         "three_suspensions_keep_resume_adjacency_default_and_metadata",
     ),
     (
-        "a2702e9c47^",
-        "a2702e9c47",
+        "4723660d43^",
+        "4723660d43",
         "state_yield_resume_continuation_is_linearized_immediately_after_suspend",
     ),
     (
-        "495d310947^",
-        "495d310947",
+        "9d057d19b7^",
+        "9d057d19b7",
         "typed_origin_roundtrips_and_legacy_identity_channels_are_rejected",
     ),
 )
