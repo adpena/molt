@@ -67,9 +67,9 @@
 //!
 //! Phi placement and renaming traverse the **full** CFG (terminator + implicit
 //! exception edges), exactly the view the S1 [`AnalysisManager`] dominator/pred
-//! analyses use ([`CfgEdgePolicy::Full`]). A handler block reached only via an
-//! exception edge therefore receives a sound memory phi: a store in a protected
-//! region must be assumed visible (or clobbered) along the exception edge.
+//! analyses use ([`CfgEdgePolicy::Full`]). A handler receives the version at
+//! each transfer operation. A phi keeps different versions distinct when
+//! transfers meet, including multiple edges from one predecessor block.
 //!
 //! ## What this arc (S5-2a) delivers
 //!
