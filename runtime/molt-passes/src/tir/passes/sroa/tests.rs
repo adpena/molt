@@ -567,10 +567,10 @@ fn nonheap_overwrite_cannot_erase_prior_heap_slot_ownership() {
         let scalar = func.fresh_value();
         let entry = func.block_mut(func.entry_block);
         entry.ops.push(raw_alloc(object, 24));
-        let mut heap = op(OpCode::ConstBigInt, vec![], vec![heap_value]);
-        heap.attrs.insert(
-            "s_value".into(),
-            AttrValue::Str("123456789012345678901234567890".into()),
+        let heap = op(OpCode::ConstBigInt, vec![], vec![heap_value]).with_payload(
+            molt_ir::tir::ops::OpPayload::literal_bytes(
+                molt_ir::literal_payload::integer_literal_bytes(123456789012345678901234567890),
+            ),
         );
         entry.ops.push(heap);
         entry.ops.push(const_int(7, scalar));
@@ -689,7 +689,7 @@ fn materialized_tuple_reads_require_a_reference_neutral_member() {
     check.set_exception_label(Some(42));
     check.set_exception_edge_kind(crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin);
     let mut store = op(OpCode::Copy, vec![tuple], vec![home]).with_origin(OpKind::FrameHomeStore);
-    store.attrs.insert("value".into(), AttrValue::Int(0));
+    store.payload = molt_ir::tir::ops::OpPayload::FrameHome(0);
     let release = op(OpCode::DecRef, vec![tuple], vec![]);
     let read = |receiver, index, result| op(OpCode::Index, vec![receiver, index], vec![result]);
     let success_read = read(home, minus_one, picked);

@@ -9,7 +9,7 @@ use super::value_table::HeldCarrier;
 use molt_codegen_abi::word::WordComparison;
 use molt_ir::runtime_fn_generated::RuntimeFn;
 use molt_ir::tir::blocks::BlockId;
-use molt_ir::tir::ops::{AttrValue, TirOp};
+use molt_ir::tir::ops::TirOp;
 use molt_ir::tir::values::ValueId;
 
 impl<B: CodegenBuilder> FunctionCx<'_, B> {
@@ -74,10 +74,10 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
     }
 
     pub(crate) fn state_set(&self, b: &mut B, op: &TirOp, frame: B::Word) {
-        let Some(AttrValue::Int(state)) = op.attrs.get("value") else {
+        let Some(state) = op.resume_state() else {
             panic!("state_set in '{}' requires its state", self.func.name);
         };
-        let state = b.constant(*state as u64);
+        let state = b.constant(state as u64);
         b.call_runtime(RuntimeFn::ObjSetState, &[frame, state]);
     }
 }

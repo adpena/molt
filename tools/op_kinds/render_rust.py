@@ -320,6 +320,7 @@ def _render_rs_unformatted(data: dict) -> str:
         out.append(_wire.boolean(data, name, data.get(table, [])))
 
     out.append(_render_all_opcodes(opcodes))
+    out.append(_render_opcode_mnemonics(opcodes))
     out.append("\n")
 
     # -- effect oracle: exhaustive over OpCode -------------------------------
@@ -1614,6 +1615,20 @@ def _render_ssa_attr_transport(opcodes: list[dict], data: dict) -> str:
             original_kind_preserving,
         )
     )
+    lines.append(
+        _wire.fact(
+            data,
+            "activation_immediate_for_kind_table",
+            "Option<super::ops::OpPayload>",
+            {
+                kind: f"Some(super::ops::OpPayload::{payload}(value))"
+                for kind, payload in data["activation_immediate_kinds"].items()
+            },
+            "None",
+            extra=", value: i64",
+            doc="The typed TIR payload of a SimpleIR frame or activation immediate.",
+        )
+    )
     return "".join(lines)
 
 
@@ -1756,6 +1771,21 @@ def _render_all_opcodes(opcodes: list[dict]) -> str:
     for row in opcodes:
         lines.append(f"    OpCode::{row['name']},\n")
     lines.append("];\n")
+    return "".join(lines)
+
+
+def _render_opcode_mnemonics(opcodes: list[dict]) -> str:
+    lines = [
+        "\nimpl OpCode {\n",
+        "    /// The operation's mnemonic in a human-readable TIR dump.\n",
+        "    pub const fn mnemonic(self) -> &'static str {\n",
+        "        match self {\n",
+    ]
+    for row in opcodes:
+        name = row["name"]
+        mnemonic = row.get("mnemonic", _opcode_default_canonical_kind(name))
+        lines.append(f'            Self::{name} => "{mnemonic}",\n')
+    lines.append("        }\n    }\n}\n")
     return "".join(lines)
 
 
@@ -2077,60 +2107,30 @@ def _render_gvn_value_key_spec(opcodes: list[dict], data: dict) -> str:
         "    BoolPayload,\n",
         "    NoneSingleton,\n",
         "    FloatPayload,\n",
-        "    StrAttr,\n",
-        "    BytesAttr,\n",
+        "    TextPayload,\n",
+        "    BytesPayload,\n",
         "    OpName,\n",
         "}\n\n",
-        "#[derive(Clone, Copy, Debug, PartialEq, Eq)]\n",
-        "pub struct GvnValueKeySpec {\n",
-        "    pub kind: GvnValueKeyKind,\n",
-        "    pub attrs: &'static [&'static str],\n",
-        "}\n\n",
+        "/// GVN value-key payload kind. EXHAUSTIVE over OpCode.\n",
+        "#[inline]\n",
+        "pub fn opcode_gvn_value_key_kind_table(opcode: OpCode) -> Option<GvnValueKeyKind> {\n",
+        "    match opcode {\n",
     ]
-    for row in rows:
-        const_name = _gvn_value_key_attrs_const(row["opcode"])
-        attrs = row.get("attrs", [])
-        attr_list = ", ".join(_rs_string(attr) for attr in attrs)
-        lines.append(f"const {const_name}: &[&str] = &[{attr_list}];\n")
-    lines.extend(
-        [
-            "\n",
-            "/// GVN value-key payload spec. EXHAUSTIVE over OpCode; opcodes whose\n",
-            "/// value identity has no attr payload map to None instead of pass-local\n",
-            "/// defaults.\n",
-            "#[inline]\n",
-            "pub fn opcode_gvn_value_key_spec_table(\n",
-            "    opcode: OpCode,\n",
-            ") -> Option<GvnValueKeySpec> {\n",
-            "    match opcode {\n",
-        ]
-    )
     for row in opcodes:
         opcode = row["name"]
         spec = rows_by_opcode.get(opcode)
         if spec is None:
             if opcode in named:
                 lines.append(
-                    f"        OpCode::{opcode} => Some(GvnValueKeySpec {{ "
-                    "kind: GvnValueKeyKind::OpName, attrs: &[] }),\n"
+                    f"        OpCode::{opcode} => Some(GvnValueKeyKind::OpName),\n"
                 )
             else:
                 lines.append(f"        OpCode::{opcode} => None,\n")
             continue
         variant = _GVN_VALUE_KEY_KINDS[spec["key"]]
-        const_name = _gvn_value_key_attrs_const(opcode)
-        lines.append(
-            "        "
-            f"OpCode::{opcode} => Some(GvnValueKeySpec {{ "
-            f"kind: GvnValueKeyKind::{variant}, attrs: {const_name} "
-            "}),\n"
-        )
+        lines.append(f"        OpCode::{opcode} => Some(GvnValueKeyKind::{variant}),\n")
     lines.append("    }\n}\n")
     return "".join(lines)
-
-
-def _gvn_value_key_attrs_const(opcode: str) -> str:
-    return f"GVN_VALUE_KEY_ATTRS_{_opcode_const_suffix(opcode)}"
 
 
 def _render_alias_transparent_alias_role(opcodes: list[dict], data: dict) -> str:

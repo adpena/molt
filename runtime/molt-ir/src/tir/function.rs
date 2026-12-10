@@ -7,7 +7,7 @@ use super::names::{TirNameId, TirNameInterner, TirNameRemap};
 use super::op_kinds_generated::{
     opcode_is_exception_handler_region_table, opcode_is_lowered_state_machine_body_table,
 };
-use super::ops::{AttrDict, AttrValue};
+use super::ops::AttrDict;
 use super::types::TirType;
 use super::values::{TirValue, ValueId};
 use crate::ir::{ExecutionContextPolicy, FunctionReturnAbi, ParameterCustody};
@@ -587,61 +587,6 @@ impl TirModule {
                 ..crate::FunctionIR::default()
             })
             .collect::<Vec<_>>();
-        let ids = (0..functions.len())
-            .map(crate::FunctionId::from_index)
-            .collect();
-        Self {
-            names: Self::merge_names(&mut functions),
-            name: name.into(),
-            functions,
-            table: crate::FunctionTable::of(&rows),
-            ids,
-        }
-    }
-
-    /// Decode for hand-built TIR (fixtures, tools): the table is the bodies in
-    /// order plus one extern row per other symbol a function-reference op
-    /// spells, and each such op's `s_value` moves into `callee`, as SimpleIR
-    /// decode does (HF-847 slice 1, D2). Ops of every other kind keep their
-    /// attributes.
-    pub fn decode_spelled(name: impl Into<String>, mut functions: Vec<TirFunction>) -> Self {
-        let mut rows: Vec<crate::FunctionIR> = functions
-            .iter()
-            .map(|function| crate::FunctionIR {
-                name: function.name.clone(),
-                ..crate::FunctionIR::default()
-            })
-            .collect();
-        let mut by_symbol: HashMap<String, crate::FunctionId> = rows
-            .iter()
-            .enumerate()
-            .map(|(index, row)| (row.name.clone(), crate::FunctionId::from_index(index)))
-            .collect();
-        for function in &mut functions {
-            for block in function.blocks.values_mut() {
-                for op in &mut block.ops {
-                    if op.function_reference_role() == crate::FunctionReferenceRole::None
-                        || op.callee.is_some()
-                    {
-                        continue;
-                    }
-                    let Some(AttrValue::Str(symbol)) = op.attrs.get("s_value") else {
-                        continue;
-                    };
-                    let next = crate::FunctionId::from_index(rows.len());
-                    let id = *by_symbol.entry(symbol.clone()).or_insert_with(|| {
-                        rows.push(crate::FunctionIR {
-                            name: symbol.clone(),
-                            is_extern: true,
-                            ..crate::FunctionIR::default()
-                        });
-                        next
-                    });
-                    op.attrs.remove("s_value");
-                    op.callee = Some(id);
-                }
-            }
-        }
         let ids = (0..functions.len())
             .map(crate::FunctionId::from_index)
             .collect();

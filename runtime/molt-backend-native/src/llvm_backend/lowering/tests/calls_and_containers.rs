@@ -25,25 +25,26 @@ fn wasm_iterator_step_preserves_the_cached_tuple_field() {
 
 #[test]
 fn direct_runtime_calls_use_classified_boxed_abi() {
-    for (symbol, arity) in [
-        ("molt_cell_new", 1),
-        ("molt_cell_get", 1),
-        ("molt_cell_set", 2),
-        ("molt_abs_builtin", 1),
-        ("molt_math_sin", 1),
-        ("molt_cell_eq", 2),
-        ("molt_chan_new", 1),
-        ("molt_spawn", 1),
-        ("molt_get_awaitable", 1),
-        ("molt_exception_match_handler", 2),
-        ("molt_iterator_throw", 2),
-        ("molt_importlib_import_transaction", 5),
-        ("molt_importlib_import_module", 2),
-        ("molt_types_bootstrap", 0),
+    for (runtime, arity) in [
+        (RuntimeFn::CellNew, 1),
+        (RuntimeFn::CellGet, 1),
+        (RuntimeFn::CellSet, 2),
+        (RuntimeFn::AbsBuiltin, 1),
+        (RuntimeFn::MathSin, 1),
+        (RuntimeFn::CellEq, 2),
+        (RuntimeFn::ChanNew, 1),
+        (RuntimeFn::Spawn, 1),
+        (RuntimeFn::GetAwaitable, 1),
+        (RuntimeFn::ExceptionMatchHandler, 2),
+        (RuntimeFn::IteratorThrow, 2),
+        (RuntimeFn::ImportlibImportTransaction, 5),
+        (RuntimeFn::ImportlibImportModule, 2),
+        (RuntimeFn::TypesBootstrap, 0),
     ] {
         let ctx = Context::create();
         let mut backend = make_backend(&ctx);
-        admit_runtime_entry(&mut backend, symbol);
+        backend.runtime_callable_symbols.insert(runtime);
+        let symbol = runtime.symbol();
         let mut func = TirFunction::new(
             "runtime_call".into(),
             vec![],
@@ -57,11 +58,7 @@ fn direct_runtime_calls_use_classified_boxed_abi() {
         entry.ops.push(
             TirOp::new(OpCode::Call, vec![raw; arity], vec![result])
                 .with_origin(OpKind::Call)
-                .with_attrs(
-                    [("s_value".into(), AttrValue::Str(symbol.into()))]
-                        .into_iter()
-                        .collect(),
-                ),
+                .with_runtime(runtime),
         );
         entry.terminator = Terminator::Return {
             values: vec![result],
@@ -118,11 +115,7 @@ fn direct_raw_runtime_calls_bind_words_without_owners() {
     entry.ops.push(
         TirOp::new(OpCode::Call, vec![], vec![result])
             .with_origin(OpKind::Call)
-            .with_attrs(
-                [("s_value".into(), AttrValue::Str("molt_runtime_init".into()))]
-                    .into_iter()
-                    .collect(),
-            ),
+            .with_runtime(RuntimeFn::RuntimeInit),
     );
     entry.terminator = Terminator::Return {
         values: vec![result],
@@ -151,11 +144,12 @@ fn direct_raw_runtime_calls_bind_words_without_owners() {
 
 #[test]
 fn direct_boxed_runtime_calls_preserve_void_result_contracts() {
-    for (symbol, arity) in [("molt_print_newline", 0)] {
+    for (runtime, arity) in [(RuntimeFn::PrintNewline, 0)] {
         for with_result in [false, true] {
             let ctx = Context::create();
             let mut backend = make_backend(&ctx);
-            admit_runtime_entry(&mut backend, symbol);
+            backend.runtime_callable_symbols.insert(runtime);
+            let symbol = runtime.symbol();
             let mut func = TirFunction::new(
                 "void_runtime_call".into(),
                 vec![],
@@ -173,11 +167,7 @@ fn direct_boxed_runtime_calls_preserve_void_result_contracts() {
                     if with_result { vec![result] } else { vec![] },
                 )
                 .with_origin(OpKind::Call)
-                .with_attrs(
-                    [("s_value".into(), AttrValue::Str(symbol.into()))]
-                        .into_iter()
-                        .collect(),
-                ),
+                .with_runtime(runtime),
             );
             entry.terminator = Terminator::Return { values: vec![arg] };
             if with_result {
@@ -199,16 +189,16 @@ fn direct_boxed_runtime_calls_preserve_void_result_contracts() {
 #[test]
 fn boxed_runtime_calls_require_selected_runtime_before_materialization() {
     // The runtime callable stays live after its spelling-only Copy lane retires.
-    for (opcode, origin, symbol) in [
-        (OpCode::Call, OpKind::Call, "molt_cell_new"),
-        (OpCode::Copy, OpKind::AsciiFromObj, "molt_ascii_from_obj"),
-        (OpCode::Call, OpKind::Call, "molt_spawn"),
+    for (opcode, origin, runtime) in [
+        (OpCode::Call, OpKind::Call, RuntimeFn::CellNew),
+        (OpCode::Copy, OpKind::AsciiFromObj, RuntimeFn::AsciiFromObj),
+        (OpCode::Call, OpKind::Call, RuntimeFn::Spawn),
     ] {
         for bound in [false, true] {
             let ctx = Context::create();
             let mut backend = make_backend(&ctx);
-            let symbol = symbol.to_string();
-            retire_runtime_entry(&mut backend, &symbol);
+            let symbol = runtime.symbol();
+            backend.runtime_callable_symbols.remove(runtime);
             let mut func = TirFunction::new(
                 "unavailable_runtime".into(),
                 vec![],
@@ -224,10 +214,7 @@ fn boxed_runtime_calls_require_selected_runtime_before_materialization() {
             entry.ops.push(
                 TirOp::new(opcode, vec![arg], if bound { vec![result] } else { vec![] })
                     .with_origin(origin)
-                    .with_attrs(AttrDict::from_iter([(
-                        "s_value".into(),
-                        AttrValue::Str(symbol.clone()),
-                    )])),
+                    .with_runtime((opcode == OpCode::Call).then_some(runtime)),
             );
             entry.terminator = Terminator::Return { values: vec![none] };
             let error = try_lower_tir_to_llvm(&func, &backend)
@@ -236,7 +223,7 @@ fn boxed_runtime_calls_require_selected_runtime_before_materialization() {
                 &error,
                 &format!("boxed runtime symbol `{symbol}` is unavailable in the selected runtime"),
             );
-            assert!(backend.module.get_compiled_function(&symbol).is_none());
+            assert!(backend.module.get_compiled_function(symbol).is_none());
             let ir = backend.module.print_to_string().to_string();
             assert!(
                 !ir.contains_execution("call i64 @molt_int_from_i64("),
@@ -252,14 +239,13 @@ fn boxed_runtime_calls_require_selected_runtime_before_materialization() {
 
 #[test]
 fn direct_runtime_calls_reject_unclassified_arity_and_internal_target() {
-    for (symbol, kind, arity) in [
-        ("molt_cell_new", OpKind::Call, 2),
-        ("molt_unknown_cell", OpKind::Call, 1),
-        ("molt_cell_get", OpKind::CallInternal, 1),
-        ("molt_int_from_i64", OpKind::Call, 1),
-        ("molt_int_as_i64", OpKind::Call, 1),
-        ("molt_is_truthy", OpKind::Call, 1),
-        ("molt_obj_get_state", OpKind::Call, 1),
+    for (runtime, kind, arity) in [
+        (RuntimeFn::CellNew, OpKind::Call, 2),
+        (RuntimeFn::CellGet, OpKind::CallInternal, 1),
+        (RuntimeFn::IntFromI64, OpKind::Call, 1),
+        (RuntimeFn::IntAsI64, OpKind::Call, 1),
+        (RuntimeFn::IsTruthy, OpKind::Call, 1),
+        (RuntimeFn::ObjGetState, OpKind::Call, 1),
     ] {
         let ctx = Context::create();
         let backend = make_backend(&ctx);
@@ -276,29 +262,26 @@ fn direct_runtime_calls_reject_unclassified_arity_and_internal_target() {
         entry.ops.push(
             TirOp::new(OpCode::Call, vec![arg; arity], vec![result])
                 .with_origin(kind)
-                .with_attrs(
-                    [("s_value".into(), AttrValue::Str(symbol.into()))]
-                        .into_iter()
-                        .collect(),
-                ),
+                .with_runtime(runtime),
         );
         entry.terminator = Terminator::Return {
             values: vec![result],
         };
         let error = try_lower_tir_to_llvm(&func, &backend).expect_err("unknown ABI must fail");
-        assert_lowering_error_contains(&error, "no exact native linkage ABI");
+        assert_lowering_error_contains(&error, "has no matching call ABI");
     }
 }
 
 #[test]
 fn boxed_runtime_calls_retire_unbound_owned_results() {
-    for (opcode, kind, symbol) in [
-        (OpCode::Call, OpKind::Call, "molt_cell_new"),
-        (OpCode::Copy, OpKind::AsciiFromObj, "molt_ascii_from_obj"),
+    for (opcode, kind, runtime) in [
+        (OpCode::Call, OpKind::Call, RuntimeFn::CellNew),
+        (OpCode::Copy, OpKind::AsciiFromObj, RuntimeFn::AsciiFromObj),
     ] {
         let ctx = Context::create();
         let mut backend = make_backend(&ctx);
-        admit_runtime_entry(&mut backend, symbol);
+        backend.runtime_callable_symbols.insert(runtime);
+        let symbol = runtime.symbol();
         let mut func = TirFunction::new(
             "discard_runtime_result".into(),
             vec![],
@@ -311,11 +294,7 @@ fn boxed_runtime_calls_retire_unbound_owned_results() {
         entry.ops.push(
             TirOp::new(opcode, vec![arg], vec![])
                 .with_origin(kind)
-                .with_attrs(
-                    [("s_value".into(), AttrValue::Str(symbol.into()))]
-                        .into_iter()
-                        .collect(),
-                ),
+                .with_runtime((opcode == OpCode::Call).then_some(runtime)),
         );
         entry.terminator = Terminator::Return { values: vec![arg] };
         let lowered = lower_tir_to_llvm(&func, &backend);
@@ -339,16 +318,16 @@ fn boxed_runtime_calls_retire_unbound_owned_results() {
 
 #[test]
 fn boxed_runtime_calls_retire_temporary_integer_owners_separately_from_results() {
-    for (opcode, origin, symbol, returns_value) in [
-        (OpCode::Call, OpKind::Call, "molt_cell_new", true),
+    for (opcode, origin, runtime, returns_value) in [
+        (OpCode::Call, OpKind::Call, RuntimeFn::CellNew, true),
         (
             OpCode::Copy,
             OpKind::AsciiFromObj,
-            "molt_ascii_from_obj",
+            RuntimeFn::AsciiFromObj,
             true,
         ),
         // The machine ABI returns an owned boxed None, not void.
-        (OpCode::Call, OpKind::Call, "molt_spawn", true),
+        (OpCode::Call, OpKind::Call, RuntimeFn::Spawn, true),
     ] {
         for (value, inline_proven) in [(7, false), (7, true), (i64::MAX, false), (i64::MIN, false)]
         {
@@ -358,8 +337,8 @@ fn boxed_runtime_calls_retire_temporary_integer_owners_separately_from_results()
                 }
                 let ctx = Context::create();
                 let mut backend = make_backend(&ctx);
-                let symbol = symbol.to_string();
-                admit_runtime_entry(&mut backend, &symbol);
+                let symbol = runtime.symbol();
+                backend.runtime_callable_symbols.insert(runtime);
                 let mut func = TirFunction::new(
                     "boxed_argument_owner".into(),
                     vec![],
@@ -382,10 +361,7 @@ fn boxed_runtime_calls_retire_temporary_integer_owners_separately_from_results()
                 entry.ops.push(
                     TirOp::new(opcode, vec![arg], if bound { vec![result] } else { vec![] })
                         .with_origin(origin)
-                        .with_attrs(AttrDict::from_iter([(
-                            "s_value".into(),
-                            AttrValue::Str(symbol.clone()),
-                        )])),
+                        .with_runtime((opcode == OpCode::Call).then_some(runtime)),
                 );
                 entry.terminator = Terminator::Return {
                     values: vec![if bound { result } else { none }],
@@ -489,8 +465,8 @@ fn callable_dispatch_retires_only_discarded_owned_results() {
                 // the method-site pass stamps both with one site.
                 let pair = vec![func.fresh_value(), func.fresh_value()];
                 let method = func.intern_name("m");
-                let mut load = TirOp::new(OpCode::LoadMethod, vec![input], pair.clone())
-                    .with_name(method);
+                let mut load =
+                    TirOp::new(OpCode::LoadMethod, vec![input], pair.clone()).with_name(method);
                 load.set_method_site(Some(molt_ir::tir::op_routing::MethodSiteId::from_index(0)));
                 func.block_mut(func.entry_block).ops.push(load);
                 pair
@@ -552,6 +528,7 @@ fn compiled_call_results_use_semantic_ownership_without_boxing_discarded_scalars
                     "compiled_result_target".into(),
                     test_native_linkage_abi(vec![], return_type.clone()),
                 );
+                let callee = declare_test_callee(&mut backend, "compiled_result_target");
                 let mut func = TirFunction::new(
                     "compiled_result_owner".into(),
                     vec![],
@@ -569,10 +546,7 @@ fn compiled_call_results_use_semantic_ownership_without_boxing_discarded_scalars
                         if bound { vec![result] } else { vec![] },
                     )
                     .with_origin(kind)
-                    .with_attrs(AttrDict::from_iter([(
-                        "s_value".into(),
-                        AttrValue::Str("compiled_result_target".into()),
-                    )])),
+                    .with_callee(callee),
                 );
                 entry.terminator = Terminator::Return {
                     values: vec![if bound { result } else { input }],
@@ -831,6 +805,7 @@ fn direct_compiled_calls_box_scalar_arguments_as_borrowed_temporaries() {
             "borrowing_target".into(),
             test_native_linkage_abi(vec![param], Some(TirType::DynBox)),
         );
+        let callee = declare_test_callee(&mut backend, "borrowing_target");
         let mut func = TirFunction::new(
             "direct_argument_owner".into(),
             vec![],
@@ -844,10 +819,7 @@ fn direct_compiled_calls_box_scalar_arguments_as_borrowed_temporaries() {
         entry.ops.push(
             TirOp::new(OpCode::Call, vec![raw], vec![result])
                 .with_origin(OpKind::Call)
-                .with_attrs(AttrDict::from_iter([(
-                    "s_value".into(),
-                    AttrValue::Str("borrowing_target".into()),
-                )])),
+                .with_callee(callee),
         );
         entry.terminator = Terminator::Return {
             values: vec![result],
@@ -1231,6 +1203,7 @@ fn lower_call_guarded_uses_runtime_callable_dispatch_even_with_known_target() {
         "guarded_target".to_string(),
         test_native_linkage_abi(vec![TirType::DynBox], Some(TirType::DynBox)),
     );
+    let target = declare_test_callee(&mut backend, "guarded_target");
 
     let mut func = TirFunction::new(
         "guarded_call_abi".into(),
@@ -1248,12 +1221,7 @@ fn lower_call_guarded_uses_runtime_callable_dispatch_even_with_known_target() {
     entry.ops.push(
         TirOp::new(OpCode::Call, vec![callable, arg0], vec![result])
             .with_origin(OpKind::CallGuarded)
-            .with_attrs({
-                let mut attrs = AttrDict::default();
-
-                attrs.insert("s_value".into(), AttrValue::Str("guarded_target".into()));
-                attrs
-            }),
+            .with_callee(target),
     );
     entry.terminator = Terminator::Return {
         values: vec![result],
@@ -1324,13 +1292,7 @@ fn lower_direct_container_builders_box_raw_i64_elements() {
     let ret = func.fresh_value();
     let entry = func.block_mut(func.entry_block);
     entry.ops.push(const_int_def(raw, 2));
-    entry
-        .ops
-        .push(TirOp::new(OpCode::ConstStr, vec![], vec![key]).with_attrs({
-            let mut attrs = AttrDict::default();
-            attrs.insert("s_value".into(), AttrValue::Str("k".into()));
-            attrs
-        }));
+    entry.ops.push(TirOp::const_str("k", key));
     entry
         .ops
         .push(TirOp::new(OpCode::BuildList, vec![raw], vec![list]));
@@ -1386,13 +1348,7 @@ fn lower_preserved_container_builders_use_declared_append_abis() {
     let ret = func.fresh_value();
     let entry = func.block_mut(func.entry_block);
     entry.ops.push(const_int_def(raw, 2));
-    entry
-        .ops
-        .push(TirOp::new(OpCode::ConstStr, vec![], vec![key]).with_attrs({
-            let mut attrs = AttrDict::default();
-            attrs.insert("s_value".into(), AttrValue::Str("k".into()));
-            attrs
-        }));
+    entry.ops.push(TirOp::const_str("k", key));
     for (kind, operands, result) in [
         (OpKind::ListNew, vec![raw], list),
         (OpKind::TupleNew, vec![raw], tuple),
@@ -1457,11 +1413,7 @@ fn fixed_sequences_borrow_one_entry_word_range_for_typed_and_preserved_ops() {
         let body = func.fresh_block();
         let entry = func.block_mut(func.entry_block);
         entry.ops.push(const_int_def(raw, i64::MAX));
-        entry
-            .ops
-            .push(TirOp::new(OpCode::ConstStr, vec![], vec![text]).with_attrs(
-                AttrDict::from_iter([("s_value".into(), AttrValue::Str("borrowed".into()))]),
-            ));
+        entry.ops.push(TirOp::const_str("borrowed", text));
         entry.terminator = Terminator::Branch {
             target: body,
             args: vec![],
@@ -1734,21 +1686,9 @@ fn lower_class_def_boxes_raw_i64_attribute_values() {
     let attr_value = func.fresh_value();
     let class_obj = func.fresh_value();
     let entry = func.block_mut(func.entry_block);
-    entry.ops.push(
-        TirOp::new(OpCode::ConstStr, vec![], vec![name]).with_attrs({
-            let mut attrs = AttrDict::default();
-            attrs.insert("s_value".into(), AttrValue::Str("C".into()));
-            attrs
-        }),
-    );
+    entry.ops.push(TirOp::const_str("C", name));
     entry.ops.push(const_none_def(base));
-    entry.ops.push(
-        TirOp::new(OpCode::ConstStr, vec![], vec![attr_key]).with_attrs({
-            let mut attrs = AttrDict::default();
-            attrs.insert("s_value".into(), AttrValue::Str("y".into()));
-            attrs
-        }),
-    );
+    entry.ops.push(TirOp::const_str("y", attr_key));
     entry.ops.push(const_int_def(attr_value, 2));
     let mut attrs = AttrDict::default();
     let origin = Some(OpKind::ClassDef);

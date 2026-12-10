@@ -899,12 +899,11 @@ fn apply(
         if op.opcode != OpCode::StringLiteralCellReady || op.results.as_slice() != [*cond] {
             continue;
         }
-        let (Some(provider), Some(AttrValue::Bytes(bytes))) = (op.callee, op.attrs.get("bytes"))
-        else {
+        let (Some(provider), Some(bytes)) = (op.callee, op.payload.literal_bytes_value()) else {
             continue;
         };
         literal_entries
-            .entry((provider.0, bytes.clone()))
+            .entry((provider, Box::<[u8]>::from(bytes)))
             .or_insert_with(|| op.clone());
         let ready = TirOp::const_bool(true, *cond);
         *op = ready;
@@ -1250,11 +1249,11 @@ mod tests {
         for provider in [0, 0, 1] {
             let id = func.fresh_block();
             let ready = fresh(&mut func, TirType::Bool);
-            let mut probe = TirOp::new(OpCode::StringLiteralCellReady, vec![], vec![ready]);
-            probe.callee = Some(molt_ir::FunctionId(provider));
-            probe
-                .attrs
-                .insert("bytes".into(), AttrValue::Bytes(b"i64".to_vec()));
+            let probe = TirOp::string_literal_cell_ready(
+                molt_ir::FunctionId(provider),
+                b"i64".as_slice(),
+                ready,
+            );
             func.insert_block(TirBlock {
                 id,
                 args: vec![],
@@ -1404,7 +1403,7 @@ mod tests {
         }
         let mut publish = TirOp::new(OpCode::Copy, vec![owner], vec![view]);
         publish.origin = Some(molt_ir::OpKind::FrameHomeStore);
-        publish.attrs.insert("value".into(), AttrValue::Int(0));
+        publish.payload = molt_ir::tir::ops::OpPayload::FrameHome(0);
         func.block_mut(entry).ops.push(publish);
 
         assert!(run(&Default::default(), &mut func));

@@ -4,7 +4,7 @@ use crate::tir::analysis::{AnalysisManager, DomChildren, ImmediateDoms, StrictRe
 use crate::tir::blocks::BlockId;
 use crate::tir::function::TirFunction;
 use crate::tir::op_kinds_generated::{
-    GvnNumberingRole, opcode_gvn_numbering_role_table, opcode_gvn_value_key_spec_table,
+    GvnNumberingRole, opcode_gvn_numbering_role_table, opcode_gvn_value_key_kind_table,
     opcode_owned_literal_payload_kind_table,
 };
 use crate::tir::ops::{OpCode, TirOp};
@@ -13,7 +13,7 @@ use crate::tir::passes::value_range::ValueRange;
 use crate::tir::values::ValueId;
 
 use super::super::PassStats;
-use super::keys::{ValueKey, gvn_value_key, gvn_value_key_from_spec};
+use super::keys::{ValueKey, gvn_value_key, gvn_value_key_from_kind};
 
 pub fn run(func: &mut TirFunction, am: &mut AnalysisManager) -> PassStats {
     let mut stats = PassStats {
@@ -211,8 +211,8 @@ pub fn run(func: &mut TirFunction, am: &mut AnalysisManager) -> PassStats {
                         })
                         .collect();
 
-                    let attr_key = match opcode_gvn_value_key_spec_table(op.opcode) {
-                        Some(spec) => match gvn_value_key_from_spec(op, spec) {
+                    let attr_key = match opcode_gvn_value_key_kind_table(op.opcode) {
+                        Some(kind) => match gvn_value_key_from_kind(op, kind) {
                             Some(key) => Some(key),
                             None => {
                                 let prior = value_number.insert(result, result);

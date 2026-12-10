@@ -29,10 +29,7 @@ fn publications(func: &TirFunction) -> Vec<i64> {
         .blocks()
         .flat_map(|block| &block.ops)
         .filter(|op| op.opcode == OpCode::FrameSetLocation)
-        .filter_map(|op| match op.attrs.get("value") {
-            Some(AttrValue::Int(location)) => Some(*location),
-            _ => None,
-        })
+        .filter_map(TirOp::published_location)
         .collect();
     found.sort_unstable();
     found
@@ -249,9 +246,7 @@ fn a_closed_caller_home_holds_only_the_reaching_boxed_view() {
             {"kind":"check_exception","exception_edge":"origin","value":9}
         ]),
     );
-    func.block_mut(func.entry_block).ops[0]
-        .attrs
-        .insert("value".into(), AttrValue::Int(1));
+    func.block_mut(func.entry_block).ops[0].payload = molt_ir::tir::ops::OpPayload::FrameEntry(1);
     let aliases = build_alias_union_find(&func);
     let sites: HashSet<_> = func
         .block_entries()
@@ -263,10 +258,14 @@ fn a_closed_caller_home_holds_only_the_reaching_boxed_view() {
         })
         .collect();
     assert_eq!(sites.len(), 2);
+    let before_result = func
+        .names()
+        .find("ignored")
+        .expect("the first call's result");
     let (&before, _) = sites
         .iter()
         .map(|site| (site, &func.block(site.0).ops[site.1]))
-        .find(|(_, op)| matches!(op.attrs.get("s_value"), Some(AttrValue::Str(name)) if name == "before"))
+        .find(|(_, op)| op.simple_ir_out() == Some(before_result))
         .unwrap();
     let arg = func.block(before.0).ops[before.1].operands[0];
     let view = aliases.root(arg);

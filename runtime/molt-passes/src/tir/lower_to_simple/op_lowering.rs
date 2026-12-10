@@ -83,7 +83,16 @@ pub(super) fn lower_op_many(
         }
         return lowered;
     }
-    lower_op(op, names, value_names).into_iter().collect()
+    let Some(mut lowered) = lower_op(op, names, value_names) else {
+        return Vec::new();
+    };
+    if let Some(runtime) = op.runtime
+        && let Some(spelling) =
+            molt_ir::tir::call_targets::simpleir_runtime_spelling(lowered.kind, runtime)
+    {
+        lowered.s_value = Some(spelling.to_owned());
+    }
+    vec![lowered]
 }
 
 fn lower_op(
@@ -103,7 +112,7 @@ fn lower_op(
             )
         }),
         OpCode::FrameSetLocation => Some(OpIR {
-            value: attr_int(&op.attrs, "value"),
+            value: op.published_location(),
             ..OpIR::new(molt_ir::OpKind::FrameSetLocation)
         }),
         // Constants.
@@ -520,7 +529,10 @@ fn lower_op(
                         kind: original_kind,
                         args: (!args.is_empty()).then_some(args),
                         out: out_var,
-                        value: attr_int(&op.attrs, "value"),
+                        value: op
+                            .payload
+                            .activation_wire_value()
+                            .or_else(|| attr_int(&op.attrs, "value")),
                         s_value: attr_str(&op.attrs, "s_value"),
                         bytes: attr_bytes(&op.attrs, "bytes"),
                         var, // Named-local fact (#58) — container literals (`list_new`/
@@ -690,7 +702,7 @@ fn lower_op(
                 kind: molt_ir::OpKind::StateTransition,
                 args: Some(operand_args(op, value_names)),
                 out: out_var,
-                value: attr_int(&op.attrs, "value"),
+                value: op.resume_state(),
                 ..OpIR::new(molt_ir::OpKind::StateTransition)
             }
             .with_cold(|cold| {
@@ -701,14 +713,14 @@ fn lower_op(
             kind: molt_ir::OpKind::StateYield,
             args: Some(operand_args(op, value_names)),
             out: out_var,
-            value: attr_int(&op.attrs, "value"),
+            value: op.resume_state(),
             ..OpIR::new(molt_ir::OpKind::StateYield)
         }),
         OpCode::StateSet => Some(OpIR {
             kind: molt_ir::OpKind::StateSet,
             args: Some(operand_args(op, value_names)),
             out: out_var,
-            value: attr_int(&op.attrs, "value"),
+            value: op.resume_state(),
             ..OpIR::new(molt_ir::OpKind::StateSet)
         }),
         OpCode::IsPending => Some(OpIR {
@@ -729,7 +741,7 @@ fn lower_op(
             kind: molt_ir::OpKind::ClosureLoad,
             args: Some(operand_args(op, value_names)),
             out: out_var,
-            value: attr_int(&op.attrs, "value"),
+            value: op.activation_slot_offset(),
             ..OpIR::new(molt_ir::OpKind::ClosureLoad)
         }),
         OpCode::FrameContextSet => Some(OpIR {
@@ -741,7 +753,7 @@ fn lower_op(
             kind: molt_ir::OpKind::ClosureStore,
             args: Some(operand_args(op, value_names)),
             out: out_var,
-            value: attr_int(&op.attrs, "value"),
+            value: op.activation_slot_offset(),
             frame_slot_release: op
                 .has_flag(molt_ir::tir::op_flags::TirOpFlag::FrameSlotRelease)
                 .then_some(true),
@@ -835,12 +847,12 @@ fn lower_op(
         }),
         OpCode::StateBlockStart => Some(OpIR {
             kind: molt_ir::OpKind::StateBlockStart,
-            value: attr_int(&op.attrs, "value"),
+            value: op.resume_state(),
             ..OpIR::new(molt_ir::OpKind::StateBlockStart)
         }),
         OpCode::StateBlockEnd => Some(OpIR {
             kind: molt_ir::OpKind::StateBlockEnd,
-            value: attr_int(&op.attrs, "value"),
+            value: op.resume_state(),
             ..OpIR::new(molt_ir::OpKind::StateBlockEnd)
         }),
 

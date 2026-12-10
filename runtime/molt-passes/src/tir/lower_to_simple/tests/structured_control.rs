@@ -1125,7 +1125,7 @@ fn structured_terminal_arms_preserve_generic_unreachable_emission() {
             ops: if suspend {
                 vec![
                     TirOp::new(OpCode::StateYield, vec![value], vec![])
-                        .with_attrs(AttrDict::from_iter([("value".into(), AttrValue::Int(7))])),
+                        .with_payload(OpPayload::ResumeState(7)),
                 ]
             } else {
                 vec![]

@@ -51,7 +51,9 @@ pub enum MemAccess {
     Phi {
         ver: MemVersion,
         block: BlockId,
-        /// `(predecessor BlockId, incoming MemVersion)` pairs.
+        /// `(predecessor BlockId, incoming MemVersion)` per incoming edge.
+        /// Early transfers and the terminator can carry different versions
+        /// out of the same predecessor.
         incoming: Vec<(BlockId, MemVersion)>,
     },
 }

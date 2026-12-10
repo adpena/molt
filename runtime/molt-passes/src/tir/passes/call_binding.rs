@@ -41,7 +41,7 @@ use molt_ir::tir::names::{TirNameId, TirNameInterner};
 
 use crate::ir::ParameterCustody;
 use crate::tir::function::TirModule;
-use crate::tir::ops::{AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::values::ValueId;
 
 /// What binding did across one module.
@@ -285,16 +285,11 @@ fn rewrite_positional(
                 let mut pairs = Vec::with_capacity(extras.len() * 2);
                 for &argument in extras {
                     let key = fresh();
-                    let mut constant = TirOp::new(OpCode::ConstStr, vec![], vec![key]);
-                    constant.inherit_source_from(op);
-                    constant.attrs.insert(
-                        "s_value".into(),
-                        AttrValue::Str(
-                            name_table
-                                .resolve(names.0[argument - bound.positional])
-                                .to_owned(),
-                        ),
+                    let mut constant = TirOp::const_str(
+                        name_table.resolve(names.0[argument - bound.positional]),
+                        key,
                     );
+                    constant.inherit_source_from(op);
                     built.push(constant);
                     pairs.extend([key, arguments[argument]]);
                 }

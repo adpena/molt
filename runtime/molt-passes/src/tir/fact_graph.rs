@@ -872,7 +872,7 @@ fn dedupe_consumers(mut consumers: Vec<FactConsumer>) -> Vec<FactConsumer> {
 mod tests {
     use super::*;
     use crate::tir::blocks::{BlockId, TirBlock};
-    use crate::tir::ops::{AttrDict, AttrValue, OpCode, SOURCE_FILE_ATTR, SourceSite};
+    use crate::tir::ops::{AttrValue, OpCode, SOURCE_FILE_ATTR, SourceSite};
     use crate::tir::values::TirValue;
 
     fn op(opcode: OpCode, operands: Vec<ValueId>, results: Vec<ValueId>) -> TirOp {
@@ -974,12 +974,10 @@ mod tests {
         );
         let call_result = func.fresh_value();
         func.value_types.insert(call_result, TirType::I64);
-        let mut attrs = AttrDict::default();
-        attrs.insert("s_value".into(), AttrValue::Str("callee".into()));
         let block = func.block_mut(func.entry_block);
         block
             .ops
-            .push(TirOp::new(OpCode::Call, vec![], vec![call_result]).with_attrs(attrs));
+            .push(TirOp::new(OpCode::Call, vec![], vec![call_result]));
         block.terminator = Terminator::Return {
             values: vec![call_result],
         };

@@ -1,7 +1,7 @@
 use super::*;
 use crate::tir::blocks::{Terminator, TirBlock};
 use crate::tir::function::{TirFunction, TirModule};
-use crate::tir::ops::{AttrValue, OpCode, TirOp};
+use crate::tir::ops::{AttrValue, OpCode, OpPayload, TirOp};
 use crate::tir::target_info::TargetInfo;
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
@@ -27,7 +27,7 @@ fn canonical_function_bytes(function: &TirFunction) -> Vec<u8> {
 }
 
 fn only_candidate(poll: &TirFunction, caller: &TirFunction) -> FusionCandidate {
-    let module = TirModule::decode_spelled("candidate", vec![poll.clone(), caller.clone()]);
+    let module = TirModule::with_own_table("candidate", vec![poll.clone(), caller.clone()]);
     let polls = molt_ir::deterministic_hash::HashMap::from_iter([(
         module.ids[0],
         module.functions[0].clone(),
@@ -41,9 +41,8 @@ fn op(opcode: OpCode, operands: Vec<ValueId>, results: Vec<ValueId>) -> TirOp {
     TirOp::new(opcode, operands, results)
 }
 fn op_v(opcode: OpCode, operands: Vec<ValueId>, results: Vec<ValueId>, value: i64) -> TirOp {
-    let mut o = op(opcode, operands, results);
-    o.attrs.insert("value".into(), AttrValue::Int(value));
-    o
+    op(opcode, operands, results)
+        .with_payload(OpPayload::activation(opcode, None, value).expect("activation fixture"))
 }
 
 #[test]
@@ -98,11 +97,7 @@ fn const_int(f: &mut TirFunction, value: i64) -> ValueId {
 /// The completion report a generator body stores before its normal return
 /// (`molt_codegen_abi::GENERATOR_RESUME_RETURNED`).
 fn completion_report() -> TirOp {
-    let mut report = op(OpCode::StateSet, vec![], vec![]);
-    report
-        .attrs
-        .insert("value".into(), AttrValue::Int(i64::MIN));
-    report
+    op(OpCode::StateSet, vec![], vec![]).with_payload(OpPayload::ResumeState(i64::MIN))
 }
 
 /// Build a `counter(n)`-shaped single-yield-in-loop generator poll:
@@ -293,8 +288,7 @@ fn append_counter_consumer(
         e.ops.push(TirOp::const_int(5, n5));
         e.ops.push(op(OpCode::ConstNone, vec![], vec![function]));
         let mut at = op(OpCode::AllocTask, vec![function, n5], vec![g]);
-        at.attrs
-            .insert("s_value".into(), AttrValue::Str("counter_poll".into()));
+        at.callee = Some(molt_ir::FunctionId(0));
         at.set_routing(molt_ir::tir::op_routing::OpRouting {
             task_kind: Some(molt_ir::task_kind::TaskKind::Generator),
             ..Default::default()
@@ -463,7 +457,7 @@ fn constant_poll(looping: bool) -> TirFunction {
 #[test]
 fn fusion_rejects_unmaterialized_poll_before_mutating_the_module() {
     let unprepared_poll = constant_poll(true);
-    let mut module = TirModule::decode_spelled("m", vec![unprepared_poll, consumer()]);
+    let mut module = TirModule::with_own_table("m", vec![unprepared_poll, consumer()]);
     let before: Vec<_> = module
         .functions
         .iter()
@@ -625,10 +619,7 @@ fn fusion_keeps_the_consumer_latch_poll_and_its_exception_transfer() {
                 ops.insert(0, TirOp::const_int(0, zero));
                 ops[1].opcode = opcode;
                 if opcode == OpCode::Call {
-                    ops[1].attrs.insert(
-                        "s_value".into(),
-                        AttrValue::Str("fixture_external_call".into()),
-                    );
+                    ops[1].origin = Some(molt_ir::OpKind::CallIndirect);
                 } else {
                     ops[1].operands.push(zero);
                 }
@@ -706,11 +697,9 @@ fn static_cycle_poll_is_refused_by_module_driver_without_mutation() {
     let mut poll = counter_poll();
     let entry = poll.entry_block;
     let mut recursion = op(OpCode::Call, vec![], vec![]);
-    recursion
-        .attrs
-        .insert("s_value".into(), AttrValue::Str("counter_poll".into()));
+    recursion.callee = Some(molt_ir::FunctionId(0));
     poll.block_mut(entry).ops.insert(0, recursion);
-    let mut module = TirModule::decode_spelled("m", vec![poll, consumer()]);
+    let mut module = TirModule::with_own_table("m", vec![poll, consumer()]);
     let before: Vec<_> = module
         .functions
         .iter()
@@ -750,7 +739,7 @@ fn static_cycle_poll_is_refused_by_module_driver_without_mutation() {
 fn opaque_call_poll_is_fused_by_module_driver() {
     // The poll's comparison and addition may call Python, so the call graph
     // records an opaque call; that is no cycle, and the poll fuses.
-    let mut module = TirModule::decode_spelled("m", vec![counter_poll(), consumer()]);
+    let mut module = TirModule::with_own_table("m", vec![counter_poll(), consumer()]);
     let cg = crate::tir::call_graph::named::NamedCallGraph::build(&module);
     assert!(cg.has_opaque_call("counter_poll"));
     assert!(!cg.in_static_cycle("counter_poll"));
@@ -775,12 +764,10 @@ fn callback_free_poll_is_fused_by_module_driver() {
     let mut caller = consumer();
     for operation in caller.blocks_mut().flat_map(|block| &mut block.ops) {
         if operation.opcode == OpCode::AllocTask {
-            operation
-                .attrs
-                .insert("s_value".into(), AttrValue::Str("constant_poll".into()));
+            operation.callee = Some(molt_ir::FunctionId(0));
         }
     }
-    let mut module = TirModule::decode_spelled("m", vec![constant_poll(false), caller]);
+    let mut module = TirModule::with_own_table("m", vec![constant_poll(false), caller]);
     let cg = crate::tir::call_graph::named::NamedCallGraph::build(&module);
     assert!(!cg.has_opaque_call("constant_poll"));
     assert_eq!(
@@ -897,7 +884,7 @@ fn an_unserviced_resume_loop_fails_the_fusion_precondition() {
     for op in poll.blocks_mut().flat_map(|b| &mut b.ops) {
         op.clear_async_work_poll();
     }
-    let mut module = TirModule::decode_spelled("m", vec![poll, consumer()]);
+    let mut module = TirModule::with_own_table("m", vec![poll, consumer()]);
     let graph = crate::tir::call_graph::named::NamedCallGraph::build(&module);
     run_generator_fusion(&Default::default(), &mut module, &graph, &target);
 }
@@ -946,7 +933,7 @@ fn resumed_generator_backedge_preserves_poll_across_two_fusions() {
             .find(|op| op.source_op_index() == Some(106) && op.opcode == OpCode::CheckException)
             .unwrap()
             .clear_async_work_poll();
-        let mut rejected = TirModule::decode_spelled("m", vec![unobserved, consumer()]);
+        let mut rejected = TirModule::with_own_table("m", vec![unobserved, consumer()]);
         let graph = crate::tir::call_graph::named::NamedCallGraph::build(&rejected);
         let original = canonical_function_bytes(&rejected.functions[1]);
         let refusal = run_generator_fusion(&Default::default(), &mut rejected, &graph, &target);
@@ -958,7 +945,7 @@ fn resumed_generator_backedge_preserves_poll_across_two_fusions() {
         assert_eq!(canonical_function_bytes(&rejected.functions[1]), original);
 
         let (caller, _) = two_counter_consumers();
-        let mut module = TirModule::decode_spelled("m", vec![poll, caller]);
+        let mut module = TirModule::with_own_table("m", vec![poll, caller]);
         let graph = crate::tir::call_graph::named::NamedCallGraph::build(&module);
         let stats = run_generator_fusion(&Default::default(), &mut module, &graph, &target);
         assert_eq!(stats.frames_elided, 2, "{stats:?}");
@@ -1033,7 +1020,7 @@ fn a_branch_around_the_fused_pending_test_is_uncovered() {
         );
         super::super::run_pipeline(&Default::default(), &mut poll, &target);
         let (caller, _) = two_counter_consumers();
-        let mut module = TirModule::decode_spelled("m", vec![poll, caller]);
+        let mut module = TirModule::with_own_table("m", vec![poll, caller]);
         let graph = crate::tir::call_graph::named::NamedCallGraph::build(&module);
         let stats = run_generator_fusion(&Default::default(), &mut module, &graph, &target);
         assert_eq!(stats.frames_elided, 2, "{stats:?}");
@@ -1078,7 +1065,7 @@ fn branch_exclusive_instances_of_one_poll_fuse_independently() {
         let mut check = origin_check(91);
         check.mark_async_work_poll();
         body.ops.splice(yield_index..yield_index, [call, check]);
-        let mut module = TirModule::decode_spelled("m", vec![poll, caller]);
+        let mut module = TirModule::with_own_table("m", vec![poll, caller]);
         let cg = crate::tir::call_graph::named::NamedCallGraph::build(&module);
         let stats = run_generator_fusion(
             &Default::default(),
@@ -1175,7 +1162,7 @@ fn identity_comparison_to_another_object_keeps_the_iterator() {
         .find(|op| op.opcode == OpCode::Is)
         .unwrap();
     guard.operands[1] = different;
-    let mut module = TirModule::decode_spelled("m", vec![counter_poll(), caller]);
+    let mut module = TirModule::with_own_table("m", vec![counter_poll(), caller]);
     let cg = crate::tir::call_graph::named::NamedCallGraph::build(&module);
     let stats = run_generator_fusion(
         &Default::default(),
@@ -1211,7 +1198,7 @@ fn fusion_deletes_the_loop_exit_release_of_the_iterator() {
         .find(|block| matches!(block.terminator, Terminator::Return { .. }))
         .unwrap();
     exit.ops.push(op(OpCode::DecRef, vec![it], vec![]));
-    let mut module = TirModule::decode_spelled("m", vec![counter_poll(), caller]);
+    let mut module = TirModule::with_own_table("m", vec![counter_poll(), caller]);
     let cg = crate::tir::call_graph::named::NamedCallGraph::build(&module);
     let stats = run_generator_fusion(
         &Default::default(),
@@ -1249,10 +1236,7 @@ fn fusion_drops_the_generators_location_stores() {
         func.blocks()
             .flat_map(|block| block.ops.iter())
             .filter(|op| op.opcode == OpCode::FrameSetLocation)
-            .filter_map(|op| match op.attrs.get("value") {
-                Some(AttrValue::Int(location)) => Some(*location),
-                _ => None,
-            })
+            .filter_map(TirOp::published_location)
             .collect()
     };
     let before = stores(&caller);
@@ -1541,10 +1525,7 @@ fn fused_element_is_owned_once_by_its_yield() {
         .find(|operation| operation.opcode == OpCode::StateYield)
         .expect("the poll yields");
     yielded.operands[0] = text;
-    let mut string = op(OpCode::ConstStr, vec![], vec![text]);
-    string
-        .attrs
-        .insert("s_value".into(), AttrValue::Str("x".into()));
+    let string = TirOp::const_str("x", text);
     block.ops.insert(0, string);
 
     let mut caller = consumer();
@@ -1865,13 +1846,8 @@ fn straight_line_parameter_slot_keeps_the_frame_reference() {
         .expect("the consumer allocates its generator");
     let function = ops[allocation].operands[0];
     ops[allocation].operands = vec![function, text];
-    ops[allocation]
-        .attrs
-        .insert("s_value".into(), AttrValue::Str("echo_poll".into()));
-    let mut string = op(OpCode::ConstStr, vec![], vec![text]);
-    string
-        .attrs
-        .insert("s_value".into(), AttrValue::Str("x".into()));
+    ops[allocation].callee = Some(molt_ir::FunctionId(0));
+    let string = TirOp::const_str("x", text);
     ops.insert(allocation, string);
 
     let candidate = only_candidate(&poll, &caller);
@@ -2196,7 +2172,7 @@ fn exposed_poll_with_a_bracket_stays_unfused() {
     // snapshot would drop: the poll stays a heap task (spliced_frames.md 5.1).
     let mut poll = counter_poll();
     poll.set_frame_locals_exposed(true);
-    let mut module = TirModule::decode_spelled("m", vec![poll, consumer()]);
+    let mut module = TirModule::with_own_table("m", vec![poll, consumer()]);
     let unfused = crate::tir::printer::print_function(&module.functions[1]);
     let cg = crate::tir::call_graph::named::NamedCallGraph::build(&module);
     let stats = run_generator_fusion(

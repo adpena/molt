@@ -5,7 +5,6 @@ use super::super::test_fixtures::{function, op};
 use super::super::*;
 use crate::ir::OpIR;
 use crate::tir::lower_from_simple::lower_to_tir_for_target;
-use crate::tir::ops::AttrValue;
 use crate::tir::type_refine::refine_types;
 
 #[test]
@@ -34,7 +33,7 @@ fn packed_extents_follow_the_constructor_word_through_a_frame_home() {
     constructor.runtime = Some(RuntimeFn::Buffer2dNew);
     let mut store_home = TirOp::new(OpCode::Copy, vec![local], vec![home]);
     store_home.origin = Some(molt_ir::OpKind::FrameHomeStore);
-    store_home.attrs.insert("value".into(), AttrValue::Int(0));
+    store_home.payload = molt_ir::tir::ops::OpPayload::FrameHome(0);
     tir.block_mut(entry).ops = vec![(rows, 1), (cols, 64), (zero, 0)]
         .into_iter()
         .map(|(value, n)| TirOp::const_int(n, value))
@@ -302,10 +301,10 @@ fn namespace_base_addresses_are_always_boxed_without_heap_ownership() {
         let wide = body.fresh_value();
         let mut static_op = TirOp::new(OpCode::StaticCellBase, vec![], vec![static_base]);
         static_op.set_name(Some(body.intern_name("fixture")));
-        let mut wide_op = TirOp::new(OpCode::ConstBigInt, vec![], vec![wide]);
-        wide_op.attrs.insert(
-            "s_value".into(),
-            AttrValue::Str("1267650600228229401496703205376".into()),
+        let wide_op = TirOp::new(OpCode::ConstBigInt, vec![], vec![wide]).with_payload(
+            molt_ir::tir::ops::OpPayload::literal_bytes(
+                molt_ir::literal_payload::integer_literal_bytes(1_i128 << 100),
+            ),
         );
         body.block_mut(entry).ops = vec![
             TirOp::new(OpCode::GlobalSlotBase, vec![unknown_int], vec![global_base]),

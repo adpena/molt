@@ -3,7 +3,7 @@ use molt_ir::tir::names::TirNameId;
 use super::run;
 use crate::tir::blocks::{Terminator, TirBlock};
 use crate::tir::function::TirFunction;
-use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::{TirValue, ValueId};
 
@@ -20,11 +20,8 @@ fn make_const_bool(value: bool, result: ValueId) -> TirOp {
 }
 
 fn make_const_bytes(bytes: &[u8], result: ValueId) -> TirOp {
-    TirOp::new(OpCode::ConstBytes, vec![], vec![result]).with_attrs({
-        let mut m = AttrDict::default();
-        m.insert("bytes".into(), AttrValue::Bytes(bytes.to_vec()));
-        m
-    })
+    TirOp::new(OpCode::ConstBytes, vec![], vec![result])
+        .with_payload(molt_ir::tir::ops::OpPayload::literal_bytes(bytes))
 }
 
 fn make_static_cell_base(module: TirNameId, result: ValueId) -> TirOp {
@@ -161,8 +158,8 @@ fn different_const_bytes_not_folded() {
     let ops = &func.block(func.entry_block).ops;
     assert_eq!(ops[1].opcode, OpCode::ConstBytes);
     assert_eq!(
-        ops[1].attrs.get("bytes"),
-        Some(&AttrValue::Bytes(b"two".to_vec()))
+        ops[1].payload.literal_bytes_value(),
+        Some(b"two".as_slice())
     );
 }
 
@@ -827,11 +824,7 @@ fn cross_block_const_bool_not_folded() {
 
 fn heap_literal(opcode: OpCode, result: ValueId, bound: bool) -> TirOp {
     let mut operation = match opcode {
-        OpCode::ConstStr => TirOp::new(opcode, vec![], vec![result]).with_attrs({
-            let mut attrs = AttrDict::default();
-            attrs.insert("s_value".into(), AttrValue::Str("literal-λ".into()));
-            attrs
-        }),
+        OpCode::ConstStr => TirOp::const_str("literal-λ", result),
         OpCode::ConstBytes | OpCode::ConstBigInt => {
             let mut operation = make_const_bytes(b"123456789012345678901234567890", result);
             operation.opcode = opcode;

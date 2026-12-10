@@ -15,7 +15,7 @@ use crate::tir::blocks::{BlockId, Terminator, TirBlock};
 use crate::tir::dominators;
 use crate::tir::function::TirFunction;
 use crate::tir::op_kinds_generated::opcode_canonical_kind_table;
-use crate::tir::ops::{AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::values::ValueId;
 
 use super::{
@@ -480,9 +480,10 @@ fn collect_const_int_values(func: &TirFunction) -> ConstIntValues {
 }
 
 fn state_id(op: &TirOp, const_int_values: &ConstIntValues) -> Result<Option<i64>, &'static str> {
-    let saved_state = || match op.attrs.get("value") {
-        Some(AttrValue::Int(state)) => Ok(Some(*state)),
-        _ => Err("saved-state value attribute is not an integer"),
+    let saved_state = || {
+        op.resume_state()
+            .map(Some)
+            .ok_or("missing typed saved state")
     };
     if op.opcode == OpCode::StateSet {
         return saved_state();
@@ -495,8 +496,8 @@ fn state_id(op: &TirOp, const_int_values: &ConstIntValues) -> Result<Option<i64>
         return Ok(None);
     }
     // Membership is generated, as in CFG construction. The saved-state shape
-    // is an integer attribute for pure yield and the last operand's direct
-    // integer constant for repoll, never the repoll's ready-state attribute.
+    // is a typed immediate for pure yield and the last operand's direct
+    // integer constant for repoll; the repoll immediate is its ready state.
     if kind.is_repoll() {
         op.operands
             .last()

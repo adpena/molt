@@ -19,7 +19,7 @@ use crate::tir::dominators::{
     exception_label_to_block, exception_transfer_target, terminator_successors,
 };
 use crate::tir::function::TirFunction;
-use crate::tir::ops::{AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::passes::frame_home_placement::{HomeBinding, HomeBindings, HomeJoin, JoinPolicy};
 use crate::tir::passes::{frame_elision, frame_location_placement, spliced_frame};
 use crate::tir::values::ValueId;
@@ -283,9 +283,7 @@ impl SyncFrame {
                     }
                     state.published = false;
                 } else if op.opcode == OpCode::FrameSetLocation {
-                    if !state.live
-                        || !matches!(op.attrs.get("value"), Some(AttrValue::Int(value)) if *value >= 0)
-                    {
+                    if !state.live || op.published_location().is_none_or(|value| value < 0) {
                         return Err(R::Liveness);
                     }
                     state.had_location = true;
@@ -375,7 +373,7 @@ mod tests {
                 {"kind":"check_exception","exception_edge":"origin","value":9},
                 {"kind":"frame_home_store","value":0,"args":["p"],"out":"home"},
                 {"kind":"frame_set_location","value":7},
-                {"kind":"call","s_value":"inspect_caller","args":["home"],"out":"r"},
+                {"kind":"call_indirect","args":["home"],"out":"r"},
                 {"kind":"check_exception","exception_edge":"origin","value":9},
                 {"kind":"frame_set_location","value":4},
                 {"kind":"trace_exit"},{"kind":"ret_void"},
@@ -431,7 +429,7 @@ mod tests {
         func.set_frame_locals_exposed(false);
         // An entry whose shape has no homes leaves the store out of shape.
         let entry = func.block_mut(func.entry_block);
-        entry.ops[0].attrs.insert("value".into(), AttrValue::Int(0));
+        entry.ops[0].payload = molt_ir::tir::ops::OpPayload::FrameEntry(0);
         assert_eq!(
             SyncFrame::analyze(&Default::default(), &func).err(),
             Some(FrameStateRefusal::HomeStore)
@@ -449,7 +447,7 @@ mod tests {
                 {"kind":"const","value":3,"out":"three"},
                 {"kind":"frame_home_store","value":0,"args":["three"],"out":"second"},
                 {"kind":"frame_set_location","value":7},
-                {"kind":"call","s_value":"inspect_caller","args":["second"],"out":"r"},
+                {"kind":"call_indirect","args":["second"],"out":"r"},
                 {"kind":"check_exception","exception_edge":"origin","value":9},
                 {"kind":"frame_set_location","value":4},
                 {"kind":"trace_exit"},{"kind":"ret_void"},
@@ -503,13 +501,7 @@ mod tests {
             ]
         }))
         .unwrap();
-        let mut func = crate::tir::lower_from_simple::lower_to_tir(&Default::default(), &ir);
-        for op in func.blocks_mut().flat_map(|block| &mut block.ops) {
-            if op.attrs.get("s_value") == Some(&AttrValue::Str(prepend.into())) {
-                op.runtime = Some(RuntimeFn::ExceptionTracePrepend);
-            }
-        }
-        func
+        crate::tir::lower_from_simple::lower_to_tir(&Default::default(), &ir)
     }
 
     #[test]

@@ -19,7 +19,7 @@ use crate::tir::function::TirFunction;
 use crate::tir::op_kinds_generated::{
     GeneratorFusionIterUseRole, opcode_generator_fusion_iter_use_role_table,
 };
-use crate::tir::ops::{AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::passes::ownership_lattice_min::Replacements;
 use crate::tir::passes::spliced_frame::{finish_op, publish_if_observed};
 use crate::tir::ssa_update::{self, Variable};
@@ -130,7 +130,7 @@ pub(super) fn wire_fused_loop(
     // --- 4. The generator body runs at the consumer's iteration site. ---
     if let Some(location) = candidate.call_location {
         for block in [clone.entry, post_block] {
-            let publication = location_op(location);
+            let publication = TirOp::publish_location(location);
             caller.block_mut(block).ops.insert(0, publication);
         }
     }
@@ -290,12 +290,6 @@ fn retire_identity(
         }
         caller.insert_block(block);
     }
-}
-
-fn location_op(location: i64) -> TirOp {
-    let mut op = TirOp::new(OpCode::FrameSetLocation, vec![], vec![]);
-    op.attrs.insert("value".into(), AttrValue::Int(location));
-    op
 }
 
 /// Split block `bid` after op index `idx` (the yield op was already dropped, so

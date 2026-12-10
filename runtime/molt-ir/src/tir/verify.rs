@@ -188,7 +188,7 @@ pub fn verify_operation_shapes(func: &TirFunction) -> Result<(), Vec<VerifyError
     for (bid, block) in &func.blocks {
         for (op_index, op) in block.ops.iter().enumerate() {
             if let Err(error) = super::ops::validate_op_attr_keys(
-                Some(op.opcode),
+                op.opcode,
                 op.origin,
                 op.attrs.keys().map(String::as_str),
             ) {
@@ -286,6 +286,8 @@ pub fn verify_operation_shapes(func: &TirFunction) -> Result<(), Vec<VerifyError
                 op.exception_label()
             } else if super::ops::has_field_offset(op.opcode, op.origin) {
                 op.field_offset()
+            } else if let Some(value) = op.payload.activation_wire_value() {
+                Some(value)
             } else {
                 match op.attrs.get("value") {
                     Some(AttrValue::Int(value)) => Some(*value),
@@ -391,6 +393,44 @@ pub fn verify_operation_shapes(func: &TirFunction) -> Result<(), Vec<VerifyError
             if let Err(error) = crate::literal_payload::validate_tir_literal(op) {
                 errors.push(VerifyError::op(*bid, op_index, error));
             }
+            if !opcode_accepts_operand_count(op.opcode, op.operands.len()) {
+                errors.push(VerifyError::op(
+                    *bid,
+                    op_index,
+                    format!(
+                        "{:?} has invalid operand count {}",
+                        op.opcode,
+                        op.operands.len()
+                    ),
+                ));
+            }
+            // Semantic arity remains fixed for inference; binding admission also
+            // accounts for the registry's explicitly discardable result family.
+            let expected_results = opcode_fixed_result_count_table(op.opcode);
+
+            if let Some(expected) = expected_results
+                && !opcode_accepts_result_count(op.opcode, op.results.len())
+            {
+                errors.push(VerifyError::op(
+                    *bid,
+                    op_index,
+                    format!(
+                        "{:?} op has {} results but expected {}",
+                        op.opcode,
+                        op.results.len(),
+                        expected
+                    ),
+                ));
+            }
+            if opcode_tir_verify_attr_rule_table(op.opcode) == TirVerifyAttrRule::UnpackStar
+                && !matches!(op.payload, OpPayload::Star(shape) if shape.after(op.results.len()).is_some())
+            {
+                errors.push(VerifyError::op(
+                    *bid,
+                    op_index,
+                    "unpack_star requires a star that fits its results",
+                ));
+            }
         }
     }
     if errors.is_empty() {
@@ -420,17 +460,6 @@ fn verify_op_attributes(func: &TirFunction, errors: &mut Vec<VerifyError>) {
                     *bid,
                     op_idx,
                     "SimpleIR variable operand index is out of bounds",
-                ));
-            }
-            if !opcode_accepts_operand_count(op.opcode, op.operands.len()) {
-                errors.push(VerifyError::op(
-                    *bid,
-                    op_idx,
-                    format!(
-                        "{:?} has invalid operand count {}",
-                        op.opcode,
-                        op.operands.len()
-                    ),
                 ));
             }
             if let Some(candidate) = op.definition_facts().runtime_candidate
@@ -489,8 +518,8 @@ fn verify_op_attributes(func: &TirFunction, errors: &mut Vec<VerifyError>) {
                         ));
                     }
                 }
-                (_, Some(runtime)) if !names_runtime_target(op, func.names(), runtime) => errors
-                    .push(VerifyError::op(
+                (_, Some(runtime)) if !admits_runtime_target(op, runtime) => {
+                    errors.push(VerifyError::op(
                         *bid,
                         op_idx,
                         format!(
@@ -498,7 +527,8 @@ fn verify_op_attributes(func: &TirFunction, errors: &mut Vec<VerifyError>) {
                             op.opcode,
                             runtime.symbol()
                         ),
-                    )),
+                    ))
+                }
                 (_, Some(_)) => {}
                 (_, None) => {}
             }
@@ -531,19 +561,15 @@ fn verify_op_attributes(func: &TirFunction, errors: &mut Vec<VerifyError>) {
                     op_idx,
                     "StringLiteralCellReady requires a typed function provider",
                 ));
-            } else if op.function_reference_role() == crate::FunctionReferenceRole::Required
-                && !matches!(op.attrs.get("s_value"), Some(AttrValue::Str(symbol)) if !symbol.is_empty())
-            {
-                // A required reference names its function (HF-874): a
-                // transform that drops the callee leaves no target to call.
+            } else if op.function_reference_role() == crate::FunctionReferenceRole::Required {
                 errors.push(VerifyError::op(
                     *bid,
                     op_idx,
-                    format!("{:?} names no function to reference", op.opcode),
+                    format!("{:?} requires its admitted callee", op.opcode),
                 ));
             }
             if op.opcode == OpCode::StringLiteralCellReady
-                && !matches!(op.attrs.get("bytes"), Some(AttrValue::Bytes(_)))
+                && op.payload.literal_bytes_value().is_none()
             {
                 errors.push(VerifyError::op(
                     *bid,
@@ -574,7 +600,21 @@ fn verify_op_attributes(func: &TirFunction, errors: &mut Vec<VerifyError>) {
                     super::op_kinds_generated::opcode_has_exception_label_table(op.opcode)
                 }
                 OpPayload::FieldOffset(_) => super::ops::has_field_offset(op.opcode, op.origin),
+                OpPayload::FrameEntry(value)
+                | OpPayload::FrameHome(value)
+                | OpPayload::PublishLocation(value)
+                | OpPayload::ActivationSlot(value)
+                | OpPayload::ResumeState(value) => {
+                    OpPayload::activation(op.opcode, op.origin, value).as_ref() == Some(&op.payload)
+                }
                 OpPayload::Star(_) => op.opcode == OpCode::UnpackStar,
+                OpPayload::OwnedLiteral(_) => {
+                    op.opcode == OpCode::StringLiteralCellReady
+                        || super::op_kinds_generated::opcode_owned_literal_payload_kind_table(
+                            op.opcode,
+                        )
+                        .is_some()
+                }
                 OpPayload::FloatBits(_) => {
                     op.opcode == OpCode::ConstFloat
                         || (op.opcode == OpCode::Copy
@@ -623,10 +663,7 @@ fn verify_op_attributes(func: &TirFunction, errors: &mut Vec<VerifyError>) {
                     ));
                 }
                 TirVerifyAttrRule::CallMethod
-                    if op.name_id().is_none()
-                        && op.callee.is_none()
-                        && !op.attrs.contains_key("s_value")
-                        && op.operands.is_empty() =>
+                    if op.name_id().is_none() && op.callee.is_none() && op.operands.is_empty() =>
                 {
                     errors.push(VerifyError::op(
                         *bid,
@@ -643,30 +680,6 @@ fn verify_op_attributes(func: &TirFunction, errors: &mut Vec<VerifyError>) {
                         format!("{:?} op has no attribute name", op.opcode),
                     ));
                 }
-                TirVerifyAttrRule::UnpackShape => {
-                    // The results are the arity: one authority, no attr.
-                    // UnpackStar also needs a star that fits the results.
-                    let star_fits = match (op.opcode, op.payload) {
-                        (OpCode::UnpackStar, OpPayload::Star(shape)) => {
-                            shape.after(op.results.len()).is_some()
-                        }
-                        (OpCode::UnpackStar, _) => false,
-                        _ => true,
-                    };
-                    if op.operands.len() != 1 || !star_fits {
-                        errors.push(VerifyError::op(
-                            *bid,
-                            op_idx,
-                            format!(
-                                "{:?} requires one operand and a star that fits its results (operands={}, results={}, payload={:?})",
-                                op.opcode,
-                                op.operands.len(),
-                                op.results.len(),
-                                op.payload,
-                            ),
-                        ));
-                    }
-                }
                 _ => {}
             }
             if op.is_async_work_poll() && !op.can_carry_async_work_poll() {
@@ -677,25 +690,6 @@ fn verify_op_attributes(func: &TirFunction, errors: &mut Vec<VerifyError>) {
                 ));
             }
             verify_native_callable(*bid, op_idx, op, func.names(), errors);
-
-            // Semantic arity remains fixed for inference; binding admission also
-            // accounts for the registry's explicitly discardable result family.
-            let expected_results = opcode_fixed_result_count_table(op.opcode);
-
-            if let Some(expected) = expected_results
-                && !opcode_accepts_result_count(op.opcode, op.results.len())
-            {
-                errors.push(VerifyError::op(
-                    *bid,
-                    op_idx,
-                    format!(
-                        "{:?} op has {} results but expected {}",
-                        op.opcode,
-                        op.results.len(),
-                        expected
-                    ),
-                ));
-            }
         }
     }
 }
@@ -709,7 +703,7 @@ fn op_has_call_callee(op: &super::ops::TirOp, names: &TirNameInterner) -> bool {
         return op.builtin_call(names).is_some();
     }
     if super::call_targets::direct_callee(op).is_some()
-        || super::call_targets::runtime_call_symbol(op).is_some()
+        || super::call_targets::direct_runtime_entry(op).is_some()
     {
         return true;
     }
@@ -1595,38 +1589,20 @@ fn verify_ssa(func: &TirFunction, errors: &mut Vec<VerifyError>) {
 // Tests
 // ---------------------------------------------------------------------------
 
-/// The operation's call target must authorize its runtime entry. Fixed GPU
-/// calls carry their entry directly. Other calls use the existing name and ABI
-/// admission rules (HF-821 B1).
-fn names_runtime_target(
-    op: &TirOp,
-    names: &TirNameInterner,
-    runtime: crate::runtime_fn_generated::RuntimeFn,
-) -> bool {
+/// The typed runtime target must agree with the operation's call role.
+fn admits_runtime_target(op: &TirOp, runtime: crate::runtime_fn_generated::RuntimeFn) -> bool {
+    if op.callee.is_some() || op.attrs.contains_key("s_value") {
+        return false;
+    }
     if op.opcode == OpCode::CallMethod {
-        return op.callee.is_none()
-            && matches!(op.name(names), Some(hint)
-            if super::call_targets::bound_builtin_method(hint, op.operands.len()) == Some(runtime));
+        return op.name_id().is_none()
+            && super::call_targets::admits_bound_builtin_runtime(runtime, op.operands.len());
     }
-    if op
-        .origin
-        .and_then(super::call_targets::gpu_runtime_fn_for_simple_kind)
-        .is_some()
-    {
-        return super::call_targets::runtime_call_symbol(op).is_some();
+    if op.opcode == OpCode::AllocTask {
+        return runtime.poll_key().is_some();
     }
-    let target = match op.attrs.get("s_value") {
-        Some(AttrValue::Str(symbol)) => symbol.as_str(),
-        _ => return false,
-    };
-    crate::runtime_fn_generated::RuntimeFn::from_symbol(target) == Some(runtime)
-        && op.callee.is_none()
-        && ((op.opcode == OpCode::AllocTask && runtime.poll_key().is_some())
-            || super::call_targets::runtime_call_symbol(op).is_some()
-            || matches!(
-                op.origin,
-                Some(crate::OpKind::BuiltinFunc | crate::OpKind::CallAsync)
-            ))
+    super::call_targets::runtime_value_constructor(op)
+        || super::call_targets::direct_runtime_entry(op).is_some()
 }
 
 #[cfg(test)]
@@ -2039,6 +2015,7 @@ mod tests {
         let check = |opcode,
                      original: Option<crate::OpKind>,
                      target: Option<AttrValue>,
+                     callee: Option<crate::FunctionId>,
                      runtime,
                      operands,
                      valid| {
@@ -2055,7 +2032,9 @@ mod tests {
                 }
                 _ => None,
             };
-            if let Some(value) = target {
+            if let Some(value) = target
+                && name.is_none()
+            {
                 attrs.insert("s_value".into(), value);
             }
             let block = func.blocks.get_mut(&func.entry_block).unwrap();
@@ -2065,6 +2044,7 @@ mod tests {
                 vec![],
             )
             .with_origin(original)
+            .with_callee(callee)
             .with_runtime(runtime)
             .with_attrs(attrs);
             op.set_name(name);
@@ -2078,7 +2058,9 @@ mod tests {
                 assert!(
                     errors
                         .iter()
-                        .any(|error| error.message.contains("has no callee")),
+                        .any(|error| error.message.contains("has no callee")
+                            || error.message.contains("carries runtime entry")
+                            || error.message.contains("requires its admitted callee")),
                     "{errors:?}"
                 );
             }
@@ -2093,7 +2075,8 @@ mod tests {
                 check(
                     OpCode::Call,
                     original,
-                    Some(AttrValue::Str("fixture_target".into())),
+                    None,
+                    Some(crate::FunctionId(0)),
                     None,
                     operands,
                     true,
@@ -2103,7 +2086,7 @@ mod tests {
                     Some(AttrValue::Str(String::new())),
                     Some(AttrValue::Int(1)),
                 ] {
-                    check(OpCode::Call, original, target, None, operands, false);
+                    check(OpCode::Call, original, target, None, None, operands, false);
                 }
             }
         }
@@ -2121,6 +2104,7 @@ mod tests {
                         Some(kind),
                         target.clone(),
                         None,
+                        None,
                         operands,
                         operands,
                     );
@@ -2131,10 +2115,19 @@ mod tests {
             (crate::OpKind::GpuThreadId, RuntimeFn::GpuThreadId),
             (crate::OpKind::GpuBarrier, RuntimeFn::GpuBarrier),
         ] {
-            check(OpCode::Call, Some(kind), None, Some(runtime), false, true);
             check(
                 OpCode::Call,
                 Some(kind),
+                None,
+                None,
+                Some(runtime),
+                false,
+                true,
+            );
+            check(
+                OpCode::Call,
+                Some(kind),
+                None,
                 None,
                 Some(RuntimeFn::GpuBlockId),
                 true,
@@ -2142,16 +2135,17 @@ mod tests {
             );
         }
         // Dedicated builtin dispatch retains its separate admission contract.
-        check(OpCode::CallBuiltin, None, None, None, true, true);
+        check(OpCode::CallBuiltin, None, None, None, None, true, true);
         check(
             OpCode::CallBuiltin,
             None,
             Some(AttrValue::Str("len".into())),
             None,
+            None,
             false,
             true,
         );
-        check(OpCode::CallBuiltin, None, None, None, false, false);
+        check(OpCode::CallBuiltin, None, None, None, None, false, false);
     }
 
     /// HF-874: a guarded call names its function. The callable operand is
@@ -2182,13 +2176,12 @@ mod tests {
             verify_function(&func)
         };
         check(Some(crate::FunctionId(2)), None).expect("a typed callee names the function");
-        check(None, Some("py.m.target")).expect("an undecoded symbol names the function");
-        for symbol in [None, Some("")] {
+        for symbol in [None, Some("py.m.target")] {
             let errors = check(None, symbol).expect_err("a guarded call with no target");
             assert!(
                 errors
                     .iter()
-                    .any(|error| error.message.contains("names no function to reference")),
+                    .any(|error| error.message.contains("requires its admitted callee")),
                 "{errors:?}"
             );
         }
@@ -2207,6 +2200,11 @@ mod tests {
                      operands: usize,
                      results: usize,
                      valid: bool| {
+            let expected_error = if attrs.is_empty() {
+                "CallBuiltin op has no callee"
+            } else {
+                "legacy s_value attribute is forbidden on named operations"
+            };
             let mut func = TirFunction::new(
                 "builtin_admission".into(),
                 vec![TirType::DynBox; operands],
@@ -2234,7 +2232,7 @@ mod tests {
                 assert!(
                     errors
                         .iter()
-                        .any(|error| error.message.contains("CallBuiltin op has no callee")),
+                        .any(|error| error.message.contains(expected_error)),
                     "{errors:?}"
                 );
             }
@@ -2255,7 +2253,7 @@ mod tests {
                     AttrDict::from_iter([("s_value".into(), AttrValue::Str("len".into()))]),
                     operands,
                     results,
-                    true,
+                    false,
                 );
                 check(
                     None,
@@ -2348,7 +2346,7 @@ mod tests {
     #[test]
     fn generated_preserved_shapes_fail_before_target_lowering() {
         use super::super::op_kinds_generated::{SIMPLEIR_OP_SHAPES, SimpleIrOpValueRule};
-        use super::super::ops::{AttrDict, OpCode, TirOp};
+        use super::super::ops::{AttrDict, OpCode, OpPayload, TirOp};
         use super::super::types::TirType;
         for shape in SIMPLEIR_OP_SHAPES {
             let mut func = TirFunction::new(
@@ -2359,8 +2357,13 @@ mod tests {
             );
             let origin = Some(shape.kind);
             let mut attrs = AttrDict::default();
+            let mut payload = OpPayload::None;
             if shape.value_rule == SimpleIrOpValueRule::NonNegative {
-                attrs.insert("value".into(), AttrValue::Int(0));
+                if let Some(activation) = OpPayload::activation(OpCode::Copy, origin, 0) {
+                    payload = activation;
+                } else {
+                    attrs.insert("value".into(), AttrValue::Int(0));
+                }
             }
             let symbol = match shape.kind {
                 crate::OpKind::CodeSlotSet
@@ -2404,6 +2407,7 @@ mod tests {
             )
             .with_origin(origin)
             .with_attrs(attrs)
+            .with_payload(payload)
             .with_routing(routing);
             op.set_name(name);
             func.blocks.get_mut(&func.entry_block).unwrap().ops.push(op);
@@ -2418,7 +2422,11 @@ mod tests {
             let op = &mut func.blocks.get_mut(&func.entry_block).unwrap().ops[0];
             op.operands.pop();
             if shape.value_rule == SimpleIrOpValueRule::NonNegative {
-                op.attrs.insert("value".into(), AttrValue::Str("0".into()));
+                if op.payload == OpPayload::None {
+                    op.attrs.insert("value".into(), AttrValue::Str("0".into()));
+                } else {
+                    op.payload = OpPayload::None;
+                }
                 assert!(
                     verify_operation_shapes(&func).unwrap_err()[0]
                         .message
@@ -2805,11 +2813,16 @@ mod tests {
             unpack_function(Star, 1, 2, star(2)),
             unpack_function(Star, 1, 0, star(0)),
         ] {
-            let errors = verify_function(&malformed).expect_err("malformed unpack must fail");
+            let errors = verify_operation_shapes(&malformed).expect_err(
+                "malformed unpack must fail before either backend allocates a function",
+            );
             assert!(
                 errors
                     .iter()
-                    .any(|error| error.message.contains("requires one operand and a star")),
+                    .any(|error| error.message.contains("invalid operand count")
+                        || error
+                            .message
+                            .contains("requires a star that fits its results")),
                 "unexpected errors: {errors:?}"
             );
         }

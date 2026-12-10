@@ -111,7 +111,6 @@ fn builtin_reference_results_are_dynamic_independent_of_name_operands() {
         let result = ValueId(1);
         let mut attrs = AttrDict::default();
 
-        attrs.insert("s_value".into(), AttrValue::Str("molt_len".into()));
         attrs.insert("value".into(), AttrValue::Int(1));
         let operands = if name.is_some() {
             vec![name_value]
@@ -121,14 +120,10 @@ fn builtin_reference_results_are_dynamic_independent_of_name_operands() {
         let mut names = molt_ir::tir::names::TirNameInterner::default();
         let mut function = single_block_func(
             vec![
-                make_op(
-                    OpCode::ConstStr,
-                    vec![],
-                    vec![name_value],
-                    str_attr(name.unwrap_or("unused")),
-                ),
+                TirOp::const_str(name.unwrap_or("unused"), name_value),
                 make_op(OpCode::Copy, operands, vec![result], attrs)
                     .with_origin(molt_ir::OpKind::BuiltinFunc)
+                    .with_runtime(molt_ir::runtime_fn_generated::RuntimeFn::Len)
                     .with_routing(molt_ir::tir::op_routing::OpRouting {
                         builtin_name: name.map(|name| names.intern(name)),
                         ..Default::default()

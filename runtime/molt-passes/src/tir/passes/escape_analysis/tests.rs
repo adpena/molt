@@ -264,14 +264,7 @@ fn object_new_bound_into_dict_new_passthrough_escapes() {
     attrs.insert("value".into(), AttrValue::Int(8));
 
     let entry = func.block_mut(func.entry_block);
-    entry
-        .ops
-        .push(
-            make_op(OpCode::ConstStr, vec![], vec![key_val]).with_attrs(AttrDict::from_iter([(
-                "s_value".into(),
-                molt_ir::tir::ops::AttrValue::Str("fixture".into()),
-            )])),
-        );
+    entry.ops.push(TirOp::const_str("fixture", key_val));
     entry.ops.push(
         TirOp::new(OpCode::ObjectNewBound, vec![class_ref], vec![inst_val]).with_attrs(attrs),
     );

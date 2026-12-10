@@ -455,7 +455,7 @@ mod tests {
         // The read's frame is describable, so the leaf itself is eligible;
         // the driver keeps a recognized packed read out of the ordinary
         // splice so its composed wrapper still names the call.
-        let module = crate::tir::function::TirModule::decode_spelled("m", vec![func.clone()]);
+        let module = crate::tir::function::TirModule::with_own_table("m", vec![func.clone()]);
         let graph = crate::tir::call_graph::CallGraph::build(&module);
         let summaries = crate::tir::passes::ip_summary::ModuleSummaries::compute(&module, &graph);
         assert_eq!(

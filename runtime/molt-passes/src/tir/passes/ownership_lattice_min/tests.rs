@@ -1,7 +1,7 @@
 use super::*;
 use crate::tir::blocks::Terminator;
 use crate::tir::function::TirFunction;
-use crate::tir::ops::{AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::passes::alias_analysis::build_alias_union_find;
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
@@ -1164,19 +1164,13 @@ fn replaced_results_keep_exactly_the_owners_they_had() {
         f.fresh_value(),
         f.fresh_value(),
     );
-    let mut string = op(OpCode::Call, vec![], vec![text]);
-    string.attrs.insert(
-        "s_value".into(),
-        AttrValue::Str("replacement_fixture_string".into()),
-    );
+    let string = op(OpCode::Call, vec![], vec![text]);
     f.value_types.insert(text, TirType::Str);
     let guard = op(OpCode::Copy, vec![text], vec![guarded]);
     let mut borrowed_view =
         original_kind_copy(molt_ir::OpKind::FrameHomeLoad, vec![], vec![borrowed]);
-    borrowed_view
-        .attrs
-        .insert("value".into(), AttrValue::Int(0));
-    let mut replaced = vec![
+    borrowed_view.payload = molt_ir::tir::ops::OpPayload::FrameHome(0);
+    let replaced = vec![
         op(OpCode::Call, vec![text], vec![owned]),
         original_kind_copy(
             molt_ir::OpKind::DictGet,
@@ -1187,14 +1181,6 @@ fn replaced_results_keep_exactly_the_owners_they_had() {
         guard,
         op(OpCode::Call, vec![text], vec![unread]),
     ];
-    for operation in &mut replaced {
-        if operation.opcode == OpCode::Call {
-            operation.attrs.insert(
-                "s_value".into(),
-                AttrValue::Str("replacement_fixture_owner".into()),
-            );
-        }
-    }
     let entry = f.block_mut(f.entry_block);
     entry.ops.push(string);
     entry.ops.extend(replaced.iter().cloned());
@@ -1294,15 +1280,8 @@ fn immortal_literals_keep_the_mortal_release_at_a_mixed_join() {
     ] {
         f.value_types.insert(id, ty);
     }
-    let literal = |opcode, value, key: &str, payload| {
-        let mut operation = op(opcode, vec![], vec![value]);
-        operation.attrs.insert(key.into(), payload);
-        operation
-    };
-    let mut allocator = op(OpCode::Call, vec![], vec![owned]);
-    allocator
-        .attrs
-        .insert("s_value".into(), AttrValue::Str("fixture_mortal".into()));
+    use molt_ir::tir::ops::OpPayload;
+    let allocator = op(OpCode::Call, vec![], vec![owned]);
     let mut check = op(OpCode::CheckException, vec![text], vec![]);
     check.set_exception_label(Some(17));
     f.label_id_map.insert(join.0, 17);
@@ -1310,24 +1289,11 @@ fn immortal_literals_keep_the_mortal_release_at_a_mixed_join() {
 
     let entry = f.block_mut(f.entry_block);
     entry.ops = vec![
-        literal(
-            OpCode::ConstStr,
-            text,
-            "s_value",
-            AttrValue::Str("text".into()),
-        ),
-        literal(
-            OpCode::ConstBytes,
-            bytes,
-            "bytes",
-            AttrValue::Bytes(b"bytes".to_vec()),
-        ),
-        literal(
-            OpCode::ConstBigInt,
-            big,
-            "bytes",
-            AttrValue::Bytes(vec![0, 0x80, 0, 0, 0, 0, 0, 0, 0]),
-        ),
+        TirOp::const_str("text", text),
+        op(OpCode::ConstBytes, vec![], vec![bytes])
+            .with_payload(OpPayload::literal_bytes(b"bytes".as_slice())),
+        op(OpCode::ConstBigInt, vec![], vec![big])
+            .with_payload(OpPayload::literal_bytes(vec![0, 0x80, 0, 0, 0, 0, 0, 0, 0])),
         allocator,
         check,
         op(OpCode::WarnStderr, vec![bytes], vec![]),
@@ -1416,9 +1382,9 @@ fn binding_views_join_through_block_arguments() {
     );
     f.label_id_map.insert(handler.0, 61);
     let mut store = original_kind_copy(molt_ir::OpKind::FrameHomeStore, vec![value], vec![first]);
-    store.attrs.insert("value".into(), AttrValue::Int(0));
+    store.payload = molt_ir::tir::ops::OpPayload::FrameHome(0);
     let mut load = original_kind_copy(molt_ir::OpKind::FrameHomeLoad, vec![], vec![rebound]);
-    load.attrs.insert("value".into(), AttrValue::Int(0));
+    load.payload = molt_ir::tir::ops::OpPayload::FrameHome(0);
     let mut check = op(OpCode::CheckException, vec![first], vec![]);
     check.set_exception_label(Some(61));
     let constant = TirOp::const_int(3, raw);

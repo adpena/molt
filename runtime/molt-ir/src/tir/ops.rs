@@ -807,9 +807,7 @@ pub struct TirOp {
 /// The typed payload of an op (HF-1068): one closed variant per opcode
 /// family that needs data beyond its operands and results. The verifier
 /// checks that each opcode carries exactly the variant it requires.
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Deserialize, serde::Serialize,
-)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, serde::Deserialize, serde::Serialize)]
 pub enum OpPayload {
     #[default]
     None,
@@ -821,34 +819,105 @@ pub enum OpPayload {
     Bool(bool),
     ExceptionLabel(i64),
     FieldOffset(i64),
+    OwnedLiteral(Box<OwnedLiteral>),
+    FrameEntry(i64),
+    FrameHome(i64),
+    PublishLocation(i64),
+    ActivationSlot(i64),
+    ResumeState(i64),
+}
+
+/// Owned literal transport keeps the wire text and byte representations
+/// distinct. A string with surrogates uses the byte representation.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Deserialize, serde::Serialize)]
+pub enum OwnedLiteral {
+    Text(Box<str>),
+    Bytes(Box<[u8]>),
+}
+
+impl std::fmt::Display for OpPayload {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::None => Ok(()),
+            Self::Int(value)
+            | Self::ExceptionLabel(value)
+            | Self::FieldOffset(value)
+            | Self::FrameEntry(value)
+            | Self::FrameHome(value)
+            | Self::PublishLocation(value)
+            | Self::ActivationSlot(value)
+            | Self::ResumeState(value) => write!(f, "value={value}"),
+            Self::OwnedLiteral(value) => write!(f, "literal={value:?}"),
+            Self::Bool(value) => write!(f, "value={value}"),
+            Self::Star(shape) => write!(f, "star={}", shape.before),
+            Self::FloatBits(bits) => write!(f, "float={:?}", f64::from_bits(*bits)),
+        }
+    }
 }
 
 impl OpPayload {
+    /// Decode the SimpleIR immediate once, where the op's role is known.
+    pub fn activation(opcode: OpCode, origin: Option<crate::OpKind>, value: i64) -> Option<Self> {
+        use super::op_kinds_generated::{
+            activation_immediate_for_kind_table, kind_to_opcode_table, opcode_canonical_kind_table,
+        };
+        let kind = if opcode == OpCode::Copy {
+            origin.filter(|&kind| kind_to_opcode_table(kind).is_none())?
+        } else {
+            opcode_canonical_kind_table(opcode)?
+        };
+        activation_immediate_for_kind_table(kind, value)
+    }
+
+    /// Project an activation immediate only at the legacy wire boundary.
+    pub fn activation_wire_value(&self) -> Option<i64> {
+        match *self {
+            Self::FrameEntry(value)
+            | Self::FrameHome(value)
+            | Self::PublishLocation(value)
+            | Self::ActivationSlot(value)
+            | Self::ResumeState(value) => Some(value),
+            _ => None,
+        }
+    }
+
     pub fn is_none(&self) -> bool {
         matches!(self, Self::None)
     }
 
-    pub fn int_value(self) -> Option<i64> {
+    pub fn int_value(&self) -> Option<i64> {
         match self {
-            Self::Int(value) => Some(value),
+            Self::Int(value) => Some(*value),
             Self::None
             | Self::Star(_)
             | Self::FloatBits(_)
             | Self::Bool(_)
             | Self::ExceptionLabel(_)
-            | Self::FieldOffset(_) => None,
+            | Self::FieldOffset(_)
+            | Self::OwnedLiteral(_)
+            | Self::FrameEntry(_)
+            | Self::FrameHome(_)
+            | Self::PublishLocation(_)
+            | Self::ActivationSlot(_)
+            | Self::ResumeState(_) => None,
         }
     }
 
-    pub fn bool_value(self) -> Option<bool> {
+    pub fn bool_value(&self) -> Option<bool> {
         match self {
-            Self::Bool(value) => Some(value),
+            Self::Bool(value) => Some(*value),
             Self::None
             | Self::Star(_)
             | Self::FloatBits(_)
             | Self::Int(_)
             | Self::ExceptionLabel(_)
-            | Self::FieldOffset(_) => None,
+            | Self::FieldOffset(_)
+            | Self::OwnedLiteral(_)
+            | Self::FrameEntry(_)
+            | Self::FrameHome(_)
+            | Self::PublishLocation(_)
+            | Self::ActivationSlot(_)
+            | Self::ResumeState(_) => None,
         }
     }
 
@@ -856,15 +925,49 @@ impl OpPayload {
         Self::FloatBits(value.to_bits())
     }
 
-    pub fn float_value(self) -> Option<f64> {
+    pub fn float_value(&self) -> Option<f64> {
         match self {
-            Self::FloatBits(bits) => Some(f64::from_bits(bits)),
+            Self::FloatBits(bits) => Some(f64::from_bits(*bits)),
             Self::None
             | Self::Star(_)
             | Self::Int(_)
             | Self::Bool(_)
             | Self::ExceptionLabel(_)
-            | Self::FieldOffset(_) => None,
+            | Self::FieldOffset(_)
+            | Self::OwnedLiteral(_)
+            | Self::FrameEntry(_)
+            | Self::FrameHome(_)
+            | Self::PublishLocation(_)
+            | Self::ActivationSlot(_)
+            | Self::ResumeState(_) => None,
+        }
+    }
+
+    pub fn literal_text(text: impl Into<Box<str>>) -> Self {
+        Self::OwnedLiteral(Box::new(OwnedLiteral::Text(text.into())))
+    }
+
+    pub fn literal_bytes(bytes: impl Into<Box<[u8]>>) -> Self {
+        Self::OwnedLiteral(Box::new(OwnedLiteral::Bytes(bytes.into())))
+    }
+
+    pub fn literal_text_value(&self) -> Option<&str> {
+        match self {
+            Self::OwnedLiteral(literal) => match literal.as_ref() {
+                OwnedLiteral::Text(text) => Some(text),
+                OwnedLiteral::Bytes(_) => None,
+            },
+            _ => None,
+        }
+    }
+
+    pub fn literal_bytes_value(&self) -> Option<&[u8]> {
+        match self {
+            Self::OwnedLiteral(literal) => match literal.as_ref() {
+                OwnedLiteral::Bytes(bytes) => Some(bytes),
+                OwnedLiteral::Text(_) => None,
+            },
+            _ => None,
         }
     }
 }
@@ -888,22 +991,34 @@ impl StarShape {
 /// Legacy identity metadata is rejected, never interpreted as a second kind channel.
 /// Retired dictionary keys cannot be used to smuggle a second payload.
 pub(crate) fn validate_op_attr_keys<'a>(
-    opcode: Option<OpCode>,
+    opcode: OpCode,
     origin: Option<crate::OpKind>,
     keys: impl IntoIterator<Item = &'a str>,
 ) -> Result<(), &'static str> {
     for key in keys {
         match key {
-            "value" if opcode.is_some_and(|opcode| has_field_offset(opcode, origin)) => {
+            "s_value" if super::op_kinds_generated::opcode_has_ssa_name_table(opcode) => {
+                return Err("legacy s_value attribute is forbidden on named operations");
+            }
+            "value" if OpPayload::activation(opcode, origin, 0).is_some() => {
+                return Err("legacy value attr is forbidden on activation immediates");
+            }
+            "value" if has_field_offset(opcode, origin) => {
                 return Err("legacy value attr is forbidden on field offsets");
             }
-            "value" if matches!(opcode, Some(OpCode::ConstInt | OpCode::ConstBool)) => {
+            "value" if matches!(opcode, OpCode::ConstInt | OpCode::ConstBool) => {
                 return Err("legacy value attr is forbidden on scalar literals");
             }
-            "value"
-                if opcode
-                    .is_some_and(super::op_kinds_generated::opcode_has_exception_label_table) =>
+            "s_value" | "bytes"
+                if opcode == OpCode::StringLiteralCellReady
+                    || super::op_kinds_generated::opcode_owned_literal_payload_kind_table(
+                        opcode,
+                    )
+                    .is_some() =>
             {
+                return Err("legacy attribute is forbidden on owned literals");
+            }
+            "value" if super::op_kinds_generated::opcode_has_exception_label_table(opcode) => {
                 return Err("legacy value attr is forbidden on exception labels");
             }
             "fast_math" => return Err("legacy fast_math attribute is forbidden"),
@@ -1091,12 +1206,7 @@ pub fn builtin_call_view<'a, T>(
         return None;
     }
     let name = op.name_id();
-    if name.is_some_and(|id| names.resolve(id).is_empty())
-        || op.attrs.get("s_value").is_some_and(|spelling| {
-            !matches!(spelling, AttrValue::Str(text)
-                if name.is_some_and(|id| Some(id) == names.find(text)))
-        })
-    {
+    if name.is_some_and(|id| names.resolve(id).is_empty()) {
         return None;
     }
     let (target, arguments, wire_kind) = match op.origin {
@@ -1432,6 +1542,22 @@ impl TirOp {
         Self::new(OpCode::ConstFloat, vec![], vec![result]).with_payload(OpPayload::float(value))
     }
 
+    pub fn const_str(text: impl Into<Box<str>>, result: ValueId) -> Self {
+        Self::new(OpCode::ConstStr, vec![], vec![result])
+            .with_payload(OpPayload::literal_text(text))
+    }
+
+    pub fn string_literal_cell_ready(
+        provider: crate::FunctionId,
+        bytes: impl Into<Box<[u8]>>,
+        result: ValueId,
+    ) -> Self {
+        let mut op = Self::new(OpCode::StringLiteralCellReady, vec![], vec![result])
+            .with_payload(OpPayload::literal_bytes(bytes));
+        op.callee = Some(provider);
+        op
+    }
+
     /// The function-local label named by an exception operation.
     pub fn exception_label(&self) -> Option<i64> {
         match self.payload {
@@ -1441,7 +1567,13 @@ impl TirOp {
             | OpPayload::FloatBits(_)
             | OpPayload::Int(_)
             | OpPayload::Bool(_)
-            | OpPayload::FieldOffset(_) => None,
+            | OpPayload::FieldOffset(_)
+            | OpPayload::OwnedLiteral(_)
+            | OpPayload::FrameEntry(_)
+            | OpPayload::FrameHome(_)
+            | OpPayload::PublishLocation(_)
+            | OpPayload::ActivationSlot(_)
+            | OpPayload::ResumeState(_) => None,
         }
     }
 
@@ -1457,6 +1589,46 @@ impl TirOp {
     pub fn field_offset(&self) -> Option<i64> {
         match self.payload {
             OpPayload::FieldOffset(offset) => Some(offset),
+            _ => None,
+        }
+    }
+
+    pub fn frame_entry_value(&self) -> Option<i64> {
+        match self.payload {
+            OpPayload::FrameEntry(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    pub fn frame_home_index(&self) -> Option<i64> {
+        match self.payload {
+            OpPayload::FrameHome(index) => Some(index),
+            _ => None,
+        }
+    }
+
+    pub fn published_location(&self) -> Option<i64> {
+        match self.payload {
+            OpPayload::PublishLocation(location) => Some(location),
+            _ => None,
+        }
+    }
+
+    pub fn publish_location(location: i64) -> Self {
+        Self::new(OpCode::FrameSetLocation, vec![], vec![])
+            .with_payload(OpPayload::PublishLocation(location))
+    }
+
+    pub fn activation_slot_offset(&self) -> Option<i64> {
+        match self.payload {
+            OpPayload::ActivationSlot(offset) => Some(offset),
+            _ => None,
+        }
+    }
+
+    pub fn resume_state(&self) -> Option<i64> {
+        match self.payload {
+            OpPayload::ResumeState(state) => Some(state),
             _ => None,
         }
     }
@@ -2117,16 +2289,12 @@ mod tests {
     }
 
     #[test]
-    fn builtin_call_rejects_conflicting_or_foreign_dispatch_metadata() {
+    fn builtin_call_rejects_empty_or_foreign_dispatch_metadata() {
         let mut names = TirNameInterner::default();
         let op = TirOp::new(OpCode::CallBuiltin, vec![], vec![]).with_name(names.intern("len"));
         let operands = [ValueId(1)];
         for malformed in [
             op.clone().with_name(names.intern("")),
-            op.clone().with_attrs(AttrDict::from_iter([(
-                "s_value".into(),
-                AttrValue::Str("print".into()),
-            )])),
             op.with_callee(crate::FunctionId(0)),
         ] {
             assert!(

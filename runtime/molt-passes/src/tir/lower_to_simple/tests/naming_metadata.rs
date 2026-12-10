@@ -1182,48 +1182,53 @@ fn tir_round_trip_preserves_guarded_field_get_offset() {
 }
 
 #[test]
-fn tir_round_trip_preserves_call_async_metadata() {
+fn tir_round_trip_projects_runtime_call_spelling_from_the_typed_entry() {
     use crate::ir::{FunctionIR, OpIR};
     use crate::tir::lower_from_simple::lower_to_tir;
+    use molt_ir::OpKind;
+    use molt_ir::runtime_fn_generated::RuntimeFn;
 
-    let func_ir = FunctionIR {
-        module: None,
-        return_abi: molt_ir::FunctionReturnAbi::Void,
-        name: "async_call".into(),
-        params: vec!["delay".into(), "result".into()],
-        ops: vec![OpIR {
-            kind: molt_ir::OpKind::CallAsync,
-            args: Some(vec!["delay".into(), "result".into()]),
-            s_value: Some("molt_async_sleep".into()),
-            out: Some("future".into()),
-            ..OpIR::new(molt_ir::OpKind::CallAsync)
-        }],
-        param_types: None,
-        source_file: None,
-        is_extern: false,
-        codegen_partition: false,
-        frame_locals_exposed: false,
-        entries_resolved: false,
-        code_temperature: Default::default(),
-        execution_kind: Default::default(),
-        parameter_custody: Vec::new(),
-        execution_context: Default::default(),
-    };
+    for (kind, spelling, runtime) in [
+        (OpKind::CallAsync, "molt_async_sleep", RuntimeFn::AsyncSleep),
+        (
+            OpKind::CallMethod,
+            "BoundMethod:list:append",
+            RuntimeFn::FastListAppend,
+        ),
+    ] {
+        let args = vec!["first".to_owned(), "second".to_owned()];
+        let func_ir = FunctionIR {
+            return_abi: molt_ir::FunctionReturnAbi::Void,
+            name: "runtime_call".into(),
+            params: args.clone(),
+            ops: vec![OpIR {
+                args: Some(args.clone()),
+                s_value: Some(spelling.into()),
+                out: Some("call_result".into()),
+                ..OpIR::new(kind)
+            }],
+            ..Default::default()
+        };
 
-    let tir_func = lower_to_tir(&Default::default(), &func_ir);
-    let round_tripped = lower_to_simple_ir(&Default::default(), &tir_func);
-    let call_op = round_tripped
-        .iter()
-        .find(|op| op.kind == molt_ir::OpKind::CallAsync)
-        .expect("expected call_async after TIR round-trip");
+        let tir_func = lower_to_tir(&Default::default(), &func_ir);
+        molt_ir::tir::verify::verify_function(&tir_func)
+            .expect("admitted runtime call must verify");
+        let call = tir_func
+            .blocks()
+            .flat_map(|block| &block.ops)
+            .find(|op| op.runtime == Some(runtime))
+            .expect("call must carry the admitted runtime entry");
+        assert!(call.name_id().is_none(), "the wire spelling is not a name");
 
-    assert_eq!(call_op.s_value.as_deref(), Some("molt_async_sleep"));
-    let args = call_op.args.as_ref().expect("call_async args");
-    assert_eq!(args, &vec!["delay".to_string(), "result".to_string()]);
-    assert!(
-        call_op.out.is_some(),
-        "call_async must preserve its future output"
-    );
+        let round_tripped = lower_to_simple_ir(&Default::default(), &tir_func);
+        let call = round_tripped
+            .iter()
+            .find(|op| op.kind == kind)
+            .expect("call must keep its wire operation kind");
+        assert_eq!(call.s_value.as_deref(), Some(spelling));
+        assert_eq!(call.args.as_ref(), Some(&args));
+        assert!(call.out.is_some(), "call must keep its output");
+    }
 }
 
 #[test]

@@ -703,10 +703,10 @@ mod tests {
     use super::*;
     use crate::tir::blocks::Terminator;
     use crate::tir::function::TirFunction;
-    use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
+    use crate::tir::ops::{OpCode, TirOp};
     use crate::tir::types::TirType;
 
-    fn func_calling(name: &str, callees: &[&str]) -> TirFunction {
+    fn func_calling(name: &str, callees: &[molt_ir::FunctionId]) -> TirFunction {
         let mut func = TirFunction::new(
             name.into(),
             vec![],
@@ -716,18 +716,16 @@ mod tests {
         let entry = func.entry_block;
         let block = func.block_mut(entry);
         for callee in callees {
-            let mut attrs = AttrDict::default();
-            attrs.insert("s_value".into(), AttrValue::Str((*callee).to_string()));
             block
                 .ops
-                .push(TirOp::new(OpCode::Call, vec![], vec![]).with_attrs(attrs));
+                .push(TirOp::new(OpCode::Call, vec![], vec![]).with_callee(*callee));
         }
         block.terminator = Terminator::Return { values: vec![] };
         func
     }
 
     fn module(funcs: Vec<TirFunction>) -> TirModule {
-        TirModule::decode_spelled("m", funcs)
+        TirModule::with_own_table("m", funcs)
     }
 
     #[test]
@@ -735,7 +733,7 @@ mod tests {
         // The module phase now runs the E1 inliner (a body transform). A static
         // call `a → b` to an in-budget, exception-free, non-recursive leaf `b`
         // is inlined: a's body no longer contains the `Call` to b.
-        let a = func_calling("a", &["b"]);
+        let a = func_calling("a", &[molt_ir::FunctionId(1)]);
         // `b` is a trivial leaf: a single ConstNone op + Return. Inlinable.
         let mut b = TirFunction::new(
             "b".into(),

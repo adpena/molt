@@ -1032,11 +1032,24 @@ key, pre-order ordinal of the call, decorator or class build in the function's o
 
 Rule 1 (HF-1068): the emitter writes no string-keyed attr. Every payload is a typed field or a typed side
 table keyed by op or value id. Debt, which only shrinks (HF-1068's first evidence): the SSA lift
-wrote 34 keys backends read at the start of this migration. Remaining literal keys include
-`s_value` and `bytes`. Integer and boolean constants carry inline scalars and float constants
-carry exact IEEE bits in `OpPayload`. Exception edges and field access carry their own label and
+wrote 34 keys backends read at the start of this migration. Integer and boolean constants carry
+inline scalars and float constants carry exact IEEE bits in `OpPayload`. String, bytes and wide
+integer constants carry an owned literal payload. It preserves the wire distinction between text
+and bytes, including the surrogate-safe bytes of a Python string. GVN reads the typed payload.
+Exception edges and field access carry their own label and
 byte-offset payloads. The field payload preserves the plain access, guarded fallback and probe
 contracts through TIR verification, optimization, serialization and shared lowering.
+
+The SimpleIR lift admits the text field once under its generated op-kind role.
+Named operations intern it in the existing TIR name table.
+Literal operations own their text or bytes through the literal payload.
+Bound compiled and runtime calls carry FunctionId and RuntimeFn.
+Frame and native routes carry the existing typed routing facts.
+Each role's reader uses that carrier through cloning, optimization and both backends.
+Serialization validates the role and remaps interned names with the function.
+SimpleIR emission projects text from the carrier at the wire boundary.
+Remove map writes and reads together for each complete producer family.
+Retire the attr key after the last family and reject it on typed families during migration.
 Cranelift similarly models fixed-width instruction immediates as typed values
 ([immediate operands](https://docs.rs/cranelift-codegen/0.126.1/cranelift_codegen/ir/immediates/index.html)).
 Prepared TIR cache keys include the serializer's wire-format identity even in explicit directories.

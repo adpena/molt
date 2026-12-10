@@ -5902,6 +5902,32 @@ impl RuntimeFn {
             Self::Buffer2dCols | Self::Buffer2dGet | Self::Buffer2dRows | Self::OperatorIndex
         )
     }
+    /// A primitive of the runtime's threading facility.
+    pub const fn is_thread_entry(self) -> bool {
+        matches!(
+            self,
+            Self::ThreadCurrentIdent
+                | Self::ThreadCurrentNativeId
+                | Self::ThreadDrop
+                | Self::ThreadIdent
+                | Self::ThreadIsAlive
+                | Self::ThreadJoin
+                | Self::ThreadNativeId
+                | Self::ThreadPoll
+                | Self::ThreadRegistryActiveCount
+                | Self::ThreadRegistryCurrent
+                | Self::ThreadRegistryForget
+                | Self::ThreadRegistryRegister
+                | Self::ThreadRegistrySetMain
+                | Self::ThreadRegistrySnapshot
+                | Self::ThreadSpawn
+                | Self::ThreadSpawnShared
+                | Self::ThreadStackSizeGet
+                | Self::ThreadStackSizeSet
+                | Self::ThreadSubmit
+                | Self::ThreadTimeoutMax
+        )
+    }
     /// The entry's runtime callable identity and trampoline ABI; a
     /// callable's arity is `params()`.
     pub const fn callable(self) -> Option<RuntimeCallableFacts> {

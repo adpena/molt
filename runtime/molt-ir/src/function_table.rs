@@ -305,9 +305,14 @@ pub(crate) fn bind_function_reference(
         return Ok(None);
     };
     match symbols.get(symbol).copied() {
-        None if role == Required && outside == OutsideSymbols::Reject => Err(format!(
-            "{caller}: `{kind}` names `{symbol}`, which no function in the program defines or declares"
-        )),
+        None if outside == OutsideSymbols::Reject
+            && (role == Required
+                || crate::tir::call_targets::runtime_symbol_for_kind(kind, symbol).is_none()) =>
+        {
+            Err(format!(
+                "{caller} op#{index}: `{kind}` target `{symbol}` has no admitted function or runtime entry"
+            ))
+        }
         target => Ok(target),
     }
 }

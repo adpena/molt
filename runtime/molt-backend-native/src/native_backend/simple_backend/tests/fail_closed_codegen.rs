@@ -156,7 +156,7 @@ fn compile_caller_with_predeclared_helper(physical_params: usize, caller: Functi
 }
 
 #[test]
-#[should_panic(expected = "builtin_func target `helper` has no runtime callable ABI")]
+#[should_panic(expected = "builtin_func has no admitted runtime entry")]
 fn builtin_func_rejects_compiled_target_even_with_declared_machine_signature() {
     compile_caller_with_predeclared_helper(
         2,

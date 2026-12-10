@@ -6,6 +6,7 @@
 use super::*;
 #[cfg(feature = "llvm")]
 use crate::llvm_backend::execution_abi::ExecutionModuleExt;
+use molt_ir::tir::ops::OpPayload;
 
 const RESUME_STATE: i64 = 7;
 const RUNNING_STATE: i64 = 9;
@@ -18,10 +19,6 @@ struct NormalizedWait {
 
 fn tir_op(opcode: OpCode, operands: Vec<ValueId>, results: Vec<ValueId>, attrs: AttrDict) -> TirOp {
     TirOp::new(opcode, operands, results).with_attrs(attrs)
-}
-
-fn state_attr(state: i64) -> AttrDict {
-    AttrDict::from_iter([("value".into(), AttrValue::Int(state))])
 }
 
 /// The wait `drop_insertion::activation` exposes, over the poll frame
@@ -50,29 +47,22 @@ fn normalized_wait(name: &str, poll_call: bool) -> NormalizedWait {
     let pending = func.fresh_block();
     let ready = func.fresh_block();
     let mut poll_ops = vec![
-        tir_op(
-            OpCode::ClosureLoad,
-            vec![ValueId(0)],
-            vec![future],
-            state_attr(0),
-        ),
-        tir_op(OpCode::StateSet, vec![], vec![], state_attr(RESUME_STATE)),
+        TirOp::new(OpCode::ClosureLoad, vec![ValueId(0)], vec![future])
+            .with_payload(OpPayload::ActivationSlot(0)),
+        TirOp::new(OpCode::StateSet, vec![], vec![])
+            .with_payload(OpPayload::ResumeState(RESUME_STATE)),
     ];
     if !poll_call {
-        poll_ops.push(tir_op(
-            OpCode::ClosureLoad,
-            vec![ValueId(0)],
-            vec![polled],
-            state_attr(8),
-        ));
+        poll_ops.push(
+            TirOp::new(OpCode::ClosureLoad, vec![ValueId(0)], vec![polled])
+                .with_payload(OpPayload::ActivationSlot(8)),
+        );
     }
     if poll_call {
-        poll_ops.push(tir_op(
-            OpCode::Call,
-            vec![future],
-            vec![polled],
-            AttrDict::from_iter([("s_value".into(), AttrValue::Str("molt_future_poll".into()))]),
-        ));
+        poll_ops.push(
+            TirOp::new(OpCode::Call, vec![future], vec![polled])
+                .with_runtime(RuntimeFn::FuturePoll),
+        );
     }
     poll_ops.push(tir_op(
         OpCode::IsPending,
@@ -112,7 +102,8 @@ fn normalized_wait(name: &str, poll_call: bool) -> NormalizedWait {
         id: ready,
         args: vec![],
         ops: vec![
-            tir_op(OpCode::StateSet, vec![], vec![], state_attr(RUNNING_STATE)),
+            TirOp::new(OpCode::StateSet, vec![], vec![])
+                .with_payload(OpPayload::ResumeState(RUNNING_STATE)),
             tir_op(OpCode::DecRef, vec![future], vec![], AttrDict::default()),
         ],
         terminator: Terminator::Return {
@@ -201,54 +192,36 @@ fn activation_ops_save_state_test_the_exact_sentinel_and_register_the_frame() {
     );
 }
 
-/// A first-class TIR `Call` names its static target in `s_value`. With a
-/// canonical runtime row it lowers through that row; without one it fails
-/// closed. `molt_chan_recv/1` is an existing poll row.
+/// A first-class TIR `Call` lowers through its admitted poll row.
 #[test]
 fn first_class_calls_use_only_their_canonical_runtime_row() {
-    for (symbol, classified) in [("molt_chan_recv", true), ("molt_unclassified_poll", false)] {
-        let ctx = Context::create();
-        let mut backend = make_backend(&ctx);
-        admit_runtime_entry(&mut backend, symbol);
-        let mut func = TirFunction::new(
-            format!("first_class_{symbol}"),
-            vec![TirType::DynBox],
-            TirType::DynBox,
-            molt_ir::FunctionReturnAbi::Value,
-        );
-        let result = func.fresh_value();
-        let entry = func.block_mut(func.entry_block);
-        entry.ops.push(tir_op(
-            OpCode::Call,
-            vec![ValueId(0)],
-            vec![result],
-            AttrDict::from_iter([("s_value".into(), AttrValue::Str(symbol.into()))]),
-        ));
-        entry.terminator = Terminator::Return {
-            values: vec![result],
-        };
-        let lowered = try_lower_tir_to_llvm(&func, &backend);
-        if classified {
-            let ir = lowered
-                .unwrap_or_else(|err| panic!("{symbol}: {err}"))
-                .print_to_string()
-                .to_string();
-            assert!(
-                ir.contains_execution(&format!("%{symbol} = call i64 @{symbol}(i64 %0)")),
-                "{ir}"
-            );
-            // The owned poll word is the returned value itself.
-            assert!(
-                ir.contains_execution(&format!("ret i64 %{symbol}\n")),
-                "{ir}"
-            );
-            assert!(!ir.contains_execution("@__molt_inline_retain("), "{ir}");
-            assert!(!ir.contains_execution("@__molt_inline_release("), "{ir}");
-        } else {
-            let err = lowered.expect_err("an unclassified first-class call must fail closed");
-            assert_lowering_error_contains(&err, "has no exact native linkage ABI");
-        }
-    }
+    let ctx = Context::create();
+    let mut backend = make_backend(&ctx);
+    backend.runtime_callable_symbols.insert(RuntimeFn::ChanRecv);
+    let mut func = TirFunction::new(
+        "first_class_poll".into(),
+        vec![TirType::DynBox],
+        TirType::DynBox,
+        molt_ir::FunctionReturnAbi::Value,
+    );
+    let result = func.fresh_value();
+    let entry = func.block_mut(func.entry_block);
+    entry.ops.push(
+        TirOp::new(OpCode::Call, vec![ValueId(0)], vec![result]).with_runtime(RuntimeFn::ChanRecv),
+    );
+    entry.terminator = Terminator::Return {
+        values: vec![result],
+    };
+    let ir = lower_tir_to_llvm(&func, &backend)
+        .print_to_string()
+        .to_string();
+    assert!(
+        ir.contains_execution("%molt_chan_recv = call i64 @molt_chan_recv(i64 %0)"),
+        "{ir}"
+    );
+    assert!(ir.contains_execution("ret i64 %molt_chan_recv\n"), "{ir}");
+    assert!(!ir.contains_execution("@__molt_inline_retain("), "{ir}");
+    assert!(!ir.contains_execution("@__molt_inline_release("), "{ir}");
 }
 
 /// The normalized wait's poll is a first-class `Call` to `molt_future_poll`.
@@ -326,12 +299,10 @@ fn drop_inserted_lowering_rejects_a_hidden_suspension() {
     func.insert_block(TirBlock {
         id: first,
         args: vec![],
-        ops: vec![tir_op(
-            OpCode::StateYield,
-            vec![none],
-            vec![],
-            state_attr(RESUME_STATE),
-        )],
+        ops: vec![
+            TirOp::new(OpCode::StateYield, vec![none], vec![])
+                .with_payload(OpPayload::ResumeState(RESUME_STATE)),
+        ],
         terminator: Terminator::Unreachable,
     });
     func.insert_block(TirBlock {

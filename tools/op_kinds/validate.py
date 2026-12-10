@@ -78,7 +78,7 @@ from .schema import (
 )
 
 from .errors import OpKindTableError
-from .registration import validate_registration
+from .registration import registered_simpleir_kinds, validate_registration
 from .frontend_validate import (
     _frontend_effect_class_map,  # noqa: F401 - generator facade export
     _frontend_effect_from_opcode,  # noqa: F401 - generator facade export
@@ -139,6 +139,11 @@ def load_table(table_path: Path = TABLE) -> dict:
             raise OpKindTableError(f"duplicate [[opcode]] name: {name}")
         seen_opcodes.add(name)
         opcodes_by_name[name] = row
+        if "mnemonic" in row and (
+            not isinstance(row["mnemonic"], str)
+            or re.fullmatch(r"[a-z][a-z0-9_]*", row["mnemonic"]) is None
+        ):
+            raise OpKindTableError(f"opcode {name}: invalid mnemonic")
         if not isinstance(row.get("may_throw"), bool):
             raise OpKindTableError(f"opcode {name}: 'may_throw' must be a bool")
         if not isinstance(row.get("side_effecting"), bool):
@@ -1499,7 +1504,7 @@ def _validate_gvn_value_keyed_constant_facts(
             raise OpKindTableError(
                 "gvn_value_keyed_constant_opcodes rows must be inline tables"
             )
-        unknown = set(row) - {"opcode", "key", "attrs"}
+        unknown = set(row) - {"opcode", "key"}
         if unknown:
             raise OpKindTableError(
                 "gvn_value_keyed_constant_opcodes row has unknown fields "
@@ -1535,31 +1540,6 @@ def _validate_gvn_value_keyed_constant_facts(
             raise OpKindTableError(
                 f"gvn_value_keyed_constant_opcodes {opcode}: key must be one of "
                 f"{sorted(_GVN_VALUE_KEY_KINDS)}"
-            )
-        attrs = row.get("attrs", [])
-        if key in {"none_singleton", "int_payload", "bool_payload", "float_payload"}:
-            if attrs not in ([], None):
-                raise OpKindTableError(
-                    f"gvn_value_keyed_constant_opcodes {opcode}: {key} "
-                    "must not declare attrs"
-                )
-            continue
-        if not isinstance(attrs, list) or not attrs:
-            raise OpKindTableError(
-                f"gvn_value_keyed_constant_opcodes {opcode}: key {key!r} "
-                "requires a non-empty attrs list"
-            )
-        if not all(
-            isinstance(attr, str) and re.fullmatch(r"[_a-z][a-z0-9_]*", attr)
-            for attr in attrs
-        ):
-            raise OpKindTableError(
-                f"gvn_value_keyed_constant_opcodes {opcode}: attrs must be "
-                "attribute-name strings"
-            )
-        if len(set(attrs)) != len(attrs):
-            raise OpKindTableError(
-                f"gvn_value_keyed_constant_opcodes {opcode}: duplicate attrs"
             )
 
 
@@ -1827,6 +1807,22 @@ def _validate_ssa_attr_transport(
             raise OpKindTableError(
                 f"ssa_original_kind_preserving_kinds must not include {forbidden!r}"
             )
+    immediates = data.get("activation_immediate_kinds")
+    kinds = registered_simpleir_kinds(data)
+    payloads = {
+        "FrameEntry",
+        "FrameHome",
+        "PublishLocation",
+        "ActivationSlot",
+        "ResumeState",
+    }
+    if not isinstance(immediates, dict) or any(
+        kind not in kinds or not isinstance(payload, str) or payload not in payloads
+        for kind, payload in immediates.items()
+    ):
+        raise OpKindTableError(
+            "activation_immediate_kinds must map registered kinds to activation payload variants"
+        )
 
 
 def _validate_range_devirt_roles(data: dict, opcodes: set[str]) -> None:

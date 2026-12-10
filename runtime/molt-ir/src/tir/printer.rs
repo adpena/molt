@@ -6,7 +6,7 @@
 use super::blocks::{BlockId, Terminator, TirBlock};
 use super::function::{TirFunction, TirModule};
 use super::names::TirNameInterner;
-use super::ops::{AttrValue, Dialect, OpCode, TirOp};
+use super::ops::{AttrValue, Dialect, TirOp};
 use super::types::{FuncSignature, TirType};
 
 // ---------------------------------------------------------------------------
@@ -107,7 +107,7 @@ fn print_block(block: &TirBlock, names: &TirNameInterner) -> String {
 /// Print a single TirOp.
 fn print_op(op: &TirOp, names: &TirNameInterner) -> String {
     let dialect_prefix = print_dialect(op.dialect);
-    let opcode_name = print_opcode(&op.opcode);
+    let opcode_name = op.opcode.mnemonic();
 
     // Results.
     let results_str = if op.results.is_empty() {
@@ -195,18 +195,10 @@ fn print_op(op: &TirOp, names: &TirNameInterner) -> String {
         Some(runtime) => format!(" runtime={}{attrs_str}", runtime.symbol()),
         None => attrs_str,
     };
-    let attrs_str = match op.payload {
-        super::ops::OpPayload::None => attrs_str,
-        super::ops::OpPayload::Int(value)
-        | super::ops::OpPayload::ExceptionLabel(value)
-        | super::ops::OpPayload::FieldOffset(value) => {
-            format!(" value={value}{attrs_str}")
-        }
-        super::ops::OpPayload::Bool(value) => format!(" value={value}{attrs_str}"),
-        super::ops::OpPayload::Star(shape) => format!(" star={}{attrs_str}", shape.before),
-        super::ops::OpPayload::FloatBits(bits) => {
-            format!(" float={:?}{attrs_str}", f64::from_bits(bits))
-        }
+    let attrs_str = if op.payload.is_none() {
+        attrs_str
+    } else {
+        format!(" {}{attrs_str}", op.payload)
     };
 
     // Source span.
@@ -286,173 +278,6 @@ pub fn print_dialect(dialect: Dialect) -> &'static str {
         Dialect::Gpu => "gpu",
         Dialect::Par => "par",
         Dialect::Simd => "simd",
-    }
-}
-
-/// Return the lowercase TIR opcode name.
-pub fn print_opcode(op: &OpCode) -> &'static str {
-    match op {
-        OpCode::FrameSetLocation => "frame_set_location",
-        OpCode::SplicedFrameSlot => "spliced_frame_slot",
-        OpCode::SplicedFrameObserved => "spliced_frame_observed",
-        OpCode::Add => "add",
-        OpCode::CheckedAdd => "checked_add",
-        OpCode::Sub => "sub",
-        OpCode::Mul => "mul",
-        OpCode::CheckedMul => "checked_mul",
-        OpCode::InplaceAdd => "inplace_add",
-        OpCode::InplaceSub => "inplace_sub",
-        OpCode::InplaceMul => "inplace_mul",
-        OpCode::Div => "div",
-        // Canonical wire spelling (op_kinds.toml); matches lower_to_simple.
-        OpCode::FloorDiv => "floordiv",
-        OpCode::Mod => "mod",
-        OpCode::Pow => "pow",
-        OpCode::Neg => "neg",
-        OpCode::Pos => "pos",
-        OpCode::Eq => "eq",
-        OpCode::Ne => "ne",
-        OpCode::Lt => "lt",
-        OpCode::Le => "le",
-        OpCode::Gt => "gt",
-        OpCode::Ge => "ge",
-        OpCode::Is => "is",
-        OpCode::IsNot => "is_not",
-        OpCode::In => "in",
-        OpCode::NotIn => "not_in",
-        OpCode::BitAnd => "bit_and",
-        OpCode::BitOr => "bit_or",
-        OpCode::BitXor => "bit_xor",
-        OpCode::BitNot => "bit_not",
-        OpCode::Shl => "shl",
-        OpCode::Shr => "shr",
-        OpCode::And => "and",
-        OpCode::Or => "or",
-        OpCode::Not => "not",
-        OpCode::Bool => "bool",
-        OpCode::Alloc => "alloc",
-        OpCode::StackAlloc => "stack_alloc",
-        OpCode::ObjectNewBound => "object_new_bound",
-        OpCode::ObjectAllocPlanned => "object_alloc_planned",
-        OpCode::Free => "free",
-        OpCode::LoadAttr => "load_attr",
-        OpCode::LoadMethod => "load_method",
-        OpCode::LoadSpecialMethod => "load_special_method",
-        OpCode::LoadSuperMethod => "load_super_method",
-        OpCode::StoreAttr => "store_attr",
-        OpCode::DelAttr => "del_attr",
-        OpCode::Index => "index",
-        OpCode::StoreIndex => "store_index",
-        OpCode::DelIndex => "del_index",
-        OpCode::DeleteVar => "delete_var",
-        OpCode::Call => "call",
-        OpCode::CallClassCandidate => "call_class_candidate",
-        OpCode::CallMethod => "call_method",
-        OpCode::CallLoadedMethod => "call_loaded_method",
-        OpCode::CallargsPushMethodReceiver => "callargs_push_method_receiver",
-        OpCode::CallBuiltin => "call_builtin",
-        OpCode::OrdAt => "ord_at",
-        OpCode::BoxVal => "box_val",
-        OpCode::UnboxVal => "unbox_val",
-        OpCode::TryBuffer2dLoadI64 => "try_buffer2d_load_i64",
-        OpCode::TryBuffer2dStoreI64 => "try_buffer2d_store_i64",
-        OpCode::TryAcquirePackedBuffer2d => "try_acquire_packed_buffer2d",
-        OpCode::LoadPackedBuffer2d => "load_packed_buffer2d",
-        OpCode::StorePackedBuffer2d => "store_packed_buffer2d",
-        OpCode::ProbeInlineField => "probe_inline_field",
-        OpCode::FrameEntryAdmits => "frame_entry_admits",
-        OpCode::FrameRegionAdmits => "frame_region_admits",
-        OpCode::StringLiteralCellReady => "string_literal_cell_ready",
-        OpCode::IsInlineInt => "is_inline_int",
-        OpCode::UnboxInlineInt => "unbox_inline_int",
-        OpCode::IsBoolWord => "is_bool_word",
-        OpCode::IsFloatWord => "is_float_word",
-        OpCode::UnboxFloatWord => "unbox_float_word",
-        OpCode::IntToFloat => "int_to_float",
-        OpCode::FloatSqrt => "float_sqrt",
-        OpCode::UnboxBoolWord => "unbox_bool_word",
-        OpCode::BoxInlineInt => "box_inline_int",
-        OpCode::CodeIs => "code_is",
-        OpCode::DirectCall => "direct_call",
-        OpCode::FunctionClosure => "function_closure",
-        OpCode::RecursionAdmits => "recursion_admits",
-        OpCode::RecursionCount => "recursion_count",
-        OpCode::RecursionRelease => "recursion_release",
-        OpCode::CallRuntime => "call_runtime",
-        OpCode::NativeSymbolAddr => "native_symbol_addr",
-        OpCode::CallNative => "call_native",
-        OpCode::IncRef => "inc_ref",
-        OpCode::DecRef => "dec_ref",
-        OpCode::DelBoundary => "del_boundary",
-        OpCode::BuildList => "build_list",
-        OpCode::BuildDict => "build_dict",
-        OpCode::BuildTuple => "build_tuple",
-        OpCode::BuildSet => "build_set",
-        OpCode::BuildSlice => "build_slice",
-        OpCode::GetIter => "get_iter",
-        OpCode::IterNext => "iter_next",
-        OpCode::IterNextUnboxed => "iter_next_unboxed",
-        OpCode::IterNextUnpack2 => "iter_next_unpack2",
-        OpCode::StringSplitFieldSpan => "string_split_field_span",
-        OpCode::StringSplitFieldOrdAtBounds => "string_split_field_ord_at_bounds",
-        OpCode::StringSplitFieldEqAtBounds => "string_split_field_eq_at_bounds",
-        OpCode::UnpackSequence => "unpack_sequence",
-        OpCode::UnpackStar => "unpack_star",
-        OpCode::ForIter => "for_iter",
-        OpCode::AllocTask => "alloc_task",
-        OpCode::StateSwitch => "state_switch",
-        OpCode::StateTransition => "state_transition",
-        OpCode::StateYield => "state_yield",
-        OpCode::StateSet | OpCode::IsPending | OpCode::TaskWait => {
-            super::op_kinds_generated::opcode_canonical_kind_table(*op)
-                .expect("state operations have canonical wire kinds")
-                .as_str()
-        }
-        OpCode::ClosureLoad => "closure_load",
-        OpCode::ClosureStore => "closure_store",
-        OpCode::FrameContextSet => "frame_context_set",
-        OpCode::Yield => "yield",
-        OpCode::YieldFrom => "yield_from",
-        OpCode::Raise => "raise",
-        OpCode::CheckException => "check_exception",
-        OpCode::ExceptionPending => "exception_pending",
-        OpCode::AsyncWorkPending => "async_work_pending",
-        OpCode::FunctionDefaultsVersion => "function_defaults_version",
-        OpCode::TryStart => "try_start",
-        OpCode::TryEnd => "try_end",
-        OpCode::StateBlockStart => "state_block_start",
-        OpCode::StateBlockEnd => "state_block_end",
-        OpCode::ModuleSlot => "module_slot",
-        OpCode::GlobalSlotBase => "global_slot_base",
-        OpCode::GlobalSlotGet => "global_slot_get",
-        OpCode::StaticCellBase => "static_cell_base",
-        OpCode::StaticCellLoad => "static_cell_load",
-        OpCode::StaticCellSet => "static_cell_set",
-        OpCode::ConstInt => "const_int",
-        OpCode::ConstBigInt => "const_bigint",
-        OpCode::ConstFloat => "const_float",
-        OpCode::ConstStr => "const_str",
-        OpCode::ConstBool => "const_bool",
-        OpCode::ConstNone => "const_none",
-        OpCode::ConstBytes => "const_bytes",
-        OpCode::Copy => "copy",
-        OpCode::ModuleImportClosed => "module_import_closed",
-        OpCode::ImportFrom => "import_from",
-        OpCode::ModuleCacheGet => "module_cache_get",
-        OpCode::ModuleCacheSet => "module_cache_set",
-        OpCode::ModuleCacheDel => "module_cache_del",
-        OpCode::ModuleGetAttr => "module_get_attr",
-        OpCode::ModuleImportFrom => "module_import_from",
-        OpCode::ModuleGetGlobal => "module_get_global",
-        OpCode::ModuleGetName => "module_get_name",
-        OpCode::ModuleSetAttr => "module_set_attr",
-        OpCode::ModuleDelGlobal => "module_del_global",
-        OpCode::ModuleDelGlobalIfPresent => "module_del_global_if_present",
-        OpCode::ScfIf => "if",
-        OpCode::ScfFor => "for",
-        OpCode::ScfWhile => "while",
-        OpCode::ScfYield => "yield",
-        OpCode::WarnStderr => "warn_stderr",
     }
 }
 
@@ -711,9 +536,9 @@ mod tests {
 
     #[test]
     fn print_opcode_spot_checks() {
-        assert_eq!(print_opcode(&OpCode::Add), "add");
-        assert_eq!(print_opcode(&OpCode::ConstInt), "const_int");
-        assert_eq!(print_opcode(&OpCode::BuildList), "build_list");
+        assert_eq!(OpCode::Add.mnemonic(), "add");
+        assert_eq!(OpCode::ConstInt.mnemonic(), "const_int");
+        assert_eq!(OpCode::BuildList.mnemonic(), "build_list");
     }
 
     #[test]

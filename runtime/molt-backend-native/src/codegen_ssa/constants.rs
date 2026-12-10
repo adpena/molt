@@ -17,7 +17,7 @@ use molt_ir::tir::op_kinds_generated::{
 use super::builder::{CodegenBuilder, IntComparison, MachineKind};
 use super::function::FunctionCx;
 use super::value_table::HeldCarrier;
-use crate::tir::ops::{AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::types::TirType;
 
 /// The cell of the literal (`kind`, `bytes`) in this object: one private,
@@ -39,9 +39,11 @@ fn string_literal_cell_ready<B: CodegenBuilder>(
     functions: &molt_ir::FunctionTable,
 ) -> B::Predicate {
     let provider = op.callee.expect("verified literal cell provider");
-    if functions.defines(provider)
-        && let Some(AttrValue::Bytes(bytes)) = op.attrs.get("bytes")
-    {
+    if functions.defines(provider) {
+        let bytes = op
+            .payload
+            .literal_bytes_value()
+            .expect("verified literal cell bytes");
         let cell = literal_cell(b, LiteralKind::Str, bytes);
         let word = b.load_word(cell, 0);
         let empty = b.constant(0);
@@ -160,7 +162,7 @@ mod tests {
     use super::*;
     use crate::representation_plan::ProducerCarrierPlan;
     use crate::tir::function::TirFunction;
-    use crate::tir::ops::AttrDict;
+    use crate::tir::ops::{AttrDict, AttrValue};
     use crate::tir::values::ValueId;
 
     /// Lower one constant op binding %0; the fact is the carrier it bound.
@@ -281,9 +283,8 @@ mod tests {
 
     #[cfg(feature = "native-backend")]
     fn literal_op(opcode: OpCode, payload: &[u8], result: u32) -> TirOp {
-        let mut attrs = AttrDict::default();
-        attrs.insert("bytes".into(), AttrValue::Bytes(payload.to_vec()));
-        TirOp::new(opcode, vec![], vec![ValueId(result)]).with_attrs(attrs)
+        TirOp::new(opcode, vec![], vec![ValueId(result)])
+            .with_payload(crate::tir::ops::OpPayload::literal_bytes(payload))
     }
 
     /// A heap literal's first evaluation fills its cell through one runtime
@@ -350,9 +351,11 @@ mod tests {
     #[test]
     fn probing_a_literal_cell_only_sees_an_actual_fill_of_its_kind_and_payload() {
         let probe = |bytes: &[u8], result, provider| {
-            let mut op = literal_op(OpCode::StringLiteralCellReady, bytes, result);
-            op.callee = Some(molt_ir::FunctionId::from_index(provider));
-            op
+            TirOp::string_literal_cell_ready(
+                molt_ir::FunctionId::from_index(provider),
+                bytes,
+                ValueId(result),
+            )
         };
         let run = literals(vec![
             probe(b"context", 0, 0),

@@ -2,7 +2,6 @@ use super::*;
 use crate::tir::analysis::AnalysisManager;
 use crate::tir::op_kinds_generated::ExceptionEdgeKind;
 use crate::tir::op_kinds_generated::ProofKind;
-use crate::tir::ops::AttrValue;
 
 /// How the fixture's loop departs from the canonical counted loop.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -117,14 +116,11 @@ fn counted_loop(variant: Variant) -> Fixture {
         func.value_types.insert(home, TirType::I64);
         let mut store = op(OpCode::Copy, vec![induction], vec![home]);
         store.origin = Some(molt_ir::OpKind::FrameHomeStore);
-        store.attrs.insert("value".into(), AttrValue::Int(0));
+        store.payload = molt_ir::tir::ops::OpPayload::FrameHome(0);
         body_ops.insert(0, store);
     }
     if variant == Variant::CallInBody {
-        let mut call = op(OpCode::Call, vec![], vec![]);
-        call.attrs
-            .insert("s_value".into(), AttrValue::Str("work".into()));
-        body_ops.push(call);
+        body_ops.push(op(OpCode::Call, vec![], vec![]));
         body_ops.push(poll_check(90));
     }
     body_ops.push(poll_check(90));

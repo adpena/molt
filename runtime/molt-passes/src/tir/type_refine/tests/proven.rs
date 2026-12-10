@@ -5,12 +5,7 @@ fn constants_are_proven() {
     let ops = vec![
         TirOp::const_int(42, ValueId(0)),
         TirOp::const_float(2.5, ValueId(1)),
-        make_op(
-            OpCode::ConstStr,
-            vec![],
-            vec![ValueId(2)],
-            str_attr("hello"),
-        ),
+        TirOp::const_str("hello", ValueId(2)),
     ];
     let mut func = single_block_func(ops, 3);
     refine_types(&mut func);

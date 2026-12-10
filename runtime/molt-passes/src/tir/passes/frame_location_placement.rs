@@ -27,7 +27,7 @@ use crate::tir::op_kinds_generated::{
     ExceptionEdgeKind, copy_kind_is_binding_release_table, opcode_is_state_machine_table,
     opcode_is_temporary_release_table,
 };
-use crate::tir::ops::{AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
 use molt_ir::ExecutionContextPolicy;
@@ -82,10 +82,7 @@ fn check_handler(op: &TirOp, labels: &HashMap<i64, BlockId>) -> Option<BlockId> 
 }
 
 pub(super) fn home_slot(op: &TirOp) -> Option<usize> {
-    match op.attrs.get("value") {
-        Some(AttrValue::Int(slot)) => usize::try_from(*slot).ok(),
-        _ => None,
-    }
+    usize::try_from(op.frame_home_index()?).ok()
 }
 
 /// Reverse-post-order is not required for correctness; a sorted order keeps
@@ -610,8 +607,8 @@ fn for_each_reaching_word(
         };
         for op in &block.ops {
             if op.opcode == OpCode::FrameSetLocation {
-                if let Some(AttrValue::Int(location)) = op.attrs.get("value") {
-                    word = Word::Known(*location);
+                if let Some(location) = op.published_location() {
+                    word = Word::Known(location);
                 }
                 continue;
             }
@@ -632,8 +629,8 @@ fn for_each_reaching_word(
         };
         for (index, op) in func.block(bid).ops.iter().enumerate() {
             if op.opcode == OpCode::FrameSetLocation {
-                if let Some(AttrValue::Int(location)) = op.attrs.get("value") {
-                    word = Word::Known(*location);
+                if let Some(location) = op.published_location() {
+                    word = Word::Known(location);
                 }
                 continue;
             }

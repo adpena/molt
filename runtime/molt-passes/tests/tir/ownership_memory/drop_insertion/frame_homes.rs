@@ -79,7 +79,7 @@ fn capture(read: ValueId, result: ValueId) -> TirOp {
 /// A frame home access spelled `kind` on code slot `slot`.
 fn home(kind: molt_ir::OpKind, slot: i64, operands: Vec<ValueId>, results: Vec<ValueId>) -> TirOp {
     let mut access = original_copy_with_operands(kind, operands, results);
-    access.attrs.insert("value".into(), AttrValue::Int(slot));
+    access.payload = molt_ir::tir::ops::OpPayload::FrameHome(slot);
     access
 }
 

@@ -136,14 +136,12 @@ fn frame(func: &TirFunction, id: FunctionId, prefix: FramePrefix) -> Option<Fram
     {
         return None;
     }
-    let AttrValue::Int(encoded) = entry.attrs.get("value")? else {
-        return None;
-    };
+    let encoded = entry.frame_entry_value()?;
     let AttrValue::Str(owner) = entry.attrs.get("s_value")? else {
         return None;
     };
-    let shape = FrameEntryKind::from_entry_value(*encoded).shape()?;
-    if owner.is_empty() || shape.entry_value() != *encoded {
+    let shape = FrameEntryKind::from_entry_value(encoded).shape()?;
+    if owner.is_empty() || shape.entry_value() != encoded {
         return None;
     }
     Some(Frame {
@@ -761,14 +759,14 @@ mod tests {
                 {"kind":"const_str","bytes":[237,160,128],"out":"literal"},
                 {"kind":"check_exception","exception_edge":"origin","value":90},
                 {"kind":"frame_set_location","value":3},
-                {"kind":"call","s_value":"second","args":["first_cell","literal","h_object"],"out":"checked"},
+                {"kind":"call","args":["first_cell","literal","h_object"],"out":"checked"},
                 {"kind":"check_exception","exception_edge":"origin","value":90},
                 {"kind":"frame_home_store","value":3,"args":["checked"],"out":"checked_home"},
                 {"kind":"const_none","out":"second_cell"},
                 {"kind":"binding_alias","args":["second_cell"],"out":"held_fn"},
                 {"kind":"binding_alias","args":["checked_home"],"out":"held_object"},
                 {"kind":"frame_set_location","value":5},
-                {"kind":"call","s_value":"third","args":["held_fn","h_column","held_object","h_row"],"out":"got"},
+                {"kind":"call","args":["held_fn","h_column","held_object","h_row"],"out":"got"},
                 {"kind":"check_exception","exception_edge":"origin","value":90},
                 {"kind":"frame_set_location","value":1}
             ]),
@@ -777,11 +775,13 @@ mod tests {
 
         let first_cell = wrapper.names().find("first_cell");
         let second_cell = wrapper.names().find("second_cell");
+        let checked = wrapper.names().find("checked");
+        let got = wrapper.names().find("got");
         let fixture_module = wrapper.intern_name("fixture");
         // Install the same typed publications supplied by module integration.
         for op in wrapper.blocks_mut().flat_map(|b| &mut b.ops) {
             if op.origin == Some(OpKind::TraceEnterSlot) {
-                op.attrs.insert("value".into(), AttrValue::Int(4));
+                op.payload = molt_ir::tir::ops::OpPayload::FrameEntry(4);
             } else if op.opcode == OpCode::ConstNone {
                 let Some(name) = op.simple_ir_out() else {
                     continue;
@@ -799,13 +799,11 @@ mod tests {
                     init_once: true,
                 }));
             } else if op.opcode == OpCode::Call {
-                let Some(AttrValue::Str(name)) = op.attrs.remove("s_value") else {
-                    panic!("typed call")
-                };
-                op.callee = Some(match name.as_str() {
-                    "second" => helper_id,
-                    "third" => leaf_id,
-                    _ => unreachable!(),
+                let result = op.simple_ir_out().expect("the call's named result");
+                op.callee = Some(match Some(result) {
+                    id if id == checked => helper_id,
+                    id if id == got => leaf_id,
+                    _ => panic!("a fixture call has no compiled target"),
                 });
                 op.origin = Some(OpKind::CallGuarded);
                 op.set_proven_target(true);

@@ -17,10 +17,8 @@ fn make_const_int(value: i64, out: ValueId) -> TirOp {
     TirOp::const_int(value, out)
 }
 
-fn make_call(callee: &str, out: ValueId) -> TirOp {
-    let mut attrs = AttrDict::default();
-    attrs.insert("s_value".into(), AttrValue::Str(callee.to_string()));
-    TirOp::new(OpCode::Call, vec![], vec![out]).with_attrs(attrs)
+fn make_call(out: ValueId) -> TirOp {
+    TirOp::new(OpCode::Call, vec![], vec![out])
 }
 
 #[test]
@@ -76,9 +74,7 @@ fn frame_region_clear_fact_survives_only_nonraising_backedges() {
 
     let result = func.fresh_value();
     func.value_types.insert(result, TirType::DynBox);
-    func.block_mut(latch)
-        .ops
-        .push(make_call("callback", result));
+    func.block_mut(latch).ops.push(make_call(result));
     let after = pending(&func);
     assert!(after[&header]);
     assert!(after[&latch]);
@@ -397,7 +393,7 @@ fn check_after_call_kept() {
     let mut func = make_func_with_block(vec![
         make_const_int(1, ValueId(0)),
         make_check_exception(),
-        make_call("foo", ValueId(1)),
+        make_call(ValueId(1)),
         make_check_exception(),
     ]);
     let stats = run(&mut func);
@@ -429,7 +425,7 @@ fn many_redundant_checks_collapsed() {
         make_check_exception(),
         make_const_int(3, ValueId(2)),
         make_check_exception(),
-        make_call("foo", ValueId(3)),
+        make_call(ValueId(3)),
         make_check_exception(),
         make_check_exception(),
     ]);
@@ -476,10 +472,7 @@ fn checked_loop_entry_through_line_drops_header_observer() {
 
 #[test]
 fn first_check_in_successor_kept_when_predecessor_may_raise() {
-    let mut func = make_two_block_func(
-        vec![make_call("foo", ValueId(1))],
-        vec![make_check_exception()],
-    );
+    let mut func = make_two_block_func(vec![make_call(ValueId(1))], vec![make_check_exception()]);
     let stats = run(&mut func);
     assert_eq!(stats.ops_removed, 0);
     assert_eq!(func.block(BlockId(1)).ops.len(), 1);
@@ -747,7 +740,7 @@ fn class_allocation_preserves_pending_exception_checks_across_blocks() {
 }
 
 fn operator_index() -> TirOp {
-    let mut op = make_call("molt_operator_index", ValueId(1));
+    let mut op = make_call(ValueId(1));
     op.runtime = Some(molt_ir::runtime_fn_generated::RuntimeFn::OperatorIndex);
     op.origin = Some(molt_ir::OpKind::Call);
     op.operands = vec![ValueId(0)];
@@ -762,10 +755,9 @@ fn operator_index_captures_an_exact_int_as_an_owned_alias_only_on_clean_entry() 
         let mut integer = make_const_int(7, ValueId(0));
         integer.opcode = opcode;
         if opcode == OpCode::ConstBigInt {
-            integer.attrs = AttrDict::from_iter([(
-                "s_value".into(),
-                AttrValue::Str("18446744073709551617".into()),
-            )]);
+            integer.payload = molt_ir::tir::ops::OpPayload::literal_bytes(
+                molt_ir::literal_payload::integer_literal_bytes((1_i128 << 64) + 1),
+            );
         }
         let mut func = make_two_block_func(
             vec![integer, make_check_exception()],
@@ -812,7 +804,7 @@ fn operator_index_preserves_pending_errors_dynamic_dispatch_and_terminal_ownersh
             prefix.push(make_check_exception());
         }
         if refusal == "raising op" {
-            prefix.push(make_call("unknown", ValueId(3)));
+            prefix.push(make_call(ValueId(3)));
         }
         let mut call = operator_index();
         match refusal {

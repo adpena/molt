@@ -19,6 +19,81 @@ _DISCOVERY_SELECTION_CONTROLS = (
     ("c787db9dc0^", "c787db9dc0", "tests/test_molt_discovery_syntax.py"),
 )
 
+_TYPED_PAYLOAD_SELECTION_CONTROLS = (
+    (
+        "e3687d2376^",
+        "e3687d2376",
+        "probing_a_literal_cell_only_sees_an_actual_fill_of_its_kind_and_payload",
+    ),
+    (
+        "4723660d43^",
+        "4723660d43",
+        "an_unpacked_sequence_binds_each_target_the_runtime_wrote",
+    ),
+    (
+        "4723660d43^",
+        "4723660d43",
+        "a_closure_slot_store_is_read_back_from_the_owners_payload",
+    ),
+    (
+        "4723660d43^",
+        "4723660d43",
+        "generated_preserved_shapes_fail_before_target_lowering",
+    ),
+    (
+        "4723660d43^",
+        "4723660d43",
+        "three_suspensions_keep_resume_adjacency_default_and_metadata",
+    ),
+    (
+        "4723660d43^",
+        "4723660d43",
+        "state_yield_resume_continuation_is_linearized_immediately_after_suspend",
+    ),
+    (
+        "9d057d19b7^",
+        "9d057d19b7",
+        "typed_origin_roundtrips_and_legacy_identity_channels_are_rejected",
+    ),
+    (
+        "4723660d43^",
+        "4723660d43",
+        "scoped_frame_record_captures_a_zero_home_owner_and_skips_a_frameless_pop",
+    ),
+    (
+        "f1da76265d^",
+        "f1da76265d",
+        "builtin_func_rejects_compiled_target_even_with_declared_machine_signature",
+    ),
+    (
+        "4723660d43^",
+        "4723660d43",
+        "a_joined_home_gains_its_parameter_in_the_spliced_copy_only",
+    ),
+    (
+        "f1da76265d^",
+        "f1da76265d",
+        "threading_reachability_disables_promotion_module_wide",
+    ),
+)
+
+
+@pytest.mark.parametrize(("base", "tip", "test"), _TYPED_PAYLOAD_SELECTION_CONTROLS)
+def test_typed_payload_changes_select_consumers(
+    base: str, tip: str, test: str
+) -> None:
+    from tools.molt_dev_policy import GateConfig
+
+    root = consumer_gate.ROOT
+    if _git(root, "rev-parse", "--is-shallow-repository").strip() == "true":
+        pytest.skip("historical selection controls require the landing history")
+    changed = consumer_gate.changed_paths(root, tip, base=base)
+    plan = root / "tools/proof_plan.toml"
+    config = GateConfig.parse(plan.read_text(encoding="utf-8"), str(plan), root=root)
+    gates, _ = config.select(changed)
+    assert any(test in str(gate.command) for gate in gates)
+
+
 _RECEIPT_SELECTION_CONTROLS = (
     (
         "064e1a4b84",

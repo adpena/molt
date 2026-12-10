@@ -7,7 +7,7 @@
 
 use crate::tir::blocks::{BlockId, Terminator, TirBlock};
 use crate::tir::function::TirFunction;
-use crate::tir::ops::{AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::passes::spliced_frame::{self, Level};
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
@@ -63,9 +63,7 @@ pub(super) fn present(
     ops: &mut Vec<TirOp>,
 ) -> ValueId {
     if let Some(location) = caller_location {
-        let mut op = TirOp::new(OpCode::FrameSetLocation, vec![], vec![]);
-        op.attrs.insert("value".into(), AttrValue::Int(location));
-        ops.push(op);
+        ops.push(TirOp::publish_location(location));
     }
     let id = word(func, TirType::Bool);
     let op = TirOp::const_bool(true, id);

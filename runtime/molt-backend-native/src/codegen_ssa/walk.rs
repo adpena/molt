@@ -23,7 +23,7 @@ use super::{constants, pending, returns};
 use crate::representation_plan::ProducerCarrierPlan;
 use crate::tir::blocks::{BlockId, Terminator};
 use crate::tir::function::TirFunction;
-use crate::tir::ops::{AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 
 /// Where in the walk an op lowers: its block and the function's blocks,
 /// for the ops that end their block with an edge.
@@ -565,17 +565,14 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
     /// `ClosureLoad` and `ClosureStore`: the shared closure slot bodies
     /// address the owner's payload directly, so the owner's first word is an
     /// object address (a boxed pointer unboxed; a poll frame's raw `self`
-    /// unchanged), and the slot's byte offset is the op's `value`. A load is
+    /// unchanged), and the typed payload carries the slot's byte offset. A load is
     /// returned retained; a store retains the borrowed value and answers
     /// None.
     fn closure_slot_op(&mut self, b: &mut B, op: &TirOp) {
         let owner = self.operands().resolve(b, op.operands[0]);
         let owner = super::scalar::word_of(b, owner);
         let owner = molt_codegen_abi::boxed_word::generate_ptr_payload(b, owner);
-        let offset = match op.attrs.get("value") {
-            Some(&AttrValue::Int(offset)) => offset as u64,
-            _ => 0,
-        };
+        let offset = op.activation_slot_offset().unwrap_or(0) as u64;
         let offset = b.constant(offset);
         let admission = b.refcount_admission();
         if op.opcode == OpCode::ClosureLoad {
@@ -980,7 +977,7 @@ mod tests {
         ThreadState, run_function, run_function_in,
     };
     use crate::tir::blocks::TirBlock;
-    use crate::tir::ops::{AttrDict, AttrValue};
+    use crate::tir::ops::OpPayload;
     use crate::tir::types::TirType;
     use crate::tir::values::{TirValue, ValueId};
 
@@ -1053,17 +1050,13 @@ mod tests {
         })
     }
 
-    fn op(opcode: OpCode, operands: &[u32], results: &[u32], value: Option<i64>) -> TirOp {
-        let mut attrs = AttrDict::default();
-        if let Some(value) = value {
-            attrs.insert("value".into(), AttrValue::Int(value));
-        }
+    fn op(opcode: OpCode, operands: &[u32], results: &[u32], payload: Option<OpPayload>) -> TirOp {
         TirOp::new(
             opcode,
             operands.iter().map(|&id| ValueId(id)).collect(),
             results.iter().map(|&id| ValueId(id)).collect(),
         )
-        .with_attrs(attrs)
+        .with_payload(payload.unwrap_or_default())
     }
 
     #[test]
@@ -1283,10 +1276,13 @@ mod tests {
         func.execution_context = molt_ir::ir::ExecutionContextPolicy::Inherited;
         let result = func.fresh_value();
         let block = func.block_mut(func.entry_block);
-        block
-            .ops
-            .push(op(OpCode::FrameSetLocation, &[], &[], Some(13)));
-        let mut load = op(OpCode::Copy, &[], &[result.0], Some(0));
+        block.ops.push(TirOp::publish_location(13));
+        let mut load = op(
+            OpCode::Copy,
+            &[],
+            &[result.0],
+            Some(OpPayload::FrameHome(0)),
+        );
         load.origin = Some(molt_ir::OpKind::FrameHomeLoad);
         block.ops.push(load);
         block.terminator = Terminator::Return {
@@ -1798,7 +1794,7 @@ mod tests {
             OpCode::UnpackSequence,
             &[0],
             &targets.iter().map(|id| id.0).collect::<Vec<_>>(),
-            Some(3),
+            None,
         ));
         entry.terminator = Terminator::Return {
             values: vec![targets[2]],
@@ -1946,24 +1942,29 @@ mod tests {
             molt_ir::FunctionReturnAbi::Value,
         );
         let first = func.fresh_value();
-        let stored_none = func.fresh_value();
         let second = func.fresh_value();
-        for id in [first, stored_none, second] {
+        for id in [first, second] {
             func.value_types.insert(id, TirType::DynBox);
         }
         let entry = func.block_mut(func.entry_block);
-        entry
-            .ops
-            .push(op(OpCode::ClosureLoad, &[0], &[first.0], Some(8)));
+        entry.ops.push(op(
+            OpCode::ClosureLoad,
+            &[0],
+            &[first.0],
+            Some(OpPayload::ActivationSlot(8)),
+        ));
         entry.ops.push(op(
             OpCode::ClosureStore,
             &[0, 1],
-            &[stored_none.0],
-            Some(16),
+            &[],
+            Some(OpPayload::ActivationSlot(16)),
         ));
-        entry
-            .ops
-            .push(op(OpCode::ClosureLoad, &[0], &[second.0], Some(16)));
+        entry.ops.push(op(
+            OpCode::ClosureLoad,
+            &[0],
+            &[second.0],
+            Some(OpPayload::ActivationSlot(16)),
+        ));
         entry.terminator = Terminator::Return {
             values: vec![second],
         };

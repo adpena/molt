@@ -1,12 +1,4 @@
-use super::super::super::ops::{AttrValue, TirOp};
-
-/// Read an op's integer `value` attr (slot offset / next-state id).
-pub(in crate::tir::passes::generator_fusion) fn attr_value_int(op: &TirOp) -> Option<i64> {
-    match op.attrs.get("value") {
-        Some(AttrValue::Int(v)) => Some(*v),
-        _ => None,
-    }
-}
+use super::super::super::ops::TirOp;
 
 /// The poll function an `AllocTask` names, by its typed callee.
 pub(in crate::tir::passes::generator_fusion) fn poll_callee(

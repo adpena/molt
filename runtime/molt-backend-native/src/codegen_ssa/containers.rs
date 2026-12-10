@@ -478,20 +478,15 @@ impl Unpack {
     /// star only on `UnpackStar`; an exact unpack is the opcode or, for an
     /// op the lift preserved, its origin kind.
     fn of(op: &TirOp) -> Option<Self> {
-        match op.payload {
-            OpPayload::Star(shape) => Some(Self::Star {
+        if let OpPayload::Star(shape) = op.payload {
+            return Some(Self::Star {
                 before: shape.before as usize,
                 after: shape.after(op.results.len())?,
-            }),
-            OpPayload::None => (op.opcode == OpCode::UnpackSequence
-                || op.origin == Some(OpKind::UnpackSequence))
-            .then_some(Self::Exact),
-            OpPayload::FloatBits(_)
-            | OpPayload::Int(_)
-            | OpPayload::Bool(_)
-            | OpPayload::ExceptionLabel(_)
-            | OpPayload::FieldOffset(_) => None,
+            });
         }
+        (matches!(op.payload, OpPayload::None)
+            && (op.opcode == OpCode::UnpackSequence || op.origin == Some(OpKind::UnpackSequence)))
+        .then_some(Self::Exact)
     }
 }
 

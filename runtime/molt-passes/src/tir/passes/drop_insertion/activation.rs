@@ -9,7 +9,7 @@ use molt_ir::deterministic_hash::HashMap;
 
 use crate::tir::blocks::{BlockId, Terminator, TirBlock};
 use crate::tir::function::TirFunction;
-use crate::tir::ops::{AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, OpPayload, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
 
@@ -17,7 +17,7 @@ use super::util::make_op;
 
 fn state_set(state: i64, origin: &TirOp) -> TirOp {
     let mut op = make_op(OpCode::StateSet, vec![]);
-    op.attrs.insert("value".into(), AttrValue::Int(state));
+    op.payload = OpPayload::ResumeState(state);
     op.source_span = origin.source_span;
     op
 }
@@ -26,8 +26,6 @@ fn future_poll(future: ValueId, result: ValueId, origin: &TirOp) -> TirOp {
     let runtime = molt_ir::runtime_fn_generated::RuntimeFn::FuturePoll;
     let mut poll = make_op(OpCode::Call, vec![future]);
     poll.results.push(result);
-    poll.attrs
-        .insert("s_value".into(), AttrValue::Str(runtime.symbol().into()));
     poll.runtime = Some(runtime);
     poll.source_span = origin.source_span;
     poll
@@ -49,13 +47,13 @@ pub(crate) fn expose_ready_await(
     let [result] = op.results[..] else {
         unreachable!("validated await result")
     };
-    let Some(AttrValue::Int(ready)) = op.attrs.get("value") else {
+    let Some(ready) = op.resume_state() else {
         unreachable!("validated await continuation");
     };
     let replacement = [
         state_set(pending, op),
         future_poll(future, result, op),
-        state_set(*ready, op),
+        state_set(ready, op),
     ];
     block.ops.splice(index..=index, replacement);
     func.value_types.insert(result, TirType::DynBox);
@@ -100,10 +98,9 @@ pub(super) fn expose_activation_exits(func: &mut TirFunction) -> usize {
     // contains more than one operation that must be split.
     for (bid, index) in sites.into_iter().rev() {
         let op = func.block(bid).ops[index].clone();
-        let next_state = match op.attrs.get("value") {
-            Some(AttrValue::Int(state)) => *state,
-            _ => panic!("{}: suspension lacks a resume state", func.name),
-        };
+        let next_state = op
+            .resume_state()
+            .unwrap_or_else(|| panic!("{}: suspension lacks a resume state", func.name));
         if op.opcode == OpCode::StateYield {
             assert_eq!(op.operands.len(), 1, "yield publishes one owned result");
             let block = func.block_mut(bid);
@@ -138,7 +135,7 @@ pub(super) fn expose_activation_exits(func: &mut TirFunction) -> usize {
             .unwrap_or_else(|| panic!("{}: wait must carry its frame slot", func.name));
         let frame = func.block(func.entry_block).args[0].id;
         let mut persist = make_op(OpCode::ClosureStore, vec![frame, future]);
-        persist.attrs.insert("value".into(), AttrValue::Int(offset));
+        persist.payload = OpPayload::ActivationSlot(offset);
         persist.source_span = op.source_span;
         // Poll returns an owned boxed result, including an immediate pending
         // sentinel. It is transferred on the pending exit and released/used on

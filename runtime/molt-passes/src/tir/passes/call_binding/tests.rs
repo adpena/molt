@@ -270,11 +270,8 @@ fn surplus_arguments_and_unmatched_keywords_are_collected_before_the_call() {
         ]
     );
     assert_eq!(ops[0].operands, vec![ValueId(2)]);
-    let key = |op: &TirOp| match op.attrs.get("s_value") {
-        Some(AttrValue::Str(name)) => name.clone(),
-        other => panic!("{other:?}"),
-    };
-    assert_eq!((key(&ops[1]), key(&ops[2])), ("z".into(), "y".into()));
+    assert_eq!(ops[1].payload.literal_text_value(), Some("z"));
+    assert_eq!(ops[2].payload.literal_text_value(), Some("y"));
     assert_eq!(
         ops[3].operands,
         vec![ops[1].results[0], ValueId(3), ops[2].results[0], ValueId(4)]

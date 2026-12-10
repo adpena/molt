@@ -2492,24 +2492,12 @@ def test_gvn_numbering_roles_are_generated() -> None:
     }
     expected_value_keyed_rows = {
         "ConstInt": {"opcode": "ConstInt", "key": "int_payload"},
-        "ConstBigInt": {
-            "opcode": "ConstBigInt",
-            "key": "bytes_attr",
-            "attrs": ["bytes"],
-        },
+        "ConstBigInt": {"opcode": "ConstBigInt", "key": "bytes_payload"},
         "ConstBool": {"opcode": "ConstBool", "key": "bool_payload"},
         "ConstNone": {"opcode": "ConstNone", "key": "none_singleton"},
         "ConstFloat": {"opcode": "ConstFloat", "key": "float_payload"},
-        "ConstStr": {
-            "opcode": "ConstStr",
-            "key": "str_attr",
-            "attrs": ["s_value", "value"],
-        },
-        "ConstBytes": {
-            "opcode": "ConstBytes",
-            "key": "bytes_attr",
-            "attrs": ["bytes", "value"],
-        },
+        "ConstStr": {"opcode": "ConstStr", "key": "text_payload"},
+        "ConstBytes": {"opcode": "ConstBytes", "key": "bytes_payload"},
     }
     expected_value_keyed = set(expected_value_keyed_rows)
     expected_proven_seeds = expected_value_keyed - {"ConstBigInt"}
@@ -2523,7 +2511,7 @@ def test_gvn_numbering_roles_are_generated() -> None:
     gvn_block = rendered.split("fn opcode_gvn_numbering_role_table")[1].split(
         "enum GvnValueKeyKind"
     )[0]
-    key_spec_block = rendered.split("fn opcode_gvn_value_key_spec_table")[1].split(
+    key_kind_block = rendered.split("fn opcode_gvn_value_key_kind_table")[1].split(
         "fn opcode_is_proven_result_type_seed_table"
     )[0]
     proven_block = rendered.split("fn opcode_is_proven_result_type_seed_table")[
@@ -2545,45 +2533,20 @@ def test_gvn_numbering_roles_are_generated() -> None:
     assert "OpCode::ConstBigInt => GvnNumberingRole::ValueKeyedConstant," in gvn_block
     assert "OpCode::ConstBigInt => false," in proven_block
     assert "pub enum GvnValueKeyKind" in rendered
-    assert "pub struct GvnValueKeySpec" in rendered
     expected_key_variants = {
         "ConstInt": "IntPayload",
-        "ConstBigInt": "BytesAttr",
+        "ConstBigInt": "BytesPayload",
         "ConstBool": "BoolPayload",
         "ConstNone": "NoneSingleton",
         "ConstFloat": "FloatPayload",
-        "ConstStr": "StrAttr",
-        "ConstBytes": "BytesAttr",
-    }
-    expected_attr_consts = {
-        "ConstInt": "const GVN_VALUE_KEY_ATTRS_CONST_INT: &[&str] = &[];",
-        "ConstBigInt": 'const GVN_VALUE_KEY_ATTRS_CONST_BIG_INT: &[&str] = &["bytes"];',
-        "ConstBool": "const GVN_VALUE_KEY_ATTRS_CONST_BOOL: &[&str] = &[];",
-        "ConstNone": "const GVN_VALUE_KEY_ATTRS_CONST_NONE: &[&str] = &[];",
-        "ConstFloat": "const GVN_VALUE_KEY_ATTRS_CONST_FLOAT: &[&str] = &[];",
-        "ConstStr": (
-            'const GVN_VALUE_KEY_ATTRS_CONST_STR: &[&str] = &["s_value", "value"];'
-        ),
-        "ConstBytes": (
-            'const GVN_VALUE_KEY_ATTRS_CONST_BYTES: &[&str] = &["bytes", "value"];'
-        ),
+        "ConstStr": "TextPayload",
+        "ConstBytes": "BytesPayload",
     }
     for opcode, variant in expected_key_variants.items():
-        const_decl = expected_attr_consts[opcode]
-        const_name = const_decl.split(":", maxsplit=1)[0].removeprefix("const ")
-        assert const_decl in rendered
-        arm = key_spec_block.split(
-            f"OpCode::{opcode} => Some(GvnValueKeySpec {{", maxsplit=1
-        )[1].split("}),", maxsplit=1)[0]
-        assert f"kind: GvnValueKeyKind::{variant}," in arm
-        assert f"attrs: {const_name}," in arm
+        assert f"OpCode::{opcode} => Some(GvnValueKeyKind::{variant})," in key_kind_block
     for opcode in ("ModuleSlot", "StaticCellBase"):
-        arm = key_spec_block.split(
-            f"OpCode::{opcode} => Some(GvnValueKeySpec {{", maxsplit=1
-        )[1].split("}),", maxsplit=1)[0]
-        assert "kind: GvnValueKeyKind::OpName," in arm
-        assert "attrs: &[]," in arm
-    assert "OpCode::Add => None," in key_spec_block
+        assert f"OpCode::{opcode} => Some(GvnValueKeyKind::OpName)," in key_kind_block
+    assert "OpCode::Add => None," in key_kind_block
 
 
 def test_gvn_value_keyed_constant_fact_validation_rejects_drift() -> None:
@@ -2600,18 +2563,10 @@ def test_gvn_value_keyed_constant_fact_validation_rejects_drift() -> None:
     else:
         raise AssertionError("bad GVN constant key kind was accepted")
 
-    missing_attrs = json.loads(json.dumps(data))
-    next(
-        row
-        for row in missing_attrs["gvn_value_keyed_constant_opcodes"]
-        if "attrs" in row
-    ).pop("attrs")
-    try:
-        gen._validate_gvn_value_keyed_constant_facts(missing_attrs, opcodes)
-    except gen.OpKindTableError as e:
-        assert "requires a non-empty attrs list" in str(e)
-    else:
-        raise AssertionError("GVN constant attr-key row without attrs was accepted")
+    legacy_attrs = json.loads(json.dumps(data))
+    legacy_attrs["gvn_value_keyed_constant_opcodes"][0]["attrs"] = ["value"]
+    with pytest.raises(gen.OpKindTableError, match="unknown fields.*attrs"):
+        gen._validate_gvn_value_keyed_constant_facts(legacy_attrs, opcodes)
 
     duplicate = json.loads(json.dumps(data))
     duplicate["gvn_value_keyed_constant_opcodes"].append(
@@ -3115,8 +3070,7 @@ def test_residual_tir_semantic_roles_delegate_to_generated_tables() -> None:
         {"opcode": "LoadMethod", "rule": "method_load"},
         {"opcode": "LoadSpecialMethod", "rule": "method_load"},
         {"opcode": "LoadSuperMethod", "rule": "method_load"},
-        {"opcode": "UnpackSequence", "rule": "unpack_shape"},
-        {"opcode": "UnpackStar", "rule": "unpack_shape"},
+        {"opcode": "UnpackStar", "rule": "unpack_star"},
     ]
     assert "sroa_const_immediate_rules" not in data
     assert data["strength_reduction_rules"] == [
@@ -3162,8 +3116,8 @@ def test_residual_tir_semantic_roles_delegate_to_generated_tables() -> None:
     rendered_expectations = {
         "OpCode::Call => TirVerifyAttrRule::CallCallee": rendered,
         "OpCode::LoadSpecialMethod => MethodLookupRule::Special": rendered,
-        "OpCode::UnpackSequence => TirVerifyAttrRule::UnpackShape": rendered,
-        "OpCode::UnpackStar => TirVerifyAttrRule::UnpackShape": rendered,
+        "OpCode::UnpackSequence => TirVerifyAttrRule::None": rendered,
+        "OpCode::UnpackStar => TirVerifyAttrRule::UnpackStar": rendered,
         "OpCode::FloorDiv => StrengthReductionRule::PowerTwoFloorDiv": rendered,
         "OpCode::Mod => StrengthReductionRule::PowerTwoMod": rendered,
         "OpCode::Add => ScevExprRule::Add": rendered,

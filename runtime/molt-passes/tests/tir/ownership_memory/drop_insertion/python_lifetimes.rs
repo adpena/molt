@@ -193,7 +193,7 @@ fn finalizer_value_in_compiler_slot_releases_at_last_use() {
             vec![callable],
             vec![carried],
         ));
-        b.ops.push(named_call("consume", vec![carried], vec![]));
+        b.ops.push(external_call(vec![carried], vec![]));
         b.ops.push(marker());
         b.terminator = Terminator::Return { values: vec![] };
     }
@@ -661,11 +661,7 @@ fn store_var_scope_root_survives_loop_exit_to_return_boundary() {
     func.insert_block(TirBlock {
         id: body,
         args: vec![],
-        ops: vec![named_call(
-            "fixture_external_call",
-            vec![alias],
-            vec![call_result],
-        )],
+        ops: vec![external_call(vec![alias], vec![call_result])],
         terminator: Terminator::Branch {
             target: header,
             args: vec![],
@@ -1031,11 +1027,7 @@ fn store_var_origin_carrier_live_to_return_cleanup_suppresses_source_release() {
     func.insert_block(TirBlock {
         id: ret,
         args: vec![],
-        ops: vec![named_call(
-            "fixture_external_call",
-            vec![carrier_b],
-            vec![use_result],
-        )],
+        ops: vec![external_call(vec![carrier_b], vec![use_result])],
         terminator: Terminator::Return { values: vec![] },
     });
 
@@ -1572,8 +1564,7 @@ fn unbound_finalizer_container_call_arg_releases_at_call_boundary() {
             vec![item],
             vec![list],
         ));
-        b.ops
-            .push(named_call("fixture_external_call", vec![list], vec![]));
+        b.ops.push(external_call(vec![list], vec![]));
         b.ops.push(marker());
         b.terminator = Terminator::Return { values: vec![] };
     }
@@ -2314,7 +2305,7 @@ fn positive_named_ownership_not_finalizer_absence_selects_python_boundary() {
                         let missing = func.fresh_value();
                         let deleted = func.fresh_value();
                         let mut producer = if producer_kind == OpCode::Call {
-                            named_call("fixture_produce_owned", vec![ValueId(0)], vec![value])
+                            external_call(vec![ValueId(0)], vec![value])
                         } else {
                             op(producer_kind, vec![ValueId(0)], vec![value])
                         };
@@ -2404,7 +2395,7 @@ fn store_var_boundary_moved_on_one_arm_is_released_on_the_other() {
     let entry = func.entry_block;
     {
         let block = func.block_mut(entry);
-        let mut producer = named_call("fixture_external_call", vec![], vec![local]);
+        let mut producer = external_call(vec![], vec![local]);
         producer.set_flag(molt_ir::tir::op_flags::TirOpFlag::BoundLocal, true);
         block.ops = vec![
             producer,
@@ -2425,7 +2416,7 @@ fn store_var_boundary_moved_on_one_arm_is_released_on_the_other() {
             id: taken,
             ty: TirType::DynBox,
         }],
-        ops: vec![named_call("fixture_external_call", vec![taken], vec![])],
+        ops: vec![external_call(vec![taken], vec![])],
         terminator: Terminator::Branch {
             target: join,
             args: vec![],

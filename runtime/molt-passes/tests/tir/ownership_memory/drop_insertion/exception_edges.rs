@@ -123,16 +123,16 @@ fn handler_live_owner_survives_normal_only_temporary_cleanup() {
     func.label_id_map.insert(handler.0, 81);
     let entry = func.block_mut(func.entry_block);
     entry.ops = vec![
-        named_call("fixture_external_call", vec![], vec![owner]),
-        named_call("fixture_external_call", vec![], vec![temporary]),
+        external_call(vec![], vec![owner]),
+        external_call(vec![], vec![temporary]),
         check(81),
-        named_call("fixture_external_call", vec![temporary], vec![]),
+        external_call(vec![temporary], vec![]),
     ];
     entry.terminator = Terminator::Return { values: vec![] };
     func.insert_block(TirBlock {
         id: handler,
         args: vec![],
-        ops: vec![named_call("fixture_external_call", vec![owner], vec![])],
+        ops: vec![external_call(vec![owner], vec![])],
         terminator: Terminator::Return { values: vec![] },
     });
 
@@ -225,10 +225,9 @@ fn fallible_operation_cleanup_belongs_to_its_observed_continuation() {
             func.label_id_map.insert(handler.0, 97);
             let entry = func.entry_block;
             let mut ops = vec![
-                named_call("fixture_external_call", vec![], vec![older]),
-                named_call("fixture_external_call", vec![], vec![younger]),
-                named_call(
-                    "fixture_external_call",
+                external_call(vec![], vec![older]),
+                external_call(vec![], vec![younger]),
+                external_call(
                     vec![older],
                     if discarded_result {
                         vec![result]
@@ -249,7 +248,7 @@ fn fallible_operation_cleanup_belongs_to_its_observed_continuation() {
             if separate_observation_block {
                 ops.push(check(97));
             }
-            ops.push(named_call("fixture_external_call", vec![younger], vec![]));
+            ops.push(external_call(vec![younger], vec![]));
             func.insert_block(TirBlock {
                 id: continuation,
                 args: vec![],

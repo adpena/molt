@@ -10,12 +10,10 @@ fn recursive_not_inlined() {
         molt_ir::FunctionReturnAbi::Void,
     );
     let entry = f.entry_block;
-    let mut attrs = AttrDict::default();
-    attrs.insert("s_value".into(), AttrValue::Str("f".into()));
     let block = f.block_mut(entry);
     block
         .ops
-        .push(TirOp::new(OpCode::Call, vec![], vec![]).with_attrs(attrs));
+        .push(TirOp::new(OpCode::Call, vec![], vec![]).with_callee(molt_ir::FunctionId(0)));
     block.terminator = Terminator::Return { values: vec![] };
     let m = module(vec![f]);
     let (cg, sm) = analysis(&m);
@@ -180,7 +178,7 @@ fn observation_only_callee_is_inlineable() {
         !callee.has_exception_handlers(),
         "no TryStart/TryEnd/StateBlock => no handler region"
     );
-    let caller = caller_calling_obs("c", "obs");
+    let caller = caller_calling_obs("c", molt_ir::FunctionId(1));
     let m = module(vec![callee, caller]);
     let (cg, sm) = analysis(&m);
     let tti = TargetInfo::native_release_fast();

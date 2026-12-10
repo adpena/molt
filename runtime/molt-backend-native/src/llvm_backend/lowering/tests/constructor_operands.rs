@@ -89,11 +89,7 @@ impl OperandConstructor {
             Self::PreservedList => (OpCode::Copy, words, AttrDict::default()),
             Self::Slice => (OpCode::BuildSlice, words, AttrDict::default()),
             Self::PreservedSlice => (OpCode::Copy, words, AttrDict::default()),
-            Self::DirectSlice => (
-                OpCode::Call,
-                words,
-                AttrDict::from_iter([("s_value".into(), AttrValue::Str("molt_slice_new".into()))]),
-            ),
+            Self::DirectSlice => (OpCode::Call, words, AttrDict::default()),
             Self::Class => {
                 let mut attrs = AttrDict::default();
                 attrs.insert("s_value".into(), AttrValue::Str("1,1,16,1,0".into()));
@@ -102,6 +98,7 @@ impl OperandConstructor {
         };
         TirOp::new(opcode, operands, results)
             .with_origin(origin)
+            .with_runtime(matches!(self, Self::DirectSlice).then_some(RuntimeFn::SliceNew))
             .with_attrs(attrs)
     }
 }
@@ -345,10 +342,7 @@ fn constructor_ranges_and_out_parameter_slots_are_static_entry_block_allocas() {
     };
     // Every operation below runs in a block that may execute repeatedly.
     let mut ops = vec![
-        TirOp::new(OpCode::ConstStr, vec![], vec![text]).with_attrs(AttrDict::from_iter([(
-            "s_value".into(),
-            AttrValue::Str("slot".into()),
-        )])),
+        TirOp::const_str("slot", text),
         TirOp::new(OpCode::IterNextUnboxed, vec![none], vec![item, done]),
     ];
     for (constructor, &result) in OperandConstructor::ALL.into_iter().zip(&constructed) {
@@ -2000,21 +1994,28 @@ fn home_op(kind_name: OpKind, operands: Vec<ValueId>, results: Vec<ValueId>) -> 
     )
 }
 
-fn home_call(name: &str, operands: Vec<ValueId>) -> TirOp {
-    family_op(
-        OpCode::Call,
-        Some(OpKind::Call),
-        operands,
-        vec![],
-        &[("s_value", AttrValue::Str(name.into()))],
-    )
+fn home_call(callee: molt_ir::FunctionId, operands: Vec<ValueId>) -> TirOp {
+    TirOp::new(OpCode::Call, operands, vec![])
+        .with_origin(OpKind::Call)
+        .with_callee(callee)
 }
 
 /// Store views borrow one persistent home owner. These use the same real
 /// object/link/guest lane as the call-family cases; the provider separately
 /// retains the first observation to expose rematerialization on later calls.
 fn binding_home_functions(backend: &mut LlvmBackend<'_>) -> Vec<TirFunction> {
-    for (name, arity) in [
+    let [
+        capture,
+        check,
+        rebound_target,
+        taken_target,
+        release_held,
+        store_check,
+        store_failed,
+        cell_check,
+        numeric_check,
+        numeric_failed,
+    ] = [
         ("fam_home_capture", 2),
         ("fam_home_check", 1),
         ("fam_home_rebound", 2),
@@ -2025,16 +2026,19 @@ fn binding_home_functions(backend: &mut LlvmBackend<'_>) -> Vec<TirFunction> {
         ("fam_home_cell_check", 2),
         ("fam_home_numeric_check", 0),
         ("fam_home_numeric_failed", 0),
-    ] {
+    ]
+    .map(|(name, arity)| {
         let mut abi = test_native_linkage_abi(vec![TirType::DynBox; arity], None);
         abi.parameter_custody = vec![crate::ir::ParameterCustody::Borrowed; arity];
         backend.function_linkage_abis.insert(name.into(), abi);
-    }
+        declare_test_callee(backend, name)
+    });
     let mut raw_abi = test_native_linkage_abi(vec![TirType::I64], None);
     raw_abi.parameter_custody = vec![crate::ir::ParameterCustody::Borrowed];
     backend
         .function_linkage_abis
         .insert("fam_home_raw_check".into(), raw_abi);
+    let raw_check = declare_test_callee(backend, "fam_home_raw_check");
 
     let mut functions = vec![family_function(
         "fam_home_identity",
@@ -2052,20 +2056,20 @@ fn binding_home_functions(backend: &mut LlvmBackend<'_>) -> Vec<TirFunction> {
                     copy.set_source_op_index(7);
                     copy
                 },
-                home_call("fam_home_capture", vec![view, alias]),
-                home_call("fam_home_check", vec![alias]),
+                home_call(capture, vec![view, alias]),
+                home_call(check, vec![alias]),
                 home_op(OpKind::FrameHomeLoad, vec![], vec![loaded]),
-                home_call("fam_home_check", vec![loaded]),
+                home_call(check, vec![loaded]),
                 // An independently owned alias remains valid when the home changes.
                 family_op(OpCode::IncRef, None, vec![alias], vec![], &[]),
                 home_op(OpKind::FrameHomeStore, vec![second], vec![rebound]),
-                home_call("fam_home_rebound", vec![alias, rebound]),
+                home_call(rebound_target, vec![alias, rebound]),
                 family_op(OpCode::DecRef, None, vec![alias], vec![], &[]),
                 home_op(OpKind::FrameHomeTake, vec![], vec![taken]),
-                home_call("fam_home_taken", vec![rebound, taken]),
+                home_call(taken_target, vec![rebound, taken]),
                 family_op(OpCode::DecRef, None, vec![taken], vec![], &[]),
                 home_op(OpKind::FrameHomeClear, vec![], vec![]),
-                home_call("fam_home_release_held", vec![]),
+                home_call(release_held, vec![]),
             ]
         },
     )];
@@ -2081,15 +2085,12 @@ fn binding_home_functions(backend: &mut LlvmBackend<'_>) -> Vec<TirFunction> {
                     vec![first],
                     if raw_view { vec![view] } else { vec![] },
                 ),
-                home_call(
-                    "fam_home_raw_check",
-                    vec![if raw_view { view } else { first }],
-                ),
+                home_call(raw_check, vec![if raw_view { view } else { first }]),
                 home_op(OpKind::FrameHomeLoad, vec![], vec![loaded]),
-                home_call("fam_home_capture", vec![loaded, loaded]),
-                home_call("fam_home_check", vec![loaded]),
+                home_call(capture, vec![loaded, loaded]),
+                home_call(check, vec![loaded]),
                 home_op(OpKind::FrameHomeClear, vec![], vec![]),
-                home_call("fam_home_release_held", vec![]),
+                home_call(release_held, vec![]),
             ]
         });
         if raw_view {
@@ -2111,10 +2112,10 @@ fn binding_home_functions(backend: &mut LlvmBackend<'_>) -> Vec<TirFunction> {
         vec![
             const_int_def(five, 5),
             home_op(OpKind::FrameHomeStore, vec![five], vec![view]),
-            home_call("fam_home_capture", vec![view, view]),
-            home_call("fam_home_check", vec![view]),
+            home_call(capture, vec![view, view]),
+            home_call(check, vec![view]),
             home_op(OpKind::FrameHomeClear, vec![], vec![]),
-            home_call("fam_home_release_held", vec![]),
+            home_call(release_held, vec![]),
         ]
     }));
     functions.push(family_function_with_params(
@@ -2131,7 +2132,7 @@ fn binding_home_functions(backend: &mut LlvmBackend<'_>) -> Vec<TirFunction> {
                 args: vec![],
                 ops: vec![
                     TirOp::new(OpCode::TryEnd, vec![], vec![]).with_exception_label(51),
-                    home_call("fam_home_store_failed", vec![]),
+                    home_call(store_failed, vec![]),
                     home_op(OpKind::FrameHomeClear, vec![], vec![]),
                 ],
                 terminator: Terminator::Return { values: vec![] },
@@ -2145,7 +2146,7 @@ fn binding_home_functions(backend: &mut LlvmBackend<'_>) -> Vec<TirFunction> {
                 home_op(OpKind::FrameHomeStore, vec![first], vec![view]),
                 check,
                 TirOp::new(OpCode::TryEnd, vec![], vec![]).with_exception_label(51),
-                home_call("fam_home_store_check", vec![view]),
+                home_call(store_check, vec![view]),
                 home_op(OpKind::FrameHomeClear, vec![], vec![]),
             ]
         },
@@ -2164,7 +2165,7 @@ fn binding_home_functions(backend: &mut LlvmBackend<'_>) -> Vec<TirFunction> {
                 vec![
                     home_op(kind_name, vec![params[0]], vec![view]),
                     home_op(OpKind::FrameHomeTake, vec![], vec![taken]),
-                    home_call("fam_home_cell_check", vec![view, taken]),
+                    home_call(cell_check, vec![view, taken]),
                     home_op(kind_name, vec![taken], vec![]),
                     home_op(OpKind::FrameHomeClear, vec![], vec![]),
                 ]
@@ -2291,10 +2292,7 @@ fn binding_home_functions(backend: &mut LlvmBackend<'_>) -> Vec<TirFunction> {
             else_args: vec![],
         },
     });
-    for (block, provider) in [
-        (success, "fam_home_numeric_check"),
-        (failure, "fam_home_numeric_failed"),
-    ] {
+    for (block, provider) in [(success, numeric_check), (failure, numeric_failed)] {
         numeric.insert_block(TirBlock {
             id: block,
             args: vec![],
@@ -2368,6 +2366,7 @@ impl std::fmt::Display for CallCase {
 
 fn adopted_call_op(
     shape: CallCase,
+    [owned_target, extracted_target]: [molt_ir::FunctionId; 2],
     [first, second, _]: [ValueId; 3],
     existing: ValueId,
     other: ValueId,
@@ -2383,15 +2382,17 @@ fn adopted_call_op(
                 first, first, first, second, existing, existing, other, first, second,
             ],
             results,
-            &[("s_value", AttrValue::Str("fam_owned_target".into()))],
-        ),
+            &[],
+        )
+        .with_callee(owned_target),
         CallCase::DirectExtracted => family_op(
             OpCode::Call,
             Some(OpKind::Call),
             vec![first, first, second, existing, existing, other],
             results,
-            &[("s_value", AttrValue::Str("fam_extracted_target".into()))],
-        ),
+            &[],
+        )
+        .with_callee(extracted_target),
         CallCase::CallFunc | CallCase::CallGuarded | CallCase::CallMethod => family_op(
             if shape == CallCase::CallMethod {
                 OpCode::CallMethod
@@ -2455,10 +2456,11 @@ fn adopted_call_op(
     op
 }
 
-fn adopted_call_loop() -> TirFunction {
+fn adopted_call_loop(targets: [molt_ir::FunctionId; 2]) -> TirFunction {
     let mut func = family_function("fam_adopt_loop", false, |_, values, results| {
         vec![adopted_call_op(
             CallCase::Direct,
+            targets,
             values,
             values[2],
             values[2],
@@ -2516,10 +2518,10 @@ fn borrowed_operand_consumers_execute_custody_and_identity() {
     ] {
         admit_runtime_entry(&mut backend, symbol);
     }
-    backend.function_table = molt_ir::FunctionTable::from_rows([(
-        "fam_poll",
-        molt_ir::function_table::FunctionRowKind::Extern,
-    )]);
+    let poll = declare_test_callee(&mut backend, "fam_poll");
+    let direct = declare_test_callee(&mut backend, "fam_target");
+    let targets = ["fam_owned_target", "fam_extracted_target"]
+        .map(|symbol| declare_test_callee(&mut backend, symbol));
     for name in ["fam_target", "fam_poll"] {
         backend.function_linkage_abis.insert(
             name.into(),
@@ -2688,32 +2690,26 @@ fn borrowed_operand_consumers_execute_custody_and_identity() {
             },
         ),
         family_function("fam_task", true, |_, [first, _, none], results| {
-            let mut op = family_op(
+            let op = family_op(
                 OpCode::AllocTask,
                 None,
                 // The function (None: no frame), then one payload word twice.
                 vec![none, first, first],
                 results,
-                &[
-                    ("s_value", AttrValue::Str("fam_poll".into())),
-                    ("value", AttrValue::Int(task_size)),
-                ],
+                &[("value", AttrValue::Int(task_size))],
             )
+            .with_callee(poll)
             .with_routing(molt_ir::tir::op_routing::OpRouting {
                 task_kind: Some(molt_ir::task_kind::TaskKind::Generator),
                 ..Default::default()
             });
-            op.callee = Some(molt_ir::FunctionId::from_index(0));
             vec![op]
         }),
         family_function("fam_direct_call", true, |_, [first, _, _], results| {
-            vec![family_op(
-                OpCode::Call,
-                Some(OpKind::Call),
-                vec![first],
-                results,
-                &[("s_value", AttrValue::Str("fam_target".into()))],
-            )]
+            vec![
+                family_op(OpCode::Call, Some(OpKind::Call), vec![first], results, &[])
+                    .with_callee(direct),
+            ]
         }),
     ];
     for (name, shape) in [
@@ -2754,13 +2750,13 @@ fn borrowed_operand_consumers_execute_custody_and_identity() {
                 vec![TirType::DynBox; 2],
                 |_, values, params, results| {
                     vec![adopted_call_op(
-                        shape, values, params[0], params[1], results,
+                        shape, targets, values, params[0], params[1], results,
                     )]
                 },
             ));
         }
     }
-    functions.push(adopted_call_loop());
+    functions.push(adopted_call_loop(targets));
     functions.extend(binding_home_functions(&mut backend));
     for func in &functions {
         backend

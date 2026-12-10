@@ -77,11 +77,10 @@ fn fresh_and_raw_returns_do_not_gain_publication_retains() {
     let fresh_entry = fresh_func.entry_block;
     let fresh = fresh_func.fresh_value();
     fresh_func.value_types.insert(fresh, TirType::DynBox);
-    fresh_func.block_mut(fresh_entry).ops.push(named_call(
-        "fixture_external_call",
-        vec![],
-        vec![fresh],
-    ));
+    fresh_func
+        .block_mut(fresh_entry)
+        .ops
+        .push(external_call(vec![], vec![fresh]));
     fresh_func.block_mut(fresh_entry).terminator = Terminator::Return {
         values: vec![fresh],
     };
@@ -736,7 +735,7 @@ fn mutually_exclusive_loop_iterators_drop_on_their_own_exit_edges() {
     func.insert_block(TirBlock {
         id: left_preheader,
         args: vec![],
-        ops: vec![named_call("fixture_new_iterator", vec![], vec![left_iter])],
+        ops: vec![external_call(vec![], vec![left_iter])],
         terminator: Terminator::Branch {
             target: left_header,
             args: vec![],
@@ -770,7 +769,7 @@ fn mutually_exclusive_loop_iterators_drop_on_their_own_exit_edges() {
     func.insert_block(TirBlock {
         id: right_preheader,
         args: vec![],
-        ops: vec![named_call("fixture_new_iterator", vec![], vec![right_iter])],
+        ops: vec![external_call(vec![], vec![right_iter])],
         terminator: Terminator::Branch {
             target: right_header,
             args: vec![],
@@ -876,10 +875,8 @@ fn straight_line_temp_dropped_once() {
     {
         let b = func.block_mut(entry);
         b.ops.push(owned_string(a));
-        b.ops
-            .push(named_call("fixture_external_call", vec![a], vec![v1]));
-        b.ops
-            .push(named_call("fixture_external_call", vec![v1], vec![v2]));
+        b.ops.push(external_call(vec![a], vec![v1]));
+        b.ops.push(external_call(vec![v1], vec![v2]));
         b.terminator = Terminator::Return { values: vec![v2] };
     }
     let mut am = AnalysisManager::new();
@@ -983,8 +980,7 @@ fn call_bind_callargs_operand_not_dropped() {
     {
         let b = func.block_mut(entry);
         // callee = <fresh owned value> (model as a Call so it is owned).
-        b.ops
-            .push(named_call("fixture_external_call", vec![], vec![callee]));
+        b.ops.push(external_call(vec![], vec![callee]));
         // builder = callargs_new (opaque Copy carrying origin).
         let ca = AttrDict::default();
 
@@ -1044,7 +1040,7 @@ fn owned_getter_result_does_not_extend_receiver_lifetime() {
                 }
                 func.value_types.insert(key, TirType::I64);
                 let consumer = func.fresh_block();
-                let mut ops = vec![named_call("fixture_external_call", vec![], vec![source])];
+                let mut ops = vec![external_call(vec![], vec![source])];
                 let receiver = if alias_receiver {
                     ops.push(original_copy_with_operands(
                         molt_ir::OpKind::LoadVar,
@@ -1204,8 +1200,7 @@ fn state_machine_function_releases_invocation_local_temporary() {
         b.ops.push(op(OpCode::StateSwitch, vec![], vec![]));
         // This heap temporary is created in, and confined to, this invocation.
         b.ops.push(owned_string(v));
-        b.ops
-            .push(named_call("fixture_external_call", vec![v], vec![]));
+        b.ops.push(external_call(vec![v], vec![]));
         b.terminator = Terminator::Return { values: vec![] };
     }
     assert!(
@@ -1247,11 +1242,7 @@ fn generator_construction_does_not_disable_later_owned_temporary_drops() {
         block
             .ops
             .push(op(OpCode::LoadAttr, vec![object], vec![attr]));
-        block.ops.push(named_call(
-            "fixture_external_call",
-            vec![attr],
-            vec![call_result],
-        ));
+        block.ops.push(external_call(vec![attr], vec![call_result]));
         block.ops.push(op(OpCode::ConstNone, vec![], vec![none]));
         block
             .ops
@@ -1394,7 +1385,7 @@ fn loop_carried_phi_dropped_on_backedge() {
     func.insert_block(TirBlock {
         id: exit,
         args: vec![],
-        ops: vec![named_call("fixture_external_call", vec![s_alias], vec![r])],
+        ops: vec![external_call(vec![s_alias], vec![r])],
         terminator: Terminator::Return { values: vec![r] },
     });
     func.loop_roles.insert(header, LoopRole::LoopHeader);
@@ -1502,7 +1493,7 @@ fn dead_loop_phi_function() -> (TirFunction, BlockId, ValueId) {
         ops: vec![
             const_str(item),
             op(OpCode::BuildList, vec![item], vec![d_new]),
-            named_call("fixture_external_call", vec![d_new], vec![used]),
+            external_call(vec![d_new], vec![used]),
         ],
         terminator: Terminator::Branch {
             target: header,
@@ -1695,8 +1686,7 @@ fn params_not_dropped() {
     let entry = func.entry_block;
     {
         let b = func.block_mut(entry);
-        b.ops
-            .push(named_call("fixture_external_call", vec![p0], vec![r]));
+        b.ops.push(external_call(vec![p0], vec![r]));
         b.terminator = Terminator::Return { values: vec![r] };
     }
     let mut am = AnalysisManager::new();
@@ -1731,10 +1721,8 @@ fn borrow_into_call_dropped_after() {
     {
         let b = func.block_mut(entry);
         b.ops.push(owned_string(x));
-        b.ops
-            .push(named_call("fixture_external_call", vec![x], vec![res]));
-        b.ops
-            .push(named_call("fixture_external_call", vec![res], vec![out]));
+        b.ops.push(external_call(vec![x], vec![res]));
+        b.ops.push(external_call(vec![res], vec![out]));
         b.terminator = Terminator::Return { values: vec![out] };
     }
     let mut am = AnalysisManager::new();
@@ -1835,11 +1823,7 @@ fn loop_accumulator_dropped() {
         id: body,
         args: vec![],
         // acc_next = Call(acc_phi): consumes the phi, produces a new owned acc.
-        ops: vec![named_call(
-            "fixture_external_call",
-            vec![acc_phi],
-            vec![acc_next],
-        )],
+        ops: vec![external_call(vec![acc_phi], vec![acc_next])],
         terminator: Terminator::Branch {
             target: header,
             args: vec![acc_next],
@@ -2297,7 +2281,7 @@ fn mixed_phi_borrowed_param_retained_on_entry_edge() {
                 o
             },
             // acc_next = Call(load_x, base): fresh owned, reads base each iter.
-            named_call("fixture_external_call", vec![load_x, base], vec![acc_next]),
+            external_call(vec![load_x, base], vec![acc_next]),
         ],
         terminator: Terminator::Branch {
             target: header,
@@ -2398,7 +2382,7 @@ fn forwarded_owned_value_not_edge_dropped_at_join() {
             id: phi,
             ty: TirType::Str,
         }],
-        ops: vec![named_call("fixture_external_call", vec![phi], vec![used])],
+        ops: vec![external_call(vec![phi], vec![used])],
         terminator: Terminator::Return { values: vec![used] },
     });
     let mut am = AnalysisManager::new();
@@ -2456,8 +2440,7 @@ fn phi_edge_clean_transfer_ignores_release_on_other_branch() {
     let entry = func.entry_block;
     {
         let b = func.block_mut(entry);
-        b.ops
-            .push(named_call("fixture_external_call", vec![], vec![source]));
+        b.ops.push(external_call(vec![], vec![source]));
         b.terminator = Terminator::CondBranch {
             cond: source,
             then_block,
@@ -2497,7 +2480,7 @@ fn phi_edge_clean_transfer_ignores_release_on_other_branch() {
             id: phi,
             ty: TirType::Str,
         }],
-        ops: vec![named_call("fixture_external_call", vec![phi], vec![])],
+        ops: vec![external_call(vec![phi], vec![])],
         terminator: Terminator::Return { values: vec![] },
     });
 
@@ -2586,7 +2569,7 @@ fn mixed_phi_critical_edge_split_inserts_fresh_incref_block() {
         }],
         // Consume the phi (drops it at its last use) and return nothing so the
         // phi dies in `join` — the case-0 borrowed edge therefore needs a +1.
-        ops: vec![named_call("fixture_external_call", vec![phi], vec![used])],
+        ops: vec![external_call(vec![phi], vec![used])],
         terminator: Terminator::Return { values: vec![] },
     });
     let n_blocks_before = func.block_count();
@@ -2759,7 +2742,7 @@ fn forwarded_into_phi_on_every_edge_releases_exactly_once() {
             id: phi,
             ty: TirType::Str,
         }],
-        ops: vec![named_call("fixture_external_call", vec![phi], vec![used])],
+        ops: vec![external_call(vec![phi], vec![used])],
         terminator: Terminator::Return { values: vec![] },
     });
     let mut am = AnalysisManager::new();
@@ -2860,11 +2843,7 @@ fn forwarded_into_phi_on_one_edge_drops_on_the_asymmetric_sibling_arc() {
     func.insert_block(TirBlock {
         id: keep,
         args: vec![],
-        ops: vec![named_call(
-            "fixture_external_call",
-            vec![r],
-            vec![keep_used],
-        )],
+        ops: vec![external_call(vec![r], vec![keep_used])],
         terminator: Terminator::Return { values: vec![] },
     });
     func.insert_block(TirBlock {
@@ -2873,11 +2852,7 @@ fn forwarded_into_phi_on_one_edge_drops_on_the_asymmetric_sibling_arc() {
             id: phi,
             ty: TirType::Str,
         }],
-        ops: vec![named_call(
-            "fixture_external_call",
-            vec![phi],
-            vec![join_used],
-        )],
+        ops: vec![external_call(vec![phi], vec![join_used])],
         terminator: Terminator::Return { values: vec![] },
     });
 
@@ -2941,7 +2916,7 @@ fn owned_getter_result_through_single_arc_block_argument() {
     {
         let block = func.block_mut(entry);
         block.ops = vec![
-            named_call("fixture_external_call", vec![], vec![source]),
+            external_call(vec![], vec![source]),
             op(OpCode::LoadAttr, vec![source], vec![borrowed]),
         ];
         block.terminator = Terminator::Branch {
@@ -2955,7 +2930,7 @@ fn owned_getter_result_through_single_arc_block_argument() {
             id: carried,
             ty: TirType::DynBox,
         }],
-        ops: vec![named_call("fixture_external_call", vec![carried], vec![])],
+        ops: vec![external_call(vec![carried], vec![])],
         terminator: Terminator::Return { values: vec![] },
     });
 
@@ -2993,7 +2968,7 @@ fn owned_getter_result_joins_independent_exception_payload() {
     {
         let block = func.block_mut(entry);
         block.ops = vec![
-            named_call("fixture_external_call", vec![], vec![source]),
+            external_call(vec![], vec![source]),
             op(OpCode::LoadAttr, vec![source], vec![borrowed]),
             op(OpCode::Copy, vec![cond_input], vec![cond]),
         ];
@@ -3019,10 +2994,7 @@ fn owned_getter_result_joins_independent_exception_payload() {
     func.insert_block(TirBlock {
         id: observed,
         args: vec![],
-        ops: vec![
-            named_call("fixture_external_call", vec![], vec![fresh]),
-            check,
-        ],
+        ops: vec![external_call(vec![], vec![fresh]), check],
         terminator: Terminator::Return { values: vec![] },
     });
     func.insert_block(TirBlock {
@@ -3065,9 +3037,7 @@ fn builtin_reference_result_releases_or_transfers_its_independent_owner() {
             let result = function.fresh_value();
             function.value_types.insert(result, TirType::DynBox);
             let mut lookup = original_copy(molt_ir::OpKind::BuiltinFunc, vec![result]);
-            lookup
-                .attrs
-                .insert("s_value".into(), AttrValue::Str("molt_len".into()));
+            lookup.runtime = Some(molt_ir::runtime_fn_generated::RuntimeFn::Len);
             lookup.attrs.insert("value".into(), AttrValue::Int(1));
             if let Some(name) = name {
                 lookup.operands.push(name_value);
@@ -3148,9 +3118,7 @@ fn runtime_copy_results_release_or_transfer_only_their_own_reference() {
             let mut operation = original_copy(kind, vec![result]);
             operation.operands = vec![operand; arity];
             if kind == molt_ir::OpKind::CallAsync {
-                operation
-                    .attrs
-                    .insert("s_value".into(), AttrValue::Str("poll_body".into()));
+                operation.callee = Some(molt_ir::FunctionId(0));
             }
             function.block_mut(entry).ops.push(operation);
             function.block_mut(entry).terminator = Terminator::Return {

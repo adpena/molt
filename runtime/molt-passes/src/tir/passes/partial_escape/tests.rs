@@ -20,7 +20,7 @@ fn copy(kind: OpKind, operands: Vec<ValueId>, results: Vec<ValueId>) -> TirOp {
 
 fn home_store(value: ValueId, slot: i64) -> TirOp {
     let mut op = copy(OpKind::FrameHomeStore, vec![value], vec![]);
-    op.attrs.insert("value".into(), AttrValue::Int(slot));
+    op.payload = molt_ir::tir::ops::OpPayload::FrameHome(slot);
     op
 }
 
@@ -234,9 +234,7 @@ fn an_object_whose_writes_are_all_cold_is_allocated_only_where_written() {
 /// iteration, as the eager allocation was.
 #[test]
 fn an_object_passed_to_a_call_is_built_for_the_call() {
-    let mut call = op(OpCode::Call, vec![ValueId(10)], vec![ValueId(12)]);
-    call.attrs
-        .insert("s_value".into(), AttrValue::Str("work".into()));
+    let call = op(OpCode::Call, vec![ValueId(10)], vec![ValueId(12)]);
     let mut func = point_loop(vec![call]);
     place_and_virtualize(&mut func);
     assert_eq!(allocations(&func, BlockId(2)), 1);
@@ -534,9 +532,7 @@ fn a_write_after_a_mixed_merge_materializes_only_when_still_virtual() {
 /// object, building it only where it is still virtual.
 #[test]
 fn an_escape_after_a_mixed_merge_reads_the_merged_object() {
-    let mut call = op(OpCode::Call, vec![ValueId(10)], vec![ValueId(12)]);
-    call.attrs
-        .insert("s_value".into(), AttrValue::Str("work".into()));
+    let call = op(OpCode::Call, vec![ValueId(10)], vec![ValueId(12)]);
     let mut func = diamond([vec![home_store(ValueId(10), 1)], vec![], vec![call]]);
     let stats = run(&Default::default(), &mut func);
     assert!(stats.ops_removed > 0, "{stats:?}");
@@ -769,9 +765,7 @@ fn a_tuple_passed_to_a_call_is_built_for_the_call() {
         vec![ValueId(10)],
     );
     tuple.mark_proof(ProofKind::ReleaseUnobservable);
-    let mut call = op(OpCode::Call, vec![ValueId(10)], vec![ValueId(12)]);
-    call.attrs
-        .insert("s_value".into(), AttrValue::Str("work".into()));
+    let call = op(OpCode::Call, vec![ValueId(10)], vec![ValueId(12)]);
     func.block_mut(BlockId(2)).ops = vec![
         const_int(7, ValueId(11)),
         tuple,
@@ -809,9 +803,8 @@ fn a_single_predecessor_alias_reuses_the_materialized_object() {
 
     let mut build = op(OpCode::BuildTuple, vec![item], vec![tuple]);
     build.mark_proof(ProofKind::ReleaseUnobservable);
-    let mut call = op(OpCode::Call, vec![tuple], vec![call_result]);
-    call.attrs
-        .insert("s_value".into(), AttrValue::Str("keep".into()));
+    let call =
+        op(OpCode::Call, vec![tuple], vec![call_result]).with_origin(molt_ir::OpKind::CallFunc);
     func.insert_block(block(
         entry.0,
         vec![],
@@ -862,9 +855,7 @@ fn a_single_predecessor_alias_reuses_the_materialized_object() {
 /// the same joined object.
 #[test]
 fn a_guarded_escape_and_a_later_use_in_its_block_read_one_object() {
-    let mut call = op(OpCode::Call, vec![ValueId(2)], vec![ValueId(30)]);
-    call.attrs
-        .insert("s_value".into(), AttrValue::Str("keep".into()));
+    let call = op(OpCode::Call, vec![ValueId(2)], vec![ValueId(30)]);
     let mut func = tuple_loop_then(vec![call]);
     func.value_types.insert(ValueId(30), TirType::DynBox);
     let stats = run(&Default::default(), &mut func);

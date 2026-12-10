@@ -406,11 +406,10 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
         if op.operands.len() != 2 || op.results.len() > 1 {
             return false;
         }
-        let symbol = match (op.callee, op.attrs.get("s_value")) {
-            (Some(callee), _) => self.functions.symbol(callee).to_owned(),
-            (None, Some(AttrValue::Str(symbol))) if !symbol.is_empty() => symbol.clone(),
-            _ => return false,
+        let Some(callee) = op.callee else {
+            return false;
         };
+        let symbol = self.functions.symbol(callee).to_owned();
         let Some(abi) = self.linkage.get(&symbol).cloned() else {
             self.fatal(format!(
                 "stateful function `{symbol}` has no frozen linkage row"

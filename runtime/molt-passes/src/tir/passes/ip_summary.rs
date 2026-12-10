@@ -270,10 +270,15 @@ mod tests {
     use super::*;
     use crate::tir::blocks::Terminator;
     use crate::tir::function::{TirFunction, TirModule};
-    use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
+    use crate::tir::ops::{OpCode, TirOp};
     use crate::tir::types::TirType;
 
-    fn func_calling(name: &str, ret: TirType, callees: &[&str], extra_ops: usize) -> TirFunction {
+    fn func_calling(
+        name: &str,
+        ret: TirType,
+        callees: &[molt_ir::FunctionId],
+        extra_ops: usize,
+    ) -> TirFunction {
         let mut func =
             TirFunction::new(name.into(), vec![], ret, molt_ir::FunctionReturnAbi::Value);
         let entry = func.entry_block;
@@ -282,11 +287,9 @@ mod tests {
         let extra_vals: Vec<_> = (0..extra_ops).map(|_| func.fresh_value()).collect();
         let block = func.block_mut(entry);
         for callee in callees {
-            let mut attrs = AttrDict::default();
-            attrs.insert("s_value".into(), AttrValue::Str((*callee).to_string()));
             block
                 .ops
-                .push(TirOp::new(OpCode::Call, vec![], vec![]).with_attrs(attrs));
+                .push(TirOp::new(OpCode::Call, vec![], vec![]).with_callee(*callee));
         }
         for v in extra_vals {
             block
@@ -298,7 +301,7 @@ mod tests {
     }
 
     fn module(funcs: Vec<TirFunction>) -> TirModule {
-        TirModule::decode_spelled("m", funcs)
+        TirModule::with_own_table("m", funcs)
     }
 
     /// Functions are rows in declaration order: a=0, b=1, c=2.
@@ -312,7 +315,7 @@ mod tests {
         // 3 ops). Build the module once and derive the call graph from it.
         let funcs = || {
             vec![
-                func_calling("a", TirType::I64, &["b"], 2),
+                func_calling("a", TirType::I64, &[molt_ir::FunctionId(1)], 2),
                 func_calling("b", TirType::Str, &[], 3),
             ]
         };
@@ -343,10 +346,10 @@ mod tests {
                 .ops
                 .push(TirOp::new(OpCode::BuildList, vec![], vec![list]));
             vec![
-                func_calling("a", TirType::None, &["b"], 1),
+                func_calling("a", TirType::None, &[molt_ir::FunctionId(1)], 1),
                 func_calling("b", TirType::None, &[], 2),
                 c,
-                func_calling("d", TirType::None, &["c"], 0),
+                func_calling("d", TirType::None, &[molt_ir::FunctionId(2)], 0),
             ]
         };
         let cg = CallGraph::build(&module(funcs()));
@@ -372,10 +375,14 @@ mod tests {
 
     #[test]
     fn retained_caller_facts_rebind_and_read_a_changed_provider() {
-        let caller = || func_calling("a", TirType::None, &["b"], 0);
+        let caller = |provider| func_calling("a", TirType::None, &[provider], 0);
         let provider = || func_calling("b", TirType::None, &[], 0);
-        let outer = || func_calling("c", TirType::None, &["a"], 0);
-        let original = module(vec![caller(), provider(), outer()]);
+        let outer = |callee| func_calling("c", TirType::None, &[callee], 0);
+        let original = module(vec![
+            caller(molt_ir::FunctionId(1)),
+            provider(),
+            outer(molt_ir::FunctionId(0)),
+        ]);
         let retained_callers = || {
             original
                 .functions
@@ -404,7 +411,7 @@ mod tests {
             .block_mut(allocating.entry_block)
             .ops
             .push(TirOp::new(OpCode::BuildList, vec![], vec![list]));
-        let recursive = func_calling("b", TirType::None, &["a"], 0);
+        let recursive = func_calling("b", TirType::None, &[molt_ir::FunctionId(1)], 0);
         let equal_answer = func_calling("b", TirType::None, &[], 1);
         for (provider, no_alloc) in [
             (allocating, false),
@@ -413,7 +420,11 @@ mod tests {
         ] {
             let mut local = retained_callers();
             // The provider and both callers get new document-local IDs.
-            let edited = module(vec![outer(), caller(), provider]);
+            let edited = module(vec![
+                outer(molt_ir::FunctionId(1)),
+                caller(molt_ir::FunctionId(2)),
+                provider,
+            ]);
             let graph = CallGraph::build(&edited);
             let replayed = ModuleSummaries::compute_with_local(&edited, &graph, |func| {
                 local.remove(&func.name)
@@ -437,7 +448,7 @@ mod tests {
     fn leaf_functions_matches_call_graph() {
         let funcs = || {
             vec![
-                func_calling("a", TirType::None, &["b"], 0),
+                func_calling("a", TirType::None, &[molt_ir::FunctionId(1)], 0),
                 func_calling("b", TirType::None, &[], 0),
                 func_calling("c", TirType::None, &[], 0),
             ]
@@ -452,8 +463,8 @@ mod tests {
     fn every_function_is_summarized() {
         let funcs = || {
             vec![
-                func_calling("a", TirType::None, &["b"], 0),
-                func_calling("b", TirType::None, &["c"], 0),
+                func_calling("a", TirType::None, &[molt_ir::FunctionId(1)], 0),
+                func_calling("b", TirType::None, &[molt_ir::FunctionId(2)], 0),
                 func_calling("c", TirType::None, &[], 0),
             ]
         };

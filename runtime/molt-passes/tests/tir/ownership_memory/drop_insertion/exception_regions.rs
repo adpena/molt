@@ -26,7 +26,7 @@ fn retained_exception_alias_outlives_its_match_region() {
             capture,
             original_copy(molt_ir::OpKind::ExceptionClear, vec![]),
             original_copy(molt_ir::OpKind::ExceptionPop, vec![]),
-            named_call("fixture_external_call", vec![retained], vec![]),
+            external_call(vec![retained], vec![]),
         ],
         terminator: Terminator::Return { values: vec![] },
     });
@@ -61,7 +61,7 @@ fn zero_insertion_borrowed_param_function_still_marks_drop_inserted() {
     let param = func.block(func.entry_block).args[0].id;
     {
         let entry = func.block_mut(func.entry_block);
-        entry.ops = vec![named_call("fixture_external_call", vec![param], vec![])];
+        entry.ops = vec![external_call(vec![param], vec![])];
         entry.terminator = Terminator::Return { values: vec![] };
     }
 
@@ -230,11 +230,7 @@ fn exception_edge_borrowed_payload_retains_for_owned_handler_arg() {
             id: handler_arg,
             ty: TirType::DynBox,
         }],
-        ops: vec![named_call(
-            "fixture_external_call",
-            vec![handler_arg],
-            vec![],
-        )],
+        ops: vec![external_call(vec![handler_arg], vec![])],
         terminator: Terminator::Return { values: vec![] },
     });
 
@@ -308,11 +304,7 @@ fn try_start_registration_retains_nothing_for_its_payload() {
     check.set_exception_label(Some(4));
     {
         let entry = func.block_mut(func.entry_block);
-        entry.ops = vec![
-            start,
-            named_call("fixture_external_call", vec![], vec![]),
-            check,
-        ];
+        entry.ops = vec![start, external_call(vec![], vec![]), check];
         entry.terminator = Terminator::Return { values: vec![] };
     }
     func.insert_block(TirBlock {
@@ -321,11 +313,7 @@ fn try_start_registration_retains_nothing_for_its_payload() {
             id: handler_arg,
             ty: TirType::DynBox,
         }],
-        ops: vec![named_call(
-            "fixture_external_call",
-            vec![handler_arg],
-            vec![],
-        )],
+        ops: vec![external_call(vec![handler_arg], vec![])],
         terminator: Terminator::Return { values: vec![] },
     });
 

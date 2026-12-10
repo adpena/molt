@@ -1,9 +1,10 @@
-use molt_ir::deterministic_hash::HashSet;
+use molt_ir::deterministic_hash::{HashMap, HashSet};
 
 use crate::tir::analysis::{AnalysisManager, DomChildren, ImmediateDoms, PredMap};
 use crate::tir::blocks::BlockId;
 use crate::tir::dominators::{
-    compute_dominance_frontiers, dom_tree_preorder, iterated_dominance_frontier,
+    compute_dominance_frontiers, dom_tree_preorder, exception_label_to_block,
+    exception_transfer_target, iterated_dominance_frontier,
 };
 use crate::tir::function::TirFunction;
 
@@ -11,6 +12,28 @@ use super::super::alias_analysis::{AliasAnalysisResult, MemRegion};
 use super::access::{LIVE_ON_ENTRY, MemAccess, MemVersion, MemorySsaResult};
 use super::cfg::reverse_postorder;
 use super::classify::{MemRole, classify};
+
+#[derive(Clone, Copy)]
+enum IncomingEdge {
+    Terminator(BlockId),
+    Exception(BlockId, usize),
+}
+
+impl IncomingEdge {
+    fn version(
+        self,
+        result: &MemorySsaResult,
+        exception_versions: &HashMap<(BlockId, usize), Option<MemVersion>>,
+    ) -> (BlockId, MemVersion) {
+        match self {
+            Self::Terminator(block) => (block, result.exit_def[&block]),
+            Self::Exception(block, index) => (
+                block,
+                exception_versions[&(block, index)].expect("renamed exception edge"),
+            ),
+        }
+    }
+}
 
 // ===========================================================================
 // compute_standalone
@@ -60,24 +83,70 @@ pub(super) fn compute_with_cfg(
         ..Default::default()
     };
 
-    // --- Phase A: collect the per-block op roles (in op order). -------------
-    // blocks_with_def: blocks that contain at least one clobbering Def.
+    // --- Phase A: identify definition blocks and exceptional transfers. -----
+    let labels = exception_label_to_block(func);
     let mut def_blocks: HashSet<BlockId> = HashSet::default();
+    let mut early_handlers = HashSet::default();
+    let mut handler_incoming: HashMap<BlockId, Vec<IncomingEdge>> = HashMap::default();
     for &bid in &rpo {
         let block = func.block(bid);
+        let last_def = block.ops.iter().enumerate().rposition(|(index, op)| {
+            classify(op, alias, &result.slot_access, (bid, index)) == MemRole::Def
+        });
+        if last_def.is_some() {
+            def_blocks.insert(bid);
+        }
+        if labels.is_empty() {
+            continue;
+        }
         for (index, op) in block.ops.iter().enumerate() {
-            if classify(op, alias, &result.slot_access, (bid, index)) == MemRole::Def {
-                def_blocks.insert(bid);
-                break;
+            if let Some(handler) = exception_transfer_target(op, &labels)
+                && reachable.contains(&handler)
+            {
+                handler_incoming
+                    .entry(handler)
+                    .or_default()
+                    .push(IncomingEdge::Exception(bid, index));
+                if last_def.is_some_and(|last| index < last) {
+                    early_handlers.insert(handler);
+                }
             }
         }
+    }
+
+    // A mid-block exit can carry a different version from its block's
+    // terminator. Keep the incoming edges distinct even when they share a
+    // predecessor, and propagate the handler entry version through joins.
+    handler_incoming.retain(|handler, _| early_handlers.contains(handler));
+    let mut exception_versions = HashMap::default();
+    for (&handler, edges) in &mut handler_incoming {
+        def_blocks.insert(handler);
+        for &edge in &*edges {
+            if let IncomingEdge::Exception(pred, index) = edge {
+                exception_versions.insert((pred, index), None);
+            }
+        }
+        edges.extend(
+            pred_map[&handler]
+                .iter()
+                .copied()
+                .filter(|pred| {
+                    reachable.contains(pred)
+                        && func.block(*pred).terminator.successors().contains(&handler)
+                })
+                .map(IncomingEdge::Terminator),
+        );
     }
 
     // --- Phase B: iterated dominance frontier phi placement. ----------------
     let df = compute_dominance_frontiers(tree, pred_map);
     let phi_blocks = iterated_dominance_frontier(&def_blocks, &df);
     for &bid in &rpo {
-        if phi_blocks.contains(&bid) {
+        if phi_blocks.contains(&bid)
+            || handler_incoming
+                .get(&bid)
+                .is_some_and(|edges| edges.len() > 1)
+        {
             let ver = MemVersion(next_version);
             next_version += 1;
             result.block_phis.insert(bid, ver);
@@ -94,21 +163,20 @@ pub(super) fn compute_with_cfg(
     }
 
     // --- Phase C: dominator-tree renaming walk. -----------------------------
-    // The renaming proceeds in dominator-tree preorder so a block's idom is
-    // always processed first (its exit version is the block's inherited entry).
+    // The renaming proceeds in dominator-tree preorder. A single edge into
+    // a handler has a dominating source; other exceptional joins use a phi.
     let preorder = dom_tree_preorder(func.entry_block, dom_children);
 
     for &bid in &preorder {
-        // Inherited version on entry to this block.
-        let inherited = match tree.idom(bid) {
-            Some(idom) => result.exit_def.get(&idom).copied().unwrap_or(LIVE_ON_ENTRY),
-            // Entry block: the function's live-on-entry memory.
-            None => LIVE_ON_ENTRY,
-        };
-        // A phi at this block shadows the inherited version on entry.
         let mut current = match result.block_phis.get(&bid) {
             Some(&phi_ver) => phi_ver,
-            None => inherited,
+            None if bid == func.entry_block => LIVE_ON_ENTRY,
+            None => match handler_incoming.get(&bid) {
+                Some(edges) => edges[0].version(&result, &exception_versions).1,
+                None => tree
+                    .idom(bid)
+                    .map_or(LIVE_ON_ENTRY, |idom| result.exit_def[&idom]),
+            },
         };
         // Walk the block's ops, threading the current version.
         let block = func.block(bid);
@@ -155,30 +223,34 @@ pub(super) fn compute_with_cfg(
                 }
                 MemRole::None => {}
             }
+            if !exception_versions.is_empty()
+                && let Some(snapshot) = exception_versions.get_mut(&(bid, op_idx))
+            {
+                *snapshot = Some(current);
+            }
         }
 
         result.exit_def.insert(bid, current);
     }
 
     // --- Phase C tail: fill phi incoming edges from predecessors' exits. -----
-    // A phi's incoming version on edge `pred → bid` is `pred`'s exit version.
+    // Ordinary predecessors contribute their exit version. Early handler
+    // entries contribute the version at each control-transfer operation.
     let phi_versions: Vec<(BlockId, MemVersion)> =
         result.block_phis.iter().map(|(&b, &v)| (b, v)).collect();
     for (bid, phi_ver) in phi_versions {
-        let mut incoming: Vec<(BlockId, MemVersion)> = pred_map
-            .get(&bid)
-            .map(|preds| {
-                preds
-                    .iter()
-                    .filter(|p| reachable.contains(p))
-                    .map(|&p| {
-                        let v = result.exit_def.get(&p).copied().unwrap_or(LIVE_ON_ENTRY);
-                        (p, v)
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        incoming.sort_unstable_by_key(|(b, _)| b.0);
+        let mut incoming: Vec<_> = match handler_incoming.get(&bid) {
+            Some(edges) => edges
+                .iter()
+                .map(|edge| edge.version(&result, &exception_versions))
+                .collect(),
+            None => pred_map[&bid]
+                .iter()
+                .filter(|p| reachable.contains(p))
+                .map(|&p| (p, result.exit_def[&p]))
+                .collect(),
+        };
+        incoming.sort_unstable();
         if let Some(MemAccess::Phi { incoming: slot, .. }) = result.defs.get_mut(&phi_ver) {
             *slot = incoming;
         }

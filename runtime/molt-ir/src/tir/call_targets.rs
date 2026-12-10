@@ -1,6 +1,6 @@
 use super::function::TirFunction;
 use super::op_kinds_generated::{SimpleIrCallTargetRole, simpleir_call_target_role};
-use super::ops::{AttrValue, OpCode, TirOp};
+use super::ops::{OpCode, TirOp};
 use super::types::TirType;
 use crate::ir::GuardedDispatch;
 use crate::runtime_fn_generated::RuntimeFn;
@@ -42,19 +42,30 @@ pub fn gpu_runtime_fn_for_simple_kind(kind: crate::OpKind) -> Option<RuntimeFn> 
         .find_map(|(source, function, _)| (*source == kind).then_some(*function))
 }
 
+const BOUND_BUILTIN_METHODS: &[(RuntimeFn, &str)] = &[
+    (RuntimeFn::FastListAppend, "BoundMethod:list:append"),
+    (RuntimeFn::FastStrJoin, "BoundMethod:str:join"),
+    (RuntimeFn::FastDictGet, "BoundMethod:dict:get"),
+    (RuntimeFn::FastStrStartswith, "BoundMethod:str:startswith"),
+    (RuntimeFn::FastStrUpper, "BoundMethod:str:upper"),
+    (RuntimeFn::FastStrLower, "BoundMethod:str:lower"),
+    (RuntimeFn::FastStrStrip, "BoundMethod:str:strip"),
+];
+
 /// Decode the frontend's exact builtin bound-method fact at its wire boundary.
-pub(super) fn bound_builtin_method(hint: &str, operands: usize) -> Option<RuntimeFn> {
-    let runtime = match hint {
-        "BoundMethod:list:append" => RuntimeFn::FastListAppend,
-        "BoundMethod:str:join" => RuntimeFn::FastStrJoin,
-        "BoundMethod:dict:get" => RuntimeFn::FastDictGet,
-        "BoundMethod:str:startswith" => RuntimeFn::FastStrStartswith,
-        "BoundMethod:str:upper" => RuntimeFn::FastStrUpper,
-        "BoundMethod:str:lower" => RuntimeFn::FastStrLower,
-        "BoundMethod:str:strip" => RuntimeFn::FastStrStrip,
-        _ => return None,
-    };
-    (runtime.params() == operands).then_some(runtime)
+fn bound_builtin_method(hint: &str, operands: usize) -> Option<RuntimeFn> {
+    BOUND_BUILTIN_METHODS
+        .iter()
+        .find_map(|&(runtime, spelling)| {
+            (spelling == hint && runtime.params() == operands).then_some(runtime)
+        })
+}
+
+pub(super) fn admits_bound_builtin_runtime(runtime: RuntimeFn, operands: usize) -> bool {
+    runtime.params() == operands
+        && BOUND_BUILTIN_METHODS
+            .iter()
+            .any(|&(function, _)| function == runtime)
 }
 
 /// The runtime entry a SimpleIR operation executes, decoded once at TIR
@@ -73,19 +84,42 @@ pub fn ingest_runtime_target(op: &crate::OpIR) -> Option<RuntimeFn> {
     if let Some(function) = gpu_runtime_fn_for_simple_kind(op.kind) {
         return Some(function);
     }
-    if op.kind == crate::OpKind::AllocTask {
-        let runtime = RuntimeFn::from_symbol(op.s_value.as_deref()?)?;
-        return runtime.poll_key().map(|_| runtime);
-    }
-    let names_runtime = matches!(
-        op.kind,
-        crate::OpKind::BuiltinFunc | crate::OpKind::CallAsync
-    ) || simpleir_call_target_role(op.kind)
-        == Some(SimpleIrCallTargetRole::ExternalOrRuntime);
-    if !names_runtime {
+    runtime_symbol_for_kind(op.kind, op.s_value.as_deref()?)
+}
+
+/// Resolve a runtime spelling at the legacy wire's target boundary.
+pub(crate) fn runtime_symbol_for_kind(kind: crate::OpKind, symbol: &str) -> Option<RuntimeFn> {
+    if !carries_runtime_symbol(kind) {
         return None;
     }
-    RuntimeFn::from_symbol(op.s_value.as_deref()?)
+    let runtime = RuntimeFn::from_symbol(symbol)?;
+    (kind != crate::OpKind::AllocTask || runtime.poll_key().is_some()).then_some(runtime)
+}
+
+/// Wire operations whose `s_value` is the runtime entry's link symbol.
+fn carries_runtime_symbol(kind: crate::OpKind) -> bool {
+    kind == crate::OpKind::AllocTask
+        || constructs_runtime_value(kind)
+        || simpleir_call_target_role(kind) == Some(SimpleIrCallTargetRole::ExternalOrRuntime)
+}
+
+fn constructs_runtime_value(kind: crate::OpKind) -> bool {
+    matches!(kind, crate::OpKind::BuiltinFunc | crate::OpKind::CallAsync)
+}
+
+/// These preserved operations retain a runtime entry for a value they produce.
+pub(super) fn runtime_value_constructor(op: &TirOp) -> bool {
+    op.opcode == OpCode::Copy && op.origin.is_some_and(constructs_runtime_value)
+}
+
+/// Emit the existing SimpleIR spelling from the admitted TIR entry.
+pub fn simpleir_runtime_spelling(kind: crate::OpKind, runtime: RuntimeFn) -> Option<&'static str> {
+    if kind == crate::OpKind::CallMethod {
+        return BOUND_BUILTIN_METHODS
+            .iter()
+            .find_map(|&(function, hint)| (function == runtime).then_some(hint));
+    }
+    carries_runtime_symbol(kind).then(|| runtime.symbol())
 }
 
 /// A runtime candidate can bypass binding only for its boxed, borrowing
@@ -275,38 +309,25 @@ pub fn static_call(op: &TirOp) -> Option<StaticCall<'_>> {
     })
 }
 
-/// The runtime or external symbol a direct call names when it enters no
-/// compiled function: a `call` whose wire symbol named no function of its
-/// document (HF-821 B1 decodes the runtime entry from it), or a fixed GPU
-/// intrinsic. Never an opaque call's incidental string, never a callee.
-pub fn runtime_call_symbol(op: &TirOp) -> Option<&str> {
+/// The admitted runtime target of a direct call or a preserved call carrier.
+pub fn direct_runtime_entry(op: &TirOp) -> Option<RuntimeFn> {
     if op.callee.is_some()
         || !matches!(op.opcode, OpCode::Call | OpCode::Copy)
         || !op.has_valid_shape()
     {
         return None;
     }
-    if let Some(expected) = op.origin.and_then(gpu_runtime_fn_for_simple_kind) {
-        return (op.opcode == OpCode::Call && op.runtime == Some(expected))
-            .then(|| expected.symbol());
-    }
-    let AttrValue::Str(symbol) = op.attrs.get("s_value")? else {
-        return None;
-    };
-    if symbol.is_empty() {
-        return None;
-    }
-    match op.origin {
-        None => (op.opcode == OpCode::Call).then_some(symbol.as_str()),
-        Some(kind) => match simpleir_call_target_role(kind) {
-            Some(
-                SimpleIrCallTargetRole::ExternalOrRuntime
-                | SimpleIrCallTargetRole::InternalRequired,
-            ) => Some(symbol),
-            Some(SimpleIrCallTargetRole::Opaque) => None,
-            None => None,
+    let runtime = op.runtime?;
+    let admitted = match op.origin {
+        None => op.opcode == OpCode::Call,
+        Some(kind) => match gpu_runtime_fn_for_simple_kind(kind) {
+            Some(expected) => op.opcode == OpCode::Call && runtime == expected,
+            None => {
+                simpleir_call_target_role(kind) == Some(SimpleIrCallTargetRole::ExternalOrRuntime)
+            }
         },
-    }
+    };
+    admitted.then_some(runtime)
 }
 
 /// Exact result shape of a fixed GPU call, independent of annotations.
@@ -334,64 +355,58 @@ pub fn gpu_runtime_result_type_for_op(op: &TirOp) -> Option<TirType> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tir::ops::AttrDict;
     use crate::tir::values::ValueId;
 
-    fn call(symbol: &str, original: Option<crate::OpKind>) -> TirOp {
-        let mut attrs = AttrDict::default();
-        attrs.insert("s_value".into(), AttrValue::Str(symbol.into()));
+    fn call(runtime: Option<RuntimeFn>, original: Option<crate::OpKind>) -> TirOp {
         TirOp::new(OpCode::Call, vec![], vec![ValueId(0)])
             .with_origin(original)
-            .with_runtime(
-                original
-                    .and_then(gpu_runtime_fn_for_simple_kind)
-                    .and_then(|_| RuntimeFn::from_symbol(symbol)),
-            )
-            .with_attrs(attrs)
+            .with_runtime(runtime)
     }
 
     #[test]
     fn gpu_simple_kinds_map_to_runtime_symbols() {
-        for (kind, symbol, result_type) in [
+        for (kind, runtime, result_type) in [
             (
                 crate::OpKind::GpuThreadId,
-                "molt_gpu_thread_id",
+                RuntimeFn::GpuThreadId,
                 TirType::I64,
             ),
-            (crate::OpKind::GpuBlockId, "molt_gpu_block_id", TirType::I64),
+            (
+                crate::OpKind::GpuBlockId,
+                RuntimeFn::GpuBlockId,
+                TirType::I64,
+            ),
             (
                 crate::OpKind::GpuBlockDim,
-                "molt_gpu_block_dim",
+                RuntimeFn::GpuBlockDim,
                 TirType::I64,
             ),
-            (crate::OpKind::GpuGridDim, "molt_gpu_grid_dim", TirType::I64),
-            (crate::OpKind::GpuBarrier, "molt_gpu_barrier", TirType::None),
+            (
+                crate::OpKind::GpuGridDim,
+                RuntimeFn::GpuGridDim,
+                TirType::I64,
+            ),
+            (
+                crate::OpKind::GpuBarrier,
+                RuntimeFn::GpuBarrier,
+                TirType::None,
+            ),
         ] {
-            assert_eq!(
-                gpu_runtime_fn_for_simple_kind(kind).map(RuntimeFn::symbol),
-                Some(symbol)
-            );
-            let intrinsic = call(symbol, Some(kind));
-            assert_eq!(runtime_call_symbol(&intrinsic), Some(symbol));
+            assert_eq!(gpu_runtime_fn_for_simple_kind(kind), Some(runtime));
+            let intrinsic = call(Some(runtime), Some(kind));
+            assert_eq!(direct_runtime_entry(&intrinsic), Some(runtime));
             assert_eq!(
                 gpu_runtime_result_type_for_op(&intrinsic),
                 Some(result_type)
             );
-            for original in [
-                None,
-                Some(crate::OpKind::Call),
-                Some(crate::OpKind::CallInternal),
-            ] {
-                let op = call(symbol, original);
-                assert_eq!(runtime_call_symbol(&op), Some(symbol));
+            for original in [None, Some(crate::OpKind::Call)] {
+                let op = call(Some(runtime), original);
+                assert_eq!(direct_runtime_entry(&op), Some(runtime));
                 assert_eq!(gpu_runtime_result_type_for_op(&op), None);
             }
         }
         assert_eq!(gpu_runtime_fn_for_simple_kind(crate::OpKind::Call), None);
-        assert_eq!(
-            gpu_runtime_result_type_for_op(&call("user_function", None)),
-            None
-        );
+        assert_eq!(gpu_runtime_result_type_for_op(&call(None, None)), None);
     }
 
     #[test]
@@ -404,13 +419,17 @@ mod tests {
             crate::OpKind::CallGuarded,
             crate::OpKind::InvokeFfi,
         ] {
-            for symbol in ["molt_gpu_thread_id", "molt_gpu_barrier", "module_function"] {
-                let op = call(symbol, Some(kind));
-                assert_eq!(runtime_call_symbol(&op), None, "{kind}: {symbol}");
+            for runtime in [
+                RuntimeFn::GpuThreadId,
+                RuntimeFn::GpuBarrier,
+                RuntimeFn::Len,
+            ] {
+                let op = call(Some(runtime), Some(kind));
+                assert_eq!(direct_runtime_entry(&op), None, "{kind}: {runtime:?}");
                 assert_eq!(
                     gpu_runtime_result_type_for_op(&op),
                     None,
-                    "{kind}: {symbol}"
+                    "{kind}: {runtime:?}"
                 );
             }
         }
@@ -426,24 +445,21 @@ mod tests {
             Some(crate::OpKind::CallInternal),
             Some(crate::OpKind::GpuThreadId),
         ] {
-            let mut op = call("molt_gpu_thread_id", original);
+            let mut op = call(Some(RuntimeFn::GpuThreadId), original);
             op.opcode = OpCode::Copy;
-            let direct = matches!(
-                original,
-                Some(crate::OpKind::Call | crate::OpKind::CallInternal)
-            );
-            assert_eq!(runtime_call_symbol(&op).is_some(), direct, "{original:?}");
+            let direct = original == Some(crate::OpKind::Call);
+            assert_eq!(direct_runtime_entry(&op).is_some(), direct, "{original:?}");
             assert_eq!(gpu_runtime_result_type_for_op(&op), None, "{original:?}");
         }
     }
 
     #[test]
     fn a_compiled_callee_is_typed_and_never_a_runtime_symbol() {
-        let mut op = call("ignored", Some(crate::OpKind::CallInternal));
-        op.attrs.remove("s_value");
-        op.callee = Some(crate::FunctionId(4));
+        let mut op = TirOp::new(OpCode::Call, vec![], vec![ValueId(0)])
+            .with_origin(crate::OpKind::CallInternal)
+            .with_callee(crate::FunctionId(4));
         assert_eq!(direct_callee(&op), Some(crate::FunctionId(4)));
-        assert_eq!(runtime_call_symbol(&op), None);
+        assert_eq!(direct_runtime_entry(&op), None);
         op.origin = Some(crate::OpKind::CallGuarded);
         assert_eq!(
             direct_callee(&op),
@@ -461,11 +477,13 @@ mod tests {
 
     #[test]
     fn candidate_initializer_is_not_the_class_call_target() {
-        let mut op = call("ignored", Some(crate::OpKind::CallClassCandidate));
-        op.attrs.remove("s_value");
-        op.opcode = OpCode::CallClassCandidate;
-        op.callee = Some(crate::FunctionId(3));
-        op.operands = vec![ValueId(8), ValueId(9)];
+        let op = TirOp::new(
+            OpCode::CallClassCandidate,
+            vec![ValueId(8), ValueId(9)],
+            vec![ValueId(0)],
+        )
+        .with_origin(crate::OpKind::CallClassCandidate)
+        .with_callee(crate::FunctionId(3));
         assert_eq!(direct_callee(&op), None);
         assert_eq!(static_call(&op), None);
         assert!(final_call_arguments(&op).is_none());
@@ -473,10 +491,9 @@ mod tests {
 
     #[test]
     fn a_proven_guarded_call_binds_the_operands_after_its_callee_word() {
-        let mut op = call("ignored", Some(crate::OpKind::CallInternal));
-        op.attrs.remove("s_value");
-        op.callee = Some(crate::FunctionId(4));
-        op.operands = vec![ValueId(7), ValueId(8)];
+        let mut op = TirOp::new(OpCode::Call, vec![ValueId(7), ValueId(8)], vec![ValueId(0)])
+            .with_origin(crate::OpKind::CallInternal)
+            .with_callee(crate::FunctionId(4));
         assert_eq!(
             static_call(&op),
             Some(StaticCall {
@@ -507,10 +524,16 @@ mod tests {
 
     #[test]
     fn gpu_identity_rejects_mismatched_metadata_opcode_and_result_shape() {
-        let internal = call("molt_gpu_thread_id", Some(crate::OpKind::CallInternal));
-        assert_eq!(runtime_call_symbol(&internal), Some("molt_gpu_thread_id"));
+        let internal = call(
+            Some(RuntimeFn::GpuThreadId),
+            Some(crate::OpKind::CallInternal),
+        );
+        assert_eq!(direct_runtime_entry(&internal), None);
         assert_eq!(gpu_runtime_result_type_for_op(&internal), None);
-        let mut op = call("molt_gpu_thread_id", Some(crate::OpKind::GpuBarrier));
+        let mut op = call(
+            Some(RuntimeFn::GpuThreadId),
+            Some(crate::OpKind::GpuBarrier),
+        );
         assert_eq!(gpu_runtime_result_type_for_op(&op), None);
         op.origin = None;
         assert_eq!(gpu_runtime_result_type_for_op(&op), None);

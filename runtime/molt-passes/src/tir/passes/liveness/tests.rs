@@ -1,7 +1,7 @@
 use super::compute_liveness;
 use crate::tir::blocks::{LoopRole, Terminator, TirBlock};
 use crate::tir::function::TirFunction;
-use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::{TirValue, ValueId};
 
@@ -10,9 +10,7 @@ fn op(opcode: OpCode, operands: Vec<ValueId>, results: Vec<ValueId>) -> TirOp {
 }
 
 fn const_str(result: ValueId) -> TirOp {
-    let mut attrs = AttrDict::default();
-    attrs.insert("s_value".into(), AttrValue::Str("x".into()));
-    TirOp::new(OpCode::ConstStr, vec![], vec![result]).with_attrs(attrs)
+    TirOp::const_str("x", result)
 }
 
 /// Straight-line: v1 = Call(); v2 = Call(v1); Return(v2). v1's last op-use is

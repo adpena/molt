@@ -4,6 +4,7 @@ use super::super::alias_analysis::{AliasAnalysisResult, MemRegion};
 use super::*;
 use crate::tir::blocks::{BlockId, LoopRole, Terminator, TirBlock};
 use crate::tir::function::TirFunction;
+use crate::tir::op_kinds_generated::ExceptionEdgeKind;
 use crate::tir::ops::{AttrValue, OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
@@ -19,11 +20,7 @@ fn const_int(value: i64, result: ValueId) -> TirOp {
 }
 
 fn const_str(value: &str, result: ValueId) -> TirOp {
-    let mut result_op = op(OpCode::ConstStr, vec![], vec![result]);
-    result_op
-        .attrs
-        .insert("s_value".into(), AttrValue::Str(value.into()));
-    result_op
+    TirOp::const_str(value, result)
 }
 
 /// An ordinary typed-slot store `obj.<offset> = val`.
@@ -1079,4 +1076,79 @@ fn exception_join_phi_numbers_preserve_memory_ssa_order() {
             assert_eq!(*incoming, expected);
         }
     }
+}
+
+#[test]
+fn taken_unwind_observes_only_the_store_before_the_check() {
+    let mut function = TirFunction::new(
+        "unwind_memory".into(),
+        vec![TirType::DynBox],
+        TirType::None,
+        molt_ir::FunctionReturnAbi::Void,
+    );
+    let entry = function.entry_block;
+    let buffer = function.block(entry).args[0].id;
+    let index = function.fresh_value();
+    let before = function.fresh_value();
+    let after = function.fresh_value();
+    let first_hit = function.fresh_value();
+    let second_hit = function.fresh_value();
+    let observed = function.fresh_value();
+    let load_hit = function.fresh_value();
+    let handler = function.fresh_block();
+    function.label_id_map.insert(handler.0, 7);
+    function.block_mut(entry).ops = vec![
+        TirOp::const_int(0, index),
+        TirOp::const_int(11, before),
+        TirOp::const_int(22, after),
+        TirOp::new(
+            OpCode::TryBuffer2dStoreI64,
+            vec![buffer, index, index, before],
+            vec![first_hit],
+        ),
+        TirOp::new(OpCode::CheckException, vec![], vec![])
+            .with_exception_label(7)
+            .with_exception_edge_kind(ExceptionEdgeKind::Unwind),
+        TirOp::new(
+            OpCode::TryBuffer2dStoreI64,
+            vec![buffer, index, index, after],
+            vec![second_hit],
+        ),
+    ];
+    function.block_mut(entry).terminator = Terminator::Return { values: vec![] };
+    function.insert_block(TirBlock {
+        id: handler,
+        args: vec![],
+        ops: vec![TirOp::new(
+            OpCode::TryBuffer2dLoadI64,
+            vec![buffer, index, index],
+            vec![observed, load_hit],
+        )],
+        terminator: Terminator::Return { values: vec![] },
+    });
+
+    let memory = compute_standalone(&function, &alias_of(&function));
+    let committed = memory.def_at(entry, 3).expect("first store defines memory");
+    let skipped = memory
+        .def_at(entry, 5)
+        .expect("second store defines memory");
+    assert_ne!(committed, skipped);
+    assert_eq!(
+        memory.reaching_def_for_use(handler, 0),
+        Some(committed),
+        "the taken check skips the later store {skipped:?}"
+    );
+
+    function.block_mut(entry).terminator = Terminator::Branch {
+        target: handler,
+        args: vec![],
+    };
+    let memory = compute_standalone(&function, &alias_of(&function));
+    let committed = memory.def_at(entry, 3).unwrap();
+    let skipped = memory.def_at(entry, 5).unwrap();
+    let reaching = memory.reaching_def_for_use(handler, 0).unwrap();
+    let Some(MemAccess::Phi { incoming, .. }) = memory.access(reaching) else {
+        panic!("normal and exceptional arrivals must merge their memory versions");
+    };
+    assert_eq!(*incoming, [(entry, committed), (entry, skipped)]);
 }

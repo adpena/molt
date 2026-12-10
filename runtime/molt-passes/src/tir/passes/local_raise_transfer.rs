@@ -292,10 +292,6 @@ fn transfer(func: &mut TirFunction, site: &LocalRaise, h2: BlockId, arity: usize
     let raise = &block.ops[site.raise];
     let mut chain = TirOp::new(OpCode::Call, vec![site.exception], vec![chained]);
     chain.runtime = Some(RuntimeFn::ExceptionChainContext);
-    chain.attrs.insert(
-        "s_value".into(),
-        AttrValue::Str(RuntimeFn::ExceptionChainContext.symbol().to_string()),
-    );
     chain.source_span = raise.source_span;
     for key in [
         crate::tir::ops::SOURCE_LINE_ATTR,

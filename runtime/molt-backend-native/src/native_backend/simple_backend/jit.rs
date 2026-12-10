@@ -404,11 +404,6 @@ impl JitCodeOwner {
     ) {
         use crate::tir::ops::OpCode;
         for op in body.blocks().flat_map(|block| &block.ops) {
-            if let Some(symbol) = crate::tir::call_targets::runtime_call_symbol(op)
-                && op.runtime.is_none()
-            {
-                unresolved.insert(symbol.to_owned());
-            }
             if matches!(op.opcode, OpCode::NativeSymbolAddr | OpCode::CallNative)
                 && let Some((symbol, _)) = op.routing().native_symbol_target()
             {

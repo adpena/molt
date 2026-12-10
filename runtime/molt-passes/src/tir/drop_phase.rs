@@ -1665,7 +1665,7 @@ mod tests {
     #[test]
     fn archive_header_rejects_absent_provider_and_rebinds_its_literal_edge() {
         use crate::tir::blocks::Terminator;
-        use crate::tir::ops::{OpCode, TirOp};
+        use crate::tir::ops::TirOp;
         use crate::tir::types::TirType;
         use molt_ir::function_table::FunctionRowKind::Body;
 
@@ -1677,11 +1677,7 @@ mod tests {
         );
         let ready = caller.fresh_value();
         caller.value_types.insert(ready, TirType::Bool);
-        let mut probe = TirOp::new(OpCode::StringLiteralCellReady, vec![], vec![ready]);
-        probe.callee = Some(FunctionId(1));
-        probe
-            .attrs
-            .insert("bytes".into(), AttrValue::Bytes(b"key".to_vec()));
+        let probe = TirOp::string_literal_cell_ready(FunctionId(1), b"key".as_slice(), ready);
         let entry = caller.block_mut(caller.entry_block);
         entry.ops.push(probe);
         entry.terminator = Terminator::Return {

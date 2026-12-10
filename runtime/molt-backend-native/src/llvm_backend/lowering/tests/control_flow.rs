@@ -27,14 +27,13 @@ fn scoped_frame_record_captures_a_zero_home_owner_and_skips_a_frameless_pop() {
         let mut check = TirOp::new(OpCode::CheckException, vec![], vec![]).with_exception_label(7);
         check.set_exception_edge_kind(ExceptionEdgeKind::Origin);
         if enters {
-            let trace_enter = check
-                .clone()
+            let trace_enter = TirOp::new(OpCode::Copy, vec![], vec![])
                 .with_origin(OpKind::TraceEnterSlot)
-                .with_opcode(OpCode::Copy)
-                .with_attrs(AttrDict::from_iter([
-                    ("s_value".into(), AttrValue::Str(func.name.clone())),
-                    ("value".into(), AttrValue::Int(0)),
-                ]));
+                .with_payload(crate::tir::ops::OpPayload::FrameEntry(0))
+                .with_attrs(AttrDict::from_iter([(
+                    "s_value".into(),
+                    AttrValue::Str(func.name.clone()),
+                )]));
             func.block_mut(func.entry_block).ops.push(trace_enter);
         }
         let entry = func.block_mut(func.entry_block);
@@ -290,13 +289,10 @@ fn task_allocation_failure_skips_initialization_and_rejoins_cleanup() {
                         AttrValue::Str("task_failure_cleanup".into()),
                     )])),
             );
-            let attrs = AttrDict::from_iter([
-                ("s_value".into(), AttrValue::Str("opaque_task_body".into())),
-                (
-                    "value".into(),
-                    AttrValue::Int(i64::from(payload_base) + (payload_count as i64) * 8),
-                ),
-            ]);
+            let attrs = AttrDict::from_iter([(
+                "value".into(),
+                AttrValue::Int(i64::from(payload_base) + (payload_count as i64) * 8),
+            )]);
             let origin = call_async.then_some(OpKind::CallAsync);
             let opcode = if call_async {
                 OpCode::Copy
@@ -531,18 +527,20 @@ fn task_allocation_failure_skips_initialization_and_rejoins_cleanup() {
 
 #[test]
 fn llvm_task_producers_emit_runtime_keys_and_compiled_code_addresses() {
-    for (symbol, expected_key) in [
+    for (symbol, runtime, expected_key) in [
         (
             "molt_async_sleep_poll",
+            Some(RuntimeFn::AsyncSleepPoll),
             Some(molt_codegen_abi::runtime_callable_key(
                 "molt_async_sleep_poll",
             )),
         ),
         (
             "molt_promise_poll",
+            Some(RuntimeFn::PromisePoll),
             Some(molt_codegen_abi::runtime_callable_key("molt_promise_poll")),
         ),
-        ("ordinary_poll", None),
+        ("ordinary_poll", None, None),
     ] {
         for call_async in [false, true] {
             let ctx = Context::create();
@@ -569,10 +567,7 @@ fn llvm_task_producers_emit_runtime_keys_and_compiled_code_addresses() {
             );
             let result = function.fresh_value();
             let entry = function.block_mut(function.entry_block);
-            let attrs = AttrDict::from_iter([
-                ("s_value".into(), AttrValue::Str(symbol.into())),
-                ("value".into(), AttrValue::Int(16)),
-            ]);
+            let attrs = AttrDict::from_iter([("value".into(), AttrValue::Int(16))]);
             let origin = call_async.then_some(OpKind::CallAsync);
             entry.ops.push(
                 TirOp::new(
@@ -589,7 +584,7 @@ fn llvm_task_producers_emit_runtime_keys_and_compiled_code_addresses() {
                     vec![result],
                 )
                 .with_origin(origin)
-                .with_runtime(RuntimeFn::from_symbol(symbol))
+                .with_runtime(runtime)
                 .with_callee(callee)
                 .with_attrs(attrs)
                 .with_routing(molt_ir::tir::op_routing::OpRouting {

@@ -1,3 +1,4 @@
+use molt_ir::runtime_fn_generated::RuntimeFn;
 use molt_passes::tir::blocks::{BlockId, Terminator, TirBlock};
 use molt_passes::tir::function::{TirFunction, TirModule};
 use molt_passes::tir::ops::{AttrValue, OpCode, TirOp};
@@ -12,8 +13,7 @@ fn op(opcode: OpCode, operands: Vec<ValueId>, results: Vec<ValueId>) -> TirOp {
 
 fn const_str(func: &mut TirFunction, s: &str) -> (TirOp, ValueId) {
     let r = func.fresh_value();
-    let mut o = op(OpCode::ConstStr, vec![], vec![r]);
-    o.attrs.insert("s_value".into(), AttrValue::Str(s.into()));
+    let o = TirOp::const_str(s, r);
     (o, r)
 }
 
@@ -288,32 +288,38 @@ fn unresolved_dirty_check_refuses_transaction_without_mutation() {
 }
 
 #[test]
-fn threading_import_disables_promotion_module_wide() {
-    let f = module_loop_func();
-    // A second function importing `threading` â€” a concurrent observer of
-    // module globals may then exist.
-    let mut g = TirFunction::new(
-        "spawner".into(),
-        vec![],
-        TirType::None,
-        molt_ir::FunctionReturnAbi::Void,
-    );
-    let imp_res = g.fresh_value();
-    let mut imp = op(OpCode::ModuleSlot, vec![], vec![imp_res]);
-    imp.set_name(Some(g.intern_name("threading")));
-    {
-        let e = g.entry_block;
-        let entry = g.block_mut(e);
-        entry.ops = vec![imp];
+fn threading_reachability_disables_promotion_module_wide() {
+    for runtime in [None, Some(RuntimeFn::ThreadSpawnShared)] {
+        let mut spawner = TirFunction::new(
+            "spawner".into(),
+            vec![TirType::DynBox; runtime.map_or(0, RuntimeFn::params)],
+            TirType::None,
+            molt_ir::FunctionReturnAbi::Void,
+        );
+        let result = spawner.fresh_value();
+        spawner.value_types.insert(result, TirType::DynBox);
+        let entry_block = spawner.entry_block;
+        let observer = match runtime {
+            Some(runtime) => {
+                let args = spawner
+                    .block(entry_block)
+                    .args
+                    .iter()
+                    .map(|arg| arg.id)
+                    .collect();
+                op(OpCode::Call, args, vec![result]).with_runtime(Some(runtime))
+            }
+            None => op(OpCode::ModuleSlot, vec![], vec![result])
+                .with_name(spawner.intern_name("threading")),
+        };
+        let entry = spawner.block_mut(entry_block);
+        entry.ops = vec![observer];
         entry.terminator = Terminator::Return { values: vec![] };
+        let mut module = TirModule::with_own_table("m", vec![module_loop_func(), spawner]);
+        let (stats, changed) = run_module_slot_promotion(&Default::default(), &mut module);
+        assert!(changed.is_empty(), "threading gate on {runtime:?}");
+        assert_eq!(stats.slots_promoted, 0);
     }
-    let mut module = TirModule::with_own_table("m", vec![f, g]);
-    let (stats, changed) = run_module_slot_promotion(&Default::default(), &mut module);
-    assert!(
-        changed.is_empty(),
-        "threading import => module-wide refusal"
-    );
-    assert_eq!(stats.slots_promoted, 0);
 }
 
 #[test]
@@ -349,9 +355,7 @@ fn call_in_loop_refuses_promotion() {
     // Insert an opaque call into the loop body â€” GenericHeap aliases
     // ModuleDict, so the loop must be refused.
     let body = BlockId(2);
-    let mut call = op(OpCode::Call, vec![], vec![]);
-    call.attrs
-        .insert("s_value".into(), AttrValue::Str("opaque".into()));
+    let call = op(OpCode::Call, vec![], vec![]);
     f.block_mut(body).ops.insert(0, call);
     let mut module = TirModule::with_own_table("m", vec![f]);
     let (stats, changed) = run_module_slot_promotion(&Default::default(), &mut module);

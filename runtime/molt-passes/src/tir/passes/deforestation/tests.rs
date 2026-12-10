@@ -667,10 +667,7 @@ fn split_property_fixture() -> (TirFunction, ValueId) {
     split.set_runtime_requirements(
         molt_ir::tir::op_kinds_generated::SimpleIrRuntimeRequirements::from_bits(3).unwrap(),
     );
-    let mut literal = make_op(OpCode::ConstStr, vec![], vec![constant]);
-    literal
-        .attrs
-        .insert("s_value".into(), AttrValue::Str("needle".into()));
+    let literal = TirOp::const_str("needle", constant);
     let mut check = make_op(OpCode::CheckException, vec![], vec![]);
     check.set_exception_label(Some(9));
     let mut len = preserved(molt_ir::OpKind::Len, vec![field], vec![length]);

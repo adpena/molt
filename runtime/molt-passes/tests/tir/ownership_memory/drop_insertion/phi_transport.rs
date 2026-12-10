@@ -122,7 +122,7 @@ fn handler_argument_keeps_the_loop_value_it_receives() {
         vec![],
         vec![
             protect(37, vec![carried]),
-            named_call("fixture_external_call", vec![], vec![]),
+            external_call(vec![], vec![]),
             observe(37, vec![carried]),
         ],
         jump(header, vec![carried]),
@@ -355,10 +355,7 @@ fn handler_reentering_itself_keeps_one_owner() {
     func.insert_block(block(
         handler,
         vec![bound],
-        vec![
-            named_call("fixture_external_call", vec![], vec![]),
-            observe(44, vec![bound]),
-        ],
+        vec![external_call(vec![], vec![]), observe(44, vec![bound])],
         jump(recovered, vec![]),
     ));
     func.insert_block(block(recovered, vec![], vec![consume(bound)], done()));
@@ -522,7 +519,7 @@ fn activation_handler_argument_keeps_a_reloaded_frame_value() {
         default_args: vec![],
     };
     let mut reload = op(OpCode::ClosureLoad, vec![frame], vec![loaded]);
-    reload.attrs.insert("value".into(), AttrValue::Int(24));
+    reload.payload = molt_ir::tir::ops::OpPayload::ActivationSlot(24);
     func.insert_block(block(first, vec![], vec![], done()));
     func.insert_block(block(
         resume,

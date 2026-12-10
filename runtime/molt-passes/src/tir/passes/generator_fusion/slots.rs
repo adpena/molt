@@ -46,8 +46,8 @@ use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::values::ValueId;
 use molt_ir::runtime_fn_generated::RuntimeFn;
 
+use super::GEN_CONTROL_BYTES;
 use super::clone::{exception_stack_values, is_bookkeeping_op};
-use super::{GEN_CONTROL_BYTES, attr_value_int};
 
 /// Where a promoted slot's value comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -127,7 +127,7 @@ fn frame_access(op: &TirOp, index: usize, frame: ValueId) -> Result<Option<Frame
     if !op.operands.contains(&frame) {
         return Ok(None);
     }
-    let offset = attr_value_int(op);
+    let offset = op.activation_slot_offset();
     match op.opcode {
         OpCode::ClosureLoad if op.operands.len() == 1 && op.results.len() == 1 => {
             let offset = offset.ok_or(())?;

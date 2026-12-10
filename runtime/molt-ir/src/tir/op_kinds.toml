@@ -1364,8 +1364,7 @@ tir_verify_attr_rules = [
     { opcode = "LoadMethod", rule = "method_load" },
     { opcode = "LoadSpecialMethod", rule = "method_load" },
     { opcode = "LoadSuperMethod", rule = "method_load" },
-    { opcode = "UnpackSequence", rule = "unpack_shape" },
-    { opcode = "UnpackStar", rule = "unpack_shape" },
+    { opcode = "UnpackStar", rule = "unpack_star" },
 ]
 
 
@@ -1531,12 +1530,12 @@ gvn_type_gated_numberable_opcodes = [
 
 gvn_value_keyed_constant_opcodes = [
     { opcode = "ConstInt", key = "int_payload" },
-    { opcode = "ConstBigInt", key = "bytes_attr", attrs = ["bytes"] },
+    { opcode = "ConstBigInt", key = "bytes_payload" },
     { opcode = "ConstBool", key = "bool_payload" },
     { opcode = "ConstNone", key = "none_singleton" },
     { opcode = "ConstFloat", key = "float_payload" },
-    { opcode = "ConstStr", key = "str_attr", attrs = ["s_value", "value"] },
-    { opcode = "ConstBytes", key = "bytes_attr", attrs = ["bytes", "value"] },
+    { opcode = "ConstStr", key = "text_payload" },
+    { opcode = "ConstBytes", key = "bytes_payload" },
 ]
 
 # final_tir_opcodes: produced only by the terminal phase of TIR for targets
@@ -1800,6 +1799,23 @@ exception_label_opcodes = [
     "TryStart",
     "TryEnd",
 ]
+
+# How the legacy integer immediate enters typed frame and activation TIR.
+activation_immediate_kinds.trace_enter_slot = "FrameEntry"
+activation_immediate_kinds.frame_home_store = "FrameHome"
+activation_immediate_kinds.frame_home_load = "FrameHome"
+activation_immediate_kinds.frame_home_cell = "FrameHome"
+activation_immediate_kinds.frame_home_private_cell = "FrameHome"
+activation_immediate_kinds.frame_home_clear = "FrameHome"
+activation_immediate_kinds.frame_home_take = "FrameHome"
+activation_immediate_kinds.frame_set_location = "PublishLocation"
+activation_immediate_kinds.closure_load = "ActivationSlot"
+activation_immediate_kinds.closure_store = "ActivationSlot"
+activation_immediate_kinds.state_transition = "ResumeState"
+activation_immediate_kinds.state_yield = "ResumeState"
+activation_immediate_kinds.state_set = "ResumeState"
+activation_immediate_kinds.state_block_start = "ResumeState"
+activation_immediate_kinds.state_block_end = "ResumeState"
 
 exception_transfer_edge_opcodes = [
     "CheckException",
@@ -2815,6 +2831,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "FloorDiv"
+mnemonic = "floordiv"
 may_call_python = true
 operand_arity = 2
 may_throw = true
@@ -4084,6 +4101,7 @@ result_absorbs_operands = false
 [[opcode]]
 name = "UnpackSequence"
 may_call_python = true
+operand_arity = 1
 may_throw = true
 allocation_failure = "sized"
 side_effecting = true
@@ -4406,6 +4424,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "ConstBigInt"
+mnemonic = "const_bigint"
 may_call_python = false
 operand_arity = 0
 exact_scalar_result_type = "BigInt"

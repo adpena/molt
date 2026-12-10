@@ -1245,11 +1245,9 @@ fn apply(func: &mut TirFunction, site: &VirtualSite, plan: &Plan, stats: &mut Pa
                     match operand_param {
                         Some(arg) => answer.operands = vec![arg],
                         None => {
-                            answer = TirOp::new(OpCode::ConstStr, vec![], answer.results);
+                            answer = TirOp::new(OpCode::ConstStr, vec![], answer.results)
+                                .with_payload(crate::tir::ops::OpPayload::literal_text(""));
                             answer.inherit_source_from(op);
-                            answer
-                                .attrs
-                                .insert("s_value".into(), AttrValue::Str(String::new()));
                         }
                     }
                     current.ops.push(answer);

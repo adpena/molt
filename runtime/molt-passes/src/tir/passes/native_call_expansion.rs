@@ -75,7 +75,6 @@ pub fn run(func: &mut TirFunction) -> PassStats {
             let mut routing = op.routing().clone();
             routing.native_callable_export = None;
             routing.native_callable_binding = None;
-            op.attrs.remove("s_value");
             op.origin = None;
             // Every native callable ABI produces an owned object. A discarded
             // source destination still needs an SSA definition for the drop pass.

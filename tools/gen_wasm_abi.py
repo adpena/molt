@@ -514,6 +514,11 @@ def render_runtime_fn_rs(data: dict) -> str:
         for variant, spec in zip(variants, specs, strict=True)
         if spec.get("python_success_type") == "int"
     ]
+    threading_entries = [
+        f"Self::{variant}"
+        for variant, spec in zip(variants, specs, strict=True)
+        if spec["runtime_name"].startswith("molt_thread")
+    ]
     if len(set(variants)) != len(variants):
         raise ValueError("RuntimeFn variant spellings collide")
     lines.extend(f"    {variant},\n" for variant in variants)
@@ -545,6 +550,14 @@ def render_runtime_fn_rs(data: dict) -> str:
             (
                 f"        matches!(self, {' | '.join(success_integers)})\n"
                 if success_integers
+                else "        false\n"
+            ),
+            "    }\n",
+            "    /// A primitive of the runtime's threading facility.\n",
+            "    pub const fn is_thread_entry(self) -> bool {\n",
+            (
+                f"        matches!(self, {' | '.join(threading_entries)})\n"
+                if threading_entries
                 else "        false\n"
             ),
             "    }\n",

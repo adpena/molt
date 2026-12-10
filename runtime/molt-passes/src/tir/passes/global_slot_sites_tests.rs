@@ -1,6 +1,6 @@
 use crate::tir::blocks::Terminator;
 use crate::tir::function::TirFunction;
-use crate::tir::ops::{AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
 use molt_ir::ir::GlobalSlotRef;
@@ -106,8 +106,8 @@ fn slotted_stores_call_the_store_by_index_with_their_by_name_fallback() {
     assert_eq!(calls.len(), 2);
     for call in &calls {
         assert_eq!(
-            call.attrs.get("s_value"),
-            Some(&AttrValue::Str("molt_global_slot_set".into()))
+            call.runtime,
+            Some(molt_ir::runtime_fn_generated::RuntimeFn::GlobalSlotSet)
         );
         assert_eq!(call.global_slot(), None, "a call carries no slot fact");
         assert_eq!(call.operands.len(), 5);

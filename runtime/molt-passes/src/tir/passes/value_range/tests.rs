@@ -2,7 +2,7 @@ use super::*;
 use crate::tir::blocks::{BlockId, LoopRole, Terminator, TirBlock};
 use crate::tir::function::TirFunction;
 use crate::tir::numeric_facts::IntRange;
-use crate::tir::ops::{AttrValue, OpCode};
+use crate::tir::ops::OpCode;
 use crate::tir::passes::scev::compute_scev;
 use crate::tir::values::ValueId;
 use molt_ir::tir::op_flags::TirOpFlag;
@@ -244,7 +244,7 @@ fn scalar_binding_views_preserve_recurrences_ranges_and_carriers() {
                     let view = func.fresh_value();
                     let mut store = op(OpCode::Copy, vec![value], vec![view]);
                     store.origin = Some(molt_ir::OpKind::FrameHomeStore);
-                    store.attrs.insert("value".into(), AttrValue::Int(0));
+                    store.payload = molt_ir::tir::ops::OpPayload::FrameHome(0);
                     published.push(store);
                     views.insert(value, view);
                 }
@@ -263,7 +263,7 @@ fn scalar_binding_views_preserve_recurrences_ranges_and_carriers() {
             let next_view = func.fresh_value();
             let mut store = op(OpCode::Copy, vec![next], vec![next_view]);
             store.origin = Some(molt_ir::OpKind::FrameHomeStore);
-            store.attrs.insert("value".into(), AttrValue::Int(0));
+            store.payload = molt_ir::tir::ops::OpPayload::FrameHome(0);
             func.block_mut(body).ops.push(store);
             if let Terminator::Branch { args, .. } = &mut func.block_mut(body).terminator {
                 args[0] = next_view;
@@ -305,7 +305,7 @@ fn effectful_binding_views_do_not_forward_container_lengths() {
     let view = func.fresh_value();
     let mut store = op(OpCode::Copy, vec![list], vec![view]);
     store.origin = Some(molt_ir::OpKind::FrameHomeStore);
-    store.attrs.insert("value".into(), AttrValue::Int(0));
+    store.payload = molt_ir::tir::ops::OpPayload::FrameHome(0);
     func.block_mut(func.entry_block).ops = vec![
         cint(element, 1),
         op(OpCode::BuildList, vec![element], vec![list]),

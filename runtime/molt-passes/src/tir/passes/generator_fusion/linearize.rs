@@ -17,8 +17,6 @@ use crate::tir::function::TirFunction;
 use crate::tir::op_kinds_generated::opcode_generator_fusion_poll_role_table;
 use crate::tir::ops::TirOp;
 
-use super::attr_value_int;
-
 /// A suspension, as the op-kind registry's poll roles name it.
 fn is_yield(op: &TirOp) -> bool {
     opcode_generator_fusion_poll_role_table(op.opcode).is_required_yield()
@@ -69,7 +67,7 @@ pub(super) fn linearize_poll(poll: &TirFunction) -> Option<TirFunction> {
         {
             return None;
         }
-        let state = attr_value_int(last)?;
+        let state = last.resume_state()?;
         let (_, target, args) = cases.iter().find(|(case, _, _)| *case == state)?;
         if !args.is_empty() {
             return None;

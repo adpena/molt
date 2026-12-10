@@ -1,9 +1,7 @@
 use molt_ir::tir::names::TirNameId;
 
-use crate::tir::op_kinds_generated::{
-    GvnValueKeyKind, GvnValueKeySpec, opcode_gvn_value_key_spec_table,
-};
-use crate::tir::ops::{AttrValue, OpCode, OpPayload, TirOp};
+use crate::tir::op_kinds_generated::{GvnValueKeyKind, opcode_gvn_value_key_kind_table};
+use crate::tir::ops::{OpCode, OpPayload, TirOp};
 use crate::tir::values::ValueId;
 
 /// Exact literal payload identity for scoped heap / block-local immediate numbering.
@@ -30,12 +28,8 @@ pub(super) struct ValueKey {
     pub(super) attr_key: Option<GvnValueKey>,
 }
 
-fn attr_for_gvn_value_key(op: &TirOp, spec: GvnValueKeySpec) -> Option<&AttrValue> {
-    spec.attrs.iter().find_map(|attr| op.attrs.get(*attr))
-}
-
-pub(super) fn gvn_value_key_from_spec(op: &TirOp, spec: GvnValueKeySpec) -> Option<GvnValueKey> {
-    match spec.kind {
+pub(super) fn gvn_value_key_from_kind(op: &TirOp, kind: GvnValueKeyKind) -> Option<GvnValueKey> {
+    match kind {
         GvnValueKeyKind::OpName => op.name_id().map(GvnValueKey::OpName),
         GvnValueKeyKind::IntPayload => op.payload.int_value().map(GvnValueKey::I64),
         GvnValueKeyKind::BoolPayload => op.payload.bool_value().map(GvnValueKey::Bool),
@@ -44,19 +38,18 @@ pub(super) fn gvn_value_key_from_spec(op: &TirOp, spec: GvnValueKeySpec) -> Opti
             OpPayload::FloatBits(bits) => Some(GvnValueKey::F64Bits(bits)),
             _ => None,
         },
-        GvnValueKeyKind::StrAttr => match attr_for_gvn_value_key(op, spec) {
-            Some(AttrValue::Str(s)) => Some(GvnValueKey::Str(s.clone())),
-            _ => None,
-        },
-        GvnValueKeyKind::BytesAttr => match attr_for_gvn_value_key(op, spec) {
-            Some(AttrValue::Bytes(b)) => Some(GvnValueKey::Bytes(b.clone())),
-            _ => None,
-        },
+        GvnValueKeyKind::TextPayload => op
+            .payload
+            .literal_text_value()
+            .map(|text| GvnValueKey::Str(text.to_owned())),
+        GvnValueKeyKind::BytesPayload => op
+            .payload
+            .literal_bytes_value()
+            .map(|bytes| GvnValueKey::Bytes(bytes.to_vec())),
     }
 }
 
 /// Extract a generated GVN value-key attr payload.
 pub(super) fn gvn_value_key(op: &TirOp) -> Option<GvnValueKey> {
-    let spec = opcode_gvn_value_key_spec_table(op.opcode)?;
-    gvn_value_key_from_spec(op, spec)
+    gvn_value_key_from_kind(op, opcode_gvn_value_key_kind_table(op.opcode)?)
 }
