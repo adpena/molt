@@ -6,6 +6,7 @@
 //! full soundness contract these gates enforce.
 
 use molt_ir::deterministic_hash::HashMap;
+use molt_ir::runtime_fn_generated::RuntimeFn;
 
 use crate::tir::function::{TirFunction, TirModule};
 use crate::tir::op_kinds_generated::{
@@ -22,27 +23,23 @@ pub(super) fn module_has_concurrency_markers(module: &TirModule) -> bool {
     for func in &module.functions {
         for block in func.blocks() {
             for op in &block.ops {
-                let role = opcode_module_concurrency_marker_source_role_table(op.opcode);
-                if role == ModuleConcurrencyMarkerSourceRole::None {
-                    continue;
-                }
-                let name = if opcode_has_ssa_name_table(op.opcode) {
-                    op.name(func.names())
-                } else {
-                    match op.attrs.get("s_value") {
-                        Some(AttrValue::Str(name)) => Some(name.as_str()),
-                        _ => None,
-                    }
-                };
-                if name.is_some_and(|name| match role {
+                if match opcode_module_concurrency_marker_source_role_table(op.opcode) {
                     ModuleConcurrencyMarkerSourceRole::ModuleName => {
-                        name == "threading" || name == "_thread"
+                        let name = if opcode_has_ssa_name_table(op.opcode) {
+                            op.name(func.names())
+                        } else {
+                            match op.attrs.get("s_value") {
+                                Some(AttrValue::Str(name)) => Some(name.as_str()),
+                                _ => None,
+                            }
+                        };
+                        matches!(name, Some("threading" | "_thread"))
                     }
                     ModuleConcurrencyMarkerSourceRole::ThreadIntrinsicCallee => {
-                        name.starts_with("molt_thread")
+                        op.runtime.is_some_and(RuntimeFn::is_thread_entry)
                     }
                     ModuleConcurrencyMarkerSourceRole::None => false,
-                }) {
+                } {
                     return true;
                 }
             }

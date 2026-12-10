@@ -1246,7 +1246,7 @@ fn framed_callee(name: &str) -> TirFunction {
             {"kind":"frame_home_store","value":0,"args":["p"],"out":"home"},
             {"kind":"line","value":3},
             {"kind":"frame_set_location","value":7},
-            {"kind":"call","s_value":"inspect_caller","args":["home"],"out":"r"},
+            {"kind":"call_indirect","args":["home"],"out":"r"},
             {"kind":"check_exception","exception_edge":"origin","value":9},
             {"kind":"frame_set_location","value":4},
             {"kind":"trace_exit"},{"kind":"ret","args":["r"]},
@@ -1429,7 +1429,7 @@ fn joined_home_callee(name: &str) -> TirFunction {
             {"kind":"frame_home_store","value":1,"args":["two"],"out":"second"},
             {"kind":"end_if"},
             {"kind":"frame_set_location","value":7},
-            {"kind":"call","s_value":"inspect_caller","args":["home"],"out":"r"},
+            {"kind":"call_indirect","args":["home"],"out":"r"},
             {"kind":"check_exception","exception_edge":"origin","value":9},
             {"kind":"trace_exit"},{"kind":"ret","args":["r"]},
             {"kind":"label","value":9},{"kind":"trace_exit"},{"kind":"ret_void"}

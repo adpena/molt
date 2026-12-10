@@ -21,7 +21,7 @@ use crate::tir::dominators::{
 };
 use crate::tir::function::TirFunction;
 use crate::tir::op_kinds_generated::ExceptionEdgeKind;
-use crate::tir::ops::{AttrDict, OpCode, TirOp};
+use crate::tir::ops::{AttrDict, OpCode, OpPayload, TirOp};
 use crate::tir::passes::spliced_frame::{
     Binding, KeySpace, Level, bracket_ops, linked_origin_block, may_observe_frames,
     origin_cold_block, raise_ops,
@@ -371,6 +371,7 @@ fn plain_copy(op: TirOp) -> TirOp {
     op.with_origin(None)
         .with_runtime(None)
         .with_callee(None)
+        .with_payload(OpPayload::None)
         .with_attrs(AttrDict::default())
 }
 

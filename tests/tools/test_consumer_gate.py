@@ -65,6 +65,16 @@ _TYPED_PAYLOAD_SELECTION_CONTROLS = (
         "f1da76265d",
         "builtin_func_rejects_compiled_target_even_with_declared_machine_signature",
     ),
+    (
+        "4723660d43^",
+        "4723660d43",
+        "a_joined_home_gains_its_parameter_in_the_spliced_copy_only",
+    ),
+    (
+        "f1da76265d^",
+        "f1da76265d",
+        "threading_reachability_disables_promotion_module_wide",
+    ),
 )
 
 

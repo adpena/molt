@@ -28,8 +28,8 @@
 //!   that polls (`promote::version_loop_at_polls`).
 //! * **Concurrent observers**: CPython permits another *thread* to observe
 //!   module globals mid-loop. [`module_has_concurrency_markers`] scans the
-//!   whole module for threading reachability (`molt_thread_*` intrinsic name
-//!   strings, `threading`/`_thread` imports) and the pass is a module-wide
+//!   whole module for threading reachability (typed runtime thread entries,
+//!   `threading`/`_thread` imports) and the pass is a module-wide
 //!   no-op when any is found. Fail-closed.
 //! * **Other dict observers in the loop**: any op whose
 //!   [`MemRegion`](super::alias_analysis::MemRegion) may alias
