@@ -2590,3 +2590,15 @@ description = "Distinguish source exhaustion and predicate termination, observe 
 model = "formal/lean/MoltPython/Spec/PredicateIterator.lean"
 checker = "formal/tests/check_python_itertools_predicate_iterator.py"
 next = "Verify native and Wasm separately. Reentrancy, destruction and scheduler interactions are not modeled."
+
+[[fixtures]]
+path = "tests/differential/stdlib/itertools_source_proxy_trace.py"
+sha256 = "fbb3f7201ef0ec812e26156724c1a05bffd6a46acbf274f51357a8b7c60f640b"
+
+[[fixtures.observations]]
+id = "itertools.source-proxy-and-tuple-conversion"
+reference_operation = "itertools.source_proxy"
+description = "Preserve outer source exhaustion identity and resumption, filterfalse truth callbacks, and target-version starmap tuple conversion."
+model = "formal/lean/MoltPython/Spec/PredicateIterator.lean"
+checker = "formal/tests/check_python_itertools_source_proxy.py"
+next = "Verify compiled guest paths independently; broader starmap argument shapes, actual StopIteration objects and teardown are not proven by the Lean reference."

@@ -1,4 +1,5 @@
 import Lean.Data.Json
+import MoltPython.Spec.PositionalExpansion
 
 set_option autoImplicit false
 
@@ -6,7 +7,7 @@ namespace MoltPython.Spec.PredicateIterator
 open Lean
 
 inductive Mode where
-  | take | done | drop | pass
+  | take | done | drop | pass | filterFalse
   deriving DecidableEq, Repr
 
 inductive Input where
@@ -56,7 +57,8 @@ def advance (p : Plan) : Nat → State → Reply × State × List Event
           | .stop =>
             let events := [.pull i, .call i, .truth .stop]
             if mode == .take then (.end false, {next with mode := .done}, events)
-            else (.value i, {next with mode := .pass}, events)
+            else if mode == .drop then (.value i, {next with mode := .pass}, events)
+            else (.value i, next, events)
           | .keep =>
             let events := [.pull i, .call i, .truth .keep]
             if mode == .take then (.value i, next, events)
@@ -139,5 +141,94 @@ private def probe (j : Json) : Except String Json := do
   return toJson (outputs mode (← input.toList.mapM inputFromJson) (← pred.toList.mapM decisionFromJson))
 
 def requestOutputs (rows : List Json) : Except String (List Json) := rows.mapM probe
+
+
+theorem filter_false_retains_testing (p : Plan) (fuel i : Nat)
+    (item : p.input i = .value) (decision : p.predicate i = .stop) :
+    advance p (fuel+1) ⟨.filterFalse, i⟩ =
+      (.value i, ⟨.filterFalse, i+1⟩, [.pull i, .call i, .truth .stop]) := by
+  simp [advance, item, decision]
+
+private def proxyEvent (identity : Bool) : Event → Option Json
+  | .pull i => some (Json.arr #[toJson "pull", toJson i])
+  | .call _ => if identity then none else some (Json.arr #[toJson "call", toJson 1])
+  | .truth _ => some (Json.arr #[toJson "truth"])
+
+private def convertEvent : StarEvent → Option Json
+  | .iter => some (Json.arr #[toJson "args_iter"])
+  | .length => some (Json.arr #[toJson "args_len"])
+  | .target => some (Json.arr #[toJson "call", toJson 2])
+  | .next | .hint => none
+
+private def starResult (minor : Nat) (action : String) : Json × List Json :=
+  let script : StarScript := {
+    iterFails := action == "iter_error"
+    length := if action == "hint_error" then .raises else .valid
+    hint := .missing
+    values := [6, 7]
+    nextFails := false
+  }
+  let (events, answer) := expandPositionals (minor >= 14) script
+  let result := match answer with
+    | .ok numbers =>
+        if action == "call_error" then Json.arr #[toJson "error", toJson true]
+        else Json.arr #[toJson "ok", toJson (numbers.foldl (· + ·) 0)]
+    | .error _ => Json.arr #[toJson "error", toJson true]
+  (result, events.filterMap convertEvent)
+
+private def proxyStep (minor : Nat) (action : String) (filter identity : Bool)
+    (plan : Plan) (state : State) : Json × State :=
+  let (reply, next, ev) := advance plan 4 state
+  let (result, tail) := match reply with
+    | .value _ =>
+      if filter then (Json.arr #[toJson "ok", toJson true], [])
+      else starResult minor action
+    | .end source =>
+      (Json.arr #[toJson "end", toJson source, toJson source, toJson source], [])
+    | .error => (Json.arr #[toJson "error", toJson true], [])
+  (Json.arr #[result, toJson ((ev.filterMap (proxyEvent identity)) ++ tail)], next)
+
+private def replayProxy (minor : Nat) (action : String) (filter identity : Bool)
+    (plan : Plan) : Nat → State → List Json
+  | 0, _ => []
+  | n+1, state =>
+    let (result, next) := proxyStep minor action filter identity plan state
+    result :: replayProxy minor action filter identity plan n next
+
+private def proxyInput (j : Json) : Except String Input := do
+  match ← j.getStr? with
+  | "item" => pure .value
+  | "stop" => pure .end
+  | "error" => pure .error
+  | _ => throw "unknown proxy source action"
+
+private def proxyRow (j : Json) : Except String Json := do
+  let a ← j.getArr?
+  unless a.size = 4 do throw "expected minor, proxy, source schedule and action"
+  let minor : Nat ← fromJson? a[0]!
+  unless ([12, 13, 14, 15] : List Nat).contains minor do throw "unsupported minor"
+  let mode ← a[1]!.getStr?
+  let values ← a[2]!.getArr?
+  unless values.size = 3 do throw "exactly three scheduled source actions required"
+  let source ← values.toList.mapM proxyInput
+  let action ← a[3]!.getStr?
+  let filter := mode != "starmap"
+  let identity := mode == "none" || mode == "bool"
+  let allowed : List String :=
+    if mode == "starmap" then ["accept", "call_error", "iter_error", "hint_error"]
+    else if identity then ["accept", "skip", "truth_error"]
+    else if mode == "callable" then ["accept", "skip", "truth_error", "call_error"]
+    else []
+  unless allowed.contains action do throw "unsupported mode and action"
+  let pred := match action with
+    | "skip" => Decision.keep
+    | "truth_error" => Decision.truthError
+    | "call_error" => Decision.callError
+    | _ => Decision.stop
+  return toJson (replayProxy minor action filter identity
+    ⟨fun i => (source[i]?).getD .end, fun _ => pred⟩ 4
+    ⟨if filter then .filterFalse else .pass, 0⟩)
+
+def proxyOutputs (rows : List Json) : Except String (List Json) := rows.mapM proxyRow
 
 end MoltPython.Spec.PredicateIterator

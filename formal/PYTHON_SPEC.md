@@ -3378,3 +3378,10 @@ payloads differ from fresh wrapper stops. Predicate, truth and source callbacks
 are observable; the fixture checks that a live wrapper retains both components.
 Reentrancy, destructor order, unbounded schedules and compiled Molt behavior
 are outside this observation.
+
+`itertools.source_proxy` combines the sequential iterator state with the
+existing positional-expansion rules. It observes resumption after a source
+stop, `filterfalse` with None, bool or a callback, and `starmap` conversion of
+a bounded custom argument iterable. For that conversion, Python 3.12–3.13
+consult the original iterable's size callback; Python 3.14–3.15 skip it.
+This reference does not change or model mixed and multiple-star lowering.
