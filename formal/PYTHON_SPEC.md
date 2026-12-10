@@ -3441,3 +3441,11 @@ source stop without a retained payload, and an upstream error which keeps its
 identity. The model's logical buffer has no storage block representation;
 the Python fixture also crosses physical block boundaries. Finalization,
 collection and concurrent threads are outside this contract.
+
+`itertools.tee_block_retirement` separately checks reentry from a value's
+finalizer, after the new block becomes visible but before the retiring
+reader's offset resets. A lagging peer can keep the block alive. When a
+peer has prefetched a full successor block, a destructor that reads again
+can step past that successor, and the outer request restarts from the live
+block's first value. This models a bounded GIL observation, not arbitrary
+destruction schedules, garbage collection, or compiled backends.

@@ -146,6 +146,7 @@ def main() -> None:
                          "check_python_itertools_batched_construction.py",
                          "check_python_itertools_accumulate_custody.py",
                          "check_python_itertools_tee_frontier.py",
+                         "check_python_itertools_tee_retirement.py",
                          "check_python_str_join_custody.py",
                          "check_python_list_search_custody.py",
                          "check_python_dict_fromkeys.py",

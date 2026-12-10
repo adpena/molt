@@ -2686,3 +2686,15 @@ description = "Distinguish cached tee reentry from polling the shared frontier, 
 model = "formal/lean/MoltPython/Spec/TeeFrontier.lean"
 checker = "formal/tests/check_python_itertools_tee_frontier.py"
 next = "Run product native and Wasm witnesses and cover block finalizers as a separate model."
+
+[[fixtures]]
+path = "tests/differential/stdlib/itertools_tee_block_retirement.py"
+sha256 = "478e56c324f99091500c9f26580f46272f9ccd78ea63c015dafd071f0b081799"
+
+[[fixtures.observations]]
+id = "itertools.tee-retiring-block-publication"
+reference_operation = "itertools.tee_block_retirement"
+description = "Observe successor publication, old-block finalizer reentry, and retained or prefetched peer behavior."
+model = "formal/lean/MoltPython/Spec/TeeFrontier.lean"
+checker = "formal/tests/check_python_itertools_tee_retirement.py"
+next = "Verify actual product lifetime and callback order through the native and Wasm entry points."

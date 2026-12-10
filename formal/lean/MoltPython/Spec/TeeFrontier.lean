@@ -97,4 +97,40 @@ private def row (j : Json) : Except String Json := do
 
 def requestOutputs (rows : List Json) : Except String (List Json) := rows.mapM row
 
+inductive PeerMode where
+  | absent | behind | prefetched
+  deriving DecidableEq, Repr
+
+private def replayStart (boundary : Nat) (peer : PeerMode) (extra : Nat) : Nat :=
+  if peer = .prefetched && extra > 0 then boundary + 57 else boundary
+
+theorem retained_peer_does_not_move_replay_start (boundary count : Nat) :
+    replayStart boundary .behind count = boundary := by simp [replayStart]
+
+theorem prefetched_block_is_skipped_by_retirement_reentry (boundary count : Nat) :
+    replayStart boundary .prefetched (count + 1) = boundary + 57 := by simp [replayStart]
+
+private def retirementRow (j : Json) : Except String Json := do
+  let a ← j.getArr?
+  unless a.size = 3 do throw "expected block boundary, peer mode and nested read count"
+  let n ← a[0]!.getNat?
+  unless 57 ≤ n && n ≤ 456 && n % 57 = 0 do throw "outside admitted block boundaries"
+  let peer ← match ← a[1]!.getStr? with
+    | "none" => pure PeerMode.absent
+    | "behind" => pure PeerMode.behind
+    | "prefetch" => pure PeerMode.prefetched
+    | _ => throw "unknown tee retirement peer mode"
+  let extra ← a[2]!.getNat?
+  unless extra ≤ 3 do throw "outside admitted nested read count"
+  let start := replayStart n peer extra
+  let event := fun (label : String) (v : Nat) => Json.arr #[toJson label, toJson v]
+  let retired := if peer = PeerMode.behind then [] else [event "finalize" (n - 57)]
+  let trace := (List.range 3).flatMap fun i =>
+    (if peer = PeerMode.prefetched then [] else [event "poll" (start + i)]) ++
+    (if peer ≠ PeerMode.behind && i < extra then [event "nested" (start + i)] else [])
+  return .arr #[toJson start, toJson [start + 1, start + 2], toJson (retired ++ trace)]
+
+def retirementOutputs (rows : List Json) : Except String (List Json) :=
+  rows.mapM retirementRow
+
 end MoltPython.Spec.TeeFrontier

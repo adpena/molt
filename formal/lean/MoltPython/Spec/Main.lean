@@ -174,6 +174,7 @@ private def response (args : Json) : Except String Json := do
     | "itertools.batched_construction" => args.getObjValAs? (List Json) "inputs" >>= Batched.constructionOutputs
     | "itertools.accumulate_custody" => args.getObjValAs? (List Json) "inputs" >>= AccumulateCustody.requestOutputs
     | "itertools.tee_frontier" => args.getObjValAs? (List Json) "inputs" >>= TeeFrontier.requestOutputs
+    | "itertools.tee_block_retirement" => args.getObjValAs? (List Json) "inputs" >>= TeeFrontier.retirementOutputs
     | "itertools.compress_custody" => args.getObjValAs? (List Json) "inputs" >>= Compress.requestOutputs
     | "text.surrogatepass_encoding" => args.getObjValAs? (List Json) "inputs" >>= MoltPython.EncodedText.SurrogatePass.outputs
     | "builtin.character_protocol" => args.getObjValAs? (List Json) "inputs" >>= CharacterProtocol.outputs
