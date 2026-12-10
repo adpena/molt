@@ -2297,11 +2297,10 @@ mod tests {
             let mut op = TirOp::new(
                 opcode,
                 (0..shape.operands).map(|i| ValueId(i as u32)).collect(),
-                if module_slot {
-                    vec![ValueId(100)]
-                } else {
-                    vec![]
-                },
+                (0..super::super::op_kinds_generated::opcode_fixed_result_count_table(opcode)
+                    .unwrap_or(0))
+                    .map(|i| ValueId(100 + i as u32))
+                    .collect(),
             )
             .with_origin(origin)
             .with_payload(payload)
@@ -2312,10 +2311,22 @@ mod tests {
             func.blocks.get_mut(&func.entry_block).unwrap().ops[0]
                 .operands
                 .push(ValueId(101));
+            // A typed opcode reports its canonical kind; an alias names the same shape.
+            let diagnosed = if opcode == OpCode::Copy {
+                shape.kind
+            } else {
+                super::super::op_kinds_generated::opcode_canonical_kind_table(opcode)
+                    .unwrap_or(shape.kind)
+            };
             let errors = verify_operation_shapes(&func).unwrap_err();
-            assert_eq!(errors.len(), 1);
-            assert!(errors[0].message.contains(shape.kind.as_str()));
-            assert!(errors[0].message.contains("args"));
+            assert_eq!(errors.len(), 1, "{}: {errors:?}", shape.kind);
+            assert!(
+                errors[0].message.contains(diagnosed.as_str())
+                    && errors[0].message.contains("args"),
+                "{}: {}",
+                shape.kind,
+                errors[0].message
+            );
             let op = &mut func.blocks.get_mut(&func.entry_block).unwrap().ops[0];
             op.operands.pop();
             if shape.value_rule == SimpleIrOpValueRule::NonNegative {
