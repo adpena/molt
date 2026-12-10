@@ -1942,9 +1942,8 @@ mod tests {
             molt_ir::FunctionReturnAbi::Value,
         );
         let first = func.fresh_value();
-        let stored_none = func.fresh_value();
         let second = func.fresh_value();
-        for id in [first, stored_none, second] {
+        for id in [first, second] {
             func.value_types.insert(id, TirType::DynBox);
         }
         let entry = func.block_mut(func.entry_block);
@@ -1957,7 +1956,7 @@ mod tests {
         entry.ops.push(op(
             OpCode::ClosureStore,
             &[0, 1],
-            &[stored_none.0],
+            &[],
             Some(OpPayload::ActivationSlot(16)),
         ));
         entry.ops.push(op(
