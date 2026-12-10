@@ -2409,3 +2409,20 @@ description = "Nine selected bytes and bytearray outputs preserve CPython's cent
 model = "formal/lean/MoltPython/Spec/BinaryPadding.lean"
 checker = "formal/tests/check_python_binary_padding.py"
 next = "Replay on native and Wasm. This fixture checks values only; the standalone oracle additionally checks receiver identity, base result types, left/right justification, and zfill."
+
+[[fixtures]]
+path = "tests/differential/stdlib/math_fsum_prod_basic.py"
+sha256 = "a6e6e6326533dc48c4d4cf6fbd1487fa9803d97fd4e3f38c1480526588e2a1bd"
+
+[[fixtures.observations]]
+id = "math.prod-empty-and-exact-integer-prefix"
+reference_operation = "math.prod_lifecycle"
+description = "Default product identity and exact integer multiplication."
+model = "formal/lean/MoltPython/Spec/ProductLifecycle.lean"
+checker = "formal/tests/check_python_math_prod.py"
+next = "Compile the focal standalone None-returning multiplication witness before labeling callback custody covered by the product."
+
+[[fixtures.observations]]
+id = "math.fsum-basic-numeric-outputs"
+description = "The same file also observes fsum; this is not covered by product accumulation."
+next = "Bind fsum observations to a separate numerical model."

@@ -29,6 +29,7 @@ import MoltPython.Spec.ForwardSequence
 import MoltPython.Spec.FormattedField
 import MoltPython.Spec.FormatDispatch
 import MoltPython.Spec.SumLifecycle
+import MoltPython.Spec.ProductLifecycle
 import MoltPython.Spec.SumCompensated
 import MoltPython.Spec.RoundDispatch
 import MoltPython.Spec.ExceptionState
@@ -135,6 +136,7 @@ private def response (args : Json) : Except String Json := do
     | "builtin.reverse_sequence_reentrant_item" => args.getObjValAs? (List Json) "inputs" >>= ReverseSequence.reentrantItemOutputs
     | "expression.formatted_field" => args.getObjValAs? (List Json) "inputs" >>= FormattedField.outputs
     | "builtin.format_dispatch" => args.getObjValAs? (List Json) "inputs" >>= FormatDispatch.outputs
+    | "math.prod_lifecycle" => args.getObjValAs? (List Json) "inputs" >>= ProductLifecycle.outputs
     | "builtin.sum_lifecycle" => args.getObjValAs? (List Json) "inputs" >>= SumLifecycle.outputs
     | "builtin.sum_compensated" => args.getObjValAs? (List Json) "inputs" >>= SumCompensated.outputs
     | "math.integral_dispatch" => args.getObjValAs? (List Json) "inputs" >>= RoundDispatch.integralOutputs

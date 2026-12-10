@@ -3226,3 +3226,13 @@ exact result without coercion to float. The checker is replayed against four
 pinned CPython versions; see [the CPython implementation](https://github.com/python/cpython/blob/v3.15.2/Modules/mathmodule.c).
 This does not establish arbitrary IEEE conversion, frontend intrinsic
 routing, or native and Wasm parity.
+
+## Product accumulation
+
+`math.prod_lifecycle` checks iterator acquisition and pull order, preservation
+of an empty input's start object, exact integer prefixes, and custom and
+reflected multiplication, including a callback returning `None` as a real
+accumulator. It distinguishes that result from multiply failure and checks
+that failure stops before pulling the next operand. This finite model does
+not cover arbitrary floating-point products, finalizer order, keyword binding
+or compiled guest parity.
