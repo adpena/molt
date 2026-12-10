@@ -354,6 +354,14 @@ fn program(extra_import: Option<&str>, filler: usize) -> Vec<u8> {
             ],
         ),
     ];
+    // A program names its callee by a row: an import the runtime lacks is an
+    // extern declaration, linked by symbol.
+    if let Some(symbol) = extra_import {
+        functions.push(FunctionIR {
+            is_extern: true,
+            ..function(symbol, false, Vec::new())
+        });
+    }
     // Keep these bodies reachable through the registry relocations so the
     // compiler-output test exercises compilation after dead-code elimination.
     let mut registry = ModuleRegistryIR {
@@ -631,16 +639,16 @@ fn the_runner_starts_a_program_in_the_aot_stub_order() {
 
 #[test]
 fn a_program_that_cannot_compile_leaves_no_start_receipt() {
-    // The program calls an admitted runtime entry the fake runtime does not
-    // define (`molt_print_newline`): the runner refuses
+    // The program declares an extern `molt_missing_helper` that the fake
+    // runtime does not define: the runner refuses
     // the program before relocation, so nothing of the launch runs.
     let run = launch(
         "jit-launch-refused",
-        Some("molt_print_newline"),
+        Some("molt_missing_helper"),
         Start::Runner,
     );
     assert_eq!(run.status.code(), Some(125), "{}", run.stderr);
-    assert!(run.stderr.contains("molt_print_newline"), "{}", run.stderr);
+    assert!(run.stderr.contains("molt_missing_helper"), "{}", run.stderr);
     assert!(run.log.is_empty(), "{:?}", run.log);
     assert!(!run.receipt);
 }
@@ -941,7 +949,7 @@ fn a_runner_whose_stderr_is_a_broken_pipe_still_fails_with_its_status() {
     // runner's failure status, not a panic's abort or SIGPIPE.
     let artifacts = CargoTestArtifacts::new("jit-broken-stderr").expect("Cargo test artifact root");
     let (image, directory) =
-        image_with_empty_directory(&artifacts, &program(Some("molt_print_newline"), 0));
+        image_with_empty_directory(&artifacts, &program(Some("molt_missing_helper"), 0));
     let mut child = start_image(&image, &directory)
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped())
