@@ -3385,3 +3385,10 @@ stop, `filterfalse` with None, bool or a callback, and `starmap` conversion of
 a bounded custom argument iterable. For that conversion, Python 3.12–3.13
 consult the original iterable's size callback; Python 3.14–3.15 skip it.
 This reference does not change or model mixed and multiple-star lowering.
+
+`itertools.compress_custody` specifies bounded sequential advancement of data
+and selectors, including when both inputs are the same iterator. Data errors
+and exhaustion prevent a selector read; a failed selector consumes the
+datum. The fixture distinguishes source exception identity from selector
+truth failures and tests resumption. It does not cover destructor order,
+reentrant mutation or actual compiled Molt behavior.
