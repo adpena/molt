@@ -874,7 +874,12 @@ impl OpPayload {
             | Self::Bool(_)
             | Self::ExceptionLabel(_)
             | Self::FieldOffset(_)
-            | Self::OwnedLiteral(_) => None,
+            | Self::OwnedLiteral(_)
+            | Self::FrameEntry(_)
+            | Self::FrameHome(_)
+            | Self::PublishLocation(_)
+            | Self::ActivationSlot(_)
+            | Self::ResumeState(_) => None,
         }
     }
 
@@ -887,7 +892,12 @@ impl OpPayload {
             | Self::Int(_)
             | Self::ExceptionLabel(_)
             | Self::FieldOffset(_)
-            | Self::OwnedLiteral(_) => None,
+            | Self::OwnedLiteral(_)
+            | Self::FrameEntry(_)
+            | Self::FrameHome(_)
+            | Self::PublishLocation(_)
+            | Self::ActivationSlot(_)
+            | Self::ResumeState(_) => None,
         }
     }
 
@@ -904,7 +914,12 @@ impl OpPayload {
             | Self::Bool(_)
             | Self::ExceptionLabel(_)
             | Self::FieldOffset(_)
-            | Self::OwnedLiteral(_) => None,
+            | Self::OwnedLiteral(_)
+            | Self::FrameEntry(_)
+            | Self::FrameHome(_)
+            | Self::PublishLocation(_)
+            | Self::ActivationSlot(_)
+            | Self::ResumeState(_) => None,
         }
     }
 
