@@ -122,7 +122,7 @@ fn handler_argument_keeps_the_loop_value_it_receives() {
         vec![],
         vec![
             protect(37, vec![carried]),
-            named_call("fixture_external_call", vec![], vec![]),
+            external_call(vec![], vec![]),
             observe(37, vec![carried]),
         ],
         jump(header, vec![carried]),
@@ -355,10 +355,7 @@ fn handler_reentering_itself_keeps_one_owner() {
     func.insert_block(block(
         handler,
         vec![bound],
-        vec![
-            named_call("fixture_external_call", vec![], vec![]),
-            observe(44, vec![bound]),
-        ],
+        vec![external_call(vec![], vec![]), observe(44, vec![bound])],
         jump(recovered, vec![]),
     ));
     func.insert_block(block(recovered, vec![], vec![consume(bound)], done()));

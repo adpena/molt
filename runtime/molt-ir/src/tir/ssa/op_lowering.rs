@@ -8,9 +8,9 @@ use super::super::call_targets::{gpu_runtime_fn_for_simple_kind, ingest_runtime_
 use super::super::dominators;
 use super::super::op_flags::TirOpFlag;
 use super::super::op_kinds_generated::{
-    LiteralPayloadKind, SimpleIrRuntimeRequirements, kind_to_opcode_table,
+    LiteralPayloadKind, SimpleIrCallTargetRole, SimpleIrRuntimeRequirements, kind_to_opcode_table,
     opcode_has_exception_label_table, opcode_has_ssa_name_table, opcode_literal_payload_kind_table,
-    simpleir_first_trailing_result_arg_table,
+    simpleir_call_target_role, simpleir_first_trailing_result_arg_table,
 };
 use super::super::ops::{
     AttrDict, AttrValue, ExceptionFrameMetadata, OpCode, OpPayload, StarShape, TirOp,
@@ -205,9 +205,23 @@ impl<'a> SsaContext<'a> {
         if let Some(v) = value {
             attrs.insert("value".into(), AttrValue::Int(v));
         }
+        use super::super::op_routing::NativeCallableBinding;
+        let target_is_operand_or_binding = match simpleir_call_target_role(op.kind) {
+            Some(SimpleIrCallTargetRole::Opaque) => {
+                op.kind != crate::OpKind::InvokeFfi
+                    || op
+                        .cold()
+                        .native_callable_binding
+                        .as_deref()
+                        .and_then(NativeCallableBinding::from_token)
+                        == Some(NativeCallableBinding::DirectSymbol)
+            }
+            _ => false,
+        };
         if let Some(ref v) = op.s_value
             && !owned_literal
             && !carries_name
+            && !target_is_operand_or_binding
         {
             attrs.insert("s_value".into(), AttrValue::Str(v.clone()));
         }

@@ -24,7 +24,7 @@ use crate::tir::values::ValueId;
 
 use crate::tir::blocks::{LoopRole, Terminator, TirBlock};
 use crate::tir::function::TirFunction;
-use crate::tir::ops::{AttrValue as TirAttrValue, OpCode as TirOpCode, TirOp};
+use crate::tir::ops::{OpCode as TirOpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::TirValue;
 
@@ -1100,11 +1100,7 @@ fn gpu_index_intrinsics_are_pre_seeded_raw_i64_safe() {
     );
     let r = func2.fresh_value();
     func2.value_types.insert(r, TirType::I64);
-    let mut other = tir_op(TirOpCode::Call, vec![], vec![r]);
-    other.attrs.insert(
-        "s_value".into(),
-        TirAttrValue::Str("molt_some_runtime".into()),
-    );
+    let other = tir_op(TirOpCode::Call, vec![], vec![r]);
     {
         let entry = func2.block_mut(func2.entry_block);
         entry.ops = vec![other];
@@ -1114,7 +1110,7 @@ fn gpu_index_intrinsics_are_pre_seeded_raw_i64_safe() {
     let repr2 = repr_by_value_for(&func2, Some(&vr2));
     assert!(
         !is_raw_carrier(&repr2, r),
-        "an arbitrary runtime-call result must NOT be pre-seeded raw (only bounded GPU index intrinsics are)"
+        "an opaque call cannot claim the bounded GPU index result"
     );
 }
 

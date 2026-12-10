@@ -1,7 +1,7 @@
 use super::*;
 use crate::tir::blocks::Terminator;
 use crate::tir::function::TirFunction;
-use crate::tir::ops::{AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::passes::alias_analysis::build_alias_union_find;
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
@@ -1164,17 +1164,13 @@ fn replaced_results_keep_exactly_the_owners_they_had() {
         f.fresh_value(),
         f.fresh_value(),
     );
-    let mut string = op(OpCode::Call, vec![], vec![text]);
-    string.attrs.insert(
-        "s_value".into(),
-        AttrValue::Str("replacement_fixture_string".into()),
-    );
+    let string = op(OpCode::Call, vec![], vec![text]);
     f.value_types.insert(text, TirType::Str);
     let guard = op(OpCode::Copy, vec![text], vec![guarded]);
     let mut borrowed_view =
         original_kind_copy(molt_ir::OpKind::FrameHomeLoad, vec![], vec![borrowed]);
     borrowed_view.payload = molt_ir::tir::ops::OpPayload::FrameHome(0);
-    let mut replaced = vec![
+    let replaced = vec![
         op(OpCode::Call, vec![text], vec![owned]),
         original_kind_copy(
             molt_ir::OpKind::DictGet,
@@ -1185,14 +1181,6 @@ fn replaced_results_keep_exactly_the_owners_they_had() {
         guard,
         op(OpCode::Call, vec![text], vec![unread]),
     ];
-    for operation in &mut replaced {
-        if operation.opcode == OpCode::Call {
-            operation.attrs.insert(
-                "s_value".into(),
-                AttrValue::Str("replacement_fixture_owner".into()),
-            );
-        }
-    }
     let entry = f.block_mut(f.entry_block);
     entry.ops.push(string);
     entry.ops.extend(replaced.iter().cloned());
@@ -1293,10 +1281,7 @@ fn immortal_literals_keep_the_mortal_release_at_a_mixed_join() {
         f.value_types.insert(id, ty);
     }
     use molt_ir::tir::ops::OpPayload;
-    let mut allocator = op(OpCode::Call, vec![], vec![owned]);
-    allocator
-        .attrs
-        .insert("s_value".into(), AttrValue::Str("fixture_mortal".into()));
+    let allocator = op(OpCode::Call, vec![], vec![owned]);
     let mut check = op(OpCode::CheckException, vec![text], vec![]);
     check.set_exception_label(Some(17));
     f.label_id_map.insert(join.0, 17);

@@ -348,9 +348,7 @@ fn call_in_loop_refuses_promotion() {
     // Insert an opaque call into the loop body â€” GenericHeap aliases
     // ModuleDict, so the loop must be refused.
     let body = BlockId(2);
-    let mut call = op(OpCode::Call, vec![], vec![]);
-    call.attrs
-        .insert("s_value".into(), AttrValue::Str("opaque".into()));
+    let call = op(OpCode::Call, vec![], vec![]);
     f.block_mut(body).ops.insert(0, call);
     let mut module = TirModule::with_own_table("m", vec![f]);
     let (stats, changed) = run_module_slot_promotion(&Default::default(), &mut module);

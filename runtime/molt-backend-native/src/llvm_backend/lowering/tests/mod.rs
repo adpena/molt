@@ -12,6 +12,14 @@ use molt_ir::OpKind;
 use molt_ir::deterministic_hash::HashMap;
 use molt_ir::runtime_fn_generated::RuntimeFn;
 
+fn declare_test_callee(backend: &mut LlvmBackend<'_>, name: &str) -> molt_ir::FunctionId {
+    backend.function_table.push(&crate::ir::FunctionIR {
+        name: name.into(),
+        is_extern: true,
+        ..Default::default()
+    })
+}
+
 /// Admit the runtime entry a test fixture names into the selected runtime
 /// set. Fixtures spell entries; the backend admits only typed identities.
 pub(super) fn admit_runtime_entry(backend: &mut LlvmBackend<'_>, symbol: &str) {

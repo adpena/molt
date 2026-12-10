@@ -93,7 +93,7 @@ fn activation_yield_transfers_pair_and_releases_element_owner_before_suspending(
     let pair = fresh(&mut func, TirType::Tuple(vec![TirType::DynBox]));
     let reloaded = fresh(&mut func, TirType::DynBox);
     func.block_mut(first).ops = vec![
-        named_call("fixture_external_call", vec![], vec![element]),
+        external_call(vec![], vec![element]),
         op(OpCode::ClosureStore, vec![frame, element], vec![])
             .with_payload(OpPayload::ActivationSlot(24)),
         op(OpCode::BuildTuple, vec![element], vec![pair]),

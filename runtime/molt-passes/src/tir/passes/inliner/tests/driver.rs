@@ -12,7 +12,7 @@ fn call_site_identity_rejects_opaque_gpu_spoofs_and_preserves_internal_calls() {
         molt_ir::OpKind::InvokeFfi,
     ] {
         for symbol in ["molt_gpu_thread_id", "constfn"] {
-            let mut caller = caller_calling_const(symbol);
+            let mut caller = caller_calling_const(molt_ir::FunctionId(1));
             caller.block_mut(caller.entry_block).ops[0].origin = Some(kind);
             assert!(
                 sites_in(caller.clone(), &[symbol]).1.is_empty(),
@@ -32,21 +32,21 @@ fn call_site_identity_rejects_opaque_gpu_spoofs_and_preserves_internal_calls() {
             Some(molt_ir::OpKind::Call),
             Some(molt_ir::OpKind::CallInternal),
         ] {
-            let mut caller = caller_calling_const(symbol);
+            let mut caller = caller_calling_const(molt_ir::FunctionId(1));
             if let Some(kind) = original {
                 caller.block_mut(caller.entry_block).ops[0].origin = Some(kind);
             }
             let sites = sites_in(caller.clone(), &[symbol]).1;
             assert_eq!(sites.len(), 1, "{symbol}: {original:?}");
         }
-        let mut intrinsic = caller_calling_const(symbol);
+        let mut intrinsic = caller_calling_const(molt_ir::FunctionId(1));
         intrinsic.block_mut(intrinsic.entry_block).ops[0].origin = Some(gpu_kind);
         assert!(
             sites_in(intrinsic.clone(), &[symbol]).1.is_empty(),
             "{gpu_kind}"
         );
     }
-    let mut caller = caller_calling_const("constfn");
+    let mut caller = caller_calling_const(molt_ir::FunctionId(1));
     let op = &mut caller.block_mut(caller.entry_block).ops[0];
     op.opcode = OpCode::Copy;
     op.origin = Some(molt_ir::OpKind::CallInternal);
@@ -62,7 +62,7 @@ fn run_inliner_inlines_const_call() {
     // continuation block argument, and DCE then deletes the dead argument and
     // the constant it carried.
     let callee = const_callee();
-    let caller = caller_calling_const("constfn");
+    let caller = caller_calling_const(molt_ir::FunctionId(1));
     let mut m = module(vec![caller, callee]);
     let (cg, sm) = analysis(&m);
     let tti = TargetInfo::native_release_fast();
@@ -99,7 +99,7 @@ fn run_inliner_preserves_typed_execution_context_boundaries() {
     ] {
         let mut callee = const_callee();
         callee.execution_context = policy;
-        let caller = caller_calling_const("constfn");
+        let caller = caller_calling_const(molt_ir::FunctionId(1));
         let mut module = module(vec![caller, callee]);
         let (call_graph, summaries) = analysis(&module);
 
@@ -141,12 +141,10 @@ fn run_inliner_preserves_generic_add_and_inlines_identity_with_args() {
         let res = g.fresh_value();
         g.value_types.insert(res, callee.return_type.clone());
         let entry = g.entry_block;
-        let mut call_attrs = AttrDict::default();
-        call_attrs.insert("s_value".into(), AttrValue::Str(callee_name.clone()));
         let block = g.block_mut(entry);
-        block
-            .ops
-            .push(TirOp::new(OpCode::Call, vec![p, q], vec![res]).with_attrs(call_attrs));
+        block.ops.push(
+            TirOp::new(OpCode::Call, vec![p, q], vec![res]).with_callee(molt_ir::FunctionId(1)),
+        );
         block.terminator = Terminator::Return { values: vec![res] };
         let mut m = module(vec![g, callee]);
         for function in &m.functions {
@@ -220,7 +218,7 @@ fn run_inliner_preserves_generic_add_and_inlines_identity_with_args() {
 #[test]
 fn run_inliner_uses_hot_budget_for_numeric_raw_lane_call_results() {
     let callee = over_base_budget_float_callee("eval_like");
-    let mut caller = loop_numeric_caller("eval_like");
+    let mut caller = loop_numeric_caller(molt_ir::FunctionId(2));
     let mut forwarding_caller = caller.clone();
     forwarding_caller.name = "forwarding_caller".into();
     forwarding_caller.loop_roles.clear();
@@ -340,9 +338,8 @@ fn split_field_budget_is_local_to_the_consuming_call() {
             block.ops.push(op);
         }
         let argument = if split { field } else { ValueId(0) };
-        let mut call = TirOp::new(OpCode::Call, vec![argument], vec![result]);
-        call.attrs
-            .insert("s_value".into(), AttrValue::Str("split_consumer".into()));
+        let call = TirOp::new(OpCode::Call, vec![argument], vec![result])
+            .with_callee(molt_ir::FunctionId(2));
         block.ops.push(call);
         block.terminator = Terminator::Return {
             values: vec![result],
@@ -370,7 +367,7 @@ fn run_inliner_uses_hot_budget_for_numeric_return_with_observation_exit() {
         "eval_like",
         TirType::Union(vec![TirType::F64, TirType::None]),
     );
-    let caller = loop_numeric_caller("eval_like");
+    let caller = loop_numeric_caller(molt_ir::FunctionId(1));
     let mut m = module(vec![caller, callee]);
     let (cg, sm) = analysis(&m);
     let tti = TargetInfo::native_release_fast();
@@ -474,7 +471,7 @@ fn run_inliner_inlines_observation_callee_end_to_end() {
     // re-run): a value-returning observation-only callee is inlined, the Call
     // is gone, and the merged caller is valid SSA with collision-free labels.
     let callee = observation_callee("obs", 3);
-    let caller = caller_calling_obs_with_label("c", "obs", 3);
+    let caller = caller_calling_obs_with_label("c", molt_ir::FunctionId(1), 3);
     let mut m = module(vec![caller, callee]);
     let (cg, sm) = analysis(&m);
     let tti = TargetInfo::native_release_fast();
@@ -513,7 +510,7 @@ fn run_inliner_preserves_tiny_codegen_partitions_on_every_target() {
         for partitioned in [false, true] {
             let mut callee = const_callee();
             callee.set_codegen_partition(partitioned);
-            let caller = caller_calling_const(&callee.name);
+            let caller = caller_calling_const(molt_ir::FunctionId(1));
             let mut m = module(vec![caller, callee]);
             let (cg, summaries) = analysis(&m);
             let stats = run_inliner(
@@ -562,9 +559,7 @@ fn looped_caller_with_polls(shared_latch_check: bool) -> TirFunction {
         assert!(check.mark_async_work_poll());
         check
     };
-    let mut call_attrs = AttrDict::default();
-    call_attrs.insert("s_value".into(), AttrValue::Str("constfn".to_string()));
-    let call = TirOp::new(OpCode::Call, vec![], vec![call_res]).with_attrs(call_attrs);
+    let call = TirOp::new(OpCode::Call, vec![], vec![call_res]).with_callee(molt_ir::FunctionId(1));
     let block = |id, ops, terminator| TirBlock {
         id,
         args: vec![],
@@ -706,7 +701,7 @@ fn capture_budget_removes_call_and_local_allocation_only_for_noncapturing_formal
         };
         func
     }
-    fn caller(name: &str, callee: &str, finalizer: bool) -> TirFunction {
+    fn caller(name: &str, callee: molt_ir::FunctionId, finalizer: bool) -> TirFunction {
         let mut func = TirFunction::new(
             name.into(),
             vec![TirType::DynBox],
@@ -720,9 +715,8 @@ fn capture_budget_removes_call_and_local_allocation_only_for_noncapturing_formal
         if finalizer {
             allocation.set_flag(molt_ir::tir::op_flags::TirOpFlag::DefinesDel, true);
         }
-        let mut call = TirOp::new(OpCode::Call, vec![root, ValueId(0)], vec![result]);
-        call.attrs
-            .insert("s_value".into(), AttrValue::Str(callee.into()));
+        let call =
+            TirOp::new(OpCode::Call, vec![root, ValueId(0)], vec![result]).with_callee(callee);
         let entry = func.block_mut(func.entry_block);
         entry.ops.extend([
             allocation,
@@ -739,9 +733,9 @@ fn capture_budget_removes_call_and_local_allocation_only_for_noncapturing_formal
         TargetInfo::llvm_release_fast(),
     ] {
         let mut m = module(vec![
-            caller("local", "reads", false),
-            caller("returned", "retains", false),
-            caller("finalizer", "reads", true),
+            caller("local", molt_ir::FunctionId(3), false),
+            caller("returned", molt_ir::FunctionId(4), false),
+            caller("finalizer", molt_ir::FunctionId(3), true),
             callee("reads", false),
             callee("retains", true),
         ]);

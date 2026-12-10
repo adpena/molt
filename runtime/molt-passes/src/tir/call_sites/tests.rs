@@ -104,7 +104,7 @@ fn dynamic_protocol_families_are_callbacks_despite_scalar_annotations() {
             );
         }
         let graph = crate::tir::call_graph::named::NamedCallGraph::build(
-            &TirModule::decode_spelled("m", vec![func]),
+            &TirModule::with_own_table("m", vec![func]),
         );
         assert!(!graph.leaf_functions().contains("callback"), "{opcode:?}");
         assert!(graph.has_opaque_call("callback"), "{opcode:?}");
@@ -153,7 +153,7 @@ fn exact_scalar_operations_and_releases_keep_leaf_precision() {
             "{opcode:?}"
         );
         let graph = crate::tir::call_graph::named::NamedCallGraph::build(
-            &TirModule::decode_spelled("m", vec![func]),
+            &TirModule::with_own_table("m", vec![func]),
         );
         assert!(graph.leaf_functions().contains("callback"), "{opcode:?}");
     }
@@ -201,8 +201,14 @@ fn polls_and_unknown_preserved_ops_fail_closed_but_inert_primitives_do_not() {
         let result = func.fresh_value();
         let mut copy = op(OpCode::Copy, &[], &[result]);
         copy.origin = Some(kind);
-        copy.attrs
-            .insert("s_value".into(), AttrValue::Str(func.name.clone()));
+        match kind {
+            molt_ir::OpKind::TraceEnterSlot => {
+                copy.attrs
+                    .insert("s_value".into(), AttrValue::Str(func.name.clone()));
+            }
+            molt_ir::OpKind::CallAsync => copy.callee = Some(molt_ir::FunctionId(0)),
+            _ => {}
+        }
         let position = append(&mut func, copy);
         assert_eq!(
             FunctionCallSites::for_function(&func)
@@ -285,7 +291,7 @@ fn conditional_terminators_share_the_exact_truthiness_oracle() {
         );
         assert_eq!(may_call_python(&func), !known_scalar);
         let graph = crate::tir::call_graph::named::NamedCallGraph::build(
-            &TirModule::decode_spelled("m", vec![func]),
+            &TirModule::with_own_table("m", vec![func]),
         );
         assert_eq!(graph.leaf_functions().contains("callback"), known_scalar);
     }
@@ -318,7 +324,7 @@ fn trace_lifecycle_revokes_slot_history_and_leaf_admission() {
         assert_eq!(sites.at(lifecycle).unwrap().target, CallSiteTarget::Opaque);
         assert!(sites.at(after).is_some());
         let graph = crate::tir::call_graph::named::NamedCallGraph::build(
-            &TirModule::decode_spelled("m", vec![func]),
+            &TirModule::with_own_table("m", vec![func]),
         );
         assert!(!graph.leaf_functions().contains("callback"));
     }
@@ -360,7 +366,7 @@ fn fixed_gpu_primitive_is_a_site_without_a_python_callback() {
     assert!(!sites.may_call_python());
     assert!(!may_call_python(&func));
     assert!(
-        crate::tir::call_graph::named::NamedCallGraph::build(&TirModule::decode_spelled(
+        crate::tir::call_graph::named::NamedCallGraph::build(&TirModule::with_own_table(
             "m",
             vec![func]
         ))

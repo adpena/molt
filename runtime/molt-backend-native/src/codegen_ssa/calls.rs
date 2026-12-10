@@ -16,7 +16,7 @@ use super::object::{raw_name_pointer, with_name};
 use super::scalar;
 use super::value_table::HeldCarrier;
 use crate::ir::ParameterCustody;
-use crate::tir::ops::{AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
 use molt_codegen_abi::inline_refcount::RefcountOperation;
@@ -568,9 +568,23 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
             }
             Some(GuardedDispatch::Speculative) | None => {}
         }
-        let Some(target) = self.call_target(op) else {
-            if op.operands.is_empty() {
-                // No operands and no target: None.
+        if let Some(callee) = op.callee {
+            let target = self.functions.symbol(callee).to_owned();
+            if let Some(abi) = self.linkage.get(&target).cloned() {
+                self.compiled_call(b, op, &target, &abi, &op.operands, 0);
+            } else {
+                self.fatal(format!(
+                    "compiled call target `{target}` has no exact native linkage ABI"
+                ));
+                self.bind_none(b, op);
+            }
+            return;
+        }
+        let Some(target) = op.runtime else {
+            if matches!(origin, Some(OpKind::Call | OpKind::CallInternal)) {
+                self.fatal("direct call requires an admitted callee or runtime entry");
+                self.bind_none(b, op);
+            } else if op.operands.is_empty() {
                 self.bind_none(b, op);
             } else {
                 let result = self.call_bind_runtime(b, op.operands[0], &op.operands[1..]);
@@ -579,11 +593,6 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
             }
             return;
         };
-        if let Some(abi) = self.linkage.get(&target) {
-            let abi = abi.clone();
-            self.compiled_call(b, op, &target, &abi, &op.operands, 0);
-            return;
-        }
         // Source functions use exact native linkage. Only the external or
         // runtime CALL role, or an admitted first-class TIR Call, may use a
         // classified runtime ABI.
@@ -631,7 +640,8 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
             self.raw_runtime_call(b, op, function);
         } else {
             self.fatal(format!(
-                "direct call target `{target}` has no exact native linkage ABI; refusing to invent an i64 signature"
+                "runtime call target `{}` has no matching call ABI",
+                target.symbol(),
             ));
             self.bind_none(b, op);
         }
@@ -679,25 +689,6 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
         b.jump(next, &[]);
         b.switch_to_block(next);
         self.bind_none(b, op);
-    }
-
-    /// The linker symbol a call names: its typed callee's row (HF-847), else
-    /// the symbol an optional reference keeps (`s_value`, HF-821 B1), else
-    /// `_var`.
-    pub(crate) fn call_target(&self, op: &TirOp) -> Option<String> {
-        if let Some(callee) = op.callee {
-            return Some(self.functions.symbol(callee).to_owned());
-        }
-        if let Some(runtime) = op.runtime {
-            return Some(runtime.symbol().to_owned());
-        }
-        match op.attrs.get("s_value") {
-            Some(AttrValue::Str(symbol)) if !symbol.is_empty() => Some(symbol.clone()),
-            _ => op
-                .simple_ir_var_spelling(self.func.names())
-                .filter(|symbol| !symbol.is_empty())
-                .map(str::to_owned),
-        }
     }
 
     /// `value`, held as `source`, converted for a destination of type
@@ -757,9 +748,9 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
     /// The compiled target `op` names and its frozen linkage row, when the
     /// program has one.
     pub(crate) fn linked_target(&self, op: &TirOp) -> Option<(String, NativeFunctionLinkageAbi)> {
-        let target = self.call_target(op)?;
-        let abi = self.linkage.get(&target)?.clone();
-        Some((target, abi))
+        let target = self.functions.symbol(op.callee?);
+        let abi = self.linkage.get(target)?.clone();
+        Some((target.to_owned(), abi))
     }
 
     /// A direct call into compiled code `target` with `operands`, the op's
@@ -1593,9 +1584,10 @@ mod tests {
         linkage: BTreeMap<String, NativeFunctionLinkageAbi>,
         result_repr: Option<Repr>,
         machine_only: bool,
-        names: molt_ir::tir::names::TirNameInterner,
+        bindings: (molt_ir::FunctionTable, molt_ir::tir::names::TirNameInterner),
     ) -> Run<Vec<String>> {
-        let lowering = kernel!(names: molt_ir::tir::names::TirNameInterner = names, family: Family = family, op: TirOp = op, linkage: BTreeMap<String, NativeFunctionLinkageAbi> = linkage, result_repr: Option<Repr> = result_repr; |b, inputs| -> Vec<String> {
+        let (functions, names) = bindings;
+        let lowering = kernel!(functions: molt_ir::FunctionTable = functions, names: molt_ir::tir::names::TirNameInterner = names, family: Family = family, op: TirOp = op, linkage: BTreeMap<String, NativeFunctionLinkageAbi> = linkage, result_repr: Option<Repr> = result_repr; |b, inputs| -> Vec<String> {
             let func = TirFunction::new(
                 "calls".into(),
                 vec![],
@@ -1622,7 +1614,7 @@ mod tests {
                 diagnostics: &diagnostics,
                 runtime: &runtime,
                 linkage,
-                functions: &Default::default(),
+                functions,
                 call_sites: &sites,
             };
             match *family {
@@ -1701,17 +1693,22 @@ mod tests {
         target: &str,
         operands: u32,
         result: u32,
-    ) -> (TirOp, molt_ir::tir::names::TirNameInterner) {
-        let mut names = molt_ir::tir::names::TirNameInterner::default();
-        let target = names.intern(target);
+    ) -> (
+        TirOp,
+        (molt_ir::FunctionTable, molt_ir::tir::names::TirNameInterner),
+    ) {
+        let functions = molt_ir::FunctionTable::of(&[crate::ir::FunctionIR {
+            name: target.into(),
+            ..Default::default()
+        }]);
         let call = op(
             OpCode::Call,
             None,
             &(0..operands).collect::<Vec<_>>(),
             &[result],
         )
-        .with_simple_ir_var(molt_ir::tir::ops::SimpleIrVar::new(target, None));
-        (call, names)
+        .with_callee(molt_ir::FunctionId(0));
+        (call, (functions, Default::default()))
     }
 
     /// One compiled function `symbol` of `params` returning `result`.
@@ -1930,7 +1927,7 @@ mod tests {
             BTreeMap::new(),
             None,
             false,
-            names,
+            (Default::default(), names),
         );
         let mut expected = key(&[site("load_super_method"), OTHER, OBJECT]);
         expected.extend(b"m");
@@ -1966,7 +1963,7 @@ mod tests {
             BTreeMap::new(),
             None,
             true,
-            names,
+            (Default::default(), names),
         );
         let name = literal_word(RuntimeFn::StringFromBytes, b"len");
         let mut expected = key(&[name, callargs(1)]);

@@ -552,6 +552,7 @@ fn compiled_call_results_use_semantic_ownership_without_boxing_discarded_scalars
                     "compiled_result_target".into(),
                     test_native_linkage_abi(vec![], return_type.clone()),
                 );
+                let callee = declare_test_callee(&mut backend, "compiled_result_target");
                 let mut func = TirFunction::new(
                     "compiled_result_owner".into(),
                     vec![],
@@ -569,10 +570,7 @@ fn compiled_call_results_use_semantic_ownership_without_boxing_discarded_scalars
                         if bound { vec![result] } else { vec![] },
                     )
                     .with_origin(kind)
-                    .with_attrs(AttrDict::from_iter([(
-                        "s_value".into(),
-                        AttrValue::Str("compiled_result_target".into()),
-                    )])),
+                    .with_callee(callee),
                 );
                 entry.terminator = Terminator::Return {
                     values: vec![if bound { result } else { input }],
@@ -831,6 +829,7 @@ fn direct_compiled_calls_box_scalar_arguments_as_borrowed_temporaries() {
             "borrowing_target".into(),
             test_native_linkage_abi(vec![param], Some(TirType::DynBox)),
         );
+        let callee = declare_test_callee(&mut backend, "borrowing_target");
         let mut func = TirFunction::new(
             "direct_argument_owner".into(),
             vec![],
@@ -844,10 +843,7 @@ fn direct_compiled_calls_box_scalar_arguments_as_borrowed_temporaries() {
         entry.ops.push(
             TirOp::new(OpCode::Call, vec![raw], vec![result])
                 .with_origin(OpKind::Call)
-                .with_attrs(AttrDict::from_iter([(
-                    "s_value".into(),
-                    AttrValue::Str("borrowing_target".into()),
-                )])),
+                .with_callee(callee),
         );
         entry.terminator = Terminator::Return {
             values: vec![result],
@@ -1231,6 +1227,7 @@ fn lower_call_guarded_uses_runtime_callable_dispatch_even_with_known_target() {
         "guarded_target".to_string(),
         test_native_linkage_abi(vec![TirType::DynBox], Some(TirType::DynBox)),
     );
+    let target = declare_test_callee(&mut backend, "guarded_target");
 
     let mut func = TirFunction::new(
         "guarded_call_abi".into(),
@@ -1248,12 +1245,7 @@ fn lower_call_guarded_uses_runtime_callable_dispatch_even_with_known_target() {
     entry.ops.push(
         TirOp::new(OpCode::Call, vec![callable, arg0], vec![result])
             .with_origin(OpKind::CallGuarded)
-            .with_attrs({
-                let mut attrs = AttrDict::default();
-
-                attrs.insert("s_value".into(), AttrValue::Str("guarded_target".into()));
-                attrs
-            }),
+            .with_callee(target),
     );
     entry.terminator = Terminator::Return {
         values: vec![result],

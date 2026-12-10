@@ -508,9 +508,7 @@ fn code_that_can_reach_the_instance_ends_the_proof() {
     let zero = int(&mut func, 0);
     let before = store(&mut func, object, zero, 0);
     let result = func.fresh_value();
-    let mut call = op(OpCode::Call, vec![], vec![result]);
-    call.attrs
-        .insert("s_value".into(), AttrValue::Str("f".into()));
+    let call = op(OpCode::Call, vec![], vec![result]);
     append(&mut func, call);
     let after = store(&mut func, object, zero, 8);
     assert_eq!(fresh_sites(&func), BTreeSet::from([before]));

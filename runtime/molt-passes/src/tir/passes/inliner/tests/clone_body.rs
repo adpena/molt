@@ -158,10 +158,10 @@ fn clone_transfers_all_loop_metadata() {
 fn clone_drops_authored_producer_names_but_preserves_payloads() {
     let mut names = molt_ir::tir::names::TirNameInterner::default();
     let mut attrs = AttrDict::default();
-    attrs.insert("s_value".into(), AttrValue::Str("callee".into()));
     attrs.insert("value".into(), AttrValue::Int(7));
     let mut op = TirOp::new(OpCode::Call, vec![], vec![ValueId(0), ValueId(1)])
         .with_attrs(attrs)
+        .with_callee(molt_ir::FunctionId(1))
         .with_simple_ir_out(names.intern("x"));
     op.set_simple_ir_result_names(vec![Some(names.intern("y")), Some(names.intern("z"))]);
     let cloned = clone_op_with(&op, vec![], vec![ValueId(2), ValueId(3)], op.attrs.clone());
@@ -392,15 +392,13 @@ fn inlined_ops_do_not_inherit_callee_simple_out_names() {
     {
         let entry = g.entry_block;
         let authored = g.intern_name("collide");
-        let mut call_attrs = AttrDict::default();
-        call_attrs.insert("s_value".into(), AttrValue::Str("c".into()));
         let block = g.block_mut(entry);
         block
             .ops
             .push(TirOp::const_int(9, own).with_simple_ir_out(authored));
-        block
-            .ops
-            .push(TirOp::new(OpCode::Call, vec![], vec![call_res]).with_attrs(call_attrs));
+        block.ops.push(
+            TirOp::new(OpCode::Call, vec![], vec![call_res]).with_callee(molt_ir::FunctionId(1)),
+        );
         block.terminator = Terminator::Return { values: vec![own] };
     }
     g.value_types.insert(own, TirType::I64);

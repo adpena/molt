@@ -522,13 +522,10 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
     /// (the function retains it); code addresses, the arity and the entry
     /// custody are raw ABI words.
     fn compiled_function(&mut self, b: &mut B, op: &TirOp, has_closure: bool) -> bool {
-        let symbol = match op.callee {
-            Some(callee) => self.functions.symbol(callee).to_owned(),
-            None => match op.attrs.get("s_value") {
-                Some(AttrValue::Str(symbol)) if !symbol.is_empty() => symbol.clone(),
-                _ => return false,
-            },
+        let Some(callee) = op.callee else {
+            return false;
         };
+        let symbol = self.functions.symbol(callee).to_owned();
         let arity = arity_attr(op);
         let closure = match (has_closure, op.operands.first()) {
             (true, Some(&closure)) => Some(closure),
@@ -781,7 +778,7 @@ mod tests {
         }
     }
 
-    /// A function construction of `kind` (`s_value` = `symbol`, `value` =
+    /// A function construction of `kind` (`value` =
     /// `arity`) over boxed %0.. in a program whose compiled functions are
     /// `linkage`, as Cranelift machine code: the trampoline is a helper body,
     /// which the interpreter cannot hold. The runtime's constructor stub
@@ -796,7 +793,9 @@ mod tests {
         inputs: &[u64],
     ) -> Run<(bool, Vec<String>)> {
         let mut attrs = AttrDict::default();
-        attrs.insert("s_value".into(), AttrValue::Str(symbol.into()));
+        if runtime.is_some() {
+            attrs.insert("s_value".into(), AttrValue::Str(symbol.into()));
+        }
         attrs.insert("value".into(), AttrValue::Int(arity as i64));
         let op = TirOp::new(
             OpCode::Copy,
@@ -805,8 +804,9 @@ mod tests {
         )
         .with_attrs(attrs)
         .with_origin(kind)
-        .with_runtime(runtime);
-        let lowering = kernel!(kind: OpKind = kind, op: TirOp = op, linkage: std::collections::BTreeMap<String, NativeFunctionLinkageAbi> = linkage; |b, inputs| -> (bool, Vec<String>) {
+        .with_runtime(runtime)
+        .with_callee(runtime.is_none().then_some(molt_ir::FunctionId(0)));
+        let lowering = kernel!(kind: OpKind = kind, op: TirOp = op, symbol: String = symbol.to_owned(), linkage: std::collections::BTreeMap<String, NativeFunctionLinkageAbi> = linkage; |b, inputs| -> (bool, Vec<String>) {
             let func = TirFunction::new(
                 "callable".into(),
                 vec![],
@@ -820,6 +820,10 @@ mod tests {
                 values.set_repr(ValueId(index as u32), HeldCarrier::Boxed);
             }
             let diagnostics = RefCell::new(Vec::new());
+            let functions = molt_ir::FunctionTable::from_rows([(
+                symbol.as_str(),
+                molt_ir::function_table::FunctionRowKind::Extern,
+            )]);
             let mut cx = FunctionCx::<B> {
                 func: &func,
                 plan: &plan,
@@ -827,7 +831,7 @@ mod tests {
                 diagnostics: &diagnostics,
                 runtime: &every_runtime_entry(),
                 linkage,
-                functions: &Default::default(),
+                functions: &functions,
                 call_sites: &Cell::new(0),
             };
             let lowered = cx.callable_preserved_op(b, op, *kind);

@@ -1,6 +1,5 @@
 use super::*;
 use crate::ir::FunctionIR;
-use crate::tir::ops::AttrValue;
 
 /// A synchronous frame with one parameter home (slot 0) and a function-level
 /// exception label 9 that exits the frame.
@@ -259,10 +258,14 @@ fn a_closed_caller_home_holds_only_the_reaching_boxed_view() {
         })
         .collect();
     assert_eq!(sites.len(), 2);
+    let before_result = func
+        .names()
+        .find("ignored")
+        .expect("the first call's result");
     let (&before, _) = sites
         .iter()
         .map(|site| (site, &func.block(site.0).ops[site.1]))
-        .find(|(_, op)| matches!(op.attrs.get("s_value"), Some(AttrValue::Str(name)) if name == "before"))
+        .find(|(_, op)| op.simple_ir_out() == Some(before_result))
         .unwrap();
     let arg = func.block(before.0).ops[before.1].operands[0];
     let view = aliases.root(arg);

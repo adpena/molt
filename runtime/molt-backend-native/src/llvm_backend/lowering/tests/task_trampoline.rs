@@ -4,7 +4,7 @@ use molt_ir::OpKind;
 
 fn task_factory(
     name: &str,
-    poll: &str,
+    poll: molt_ir::FunctionId,
     task_kind: &str,
     arity: usize,
     has_closure: bool,
@@ -35,10 +35,11 @@ fn task_factory(
         } else {
             OpKind::FuncNew
         })
-        .with_attrs(AttrDict::from_iter([
-            ("s_value".into(), AttrValue::Str(poll.into())),
-            ("value".into(), AttrValue::Int(arity as i64)),
-        ]))
+        .with_callee(poll)
+        .with_attrs(AttrDict::from_iter([(
+            "value".into(),
+            AttrValue::Int(arity as i64),
+        )]))
         .with_routing(molt_ir::tir::op_routing::OpRouting {
             task_kind: molt_ir::task_kind::TaskKind::parse(task_kind),
             task_closure_size: Some(extent),
@@ -453,15 +454,8 @@ fn task_trampolines_execute_lazy_construction_payload_custody_and_failures() {
                 let mut abi = test_native_linkage_abi(vec![TirType::I64], Some(TirType::DynBox));
                 abi.parameter_custody = vec![crate::ir::ParameterCustody::Borrowed];
                 backend.function_linkage_abis.insert(poll.clone(), abi);
-                let poll_id = backend.function_table.push(&crate::ir::FunctionIR {
-                    name: poll.clone(),
-                    is_extern: true,
-                    ..Default::default()
-                });
-                let mut factory = task_factory(&name, &poll, kind, arity, has_closure, extent);
-                let constructor = &mut factory.block_mut(factory.entry_block).ops[0];
-                constructor.callee = Some(poll_id);
-                constructor.attrs.remove("s_value");
+                let poll_id = declare_test_callee(&mut backend, &poll);
+                let factory = task_factory(&name, poll_id, kind, arity, has_closure, extent);
                 backend.function_linkage_abis.insert(
                     name.clone(),
                     test_native_linkage_abi(vec![TirType::DynBox], Some(TirType::DynBox)),
@@ -558,16 +552,10 @@ fn task_constructor_metadata_rejects_partial_unknown_negative_and_undersized_fra
             "invalid_task_resume".into(),
             test_native_linkage_abi(vec![TirType::I64], Some(TirType::DynBox)),
         );
+        let poll_id = declare_test_callee(&mut backend, "invalid_task_resume");
         // Six generator control words plus closure and three arguments need
         // exactly 80 bytes, independently of the implementation's layout API.
-        let mut func = task_factory(
-            "invalid_task_factory",
-            "invalid_task_resume",
-            "generator",
-            3,
-            true,
-            80,
-        );
+        let mut func = task_factory("invalid_task_factory", poll_id, "generator", 3, true, 80);
         func.block_mut(func.entry_block).ops[0].set_routing(molt_ir::tir::op_routing::OpRouting {
             task_kind: kind.and_then(molt_ir::task_kind::TaskKind::parse),
             task_closure_size: size,

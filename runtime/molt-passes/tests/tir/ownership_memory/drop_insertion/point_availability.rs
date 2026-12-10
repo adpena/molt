@@ -341,7 +341,7 @@ fn loop_with_body(
     let entry = func.entry_block;
     {
         let block = func.block_mut(entry);
-        block.ops = vec![named_call("fixture_new_iterator", vec![], vec![iterator])];
+        block.ops = vec![external_call(vec![], vec![iterator])];
         block.terminator = Terminator::Branch {
             target: header,
             args: vec![],
@@ -385,9 +385,9 @@ fn loop_body_exception_releases_the_initialized_iterator_value() {
     func.insert_block(returning_block(exit, vec![]));
     let (header, body, _, iterator, value) = loop_with_body(&mut func, |binding, _| {
         vec![
-            named_call("fixture_external_call", vec![], vec![]),
+            external_call(vec![], vec![]),
             check(2),
-            named_call("fixture_external_call", vec![binding], vec![]),
+            external_call(vec![binding], vec![]),
         ]
     });
 
@@ -468,7 +468,7 @@ fn loop_body_exception_releases_the_carried_binding() {
         let block = func.block_mut(entry);
         block.ops = vec![
             finalizer_finalizer,
-            named_call("fixture_new_iterator", vec![finalizer], vec![iterator]),
+            external_call(vec![finalizer], vec![iterator]),
             original_copy(molt_ir::OpKind::Missing, vec![missing]),
             python_local_store(vec![missing], vec![placeholder]),
         ];
@@ -513,9 +513,9 @@ fn loop_body_exception_releases_the_carried_binding() {
             python_local_store(vec![value], vec![binding]),
             op(OpCode::DelBoundary, vec![carried], vec![]),
             original_copy_with_operands(molt_ir::OpKind::BindingAlias, vec![binding], vec![alias]),
-            named_call("fixture_get_attr", vec![alias], vec![tag]),
+            external_call(vec![alias], vec![tag]),
             check(2),
-            named_call("fixture_external_call", vec![tag], vec![]),
+            external_call(vec![tag], vec![]),
             check(2),
         ],
         terminator: Terminator::Branch {
@@ -578,7 +578,7 @@ fn loop_body_branch_releases_the_iterator_value_where_it_dies() {
     };
     func.insert_block(branching_block(
         used,
-        vec![named_call("fixture_external_call", vec![binding], vec![])],
+        vec![external_call(vec![binding], vec![])],
         latch,
     ));
     func.insert_block(branching_block(skipped, vec![], latch));
@@ -619,9 +619,9 @@ fn landing_label_is_fresh_across_region_labels() {
         let block = func.block_mut(entry);
         block.ops = vec![
             try_start(78),
-            named_call("fixture_external_call", vec![], vec![owner]),
+            external_call(vec![], vec![owner]),
             check(77),
-            named_call("fixture_external_call", vec![owner], vec![]),
+            external_call(vec![owner], vec![]),
         ];
         block.terminator = Terminator::Return { values: vec![] };
     }

@@ -668,7 +668,14 @@ fn inline(caller: TirFunction, callee: TirFunction) -> TirFunction {
     let document = inline_fixture_document(&caller, &callee);
     let caller = lift_inline_fixture(&document.functions[0]);
     let callee = lift_inline_fixture(&document.functions[1]);
-    let mut module = TirModule::with_own_table("inline_custody", vec![caller, callee]);
+    let mut module = TirModule::from_document(
+        "inline_custody",
+        molt_ir::FunctionTable::of(&document.functions),
+        vec![
+            (molt_ir::FunctionId(0), caller),
+            (molt_ir::FunctionId(1), callee),
+        ],
+    );
     let graph = CallGraph::build(&module);
     let summaries = ModuleSummaries::compute(&module, &graph);
     let stats = run_inliner(
@@ -690,7 +697,7 @@ fn inline(caller: TirFunction, callee: TirFunction) -> TirFunction {
 }
 
 fn inline_fixture_document(caller: &TirFunction, callee: &TirFunction) -> molt_ir::SimpleIR {
-    let functions = [caller, callee]
+    let mut functions: Vec<_> = [caller, callee]
         .into_iter()
         .map(|func| {
             molt_passes::tir::verify::verify_function(func)
@@ -720,6 +727,13 @@ fn inline_fixture_document(caller: &TirFunction, callee: &TirFunction) -> molt_i
             }
         })
         .collect();
+    assert_eq!(FIXTURE_EXTERN.index(), functions.len());
+    functions.push(molt_ir::FunctionIR {
+        name: "fixture_produce_owned".into(),
+        is_extern: true,
+        return_abi: molt_ir::FunctionReturnAbi::Value,
+        ..Default::default()
+    });
     let mut document = molt_ir::SimpleIR {
         functions,
         profile: None,
@@ -770,8 +784,15 @@ fn refused_opaque_inline(caller: TirFunction, callee: TirFunction) -> (TirFuncti
     use molt_passes::tir::passes::inliner::classify_inline_eligibility;
     // Even refusal fixtures must satisfy the same document custody/reference
     // boundary; their original activations remain the independent RC oracle.
-    inline_fixture_document(&caller, &callee);
-    let mut module = TirModule::with_own_table("opaque_inline_custody", vec![caller, callee]);
+    let document = inline_fixture_document(&caller, &callee);
+    let mut module = TirModule::from_document(
+        "opaque_inline_custody",
+        molt_ir::FunctionTable::of(&document.functions),
+        vec![
+            (molt_ir::FunctionId(0), caller),
+            (molt_ir::FunctionId(1), callee),
+        ],
+    );
     let before: Vec<_> = module
         .functions
         .iter()
@@ -824,7 +845,7 @@ fn call(callee: &TirFunction, operands: Vec<ValueId>, results: Vec<ValueId>) -> 
         .collect();
     source_call(
         molt_ir::OpKind::CallInternal,
-        Some(&callee.name),
+        Some(molt_ir::FunctionId(1)),
         operands,
         results,
         &custody,

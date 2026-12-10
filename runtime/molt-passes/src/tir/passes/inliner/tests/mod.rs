@@ -83,7 +83,7 @@ fn const_callee() -> TirFunction {
 
 /// A caller `fn g() { x = const(); y = x + 1; return y }` that calls the
 /// const callee. The const arg list is empty; the result is `x`.
-fn caller_calling_const(callee_name: &str) -> TirFunction {
+fn caller_calling_const(callee: molt_ir::FunctionId) -> TirFunction {
     let mut g = TirFunction::new(
         "g".into(),
         vec![],
@@ -94,12 +94,11 @@ fn caller_calling_const(callee_name: &str) -> TirFunction {
     let one = g.fresh_value();
     let y = g.fresh_value();
     let entry = g.entry_block;
-    let mut call_attrs = AttrDict::default();
-    call_attrs.insert("s_value".into(), AttrValue::Str(callee_name.to_string()));
+
     let block = g.block_mut(entry);
     block
         .ops
-        .push(TirOp::new(OpCode::Call, vec![], vec![call_res]).with_attrs(call_attrs));
+        .push(TirOp::new(OpCode::Call, vec![], vec![call_res]).with_callee(callee));
     block.ops.push(TirOp::const_int(1, one));
     block
         .ops
@@ -133,7 +132,7 @@ fn over_base_budget_float_callee(name: &str) -> TirFunction {
     over_base_budget_float_callee_with_return_type(name, TirType::F64)
 }
 
-fn loop_numeric_caller(callee_name: &str) -> TirFunction {
+fn loop_numeric_caller(callee: molt_ir::FunctionId) -> TirFunction {
     let mut g = TirFunction::new(
         "numeric_loop_caller".into(),
         vec![],
@@ -144,12 +143,11 @@ fn loop_numeric_caller(callee_name: &str) -> TirFunction {
     let scale = g.fresh_value();
     let product = g.fresh_value();
     let entry = g.entry_block;
-    let mut call_attrs = AttrDict::default();
-    call_attrs.insert("s_value".into(), AttrValue::Str(callee_name.to_string()));
+
     let block = g.block_mut(entry);
     block
         .ops
-        .push(TirOp::new(OpCode::Call, vec![], vec![call_res]).with_attrs(call_attrs));
+        .push(TirOp::new(OpCode::Call, vec![], vec![call_res]).with_callee(callee));
     block.ops.push(TirOp::const_float(2.0, scale));
     block.ops.push(TirOp::new(
         OpCode::Mul,
@@ -167,7 +165,7 @@ fn loop_numeric_caller(callee_name: &str) -> TirFunction {
 }
 
 fn module(funcs: Vec<TirFunction>) -> TirModule {
-    TirModule::decode_spelled("m", funcs)
+    TirModule::with_own_table("m", funcs)
 }
 
 /// The row of the body named `name` in `m`.
@@ -274,13 +272,17 @@ fn observation_callee(name: &str, exc_label: i64) -> TirFunction {
 /// own void exception-exit block). The caller's label deliberately COLLIDES
 /// numerically with the callee's exception label so the clone's fresh-label
 /// remap is exercised.
-fn caller_calling_obs_with_label(name: &str, callee_name: &str, caller_label: i64) -> TirFunction {
-    caller_calling_obs_with_label_and_type(name, callee_name, caller_label, TirType::I64)
+fn caller_calling_obs_with_label(
+    name: &str,
+    callee: molt_ir::FunctionId,
+    caller_label: i64,
+) -> TirFunction {
+    caller_calling_obs_with_label_and_type(name, callee, caller_label, TirType::I64)
 }
 
 fn caller_calling_obs_with_label_and_type(
     name: &str,
-    callee_name: &str,
+    callee: molt_ir::FunctionId,
     caller_label: i64,
     ty: TirType,
 ) -> TirFunction {
@@ -296,14 +298,12 @@ fn caller_calling_obs_with_label_and_type(
     let caller_exit = c.fresh_block();
     let entry = c.entry_block;
     {
-        let mut call_attrs = AttrDict::default();
-        call_attrs.insert("s_value".into(), AttrValue::Str(callee_name.to_string()));
         // The caller's post-call observation: the callee's failure is Origin.
         let block = c.block_mut(entry);
         block.ops.push(dead_placeholder_const_for_type(&ty, arg));
         block
             .ops
-            .push(TirOp::new(OpCode::Call, vec![arg], vec![call_res]).with_attrs(call_attrs));
+            .push(TirOp::new(OpCode::Call, vec![arg], vec![call_res]).with_callee(callee));
         // The caller's own post-call exception observation.
         block.ops.push(
             TirOp::new(OpCode::CheckException, vec![], vec![])
@@ -329,8 +329,8 @@ fn caller_calling_obs_with_label_and_type(
 }
 
 /// Convenience: caller with a non-colliding label.
-fn caller_calling_obs(name: &str, callee_name: &str) -> TirFunction {
-    caller_calling_obs_with_label(name, callee_name, 99)
+fn caller_calling_obs(name: &str, callee: molt_ir::FunctionId) -> TirFunction {
+    caller_calling_obs_with_label(name, callee, 99)
 }
 
 // -- (a) clone + remap primitives ----------------------------------------

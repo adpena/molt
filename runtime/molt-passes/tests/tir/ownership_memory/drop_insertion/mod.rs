@@ -44,23 +44,21 @@ pub(super) fn finalizer_object(func: &mut TirFunction, result: ValueId) -> TirOp
 
 /// A direct external fixture call. Its target is separate from its arguments;
 /// naming it grants no purity, intrinsic identity, or primitive result fact.
+const FIXTURE_EXTERN: molt_ir::FunctionId = molt_ir::FunctionId(2);
+
 pub(super) fn owned_string(result: ValueId) -> TirOp {
-    named_call("fixture_new_string", vec![], vec![result])
+    external_call(vec![], vec![result])
 }
 
-pub(super) fn named_call(target: &str, operands: Vec<ValueId>, results: Vec<ValueId>) -> TirOp {
-    assert!(!target.is_empty(), "a direct fixture call needs a target");
-    let mut call = op(OpCode::Call, operands, results);
-    call.attrs
-        .insert("s_value".into(), AttrValue::Str(target.into()));
-    call
+pub(super) fn external_call(operands: Vec<ValueId>, results: Vec<ValueId>) -> TirOp {
+    op(OpCode::Call, operands, results).with_callee(FIXTURE_EXTERN)
 }
 
 /// Source-call custody is instruction data; method spellings retain their
 /// generated opcode instead of pretending every source call is a plain Call.
 pub(super) fn source_call(
     kind: molt_ir::OpKind,
-    target: Option<&str>,
+    target: Option<molt_ir::FunctionId>,
     operands: Vec<ValueId>,
     results: Vec<ValueId>,
     custody: &[ParameterCustody],
@@ -73,11 +71,8 @@ pub(super) fn source_call(
     let mut call = match simpleir_call_target_role(kind) {
         Some(
             SimpleIrCallTargetRole::InternalRequired | SimpleIrCallTargetRole::ExternalOrRuntime,
-        ) => named_call(
-            target.expect("a direct source call needs its symbol"),
-            operands,
-            results,
-        ),
+        ) => op(OpCode::Call, operands, results)
+            .with_callee(target.expect("a direct source call needs its function row")),
         _ => {
             assert!(
                 target.is_none(),
@@ -100,11 +95,11 @@ pub(super) fn source_call(
 }
 
 pub(super) fn produce(result: ValueId) -> TirOp {
-    named_call("fixture_produce_owned", vec![], vec![result])
+    external_call(vec![], vec![result])
 }
 
 pub(super) fn borrow(operands: Vec<ValueId>) -> TirOp {
-    named_call("fixture_borrow_operands", operands, vec![])
+    external_call(operands, vec![])
 }
 
 /// An external source call adopts each argument. A real module call uses its
@@ -113,7 +108,7 @@ pub(super) fn transfer(operands: Vec<ValueId>) -> TirOp {
     let custody = vec![ParameterCustody::Transferred; operands.len()];
     source_call(
         molt_ir::OpKind::Call,
-        Some("fixture_adopt_operands"),
+        Some(FIXTURE_EXTERN),
         operands,
         vec![],
         &custody,

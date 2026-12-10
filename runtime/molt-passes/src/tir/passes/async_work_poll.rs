@@ -1060,7 +1060,6 @@ mod tests {
     use crate::tir::analysis::AnalysisManager;
     use crate::tir::blocks::{BlockId, LoopRole, Terminator, TirBlock};
     use crate::tir::function::TirFunction;
-    use crate::tir::ops::AttrValue;
     use crate::tir::types::TirType;
     use crate::tir::values::{TirValue, ValueId};
 
@@ -1083,10 +1082,7 @@ mod tests {
     }
 
     fn call() -> TirOp {
-        let mut call = op(OpCode::Call);
-        call.attrs
-            .insert("s_value".into(), AttrValue::Str("work".into()));
-        call
+        op(OpCode::Call)
     }
 
     // Destinations are explicit fixture data, never inferred from references.

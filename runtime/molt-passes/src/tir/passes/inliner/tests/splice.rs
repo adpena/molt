@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn splice_removes_call_and_passes_verify() {
     let callee = const_callee();
-    let caller = caller_calling_const("constfn");
+    let caller = caller_calling_const(molt_ir::FunctionId(1));
     #[allow(unused_mut)]
     let (mut caller, site) = sites_in(caller, &["constfn"]);
     assert_eq!(site.len(), 1);
@@ -31,7 +31,7 @@ fn splice_removes_call_and_passes_verify() {
 #[test]
 fn a_frameless_splice_borrows_its_callable_from_an_immutable_cell() {
     let callee = const_callee();
-    let mut caller = caller_calling_const("constfn");
+    let mut caller = caller_calling_const(molt_ir::FunctionId(1));
     let entry = caller.entry_block;
     let callable = caller.fresh_value();
     caller.value_types.insert(callable, TirType::DynBox);
@@ -70,7 +70,7 @@ fn a_frameless_splice_borrows_its_callable_from_an_immutable_cell() {
 #[test]
 fn splice_moves_loop_condition_with_the_conditional_terminator() {
     let callee = const_callee();
-    let mut caller = caller_calling_const("constfn");
+    let mut caller = caller_calling_const(molt_ir::FunctionId(1));
     let header = caller.entry_block;
     let body = caller.fresh_block();
     let leave = caller.fresh_block();
@@ -155,13 +155,11 @@ fn splice_void_return() {
         TirType::None,
         molt_ir::FunctionReturnAbi::Void,
     );
-    let mut call_attrs = AttrDict::default();
-    call_attrs.insert("s_value".into(), AttrValue::Str("eff".into()));
     let centry = caller.entry_block;
     let block = caller.block_mut(centry);
     block
         .ops
-        .push(TirOp::new(OpCode::Call, vec![], vec![]).with_attrs(call_attrs));
+        .push(TirOp::new(OpCode::Call, vec![], vec![]).with_callee(molt_ir::FunctionId(1)));
     block.terminator = Terminator::Return { values: vec![] };
 
     #[allow(unused_mut)]
@@ -206,15 +204,13 @@ fn refcount_guard_refuses_arg_incref() {
     );
     let arg = ValueId(0); // the caller's param
     let entry = caller.entry_block;
-    let mut call_attrs = AttrDict::default();
-    call_attrs.insert("s_value".into(), AttrValue::Str("f".into()));
     let block = caller.block_mut(entry);
     block
         .ops
         .push(TirOp::new(OpCode::IncRef, vec![arg], vec![]));
     block
         .ops
-        .push(TirOp::new(OpCode::Call, vec![arg], vec![]).with_attrs(call_attrs));
+        .push(TirOp::new(OpCode::Call, vec![arg], vec![]).with_callee(molt_ir::FunctionId(1)));
     block.terminator = Terminator::Return { values: vec![] };
 
     #[allow(unused_mut)]
@@ -257,7 +253,7 @@ fn splice_observation_callee_remaps_labels_collision_free() {
     // label value (which would make `exception_label_to_block` ambiguous and
     // emit duplicate `label N` ops in lower_to_simple - a miscompile).
     let callee = observation_callee("obs", 3);
-    let caller = caller_calling_obs_with_label("c", "obs", 3);
+    let caller = caller_calling_obs_with_label("c", molt_ir::FunctionId(1), 3);
 
     #[allow(unused_mut)]
     let (mut caller, sites) = sites_in(caller, &["obs"]);
@@ -325,8 +321,12 @@ fn splice_unwind_preserves_the_callers_exception_observer() {
         let callee_name = format!("obs_{idx}");
         let caller_name = format!("c_{idx}");
         let callee = observation_callee_with_type(&callee_name, 30 + idx as i64, ty.clone());
-        let caller =
-            caller_calling_obs_with_label_and_type(&caller_name, &callee_name, 90, ty.clone());
+        let caller = caller_calling_obs_with_label_and_type(
+            &caller_name,
+            molt_ir::FunctionId(1),
+            90,
+            ty.clone(),
+        );
 
         #[allow(unused_mut)]
         let (mut caller, sites) = sites_in(caller, &[callee_name.as_str()]);
@@ -379,7 +379,12 @@ fn splice_unwind_preserves_physical_result_reads_outside_the_success_continuatio
         Use::HandlerTerminator,
         Use::MergedCleanup,
     ] {
-        let mut caller = caller_calling_obs_with_label_and_type("c", "obs", 90, TirType::DynBox);
+        let mut caller = caller_calling_obs_with_label_and_type(
+            "c",
+            molt_ir::FunctionId(1),
+            90,
+            TirType::DynBox,
+        );
         let entry = caller.entry_block;
         let result = caller.block(entry).ops[1].results[0];
         let handler = BlockId(
@@ -487,20 +492,16 @@ fn splice_binds_parameters_by_custody_and_clears_them_at_every_exit() {
         let result = caller.fresh_value();
         let handler = caller.fresh_block();
         let argument = if pass_parameter { parameter } else { temporary };
-        let mut call_attrs = AttrDict::default();
-        call_attrs.insert("s_value".into(), AttrValue::Str("obs_custody".into()));
         let mut call = TirOp::new(OpCode::Call, vec![argument], vec![result])
-            .with_attrs(call_attrs)
+            .with_callee(molt_ir::FunctionId(1))
             .with_span((3, 9));
         call.set_argument_custody(&[custody]);
         // The post-call observation of `obs`: the call's failure is Origin.
         let entry = caller.entry_block;
         let block = caller.block_mut(entry);
         block.ops = vec![
-            TirOp::new(OpCode::Call, vec![], vec![temporary]).with_attrs(AttrDict::from_iter([(
-                "s_value".into(),
-                AttrValue::Str("fixture_produce_owned".into()),
-            )])),
+            TirOp::new(OpCode::Call, vec![parameter], vec![temporary])
+                .with_origin(molt_ir::OpKind::CallFunc),
             call,
             TirOp::new(OpCode::CheckException, vec![], vec![])
                 .with_exception_label(90)
@@ -881,17 +882,27 @@ fn an_inlined_closure_keeps_its_temporary_callable_until_each_activation_exit() 
     // result capture before the activation's owners are cleared.
     let mut callee = observation_callee_with_type("clos", 7, TirType::DynBox);
     callee.param_names = vec![crate::MOLT_CLOSURE_PARAM_NAME.into()];
-    let mut caller = caller_calling_obs_with_label_and_type("caller", "clos", 90, TirType::DynBox);
+    let mut caller = caller_calling_obs_with_label_and_type(
+        "caller",
+        molt_ir::FunctionId(1),
+        90,
+        TirType::DynBox,
+    );
     let entry = caller.entry_block;
+    let factory = caller.fresh_value();
+    caller.param_names.push("factory".into());
+    caller.exact_param_types.push(TirType::DynBox);
+    caller.value_types.insert(factory, TirType::DynBox);
     let block = caller.block_mut(entry);
+    block.args.push(crate::tir::values::TirValue {
+        id: factory,
+        ty: TirType::DynBox,
+    });
     let function = block.ops[0].results[0];
     // This is an OWNED temporary function, not a borrowed parameter or a
     // static cell whose independent owner would mask early destruction.
-    block.ops[0] = TirOp::new(OpCode::Call, vec![], vec![function]);
-    block.ops[0].attrs.insert(
-        "s_value".into(),
-        AttrValue::Str("fixture_make_closure".into()),
-    );
+    block.ops[0] = TirOp::new(OpCode::Call, vec![factory], vec![function])
+        .with_origin(molt_ir::OpKind::CallFunc);
     block.ops[1].origin = Some(molt_ir::OpKind::CallGuarded);
     block.ops[1].set_proven_target(true);
     let (mut caller, sites) = sites_in(caller, &["clos"]);
@@ -966,17 +977,18 @@ fn an_inlined_closure_keeps_its_temporary_callable_until_each_activation_exit() 
 #[test]
 fn a_nonclosure_splice_keeps_its_captured_callable_through_both_exits() {
     let callee = observation_callee_with_type("target", 7, TirType::DynBox);
-    let mut caller =
-        caller_calling_obs_with_label_and_type("caller", "target", 90, TirType::DynBox);
+    let mut caller = caller_calling_obs_with_label_and_type(
+        "caller",
+        molt_ir::FunctionId(1),
+        90,
+        TirType::DynBox,
+    );
     let entry = caller.entry_block;
     let function = caller.fresh_value();
     caller.value_types.insert(function, TirType::DynBox);
     let block = caller.block_mut(entry);
     let mut producer = TirOp::new(OpCode::Call, vec![], vec![function]);
-    producer.attrs.insert(
-        "s_value".into(),
-        AttrValue::Str("fixture_make_function".into()),
-    );
+    producer.callee = Some(molt_ir::FunctionId(2));
     block.ops.insert(0, producer);
     let call = &mut block.ops[2];
     call.origin = Some(molt_ir::OpKind::CallGuarded);
@@ -1025,8 +1037,12 @@ fn a_spliced_call_operand_cannot_witness_an_earlier_borrow() {
     use super::super::activation::Binding;
 
     let callee = observation_callee_with_type("target", 7, TirType::DynBox);
-    let mut caller =
-        caller_calling_obs_with_label_and_type("caller", "target", 90, TirType::DynBox);
+    let mut caller = caller_calling_obs_with_label_and_type(
+        "caller",
+        molt_ir::FunctionId(1),
+        90,
+        TirType::DynBox,
+    );
     let entry = caller.entry_block;
     let later = caller.fresh_block();
     let later_result = caller.fresh_value();
@@ -1034,10 +1050,7 @@ fn a_spliced_call_operand_cannot_witness_an_earlier_borrow() {
     let prefix = caller.block_mut(entry);
     let object = prefix.ops[0].results[0];
     let mut producer = TirOp::new(OpCode::Call, vec![], vec![object]);
-    producer.attrs.insert(
-        "s_value".into(),
-        AttrValue::Str("fixture_make_object".into()),
-    );
+    producer.callee = Some(molt_ir::FunctionId(2));
     prefix.ops[0] = producer;
     let mut later_call = prefix.ops[1].clone();
     later_call.results[0] = later_result;
@@ -1157,9 +1170,8 @@ fn fresh_sequence_moves_one_reference_to_the_existing_frame_clear() {
                 vec![],
             ));
         }
-        let mut call = TirOp::new(OpCode::Call, vec![object], vec![output]);
-        call.attrs
-            .insert("s_value".into(), AttrValue::Str("predicate".into()));
+        let mut call = TirOp::new(OpCode::Call, vec![object], vec![output])
+            .with_callee(molt_ir::FunctionId(1));
         if matches!(shape, Argument::Transferred) {
             call.set_argument_custody(&[ParameterCustody::Transferred]);
         }
@@ -1248,8 +1260,12 @@ fn framed_callee(name: &str) -> TirFunction {
 /// The caller of `target`: `local` gives it a frame record, `guarded` a
 /// proven call that carries the function object.
 fn framed_caller(local: bool, guarded: bool) -> TirFunction {
-    let mut caller =
-        caller_calling_obs_with_label_and_type("caller", "target", 90, TirType::DynBox);
+    let mut caller = caller_calling_obs_with_label_and_type(
+        "caller",
+        molt_ir::FunctionId(1),
+        90,
+        TirType::DynBox,
+    );
     if local {
         caller.execution_context = molt_ir::ExecutionContextPolicy::Local;
     }
@@ -1259,10 +1275,7 @@ fn framed_caller(local: bool, guarded: bool) -> TirFunction {
         caller.value_types.insert(function, TirType::DynBox);
         let block = caller.block_mut(entry);
         let mut producer = TirOp::new(OpCode::Call, vec![], vec![function]);
-        producer.attrs.insert(
-            "s_value".into(),
-            AttrValue::Str("fixture_make_function".into()),
-        );
+        producer.callee = Some(molt_ir::FunctionId(2));
         block.ops.insert(0, producer);
         let call = &mut block.ops[2];
         call.origin = Some(molt_ir::OpKind::CallGuarded);
@@ -1279,8 +1292,7 @@ fn refused_observable_splice_retries_only_the_ordinary_sibling() {
     caller.value_types.insert(result, TirType::I64);
     let block = caller.block_mut(caller.entry_block);
     let mut call = TirOp::new(OpCode::Call, vec![], vec![result]);
-    call.attrs
-        .insert("s_value".into(), AttrValue::Str("constfn".into()));
+    call.callee = Some(molt_ir::FunctionId(2));
     block.ops.push(call);
 
     let mut module = module(vec![caller, framed_callee("target"), const_callee()]);

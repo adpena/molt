@@ -533,15 +533,11 @@ fn verify_op_attributes(func: &TirFunction, errors: &mut Vec<VerifyError>) {
                     op_idx,
                     "StringLiteralCellReady requires a typed function provider",
                 ));
-            } else if op.function_reference_role() == crate::FunctionReferenceRole::Required
-                && !matches!(op.attrs.get("s_value"), Some(AttrValue::Str(symbol)) if !symbol.is_empty())
-            {
-                // A required reference names its function (HF-874): a
-                // transform that drops the callee leaves no target to call.
+            } else if op.function_reference_role() == crate::FunctionReferenceRole::Required {
                 errors.push(VerifyError::op(
                     *bid,
                     op_idx,
-                    format!("{:?} names no function to reference", op.opcode),
+                    format!("{:?} requires its admitted callee", op.opcode),
                 ));
             }
             if op.opcode == OpCode::StringLiteralCellReady
@@ -721,9 +717,7 @@ fn op_has_call_callee(op: &super::ops::TirOp, names: &TirNameInterner) -> bool {
     if op.opcode == super::ops::OpCode::CallBuiltin {
         return op.builtin_call(names).is_some();
     }
-    if super::call_targets::direct_callee(op).is_some()
-        || super::call_targets::runtime_call_symbol(op).is_some()
-    {
+    if super::call_targets::direct_callee(op).is_some() || op.runtime.is_some() {
         return true;
     }
     let kind = op.origin.unwrap_or(crate::OpKind::Call);
@@ -2052,6 +2046,7 @@ mod tests {
         let check = |opcode,
                      original: Option<crate::OpKind>,
                      target: Option<AttrValue>,
+                     callee: Option<crate::FunctionId>,
                      runtime,
                      operands,
                      valid| {
@@ -2080,6 +2075,7 @@ mod tests {
                 vec![],
             )
             .with_origin(original)
+            .with_callee(callee)
             .with_runtime(runtime)
             .with_attrs(attrs);
             op.set_name(name);
@@ -2093,7 +2089,9 @@ mod tests {
                 assert!(
                     errors
                         .iter()
-                        .any(|error| error.message.contains("has no callee")),
+                        .any(|error| error.message.contains("has no callee")
+                            || error.message.contains("carries runtime entry")
+                            || error.message.contains("requires its admitted callee")),
                     "{errors:?}"
                 );
             }
@@ -2108,7 +2106,8 @@ mod tests {
                 check(
                     OpCode::Call,
                     original,
-                    Some(AttrValue::Str("fixture_target".into())),
+                    None,
+                    Some(crate::FunctionId(0)),
                     None,
                     operands,
                     true,
@@ -2118,7 +2117,7 @@ mod tests {
                     Some(AttrValue::Str(String::new())),
                     Some(AttrValue::Int(1)),
                 ] {
-                    check(OpCode::Call, original, target, None, operands, false);
+                    check(OpCode::Call, original, target, None, None, operands, false);
                 }
             }
         }
@@ -2136,6 +2135,7 @@ mod tests {
                         Some(kind),
                         target.clone(),
                         None,
+                        None,
                         operands,
                         operands,
                     );
@@ -2146,10 +2146,19 @@ mod tests {
             (crate::OpKind::GpuThreadId, RuntimeFn::GpuThreadId),
             (crate::OpKind::GpuBarrier, RuntimeFn::GpuBarrier),
         ] {
-            check(OpCode::Call, Some(kind), None, Some(runtime), false, true);
             check(
                 OpCode::Call,
                 Some(kind),
+                None,
+                None,
+                Some(runtime),
+                false,
+                true,
+            );
+            check(
+                OpCode::Call,
+                Some(kind),
+                None,
                 None,
                 Some(RuntimeFn::GpuBlockId),
                 true,
@@ -2157,16 +2166,17 @@ mod tests {
             );
         }
         // Dedicated builtin dispatch retains its separate admission contract.
-        check(OpCode::CallBuiltin, None, None, None, true, true);
+        check(OpCode::CallBuiltin, None, None, None, None, true, true);
         check(
             OpCode::CallBuiltin,
             None,
             Some(AttrValue::Str("len".into())),
             None,
+            None,
             false,
             true,
         );
-        check(OpCode::CallBuiltin, None, None, None, false, false);
+        check(OpCode::CallBuiltin, None, None, None, None, false, false);
     }
 
     /// HF-874: a guarded call names its function. The callable operand is
@@ -2197,13 +2207,12 @@ mod tests {
             verify_function(&func)
         };
         check(Some(crate::FunctionId(2)), None).expect("a typed callee names the function");
-        check(None, Some("py.m.target")).expect("an undecoded symbol names the function");
-        for symbol in [None, Some("")] {
+        for symbol in [None, Some("py.m.target")] {
             let errors = check(None, symbol).expect_err("a guarded call with no target");
             assert!(
                 errors
                     .iter()
-                    .any(|error| error.message.contains("names no function to reference")),
+                    .any(|error| error.message.contains("requires its admitted callee")),
                 "{errors:?}"
             );
         }

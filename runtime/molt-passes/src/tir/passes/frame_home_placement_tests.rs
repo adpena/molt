@@ -190,10 +190,7 @@ fn check() -> TirOp {
 }
 
 fn call(result: ValueId) -> TirOp {
-    let mut op = op(OpCode::Call, vec![], vec![result]);
-    op.attrs
-        .insert("s_value".into(), AttrValue::Str("work".into()));
-    op
+    op(OpCode::Call, vec![], vec![result])
 }
 
 fn block(

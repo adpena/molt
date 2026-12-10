@@ -476,8 +476,7 @@ impl CallGraph {
 
 #[cfg(test)]
 pub(crate) mod named {
-    //! The graph read back through its module's symbols, for assertions in
-    //! tests that build modules by name ([`TirModule::decode_spelled`]).
+    //! The graph read back through its module's symbols for test assertions.
 
     use super::*;
     use std::collections::BTreeSet;
@@ -560,12 +559,12 @@ pub(crate) mod named {
 mod tests {
     use crate::tir::blocks::Terminator;
     use crate::tir::function::{TirFunction, TirModule};
-    use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
+    use crate::tir::ops::{OpCode, TirOp};
     use crate::tir::types::TirType;
 
     /// Build a function whose entry block contains the given call ops, each as a
-    /// first-class `Call` with an optional `s_value` callee name.
-    fn func_calling(name: &str, callees: &[Option<&str>]) -> TirFunction {
+    /// first-class `Call` with an optional callee row.
+    fn func_calling(name: &str, callees: &[Option<molt_ir::FunctionId>]) -> TirFunction {
         let mut func = TirFunction::new(
             name.into(),
             vec![],
@@ -575,20 +574,16 @@ mod tests {
         let entry = func.entry_block;
         let block = func.block_mut(entry);
         for callee in callees {
-            let mut attrs = AttrDict::default();
-            if let Some(c) = callee {
-                attrs.insert("s_value".into(), AttrValue::Str((*c).to_string()));
-            }
             block
                 .ops
-                .push(TirOp::new(OpCode::Call, vec![], vec![]).with_attrs(attrs));
+                .push(TirOp::new(OpCode::Call, vec![], vec![]).with_callee(*callee));
         }
         block.terminator = Terminator::Return { values: vec![] };
         func
     }
 
     fn module(funcs: Vec<TirFunction>) -> TirModule {
-        TirModule::decode_spelled("m", funcs)
+        TirModule::with_own_table("m", funcs)
     }
 
     use super::{CallGraph, named::NamedCallGraph as G};
@@ -598,7 +593,7 @@ mod tests {
     #[test]
     fn leaf_is_function_with_no_calls() {
         // a → b, b is a leaf, c is a leaf (no calls).
-        let a = func_calling("a", &[Some("b")]);
+        let a = func_calling("a", &[Some(molt_ir::FunctionId(1))]);
         let b = func_calling("b", &[]);
         let c = func_calling("c", &[]);
         let cg = G::build(&module(vec![a, b, c]));
@@ -610,7 +605,7 @@ mod tests {
 
     #[test]
     fn opaque_call_disqualifies_leaf() {
-        // f has a Call with no s_value (indirect) → opaque → not a leaf.
+        // f has an indirect Call → opaque → not a leaf.
         let f = func_calling("f", &[None]);
         let cg = G::build(&module(vec![f]));
         assert!(!cg.leaf_functions().contains("f"));
@@ -621,8 +616,16 @@ mod tests {
     fn call_to_extern_callee_is_opaque_not_leaf() {
         // g calls "ext" which is NOT in the module → opaque edge, not a leaf,
         // and no static edge recorded.
-        let g = func_calling("g", &[Some("ext")]);
-        let cg = G::build(&module(vec![g]));
+        let g = func_calling("g", &[Some(molt_ir::FunctionId(1))]);
+        let table = molt_ir::FunctionTable::from_rows([
+            ("g", molt_ir::function_table::FunctionRowKind::Body),
+            ("ext", molt_ir::function_table::FunctionRowKind::Extern),
+        ]);
+        let cg = G::build(&TirModule::from_document(
+            "m",
+            table,
+            vec![(molt_ir::FunctionId(0), g)],
+        ));
         assert!(!cg.leaf_functions().contains("g"));
         assert!(cg.has_opaque_call("g"));
         assert!(
@@ -715,7 +718,7 @@ mod tests {
             molt_ir::OpKind::InvokeFfi,
         ] {
             for symbol in ["molt_gpu_thread_id", "module_function"] {
-                let mut caller = func_calling("caller", &[Some(symbol)]);
+                let mut caller = func_calling("caller", &[Some(molt_ir::FunctionId(1))]);
                 caller.block_mut(caller.entry_block).ops[0].origin = Some(kind);
                 let cg = G::build(&module(vec![caller, func_calling(symbol, &[])]));
                 assert!(cg.has_opaque_call("caller"), "{kind}: {symbol}");
@@ -739,7 +742,7 @@ mod tests {
                 Some(molt_ir::OpKind::Call),
                 Some(molt_ir::OpKind::CallInternal),
             ] {
-                let mut caller = func_calling("caller", &[Some(symbol)]);
+                let mut caller = func_calling("caller", &[Some(molt_ir::FunctionId(1))]);
                 if let Some(kind) = original {
                     caller.block_mut(caller.entry_block).ops[0].origin = Some(kind);
                 }
@@ -771,7 +774,7 @@ mod tests {
             molt_ir::OpKind::InvokeFfi,
         ] {
             for symbol in ["module_function", "molt_gpu_thread_id"] {
-                let mut caller = func_calling("caller", &[Some(symbol)]);
+                let mut caller = func_calling("caller", &[Some(molt_ir::FunctionId(1))]);
                 let result = caller.fresh_value();
                 let op = &mut caller.block_mut(caller.entry_block).ops[0];
                 op.opcode = OpCode::Copy;
@@ -801,14 +804,9 @@ mod tests {
         );
         let entry = f.entry_block;
         let block = f.block_mut(entry);
-        let mut attrs = AttrDict::default();
-
-        attrs.insert("s_value".into(), AttrValue::Str("g".into()));
-        block.ops.push(
-            TirOp::new(OpCode::Copy, vec![], vec![])
-                .with_origin(molt_ir::OpKind::CallFunc)
-                .with_attrs(attrs),
-        );
+        block
+            .ops
+            .push(TirOp::new(OpCode::Copy, vec![], vec![]).with_origin(molt_ir::OpKind::CallFunc));
         block.terminator = Terminator::Return { values: vec![] };
         let g = func_calling("g", &[]);
         let cg = G::build(&module(vec![f, g]));
@@ -844,8 +842,8 @@ mod tests {
     #[test]
     fn linear_chain_edges_and_callers() {
         // a → b → c
-        let a = func_calling("a", &[Some("b")]);
-        let b = func_calling("b", &[Some("c")]);
+        let a = func_calling("a", &[Some(molt_ir::FunctionId(1))]);
+        let b = func_calling("b", &[Some(molt_ir::FunctionId(2))]);
         let c = func_calling("c", &[]);
         let cg = G::build(&module(vec![a, b, c]));
         assert_eq!(cg.callees("a"), &["b".to_string()]);
@@ -859,7 +857,10 @@ mod tests {
     #[test]
     fn duplicate_call_edges_deduped() {
         // a calls b twice → one static edge.
-        let a = func_calling("a", &[Some("b"), Some("b")]);
+        let a = func_calling(
+            "a",
+            &[Some(molt_ir::FunctionId(1)), Some(molt_ir::FunctionId(1))],
+        );
         let b = func_calling("b", &[]);
         let cg = G::build(&module(vec![a, b]));
         assert_eq!(cg.callees("a"), &["b".to_string()]);
@@ -869,7 +870,7 @@ mod tests {
 
     #[test]
     fn direct_self_recursion_is_recursive() {
-        let f = func_calling("f", &[Some("f")]);
+        let f = func_calling("f", &[Some(molt_ir::FunctionId(0))]);
         let cg = G::build(&module(vec![f]));
         assert!(cg.recursive_set().contains("f"));
         assert!(cg.in_static_cycle("f"));
@@ -878,8 +879,8 @@ mod tests {
     #[test]
     fn mutual_recursion_is_recursive_scc() {
         // a → b → a
-        let a = func_calling("a", &[Some("b")]);
-        let b = func_calling("b", &[Some("a")]);
+        let a = func_calling("a", &[Some(molt_ir::FunctionId(1))]);
+        let b = func_calling("b", &[Some(molt_ir::FunctionId(0))]);
         let cg = G::build(&module(vec![a, b]));
         let rec = cg.recursive_set();
         assert!(rec.contains("a"));
@@ -894,8 +895,8 @@ mod tests {
 
     #[test]
     fn rebuilding_after_edge_removal_preserves_each_graphs_components() {
-        let a = func_calling("a", &[Some("b")]);
-        let b = func_calling("b", &[Some("a")]);
+        let a = func_calling("a", &[Some(molt_ir::FunctionId(1))]);
+        let b = func_calling("b", &[Some(molt_ir::FunctionId(0))]);
         let mut module = module(vec![a, b]);
         let (a, b) = (module.ids[0], module.ids[1]);
         let cycle = CallGraph::build(&module);
@@ -917,8 +918,8 @@ mod tests {
 
     #[test]
     fn non_recursive_chain_has_no_recursive_members() {
-        let a = func_calling("a", &[Some("b")]);
-        let b = func_calling("b", &[Some("c")]);
+        let a = func_calling("a", &[Some(molt_ir::FunctionId(1))]);
+        let b = func_calling("b", &[Some(molt_ir::FunctionId(2))]);
         let c = func_calling("c", &[]);
         let cg = G::build(&module(vec![a, b, c]));
         assert!(cg.recursive_set().is_empty());
@@ -938,10 +939,10 @@ mod tests {
     fn static_cycle_set_is_the_recursive_set_without_opaque_calls() {
         // a → b → a is a static cycle; c calls an unknown target and a; d
         // calls c. Only a and b lie on a static cycle.
-        let a = func_calling("a", &[Some("b")]);
-        let b = func_calling("b", &[Some("a")]);
-        let c = func_calling("c", &[None, Some("a")]);
-        let d = func_calling("d", &[Some("c")]);
+        let a = func_calling("a", &[Some(molt_ir::FunctionId(1))]);
+        let b = func_calling("b", &[Some(molt_ir::FunctionId(0))]);
+        let c = func_calling("c", &[None, Some(molt_ir::FunctionId(0))]);
+        let d = func_calling("d", &[Some(molt_ir::FunctionId(2))]);
         use std::collections::BTreeSet;
         let cg = G::build(&module(vec![a, b, c, d]));
         let cycle: BTreeSet<String> = cg
@@ -961,8 +962,8 @@ mod tests {
     #[test]
     fn bottom_up_order_callees_before_callers() {
         // a → b → c : c must precede b must precede a.
-        let a = func_calling("a", &[Some("b")]);
-        let b = func_calling("b", &[Some("c")]);
+        let a = func_calling("a", &[Some(molt_ir::FunctionId(1))]);
+        let b = func_calling("b", &[Some(molt_ir::FunctionId(2))]);
         let c = func_calling("c", &[]);
         let cg = G::build(&module(vec![a, b, c]));
         let order: Vec<String> = cg.bottom_up_order().into_iter().flatten().collect();
@@ -984,15 +985,13 @@ mod tests {
         );
         let entry = g.entry_block;
         let block = g.block_mut(entry);
-        let mut attrs = AttrDict::default();
-        attrs.insert("s_value".into(), AttrValue::Str("g_poll".into()));
         block.ops.push(
             TirOp::new(
                 OpCode::AllocTask,
                 vec![],
                 vec![crate::tir::values::ValueId(0)],
             )
-            .with_attrs(attrs),
+            .with_callee(molt_ir::FunctionId(1)),
         );
         block.terminator = Terminator::Return { values: vec![] };
         let g_poll = func_calling("g_poll", &[]);
@@ -1012,8 +1011,8 @@ mod tests {
 
     #[test]
     fn reachable_from_follows_static_edges() {
-        let a = func_calling("a", &[Some("b")]);
-        let b = func_calling("b", &[Some("c")]);
+        let a = func_calling("a", &[Some(molt_ir::FunctionId(1))]);
+        let b = func_calling("b", &[Some(molt_ir::FunctionId(2))]);
         let c = func_calling("c", &[]);
         let dead = func_calling("dead", &[]);
         let cg = G::build(&module(vec![a, b, c, dead]));

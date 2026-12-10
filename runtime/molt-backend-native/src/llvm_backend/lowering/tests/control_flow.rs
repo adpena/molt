@@ -290,13 +290,10 @@ fn task_allocation_failure_skips_initialization_and_rejoins_cleanup() {
                         AttrValue::Str("task_failure_cleanup".into()),
                     )])),
             );
-            let attrs = AttrDict::from_iter([
-                ("s_value".into(), AttrValue::Str("opaque_task_body".into())),
-                (
-                    "value".into(),
-                    AttrValue::Int(i64::from(payload_base) + (payload_count as i64) * 8),
-                ),
-            ]);
+            let attrs = AttrDict::from_iter([(
+                "value".into(),
+                AttrValue::Int(i64::from(payload_base) + (payload_count as i64) * 8),
+            )]);
             let origin = call_async.then_some(OpKind::CallAsync);
             let opcode = if call_async {
                 OpCode::Copy

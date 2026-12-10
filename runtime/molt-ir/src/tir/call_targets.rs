@@ -73,19 +73,21 @@ pub fn ingest_runtime_target(op: &crate::OpIR) -> Option<RuntimeFn> {
     if let Some(function) = gpu_runtime_fn_for_simple_kind(op.kind) {
         return Some(function);
     }
-    if op.kind == crate::OpKind::AllocTask {
-        let runtime = RuntimeFn::from_symbol(op.s_value.as_deref()?)?;
+    runtime_symbol_for_kind(op.kind, op.s_value.as_deref()?)
+}
+
+/// Resolve a runtime spelling at the legacy wire's target boundary.
+pub(crate) fn runtime_symbol_for_kind(kind: crate::OpKind, symbol: &str) -> Option<RuntimeFn> {
+    if kind == crate::OpKind::AllocTask {
+        let runtime = RuntimeFn::from_symbol(symbol)?;
         return runtime.poll_key().map(|_| runtime);
     }
-    let names_runtime = matches!(
-        op.kind,
-        crate::OpKind::BuiltinFunc | crate::OpKind::CallAsync
-    ) || simpleir_call_target_role(op.kind)
-        == Some(SimpleIrCallTargetRole::ExternalOrRuntime);
+    let names_runtime = matches!(kind, crate::OpKind::BuiltinFunc | crate::OpKind::CallAsync)
+        || simpleir_call_target_role(kind) == Some(SimpleIrCallTargetRole::ExternalOrRuntime);
     if !names_runtime {
         return None;
     }
-    RuntimeFn::from_symbol(op.s_value.as_deref()?)
+    RuntimeFn::from_symbol(symbol)
 }
 
 /// A runtime candidate can bypass binding only for its boxed, borrowing
@@ -439,9 +441,9 @@ mod tests {
 
     #[test]
     fn a_compiled_callee_is_typed_and_never_a_runtime_symbol() {
-        let mut op = call("ignored", Some(crate::OpKind::CallInternal));
-        op.attrs.remove("s_value");
-        op.callee = Some(crate::FunctionId(4));
+        let mut op = TirOp::new(OpCode::Call, vec![], vec![ValueId(0)])
+            .with_origin(crate::OpKind::CallInternal)
+            .with_callee(crate::FunctionId(4));
         assert_eq!(direct_callee(&op), Some(crate::FunctionId(4)));
         assert_eq!(runtime_call_symbol(&op), None);
         op.origin = Some(crate::OpKind::CallGuarded);
@@ -461,11 +463,13 @@ mod tests {
 
     #[test]
     fn candidate_initializer_is_not_the_class_call_target() {
-        let mut op = call("ignored", Some(crate::OpKind::CallClassCandidate));
-        op.attrs.remove("s_value");
-        op.opcode = OpCode::CallClassCandidate;
-        op.callee = Some(crate::FunctionId(3));
-        op.operands = vec![ValueId(8), ValueId(9)];
+        let op = TirOp::new(
+            OpCode::CallClassCandidate,
+            vec![ValueId(8), ValueId(9)],
+            vec![ValueId(0)],
+        )
+        .with_origin(crate::OpKind::CallClassCandidate)
+        .with_callee(crate::FunctionId(3));
         assert_eq!(direct_callee(&op), None);
         assert_eq!(static_call(&op), None);
         assert!(final_call_arguments(&op).is_none());
@@ -473,10 +477,9 @@ mod tests {
 
     #[test]
     fn a_proven_guarded_call_binds_the_operands_after_its_callee_word() {
-        let mut op = call("ignored", Some(crate::OpKind::CallInternal));
-        op.attrs.remove("s_value");
-        op.callee = Some(crate::FunctionId(4));
-        op.operands = vec![ValueId(7), ValueId(8)];
+        let mut op = TirOp::new(OpCode::Call, vec![ValueId(7), ValueId(8)], vec![ValueId(0)])
+            .with_origin(crate::OpKind::CallInternal)
+            .with_callee(crate::FunctionId(4));
         assert_eq!(
             static_call(&op),
             Some(StaticCall {

@@ -2,7 +2,7 @@ use super::*;
 use crate::repr::Repr;
 use crate::tir::blocks::Terminator;
 use crate::tir::function::TirModule;
-use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::types::TirType;
 
 /// A function `name` whose entry block makes a `Call` to each callee (with a
@@ -11,7 +11,7 @@ use crate::tir::types::TirType;
 fn func_calling(
     name: &str,
     ret: TirType,
-    callees: &[&str],
+    callees: &[molt_ir::FunctionId],
     extra_ops: usize,
 ) -> (TirFunction, Option<ValueId>) {
     let mut func = TirFunction::new(name.into(), vec![], ret, molt_ir::FunctionReturnAbi::Value);
@@ -23,11 +23,9 @@ fn func_calling(
     let first_result = call_results.first().copied();
     let block = func.block_mut(entry);
     for (callee, &res) in callees.iter().zip(&call_results) {
-        let mut attrs = AttrDict::default();
-        attrs.insert("s_value".into(), AttrValue::Str((*callee).to_string()));
         block
             .ops
-            .push(TirOp::new(OpCode::Call, vec![], vec![res]).with_attrs(attrs));
+            .push(TirOp::new(OpCode::Call, vec![], vec![res]).with_callee(*callee));
     }
     for v in filler {
         block
@@ -70,9 +68,25 @@ fn callee_with_handlers(name: &str) -> TirFunction {
 }
 
 fn module(funcs: Vec<TirFunction>) -> TirModule {
-    TirModule::decode_spelled("m", funcs)
+    TirModule::with_own_table("m", funcs)
 }
 
+fn module_with_extern(funcs: Vec<TirFunction>, external: &str) -> TirModule {
+    use molt_ir::function_table::FunctionRowKind;
+
+    let table = molt_ir::FunctionTable::from_rows(
+        funcs
+            .iter()
+            .map(|function| (function.name.as_str(), FunctionRowKind::Body))
+            .chain([(external, FunctionRowKind::Extern)]),
+    );
+    let bodies = funcs
+        .into_iter()
+        .enumerate()
+        .map(|(index, function)| (molt_ir::FunctionId::from_index(index), function))
+        .collect();
+    TirModule::from_document("m", table, bodies)
+}
 /// Build the precise module table for the function named `caller`.
 fn module_table_for(m: &TirModule, caller: &str) -> CallFactsTable {
     let cg = crate::tir::call_graph::named::NamedCallGraph::build(m);
@@ -90,7 +104,7 @@ fn module_table_for(m: &TirModule, caller: &str) -> CallFactsTable {
 
 #[test]
 fn static_direct_target_for_defined_callee() {
-    let (caller, res) = func_calling("a", TirType::None, &["b"], 0);
+    let (caller, res) = func_calling("a", TirType::None, &[molt_ir::FunctionId(1)], 0);
     let res = res.unwrap();
     let m = module(vec![caller, leaf_callee("b", TirType::None)]);
     let table = module_table_for(&m, "a");
@@ -108,9 +122,9 @@ fn static_direct_target_for_defined_callee() {
 #[test]
 fn opaque_target_for_extern_callee() {
     // `b` is NOT defined in the module → opaque (extern / cross-batch).
-    let (caller, res) = func_calling("a", TirType::None, &["b"], 0);
+    let (caller, res) = func_calling("a", TirType::None, &[molt_ir::FunctionId(1)], 0);
     let res = res.unwrap();
-    let m = module(vec![caller]);
+    let m = module_with_extern(vec![caller], "b");
     let table = module_table_for(&m, "a");
     let facts = table.get(res).unwrap();
     assert_eq!(facts.target, CallTargetFact::Opaque);
@@ -128,7 +142,8 @@ fn opaque_spellings_do_not_gain_module_facts_from_incidental_symbols() {
         molt_ir::OpKind::InvokeFfi,
     ] {
         for symbol in ["molt_gpu_thread_id", "module_function"] {
-            let (mut caller, result) = func_calling("caller", TirType::None, &[symbol], 0);
+            let (mut caller, result) =
+                func_calling("caller", TirType::None, &[molt_ir::FunctionId(1)], 0);
             caller.block_mut(caller.entry_block).ops[0].origin = Some(kind);
             let m = module(vec![caller, leaf_callee(symbol, TirType::None)]);
             let table = module_table_for(&m, "caller");
@@ -158,7 +173,8 @@ fn gpu_named_module_calls_keep_direct_call_facts_without_gpu_provenance() {
             Some(molt_ir::OpKind::Call),
             Some(molt_ir::OpKind::CallInternal),
         ] {
-            let (mut caller, result) = func_calling("caller", TirType::None, &[symbol], 0);
+            let (mut caller, result) =
+                func_calling("caller", TirType::None, &[molt_ir::FunctionId(1)], 0);
             if let Some(kind) = original {
                 caller.block_mut(caller.entry_block).ops[0].origin = Some(kind);
             }
@@ -186,8 +202,12 @@ fn genuine_gpu_calls_remain_opaque_runtime_facts() {
         (molt_ir::OpKind::GpuGridDim, "molt_gpu_grid_dim"),
         (molt_ir::OpKind::GpuBarrier, "molt_gpu_barrier"),
     ] {
-        let (mut caller, result) = func_calling("caller", TirType::None, &[symbol], 0);
-        caller.block_mut(caller.entry_block).ops[0].origin = Some(kind);
+        let (mut caller, result) =
+            func_calling("caller", TirType::None, &[molt_ir::FunctionId(0)], 0);
+        let op = &mut caller.block_mut(caller.entry_block).ops[0];
+        op.callee = None;
+        op.runtime = molt_ir::runtime_fn_generated::RuntimeFn::from_symbol(symbol);
+        op.origin = Some(kind);
         let m = module(vec![caller]);
         let table = module_table_for(&m, "caller");
         let facts = table.get(result.unwrap()).unwrap();
@@ -200,7 +220,7 @@ fn genuine_gpu_calls_remain_opaque_runtime_facts() {
 #[test]
 fn leaf_callee_proven_leaf() {
     // `a` calls `b`; `b` is a leaf (no calls) → leaf = Proven.
-    let (caller, res) = func_calling("a", TirType::None, &["b"], 0);
+    let (caller, res) = func_calling("a", TirType::None, &[molt_ir::FunctionId(1)], 0);
     let res = res.unwrap();
     let m = module(vec![caller, leaf_callee("b", TirType::None)]);
     let table = module_table_for(&m, "a");
@@ -211,9 +231,9 @@ fn leaf_callee_proven_leaf() {
 fn non_leaf_callee_is_false_leaf() {
     // `a` calls `b`; `b` calls `c` → b is not a leaf → leaf = False (a
     // *decided* negative, not Unknown).
-    let (caller, res) = func_calling("a", TirType::None, &["b"], 0);
+    let (caller, res) = func_calling("a", TirType::None, &[molt_ir::FunctionId(1)], 0);
     let res = res.unwrap();
-    let (b, _) = func_calling("b", TirType::None, &["c"], 0);
+    let (b, _) = func_calling("b", TirType::None, &[molt_ir::FunctionId(2)], 0);
     let m = module(vec![caller, b, leaf_callee("c", TirType::None)]);
     let table = module_table_for(&m, "a");
     assert_eq!(table.get(res).unwrap().leaf, FactValue::False);
@@ -223,9 +243,9 @@ fn non_leaf_callee_is_false_leaf() {
 fn opaque_target_leaf_is_unknown() {
     // Extern callee → leaf cannot be decided → Unknown (fail-closed), NOT
     // False.
-    let (caller, res) = func_calling("a", TirType::None, &["ext"], 0);
+    let (caller, res) = func_calling("a", TirType::None, &[molt_ir::FunctionId(1)], 0);
     let res = res.unwrap();
-    let m = module(vec![caller]);
+    let m = module_with_extern(vec![caller], "ext");
     let table = module_table_for(&m, "a");
     assert_eq!(table.get(res).unwrap().leaf, FactValue::Unknown);
 }
@@ -234,7 +254,7 @@ fn opaque_target_leaf_is_unknown() {
 
 #[test]
 fn inlinable_leaf_is_eligible_and_matches_is_inlineable() {
-    let (caller, res) = func_calling("a", TirType::None, &["b"], 0);
+    let (caller, res) = func_calling("a", TirType::None, &[molt_ir::FunctionId(1)], 0);
     let res = res.unwrap();
     let b = leaf_callee("b", TirType::None);
     let m = module(vec![caller, b]);
@@ -269,7 +289,7 @@ fn inlinable_leaf_is_eligible_and_matches_is_inlineable() {
 #[test]
 fn inlinable_why_not_has_handlers() {
     // `a` calls `b`; `b` has a try/except handler region → WhyNot(HasHandlers).
-    let (caller, res) = func_calling("a", TirType::None, &["b"], 0);
+    let (caller, res) = func_calling("a", TirType::None, &[molt_ir::FunctionId(1)], 0);
     let res = res.unwrap();
     let m = module(vec![caller, callee_with_handlers("b")]);
     let table = module_table_for(&m, "a");
@@ -287,7 +307,7 @@ fn inlinable_why_not_has_handlers() {
 fn inlinable_why_not_recursive() {
     // Direct self-recursion: `a` calls `a`. The recursive set contains `a`,
     // so a call to it is WhyNot(Recursive).
-    let (caller, res) = func_calling("a", TirType::None, &["a"], 0);
+    let (caller, res) = func_calling("a", TirType::None, &[molt_ir::FunctionId(0)], 0);
     let res = res.unwrap();
     let m = module(vec![caller]);
     let table = module_table_for(&m, "a");
@@ -305,7 +325,7 @@ fn inlinable_why_not_recursive() {
 #[test]
 fn handlerless_leaf_does_not_prove_call_admission_nothrow() {
     // Even a harmless body cannot establish that call admission never raises.
-    let (caller, res) = func_calling("a", TirType::None, &["b"], 0);
+    let (caller, res) = func_calling("a", TirType::None, &[molt_ir::FunctionId(1)], 0);
     let res = res.unwrap();
     let m = module(vec![caller, leaf_callee("b", TirType::None)]);
     let table = module_table_for(&m, "a");
@@ -320,13 +340,13 @@ fn handlerless_raising_and_transitive_calls_never_mint_nothrow_facts() {
         .block_mut(raising.entry_block)
         .ops
         .push(TirOp::new(OpCode::Raise, vec![value], vec![]));
-    let (transitive, _) = func_calling("b", TirType::None, &["external"], 0);
+    let (transitive, _) = func_calling("b", TirType::None, &[molt_ir::FunctionId(2)], 0);
     for callee in [raising, transitive] {
         assert!(!callee.has_exception_handlers());
-        let (caller, result) = func_calling("a", TirType::None, &["b"], 0);
+        let (caller, result) = func_calling("a", TirType::None, &[molt_ir::FunctionId(1)], 0);
         let result = result.unwrap();
         let local = CallFactsTable::build_local(&caller);
-        let table = module_table_for(&module(vec![caller, callee]), "a");
+        let table = module_table_for(&module_with_extern(vec![caller, callee], "external"), "a");
         assert_eq!(local.get(result).unwrap().no_throw, FactValue::Unknown);
         assert_eq!(table.get(result).unwrap().no_throw, FactValue::Unknown);
     }
@@ -375,9 +395,9 @@ fn builtin_names_do_not_prove_argument_admission_or_effects() {
 
 #[test]
 fn no_throw_unknown_for_opaque_target() {
-    let (caller, res) = func_calling("a", TirType::None, &["ext"], 0);
+    let (caller, res) = func_calling("a", TirType::None, &[molt_ir::FunctionId(1)], 0);
     let res = res.unwrap();
-    let m = module(vec![caller]);
+    let m = module_with_extern(vec![caller], "ext");
     let table = module_table_for(&m, "a");
     assert_eq!(table.get(res).unwrap().no_throw, FactValue::Unknown);
 }
@@ -388,7 +408,7 @@ fn no_throw_unknown_for_opaque_target() {
 fn typed_return_unknown_for_dynbox_result() {
     // The call result's TirType defaults to DynBox (TirFunction::new doesn't
     // type fresh values) → typed_return = None.
-    let (caller, res) = func_calling("a", TirType::None, &["b"], 0);
+    let (caller, res) = func_calling("a", TirType::None, &[molt_ir::FunctionId(1)], 0);
     let res = res.unwrap();
     let m = module(vec![caller, leaf_callee("b", TirType::None)]);
     let table = module_table_for(&m, "a");
@@ -398,7 +418,7 @@ fn typed_return_unknown_for_dynbox_result() {
 #[test]
 fn typed_return_some_for_typed_result() {
     // Tag the call result with a concrete I64 type → typed_return = Some.
-    let (mut caller, res) = func_calling("a", TirType::None, &["b"], 0);
+    let (mut caller, res) = func_calling("a", TirType::None, &[molt_ir::FunctionId(1)], 0);
     let res = res.unwrap();
     caller.value_types.insert(res, TirType::I64);
     let m = module(vec![caller, leaf_callee("b", TirType::None)]);
@@ -415,7 +435,7 @@ fn typed_return_some_for_typed_result() {
 #[test]
 fn scalar_return_hints_never_authorize_unboxed_call_results() {
     for ty in [TirType::Bool, TirType::F64] {
-        let (mut caller, result) = func_calling("a", TirType::None, &["b"], 0);
+        let (mut caller, result) = func_calling("a", TirType::None, &[molt_ir::FunctionId(1)], 0);
         let result = result.unwrap();
         caller.value_types.insert(result, ty);
         let local = CallFactsTable::build_local(&caller);
@@ -434,7 +454,7 @@ fn local_floor_is_fail_closed() {
     // The local floor sees no module: target = Opaque, leaf = Unknown,
     // inlinable = Unknown, no_throw = Unknown (a plain `Call` opcode throws
     // and there is no resolved body) — but typed_return is still local.
-    let (mut caller, res) = func_calling("a", TirType::None, &["b"], 0);
+    let (mut caller, res) = func_calling("a", TirType::None, &[molt_ir::FunctionId(1)], 0);
     let res = res.unwrap();
     caller.value_types.insert(res, TirType::Str);
     let table = CallFactsTable::build_local(&caller);
@@ -453,8 +473,13 @@ fn local_floor_never_out_claims_module_table() {
     // never *stronger* (more Proven / more StaticDirect) than the precise
     // module table's. This is the soundness contract: a cache miss can only
     // miss an opt, never miscompile.
-    let (caller, _) = func_calling("a", TirType::None, &["b", "c"], 1);
-    let (b, _) = func_calling("b", TirType::None, &["c"], 0); // non-leaf
+    let (caller, _) = func_calling(
+        "a",
+        TirType::None,
+        &[molt_ir::FunctionId(1), molt_ir::FunctionId(2)],
+        1,
+    );
+    let (b, _) = func_calling("b", TirType::None, &[molt_ir::FunctionId(2)], 0); // non-leaf
     let m = module(vec![caller, b, leaf_callee("c", TirType::None)]);
     let cg = crate::tir::call_graph::named::NamedCallGraph::build(&m);
     let summaries = ModuleSummaries::compute(&m, &cg);
@@ -488,7 +513,12 @@ fn local_floor_never_out_claims_module_table() {
 
 #[test]
 fn table_records_one_fact_per_call_site() {
-    let (caller, _) = func_calling("a", TirType::None, &["b", "c"], 0);
+    let (caller, _) = func_calling(
+        "a",
+        TirType::None,
+        &[molt_ir::FunctionId(1), molt_ir::FunctionId(2)],
+        0,
+    );
     let m = module(vec![
         caller,
         leaf_callee("b", TirType::None),
@@ -535,7 +565,7 @@ fn call_facts_reports_shared_partition_and_frame_inline_reasons() {
             InlineWhyNot::FrameState(crate::tir::call_facts::FrameStateRefusal::EntryMarker),
         ),
     ] {
-        let (caller, result) = func_calling("a", TirType::None, &["b"], 0);
+        let (caller, result) = func_calling("a", TirType::None, &[molt_ir::FunctionId(1)], 0);
         let mut callee = leaf_callee("b", TirType::None);
         callee.execution_context = context;
         callee.set_codegen_partition(partitioned);
@@ -595,7 +625,7 @@ fn namespace_acquisition_callbacks_remain_opaque_and_prevent_leaf_proofs() {
 
 #[test]
 fn a_call_carries_its_callees_no_alloc_summary() {
-    let (caller, res) = func_calling("a", TirType::None, &["b"], 0);
+    let (caller, res) = func_calling("a", TirType::None, &[molt_ir::FunctionId(1)], 0);
     let res = res.unwrap();
     let m = module(vec![caller, leaf_callee("b", TirType::None)]);
     let facts = module_table_for(&m, "a");
@@ -606,7 +636,7 @@ fn a_call_carries_its_callees_no_alloc_summary() {
 
 #[test]
 fn a_call_into_an_allocating_callee_proves_nothing() {
-    let (caller, res) = func_calling("a", TirType::None, &["b"], 0);
+    let (caller, res) = func_calling("a", TirType::None, &[molt_ir::FunctionId(1)], 0);
     let res = res.unwrap();
     let mut b = leaf_callee("b", TirType::None);
     let list = b.fresh_value();
