@@ -13,8 +13,8 @@ use crate::tir::op_kinds_generated::{
 use super::op_kinds_generated::{
     OPCODE_EFFECTS_IMPURE, OPCODE_EFFECTS_PURE, OpcodeEffects, PredicateSemantics,
     TypeRefineOperandTypeRule, comparison_scalar_domain, comparison_scalar_pair_effects,
-    opcode_accepts_operand_count, opcode_effects_table, opcode_predicate_semantics,
-    opcode_primitive_effects_table, opcode_type_refine_operand_type_rule_table,
+    opcode_accepts_operand_count, opcode_predicate_semantics, opcode_primitive_effects_table,
+    opcode_type_refine_operand_type_rule_table,
 };
 use super::ops::{OpCode, TirOp};
 use super::types::TirType;
@@ -416,7 +416,7 @@ pub fn op_instance_effects_for_op(
     value_types: &HashMap<ValueId, TirType>,
 ) -> OpcodeEffects {
     let mut effects = op_instance_facts_for_op(op, value_types)
-        .map_or_else(|| opcode_effects_table(op.opcode), |facts| facts.effects);
+        .map_or_else(|| op.opcode.definition().effects, |facts| facts.effects);
     // The late lowering stage replaced an op that could not raise.
     effects.nothrow |= op.has_proof(ProofKind::Nothrow);
     // Its only callback was a release that runs no code (design 79, part 3).

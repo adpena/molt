@@ -7,7 +7,6 @@ use super::names::{TirNameId, TirNameInterner, TirNameRemap};
 use super::op_kinds_generated::{
     opcode_is_exception_handler_region_table, opcode_is_lowered_state_machine_body_table,
 };
-use super::ops::AttrDict;
 use super::types::TirType;
 use super::values::{TirValue, ValueId};
 use crate::ir::{ExecutionContextPolicy, FunctionReturnAbi, ParameterCustody};
@@ -98,8 +97,8 @@ pub struct TirFunction {
     pub(super) entries_resolved: bool,
     pub(super) frame_locals_exposed: bool,
     pub(super) parameter_custody: Box<[ParameterCustody]>,
-    /// Function-level attributes.
-    pub attrs: AttrDict,
+    /// Source file for diagnostics and fact-graph locations.
+    pub source_file: Option<String>,
     /// Canonical refined type facts for SSA values that are not block
     /// arguments. Block arguments still carry their type on `TirValue`; this
     /// map mirrors those entries so passes have one function-owned query
@@ -390,6 +389,11 @@ impl TirFunction {
         function.execution_context = source.execution_context;
         function.code_temperature = source.code_temperature;
         function.execution_kind = source.execution_kind;
+        function.source_file = source
+            .source_file
+            .as_ref()
+            .filter(|path| !path.is_empty())
+            .cloned();
         function.codegen_partition = source.codegen_partition;
         function.entries_resolved = source.entries_resolved;
         function.frame_locals_exposed = source.frame_locals_exposed;
@@ -436,7 +440,7 @@ impl TirFunction {
             entries_resolved: false,
             frame_locals_exposed: false,
             parameter_custody: Box::default(),
-            attrs: AttrDict::default(),
+            source_file: None,
             value_types: HashMap::default(),
             has_exception_handling: false,
             label_id_map: HashMap::default(),

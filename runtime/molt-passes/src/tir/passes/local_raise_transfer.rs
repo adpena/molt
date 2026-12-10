@@ -41,7 +41,7 @@ use molt_ir::runtime_fn_generated::RuntimeFn;
 use crate::tir::blocks::{BlockId, Terminator, TirBlock};
 use crate::tir::function::TirFunction;
 use crate::tir::op_kinds_generated::ExceptionEdgeKind;
-use crate::tir::ops::{AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::{TirValue, ValueId};
 
@@ -60,10 +60,7 @@ struct LocalRaise {
 }
 
 fn builtin_code(op: &TirOp) -> Option<i64> {
-    match op.attrs.get("value") {
-        Some(AttrValue::Int(label)) => Some(*label),
-        _ => None,
-    }
+    op.payload.builtin_exception_tag()
 }
 
 fn is_unwind_check(op: &TirOp) -> bool {
@@ -293,14 +290,8 @@ fn transfer(func: &mut TirFunction, site: &LocalRaise, h2: BlockId, arity: usize
     let mut chain = TirOp::new(OpCode::Call, vec![site.exception], vec![chained]);
     chain.runtime = Some(RuntimeFn::ExceptionChainContext);
     chain.source_span = raise.source_span;
-    for key in [
-        crate::tir::ops::SOURCE_LINE_ATTR,
-        crate::tir::ops::SOURCE_COL_ATTR,
-        crate::tir::ops::SOURCE_END_COL_ATTR,
-    ] {
-        if let Some(value) = raise.attrs.get(key) {
-            chain.attrs.insert(key.into(), value.clone());
-        }
+    if let Some(site) = raise.source_site() {
+        chain.set_source_site(site);
     }
     let mut try_end = TirOp::new(OpCode::TryEnd, vec![], vec![]);
     try_end.set_exception_label(Some(site.label));

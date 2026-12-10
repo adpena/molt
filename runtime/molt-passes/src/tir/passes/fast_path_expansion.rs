@@ -120,7 +120,7 @@ use crate::tir::op_kinds_generated::{
     CheckedDemotionRule, FastPathExpansionRule, opcode_checked_demotion_rule_table,
     opcode_fast_path_expansion_rule_table, opcode_requires_i64_shift_count_guard_table,
 };
-use crate::tir::ops::{AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::{TirValue, ValueId};
 use molt_ir::ir::{CompiledCallArguments, GuardedDispatch};
@@ -162,11 +162,6 @@ impl FastPathBlocks {
     }
 }
 
-/// The op attribute that places the inline sequence iterator step
-/// (`molt_codegen_abi::iter_step`) on an `IterNextUnboxed`; the walker reads
-/// it, and an op without it keeps the direct runtime call.
-pub const INLINE_ITER_STEP: &str = "inline_iter_step";
-
 /// Why an `IterNextUnboxed`'s iterable has no proven kind, for the build
 /// diagnostic (call_anatomy.md 4.5a: a lost fact says why).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -193,7 +188,7 @@ impl UnprovenIterable {
 }
 
 /// Place the inline sequence iterator step on every `IterNextUnboxed` where
-/// a fast path pays ([`FastPathBlocks`]), by setting [`INLINE_ITER_STEP`].
+/// a fast path pays ([`FastPathBlocks`]).
 /// With `TIR_OPT_STATS=1` it reports, per site, why the iterable stays
 /// unproven and whether the step was placed. A proven list or range loop never
 /// reaches here: `iter_devirt` and `range_devirt` already made it an index
@@ -227,11 +222,9 @@ pub fn mark_iter_steps(environment: &BackendEnvironment, func: &mut TirFunction)
     for (block, index) in sites {
         if placement.contains(block) {
             let op = &mut func.get_block_mut(block).expect("a site's block").ops[index];
-            if op
-                .attrs
-                .insert(INLINE_ITER_STEP.to_string(), AttrValue::Bool(true))
-                .is_none()
-            {
+            let flag = molt_ir::tir::op_flags::TirOpFlag::InlineIterStep;
+            if !op.has_flag(flag) {
+                op.set_flag(flag, true);
                 stats.attrs_changed += 1;
             }
         }
@@ -282,10 +275,9 @@ fn report_iter_steps(func: &TirFunction, sites: &[(BlockId, usize)], placement: 
     let mut text = String::new();
     for &(block, index) in sites {
         let op = &func.block(block).ops[index];
-        let line = match op.attrs.get("_source_line") {
-            Some(AttrValue::Int(line)) => line.to_string(),
-            _ => "?".to_string(),
-        };
+        let line = op
+            .source_site()
+            .map_or_else(|| "?".to_string(), |site| site.line.to_string());
         let reason = op.operands.first().map_or_else(
             || "no operand".to_string(),
             |&it| unproven_iterable(func, it).describe(),

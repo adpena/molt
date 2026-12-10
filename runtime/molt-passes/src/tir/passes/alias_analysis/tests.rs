@@ -3,7 +3,7 @@ use super::*;
 use crate::tir::analysis::AnalysisManager;
 use crate::tir::blocks::{BlockId, Terminator, TirBlock};
 use crate::tir::function::TirFunction;
-use crate::tir::ops::{AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::TirValue;
 
@@ -103,7 +103,7 @@ fn rc_barrier_is_conservative_superset_of_old_refcount_list() {
     for &opcode in crate::tir::op_kinds_generated::ALL_OPCODES {
         if old_refcount_is_barrier(opcode) {
             assert!(
-                opcode_is_rc_barrier(opcode),
+                opcode.definition().rc_barrier,
                 "{opcode:?}: old refcount is_barrier=true but new is_rc_barrier=false — \
                  UNSOUND (would re-pair across a real barrier ⇒ refcount imbalance)"
             );
@@ -115,12 +115,12 @@ fn rc_barrier_is_conservative_superset_of_old_refcount_list() {
 fn exception_control_transfer_ops_are_rc_barriers() {
     for opcode in [OpCode::Raise, OpCode::CheckException, OpCode::TryStart] {
         assert!(
-            opcode_is_rc_barrier(opcode),
+            opcode.definition().rc_barrier,
             "{opcode:?} must stop IncRef/DecRef pairing across exceptional control transfer"
         );
     }
     assert!(
-        !opcode_is_rc_barrier(OpCode::TryEnd),
+        !OpCode::TryEnd.definition().rc_barrier,
         "TryEnd is structural region-close metadata, not a transfer into the handler"
     );
 }
@@ -933,7 +933,7 @@ fn raw_allocation_writes_share_proven_local_storage_without_erasing_effects() {
     res.alloc_roots.insert(root);
     for opcode in [OpCode::Alloc, OpCode::StackAlloc] {
         let mut allocation = op(opcode, vec![], vec![root]);
-        allocation.attrs.insert("value".into(), AttrValue::Int(8));
+        allocation.payload = molt_ir::tir::ops::OpPayload::AllocationSize(8);
         assert_eq!(
             res.region_of(&allocation),
             MemRegion::LocalAllocation { root }
@@ -1231,7 +1231,6 @@ fn opaque_attr_spelling_is_generic_heap_even_with_field_attrs() {
         molt_ir::OpKind::SetAttrGenericPtr,
     );
     for mut op in [ga, sa] {
-        op.attrs.insert("value".into(), AttrValue::Int(8));
         assert_eq!(op.field_offset(), None);
         assert_eq!(res.region_of(&op), MemRegion::GenericHeap);
 
@@ -1303,7 +1302,7 @@ fn cfg_parameter_that_may_select_external_does_not_mint_allocation_identity() {
     let join = func.fresh_block();
 
     let mut alloc = op(OpCode::Alloc, vec![], vec![allocation]);
-    alloc.attrs.insert("value".into(), AttrValue::Int(16));
+    alloc.payload = molt_ir::tir::ops::OpPayload::AllocationSize(16);
     let entry = func.block_mut(func.entry_block);
     entry.ops.push(alloc);
     entry.terminator = Terminator::CondBranch {
@@ -1435,6 +1434,7 @@ fn runtime_copy_custody_preserves_borrowed_unpublished_and_move_results() {
 #[test]
 fn trace_lifecycle_is_nonowning_but_observes_arbitrary_heap() {
     let res = empty_res();
+    let mut names = molt_ir::tir::names::TirNameInterner::default();
     for kind in [molt_ir::OpKind::TraceEnterSlot, molt_ir::OpKind::TraceExit] {
         assert_eq!(
             classify_copy_kind(Some(kind)),
@@ -1442,9 +1442,7 @@ fn trace_lifecycle_is_nonowning_but_observes_arbitrary_heap() {
         );
         let mut trace = op_kind(OpCode::Copy, vec![], vec![], kind);
         if kind == molt_ir::OpKind::TraceEnterSlot {
-            trace
-                .attrs
-                .insert("s_value".into(), AttrValue::Str("frame_owner".into()));
+            trace.set_name(Some(names.intern("frame_owner")));
         }
         assert_eq!(res.region_of(&trace), MemRegion::GenericHeap);
         assert!(res.may_observe_slot(&trace, ValueId(99)));

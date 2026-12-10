@@ -16,7 +16,7 @@ ONE table into every consumer so the tables can never drift:
     ``copy_kind_is_explicit_no_heap_move``), the generated ``ALL_OPCODES``
     enum-domain iterator, and the per-OpCode effect oracle
     (``opcode_may_throw`` / ``opcode_is_side_effecting`` /
-    ``opcode_effects_table``)
+    ``OpCode::definition().effects``)
     consume. The effect oracle is rendered as an EXHAUSTIVE match over the
     ``OpCode`` enum (no wildcard arm), so a newly added opcode fails to compile
     until it is given an explicit effect classification in the table — the

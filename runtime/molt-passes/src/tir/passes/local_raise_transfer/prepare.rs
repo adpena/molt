@@ -153,7 +153,7 @@ mod tests {
         let program = molt_ir::ir::SimpleIR::from_json_str(r#"{"functions":[{
             "name":"raise_value", "execution_context":"inherited", "params":["arg"], "return_abi":"value", "ops":[
             {"kind":"try_start","value":5},
-            {"kind":"exception_new_builtin_one","args":["arg"],"out":"e","s_value":"ValueError","value":32},
+            {"kind":"exception_new_builtin_one","args":["arg"],"out":"e","value":32},
             {"kind":"check_exception","exception_edge":"unwind","value":5},
             {"kind":"missing","out":"cause"},
             {"kind":"frame_set_location","value":14},
@@ -324,9 +324,7 @@ mod tests {
                         .unwrap();
                     // Heap _DeadlockError, promoting OSError, unknown tag.
                     let tag = [26, 21, -1][refusal - 4];
-                    constructor
-                        .attrs
-                        .insert("value".into(), AttrValue::Int(tag));
+                    constructor.payload = molt_ir::tir::ops::OpPayload::BuiltinExceptionTag(tag);
                 }
                 _ => {
                     f.label_id_map.insert(target.0, 91);

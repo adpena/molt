@@ -58,7 +58,7 @@ fn loop_iv_block_arg_seeded_to_entry_type() {
         args: vec![],
         ops: vec![
             TirOp::const_int(1, one),
-            make_op(OpCode::Add, vec![i, one], vec![i_next], AttrDict::default()),
+            make_op(OpCode::Add, vec![i, one], vec![i_next]),
         ],
         terminator: Terminator::Branch {
             target: header_id,
@@ -152,12 +152,7 @@ fn loop_iv_seed_widens_to_dynbox_when_backedge_is_dynamic() {
     let body = TirBlock {
         id: body_id,
         args: vec![],
-        ops: vec![make_op(
-            OpCode::Call,
-            vec![i],
-            vec![i_next],
-            AttrDict::default(),
-        )],
+        ops: vec![make_op(OpCode::Call, vec![i], vec![i_next])],
         terminator: Terminator::Branch {
             target: header_id,
             args: vec![i_next],
@@ -174,7 +169,7 @@ fn loop_iv_seed_widens_to_dynbox_when_backedge_is_dynamic() {
     };
     // Direct use of the header value, across a block that publishes no
     // facts. Updating the header must wake this consumer.
-    let mut alias = make_op(OpCode::Copy, vec![i], vec![observed], AttrDict::default());
+    let mut alias = make_op(OpCode::Copy, vec![i], vec![observed]);
     alias.origin = Some(molt_ir::OpKind::BindingAlias);
     let consumer = TirBlock {
         id: consumer_id,
@@ -276,7 +271,7 @@ fn unreachable_loop_end_edge_does_not_widen_reachable_loop_arg() {
         args: vec![],
         ops: vec![
             TirOp::const_int(1, one),
-            make_op(OpCode::Add, vec![i, one], vec![i_next], AttrDict::default()),
+            make_op(OpCode::Add, vec![i, one], vec![i_next]),
         ],
         terminator: Terminator::Branch {
             target: header_id,
@@ -292,12 +287,7 @@ fn unreachable_loop_end_edge_does_not_widen_reachable_loop_arg() {
     let dead_loop_end = TirBlock {
         id: dead_loop_end_id,
         args: vec![],
-        ops: vec![make_op(
-            OpCode::ConstNone,
-            vec![],
-            vec![dead_none],
-            AttrDict::default(),
-        )],
+        ops: vec![make_op(OpCode::ConstNone, vec![], vec![dead_none])],
         terminator: Terminator::Branch {
             target: header_id,
             args: vec![dead_none],

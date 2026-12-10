@@ -709,7 +709,7 @@ fn unpack_sequence_lowers_to_first_class_variable_result_op() {
     assert_eq!(unpack.operands.len(), 1);
     assert_eq!(unpack.results.len(), 2);
     // The results are the arity; the wire count does not reach TIR.
-    assert!(!unpack.attrs.contains_key("value"));
+    assert!(unpack.payload.is_none());
     assert!(!unpack.origin.is_some());
 }
 
@@ -737,7 +737,7 @@ fn empty_unpack_sequence_has_zero_first_class_results() {
     assert_eq!(unpack.operands.len(), 1);
     assert!(unpack.results.is_empty());
     // The results are the arity; the wire count does not reach TIR.
-    assert!(!unpack.attrs.contains_key("value"));
+    assert!(unpack.payload.is_none());
 }
 
 #[test]

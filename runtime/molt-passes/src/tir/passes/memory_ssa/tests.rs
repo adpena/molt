@@ -5,7 +5,7 @@ use super::*;
 use crate::tir::blocks::{BlockId, LoopRole, Terminator, TirBlock};
 use crate::tir::function::TirFunction;
 use crate::tir::op_kinds_generated::ExceptionEdgeKind;
-use crate::tir::ops::{AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
 
@@ -47,9 +47,7 @@ fn call(args: Vec<ValueId>, r: ValueId) -> TirOp {
 
 fn allocation(result: ValueId, bytes: i64) -> TirOp {
     let mut result_op = op(OpCode::Alloc, vec![], vec![result]);
-    result_op
-        .attrs
-        .insert("value".into(), AttrValue::Int(bytes));
+    result_op.payload = molt_ir::tir::ops::OpPayload::AllocationSize(bytes);
     result_op
 }
 
@@ -369,7 +367,7 @@ fn unproved_replacing_store_clobbers_another_object() {
     {
         let entry = func.block_mut(func.entry_block);
         let mut construct = op(OpCode::ObjectNewBound, vec![ValueId(1)], vec![l]);
-        construct.attrs.insert("value".into(), AttrValue::Int(16));
+        construct.payload = molt_ir::tir::ops::OpPayload::AllocationSize(16);
         entry.ops.push(construct);
         entry.ops.push(const_str("present", v2));
         entry.ops.push(store(l, v2, 0));

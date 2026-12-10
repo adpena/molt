@@ -17,7 +17,7 @@ use super::task::{TaskPlacement, task_trampoline_word};
 use super::value_table::HeldCarrier;
 use super::{control, scalar};
 use crate::ir::ParameterCustody;
-use crate::tir::ops::{AttrValue, TirOp};
+use crate::tir::ops::{OpPayload, TirOp};
 use crate::tir::types::TirType;
 use molt_tir::trampolines::TrampolineKind;
 
@@ -50,7 +50,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
             ),
             OpKind::FunctionClosureBits | OpKind::AsyncgenNew => return false,
             OpKind::NamespaceCodeCompiled => {
-                let Some(AttrValue::Str(owner)) = op.attrs.get("s_value") else {
+                let Some(owner) = op.name(self.func.names()) else {
                     panic!("admitted program-slot owner");
                 };
                 let slot = b.program_slot(ProgramSlotKind::Code, owner);
@@ -72,7 +72,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
                 );
             }
             OpKind::FunctionInitCompiled => {
-                let Some(AttrValue::Str(owner)) = op.attrs.get("s_value") else {
+                let Some(owner) = op.name(self.func.names()) else {
                     panic!("admitted program-slot owner");
                 };
                 let slot = b.program_slot(ProgramSlotKind::Code, owner);
@@ -109,10 +109,9 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
                 // The slot id is a raw ABI word; the code object and the
                 // globals are borrowed. Only the exception state reports
                 // failure.
-                let owner = match op.attrs.get("s_value") {
-                    Some(AttrValue::Str(owner)) => owner.as_str(),
-                    _ => panic!("admitted program-slot owner"),
-                };
+                let owner = op
+                    .name(self.func.names())
+                    .expect("admitted program-slot owner");
                 let code = b.program_slot(ProgramSlotKind::Code, owner);
                 let code = b.word_value(code);
                 self.borrowed_call(
@@ -129,10 +128,10 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
                 );
             }
             OpKind::CodeSlotsInit => {
-                let Some(&AttrValue::Int(count)) = op.attrs.get("value") else {
+                let OpPayload::CodeSlotCount(count) = op.payload else {
                     panic!("admitted code_slots_init count");
                 };
-                let count = b.constant(count as u64);
+                let count = b.constant(count);
                 b.call_runtime(RuntimeFn::CodeSlotsInit, &[count]);
             }
             OpKind::CallargsNew => {
@@ -421,12 +420,11 @@ impl HelperBody for TaskTrampoline<'_> {
     }
 }
 
-/// The integer attribute `value` (a construction's Python arity), or 0.
-fn arity_attr(op: &TirOp) -> usize {
-    match op.attrs.get("value") {
-        Some(AttrValue::Int(value)) => usize::try_from(*value).unwrap_or(0),
-        _ => 0,
-    }
+fn callable_arity(op: &TirOp) -> usize {
+    op.payload
+        .callable_arity()
+        .and_then(|arity| usize::try_from(arity).ok())
+        .unwrap_or(0)
 }
 
 impl<B: CodegenBuilder> FunctionCx<'_, B> {
@@ -452,7 +450,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
     /// representation or parameter custody.
     fn builtin_function(&mut self, b: &mut B, op: &TirOp) -> bool {
         use molt_ir::runtime_callable_abi_generated::RuntimeCallableTrampolineAbi;
-        let arity = arity_attr(op);
+        let arity = callable_arity(op);
         // The typed runtime entry decoded at TIR ingest (HF-821 B1).
         let Some(function) = op.runtime else {
             self.fatal("builtin_func has no admitted runtime entry");
@@ -529,7 +527,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
             return false;
         };
         let symbol = self.functions.symbol(callee).to_owned();
-        let arity = arity_attr(op);
+        let arity = callable_arity(op);
         let closure = match (has_closure, op.operands.first()) {
             (true, Some(&closure)) => Some(closure),
             (true, None) => return false,
@@ -650,7 +648,7 @@ mod tests {
     use super::*;
     use crate::representation_plan::ProducerCarrierPlan;
     use crate::tir::function::TirFunction;
-    use crate::tir::ops::{AttrDict, OpCode};
+    use crate::tir::ops::OpCode;
     use crate::tir::types::TirType;
     use crate::tir::values::ValueId;
     use molt_codegen_abi::inline_refcount::RefcountOperation;
@@ -795,14 +793,12 @@ mod tests {
         linkage: std::collections::BTreeMap<String, NativeFunctionLinkageAbi>,
         inputs: &[u64],
     ) -> Run<(bool, Vec<String>)> {
-        let mut attrs = AttrDict::default();
-        attrs.insert("value".into(), AttrValue::Int(arity as i64));
         let op = TirOp::new(
             OpCode::Copy,
             (0..inputs.len() as u32).map(ValueId).collect(),
             vec![ValueId(9)],
         )
-        .with_attrs(attrs)
+        .with_payload(OpPayload::CallableArity(arity as i64))
         .with_origin(kind)
         .with_runtime(runtime)
         .with_callee(

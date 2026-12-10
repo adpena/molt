@@ -3,7 +3,7 @@ use crate::tir::analysis::AnalysisManager;
 use crate::tir::blocks::{LoopRole, Terminator, TirBlock};
 use crate::tir::function::TirFunction;
 use crate::tir::op_kinds_generated::ProofKind;
-use crate::tir::ops::{AttrDict, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::{TirValue, ValueId};
 use molt_ir::tir::op_flags::TirOpFlag;
@@ -27,11 +27,7 @@ fn make_const_int(result: ValueId, value: i64) -> TirOp {
 }
 
 fn make_len_primitive(operands: Vec<ValueId>, results: Vec<ValueId>) -> TirOp {
-    let attrs = AttrDict::default();
-
-    TirOp::new(OpCode::Copy, operands, results)
-        .with_origin(molt_ir::OpKind::Len)
-        .with_attrs(attrs)
+    TirOp::new(OpCode::Copy, operands, results).with_origin(molt_ir::OpKind::Len)
 }
 
 /// Build a list of length `len` via `BuildList` with `len` const-0 elements.

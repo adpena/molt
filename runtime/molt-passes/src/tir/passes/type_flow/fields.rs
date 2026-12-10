@@ -40,7 +40,7 @@ use molt_ir::tir::names::TirNameId;
 use molt_ir::{ClassId, FunctionId, OpKind};
 
 use crate::tir::function::{TirFunction, TirModule};
-use crate::tir::ops::{AttrValue, OpCode, SOURCE_LINE_ATTR, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::type_refine::{ExactSeeds, solve_exact_scalars};
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
@@ -123,10 +123,10 @@ fn exact_facts(func: &TirFunction) -> HashMap<ValueId, TirType> {
 }
 
 fn site(func: &TirFunction, op: &TirOp) -> String {
-    match op.attrs.get(SOURCE_LINE_ATTR) {
-        Some(AttrValue::Int(line)) => format!("{}:{line}", func.name),
-        _ => func.name.clone(),
-    }
+    op.source_site().map_or_else(
+        || func.name.clone(),
+        |site| format!("{}:{}", func.name, site.line),
+    )
 }
 
 /// The join of every attributable writer, and the first writer that lost

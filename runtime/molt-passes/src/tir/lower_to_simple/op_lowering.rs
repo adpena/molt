@@ -5,12 +5,10 @@ use crate::tir::op_kinds_generated::{
 use crate::tir::op_kinds_generated::{
     SimpleIrVarFieldRole, simpleir_first_trailing_result_arg_table, simpleir_var_field_role_table,
 };
-use crate::tir::ops::{OpCode, TirOp, has_field_offset};
+use crate::tir::ops::{OpCode, OpPayload, TirOp, has_field_offset};
 use crate::tir::simple_value_names::SimpleValueNames;
 
-use super::op_utils::{
-    attr_bytes, attr_int, attr_str, operand_args, operand_op, result_or_stream_out,
-};
+use super::op_utils::{operand_args, operand_op, result_or_stream_out};
 
 // ---------------------------------------------------------------------------
 // Op lowering
@@ -296,7 +294,7 @@ fn lower_op(
                 value: if has_field_offset(op.opcode, op.origin) {
                     op.field_offset()
                 } else {
-                    attr_int(&op.attrs, "value")
+                    op.payload.numeric_wire_value()
                 },
                 out,
                 ..OpIR::new(kind)
@@ -369,16 +367,12 @@ fn lower_op(
             Some(
                 OpIR {
                     kind,
-                    s_value: attr_str(&op.attrs, "s_value"),
+                    s_value: match op.payload {
+                        OpPayload::FfiDispatch(mode) => Some(mode.wire_token().to_owned()),
+                        _ => None,
+                    },
                     args: Some(operand_args(op, value_names)),
                     out: out_var,
-                    value: attr_int(&op.attrs, "value"), // Preserve the finalizer fact across the round-trip (the
-                    // GENERIC class-instantiation `call_bind` carries it exactly
-                    // like `object_new_bound` — #58): a re-lift must still seed
-                    // `finalizer_alloc_roots` from this result, or the ownership
-                    // lattice goes blind after the first SimpleIR round-trip and
-                    // the deferred Return-boundary release silently degrades to
-                    // SSA-last-use.
                     defines_del: op
                         .has_flag(molt_ir::tir::op_flags::TirOpFlag::DefinesDel)
                         .then_some(true),
@@ -484,7 +478,7 @@ fn lower_op(
             op.opcode
         ),
         // Copy: either a genuine copy_var or a passthrough for an unknown op
-        // whose original kind was preserved in attrs.
+        // whose wire origin was preserved.
         OpCode::Copy => {
             if let Some(original_kind) = op.origin.filter(|kind| {
                 !matches!(
@@ -529,12 +523,21 @@ fn lower_op(
                         kind: original_kind,
                         args: (!args.is_empty()).then_some(args),
                         out: out_var,
-                        value: op
-                            .payload
-                            .activation_wire_value()
-                            .or_else(|| attr_int(&op.attrs, "value")),
-                        s_value: attr_str(&op.attrs, "s_value"),
-                        bytes: attr_bytes(&op.attrs, "bytes"),
+                        value: match op.payload {
+                            _ if original_kind == molt_ir::OpKind::Line => {
+                                op.source_site().map(|site| i64::from(site.line))
+                            }
+
+                            OpPayload::CodeSlotCount(count) => i64::try_from(count).ok(),
+                            _ => op.payload.numeric_wire_value(),
+                        },
+                        s_value: match &op.payload {
+                            OpPayload::CallArgumentForm(form) => {
+                                form.wire_token().map(str::to_owned)
+                            }
+                            OpPayload::ClassLayout(layout) => Some(layout.wire_value()),
+                            _ => op.name(names).map(str::to_owned),
+                        },
                         var, // Named-local fact (#58) — container literals (`list_new`/
                         // `tuple_new`) ride this passthrough; losing the attr here
                         // silently degrades the scope-boundary deferral.
@@ -685,8 +688,7 @@ fn lower_op(
                 kind: molt_ir::OpKind::AllocTask,
                 args: Some(operand_args(op, value_names)),
                 out: out_var,
-                s_value: attr_str(&op.attrs, "s_value"),
-                value: attr_int(&op.attrs, "value"),
+                value: op.payload.allocation_size(),
                 ..OpIR::new(molt_ir::OpKind::AllocTask)
             }
             .with_cold(|cold| {
@@ -727,14 +729,12 @@ fn lower_op(
             kind: molt_ir::OpKind::IsPending,
             args: Some(operand_args(op, value_names)),
             out: out_var,
-            value: attr_int(&op.attrs, "value"),
             ..OpIR::new(molt_ir::OpKind::IsPending)
         }),
         OpCode::TaskWait => Some(OpIR {
             kind: molt_ir::OpKind::TaskWait,
             args: Some(operand_args(op, value_names)),
             out: out_var,
-            value: attr_int(&op.attrs, "value"),
             ..OpIR::new(molt_ir::OpKind::TaskWait)
         }),
         OpCode::ClosureLoad => Some(OpIR {
@@ -992,15 +992,14 @@ fn lower_op(
             kind: molt_ir::OpKind::Alloc,
             args: Some(operand_args(op, value_names)),
             out: out_var,
-            value: attr_int(&op.attrs, "value"),
-            s_value: attr_str(&op.attrs, "s_value"),
+            value: op.payload.allocation_size(),
             ..OpIR::new(molt_ir::OpKind::Alloc)
         }),
         OpCode::StackAlloc => Some(OpIR {
             kind: molt_ir::OpKind::StackAlloc,
             args: Some(operand_args(op, value_names)),
             out: out_var,
-            value: attr_int(&op.attrs, "value"),
+            value: op.payload.allocation_size(),
             ..OpIR::new(molt_ir::OpKind::StackAlloc)
         }),
         OpCode::ObjectNewBound | OpCode::ObjectAllocPlanned => Some(
@@ -1012,7 +1011,7 @@ fn lower_op(
                 // (header NOT included).  The heap arm ignores it; the
                 // stack arm (rewritten by escape analysis) uses it to size
                 // the Cranelift StackSlot.
-                value: attr_int(&op.attrs, "value"),
+                value: op.payload.allocation_size(),
                 // Preserve the finalizer fact across the round-trip so a
                 // re-lowering still sees that this instance's class defines
                 // `__del__` and must not be stack-promoted / RC-stripped.

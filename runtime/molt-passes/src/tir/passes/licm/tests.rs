@@ -5,7 +5,7 @@ use crate::tir::analysis::AnalysisManager;
 use crate::tir::blocks::{BlockId, LoopRole, Terminator, TirBlock};
 use crate::tir::function::TirFunction;
 use crate::tir::numeric_facts::IntRange;
-use crate::tir::ops::{AttrDict, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::{TirValue, ValueId};
 
@@ -544,8 +544,7 @@ fn fallback_semantic_copy_is_not_hoisted() {
         args: vec![],
         ops: vec![
             TirOp::new(OpCode::Copy, vec![module, attr_name], vec![lookup])
-                .with_origin(molt_ir::OpKind::ModuleGetAttr)
-                .with_attrs({ AttrDict::default() }),
+                .with_origin(molt_ir::OpKind::ModuleGetAttr),
         ],
         terminator: Terminator::Branch {
             target: loop_header,

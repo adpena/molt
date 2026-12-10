@@ -7,11 +7,11 @@ use molt_ir::ir::GlobalSlotRef;
 use molt_ir::tir::names::{TirNameId, TirNameInterner};
 
 use super::packed_splice::test_block;
-use super::packed_wrapper::{Check, Event, Frame, PackedWrapper, Source};
+use super::packed_wrapper::{Check, Event, PackedWrapper, Source};
 use crate::tir::blocks::BlockId;
 use crate::tir::call_targets::static_call;
 use crate::tir::function::TirFunction;
-use crate::tir::ops::{AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::passes::spliced_frame::{Binding, KeySpace, Level};
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
@@ -381,23 +381,23 @@ impl<'p> Prefix<'p> {
         };
         let [helper_slot, leaf_slot] = [self.helper_cell, self.leaf_cell]
             .map(|slot| slot.map_module(|name| caller.intern_name(self.cell_names.resolve(*name))));
-        let mut test =
-            |opcode, inputs, attrs: Vec<(&str, AttrValue)>, reservation, ops, yes, no| {
-                let result = caller.fresh_value();
-                let mut op = if opcode == OpCode::StringLiteralCellReady {
-                    TirOp::string_literal_cell_ready(p.wrapper.entry.function, self.literal, result)
-                } else {
-                    TirOp::new(opcode, inputs, vec![result])
-                };
-                op.source_span = self.span;
-                op.set_frame_admission(FrameAdmission {
-                    reservation,
-                    ..Default::default()
-                });
-                op.attrs
-                    .extend(attrs.into_iter().map(|(k, v)| (k.to_owned(), v)));
-                test_block(caller, ops, op, yes, no)
+        let [leaf_owner, helper_owner, wrapper_owner] =
+            [&p.leaf, &p.identity, &p.wrapper].map(|frame| frame.import_owner(caller));
+        let mut test = |opcode, inputs, owner, reservation, ops, yes, no| {
+            let result = caller.fresh_value();
+            let mut op = if opcode == OpCode::StringLiteralCellReady {
+                TirOp::string_literal_cell_ready(p.wrapper.entry.function, self.literal, result)
+            } else {
+                TirOp::new(opcode, inputs, vec![result])
             };
+            op.source_span = self.span;
+            op.set_frame_admission(FrameAdmission {
+                reservation,
+                ..Default::default()
+            });
+            op.set_name(owner);
+            test_block(caller, ops, op, yes, no)
+        };
         let cell = |slot: GlobalSlotRef<TirNameId>, word| {
             let mut op = TirOp::new(OpCode::StaticCellLoad, vec![], vec![word]);
             op.set_global_slot(Some(slot));
@@ -407,11 +407,10 @@ impl<'p> Prefix<'p> {
         // All guarded operations before the read are pure. An asynchronous
         // poll that has work goes to the original invocation; the hit edge
         // cannot run Python or change the arena, recursion, or pending exception.
-        let entry = |frame: &Frame| vec![("s_value", AttrValue::Str(frame.owner.clone()))];
         let leaf_entry = test(
             OpCode::FrameEntryAdmits,
             vec![leaf],
-            entry(&p.leaf),
+            Some(leaf_owner),
             FramePrefix::default(),
             vec![cell(leaf_slot, leaf)],
             ready,
@@ -420,7 +419,7 @@ impl<'p> Prefix<'p> {
         let helper_poll = test(
             OpCode::AsyncWorkPending,
             vec![],
-            vec![],
+            None,
             FramePrefix::default(),
             vec![],
             miss,
@@ -429,7 +428,7 @@ impl<'p> Prefix<'p> {
         let helper_entry = test(
             OpCode::FrameEntryAdmits,
             vec![helper],
-            entry(&p.identity),
+            Some(helper_owner),
             FramePrefix::default(),
             vec![],
             helper_poll,
@@ -438,7 +437,7 @@ impl<'p> Prefix<'p> {
         let literal = test(
             OpCode::StringLiteralCellReady,
             vec![],
-            vec![],
+            None,
             FramePrefix::default(),
             vec![cell(helper_slot, helper)],
             helper_entry,
@@ -447,7 +446,7 @@ impl<'p> Prefix<'p> {
         let column = test(
             OpCode::IsInlineInt,
             vec![column],
-            vec![],
+            None,
             FramePrefix::default(),
             vec![],
             literal,
@@ -456,7 +455,7 @@ impl<'p> Prefix<'p> {
         let row = test(
             OpCode::IsInlineInt,
             vec![row],
-            vec![],
+            None,
             FramePrefix::default(),
             vec![],
             column,
@@ -465,7 +464,7 @@ impl<'p> Prefix<'p> {
         test(
             OpCode::FrameEntryAdmits,
             vec![self.wrapper_function],
-            entry(&p.wrapper),
+            Some(wrapper_owner),
             self.reservation,
             vec![],
             row,

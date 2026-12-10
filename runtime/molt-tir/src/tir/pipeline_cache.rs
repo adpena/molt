@@ -2709,16 +2709,12 @@ mod tests {
             run.cached_tir
                 .optimized_tir_by_name
                 .get("prepared_cache_identity")
-                .and_then(|function| function.attrs.get(crate::tir::ops::SOURCE_FILE_ATTR))
-                .cloned()
+                .and_then(|function| function.source_file.clone())
         };
 
         let first_miss = run_with_source("first.py");
         assert_eq!(first_miss.uncached_count, 1);
-        assert_eq!(
-            cached_source(&first_miss),
-            Some(crate::tir::ops::AttrValue::Str("first.py".to_string()))
-        );
+        assert_eq!(cached_source(&first_miss), Some("first.py".to_string()));
 
         let changed_preprocessing_miss = run_with_source("second.py");
         assert_eq!(
@@ -2727,14 +2723,14 @@ mod tests {
         );
         assert_eq!(
             cached_source(&changed_preprocessing_miss),
-            Some(crate::tir::ops::AttrValue::Str("second.py".to_string()))
+            Some("second.py".to_string())
         );
 
         let matching_preprocessing_hit = run_with_source("second.py");
         assert_eq!(matching_preprocessing_hit.uncached_count, 0);
         assert_eq!(
             cached_source(&matching_preprocessing_hit),
-            Some(crate::tir::ops::AttrValue::Str("second.py".to_string()))
+            Some("second.py".to_string())
         );
         assert_eq!(
             preprocessing_calls.load(Ordering::Relaxed),
@@ -2973,10 +2969,7 @@ mod tests {
             .iter()
             .find(|(_, func)| func.name == "molt_main")
             .expect("molt_main TIR");
-        assert_eq!(
-            tir_func.attrs.get(crate::tir::ops::SOURCE_FILE_ATTR),
-            Some(&crate::tir::ops::AttrValue::Str("app.py".to_string()))
-        );
+        assert_eq!(tir_func.source_file.as_deref(), Some("app.py"));
         assert_eq!(
             tir_func.execution_context,
             crate::ExecutionContextPolicy::Inherited,

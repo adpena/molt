@@ -665,7 +665,7 @@ fn emit_drop_function_audit(
         .blocks()
         .fold(0usize, |count, block| count.saturating_add(block.ops.len()));
     eprintln!(
-        "[molt-drop-stage-audit] stage={stage} function={} index={} total={} blocks={} ops={} value_types={} attrs={} changed={} elapsed_ms={} peak_rss_mib={}",
+        "[molt-drop-stage-audit] stage={stage} function={} index={} total={} blocks={} ops={} value_types={} changed={} elapsed_ms={} peak_rss_mib={}",
         func.name,
         index
             .map(|value| value.to_string())
@@ -676,7 +676,6 @@ fn emit_drop_function_audit(
         blocks,
         ops,
         func.value_types.len(),
-        func.attrs.len(),
         changed
             .map(|value| value.to_string())
             .unwrap_or_else(|| "-".to_string()),
@@ -1390,7 +1389,6 @@ pub fn finalize_simple_ir_drops_with_tir_custody(
 mod tests {
     use super::*;
     use crate::ir::{FunctionIR, OpIR};
-    use crate::tir::ops::AttrValue;
 
     fn guarded_calls_for_test(
         body: &TirFunction,
@@ -2414,9 +2412,6 @@ mod tests {
                     terminator: Terminator::Return { values: vec![] },
                 });
             }
-            let operation = |opcode, operands, results, attrs| {
-                TirOp::new(opcode, operands, results).with_attrs(attrs)
-            };
             // A constructor's check observes its own failure (Origin); Raise
             // captures its own Origin and its transport check forwards (Unwind).
             let check = |label, args, edge: crate::tir::op_kinds_generated::ExceptionEdgeKind| {
@@ -2431,7 +2426,7 @@ mod tests {
                 vec![payload; WIDTH]
             };
             function.block_mut(raise_block).ops = vec![
-                operation(OpCode::Raise, vec![raised], vec![], Default::default()),
+                TirOp::new(OpCode::Raise, vec![raised], vec![]),
                 check(
                     if wide_entry { 9 } else { 10 },
                     exit_args.clone(),
@@ -2463,13 +2458,9 @@ mod tests {
                     id: block,
                     args: vec![],
                     ops: vec![
-                        operation(
-                            OpCode::Copy,
-                            vec![],
-                            vec![constructed],
-                            [("value".into(), AttrValue::Int(5))].into_iter().collect(),
-                        )
-                        .with_origin(molt_ir::OpKind::ExceptionNewBuiltinEmpty),
+                        TirOp::new(OpCode::Copy, vec![], vec![constructed])
+                            .with_origin(molt_ir::OpKind::ExceptionNewBuiltinEmpty)
+                            .with_payload(molt_ir::tir::ops::OpPayload::BuiltinExceptionTag(5)),
                         check(
                             9,
                             vec![],

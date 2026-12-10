@@ -1,7 +1,7 @@
 use molt_passes::tir::analysis::AnalysisManager;
 use molt_passes::tir::blocks::{Terminator, TirBlock};
 use molt_passes::tir::function::TirFunction;
-use molt_passes::tir::ops::{AttrValue, OpCode, TirOp};
+use molt_passes::tir::ops::{OpCode, TirOp};
 use molt_passes::tir::passes::PassStats;
 use molt_passes::tir::passes::alias_analysis::AliasAnalysisResult;
 use molt_passes::tir::passes::mem_gvn::run;
@@ -22,7 +22,7 @@ fn const_str(value: &str, result: ValueId) -> TirOp {
 
 fn fixed_boxed_alloc(result: ValueId) -> TirOp {
     let mut allocation = op(OpCode::Alloc, vec![], vec![result]);
-    allocation.attrs.insert("value".into(), AttrValue::Int(16));
+    allocation.payload = molt_ir::tir::ops::OpPayload::AllocationSize(16);
     allocation
 }
 
@@ -215,9 +215,7 @@ fn field_result_escape_keeps_callback_barrier_without_receiver_operands() {
             vec![ValueId(0)]
         };
         let mut allocation_op = op(allocation, operands, vec![object]);
-        allocation_op
-            .attrs
-            .insert("value".into(), AttrValue::Int(16));
+        allocation_op.payload = molt_ir::tir::ops::OpPayload::AllocationSize(16);
         let entry = func.block_mut(func.entry_block);
         entry.ops.extend([
             allocation_op,

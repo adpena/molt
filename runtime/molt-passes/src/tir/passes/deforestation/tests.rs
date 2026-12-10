@@ -1,7 +1,7 @@
 use super::tuple_scalarize::run_tuple_scalarize;
 use crate::tir::blocks::{Terminator, TirBlock};
 use crate::tir::function::TirFunction;
-use crate::tir::ops::{AttrValue, Dialect, OpCode, TirOp};
+use crate::tir::ops::{Dialect, OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
 
@@ -122,7 +122,7 @@ fn tuple_scalarization_preserves_calls_on_individual_iterator_elements() {
             .blocks()
             .flat_map(|block| block.ops.iter())
             .filter(|op| op.opcode == OpCode::CallBuiltin)
-            .map(|op| (op.operands.clone(), op.results.clone(), op.attrs.clone()))
+            .map(|op| (op.operands.clone(), op.results.clone(), op.name_id()))
             .collect();
         let stats = run_tuple_scalarize(&mut func);
         assert_eq!(stats.values_changed, 0, "{name}");
@@ -130,7 +130,7 @@ fn tuple_scalarization_preserves_calls_on_individual_iterator_elements() {
             .blocks()
             .flat_map(|block| block.ops.iter())
             .filter(|op| op.opcode == OpCode::CallBuiltin)
-            .map(|op| (op.operands.clone(), op.results.clone(), op.attrs.clone()))
+            .map(|op| (op.operands.clone(), op.results.clone(), op.name_id()))
             .collect();
         assert_eq!(after, before, "{name}");
     }
@@ -657,9 +657,7 @@ fn split_property_fixture() -> (TirFunction, ValueId) {
     split.source_span = Some((31, 44));
     split.set_source_op_index(71);
     split.set_simple_ir_out(Some(function.intern_name("field")));
-    split
-        .attrs
-        .insert("_source_file".into(), AttrValue::Str("parser.py".into()));
+    function.source_file = Some("parser.py".into());
     split.set_flag(
         molt_ir::tir::op_flags::TirOpFlag::PassesExecutionContext,
         true,
@@ -724,10 +722,7 @@ fn split_properties_rewrite_exact_ssa_uses_and_keep_observation_and_metadata() {
     let span = &entry.ops[1];
     assert_eq!(span.source_span, Some((31, 44)));
     assert_eq!(span.source_op_index(), Some(71));
-    assert_eq!(
-        span.attrs.get("_source_file"),
-        Some(&AttrValue::Str("parser.py".into()))
-    );
+    assert_eq!(function.source_file.as_deref(), Some("parser.py"));
     assert!(span.has_flag(molt_ir::tir::op_flags::TirOpFlag::PassesExecutionContext));
     assert_eq!(span.flags().requirements().bits(), 3);
     assert!(span.simple_ir_out().is_none());

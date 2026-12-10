@@ -27,7 +27,7 @@ use molt_ir::{ClassId, FunctionId, OpKind, ParameterCustody};
 
 use crate::tir::function::{TirFunction, TirModule};
 use crate::tir::op_kinds_generated::{MethodLookupRule, opcode_method_lookup_rule_table};
-use crate::tir::ops::{AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::types::TirType;
 use molt_ir::tir::names::{TirNameId, TirNameInterner};
 
@@ -312,10 +312,7 @@ fn publication_check(func: &TirFunction, maker: ValueId) -> Result<(BlockId, usi
 fn declared_entry(op: &TirOp, module: &TirModule, bodies: &[Option<usize>]) -> Option<MethodEntry> {
     let callee = op.callee?;
     let body = &module.functions[bodies.get(callee.index()).copied().flatten()?];
-    let AttrValue::Int(arity) = op.attrs.get("value")? else {
-        return None;
-    };
-    let arity = usize::try_from(*arity).ok()?;
+    let arity = usize::try_from(op.payload.callable_arity()?).ok()?;
     let closure = usize::from(body.has_closure_parameter());
     if body.has_state_machine()
         || body.return_abi != molt_ir::FunctionReturnAbi::Value

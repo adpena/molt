@@ -82,24 +82,31 @@ impl OperandConstructor {
             Self::DirectSlice => Some(OpKind::Call),
             Self::Class => Some(OpKind::ClassDef),
         };
-        let (opcode, operands, attrs) = match self {
-            Self::Tuple => (OpCode::BuildTuple, words, AttrDict::default()),
-            Self::List => (OpCode::BuildList, words, AttrDict::default()),
-            Self::PreservedTuple => (OpCode::Copy, words, AttrDict::default()),
-            Self::PreservedList => (OpCode::Copy, words, AttrDict::default()),
-            Self::Slice => (OpCode::BuildSlice, words, AttrDict::default()),
-            Self::PreservedSlice => (OpCode::Copy, words, AttrDict::default()),
-            Self::DirectSlice => (OpCode::Call, words, AttrDict::default()),
-            Self::Class => {
-                let mut attrs = AttrDict::default();
-                attrs.insert("s_value".into(), AttrValue::Str("1,1,16,1,0".into()));
-                (OpCode::Copy, [vec![none], words].concat(), attrs)
+        let (opcode, operands) = match self {
+            Self::Tuple => (OpCode::BuildTuple, words),
+            Self::List => (OpCode::BuildList, words),
+            Self::PreservedTuple | Self::PreservedList | Self::PreservedSlice => {
+                (OpCode::Copy, words)
             }
+            Self::Slice => (OpCode::BuildSlice, words),
+            Self::DirectSlice => (OpCode::Call, words),
+            Self::Class => (OpCode::Copy, [vec![none], words].concat()),
+        };
+        use crate::tir::ops::{ClassLayout, OpPayload};
+        let payload = match self {
+            Self::Class => OpPayload::ClassLayout(Box::new(ClassLayout {
+                bases: 1,
+                attributes: 1,
+                size: 16,
+                version: 1,
+                flags: 0,
+            })),
+            _ => OpPayload::None,
         };
         TirOp::new(opcode, operands, results)
             .with_origin(origin)
             .with_runtime(matches!(self, Self::DirectSlice).then_some(RuntimeFn::SliceNew))
-            .with_attrs(attrs)
+            .with_payload(payload)
     }
 }
 
@@ -1972,26 +1979,13 @@ fn family_op(
     origin: Option<OpKind>,
     operands: Vec<ValueId>,
     results: Vec<ValueId>,
-    attrs: &[(&str, AttrValue)],
 ) -> TirOp {
-    TirOp::new(opcode, operands, results)
-        .with_origin(origin)
-        .with_attrs(
-            attrs
-                .iter()
-                .map(|(key, value)| ((*key).to_owned(), value.clone()))
-                .collect(),
-        )
+    TirOp::new(opcode, operands, results).with_origin(origin)
 }
 
 fn home_op(kind_name: OpKind, operands: Vec<ValueId>, results: Vec<ValueId>) -> TirOp {
-    family_op(
-        OpCode::Copy,
-        Some(kind_name),
-        operands,
-        results,
-        &[("value", AttrValue::Int(0))],
-    )
+    family_op(OpCode::Copy, Some(kind_name), operands, results)
+        .with_payload(molt_ir::tir::ops::OpPayload::FrameHome(0))
 }
 
 fn home_call(callee: molt_ir::FunctionId, operands: Vec<ValueId>) -> TirOp {
@@ -2052,7 +2046,7 @@ fn binding_home_functions(backend: &mut LlvmBackend<'_>) -> Vec<TirFunction> {
             vec![
                 home_op(OpKind::FrameHomeStore, vec![first], vec![view]),
                 {
-                    let mut copy = family_op(OpCode::Copy, None, vec![view], vec![alias], &[]);
+                    let mut copy = family_op(OpCode::Copy, None, vec![view], vec![alias]);
                     copy.set_source_op_index(7);
                     copy
                 },
@@ -2061,13 +2055,13 @@ fn binding_home_functions(backend: &mut LlvmBackend<'_>) -> Vec<TirFunction> {
                 home_op(OpKind::FrameHomeLoad, vec![], vec![loaded]),
                 home_call(check, vec![loaded]),
                 // An independently owned alias remains valid when the home changes.
-                family_op(OpCode::IncRef, None, vec![alias], vec![], &[]),
+                family_op(OpCode::IncRef, None, vec![alias], vec![]),
                 home_op(OpKind::FrameHomeStore, vec![second], vec![rebound]),
                 home_call(rebound_target, vec![alias, rebound]),
-                family_op(OpCode::DecRef, None, vec![alias], vec![], &[]),
+                family_op(OpCode::DecRef, None, vec![alias], vec![]),
                 home_op(OpKind::FrameHomeTake, vec![], vec![taken]),
                 home_call(taken_target, vec![rebound, taken]),
-                family_op(OpCode::DecRef, None, vec![taken], vec![], &[]),
+                family_op(OpCode::DecRef, None, vec![taken], vec![]),
                 home_op(OpKind::FrameHomeClear, vec![], vec![]),
                 home_call(release_held, vec![]),
             ]
@@ -2224,7 +2218,7 @@ fn binding_home_functions(backend: &mut LlvmBackend<'_>) -> Vec<TirFunction> {
     let entry = numeric.block_mut(numeric.entry_block);
     entry.ops.extend([
         home_op(OpKind::FrameHomeStore, vec![wide], vec![view]),
-        family_op(OpCode::Copy, None, vec![view], vec![alias], &[]),
+        family_op(OpCode::Copy, None, vec![view], vec![alias]),
         const_int_def(step, 1),
         const_int_def(expected, FIRST_RAW + 1),
         family_op(
@@ -2232,10 +2226,9 @@ fn binding_home_functions(backend: &mut LlvmBackend<'_>) -> Vec<TirFunction> {
             None,
             vec![alias, step],
             vec![sum, overflow],
-            &[],
         ),
-        family_op(OpCode::Not, None, vec![alias], vec![wide_is_zero], &[]),
-        family_op(OpCode::BitAnd, None, vec![alias, step], vec![masked], &[]),
+        family_op(OpCode::Not, None, vec![alias], vec![wide_is_zero]),
+        family_op(OpCode::BitAnd, None, vec![alias, step], vec![masked]),
     ]);
     entry.terminator = Terminator::CondBranch {
         cond: wide_is_zero,
@@ -2264,7 +2257,6 @@ fn binding_home_functions(backend: &mut LlvmBackend<'_>) -> Vec<TirFunction> {
             None,
             vec![sum, expected],
             vec![equal],
-            &[],
         )],
         terminator: Terminator::CondBranch {
             cond: equal,
@@ -2282,7 +2274,6 @@ fn binding_home_functions(backend: &mut LlvmBackend<'_>) -> Vec<TirFunction> {
             None,
             vec![masked],
             vec![masked_is_zero],
-            &[],
         )],
         terminator: Terminator::CondBranch {
             cond: masked_is_zero,
@@ -2382,7 +2373,6 @@ fn adopted_call_op(
                 first, first, first, second, existing, existing, other, first, second,
             ],
             results,
-            &[],
         )
         .with_callee(owned_target),
         CallCase::DirectExtracted => family_op(
@@ -2390,7 +2380,6 @@ fn adopted_call_op(
             Some(OpKind::Call),
             vec![first, first, second, existing, existing, other],
             results,
-            &[],
         )
         .with_callee(extracted_target),
         CallCase::CallFunc | CallCase::CallGuarded | CallCase::CallMethod => family_op(
@@ -2402,34 +2391,22 @@ fn adopted_call_op(
             Some(shape.kind()),
             args,
             results,
-            &[],
         ),
-        CallCase::CallLoadedMethod => family_op(
-            OpCode::CallLoadedMethod,
-            Some(shape.kind()),
-            args,
-            results,
-            &[],
-        ),
+        CallCase::CallLoadedMethod => {
+            family_op(OpCode::CallLoadedMethod, Some(shape.kind()), args, results)
+        }
         CallCase::CallableAlias => family_op(
             OpCode::Call,
             Some(OpKind::CallFunc),
             vec![first, first, first, second, existing, existing, other],
             results,
-            &[],
         ),
         CallCase::CallBind
         | CallCase::CallIndirect
         | CallCase::OwnedCallBind
         | CallCase::OwnedCallIndirect => {
             let spelling = shape.kind();
-            family_op(
-                OpCode::Call,
-                Some(spelling),
-                vec![first, existing],
-                results,
-                &[],
-            )
+            family_op(OpCode::Call, Some(spelling), vec![first, existing], results)
         }
     };
     let mut custody = vec![Transferred; op.operands.len()];
@@ -2579,7 +2556,6 @@ fn borrowed_operand_consumers_execute_custody_and_identity() {
                     Some(OpKind::Isinstance),
                     vec![five, none],
                     results,
-                    &[],
                 ),
             ]
         }),
@@ -2589,7 +2565,6 @@ fn borrowed_operand_consumers_execute_custody_and_identity() {
                 Some(OpKind::Abs),
                 vec![first],
                 results,
-                &[],
             )]
         }),
         family_function("fam_abs_discard", false, |_, [first, _, _], results| {
@@ -2598,7 +2573,6 @@ fn borrowed_operand_consumers_execute_custody_and_identity() {
                 Some(OpKind::Abs),
                 vec![first],
                 results,
-                &[],
             )]
         }),
         family_function(
@@ -2610,7 +2584,6 @@ fn borrowed_operand_consumers_execute_custody_and_identity() {
                     Some(OpKind::Call),
                     vec![none, first, first, second],
                     results,
-                    &[],
                 )]
             },
         ),
@@ -2626,21 +2599,18 @@ fn borrowed_operand_consumers_execute_custody_and_identity() {
                         Some(OpKind::CallargsNew),
                         vec![],
                         vec![builder],
-                        &[],
                     ),
                     family_op(
                         OpCode::Copy,
                         Some(OpKind::CallargsPushPos),
                         vec![builder, first],
                         vec![pushed],
-                        &[],
                     ),
                     family_op(
                         OpCode::Call,
                         Some(OpKind::CallBind),
                         vec![none, builder],
                         results,
-                        &[],
                     ),
                 ]
             },
@@ -2651,7 +2621,6 @@ fn borrowed_operand_consumers_execute_custody_and_identity() {
                 None,
                 vec![first, first, second, first],
                 results,
-                &[],
             )]
         }),
         family_function(
@@ -2663,7 +2632,6 @@ fn borrowed_operand_consumers_execute_custody_and_identity() {
                     None,
                     vec![first, first, second, first],
                     results,
-                    &[],
                 )]
             },
         ),
@@ -2673,7 +2641,6 @@ fn borrowed_operand_consumers_execute_custody_and_identity() {
                 Some(OpKind::DictUpdateMissing),
                 vec![first, none, none],
                 results,
-                &[],
             )]
         }),
         family_function(
@@ -2685,7 +2652,6 @@ fn borrowed_operand_consumers_execute_custody_and_identity() {
                     Some(OpKind::DictUpdateMissing),
                     vec![first, none, none],
                     results,
-                    &[],
                 )]
             },
         ),
@@ -2696,8 +2662,8 @@ fn borrowed_operand_consumers_execute_custody_and_identity() {
                 // The function (None: no frame), then one payload word twice.
                 vec![none, first, first],
                 results,
-                &[("value", AttrValue::Int(task_size))],
             )
+            .with_payload(molt_ir::tir::ops::OpPayload::AllocationSize(task_size))
             .with_callee(poll)
             .with_routing(molt_ir::tir::op_routing::OpRouting {
                 task_kind: Some(molt_ir::task_kind::TaskKind::Generator),
@@ -2707,7 +2673,7 @@ fn borrowed_operand_consumers_execute_custody_and_identity() {
         }),
         family_function("fam_direct_call", true, |_, [first, _, _], results| {
             vec![
-                family_op(OpCode::Call, Some(OpKind::Call), vec![first], results, &[])
+                family_op(OpCode::Call, Some(OpKind::Call), vec![first], results)
                     .with_callee(direct),
             ]
         }),

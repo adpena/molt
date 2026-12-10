@@ -42,13 +42,10 @@ fn transparent_parameter_alias_return_publishes_once_and_deduplicates_root() {
     let param = func.block(entry).args[0].id;
     let alias = func.fresh_value();
     func.value_types.insert(alias, TirType::DynBox);
-    let attrs = AttrDict::default();
 
     let block = func.block_mut(entry);
     block.ops.push(
-        TirOp::new(OpCode::Copy, vec![param], vec![alias])
-            .with_origin(molt_ir::OpKind::LoadVar)
-            .with_attrs(attrs),
+        TirOp::new(OpCode::Copy, vec![param], vec![alias]).with_origin(molt_ir::OpKind::LoadVar),
     );
     block.terminator = Terminator::Return {
         values: vec![alias, alias],
@@ -923,12 +920,10 @@ fn unused_list_pop_result_is_dropped_at_pop_boundary() {
         let b = func.block_mut(entry);
         b.ops.push(const_str(list));
         b.ops.push(op(OpCode::ConstNone, vec![], vec![idx]));
-        let attrs = AttrDict::default();
 
         b.ops.push(
             TirOp::new(OpCode::Copy, vec![list, idx], vec![popped])
-                .with_origin(molt_ir::OpKind::ListPop)
-                .with_attrs(attrs),
+                .with_origin(molt_ir::OpKind::ListPop),
         );
         b.ops.push(op(OpCode::ConstNone, vec![], vec![ret]));
         b.terminator = Terminator::Return { values: vec![ret] };
@@ -982,12 +977,10 @@ fn call_bind_callargs_operand_not_dropped() {
         // callee = <fresh owned value> (model as a Call so it is owned).
         b.ops.push(external_call(vec![], vec![callee]));
         // builder = callargs_new (opaque Copy carrying origin).
-        let ca = AttrDict::default();
 
         b.ops.push(
             TirOp::new(OpCode::Copy, vec![], vec![builder])
-                .with_origin(molt_ir::OpKind::CallargsNew)
-                .with_attrs(ca),
+                .with_origin(molt_ir::OpKind::CallargsNew),
         );
         // result = call_bind(callee, builder) — Call carrying origin.
         b.ops.push(call_bind(callee, builder, vec![result]));
@@ -1165,7 +1158,7 @@ fn class_allocation_keeps_final_drop() {
     func.value_types.insert(loaded, TirType::DynBox);
     let entry = func.block_mut(func.entry_block);
     let mut allocation = op(OpCode::ObjectNewBound, vec![ValueId(0)], vec![instance]);
-    allocation.attrs.insert("value".into(), AttrValue::Int(16));
+    allocation.payload = molt_ir::tir::ops::OpPayload::AllocationSize(16);
     entry.ops.push(allocation);
     entry
         .ops
@@ -1908,10 +1901,7 @@ fn explicit_del_boundary_root_not_edge_dropped_at_loop_exit() {
             else_args: vec![],
         },
     });
-    let mut body_boundary = op(OpCode::DelBoundary, vec![stale_release_root], vec![]);
-    body_boundary
-        .attrs
-        .insert("s_value".into(), AttrValue::Str("value".into()));
+    let body_boundary = op(OpCode::DelBoundary, vec![stale_release_root], vec![]);
     func.insert_block(TirBlock {
         id: body,
         args: vec![],
@@ -1929,10 +1919,7 @@ fn explicit_del_boundary_root_not_edge_dropped_at_loop_exit() {
             args: vec![next_slot],
         },
     });
-    let mut exit_boundary = op(OpCode::DelBoundary, vec![current_phi], vec![]);
-    exit_boundary
-        .attrs
-        .insert("s_value".into(), AttrValue::Str("value".into()));
+    let exit_boundary = op(OpCode::DelBoundary, vec![current_phi], vec![]);
     func.insert_block(TirBlock {
         id: exit,
         args: vec![],
@@ -3038,7 +3025,7 @@ fn builtin_reference_result_releases_or_transfers_its_independent_owner() {
             function.value_types.insert(result, TirType::DynBox);
             let mut lookup = original_copy(molt_ir::OpKind::BuiltinFunc, vec![result]);
             lookup.runtime = Some(molt_ir::runtime_fn_generated::RuntimeFn::Len);
-            lookup.attrs.insert("value".into(), AttrValue::Int(1));
+            lookup.payload = molt_ir::tir::ops::OpPayload::CallableArity(1);
             if let Some(name) = name {
                 lookup.operands.push(name_value);
                 lookup.set_routing(molt_ir::tir::op_routing::OpRouting {

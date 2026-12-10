@@ -17,7 +17,7 @@ use super::constants::{fill_literal_cell, literal_cell};
 use super::custody::{CallTarget, RuntimeArg};
 use super::function::{FunctionCx, ResultCustody};
 use super::value_table::HeldCarrier;
-use crate::tir::ops::{AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, OpPayload, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
 
@@ -634,8 +634,8 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
 
 /// The generated member ID of a proven exception field.
 fn exception_field(op: &TirOp) -> molt_codegen_abi::exception_layout::ExceptionTypedField {
-    match op.attrs.get("value") {
-        Some(AttrValue::Int(tag)) => u8::try_from(*tag)
+    match op.payload {
+        OpPayload::ExceptionFieldIndex(tag) => u8::try_from(tag)
             .ok()
             .and_then(molt_codegen_abi::exception_layout::ExceptionTypedField::from_u8)
             .expect("a proven exception member carries its typed id"),

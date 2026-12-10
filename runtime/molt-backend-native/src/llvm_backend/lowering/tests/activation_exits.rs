@@ -17,8 +17,8 @@ struct NormalizedWait {
     ready: BlockId,
 }
 
-fn tir_op(opcode: OpCode, operands: Vec<ValueId>, results: Vec<ValueId>, attrs: AttrDict) -> TirOp {
-    TirOp::new(opcode, operands, results).with_attrs(attrs)
+fn tir_op(opcode: OpCode, operands: Vec<ValueId>, results: Vec<ValueId>) -> TirOp {
+    TirOp::new(opcode, operands, results)
 }
 
 /// The wait `drop_insertion::activation` exposes, over the poll frame
@@ -64,12 +64,7 @@ fn normalized_wait(name: &str, poll_call: bool) -> NormalizedWait {
                 .with_runtime(RuntimeFn::FuturePoll),
         );
     }
-    poll_ops.push(tir_op(
-        OpCode::IsPending,
-        vec![polled],
-        vec![waiting],
-        AttrDict::default(),
-    ));
+    poll_ops.push(tir_op(OpCode::IsPending, vec![polled], vec![waiting]));
     func.block_mut(func.entry_block).terminator = Terminator::StateDispatch {
         cases: vec![(RESUME_STATE, poll, vec![])],
         default: poll,
@@ -91,8 +86,8 @@ fn normalized_wait(name: &str, poll_call: bool) -> NormalizedWait {
         id: pending,
         args: vec![],
         ops: vec![
-            tir_op(OpCode::TaskWait, vec![future], vec![], AttrDict::default()),
-            tir_op(OpCode::DecRef, vec![future], vec![], AttrDict::default()),
+            tir_op(OpCode::TaskWait, vec![future], vec![]),
+            tir_op(OpCode::DecRef, vec![future], vec![]),
         ],
         terminator: Terminator::Return {
             values: vec![polled],
@@ -104,7 +99,7 @@ fn normalized_wait(name: &str, poll_call: bool) -> NormalizedWait {
         ops: vec![
             TirOp::new(OpCode::StateSet, vec![], vec![])
                 .with_payload(OpPayload::ResumeState(RUNNING_STATE)),
-            tir_op(OpCode::DecRef, vec![future], vec![], AttrDict::default()),
+            tir_op(OpCode::DecRef, vec![future], vec![]),
         ],
         terminator: Terminator::Return {
             values: vec![polled],

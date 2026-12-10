@@ -495,11 +495,7 @@ fn structured_if_skips_successor_with_nested_scf() {
     func.insert_block(TirBlock {
         id: else_blk,
         args: vec![],
-        ops: vec![
-            TirOp::new(OpCode::ScfWhile, vec![], vec![])
-                .with_dialect(Dialect::Scf)
-                .with_attrs(HashMap::default()),
-        ],
+        ops: vec![TirOp::new(OpCode::ScfWhile, vec![], vec![]).with_dialect(Dialect::Scf)],
         terminator: Terminator::Branch {
             target: join_blk,
             args: vec![],

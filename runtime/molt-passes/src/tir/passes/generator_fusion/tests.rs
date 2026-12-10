@@ -1,7 +1,7 @@
 use super::*;
 use crate::tir::blocks::{Terminator, TirBlock};
 use crate::tir::function::{TirFunction, TirModule};
-use crate::tir::ops::{AttrValue, OpCode, OpPayload, TirOp};
+use crate::tir::ops::{OpCode, OpPayload, TirOp};
 use crate::tir::target_info::TargetInfo;
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
@@ -41,8 +41,9 @@ fn op(opcode: OpCode, operands: Vec<ValueId>, results: Vec<ValueId>) -> TirOp {
     TirOp::new(opcode, operands, results)
 }
 fn op_v(opcode: OpCode, operands: Vec<ValueId>, results: Vec<ValueId>, value: i64) -> TirOp {
-    op(opcode, operands, results)
-        .with_payload(OpPayload::activation(opcode, None, value).expect("activation fixture"))
+    op(opcode, operands, results).with_payload(
+        OpPayload::numeric_wire_payload(opcode, None, value).expect("activation fixture"),
+    )
 }
 
 #[test]
@@ -293,7 +294,7 @@ fn append_counter_consumer(
             task_kind: Some(molt_ir::task_kind::TaskKind::Generator),
             ..Default::default()
         });
-        at.attrs.insert("value".into(), AttrValue::Int(64));
+        at.payload = molt_ir::tir::ops::OpPayload::AllocationSize(64);
         e.ops.push(at);
         let mut iter = op(OpCode::Copy, vec![g], vec![it]);
         iter.origin = Some(molt_ir::OpKind::Iter);
@@ -670,7 +671,8 @@ fn fusion_keeps_the_consumer_latch_poll_and_its_exception_transfer() {
                     .has_successor(block_of_label(&caller, 90))
             );
             assert_eq!(
-                observation.attrs, expected.attrs,
+                observation.source_site(),
+                expected.source_site(),
                 "{opcode:?}, split={split_latch}"
             );
             assert_eq!(observation.operands, expected.operands);
@@ -1975,9 +1977,7 @@ fn observable_poll_keeps_its_frame_on_every_exception_edge() {
         .position(|operation| operation.opcode == OpCode::AllocTask)
         .expect("the consumer allocates its generator");
     ops[allocation].operands.push(unread);
-    ops[allocation]
-        .attrs
-        .insert("value".into(), AttrValue::Int(72));
+    ops[allocation].payload = molt_ir::tir::ops::OpPayload::AllocationSize(72);
     ops.insert(allocation, TirOp::const_int(42, unread));
     let candidate = only_candidate(&poll, &caller);
     let function = candidate.function;

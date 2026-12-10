@@ -75,22 +75,46 @@ _TYPED_PAYLOAD_SELECTION_CONTROLS = (
         "f1da76265d",
         "threading_reachability_disables_promotion_module_wide",
     ),
+    (
+        "b53d020d46^",
+        "b53d020d46",
+        "trace_lifecycle_is_nonowning_but_observes_arbitrary_heap",
+    ),
+    (
+        "b53d020d46^",
+        "b53d020d46",
+        "a_leaf_over_exact_ints_links_no_record",
+    ),
+    (
+        "d02218510e^",
+        "d02218510e",
+        "checked_runtime_integer_success_flows_to_arithmetic_and_keeps_promoted_storage",
+    ),
+    (
+        "bbac245c51^",
+        "bbac245c51",
+        "generated_shapes_reject_incomplete_and_excess_payloads_without_defaults",
+    ),
 )
 
 
 @pytest.mark.parametrize(("base", "tip", "test"), _TYPED_PAYLOAD_SELECTION_CONTROLS)
-def test_typed_payload_changes_select_consumers(
-    base: str, tip: str, test: str
-) -> None:
-    from tools.molt_dev_policy import GateConfig
+def test_typed_payload_changes_select_consumers(base: str, tip: str, test: str) -> None:
+    from tools.molt_dev import Git
+    from tools.molt_dev_policy import GateConfig, _plan_changes
+    from tools.proof_plan import PLAN_PATH
 
     root = consumer_gate.ROOT
     if _git(root, "rev-parse", "--is-shallow-repository").strip() == "true":
         pytest.skip("historical selection controls require the landing history")
     changed = consumer_gate.changed_paths(root, tip, base=base)
-    plan = root / "tools/proof_plan.toml"
-    config = GateConfig.parse(plan.read_text(encoding="utf-8"), str(plan), root=root)
-    gates, _ = config.select(changed)
+    plan = root / PLAN_PATH
+    policy = plan.read_text(encoding="utf-8")
+    config = GateConfig.parse(policy, str(plan), root=root)
+    plan_changes = (
+        _plan_changes(Git(root), base, policy) if PLAN_PATH in changed else None
+    )
+    gates, _ = config.select(changed, plan_changes=plan_changes)
     assert any(test in str(gate.command) for gate in gates)
 
 

@@ -335,18 +335,6 @@ fn assemble_function(ir: &FunctionIR, cfg: &CFG, ssa: SsaOutput) -> TirFunction 
         entry_block,
         param_types,
     );
-    function.attrs = {
-        let mut a = super::ops::AttrDict::default();
-        if let Some(source_file) = &ir.source_file
-            && !source_file.is_empty()
-        {
-            a.insert(
-                super::ops::SOURCE_FILE_ATTR.into(),
-                super::ops::AttrValue::Str(source_file.clone()),
-            );
-        }
-        a
-    };
     function.label_id_map = label_id_map;
     function.loop_roles = loop_roles;
     function.loop_pairs = loop_pairs;

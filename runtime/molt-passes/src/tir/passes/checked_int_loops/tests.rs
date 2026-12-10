@@ -996,7 +996,7 @@ fn short_ascii_region_preserves_the_generic_parser_and_observers() {
                 (
                     op.exception_label()
                         .expect("poll lost its exception target"),
-                    op.attrs["_source_op_idx"].clone(),
+                    op.source_op_index().expect("poll lost its source index"),
                     op.source_span,
                 )
             })

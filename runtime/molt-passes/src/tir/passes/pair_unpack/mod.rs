@@ -48,7 +48,7 @@ use super::PassStats;
 use crate::tir::blocks::{BlockId, Terminator};
 use crate::tir::dominators::{exception_label_to_block, is_exception_transfer_edge};
 use crate::tir::function::TirFunction;
-use crate::tir::ops::{AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::values::ValueId;
 
 /// Why a step-then-unpack site keeps its item tuple.
@@ -147,10 +147,7 @@ pub(crate) fn analyze(func: &TirFunction) -> (Vec<Plan>, Vec<SiteOutcome>) {
             let step = At { block, op };
             let result = prove(func, &uses, &entries, step, unpack);
             outcomes.push(SiteOutcome {
-                line: match tir_op.attrs.get("_source_line") {
-                    Some(AttrValue::Int(line)) => Some(*line),
-                    _ => None,
-                },
+                line: tir_op.source_site().map(|site| i64::from(site.line)),
                 result,
             });
             if result.is_ok() {

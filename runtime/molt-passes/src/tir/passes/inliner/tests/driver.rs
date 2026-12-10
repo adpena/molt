@@ -425,14 +425,12 @@ fn run_inliner_two_sites_same_block_both_inlined() {
     let y = g.fresh_value();
     let sum = g.fresh_value();
     let entry = g.entry_block;
-    let mk_call = |name: &str, out: ValueId| {
-        let mut a = AttrDict::default();
-        a.insert("s_value".into(), AttrValue::Str(name.to_string()));
-        TirOp::new(OpCode::Call, vec![], vec![out]).with_attrs(a)
+    let mk_call = |out: ValueId| {
+        TirOp::new(OpCode::Call, vec![], vec![out]).with_callee(Some(molt_ir::FunctionId(1)))
     };
     let block = g.block_mut(entry);
-    block.ops.push(mk_call("constfn", x));
-    block.ops.push(mk_call("constfn", y));
+    block.ops.push(mk_call(x));
+    block.ops.push(mk_call(y));
     block
         .ops
         .push(TirOp::new(OpCode::Add, vec![x, y], vec![sum]));
@@ -711,7 +709,7 @@ fn capture_budget_removes_call_and_local_allocation_only_for_noncapturing_formal
         let root = func.fresh_value();
         let result = func.fresh_value();
         let mut allocation = TirOp::new(OpCode::Alloc, vec![], vec![root]);
-        allocation.attrs.insert("value".into(), AttrValue::Int(8));
+        allocation.payload = molt_ir::tir::ops::OpPayload::AllocationSize(8);
         if finalizer {
             allocation.set_flag(molt_ir::tir::op_flags::TirOpFlag::DefinesDel, true);
         }

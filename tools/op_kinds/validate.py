@@ -13,6 +13,7 @@ from tools.correspondence_sources import parse_rust_enum_variants
 from .paths import TABLE, tir_path
 from .schema import (
     ALLOCATION_FAILURE_VALUES,
+    INTEGER_OPERAND_USE_RULES,
     FRESH_CONTAINER_RULES,
     opcode_raises,
     FUNCTION_REFERENCE_ROLES,
@@ -332,6 +333,12 @@ def load_table(table_path: Path = TABLE) -> dict:
         # discipline): a new OpCode cannot render until it states whether each
         # operand is borrowed or consumed. Fail-loud — no silent borrow default.
         _validate_operand_ownership(name, row.get("operand_ownership"))
+        integer_operand_use = row.get("integer_operand_use")
+        if (
+            not isinstance(integer_operand_use, str)
+            or integer_operand_use not in INTEGER_OPERAND_USE_RULES
+        ):
+            raise OpKindTableError(f"opcode {name}: invalid or missing integer_operand_use")
         if not isinstance(row.get("result_absorbs_operands"), bool):
             raise OpKindTableError(
                 f"opcode {name}: 'result_absorbs_operands' must be a bool"
@@ -1807,13 +1814,18 @@ def _validate_ssa_attr_transport(
             raise OpKindTableError(
                 f"ssa_original_kind_preserving_kinds must not include {forbidden!r}"
             )
-    immediates = data.get("activation_immediate_kinds")
+    immediates = data.get("numeric_immediate_kinds")
     kinds = registered_simpleir_kinds(data)
     payloads = {
         "FrameEntry",
         "FrameHome",
         "PublishLocation",
         "ActivationSlot",
+        "AllocationSize",
+        "CallableArity",
+        "BuiltinExceptionTag",
+        "ExceptionFieldIndex",
+        "FrameLocalsShared",
         "ResumeState",
     }
     if not isinstance(immediates, dict) or any(
@@ -1821,7 +1833,7 @@ def _validate_ssa_attr_transport(
         for kind, payload in immediates.items()
     ):
         raise OpKindTableError(
-            "activation_immediate_kinds must map registered kinds to activation payload variants"
+            "numeric_immediate_kinds must map registered kinds to numeric payload variants"
         )
 
 

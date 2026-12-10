@@ -109,7 +109,7 @@ class ExceptionLoweringMixin(GeneratorMixinBase):
         builtin exception has one (runtime/exception_kinds.toml).
         """
         kind_tag = BUILTIN_EXCEPTION_CODES[kind]
-        metadata = {"exception_name": kind, "exception_tag": kind_tag}
+        metadata = {"exception_tag": kind_tag}
         exc_val = MoltValue(self.next_var(), type_hint="exception")
         # The tag construction fixes the builtin layout (errno promotion keeps
         # the OSError layout), so the fact survives every callback.
@@ -216,7 +216,7 @@ class ExceptionLoweringMixin(GeneratorMixinBase):
                 kind="EXCEPTION_MATCH_BUILTIN",
                 args=[exc_val],
                 result=result,
-                metadata={"exception_name": builtin_name, "exception_tag": tag},
+                metadata={"exception_tag": tag},
             )
         )
         return result

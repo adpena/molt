@@ -10,11 +10,10 @@ use molt_ir::runtime_fn_generated::RuntimeFn;
 
 use crate::tir::function::{TirFunction, TirModule};
 use crate::tir::op_kinds_generated::{
-    ModuleConcurrencyMarkerSourceRole, ModuleSlotAccessRole, opcode_has_ssa_name_table,
-    opcode_is_state_machine_table, opcode_module_concurrency_marker_source_role_table,
-    opcode_module_slot_access_role_table,
+    ModuleConcurrencyMarkerSourceRole, ModuleSlotAccessRole, opcode_is_state_machine_table,
+    opcode_module_concurrency_marker_source_role_table, opcode_module_slot_access_role_table,
 };
-use crate::tir::ops::{AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::values::ValueId;
 
 use super::super::alias_analysis::AliasAnalysisResult;
@@ -25,15 +24,10 @@ pub(super) fn module_has_concurrency_markers(module: &TirModule) -> bool {
             for op in &block.ops {
                 if match opcode_module_concurrency_marker_source_role_table(op.opcode) {
                     ModuleConcurrencyMarkerSourceRole::ModuleName => {
-                        let name = if opcode_has_ssa_name_table(op.opcode) {
-                            op.name(func.names())
-                        } else {
-                            match op.attrs.get("s_value") {
-                                Some(AttrValue::Str(name)) => Some(name.as_str()),
-                                _ => None,
-                            }
-                        };
-                        name.is_some_and(|name| name == "threading" || name == "_thread")
+                        op.name_id().is_some_and(|id| {
+                            let names = func.names();
+                            Some(id) == names.find("threading") || Some(id) == names.find("_thread")
+                        })
                     }
                     ModuleConcurrencyMarkerSourceRole::ThreadIntrinsicCallee => {
                         op.runtime.is_some_and(RuntimeFn::is_thread_entry)

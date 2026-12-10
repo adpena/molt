@@ -162,19 +162,9 @@ mod tests {
     use super::*;
     use crate::representation_plan::ProducerCarrierPlan;
     use crate::tir::function::TirFunction;
-    use crate::tir::ops::{AttrDict, AttrValue};
     use crate::tir::values::ValueId;
 
     /// Lower one constant op binding %0; the fact is the carrier it bound.
-    fn constant(opcode: OpCode, attrs: &[(&str, AttrValue)]) -> Run<Option<HeldCarrier>> {
-        let mut dict = AttrDict::default();
-        for (key, value) in attrs {
-            dict.insert((*key).into(), value.clone());
-        }
-        let op = TirOp::new(opcode, vec![], vec![ValueId(0)]).with_attrs(dict);
-        lower_named_constant(op, molt_ir::tir::names::TirNameInterner::default())
-    }
-
     fn lower_named_constant(
         op: TirOp,
         names: molt_ir::tir::names::TirNameInterner,
@@ -228,7 +218,10 @@ mod tests {
             assert_eq!(run.fact, Some(HeldCarrier::RawBool));
             assert_eq!(run.results, [Value::Bit(expected)]);
         }
-        let run = constant(OpCode::ConstNone, &[]);
+        let run = lower_named_constant(
+            TirOp::new(OpCode::ConstNone, vec![], vec![ValueId(0)]),
+            Default::default(),
+        );
         assert_eq!(run.fact, Some(HeldCarrier::Boxed));
         assert_eq!(run.results, [Value::Word(NONE_WORD)]);
         assert!(run.runtime_calls.is_empty());

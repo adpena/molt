@@ -885,7 +885,6 @@ impl Emitter<'_> {
         let mut error = OpIR::new(OpKind::ExceptionNewBuiltinEmpty);
         let kind = BuiltinExc::NotImplementedError;
         error.value = Some(i64::from(kind as u16));
-        error.s_value = Some(kind.name().to_owned());
         error.args = Some(Vec::new());
         let error = evaluator.value(error, pos).name;
         evaluator.runtime_call(RuntimeFn::ExceptionTracePrepend, [error.clone()], pos);

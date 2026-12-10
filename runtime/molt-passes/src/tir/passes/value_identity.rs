@@ -62,14 +62,13 @@ pub fn no_heap_alias_source(op: &TirOp) -> Option<ValueId> {
         return Some(source);
     }
     use crate::tir::op_kinds_generated::{
-        AliasTransparentAliasRole, copy_kind_is_explicit_no_heap_move_table,
-        opcode_alias_transparent_alias_role_table, simpleir_op_shape,
+        AliasSlotObservation, copy_kind_is_explicit_no_heap_move_table, simpleir_op_shape,
     };
     if op.results.len() != 1 {
         return None;
     }
-    let arity = match opcode_alias_transparent_alias_role_table(op.opcode) {
-        AliasTransparentAliasRole::Copy => match op.origin {
+    let arity = match op.opcode.definition().slot_observation {
+        AliasSlotObservation::TransparentAlias => match op.origin {
             None => 1,
             Some(kind) if copy_kind_is_explicit_no_heap_move_table(kind) => {
                 simpleir_op_shape(kind).map_or(1, |shape| shape.operands)
@@ -118,7 +117,6 @@ pub(crate) fn fold_forwarded_identity(func: &mut TirFunction) -> bool {
             op.clear_simple_ir_result_names();
             op.clear_exact_result_proof();
             op.clear_argument_custody();
-            op.attrs.clear();
             op.payload = crate::tir::ops::OpPayload::Bool(!negated);
             changed = true;
         }

@@ -17,7 +17,7 @@ use crate::tir::function::TirFunction;
 use crate::tir::op_kinds_generated::{
     BoxedAllocationLayoutRule, opcode_boxed_allocation_layout_rule_table,
 };
-use crate::tir::ops::{AttrValue, TirOp};
+use crate::tir::ops::TirOp;
 use crate::tir::passes::alias_analysis::{AliasAnalysis, AliasAnalysisResult, MemRegion};
 use crate::tir::passes::value_identity::ScalarFacts;
 use crate::tir::passes::value_range::{ValueRange, ValueRangeResult, compute_with_scalar_facts};
@@ -74,19 +74,17 @@ pub fn boxed_allocation_layout(op: &TirOp) -> Option<FixedLayoutAllocation> {
             BoxedAllocationLayoutRule::ClassMissing => (1, word, OldSlotValue::FreshEmpty),
             BoxedAllocationLayoutRule::None => return None,
         };
-    let Some(AttrValue::Int(payload_bytes)) = op.attrs.get("value") else {
-        return None;
-    };
+    let payload_bytes = op.payload.allocation_size()?;
     if op.results.len() != 1
         || op.operands.len() != operand_count
-        || *payload_bytes < word
-        || *payload_bytes % word != 0
+        || payload_bytes < word
+        || payload_bytes % word != 0
     {
         return None;
     }
     Some(FixedLayoutAllocation {
         result: op.results[0],
-        payload_bytes: *payload_bytes,
+        payload_bytes,
         reserved_tail_bytes,
         initial_value,
     })

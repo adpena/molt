@@ -1,7 +1,6 @@
 use super::run;
 use crate::tir::blocks::{Terminator, TirBlock};
 use crate::tir::function::TirFunction;
-use crate::tir::op_kinds_generated::opcode_raises_table as is_potentially_throwing;
 use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::{TirValue, ValueId};
@@ -155,7 +154,7 @@ fn index_kept_when_result_dead() {
     let stats = run(&mut func);
 
     assert_eq!(stats.ops_removed, 0);
-    assert!(is_potentially_throwing(OpCode::Index));
+    assert!(!OpCode::Index.definition().effects.nothrow);
     assert!(
         func.block(func.entry_block)
             .ops
@@ -186,7 +185,7 @@ fn ord_at_kept_when_result_dead() {
     let stats = run(&mut func);
 
     assert_eq!(stats.ops_removed, 0);
-    assert!(is_potentially_throwing(OpCode::OrdAt));
+    assert!(!OpCode::OrdAt.definition().effects.nothrow);
     assert!(
         func.block(func.entry_block)
             .ops
@@ -219,7 +218,7 @@ fn module_get_attr_kept_when_result_dead() {
     let stats = run(&mut func);
 
     assert_eq!(stats.ops_removed, 0);
-    assert!(is_potentially_throwing(OpCode::ModuleGetAttr));
+    assert!(!OpCode::ModuleGetAttr.definition().effects.nothrow);
     assert!(
         func.block(func.entry_block)
             .ops
@@ -251,7 +250,7 @@ fn module_cache_get_kept_when_result_dead() {
     let stats = run(&mut func);
 
     assert_eq!(stats.ops_removed, 0);
-    assert!(is_potentially_throwing(OpCode::ModuleCacheGet));
+    assert!(!OpCode::ModuleCacheGet.definition().effects.nothrow);
     assert!(
         func.block(func.entry_block)
             .ops
@@ -328,7 +327,7 @@ fn module_get_global_kept_when_result_dead() {
     let stats = run(&mut func);
 
     assert_eq!(stats.ops_removed, 0);
-    assert!(is_potentially_throwing(OpCode::ModuleGetGlobal));
+    assert!(!OpCode::ModuleGetGlobal.definition().effects.nothrow);
     assert!(
         func.block(func.entry_block)
             .ops
@@ -361,7 +360,7 @@ fn module_get_name_kept_when_result_dead() {
     let stats = run(&mut func);
 
     assert_eq!(stats.ops_removed, 0);
-    assert!(is_potentially_throwing(OpCode::ModuleGetName));
+    assert!(!OpCode::ModuleGetName.definition().effects.nothrow);
     assert!(
         func.block(func.entry_block)
             .ops
@@ -387,7 +386,7 @@ fn assert_module_mutation_kept_when_result_dead(opcode: OpCode, operands: Vec<Va
 
     assert_eq!(stats.ops_removed, 0);
     assert!(
-        is_potentially_throwing(opcode),
+        !opcode.definition().effects.nothrow,
         "{opcode:?} must be modeled as potentially throwing"
     );
     assert!(

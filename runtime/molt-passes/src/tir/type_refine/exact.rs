@@ -721,10 +721,9 @@ impl<'a> ExactScalarPlan<'a> {
                     .collect();
                 let instance =
                     crate::tir::op_semantics::op_instance_facts(op.opcode, &operand_types);
-                let effects = instance.as_ref().map_or_else(
-                    || crate::tir::op_kinds_generated::opcode_effects_table(op.opcode),
-                    |facts| facts.effects,
-                );
+                let effects = instance
+                    .as_ref()
+                    .map_or_else(|| op.opcode.definition().effects, |facts| facts.effects);
                 if let Some(ty) = instance.and_then(|facts| facts.result_type) {
                     vec![ty; op.results.len()]
                 } else if let Some(ty) =

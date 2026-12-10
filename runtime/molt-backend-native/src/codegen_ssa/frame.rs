@@ -12,7 +12,7 @@ use molt_ir::{ExecutionContextPolicy, OpKind};
 use crate::representation_plan::ProducerCarrierPlan;
 use crate::tir::blocks::BlockId;
 use crate::tir::function::TirFunction;
-use crate::tir::ops::{AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 
 /// The physical activation an operation observes. A lent record is addressable
 /// by the body, while only an owned record can be installed or retired.
@@ -424,8 +424,7 @@ impl<B: RecordPlacement> super::function::FunctionCx<'_, B> {
                 });
             }
             assert_eq!(op.opcode, OpCode::FrameEntryAdmits);
-            let (Some(AttrValue::Str(owner)), [function]) =
-                (op.attrs.get("s_value"), op.operands.as_slice())
+            let (Some(owner), [function]) = (op.name(self.func.names()), op.operands.as_slice())
             else {
                 return None;
             };
@@ -473,7 +472,7 @@ impl<B: RecordPlacement> super::function::FunctionCx<'_, B> {
                     self.fatal("trace_enter_slot requires local execution-context ownership");
                     return true;
                 };
-                let Some(AttrValue::Str(owner)) = op.attrs.get("s_value") else {
+                let Some(owner) = op.name(self.func.names()) else {
                     self.fatal("trace_enter_slot lacks its program slot");
                     return true;
                 };

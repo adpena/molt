@@ -31,6 +31,7 @@ const METHOD_SITE_KINDS: &[crate::OpKind] = &[
 pub enum OpShapeViolation {
     ForbiddenVar,
     ForbiddenValue,
+    BuiltinExceptionSpelling,
     CodeSlotSymbol,
     UnboundCodeSlot,
     ModuleSlotSymbol,
@@ -77,6 +78,9 @@ impl std::fmt::Display for OpShapeDiagnostic {
             }
             OpShapeViolation::ForbiddenValue => {
                 write!(f, "forbids numeric `value`; program identity is symbolic")
+            }
+            OpShapeViolation::BuiltinExceptionSpelling => {
+                write!(f, "forbids `s_value`; the builtin exception tag is the sole identity")
             }
             OpShapeViolation::CodeSlotSymbol => {
                 write!(f, "requires a nonempty code-owner symbol in `s_value`")
@@ -232,32 +236,22 @@ pub fn validate_program_slot_symbol(
     kind: crate::OpKind,
     symbol: Option<&str>,
 ) -> Result<(), OpShapeDiagnostic> {
-    if matches!(
-        kind,
-        crate::OpKind::CodeSlotSet
-            | crate::OpKind::NamespaceCodeCompiled
-            | crate::OpKind::FunctionInitCompiled
-            | crate::OpKind::TraceEnterSlot
-    ) && symbol.is_none_or(str::is_empty)
-    {
-        return Err(OpShapeDiagnostic {
-            family: "code_metadata",
-            kind: kind.to_string(),
-            violation: OpShapeViolation::CodeSlotSymbol,
-        });
-    }
-    if matches!(
-        kind,
-        crate::OpKind::ModuleSlot | crate::OpKind::StaticCellBase
-    ) && symbol.is_none_or(str::is_empty)
-    {
-        return Err(OpShapeDiagnostic {
-            family: "module_registry",
-            kind: kind.to_string(),
-            violation: OpShapeViolation::ModuleSlotSymbol,
-        });
-    }
-    Ok(())
+    use crate::code_slots::ProgramSlotKind;
+    let Some(slot) = kind
+        .program_slot_kind()
+        .filter(|_| symbol.is_none_or(str::is_empty))
+    else {
+        return Ok(());
+    };
+    let (family, violation) = match slot {
+        ProgramSlotKind::Code => ("code_metadata", OpShapeViolation::CodeSlotSymbol),
+        ProgramSlotKind::Module => ("module_registry", OpShapeViolation::ModuleSlotSymbol),
+    };
+    Err(OpShapeDiagnostic {
+        family,
+        kind: kind.to_string(),
+        violation,
+    })
 }
 
 /// Generated carriers require a class statement symbol. An init-dominated
@@ -318,6 +312,18 @@ fn validate_simple_op_shape(op: &OpIR) -> Result<(), OpShapeDiagnostic> {
         }
     }
     validate_op_shape(op.kind, op.args.as_ref().map(Vec::len), op.value)?;
+    if op.s_value.is_some()
+        && matches!(
+            crate::tir::op_kinds_generated::numeric_immediate_for_kind_table(op.kind, 0),
+            Some(crate::tir::ops::OpPayload::BuiltinExceptionTag(_))
+        )
+    {
+        return Err(OpShapeDiagnostic {
+            family: "builtin_exception",
+            kind: op.kind.to_string(),
+            violation: OpShapeViolation::BuiltinExceptionSpelling,
+        });
+    }
     validate_program_slot_symbol(op.kind, op.s_value.as_deref())?;
     validate_class_definition_symbol(
         op.kind,
@@ -1268,6 +1274,18 @@ mod op_shape_tests {
                 );
             }
         }
+        let mut matcher = OpIR::new(crate::OpKind::ExceptionMatchBuiltin);
+        matcher.args = Some(vec!["error".into()]);
+        matcher.value = Some(31); // TypeError
+        assert!(validate_simple_op_shape(&matcher).is_ok());
+        matcher.s_value = Some("ValueError".into());
+        assert!(matches!(
+            validate_simple_op_shape(&matcher),
+            Err(OpShapeDiagnostic {
+                violation: OpShapeViolation::BuiltinExceptionSpelling,
+                ..
+            })
+        ));
         // Source lines are not code-slot identities and retain their distinct policy.
         assert!(validate_op_shape(crate::OpKind::Line, None, None).is_ok());
         assert!(validate_op_shape(crate::OpKind::CodeNew, Some(9), None).is_ok());

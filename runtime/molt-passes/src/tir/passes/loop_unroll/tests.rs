@@ -1,7 +1,7 @@
 use super::*;
 use crate::tir::blocks::{LoopRole, Terminator, TirBlock};
 use crate::tir::function::TirFunction;
-use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::{TirValue, ValueId};
 
@@ -556,11 +556,7 @@ fn unrolls_with_check_exception_observation_in_body() {
     func.block_mut(body).ops.insert(
         0,
         TirOp::new(OpCode::CheckException, vec![], vec![])
-            .with_attrs({
-                let mut m = AttrDict::default();
-                m.insert("value".into(), AttrValue::Int(99));
-                m
-            })
+            .with_payload(molt_ir::tir::ops::OpPayload::ExceptionLabel(99))
             .with_exception_edge_kind(crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin),
     );
     func.has_exception_handling = true;
@@ -1483,8 +1479,7 @@ fn unrolled_inplace_add_shared_exit_round_trips_to_simple_ir() {
                 .with_simple_ir_out(total_name),
             // store-to-slot: Copy(value, slot) -> () (no result, 2 operands)
             TirOp::new(OpCode::Copy, vec![acc_next, slot], vec![])
-                .with_origin(molt_ir::OpKind::Store)
-                .with_attrs({ AttrDict::default() }),
+                .with_origin(molt_ir::OpKind::Store),
             add_op(iv_view, step_val, iv_next),
         ],
         terminator: Terminator::Branch {

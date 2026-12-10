@@ -312,7 +312,6 @@ impl<'t> Emitter<'t> {
         let message = self.string(message);
         let mut error = OpIR::new(OpKind::ExceptionNewBuiltinOne);
         error.value = Some(i64::from(kind as u16));
-        error.s_value = Some(kind.name().to_owned());
         error.args = Some(vec![message]);
         let error = self.value(error, pos).name;
         self.check(self.exception_label);

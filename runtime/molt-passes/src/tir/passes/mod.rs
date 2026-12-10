@@ -231,7 +231,6 @@ mod tests {
             function.entry_block = entry;
             function.next_value = 0;
             function.next_block = 1;
-            function.attrs = HashMap::default();
             function.value_types = HashMap::default();
             function
         }

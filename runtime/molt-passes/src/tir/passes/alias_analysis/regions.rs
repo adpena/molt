@@ -5,8 +5,7 @@
 //! decomposition; the union-find, borrow provenance, and cached
 //! [`super::AliasAnalysisResult`] consume these via the parent module.
 
-use crate::tir::op_kinds_generated::opcode_is_alias_rc_barrier_table;
-use crate::tir::ops::{OpCode, TirOp};
+use crate::tir::ops::TirOp;
 use crate::tir::values::ValueId;
 
 // ===========================================================================
@@ -86,26 +85,4 @@ fn boxed_words_overlap(left: i64, right: i64) -> bool {
 pub(super) fn typed_slot_obj_offset(op: &TirOp) -> Option<(ValueId, i64)> {
     op.plain_typed_slot_load()
         .or_else(|| op.plain_typed_slot_store())
-}
-
-// ===========================================================================
-// The barrier core — conservative superset of all four old lists
-// ===========================================================================
-
-/// The opcode-only "could this op capture/store/observe a reference count"
-/// predicate. This is the EXACT superset core that `refcount_elim::is_barrier`
-/// required, plus the additional ops that only ever *add* barriers (it is sound
-/// to over-barrier RC pairing). Operand-agnostic by design: an RC barrier blocks
-/// pairing regardless of which value the op touches.
-///
-/// Superset obligation vs the old `refcount_elim::is_barrier`: every opcode in
-/// that list ({Call, CallMethod, CallBuiltin, StoreAttr, StoreIndex, StateSwitch,
-/// StateTransition, StateYield, ClosureLoad, ClosureStore}) is present here.
-/// Exception control is also a barrier: `Raise` does not fall through, and
-/// `CheckException` carries an implicit handler edge whose payload retains are
-/// consumed only on that exceptional path. `TryStart` binds no payload and
-/// never transfers, but it is an impure region registration. Verified in
-/// `tests::rc_barrier_is_superset_*`.
-pub(super) fn opcode_is_rc_barrier(opcode: OpCode) -> bool {
-    opcode_is_alias_rc_barrier_table(opcode)
 }

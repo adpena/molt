@@ -131,8 +131,7 @@ mod tests {
     use super::*;
     use crate::tir::op_kinds_generated::{
         GvnNumberingRole, TypeRefineOperandTypeRule, opcode_accepts_operand_count,
-        opcode_effects_table, opcode_gvn_numbering_role_table,
-        opcode_type_refine_operand_type_rule_table,
+        opcode_gvn_numbering_role_table, opcode_type_refine_operand_type_rule_table,
     };
 
     #[test]
@@ -155,12 +154,8 @@ mod tests {
 
     #[test]
     fn builtin_reference_lookup_keeps_opaque_effects_without_allocation_facts() {
-        use crate::tir::ops::{AttrDict, AttrValue};
         let mut names = molt_ir::tir::names::TirNameInterner::default();
         for named in [false, true] {
-            let mut attrs = AttrDict::default();
-
-            attrs.insert("value".into(), AttrValue::Int(1));
             let op = TirOp::new(
                 OpCode::Copy,
                 if named { vec![ValueId(0)] } else { vec![] },
@@ -168,7 +163,7 @@ mod tests {
             )
             .with_origin(molt_ir::OpKind::BuiltinFunc)
             .with_runtime(molt_ir::runtime_fn_generated::RuntimeFn::Len)
-            .with_attrs(attrs)
+            .with_payload(molt_ir::tir::ops::OpPayload::CallableArity(1))
             .with_routing(molt_ir::tir::op_routing::OpRouting {
                 builtin_name: named.then(|| names.intern("len")),
                 ..Default::default()
@@ -178,18 +173,6 @@ mod tests {
                 crate::tir::op_kinds_generated::OPCODE_EFFECTS_IMPURE
             );
             assert!(!crate::tir::op_kinds_generated::opcode_is_escape_alloc_site_table(op.opcode));
-        }
-    }
-
-    // Unified generated operation-effect oracle.
-    #[test]
-    fn generated_exception_projection_agrees_for_every_opcode() {
-        for &opcode in crate::tir::op_kinds_generated::ALL_OPCODES {
-            assert_eq!(
-                opcode_effects_table(opcode).nothrow,
-                !crate::tir::op_kinds_generated::opcode_raises_table(opcode),
-                "{opcode:?}: effect and exception consumers must share one throw fact",
-            );
         }
     }
 
@@ -211,7 +194,7 @@ mod tests {
             let category = crate::tir::op_kinds_generated::opcode_predicate_semantics(op);
             if category == Some(crate::tir::op_kinds_generated::PredicateSemantics::Containment) {
                 assert_eq!(role, GvnNumberingRole::Never);
-                let coarse = opcode_effects_table(op);
+                let coarse = op.definition().effects;
                 assert!(
                     !coarse.consistent || !coarse.effect_free,
                     "{op:?}: generic predicate must not be CSE-safe"
@@ -221,7 +204,7 @@ mod tests {
             if role == GvnNumberingRole::Never {
                 continue;
             }
-            let coarse = opcode_effects_table(op);
+            let coarse = op.definition().effects;
             if coarse.consistent && coarse.effect_free {
                 continue;
             }
@@ -256,14 +239,14 @@ mod tests {
     fn value_selection_requires_exact_left_operand_for_effect_elision() {
         for opcode in [OpCode::And, OpCode::Or] {
             assert!(
-                crate::tir::op_kinds_generated::opcode_raises_table(opcode),
+                !opcode.definition().effects.nothrow,
                 "{opcode:?}: __bool__ can raise"
             );
             assert!(
-                crate::tir::op_kinds_generated::opcode_is_side_effecting_table(opcode),
+                opcode.definition().side_effecting,
                 "{opcode:?}: __bool__ can mutate"
             );
-            let coarse = opcode_effects_table(opcode);
+            let coarse = opcode.definition().effects;
             assert!(!coarse.consistent || !coarse.effect_free);
             let op = TirOp::new(opcode, vec![ValueId(0), ValueId(1)], vec![ValueId(2)]);
             assert!(op_may_throw_with_types(&op, &HashMap::default()));

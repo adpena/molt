@@ -321,7 +321,6 @@ pub(super) fn clone_function_body_with_fresh_ids(
                     op,
                     op.operands.iter().map(|v| remap(*v, &value_map)).collect(),
                     op.results.iter().map(|v| remap(*v, &value_map)).collect(),
-                    op.attrs.clone(),
                 );
                 remap_exception_label(&mut cloned, &label_remap, &callee.name);
                 if let Some(remap) = &name_remap {

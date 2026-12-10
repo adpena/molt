@@ -12,7 +12,7 @@
 use crate::deterministic_hash::HashMap;
 use crate::tir::names::{TirNameId, TirNameInterner};
 use crate::tir::op_routing::ClassDefinition;
-use crate::tir::ops::{AttrValue, TirOp};
+use crate::tir::ops::TirOp;
 
 use sha2::{Digest, Sha256};
 
@@ -166,10 +166,7 @@ impl ExactMethod<TirNameId, ClassDefinition> {
         {
             return Err("exact_method must describe a synchronous function creation");
         }
-        let arity = match op.attrs.get("value") {
-            Some(AttrValue::Int(n)) => Some(*n),
-            _ => None,
-        };
+        let arity = op.payload.callable_arity();
         self.project_names(names, std::convert::identity)
             .validate(op.origin, arity)
     }

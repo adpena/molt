@@ -13,8 +13,9 @@ fn text_protocol_results_do_not_mint_exact_string_or_alias_operand_facts() {
         let mut func = single_block_func(
             vec![
                 TirOp::const_str("", ValueId(0)),
-                make_op(OpCode::Copy, vec![], vec![ValueId(1)], int_attr(0))
-                    .with_origin(molt_ir::OpKind::FrameHomeLoad),
+                TirOp::new(OpCode::Copy, vec![], vec![ValueId(1)])
+                    .with_origin(molt_ir::OpKind::FrameHomeLoad)
+                    .with_payload(molt_ir::tir::ops::OpPayload::FrameHome(0)),
                 make_op(
                     OpCode::Copy,
                     if arity == 2 {
@@ -23,16 +24,10 @@ fn text_protocol_results_do_not_mint_exact_string_or_alias_operand_facts() {
                         vec![ValueId(1)]
                     },
                     vec![ValueId(2)],
-                    AttrDict::default(),
                 )
                 .with_origin(kind),
-                make_op(
-                    OpCode::Copy,
-                    vec![ValueId(2)],
-                    vec![ValueId(3)],
-                    AttrDict::default(),
-                )
-                .with_origin(molt_ir::OpKind::CopyVar),
+                make_op(OpCode::Copy, vec![ValueId(2)], vec![ValueId(3)])
+                    .with_origin(molt_ir::OpKind::CopyVar),
             ],
             4,
         );
@@ -48,16 +43,16 @@ fn text_protocol_results_do_not_mint_exact_string_or_alias_operand_facts() {
 }
 
 fn scalar_home_store(operands: Vec<ValueId>, results: Vec<ValueId>) -> TirOp {
-    let attrs = int_attr(0);
-
-    make_op(OpCode::Copy, operands, results, attrs).with_origin(molt_ir::OpKind::FrameHomeStore)
+    TirOp::new(OpCode::Copy, operands, results)
+        .with_origin(molt_ir::OpKind::FrameHomeStore)
+        .with_payload(molt_ir::tir::ops::OpPayload::FrameHome(0))
 }
 
 #[test]
 fn home_publication_preserves_exact_scalars_without_alias_or_effect_permission() {
     use crate::tir::op_kinds_generated::{
         copy_kind_is_binding_view_table, copy_kind_mints_owned_alias_ref_table,
-        kind_consumed_operand_table, opcode_effects_table,
+        kind_consumed_operand_table,
     };
     use crate::tir::passes::value_identity::{
         ScalarFacts, copy_value_source, forwarded_python_value_source, no_heap_alias_source,
@@ -68,7 +63,15 @@ fn home_publication_preserves_exact_scalars_without_alias_or_effect_permission()
         molt_ir::OpKind::BindingAlias,
     ] {
         let publish = |operands, results| {
-            make_op(OpCode::Copy, operands, results, int_attr(0)).with_origin(publication)
+            let payload = molt_ir::tir::ops::OpPayload::numeric_wire_payload(
+                OpCode::Copy,
+                Some(publication),
+                0,
+            )
+            .unwrap_or_default();
+            TirOp::new(OpCode::Copy, operands, results)
+                .with_origin(publication)
+                .with_payload(payload)
         };
         for (literal, expected) in [
             (TirOp::const_int(17, ValueId(0)), TirType::I64),
@@ -83,7 +86,7 @@ fn home_publication_preserves_exact_scalars_without_alias_or_effect_permission()
             }
             assert_eq!(copy_value_source(&store), None);
             assert_eq!(no_heap_alias_source(&store), None);
-            assert!(!opcode_effects_table(store.opcode).effect_free);
+            assert!(!store.opcode.definition().effects.effect_free);
             assert_eq!(
                 copy_kind_is_binding_view_table(publication),
                 publication == molt_ir::OpKind::FrameHomeStore
@@ -100,12 +103,7 @@ fn home_publication_preserves_exact_scalars_without_alias_or_effect_permission()
                 vec![
                     literal,
                     store,
-                    make_op(
-                        OpCode::Copy,
-                        vec![ValueId(1)],
-                        vec![ValueId(2)],
-                        AttrDict::default(),
-                    ),
+                    make_op(OpCode::Copy, vec![ValueId(1)], vec![ValueId(2)]),
                     publish(vec![ValueId(2)], vec![ValueId(3)]),
                 ],
                 4,
@@ -130,7 +128,7 @@ fn home_publication_preserves_exact_scalars_without_alias_or_effect_permission()
                     assert_eq!(current.opcode, original.opcode);
                     assert_eq!(current.operands, original.operands);
                     assert_eq!(current.results, original.results);
-                    assert_eq!(current.attrs, original.attrs);
+                    assert_eq!(current.source_site(), original.source_site());
                 }
             }
         }
@@ -140,29 +138,18 @@ fn home_publication_preserves_exact_scalars_without_alias_or_effect_permission()
 #[test]
 fn home_scalar_forwarding_does_not_mint_facts_from_hints_containers_or_loads() {
     use crate::tir::passes::value_identity::{ScalarFacts, forwarded_python_value_source};
-    let load_attrs = int_attr(0);
-
-    let load = make_op(OpCode::Copy, vec![], vec![ValueId(4)], load_attrs)
-        .with_origin(molt_ir::OpKind::FrameHomeLoad);
+    let load = TirOp::new(OpCode::Copy, vec![], vec![ValueId(4)])
+        .with_origin(molt_ir::OpKind::FrameHomeLoad)
+        .with_payload(molt_ir::tir::ops::OpPayload::FrameHome(0));
     assert_eq!(forwarded_python_value_source(&load), None);
     let mut func = single_block_func(
         vec![
             scalar_home_store(vec![ValueId(0)], vec![ValueId(1)]),
-            make_op(
-                OpCode::BuildList,
-                vec![],
-                vec![ValueId(2)],
-                AttrDict::default(),
-            ),
+            make_op(OpCode::BuildList, vec![], vec![ValueId(2)]),
             scalar_home_store(vec![ValueId(2)], vec![ValueId(3)]),
             load,
             // Pure copies keep their existing container identity contract.
-            make_op(
-                OpCode::Copy,
-                vec![ValueId(2)],
-                vec![ValueId(5)],
-                AttrDict::default(),
-            ),
+            make_op(OpCode::Copy, vec![ValueId(2)], vec![ValueId(5)]),
         ],
         6,
     );
@@ -240,32 +227,12 @@ fn operator_scalar_facts_reach_comparisons_without_promoting_parameter_hints() {
     ] {
         let mut func = single_block_func(
             vec![
-                make_op(left, vec![], vec![ValueId(1)], AttrDict::default()),
-                make_op(right, vec![], vec![ValueId(2)], AttrDict::default()),
-                make_op(
-                    opcode,
-                    vec![ValueId(1), ValueId(2)],
-                    vec![ValueId(3)],
-                    AttrDict::default(),
-                ),
-                make_op(
-                    OpCode::Eq,
-                    vec![ValueId(3), ValueId(3)],
-                    vec![ValueId(4)],
-                    AttrDict::default(),
-                ),
-                make_op(
-                    OpCode::Add,
-                    vec![ValueId(0), ValueId(0)],
-                    vec![ValueId(5)],
-                    AttrDict::default(),
-                ),
-                make_op(
-                    OpCode::Eq,
-                    vec![ValueId(5), ValueId(5)],
-                    vec![ValueId(6)],
-                    AttrDict::default(),
-                ),
+                make_op(left, vec![], vec![ValueId(1)]),
+                make_op(right, vec![], vec![ValueId(2)]),
+                make_op(opcode, vec![ValueId(1), ValueId(2)], vec![ValueId(3)]),
+                make_op(OpCode::Eq, vec![ValueId(3), ValueId(3)], vec![ValueId(4)]),
+                make_op(OpCode::Add, vec![ValueId(0), ValueId(0)], vec![ValueId(5)]),
+                make_op(OpCode::Eq, vec![ValueId(5), ValueId(5)], vec![ValueId(6)]),
             ],
             7,
         );
@@ -302,36 +269,11 @@ fn intrinsic_result_slots_preserve_exact_status_without_payload_or_purity_infere
         };
         let mut func = single_block_func(
             vec![
-                make_op(
-                    opcode,
-                    operands,
-                    vec![ValueId(2), ValueId(3)],
-                    AttrDict::default(),
-                ),
-                make_op(
-                    OpCode::Copy,
-                    vec![ValueId(3)],
-                    vec![ValueId(4)],
-                    AttrDict::default(),
-                ),
-                make_op(
-                    OpCode::And,
-                    vec![ValueId(3), ValueId(4)],
-                    vec![ValueId(5)],
-                    AttrDict::default(),
-                ),
-                make_op(
-                    OpCode::Or,
-                    vec![ValueId(3), ValueId(4)],
-                    vec![ValueId(6)],
-                    AttrDict::default(),
-                ),
-                make_op(
-                    OpCode::ExceptionPending,
-                    vec![],
-                    vec![ValueId(7)],
-                    AttrDict::default(),
-                ),
+                make_op(opcode, operands, vec![ValueId(2), ValueId(3)]),
+                make_op(OpCode::Copy, vec![ValueId(3)], vec![ValueId(4)]),
+                make_op(OpCode::And, vec![ValueId(3), ValueId(4)], vec![ValueId(5)]),
+                make_op(OpCode::Or, vec![ValueId(3), ValueId(4)], vec![ValueId(6)]),
+                make_op(OpCode::ExceptionPending, vec![], vec![ValueId(7)]),
             ],
             8,
         );
@@ -357,7 +299,7 @@ fn intrinsic_result_slots_preserve_exact_status_without_payload_or_purity_infere
             assert!(!exact.contains_key(&ValueId(2)));
             assert!(!proven.contains_key(&ValueId(2)));
             if opcode == OpCode::IterNextUnboxed {
-                let effects = crate::tir::op_kinds_generated::opcode_effects_table(opcode);
+                let effects = opcode.definition().effects;
                 assert!(!effects.nothrow && !effects.consistent && !effects.effect_free);
             } else {
                 for (operand, expected) in
@@ -370,8 +312,7 @@ fn intrinsic_result_slots_preserve_exact_status_without_payload_or_purity_infere
                 }
             }
         }
-        let effects =
-            crate::tir::op_kinds_generated::opcode_effects_table(OpCode::ExceptionPending);
+        let effects = OpCode::ExceptionPending.definition().effects;
         assert!(!effects.consistent && !effects.effect_free);
     }
 }
@@ -392,7 +333,6 @@ fn intrinsic_result_slots_reject_malformed_result_shapes_and_unknown_indices() {
                     opcode,
                     vec![ValueId(0), ValueId(1)],
                     results.clone(),
-                    AttrDict::default(),
                 )],
                 6,
             );
@@ -427,7 +367,6 @@ fn intrinsic_overflow_status_survives_loop_fanin_but_dynamic_edges_poison_exactn
                 OpCode::CheckedAdd,
                 vec![ValueId(0), ValueId(1)],
                 vec![ValueId(2), ValueId(3)],
-                AttrDict::default(),
             )],
             7,
         );
@@ -448,7 +387,6 @@ fn intrinsic_overflow_status_survives_loop_fanin_but_dynamic_edges_poison_exactn
                 OpCode::Or,
                 vec![ValueId(4), ValueId(3)],
                 vec![ValueId(5)],
-                AttrDict::default(),
             )],
             terminator: Terminator::CondBranch {
                 cond: ValueId(3),
@@ -544,12 +482,9 @@ fn exact_labelled_loop_facts_only_widen_for_admitted_exception_edges() {
                         TirOp::new(OpCode::TryStart, vec![], vec![]).with_exception_label(20),
                     );
                 } else if header_entry == HeaderEntry::Binding {
-                    entry.ops.push(make_op(
-                        OpCode::Call,
-                        vec![],
-                        vec![ValueId(8)],
-                        str_attr("opaque"),
-                    ));
+                    entry
+                        .ops
+                        .push(make_op(OpCode::Call, vec![], vec![ValueId(8)]));
                     let mut check = TirOp::new(OpCode::CheckException, vec![ValueId(8)], vec![])
                         .with_exception_label(20);
                     check.set_exception_edge_kind(
@@ -569,27 +504,16 @@ fn exact_labelled_loop_facts_only_widen_for_admitted_exception_edges() {
                     }],
                     ops: vec![
                         TirOp::new(OpCode::CheckException, vec![], vec![]).with_exception_label(21),
-                        make_op(
-                            OpCode::Copy,
-                            vec![ValueId(2)],
-                            vec![ValueId(6)],
-                            AttrDict::default(),
-                        )
-                        .with_origin(molt_ir::OpKind::BindingAlias),
+                        make_op(OpCode::Copy, vec![ValueId(2)], vec![ValueId(6)])
+                            .with_origin(molt_ir::OpKind::BindingAlias),
                         constant(ValueId(3), 1),
                         make_op(
                             OpCode::InplaceAdd,
                             vec![ValueId(6), ValueId(3)],
                             vec![ValueId(4)],
-                            AttrDict::default(),
                         ),
                         scalar_home_store(vec![ValueId(4)], vec![ValueId(7)]),
-                        make_op(
-                            OpCode::Lt,
-                            vec![ValueId(4), ValueId(1)],
-                            vec![ValueId(5)],
-                            AttrDict::default(),
-                        ),
+                        make_op(OpCode::Lt, vec![ValueId(4), ValueId(1)], vec![ValueId(5)]),
                     ],
                     terminator: Terminator::CondBranch {
                         cond: ValueId(5),
@@ -659,12 +583,7 @@ fn constants_resolve_to_concrete_types() {
         TirOp::const_float(PI, ValueId(1)),
         TirOp::const_str("hello", ValueId(2)),
         TirOp::const_bool(true, ValueId(3)),
-        make_op(
-            OpCode::ConstNone,
-            vec![],
-            vec![ValueId(4)],
-            AttrDict::default(),
-        ),
+        make_op(OpCode::ConstNone, vec![], vec![ValueId(4)]),
         TirOp::new(OpCode::ConstBytes, vec![], vec![ValueId(5)])
             .with_payload(molt_ir::tir::ops::OpPayload::literal_bytes(vec![0, 0xff])),
     ];
@@ -680,12 +599,7 @@ fn arithmetic_propagates_i64() {
     let ops = vec![
         TirOp::const_int(1, ValueId(0)),
         TirOp::const_int(2, ValueId(1)),
-        make_op(
-            OpCode::Add,
-            vec![ValueId(0), ValueId(1)],
-            vec![ValueId(2)],
-            AttrDict::default(),
-        ),
+        make_op(OpCode::Add, vec![ValueId(0), ValueId(1)], vec![ValueId(2)]),
     ];
     let mut func = single_block_func(ops, 3);
     let refined = refine_types(&mut func);
@@ -701,7 +615,6 @@ fn module_get_attr_result_stays_dynbox() {
             OpCode::ModuleGetAttr,
             vec![ValueId(0), ValueId(1)],
             vec![ValueId(2)],
-            AttrDict::default(),
         ),
     ];
     let mut func = single_block_func(ops, 3);
@@ -731,7 +644,7 @@ fn module_lookup_results_stay_dynbox() {
         let ops = vec![
             TirOp::const_str("module_name", ValueId(0)),
             TirOp::const_str("answer", ValueId(1)),
-            make_op(opcode, operands, vec![ValueId(2)], AttrDict::default()),
+            make_op(opcode, operands, vec![ValueId(2)]),
         ];
         let mut func = single_block_func(ops, 3);
         refine_types(&mut func);
@@ -751,12 +664,7 @@ fn mixed_arithmetic_promotes_to_f64() {
     let ops = vec![
         TirOp::const_int(1, ValueId(0)),
         TirOp::const_float(2.0, ValueId(1)),
-        make_op(
-            OpCode::Add,
-            vec![ValueId(0), ValueId(1)],
-            vec![ValueId(2)],
-            AttrDict::default(),
-        ),
+        make_op(OpCode::Add, vec![ValueId(0), ValueId(1)], vec![ValueId(2)]),
     ];
     let mut func = single_block_func(ops, 3);
     let refined = refine_types(&mut func);
@@ -769,12 +677,7 @@ fn comparison_produces_bool() {
     let ops = vec![
         TirOp::const_int(1, ValueId(0)),
         TirOp::const_int(2, ValueId(1)),
-        make_op(
-            OpCode::Eq,
-            vec![ValueId(0), ValueId(1)],
-            vec![ValueId(2)],
-            AttrDict::default(),
-        ),
+        make_op(OpCode::Eq, vec![ValueId(0), ValueId(1)], vec![ValueId(2)]),
     ];
     let mut func = single_block_func(ops, 3);
     let refined = refine_types(&mut func);
@@ -793,18 +696,8 @@ fn rich_comparison_annotations_do_not_prove_scalar_results_or_effects() {
     ] {
         let mut func = single_block_func(
             vec![
-                make_op(
-                    opcode,
-                    vec![ValueId(0), ValueId(1)],
-                    vec![ValueId(2)],
-                    AttrDict::default(),
-                ),
-                make_op(
-                    opcode,
-                    vec![ValueId(0), ValueId(1)],
-                    vec![ValueId(3)],
-                    AttrDict::default(),
-                ),
+                make_op(opcode, vec![ValueId(0), ValueId(1)], vec![ValueId(2)]),
+                make_op(opcode, vec![ValueId(0), ValueId(1)], vec![ValueId(3)]),
             ],
             4,
         );
@@ -860,15 +753,7 @@ fn overloaded_operator_annotations_do_not_prove_instance_effects() {
         } else {
             vec![ValueId(0), ValueId(1)]
         };
-        let mut func = single_block_func(
-            vec![make_op(
-                opcode,
-                operands,
-                vec![ValueId(2)],
-                AttrDict::default(),
-            )],
-            3,
-        );
+        let mut func = single_block_func(vec![make_op(opcode, operands, vec![ValueId(2)])], 3);
         func.param_types = vec![TirType::I64, TirType::I64];
         func.value_types.extend([
             (ValueId(0), TirType::I64),
@@ -899,24 +784,9 @@ fn exact_scalar_provenance_survives_arithmetic_and_comparison_chains() {
         vec![
             TirOp::const_int(1, ValueId(0)),
             TirOp::const_int(2, ValueId(1)),
-            make_op(
-                OpCode::Add,
-                vec![ValueId(0), ValueId(1)],
-                vec![ValueId(2)],
-                AttrDict::default(),
-            ),
-            make_op(
-                OpCode::Lt,
-                vec![ValueId(2), ValueId(1)],
-                vec![ValueId(3)],
-                AttrDict::default(),
-            ),
-            make_op(
-                OpCode::Eq,
-                vec![ValueId(3), ValueId(0)],
-                vec![ValueId(4)],
-                AttrDict::default(),
-            ),
+            make_op(OpCode::Add, vec![ValueId(0), ValueId(1)], vec![ValueId(2)]),
+            make_op(OpCode::Lt, vec![ValueId(2), ValueId(1)], vec![ValueId(3)]),
+            make_op(OpCode::Eq, vec![ValueId(3), ValueId(0)], vec![ValueId(4)]),
         ],
         5,
     );
@@ -949,20 +819,10 @@ fn power_result_domain_does_not_invent_scalar_comparison_proofs() {
             vec![
                 base,
                 exponent,
-                make_op(
-                    OpCode::Pow,
-                    vec![ValueId(0), ValueId(1)],
-                    vec![ValueId(2)],
-                    AttrDict::default(),
-                ),
-                make_op(OpCode::CheckException, vec![], vec![], AttrDict::default()),
-                make_op(
-                    OpCode::Lt,
-                    vec![ValueId(2), ValueId(0)],
-                    vec![ValueId(3)],
-                    AttrDict::default(),
-                ),
-                make_op(OpCode::CheckException, vec![], vec![], AttrDict::default()),
+                make_op(OpCode::Pow, vec![ValueId(0), ValueId(1)], vec![ValueId(2)]),
+                make_op(OpCode::CheckException, vec![], vec![]),
+                make_op(OpCode::Lt, vec![ValueId(2), ValueId(0)], vec![ValueId(3)]),
+                make_op(OpCode::CheckException, vec![], vec![]),
             ],
             4,
         );
@@ -1007,12 +867,7 @@ fn malformed_result_shapes_do_not_mint_exact_scalar_facts() {
             vec![
                 TirOp::const_int(1, ValueId(0)),
                 TirOp::const_int(2, ValueId(1)),
-                make_op(
-                    OpCode::Eq,
-                    vec![ValueId(0), ValueId(1)],
-                    results.clone(),
-                    AttrDict::default(),
-                ),
+                make_op(OpCode::Eq, vec![ValueId(0), ValueId(1)], results.clone()),
             ],
             4,
         );
@@ -1050,14 +905,9 @@ fn truth_and_containment_callbacks_survive_dead_predicate_chains() {
         let mut func = single_block_func(
             vec![
                 TirOp::const_bool(true, ValueId(2)),
-                make_op(opcode, operands, vec![ValueId(3)], AttrDict::default()),
-                make_op(OpCode::CheckException, vec![], vec![], AttrDict::default()),
-                make_op(
-                    OpCode::Eq,
-                    vec![ValueId(3), ValueId(2)],
-                    vec![ValueId(4)],
-                    AttrDict::default(),
-                ),
+                make_op(opcode, operands, vec![ValueId(3)]),
+                make_op(OpCode::CheckException, vec![], vec![]),
+                make_op(OpCode::Eq, vec![ValueId(3), ValueId(2)], vec![ValueId(4)]),
             ],
             5,
         );
@@ -1090,12 +940,7 @@ fn truth_and_containment_callbacks_survive_dead_predicate_chains() {
         let mut func = single_block_func(
             vec![
                 TirOp::const_int(1, ValueId(0)),
-                make_op(
-                    opcode,
-                    vec![ValueId(0)],
-                    vec![ValueId(1)],
-                    AttrDict::default(),
-                ),
+                make_op(opcode, vec![ValueId(0)], vec![ValueId(1)]),
             ],
             2,
         );
@@ -1109,26 +954,11 @@ fn double_not_elimination_requires_exact_bool_input() {
     for exact_bool in [false, true] {
         let mut ops = vec![];
         if exact_bool {
-            ops.push(make_op(
-                OpCode::ExceptionPending,
-                vec![],
-                vec![ValueId(0)],
-                AttrDict::default(),
-            ));
+            ops.push(make_op(OpCode::ExceptionPending, vec![], vec![ValueId(0)]));
         }
         ops.extend([
-            make_op(
-                OpCode::Not,
-                vec![ValueId(0)],
-                vec![ValueId(1)],
-                AttrDict::default(),
-            ),
-            make_op(
-                OpCode::Not,
-                vec![ValueId(1)],
-                vec![ValueId(2)],
-                AttrDict::default(),
-            ),
+            make_op(OpCode::Not, vec![ValueId(0)], vec![ValueId(1)]),
+            make_op(OpCode::Not, vec![ValueId(1)], vec![ValueId(2)]),
         ]);
         let mut func = single_block_func(ops, 3);
         crate::tir::passes::canonicalize::run(&mut func);
@@ -1158,19 +988,16 @@ fn inplace_add_typed_to_i64_for_int_operands() {
             OpCode::InplaceAdd,
             vec![ValueId(0), ValueId(1)],
             vec![ValueId(2)],
-            AttrDict::default(),
         ),
         make_op(
             OpCode::InplaceSub,
             vec![ValueId(2), ValueId(1)],
             vec![ValueId(3)],
-            AttrDict::default(),
         ),
         make_op(
             OpCode::InplaceMul,
             vec![ValueId(3), ValueId(0)],
             vec![ValueId(4)],
-            AttrDict::default(),
         ),
     ];
     let mut func = single_block_func(ops, 5);
@@ -1211,29 +1038,18 @@ fn int_from_obj_copy_of_float_is_i64_not_aliased_to_operand() {
         // t = <float> (a const float stands in for the float parameter).
         TirOp::const_float(1.25, ValueId(0)),
         // sec = int(t)  →  Copy[int_from_obj](t). MUST type to I64, not F64.
-        make_op(
-            OpCode::Copy,
-            vec![ValueId(0)],
-            vec![ValueId(1)],
-            AttrDict::default(),
-        )
-        .with_origin(molt_ir::OpKind::IntFromObj),
+        make_op(OpCode::Copy, vec![ValueId(0)], vec![ValueId(1)])
+            .with_origin(molt_ir::OpKind::IntFromObj),
         // total = 0; total += sec  →  the integer accumulator that mis-typed.
         TirOp::const_int(0, ValueId(2)),
         make_op(
             OpCode::InplaceAdd,
             vec![ValueId(2), ValueId(1)],
             vec![ValueId(3)],
-            AttrDict::default(),
         ),
         // A TRANSPARENT alias of the float MUST keep the operand's F64 type.
-        make_op(
-            OpCode::Copy,
-            vec![ValueId(0)],
-            vec![ValueId(4)],
-            AttrDict::default(),
-        )
-        .with_origin(molt_ir::OpKind::CopyVar),
+        make_op(OpCode::Copy, vec![ValueId(0)], vec![ValueId(4)])
+            .with_origin(molt_ir::OpKind::CopyVar),
     ];
     let mut func = single_block_func(ops, 5);
     refine_types(&mut func);
@@ -1313,25 +1129,13 @@ fn exact_scalar_copies_use_shared_value_identity_not_annotation_hints() {
         molt_ir::OpKind::LoadVar,
         molt_ir::OpKind::IdentityAlias,
     ] {
-        let attrs = AttrDict::default();
-
         let func = single_block_func(
             vec![
                 TirOp::const_int(1, ValueId(0)),
-                make_op(
-                    OpCode::Copy,
-                    vec![ValueId(0), ValueId(0)],
-                    vec![ValueId(1)],
-                    attrs.clone(),
-                )
-                .with_origin(kind),
-                make_op(
-                    OpCode::Copy,
-                    vec![ValueId(0), ValueId(2)],
-                    vec![ValueId(3)],
-                    attrs,
-                )
-                .with_origin(kind),
+                make_op(OpCode::Copy, vec![ValueId(0), ValueId(0)], vec![ValueId(1)])
+                    .with_origin(kind),
+                make_op(OpCode::Copy, vec![ValueId(0), ValueId(2)], vec![ValueId(3)])
+                    .with_origin(kind),
             ],
             4,
         );
@@ -1342,11 +1146,10 @@ fn exact_scalar_copies_use_shared_value_identity_not_annotation_hints() {
             "mixed source {kind} must not transfer exactness"
         );
     }
-    let attrs = AttrDict::default();
     let func = single_block_func(
         vec![
             TirOp::const_int(1, ValueId(0)),
-            make_op(OpCode::Copy, vec![ValueId(0)], vec![ValueId(1)], attrs)
+            make_op(OpCode::Copy, vec![ValueId(0)], vec![ValueId(1)])
                 .with_origin(molt_ir::OpKind::FunctionClosureBits),
         ],
         2,
@@ -1360,19 +1163,9 @@ fn dynamic_operand_selects_do_not_inherit_stale_bool_representations() {
         let mut func = single_block_func(
             vec![
                 TirOp::const_bool(true, ValueId(1)),
-                make_op(
-                    opcode,
-                    vec![ValueId(0), ValueId(1)],
-                    vec![ValueId(2)],
-                    AttrDict::default(),
-                ),
-                make_op(OpCode::CheckException, vec![], vec![], AttrDict::default()),
-                make_op(
-                    opcode,
-                    vec![ValueId(1), ValueId(1)],
-                    vec![ValueId(3)],
-                    AttrDict::default(),
-                ),
+                make_op(opcode, vec![ValueId(0), ValueId(1)], vec![ValueId(2)]),
+                make_op(OpCode::CheckException, vec![], vec![]),
+                make_op(opcode, vec![ValueId(1), ValueId(1)], vec![ValueId(3)]),
             ],
             4,
         );
@@ -1486,15 +1279,12 @@ fn ordinary_opaque_and_internal_calls_cannot_borrow_gpu_scalar_or_nonheap_facts(
             Some(molt_ir::OpKind::CallGuarded),
             Some(molt_ir::OpKind::InvokeFfi),
         ] {
-            let mut attrs = AttrDict::default();
-            attrs.insert("s_value".into(), AttrValue::Str(symbol.into()));
             let mut func = single_block_func(
-                vec![
-                    make_op(OpCode::Call, vec![], vec![ValueId(0)], attrs)
-                        .with_origin(original_kind),
-                ],
+                vec![make_op(OpCode::Call, vec![], vec![ValueId(0)]).with_origin(original_kind)],
                 1,
             );
+            let name = func.intern_name(symbol);
+            func.block_mut(func.entry_block).ops[0].set_name(Some(name));
             func.value_types.insert(ValueId(0), TirType::I64);
             assert!(
                 !extract_exact_scalar_map(&func).contains_key(&ValueId(0)),
@@ -1542,7 +1332,6 @@ fn malformed_operand_shapes_never_seed_scalar_results_or_representations() {
                 opcode,
                 (0..operands).map(|index| ValueId(index as u32)).collect(),
                 result_ids.clone(),
-                AttrDict::default(),
             ));
             let func = single_block_func(ops, 16 + results as u32);
             let exact = extract_exact_scalar_map(&func);
@@ -1608,21 +1397,11 @@ fn container_constructor_types_survive_retained_binding_snapshots() {
         (molt_ir::OpKind::TupleNew, TirType::Tuple(vec![])),
         (molt_ir::OpKind::TupleFromList, TirType::Tuple(vec![])),
     ] {
-        let constructor = AttrDict::default();
-
-        let capture = AttrDict::default();
-
         let mut func = single_block_func(
             vec![
                 TirOp::const_float(1.25, ValueId(0)),
-                make_op(
-                    OpCode::Copy,
-                    vec![ValueId(0)],
-                    vec![ValueId(1)],
-                    constructor,
-                )
-                .with_origin(kind),
-                make_op(OpCode::Copy, vec![ValueId(1)], vec![ValueId(2)], capture)
+                make_op(OpCode::Copy, vec![ValueId(0)], vec![ValueId(1)]).with_origin(kind),
+                make_op(OpCode::Copy, vec![ValueId(1)], vec![ValueId(2)])
                     .with_origin(molt_ir::OpKind::BindingAlias),
             ],
             3,

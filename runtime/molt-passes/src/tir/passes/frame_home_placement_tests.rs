@@ -1,7 +1,6 @@
 use super::*;
 use crate::tir::analysis::AnalysisManager;
 use crate::tir::op_kinds_generated::ProofKind;
-use crate::tir::ops::AttrValue;
 
 const HANDLER_LABEL: i64 = 9;
 
@@ -34,11 +33,10 @@ fn home_load(slot: i64, result: ValueId) -> TirOp {
 fn optimize_forwarding_entry(ops: Vec<TirOp>) -> TirFunction {
     let mut func = loop_function(ValueId(0), vec![], ValueId(2));
     func.set_frame_locals_exposed(true);
+    let owner = func.intern_name("f");
     let entry = func.block_mut(func.entry_block);
     entry.ops.truncate(2);
-    entry.ops[0]
-        .attrs
-        .insert("s_value".into(), AttrValue::Str("f".into()));
+    entry.ops[0].set_name(Some(owner));
     entry.ops[1].set_exception_edge_kind(crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin);
     entry.ops[0].payload = OpPayload::FrameEntry(
         molt_ir::frame_entry::FrameShape {
@@ -638,7 +636,7 @@ fn a_home_store_is_nothrow() {
 fn a_line_publication_reads_no_home() {
     let five = ValueId(5);
     let mut line = copy(OpKind::Line, vec![], vec![]);
-    line.attrs.insert("value".into(), AttrValue::Int(4));
+    line.set_source_site(molt_ir::tir::ops::SourceSite::from_line_col(4, None, None).unwrap());
     let mut func = loop_function(
         ValueId(1),
         vec![line, const_int(5, five), store(five, None, 0), poll()],
@@ -1175,7 +1173,7 @@ fn quiet_allocation(
     result: ValueId,
 ) -> TirOp {
     let mut op = op(OpCode::ObjectAllocPlanned, vec![class], vec![result]);
-    op.attrs.insert("value".into(), AttrValue::Int(24));
+    op.payload = molt_ir::tir::ops::OpPayload::AllocationSize(24);
     op.set_routing(molt_ir::tir::op_routing::OpRouting {
         class_definition: Some(molt_ir::tir::op_routing::ClassDefinition::intern(
             "class:m:Point",

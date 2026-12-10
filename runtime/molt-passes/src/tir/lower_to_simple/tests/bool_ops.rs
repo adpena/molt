@@ -26,20 +26,8 @@ fn op_ret(arg: &str) -> OpIR {
     }
 }
 
-/// Regression: `__bool__` returning a literal `False`/`True` must round-trip
-/// through TIR with the const_bool value preserved as `AttrValue::Bool` (not
-/// `AttrValue::Int`).  When the SSA lift stored ConstBool as `AttrValue::Int`,
-/// downstream codegen at the function-return path silently TAG_INT-boxed
-/// the 0/1 value, producing a boxed int instead of a boxed bool.  The
-/// runtime's `as_bool()` predicate then rejected the value, raising
-/// `TypeError: __bool__ should return bool, returned int`.
-///
-/// This test exercises the exact `__bool__`-method shape: `const_bool;
-/// ret`.  After the fix in commit 28a6ba51 and the matching
-/// `ensure_boxed_primitive_safe` bool-aware repath, the const_bool's
-/// `value` attribute must arrive at lower_to_simple_ir as
-/// `AttrValue::Bool(false)`/`AttrValue::Bool(true)` and the resulting
-/// const_bool OpIR must carry a 0/1 value field intact.
+/// A literal returned by `__bool__` must retain its typed boolean payload
+/// through TIR and round-trip to the corresponding SimpleIR value (0 or 1).
 #[test]
 fn bool_method_return_preserves_const_bool_value() {
     for (return_value, expected_int) in [(false, 0i64), (true, 1i64)] {
@@ -79,12 +67,6 @@ fn bool_method_return_preserves_const_bool_value() {
         // Roundtrip: TIR → SimpleIR.
         let roundtripped = super::lower_to_simple_ir(&Default::default(), &tir);
 
-        // The roundtripped const_bool must carry value=0 for False, value=1
-        // for True.  If the ssa lift stored AttrValue::Int(0) instead of
-        // AttrValue::Bool(false), the downstream None branch would fall
-        // through to value=Some(0) — masking the bug at this layer but
-        // failing at the cranelift box site.  Asserting on the roundtripped
-        // value pins the contract end-to-end.
         let const_bool_op = roundtripped
             .iter()
             .find(|op| op.kind == molt_ir::OpKind::ConstBool)

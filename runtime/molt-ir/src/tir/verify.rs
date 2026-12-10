@@ -21,7 +21,7 @@ use super::op_kinds_generated::{
     opcode_is_late_compiled_function_reference_table, opcode_method_lookup_rule_table,
     opcode_method_pair_use_table, opcode_tir_verify_attr_rule_table,
 };
-use super::ops::{AttrValue, OpCode, OpPayload, TirOp};
+use super::ops::{OpCode, OpPayload, TirOp};
 use super::types::TirType;
 use super::values::ValueId;
 
@@ -187,17 +187,7 @@ pub fn verify_operation_shapes(func: &TirFunction) -> Result<(), Vec<VerifyError
     let mut identity_places = None;
     for (bid, block) in &func.blocks {
         for (op_index, op) in block.ops.iter().enumerate() {
-            if let Err(error) = super::ops::validate_op_attr_keys(
-                op.opcode,
-                op.origin,
-                op.attrs.keys().map(String::as_str),
-            ) {
-                errors.push(VerifyError::op(*bid, op_index, error));
-                continue;
-            }
-            if op.name_id().is_some()
-                && !super::op_kinds_generated::opcode_has_ssa_name_table(op.opcode)
-            {
+            if op.name_id().is_some() && !super::ops::operation_carries_name(op.opcode, op.origin) {
                 errors.push(VerifyError::op(
                     *bid,
                     op_index,
@@ -286,24 +276,12 @@ pub fn verify_operation_shapes(func: &TirFunction) -> Result<(), Vec<VerifyError
                 op.exception_label()
             } else if super::ops::has_field_offset(op.opcode, op.origin) {
                 op.field_offset()
-            } else if let Some(value) = op.payload.activation_wire_value() {
-                Some(value)
+            } else if let OpPayload::CodeSlotCount(count) = op.payload {
+                i64::try_from(count).ok()
             } else {
-                match op.attrs.get("value") {
-                    Some(AttrValue::Int(value)) => Some(*value),
-                    Some(AttrValue::Str(_) | AttrValue::Bool(_) | AttrValue::Bytes(_)) | None => {
-                        None
-                    }
-                }
+                op.payload.numeric_wire_value()
             };
-            let symbol = if super::op_kinds_generated::opcode_has_ssa_name_table(op.opcode) {
-                op.name(func.names())
-            } else {
-                match op.attrs.get("s_value") {
-                    Some(AttrValue::Str(symbol)) => Some(symbol.as_str()),
-                    _ => None,
-                }
-            };
+            let symbol = op.name(func.names());
             if let Some(kind) = kind {
                 if let Err(error) =
                     crate::ir_schema::validate_op_shape(kind, Some(op.operands.len()), value)
@@ -548,13 +526,6 @@ fn verify_op_attributes(func: &TirFunction, errors: &mut Vec<VerifyError>) {
                         ),
                     ));
                 }
-                if op.attrs.contains_key("s_value") {
-                    errors.push(VerifyError::op(
-                        *bid,
-                        op_idx,
-                        format!("{:?} carries both a callee and `s_value`", op.opcode),
-                    ));
-                }
             } else if op.opcode == OpCode::StringLiteralCellReady {
                 errors.push(VerifyError::op(
                     *bid,
@@ -604,8 +575,17 @@ fn verify_op_attributes(func: &TirFunction, errors: &mut Vec<VerifyError>) {
                 | OpPayload::FrameHome(value)
                 | OpPayload::PublishLocation(value)
                 | OpPayload::ActivationSlot(value)
-                | OpPayload::ResumeState(value) => {
-                    OpPayload::activation(op.opcode, op.origin, value).as_ref() == Some(&op.payload)
+                | OpPayload::ResumeState(value)
+                | OpPayload::AllocationSize(value)
+                | OpPayload::CallableArity(value)
+                | OpPayload::BuiltinExceptionTag(value)
+                | OpPayload::ExceptionFieldIndex(value) => {
+                    OpPayload::numeric_wire_payload(op.opcode, op.origin, value).as_ref()
+                        == Some(&op.payload)
+                }
+                OpPayload::FrameLocalsShared(value) => {
+                    OpPayload::numeric_wire_payload(op.opcode, op.origin, i64::from(value)).as_ref()
+                        == Some(&op.payload)
                 }
                 OpPayload::Star(_) => op.opcode == OpCode::UnpackStar,
                 OpPayload::OwnedLiteral(_) => {
@@ -614,6 +594,20 @@ fn verify_op_attributes(func: &TirFunction, errors: &mut Vec<VerifyError>) {
                             op.opcode,
                         )
                         .is_some()
+                }
+                OpPayload::CallArgumentForm(_) => {
+                    op.opcode == OpCode::Copy && op.origin == Some(crate::OpKind::CallargsNew)
+                }
+                OpPayload::ClassLayout(ref layout) => {
+                    op.opcode == OpCode::Copy
+                        && op.origin == Some(crate::OpKind::ClassDef)
+                        && layout.operand_count() == Some(op.operands.len())
+                }
+                OpPayload::CodeSlotCount(_) => {
+                    op.opcode == OpCode::Copy && op.origin == Some(crate::OpKind::CodeSlotsInit)
+                }
+                OpPayload::FfiDispatch(_) => {
+                    op.opcode == OpCode::Call && op.origin == Some(crate::OpKind::InvokeFfi)
                 }
                 OpPayload::FloatBits(_) => {
                     op.opcode == OpCode::ConstFloat
@@ -1591,7 +1585,7 @@ fn verify_ssa(func: &TirFunction, errors: &mut Vec<VerifyError>) {
 
 /// The typed runtime target must agree with the operation's call role.
 fn admits_runtime_target(op: &TirOp, runtime: crate::runtime_fn_generated::RuntimeFn) -> bool {
-    if op.callee.is_some() || op.attrs.contains_key("s_value") {
+    if op.callee.is_some() {
         return false;
     }
     if op.opcode == OpCode::CallMethod {
@@ -2008,13 +2002,13 @@ mod tests {
     /// symbol on an opaque spelling cannot replace its callable operand.
     #[test]
     fn call_target_roles_require_transportable_identity() {
-        use super::super::ops::{AttrDict, OpCode, TirOp};
+        use super::super::ops::{OpCode, TirOp};
         use super::super::types::TirType;
         use crate::runtime_fn_generated::RuntimeFn;
 
         let check = |opcode,
                      original: Option<crate::OpKind>,
-                     target: Option<AttrValue>,
+                     target: Option<&str>,
                      callee: Option<crate::FunctionId>,
                      runtime,
                      operands,
@@ -2025,18 +2019,7 @@ mod tests {
                 TirType::None,
                 crate::FunctionReturnAbi::Void,
             );
-            let mut attrs = AttrDict::default();
-            let name = match &target {
-                Some(AttrValue::Str(text)) if opcode == OpCode::CallBuiltin => {
-                    Some(func.intern_name(text))
-                }
-                _ => None,
-            };
-            if let Some(value) = target
-                && name.is_none()
-            {
-                attrs.insert("s_value".into(), value);
-            }
+            let name = target.map(|name| func.intern_name(name));
             let block = func.blocks.get_mut(&func.entry_block).unwrap();
             let mut op = TirOp::new(
                 opcode,
@@ -2045,8 +2028,7 @@ mod tests {
             )
             .with_origin(original)
             .with_callee(callee)
-            .with_runtime(runtime)
-            .with_attrs(attrs);
+            .with_runtime(runtime);
             op.set_name(name);
             block.ops.push(op);
             block.terminator = Terminator::Return { values: vec![] };
@@ -2081,13 +2063,7 @@ mod tests {
                     operands,
                     true,
                 );
-                for target in [
-                    None,
-                    Some(AttrValue::Str(String::new())),
-                    Some(AttrValue::Int(1)),
-                ] {
-                    check(OpCode::Call, original, target, None, None, operands, false);
-                }
+                check(OpCode::Call, original, None, None, None, operands, false);
             }
         }
         for kind in [
@@ -2097,18 +2073,16 @@ mod tests {
             crate::OpKind::CallBind,
             crate::OpKind::InvokeFfi,
         ] {
-            for target in [None, Some(AttrValue::Str("incidental".into()))] {
-                for operands in [false, true] {
-                    check(
-                        OpCode::Call,
-                        Some(kind),
-                        target.clone(),
-                        None,
-                        None,
-                        operands,
-                        operands,
-                    );
-                }
+            for operands in [false, true] {
+                check(
+                    OpCode::Call,
+                    Some(kind),
+                    None,
+                    None,
+                    None,
+                    operands,
+                    operands,
+                );
             }
         }
         for (kind, runtime) in [
@@ -2139,7 +2113,7 @@ mod tests {
         check(
             OpCode::CallBuiltin,
             None,
-            Some(AttrValue::Str("len".into())),
+            Some("len"),
             None,
             None,
             false,
@@ -2156,7 +2130,7 @@ mod tests {
         use super::super::ops::{OpCode, TirOp};
         use super::super::types::TirType;
 
-        let check = |callee: Option<crate::FunctionId>, symbol: Option<&str>| {
+        let check = |callee: Option<crate::FunctionId>| {
             let mut func = TirFunction::new(
                 "guarded".into(),
                 vec![TirType::DynBox],
@@ -2166,45 +2140,33 @@ mod tests {
             let mut call = TirOp::new(OpCode::Call, vec![ValueId(0)], vec![])
                 .with_origin(crate::OpKind::CallGuarded);
             call.callee = callee;
-            if let Some(symbol) = symbol {
-                call.attrs
-                    .insert("s_value".into(), AttrValue::Str(symbol.into()));
-            }
             let block = func.blocks.get_mut(&func.entry_block).unwrap();
             block.ops.push(call);
             block.terminator = Terminator::Return { values: vec![] };
             verify_function(&func)
         };
-        check(Some(crate::FunctionId(2)), None).expect("a typed callee names the function");
-        for symbol in [None, Some("py.m.target")] {
-            let errors = check(None, symbol).expect_err("a guarded call with no target");
-            assert!(
-                errors
-                    .iter()
-                    .any(|error| error.message.contains("requires its admitted callee")),
-                "{errors:?}"
-            );
-        }
+        check(Some(crate::FunctionId(2))).expect("a typed callee names the function");
+        let errors = check(None).expect_err("a guarded call with no target");
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.message.contains("requires its admitted callee")),
+            "{errors:?}"
+        );
     }
 
     /// Admission follows the executable builtin convention, including named
     /// zero-argument calls and the specialized range/print wire spellings.
     #[test]
     fn builtin_call_admission_uses_canonical_dispatch_contract() {
-        use super::super::ops::{AttrDict, OpCode, TirOp};
+        use super::super::ops::{OpCode, TirOp};
         use super::super::types::TirType;
 
         let check = |origin: Option<crate::OpKind>,
                      name: Option<&str>,
-                     attrs: AttrDict,
                      operands: usize,
                      results: usize,
                      valid: bool| {
-            let expected_error = if attrs.is_empty() {
-                "CallBuiltin op has no callee"
-            } else {
-                "legacy s_value attribute is forbidden on named operations"
-            };
             let mut func = TirFunction::new(
                 "builtin_admission".into(),
                 vec![TirType::DynBox; operands],
@@ -2219,8 +2181,7 @@ mod tests {
                 (0..operands).map(|index| ValueId(index as u32)).collect(),
                 results,
             )
-            .with_origin(origin)
-            .with_attrs(attrs);
+            .with_origin(origin);
             op.set_name(name);
             block.ops.push(op);
             block.terminator = Terminator::Return { values: vec![] };
@@ -2232,71 +2193,25 @@ mod tests {
                 assert!(
                     errors
                         .iter()
-                        .any(|error| error.message.contains(expected_error)),
+                        .any(|error| error.message.contains("CallBuiltin op has no callee")),
                     "{errors:?}"
                 );
             }
         };
         for operands in [0, 1, 3] {
             for results in [0, 1] {
-                check(
-                    None,
-                    Some("len"),
-                    AttrDict::default(),
-                    operands,
-                    results,
-                    true,
-                );
-                check(
-                    None,
-                    Some("len"),
-                    AttrDict::from_iter([("s_value".into(), AttrValue::Str("len".into()))]),
-                    operands,
-                    results,
-                    false,
-                );
-                check(
-                    None,
-                    None,
-                    AttrDict::default(),
-                    operands,
-                    results,
-                    operands != 0,
-                );
+                check(None, Some("len"), operands, results, true);
+                check(None, None, operands, results, operands != 0);
                 for kind in [crate::OpKind::Print, crate::OpKind::BuiltinPrint] {
-                    check(
-                        Some(kind),
-                        None,
-                        AttrDict::default(),
-                        operands,
-                        results,
-                        true,
-                    );
+                    check(Some(kind), None, operands, results, true);
                 }
             }
         }
         for operands in 0..=4 {
-            check(
-                Some(OpKind::RangeNew),
-                None,
-                AttrDict::default(),
-                operands,
-                1,
-                operands == 3,
-            );
+            check(Some(OpKind::RangeNew), None, operands, 1, operands == 3);
         }
         for operands in [0, 1] {
-            check(None, Some(""), AttrDict::default(), operands, 1, false);
-            for value in [AttrValue::Str(String::new()), AttrValue::Int(1)] {
-                check(
-                    None,
-                    None,
-                    AttrDict::from_iter([("s_value".into(), value)]),
-                    operands,
-                    1,
-                    false,
-                );
-            }
+            check(None, Some(""), operands, 1, false);
             let mut names = TirNameInterner::default();
             let len = names.intern("len");
             for name in [None, Some(len)] {
@@ -2329,24 +2244,16 @@ mod tests {
                 assert!(op.builtin_call(&names).is_none());
             }
         }
-        check(
-            None,
-            Some("len"),
-            AttrDict::from_iter([("s_value".into(), AttrValue::Str("abs".into()))]),
-            3,
-            1,
-            false,
-        );
         for origin in [crate::OpKind::Print, crate::OpKind::RangeNew] {
-            check(Some(origin), Some("len"), AttrDict::default(), 3, 1, false);
+            check(Some(origin), Some("len"), 3, 1, false);
         }
-        check(None, Some("len"), AttrDict::default(), 1, 2, false);
+        check(None, Some("len"), 1, 2, false);
     }
 
     #[test]
     fn generated_preserved_shapes_fail_before_target_lowering() {
         use super::super::op_kinds_generated::{SIMPLEIR_OP_SHAPES, SimpleIrOpValueRule};
-        use super::super::ops::{AttrDict, OpCode, OpPayload, TirOp};
+        use super::super::ops::{OpCode, OpPayload, TirOp};
         use super::super::types::TirType;
         for shape in SIMPLEIR_OP_SHAPES {
             let mut func = TirFunction::new(
@@ -2356,14 +2263,14 @@ mod tests {
                 crate::FunctionReturnAbi::Void,
             );
             let origin = Some(shape.kind);
-            let mut attrs = AttrDict::default();
+            let opcode = super::super::op_kinds_generated::kind_to_opcode_table(shape.kind)
+                .unwrap_or(OpCode::Copy);
             let mut payload = OpPayload::None;
-            if shape.value_rule == SimpleIrOpValueRule::NonNegative {
-                if let Some(activation) = OpPayload::activation(OpCode::Copy, origin, 0) {
-                    payload = activation;
-                } else {
-                    attrs.insert("value".into(), AttrValue::Int(0));
-                }
+            if shape.kind == OpKind::CodeSlotsInit {
+                payload = OpPayload::CodeSlotCount(0);
+            } else if shape.value_rule == SimpleIrOpValueRule::NonNegative {
+                payload = OpPayload::numeric_wire_payload(opcode, origin, 0)
+                    .expect("required numeric shape admits a typed payload");
             }
             let symbol = match shape.kind {
                 crate::OpKind::CodeSlotSet
@@ -2377,12 +2284,7 @@ mod tests {
                 shape.kind,
                 crate::OpKind::ModuleSlot | crate::OpKind::StaticCellBase
             );
-            let name = symbol
-                .filter(|_| module_slot)
-                .map(|symbol| func.intern_name(symbol));
-            if let Some(symbol) = symbol.filter(|_| !module_slot) {
-                attrs.insert("s_value".into(), AttrValue::Str(symbol.into()));
-            }
+            let name = symbol.map(|symbol| func.intern_name(symbol));
             let routing = crate::tir::op_routing::OpRouting {
                 class_definition: shape.kind.carries_class_definition().then(|| {
                     crate::tir::op_routing::ClassDefinition::intern(
@@ -2393,20 +2295,14 @@ mod tests {
                 ..Default::default()
             };
             let mut op = TirOp::new(
-                match shape.kind {
-                    crate::OpKind::ModuleSlot => OpCode::ModuleSlot,
-                    crate::OpKind::StaticCellBase => OpCode::StaticCellBase,
-                    _ => OpCode::Copy,
-                },
+                opcode,
                 (0..shape.operands).map(|i| ValueId(i as u32)).collect(),
-                if module_slot {
-                    vec![ValueId(100)]
-                } else {
-                    vec![]
-                },
+                (0..super::super::op_kinds_generated::opcode_fixed_result_count_table(opcode)
+                    .unwrap_or(0))
+                    .map(|i| ValueId(100 + i as u32))
+                    .collect(),
             )
             .with_origin(origin)
-            .with_attrs(attrs)
             .with_payload(payload)
             .with_routing(routing);
             op.set_name(name);
@@ -2415,18 +2311,26 @@ mod tests {
             func.blocks.get_mut(&func.entry_block).unwrap().ops[0]
                 .operands
                 .push(ValueId(101));
+            // A typed opcode reports its canonical kind; an alias names the same shape.
+            let diagnosed = if opcode == OpCode::Copy {
+                shape.kind
+            } else {
+                super::super::op_kinds_generated::opcode_canonical_kind_table(opcode)
+                    .unwrap_or(shape.kind)
+            };
             let errors = verify_operation_shapes(&func).unwrap_err();
-            assert_eq!(errors.len(), 1);
-            assert!(errors[0].message.contains(shape.kind.as_str()));
-            assert!(errors[0].message.contains("args"));
+            assert_eq!(errors.len(), 1, "{}: {errors:?}", shape.kind);
+            assert!(
+                errors[0].message.contains(diagnosed.as_str())
+                    && errors[0].message.contains("args"),
+                "{}: {}",
+                shape.kind,
+                errors[0].message
+            );
             let op = &mut func.blocks.get_mut(&func.entry_block).unwrap().ops[0];
             op.operands.pop();
             if shape.value_rule == SimpleIrOpValueRule::NonNegative {
-                if op.payload == OpPayload::None {
-                    op.attrs.insert("value".into(), AttrValue::Str("0".into()));
-                } else {
-                    op.payload = OpPayload::None;
-                }
+                op.payload = OpPayload::None;
                 assert!(
                     verify_operation_shapes(&func).unwrap_err()[0]
                         .message
@@ -2434,26 +2338,9 @@ mod tests {
                 );
             }
             if symbol.is_some() {
-                for symbol in [
-                    None,
-                    Some(AttrValue::Str(String::new())),
-                    Some(AttrValue::Int(0)),
-                ] {
-                    let name = match &symbol {
-                        Some(AttrValue::Str(symbol)) if module_slot => {
-                            Some(func.intern_name(symbol))
-                        }
-                        _ => None,
-                    };
-                    let op = &mut func.blocks.get_mut(&func.entry_block).unwrap().ops[0];
-                    if module_slot {
-                        op.set_name(name);
-                    } else {
-                        op.attrs.remove("s_value");
-                        if let Some(symbol) = symbol {
-                            op.attrs.insert("s_value".into(), symbol);
-                        }
-                    }
+                for symbol in [None, Some("")] {
+                    let name = symbol.map(|symbol| func.intern_name(symbol));
+                    func.block_mut(func.entry_block).ops[0].set_name(name);
                     let errors = verify_operation_shapes(&func).unwrap_err();
                     assert_eq!(errors.len(), 1);
                     let expected = if module_slot {
@@ -2535,15 +2422,6 @@ mod tests {
                     .message
                     .contains("forbids `class_definition`")
             );
-            let op = &mut func.blocks.get_mut(&func.entry_block).unwrap().ops[0];
-            op.set_routing(Default::default());
-            op.attrs
-                .insert("_original_kind".into(), AttrValue::Str("nop".into()));
-            assert!(
-                verify_operation_shapes(&func).unwrap_err()[0]
-                    .message
-                    .contains("_original_kind")
-            );
         }
     }
 
@@ -2563,7 +2441,7 @@ mod tests {
 
     use crate::tir::blocks::{BlockId, Terminator, TirBlock};
     use crate::tir::function::TirFunction;
-    use crate::tir::ops::{AttrDict, Dialect, OpCode, TirOp};
+    use crate::tir::ops::{Dialect, OpCode, TirOp};
     use crate::tir::types::TirType;
     use crate::tir::values::{TirValue, ValueId};
 
@@ -2926,38 +2804,27 @@ mod tests {
 
     #[test]
     fn implicit_exception_edges_reject_missing_or_ambiguous_targets_without_panicking() {
-        for value in [
-            None,
-            Some(AttrValue::Str("77".into())),
-            Some(AttrValue::Bool(true)),
-        ] {
+        for payload in [OpPayload::None, OpPayload::Int(77), OpPayload::Bool(true)] {
             let mut func = TirFunction::new(
                 "missing_handler".into(),
                 vec![],
                 TirType::None,
                 crate::FunctionReturnAbi::Void,
             );
-            let mut attrs = AttrDict::default();
-            if let Some(value) = &value {
-                attrs.insert("value".into(), value.clone());
-            }
             let entry = func.blocks.get_mut(&func.entry_block).unwrap();
             entry.ops.push(
                 TirOp::new(OpCode::CheckException, vec![], vec![])
-                    .with_attrs(attrs)
+                    .with_payload(payload)
                     .with_exception_edge_kind(
                         super::super::op_kinds_generated::ExceptionEdgeKind::Origin,
                     ),
             );
             entry.terminator = Terminator::Return { values: vec![] };
             let errors = verify_function(&func).expect_err("observation must name its target");
-            let message = if value.is_none() {
-                "requires a typed exception target label"
-            } else {
-                "legacy value attr is forbidden on exception labels"
-            };
             assert!(
-                errors.iter().any(|error| error.message.contains(message)),
+                errors.iter().any(|error| error
+                    .message
+                    .contains("requires a typed exception target label")),
                 "{errors:?}"
             );
         }

@@ -741,7 +741,7 @@ def test_effects_rs_delegates_to_generated_tables() -> None:
     # fallback and exact operand matrix both come from the registry.
     semantics = _read_rs_module_cluster(tir_path("op_semantics.rs"))
     assert "op_semantics::op_instance_effects_for_op" in effects
-    assert "opcode_effects_table(op.opcode)" in semantics
+    assert "op.opcode.definition().effects" in semantics
     assert "opcode_primitive_effects_table(opcode, &operands)" in semantics
     for stale in (
         "EXPECTED_MOVABLE",
@@ -754,18 +754,7 @@ def test_effects_rs_delegates_to_generated_tables() -> None:
             f"effects.rs still carries stale effect lane {stale}"
         )
 
-    # The generated raise / side_effecting tables embed the table's facts.
-    all_opcodes_block = rendered.split("pub const ALL_OPCODES")[1].split(
-        "fn opcode_raises_table"
-    )[0]
-    may_block = rendered.split("fn opcode_raises_table")[1].split(
-        "fn opcode_is_side_effecting_table"
-    )[0]
-    side_block = rendered.split("fn opcode_is_side_effecting_table")[1].split(
-        "fn opcode_effects_table"
-    )[0]
-    effects_block = rendered.split("fn opcode_effects_table")[1]
-    assert "effects.nothrow = !opcode_raises_table(opcode);" in effects_block
+    all_opcodes_block = rendered.split("pub const ALL_OPCODES")[1].split("];", 1)[0]
     effect_const = {
         "pure": "OPCODE_EFFECTS_PURE",
         "pure_may_throw": "OPCODE_EFFECTS_PURE_MAY_THROW",
@@ -774,23 +763,15 @@ def test_effects_rs_delegates_to_generated_tables() -> None:
     for row in data["opcode"]:
         name = row["name"]
         raises = row["may_throw"] or row["allocation_failure"] == "sized"
-        mt = "true" if raises else "false"
-        se = "true" if row["side_effecting"] else "false"
-        assert f"OpCode::{name}," in all_opcodes_block, (
-            f"ALL_OPCODES entry for {name} missing"
-        )
-        assert f"OpCode::{name} => {mt}," in may_block, (
-            f"opcode_raises arm for {name} missing/incorrect"
-        )
-        assert f"OpCode::{name} => {se}," in side_block, (
-            f"opcode_is_side_effecting arm for {name} missing/incorrect"
-        )
+        definition = _rust_fn_body(rendered, f"Self::{name} => &OpcodeDefinition")
+        assert f"OpCode::{name}," in all_opcodes_block
+        assert f"nothrow: {str(not raises).lower()}," in definition
+        assert f"side_effecting: {str(row['side_effecting']).lower()}," in definition
+        assert f"may_call_python: {str(row['may_call_python']).lower()}," in definition
         expected_effect = effect_const[row["purity"]]
         if row["purity"] == "impure" and not row.get("may_access_arbitrary_heap", True):
             expected_effect = "OPCODE_EFFECTS_IMPURE_LOCAL"
-        assert f"OpCode::{name} => {expected_effect}," in effects_block, (
-            f"opcode_effects arm for {name} missing/incorrect"
-        )
+        assert f"..{expected_effect}" in definition
     opcodes = {row["name"]: row for row in data["opcode"]}
     for callback_read in {"LoadAttr", "Index"}:
         assert opcodes[callback_read]["may_throw"] is True
@@ -951,7 +932,7 @@ def test_verify_result_arity_delegates_to_generated_table() -> None:
         "variable": "None",
     }
     table_block = rendered.split("fn opcode_fixed_result_count_table")[1].split(
-        "fn opcode_is_alias_rc_barrier_table"
+        "fn opcode_is_escape_alloc_site_table"
     )[0]
     for opcode, arity in expected_fixed_or_variable.items():
         assert f"OpCode::{opcode} => {arm[arity]}," in table_block
@@ -1122,6 +1103,7 @@ def test_ssa_attr_transport_delegates_to_generated_tables() -> None:
         "LoadSuperMethod",
         "ModuleSlot",
         "StaticCellBase",
+        "FrameEntryAdmits",
     }
     assert set(data["ssa_name_opcodes"]) == expected_names
 
@@ -1197,7 +1179,7 @@ def test_ssa_attr_transport_delegates_to_generated_tables() -> None:
         assert mapper[_wire_variant(kind)] == "Some(OpCode::Copy)"
 
     production = ssa.split("#[cfg(test)]", maxsplit=1)[0]
-    assert "opcode_has_ssa_name_table(opcode)" in production
+    assert "operation_carries_name(opcode, Some(op.kind))" in production
     assert "op.kind.preserves_original_kind_for_ssa()" in production
     assert "kind_to_opcode_table(op.kind).is_some()" in production
     for stale in (
@@ -2516,7 +2498,7 @@ def test_gvn_numbering_roles_are_generated() -> None:
     )[0]
     proven_block = rendered.split("fn opcode_is_proven_result_type_seed_table")[
         1
-    ].split("fn opcode_is_alias_rc_barrier_table")[0]
+    ].split("fn opcode_is_escape_alloc_site_table")[0]
     for row in data["opcode"]:
         name = row["name"]
         if name in expected_always:
@@ -2543,7 +2525,9 @@ def test_gvn_numbering_roles_are_generated() -> None:
         "ConstBytes": "BytesPayload",
     }
     for opcode, variant in expected_key_variants.items():
-        assert f"OpCode::{opcode} => Some(GvnValueKeyKind::{variant})," in key_kind_block
+        assert (
+            f"OpCode::{opcode} => Some(GvnValueKeyKind::{variant})," in key_kind_block
+        )
     for opcode in ("ModuleSlot", "StaticCellBase"):
         assert f"OpCode::{opcode} => Some(GvnValueKeyKind::OpName)," in key_kind_block
     assert "OpCode::Add => None," in key_kind_block
@@ -2606,7 +2590,7 @@ def test_local_only_operand_authority_is_generated_and_fail_closed() -> None:
 
     table = rendered.split("fn opcode_has_local_only_operands_table", maxsplit=1)[
         1
-    ].split("fn opcode_is_alias_rc_barrier_table", maxsplit=1)[0]
+    ].split("fn opcode_is_escape_alloc_site_table", maxsplit=1)[0]
     for row in data["opcode"]:
         expected_bool = "true" if row["name"] in expected else "false"
         assert f"OpCode::{row['name']} => {expected_bool}," in table
@@ -2662,27 +2646,11 @@ def test_alias_rc_barrier_predicate_delegates_to_generated_table() -> None:
     }
     assert set(data["alias_rc_barrier_opcodes"]) == expected_rc
 
-    rc_block = rendered.split("fn opcode_is_alias_rc_barrier_table")[1].split(
-        "enum CanonicalizeCommutativeDomain"
-    )[0]
-    for opcode in expected_rc:
-        assert f"OpCode::{opcode} => true," in rc_block
-    assert "OpCode::Add => false," in rc_block
-    start = alias.index("fn opcode_is_rc_barrier(")
-    brace = alias.index("{", start)
-    depth = 0
-    end = brace
-    for i in range(brace, len(alias)):
-        if alias[i] == "{":
-            depth += 1
-        elif alias[i] == "}":
-            depth -= 1
-            if depth == 0:
-                end = i + 1
-                break
-    body = alias[start:end]
-    assert "opcode_is_alias_rc_barrier_table" in body
-    assert "matches!" not in body
+    for opcode in expected_rc | {"Add"}:
+        definition = _rust_fn_body(rendered, f"Self::{opcode} => &OpcodeDefinition")
+        assert f"rc_barrier: {str(opcode in expected_rc).lower()}," in definition
+    body = _rust_fn_body(alias, "pub fn is_rc_barrier(")
+    assert ".definition().rc_barrier" in body
 
 
 def test_generator_fusion_poll_roles_delegate_to_generated_table() -> None:
@@ -3518,17 +3486,16 @@ def test_alias_slot_observation_delegates_to_generated_table() -> None:
     assert set(data["alias_transparent_copy_opcodes"]) == {"Copy"}
     assert set(data["alias_slot_never_observer_opcodes"]) == expected_never
 
-    block = rendered.split("fn opcode_alias_slot_observation_table")[1].split(
-        "enum CanonicalizeCommutativeDomain"
-    )[0]
-    for opcode in expected_direct:
-        assert f"OpCode::{opcode} => AliasSlotObservation::DirectObserver," in block
-    assert "OpCode::StoreAttr => AliasSlotObservation::TypedSlotStore," in block
-    for opcode in expected_transparent:
-        assert f"OpCode::{opcode} => AliasSlotObservation::TransparentAlias," in block
-    for opcode in expected_never:
-        assert f"OpCode::{opcode} => AliasSlotObservation::NeverObserver," in block
-    assert "OpCode::Add => AliasSlotObservation::ConservativeObserver," in block
+    for expected, variant in (
+        (expected_direct, "DirectObserver"),
+        (expected_typed_store, "TypedSlotStore"),
+        (expected_transparent, "TransparentAlias"),
+        (expected_never, "NeverObserver"),
+        ({"Add"}, "ConservativeObserver"),
+    ):
+        for opcode in expected:
+            definition = _rust_fn_body(rendered, f"Self::{opcode} => &OpcodeDefinition")
+            assert f"slot_observation: AliasSlotObservation::{variant}," in definition
 
     start = alias.index("pub fn may_observe_slot(")
     brace = alias.index("{", start)
@@ -3649,29 +3616,17 @@ def test_alias_memory_region_delegates_to_generated_table() -> None:
     assert "AliasTypedSlotRole" not in rendered
     assert "opcode_alias_typed_slot_role_table" not in rendered
 
-    transparent_block = rendered.split("fn opcode_alias_transparent_alias_role_table")[
-        1
-    ].split("enum AliasMemoryRegionClass")[0]
-    assert "OpCode::Copy => AliasTransparentAliasRole::Copy," in transparent_block
-    assert (
-        "OpCode::LoadAttr => AliasTransparentAliasRole::NotTransparentAlias,"
-        in transparent_block
-    )
-
-    block = rendered.split("fn opcode_alias_memory_region_table")[1].split(
-        "fn opcode_alias_slot_observation_table"
-    )[0]
-    for opcode in expected_scalar:
-        assert f"OpCode::{opcode} => AliasMemoryRegionClass::ScalarRegister," in block
-    for opcode in expected_typed_slot:
-        assert f"OpCode::{opcode} => AliasMemoryRegionClass::TypedSlotAttr," in block
-    assert "OpCode::Copy => AliasMemoryRegionClass::CopyRefinement," in block
-    for opcode in expected_container:
-        assert f"OpCode::{opcode} => AliasMemoryRegionClass::ContainerElement," in block
-    for opcode in expected_module:
-        assert f"OpCode::{opcode} => AliasMemoryRegionClass::ModuleDict," in block
-    for opcode in {"Alloc", "Call", "Yield"}:
-        assert f"OpCode::{opcode} => AliasMemoryRegionClass::GenericHeap," in block
+    for expected, variant in (
+        (expected_scalar, "ScalarRegister"),
+        (expected_typed_slot, "TypedSlotAttr"),
+        (expected_copy, "CopyRefinement"),
+        (expected_container, "ContainerElement"),
+        (expected_module, "ModuleDict"),
+        ({"Alloc", "Call", "Yield"}, "GenericHeap"),
+    ):
+        for opcode in expected:
+            definition = _rust_fn_body(rendered, f"Self::{opcode} => &OpcodeDefinition")
+            assert f"memory_region: AliasMemoryRegionClass::{variant}," in definition
 
     start = alias.index("pub fn region_of(")
     brace = alias.index("{", start)
@@ -3686,7 +3641,7 @@ def test_alias_memory_region_delegates_to_generated_table() -> None:
                 end = i + 1
                 break
     body = alias[start:end]
-    assert "opcode_alias_memory_region_table" in body
+    assert ".definition().memory_region" in body
     assert "match op.opcode" not in body
     assert "OpCode::" not in body
 
@@ -3694,14 +3649,14 @@ def test_alias_memory_region_delegates_to_generated_table() -> None:
     assert "AliasSlotObservation::TransparentAlias => no_heap_alias_source(op)" in (
         slot_observation
     )
-    assert "match op.opcode" not in slot_observation
+    assert "match op.opcode.definition().slot_observation" in slot_observation
 
     identity = tir_path("passes/value_identity.rs").read_text(encoding="utf-8")
     identity_body = _rust_fn_body(identity, "fn no_heap_alias_source(")
-    assert "opcode_alias_transparent_alias_role_table" in identity_body
+    assert ".definition().slot_observation" in identity_body
     assert "copy_kind_is_explicit_no_heap_move_table" in identity_body
     assert "simpleir_op_shape" in identity_body
-    assert "match op.opcode" not in identity_body
+    assert "match op.opcode {" not in identity_body
 
     typed_body = _rust_fn_body(alias_regions, "fn typed_slot_obj_offset(")
     assert "plain_typed_slot_load" in typed_body
@@ -4772,7 +4727,7 @@ def test_python_value_forwarding_is_generated_without_effect_or_custody_changes(
         "copy_kind_is_binding_view_table",
         "copy_kind_mints_owned_alias_ref_table",
         "kind_consumed_operand_table",
-        "opcode_effects_table",
+        "definition",
     ):
         assert _rust_fn_body(rendered, f"fn {function}(") == _rust_fn_body(
             unforwarded, f"fn {function}("
@@ -7191,7 +7146,6 @@ def test_allocation_failure_projects_one_raise_fact_per_opcode() -> None:
     failure_block = rendered.split("fn opcode_allocation_failure_table")[1].split(
         "\n}\n", 1
     )[0]
-    raises_block = rendered.split("fn opcode_raises_table")[1].split("\n}\n", 1)[0]
     variant = {"none": "None", "fixed": "Fixed", "sized": "Sized"}
     for row in data["opcode"]:
         name, failure = row["name"], row["allocation_failure"]
@@ -7201,8 +7155,9 @@ def test_allocation_failure_projects_one_raise_fact_per_opcode() -> None:
         raises = row["may_throw"] or failure == "sized"
         if failure == "sized":
             assert row["may_throw"], f"{name}: a sized allocation raises"
-        assert f"OpCode::{name} => {'true' if raises else 'false'}," in raises_block
-    assert "_ =>" not in failure_block and "_ =>" not in raises_block
+        definition = _rust_fn_body(rendered, f"Self::{name} => &OpcodeDefinition")
+        assert f"nothrow: {str(not raises).lower()}," in definition
+    assert "_ =>" not in failure_block
 
 
 def test_frontend_checks_follow_the_raise_fact() -> None:

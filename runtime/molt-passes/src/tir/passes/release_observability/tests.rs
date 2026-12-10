@@ -1,7 +1,6 @@
 use super::*;
 use crate::tir::blocks::Terminator;
 use crate::tir::op_kinds_generated::ProofKind;
-use crate::tir::ops::AttrValue;
 
 fn op(opcode: OpCode, operands: Vec<ValueId>, results: Vec<ValueId>) -> TirOp {
     TirOp::new(opcode, operands, results)
@@ -26,7 +25,7 @@ fn planned(func: &mut TirFunction, definition: &str) -> ValueId {
         )),
         ..Default::default()
     });
-    allocation.attrs.insert("value".into(), AttrValue::Int(24));
+    allocation.payload = molt_ir::tir::ops::OpPayload::AllocationSize(24);
     push(func, allocation);
     object
 }

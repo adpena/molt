@@ -391,7 +391,10 @@ fn loop_invariant_incref_decref_eliminated() {
     assert_eq!(condition_after.opcode, condition_before.opcode);
     assert_eq!(condition_after.operands, condition_before.operands);
     assert_eq!(condition_after.results, condition_before.results);
-    assert_eq!(condition_after.attrs, condition_before.attrs);
+    assert_eq!(
+        condition_after.source_site(),
+        condition_before.source_site()
+    );
 }
 
 #[test]
@@ -900,18 +903,6 @@ fn container_element_retention_is_kept() {
     assert_eq!(stats.ops_removed, 0);
 }
 
-fn make_op_with_attr(
-    opcode: OpCode,
-    operands: Vec<ValueId>,
-    results: Vec<ValueId>,
-    key: &str,
-    value: molt_passes::tir::ops::AttrValue,
-) -> TirOp {
-    let mut op = make_op(opcode, operands, results);
-    op.attrs.insert(key.to_string(), value);
-    op
-}
-
 #[test]
 fn finalizer_release_is_never_replaced_with_free() {
     let mut func = make_func();
@@ -1304,13 +1295,7 @@ fn proven_nonheap_carrier_release_is_elided_without_lifetime_inference() {
     let mut func = make_func();
     let value = func.fresh_value();
     let entry = func.block_mut(func.entry_block);
-    entry.ops.push(make_op_with_attr(
-        OpCode::ConstBool,
-        vec![],
-        vec![value],
-        "value",
-        molt_passes::tir::ops::AttrValue::Bool(true),
-    ));
+    entry.ops.push(TirOp::const_bool(true, value));
     entry.ops.push(make_op(OpCode::DecRef, vec![value], vec![]));
     entry.terminator = Terminator::Return { values: vec![] };
     let stats = run(

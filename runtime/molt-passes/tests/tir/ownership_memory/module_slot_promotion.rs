@@ -1,7 +1,7 @@
 use molt_ir::runtime_fn_generated::RuntimeFn;
 use molt_passes::tir::blocks::{BlockId, Terminator, TirBlock};
 use molt_passes::tir::function::{TirFunction, TirModule};
-use molt_passes::tir::ops::{AttrValue, OpCode, TirOp};
+use molt_passes::tir::ops::{OpCode, TirOp};
 use molt_passes::tir::passes::alias_analysis::AliasAnalysisResult;
 use molt_passes::tir::passes::module_slot_promotion::run_module_slot_promotion;
 use molt_passes::tir::types::TirType;
@@ -369,7 +369,7 @@ fn typed_field_initialization_loop() -> TirFunction {
     let inst = f.fresh_value();
     let (value_op, val) = const_int(&mut f, 1);
     let mut allocation = op(OpCode::Alloc, vec![], vec![inst]);
-    allocation.attrs.insert("value".into(), AttrValue::Int(8));
+    allocation.payload = molt_ir::tir::ops::OpPayload::AllocationSize(8);
     let mut fset = op(OpCode::StoreAttr, vec![inst, val], vec![]);
     fset.origin = Some(molt_ir::OpKind::Store);
     fset.payload = molt_ir::tir::ops::OpPayload::FieldOffset(0);
@@ -426,7 +426,7 @@ fn unrelated_raw_allocation_after_module_seeds_keeps_them_available() {
     let mut f = typed_field_initialization_loop();
     let unrelated = f.fresh_value();
     let mut allocation = op(OpCode::Alloc, vec![], vec![unrelated]);
-    allocation.attrs.insert("value".into(), AttrValue::Int(8));
+    allocation.payload = molt_ir::tir::ops::OpPayload::AllocationSize(8);
     f.block_mut(f.entry_block).ops.push(allocation);
     molt_passes::tir::verify::verify_function(&f).expect("valid allocation after module seeds");
     let mut module = TirModule::with_own_table("m", vec![f]);

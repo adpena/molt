@@ -5,9 +5,9 @@
 //! backends and optimizers consume the typed form instead of interpreting it.
 
 use crate::OpIR;
-use crate::tir::ops::{AttrValue, TirOp};
+use crate::tir::ops::{OpPayload, TirOp};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Deserialize, serde::Serialize)]
 pub enum CallArgumentForm {
     Stack,
     Expanded,
@@ -19,6 +19,13 @@ impl CallArgumentForm {
             None => Ok(Self::Stack),
             Some("expanded") => Ok(Self::Expanded),
             Some(value) => Err(format!("callargs_new carries unknown call form `{value}`")),
+        }
+    }
+
+    pub const fn wire_token(self) -> Option<&'static str> {
+        match self {
+            Self::Stack => None,
+            Self::Expanded => Some("expanded"),
         }
     }
 
@@ -40,13 +47,14 @@ impl OpIR {
 
 impl TirOp {
     /// Decode the same fact after the operation is preserved in TIR.
-    pub fn call_argument_form(&self) -> Result<CallArgumentForm, String> {
-        let value = match self.attrs.get("s_value") {
-            None => None,
-            Some(AttrValue::Str(value)) => Some(value.as_str()),
-            Some(_) => return Err("callargs_new call form must be a string".into()),
-        };
-        CallArgumentForm::from_wire(value)
+    pub fn call_argument_form(&self) -> Option<CallArgumentForm> {
+        match self.payload {
+            OpPayload::CallArgumentForm(form) => Some(form),
+            OpPayload::None if self.origin == Some(crate::OpKind::CallargsNew) => {
+                Some(CallArgumentForm::Stack)
+            }
+            _ => None,
+        }
     }
 }
 

@@ -37,18 +37,8 @@ fn integer_bitwise_result_family_preserves_python_type_without_raw_storage_proof
                     vec![
                         integer_constant(0, &lhs),
                         integer_constant(1, &rhs),
-                        make_op(
-                            opcode,
-                            vec![ValueId(0), ValueId(1)],
-                            vec![ValueId(2)],
-                            AttrDict::default(),
-                        ),
-                        make_op(
-                            OpCode::Copy,
-                            vec![ValueId(2)],
-                            vec![ValueId(3)],
-                            AttrDict::default(),
-                        ),
+                        make_op(opcode, vec![ValueId(0), ValueId(1)], vec![ValueId(2)]),
+                        make_op(OpCode::Copy, vec![ValueId(2)], vec![ValueId(3)]),
                     ],
                     4,
                 );
@@ -83,12 +73,7 @@ fn integer_bitwise_result_family_preserves_python_type_without_raw_storage_proof
         let func = single_block_func(
             vec![
                 integer_constant(0, &ty),
-                make_op(
-                    OpCode::BitNot,
-                    vec![ValueId(0)],
-                    vec![ValueId(1)],
-                    AttrDict::default(),
-                ),
+                make_op(OpCode::BitNot, vec![ValueId(0)], vec![ValueId(1)]),
             ],
             2,
         );
@@ -191,13 +176,8 @@ fn shift_integer_result_provenance_does_not_elide_count_or_magnitude_guards() {
                 vec![
                     TirOp::const_int(lhs, ValueId(0)),
                     TirOp::const_int(count, ValueId(1)),
-                    make_op(
-                        opcode,
-                        vec![ValueId(0), ValueId(1)],
-                        vec![ValueId(2)],
-                        AttrDict::default(),
-                    ),
-                    make_op(OpCode::CheckException, vec![], vec![], AttrDict::default()),
+                    make_op(opcode, vec![ValueId(0), ValueId(1)], vec![ValueId(2)]),
+                    make_op(OpCode::CheckException, vec![], vec![]),
                 ],
                 3,
             );
@@ -228,12 +208,7 @@ fn shift_integer_result_provenance_does_not_elide_count_or_magnitude_guards() {
         vec![
             TirOp::const_int(1, ValueId(0)),
             TirOp::const_int(46, ValueId(1)),
-            make_op(
-                OpCode::Shl,
-                vec![ValueId(0), ValueId(1)],
-                vec![ValueId(2)],
-                AttrDict::default(),
-            ),
+            make_op(OpCode::Shl, vec![ValueId(0), ValueId(1)], vec![ValueId(2)]),
         ],
         3,
     );
@@ -248,12 +223,7 @@ fn shift_integer_result_provenance_does_not_elide_count_or_magnitude_guards() {
 fn checked_runtime_integer(runtime: molt_ir::runtime_fn_generated::RuntimeFn) -> TirFunction {
     let big = ValueId(0);
     let result = ValueId(1);
-    let mut call = make_op(
-        OpCode::Call,
-        vec![big; runtime.params()],
-        vec![result],
-        Default::default(),
-    );
+    let mut call = make_op(OpCode::Call, vec![big; runtime.params()], vec![result]);
     call.runtime = Some(runtime);
     call.origin = Some(molt_ir::OpKind::Call);
     let mut func = single_block_func(
@@ -261,12 +231,7 @@ fn checked_runtime_integer(runtime: molt_ir::runtime_fn_generated::RuntimeFn) ->
             integer_constant(0, &TirType::BigInt),
             call,
             TirOp::new(OpCode::CheckException, vec![], vec![]).with_exception_label(70),
-            make_op(
-                OpCode::BitOr,
-                vec![big, result],
-                vec![ValueId(2)],
-                Default::default(),
-            ),
+            make_op(OpCode::BitOr, vec![big, result], vec![ValueId(2)]),
         ],
         3,
     );

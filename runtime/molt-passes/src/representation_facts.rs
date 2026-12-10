@@ -691,10 +691,8 @@ enum IntegerOperandObservation {
     Always,
 }
 
-/// One exhaustive physical-use policy owns both boxed observation demand and
-/// operand-dependent result carriers. Adding an opcode requires an explicit
-/// decision here; constants and independent producers never inherit a result
-/// carrier from a boxed operand merely because its mathematical range fits.
+/// Site-specific physical-use facts projected from the opcode definition and
+/// refined by the actual operands and results.
 struct IntegerOperandUse {
     observation: IntegerOperandObservation,
     raw_result_depends_on_operands: bool,
@@ -723,192 +721,40 @@ fn integer_operand_use(op: &TirOp, value_types: &HashMap<ValueId, TirType>) -> I
             IntegerOperandObservation::Always
         }
     };
-    let binary = raw_operands(2);
-    let unary = raw_operands(1);
-    let binary_result = raw_operands_and_result(2);
-    let unary_result = raw_operands_and_result(1);
     // A binding alias (each read of a local) retains its operand. A raw int
     // has nothing to retain and its raw result is the same machine value, so
     // the alias boxes nothing and creates no second object: it observes the
     // binding only when its result is boxed.
     if op.opcode == OpCode::Copy && op.origin == Some(molt_ir::OpKind::BindingAlias) {
         return IntegerOperandUse {
-            observation: unary_result,
+            observation: raw_operands_and_result(1),
             raw_result_depends_on_operands: true,
         };
     }
-    let (observation, raw_result_depends_on_operands) = match op.opcode {
-        OpCode::IncRef
-        | OpCode::DecRef
-        | OpCode::DelBoundary
-        | OpCode::FrameSetLocation
-        | OpCode::SplicedFrameSlot
-        | OpCode::SplicedFrameObserved
-        | OpCode::StringLiteralCellReady
-        | OpCode::StringSplitFieldSpan
-        | OpCode::StringSplitFieldOrdAtBounds
-        | OpCode::StringSplitFieldEqAtBounds
-        | OpCode::FloatSqrt => (IntegerOperandObservation::Never, false),
-        // Packed access uses exact integer operands without invoking Python
-        // or publishing any operand.
-        OpCode::TryBuffer2dLoadI64
-        | OpCode::TryBuffer2dStoreI64
-        | OpCode::TryAcquirePackedBuffer2d
-        | OpCode::LoadPackedBuffer2d
-        | OpCode::StorePackedBuffer2d
-        | OpCode::ProbeInlineField
-        | OpCode::FrameEntryAdmits
-        | OpCode::FrameRegionAdmits => (IntegerOperandObservation::Never, false),
-        OpCode::CheckedAdd | OpCode::CheckedMul => (binary, true),
-        OpCode::Eq | OpCode::Ne | OpCode::Lt | OpCode::Le | OpCode::Gt | OpCode::Ge => {
-            (binary, false)
-        }
-        OpCode::Not | OpCode::Bool => (unary, false),
-        // A raw i64 payload in, a raw f64 out: no boxed int is observed.
-        OpCode::IntToFloat => (unary, false),
-        OpCode::BitAnd | OpCode::BitOr | OpCode::BitXor => (binary_result, true),
-        OpCode::Pos | OpCode::BitNot => (unary_result, true),
-        // Word predicates and guarded decodes consume the held carrier. The
-        // shared lowering checks a raw integer's range or uses its payload
-        // directly. None of these operations observes a binding's identity.
-        OpCode::IsInlineInt
-        | OpCode::UnboxInlineInt
-        | OpCode::IsBoolWord
-        | OpCode::IsFloatWord
-        | OpCode::UnboxFloatWord
-        | OpCode::UnboxBoolWord => (IntegerOperandObservation::Never, false),
-        OpCode::BoxInlineInt
-        | OpCode::CodeIs
-        | OpCode::DirectCall
-        | OpCode::FunctionClosure
-        | OpCode::RecursionAdmits
-        | OpCode::RecursionCount
-        | OpCode::RecursionRelease
-        | OpCode::CallRuntime
-        | OpCode::NativeSymbolAddr
-        | OpCode::CallNative => (IntegerOperandObservation::Always, false),
-        // Arithmetic whose operands are all exact ints runs int's own
-        // operation, which never exposes an operand object, so it observes no
-        // binding identity. A non-int operand can receive the int through a
-        // reflected dunder (`obj.__rmod__(i)`), which is an observation.
-        OpCode::Add
-        | OpCode::InplaceAdd
-        | OpCode::Sub
-        | OpCode::InplaceSub
-        | OpCode::Mul
-        | OpCode::InplaceMul
-        | OpCode::Div
-        | OpCode::FloorDiv
-        | OpCode::Mod
-        | OpCode::Pow
-        | OpCode::Neg
-        | OpCode::Shl
-        | OpCode::Shr => {
-            let all_exact_ints = op
-                .operands
-                .iter()
-                .all(|operand| is_raw_i64_semantic_candidate(value_types, *operand));
-            if all_exact_ints {
-                (IntegerOperandObservation::Never, true)
-            } else {
-                (IntegerOperandObservation::Always, true)
+    use molt_ir::tir::op_kinds_generated::IntegerOperandUseRule;
+    let (observation, raw_result_depends_on_operands) =
+        match op.opcode.definition().integer_operand_use {
+            IntegerOperandUseRule::Never => (IntegerOperandObservation::Never, false),
+            IntegerOperandUseRule::Always => (IntegerOperandObservation::Always, false),
+            IntegerOperandUseRule::UnaryRaw => (raw_operands(1), false),
+            IntegerOperandUseRule::BinaryRaw => (raw_operands(2), false),
+            IntegerOperandUseRule::BinaryRawDependent => (raw_operands(2), true),
+            IntegerOperandUseRule::UnaryRawResult => (raw_operands_and_result(1), true),
+            IntegerOperandUseRule::BinaryRawResult => (raw_operands_and_result(2), true),
+            IntegerOperandUseRule::ExactIntArithmetic => {
+                // An exact integer's implementation cannot publish its operands.
+                // A non-integer may observe one through a reflected operator.
+                let all_exact_ints = op
+                    .operands
+                    .iter()
+                    .all(|operand| is_raw_i64_semantic_candidate(value_types, *operand));
+                if all_exact_ints {
+                    (IntegerOperandObservation::Never, true)
+                } else {
+                    (IntegerOperandObservation::Always, true)
+                }
             }
-        }
-        OpCode::Is
-        | OpCode::IsNot
-        | OpCode::In
-        | OpCode::NotIn
-        | OpCode::And
-        | OpCode::Or
-        | OpCode::Alloc
-        | OpCode::StackAlloc
-        | OpCode::ObjectNewBound
-        | OpCode::ObjectAllocPlanned
-        | OpCode::Free
-        | OpCode::LoadAttr
-        | OpCode::LoadMethod
-        | OpCode::LoadSpecialMethod
-        | OpCode::LoadSuperMethod
-        | OpCode::StoreAttr
-        | OpCode::DelAttr
-        | OpCode::Index
-        | OpCode::StoreIndex
-        | OpCode::DelIndex
-        | OpCode::DeleteVar
-        | OpCode::Call
-        | OpCode::CallClassCandidate
-        | OpCode::CallMethod
-        | OpCode::CallLoadedMethod
-        | OpCode::CallargsPushMethodReceiver
-        | OpCode::CallBuiltin
-        | OpCode::OrdAt
-        | OpCode::BoxVal
-        | OpCode::UnboxVal
-        | OpCode::BuildList
-        | OpCode::BuildDict
-        | OpCode::BuildTuple
-        | OpCode::BuildSet
-        | OpCode::BuildSlice
-        | OpCode::GetIter
-        | OpCode::IterNext
-        | OpCode::IterNextUnboxed
-        | OpCode::IterNextUnpack2
-        | OpCode::UnpackSequence
-        | OpCode::UnpackStar
-        | OpCode::ForIter
-        | OpCode::AllocTask
-        | OpCode::StateSwitch
-        | OpCode::StateTransition
-        | OpCode::StateYield
-        | OpCode::StateSet
-        | OpCode::IsPending
-        | OpCode::TaskWait
-        | OpCode::ClosureLoad
-        | OpCode::ClosureStore
-        | OpCode::FrameContextSet
-        | OpCode::Yield
-        | OpCode::YieldFrom
-        | OpCode::Raise
-        | OpCode::CheckException
-        | OpCode::ExceptionPending
-        | OpCode::AsyncWorkPending
-        | OpCode::FunctionDefaultsVersion
-        | OpCode::TryStart
-        | OpCode::TryEnd
-        | OpCode::StateBlockStart
-        | OpCode::StateBlockEnd
-        | OpCode::ModuleSlot
-        | OpCode::ConstInt
-        | OpCode::ConstBigInt
-        | OpCode::ConstFloat
-        | OpCode::ConstStr
-        | OpCode::ConstBool
-        | OpCode::ConstNone
-        | OpCode::ConstBytes
-        | OpCode::Copy
-        | OpCode::ModuleImportClosed
-        | OpCode::ImportFrom
-        | OpCode::ModuleCacheGet
-        | OpCode::ModuleCacheSet
-        | OpCode::ModuleCacheDel
-        | OpCode::ModuleGetAttr
-        | OpCode::ModuleImportFrom
-        | OpCode::ModuleGetGlobal
-        | OpCode::GlobalSlotBase
-        | OpCode::GlobalSlotGet
-        | OpCode::StaticCellBase
-        | OpCode::StaticCellLoad
-        | OpCode::StaticCellSet
-        | OpCode::ModuleGetName
-        | OpCode::ModuleSetAttr
-        | OpCode::ModuleDelGlobal
-        | OpCode::ModuleDelGlobalIfPresent
-        | OpCode::WarnStderr
-        | OpCode::ScfIf
-        | OpCode::ScfFor
-        | OpCode::ScfWhile
-        | OpCode::ScfYield => (IntegerOperandObservation::Always, false),
-    };
+        };
     IntegerOperandUse {
         observation,
         raw_result_depends_on_operands,
@@ -1531,8 +1377,6 @@ fn raw_carrier_worklist_requires_support_and_seed_reachability() {
 #[cfg(test)]
 #[test]
 fn word_predicate_keeps_full_width_frame_view_raw_until_object_use() {
-    use crate::tir::ops::AttrValue;
-
     for observes_object in [false, true] {
         let mut func = TirFunction::new(
             "word_predicate".into(),
@@ -1546,7 +1390,7 @@ fn word_predicate_keeps_full_width_frame_view_raw_until_object_use() {
         let object = func.fresh_value();
         let mut store = TirOp::new(OpCode::Copy, vec![input], vec![view]);
         store.origin = Some(molt_ir::OpKind::FrameHomeStore);
-        store.attrs.insert("value".into(), AttrValue::Int(0));
+        store.payload = molt_ir::tir::ops::OpPayload::FrameHome(0);
         let entry = func.block_mut(func.entry_block);
         entry.ops = vec![
             store,
