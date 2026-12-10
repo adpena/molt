@@ -55,7 +55,7 @@ pub(crate) fn expose_ready_await(
     let replacement = [
         state_set(pending, op),
         future_poll(future, result, op),
-        state_set(*ready, op),
+        state_set(ready, op),
     ];
     block.ops.splice(index..=index, replacement);
     func.value_types.insert(result, TirType::DynBox);
