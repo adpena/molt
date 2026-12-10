@@ -99,9 +99,7 @@ _TYPED_PAYLOAD_SELECTION_CONTROLS = (
 
 
 @pytest.mark.parametrize(("base", "tip", "test"), _TYPED_PAYLOAD_SELECTION_CONTROLS)
-def test_typed_payload_changes_select_consumers(
-    base: str, tip: str, test: str
-) -> None:
+def test_typed_payload_changes_select_consumers(base: str, tip: str, test: str) -> None:
     from tools.molt_dev import Git
     from tools.molt_dev_policy import GateConfig, _plan_changes
     from tools.proof_plan import PLAN_PATH
@@ -113,7 +111,9 @@ def test_typed_payload_changes_select_consumers(
     plan = root / PLAN_PATH
     policy = plan.read_text(encoding="utf-8")
     config = GateConfig.parse(policy, str(plan), root=root)
-    plan_changes = _plan_changes(Git(root), base, policy) if PLAN_PATH in changed else None
+    plan_changes = (
+        _plan_changes(Git(root), base, policy) if PLAN_PATH in changed else None
+    )
     gates, _ = config.select(changed, plan_changes=plan_changes)
     assert any(test in str(gate.command) for gate in gates)
 
@@ -776,8 +776,7 @@ def test_cargo_layout_change_selects_split_runtime_bootstrap(
         reuse_local_results=False,
     )
     assert any(
-        gate.try_run and gate.command == f"python -m pytest -q {node}"
-        for gate in gates
+        gate.try_run and gate.command == f"python -m pytest -q {node}" for gate in gates
     )
 
 
