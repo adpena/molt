@@ -360,20 +360,26 @@ fn lower_preserved_kind_ir(
     );
     let operands: Vec<ValueId> = (0..n_operands).map(|_| func.fresh_value()).collect();
     let result = with_result.then(|| func.fresh_value());
+    let origin = Some(kind);
+    let name = s_value
+        .filter(|_| crate::tir::ops::operation_carries_name(OpCode::Copy, origin))
+        .map(|symbol| func.intern_name(symbol));
+    let runtime = s_value
+        .filter(|_| kind == OpKind::BuiltinFunc)
+        .and_then(RuntimeFn::from_symbol);
+    let callee = s_value
+        .filter(|_| matches!(kind, OpKind::FuncNew | OpKind::FuncNewClosure))
+        .map(|_| molt_ir::FunctionId(0));
     let entry = func.block_mut(func.entry_block);
     for &o in &operands {
         entry.ops.push(const_none_def(o));
     }
-    let mut attrs = AttrDict::default();
-    let origin = Some(kind);
-    if let Some(s) = s_value {
-        attrs.insert("s_value".into(), AttrValue::Str(s.to_string()));
-    }
-    entry.ops.push(
-        TirOp::new(OpCode::Copy, operands, result.into_iter().collect())
-            .with_origin(origin)
-            .with_attrs(attrs),
-    );
+    let mut op = TirOp::new(OpCode::Copy, operands, result.into_iter().collect())
+        .with_origin(origin)
+        .with_runtime(runtime)
+        .with_callee(callee);
+    op.set_name(name);
+    entry.ops.push(op);
     entry.terminator = Terminator::Return {
         values: result.into_iter().collect(),
     };

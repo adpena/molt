@@ -159,13 +159,6 @@ pub(super) fn attr_int(attrs: &AttrDict, key: &str) -> Option<i64> {
     }
 }
 
-pub(super) fn attr_str(attrs: &AttrDict, key: &str) -> Option<String> {
-    match attrs.get(key) {
-        Some(AttrValue::Str(s)) => Some(s.clone()),
-        _ => None,
-    }
-}
-
 /// Zero-result side effects may still carry an authored stream output.
 pub(super) fn result_or_stream_out(
     op: &TirOp,

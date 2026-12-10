@@ -555,18 +555,16 @@ mod operation_shape_tests {
                 molt_ir::FunctionReturnAbi::Void,
             );
             let origin = Some(OpKind::CodeSlotSet);
-            let mut attrs = AttrDict::from_iter([]);
-            if let Some(owner) = owner {
-                attrs.insert("s_value".into(), AttrValue::Str(owner.into()));
-            }
+            let owner = owner.map(|symbol| func.intern_name(symbol));
+            let mut attrs = AttrDict::default();
             if let Some(value) = value {
                 attrs.insert("value".into(), AttrValue::Int(value));
             }
-            func.block_mut(func.entry_block).ops.push(
-                TirOp::new(OpCode::Copy, (0..operands).map(ValueId).collect(), vec![])
-                    .with_origin(origin)
-                    .with_attrs(attrs),
-            );
+            let mut op = TirOp::new(OpCode::Copy, (0..operands).map(ValueId).collect(), vec![])
+                .with_origin(origin)
+                .with_attrs(attrs);
+            op.set_name(owner);
+            func.block_mut(func.entry_block).ops.push(op);
             let error = try_lower_tir_to_llvm(&func, &backend).expect_err("checked shape failure");
             assert!(error.to_string().contains("code_slot_set"));
             assert_eq!(backend.module.get_functions().count(), 0);

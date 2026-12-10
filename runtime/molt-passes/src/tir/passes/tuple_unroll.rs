@@ -50,7 +50,7 @@ use crate::tir::function::TirFunction;
 use crate::tir::op_kinds_generated::{
     opcode_is_exception_handler_region_table, opcode_is_state_machine_table,
 };
-use crate::tir::ops::{AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::ssa_update::{self, RepairRefusal, Variable};
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
@@ -162,13 +162,9 @@ pub fn run(environment: &BackendEnvironment, func: &mut TirFunction) -> PassStat
 }
 
 fn source_line(func: &TirFunction, step: &StepLoop) -> String {
-    match func.block(step.step_block).ops[step.step_index]
-        .attrs
-        .get("_source_line")
-    {
-        Some(AttrValue::Int(line)) => line.to_string(),
-        _ => "?".to_string(),
-    }
+    func.block(step.step_block).ops[step.step_index]
+        .source_site()
+        .map_or_else(|| "?".to_string(), |site| site.line.to_string())
 }
 
 /// The items of the tuple a step loop iterates, when the function builds it.

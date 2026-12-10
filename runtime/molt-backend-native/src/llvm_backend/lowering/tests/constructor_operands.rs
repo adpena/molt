@@ -82,24 +82,31 @@ impl OperandConstructor {
             Self::DirectSlice => Some(OpKind::Call),
             Self::Class => Some(OpKind::ClassDef),
         };
-        let (opcode, operands, attrs) = match self {
-            Self::Tuple => (OpCode::BuildTuple, words, AttrDict::default()),
-            Self::List => (OpCode::BuildList, words, AttrDict::default()),
-            Self::PreservedTuple => (OpCode::Copy, words, AttrDict::default()),
-            Self::PreservedList => (OpCode::Copy, words, AttrDict::default()),
-            Self::Slice => (OpCode::BuildSlice, words, AttrDict::default()),
-            Self::PreservedSlice => (OpCode::Copy, words, AttrDict::default()),
-            Self::DirectSlice => (OpCode::Call, words, AttrDict::default()),
-            Self::Class => {
-                let mut attrs = AttrDict::default();
-                attrs.insert("s_value".into(), AttrValue::Str("1,1,16,1,0".into()));
-                (OpCode::Copy, [vec![none], words].concat(), attrs)
+        let (opcode, operands) = match self {
+            Self::Tuple => (OpCode::BuildTuple, words),
+            Self::List => (OpCode::BuildList, words),
+            Self::PreservedTuple | Self::PreservedList | Self::PreservedSlice => {
+                (OpCode::Copy, words)
             }
+            Self::Slice => (OpCode::BuildSlice, words),
+            Self::DirectSlice => (OpCode::Call, words),
+            Self::Class => (OpCode::Copy, [vec![none], words].concat()),
+        };
+        use crate::tir::ops::{ClassLayout, OpPayload};
+        let payload = match self {
+            Self::Class => OpPayload::ClassLayout(Box::new(ClassLayout {
+                bases: 1,
+                attributes: 1,
+                size: 16,
+                version: 1,
+                flags: 0,
+            })),
+            _ => OpPayload::None,
         };
         TirOp::new(opcode, operands, results)
             .with_origin(origin)
             .with_runtime(matches!(self, Self::DirectSlice).then_some(RuntimeFn::SliceNew))
-            .with_attrs(attrs)
+            .with_payload(payload)
     }
 }
 

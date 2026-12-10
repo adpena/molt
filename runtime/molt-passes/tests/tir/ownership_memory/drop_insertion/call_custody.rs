@@ -179,12 +179,12 @@ fn owner_read_after_the_call_is_retained_for_it() {
 fn ordinary_call_adopts_its_callable_and_expanded_call_borrows_it() {
     for (form, callable_custody, expected) in [
         (
-            None,
+            molt_ir::CallArgumentForm::Stack,
             TRANSFERRED,
             [Event::Freed(0), Event::Freed(1), Event::Marker],
         ),
         (
-            Some("expanded"),
+            molt_ir::CallArgumentForm::Expanded,
             BORROWED,
             [Event::Freed(1), Event::Freed(0), Event::Marker],
         ),
@@ -192,12 +192,8 @@ fn ordinary_call_adopts_its_callable_and_expanded_call_borrows_it() {
         let mut func = function("calls_temporary_callable", &[]);
         let callable = owned(&mut func);
         let builder = owned(&mut func);
-        let mut new_builder = original_copy(molt_ir::OpKind::CallargsNew, vec![builder]);
-        if let Some(form) = form {
-            new_builder
-                .attrs
-                .insert("s_value".into(), AttrValue::Str(form.into()));
-        }
+        let new_builder = original_copy(molt_ir::OpKind::CallargsNew, vec![builder])
+            .with_payload(molt_ir::tir::ops::OpPayload::CallArgumentForm(form));
         body(
             &mut func,
             vec![

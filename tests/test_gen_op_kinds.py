@@ -1122,6 +1122,7 @@ def test_ssa_attr_transport_delegates_to_generated_tables() -> None:
         "LoadSuperMethod",
         "ModuleSlot",
         "StaticCellBase",
+        "FrameEntryAdmits",
     }
     assert set(data["ssa_name_opcodes"]) == expected_names
 
@@ -1197,7 +1198,7 @@ def test_ssa_attr_transport_delegates_to_generated_tables() -> None:
         assert mapper[_wire_variant(kind)] == "Some(OpCode::Copy)"
 
     production = ssa.split("#[cfg(test)]", maxsplit=1)[0]
-    assert "opcode_has_ssa_name_table(opcode)" in production
+    assert "operation_carries_name(opcode, Some(op.kind))" in production
     assert "op.kind.preserves_original_kind_for_ssa()" in production
     assert "kind_to_opcode_table(op.kind).is_some()" in production
     for stale in (
@@ -2543,7 +2544,9 @@ def test_gvn_numbering_roles_are_generated() -> None:
         "ConstBytes": "BytesPayload",
     }
     for opcode, variant in expected_key_variants.items():
-        assert f"OpCode::{opcode} => Some(GvnValueKeyKind::{variant})," in key_kind_block
+        assert (
+            f"OpCode::{opcode} => Some(GvnValueKeyKind::{variant})," in key_kind_block
+        )
     for opcode in ("ModuleSlot", "StaticCellBase"):
         assert f"OpCode::{opcode} => Some(GvnValueKeyKind::OpName)," in key_kind_block
     assert "OpCode::Add => None," in key_kind_block

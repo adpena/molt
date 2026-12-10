@@ -12,7 +12,7 @@ use molt_ir::tir::op_routing::NativeCallableBinding;
 use super::builder::CodegenBuilder;
 use super::function::{FunctionCx, ResultCustody};
 use super::value_table::HeldCarrier;
-use crate::tir::ops::{AttrValue, TirOp};
+use crate::tir::ops::{FfiDispatch, OpPayload, TirOp};
 
 impl<'func, B: CodegenBuilder> FunctionCx<'func, B> {
     /// Dynamic FFI calls borrow their TIR operands. The runtime consumes one
@@ -33,8 +33,7 @@ impl<'func, B: CodegenBuilder> FunctionCx<'func, B> {
             self.fatal("invoke_ffi requires a callable and the payload specified by its ABI");
             return;
         }
-        let bridge =
-            matches!(op.attrs.get("s_value"), Some(AttrValue::Str(mode)) if mode == "bridge");
+        let bridge = op.payload == OpPayload::FfiDispatch(FfiDispatch::Bridge);
         let lane = if bridge {
             "invoke_ffi_bridge"
         } else {

@@ -5,12 +5,10 @@ use crate::tir::op_kinds_generated::{
 use crate::tir::op_kinds_generated::{
     SimpleIrVarFieldRole, simpleir_first_trailing_result_arg_table, simpleir_var_field_role_table,
 };
-use crate::tir::ops::{OpCode, TirOp, has_field_offset};
+use crate::tir::ops::{OpCode, OpPayload, TirOp, has_field_offset};
 use crate::tir::simple_value_names::SimpleValueNames;
 
-use super::op_utils::{
-    attr_bytes, attr_int, attr_str, operand_args, operand_op, result_or_stream_out,
-};
+use super::op_utils::{attr_bytes, attr_int, operand_args, operand_op, result_or_stream_out};
 
 // ---------------------------------------------------------------------------
 // Op lowering
@@ -369,7 +367,10 @@ fn lower_op(
             Some(
                 OpIR {
                     kind,
-                    s_value: attr_str(&op.attrs, "s_value"),
+                    s_value: match op.payload {
+                        OpPayload::FfiDispatch(mode) => Some(mode.wire_token().to_owned()),
+                        _ => None,
+                    },
                     args: Some(operand_args(op, value_names)),
                     out: out_var,
                     value: attr_int(&op.attrs, "value"), // Preserve the finalizer fact across the round-trip (the
@@ -529,11 +530,20 @@ fn lower_op(
                         kind: original_kind,
                         args: (!args.is_empty()).then_some(args),
                         out: out_var,
-                        value: op
-                            .payload
-                            .activation_wire_value()
-                            .or_else(|| attr_int(&op.attrs, "value")),
-                        s_value: attr_str(&op.attrs, "s_value"),
+                        value: match op.payload {
+                            OpPayload::CodeSlotCount(count) => i64::try_from(count).ok(),
+                            _ => op
+                                .payload
+                                .activation_wire_value()
+                                .or_else(|| attr_int(&op.attrs, "value")),
+                        },
+                        s_value: match &op.payload {
+                            OpPayload::CallArgumentForm(form) => {
+                                form.wire_token().map(str::to_owned)
+                            }
+                            OpPayload::ClassLayout(layout) => Some(layout.wire_value()),
+                            _ => op.name(names).map(str::to_owned),
+                        },
                         bytes: attr_bytes(&op.attrs, "bytes"),
                         var, // Named-local fact (#58) — container literals (`list_new`/
                         // `tuple_new`) ride this passthrough; losing the attr here
@@ -685,7 +695,6 @@ fn lower_op(
                 kind: molt_ir::OpKind::AllocTask,
                 args: Some(operand_args(op, value_names)),
                 out: out_var,
-                s_value: attr_str(&op.attrs, "s_value"),
                 value: attr_int(&op.attrs, "value"),
                 ..OpIR::new(molt_ir::OpKind::AllocTask)
             }
@@ -993,7 +1002,6 @@ fn lower_op(
             args: Some(operand_args(op, value_names)),
             out: out_var,
             value: attr_int(&op.attrs, "value"),
-            s_value: attr_str(&op.attrs, "s_value"),
             ..OpIR::new(molt_ir::OpKind::Alloc)
         }),
         OpCode::StackAlloc => Some(OpIR {

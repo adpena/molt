@@ -203,8 +203,7 @@ fn polls_and_unknown_preserved_ops_fail_closed_but_inert_primitives_do_not() {
         copy.origin = Some(kind);
         match kind {
             molt_ir::OpKind::TraceEnterSlot => {
-                copy.attrs
-                    .insert("s_value".into(), AttrValue::Str(func.name.clone()));
+                copy.set_name(Some(func.intern_name("frame_owner")));
             }
             molt_ir::OpKind::CallAsync => copy.callee = Some(molt_ir::FunctionId(0)),
             _ => {}
@@ -313,9 +312,7 @@ fn trace_lifecycle_revokes_slot_history_and_leaf_admission() {
         let mut trace = op(OpCode::Copy, &[], &[]);
         trace.origin = Some(kind);
         if kind == molt_ir::OpKind::TraceEnterSlot {
-            trace
-                .attrs
-                .insert("s_value".into(), AttrValue::Str(func.name.clone()));
+            trace.set_name(Some(func.intern_name("frame_owner")));
         }
         let lifecycle = append(&mut func, trace);
         let after = append(&mut func, store);

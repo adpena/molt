@@ -825,6 +825,70 @@ pub enum OpPayload {
     PublishLocation(i64),
     ActivationSlot(i64),
     ResumeState(i64),
+    CallArgumentForm(crate::CallArgumentForm),
+    ClassLayout(Box<ClassLayout>),
+    FfiDispatch(FfiDispatch),
+    CodeSlotCount(u64),
+}
+
+/// The operand partition and runtime layout stamp of a class definition.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Deserialize, serde::Serialize)]
+pub struct ClassLayout {
+    pub bases: usize,
+    pub attributes: usize,
+    pub size: i64,
+    pub version: i64,
+    pub flags: i64,
+}
+
+impl ClassLayout {
+    pub fn from_wire(value: &str) -> Option<Self> {
+        let mut fields = value.split(',').map(str::parse::<i64>);
+        Some(Self {
+            bases: usize::try_from(fields.next()?.ok()?).ok()?,
+            attributes: usize::try_from(fields.next()?.ok()?).ok()?,
+            size: fields.next()?.ok()?,
+            version: fields.next()?.ok()?,
+            flags: fields.next()?.ok()?,
+        })
+    }
+
+    pub fn operand_count(&self) -> Option<usize> {
+        self.attributes
+            .checked_mul(2)?
+            .checked_add(self.bases)?
+            .checked_add(1)
+    }
+
+    pub fn wire_value(&self) -> String {
+        format!(
+            "{},{},{},{},{}",
+            self.bases, self.attributes, self.size, self.version, self.flags
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Deserialize, serde::Serialize)]
+pub enum FfiDispatch {
+    Bridge,
+    Deopt,
+}
+
+impl FfiDispatch {
+    pub fn from_wire(value: &str) -> Self {
+        if value == "bridge" {
+            Self::Bridge
+        } else {
+            Self::Deopt
+        }
+    }
+
+    pub const fn wire_token(self) -> &'static str {
+        match self {
+            Self::Bridge => "bridge",
+            Self::Deopt => "deopt",
+        }
+    }
 }
 
 /// Owned literal transport keeps the wire text and byte representations
@@ -848,6 +912,10 @@ impl std::fmt::Display for OpPayload {
             | Self::ActivationSlot(value)
             | Self::ResumeState(value) => write!(f, "value={value}"),
             Self::OwnedLiteral(value) => write!(f, "literal={value:?}"),
+            Self::CallArgumentForm(form) => write!(f, "call_form={form:?}"),
+            Self::ClassLayout(layout) => write!(f, "layout={layout:?}"),
+            Self::FfiDispatch(mode) => write!(f, "ffi={mode:?}"),
+            Self::CodeSlotCount(count) => write!(f, "code_slots={count}"),
             Self::Bool(value) => write!(f, "value={value}"),
             Self::Star(shape) => write!(f, "star={}", shape.before),
             Self::FloatBits(bits) => write!(f, "float={:?}", f64::from_bits(*bits)),
@@ -990,15 +1058,40 @@ impl StarShape {
 
 /// Legacy identity metadata is rejected, never interpreted as a second kind channel.
 /// Retired dictionary keys cannot be used to smuggle a second payload.
+pub fn operation_carries_name(opcode: OpCode, origin: Option<crate::OpKind>) -> bool {
+    super::op_kinds_generated::opcode_has_ssa_name_table(opcode)
+        || (opcode == OpCode::Copy
+            && origin.is_some_and(|kind| {
+                kind.program_slot_kind().is_some()
+                    || matches!(
+                        kind,
+                        crate::OpKind::GetAttrSpecialObj
+                            | crate::OpKind::ImportName
+                            | crate::OpKind::ExceptionMatchBuiltin
+                            | crate::OpKind::ExceptionNewBuiltin
+                            | crate::OpKind::ExceptionNewBuiltinEmpty
+                            | crate::OpKind::ExceptionNewBuiltinOne
+                    )
+            }))
+}
+
 pub(crate) fn validate_op_attr_keys<'a>(
     opcode: OpCode,
     origin: Option<crate::OpKind>,
     keys: impl IntoIterator<Item = &'a str>,
 ) -> Result<(), &'static str> {
+    let carries_code_slot_count =
+        opcode == OpCode::Copy && origin == Some(crate::OpKind::CodeSlotsInit);
     for key in keys {
         match key {
-            "s_value" if super::op_kinds_generated::opcode_has_ssa_name_table(opcode) => {
+            "s_value" if operation_carries_name(opcode, origin) => {
                 return Err("legacy s_value attribute is forbidden on named operations");
+            }
+            "s_value" => {
+                return Err("legacy s_value attribute is forbidden; use the typed op data");
+            }
+            "value" if carries_code_slot_count => {
+                return Err("legacy value attr is forbidden on code slot counts");
             }
             "value" if OpPayload::activation(opcode, origin, 0).is_some() => {
                 return Err("legacy value attr is forbidden on activation immediates");
@@ -1009,7 +1102,7 @@ pub(crate) fn validate_op_attr_keys<'a>(
             "value" if matches!(opcode, OpCode::ConstInt | OpCode::ConstBool) => {
                 return Err("legacy value attr is forbidden on scalar literals");
             }
-            "s_value" | "bytes"
+            "bytes"
                 if opcode == OpCode::StringLiteralCellReady
                     || super::op_kinds_generated::opcode_owned_literal_payload_kind_table(
                         opcode,

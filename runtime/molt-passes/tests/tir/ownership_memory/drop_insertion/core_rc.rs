@@ -1908,10 +1908,7 @@ fn explicit_del_boundary_root_not_edge_dropped_at_loop_exit() {
             else_args: vec![],
         },
     });
-    let mut body_boundary = op(OpCode::DelBoundary, vec![stale_release_root], vec![]);
-    body_boundary
-        .attrs
-        .insert("s_value".into(), AttrValue::Str("value".into()));
+    let body_boundary = op(OpCode::DelBoundary, vec![stale_release_root], vec![]);
     func.insert_block(TirBlock {
         id: body,
         args: vec![],
@@ -1929,10 +1926,7 @@ fn explicit_del_boundary_root_not_edge_dropped_at_loop_exit() {
             args: vec![next_slot],
         },
     });
-    let mut exit_boundary = op(OpCode::DelBoundary, vec![current_phi], vec![]);
-    exit_boundary
-        .attrs
-        .insert("s_value".into(), AttrValue::Str("value".into()));
+    let exit_boundary = op(OpCode::DelBoundary, vec![current_phi], vec![]);
     func.insert_block(TirBlock {
         id: exit,
         args: vec![],

@@ -1435,6 +1435,7 @@ fn runtime_copy_custody_preserves_borrowed_unpublished_and_move_results() {
 #[test]
 fn trace_lifecycle_is_nonowning_but_observes_arbitrary_heap() {
     let res = empty_res();
+    let mut names = crate::tir::names::TirNameInterner::default();
     for kind in [molt_ir::OpKind::TraceEnterSlot, molt_ir::OpKind::TraceExit] {
         assert_eq!(
             classify_copy_kind(Some(kind)),
@@ -1442,9 +1443,7 @@ fn trace_lifecycle_is_nonowning_but_observes_arbitrary_heap() {
         );
         let mut trace = op_kind(OpCode::Copy, vec![], vec![], kind);
         if kind == molt_ir::OpKind::TraceEnterSlot {
-            trace
-                .attrs
-                .insert("s_value".into(), AttrValue::Str("frame_owner".into()));
+            trace.set_name(Some(names.intern("frame_owner")));
         }
         assert_eq!(res.region_of(&trace), MemRegion::GenericHeap);
         assert!(res.may_observe_slot(&trace, ValueId(99)));

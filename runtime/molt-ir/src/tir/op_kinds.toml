@@ -743,6 +743,7 @@ ssa_name_opcodes = [
     "LoadSuperMethod",
     "ModuleSlot",
     "StaticCellBase",
+    "FrameEntryAdmits",
 ]
 
 ssa_original_kind_preserving_kinds = [

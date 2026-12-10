@@ -20,6 +20,7 @@ use std::sync::Arc;
 
 /// Wire-format identity shared by the function codec and prepared cache keys.
 ///
+/// v41: program slots and frame admission use interned owners.
 /// v40: runtime entries carry no parallel symbol or bound-method hint.
 /// v39: calls and poll bodies keep their admitted target instead of a name.
 /// v38: named operations carry only their interned name.
@@ -55,7 +56,7 @@ use std::sync::Arc;
 /// v8: definition facts are stored as typed payloads.
 /// v7: a specialized clone carries its exact parameter types (HF-847 slice 3);
 /// v6 made callees relocations into `callee_symbols` (slice 1, I5).
-pub const TIR_FUNCTION_CACHE_MAGIC: &[u8] = b"MOLT:TIRFUNC:v40\0";
+pub const TIR_FUNCTION_CACHE_MAGIC: &[u8] = b"MOLT:TIRFUNC:v41\0";
 
 #[derive(Serialize, Deserialize)]
 struct TirFunctionArtifact {

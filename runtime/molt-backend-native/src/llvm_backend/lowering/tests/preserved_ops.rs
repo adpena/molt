@@ -322,6 +322,10 @@ fn callable_constructors_release_only_discarded_owned_results() {
             // A closure constructor's target takes the closure transport first.
             target_abi.source_signature.has_closure = kind == OpKind::FuncNewClosure;
             if kind != OpKind::BuiltinFunc {
+                backend.function_table = molt_ir::FunctionTable::from_rows([(
+                    "callable_result_target",
+                    molt_ir::function_table::FunctionRowKind::Extern,
+                )]);
                 backend
                     .function_linkage_abis
                     .insert("callable_result_target".into(), target_abi);

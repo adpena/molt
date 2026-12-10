@@ -14,12 +14,14 @@ use crate::tir::blocks::{BlockId, Terminator};
 use crate::tir::call_targets::static_call;
 use crate::tir::dominators::{checked_exception_observer, exception_label_to_block};
 use crate::tir::function::TirFunction;
+use crate::tir::names::{TirNameId, TirNameInterner};
 use crate::tir::op_kinds_generated::ExceptionEdgeKind;
-use crate::tir::ops::{AttrValue, OpCode};
+use crate::tir::ops::OpCode;
 use crate::tir::passes::{async_work_poll, value_identity};
 use crate::tir::type_refine::ExactScalarPlan;
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
+use std::sync::Arc;
 
 use super::packed_read;
 use super::sync_frame::SyncFrame;
@@ -34,10 +36,17 @@ pub(crate) struct Site {
 #[derive(Clone, Debug)]
 pub(crate) struct Frame {
     pub entry: Site,
-    pub owner: String,
+    owner: TirNameId,
+    owner_names: Arc<TirNameInterner>,
     pub shape: FrameShape,
     pub prefix: FramePrefix,
     formals: usize,
+}
+
+impl Frame {
+    pub(super) fn import_owner(&self, caller: &mut TirFunction) -> TirNameId {
+        caller.intern_name(self.owner_names.resolve(self.owner))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -137,11 +146,9 @@ fn frame(func: &TirFunction, id: FunctionId, prefix: FramePrefix) -> Option<Fram
         return None;
     }
     let encoded = entry.frame_entry_value()?;
-    let AttrValue::Str(owner) = entry.attrs.get("s_value")? else {
-        return None;
-    };
+    let owner = entry.name_id()?;
     let shape = FrameEntryKind::from_entry_value(encoded).shape()?;
-    if owner.is_empty() || shape.entry_value() != encoded {
+    if func.names().resolve(owner).is_empty() || shape.entry_value() != encoded {
         return None;
     }
     Some(Frame {
@@ -150,7 +157,8 @@ fn frame(func: &TirFunction, id: FunctionId, prefix: FramePrefix) -> Option<Fram
             block: func.entry_block,
             index: 0,
         },
-        owner: owner.clone(),
+        owner,
+        owner_names: func.shared_names(),
         shape,
         prefix,
         formals: func.param_types.len(),

@@ -20178,7 +20178,7 @@ pub fn opcode_has_ssa_name_table(opcode: OpCode) -> bool {
         OpCode::LoadPackedBuffer2d => false,
         OpCode::StorePackedBuffer2d => false,
         OpCode::ProbeInlineField => false,
-        OpCode::FrameEntryAdmits => false,
+        OpCode::FrameEntryAdmits => true,
         OpCode::FrameRegionAdmits => false,
         OpCode::StringLiteralCellReady => false,
         OpCode::IsInlineInt => false,

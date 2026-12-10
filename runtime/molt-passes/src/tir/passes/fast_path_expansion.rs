@@ -282,10 +282,9 @@ fn report_iter_steps(func: &TirFunction, sites: &[(BlockId, usize)], placement: 
     let mut text = String::new();
     for &(block, index) in sites {
         let op = &func.block(block).ops[index];
-        let line = match op.attrs.get("_source_line") {
-            Some(AttrValue::Int(line)) => line.to_string(),
-            _ => "?".to_string(),
-        };
+        let line = op
+            .source_site()
+            .map_or_else(|| "?".to_string(), |site| site.line.to_string());
         let reason = op.operands.first().map_or_else(
             || "no operand".to_string(),
             |&it| unproven_iterable(func, it).describe(),

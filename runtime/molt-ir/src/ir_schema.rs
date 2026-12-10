@@ -232,32 +232,22 @@ pub fn validate_program_slot_symbol(
     kind: crate::OpKind,
     symbol: Option<&str>,
 ) -> Result<(), OpShapeDiagnostic> {
-    if matches!(
-        kind,
-        crate::OpKind::CodeSlotSet
-            | crate::OpKind::NamespaceCodeCompiled
-            | crate::OpKind::FunctionInitCompiled
-            | crate::OpKind::TraceEnterSlot
-    ) && symbol.is_none_or(str::is_empty)
-    {
-        return Err(OpShapeDiagnostic {
-            family: "code_metadata",
-            kind: kind.to_string(),
-            violation: OpShapeViolation::CodeSlotSymbol,
-        });
-    }
-    if matches!(
-        kind,
-        crate::OpKind::ModuleSlot | crate::OpKind::StaticCellBase
-    ) && symbol.is_none_or(str::is_empty)
-    {
-        return Err(OpShapeDiagnostic {
-            family: "module_registry",
-            kind: kind.to_string(),
-            violation: OpShapeViolation::ModuleSlotSymbol,
-        });
-    }
-    Ok(())
+    use crate::code_slots::ProgramSlotKind;
+    let Some(slot) = kind
+        .program_slot_kind()
+        .filter(|_| symbol.is_none_or(str::is_empty))
+    else {
+        return Ok(());
+    };
+    let (family, violation) = match slot {
+        ProgramSlotKind::Code => ("code_metadata", OpShapeViolation::CodeSlotSymbol),
+        ProgramSlotKind::Module => ("module_registry", OpShapeViolation::ModuleSlotSymbol),
+    };
+    Err(OpShapeDiagnostic {
+        family,
+        kind: kind.to_string(),
+        violation,
+    })
 }
 
 /// Generated carriers require a class statement symbol. An init-dominated

@@ -1191,10 +1191,7 @@ fn store_var_boundary_transferred_through_loop_phi_releases_phi_once() {
         id: body,
         args: vec![],
         ops: {
-            let mut rebind_boundary = op(OpCode::DelBoundary, vec![current_phi], vec![]);
-            rebind_boundary
-                .attrs
-                .insert("s_value".into(), AttrValue::Str("value".into()));
+            let rebind_boundary = op(OpCode::DelBoundary, vec![current_phi], vec![]);
             vec![
                 rebind_boundary,
                 original_copy_with_operands(molt_ir::OpKind::SetNew, vec![], vec![next_owner]),
@@ -1210,10 +1207,7 @@ fn store_var_boundary_transferred_through_loop_phi_releases_phi_once() {
             args: vec![next_stored],
         },
     });
-    let mut exit_boundary = op(OpCode::DelBoundary, vec![current_phi], vec![]);
-    exit_boundary
-        .attrs
-        .insert("s_value".into(), AttrValue::Str("inherited".into()));
+    let exit_boundary = op(OpCode::DelBoundary, vec![current_phi], vec![]);
     func.insert_block(TirBlock {
         id: exit,
         args: vec![],
@@ -1836,6 +1830,7 @@ fn generic_attr_store_releases_absorbed_defaults_tuple_before_later_borrowed_use
     {
         let finalizer_item = finalizer_object(&mut func, item);
         let finalizer_func_obj = finalizer_object(&mut func, func_obj);
+        let defaults_name = func.intern_name("__defaults__");
         let b = func.block_mut(entry);
         b.ops.push(finalizer_item);
         b.ops.push(finalizer_func_obj);
@@ -1846,9 +1841,7 @@ fn generic_attr_store_releases_absorbed_defaults_tuple_before_later_borrowed_use
         ));
         let mut store = op(OpCode::StoreAttr, vec![func_obj, defaults], vec![]);
         store.origin = Some(molt_ir::OpKind::SetAttrGenericObj);
-        store
-            .attrs
-            .insert("s_value".into(), AttrValue::Str("__defaults__".into()));
+        store.set_name(Some(defaults_name));
         b.ops.push(store);
         b.ops.push(op(
             OpCode::FunctionDefaultsVersion,

@@ -1690,17 +1690,22 @@ fn lower_class_def_boxes_raw_i64_attribute_values() {
     entry.ops.push(const_none_def(base));
     entry.ops.push(TirOp::const_str("y", attr_key));
     entry.ops.push(const_int_def(attr_value, 2));
-    let mut attrs = AttrDict::default();
-    let origin = Some(OpKind::ClassDef);
-    attrs.insert("s_value".into(), AttrValue::Str("1,1,0,0,0".into()));
     entry.ops.push(
         TirOp::new(
             OpCode::Copy,
             vec![name, base, attr_key, attr_value],
             vec![class_obj],
         )
-        .with_origin(origin)
-        .with_attrs(attrs),
+        .with_origin(OpKind::ClassDef)
+        .with_payload(crate::tir::ops::OpPayload::ClassLayout(Box::new(
+            crate::tir::ops::ClassLayout {
+                bases: 1,
+                attributes: 1,
+                size: 0,
+                version: 0,
+                flags: 0,
+            },
+        ))),
     );
     entry.terminator = Terminator::Return {
         values: vec![class_obj],

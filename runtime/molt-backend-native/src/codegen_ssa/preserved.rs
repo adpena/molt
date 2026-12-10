@@ -13,7 +13,7 @@ use super::custody::{CallTarget, RuntimeArg};
 use super::function::{FunctionCx, ResultCustody};
 use super::object::{class_definition_slot, raw_name_pointer};
 use super::value_table::HeldCarrier;
-use crate::tir::ops::{AttrValue, TirOp};
+use crate::tir::ops::{AttrValue, OpPayload, TirOp};
 
 /// The runtime entry of a kind that calls it with no operand and binds its
 /// word, unowned, as a boxed result. The singletons are immortal.
@@ -281,7 +281,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
                 let Some(&object) = op.operands.first() else {
                     return false;
                 };
-                let Some(AttrValue::Str(name)) = op.attrs.get("s_value") else {
+                let Some(name) = op.name(self.func.names()) else {
                     return false;
                 };
                 let (pointer, len) = raw_name_pointer(b, name);
@@ -448,23 +448,21 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
     /// `ClassDef`: `s_value` is "bases,attrs,layout_size,layout_version,flags",
     /// and the operands are the name, the bases and the attribute pairs.
     fn class_def_op(&mut self, b: &mut B, op: &TirOp) -> bool {
-        let Some(AttrValue::Str(meta)) = op.attrs.get("s_value") else {
+        let OpPayload::ClassLayout(layout) = &op.payload else {
             return false;
         };
-        let mut parts = meta.split(',');
-        let mut next = || parts.next().and_then(|part| part.parse::<i64>().ok());
-        let (Some(nbases), Some(nattrs), Some(layout_size), Some(layout_version), Some(flags)) =
-            (next(), next(), next(), next(), next())
-        else {
-            return false;
-        };
-        let (Ok(nbases), Ok(nattrs)) = (usize::try_from(nbases), usize::try_from(nattrs)) else {
-            return false;
-        };
-        if op.operands.len() != 1 + nbases + nattrs * 2 {
+        if layout.operand_count() != Some(op.operands.len()) {
             return false;
         }
-        self.class_definition(b, op, nbases, nattrs, layout_size, layout_version, flags);
+        self.class_definition(
+            b,
+            op,
+            layout.bases,
+            layout.attributes,
+            layout.size,
+            layout.version,
+            layout.flags,
+        );
         true
     }
 }

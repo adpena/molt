@@ -989,8 +989,7 @@ fn builtin_dispatch_view_separates_name_and_arguments_and_rejects_conflicts() {
         call.origin = origin;
         call.callee = callee;
         if let Some(name) = conflicting_name {
-            call.attrs
-                .insert("s_value".into(), AttrValue::Str(name.into()));
+            call.attrs = AttrDict::from_iter([("s_value".into(), AttrValue::Str(name.into()))]);
         }
         // These are deliberately malformed local-analysis inputs, not
         // admitted pipeline fixtures. Prove rejection at the real boundary

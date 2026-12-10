@@ -8,12 +8,13 @@ use super::super::call_targets::ingest_runtime_target;
 use super::super::dominators;
 use super::super::op_flags::TirOpFlag;
 use super::super::op_kinds_generated::{
-    LiteralPayloadKind, SimpleIrCallTargetRole, SimpleIrRuntimeRequirements, kind_to_opcode_table,
-    opcode_has_exception_label_table, opcode_has_ssa_name_table, opcode_literal_payload_kind_table,
-    simpleir_call_target_role, simpleir_first_trailing_result_arg_table,
+    LiteralPayloadKind, SimpleIrRuntimeRequirements, kind_to_opcode_table,
+    opcode_has_exception_label_table, opcode_literal_payload_kind_table,
+    simpleir_first_trailing_result_arg_table,
 };
 use super::super::ops::{
-    AttrDict, AttrValue, ExceptionFrameMetadata, OpCode, OpPayload, StarShape, TirOp,
+    AttrDict, AttrValue, ClassLayout, ExceptionFrameMetadata, FfiDispatch, OpCode, OpPayload,
+    StarShape, TirOp, operation_carries_name,
 };
 use super::super::simple_def_use::{SimpleIrResultField, visit_simple_ir_results};
 use super::super::types::TirType;
@@ -199,33 +200,38 @@ impl<'a> SsaContext<'a> {
             }
         };
 
-        // Build attrs from literal values on the op.
+        let (payload, value) = if op.kind == crate::OpKind::CodeSlotsInit {
+            (
+                value
+                    .and_then(|count| u64::try_from(count).ok())
+                    .map_or(OpPayload::None, OpPayload::CodeSlotCount),
+                None,
+            )
+        } else {
+            (payload, value)
+        };
+        let payload = match op.kind {
+            crate::OpKind::CallargsNew => op
+                .call_argument_form()
+                .map_or(OpPayload::None, OpPayload::CallArgumentForm),
+            crate::OpKind::ClassDef => op
+                .s_value
+                .as_deref()
+                .and_then(ClassLayout::from_wire)
+                .map_or(OpPayload::None, |layout| {
+                    OpPayload::ClassLayout(Box::new(layout))
+                }),
+            crate::OpKind::InvokeFfi => op.s_value.as_deref().map_or(payload, |mode| {
+                OpPayload::FfiDispatch(FfiDispatch::from_wire(mode))
+            }),
+            _ => payload,
+        };
+
         let mut attrs = AttrDict::default();
         let runtime = ingest_runtime_target(op);
-        let carries_name = opcode_has_ssa_name_table(opcode);
+        let carries_name = operation_carries_name(opcode, Some(op.kind));
         if let Some(v) = value {
             attrs.insert("value".into(), AttrValue::Int(v));
-        }
-        use super::super::op_routing::NativeCallableBinding;
-        let target_is_operand_or_binding = match simpleir_call_target_role(op.kind) {
-            Some(SimpleIrCallTargetRole::Opaque) => {
-                op.kind != crate::OpKind::InvokeFfi
-                    || op
-                        .cold()
-                        .native_callable_binding
-                        .as_deref()
-                        .and_then(NativeCallableBinding::from_token)
-                        == Some(NativeCallableBinding::DirectSymbol)
-            }
-            _ => false,
-        };
-        if let Some(ref v) = op.s_value
-            && !owned_literal
-            && !carries_name
-            && !target_is_operand_or_binding
-            && runtime.is_none()
-        {
-            attrs.insert("s_value".into(), AttrValue::Str(v.clone()));
         }
         if let Some(ref v) = op.bytes
             && !owned_literal

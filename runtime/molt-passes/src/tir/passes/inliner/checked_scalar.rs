@@ -9,12 +9,14 @@ use crate::tir::blocks::{BlockId, Terminator, TirBlock};
 use crate::tir::call_graph::StaticCallSite;
 use crate::tir::call_targets::static_call;
 use crate::tir::function::TirFunction;
+use crate::tir::names::{TirNameId, TirNameInterner};
 use crate::tir::op_kinds_generated::ExceptionEdgeKind;
-use crate::tir::ops::{AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::passes::{frame_location_placement, value_identity};
 use crate::tir::type_refine::ExactScalarPlan;
 use crate::tir::types::TirType;
 use crate::tir::values::{TirValue, ValueId};
+use std::sync::Arc;
 
 use super::activation::Activations;
 use super::packed_splice::{ordinary_call, test_block};
@@ -22,7 +24,8 @@ use super::packed_splice::{ordinary_call, test_block};
 #[derive(Clone, Debug)]
 pub(super) struct CheckedScalar {
     formal: usize,
-    owner: String,
+    owner: TirNameId,
+    owner_names: Arc<TirNameInterner>,
     reservation: FramePrefix,
 }
 
@@ -121,11 +124,9 @@ impl CheckedScalar {
             return None;
         }
         let encoded = head.frame_entry_value()?;
-        let Some(AttrValue::Str(owner)) = head.attrs.get("s_value") else {
-            return None;
-        };
+        let owner = head.name_id()?;
         let shape = FrameEntryKind::from_entry_value(encoded).shape()?;
-        if shape.entry_value() != encoded || owner.is_empty() {
+        if shape.entry_value() != encoded || body.names().resolve(owner).is_empty() {
             return None;
         }
         let mut scope = Scope::Entry;
@@ -188,7 +189,8 @@ impl CheckedScalar {
                 {
                     return Some(Self {
                         formal,
-                        owner: owner.clone(),
+                        owner,
+                        owner_names: body.shared_names(),
                         reservation: FramePrefix::default().enter(shape)?,
                     });
                 }
@@ -234,9 +236,9 @@ impl CheckedScalar {
         );
         let admitted = caller.fresh_value();
         let mut frame = TirOp::new(OpCode::FrameEntryAdmits, vec![captured], vec![admitted]);
-        frame
-            .attrs
-            .insert("s_value".into(), AttrValue::Str(self.owner.clone()));
+        frame.set_name(Some(
+            caller.intern_name(self.owner_names.resolve(self.owner)),
+        ));
         frame.set_frame_admission(FrameAdmission {
             reservation: self.reservation,
             virtual_exception_level: true,

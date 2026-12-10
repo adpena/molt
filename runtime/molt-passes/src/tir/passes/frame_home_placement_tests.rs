@@ -34,11 +34,10 @@ fn home_load(slot: i64, result: ValueId) -> TirOp {
 fn optimize_forwarding_entry(ops: Vec<TirOp>) -> TirFunction {
     let mut func = loop_function(ValueId(0), vec![], ValueId(2));
     func.set_frame_locals_exposed(true);
+    let owner = func.intern_name("f");
     let entry = func.block_mut(func.entry_block);
     entry.ops.truncate(2);
-    entry.ops[0]
-        .attrs
-        .insert("s_value".into(), AttrValue::Str("f".into()));
+    entry.ops[0].set_name(Some(owner));
     entry.ops[1].set_exception_edge_kind(crate::tir::op_kinds_generated::ExceptionEdgeKind::Origin);
     entry.ops[0].payload = OpPayload::FrameEntry(
         molt_ir::frame_entry::FrameShape {

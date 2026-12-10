@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::tir::blocks::{Terminator, TirBlock};
-use crate::tir::ops::{AttrValue, OpPayload};
+use crate::tir::ops::OpPayload;
 use crate::tir::target_info::TargetInfo;
 
 const EXIT_LABEL: i64 = 700;
@@ -45,9 +45,7 @@ pub(crate) fn framed_add(name: &str, exact: bool) -> TirFunction {
     let sum = f.fresh_value();
     let exit = f.fresh_block();
     let mut enter = copy_carrier(OpKind::TraceEnterSlot, vec![], vec![]);
-    enter
-        .attrs
-        .insert("s_value".into(), AttrValue::Str(name.into()));
+    enter.set_name(Some(func.intern_name(name)));
     enter.payload = OpPayload::FrameEntry(2);
     let home = |value, result, slot| {
         copy_carrier(OpKind::FrameHomeStore, vec![value], vec![result])

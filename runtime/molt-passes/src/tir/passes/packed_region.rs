@@ -19,7 +19,7 @@ use crate::tir::dominators::{
     terminator_successors,
 };
 use crate::tir::function::TirFunction;
-use crate::tir::ops::{AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::ssa_update::{self, Variable};
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
@@ -461,7 +461,7 @@ fn select<T>(
                     op.opcode == OpCode::FrameEntryAdmits
                         && op.results.as_slice() == [*cond]
                         && cyclic.contains(then_block)
-                        && matches!(op.attrs.get("s_value"), Some(AttrValue::Str(_)))
+                        && op.name_id().is_some()
                         && op.frame_admission().reservation.is_well_formed()
                         && !op.frame_admission().callable_admitted
                         && defs.get(callable).is_some_and(|(definition, _)| {
@@ -762,9 +762,7 @@ fn apply(
             source.operands.clone(),
             vec![ValueId(0)],
         );
-        entry
-            .attrs
-            .insert("s_value".into(), source.attrs["s_value"].clone());
+        entry.set_name(source.name_id());
         let cloned = func.block_mut(map.blocks[&block]);
         let op = &mut cloned.ops[0];
         op.set_frame_admission(FrameAdmission {
@@ -1313,9 +1311,7 @@ mod tests {
             let guarded = func.fresh_block();
             let admitted = fresh(&mut func, TirType::Bool);
             let mut guard = TirOp::new(OpCode::FrameEntryAdmits, vec![callable], vec![admitted]);
-            guard
-                .attrs
-                .insert("s_value".into(), AttrValue::Str("expected_owner".into()));
+            guard.set_name(Some(func.intern_name("expected_owner")));
             guard.set_frame_admission(FrameAdmission {
                 reservation: FramePrefix { homes: 0, depth },
                 virtual_exception_level,

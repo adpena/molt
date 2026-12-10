@@ -1486,8 +1486,7 @@ fn ordinary_opaque_and_internal_calls_cannot_borrow_gpu_scalar_or_nonheap_facts(
             Some(molt_ir::OpKind::CallGuarded),
             Some(molt_ir::OpKind::InvokeFfi),
         ] {
-            let mut attrs = AttrDict::default();
-            attrs.insert("s_value".into(), AttrValue::Str(symbol.into()));
+            let attrs = AttrDict::from_iter([("s_value".into(), AttrValue::Str(symbol.into()))]);
             let mut func = single_block_func(
                 vec![
                     make_op(OpCode::Call, vec![], vec![ValueId(0)], attrs)

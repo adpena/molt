@@ -27,13 +27,11 @@ fn scoped_frame_record_captures_a_zero_home_owner_and_skips_a_frameless_pop() {
         let mut check = TirOp::new(OpCode::CheckException, vec![], vec![]).with_exception_label(7);
         check.set_exception_edge_kind(ExceptionEdgeKind::Origin);
         if enters {
+            let owner = func.intern_name("scoped_frame_record");
             let trace_enter = TirOp::new(OpCode::Copy, vec![], vec![])
                 .with_origin(OpKind::TraceEnterSlot)
-                .with_payload(crate::tir::ops::OpPayload::FrameEntry(0))
-                .with_attrs(AttrDict::from_iter([(
-                    "s_value".into(),
-                    AttrValue::Str(func.name.clone()),
-                )]));
+                .with_name(owner)
+                .with_payload(crate::tir::ops::OpPayload::FrameEntry(0));
             func.block_mut(func.entry_block).ops.push(trace_enter);
         }
         let entry = func.block_mut(func.entry_block);
@@ -89,16 +87,11 @@ fn local_frame_credit_is_guarded_on_early_normal_and_suspension_returns() {
             .with_origin(kind)
             .with_attrs(attrs)
     };
+    let owner = func.intern_name("frame_return_edges");
     func.insert_block(TirBlock {
         id: entered,
         args: vec![],
-        ops: vec![marker(
-            OpKind::TraceEnterSlot,
-            AttrDict::from_iter([(
-                "s_value".into(),
-                AttrValue::Str("frame_return_edges".into()),
-            )]),
-        )],
+        ops: vec![marker(OpKind::TraceEnterSlot, AttrDict::default()).with_name(owner)],
         terminator: Terminator::CondBranch {
             cond: args[1],
             then_block: normal,
@@ -279,15 +272,13 @@ fn task_allocation_failure_skips_initialization_and_rejoins_cleanup() {
             func.execution_context = crate::ir::ExecutionContextPolicy::Local;
             let result = func.fresh_value();
             let pending = func.fresh_value();
+            let owner = func.intern_name("task_failure_cleanup");
             let entry = func.block_mut(func.entry_block);
             let args: Vec<_> = entry.args.iter().map(|arg| arg.id).collect();
             entry.ops.push(
                 TirOp::new(OpCode::Copy, vec![], vec![])
                     .with_origin(OpKind::TraceEnterSlot)
-                    .with_attrs(AttrDict::from_iter([(
-                        "s_value".into(),
-                        AttrValue::Str("task_failure_cleanup".into()),
-                    )])),
+                    .with_name(owner),
             );
             let attrs = AttrDict::from_iter([(
                 "value".into(),

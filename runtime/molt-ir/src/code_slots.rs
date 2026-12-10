@@ -30,13 +30,7 @@ pub(crate) struct CodeSlotUse {
 impl CodeSlotUse {
     pub(crate) fn of(index: usize, op: &crate::OpIR) -> Option<Self> {
         let class = op.cold().class_definition.as_ref();
-        let code = matches!(
-            op.kind,
-            crate::OpKind::CodeSlotSet
-                | crate::OpKind::NamespaceCodeCompiled
-                | crate::OpKind::FunctionInitCompiled
-                | crate::OpKind::TraceEnterSlot
-        );
+        let code = op.kind.program_slot_kind() == Some(ProgramSlotKind::Code);
         let count = op.kind == crate::OpKind::CodeSlotsInit;
         if class.is_none() && !code && !count {
             return None;
@@ -187,6 +181,19 @@ impl CodeSlotBindings {
 pub enum ProgramSlotKind {
     Code,
     Module,
+}
+
+impl crate::OpKind {
+    pub const fn program_slot_kind(self) -> Option<ProgramSlotKind> {
+        match self {
+            Self::CodeSlotSet
+            | Self::NamespaceCodeCompiled
+            | Self::FunctionInitCompiled
+            | Self::TraceEnterSlot => Some(ProgramSlotKind::Code),
+            Self::ModuleSlot | Self::StaticCellBase => Some(ProgramSlotKind::Module),
+            _ => None,
+        }
+    }
 }
 
 /// The data symbol holding a stateful poll's frame byte size: one

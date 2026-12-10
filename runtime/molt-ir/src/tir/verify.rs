@@ -195,9 +195,7 @@ pub fn verify_operation_shapes(func: &TirFunction) -> Result<(), Vec<VerifyError
                 errors.push(VerifyError::op(*bid, op_index, error));
                 continue;
             }
-            if op.name_id().is_some()
-                && !super::op_kinds_generated::opcode_has_ssa_name_table(op.opcode)
-            {
+            if op.name_id().is_some() && !super::ops::operation_carries_name(op.opcode, op.origin) {
                 errors.push(VerifyError::op(
                     *bid,
                     op_index,
@@ -286,6 +284,8 @@ pub fn verify_operation_shapes(func: &TirFunction) -> Result<(), Vec<VerifyError
                 op.exception_label()
             } else if super::ops::has_field_offset(op.opcode, op.origin) {
                 op.field_offset()
+            } else if let OpPayload::CodeSlotCount(count) = op.payload {
+                i64::try_from(count).ok()
             } else if let Some(value) = op.payload.activation_wire_value() {
                 Some(value)
             } else {
@@ -296,14 +296,7 @@ pub fn verify_operation_shapes(func: &TirFunction) -> Result<(), Vec<VerifyError
                     }
                 }
             };
-            let symbol = if super::op_kinds_generated::opcode_has_ssa_name_table(op.opcode) {
-                op.name(func.names())
-            } else {
-                match op.attrs.get("s_value") {
-                    Some(AttrValue::Str(symbol)) => Some(symbol.as_str()),
-                    _ => None,
-                }
-            };
+            let symbol = op.name(func.names());
             if let Some(kind) = kind {
                 if let Err(error) =
                     crate::ir_schema::validate_op_shape(kind, Some(op.operands.len()), value)
@@ -548,13 +541,6 @@ fn verify_op_attributes(func: &TirFunction, errors: &mut Vec<VerifyError>) {
                         ),
                     ));
                 }
-                if op.attrs.contains_key("s_value") {
-                    errors.push(VerifyError::op(
-                        *bid,
-                        op_idx,
-                        format!("{:?} carries both a callee and `s_value`", op.opcode),
-                    ));
-                }
             } else if op.opcode == OpCode::StringLiteralCellReady {
                 errors.push(VerifyError::op(
                     *bid,
@@ -614,6 +600,20 @@ fn verify_op_attributes(func: &TirFunction, errors: &mut Vec<VerifyError>) {
                             op.opcode,
                         )
                         .is_some()
+                }
+                OpPayload::CallArgumentForm(_) => {
+                    op.opcode == OpCode::Copy && op.origin == Some(crate::OpKind::CallargsNew)
+                }
+                OpPayload::ClassLayout(ref layout) => {
+                    op.opcode == OpCode::Copy
+                        && op.origin == Some(crate::OpKind::ClassDef)
+                        && layout.operand_count() == Some(op.operands.len())
+                }
+                OpPayload::CodeSlotCount(_) => {
+                    op.opcode == OpCode::Copy && op.origin == Some(crate::OpKind::CodeSlotsInit)
+                }
+                OpPayload::FfiDispatch(_) => {
+                    op.opcode == OpCode::Call && op.origin == Some(crate::OpKind::InvokeFfi)
                 }
                 OpPayload::FloatBits(_) => {
                     op.opcode == OpCode::ConstFloat
@@ -1591,7 +1591,7 @@ fn verify_ssa(func: &TirFunction, errors: &mut Vec<VerifyError>) {
 
 /// The typed runtime target must agree with the operation's call role.
 fn admits_runtime_target(op: &TirOp, runtime: crate::runtime_fn_generated::RuntimeFn) -> bool {
-    if op.callee.is_some() || op.attrs.contains_key("s_value") {
+    if op.callee.is_some() {
         return false;
     }
     if op.opcode == OpCode::CallMethod {
@@ -2032,10 +2032,8 @@ mod tests {
                 }
                 _ => None,
             };
-            if let Some(value) = target
-                && name.is_none()
-            {
-                attrs.insert("s_value".into(), value);
+            if let Some(value) = target.filter(|_| name.is_none()) {
+                attrs = AttrDict::from_iter([("s_value".into(), value)]);
             }
             let block = func.blocks.get_mut(&func.entry_block).unwrap();
             let mut op = TirOp::new(
@@ -2167,8 +2165,10 @@ mod tests {
                 .with_origin(crate::OpKind::CallGuarded);
             call.callee = callee;
             if let Some(symbol) = symbol {
-                call.attrs
-                    .insert("s_value".into(), AttrValue::Str(symbol.into()));
+                call.attrs = super::super::ops::AttrDict::from_iter([(
+                    "s_value".into(),
+                    AttrValue::Str(symbol.into()),
+                )]);
             }
             let block = func.blocks.get_mut(&func.entry_block).unwrap();
             block.ops.push(call);
@@ -2181,7 +2181,11 @@ mod tests {
             assert!(
                 errors
                     .iter()
-                    .any(|error| error.message.contains("requires its admitted callee")),
+                    .any(|error| error.message.contains(if symbol.is_some() {
+                        "legacy s_value attribute is forbidden"
+                    } else {
+                        "requires its admitted callee"
+                    })),
                 "{errors:?}"
             );
         }
@@ -2358,7 +2362,9 @@ mod tests {
             let origin = Some(shape.kind);
             let mut attrs = AttrDict::default();
             let mut payload = OpPayload::None;
-            if shape.value_rule == SimpleIrOpValueRule::NonNegative {
+            if shape.kind == OpKind::CodeSlotsInit {
+                payload = OpPayload::CodeSlotCount(0);
+            } else if shape.value_rule == SimpleIrOpValueRule::NonNegative {
                 if let Some(activation) = OpPayload::activation(OpCode::Copy, origin, 0) {
                     payload = activation;
                 } else {
@@ -2377,12 +2383,7 @@ mod tests {
                 shape.kind,
                 crate::OpKind::ModuleSlot | crate::OpKind::StaticCellBase
             );
-            let name = symbol
-                .filter(|_| module_slot)
-                .map(|symbol| func.intern_name(symbol));
-            if let Some(symbol) = symbol.filter(|_| !module_slot) {
-                attrs.insert("s_value".into(), AttrValue::Str(symbol.into()));
-            }
+            let name = symbol.map(|symbol| func.intern_name(symbol));
             let routing = crate::tir::op_routing::OpRouting {
                 class_definition: shape.kind.carries_class_definition().then(|| {
                     crate::tir::op_routing::ClassDefinition::intern(
@@ -2434,26 +2435,9 @@ mod tests {
                 );
             }
             if symbol.is_some() {
-                for symbol in [
-                    None,
-                    Some(AttrValue::Str(String::new())),
-                    Some(AttrValue::Int(0)),
-                ] {
-                    let name = match &symbol {
-                        Some(AttrValue::Str(symbol)) if module_slot => {
-                            Some(func.intern_name(symbol))
-                        }
-                        _ => None,
-                    };
-                    let op = &mut func.blocks.get_mut(&func.entry_block).unwrap().ops[0];
-                    if module_slot {
-                        op.set_name(name);
-                    } else {
-                        op.attrs.remove("s_value");
-                        if let Some(symbol) = symbol {
-                            op.attrs.insert("s_value".into(), symbol);
-                        }
-                    }
+                for symbol in [None, Some("")] {
+                    let name = symbol.map(|symbol| func.intern_name(symbol));
+                    func.block_mut(func.entry_block).ops[0].set_name(name);
                     let errors = verify_operation_shapes(&func).unwrap_err();
                     assert_eq!(errors.len(), 1);
                     let expected = if module_slot {
