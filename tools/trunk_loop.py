@@ -3021,7 +3021,8 @@ def collect_farm_targets(
 def worker_environment(record: dict, slot: int) -> dict[str, str]:
     from molt.cargo_execution_policy import farm_build_cache_environment
     from molt.dx import RunContext
-    from molt.process_environment import ProcessEnvironment, proof_child_environment
+    from molt.process_environment import ProcessEnvironment
+    from tools.proof_command_argv import proof_child_environment
 
     # DX owns source/toolchain/artifact addresses. Do not inherit a service's
     # foreign virtualenv or cross-cell pytest arguments into the task.

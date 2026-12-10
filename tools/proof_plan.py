@@ -62,6 +62,7 @@ from tools.command_execution import (  # noqa: E402
 from tools import proof_receipts, toolchain_probe  # noqa: E402
 from tools.proof_command_argv import (  # noqa: E402
     is_python_command,
+    proof_child_environment,
     pytest_allocation_request,
     pytest_arguments,
     pytest_timing_options,
@@ -73,11 +74,7 @@ from molt import host_capacity  # noqa: E402
 from molt.memory_guard_paths import harness_guard_artifact_dir  # noqa: E402
 from molt.portable_paths import portable_relative_path  # noqa: E402
 from molt.process_guard import run_completed_command  # noqa: E402
-from molt.process_environment import (  # noqa: E402
-    ProcessEnvironment,
-    ProcessEnvironmentBuilder,
-    proof_child_environment,
-)
+from molt.process_environment import ProcessEnvironment, ProcessEnvironmentBuilder  # noqa: E402
 from molt.toolchain_identity import find_executable  # noqa: E402
 from molt.target_python_policy import REQUIRED_TARGET_PYTHON_SHORT_VERSIONS  # noqa: E402
 from tools.git_identity import (  # noqa: E402

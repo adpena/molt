@@ -48,7 +48,7 @@ from tools.import_file import bind_repository_imports  # noqa: E402
 ROOT = bind_repository_imports(__file__)
 
 from tools.command_execution import CommandExecutor  # noqa: E402
-from molt.process_environment import proof_child_environment  # noqa: E402
+from tools.proof_command_argv import proof_child_environment  # noqa: E402
 
 if TYPE_CHECKING:
     from molt.host_capacity import HostWorkDemand

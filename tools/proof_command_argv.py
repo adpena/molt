@@ -17,7 +17,20 @@ import re
 from typing import Mapping, Sequence
 
 from molt import python_interpreter
+from molt.process_environment import ProcessEnvironment
 from tools.proof_queue_pkg.python_payload_authority import is_molt_cli_payload
+
+
+PYTEST_OPTION_ENVIRONMENT = (
+    "PYTEST_ADDOPTS",
+    "PYTEST_PLUGINS",
+    "PYTEST_DISABLE_PLUGIN_AUTOLOAD",
+)
+
+
+def proof_child_environment(environment: Mapping[str, str]) -> ProcessEnvironment:
+    """Proofs declare pytest options and plugins in their command arguments."""
+    return ProcessEnvironment(environment).without(PYTEST_OPTION_ENVIRONMENT)
 
 
 _PYTHON_COMMAND = re.compile(r"^python(?:\d+(?:\.\d+)*)?(?:\.exe)?$", re.IGNORECASE)

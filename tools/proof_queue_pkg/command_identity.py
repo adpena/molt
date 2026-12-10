@@ -21,7 +21,7 @@ import subprocess
 import sys
 from typing import Any, BinaryIO, Iterable, Mapping, Sequence, cast
 
-from molt.process_environment import PYTEST_OPTION_ENVIRONMENT, ProcessEnvironment
+from molt.process_environment import ProcessEnvironment
 from molt.toolchain_identity import (
     executable_environment_value,
     find_executable,
@@ -46,6 +46,7 @@ from molt.python_capture import captured_file_for_node
 from molt.python_runtime_identity import runtime_explicit_file_node
 from molt.cargo_execution_policy import cargo_native_dependency_environment_name
 from tools import proof_command_argv, proof_plan
+from tools.proof_command_argv import PYTEST_OPTION_ENVIRONMENT
 from tools.proof_queue_pkg import command_admission as admission
 from tools.proof_queue_pkg import process_image_capture, toolchain_capture
 from tools.toolchain_probe import resolve_single_file_path
