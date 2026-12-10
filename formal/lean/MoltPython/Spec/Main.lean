@@ -1,4 +1,5 @@
 import Lean.Data.Json
+import MoltPython.Spec.HeapSelection
 import MoltPython.Spec.FloatFrexp
 import MoltPython.Spec.FloatUlp
 import MoltPython.Spec.FloatNextAfter
@@ -200,6 +201,8 @@ private def response (args : Json) : Except String Json := do
     | "heapq.merge_demand" => args.getObjValAs? (List Json) "inputs" >>= HeapMergeDemand.outputs
     | "heapq.merge_callback_admission" => args.getObjValAs? (List Json) "inputs" >>= HeapMergeDemand.faultOutputs
     | "heapq.merge_tail_delegation" => args.getObjValAs? (List Json) "inputs" >>= HeapMergeTail.outputs
+    | "heapq.selection_clipped" => args.getObjValAs? (List Json) "inputs" >>= HeapSelection.outputs false
+    | "heapq.selection_unclipped" => args.getObjValAs? (List Json) "inputs" >>= HeapSelection.outputs true
     | "dict.fromkeys_custody" => args.getObjValAs? (List Json) "inputs" >>= DictFromKeys.outputs
     | "set.update_publication" => args.getObjValAs? (List Json) "inputs" >>= SetDisjointness.Update.outputs
     | "set.disjointness" => args.getObjValAs? (List Json) "inputs" >>= SetDisjointness.outputs

@@ -2782,3 +2782,23 @@ description = "Distinguish a direct staged head from an entered yield-from tail,
 model = "formal/lean/MoltPython/Spec/Delegation.lean"
 checker = "formal/tests/check_python_heapq_merge_tail_delegation.py"
 next = "Verify the same public handoff through compiled native and Wasm consumers; separately test descriptors and delegated StopIteration payload lifetime."
+
+[[fixtures]]
+path = "tests/differential/stdlib/heapq_selection_custody.py"
+sha256 = "f116a3fdddd0b13d58dea5be90b234bc84975cb22011f7795f3e594083706fe6"
+
+[[fixtures.observations]]
+id = "heapq.selection-keyed-phase-clipped"
+reference_operation = "heapq.selection_clipped"
+description = "Bounded keyed selection on CPython 3.12–3.14, including length-based sort slicing and source/key precedence."
+model = "formal/lean/MoltPython/Spec/HeapSelection.lean"
+checker = "formal/tests/check_python_heapq_selection_custody.py"
+next = "Run the exact regression on compiled Molt; independently cover key-free and arbitrary rich comparison behavior."
+
+[[fixtures.observations]]
+id = "heapq.selection-keyed-phase-unclipped"
+reference_operation = "heapq.selection_unclipped"
+description = "CPython 3.15 length-based sorting returns the full result when a collection underreports length."
+model = "formal/lean/MoltPython/Spec/HeapSelection.lean"
+checker = "formal/tests/check_python_heapq_selection_custody.py"
+next = "Test the explicit compatibility version switch on native and Wasm; unbounded iterator space remains unverified."

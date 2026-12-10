@@ -3522,3 +3522,20 @@ consumed by the outer yield, and throw or close there does not call a cursor
 method. Once delegation starts, supported controls reach the actual iterator.
 StopIteration when reopening the tail is distinct from ordinary iterator
 exhaustion: it becomes RuntimeError with the original exception as cause.
+
+### Bounded keyed heap selection
+
+`heapq.selection_clipped` (CPython 3.12–3.14) and
+`heapq.selection_unclipped` (3.15) share one bounded entry model for
+`heapq.nsmallest` and `heapq.nlargest`. The modeled source yields four distinct
+items with two scalar ranks and can advertise a different length. The input can
+select competing source and key errors; the observation names the original
+winning exception and records every iterator, size, pull and key callback.
+The streamed path interlaces pulls and keys, while the sorted path finishes
+collecting before calling keys. For `n == 1` the extrema shortcut does not call
+`len`. Stable equal-rank outputs preserve encounter order. On the sort shortcut,
+3.12–3.14 slice to `n`; 3.15 omits that slice, visible with an underreported size.
+See the official [CPython 3.15.2 implementation](https://github.com/python/cpython/blob/v3.15.2/Lib/heapq.py)
+and the [differential fixture](../tests/differential/stdlib/heapq_selection_custody.py).
+This is bounded reference evidence, not a proof of general heap comparisons,
+memory usage, Python object lifetimes, or compiled Molt parity.
