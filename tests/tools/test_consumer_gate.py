@@ -566,7 +566,7 @@ def test_required_target_change_selects_unicode_differential(
     assert fixture in command
     assert command[command.index("--target") + 1] == "native,wasm"
     lane = ProofPlan.load(root / "tools/proof_plan.toml").named_lane(
-        "r6.target-version-parity.py312-surrogate-docstring"
+        "r6.surrogate-docstring-witness.py312"
     )
     assert lane.differential_cases == (fixture,)
     assert lane.argv[lane.argv.index("--python-version") + 1] == "3.12"

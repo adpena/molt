@@ -7021,7 +7021,7 @@ timeout_seconds = 900
 
 [[named_lane]]
 cache_domain = "cargo-workspace"
-id = "r6.target-version-parity.py312-surrogate-docstring"
+id = "r6.surrogate-docstring-witness.py312"
 cargo_native_units = { target = ["c", "c++"] }
 description = "Verify the CPython 3.12 surrogate docstring witness on native and linked WASM. CPython 3.13 and later reject this source during code generation."
 argv = ["uv", "run", "--active", "--project", ".", "--python", "3.12", "--no-sync", "--no-config", "python", "tests/molt_diff.py", "--compiler-profile", "dev", "--build-profile", "dev", "--stdlib-profile", "full", "--target", "native,wasm", "--jobs", "1", "--python-version", "3.12", "--json"]
