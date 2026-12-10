@@ -407,6 +407,9 @@ class GateRuntime:
     passed_logs: dict[str, Path] = field(default_factory=dict)
     # Each gate's last exit code, by shown command.
     exit_codes: dict[str, int | None] = field(default_factory=dict)
+    # Where passes are recorded and reused by key (tools/gate_result_cache.py);
+    # None runs every gate and records nothing.
+    result_cache: Path | None = None
     # A failed heavy gate reruns its failed tests or itself alone before it
     # counts; `land --fast --keep-going` reports first attempts instead.
     retry_failures: bool = True
@@ -471,6 +474,7 @@ def _pytest_report_command(
         case _:
             assert_never(runtime.mode)
     import shlex
+
     argv = tuple(shlex.split(command)) if isinstance(command, str) else command
     timing = (
         pytest_timing_options(runtime.pytest_timing_dir)
@@ -885,17 +889,15 @@ def _heavy_gate_batches(
 
 
 # A gate's identity across landings: its argv without commit ids, which
-# change with every base, or the per-run result-key file.
+# change with every base.
 _COMMIT_ID = re.compile(r"\b[0-9a-f]{40}\b")
-_RESULT_KEYS_OPTION = "--molt-result-keys="
 # How many of the newest heavy-block receipts give expected gate seconds
 # (50 read in 22 ms warm on 2026-12-06; 200 took 0.33 s warm, 6.3 s cold).
 GATE_COST_RECEIPTS = 50
 
 
 def gate_cost_key(argv: Sequence[str]) -> str:
-    words = [word for word in argv if not word.startswith(_RESULT_KEYS_OPTION)]
-    return _COMMIT_ID.sub("{commit}", "\0".join(words))
+    return _COMMIT_ID.sub("{commit}", "\0".join(argv))
 
 
 def recorded_gate_seconds(candidates: Iterable[Path]) -> dict[str, float]:
@@ -1132,6 +1134,7 @@ def _run_heavy_batches(
     keep_going: bool,
 ) -> list[CandidateFailure]:
     from molt import host_capacity
+
     prebuild = backend_prebuild_command()
     failures: list[CandidateFailure] = []
     continuation = 0
@@ -1961,6 +1964,103 @@ def _local_cargo_gates() -> int:
     )
 
 
+def _gate_key(gate: Gate, runtime: GateRuntime) -> str | None:
+    """The gate's result key (``tools.gate_result_cache``), or None for a gate
+    whose pass is a product other gates consume (the backend prebuild)."""
+    from tools import gate_result_cache
+    from tools.proof_command_argv import pytest_arguments
+    from tools.proof_plan import _normalized_arch, _normalized_os
+
+    if runtime.result_cache is None or gate.command == backend_prebuild_command():
+        return None
+    source = runtime.source_identity()
+    argv = gate.command if isinstance(gate.command, str) else list(gate.command)
+    arguments = (
+        pytest_arguments(argv, root=runtime.repo)
+        if gate_runs_pytest(gate, repo=runtime.repo) and not isinstance(argv, str)
+        else None
+    )
+    graph = None
+    targets: list[str] = []
+    # Postsubmit is the oracle for presubmit keys: it narrows nothing, so it
+    # reuses only a pass of the same tree (a retry of the same range).
+    if arguments is not None and runtime.mode is LandingMode.PRESUBMIT:
+        from tools.test_dependency_graph import cached_graph
+
+        graph = cached_graph(runtime.repo, commit=source["commit"])
+        targets = [
+            word
+            for word in arguments
+            if not word.startswith("-") and (word.startswith("tests/") or ".py" in word)
+        ]
+    profile = runtime.backend_cargo_profile(gate)
+    access = gate.cargo_target_access
+    facts = {
+        "argv": argv,
+        "toolchains": {name: runtime.toolchains.get(name) for name in gate.toolchains},
+        "cargo_target_access": None if access is None else access.value,
+        "backend_cargo_profile": None if profile is None else profile.value,
+        "mode": runtime.mode.value,
+        "host": [_normalized_os(), _normalized_arch()],
+    }
+    inputs = gate_result_cache.declared_inputs(graph, targets, source["tree"])
+    return gate_result_cache.gate_key(facts, inputs)
+
+
+def _reuse_pass(
+    ordinal: int,
+    gate: Gate,
+    key: str | None,
+    runtime: GateRuntime,
+    gate_seconds: list[tuple[float, str]],
+    log_dir: Path,
+) -> bool:
+    """Count ``gate`` as passed when a pass is recorded under its key."""
+    from tools import gate_result_cache
+
+    if key is None or runtime.result_cache is None:
+        return False
+    record = gate_result_cache.recorded_pass(key, runtime.result_cache)
+    if record is None:
+        return False
+    stdout = log_dir / f"gate-{ordinal:03d}.stdout.log"
+    gate_result_cache.restore_logs(
+        record, {"stdout.log": stdout, "junit.xml": junit_path(log_dir, ordinal)}
+    )
+    shown = display(gate.command)
+    runtime.passed.append(gate)
+    runtime.passed_logs[shown] = stdout
+    gate_seconds.append((0.0, shown))
+    runtime.ok(f"gate reused {key} from {record['path']}: {shown}")
+    return True
+
+
+def _record_gate_pass(
+    key: str | None,
+    command: _LocalGateCommand,
+    runtime: GateRuntime,
+    seconds: float,
+    record: Mapping[str, Any],
+) -> None:
+    """The one write site: a gate that passed in its own run records its key."""
+    from tools import gate_result_cache
+
+    if key is None or runtime.result_cache is None:
+        return
+    stdout = Path(record["stdout_path"])
+    gate_result_cache.record_pass(
+        key,
+        display(command.gate.command),
+        seconds,
+        runtime.source_identity(),
+        {
+            "stdout.log": stdout,
+            "junit.xml": junit_path(stdout.parent, command.ordinal),
+        },
+        runtime.result_cache,
+    )
+
+
 def _local_command(
     ordinal: int, gate: Gate, cell: str, *, repo: Path
 ) -> _LocalGateCommand:
@@ -2020,6 +2120,14 @@ def _run_executor_block(
     raised names each failed gate.
     """
     log_dir = runtime.output_dir if log_dir is None else log_dir
+    keys = {ordinal: _gate_key(gate, runtime) for ordinal, gate in gates}
+    gates = [
+        (ordinal, gate)
+        for ordinal, gate in gates
+        if not _reuse_pass(ordinal, gate, keys[ordinal], runtime, gate_seconds, log_dir)
+    ]
+    if not gates:
+        return
     from tools.proof_command_argv import pytest_allocation_request
     from tools.proof_plan import _normalized_arch, _normalized_os
 
@@ -2085,6 +2193,8 @@ def _run_executor_block(
             "duration_seconds": 0.0,
             "peak_rss_bytes": None,
             "cache_disposition": "none",
+            # The key this run's pass is recorded under (tools/gate_result_cache.py).
+            "result_key": keys[command.ordinal],
             "guard_metrics_schema": None,
             "returncode": None,
         }
@@ -2121,7 +2231,9 @@ def _run_executor_block(
             }
             if allocation.memory_bytes is not None:
                 overrides[host_capacity.MEMORY_SLICE_ENV] = str(allocation.memory_bytes)
-            environment = runtime.environment_for(command.gate, profile).overlay(overrides)
+            environment = runtime.environment_for(command.gate, profile).overlay(
+                overrides
+            )
             if (
                 cargo_jobs is not None
                 and command.gate.cargo_target_access is not CargoTargetAccess.NONE
@@ -2326,6 +2438,7 @@ def _run_executor_block(
         runtime.passed.append(command.gate)
         if "stdout_path" in record:
             runtime.passed_logs[shown] = Path(record["stdout_path"])
+            _record_gate_pass(keys[command.ordinal], command, runtime, elapsed, record)
         runtime.ok(f"gate passed in {elapsed:.1f} s: {shown}")
     if (
         runtime.cancelled()

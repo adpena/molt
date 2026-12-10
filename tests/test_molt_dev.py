@@ -5115,9 +5115,9 @@ def test_a_cheap_failing_gate_runs_first_and_stops_the_expensive_ones(
             "duration_seconds": seconds,
         }
 
-    # Commit ids and per-run result-key files differ between landings.
+    # Commit ids differ between landings.
     crate_tests = gate("crate_tests", "a", "--base", "d" * 40)
-    clippy = gate("clippy", "b", "--molt-result-keys=/now.json")
+    clippy = gate("clippy", "b")
     op_kinds = gate("op_kinds", "c")
     # The same rule keeps its declared order whatever the costs.
     consumer = gate("consumer", "a")
@@ -5126,7 +5126,7 @@ def test_a_cheap_failing_gate_runs_first_and_stops_the_expensive_ones(
             {
                 "commands": [
                     recorded("crate_tests", "--base", "c" * 40, seconds=2074.0),
-                    recorded("clippy", "--molt-result-keys=/then.json", seconds=334.0),
+                    recorded("clippy", seconds=334.0),
                     recorded("op_kinds", seconds=5.8),
                     recorded("consumer", seconds=0.1),
                 ]

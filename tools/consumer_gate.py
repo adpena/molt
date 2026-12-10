@@ -34,6 +34,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path, PurePosixPath
@@ -47,6 +48,7 @@ from tools.import_file import bind_repository_imports  # noqa: E402
 
 ROOT = bind_repository_imports(__file__)
 
+from tools import gate_result_cache  # noqa: E402
 from tools.command_execution import CommandExecutor  # noqa: E402
 from tools.proof_command_argv import proof_child_environment  # noqa: E402
 
@@ -310,7 +312,7 @@ def _selected(root: Path, tree: str, base: str) -> tuple[SelectedGate, ...]:
 
     head = _git(root, "rev-parse", base)
     _policy, _config, _touched, gates, _rules = select_landing_gates(
-        drv.Git(root), root, tree, head, extra=[], reuse_local_results=False
+        drv.Git(root), root, tree, head, extra=[]
     )
     return tuple(gates)
 
@@ -649,9 +651,23 @@ def run(
     preexisting: list[str] = []
     slow_cases: list[tuple[str, float]] = []
     importer_argv: list[str] = []
+    key = (
+        _importer_key(root, tree, run_now)
+        if run_now and pytest_args is None and exact
+        else None
+    )
+    results = gate_result_cache.cache_directory(
+        Path(_git(root, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+    )
+    reused = None if key is None else gate_result_cache.recorded_pass(key, results)
+    if reused is not None:
+        report = junit_path(root, tree)
+        gate_result_cache.restore_logs(reused, {"junit.xml": report})
+        importer_argv = presubmit_pytest_argv(root, run_now)
+        print(f"consumer-gate: importers reused {key} from {reused['path']}")
     farm = (
         _farm_host_for(root, tree)
-        if run_now and pytest_args is None and exact
+        if run_now and pytest_args is None and exact and reused is None
         else None
     )
     if farm is not None:
@@ -704,7 +720,8 @@ def run(
                 file=sys.stderr,
             )
             return 1
-    elif run_now:
+    elif run_now and reused is None:
+        started = time.monotonic()
         if pytest_args is None:
             argv = presubmit_pytest_argv(root, run_now)
         else:
@@ -824,6 +841,15 @@ def run(
                 file=sys.stderr,
             )
             return 1
+        if key is not None and not flaky_reruns and not preexisting:
+            gate_result_cache.record_pass(
+                key,
+                shlex.join(argv),
+                time.monotonic() - started,
+                {"tree": tree},
+                {"junit.xml": report},
+                results,
+            )
     if commit_tree(root, paths) != tree:
         print("consumer-gate: the change moved while its tests ran", file=sys.stderr)
         return 1
@@ -865,6 +891,20 @@ def run(
     path = _write_receipt(root, tree, payload)
     print(f"consumer-gate: receipt {path}")
     return 0
+
+
+def _importer_key(root: Path, tree: str, tests: Sequence[str]) -> str:
+    """The importer session's result key (tools/gate_result_cache.py)."""
+    from tools.proof_plan import _normalized_arch, _normalized_os
+    from tools.test_dependency_graph import cached_graph
+
+    facts = {
+        "argv": presubmit_pytest_argv(root, tests),
+        "mode": "consumer",
+        "host": [_normalized_os(), _normalized_arch()],
+    }
+    inputs = gate_result_cache.declared_inputs(cached_graph(root), tests, tree)
+    return gate_result_cache.gate_key(facts, inputs)
 
 
 def _farm_host_for(root: Path, tree: str) -> str | None:

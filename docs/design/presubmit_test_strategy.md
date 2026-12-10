@@ -243,6 +243,34 @@ Bazel's action and test result cache (content-keyed, hermetic actions), Buck2's
 `--skip-cached-tests`, pytest-testmon (dependency-keyed), Go's `go test` cache (keyed on the
 package's build inputs plus the files and environment variables the test read).
 
+### Gate keys (built 2026-12-10)
+
+The per-file cache above is replaced by one key per gate (`tools/gate_result_cache.py`). The
+per-file records, the `tests.result_cache` plugin and the `--molt-result-keys` option are
+deleted. Owner, 2026-12-10: "KeyGate design should not be that complex to design and
+implement."
+
+- **Key.** SHA-256 over the schema, the environment identity, the gate's argv, its declared
+  toolchains with the runtime's fingerprints, its Cargo target access and backend profile,
+  the mode, the host class (OS, arch) and the Git object ids of its declared inputs.
+- **Declared inputs.** A presubmit pytest gate whose targets the dependency graph knows
+  declares their closures plus the compiler surface above. Every other gate, and every
+  postsubmit gate, declares the commit's root tree. Postsubmit stays the oracle for the
+  narrower keys: it reuses only a pass of the identical tree, which is a retry of the same
+  range after a stop.
+- **Records.** A gate that passes in its own run writes one record per key, with its stdout
+  and JUnit (`<cache>/molt.gate-result.v1/<kk>/<key>.json`), and its receipt record names
+  the key (`result_key`). A lookup is one open. Only passes are written; a failure, memory
+  stop, cancellation or inconclusive run writes nothing. The backend prebuild is never
+  reused: its product is the built backend, not a verdict.
+- **Check.** The finder is untrusted. The executor recomputes the key from the current
+  commit and accepts a record only when its stored key is equal and its logs exist. It prints
+  `gate reused <key> from <record>`.
+- **Consumer gate.** The importer session of an exact tree uses the same key and records
+  (`consumer_gate._importer_key`). The tree-keyed consumer receipt that landings read
+  (`consumer_gate.proven_gates`) remains a second reuse path; folding it needs the landing's
+  toolchain fingerprints in the consumer gate.
+
 ## Gate result reuse across a rebase (approved 2026-12-08)
 
 ### Problem (measured 2026-12-07)
@@ -368,8 +396,8 @@ source nodes, and it caches its facts by blob id. This page proposes no second g
    module node.
    Test functions are not nodes either: roots are per test file (`direct_readers`,
    :1633), so a 570-item file runs whole.
-2. **Why 0 of 899 files reuse after a rebase.** The cache key (`file_key` in
-   test_result_cache.py) covers two things:
+2. **Why 0 of 899 files reuse after a rebase.** The cache key (`file_key` in the former
+   test_result_cache.py, now `tools/gate_result_cache.py`) covers two things:
    - the whole compiler surface: every blob under `src/`, `runtime/`, `vendor/rust/` and
      `config/`, plus the lock files;
    - `graph.dependencies(test)`, a transitive closure in which a directory read expands

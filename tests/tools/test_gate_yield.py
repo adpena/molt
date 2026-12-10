@@ -103,7 +103,6 @@ def test_a_family_drops_commit_ids_and_per_run_targets(tmp_path: Path) -> None:
                 [
                     *pytest_options,
                     "--molt-skip-selection=tests/test_b.py::x",
-                    "--molt-result-keys=/tmp/keys.json",
                     "tests/test_b.py",
                     "tests/test_c.py",
                 ],

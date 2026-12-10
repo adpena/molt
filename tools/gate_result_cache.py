@@ -1,0 +1,152 @@
+"""Reuse of passed gates by key (docs/design/presubmit_test_strategy.md, "Gate keys").
+
+A gate's key names everything its verdict can depend on: its argv, the
+environment facts it declares (toolchains, Cargo access, backend profile,
+mode), the fingerprints of those toolchains, the interpreter environment, the host class and the Git object
+ids of its declared inputs. A pytest gate declares its test files' closure in
+``tools/test_dependency_graph`` plus the compiler surface; every other gate,
+and a pytest target the graph does not know, takes the commit's root tree.
+Only a pass is recorded, with its stdout and JUnit, in one file per key, so a
+lookup is one open. The finder is untrusted: a record is accepted only when its
+stored key equals the key recomputed from the current commit.
+
+Prior art: Bazel's action cache, Buck2 ``--skip-cached-tests``, Go's test cache.
+"""
+
+from __future__ import annotations
+
+import functools
+import hashlib
+import json
+import shutil
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from tools.test_dependency_graph import DependencyGraph
+
+SCHEMA = "molt.gate-result.v1"
+
+# Inputs every pytest gate can read through a compiler child process.
+COMPILER_SURFACE_PREFIXES = ("src/", "runtime/", "vendor/rust/", "config/")
+COMPILER_SURFACE_FILES = frozenset(
+    {
+        "Cargo.lock",
+        "Cargo.toml",
+        "rust-toolchain.toml",
+        ".python-version",
+        "uv.lock",
+        "packaging/bootstrap.py",  # Embedded into the native launcher.
+    }
+)
+
+
+def declared_inputs(
+    graph: DependencyGraph | None, targets: Sequence[str], root_tree: str
+) -> list[tuple[str, str]]:
+    """(path, object id) pairs a gate's verdict reads, or the root tree."""
+    if graph is None or not targets:
+        return [("", root_tree)]
+    files: set[str] = set()
+    for target in targets:
+        test = target.partition("::")[0]
+        if test not in graph.inputs:
+            return [("", root_tree)]
+        files |= graph.dependencies(test) | {test}
+    blobs = graph.tree.blobs
+    files |= {
+        path
+        for path in blobs
+        if path.startswith(COMPILER_SURFACE_PREFIXES) or path in COMPILER_SURFACE_FILES
+    }
+    return sorted((path, blobs.get(path, "-")) for path in files)
+
+
+@functools.cache
+def environment_key() -> str:
+    """The host environment and interpreter identity a verdict ran under."""
+    from tools.test_environment_identity import environment_identity
+
+    return environment_identity(cwd="<checkout>")
+
+
+def gate_key(facts: Mapping[str, Any], inputs: Sequence[tuple[str, str]]) -> str:
+    digest = hashlib.sha256(
+        json.dumps(
+            {"schema": SCHEMA, "environment": environment_key(), **facts},
+            sort_keys=True,
+        ).encode()
+    )
+    for path, oid in inputs:
+        digest.update(f"{path}\0{oid}\n".encode())
+    return digest.hexdigest()
+
+
+def cache_directory(common_dir: Path) -> Path:
+    """One repository's records, beside its consumer receipts; every worktree
+    of the repository shares them, and a fixture repository has its own."""
+    return common_dir / "molt" / "gate-results"
+
+
+def _record_path(key: str, directory: Path) -> Path:
+    return directory / key[:2] / f"{key}.json"
+
+
+def recorded_pass(key: str, directory: Path) -> dict | None:
+    """The pass recorded under ``key``, checked against ``key`` itself."""
+    path = _record_path(key, directory)
+    try:
+        record = json.loads(path.read_bytes())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(record, dict) or record.get("schema") != SCHEMA:
+        return None
+    if record.get("key") != key:
+        return None
+    logs = [path.with_suffix(f".{name}") for name in record.get("logs", ())]
+    if not all(log.is_file() for log in logs):
+        return None
+    return {**record, "path": str(path)}
+
+
+def restore_logs(record: dict, targets: Mapping[str, Path]) -> None:
+    path = Path(record["path"])
+    for name, target in targets.items():
+        if name in record.get("logs", ()):
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(path.with_suffix(f".{name}"), target)
+
+
+def record_pass(
+    key: str,
+    gate: str,
+    seconds: float,
+    source: Mapping[str, str],
+    logs: Mapping[str, Path],
+    directory: Path,
+) -> None:
+    """Store one pass: its logs first, the record last."""
+    from molt.file_publication import atomic_write_bytes
+
+    path = _record_path(key, directory)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    kept = []
+    for name, log in logs.items():
+        if log.is_file():
+            atomic_write_bytes(path.with_suffix(f".{name}"), log.read_bytes())
+            kept.append(name)
+    atomic_write_bytes(
+        path,
+        json.dumps(
+            {
+                "schema": SCHEMA,
+                "key": key,
+                "gate": gate,
+                "seconds": round(seconds, 3),
+                "source": dict(source),
+                "logs": kept,
+            },
+            sort_keys=True,
+        ).encode(),
+    )
