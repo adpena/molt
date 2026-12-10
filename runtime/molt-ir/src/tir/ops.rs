@@ -1547,7 +1547,13 @@ impl TirOp {
             | OpPayload::FloatBits(_)
             | OpPayload::Int(_)
             | OpPayload::Bool(_)
-            | OpPayload::FieldOffset(_) => None,
+            | OpPayload::FieldOffset(_)
+            | OpPayload::OwnedLiteral(_)
+            | OpPayload::FrameEntry(_)
+            | OpPayload::FrameHome(_)
+            | OpPayload::PublishLocation(_)
+            | OpPayload::ActivationSlot(_)
+            | OpPayload::ResumeState(_) => None,
         }
     }
 
