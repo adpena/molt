@@ -1895,7 +1895,10 @@ def sealed_systemd_import_properties(
         "ProtectKernelTunables": "yes",
         "ProtectKernelLogs": "yes",
         "ProtectControlGroups": "strict",
-        "RestrictSUIDSGID": "yes",
+        # The immutable archive admits only ordinary 0444/0555 members, and
+        # the imported tree is checked again before use. systemd's mode filter
+        # blocks openat2 entirely, which GNU tar needs for nested members.
+        "RestrictSUIDSGID": "no",
         "RestrictNamespaces": "yes",
         "ReadWritePaths": f"/run/molt-release-{nonce}/rootfs",
         "StandardInput": "file:" + input_file,
