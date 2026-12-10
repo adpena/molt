@@ -33,7 +33,7 @@ pub(super) fn module_has_concurrency_markers(module: &TirModule) -> bool {
                                 _ => None,
                             }
                         };
-                        matches!(name, Some("threading" | "_thread"))
+                        name.is_some_and(|name| name == "threading" || name == "_thread")
                     }
                     ModuleConcurrencyMarkerSourceRole::ThreadIntrinsicCallee => {
                         op.runtime.is_some_and(RuntimeFn::is_thread_entry)
