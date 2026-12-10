@@ -695,14 +695,13 @@ fn state_yield_resume_continuation_is_linearized_immediately_after_suspend() {
         default_args: vec![],
     };
 
-    let mut yield_attrs = AttrDict::default();
-    yield_attrs.insert("value".into(), AttrValue::Int(5));
     func.insert_block(TirBlock {
         id: yield_block,
         args: vec![],
         ops: vec![
             TirOp::new(OpCode::ConstNone, vec![], vec![yielded_pair]),
-            TirOp::new(OpCode::StateYield, vec![yielded_pair], vec![]).with_attrs(yield_attrs),
+            TirOp::new(OpCode::StateYield, vec![yielded_pair], vec![])
+                .with_payload(OpPayload::ResumeState(5)),
         ],
         terminator: Terminator::Unreachable,
     });

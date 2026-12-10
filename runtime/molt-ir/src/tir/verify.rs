@@ -2368,7 +2368,7 @@ mod tests {
     #[test]
     fn generated_preserved_shapes_fail_before_target_lowering() {
         use super::super::op_kinds_generated::{SIMPLEIR_OP_SHAPES, SimpleIrOpValueRule};
-        use super::super::ops::{AttrDict, OpCode, TirOp};
+        use super::super::ops::{AttrDict, OpCode, OpPayload, TirOp};
         use super::super::types::TirType;
         for shape in SIMPLEIR_OP_SHAPES {
             let mut func = TirFunction::new(
@@ -2379,8 +2379,13 @@ mod tests {
             );
             let origin = Some(shape.kind);
             let mut attrs = AttrDict::default();
+            let mut payload = OpPayload::None;
             if shape.value_rule == SimpleIrOpValueRule::NonNegative {
-                attrs.insert("value".into(), AttrValue::Int(0));
+                if let Some(activation) = OpPayload::activation(OpCode::Copy, origin, 0) {
+                    payload = activation;
+                } else {
+                    attrs.insert("value".into(), AttrValue::Int(0));
+                }
             }
             let symbol = match shape.kind {
                 crate::OpKind::CodeSlotSet
@@ -2424,6 +2429,7 @@ mod tests {
             )
             .with_origin(origin)
             .with_attrs(attrs)
+            .with_payload(payload)
             .with_routing(routing);
             op.set_name(name);
             func.blocks.get_mut(&func.entry_block).unwrap().ops.push(op);
@@ -2438,7 +2444,11 @@ mod tests {
             let op = &mut func.blocks.get_mut(&func.entry_block).unwrap().ops[0];
             op.operands.pop();
             if shape.value_rule == SimpleIrOpValueRule::NonNegative {
-                op.attrs.insert("value".into(), AttrValue::Str("0".into()));
+                if op.payload == OpPayload::None {
+                    op.attrs.insert("value".into(), AttrValue::Str("0".into()));
+                } else {
+                    op.payload = OpPayload::None;
+                }
                 assert!(
                     verify_operation_shapes(&func).unwrap_err()[0]
                         .message

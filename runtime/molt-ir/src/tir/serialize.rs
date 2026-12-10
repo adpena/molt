@@ -804,13 +804,12 @@ mod tests {
             let op = &mut function.blocks.get_mut(&function.entry_block).unwrap().ops[0];
             op.attrs.insert(key.into(), AttrValue::Str("len".into()));
             let encoded = serialize(&function).unwrap();
-            let error = rmp_serde::from_slice::<TirFunctionArtifact>(
-                &encoded[TIR_FUNCTION_CACHE_MAGIC.len()..],
-            )
-            .err()
-            .expect("retired attribute is rejected by the cache decoder");
-            assert!(error.to_string().contains(diagnostic));
-            assert!(super::super::verify::verify_function(&function).is_err());
+            let errors = super::super::verify::verify_function(&function).unwrap_err();
+            assert!(
+                errors
+                    .iter()
+                    .any(|error| error.message.contains(diagnostic))
+            );
             assert!(deserialize(&encoded).is_none());
             function.blocks.get_mut(&function.entry_block).unwrap().ops[0]
                 .attrs

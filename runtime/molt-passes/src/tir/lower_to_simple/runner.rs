@@ -13,7 +13,6 @@ use crate::tir::ops::OpCode;
 
 use super::cfg::{collect_guard_raise_path_blocks, lowering_block_order, successor_reaches_header};
 use super::cleanup::{eliminate_dead_labels, missing_label_references};
-use super::op_utils::attr_int;
 use super::structured::{
     LoopRegion, emit_block_arg_loads, emit_block_arg_stores, emit_block_ops_inner, emit_return_ops,
     emit_structured_loop_region, emit_terminator,
@@ -39,7 +38,7 @@ pub fn lower_to_simple_ir(environment: &BackendEnvironment, func: &TirFunction) 
     for (bid, block) in func.block_entries() {
         if let Some(target) = block.ops.iter().find_map(|op| {
             (op.opcode == OpCode::StateYield)
-                .then(|| attr_int(&op.attrs, "value"))
+                .then(|| op.resume_state())
                 .flatten()
                 .and_then(|state| state_dispatch_targets_by_state.get(&state).copied())
         }) {

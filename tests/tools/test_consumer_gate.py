@@ -19,7 +19,7 @@ _DISCOVERY_SELECTION_CONTROLS = (
     ("c787db9dc0^", "c787db9dc0", "tests/test_molt_discovery_syntax.py"),
 )
 
-_NATIVE_PAYLOAD_SELECTION_CONTROLS = (
+_TYPED_PAYLOAD_SELECTION_CONTROLS = (
     (
         "078ba6b545^",
         "078ba6b545",
@@ -35,11 +35,31 @@ _NATIVE_PAYLOAD_SELECTION_CONTROLS = (
         "c125025fd5",
         "a_closure_slot_store_is_read_back_from_the_owners_payload",
     ),
+    (
+        "a2702e9c47^",
+        "a2702e9c47",
+        "generated_preserved_shapes_fail_before_target_lowering",
+    ),
+    (
+        "a2702e9c47^",
+        "a2702e9c47",
+        "three_suspensions_keep_resume_adjacency_default_and_metadata",
+    ),
+    (
+        "a2702e9c47^",
+        "a2702e9c47",
+        "state_yield_resume_continuation_is_linearized_immediately_after_suspend",
+    ),
+    (
+        "495d310947^",
+        "495d310947",
+        "typed_origin_roundtrips_and_legacy_identity_channels_are_rejected",
+    ),
 )
 
 
-@pytest.mark.parametrize(("base", "tip", "test"), _NATIVE_PAYLOAD_SELECTION_CONTROLS)
-def test_typed_payload_changes_select_native_consumers(
+@pytest.mark.parametrize(("base", "tip", "test"), _TYPED_PAYLOAD_SELECTION_CONTROLS)
+def test_typed_payload_changes_select_consumers(
     base: str, tip: str, test: str
 ) -> None:
     from tools.molt_dev_policy import GateConfig
