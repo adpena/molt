@@ -232,6 +232,56 @@ theorem retired_set_receiver_does_not_redirect_store :
 theorem holding_popped_receiver_defers_witness :
     (receiverTerminal .pop true).1.drop 2 = ["name:2", "switched", "name:3", "name:4"] := rfl
 
+/-- Only the caught exception and a separately saved traceback can keep
+    this particular suspended loader frame alive. These handles do not own
+    the transient registry receiver. -/
+inductive TracebackOwner where
+  | exceptionField | savedTraceback
+  deriving DecidableEq, Repr
+
+inductive TracebackPoint where
+  | insertName | exec
+  deriving DecidableEq, Repr
+
+def releaseTraceback (owners : List TracebackOwner) (who : TracebackOwner) : List TracebackOwner × List String :=
+  let remaining := owners.filter (· != who)
+  (remaining, if !owners.isEmpty && remaining.isEmpty then ["retire-module"] else [])
+
+structure TracebackResult where
+  atCatch : List String
+  afterClear : List String
+  final : List String
+  registry : State
+  deriving Repr
+
+def tracebackTerminal (point : TracebackPoint) (saved : Bool) : TracebackResult :=
+  let (before, callback) := match point with
+    | .insertName => (empty, "name")
+    | .exec => (beforeExec .unchanged, "exec")
+  -- The failed name read unwinds the original receiver; an execution error
+  -- rebinds later and rolls back only the newly selected public registry.
+  let selected := writeAt (rebind before) .original none
+  let afterRollback := if point == .exec then write selected none else selected
+  let caught := ["init:True", callback, "retire-receiver", "init:False", "caught:original"]
+  let owners := if saved then [.exceptionField, .savedTraceback] else [.exceptionField]
+  let (remaining, clearEffects) := releaseTraceback owners .exceptionField
+  let cleared := caught ++ clearEffects ++ ["clear-done"]
+  let (_, dropEffects) := releaseTraceback remaining .savedTraceback
+  ⟨caught, cleared, if saved then cleared ++ dropEffects ++ ["drop-done"] else cleared, afterRollback⟩
+
+theorem failed_receiver_does_not_wait_for_caller_traceback_release (point : TracebackPoint) :
+    (tracebackTerminal point false).atCatch.drop 2 =
+      ["retire-receiver", "init:False", "caught:original"] := by cases point <;> rfl
+
+theorem clear_last_traceback_owner_retires_loader_module (point : TracebackPoint) :
+    (tracebackTerminal point false).afterClear.drop 5 =
+      ["retire-module", "clear-done"] := by cases point <;> rfl
+
+theorem saved_traceback_defers_retirement_past_clear :
+    (tracebackTerminal .exec true).afterClear.drop 5 = ["clear-done"] ∧
+    (tracebackTerminal .exec true).final.drop 5 = ["clear-done", "retire-module", "drop-done"] :=
+  ⟨rfl, rfl⟩
+
 open Lean
 
 private def render (label : String) (schedule : Schedule) : Json :=
@@ -274,6 +324,16 @@ private def legacyRender (label : String) (minor : Nat) (schedule : LegacySchedu
 
 private def row (request : Json) : Except String Json := do
   let label ← request.getObjValAs? String "mode"
+  let traceback : Option (TracebackPoint × Bool) := match label with
+    | "traceback-name-error" => some (.insertName, false)
+    | "traceback-exec-error" => some (.exec, false)
+    | "traceback-held-exec-error" => some (.exec, true)
+    | _ => none
+  if let some (point, saved) := traceback then
+    let trace := tracebackTerminal point saved
+    return Json.mkObj [("mode", toJson label), ("caught", toJson trace.atCatch),
+      ("after_clear", toJson trace.afterClear), ("final", toJson trace.final),
+      ("alternate_has_module", toJson trace.registry.replacement.isSome)]
   let receiver : Option (ReceiverPhase × Bool) := match label with
     | "release-insert-receiver" => some (.insert, false)
     | "release-pop-receiver" => some (.pop, false)

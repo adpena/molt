@@ -15,6 +15,7 @@ RETIREMENT_MODES = ("retain-created", "replace-created", "retire-rebind")
 NAME_MODES = ("insert-name-error", "insert-switch", "pop-switch", "set-switch", *RETIREMENT_MODES)
 RECEIVER_MODES = ("release-insert-receiver", "release-pop-receiver",
                   "release-set-receiver", "hold-pop-receiver")
+TRACEBACK_MODES = ("traceback-name-error", "traceback-exec-error", "traceback-held-exec-error")
 LEGACY_MODES = ("legacy-rebind", "legacy-rebind-error", "legacy-missing-entry",
                 "legacy-readonly-loader", "legacy-metadata-error")
 MODES = ("unchanged", "create-rebind", "exec-rebind", "exec-rebind-error")
@@ -257,14 +258,77 @@ def run_receiver_retirement(mode):
         sys.modules = original
 
 
+def run_traceback_custody(mode):
+    import importlib._bootstrap as bootstrap
+    import importlib.machinery as machinery
+    from types import ModuleType
+    name = "_molt_traceback_custody_fixture"
+    original = sys.modules
+    alternate = {}
+    trace = []
+    name_failure = mode == "traceback-name-error"
+    keep_traceback = mode == "traceback-held-exec-error"
+    marker = RuntimeError("name marker" if name_failure else "exec marker")
+
+    class Witness:
+        def __del__(self): trace.append("retire-receiver")
+
+    class Created(ModuleType):
+        def __del__(self): trace.append("retire-module")
+
+    class Loader:
+        def create_module(self, spec): return Created(name)
+        def exec_module(self, module):
+            trace.append("exec")
+            if not name_failure:
+                sys.modules = alternate
+                raise marker
+
+    class Spec(machinery.ModuleSpec):
+        def __setattr__(self, key, value):
+            if key == "_initializing":
+                trace.append("init:" + str(value))
+            super().__setattr__(key, value)
+
+        def __getattribute__(self, key):
+            if name_failure and key == "name" and vars(self).get("_initializing"):
+                trace.append("name")
+                sys.modules = alternate
+                raise marker
+            return super().__getattribute__(key)
+
+    sys.modules = {"_retirement_witness": Witness()}
+    try:
+        try:
+            bootstrap._load_unlocked(Spec(name, Loader()))
+        except RuntimeError as error:
+            trace.append("caught:" + ("original" if error is marker else "different"))
+            before_clear = trace.copy()
+            alternate_had_module = name in alternate
+            saved = error.__traceback__ if keep_traceback else None
+            error.__traceback__ = None
+            trace.append("clear-done")
+            after_clear = trace.copy()
+            if keep_traceback:
+                del saved
+                trace.append("drop-done")
+            return dict(mode=mode, caught=before_clear, after_clear=after_clear, final=trace.copy(),
+                        alternate_has_module=alternate_had_module)
+        raise RuntimeError("expected marker")
+    finally:
+        sys.modules = original
+
+
+
 def main():
     if len(sys.argv) != 2 or sys.implementation.name != "cpython":
         raise SystemExit("usage: check_python_import_registry_writes.py /path/to/python_spec")
     executable = Path(sys.argv[1]).resolve(strict=True)
-    inputs = ([{"mode": mode} for mode in (*MODES, *NAME_MODES, *RECEIVER_MODES)] +
+    inputs = ([{"mode": mode} for mode in (*MODES, *NAME_MODES, *RECEIVER_MODES, *TRACEBACK_MODES)] +
               [{"mode": mode, "minor": sys.version_info.minor} for mode in LEGACY_MODES])
     expected = ([run(mode) for mode in MODES] + [run_name(mode) for mode in NAME_MODES] +
                 [run_receiver_retirement(mode) for mode in RECEIVER_MODES] +
+                [run_traceback_custody(mode) for mode in TRACEBACK_MODES] +
                 [run_legacy(mode) for mode in LEGACY_MODES])
     with tempfile.TemporaryDirectory(prefix="molt-plain-registry-writes-") as folder:
         request = Path(folder) / "request.json"

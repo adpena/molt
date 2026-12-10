@@ -3171,6 +3171,16 @@ the captured receiver. Holding the old dictionary suppresses its retirement
 within the observation interval. These are serial exact-dict observations:
 they do not establish general finalizer liveness or a Rust lifetime proof.
 
+Three failed-load schedules isolate the created module retained by a
+traceback from the transient exact-dict receiver. In the tested insertion
+name-read failure and rebinding execution failure, the old dictionary's
+witness retires before the initialization flag is cleared and before the
+caller catches the original error. The newly created module survives until
+the caller removes the final traceback reference. A retained traceback
+control distinguishes clearing the exception field from actually releasing
+the referenced frames. This observes the pinned CPython error paths, not
+Molt's representation of general traceback observability.
+
 Five versioned legacy schedules exercise a replacement registry, a legacy
 callback error, a missing entry, a read-only loader attribute, and an unrelated
 metadata error. [CPython 3.12–3.14's fallback](https://github.com/python/cpython/blob/v3.14.10/Lib/importlib/_bootstrap.py)
