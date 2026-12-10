@@ -2494,3 +2494,15 @@ description = "Move by explicit steps towards the destination, preserving raw bi
 model = "formal/lean/MoltPython/Spec/FloatNextAfter.lean"
 checker = "formal/tests/check_python_math_nextafter_steps_binary64.py"
 next = "Attach exact native and Wasm results. Public binder, index and conversion callbacks remain separate observations."
+
+[[fixtures]]
+path = "tests/differential/stdlib/math_fmod_domain_priority.py"
+sha256 = "cf980f9b9e608a492d3762bc35938412da739944ba6965cc7f8509e4aea65197"
+
+[[fixtures.observations]]
+id = "math.fmod-binary64-domain-order-and-truncation"
+reference_operation = "math.fmod_binary64"
+description = "Measure the domain decision, signed zero and exact truncating residue after conversion."
+model = "formal/lean/MoltPython/Spec/FloatFmod.lean"
+checker = "formal/tests/check_python_math_fmod_binary64.py"
+next = "Verify real native and Wasm results; conversion callbacks and nonportable NaN payloads are separate."

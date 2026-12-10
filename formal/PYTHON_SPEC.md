@@ -3319,3 +3319,17 @@ The Lean theorems prove exact arrival, remaining distance, intermediate
 zero sign, and the precedence of zero steps and the first NaN. This
 observation does not cover the one-step library path, argument binding,
 conversion callbacks, or any Molt product execution.
+
+### Binary64 fmod after argument conversion
+
+`math.fmod_binary64` accepts the exact words of both converted operands.
+NaN inputs take precedence over domain errors. A zero divisor or infinite
+dividend is a domain error only without NaN inputs. For finite operands
+the model takes the unsigned remainder in units of the least subnormal
+and applies the sign of the dividend, including for zero. This is
+truncating remainder, not Python's floor modulo or IEEE nearest-even
+remainder. The Lean theorems prove the finite remainder bound and
+quotient law in these units, the special case precedence and signed zero.
+The checker compares the encoded finite results against the actual CPython
+operation. This is not a proof of every binary64 encoding property, a
+specification of NaN payloads, or an observation of a compiled Molt guest.

@@ -107,6 +107,7 @@ def main() -> None:
                          "check_python_math_frexp_binary64.py",
                          "check_python_math_ulp_binary64.py",
                          "check_python_math_nextafter_steps_binary64.py",
+                         "check_python_math_fmod_binary64.py",
                          "check_python_math_gcd_lcm.py",
                          "check_python_math_gcd_lcm_index.py",
                          "check_python_math_remainder.py",
