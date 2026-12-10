@@ -1499,7 +1499,7 @@ def _validate_gvn_value_keyed_constant_facts(
             raise OpKindTableError(
                 "gvn_value_keyed_constant_opcodes rows must be inline tables"
             )
-        unknown = set(row) - {"opcode", "key", "attrs"}
+        unknown = set(row) - {"opcode", "key"}
         if unknown:
             raise OpKindTableError(
                 "gvn_value_keyed_constant_opcodes row has unknown fields "
@@ -1535,31 +1535,6 @@ def _validate_gvn_value_keyed_constant_facts(
             raise OpKindTableError(
                 f"gvn_value_keyed_constant_opcodes {opcode}: key must be one of "
                 f"{sorted(_GVN_VALUE_KEY_KINDS)}"
-            )
-        attrs = row.get("attrs", [])
-        if key in {"none_singleton", "int_payload", "bool_payload", "float_payload"}:
-            if attrs not in ([], None):
-                raise OpKindTableError(
-                    f"gvn_value_keyed_constant_opcodes {opcode}: {key} "
-                    "must not declare attrs"
-                )
-            continue
-        if not isinstance(attrs, list) or not attrs:
-            raise OpKindTableError(
-                f"gvn_value_keyed_constant_opcodes {opcode}: key {key!r} "
-                "requires a non-empty attrs list"
-            )
-        if not all(
-            isinstance(attr, str) and re.fullmatch(r"[_a-z][a-z0-9_]*", attr)
-            for attr in attrs
-        ):
-            raise OpKindTableError(
-                f"gvn_value_keyed_constant_opcodes {opcode}: attrs must be "
-                "attribute-name strings"
-            )
-        if len(set(attrs)) != len(attrs):
-            raise OpKindTableError(
-                f"gvn_value_keyed_constant_opcodes {opcode}: duplicate attrs"
             )
 
 

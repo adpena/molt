@@ -575,6 +575,10 @@ fn verify_op_attributes(func: &TirFunction, errors: &mut Vec<VerifyError>) {
                 }
                 OpPayload::FieldOffset(_) => super::ops::has_field_offset(op.opcode, op.origin),
                 OpPayload::Star(_) => op.opcode == OpCode::UnpackStar,
+                OpPayload::OwnedLiteral(_) => {
+                    super::op_kinds_generated::opcode_owned_literal_payload_kind_table(op.opcode)
+                        .is_some()
+                }
                 OpPayload::FloatBits(_) => {
                     op.opcode == OpCode::ConstFloat
                         || (op.opcode == OpCode::Copy
@@ -646,7 +650,7 @@ fn verify_op_attributes(func: &TirFunction, errors: &mut Vec<VerifyError>) {
                 TirVerifyAttrRule::UnpackShape => {
                     // The results are the arity: one authority, no attr.
                     // UnpackStar also needs a star that fits the results.
-                    let star_fits = match (op.opcode, op.payload) {
+                    let star_fits = match (op.opcode, &op.payload) {
                         (OpCode::UnpackStar, OpPayload::Star(shape)) => {
                             shape.after(op.results.len()).is_some()
                         }

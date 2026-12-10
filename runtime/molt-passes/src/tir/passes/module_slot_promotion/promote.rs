@@ -10,7 +10,7 @@ use crate::tir::clone_support::LabelAllocator;
 use crate::tir::dominators::{CfgEdgePolicy, build_pred_map_with, terminator_successors};
 use crate::tir::function::TirFunction;
 use crate::tir::op_kinds_generated::{ModuleSlotAccessRole, opcode_module_slot_access_role_table};
-use crate::tir::ops::{AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::values::{TirValue, ValueId};
 
 use super::super::alias_analysis::{AliasAnalysisResult, MemRegion};
@@ -715,7 +715,10 @@ fn candidate_is_legal(
             let valid_name = name.opcode == OpCode::ConstStr
                 && name.operands.is_empty()
                 && name.results.len() == 1
-                && matches!(name.attrs.get("s_value"), Some(AttrValue::Str(slot)) if plan.slots.contains(slot));
+                && name
+                    .payload
+                    .literal_text_value()
+                    .is_some_and(|slot| plan.slots.iter().any(|planned| planned == slot));
             let valid_store = store.opcode == OpCode::ModuleSetAttr
                 && store.operands.len() == 3
                 && store.results.is_empty()
@@ -751,14 +754,7 @@ fn apply_promotion(
     {
         let mut hoist_ops = Vec::new();
         for &(slot_idx, fresh_name, load_opcode) in &plan.hoisted_loads {
-            let mut name_attrs = crate::tir::ops::AttrDict::default();
-            name_attrs.insert(
-                "s_value".into(),
-                AttrValue::Str(plan.slots[slot_idx].clone()),
-            );
-            hoist_ops.push(
-                TirOp::new(OpCode::ConstStr, vec![], vec![fresh_name]).with_attrs(name_attrs),
-            );
+            hoist_ops.push(TirOp::const_str(plan.slots[slot_idx].as_str(), fresh_name));
             hoist_ops.push(
                 TirOp::new(
                     load_opcode,
@@ -1080,9 +1076,7 @@ fn alloc_store_back_ops(
         let name_id = func.fresh_value();
         func.value_types
             .insert(name_id, crate::tir::types::TirType::Str);
-        let mut name_attrs = crate::tir::ops::AttrDict::default();
-        name_attrs.insert("s_value".into(), AttrValue::Str(slot.clone()));
-        ops.push(TirOp::new(OpCode::ConstStr, vec![], vec![name_id]).with_attrs(name_attrs));
+        ops.push(TirOp::const_str(slot.as_str(), name_id));
         ops.push(
             TirOp::new(
                 OpCode::ModuleSetAttr,

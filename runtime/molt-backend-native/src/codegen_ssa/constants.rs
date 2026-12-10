@@ -281,9 +281,8 @@ mod tests {
 
     #[cfg(feature = "native-backend")]
     fn literal_op(opcode: OpCode, payload: &[u8], result: u32) -> TirOp {
-        let mut attrs = AttrDict::default();
-        attrs.insert("bytes".into(), AttrValue::Bytes(payload.to_vec()));
-        TirOp::new(opcode, vec![], vec![ValueId(result)]).with_attrs(attrs)
+        TirOp::new(opcode, vec![], vec![ValueId(result)])
+            .with_payload(crate::tir::ops::OpPayload::literal_bytes(payload))
     }
 
     /// A heap literal's first evaluation fills its cell through one runtime

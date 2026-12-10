@@ -762,10 +762,9 @@ fn operator_index_captures_an_exact_int_as_an_owned_alias_only_on_clean_entry() 
         let mut integer = make_const_int(7, ValueId(0));
         integer.opcode = opcode;
         if opcode == OpCode::ConstBigInt {
-            integer.attrs = AttrDict::from_iter([(
-                "s_value".into(),
-                AttrValue::Str("18446744073709551617".into()),
-            )]);
+            integer.payload = molt_ir::tir::ops::OpPayload::literal_bytes(
+                molt_ir::literal_payload::integer_literal_bytes((1_i128 << 64) + 1),
+            );
         }
         let mut func = make_two_block_func(
             vec![integer, make_check_exception()],

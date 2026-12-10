@@ -12,8 +12,7 @@ fn op(opcode: OpCode, operands: Vec<ValueId>, results: Vec<ValueId>) -> TirOp {
 
 fn const_str(func: &mut TirFunction, s: &str) -> (TirOp, ValueId) {
     let r = func.fresh_value();
-    let mut o = op(OpCode::ConstStr, vec![], vec![r]);
-    o.attrs.insert("s_value".into(), AttrValue::Str(s.into()));
+    let o = TirOp::const_str(s, r);
     (o, r)
 }
 

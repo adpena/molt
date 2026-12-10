@@ -373,12 +373,12 @@ fn heap_literals_load_one_cell_and_fill_it_cold() {
         let entry = ctx.append_basic_block(llvm_fn, "entry");
         backend.builder.position_at_end(entry);
         let mut lowering = make_op_fixture(&backend, &func);
-        let mut attrs = AttrDict::default();
-        attrs.insert("bytes".into(), AttrValue::Bytes(payload.clone()));
         for result in [ValueId(0), ValueId(1)] {
             lowering.lower_op(
                 func.entry_block,
-                &TirOp::new(opcode, vec![], vec![result]).with_attrs(attrs.clone()),
+                &TirOp::new(opcode, vec![], vec![result]).with_payload(
+                    crate::tir::ops::OpPayload::literal_bytes(payload.as_slice()),
+                ),
             );
             assert_eq!(
                 lowering.values.repr(result),

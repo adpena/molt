@@ -1294,11 +1294,7 @@ fn immortal_literals_keep_the_mortal_release_at_a_mixed_join() {
     ] {
         f.value_types.insert(id, ty);
     }
-    let literal = |opcode, value, key: &str, payload| {
-        let mut operation = op(opcode, vec![], vec![value]);
-        operation.attrs.insert(key.into(), payload);
-        operation
-    };
+    use molt_ir::tir::ops::OpPayload;
     let mut allocator = op(OpCode::Call, vec![], vec![owned]);
     allocator
         .attrs
@@ -1310,24 +1306,11 @@ fn immortal_literals_keep_the_mortal_release_at_a_mixed_join() {
 
     let entry = f.block_mut(f.entry_block);
     entry.ops = vec![
-        literal(
-            OpCode::ConstStr,
-            text,
-            "s_value",
-            AttrValue::Str("text".into()),
-        ),
-        literal(
-            OpCode::ConstBytes,
-            bytes,
-            "bytes",
-            AttrValue::Bytes(b"bytes".to_vec()),
-        ),
-        literal(
-            OpCode::ConstBigInt,
-            big,
-            "bytes",
-            AttrValue::Bytes(vec![0, 0x80, 0, 0, 0, 0, 0, 0, 0]),
-        ),
+        TirOp::const_str("text", text),
+        op(OpCode::ConstBytes, vec![], vec![bytes])
+            .with_payload(OpPayload::literal_bytes(b"bytes".as_slice())),
+        op(OpCode::ConstBigInt, vec![], vec![big])
+            .with_payload(OpPayload::literal_bytes(vec![0, 0x80, 0, 0, 0, 0, 0, 0, 0])),
         allocator,
         check,
         op(OpCode::WarnStderr, vec![bytes], vec![]),

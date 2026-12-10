@@ -25,9 +25,7 @@ pub(super) fn op(opcode: OpCode, operands: Vec<ValueId>, results: Vec<ValueId>) 
 }
 
 pub(super) fn const_str(result: ValueId) -> TirOp {
-    let mut attrs = AttrDict::default();
-    attrs.insert("s_value".into(), AttrValue::Str("x".into()));
-    TirOp::new(OpCode::ConstStr, vec![], vec![result]).with_attrs(attrs)
+    TirOp::const_str("x", result)
 }
 
 pub(super) fn finalizer_object(func: &mut TirFunction, result: ValueId) -> TirOp {

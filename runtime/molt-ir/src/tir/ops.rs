@@ -807,9 +807,7 @@ pub struct TirOp {
 /// The typed payload of an op (HF-1068): one closed variant per opcode
 /// family that needs data beyond its operands and results. The verifier
 /// checks that each opcode carries exactly the variant it requires.
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Deserialize, serde::Serialize,
-)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, serde::Deserialize, serde::Serialize)]
 pub enum OpPayload {
     #[default]
     None,
@@ -821,6 +819,15 @@ pub enum OpPayload {
     Bool(bool),
     ExceptionLabel(i64),
     FieldOffset(i64),
+    OwnedLiteral(Box<OwnedLiteral>),
+}
+
+/// Owned literal transport keeps the wire text and byte representations
+/// distinct. A string with surrogates uses the byte representation.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Deserialize, serde::Serialize)]
+pub enum OwnedLiteral {
+    Text(Box<str>),
+    Bytes(Box<[u8]>),
 }
 
 impl OpPayload {
@@ -828,27 +835,29 @@ impl OpPayload {
         matches!(self, Self::None)
     }
 
-    pub fn int_value(self) -> Option<i64> {
+    pub fn int_value(&self) -> Option<i64> {
         match self {
-            Self::Int(value) => Some(value),
+            Self::Int(value) => Some(*value),
             Self::None
             | Self::Star(_)
             | Self::FloatBits(_)
             | Self::Bool(_)
             | Self::ExceptionLabel(_)
-            | Self::FieldOffset(_) => None,
+            | Self::FieldOffset(_)
+            | Self::OwnedLiteral(_) => None,
         }
     }
 
-    pub fn bool_value(self) -> Option<bool> {
+    pub fn bool_value(&self) -> Option<bool> {
         match self {
-            Self::Bool(value) => Some(value),
+            Self::Bool(value) => Some(*value),
             Self::None
             | Self::Star(_)
             | Self::FloatBits(_)
             | Self::Int(_)
             | Self::ExceptionLabel(_)
-            | Self::FieldOffset(_) => None,
+            | Self::FieldOffset(_)
+            | Self::OwnedLiteral(_) => None,
         }
     }
 
@@ -856,15 +865,44 @@ impl OpPayload {
         Self::FloatBits(value.to_bits())
     }
 
-    pub fn float_value(self) -> Option<f64> {
+    pub fn float_value(&self) -> Option<f64> {
         match self {
-            Self::FloatBits(bits) => Some(f64::from_bits(bits)),
+            Self::FloatBits(bits) => Some(f64::from_bits(*bits)),
             Self::None
             | Self::Star(_)
             | Self::Int(_)
             | Self::Bool(_)
             | Self::ExceptionLabel(_)
-            | Self::FieldOffset(_) => None,
+            | Self::FieldOffset(_)
+            | Self::OwnedLiteral(_) => None,
+        }
+    }
+
+    pub fn literal_text(text: impl Into<Box<str>>) -> Self {
+        Self::OwnedLiteral(Box::new(OwnedLiteral::Text(text.into())))
+    }
+
+    pub fn literal_bytes(bytes: impl Into<Box<[u8]>>) -> Self {
+        Self::OwnedLiteral(Box::new(OwnedLiteral::Bytes(bytes.into())))
+    }
+
+    pub fn literal_text_value(&self) -> Option<&str> {
+        match self {
+            Self::OwnedLiteral(literal) => match literal.as_ref() {
+                OwnedLiteral::Text(text) => Some(text),
+                OwnedLiteral::Bytes(_) => None,
+            },
+            _ => None,
+        }
+    }
+
+    pub fn literal_bytes_value(&self) -> Option<&[u8]> {
+        match self {
+            Self::OwnedLiteral(literal) => match literal.as_ref() {
+                OwnedLiteral::Bytes(bytes) => Some(bytes),
+                OwnedLiteral::Text(_) => None,
+            },
+            _ => None,
         }
     }
 }
@@ -899,6 +937,13 @@ pub(crate) fn validate_op_attr_keys<'a>(
             }
             "value" if matches!(opcode, Some(OpCode::ConstInt | OpCode::ConstBool)) => {
                 return Err("legacy value attr is forbidden on scalar literals");
+            }
+            "s_value" | "bytes"
+                if opcode
+                    .and_then(super::op_kinds_generated::opcode_owned_literal_payload_kind_table)
+                    .is_some() =>
+            {
+                return Err("legacy attribute is forbidden on owned literals");
             }
             "value"
                 if opcode
@@ -1430,6 +1475,11 @@ impl TirOp {
 
     pub fn const_float(value: f64, result: ValueId) -> Self {
         Self::new(OpCode::ConstFloat, vec![], vec![result]).with_payload(OpPayload::float(value))
+    }
+
+    pub fn const_str(text: impl Into<Box<str>>, result: ValueId) -> Self {
+        Self::new(OpCode::ConstStr, vec![], vec![result])
+            .with_payload(OpPayload::literal_text(text))
     }
 
     /// The function-local label named by an exception operation.

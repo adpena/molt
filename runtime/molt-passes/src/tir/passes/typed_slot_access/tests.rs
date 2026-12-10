@@ -205,9 +205,7 @@ fn load_admission_distinguishes_zero_missing_presence_and_extent() {
                             vec![result],
                         );
                         if value_kind == "heap" {
-                            producer
-                                .attrs
-                                .insert("s_value".into(), AttrValue::Str("owned".into()));
+                            producer.payload = molt_ir::tir::ops::OpPayload::literal_text("owned");
                         } else if value_kind == "missing" {
                             producer.origin = Some(molt_ir::OpKind::Missing);
                         }

@@ -345,10 +345,7 @@ fn constructor_ranges_and_out_parameter_slots_are_static_entry_block_allocas() {
     };
     // Every operation below runs in a block that may execute repeatedly.
     let mut ops = vec![
-        TirOp::new(OpCode::ConstStr, vec![], vec![text]).with_attrs(AttrDict::from_iter([(
-            "s_value".into(),
-            AttrValue::Str("slot".into()),
-        )])),
+        TirOp::const_str("slot", text),
         TirOp::new(OpCode::IterNextUnboxed, vec![none], vec![item, done]),
     ];
     for (constructor, &result) in OperandConstructor::ALL.into_iter().zip(&constructed) {

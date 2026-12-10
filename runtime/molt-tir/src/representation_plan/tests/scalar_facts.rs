@@ -302,10 +302,10 @@ fn namespace_base_addresses_are_always_boxed_without_heap_ownership() {
         let wide = body.fresh_value();
         let mut static_op = TirOp::new(OpCode::StaticCellBase, vec![], vec![static_base]);
         static_op.set_name(Some(body.intern_name("fixture")));
-        let mut wide_op = TirOp::new(OpCode::ConstBigInt, vec![], vec![wide]);
-        wide_op.attrs.insert(
-            "s_value".into(),
-            AttrValue::Str("1267650600228229401496703205376".into()),
+        let wide_op = TirOp::new(OpCode::ConstBigInt, vec![], vec![wide]).with_payload(
+            molt_ir::tir::ops::OpPayload::literal_bytes(
+                molt_ir::literal_payload::integer_literal_bytes(1_i128 << 100),
+            ),
         );
         body.block_mut(entry).ops = vec![
             TirOp::new(OpCode::GlobalSlotBase, vec![unknown_int], vec![global_base]),

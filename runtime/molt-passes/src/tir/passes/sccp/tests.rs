@@ -1,22 +1,18 @@
 use super::*;
 use crate::tir::blocks::TirBlock;
 use crate::tir::numeric_facts::python_range_len;
-use crate::tir::ops::TirOp;
+use crate::tir::ops::{AttrValue, OpPayload, TirOp};
 use crate::tir::types::TirType;
 use molt_ir::tir::names::TirNameInterner;
 
 #[test]
 fn sccp_preserves_surrogate_literal_payload_without_rust_string_replacement() {
     let bytes = vec![0xed, 0xa0, 0x80, 0];
-    let mut literal = make_const_str(0, "");
-    literal.attrs.remove("s_value");
-    literal
-        .attrs
-        .insert("bytes".into(), AttrValue::Bytes(bytes.clone()));
+    let literal = TirOp::new(OpCode::ConstStr, vec![], vec![ValueId(0)])
+        .with_payload(OpPayload::literal_bytes(bytes.as_slice()));
     let (ops, _) = run_sccp_on_ops(vec![literal], 1);
     assert_eq!(ops[0].opcode, OpCode::ConstStr);
-    assert_eq!(ops[0].attrs.get("bytes"), Some(&AttrValue::Bytes(bytes)));
-    assert!(!ops[0].attrs.contains_key("s_value"));
+    assert_eq!(ops[0].payload.literal_bytes_value(), Some(bytes.as_slice()));
 }
 
 /// Helper: create a function with a single block, apply SCCP, return the block's ops.
@@ -270,9 +266,7 @@ fn fold_float_multiplication() {
 // --- Concrete eval tests for effects-driven constant folding ---
 
 fn make_const_str(result: u32, value: &str) -> TirOp {
-    let mut attrs = AttrDict::default();
-    attrs.insert("s_value".into(), AttrValue::Str(value.into()));
-    TirOp::new(OpCode::ConstStr, vec![], vec![ValueId(result)]).with_attrs(attrs)
+    TirOp::const_str(value, ValueId(result))
 }
 
 fn make_call_builtin(
@@ -487,14 +481,11 @@ fn fold_string_concatenation() {
     let (result_ops, _) = run_sccp_on_ops(ops, 5);
     // The intermediate "hello " should fold, then "hello " + "world" => "hello world"
     assert_eq!(result_ops[2].opcode, OpCode::ConstStr);
-    assert_eq!(
-        result_ops[2].attrs.get("s_value"),
-        Some(&AttrValue::Str("hello ".into()))
-    );
+    assert_eq!(result_ops[2].payload.literal_text_value(), Some("hello "));
     assert_eq!(result_ops[4].opcode, OpCode::ConstStr);
     assert_eq!(
-        result_ops[4].attrs.get("s_value"),
-        Some(&AttrValue::Str("hello world".into()))
+        result_ops[4].payload.literal_text_value(),
+        Some("hello world")
     );
 }
 
@@ -508,10 +499,7 @@ fn fold_string_repeat() {
     ];
     let (result_ops, _) = run_sccp_on_ops(ops, 3);
     assert_eq!(result_ops[2].opcode, OpCode::ConstStr);
-    assert_eq!(
-        result_ops[2].attrs.get("s_value"),
-        Some(&AttrValue::Str("ababab".into()))
-    );
+    assert_eq!(result_ops[2].payload.literal_text_value(), Some("ababab"));
 }
 
 #[test]
@@ -524,10 +512,7 @@ fn fold_string_repeat_zero() {
     ];
     let (result_ops, _) = run_sccp_on_ops(ops, 3);
     assert_eq!(result_ops[2].opcode, OpCode::ConstStr);
-    assert_eq!(
-        result_ops[2].attrs.get("s_value"),
-        Some(&AttrValue::Str("".into()))
-    );
+    assert_eq!(result_ops[2].payload.literal_text_value(), Some(""));
 }
 
 #[test]

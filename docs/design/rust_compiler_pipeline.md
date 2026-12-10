@@ -1032,9 +1032,11 @@ key, pre-order ordinal of the call, decorator or class build in the function's o
 
 Rule 1 (HF-1068): the emitter writes no string-keyed attr. Every payload is a typed field or a typed side
 table keyed by op or value id. Debt, which only shrinks (HF-1068's first evidence): the SSA lift
-wrote 34 keys backends read at the start of this migration. Remaining literal keys include
-`s_value` and `bytes`. Integer and boolean constants carry inline scalars and float constants
-carry exact IEEE bits in `OpPayload`. Exception edges and field access carry their own label and
+wrote 34 keys backends read at the start of this migration. Integer and boolean constants carry
+inline scalars and float constants carry exact IEEE bits in `OpPayload`. String, bytes and wide
+integer constants carry an owned literal payload. It preserves the wire distinction between text
+and bytes, including the surrogate-safe bytes of a Python string. GVN reads the typed payload.
+Exception edges and field access carry their own label and
 byte-offset payloads. The field payload preserves the plain access, guarded fallback and probe
 contracts through TIR verification, optimization, serialization and shared lowering.
 Cranelift similarly models fixed-width instruction immediates as typed values

@@ -1541,10 +1541,7 @@ fn fused_element_is_owned_once_by_its_yield() {
         .find(|operation| operation.opcode == OpCode::StateYield)
         .expect("the poll yields");
     yielded.operands[0] = text;
-    let mut string = op(OpCode::ConstStr, vec![], vec![text]);
-    string
-        .attrs
-        .insert("s_value".into(), AttrValue::Str("x".into()));
+    let string = TirOp::const_str("x", text);
     block.ops.insert(0, string);
 
     let mut caller = consumer();
@@ -1868,10 +1865,7 @@ fn straight_line_parameter_slot_keeps_the_frame_reference() {
     ops[allocation]
         .attrs
         .insert("s_value".into(), AttrValue::Str("echo_poll".into()));
-    let mut string = op(OpCode::ConstStr, vec![], vec![text]);
-    string
-        .attrs
-        .insert("s_value".into(), AttrValue::Str("x".into()));
+    let string = TirOp::const_str("x", text);
     ops.insert(allocation, string);
 
     let candidate = only_candidate(&poll, &caller);

@@ -28,7 +28,7 @@ use crate::tir::op_kinds_generated::{
     opcode_exception_region_nesting_role_table, opcode_sccp_constant_eval_rule_table,
     opcode_sccp_constant_seed_rule_table,
 };
-use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::values::ValueId;
 
 use super::value_identity::{canonical_predicate, copy_value_source, peel_truth_wrappers};
@@ -1075,28 +1075,12 @@ fn rewrites_to_constant(op: &TirOp) -> bool {
 fn rewrite_as_constant(op: &mut TirOp, constant: &ConstVal) -> bool {
     use molt_ir::tir::ops::OpPayload;
 
-    let (opcode, payload, attrs) = match constant {
-        ConstVal::Int(value) => (
-            OpCode::ConstInt,
-            OpPayload::Int(*value),
-            AttrDict::default(),
-        ),
-        ConstVal::Float(value) => (
-            OpCode::ConstFloat,
-            OpPayload::float(*value),
-            AttrDict::default(),
-        ),
-        ConstVal::Bool(value) => (
-            OpCode::ConstBool,
-            OpPayload::Bool(*value),
-            AttrDict::default(),
-        ),
-        ConstVal::Str(value) => (
-            OpCode::ConstStr,
-            OpPayload::None,
-            AttrDict::from_iter([("s_value".into(), AttrValue::Str(value.clone()))]),
-        ),
-        ConstVal::None => (OpCode::ConstNone, OpPayload::None, AttrDict::default()),
+    let (opcode, payload) = match constant {
+        ConstVal::Int(value) => (OpCode::ConstInt, OpPayload::Int(*value)),
+        ConstVal::Float(value) => (OpCode::ConstFloat, OpPayload::float(*value)),
+        ConstVal::Bool(value) => (OpCode::ConstBool, OpPayload::Bool(*value)),
+        ConstVal::Str(value) => (OpCode::ConstStr, OpPayload::literal_text(value.as_str())),
+        ConstVal::None => (OpCode::ConstNone, OpPayload::None),
         // Immutable compounds inform downstream value observations, but their
         // producers retain runtime allocation/identity. TIR has no ConstTuple
         // or ConstRange materialization opcode.
@@ -1108,7 +1092,7 @@ fn rewrite_as_constant(op: &mut TirOp, constant: &ConstVal) -> bool {
     op.clear_simple_ir_result_names();
     op.clear_exact_result_proof();
     op.clear_argument_custody();
-    op.attrs = attrs;
+    op.attrs = Default::default();
     op.payload = payload;
     op.set_flags(Default::default());
     op.set_routing(Default::default());

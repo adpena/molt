@@ -228,7 +228,7 @@ struct TirOpArtifactRef<'a> {
     operands: &'a [ValueId],
     results: &'a [ValueId],
     #[serde(skip_serializing_if = "OpPayload::is_none")]
-    payload: OpPayload,
+    payload: &'a OpPayload,
     attrs: Vec<(&'a String, &'a AttrValue)>,
     source_span: Option<(u32, u32)>,
 }
@@ -335,7 +335,7 @@ fn artifact_op_ref<'a>(
             .collect(),
         operands: &op.operands,
         results: &op.results,
-        payload: op.payload,
+        payload: &op.payload,
         attrs: sorted_entry_refs(&op.attrs),
         source_span: op.source_span,
     }

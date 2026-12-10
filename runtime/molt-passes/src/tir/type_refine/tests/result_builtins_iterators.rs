@@ -25,7 +25,7 @@ fn public_builtin_names_never_refine_replacement_results() {
             call.set_name((!dynamic).then(|| names.intern(name)));
             let mut function = single_block_func(
                 vec![
-                    make_op(OpCode::ConstStr, vec![], vec![name_value], str_attr(name)),
+                    TirOp::const_str(name, name_value),
                     TirOp::const_int(1, argument),
                     call,
                 ],

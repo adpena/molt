@@ -1062,13 +1062,7 @@ fn lower_import_with_operand_roundtrips_as_module_import() {
     let imported = ValueId(func.next_value);
     func.next_value += 1;
     let entry = func.block_mut(func.entry_block);
-    entry.ops.push(
-        TirOp::new(OpCode::ConstStr, vec![], vec![name]).with_attrs({
-            let mut attrs = AttrDict::default();
-            attrs.insert("s_value".into(), AttrValue::Str("builtins".into()));
-            attrs
-        }),
-    );
+    entry.ops.push(TirOp::const_str("builtins", name));
     entry.ops.push(TirOp::new(
         OpCode::ModuleImportClosed,
         vec![name],

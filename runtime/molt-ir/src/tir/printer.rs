@@ -195,7 +195,7 @@ fn print_op(op: &TirOp, names: &TirNameInterner) -> String {
         Some(runtime) => format!(" runtime={}{attrs_str}", runtime.symbol()),
         None => attrs_str,
     };
-    let attrs_str = match op.payload {
+    let attrs_str = match &op.payload {
         super::ops::OpPayload::None => attrs_str,
         super::ops::OpPayload::Int(value)
         | super::ops::OpPayload::ExceptionLabel(value)
@@ -205,8 +205,9 @@ fn print_op(op: &TirOp, names: &TirNameInterner) -> String {
         super::ops::OpPayload::Bool(value) => format!(" value={value}{attrs_str}"),
         super::ops::OpPayload::Star(shape) => format!(" star={}{attrs_str}", shape.before),
         super::ops::OpPayload::FloatBits(bits) => {
-            format!(" float={:?}{attrs_str}", f64::from_bits(bits))
+            format!(" float={:?}{attrs_str}", f64::from_bits(*bits))
         }
+        super::ops::OpPayload::OwnedLiteral(value) => format!(" literal={value:?}{attrs_str}"),
     };
 
     // Source span.

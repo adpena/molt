@@ -35988,30 +35988,14 @@ pub enum GvnValueKeyKind {
     BoolPayload,
     NoneSingleton,
     FloatPayload,
-    StrAttr,
-    BytesAttr,
+    TextPayload,
+    BytesPayload,
     OpName,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct GvnValueKeySpec {
-    pub kind: GvnValueKeyKind,
-    pub attrs: &'static [&'static str],
-}
-
-const GVN_VALUE_KEY_ATTRS_CONST_INT: &[&str] = &[];
-const GVN_VALUE_KEY_ATTRS_CONST_BIG_INT: &[&str] = &["bytes"];
-const GVN_VALUE_KEY_ATTRS_CONST_BOOL: &[&str] = &[];
-const GVN_VALUE_KEY_ATTRS_CONST_NONE: &[&str] = &[];
-const GVN_VALUE_KEY_ATTRS_CONST_FLOAT: &[&str] = &[];
-const GVN_VALUE_KEY_ATTRS_CONST_STR: &[&str] = &["s_value", "value"];
-const GVN_VALUE_KEY_ATTRS_CONST_BYTES: &[&str] = &["bytes", "value"];
-
-/// GVN value-key payload spec. EXHAUSTIVE over OpCode; opcodes whose
-/// value identity has no attr payload map to None instead of pass-local
-/// defaults.
+/// GVN value-key payload kind. EXHAUSTIVE over OpCode.
 #[inline]
-pub fn opcode_gvn_value_key_spec_table(opcode: OpCode) -> Option<GvnValueKeySpec> {
+pub fn opcode_gvn_value_key_kind_table(opcode: OpCode) -> Option<GvnValueKeyKind> {
     match opcode {
         OpCode::FrameSetLocation => None,
         OpCode::SplicedFrameSlot => None,
@@ -36140,38 +36124,14 @@ pub fn opcode_gvn_value_key_spec_table(opcode: OpCode) -> Option<GvnValueKeySpec
         OpCode::TryEnd => None,
         OpCode::StateBlockStart => None,
         OpCode::StateBlockEnd => None,
-        OpCode::ModuleSlot => Some(GvnValueKeySpec {
-            kind: GvnValueKeyKind::OpName,
-            attrs: &[],
-        }),
-        OpCode::ConstInt => Some(GvnValueKeySpec {
-            kind: GvnValueKeyKind::IntPayload,
-            attrs: GVN_VALUE_KEY_ATTRS_CONST_INT,
-        }),
-        OpCode::ConstBigInt => Some(GvnValueKeySpec {
-            kind: GvnValueKeyKind::BytesAttr,
-            attrs: GVN_VALUE_KEY_ATTRS_CONST_BIG_INT,
-        }),
-        OpCode::ConstFloat => Some(GvnValueKeySpec {
-            kind: GvnValueKeyKind::FloatPayload,
-            attrs: GVN_VALUE_KEY_ATTRS_CONST_FLOAT,
-        }),
-        OpCode::ConstStr => Some(GvnValueKeySpec {
-            kind: GvnValueKeyKind::StrAttr,
-            attrs: GVN_VALUE_KEY_ATTRS_CONST_STR,
-        }),
-        OpCode::ConstBool => Some(GvnValueKeySpec {
-            kind: GvnValueKeyKind::BoolPayload,
-            attrs: GVN_VALUE_KEY_ATTRS_CONST_BOOL,
-        }),
-        OpCode::ConstNone => Some(GvnValueKeySpec {
-            kind: GvnValueKeyKind::NoneSingleton,
-            attrs: GVN_VALUE_KEY_ATTRS_CONST_NONE,
-        }),
-        OpCode::ConstBytes => Some(GvnValueKeySpec {
-            kind: GvnValueKeyKind::BytesAttr,
-            attrs: GVN_VALUE_KEY_ATTRS_CONST_BYTES,
-        }),
+        OpCode::ModuleSlot => Some(GvnValueKeyKind::OpName),
+        OpCode::ConstInt => Some(GvnValueKeyKind::IntPayload),
+        OpCode::ConstBigInt => Some(GvnValueKeyKind::BytesPayload),
+        OpCode::ConstFloat => Some(GvnValueKeyKind::FloatPayload),
+        OpCode::ConstStr => Some(GvnValueKeyKind::TextPayload),
+        OpCode::ConstBool => Some(GvnValueKeyKind::BoolPayload),
+        OpCode::ConstNone => Some(GvnValueKeyKind::NoneSingleton),
+        OpCode::ConstBytes => Some(GvnValueKeyKind::BytesPayload),
         OpCode::Copy => None,
         OpCode::ModuleImportClosed => None,
         OpCode::ImportFrom => None,
@@ -36182,10 +36142,7 @@ pub fn opcode_gvn_value_key_spec_table(opcode: OpCode) -> Option<GvnValueKeySpec
         OpCode::ModuleImportFrom => None,
         OpCode::ModuleGetGlobal => None,
         OpCode::GlobalSlotBase => None,
-        OpCode::StaticCellBase => Some(GvnValueKeySpec {
-            kind: GvnValueKeyKind::OpName,
-            attrs: &[],
-        }),
+        OpCode::StaticCellBase => Some(GvnValueKeyKind::OpName),
         OpCode::StaticCellLoad => None,
         OpCode::StaticCellSet => None,
         OpCode::GlobalSlotGet => None,

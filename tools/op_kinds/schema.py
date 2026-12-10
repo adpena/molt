@@ -114,8 +114,8 @@ _GVN_VALUE_KEY_KINDS = {
     "bool_payload": "BoolPayload",
     "none_singleton": "NoneSingleton",
     "float_payload": "FloatPayload",
-    "str_attr": "StrAttr",
-    "bytes_attr": "BytesAttr",
+    "text_payload": "TextPayload",
+    "bytes_payload": "BytesPayload",
 }
 _BOXED_ALLOCATION_LAYOUT_RULES = {
     "raw_zeroed": "RawZeroed",

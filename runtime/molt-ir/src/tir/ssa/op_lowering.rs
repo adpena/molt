@@ -2,6 +2,7 @@ use crate::deterministic_hash::HashMap;
 use crate::tir::ops::OpDefinitionFacts;
 
 use crate::ir::OpIR;
+use crate::literal_payload::LiteralPayload;
 
 use super::super::call_targets::{gpu_runtime_fn_for_simple_kind, ingest_runtime_target};
 use super::super::dominators;
@@ -44,7 +45,6 @@ impl<'a> SsaContext<'a> {
     }
 
     fn materialize_simple_literal(&mut self, op_idx: usize, value: &str) -> ValueId {
-        let mut attrs = AttrDict::default();
         let mut payload = OpPayload::None;
         let opcode = if value == "none" {
             OpCode::ConstNone
@@ -57,13 +57,11 @@ impl<'a> SsaContext<'a> {
         } else {
             // Existing nonnumeric metadata literals (for example class names)
             // remain strings; this does not introduce boolean-token syntax.
-            attrs.insert("s_value".into(), AttrValue::Str(value.to_string()));
+            payload = OpPayload::literal_text(value);
             OpCode::ConstStr
         };
         let result = self.fresh_value_typed();
-        let mut constant = TirOp::new(opcode, vec![], vec![result])
-            .with_payload(payload)
-            .with_attrs(attrs);
+        let mut constant = TirOp::new(opcode, vec![], vec![result]).with_payload(payload);
         self.stamp_source_identity(&mut constant, op_idx);
         self.pending_inline_consts.push(constant);
         result
@@ -148,6 +146,8 @@ impl<'a> SsaContext<'a> {
 
         // An unpack's arity is its result count; a starred unpack's wire
         // `value` is the typed star position. Neither becomes an attr.
+        let literal_kind = opcode_literal_payload_kind_table(opcode);
+        let owned_literal = matches!(literal_kind, Some(LiteralPayloadKind::Owned(_)));
         let (payload, value) = if op.kind == crate::OpKind::UnpackStar {
             let payload = match op.value.map(u32::try_from) {
                 Some(Ok(before)) => OpPayload::Star(StarShape { before }),
@@ -155,7 +155,7 @@ impl<'a> SsaContext<'a> {
             };
             (payload, None)
         } else {
-            match opcode_literal_payload_kind_table(opcode) {
+            match literal_kind {
                 Some(LiteralPayloadKind::Int) => {
                     (op.value.map_or(OpPayload::None, OpPayload::Int), None)
                 }
@@ -180,7 +180,12 @@ impl<'a> SsaContext<'a> {
                     op.value.map_or(OpPayload::None, OpPayload::FieldOffset),
                     None,
                 ),
-                Some(LiteralPayloadKind::None | LiteralPayloadKind::Owned(_)) | None => {
+                Some(LiteralPayloadKind::Owned(_)) => (
+                    LiteralPayload::from_simple(op)
+                        .map_or(OpPayload::None, LiteralPayload::into_tir),
+                    op.value,
+                ),
+                Some(LiteralPayloadKind::None) | None => {
                     let value = op
                         .value
                         .filter(|_| op.kind != crate::OpKind::UnpackSequence);
@@ -195,6 +200,7 @@ impl<'a> SsaContext<'a> {
             attrs.insert("value".into(), AttrValue::Int(v));
         }
         if let Some(ref v) = op.s_value
+            && !owned_literal
             && !matches!(opcode, OpCode::ModuleSlot | OpCode::StaticCellBase)
         {
             attrs.insert("s_value".into(), AttrValue::Str(v.clone()));
@@ -207,7 +213,9 @@ impl<'a> SsaContext<'a> {
                 AttrValue::Str(function.symbol().to_string()),
             );
         }
-        if let Some(ref v) = op.bytes {
+        if let Some(ref v) = op.bytes
+            && !owned_literal
+        {
             attrs.insert("bytes".into(), AttrValue::Bytes(v.clone()));
         }
         // Preserve additional SimpleIR metadata fields that the native backend

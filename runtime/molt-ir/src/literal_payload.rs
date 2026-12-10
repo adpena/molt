@@ -8,7 +8,7 @@ use crate::tir::op_kinds_generated::{
     LiteralPayloadKind, OwnedLiteralPayloadKind, kind_to_opcode_table, opcode_canonical_kind_table,
     opcode_literal_payload_kind_table, opcode_owned_literal_payload_kind_table,
 };
-use crate::tir::ops::{AttrValue, TirOp};
+use crate::tir::ops::{OpPayload, OwnedLiteral, TirOp};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LiteralPayload<'a> {
@@ -73,15 +73,12 @@ impl<'a> LiteralPayload<'a> {
     pub fn from_tir(op: &'a TirOp) -> Result<Self, String> {
         let kind = opcode_canonical_kind_table(op.opcode)
             .ok_or_else(|| format!("{:?} has no wire literal payload", op.opcode))?;
-        let text = match op.attrs.get("s_value") {
-            None => None,
-            Some(AttrValue::Str(text)) => Some(text.as_str()),
-            Some(_) => return Err(format!("{kind} requires string attr s_value")),
+        let OpPayload::OwnedLiteral(payload) = &op.payload else {
+            return Err(format!("{kind} requires a typed owned literal"));
         };
-        let bytes = match op.attrs.get("bytes") {
-            None => None,
-            Some(AttrValue::Bytes(bytes)) => Some(bytes.as_slice()),
-            Some(_) => return Err(format!("{kind} requires bytes attr bytes")),
+        let (text, bytes) = match payload.as_ref() {
+            OwnedLiteral::Text(text) => (Some(text.as_ref()), None),
+            OwnedLiteral::Bytes(bytes) => (None, Some(bytes.as_ref())),
         };
         Self::from_parts(
             kind,
@@ -89,6 +86,13 @@ impl<'a> LiteralPayload<'a> {
             text,
             bytes,
         )
+    }
+
+    pub fn into_tir(self) -> OpPayload {
+        match self {
+            Self::Text(text) => OpPayload::literal_text(text),
+            Self::Bytes(bytes) => OpPayload::literal_bytes(bytes),
+        }
     }
 
     pub fn as_bytes(self) -> &'a [u8] {
@@ -227,11 +231,11 @@ pub fn validate_tir_literal(op: &TirOp) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tir::ops::{AttrDict, OpCode};
+    use crate::tir::ops::OpCode;
     use crate::tir::values::ValueId;
 
-    fn tir(opcode: OpCode, attrs: AttrDict) -> TirOp {
-        TirOp::new(opcode, vec![], vec![ValueId(0)]).with_attrs(attrs)
+    fn tir(opcode: OpCode, payload: OpPayload) -> TirOp {
+        TirOp::new(opcode, vec![], vec![ValueId(0)]).with_payload(payload)
     }
 
     #[test]
@@ -262,10 +266,7 @@ mod tests {
                 vec![0xff, 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff],
             ),
         ] {
-            let typed = tir(
-                opcode,
-                AttrDict::from_iter([("bytes".into(), AttrValue::Bytes(bytes.clone()))]),
-            );
+            let typed = tir(opcode, OpPayload::literal_bytes(bytes.as_slice()));
             assert_eq!(required_tir_literal_bytes(&typed), bytes);
             let simple = lower_tir_literal(&typed, Some("literal".into())).unwrap();
             assert_eq!(simple.kind, kind);
@@ -274,10 +275,7 @@ mod tests {
             assert_eq!(required_simple_literal_bytes(&simple), bytes);
         }
         for (opcode, text) in [(OpCode::ConstStr, ""), (OpCode::ConstStr, "a\0é")] {
-            let typed = tir(
-                opcode,
-                AttrDict::from_iter([("s_value".into(), AttrValue::Str(text.into()))]),
-            );
+            let typed = tir(opcode, OpPayload::literal_text(text));
             let simple = lower_tir_literal(&typed, None).unwrap();
             assert_eq!(simple.s_value.as_deref(), Some(text));
             assert_eq!(required_simple_literal_bytes(&simple), text.as_bytes());
@@ -287,29 +285,31 @@ mod tests {
     #[test]
     fn literal_payload_rejects_absence_wrong_carrier_and_conflicts() {
         for opcode in [OpCode::ScfFor, OpCode::ScfWhile] {
-            let typed = tir(opcode, AttrDict::default());
+            let typed = tir(opcode, OpPayload::None);
             let error = lower_tir_literal(&typed, None).unwrap_err();
             assert!(error.contains("no wire literal payload"), "{error}");
         }
         for opcode in [OpCode::ConstStr, OpCode::ConstBytes, OpCode::ConstBigInt] {
-            let typed = tir(opcode, AttrDict::default());
+            let typed = tir(opcode, OpPayload::None);
             assert!(validate_tir_literal(&typed).is_err());
             assert!(lower_tir_literal(&typed, None).is_err());
             let simple = OpIR::new(opcode_canonical_kind_table(opcode).unwrap());
             assert!(validate_simple_literal(&simple).is_err());
             assert!(crate::ir_schema::validate_required_fields(&simple).is_err());
         }
-        for attrs in [
-            AttrDict::from_iter([("bytes".into(), AttrValue::Str("bad".into()))]),
-            AttrDict::from_iter([("s_value".into(), AttrValue::Bytes(vec![]))]),
-            AttrDict::from_iter([("value".into(), AttrValue::Str("noncanonical".into()))]),
-            AttrDict::from_iter([
-                ("s_value".into(), AttrValue::Str("other".into())),
-                ("bytes".into(), AttrValue::Bytes(vec![0])),
-            ]),
+        for typed in [
+            tir(OpCode::ConstBytes, OpPayload::literal_text("bad")),
+            tir(OpCode::ConstBigInt, OpPayload::literal_bytes(vec![0, 0])),
+            tir(OpCode::ConstStr, OpPayload::literal_bytes(vec![0xc0, 0x80])),
         ] {
-            assert!(validate_tir_literal(&tir(OpCode::ConstStr, attrs)).is_err());
+            assert!(validate_tir_literal(&typed).is_err());
         }
+        let conflicting = OpIR {
+            s_value: Some("other".into()),
+            bytes: Some(vec![0]),
+            ..OpIR::new(crate::OpKind::ConstStr)
+        };
+        assert!(validate_simple_literal(&conflicting).is_err());
     }
 
     #[test]
@@ -387,16 +387,16 @@ mod tests {
             TirOp::const_int(1, ValueId(0)),
             TirOp::const_bool(true, ValueId(0)),
         ] {
-            assert!(validate_tir_literal(&tir(op.opcode, AttrDict::default())).is_err());
+            assert!(validate_tir_literal(&tir(op.opcode, OpPayload::None)).is_err());
             assert!(validate_tir_literal(&op).is_ok());
             assert!(
                 crate::tir::ops::validate_op_attr_keys(Some(op.opcode), op.origin, ["value"])
                     .is_err()
             );
         }
-        assert!(validate_tir_literal(&tir(OpCode::ConstFloat, AttrDict::default())).is_err());
+        assert!(validate_tir_literal(&tir(OpCode::ConstFloat, OpPayload::None)).is_err());
         assert!(validate_tir_literal(&TirOp::const_float(-0.0, ValueId(0))).is_ok());
-        assert!(validate_tir_literal(&tir(OpCode::ConstNone, AttrDict::default())).is_ok());
+        assert!(validate_tir_literal(&tir(OpCode::ConstNone, OpPayload::None)).is_ok());
     }
 
     #[test]

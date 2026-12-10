@@ -19,11 +19,7 @@ fn const_int(value: i64, result: ValueId) -> TirOp {
 }
 
 fn const_str(value: &str, result: ValueId) -> TirOp {
-    let mut result_op = op(OpCode::ConstStr, vec![], vec![result]);
-    result_op
-        .attrs
-        .insert("s_value".into(), AttrValue::Str(value.into()));
-    result_op
+    TirOp::const_str(value, result)
 }
 
 /// An ordinary typed-slot store `obj.<offset> = val`.

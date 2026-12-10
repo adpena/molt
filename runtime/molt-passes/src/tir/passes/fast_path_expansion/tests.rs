@@ -8,7 +8,7 @@ fn run(func: &mut TirFunction) -> super::PassStats {
 }
 use crate::tir::blocks::{BlockId, Terminator};
 use crate::tir::function::TirFunction;
-use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
+use crate::tir::ops::{AttrValue, OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
 use molt_ir::repr::Repr;
@@ -1451,13 +1451,7 @@ fn an_exact_str_operand_takes_no_numeric_arm() {
         func.value_types.insert(text, TirType::Str);
         let entry = func.entry_block;
         let block = func.block_mut(entry);
-        block.ops.insert(
-            0,
-            TirOp::new(OpCode::ConstStr, vec![], vec![text]).with_attrs(AttrDict::from_iter([(
-                "s_value".into(),
-                AttrValue::Str("%d".into()),
-            )])),
-        );
+        block.ops.insert(0, TirOp::const_str("%d", text));
         block.ops[1].operands[0] = text;
         let before = crate::tir::printer::print_function(&func);
         assert_eq!(run(&mut func).values_changed, 0, "{opcode:?}");

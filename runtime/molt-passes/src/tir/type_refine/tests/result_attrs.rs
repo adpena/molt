@@ -121,12 +121,7 @@ fn builtin_reference_results_are_dynamic_independent_of_name_operands() {
         let mut names = molt_ir::tir::names::TirNameInterner::default();
         let mut function = single_block_func(
             vec![
-                make_op(
-                    OpCode::ConstStr,
-                    vec![],
-                    vec![name_value],
-                    str_attr(name.unwrap_or("unused")),
-                ),
+                TirOp::const_str(name.unwrap_or("unused"), name_value),
                 make_op(OpCode::Copy, operands, vec![result], attrs)
                     .with_origin(molt_ir::OpKind::BuiltinFunc)
                     .with_routing(molt_ir::tir::op_routing::OpRouting {

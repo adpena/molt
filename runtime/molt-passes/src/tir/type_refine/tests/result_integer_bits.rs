@@ -9,19 +9,16 @@ const BINARY_CASES: [(OpCode, TirType); 5] = [
 ];
 
 fn integer_constant(id: u32, ty: &TirType) -> TirOp {
-    let (opcode, attrs) = match ty {
-        TirType::I64 => return TirOp::const_int(5, ValueId(id)),
-        TirType::Bool => return TirOp::const_bool(true, ValueId(id)),
-        TirType::BigInt => (
-            OpCode::ConstBigInt,
-            AttrDict::from_iter([(
-                "s_value".into(),
-                AttrValue::Str("18446744073709551616".into()),
-            )]),
+    match ty {
+        TirType::I64 => TirOp::const_int(5, ValueId(id)),
+        TirType::Bool => TirOp::const_bool(true, ValueId(id)),
+        TirType::BigInt => TirOp::new(OpCode::ConstBigInt, vec![], vec![ValueId(id)]).with_payload(
+            molt_ir::tir::ops::OpPayload::literal_bytes(
+                molt_ir::literal_payload::integer_literal_bytes(1_i128 << 64),
+            ),
         ),
         _ => panic!("not an integer fixture"),
-    };
-    make_op(opcode, vec![], vec![ValueId(id)], attrs)
+    }
 }
 
 #[test]

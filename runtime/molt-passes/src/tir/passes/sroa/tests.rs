@@ -567,10 +567,10 @@ fn nonheap_overwrite_cannot_erase_prior_heap_slot_ownership() {
         let scalar = func.fresh_value();
         let entry = func.block_mut(func.entry_block);
         entry.ops.push(raw_alloc(object, 24));
-        let mut heap = op(OpCode::ConstBigInt, vec![], vec![heap_value]);
-        heap.attrs.insert(
-            "s_value".into(),
-            AttrValue::Str("123456789012345678901234567890".into()),
+        let heap = op(OpCode::ConstBigInt, vec![], vec![heap_value]).with_payload(
+            molt_ir::tir::ops::OpPayload::literal_bytes(
+                molt_ir::literal_payload::integer_literal_bytes(123456789012345678901234567890),
+            ),
         );
         entry.ops.push(heap);
         entry.ops.push(const_int(7, scalar));

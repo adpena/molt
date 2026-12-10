@@ -489,8 +489,8 @@ fn callable_dispatch_retires_only_discarded_owned_results() {
                 // the method-site pass stamps both with one site.
                 let pair = vec![func.fresh_value(), func.fresh_value()];
                 let method = func.intern_name("m");
-                let mut load = TirOp::new(OpCode::LoadMethod, vec![input], pair.clone())
-                    .with_name(method);
+                let mut load =
+                    TirOp::new(OpCode::LoadMethod, vec![input], pair.clone()).with_name(method);
                 load.set_method_site(Some(molt_ir::tir::op_routing::MethodSiteId::from_index(0)));
                 func.block_mut(func.entry_block).ops.push(load);
                 pair
@@ -1324,13 +1324,7 @@ fn lower_direct_container_builders_box_raw_i64_elements() {
     let ret = func.fresh_value();
     let entry = func.block_mut(func.entry_block);
     entry.ops.push(const_int_def(raw, 2));
-    entry
-        .ops
-        .push(TirOp::new(OpCode::ConstStr, vec![], vec![key]).with_attrs({
-            let mut attrs = AttrDict::default();
-            attrs.insert("s_value".into(), AttrValue::Str("k".into()));
-            attrs
-        }));
+    entry.ops.push(TirOp::const_str("k", key));
     entry
         .ops
         .push(TirOp::new(OpCode::BuildList, vec![raw], vec![list]));
@@ -1386,13 +1380,7 @@ fn lower_preserved_container_builders_use_declared_append_abis() {
     let ret = func.fresh_value();
     let entry = func.block_mut(func.entry_block);
     entry.ops.push(const_int_def(raw, 2));
-    entry
-        .ops
-        .push(TirOp::new(OpCode::ConstStr, vec![], vec![key]).with_attrs({
-            let mut attrs = AttrDict::default();
-            attrs.insert("s_value".into(), AttrValue::Str("k".into()));
-            attrs
-        }));
+    entry.ops.push(TirOp::const_str("k", key));
     for (kind, operands, result) in [
         (OpKind::ListNew, vec![raw], list),
         (OpKind::TupleNew, vec![raw], tuple),
@@ -1457,11 +1445,7 @@ fn fixed_sequences_borrow_one_entry_word_range_for_typed_and_preserved_ops() {
         let body = func.fresh_block();
         let entry = func.block_mut(func.entry_block);
         entry.ops.push(const_int_def(raw, i64::MAX));
-        entry
-            .ops
-            .push(TirOp::new(OpCode::ConstStr, vec![], vec![text]).with_attrs(
-                AttrDict::from_iter([("s_value".into(), AttrValue::Str("borrowed".into()))]),
-            ));
+        entry.ops.push(TirOp::const_str("borrowed", text));
         entry.terminator = Terminator::Branch {
             target: body,
             args: vec![],
@@ -1734,21 +1718,9 @@ fn lower_class_def_boxes_raw_i64_attribute_values() {
     let attr_value = func.fresh_value();
     let class_obj = func.fresh_value();
     let entry = func.block_mut(func.entry_block);
-    entry.ops.push(
-        TirOp::new(OpCode::ConstStr, vec![], vec![name]).with_attrs({
-            let mut attrs = AttrDict::default();
-            attrs.insert("s_value".into(), AttrValue::Str("C".into()));
-            attrs
-        }),
-    );
+    entry.ops.push(TirOp::const_str("C", name));
     entry.ops.push(const_none_def(base));
-    entry.ops.push(
-        TirOp::new(OpCode::ConstStr, vec![], vec![attr_key]).with_attrs({
-            let mut attrs = AttrDict::default();
-            attrs.insert("s_value".into(), AttrValue::Str("y".into()));
-            attrs
-        }),
-    );
+    entry.ops.push(TirOp::const_str("y", attr_key));
     entry.ops.push(const_int_def(attr_value, 2));
     let mut attrs = AttrDict::default();
     let origin = Some(OpKind::ClassDef);

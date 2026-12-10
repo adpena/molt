@@ -100,10 +100,9 @@ pub(super) fn const_str_defs(func: &TirFunction) -> HashMap<ValueId, String> {
     for block in func.blocks() {
         for op in &block.ops {
             if op.opcode == OpCode::ConstStr
-                && let (Some(&r), Some(AttrValue::Str(s))) =
-                    (op.results.first(), op.attrs.get("s_value"))
+                && let (Some(&r), Some(s)) = (op.results.first(), op.payload.literal_text_value())
             {
-                map.insert(r, s.clone());
+                map.insert(r, s.to_owned());
             }
         }
     }

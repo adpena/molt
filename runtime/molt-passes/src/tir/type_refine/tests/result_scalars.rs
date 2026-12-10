@@ -12,11 +12,7 @@ fn text_protocol_results_do_not_mint_exact_string_or_alias_operand_facts() {
     ] {
         let mut func = single_block_func(
             vec![
-                make_op(OpCode::ConstStr, vec![], vec![ValueId(0)], {
-                    let mut attrs = AttrDict::default();
-                    attrs.insert("s_value".into(), AttrValue::Str(String::new()));
-                    attrs
-                }),
+                TirOp::const_str("", ValueId(0)),
                 make_op(OpCode::Copy, vec![], vec![ValueId(1)], int_attr(0))
                     .with_origin(molt_ir::OpKind::FrameHomeLoad),
                 make_op(
@@ -661,12 +657,7 @@ fn constants_resolve_to_concrete_types() {
     let ops = vec![
         TirOp::const_int(42, ValueId(0)),
         TirOp::const_float(PI, ValueId(1)),
-        make_op(
-            OpCode::ConstStr,
-            vec![],
-            vec![ValueId(2)],
-            str_attr("hello"),
-        ),
+        TirOp::const_str("hello", ValueId(2)),
         TirOp::const_bool(true, ValueId(3)),
         make_op(
             OpCode::ConstNone,
@@ -674,15 +665,8 @@ fn constants_resolve_to_concrete_types() {
             vec![ValueId(4)],
             AttrDict::default(),
         ),
-        make_op(
-            OpCode::ConstBytes,
-            vec![],
-            vec![ValueId(5)],
-            AttrDict::from_iter([(
-                "bytes".into(),
-                molt_ir::tir::ops::AttrValue::Bytes(vec![0, 0xff]),
-            )]),
-        ),
+        TirOp::new(OpCode::ConstBytes, vec![], vec![ValueId(5)])
+            .with_payload(molt_ir::tir::ops::OpPayload::literal_bytes(vec![0, 0xff])),
     ];
     let mut func = single_block_func(ops, 6);
     let refined = refine_types(&mut func);
@@ -711,18 +695,8 @@ fn arithmetic_propagates_i64() {
 #[test]
 fn module_get_attr_result_stays_dynbox() {
     let ops = vec![
-        make_op(
-            OpCode::ConstStr,
-            vec![],
-            vec![ValueId(0)],
-            str_attr("module_name"),
-        ),
-        make_op(
-            OpCode::ConstStr,
-            vec![],
-            vec![ValueId(1)],
-            str_attr("Point"),
-        ),
+        TirOp::const_str("module_name", ValueId(0)),
+        TirOp::const_str("Point", ValueId(1)),
         make_op(
             OpCode::ModuleGetAttr,
             vec![ValueId(0), ValueId(1)],
@@ -755,18 +729,8 @@ fn module_lookup_results_stay_dynbox() {
             vec![ValueId(0), ValueId(1)]
         };
         let ops = vec![
-            make_op(
-                OpCode::ConstStr,
-                vec![],
-                vec![ValueId(0)],
-                str_attr("module_name"),
-            ),
-            make_op(
-                OpCode::ConstStr,
-                vec![],
-                vec![ValueId(1)],
-                str_attr("answer"),
-            ),
+            TirOp::const_str("module_name", ValueId(0)),
+            TirOp::const_str("answer", ValueId(1)),
             make_op(opcode, operands, vec![ValueId(2)], AttrDict::default()),
         ];
         let mut func = single_block_func(ops, 3);
