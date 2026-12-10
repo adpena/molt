@@ -187,8 +187,10 @@ def _apply_retained_green(
     git, paths: "QueuePaths", upstream_ref: str, green: str | None
 ) -> str | None:
     """Apply the newest decisive verdict when it is green past the ref."""
+    if green is None:
+        return green
     newest = postsubmit_results(paths, limit=1, statuses=DECISIVE_POSTSUBMIT)
-    if green is None or not newest:
+    if not newest:
         return green
     commit = newest[0]["commit"]
     if (
