@@ -12,6 +12,7 @@ import hashlib
 import ntpath
 import os
 import re
+from shutil import disk_usage
 import sys
 from collections.abc import Mapping
 from pathlib import Path
@@ -327,6 +328,27 @@ assert isinstance(_CACHE_RETENTION, Regenerable)
 assert _CACHE_RETENTION.max_bytes is not None
 DEFAULT_MOLT_CACHE_MAX_GB = str(int(_CACHE_RETENTION.max_bytes / 1024**3))
 DEFAULT_MOLT_CACHE_MAX_AGE_DAYS = str(int(_CACHE_RETENTION.max_idle_s / 86400))
+
+
+@dataclass(frozen=True)
+class BuildCacheBudget:
+    kache_bytes: int
+    compile_bytes: int
+
+
+def device_build_cache_budget(path: Path) -> BuildCacheBudget:
+    """Split one device's cache pool in proportion to the retention ceilings."""
+    from .disk_capacity import _nearest_existing_directory
+
+    kache = storage_rule("kache").retention
+    assert isinstance(kache, Regenerable) and kache.max_bytes is not None
+    assert _CACHE_RETENTION.max_bytes is not None
+    ceilings = kache.max_bytes + _CACHE_RETENTION.max_bytes
+    # Cap shared caches at one eighth of the device. Farm build slots and
+    # payloads spend the rest under the existing free-space admission.
+    pool = min(ceilings, disk_usage(_nearest_existing_directory(path)).total // 8)
+    rust_bytes = pool * kache.max_bytes // ceilings
+    return BuildCacheBudget(rust_bytes, pool - rust_bytes)
 
 
 def resolve_budget(

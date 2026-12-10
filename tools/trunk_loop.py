@@ -3019,6 +3019,7 @@ def collect_farm_targets(
 
 
 def worker_environment(record: dict, slot: int) -> dict[str, str]:
+    from molt.default_paths import device_build_cache_budget
     from molt.dx import RunContext
     from molt.process_environment import ProcessEnvironment
 
@@ -3065,6 +3066,8 @@ def worker_environment(record: dict, slot: int) -> dict[str, str]:
     env = dict(
         RunContext(Path(record["checkout"])).dx_env(ProcessEnvironment(baseline))
     )
+    budget = device_build_cache_budget(Path(env["MOLT_CACHE"]))
+    env["MOLT_CACHE_MAX_GB"] = str(budget.compile_bytes / 1024**3)
     # dx_env may project an unselected environment address. The existing
     # publisher must choose its immutable generation before venv_env binds it.
     env.pop("UV_PROJECT_ENVIRONMENT", None)

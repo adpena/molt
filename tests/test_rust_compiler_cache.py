@@ -52,6 +52,41 @@ def artifact(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
         shutil.rmtree(root, ignore_errors=True)
 
 
+def test_farm_caches_share_the_small_device_budget(
+    artifact: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from molt.dx import RunContext
+    from molt.process_environment import ProcessEnvironment
+    from tools import trunk_loop
+
+    tools, _ = provision_fixture_kache(monkeypatch, tmp_path)
+    gib = 1024**3
+    disk = shutil.disk_usage(tmp_path)._replace(total=196 * gib)
+    monkeypatch.setattr(default_paths, "disk_usage", lambda _path: disk)
+
+    def dx_env(
+        _run: RunContext, baseline: ProcessEnvironment
+    ) -> ProcessEnvironment:
+        return baseline.updated(
+            {
+                "MOLT_EXT_ROOT": str(artifact),
+                "MOLT_CACHE": str(artifact / ".molt_cache"),
+                "MOLT_TARGET_ROOT": str(tools),
+                "MOLT_RUST_COMPILER_CACHE": "kache",
+            }
+        )
+
+    monkeypatch.setattr(RunContext, "dx_env", dx_env)
+    monkeypatch.setattr(trunk_loop, "record_host", lambda _record: None)
+    monkeypatch.setattr(trunk_loop, "host_uv", lambda _host: "/usr/bin/uv")
+    env = trunk_loop.worker_environment(
+        {"checkout": str(tmp_path), "host": {"custody_root": str(artifact)}}, 0
+    )
+    cargo, _ = normalize_cargo_environment(env, cwd=tmp_path)
+    assert float(env["MOLT_CACHE_MAX_GB"]) == 10.5
+    assert int(cargo["KACHE_MAX_SIZE"]) == 14 * gib
+
+
 def _environment(**extra: str) -> dict[str, str]:
     return {**os.environ, **extra}
 

@@ -362,8 +362,8 @@ def kache_selection(environ: Mapping[str, str], *, cwd: Path) -> KacheSelection 
     pin refuses (I6, I7).
     """
     from molt import tool_releases
-    from molt.custody_layout import Regenerable, storage_rule
-    from molt.default_paths import hot_path, hot_state
+    from molt.custody_layout import storage_rule
+    from molt.default_paths import device_build_cache_budget, hot_path, hot_state
     from molt.dx import configured_artifact_root
 
     artifact = configured_artifact_root(environ, relative_to=cwd)
@@ -382,8 +382,6 @@ def kache_selection(environ: Mapping[str, str], *, cwd: Path) -> KacheSelection 
             f"{RUST_COMPILER_CACHE_ENV}=off for direct rustc"
         )
     rule = storage_rule("kache")
-    assert isinstance(rule.retention, Regenerable)
-    assert rule.retention.max_bytes is not None
     store = hot_path(artifact, *rule.relative)
     if os.name != "nt":
         socket = store / "daemon.sock.ctl"
@@ -396,7 +394,7 @@ def kache_selection(environ: Mapping[str, str], *, cwd: Path) -> KacheSelection 
     return KacheSelection(
         discovery.executable,
         store,
-        rule.retention.max_bytes,
+        device_build_cache_budget(store).kache_bytes,
         reclaim_target_bytes(environ, hot=hot_state(artifact)),
     )
 
