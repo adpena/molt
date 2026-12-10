@@ -1,6 +1,7 @@
 import Lean.Data.Json
 import MoltPython.Spec.FloatFrexp
 import MoltPython.Spec.MathRemainder
+import MoltPython.Spec.FsumReduction
 import MoltPython.Spec.CombinatorialSelection
 import MoltPython.Spec.Factorial
 import MoltPython.Spec.IntegerSqrt
@@ -136,6 +137,7 @@ private def response (args : Json) : Except String Json := do
     | "builtin.reverse_sequence_reentrant_item" => args.getObjValAs? (List Json) "inputs" >>= ReverseSequence.reentrantItemOutputs
     | "expression.formatted_field" => args.getObjValAs? (List Json) "inputs" >>= FormattedField.outputs
     | "builtin.format_dispatch" => args.getObjValAs? (List Json) "inputs" >>= FormatDispatch.outputs
+    | "math.fsum_reduction" => args.getObjValAs? (List Json) "inputs" >>= FsumReduction.outputs
     | "math.prod_lifecycle" => args.getObjValAs? (List Json) "inputs" >>= ProductLifecycle.outputs
     | "builtin.sum_lifecycle" => args.getObjValAs? (List Json) "inputs" >>= SumLifecycle.outputs
     | "builtin.sum_compensated" => args.getObjValAs? (List Json) "inputs" >>= SumCompensated.outputs

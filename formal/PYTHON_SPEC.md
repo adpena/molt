@@ -3236,3 +3236,14 @@ accumulator. It distinguishes that result from multiply failure and checks
 that failure stops before pulling the next operand. This finite model does
 not cover arbitrary floating-point products, finalizer order, keyword binding
 or compiled guest parity.
+
+## Accurate floating-point sums
+
+`math.fsum_reduction` specifies round-to-nearest-even for bounded exact
+binary64 inputs on the 2^-1074 lattice, including both sides of a
+multiple-partial halfway case. It uses exact integer accumulation and the
+same tie rule as the remainder model, not the runtime summation algorithm.
+Separate traced special-value cases distinguish opposite infinities,
+NaN, signed zero, deferred infinity errors, and later iterator or conversion
+errors. This does not qualify arbitrary intermediate overflow, floating-point
+status flags, finalizer order, or compiled parity.

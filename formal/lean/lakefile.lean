@@ -95,7 +95,7 @@ lean_lib MoltPython where
              `MoltPython.Spec.ClassHooks,
              `MoltPython.Spec.ClassBases,
              `MoltPython.Spec.ClassCell,
-             `MoltPython.Spec.NumericDispatch, `MoltPython.Spec.MathRemainder, `MoltPython.Spec.ModularPower,
+             `MoltPython.Spec.NumericDispatch, `MoltPython.Spec.MathRemainder, `MoltPython.Spec.FsumReduction, `MoltPython.Spec.ModularPower,
              `MoltPython.Spec.BinaryExpandTabs,
              `MoltPython.Spec.BytearrayExtend,
              `MoltPython.Spec.CombinatorialSelection,

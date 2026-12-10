@@ -2424,5 +2424,8 @@ next = "Compile the focal standalone None-returning multiplication witness befor
 
 [[fixtures.observations]]
 id = "math.fsum-basic-numeric-outputs"
-description = "The same file also observes fsum; this is not covered by product accumulation."
-next = "Bind fsum observations to a separate numerical model."
+reference_operation = "math.fsum_reduction"
+description = "The same file also observes fsum numeric results, separate from product accumulation."
+model = "formal/lean/MoltPython/Spec/FsumReduction.lean"
+checker = "formal/tests/check_python_math_fsum.py"
+next = "Verify the independent nonfinite, rounding, and overflow witnesses in actual native and Wasm guests."

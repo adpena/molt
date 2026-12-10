@@ -109,6 +109,7 @@ def main() -> None:
                          "check_python_math_gcd_lcm_index.py",
                          "check_python_math_remainder.py",
                          "check_python_math_prod.py",
+                         "check_python_math_fsum.py",
                          "check_python_set_pop.py",
                          "check_python_binary_expandtabs.py",
                          "check_python_int_bit_measures.py",
