@@ -1814,13 +1814,18 @@ def _validate_ssa_attr_transport(
             raise OpKindTableError(
                 f"ssa_original_kind_preserving_kinds must not include {forbidden!r}"
             )
-    immediates = data.get("activation_immediate_kinds")
+    immediates = data.get("numeric_immediate_kinds")
     kinds = registered_simpleir_kinds(data)
     payloads = {
         "FrameEntry",
         "FrameHome",
         "PublishLocation",
         "ActivationSlot",
+        "AllocationSize",
+        "CallableArity",
+        "BuiltinExceptionTag",
+        "ExceptionFieldIndex",
+        "FrameLocalsShared",
         "ResumeState",
     }
     if not isinstance(immediates, dict) or any(
@@ -1828,7 +1833,7 @@ def _validate_ssa_attr_transport(
         for kind, payload in immediates.items()
     ):
         raise OpKindTableError(
-            "activation_immediate_kinds must map registered kinds to activation payload variants"
+            "numeric_immediate_kinds must map registered kinds to numeric payload variants"
         )
 
 

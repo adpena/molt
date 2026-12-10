@@ -618,15 +618,12 @@ fn hash_constructors_share_typed_and_preserved_failure_cfg() {
         );
         let raw = func.fresh_value();
         let result = func.fresh_value();
-        let attrs = AttrDict::default();
         let origin = preserved;
         let entry = func.block_mut(func.entry_block);
         entry.ops.push(const_int_def(raw, i64::MAX));
-        entry.ops.push(
-            TirOp::new(opcode, vec![raw; width * 2], vec![result])
-                .with_origin(origin)
-                .with_attrs(attrs),
-        );
+        entry
+            .ops
+            .push(TirOp::new(opcode, vec![raw; width * 2], vec![result]).with_origin(origin));
         entry.terminator = Terminator::Return {
             values: vec![result],
         };
@@ -901,13 +898,10 @@ fn handwritten_container_owned_results_release_when_discarded() {
         for &operand in &operands {
             entry.ops.push(const_none_def(operand));
         }
-        let attrs = AttrDict::default();
         let origin = preserved;
-        entry.ops.push(
-            TirOp::new(opcode, operands, vec![])
-                .with_origin(origin)
-                .with_attrs(attrs),
-        );
+        entry
+            .ops
+            .push(TirOp::new(opcode, operands, vec![]).with_origin(origin));
         entry.terminator = Terminator::Return {
             values: vec![fallback],
         };
@@ -1355,11 +1349,9 @@ fn lower_preserved_container_builders_use_declared_append_abis() {
         (OpKind::SetNew, vec![raw], set),
         (OpKind::DictNew, vec![key, raw], dict),
     ] {
-        entry.ops.push(
-            TirOp::new(OpCode::Copy, operands, vec![result])
-                .with_origin(kind)
-                .with_attrs({ AttrDict::default() }),
-        );
+        entry
+            .ops
+            .push(TirOp::new(OpCode::Copy, operands, vec![result]).with_origin(kind));
     }
     entry.ops.push(const_none_def(ret));
     entry.terminator = Terminator::Return { values: vec![ret] };
@@ -1418,18 +1410,13 @@ fn fixed_sequences_borrow_one_entry_word_range_for_typed_and_preserved_ops() {
             target: body,
             args: vec![],
         };
-        let attrs = AttrDict::default();
         let origin = preserved;
         // Construct outside the entry block: a range allocated where the sequence
         // is built would grow the stack on every loop iteration.
         func.insert_block(TirBlock {
             id: body,
             args: vec![],
-            ops: vec![
-                TirOp::new(opcode, vec![raw, text], vec![result])
-                    .with_origin(origin)
-                    .with_attrs(attrs),
-            ],
+            ops: vec![TirOp::new(opcode, vec![raw, text], vec![result]).with_origin(origin)],
             terminator: Terminator::Return {
                 values: vec![result],
             },

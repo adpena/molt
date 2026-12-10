@@ -48,12 +48,7 @@ fn ord_at_return_type_refines_to_i64() {
     let text = ValueId(0);
     let index = ValueId(1);
     let result = ValueId(2);
-    let ops = vec![make_op(
-        OpCode::OrdAt,
-        vec![text, index],
-        vec![result],
-        AttrDict::default(),
-    )];
+    let ops = vec![make_op(OpCode::OrdAt, vec![text, index], vec![result])];
     let mut func = single_block_func(ops, 3);
     func.value_types.insert(text, TirType::Str);
     func.value_types.insert(index, TirType::I64);
@@ -129,7 +124,6 @@ fn iter_next_unboxed_done_flag_refines_to_bool() {
         OpCode::IterNextUnboxed,
         vec![iter],
         vec![elem, done],
-        AttrDict::default(),
     )];
     let mut func = single_block_func(ops, 3);
     func.value_types.insert(iter, TirType::DynBox);
@@ -176,12 +170,7 @@ fn get_iter_refines_known_iterable_element_types() {
     for (iterable_ty, expected_iter_ty) in cases {
         let iterable = ValueId(0);
         let iter = ValueId(1);
-        let ops = vec![make_op(
-            OpCode::GetIter,
-            vec![iterable],
-            vec![iter],
-            AttrDict::default(),
-        )];
+        let ops = vec![make_op(OpCode::GetIter, vec![iterable], vec![iter])];
         let mut func = single_block_func(ops, 2);
         func.value_types.insert(iterable, iterable_ty.clone());
 
@@ -204,24 +193,13 @@ fn iterator_consumers_refine_element_types() {
     let done = ValueId(3);
     let for_iter_elem = ValueId(4);
     let ops = vec![
-        make_op(
-            OpCode::IterNext,
-            vec![iter],
-            vec![iter_next_elem],
-            AttrDict::default(),
-        ),
+        make_op(OpCode::IterNext, vec![iter], vec![iter_next_elem]),
         make_op(
             OpCode::IterNextUnboxed,
             vec![iter],
             vec![unboxed_elem, done],
-            AttrDict::default(),
         ),
-        make_op(
-            OpCode::ForIter,
-            vec![iter],
-            vec![for_iter_elem],
-            AttrDict::default(),
-        ),
+        make_op(OpCode::ForIter, vec![iter], vec![for_iter_elem]),
     ];
     let mut func = single_block_func(ops, 5);
     func.value_types

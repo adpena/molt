@@ -35,7 +35,7 @@ pub(crate) fn is_structural(kind: crate::OpKind) -> bool {
 pub use self::blocks::{BlockId, Terminator, TirBlock};
 pub use self::function::{TirFunction, TirModule};
 pub use self::numeric_facts::{IntRange, ScevExpr, TripCount};
-pub use self::ops::{AttrDict, AttrValue, Dialect, OpCode, TirOp};
+pub use self::ops::{Dialect, OpCode, TirOp};
 pub use self::target_info::{BuildProfile, ProfileData, TargetInfo, TargetKind};
 pub use self::types::{FuncSignature, TirType};
 pub use self::value_range::ValueRangeResult;

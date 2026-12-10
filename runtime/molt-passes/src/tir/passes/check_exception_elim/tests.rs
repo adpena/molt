@@ -3,7 +3,7 @@ use molt_ir::deterministic_hash::HashMap;
 
 use crate::tir::blocks::{BlockId, Terminator, TirBlock};
 use crate::tir::function::TirFunction;
-use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
 
@@ -90,11 +90,7 @@ fn make_binary(opcode: OpCode, lhs: ValueId, rhs: ValueId, out: ValueId) -> TirO
 }
 
 fn make_original_kind(kind: molt_ir::OpKind) -> TirOp {
-    let attrs = AttrDict::default();
-
-    TirOp::new(OpCode::Copy, vec![], vec![])
-        .with_origin(kind)
-        .with_attrs(attrs)
+    TirOp::new(OpCode::Copy, vec![], vec![]).with_origin(kind)
 }
 
 fn with_check_handler(mut function: TirFunction) -> TirFunction {
@@ -282,9 +278,13 @@ fn untargeted_observers_preserve_poll_failures_and_literals_raise_nothing() {
             }
             let mut ops = vec![make_check_exception()];
             if let Some(opcode) = literal {
-                ops.push(TirOp::new(opcode, vec![], vec![ValueId(0)]).with_attrs(
-                    AttrDict::from_iter([("s_value".into(), AttrValue::Str("123".into()))]),
-                ));
+                use molt_ir::tir::ops::OpPayload;
+                let payload = if opcode == OpCode::ConstBytes {
+                    OpPayload::literal_bytes(Box::<[u8]>::from(&b"123"[..]))
+                } else {
+                    OpPayload::literal_text("123")
+                };
+                ops.push(TirOp::new(opcode, vec![], vec![ValueId(0)]).with_payload(payload));
             }
             ops.push(observer);
             let mut func = if split_block {
@@ -711,14 +711,13 @@ fn check_after_i64_mod_by_dynamic_rhs_is_kept() {
 #[test]
 fn class_allocation_preserves_pending_exception_checks_across_blocks() {
     let class_alloc = |opcode| {
-        let mut attrs = AttrDict::default();
-        attrs.insert("value".into(), AttrValue::Int(16));
-        TirOp::new(opcode, vec![ValueId(0)], vec![ValueId(1)]).with_attrs(attrs)
+        TirOp::new(opcode, vec![ValueId(0)], vec![ValueId(1)])
+            .with_payload(molt_ir::tir::ops::OpPayload::AllocationSize(16))
     };
     let mut generic = make_original_kind(molt_ir::OpKind::AllocClass);
     generic.operands = vec![ValueId(0)];
     generic.results = vec![ValueId(1)];
-    generic.attrs.insert("value".into(), AttrValue::Int(16));
+    generic.payload = molt_ir::tir::ops::OpPayload::AllocationSize(16);
     for allocation in [class_alloc(OpCode::ObjectNewBound), generic] {
         assert!(
             RaiseFacts::of(&make_func_with_block(vec![allocation.clone()]))

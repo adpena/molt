@@ -13,7 +13,7 @@ use crate::ir::FunctionIR;
 
 use super::blocks::{BlockId, Terminator};
 use super::function::TirFunction;
-use super::ops::{AttrDict, TirOp};
+use super::ops::TirOp;
 use super::values::ValueId;
 
 /// Every exception label used or defined by `func`, in deterministic order.
@@ -67,7 +67,7 @@ impl LabelAllocator {
     }
 }
 
-/// A copy of `op` with fresh SSA operands/results and remapped attributes.
+/// A copy of `op` with fresh SSA operands/results.
 /// The original SimpleIR result names belong to the old SSA producers.
 ///
 /// This is the one way a transform rebuilds a cloned op. The struct literal
@@ -76,12 +76,7 @@ impl LabelAllocator {
 /// built the struct by hand and dropped the typed callee, so an unrolled,
 /// inlined, versioned or fused `call_guarded` reached the backend with no
 /// target (HF-874).
-pub fn clone_op_with(
-    op: &TirOp,
-    operands: Vec<ValueId>,
-    results: Vec<ValueId>,
-    attrs: AttrDict,
-) -> TirOp {
+pub fn clone_op_with(op: &TirOp, operands: Vec<ValueId>, results: Vec<ValueId>) -> TirOp {
     TirOp {
         origin: op.origin,
         runtime: op.runtime,
@@ -101,8 +96,9 @@ pub fn clone_op_with(
         operands,
         results,
         payload: op.payload.clone(),
-        attrs,
         source_span: op.source_span,
+        source_site: op.source_site,
+        source_op_index: op.source_op_index,
     }
 }
 

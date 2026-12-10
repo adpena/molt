@@ -13,8 +13,8 @@ use super::super::op_kinds_generated::{
     simpleir_first_trailing_result_arg_table,
 };
 use super::super::ops::{
-    AttrDict, AttrValue, ClassLayout, ExceptionFrameMetadata, FfiDispatch, OpCode, OpPayload,
-    StarShape, TirOp, operation_carries_name,
+    ClassLayout, ExceptionFrameMetadata, FfiDispatch, OpCode, OpPayload, StarShape, TirOp,
+    operation_carries_name,
 };
 use super::super::simple_def_use::{SimpleIrResultField, visit_simple_ir_results};
 use super::super::types::TirType;
@@ -148,69 +148,44 @@ impl<'a> SsaContext<'a> {
         // An unpack's arity is its result count; a starred unpack's wire
         // `value` is the typed star position. Neither becomes an attr.
         let literal_kind = opcode_literal_payload_kind_table(opcode);
-        let owned_literal = matches!(literal_kind, Some(LiteralPayloadKind::Owned(_)));
-        let activation = op
-            .value
-            .and_then(|value| OpPayload::activation(opcode, Some(op.kind), value));
-        let (payload, value) = if op.kind == crate::OpKind::UnpackStar {
-            let payload = match op.value.map(u32::try_from) {
+        let payload = if op.kind == crate::OpKind::UnpackStar {
+            match op.value.map(u32::try_from) {
                 Some(Ok(before)) => OpPayload::Star(StarShape { before }),
                 _ => OpPayload::None,
-            };
-            (payload, None)
-        } else if let Some(payload) = activation {
-            (payload, None)
+            }
+        } else if let Some(payload) = op
+            .value
+            .and_then(|value| OpPayload::numeric_wire_payload(opcode, Some(op.kind), value))
+        {
+            payload
         } else {
             match literal_kind {
-                Some(LiteralPayloadKind::Int) => {
-                    (op.value.map_or(OpPayload::None, OpPayload::Int), None)
+                Some(LiteralPayloadKind::Int) => op.value.map_or(OpPayload::None, OpPayload::Int),
+                Some(LiteralPayloadKind::Bool) => op
+                    .value
+                    .map_or(OpPayload::None, |value| OpPayload::Bool(value != 0)),
+                Some(LiteralPayloadKind::Float) => {
+                    op.cold().f_value.map_or(OpPayload::None, OpPayload::float)
                 }
-                Some(LiteralPayloadKind::Bool) => (
-                    op.value
-                        .map_or(OpPayload::None, |value| OpPayload::Bool(value != 0)),
-                    None,
-                ),
-                Some(LiteralPayloadKind::Float) => (
-                    op.cold().f_value.map_or(OpPayload::None, OpPayload::float),
-                    op.value,
-                ),
-                None if opcode == OpCode::Copy && !mapped_kind => (
-                    op.cold().f_value.map_or(OpPayload::None, OpPayload::float),
-                    op.value,
-                ),
-                None if opcode_has_exception_label_table(opcode) => (
-                    op.value.map_or(OpPayload::None, OpPayload::ExceptionLabel),
-                    None,
-                ),
-                None if super::super::ops::has_field_offset(opcode, Some(op.kind)) => (
-                    op.value.map_or(OpPayload::None, OpPayload::FieldOffset),
-                    None,
-                ),
-                Some(LiteralPayloadKind::Owned(_)) => (
-                    LiteralPayload::from_simple(op)
-                        .map_or(OpPayload::None, LiteralPayload::into_tir),
-                    op.value,
-                ),
-                Some(LiteralPayloadKind::None) | None => {
-                    let value = op
-                        .value
-                        .filter(|_| op.kind != crate::OpKind::UnpackSequence);
-                    (OpPayload::None, value)
+                None if opcode == OpCode::Copy && !mapped_kind => {
+                    op.cold().f_value.map_or(OpPayload::None, OpPayload::float)
                 }
+                None if opcode_has_exception_label_table(opcode) => {
+                    op.value.map_or(OpPayload::None, OpPayload::ExceptionLabel)
+                }
+                None if super::super::ops::has_field_offset(opcode, Some(op.kind)) => {
+                    op.value.map_or(OpPayload::None, OpPayload::FieldOffset)
+                }
+                Some(LiteralPayloadKind::Owned(_)) => LiteralPayload::from_simple(op)
+                    .map_or(OpPayload::None, LiteralPayload::into_tir),
+                Some(LiteralPayloadKind::None) | None => OpPayload::None,
             }
         };
-
-        let (payload, value) = if op.kind == crate::OpKind::CodeSlotsInit {
-            (
-                value
-                    .and_then(|count| u64::try_from(count).ok())
-                    .map_or(OpPayload::None, OpPayload::CodeSlotCount),
-                None,
-            )
-        } else {
-            (payload, value)
-        };
         let payload = match op.kind {
+            crate::OpKind::CodeSlotsInit => op
+                .value
+                .and_then(|count| u64::try_from(count).ok())
+                .map_or(OpPayload::None, OpPayload::CodeSlotCount),
             crate::OpKind::CallargsNew => op
                 .call_argument_form()
                 .map_or(OpPayload::None, OpPayload::CallArgumentForm),
@@ -227,17 +202,8 @@ impl<'a> SsaContext<'a> {
             _ => payload,
         };
 
-        let mut attrs = AttrDict::default();
         let runtime = ingest_runtime_target(op);
         let carries_name = operation_carries_name(opcode, Some(op.kind));
-        if let Some(v) = value {
-            attrs.insert("value".into(), AttrValue::Int(v));
-        }
-        if let Some(ref v) = op.bytes
-            && !owned_literal
-        {
-            attrs.insert("bytes".into(), AttrValue::Bytes(v.clone()));
-        }
         // Preserve additional SimpleIR metadata fields that the native backend
         // reads on specific op kinds (task kind/closure size, container_type, var).
         // Without these, passthrough ops lose critical information.
@@ -315,8 +281,7 @@ impl<'a> SsaContext<'a> {
             .with_origin(origin)
             .with_runtime(runtime)
             .with_callee(op.callee)
-            .with_payload(payload)
-            .with_attrs(attrs);
+            .with_payload(payload);
         tir_op.set_name(name);
         tir_op.set_simple_ir_var(simple_ir_var);
         tir_op.simple_ir_out = simple_ir_out;

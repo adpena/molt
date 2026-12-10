@@ -172,9 +172,7 @@ fn builtin_callable_function(runtime: Option<RuntimeFn>, arity: i64, named: bool
         .ops
         .last_mut()
         .unwrap();
-    operation
-        .attrs
-        .insert("value".into(), AttrValue::Int(arity));
+    operation.payload = molt_ir::tir::ops::OpPayload::CallableArity(arity);
     function
 }
 
@@ -426,11 +424,9 @@ fn descriptor_constructors_share_boxed_admission_and_argument_materialization() 
         let result = func.fresh_value();
         let entry = func.block_mut(func.entry_block);
         entry.ops.push(const_int_def(input, 7));
-        entry.ops.push(
-            TirOp::new(OpCode::Copy, vec![input; arity], vec![result])
-                .with_origin(kind)
-                .with_attrs(AttrDict::from_iter([])),
-        );
+        entry
+            .ops
+            .push(TirOp::new(OpCode::Copy, vec![input; arity], vec![result]).with_origin(kind));
         entry.terminator = Terminator::Return {
             values: vec![result],
         };
@@ -490,7 +486,11 @@ fn dedicated_runtime_results_preserve_borrowed_and_owned_custody() {
                     if keep_result { vec![result] } else { vec![] },
                 )
                 .with_origin(kind)
-                .with_attrs(AttrDict::from_iter([("value".into(), AttrValue::Int(48))])),
+                .with_payload(if kind == OpKind::AllocClass {
+                    molt_ir::tir::ops::OpPayload::AllocationSize(48)
+                } else {
+                    molt_ir::tir::ops::OpPayload::None
+                }),
             );
             entry.terminator = Terminator::Return {
                 values: vec![if keep_result { result } else { operand }],
@@ -742,16 +742,16 @@ fn dedicated_object_abi_arms_box_raw_operands_and_keep_raw_words() {
         let raw = func.fresh_value();
         let result = func.fresh_value();
         let origin = Some(kind);
-        let mut attrs = AttrDict::from_iter([]);
-        if let Some(tag) = tag {
-            attrs.insert("value".into(), AttrValue::Int(tag));
-        }
+        let payload = tag.map_or(
+            molt_ir::tir::ops::OpPayload::None,
+            molt_ir::tir::ops::OpPayload::BuiltinExceptionTag,
+        );
         let entry = func.block_mut(func.entry_block);
         entry.ops.push(const_int_def(raw, i64::MAX));
         entry.ops.push(
             TirOp::new(OpCode::Copy, vec![raw; arity], vec![result])
                 .with_origin(origin)
-                .with_attrs(attrs),
+                .with_payload(payload),
         );
         entry.terminator = Terminator::Return {
             values: vec![result],
@@ -1097,10 +1097,10 @@ fn stateful_locals_registration_preserves_mixed_abi() {
         let names = entry.args[0].id;
         let offsets = entry.args[1].id;
         let origin = Some(kind);
-        let mut attrs = AttrDict::default();
-        if let Some(arity) = claimed_arity {
-            attrs.insert("value".into(), AttrValue::Int(arity));
-        }
+        let payload = claimed_arity.map_or(
+            molt_ir::tir::ops::OpPayload::None,
+            molt_ir::tir::ops::OpPayload::CallableArity,
+        );
         entry.ops.push(
             TirOp::new(
                 OpCode::Copy,
@@ -1109,7 +1109,7 @@ fn stateful_locals_registration_preserves_mixed_abi() {
             )
             .with_origin(origin)
             .with_callee(poll)
-            .with_attrs(attrs),
+            .with_payload(payload),
         );
         entry.terminator = Terminator::Return {
             values: result.into_iter().collect(),
@@ -1226,8 +1226,7 @@ fn marked_finally_observer_loads_the_work_word_and_selects_the_passive_or_cold_p
     );
     let result = func.fresh_value();
     let mut observer = TirOp::new(OpCode::Copy, vec![], vec![result])
-        .with_origin(OpKind::ExceptionFinallyPendingObserver)
-        .with_attrs(AttrDict::from_iter([]));
+        .with_origin(OpKind::ExceptionFinallyPendingObserver);
     observer.mark_async_work_poll();
     let entry = func.block_mut(func.entry_block);
     entry.ops.push(observer);
@@ -1322,13 +1321,10 @@ fn lower_preserved_repr_identity_ops_pass_operand_through() {
             .expect("identity test function must have one entry argument");
         let result = func.fresh_value();
         let entry = func.block_mut(func.entry_block);
-        let attrs = AttrDict::default();
         let origin = Some(kind);
-        entry.ops.push(
-            TirOp::new(OpCode::Copy, vec![src], vec![result])
-                .with_origin(origin)
-                .with_attrs(attrs),
-        );
+        entry
+            .ops
+            .push(TirOp::new(OpCode::Copy, vec![src], vec![result]).with_origin(origin));
         entry.terminator = Terminator::Return {
             values: vec![result],
         };
@@ -1503,11 +1499,9 @@ fn lower_preserved_len_uses_tir_tuple_fact() {
     let obj = ValueId(0);
     let result = func.fresh_value();
     let entry = func.block_mut(func.entry_block);
-    entry.ops.push(
-        TirOp::new(OpCode::Copy, vec![obj], vec![result])
-            .with_origin(OpKind::Len)
-            .with_attrs({ AttrDict::default() }),
-    );
+    entry
+        .ops
+        .push(TirOp::new(OpCode::Copy, vec![obj], vec![result]).with_origin(OpKind::Len));
     entry.terminator = Terminator::Return {
         values: vec![result],
     };
@@ -1536,11 +1530,9 @@ fn custom_container_calls_retire_discarded_owned_returns() {
     let entry = func.block_mut(func.entry_block);
     entry.ops.push(const_none_def(source));
     for kind in [OpKind::Len, OpKind::Iter] {
-        entry.ops.push(
-            TirOp::new(OpCode::Copy, vec![source], vec![])
-                .with_origin(kind)
-                .with_attrs(AttrDict::from_iter([])),
-        );
+        entry
+            .ops
+            .push(TirOp::new(OpCode::Copy, vec![source], vec![]).with_origin(kind));
     }
     entry.ops.push(
         TirOp::new(OpCode::Copy, vec![source], vec![unpacked]).with_origin(OpKind::UnpackSequence),
@@ -1580,11 +1572,9 @@ fn custom_container_calls_box_and_retire_raw_inputs() {
         let entry = func.block_mut(func.entry_block);
         entry.ops.push(const_int_def(raw, i64::MAX));
         entry.ops.push(const_none_def(fallback));
-        entry.ops.push(
-            TirOp::new(OpCode::Copy, vec![raw], vec![])
-                .with_origin(kind)
-                .with_attrs(AttrDict::from_iter([])),
-        );
+        entry
+            .ops
+            .push(TirOp::new(OpCode::Copy, vec![raw], vec![]).with_origin(kind));
         entry.terminator = Terminator::Return {
             values: vec![fallback],
         };
@@ -1694,8 +1684,7 @@ fn lower_preserved_list_append_calls_runtime() {
         .extend([const_none_def(list_bits), const_none_def(item_bits)]);
     entry.ops.push(
         TirOp::new(OpCode::Copy, vec![list_bits, item_bits], vec![])
-            .with_origin(OpKind::ListAppend)
-            .with_attrs({ AttrDict::default() }),
+            .with_origin(OpKind::ListAppend),
     );
     entry.terminator = Terminator::Return { values: vec![] };
 
@@ -1813,9 +1802,7 @@ fn lower_preserved_tuple_from_list_calls_runtime() {
     let entry = func.block_mut(func.entry_block);
     entry.ops.push(const_none_def(list_bits));
     entry.ops.push(
-        TirOp::new(OpCode::Copy, vec![list_bits], vec![result])
-            .with_origin(OpKind::TupleFromList)
-            .with_attrs({ AttrDict::default() }),
+        TirOp::new(OpCode::Copy, vec![list_bits], vec![result]).with_origin(OpKind::TupleFromList),
     );
     entry.terminator = Terminator::Return {
         values: vec![result],
@@ -1844,9 +1831,7 @@ fn lower_preserved_set_add_calls_runtime() {
         .ops
         .extend([const_none_def(set_bits), const_none_def(item_bits)]);
     entry.ops.push(
-        TirOp::new(OpCode::Copy, vec![set_bits, item_bits], vec![])
-            .with_origin(OpKind::SetAdd)
-            .with_attrs({ AttrDict::default() }),
+        TirOp::new(OpCode::Copy, vec![set_bits, item_bits], vec![]).with_origin(OpKind::SetAdd),
     );
     entry.terminator = Terminator::Return { values: vec![] };
 
@@ -1876,8 +1861,7 @@ fn lower_preserved_list_extend_calls_runtime() {
         .extend([const_none_def(list_bits), const_none_def(other_bits)]);
     entry.ops.push(
         TirOp::new(OpCode::Copy, vec![list_bits, other_bits], vec![])
-            .with_origin(OpKind::ListExtend)
-            .with_attrs({ AttrDict::default() }),
+            .with_origin(OpKind::ListExtend),
     );
     entry.terminator = Terminator::Return { values: vec![] };
 
@@ -1901,11 +1885,9 @@ fn lower_preserved_aiter_calls_runtime() {
     let result = func.fresh_value();
     let entry = func.block_mut(func.entry_block);
     entry.ops.push(const_none_def(obj_bits));
-    entry.ops.push(
-        TirOp::new(OpCode::Copy, vec![obj_bits], vec![result])
-            .with_origin(OpKind::Aiter)
-            .with_attrs({ AttrDict::default() }),
-    );
+    entry
+        .ops
+        .push(TirOp::new(OpCode::Copy, vec![obj_bits], vec![result]).with_origin(OpKind::Aiter));
     entry.terminator = Terminator::Return {
         values: vec![result],
     };
@@ -1934,8 +1916,7 @@ fn lower_preserved_gen_send_calls_runtime() {
         .extend([const_none_def(gen_bits), const_none_def(send_bits)]);
     entry.ops.push(
         TirOp::new(OpCode::Copy, vec![gen_bits, send_bits], vec![result])
-            .with_origin(OpKind::GenSend)
-            .with_attrs({ AttrDict::default() }),
+            .with_origin(OpKind::GenSend),
     );
     entry.terminator = Terminator::Return {
         values: vec![result],

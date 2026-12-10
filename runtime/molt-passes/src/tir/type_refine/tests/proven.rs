@@ -22,12 +22,7 @@ fn arithmetic_on_proven_is_proven() {
     let ops = vec![
         TirOp::const_int(1, ValueId(0)),
         TirOp::const_int(2, ValueId(1)),
-        make_op(
-            OpCode::Add,
-            vec![ValueId(0), ValueId(1)],
-            vec![ValueId(2)],
-            AttrDict::default(),
-        ),
+        make_op(OpCode::Add, vec![ValueId(0), ValueId(1)], vec![ValueId(2)]),
     ];
     let mut func = single_block_func(ops, 3);
     refine_types(&mut func);

@@ -20787,9 +20787,9 @@ impl OpKind {
     }
 }
 
-/// The typed TIR payload of a SimpleIR frame or activation immediate.
+/// The typed TIR payload of a SimpleIR integer immediate.
 #[inline]
-pub const fn activation_immediate_for_kind_table(
+pub const fn numeric_immediate_for_kind_table(
     kind: OpKind,
     value: i64,
 ) -> Option<super::ops::OpPayload> {
@@ -20799,12 +20799,9 @@ pub const fn activation_immediate_for_kind_table(
         | OpKind::Add
         | OpKind::Aiter
         | OpKind::All
-        | OpKind::Alloc
-        | OpKind::AllocClass
         | OpKind::AllocClassStatic
         | OpKind::AllocClassTrusted
         | OpKind::AllocInstance
-        | OpKind::AllocTask
         | OpKind::And
         | OpKind::Anext
         | OpKind::Any
@@ -20845,7 +20842,6 @@ pub const fn activation_immediate_for_kind_table(
         | OpKind::BuiltinAny
         | OpKind::BuiltinBool
         | OpKind::BuiltinFloat
-        | OpKind::BuiltinFunc
         | OpKind::BuiltinInt
         | OpKind::BuiltinLen
         | OpKind::BuiltinPrint
@@ -20978,15 +20974,10 @@ pub const fn activation_immediate_for_kind_table(
         | OpKind::ExceptionClear
         | OpKind::ExceptionContextSet
         | OpKind::ExceptionCurrent
-        | OpKind::ExceptionFieldGet
         | OpKind::ExceptionFinallyPendingObserver
         | OpKind::ExceptionLast
         | OpKind::ExceptionLastPending
-        | OpKind::ExceptionMatchBuiltin
         | OpKind::ExceptionNew
-        | OpKind::ExceptionNewBuiltin
-        | OpKind::ExceptionNewBuiltinEmpty
-        | OpKind::ExceptionNewBuiltinOne
         | OpKind::ExceptionNewFromClass
         | OpKind::ExceptionPending
         | OpKind::ExceptionPop
@@ -21012,13 +21003,10 @@ pub const fn activation_immediate_for_kind_table(
         | OpKind::ForRange
         | OpKind::FormatString
         | OpKind::FrameContextSet
-        | OpKind::FrameLocals
         | OpKind::FrameLocalsSet
         | OpKind::Free
         | OpKind::FrozensetAdd
         | OpKind::FrozensetNew
-        | OpKind::FuncNew
-        | OpKind::FuncNewClosure
         | OpKind::FunctionClosureBits
         | OpKind::FunctionDefaultsVersion
         | OpKind::FunctionInitCompiled
@@ -21165,7 +21153,6 @@ pub const fn activation_immediate_for_kind_table(
         | OpKind::Not
         | OpKind::NotIn
         | OpKind::ObjectNew
-        | OpKind::ObjectNewBound
         | OpKind::OperatorIndex
         | OpKind::Or
         | OpKind::Ord
@@ -21211,10 +21198,8 @@ pub const fn activation_immediate_for_kind_table(
         | OpKind::Sorted
         | OpKind::SplicedFrameObserved
         | OpKind::SplicedFrameSlot
-        | OpKind::StackAlloc
         | OpKind::StateLabel
         | OpKind::StateSwitch
-        | OpKind::StatefulLocalsRegister
         | OpKind::StaticCellBase
         | OpKind::StaticCellLoad
         | OpKind::StaticCellSet
@@ -21289,15 +21274,30 @@ pub const fn activation_immediate_for_kind_table(
         | OpKind::Yield
         | OpKind::YieldFrom
         | OpKind::Zip => None,
+        OpKind::Alloc
+        | OpKind::AllocClass
+        | OpKind::AllocTask
+        | OpKind::ObjectNewBound
+        | OpKind::StackAlloc => Some(super::ops::OpPayload::AllocationSize(value)),
+        OpKind::BuiltinFunc
+        | OpKind::FuncNew
+        | OpKind::FuncNewClosure
+        | OpKind::StatefulLocalsRegister => Some(super::ops::OpPayload::CallableArity(value)),
         OpKind::ClosureLoad | OpKind::ClosureStore => {
             Some(super::ops::OpPayload::ActivationSlot(value))
         }
+        OpKind::ExceptionFieldGet => Some(super::ops::OpPayload::ExceptionFieldIndex(value)),
+        OpKind::ExceptionMatchBuiltin
+        | OpKind::ExceptionNewBuiltin
+        | OpKind::ExceptionNewBuiltinEmpty
+        | OpKind::ExceptionNewBuiltinOne => Some(super::ops::OpPayload::BuiltinExceptionTag(value)),
         OpKind::FrameHomeCell
         | OpKind::FrameHomeClear
         | OpKind::FrameHomeLoad
         | OpKind::FrameHomePrivateCell
         | OpKind::FrameHomeStore
         | OpKind::FrameHomeTake => Some(super::ops::OpPayload::FrameHome(value)),
+        OpKind::FrameLocals => Some(super::ops::OpPayload::FrameLocalsShared(value != 0)),
         OpKind::FrameSetLocation => Some(super::ops::OpPayload::PublishLocation(value)),
         OpKind::StateBlockEnd
         | OpKind::StateBlockStart

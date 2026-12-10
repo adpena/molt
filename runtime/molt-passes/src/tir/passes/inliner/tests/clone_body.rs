@@ -157,17 +157,15 @@ fn clone_transfers_all_loop_metadata() {
 #[test]
 fn clone_drops_authored_producer_names_but_preserves_payloads() {
     let mut names = molt_ir::tir::names::TirNameInterner::default();
-    let mut attrs = AttrDict::default();
-    attrs.insert("value".into(), AttrValue::Int(7));
-    let mut op = TirOp::new(OpCode::Call, vec![], vec![ValueId(0), ValueId(1)])
-        .with_attrs(attrs)
-        .with_callee(molt_ir::FunctionId(1))
+    let mut op = TirOp::new(OpCode::Copy, vec![], vec![ValueId(0), ValueId(1)])
+        .with_origin(molt_ir::OpKind::FuncNew)
+        .with_payload(molt_ir::tir::ops::OpPayload::CallableArity(7))
         .with_simple_ir_out(names.intern("x"));
     op.set_simple_ir_result_names(vec![Some(names.intern("y")), Some(names.intern("z"))]);
-    let cloned = clone_op_with(&op, vec![], vec![ValueId(2), ValueId(3)], op.attrs.clone());
+    let cloned = clone_op_with(&op, vec![], vec![ValueId(2), ValueId(3)]);
     assert!(cloned.simple_ir_out().is_none());
     assert!(cloned.simple_ir_result_names().is_empty());
-    assert_eq!(cloned.attrs, op.attrs);
+    assert_eq!(cloned.payload, op.payload);
 }
 
 #[test]
@@ -279,14 +277,11 @@ fn clone_drops_dead_initial_missing_store_to_private_callee_local() {
     let loaded = callee.fresh_value();
     {
         let entry = callee.entry_block;
-        let missing_attrs = AttrDict::default();
 
         let slot = callee.intern_name("ij");
         let block = callee.block_mut(entry);
         block.ops.push(
-            TirOp::new(OpCode::Copy, vec![], vec![missing])
-                .with_origin(molt_ir::OpKind::Missing)
-                .with_attrs(missing_attrs),
+            TirOp::new(OpCode::Copy, vec![], vec![missing]).with_origin(molt_ir::OpKind::Missing),
         );
         block.ops.push(
             TirOp::new(OpCode::Copy, vec![missing], vec![missing_store])

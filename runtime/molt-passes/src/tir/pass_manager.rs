@@ -1144,7 +1144,7 @@ pub(crate) fn dump_tir_artifact(
 mod tests {
     use super::*;
     use crate::tir::blocks::{LoopRole, Terminator, TirBlock};
-    use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
+    use crate::tir::ops::{OpCode, TirOp};
     use crate::tir::types::TirType;
     use crate::tir::values::{TirValue, ValueId};
 
@@ -1171,7 +1171,7 @@ mod tests {
         let entry = func.block_mut(func.entry_block);
         entry.ops.push(
             TirOp::new(OpCode::ObjectNewBound, vec![ValueId(0)], vec![result])
-                .with_attrs(AttrDict::from_iter([("value".into(), AttrValue::Int(16))]))
+                .with_payload(molt_ir::tir::ops::OpPayload::AllocationSize(16))
                 .with_routing(molt_ir::tir::op_routing::OpRouting {
                     class_definition: Some(definition),
                     ..Default::default()
@@ -1251,10 +1251,8 @@ mod tests {
             |opcode| TirOp::new(opcode, vec![ValueId(0)], vec![]).with_exception_label(70);
         func.block_mut(entry).ops = vec![
             labeled(OpCode::TryStart),
-            TirOp::new(OpCode::Call, vec![ValueId(0)], vec![]).with_attrs(AttrDict::from_iter([(
-                "s_value".into(),
-                AttrValue::Str("fixture_borrow_operands".into()),
-            )])),
+            TirOp::new(OpCode::Call, vec![ValueId(0)], vec![])
+                .with_origin(molt_ir::OpKind::CallFunc),
             labeled(OpCode::CheckException),
             TirOp::new(OpCode::DecRef, vec![ValueId(0)], vec![]),
         ];
@@ -1674,12 +1672,8 @@ mod tests {
             let parameter = func.block(entry).args[0].id;
             let block = func.block_mut(entry);
             block.ops.push(
-                TirOp::new(OpCode::Call, vec![parameter], vec![]).with_attrs(AttrDict::from_iter(
-                    [(
-                        "s_value".into(),
-                        AttrValue::Str("fixture_borrow_operands".into()),
-                    )],
-                )),
+                TirOp::new(OpCode::Call, vec![parameter], vec![])
+                    .with_origin(molt_ir::OpKind::CallFunc),
             );
             block.terminator = Terminator::Return { values: vec![] };
             build_drop_pipeline(target_info).run(&Default::default(), &mut func);

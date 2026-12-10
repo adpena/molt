@@ -1,7 +1,7 @@
 use super::*;
 use crate::tir::blocks::Terminator;
 use crate::tir::function::TirFunction;
-use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
 
@@ -194,11 +194,7 @@ fn make_passthrough(
     operands: Vec<ValueId>,
     results: Vec<ValueId>,
 ) -> TirOp {
-    let attrs = AttrDict::default();
-
-    TirOp::new(OpCode::Copy, operands, results)
-        .with_origin(original_kind)
-        .with_attrs(attrs)
+    TirOp::new(OpCode::Copy, operands, results).with_origin(original_kind)
 }
 
 /// Regression for the real production lowering: container constructors
@@ -260,13 +256,11 @@ fn object_new_bound_into_dict_new_passthrough_escapes() {
     let inst_val = func.fresh_value();
     let dict_val = func.fresh_value();
 
-    let mut attrs = AttrDict::default();
-    attrs.insert("value".into(), AttrValue::Int(8));
-
     let entry = func.block_mut(func.entry_block);
     entry.ops.push(TirOp::const_str("fixture", key_val));
     entry.ops.push(
-        TirOp::new(OpCode::ObjectNewBound, vec![class_ref], vec![inst_val]).with_attrs(attrs),
+        TirOp::new(OpCode::ObjectNewBound, vec![class_ref], vec![inst_val])
+            .with_payload(molt_ir::tir::ops::OpPayload::AllocationSize(8)),
     );
     entry.ops.push(make_passthrough(
         molt_ir::OpKind::DictNew,

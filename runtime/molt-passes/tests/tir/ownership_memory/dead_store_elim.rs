@@ -1,7 +1,7 @@
 use molt_passes::tir::analysis::AnalysisManager;
 use molt_passes::tir::blocks::{BlockId, Terminator, TirBlock};
 use molt_passes::tir::function::TirFunction;
-use molt_passes::tir::ops::{AttrValue, OpCode, TirOp};
+use molt_passes::tir::ops::{OpCode, TirOp};
 use molt_passes::tir::passes::PassStats;
 use molt_passes::tir::passes::dead_store_elim::run;
 use molt_passes::tir::types::TirType;
@@ -43,7 +43,7 @@ fn integer(func: &mut TirFunction, value: i64) -> ValueId {
 fn allocate(func: &mut TirFunction) -> ValueId {
     let result = func.fresh_value();
     let mut op = make_op(OpCode::ObjectNewBound, vec![ValueId(0)], vec![result]);
-    op.attrs.insert("value".into(), AttrValue::Int(24));
+    op.payload = molt_ir::tir::ops::OpPayload::AllocationSize(24);
     push(func, op);
     result
 }

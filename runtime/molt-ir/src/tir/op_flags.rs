@@ -27,6 +27,8 @@ pub enum TirOpFlag {
     ProvenTarget,
     /// The iterator of a next call was produced by itertools.tee.
     InlineTeeStep,
+    /// This unboxed iterator step may inline the sequence-iterator fast path.
+    InlineIterStep,
 }
 
 impl TirOpFlag {
@@ -54,7 +56,8 @@ impl TirOpFlags {
         | TirOpFlag::CheckedInvocation.mask()
         | TirOpFlag::CheckedCallResult.mask()
         | TirOpFlag::ProvenTarget.mask()
-        | TirOpFlag::InlineTeeStep.mask();
+        | TirOpFlag::InlineTeeStep.mask()
+        | TirOpFlag::InlineIterStep.mask();
 
     const PROOF_SHIFT: u32 = 48;
     const PROOF_MASK: u64 = Self::proof_mask(ProofKind::Nothrow)

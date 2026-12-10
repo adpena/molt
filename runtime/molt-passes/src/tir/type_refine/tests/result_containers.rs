@@ -5,12 +5,7 @@ fn list_index_refines_to_element_type() {
     let list = ValueId(0);
     let index = ValueId(1);
     let item = ValueId(2);
-    let ops = vec![make_op(
-        OpCode::Index,
-        vec![list, index],
-        vec![item],
-        AttrDict::default(),
-    )];
+    let ops = vec![make_op(OpCode::Index, vec![list, index], vec![item])];
     let mut func = single_block_func(ops, 3);
     func.value_types
         .insert(list, TirType::List(Box::new(TirType::Bool)));
@@ -32,12 +27,7 @@ fn list_index_with_non_integer_index_stays_dynbox() {
     let list = ValueId(0);
     let index = ValueId(1);
     let item = ValueId(2);
-    let ops = vec![make_op(
-        OpCode::Index,
-        vec![list, index],
-        vec![item],
-        AttrDict::default(),
-    )];
+    let ops = vec![make_op(OpCode::Index, vec![list, index], vec![item])];
     let mut func = single_block_func(ops, 3);
     func.value_types
         .insert(list, TirType::List(Box::new(TirType::Bool)));
@@ -55,12 +45,7 @@ fn str_index_refines_to_str_for_integer_indices() {
         let value = ValueId(0);
         let index = ValueId(1);
         let item = ValueId(2);
-        let ops = vec![make_op(
-            OpCode::Index,
-            vec![value, index],
-            vec![item],
-            AttrDict::default(),
-        )];
+        let ops = vec![make_op(OpCode::Index, vec![value, index], vec![item])];
         let mut func = single_block_func(ops, 3);
         func.value_types.insert(value, TirType::Str);
         func.value_types.insert(index, index_ty.clone());
@@ -82,12 +67,7 @@ fn bytes_index_refines_to_i64_for_integer_indices() {
         let value = ValueId(0);
         let index = ValueId(1);
         let item = ValueId(2);
-        let ops = vec![make_op(
-            OpCode::Index,
-            vec![value, index],
-            vec![item],
-            AttrDict::default(),
-        )];
+        let ops = vec![make_op(OpCode::Index, vec![value, index], vec![item])];
         let mut func = single_block_func(ops, 3);
         func.value_types.insert(value, TirType::Bytes);
         func.value_types.insert(index, index_ty.clone());
@@ -109,12 +89,7 @@ fn immutable_sequence_index_with_non_integer_index_stays_dynbox() {
         let value = ValueId(0);
         let index = ValueId(1);
         let item = ValueId(2);
-        let ops = vec![make_op(
-            OpCode::Index,
-            vec![value, index],
-            vec![item],
-            AttrDict::default(),
-        )];
+        let ops = vec![make_op(OpCode::Index, vec![value, index], vec![item])];
         let mut func = single_block_func(ops, 3);
         func.value_types.insert(value, value_ty.clone());
         func.value_types.insert(index, TirType::Str);
@@ -135,12 +110,7 @@ fn tuple_index_refines_homogeneous_element_type() {
     let tuple = ValueId(0);
     let index = ValueId(1);
     let item = ValueId(2);
-    let ops = vec![make_op(
-        OpCode::Index,
-        vec![tuple, index],
-        vec![item],
-        AttrDict::default(),
-    )];
+    let ops = vec![make_op(OpCode::Index, vec![tuple, index], vec![item])];
     let mut func = single_block_func(ops, 3);
     func.value_types
         .insert(tuple, TirType::Tuple(vec![TirType::Str, TirType::Str]));
@@ -157,12 +127,7 @@ fn tuple_index_refines_to_element_join_for_mixed_tuple() {
     let tuple = ValueId(0);
     let index = ValueId(1);
     let item = ValueId(2);
-    let ops = vec![make_op(
-        OpCode::Index,
-        vec![tuple, index],
-        vec![item],
-        AttrDict::default(),
-    )];
+    let ops = vec![make_op(OpCode::Index, vec![tuple, index], vec![item])];
     let mut func = single_block_func(ops, 3);
     func.value_types.insert(
         tuple,
@@ -184,12 +149,7 @@ fn dict_index_refines_matching_key_to_value_type() {
     let dict = ValueId(0);
     let key = ValueId(1);
     let item = ValueId(2);
-    let ops = vec![make_op(
-        OpCode::Index,
-        vec![dict, key],
-        vec![item],
-        AttrDict::default(),
-    )];
+    let ops = vec![make_op(OpCode::Index, vec![dict, key], vec![item])];
     let mut func = single_block_func(ops, 3);
     func.value_types.insert(
         dict,
@@ -208,12 +168,7 @@ fn dict_index_with_nonmatching_key_stays_dynbox() {
     let dict = ValueId(0);
     let key = ValueId(1);
     let item = ValueId(2);
-    let ops = vec![make_op(
-        OpCode::Index,
-        vec![dict, key],
-        vec![item],
-        AttrDict::default(),
-    )];
+    let ops = vec![make_op(OpCode::Index, vec![dict, key], vec![item])];
     let mut func = single_block_func(ops, 3);
     func.value_types.insert(
         dict,

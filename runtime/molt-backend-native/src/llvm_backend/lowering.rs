@@ -533,7 +533,7 @@ mod tests;
 #[cfg(all(test, feature = "llvm"))]
 mod operation_shape_tests {
     use super::*;
-    use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
+    use crate::tir::ops::{OpCode, OpPayload, TirOp};
     use crate::tir::types::TirType;
     use crate::tir::values::ValueId;
 
@@ -556,13 +556,10 @@ mod operation_shape_tests {
             );
             let origin = Some(OpKind::CodeSlotSet);
             let owner = owner.map(|symbol| func.intern_name(symbol));
-            let mut attrs = AttrDict::default();
-            if let Some(value) = value {
-                attrs.insert("value".into(), AttrValue::Int(value));
-            }
+            let payload = value.map_or(OpPayload::None, OpPayload::CodeSlotCount);
             let mut op = TirOp::new(OpCode::Copy, (0..operands).map(ValueId).collect(), vec![])
                 .with_origin(origin)
-                .with_attrs(attrs);
+                .with_payload(payload);
             op.set_name(owner);
             func.block_mut(func.entry_block).ops.push(op);
             let error = try_lower_tir_to_llvm(&func, &backend).expect_err("checked shape failure");

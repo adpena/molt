@@ -13,7 +13,7 @@ use super::custody::{CallTarget, RuntimeArg};
 use super::function::{FunctionCx, ResultCustody};
 use super::object::{class_definition_slot, raw_name_pointer};
 use super::value_table::HeldCarrier;
-use crate::tir::ops::{AttrValue, OpPayload, TirOp};
+use crate::tir::ops::{OpPayload, TirOp};
 
 /// The runtime entry of a kind that calls it with no operand and binds its
 /// word, unowned, as a boxed result. The singletons are immortal.
@@ -53,14 +53,6 @@ fn positional_runtime(kind: OpKind) -> Option<(RuntimeFn, usize, ResultCustody)>
         ),
         _ => return None,
     })
-}
-
-/// The op's integer `value` attribute.
-fn int_value(op: &TirOp) -> Option<i64> {
-    match op.attrs.get("value") {
-        Some(AttrValue::Int(value)) => Some(*value),
-        _ => None,
-    }
 }
 
 impl<B: CodegenBuilder> FunctionCx<'_, B> {
@@ -177,7 +169,9 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
             // The builtin exception's tag is a raw ABI word; the argument is
             // borrowed.
             OpKind::ExceptionNewBuiltin | OpKind::ExceptionNewBuiltinOne => {
-                let (Some(&argument), Some(tag)) = (op.operands.first(), int_value(op)) else {
+                let (Some(&argument), Some(tag)) =
+                    (op.operands.first(), op.payload.builtin_exception_tag())
+                else {
                     return false;
                 };
                 let function = if kind == OpKind::ExceptionNewBuiltin {
@@ -200,7 +194,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
                 true
             }
             OpKind::ExceptionNewBuiltinEmpty => {
-                let Some(tag) = int_value(op) else {
+                let Some(tag) = op.payload.builtin_exception_tag() else {
                     return false;
                 };
                 let tag = b.constant(tag as u64);
@@ -215,7 +209,9 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
             }
             // The match answer is an unowned boolean.
             OpKind::ExceptionMatchBuiltin => {
-                let (Some(&exception), Some(tag)) = (op.operands.first(), int_value(op)) else {
+                let (Some(&exception), Some(tag)) =
+                    (op.operands.first(), op.payload.builtin_exception_tag())
+                else {
                     return false;
                 };
                 let tag = b.constant(tag as u64);
@@ -372,7 +368,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
     /// op's `value` size, published initialized before it is exposed or
     /// retired; the result is owned.
     fn alloc_class_op(&mut self, b: &mut B, op: &TirOp) -> bool {
-        let Some(size) = int_value(op) else {
+        let Some(size) = op.payload.allocation_size() else {
             return false;
         };
         if op.operands.len() != 1 || op.results.len() > 1 {
@@ -416,7 +412,10 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
             ));
             return true;
         };
-        if let Some(arity) = int_value(op).and_then(|arity| usize::try_from(arity).ok())
+        if let Some(arity) = op
+            .payload
+            .callable_arity()
+            .and_then(|arity| usize::try_from(arity).ok())
             && arity != abi.param_types.len()
         {
             self.fatal(format!(

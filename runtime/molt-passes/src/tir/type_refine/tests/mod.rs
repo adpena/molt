@@ -1,7 +1,7 @@
 use super::*;
 use crate::tir::blocks::{BlockId, LoopRole, Terminator, TirBlock};
 use crate::tir::function::TirFunction;
-use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::{TirValue, ValueId};
 use std::f64::consts::PI;
@@ -34,25 +34,8 @@ fn single_block_func(ops: Vec<TirOp>, next_value: u32) -> TirFunction {
     }
 }
 
-fn make_op(
-    opcode: OpCode,
-    operands: Vec<ValueId>,
-    results: Vec<ValueId>,
-    attrs: AttrDict,
-) -> TirOp {
-    TirOp::new(opcode, operands, results).with_attrs(attrs)
-}
-
-fn int_attr(val: i64) -> AttrDict {
-    let mut m = AttrDict::default();
-    m.insert("value".into(), AttrValue::Int(val));
-    m
-}
-
-fn str_attr(val: &str) -> AttrDict {
-    let mut m = AttrDict::default();
-    m.insert("s_value".into(), AttrValue::Str(val.into()));
-    m
+fn make_op(opcode: OpCode, operands: Vec<ValueId>, results: Vec<ValueId>) -> TirOp {
+    TirOp::new(opcode, operands, results)
 }
 
 mod proven;

@@ -755,14 +755,11 @@ fn apply_promotion(
         let mut hoist_ops = Vec::new();
         for &(slot_idx, fresh_name, load_opcode) in &plan.hoisted_loads {
             hoist_ops.push(TirOp::const_str(plan.slots[slot_idx].as_str(), fresh_name));
-            hoist_ops.push(
-                TirOp::new(
-                    load_opcode,
-                    vec![module_root, fresh_name],
-                    vec![plan.entry_values[slot_idx]],
-                )
-                .with_attrs(crate::tir::ops::AttrDict::default()),
-            );
+            hoist_ops.push(TirOp::new(
+                load_opcode,
+                vec![module_root, fresh_name],
+                vec![plan.entry_values[slot_idx]],
+            ));
         }
         let pre = func.get_block_mut(lp.preheader).expect("preheader");
         pre.ops.extend(hoist_ops);
@@ -1077,14 +1074,11 @@ fn alloc_store_back_ops(
         func.value_types
             .insert(name_id, crate::tir::types::TirType::Str);
         ops.push(TirOp::const_str(slot.as_str(), name_id));
-        ops.push(
-            TirOp::new(
-                OpCode::ModuleSetAttr,
-                vec![module_root, name_id, values[i]],
-                vec![],
-            )
-            .with_attrs(crate::tir::ops::AttrDict::default()),
-        );
+        ops.push(TirOp::new(
+            OpCode::ModuleSetAttr,
+            vec![module_root, name_id, values[i]],
+            vec![],
+        ));
     }
     ops
 }

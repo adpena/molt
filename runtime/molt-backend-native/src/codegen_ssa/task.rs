@@ -16,11 +16,7 @@ use super::function::FunctionCx;
 use super::function::ResultCustody;
 use super::scalar;
 use super::value_table::HeldCarrier;
-use molt_ir::{
-    code_slots::TaskPoll,
-    runtime_fn_generated::RuntimeFn,
-    tir::ops::{AttrValue, TirOp},
-};
+use molt_ir::{code_slots::TaskPoll, runtime_fn_generated::RuntimeFn, tir::ops::TirOp};
 
 pub(crate) struct TaskOperands<W> {
     pub(crate) context: TaskFrameContext<W>,
@@ -125,10 +121,7 @@ pub(crate) fn task_trampoline_word<B: TaskPlacement>(
 
 impl<B: TaskPlacement> FunctionCx<'_, B> {
     pub(crate) fn alloc_task(&mut self, b: &mut B, op: &TirOp) {
-        let size = match op.attrs.get("value") {
-            Some(AttrValue::Int(size)) => *size,
-            _ => 0,
-        };
+        let size = op.payload.allocation_size().unwrap_or(0);
         let kind = op
             .task_kind()
             .unwrap_or(molt_ir::task_kind::TaskKind::Future);

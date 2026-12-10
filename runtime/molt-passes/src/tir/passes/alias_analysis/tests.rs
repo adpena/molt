@@ -3,7 +3,7 @@ use super::*;
 use crate::tir::analysis::AnalysisManager;
 use crate::tir::blocks::{BlockId, Terminator, TirBlock};
 use crate::tir::function::TirFunction;
-use crate::tir::ops::{AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::TirValue;
 
@@ -933,7 +933,7 @@ fn raw_allocation_writes_share_proven_local_storage_without_erasing_effects() {
     res.alloc_roots.insert(root);
     for opcode in [OpCode::Alloc, OpCode::StackAlloc] {
         let mut allocation = op(opcode, vec![], vec![root]);
-        allocation.attrs.insert("value".into(), AttrValue::Int(8));
+        allocation.payload = molt_ir::tir::ops::OpPayload::AllocationSize(8);
         assert_eq!(
             res.region_of(&allocation),
             MemRegion::LocalAllocation { root }
@@ -1231,7 +1231,6 @@ fn opaque_attr_spelling_is_generic_heap_even_with_field_attrs() {
         molt_ir::OpKind::SetAttrGenericPtr,
     );
     for mut op in [ga, sa] {
-        op.attrs.insert("value".into(), AttrValue::Int(8));
         assert_eq!(op.field_offset(), None);
         assert_eq!(res.region_of(&op), MemRegion::GenericHeap);
 
@@ -1303,7 +1302,7 @@ fn cfg_parameter_that_may_select_external_does_not_mint_allocation_identity() {
     let join = func.fresh_block();
 
     let mut alloc = op(OpCode::Alloc, vec![], vec![allocation]);
-    alloc.attrs.insert("value".into(), AttrValue::Int(16));
+    alloc.payload = molt_ir::tir::ops::OpPayload::AllocationSize(16);
     let entry = func.block_mut(func.entry_block);
     entry.ops.push(alloc);
     entry.terminator = Terminator::CondBranch {

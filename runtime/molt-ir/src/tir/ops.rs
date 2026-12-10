@@ -2,7 +2,6 @@ use super::names::{TirNameId, TirNameInterner, TirNameRemap};
 use super::op_flags::{TirOpFlag, TirOpFlags};
 use super::op_kinds_generated::{ExceptionEdgeKind, ProofKind};
 use super::op_routing::{MethodSiteId, OpRouting};
-use crate::deterministic_hash::HashMap;
 
 use super::types::TirType;
 use super::values::ValueId;
@@ -505,30 +504,12 @@ pub enum OpCode {
     StringLiteralCellReady,
 }
 
-/// Attribute value for operation metadata.
-#[derive(Debug, Clone, PartialEq, serde::Deserialize, serde::Serialize)]
-pub enum AttrValue {
-    Int(i64),
-    Str(String),
-    Bool(bool),
-    Bytes(Vec<u8>),
-}
-
-/// Attribute dictionary attached to an operation.
-pub type AttrDict = HashMap<String, AttrValue>;
-
-pub const SOURCE_LINE_ATTR: &str = "_source_line";
-pub const SOURCE_COL_ATTR: &str = "_col_offset";
-pub const SOURCE_END_COL_ATTR: &str = "_end_col_offset";
-pub const SOURCE_FILE_ATTR: &str = "_source_file";
-pub const SOURCE_OP_INDEX_ATTR: &str = "_source_op_idx";
-
-/// Stable source-site coordinates carried through TIR attrs.
+/// Stable source-site coordinates carried through TIR.
 ///
 /// `source_span` remains the byte-range carrier. This fact is explicitly
 /// line/column based because the current frontend authority is the SimpleIR
 /// `line` marker plus expression-level column offsets.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 pub struct SourceSite {
     pub line: u32,
     pub col: Option<u32>,
@@ -547,31 +528,6 @@ impl SourceSite {
             col,
             end_col,
         })
-    }
-
-    pub fn from_attrs(attrs: &AttrDict) -> Option<Self> {
-        let Some(AttrValue::Int(line)) = attrs.get(SOURCE_LINE_ATTR) else {
-            return None;
-        };
-        let col = match attrs.get(SOURCE_COL_ATTR) {
-            Some(AttrValue::Int(value)) => Some(*value),
-            _ => None,
-        };
-        let end_col = match attrs.get(SOURCE_END_COL_ATTR) {
-            Some(AttrValue::Int(value)) => Some(*value),
-            _ => None,
-        };
-        Self::from_line_col(*line, col, end_col)
-    }
-
-    pub fn write_attrs(self, attrs: &mut AttrDict) {
-        attrs.insert(SOURCE_LINE_ATTR.into(), AttrValue::Int(self.line as i64));
-        if let Some(col) = self.col {
-            attrs.insert(SOURCE_COL_ATTR.into(), AttrValue::Int(col as i64));
-        }
-        if let Some(end_col) = self.end_col {
-            attrs.insert(SOURCE_END_COL_ATTR.into(), AttrValue::Int(end_col as i64));
-        }
     }
 }
 
@@ -795,13 +751,12 @@ pub struct TirOp {
     pub operands: Vec<ValueId>,
     /// SSA value results (outputs).
     pub results: Vec<ValueId>,
-    /// The typed payload the opcode needs, if any (HF-1068). New payloads
-    /// go here, never into `attrs`.
+    /// The typed payload the opcode needs, if any (HF-1068).
     pub payload: OpPayload,
-    /// Metadata / immediate attributes.
-    pub attrs: AttrDict,
     /// Source location for diagnostics (byte offset range).
     pub source_span: Option<(u32, u32)>,
+    pub(crate) source_site: Option<SourceSite>,
+    pub(crate) source_op_index: Option<usize>,
 }
 
 /// The typed payload of an op (HF-1068): one closed variant per opcode
@@ -829,6 +784,11 @@ pub enum OpPayload {
     ClassLayout(Box<ClassLayout>),
     FfiDispatch(FfiDispatch),
     CodeSlotCount(u64),
+    AllocationSize(i64),
+    CallableArity(i64),
+    BuiltinExceptionTag(i64),
+    ExceptionFieldIndex(i64),
+    FrameLocalsShared(bool),
 }
 
 /// The operand partition and runtime layout stamp of a class definition.
@@ -916,6 +876,11 @@ impl std::fmt::Display for OpPayload {
             Self::ClassLayout(layout) => write!(f, "layout={layout:?}"),
             Self::FfiDispatch(mode) => write!(f, "ffi={mode:?}"),
             Self::CodeSlotCount(count) => write!(f, "code_slots={count}"),
+            Self::AllocationSize(bytes) => write!(f, "allocation_bytes={bytes}"),
+            Self::CallableArity(arity) => write!(f, "arity={arity}"),
+            Self::BuiltinExceptionTag(tag) => write!(f, "exception_tag={tag}"),
+            Self::ExceptionFieldIndex(field) => write!(f, "exception_field={field}"),
+            Self::FrameLocalsShared(shared) => write!(f, "shared={shared}"),
             Self::Bool(value) => write!(f, "value={value}"),
             Self::Star(shape) => write!(f, "star={}", shape.before),
             Self::FloatBits(bits) => write!(f, "float={:?}", f64::from_bits(*bits)),
@@ -924,28 +889,64 @@ impl std::fmt::Display for OpPayload {
 }
 
 impl OpPayload {
-    /// Decode the SimpleIR immediate once, where the op's role is known.
-    pub fn activation(opcode: OpCode, origin: Option<crate::OpKind>, value: i64) -> Option<Self> {
+    pub fn numeric_wire_payload(
+        opcode: OpCode,
+        origin: Option<crate::OpKind>,
+        value: i64,
+    ) -> Option<Self> {
         use super::op_kinds_generated::{
-            activation_immediate_for_kind_table, kind_to_opcode_table, opcode_canonical_kind_table,
+            kind_to_opcode_table, numeric_immediate_for_kind_table, opcode_canonical_kind_table,
         };
-        let kind = if opcode == OpCode::Copy {
-            origin.filter(|&kind| kind_to_opcode_table(kind).is_none())?
-        } else {
-            opcode_canonical_kind_table(opcode)?
-        };
-        activation_immediate_for_kind_table(kind, value)
+        if let Some(payload) = opcode_canonical_kind_table(opcode)
+            .and_then(|kind| numeric_immediate_for_kind_table(kind, value))
+        {
+            return Some(payload);
+        }
+        let kind = origin?;
+        let mapped = kind_to_opcode_table(kind);
+        if mapped == Some(opcode) || (mapped.is_none() && opcode == OpCode::Copy) {
+            return numeric_immediate_for_kind_table(kind, value);
+        }
+        None
     }
 
-    /// Project an activation immediate only at the legacy wire boundary.
-    pub fn activation_wire_value(&self) -> Option<i64> {
-        match *self {
+    pub fn numeric_wire_value(&self) -> Option<i64> {
+        match self {
             Self::FrameEntry(value)
             | Self::FrameHome(value)
             | Self::PublishLocation(value)
             | Self::ActivationSlot(value)
-            | Self::ResumeState(value) => Some(value),
+            | Self::ResumeState(value)
+            | Self::AllocationSize(value)
+            | Self::CallableArity(value)
+            | Self::BuiltinExceptionTag(value)
+            | Self::ExceptionFieldIndex(value) => Some(*value),
+            Self::FrameLocalsShared(shared) => Some(i64::from(*shared)),
             _ => None,
+        }
+    }
+
+    pub fn allocation_size(&self) -> Option<i64> {
+        if let Self::AllocationSize(bytes) = self {
+            Some(*bytes)
+        } else {
+            None
+        }
+    }
+
+    pub fn callable_arity(&self) -> Option<i64> {
+        if let Self::CallableArity(arity) = self {
+            Some(*arity)
+        } else {
+            None
+        }
+    }
+
+    pub fn builtin_exception_tag(&self) -> Option<i64> {
+        if let Self::BuiltinExceptionTag(tag) = self {
+            Some(*tag)
+        } else {
+            None
         }
     }
 
@@ -971,7 +972,12 @@ impl OpPayload {
             | Self::CallArgumentForm(_)
             | Self::ClassLayout(_)
             | Self::FfiDispatch(_)
-            | Self::CodeSlotCount(_) => None,
+            | Self::CodeSlotCount(_)
+            | Self::AllocationSize(_)
+            | Self::CallableArity(_)
+            | Self::BuiltinExceptionTag(_)
+            | Self::ExceptionFieldIndex(_)
+            | Self::FrameLocalsShared(_) => None,
         }
     }
 
@@ -993,7 +999,12 @@ impl OpPayload {
             | Self::CallArgumentForm(_)
             | Self::ClassLayout(_)
             | Self::FfiDispatch(_)
-            | Self::CodeSlotCount(_) => None,
+            | Self::CodeSlotCount(_)
+            | Self::AllocationSize(_)
+            | Self::CallableArity(_)
+            | Self::BuiltinExceptionTag(_)
+            | Self::ExceptionFieldIndex(_)
+            | Self::FrameLocalsShared(_) => None,
         }
     }
 
@@ -1019,7 +1030,12 @@ impl OpPayload {
             | Self::CallArgumentForm(_)
             | Self::ClassLayout(_)
             | Self::FfiDispatch(_)
-            | Self::CodeSlotCount(_) => None,
+            | Self::CodeSlotCount(_)
+            | Self::AllocationSize(_)
+            | Self::CallableArity(_)
+            | Self::BuiltinExceptionTag(_)
+            | Self::ExceptionFieldIndex(_)
+            | Self::FrameLocalsShared(_) => None,
         }
     }
 
@@ -1078,176 +1094,12 @@ pub fn operation_carries_name(opcode: OpCode, origin: Option<crate::OpKind>) -> 
                     || matches!(
                         kind,
                         crate::OpKind::GetAttrSpecialObj
-                            | crate::OpKind::ImportName
                             | crate::OpKind::ExceptionMatchBuiltin
                             | crate::OpKind::ExceptionNewBuiltin
                             | crate::OpKind::ExceptionNewBuiltinEmpty
                             | crate::OpKind::ExceptionNewBuiltinOne
                     )
             }))
-}
-
-pub(crate) fn validate_op_attr_keys<'a>(
-    opcode: OpCode,
-    origin: Option<crate::OpKind>,
-    keys: impl IntoIterator<Item = &'a str>,
-) -> Result<(), &'static str> {
-    let carries_code_slot_count =
-        opcode == OpCode::Copy && origin == Some(crate::OpKind::CodeSlotsInit);
-    for key in keys {
-        match key {
-            "s_value" if operation_carries_name(opcode, origin) => {
-                return Err("legacy s_value attribute is forbidden on named operations");
-            }
-            "s_value" => {
-                return Err("legacy s_value attribute is forbidden; use the typed op data");
-            }
-            "value" if carries_code_slot_count => {
-                return Err("legacy value attr is forbidden on code slot counts");
-            }
-            "value" if OpPayload::activation(opcode, origin, 0).is_some() => {
-                return Err("legacy value attr is forbidden on activation immediates");
-            }
-            "value" if has_field_offset(opcode, origin) => {
-                return Err("legacy value attr is forbidden on field offsets");
-            }
-            "value" if matches!(opcode, OpCode::ConstInt | OpCode::ConstBool) => {
-                return Err("legacy value attr is forbidden on scalar literals");
-            }
-            "bytes"
-                if opcode == OpCode::StringLiteralCellReady
-                    || super::op_kinds_generated::opcode_owned_literal_payload_kind_table(
-                        opcode,
-                    )
-                    .is_some() =>
-            {
-                return Err("legacy attribute is forbidden on owned literals");
-            }
-            "value" if super::op_kinds_generated::opcode_has_exception_label_table(opcode) => {
-                return Err("legacy value attr is forbidden on exception labels");
-            }
-            "fast_math" => return Err("legacy fast_math attribute is forbidden"),
-            "f_value" => {
-                return Err("legacy float attribute is forbidden; use the typed float payload");
-            }
-            "_original_kind" => {
-                return Err(
-                    "legacy _original_kind attribute is forbidden; use the typed origin field",
-                );
-            }
-            "exact_method"
-            | "super_owners"
-            | "exact_field_slots"
-            | "release_plan"
-            | "stable_instance_class"
-            | "runtime_candidate" => {
-                return Err(
-                    "legacy definition fact attribute is forbidden; use typed definition facts",
-                );
-            }
-            "exception_source" | "exception_edge" | "frame_location" | "await_slot"
-            | "lazy_handler_level" | "async_work_poll" => {
-                return Err(
-                    "legacy exception/frame attribute is forbidden; use typed exception/frame metadata",
-                );
-            }
-            "task_kind"
-            | "task_closure_size"
-            | "container_type"
-            | "builtin_name"
-            | "runtime_symbol"
-            | "class_definition"
-            | "native_callable_export"
-            | "native_callable_binding"
-            | "native_callable_symbol"
-            | "native_callable_abi" => {
-                return Err("legacy routing attribute is forbidden; use typed op routing");
-            }
-            "defines_del"
-            | "bound_local"
-            | "frame_slot_release"
-            | "passes_execution_context"
-            | "runtime_requirement_bits"
-            | "no_signed_wrap"
-            | "checked_invocation"
-            | "checked_call_result"
-            | "proven_target"
-            | "inline_tee_step" => {
-                return Err("legacy flag attribute is forbidden; use typed op flags");
-            }
-            "nothrow_proof"
-            | "callback_free_proof"
-            | "inline_int_proof"
-            | "i64_exact_proof"
-            | "release_unobservable"
-            | "bce_safe" => {
-                return Err("legacy proof attribute is forbidden; use typed op proofs");
-            }
-            "vectorize"
-            | "reduction"
-            | "element_type"
-            | "simd_width"
-            | "promoted"
-            | "polyhedral_tileable"
-            | "tile_size" => {
-                return Err("retired loop analysis attribute");
-            }
-            "method_site" => {
-                return Err("legacy method site attribute is forbidden; use typed routing");
-            }
-            "_type_hint" | "type_hint" | "return_type" | "type" => {
-                return Err("retired string type attribute; use typed SSA facts");
-            }
-            "frame_reservation_homes"
-            | "frame_reservation_depth"
-            | "frame_virtual_lexical_level"
-            | "frame_region_callable_admitted"
-            | "frame_prefix_bytes"
-            | "frame_prefix_homes"
-            | "frame_prefix_depth" => {
-                return Err("legacy frame attributes are forbidden; use typed frame admission");
-            }
-            "global_slot_module"
-            | "global_slot_index"
-            | "global_slot_cell"
-            | "global_slot_init_once" => {
-                return Err(
-                    "legacy global-slot attributes are forbidden; use the typed slot reference",
-                );
-            }
-            "python_signature" | "keyword_names" => {
-                return Err("legacy call binding attributes are forbidden; use typed routing");
-            }
-            "callee" => {
-                return Err(
-                    "legacy callee attribute is forbidden; use the typed function reference",
-                );
-            }
-            "native_symbol" | "native_abi" => {
-                return Err("legacy native-call attributes are forbidden; use typed routing");
-            }
-            "argument_custody" => {
-                return Err("legacy argument custody attribute is forbidden; use typed custody");
-            }
-            "exact_result_proof" | "exact_result_range" => {
-                return Err("legacy exact result attribute is forbidden; use typed evidence");
-            }
-            "_simple_out" => {
-                return Err("legacy SimpleIR output attribute is forbidden; use typed transport");
-            }
-            "_var" | "_simple_var_operand" => {
-                return Err("legacy SimpleIR var attribute is forbidden; use typed transport");
-            }
-            "name" | "method" => {
-                return Err("legacy name or method attribute is forbidden; use the typed op name");
-            }
-            _ if key.starts_with("_simple_result_") => {
-                return Err("legacy SimpleIR result attribute is forbidden; use typed transport");
-            }
-            _ => {}
-        }
-    }
-    Ok(())
 }
 
 /// Byte offsets used by field load, store and probe operations.
@@ -1595,8 +1447,9 @@ impl TirOp {
             operands,
             results,
             payload: OpPayload::None,
-            attrs: AttrDict::default(),
             source_span: None,
+            source_site: None,
+            source_op_index: None,
         }
     }
 
@@ -1682,7 +1535,12 @@ impl TirOp {
             | OpPayload::CallArgumentForm(_)
             | OpPayload::ClassLayout(_)
             | OpPayload::FfiDispatch(_)
-            | OpPayload::CodeSlotCount(_) => None,
+            | OpPayload::CodeSlotCount(_)
+            | OpPayload::AllocationSize(_)
+            | OpPayload::CallableArity(_)
+            | OpPayload::BuiltinExceptionTag(_)
+            | OpPayload::ExceptionFieldIndex(_)
+            | OpPayload::FrameLocalsShared(_) => None,
         }
     }
 
@@ -1743,21 +1601,11 @@ impl TirOp {
     }
 
     pub fn set_field_offset(&mut self, offset: i64) {
-        // A generic field operation can carry a legacy transport value.
-        self.attrs.remove("value");
         self.payload = OpPayload::FieldOffset(offset);
     }
 
     pub fn with_field_offset(mut self, offset: i64) -> Self {
         self.set_field_offset(offset);
-        self
-    }
-
-    /// The op with these attributes (HF-1068: string-keyed payloads only
-    /// shrink; prefer a typed field).
-    #[must_use]
-    pub fn with_attrs(mut self, attrs: AttrDict) -> Self {
-        self.attrs = attrs;
         self
     }
 
@@ -1987,24 +1835,19 @@ impl TirOp {
     }
 
     pub fn source_site(&self) -> Option<SourceSite> {
-        SourceSite::from_attrs(&self.attrs)
+        self.source_site
     }
 
     pub fn set_source_site(&mut self, site: SourceSite) {
-        site.write_attrs(&mut self.attrs);
+        self.source_site = Some(site);
     }
 
     pub fn source_op_index(&self) -> Option<usize> {
-        let Some(AttrValue::Int(value)) = self.attrs.get(SOURCE_OP_INDEX_ATTR) else {
-            return None;
-        };
-        usize::try_from(*value).ok()
+        self.source_op_index
     }
 
     pub fn set_source_op_index(&mut self, op_idx: usize) {
-        let value = i64::try_from(op_idx).expect("source op index exceeds i64");
-        self.attrs
-            .insert(SOURCE_OP_INDEX_ATTR.into(), AttrValue::Int(value));
+        self.source_op_index = Some(op_idx);
     }
 
     pub fn inherit_source_from(&mut self, other: &TirOp) {
@@ -2304,7 +2147,6 @@ impl TirOp {
             && self.flags.is_empty()
             && self.exact_result.is_none()
             && self.argument_custody.is_empty()
-            && self.attrs.is_empty()
     }
 
     /// Admit operand and result counts using the same generated schema as
@@ -2446,7 +2288,6 @@ mod tests {
         assert_eq!(op.length_argument(), None);
         op.opcode = OpCode::Copy;
         op.set_name(None);
-        op.attrs.clear();
         op.origin = Some(crate::OpKind::Len);
         assert_eq!(op.length_argument(), Some(ValueId(1)));
         op.results.push(ValueId(3));
@@ -2468,7 +2309,6 @@ mod tests {
         assert_eq!(observation.operands, original.operands);
         assert_eq!(observation.results, original.results);
         assert_eq!(observation.exception_label(), Some(90));
-        assert_eq!(observation.attrs, original.attrs);
         assert_eq!(observation.source_span, original.source_span);
     }
 
@@ -2491,7 +2331,7 @@ mod tests {
 
         let dynbox_op = dead_placeholder_const_for_type(&TirType::DynBox, ValueId(10));
         assert_eq!(dynbox_op.opcode, OpCode::ConstNone);
-        assert!(dynbox_op.attrs.is_empty());
+        assert!(dynbox_op.payload.is_none());
     }
 
     #[test]

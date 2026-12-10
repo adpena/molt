@@ -1935,7 +1935,8 @@ fn materialize(
         Kind::Instance { class, template } => {
             func.value_types.insert(object, TirType::DynBox);
             let mut allocation = TirOp::new(OpCode::ObjectAllocPlanned, vec![*class], vec![object]);
-            allocation.attrs = template.attrs.clone();
+            allocation.payload = template.payload.clone();
+            allocation.inherit_source_from(template);
             allocation.set_simple_ir_var(template.simple_ir_var());
             allocation.set_simple_ir_out(template.simple_ir_out());
             allocation.set_simple_ir_result_names(template.simple_ir_result_names().to_vec());

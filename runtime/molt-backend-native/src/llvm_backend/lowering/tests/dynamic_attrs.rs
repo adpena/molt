@@ -169,8 +169,7 @@ fn lower_dynamic_get_attr_name_uses_operand_name() {
     let entry = func.block_mut(func.entry_block);
     entry.ops.push(
         TirOp::new(OpCode::LoadAttr, vec![ValueId(0), ValueId(1)], vec![result])
-            .with_origin(OpKind::GetAttrName)
-            .with_attrs({ AttrDict::default() }),
+            .with_origin(OpKind::GetAttrName),
     );
     entry.terminator = Terminator::Return {
         values: vec![result],
@@ -309,8 +308,7 @@ fn lower_dynamic_set_attr_name_uses_operand_name() {
             vec![ValueId(0), ValueId(1), ValueId(2)],
             vec![result],
         )
-        .with_origin(OpKind::SetAttrName)
-        .with_attrs({ AttrDict::default() }),
+        .with_origin(OpKind::SetAttrName),
     );
     entry.terminator = Terminator::Return {
         values: vec![result],
@@ -336,8 +334,7 @@ fn lower_dynamic_del_attr_name_uses_operand_name() {
     let entry = func.block_mut(func.entry_block);
     entry.ops.push(
         TirOp::new(OpCode::DelAttr, vec![ValueId(0), ValueId(1)], vec![result])
-            .with_origin(OpKind::DelAttrName)
-            .with_attrs({ AttrDict::default() }),
+            .with_origin(OpKind::DelAttrName),
     );
     entry.terminator = Terminator::Return {
         values: vec![result],
@@ -372,8 +369,7 @@ fn lower_preserved_has_attr_name_calls_runtime() {
         .extend([const_none_def(obj_bits), const_none_def(name_bits)]);
     entry.ops.push(
         TirOp::new(OpCode::Copy, vec![obj_bits, name_bits], vec![result])
-            .with_origin(OpKind::HasAttrName)
-            .with_attrs({ AttrDict::default() }),
+            .with_origin(OpKind::HasAttrName),
     );
     entry.terminator = Terminator::Return {
         values: vec![result],
@@ -435,8 +431,7 @@ fn lower_call_bind_preserves_callargs_builder_abi() {
         .extend([const_none_def(callable), const_none_def(builder)]);
     entry.ops.push(
         TirOp::new(OpCode::Call, vec![callable, builder], vec![result])
-            .with_origin(OpKind::CallBind)
-            .with_attrs({ AttrDict::default() }),
+            .with_origin(OpKind::CallBind),
     );
     entry.terminator = Terminator::Return {
         values: vec![result],
@@ -464,8 +459,7 @@ fn call_bind_with_a_boxed_callable_has_one_consumer_of_its_builder() {
     entry.ops.push(const_int_def(callable, i64::MAX));
     entry.ops.push(
         TirOp::new(OpCode::Call, vec![callable, builder], vec![result])
-            .with_origin(OpKind::CallBind)
-            .with_attrs(AttrDict::from_iter([])),
+            .with_origin(OpKind::CallBind),
     );
     entry.terminator = Terminator::Return {
         values: vec![result],

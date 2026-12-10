@@ -197,7 +197,7 @@ fn id_of(module: &TirModule, name: &str) -> FunctionId {
 fn factory_result_specializes_a_field_only_clone() {
     use molt_ir::OpKind;
     use molt_ir::tir::op_kinds_generated::kind_to_opcode_table;
-    use molt_ir::tir::ops::{AttrValue, OpDefinitionFacts};
+    use molt_ir::tir::ops::OpDefinitionFacts;
 
     let symbol = "class:m:Point";
     let class = TirType::Class(molt_ir::ClassId::of_definition(symbol));
@@ -249,7 +249,6 @@ fn factory_result_specializes_a_field_only_clone() {
     let result = read.fresh_value();
     let mut get = field_op(OpKind::GetAttrGenericObj, vec![point], vec![result]);
     get.set_name(Some(read.intern_name("x")));
-    get.attrs.insert("value".into(), AttrValue::Int(0));
     push(&mut read, entry, get);
     observe(&mut read, entry);
     read.block_mut(entry).terminator = Terminator::Return {

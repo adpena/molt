@@ -366,12 +366,7 @@ fn unroll_counted_loop(func: &mut TirFunction, c: &CountedLoop, stats: &mut Pass
                 .iter()
                 .map(|v| remap.get(v).copied().unwrap_or(*v))
                 .collect();
-            landing_ops.push(clone_op_with(
-                op,
-                new_operands,
-                new_results.clone(),
-                op.attrs.clone(),
-            ));
+            landing_ops.push(clone_op_with(op, new_operands, new_results.clone()));
             stats.ops_added += 1;
             stats.values_changed += new_results.len();
         }
@@ -418,7 +413,7 @@ fn unroll_counted_loop(func: &mut TirFunction, c: &CountedLoop, stats: &mut Pass
                 fresh
             })
             .collect();
-        let cloned = clone_op_with(op, operands, results, op.attrs.clone());
+        let cloned = clone_op_with(op, operands, results);
         stats.ops_added += 1;
         stats.values_changed += cloned.results.len();
         landing_ops.push(cloned);

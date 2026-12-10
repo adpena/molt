@@ -82,16 +82,12 @@ fn local_frame_credit_is_guarded_on_early_normal_and_suspension_returns() {
         else_block: early,
         else_args: vec![],
     };
-    let marker = |kind, attrs| {
-        TirOp::new(OpCode::Copy, vec![], vec![])
-            .with_origin(kind)
-            .with_attrs(attrs)
-    };
+    let marker = |kind| TirOp::new(OpCode::Copy, vec![], vec![]).with_origin(kind);
     let owner = func.intern_name("frame_return_edges");
     func.insert_block(TirBlock {
         id: entered,
         args: vec![],
-        ops: vec![marker(OpKind::TraceEnterSlot, AttrDict::default()).with_name(owner)],
+        ops: vec![marker(OpKind::TraceEnterSlot).with_name(owner)],
         terminator: Terminator::CondBranch {
             cond: args[1],
             then_block: normal,
@@ -102,7 +98,7 @@ fn local_frame_credit_is_guarded_on_early_normal_and_suspension_returns() {
     });
     for (id, ops) in [
         (early, vec![]),
-        (normal, vec![marker(OpKind::TraceExit, AttrDict::default())]),
+        (normal, vec![marker(OpKind::TraceExit)]),
         (suspension, vec![]),
     ] {
         func.insert_block(TirBlock {
@@ -176,9 +172,7 @@ fn path_local_try_markers_do_not_duplicate_explicit_exception_stack_state() {
     let previous_baseline = func.fresh_value();
     let marker = |opcode| TirOp::new(opcode, vec![], vec![]).with_exception_label(100);
     let runtime = |kind: OpKind, operands, results| {
-        TirOp::new(OpCode::Copy, operands, results)
-            .with_origin(kind)
-            .with_attrs(AttrDict::from_iter([]))
+        TirOp::new(OpCode::Copy, operands, results).with_origin(kind)
     };
     let entry = func.block_mut(func.entry_block);
     entry.ops.extend([
@@ -280,10 +274,7 @@ fn task_allocation_failure_skips_initialization_and_rejoins_cleanup() {
                     .with_origin(OpKind::TraceEnterSlot)
                     .with_name(owner),
             );
-            let attrs = AttrDict::from_iter([(
-                "value".into(),
-                AttrValue::Int(i64::from(payload_base) + (payload_count as i64) * 8),
-            )]);
+            let bytes = i64::from(payload_base) + (payload_count as i64) * 8;
             let origin = call_async.then_some(OpKind::CallAsync);
             let opcode = if call_async {
                 OpCode::Copy
@@ -302,7 +293,7 @@ fn task_allocation_failure_skips_initialization_and_rejoins_cleanup() {
                 TirOp::new(opcode, operands, vec![result])
                     .with_origin(origin)
                     .with_callee(poll_id)
-                    .with_attrs(attrs)
+                    .with_payload(molt_ir::tir::ops::OpPayload::AllocationSize(bytes))
                     .with_routing(molt_ir::tir::op_routing::OpRouting {
                         task_kind: task_kind.and_then(molt_ir::task_kind::TaskKind::parse),
                         ..Default::default()
@@ -316,11 +307,9 @@ fn task_allocation_failure_skips_initialization_and_rejoins_cleanup() {
                     .ops
                     .push(TirOp::new(OpCode::DecRef, vec![arg], vec![]));
             }
-            entry.ops.push(
-                TirOp::new(OpCode::Copy, vec![], vec![])
-                    .with_origin(OpKind::TraceExit)
-                    .with_attrs(AttrDict::from_iter([])),
-            );
+            entry
+                .ops
+                .push(TirOp::new(OpCode::Copy, vec![], vec![]).with_origin(OpKind::TraceExit));
             entry.terminator = Terminator::Return {
                 values: vec![result],
             };
@@ -558,7 +547,6 @@ fn llvm_task_producers_emit_runtime_keys_and_compiled_code_addresses() {
             );
             let result = function.fresh_value();
             let entry = function.block_mut(function.entry_block);
-            let attrs = AttrDict::from_iter([("value".into(), AttrValue::Int(16))]);
             let origin = call_async.then_some(OpKind::CallAsync);
             entry.ops.push(
                 TirOp::new(
@@ -577,7 +565,11 @@ fn llvm_task_producers_emit_runtime_keys_and_compiled_code_addresses() {
                 .with_origin(origin)
                 .with_runtime(runtime)
                 .with_callee(callee)
-                .with_attrs(attrs)
+                .with_payload(if call_async {
+                    molt_ir::tir::ops::OpPayload::None
+                } else {
+                    molt_ir::tir::ops::OpPayload::AllocationSize(16)
+                })
                 .with_routing(molt_ir::tir::op_routing::OpRouting {
                     task_kind: Some(molt_ir::task_kind::TaskKind::Future),
                     ..Default::default()

@@ -1,10 +1,9 @@
 use super::*;
-use crate::tir::ops::{AttrDict, OpCode};
+use crate::tir::ops::{OpCode, OpPayload};
 
 fn allocation(opcode: OpCode, payload: i64) -> TirOp {
-    let mut attrs = AttrDict::default();
-    attrs.insert("value".into(), AttrValue::Int(payload));
-    TirOp::new(opcode, vec![ValueId(0)], vec![ValueId(1)]).with_attrs(attrs)
+    TirOp::new(opcode, vec![ValueId(0)], vec![ValueId(1)])
+        .with_payload(OpPayload::AllocationSize(payload))
 }
 
 #[test]
@@ -52,12 +51,8 @@ fn allocation_shape_and_payload_are_required() {
         match defect {
             "operand" => op.operands.clear(),
             "result" => op.results.push(ValueId(2)),
-            "missing" => {
-                op.attrs.remove("value");
-            }
-            "type" => {
-                op.attrs.insert("value".into(), AttrValue::Bool(true));
-            }
+            "missing" => op.payload = OpPayload::None,
+            "type" => op.payload = OpPayload::Bool(true),
             "opcode" => op.opcode = OpCode::Alloc,
             _ => unreachable!(),
         }

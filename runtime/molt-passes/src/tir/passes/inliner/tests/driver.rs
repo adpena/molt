@@ -709,7 +709,7 @@ fn capture_budget_removes_call_and_local_allocation_only_for_noncapturing_formal
         let root = func.fresh_value();
         let result = func.fresh_value();
         let mut allocation = TirOp::new(OpCode::Alloc, vec![], vec![root]);
-        allocation.attrs.insert("value".into(), AttrValue::Int(8));
+        allocation.payload = molt_ir::tir::ops::OpPayload::AllocationSize(8);
         if finalizer {
             allocation.set_flag(molt_ir::tir::op_flags::TirOpFlag::DefinesDel, true);
         }

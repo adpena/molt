@@ -1,7 +1,7 @@
 use super::*;
 use crate::tir::blocks::TirBlock;
 use crate::tir::numeric_facts::python_range_len;
-use crate::tir::ops::{AttrValue, OpPayload, TirOp};
+use crate::tir::ops::{OpPayload, TirOp};
 use crate::tir::types::TirType;
 use molt_ir::tir::names::TirNameInterner;
 
@@ -689,7 +689,7 @@ fn malformed_producers_never_seed_rewrite_or_fold_downstream_control() {
                 );
                 assert_eq!(entry.ops[1].operands, producer.operands);
                 assert_eq!(entry.ops[1].results, producer.results);
-                assert_eq!(entry.ops[1].attrs, producer.attrs);
+                assert_eq!(entry.ops[1].source_site(), producer.source_site());
                 assert_eq!(entry.ops[2].opcode, OpCode::Add);
                 assert_eq!(entry.ops[3].opcode, OpCode::CallBuiltin);
                 assert!(matches!(entry.terminator, Terminator::CondBranch { .. }));
@@ -773,7 +773,7 @@ fn unproved_float_calls_and_operators_retain_runtime_evaluation() {
         let retained = &after[values.len()];
         assert_eq!(retained.opcode, call.opcode, "{name}/{values:?}");
         assert_eq!(retained.operands, call.operands);
-        assert_eq!(retained.attrs, call.attrs);
+        assert_eq!(retained.source_site(), call.source_site());
         assert_eq!(after[values.len() + 1].opcode, OpCode::CallBuiltin);
     }
     for opcode in [OpCode::Pow, OpCode::FloorDiv, OpCode::Mod] {
@@ -889,7 +889,7 @@ fn callable_metadata_never_turns_a_receiver_into_a_bound_callable() {
             );
             assert_eq!(after[3].opcode, call.opcode, "{spelling}");
             assert_eq!(after[3].operands, call.operands);
-            assert_eq!(after[3].attrs, call.attrs);
+            assert_eq!(after[3].source_site(), call.source_site());
             assert_eq!(after[4].opcode, OpCode::CallBuiltin);
         }
     }
@@ -941,7 +941,7 @@ fn mutable_lookup_names_do_not_establish_builtin_identity() {
             );
             assert_eq!(after[3].opcode, call.opcode, "{name}/{count}");
             assert_eq!(after[3].operands, call.operands);
-            assert_eq!(after[3].attrs, call.attrs);
+            assert_eq!(after[3].source_site(), call.source_site());
             assert_eq!(after[4].opcode, OpCode::CallBuiltin);
         }
     }
@@ -967,7 +967,6 @@ fn builtin_dispatch_view_separates_name_and_arguments_and_rejects_conflicts() {
     for dynamic in [false, true] {
         let mut call = make_call_builtin(&mut names, 2, "len", vec![1]);
         if dynamic {
-            call.attrs.clear();
             call.set_name(None);
             call.origin = None;
             call.operands.insert(0, ValueId(0));
@@ -979,18 +978,14 @@ fn builtin_dispatch_view_separates_name_and_arguments_and_rejects_conflicts() {
         );
         assert_eq!(after[2].opcode, OpCode::CallBuiltin);
     }
-    for (origin, conflicting_name, callee) in [
-        (Some(molt_ir::OpKind::Print), None, None),
-        (Some(molt_ir::OpKind::Add), None, None),
-        (None, Some("abs"), None),
-        (None, None, Some(molt_ir::FunctionId(0))),
+    for (origin, callee) in [
+        (Some(molt_ir::OpKind::Print), None),
+        (Some(molt_ir::OpKind::Add), None),
+        (None, Some(molt_ir::FunctionId(0))),
     ] {
         let mut call = make_call_builtin(&mut names, 1, "len", vec![0]);
         call.origin = origin;
         call.callee = callee;
-        if let Some(name) = conflicting_name {
-            call.attrs = AttrDict::from_iter([("s_value".into(), AttrValue::Str(name.into()))]);
-        }
         // These are deliberately malformed local-analysis inputs, not
         // admitted pipeline fixtures. Prove rejection at the real boundary
         // separately, then retain SCCP's independent no-fold obligation.
@@ -1017,7 +1012,7 @@ fn builtin_dispatch_view_separates_name_and_arguments_and_rejects_conflicts() {
         let after = &rejected.block(rejected.entry_block).ops;
         assert_eq!(after[1].opcode, call.opcode, "{call:?}");
         assert_eq!(after[1].callee, callee);
-        assert_eq!(after[1].attrs, call.attrs);
+        assert_eq!(after[1].source_site(), call.source_site());
         assert_eq!(after[1].operands, call.operands);
         assert_eq!(after[1].results, call.results);
     }

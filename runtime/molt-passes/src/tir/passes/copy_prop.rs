@@ -20,7 +20,7 @@ use molt_ir::deterministic_hash::HashSet;
 use super::PassStats;
 use super::value_identity::{build_forwarding_map, resolve_copy};
 use crate::tir::function::TirFunction;
-use crate::tir::ops::{AttrValue, TirOp};
+use crate::tir::ops::TirOp;
 use crate::tir::values::ValueId;
 
 /// A value-identity proof plus a closed metadata transport contract. Authored
@@ -53,22 +53,6 @@ fn removable_copy_source(op: &TirOp) -> Option<ValueId> {
         || op.exception_frame_metadata() != Default::default()
     {
         return None;
-    }
-    for (key, value) in &op.attrs {
-        let provenance = matches!(
-            (key.as_str(), value),
-            (crate::tir::ops::SOURCE_FILE_ATTR, AttrValue::Str(_),)
-                | (
-                    crate::tir::ops::SOURCE_LINE_ATTR
-                        | crate::tir::ops::SOURCE_COL_ATTR
-                        | crate::tir::ops::SOURCE_END_COL_ATTR
-                        | crate::tir::ops::SOURCE_OP_INDEX_ATTR,
-                    AttrValue::Int(_),
-                )
-        );
-        if !provenance {
-            return None;
-        }
     }
     Some(source)
 }
@@ -128,7 +112,7 @@ mod tests {
     use super::*;
     use crate::tir::blocks::Terminator;
     use crate::tir::function::TirFunction;
-    use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
+    use crate::tir::ops::{OpCode, TirOp};
     use crate::tir::types::TirType;
     use crate::tir::values::ValueId;
 
@@ -168,41 +152,6 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // Test 2: copy with attrs (fused, origin) is NOT propagated
-    // -----------------------------------------------------------------------
-    #[test]
-    fn attributed_copy_not_propagated() {
-        let mut func = TirFunction::new(
-            "f".into(),
-            vec![],
-            TirType::I64,
-            molt_ir::FunctionReturnAbi::Value,
-        );
-        let a = func.fresh_value();
-        let b = func.fresh_value();
-
-        let entry = func.block_mut(func.entry_block);
-        entry.ops.push(TirOp::const_int(15, a));
-        // Copy with a fused attribute — must NOT be propagated.
-        entry
-            .ops
-            .push(TirOp::new(OpCode::Copy, vec![a], vec![b]).with_attrs({
-                let mut m = AttrDict::default();
-                m.insert("fused".into(), AttrValue::Str("sum".into()));
-                m
-            }));
-        entry.terminator = Terminator::Return { values: vec![b] };
-
-        let stats = run(&mut func);
-        assert_eq!(stats.values_changed, 0);
-
-        // The return should still reference `b`, not `a`.
-        match &func.block(func.entry_block).terminator {
-            Terminator::Return { values } => assert_eq!(values[0], b),
-            _ => panic!("expected Return"),
-        }
-    }
-
     // -----------------------------------------------------------------------
     // Test 3: operand replacement in non-Copy ops
     // -----------------------------------------------------------------------
@@ -271,10 +220,10 @@ mod tests {
 mod final_projection_tests {
     use super::*;
     use crate::tir::blocks::Terminator;
-    use crate::tir::ops::{AttrDict, OpCode};
+    use crate::tir::ops::OpCode;
     use crate::tir::types::TirType;
 
-    fn function_with_copy(origin: Option<molt_ir::OpKind>, attrs: AttrDict) -> TirFunction {
+    fn function_with_copy(origin: Option<molt_ir::OpKind>) -> TirFunction {
         let mut function = TirFunction::new(
             "copy_projection".into(),
             vec![TirType::DynBox],
@@ -286,7 +235,6 @@ mod final_projection_tests {
         entry.ops.push(
             TirOp::new(OpCode::Copy, vec![ValueId(0)], vec![result])
                 .with_origin(origin)
-                .with_attrs(attrs)
                 .with_span((10, 20)),
         );
         entry.terminator = Terminator::Return {
@@ -303,13 +251,12 @@ mod final_projection_tests {
             molt_ir::OpKind::LoadVar,
             molt_ir::OpKind::IdentityAlias,
         ] {
-            let mut function = function_with_copy(
-                Some(kind),
-                AttrDict::from_iter([
-                    ("_source_line".into(), AttrValue::Int(7)),
-                    ("_source_op_idx".into(), AttrValue::Int(41)),
-                ]),
+            let mut function = function_with_copy(Some(kind));
+            let copy = &mut function.block_mut(function.entry_block).ops[0];
+            copy.set_source_site(
+                molt_ir::tir::ops::SourceSite::from_line_col(7, None, None).unwrap(),
             );
+            copy.set_source_op_index(41);
             let name = function.intern_name("authored");
             function.block_mut(function.entry_block).ops[0].set_simple_ir_out(Some(name));
             run(&mut function);
@@ -323,7 +270,7 @@ mod final_projection_tests {
 
     #[test]
     fn mutable_owned_observable_and_unknown_copies_are_not_erased() {
-        let mut local = function_with_copy(None, AttrDict::default());
+        let mut local = function_with_copy(None);
         let name = local.intern_name("mutable_slot");
         local.block_mut(local.entry_block).ops[0]
             .set_simple_ir_var(Some(molt_ir::tir::ops::SimpleIrVar::new(name, None)));
@@ -331,31 +278,24 @@ mod final_projection_tests {
         assert_eq!(run(&mut local).total_changes(), 0);
         assert_eq!(local, before);
         for origin in [molt_ir::OpKind::StoreVar, molt_ir::OpKind::BindingAlias] {
-            let mut function = function_with_copy(Some(origin), AttrDict::default());
+            let mut function = function_with_copy(Some(origin));
             let name = function.intern_name("visible");
             function.block_mut(function.entry_block).ops[0].set_simple_ir_out(Some(name));
             let before = function.clone();
             assert_eq!(run(&mut function).total_changes(), 0, "{origin:?}");
             assert_eq!(function, before, "{origin:?}");
         }
-        let mut unknown = function_with_copy(
-            None,
-            AttrDict::from_iter([("fused".into(), AttrValue::Str("observable".into()))]),
-        );
-        let before = unknown.clone();
-        assert_eq!(run(&mut unknown).total_changes(), 0);
-        assert_eq!(unknown, before);
         for flag in [
             molt_ir::tir::op_flags::TirOpFlag::BoundLocal,
             molt_ir::tir::op_flags::TirOpFlag::PassesExecutionContext,
         ] {
-            let mut function = function_with_copy(None, AttrDict::default());
+            let mut function = function_with_copy(None);
             function.block_mut(function.entry_block).ops[0].set_flag(flag, true);
             let before = function.clone();
             assert_eq!(run(&mut function).total_changes(), 0, "{flag:?}");
             assert_eq!(function, before, "{flag:?}");
         }
-        let mut function = function_with_copy(None, AttrDict::default());
+        let mut function = function_with_copy(None);
         function.block_mut(function.entry_block).ops[0].set_exception_frame_metadata(
             molt_ir::tir::ops::ExceptionFrameMetadata {
                 async_work_poll: true,
@@ -365,7 +305,7 @@ mod final_projection_tests {
         let before = function.clone();
         assert_eq!(run(&mut function).total_changes(), 0);
         assert_eq!(function, before);
-        let mut function = function_with_copy(None, AttrDict::default());
+        let mut function = function_with_copy(None);
         let name = function.intern_name("must_run");
         function.block_mut(function.entry_block).ops[0].set_routing(
             molt_ir::tir::op_routing::OpRouting {
@@ -376,7 +316,7 @@ mod final_projection_tests {
         let before = function.clone();
         assert_eq!(run(&mut function).total_changes(), 0);
         assert_eq!(function, before);
-        let mut function = function_with_copy(None, AttrDict::default());
+        let mut function = function_with_copy(None);
         function.block_mut(function.entry_block).ops[0]
             .set_argument_custody(&[crate::ir::ParameterCustody::Transferred]);
         let before = function.clone();

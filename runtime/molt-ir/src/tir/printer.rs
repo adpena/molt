@@ -6,7 +6,7 @@
 use super::blocks::{BlockId, Terminator, TirBlock};
 use super::function::{TirFunction, TirModule};
 use super::names::TirNameInterner;
-use super::ops::{AttrValue, Dialect, TirOp};
+use super::ops::{Dialect, TirOp};
 use super::types::{FuncSignature, TirType};
 
 // ---------------------------------------------------------------------------
@@ -130,24 +130,10 @@ fn print_op(op: &TirOp, names: &TirNameInterner) -> String {
         .collect::<Vec<_>>()
         .join(", ");
 
-    // Attributes.
-    let attrs_str = if op.attrs.is_empty() {
+    let attrs_str = if op.flags().is_empty() {
         String::new()
     } else {
-        let mut pairs: Vec<(&String, &AttrValue)> = op.attrs.iter().collect();
-        pairs.sort_by_key(|(k, _)| k.as_str());
-        let inner = pairs
-            .iter()
-            .map(|(k, v)| format!("{}: {}", k, print_attr_value(v)))
-            .collect::<Vec<_>>()
-            .join(", ");
-        format!(" {{{}}}", inner)
-    };
-
-    let attrs_str = if op.flags().is_empty() {
-        attrs_str
-    } else {
-        format!(" flags={:?}{attrs_str}", op.flags())
+        format!(" flags={:?}", op.flags())
     };
     let attrs_str = match op.argument_custody() {
         Some(custody) => format!(" argument_custody={custody:?}{attrs_str}"),
@@ -407,15 +393,6 @@ pub fn print_terminator(term: &Terminator) -> String {
         }
         Terminator::Unwind => "unwind".to_string(),
         Terminator::Unreachable => "unreachable".to_string(),
-    }
-}
-
-pub fn print_attr_value(val: &AttrValue) -> String {
-    match val {
-        AttrValue::Int(i) => i.to_string(),
-        AttrValue::Str(s) => format!("{:?}", s),
-        AttrValue::Bool(b) => b.to_string(),
-        AttrValue::Bytes(bytes) => format!("bytes<{}>", bytes.len()),
     }
 }
 

@@ -324,9 +324,7 @@ mod tests {
                         .unwrap();
                     // Heap _DeadlockError, promoting OSError, unknown tag.
                     let tag = [26, 21, -1][refusal - 4];
-                    constructor
-                        .attrs
-                        .insert("value".into(), AttrValue::Int(tag));
+                    constructor.payload = molt_ir::tir::ops::OpPayload::BuiltinExceptionTag(tag);
                 }
                 _ => {
                     f.label_id_map.insert(target.0, 91);

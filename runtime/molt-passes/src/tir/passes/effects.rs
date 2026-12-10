@@ -154,12 +154,8 @@ mod tests {
 
     #[test]
     fn builtin_reference_lookup_keeps_opaque_effects_without_allocation_facts() {
-        use crate::tir::ops::{AttrDict, AttrValue};
         let mut names = molt_ir::tir::names::TirNameInterner::default();
         for named in [false, true] {
-            let mut attrs = AttrDict::default();
-
-            attrs.insert("value".into(), AttrValue::Int(1));
             let op = TirOp::new(
                 OpCode::Copy,
                 if named { vec![ValueId(0)] } else { vec![] },
@@ -167,7 +163,7 @@ mod tests {
             )
             .with_origin(molt_ir::OpKind::BuiltinFunc)
             .with_runtime(molt_ir::runtime_fn_generated::RuntimeFn::Len)
-            .with_attrs(attrs)
+            .with_payload(molt_ir::tir::ops::OpPayload::CallableArity(1))
             .with_routing(molt_ir::tir::op_routing::OpRouting {
                 builtin_name: named.then(|| names.intern("len")),
                 ..Default::default()

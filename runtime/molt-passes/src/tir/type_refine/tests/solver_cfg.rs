@@ -294,18 +294,8 @@ fn fixpoint_converges() {
     let ops = vec![
         TirOp::const_int(1, ValueId(0)),
         TirOp::const_int(2, ValueId(1)),
-        make_op(
-            OpCode::Add,
-            vec![ValueId(0), ValueId(1)],
-            vec![ValueId(2)],
-            AttrDict::default(),
-        ),
-        make_op(
-            OpCode::Add,
-            vec![ValueId(2), ValueId(0)],
-            vec![ValueId(3)],
-            AttrDict::default(),
-        ),
+        make_op(OpCode::Add, vec![ValueId(0), ValueId(1)], vec![ValueId(2)]),
+        make_op(OpCode::Add, vec![ValueId(2), ValueId(0)], vec![ValueId(3)]),
     ];
     let mut func = single_block_func(ops, 4);
     let refined = refine_types(&mut func);
@@ -333,7 +323,6 @@ fn dynbox_stays_dynbox_for_unknown_operands() {
             OpCode::Add,
             vec![ValueId(0), ValueId(1)],
             vec![ValueId(2)],
-            AttrDict::default(),
         )],
         terminator: Terminator::Return {
             values: vec![ValueId(2)],
@@ -364,12 +353,10 @@ fn dynbox_stays_dynbox_for_unknown_operands() {
 fn dynamic_transfer_widens_stale_precise_result_and_stays_idempotent() {
     let source = ValueId(0);
     let result = ValueId(1);
-    let attrs = AttrDict::default();
 
     let mut func = single_block_func(
         vec![
-            make_op(OpCode::Copy, vec![source], vec![result], attrs)
-                .with_origin(molt_ir::OpKind::CopyVar),
+            make_op(OpCode::Copy, vec![source], vec![result]).with_origin(molt_ir::OpKind::CopyVar),
         ],
         2,
     );
@@ -403,12 +390,7 @@ fn never_bottom_waits_for_late_dominator_and_drops_stale_result_fact() {
     let body = TirBlock {
         id: body_id,
         args: vec![],
-        ops: vec![make_op(
-            OpCode::Copy,
-            vec![source],
-            vec![alias],
-            AttrDict::default(),
-        )],
+        ops: vec![make_op(OpCode::Copy, vec![source], vec![alias])],
         terminator: Terminator::Return {
             values: vec![alias],
         },
@@ -467,14 +449,7 @@ fn never_bottom_waits_for_late_dominator_and_drops_stale_result_fact() {
 #[test]
 fn dense_check_exception_results_are_top_and_idempotent() {
     let ops: Vec<TirOp> = (0..1024)
-        .map(|idx| {
-            make_op(
-                OpCode::CheckException,
-                vec![],
-                vec![ValueId(idx)],
-                AttrDict::default(),
-            )
-        })
+        .map(|idx| make_op(OpCode::CheckException, vec![], vec![ValueId(idx)]))
         .collect();
     let mut func = single_block_func(ops, 1024);
     func.name = "dense_exception_poll".into();
@@ -540,12 +515,7 @@ fn copy_argument_chain(
                 id: argument,
                 ty: TirType::DynBox,
             }],
-            ops: vec![make_op(
-                OpCode::Copy,
-                vec![argument],
-                vec![result],
-                AttrDict::default(),
-            )],
+            ops: vec![make_op(OpCode::Copy, vec![argument], vec![result])],
             terminator: if position == length {
                 Terminator::Return {
                     values: vec![result],
@@ -664,26 +634,11 @@ fn recursive_constructor_facts_stabilize_without_growing_nested_bottom() {
             // exercises the same recursive backedge as Tuple(T) and Box(T).
             let body_ops = if constructor == OpCode::GetIter {
                 vec![
-                    make_op(
-                        OpCode::BuildTuple,
-                        vec![argument],
-                        vec![ValueId(4)],
-                        AttrDict::default(),
-                    ),
-                    make_op(
-                        constructor,
-                        vec![ValueId(4)],
-                        vec![result],
-                        AttrDict::default(),
-                    ),
+                    make_op(OpCode::BuildTuple, vec![argument], vec![ValueId(4)]),
+                    make_op(constructor, vec![ValueId(4)], vec![result]),
                 ]
             } else {
-                vec![make_op(
-                    constructor,
-                    vec![argument],
-                    vec![result],
-                    AttrDict::default(),
-                )]
+                vec![make_op(constructor, vec![argument], vec![result])]
             };
             func.insert_block(TirBlock {
                 id: body,

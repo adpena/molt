@@ -13,7 +13,7 @@ use molt_ir::runtime_fn_generated::{RuntimeBoxedReturn, RuntimeFn};
 use super::builder::{CodegenBuilder, SiteBody};
 use super::function::FunctionCx;
 use super::value_table::HeldCarrier;
-use crate::tir::ops::{AttrValue, OpCode, OpPayload, TirOp};
+use crate::tir::ops::{OpCode, OpPayload, TirOp};
 use crate::tir::types::TirType;
 
 /// One borrowed word range in an entry array this operation owns: its
@@ -365,11 +365,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
         // Where the late stage placed it, an unproven sequence iterator steps
         // inline (`molt_codegen_abi::iter_step`); its miss is this entry.
         let inline_step = function == RuntimeFn::IterNextUnboxed
-            && matches!(
-                op.attrs
-                    .get(crate::tir::passes::fast_path_expansion::INLINE_ITER_STEP),
-                Some(AttrValue::Bool(true))
-            );
+            && op.has_flag(molt_ir::tir::op_flags::TirOpFlag::InlineIterStep);
         let done = if inline_step {
             let admission = b.refcount_admission();
             let admission = b.word_value(admission);

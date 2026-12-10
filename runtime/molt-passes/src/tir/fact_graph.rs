@@ -18,7 +18,7 @@ use super::op_kinds_generated::{
     ExplicitReleaseOperands, RefcountBalanceRole, opcode_explicit_release_operands_table,
     opcode_is_escape_alloc_site_table, opcode_refcount_balance_role_table,
 };
-use super::ops::{AttrValue, SOURCE_FILE_ATTR, TirOp};
+use super::ops::TirOp;
 use super::types::TirType;
 use super::values::ValueId;
 use crate::repr::Repr;
@@ -320,10 +320,7 @@ fn ensure_node(nodes: &mut BTreeMap<u32, NodeBuilder>, value: ValueId) -> &mut N
 }
 
 fn function_source_file(func: &TirFunction) -> Option<&str> {
-    match func.attrs.get(SOURCE_FILE_ATTR) {
-        Some(AttrValue::Str(source_file)) if !source_file.is_empty() => Some(source_file.as_str()),
-        _ => None,
-    }
+    func.source_file.as_deref()
 }
 
 fn fact_source_site(op: &TirOp, source_file: Option<&str>) -> Option<FactSourceSite> {
@@ -872,7 +869,7 @@ fn dedupe_consumers(mut consumers: Vec<FactConsumer>) -> Vec<FactConsumer> {
 mod tests {
     use super::*;
     use crate::tir::blocks::{BlockId, TirBlock};
-    use crate::tir::ops::{AttrValue, OpCode, SOURCE_FILE_ATTR, SourceSite};
+    use crate::tir::ops::{OpCode, SourceSite};
     use crate::tir::values::TirValue;
 
     fn op(opcode: OpCode, operands: Vec<ValueId>, results: Vec<ValueId>) -> TirOp {
@@ -1015,10 +1012,7 @@ mod tests {
             TirType::None,
             molt_ir::FunctionReturnAbi::Void,
         );
-        func.attrs.insert(
-            SOURCE_FILE_ATTR.into(),
-            AttrValue::Str("app.py".to_string()),
-        );
+        func.source_file = Some("app.py".to_string());
         let root = func.fresh_value();
         func.value_types.insert(root, TirType::DynBox);
         let mut alloc = op(OpCode::Alloc, vec![], vec![root]);

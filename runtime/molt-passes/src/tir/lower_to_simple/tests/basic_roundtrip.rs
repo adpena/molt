@@ -1001,8 +1001,7 @@ fn named_store_substitution_changes_source_but_not_destination() {
 fn named_store_cannot_invent_a_destination_from_its_result() {
     super::super::op_lowering::lower_op_many(
         &TirOp::new(OpCode::Copy, vec![ValueId(1)], vec![ValueId(2)])
-            .with_origin(molt_ir::OpKind::StoreVar)
-            .with_attrs(AttrDict::from_iter([])),
+            .with_origin(molt_ir::OpKind::StoreVar),
         &Default::default(),
         &SimpleValueNames::default(),
     );

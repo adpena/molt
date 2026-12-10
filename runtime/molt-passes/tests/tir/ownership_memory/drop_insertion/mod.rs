@@ -4,7 +4,7 @@ pub(super) use molt_ir::ParameterCustody;
 pub(super) use molt_passes::tir::analysis::AnalysisManager;
 pub(super) use molt_passes::tir::blocks::{BlockId, LoopRole, Terminator, TirBlock};
 pub(super) use molt_passes::tir::function::TirFunction;
-pub(super) use molt_passes::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
+pub(super) use molt_passes::tir::ops::{OpCode, TirOp};
 pub(super) use molt_passes::tir::passes::drop_insertion::run;
 pub(super) use molt_passes::tir::passes::liveness::TirLiveness;
 pub(super) use molt_passes::tir::types::TirType;

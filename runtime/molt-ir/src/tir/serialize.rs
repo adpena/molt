@@ -9,10 +9,7 @@ use super::function::TirFunction;
 use super::names::TirNameInterner;
 use super::op_flags::TirOpFlags;
 use super::op_routing::{ClassDefinition, OpRouting};
-use super::ops::{
-    AttrDict, AttrValue, Dialect, ExceptionFrameMetadata, OpCode, OpDefinitionFacts, OpPayload,
-    TirOp,
-};
+use super::ops::{Dialect, ExceptionFrameMetadata, OpCode, OpDefinitionFacts, OpPayload, TirOp};
 use super::types::TirType;
 use super::values::{TirValue, ValueId};
 use crate::{ExecutionContextPolicy, FunctionReturnAbi};
@@ -20,6 +17,7 @@ use std::sync::Arc;
 
 /// Wire-format identity shared by the function codec and prepared cache keys.
 ///
+/// v42: numeric immediates and source coordinates are typed; attribute maps were removed.
 /// v41: program slots and frame admission use interned owners.
 /// v40: runtime entries carry no parallel symbol or bound-method hint.
 /// v39: calls and poll bodies keep their admitted target instead of a name.
@@ -56,9 +54,10 @@ use std::sync::Arc;
 /// v8: definition facts are stored as typed payloads.
 /// v7: a specialized clone carries its exact parameter types (HF-847 slice 3);
 /// v6 made callees relocations into `callee_symbols` (slice 1, I5).
-pub const TIR_FUNCTION_CACHE_MAGIC: &[u8] = b"MOLT:TIRFUNC:v41\0";
+pub const TIR_FUNCTION_CACHE_MAGIC: &[u8] = b"MOLT:TIRFUNC:v42\0";
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct TirFunctionArtifact {
     name: String,
     /// The symbols of the functions this body calls, in first-use order. An
@@ -93,7 +92,7 @@ struct TirFunctionArtifact {
     frame_locals_exposed: bool,
     #[serde(default)]
     parameter_custody: Box<[crate::ir::ParameterCustody]>,
-    attrs: Vec<(String, AttrValue)>,
+    source_file: Option<String>,
     value_types: Vec<(ValueId, TirType)>,
     has_exception_handling: bool,
     label_id_map: Vec<(u32, i64)>,
@@ -112,6 +111,7 @@ struct TirBlockArtifact {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct TirOpArtifact {
     dialect: Dialect,
     opcode: OpCode,
@@ -145,8 +145,9 @@ struct TirOpArtifact {
     results: Vec<ValueId>,
     #[serde(default, skip_serializing_if = "OpPayload::is_none")]
     payload: OpPayload,
-    attrs: Vec<(String, AttrValue)>,
     source_span: Option<(u32, u32)>,
+    source_site: Option<super::ops::SourceSite>,
+    source_op_index: Option<usize>,
 }
 
 #[derive(Serialize)]
@@ -181,7 +182,7 @@ struct TirFunctionArtifactRef<'a> {
     frame_locals_exposed: bool,
     #[serde(skip_serializing_if = "<[crate::ir::ParameterCustody]>::is_empty")]
     parameter_custody: &'a [crate::ir::ParameterCustody],
-    attrs: Vec<(&'a String, &'a AttrValue)>,
+    source_file: Option<&'a str>,
     value_types: Vec<(&'a ValueId, &'a TirType)>,
     has_exception_handling: bool,
     label_id_map: Vec<(&'a u32, &'a i64)>,
@@ -233,8 +234,9 @@ struct TirOpArtifactRef<'a> {
     results: &'a [ValueId],
     #[serde(skip_serializing_if = "OpPayload::is_none")]
     payload: &'a OpPayload,
-    attrs: Vec<(&'a String, &'a AttrValue)>,
     source_span: Option<(u32, u32)>,
+    source_site: Option<super::ops::SourceSite>,
+    source_op_index: Option<usize>,
 }
 
 fn sorted_entry_refs<K: Ord, V>(map: &HashMap<K, V>) -> Vec<(&K, &V)> {
@@ -253,8 +255,7 @@ impl TirFunctionArtifact {
             && self.blocks.iter().all(|(key, block)| {
                 *key == block.id
                     && block.ops.iter().all(|op| {
-                        keys_are_strictly_sorted(&op.attrs)
-                            && op.simple_ir_results.last() != Some(&None)
+                        op.simple_ir_results.last() != Some(&None)
                             && (op.argument_custody.is_empty()
                                 || (op.argument_custody.len() == op.operands.len()
                                     && op
@@ -267,7 +268,6 @@ impl TirFunctionArtifact {
                     && self
                         .parameter_custody
                         .contains(&crate::ir::ParameterCustody::Transferred)))
-            && keys_are_strictly_sorted(&self.attrs)
             && keys_are_strictly_sorted(&self.value_types)
             && keys_are_strictly_sorted(&self.label_id_map)
             && keys_are_strictly_sorted(&self.loop_roles)
@@ -331,8 +331,9 @@ fn artifact_op_ref<'a>(
         operands: &op.operands,
         results: &op.results,
         payload: &op.payload,
-        attrs: sorted_entry_refs(&op.attrs),
         source_span: op.source_span,
+        source_site: op.source_site,
+        source_op_index: op.source_op_index,
     }
 }
 
@@ -394,7 +395,7 @@ impl<'a> TirFunctionArtifactRef<'a> {
             entries_resolved: function.entries_resolved(),
             frame_locals_exposed: function.frame_locals_exposed(),
             parameter_custody: function.parameter_custody_for_signature(),
-            attrs: sorted_entry_refs(&function.attrs),
+            source_file: function.source_file.as_deref(),
             value_types: sorted_entry_refs(&function.value_types),
             has_exception_handling: function.has_exception_handling,
             label_id_map: sorted_entry_refs(&function.label_id_map),
@@ -408,12 +409,6 @@ impl<'a> TirFunctionArtifactRef<'a> {
 
 impl TirOpArtifact {
     fn into_op(self, callees: &[crate::FunctionId], names: &mut TirNameInterner) -> Option<TirOp> {
-        super::ops::validate_op_attr_keys(
-            self.opcode,
-            self.origin,
-            self.attrs.iter().map(|(key, _)| key.as_str()),
-        )
-        .ok()?;
         let op = self;
         Some(TirOp {
             dialect: op.dialect,
@@ -454,8 +449,9 @@ impl TirOpArtifact {
             operands: op.operands,
             results: op.results,
             payload: op.payload,
-            attrs: op.attrs.into_iter().collect::<AttrDict>(),
             source_span: op.source_span,
+            source_site: op.source_site,
+            source_op_index: op.source_op_index,
         })
     }
 }
@@ -517,7 +513,7 @@ impl TirFunctionArtifact {
             entries_resolved: function.entries_resolved,
             frame_locals_exposed: function.frame_locals_exposed,
             parameter_custody: function.parameter_custody,
-            attrs: function.attrs.into_iter().collect(),
+            source_file: function.source_file,
             value_types: function.value_types.into_iter().collect(),
             has_exception_handling: function.has_exception_handling,
             label_id_map: function.label_id_map.into_iter().collect(),
@@ -769,55 +765,12 @@ mod tests {
         let mut old_version = b"MOLT:TIRFUNC:v4\0".to_vec();
         old_version.extend_from_slice(&encoded[TIR_FUNCTION_CACHE_MAGIC.len()..]);
         assert!(deserialize(&old_version).is_none());
-        let op = &mut function.blocks.get_mut(&function.entry_block).unwrap().ops[0];
-        op.origin = None;
-        for (key, diagnostic) in [
-            ("_original_kind", "typed origin"),
-            ("fast_math", "legacy fast_math attribute is forbidden"),
-            ("exact_method", "typed definition facts"),
-            ("super_owners", "typed definition facts"),
-            ("exact_field_slots", "typed definition facts"),
-            ("release_plan", "typed definition facts"),
-            ("stable_instance_class", "typed definition facts"),
-            ("runtime_candidate", "typed definition facts"),
-            ("name", "typed op name"),
-            ("method", "typed op name"),
-            ("exception_source", "typed exception/frame metadata"),
-            ("exception_edge", "typed exception/frame metadata"),
-            ("frame_location", "typed exception/frame metadata"),
-            ("await_slot", "typed exception/frame metadata"),
-            ("lazy_handler_level", "typed exception/frame metadata"),
-            ("async_work_poll", "typed exception/frame metadata"),
-            ("task_kind", "typed op routing"),
-            ("task_closure_size", "typed op routing"),
-            ("container_type", "typed op routing"),
-            ("builtin_name", "typed op routing"),
-            ("runtime_symbol", "typed op routing"),
-            ("class_definition", "typed op routing"),
-            ("native_callable_export", "typed op routing"),
-            ("native_callable_binding", "typed op routing"),
-            ("native_callable_symbol", "typed op routing"),
-            ("native_callable_abi", "typed op routing"),
-            ("defines_del", "typed op flags"),
-            ("bound_local", "typed op flags"),
-            ("frame_slot_release", "typed op flags"),
-            ("passes_execution_context", "typed op flags"),
-            ("runtime_requirement_bits", "typed op flags"),
-        ] {
-            let op = &mut function.blocks.get_mut(&function.entry_block).unwrap().ops[0];
-            op.attrs.insert(key.into(), AttrValue::Str("len".into()));
-            let encoded = serialize(&function).unwrap();
-            let errors = super::super::verify::verify_function(&function).unwrap_err();
-            assert!(
-                errors
-                    .iter()
-                    .any(|error| error.message.contains(diagnostic))
-            );
-            assert!(deserialize(&encoded).is_none());
-            function.blocks.get_mut(&function.entry_block).unwrap().ops[0]
-                .attrs
-                .remove(key);
-        }
+        let mut artifact: serde_json::Value =
+            rmp_serde::from_slice(&encoded[TIR_FUNCTION_CACHE_MAGIC.len()..]).unwrap();
+        artifact["blocks"][0][1]["ops"][0]["attrs"] = serde_json::json!([["s_value", "len"]]);
+        let mut poisoned_cache = TIR_FUNCTION_CACHE_MAGIC.to_vec();
+        poisoned_cache.extend(rmp_serde::to_vec_named(&artifact).unwrap());
+        assert!(deserialize(&poisoned_cache).is_none());
     }
 
     #[test]
@@ -905,20 +858,13 @@ mod tests {
         }
         let name = function.names().find("call").unwrap();
         let mut entry = function.blocks.remove(&function.entry_block).unwrap();
-        let attrs = vec![
-            (super::super::ops::SOURCE_LINE_ATTR, AttrValue::Int(9)),
-            (super::super::ops::SOURCE_COL_ATTR, AttrValue::Int(4)),
-        ];
-        let op_attrs = AttrDict::from_iter(
-            ordered(attrs, reverse)
-                .into_iter()
-                .map(|(key, value)| (key.to_owned(), value)),
-        );
-        entry.ops.push(
-            TirOp::const_float(nan, ValueId(2))
-                .with_attrs(op_attrs)
-                .with_span((4, 8)),
-        );
+        let mut literal = TirOp::const_float(nan, ValueId(2)).with_span((4, 8));
+        literal.set_source_site(super::super::ops::SourceSite {
+            line: 9,
+            col: Some(4),
+            end_col: None,
+        });
+        entry.ops.push(literal);
         entry
             .ops
             .push(TirOp::new(OpCode::CallBuiltin, vec![], vec![]).with_name(name));
@@ -934,13 +880,7 @@ mod tests {
             function.blocks.insert(block.id, block);
         }
         function.next_block = 2;
-        let function_attrs = vec![
-            ("beta".to_string(), AttrValue::Bool(true)),
-            ("alpha".to_string(), AttrValue::Bytes(vec![0, 255])),
-        ];
-        for (key, value) in ordered(function_attrs, reverse) {
-            function.attrs.insert(key, value);
-        }
+        function.source_file = Some("fixture.py".to_string());
         function.value_types.insert(ValueId(2), TirType::F64);
         let value_types = std::mem::take(&mut function.value_types)
             .into_iter()
@@ -1002,8 +942,8 @@ mod tests {
             OpPayload::FloatBits(0x7ff8_0000_0000_0042)
         );
         assert_eq!(
-            restored.block(BlockId(0)).ops[0].attrs,
-            first.block(BlockId(0)).ops[0].attrs
+            restored.block(BlockId(0)).ops[0].source_site(),
+            first.block(BlockId(0)).ops[0].source_site()
         );
     }
 
@@ -1038,7 +978,9 @@ mod tests {
         assert!(deserialize(&encode_owned_artifact(&invalid_argument)).is_none());
 
         let mut duplicate = decode_owned_artifact(&function);
-        duplicate.attrs.insert(0, duplicate.attrs[0].clone());
+        duplicate
+            .value_types
+            .insert(0, duplicate.value_types[0].clone());
         assert!(deserialize(&encode_owned_artifact(&duplicate)).is_none());
 
         let mut mismatched_block = decode_owned_artifact(&function);

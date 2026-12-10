@@ -1377,8 +1377,6 @@ fn raw_carrier_worklist_requires_support_and_seed_reachability() {
 #[cfg(test)]
 #[test]
 fn word_predicate_keeps_full_width_frame_view_raw_until_object_use() {
-    use crate::tir::ops::AttrValue;
-
     for observes_object in [false, true] {
         let mut func = TirFunction::new(
             "word_predicate".into(),
@@ -1392,7 +1390,7 @@ fn word_predicate_keeps_full_width_frame_view_raw_until_object_use() {
         let object = func.fresh_value();
         let mut store = TirOp::new(OpCode::Copy, vec![input], vec![view]);
         store.origin = Some(molt_ir::OpKind::FrameHomeStore);
-        store.attrs.insert("value".into(), AttrValue::Int(0));
+        store.payload = molt_ir::tir::ops::OpPayload::FrameHome(0);
         let entry = func.block_mut(func.entry_block);
         entry.ops = vec![
             store,

@@ -2263,7 +2263,7 @@ fn exact_float_sqrt_uses_the_frontend_call_shape_and_keeps_domain_continuation()
     let cold = ops(&func, OpCode::CallRuntime);
     assert_eq!(cold.len(), 1);
     assert_eq!(cold[0].1.runtime, Some(RuntimeFn::MathSqrt));
-    assert_eq!(cold[0].1.attrs, original.attrs);
+    assert_eq!(cold[0].1.source_site(), original.source_site());
     assert_eq!(cold[0].1.source_span, original.source_span);
     assert_eq!(
         run(&mut func).values_changed,
@@ -2563,7 +2563,7 @@ fn check_packed_continuation(
         panic!("one exception observation");
     };
     assert_eq!(check.opcode, observer.opcode);
-    assert_eq!(check.attrs, observer.attrs);
+    assert_eq!(check.source_site(), observer.source_site());
     assert_eq!(check.operands, observer.operands);
 }
 

@@ -37,18 +37,8 @@ fn integer_bitwise_result_family_preserves_python_type_without_raw_storage_proof
                     vec![
                         integer_constant(0, &lhs),
                         integer_constant(1, &rhs),
-                        make_op(
-                            opcode,
-                            vec![ValueId(0), ValueId(1)],
-                            vec![ValueId(2)],
-                            AttrDict::default(),
-                        ),
-                        make_op(
-                            OpCode::Copy,
-                            vec![ValueId(2)],
-                            vec![ValueId(3)],
-                            AttrDict::default(),
-                        ),
+                        make_op(opcode, vec![ValueId(0), ValueId(1)], vec![ValueId(2)]),
+                        make_op(OpCode::Copy, vec![ValueId(2)], vec![ValueId(3)]),
                     ],
                     4,
                 );
@@ -83,12 +73,7 @@ fn integer_bitwise_result_family_preserves_python_type_without_raw_storage_proof
         let func = single_block_func(
             vec![
                 integer_constant(0, &ty),
-                make_op(
-                    OpCode::BitNot,
-                    vec![ValueId(0)],
-                    vec![ValueId(1)],
-                    AttrDict::default(),
-                ),
+                make_op(OpCode::BitNot, vec![ValueId(0)], vec![ValueId(1)]),
             ],
             2,
         );
@@ -191,13 +176,8 @@ fn shift_integer_result_provenance_does_not_elide_count_or_magnitude_guards() {
                 vec![
                     TirOp::const_int(lhs, ValueId(0)),
                     TirOp::const_int(count, ValueId(1)),
-                    make_op(
-                        opcode,
-                        vec![ValueId(0), ValueId(1)],
-                        vec![ValueId(2)],
-                        AttrDict::default(),
-                    ),
-                    make_op(OpCode::CheckException, vec![], vec![], AttrDict::default()),
+                    make_op(opcode, vec![ValueId(0), ValueId(1)], vec![ValueId(2)]),
+                    make_op(OpCode::CheckException, vec![], vec![]),
                 ],
                 3,
             );
@@ -228,12 +208,7 @@ fn shift_integer_result_provenance_does_not_elide_count_or_magnitude_guards() {
         vec![
             TirOp::const_int(1, ValueId(0)),
             TirOp::const_int(46, ValueId(1)),
-            make_op(
-                OpCode::Shl,
-                vec![ValueId(0), ValueId(1)],
-                vec![ValueId(2)],
-                AttrDict::default(),
-            ),
+            make_op(OpCode::Shl, vec![ValueId(0), ValueId(1)], vec![ValueId(2)]),
         ],
         3,
     );

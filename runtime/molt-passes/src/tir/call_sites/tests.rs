@@ -2,7 +2,7 @@ use super::*;
 use crate::tir::blocks::Terminator;
 use crate::tir::call_facts::{CallFactsTable, CallTargetFact};
 use crate::tir::function::TirModule;
-use crate::tir::ops::{AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
 
@@ -164,7 +164,7 @@ fn fixed_slot_proofs_exclude_guarded_and_releasing_accesses() {
     let mut func = function();
     let object = func.fresh_value();
     let mut alloc = op(OpCode::Alloc, &[], &[object]);
-    alloc.attrs.insert("value".into(), AttrValue::Int(16));
+    alloc.payload = molt_ir::tir::ops::OpPayload::AllocationSize(16);
     append(&mut func, alloc);
     let neutral = integer(&mut func, 7);
     let mut store = op(OpCode::StoreAttr, &[object, neutral], &[]);
@@ -302,7 +302,7 @@ fn trace_lifecycle_revokes_slot_history_and_leaf_admission() {
         let mut func = function();
         let object = func.fresh_value();
         let mut alloc = op(OpCode::Alloc, &[], &[object]);
-        alloc.attrs.insert("value".into(), AttrValue::Int(16));
+        alloc.payload = molt_ir::tir::ops::OpPayload::AllocationSize(16);
         append(&mut func, alloc);
         let neutral = integer(&mut func, 7);
         let mut store = op(OpCode::StoreAttr, &[object, neutral], &[]);

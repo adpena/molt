@@ -4,7 +4,7 @@ use crate::tir::analysis::AnalysisManager;
 use crate::tir::blocks::{Terminator, TirBlock};
 use crate::tir::function::TirFunction;
 use crate::tir::numeric_facts::IntRange;
-use crate::tir::ops::{AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::passes::PassStats;
 use crate::tir::passes::value_identity::ScalarFacts;
 use crate::tir::types::TirType;
@@ -19,7 +19,7 @@ fn op(opcode: OpCode, operands: Vec<ValueId>, results: Vec<ValueId>) -> TirOp {
 /// Owned raw boxed allocation with a statically known complete payload extent.
 fn raw_alloc(result: ValueId, payload: i64) -> TirOp {
     let mut o = op(OpCode::Alloc, vec![], vec![result]);
-    o.attrs.insert("value".into(), AttrValue::Int(payload));
+    o.payload = molt_ir::tir::ops::OpPayload::AllocationSize(payload);
     o
 }
 
@@ -158,7 +158,7 @@ fn class_allocation_sealing_and_class_release_timing_are_observable() {
         .ops
         .push(op(OpCode::Call, vec![ValueId(0)], vec![class]));
     let mut allocation = op(OpCode::ObjectNewBound, vec![class], vec![object]);
-    allocation.attrs.insert("value".into(), AttrValue::Int(16));
+    allocation.payload = molt_ir::tir::ops::OpPayload::AllocationSize(16);
     entry.ops.extend([
         const_int(1, value),
         allocation,
@@ -176,7 +176,7 @@ fn class_allocation_sealing_and_class_release_timing_are_observable() {
         assert_eq!(after.opcode, before.opcode);
         assert_eq!(after.operands, before.operands);
         assert_eq!(after.results, before.results);
-        assert_eq!(after.attrs, before.attrs);
+        assert_eq!(after.source_site(), before.source_site());
     }
 }
 
@@ -719,7 +719,7 @@ fn materialized_tuple_reads_require_a_reference_neutral_member() {
     assert_eq!(ops[3].origin, constructor.origin);
     assert_eq!(ops[3].operands, constructor.operands);
     assert_eq!(ops[4].exception_edge_kind(), check.exception_edge_kind());
-    assert_eq!(ops[4].attrs, check.attrs);
+    assert_eq!(ops[4].source_site(), check.source_site());
     assert_eq!(ops[5].origin, store.origin);
     assert_eq!(ops[5].operands, store.operands);
     assert_eq!(

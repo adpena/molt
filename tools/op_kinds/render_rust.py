@@ -1541,15 +1541,17 @@ def _render_ssa_attr_transport(opcodes: list[dict], data: dict) -> str:
     lines.append(
         _wire.fact(
             data,
-            "activation_immediate_for_kind_table",
+            "numeric_immediate_for_kind_table",
             "Option<super::ops::OpPayload>",
             {
-                kind: f"Some(super::ops::OpPayload::{payload}(value))"
-                for kind, payload in data["activation_immediate_kinds"].items()
+                kind: "Some(super::ops::OpPayload::FrameLocalsShared(value != 0))"
+                if payload == "FrameLocalsShared"
+                else f"Some(super::ops::OpPayload::{payload}(value))"
+                for kind, payload in data["numeric_immediate_kinds"].items()
             },
             "None",
             extra=", value: i64",
-            doc="The typed TIR payload of a SimpleIR frame or activation immediate.",
+            doc="The typed TIR payload of a SimpleIR integer immediate.",
         )
     )
     return "".join(lines)

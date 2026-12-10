@@ -1,7 +1,7 @@
 use molt_ir::deterministic_hash::HashMap;
 
 use crate::ir::OpIR;
-use crate::tir::ops::{AttrDict, AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::simple_value_names::SimpleValueNames;
 
 // ---------------------------------------------------------------------------
@@ -152,13 +152,6 @@ pub(super) fn operand_args(op: &TirOp, value_names: &SimpleValueNames) -> Vec<St
         .collect()
 }
 
-pub(super) fn attr_int(attrs: &AttrDict, key: &str) -> Option<i64> {
-    match attrs.get(key) {
-        Some(AttrValue::Int(i)) => Some(*i),
-        _ => None,
-    }
-}
-
 /// Zero-result side effects may still carry an authored stream output.
 pub(super) fn result_or_stream_out(
     op: &TirOp,
@@ -166,11 +159,4 @@ pub(super) fn result_or_stream_out(
     result_out: Option<String>,
 ) -> Option<String> {
     result_out.or_else(|| op.simple_ir_out_spelling(names).map(str::to_owned))
-}
-
-pub(super) fn attr_bytes(attrs: &AttrDict, key: &str) -> Option<Vec<u8>> {
-    match attrs.get(key) {
-        Some(AttrValue::Bytes(b)) => Some(b.clone()),
-        _ => None,
-    }
 }

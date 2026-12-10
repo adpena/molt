@@ -36,10 +36,7 @@ fn task_factory(
             OpKind::FuncNew
         })
         .with_callee(poll)
-        .with_attrs(AttrDict::from_iter([(
-            "value".into(),
-            AttrValue::Int(arity as i64),
-        )]))
+        .with_payload(molt_ir::tir::ops::OpPayload::CallableArity(arity as i64))
         .with_routing(molt_ir::tir::op_routing::OpRouting {
             task_kind: molt_ir::task_kind::TaskKind::parse(task_kind),
             task_closure_size: Some(extent),

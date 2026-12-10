@@ -2,7 +2,6 @@ use super::*;
 use crate::tir::analysis::AnalysisManager;
 use crate::tir::blocks::{Terminator, TirBlock};
 use crate::tir::op_kinds_generated::ProofKind;
-use crate::tir::ops::AttrValue;
 use crate::tir::passes::frame_home_placement::{self, Bindings};
 use molt_ir::ExecutionContextPolicy;
 
@@ -53,7 +52,7 @@ fn quiet_allocation(
     result: ValueId,
 ) -> TirOp {
     let mut op = op(OpCode::ObjectAllocPlanned, vec![class], vec![result]);
-    op.attrs.insert("value".into(), AttrValue::Int(24));
+    op.payload = molt_ir::tir::ops::OpPayload::AllocationSize(24);
     op.set_routing(molt_ir::tir::op_routing::OpRouting {
         class_definition: Some(molt_ir::tir::op_routing::ClassDefinition::intern(
             "class:m:Point",

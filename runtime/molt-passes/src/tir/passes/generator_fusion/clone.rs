@@ -497,7 +497,6 @@ pub(super) fn clone_and_rewrite_poll(
                 op,
                 operands,
                 op.results.iter().map(|v| remap(*v, &value_map)).collect(),
-                op.attrs.clone(),
             );
             remap_exception_label(&mut cloned, &label_remap, &poll.name);
             if let Some(remap) = &name_remap {

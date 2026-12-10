@@ -330,9 +330,9 @@ fn forwarded_load_keeps_the_reference_the_load_gave_it() {
     let mut func = function("forwarded_load_owner");
     let (object, text, loaded) = (func.fresh_value(), func.fresh_value(), func.fresh_value());
     let mut allocation = op(OpCode::Alloc, vec![], vec![object]);
-    allocation.attrs.insert("value".into(), AttrValue::Int(16));
+    allocation.payload = molt_ir::tir::ops::OpPayload::AllocationSize(16);
     let mut field_value = op(OpCode::Alloc, vec![], vec![text]);
-    field_value.attrs.insert("value".into(), AttrValue::Int(16));
+    field_value.payload = molt_ir::tir::ops::OpPayload::AllocationSize(16);
     let mut store = op(OpCode::StoreAttr, vec![object, text], vec![]);
     store.payload = molt_ir::tir::ops::OpPayload::FieldOffset(0);
     store.origin = Some(molt_ir::OpKind::Store);
