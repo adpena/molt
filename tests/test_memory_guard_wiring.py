@@ -1539,7 +1539,8 @@ def test_pytest_fixture_outputs_share_proof_scratch_across_nested_guards(
     helper = temporary_artifacts.new_guarded_directory(os.environ, prefix="compile-")
     with guarded_temporary_directory(prefix="compiled-test-") as scoped:
         assert helper.parent == scoped.parent == proof_root
-    assert helper.is_dir() and scoped.is_dir()
+        (scoped / "output").write_bytes(b"compiled output")
+    assert helper.is_dir() and not scoped.exists()
     assert not pytest_memory_guard_bootstrap.install_pytest_custody_roots()
     assert Path(os.environ["PYTEST_DEBUG_TEMPROOT"]) == proof_root
 
