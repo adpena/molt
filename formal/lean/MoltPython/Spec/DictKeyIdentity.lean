@@ -539,4 +539,80 @@ def outputs (rows : List Json) : Except String (List Json) := rows.mapM probe
 
 end PopItem
 
+namespace SetDefault
+
+private inductive Action where
+  | idle | clear | change | publishQuery | grow | fail
+  deriving DecidableEq
+
+private def noise : List Entry := (List.range 6).map (fun n => ⟨toString n, 3⟩)
+
+private def callback (act : Action) (state : List Entry) : List Entry × List String × Bool :=
+  match act with
+  | .idle => (state, [], false)
+  | .clear => ([], [], false)
+  | .change => (state.map (overwrite "stored" 1), ["hash:stored"], false)
+  | .publishQuery => ([⟨"probe", 1⟩], ["hash:probe"], false)
+  | .grow => (if state.length = 1 then state ++ noise else state, [], false)
+  | .fail => (state ++ [⟨"side", 3⟩], [], true)
+
+private def settle (live : List Entry) (hit : Option Entry) (fallback : Nat) (failed : Bool) :
+    List Entry × Option Nat :=
+  if failed then (live, none)
+  else match hit with
+  | some e => (live, some e.value)
+  | none => (live ++ [⟨"probe", fallback⟩], some fallback)
+
+private theorem preserves_callback_effects_on_error (live : List Entry) (hit : Option Entry)
+    (fallback : Nat) : settle live hit fallback true = (live, none) := rfl
+
+private theorem returns_live_value_without_overwrite (live : List Entry) (entry : Entry)
+    (fallback : Nat) : settle live (some entry) fallback false = (live, some entry.value) := rfl
+
+private theorem appends_once_after_live_miss (live : List Entry) (fallback : Nat) :
+    settle live none fallback false = (live ++ [⟨"probe", fallback⟩], some fallback) := rfl
+
+private def observe (hashAction eqAction : Action) (omitted : Bool) :
+    (List Entry × Option Nat) × List String :=
+  let (afterHash, hashEffects, hashFailed) := callback hashAction [⟨"stored", 0⟩]
+  let before := "hash:probe" :: hashEffects
+  let fallback := if omitted then 4 else 2
+  if hashFailed then (settle afterHash none fallback true, before)
+  else if afterHash.any (·.key == "stored") then
+    let (afterEq, eqEffects, eqFailed) := callback eqAction afterHash
+    let hit := afterEq.find? (fun e => e.key == "stored" || e.key == "probe")
+    let retry := if eqAction = .grow && afterHash.length = 1 then ["eq:stored:probe"] else []
+    (settle afterEq hit fallback eqFailed, before ++ ["eq:stored:probe"] ++ eqEffects ++ retry)
+  else
+    (settle afterHash (afterHash.find? (·.key == "probe")) fallback false, before)
+
+private def readAction : String → Except String Action
+  | "none" => .ok .idle
+  | "clear" => .ok .clear
+  | "change" => .ok .change
+  | "add-query" => .ok .publishQuery
+  | "add-noise" => .ok .grow
+  | "raise" => .ok .fail
+  | _ => .error "unknown bounded setdefault callback"
+
+private def name (v : Nat) : String :=
+  ["original", "changed", "default", "noise", "none"][v]?.getD "invalid"
+
+private def probe (row : Json) : Except String Json := do
+  let items ← row.getArr?
+  unless items.size = 4 do throw "expected two callbacks and two flags"
+  let h : String ← fromJson? items[0]!
+  let e : String ← fromJson? items[1]!
+  let subclass : Bool ← fromJson? items[2]!
+  let omitted : Bool ← fromJson? items[3]!
+  let ((live, outcome), events) := observe (← readAction h) (← readAction e) omitted
+  let rows := live.map (fun e => Json.arr #[toJson e.key, toJson (name e.value)])
+  let label := outcome.map name |>.getD "same-error"
+  return Json.arr #[toJson h, toJson e, toJson subclass, toJson omitted,
+    toJson events, toJson label, toJson rows]
+
+def outputs (rows : List Json) : Except String (List Json) := rows.mapM probe
+
+end SetDefault
+
 end MoltPython.Spec.DictKeyIdentity

@@ -2530,3 +2530,15 @@ description = "Equal range sequences share exact length, optional first element 
 model = "formal/lean/MoltPython/Spec/RangeProtocol.lean"
 checker = "formal/tests/check_python_range_hash_geometry.py"
 next = "Attach native and Wasm range hash, method descriptor and collection lookup results. Numeric target-width mixing is a separate runtime boundary."
+
+[[fixtures]]
+path = "tests/differential/basic/dict_setdefault_callbacks.py"
+sha256 = "cf389b8da8a558e23d8734d4567ad27f9b1033f2cc71a6b2c2ba1bd70fc59177"
+
+[[fixtures.observations]]
+id = "dict.setdefault-live-callback-custody"
+reference_operation = "dict.setdefault_callbacks"
+description = "After one-shot reentrant hash or equality, use live state, retain callback side effects on error, and return existing value identity or append the default once."
+model = "formal/lean/MoltPython/Spec/DictKeyIdentity.lean"
+checker = "formal/tests/check_python_dict_setdefault_callbacks.py"
+next = "Verify real native and Wasm. Bounds exclude reflected equality, throwing truth conversion, allocation and other growth geometries."

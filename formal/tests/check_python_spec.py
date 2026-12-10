@@ -192,6 +192,7 @@ def main() -> None:
                          "check_frame_home_receipt.py",
                          "check_python_dict_key_identity.py",
                          "check_python_dict_popitem_custody.py",
+                         "check_python_dict_setdefault_callbacks.py",
                          "check_python_dict_missing.py",
                          "check_python_dict_reentrant.py",
                          "check_python_dict_iterator.py",
