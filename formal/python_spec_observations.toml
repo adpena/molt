@@ -2566,3 +2566,15 @@ description = "A finite islice drains to its initial target, clamps later target
 model = "formal/lean/MoltPython/Spec/IsliceCustody.lean"
 checker = "formal/tests/check_python_itertools_islice_custody.py"
 next = "Verify native and Wasm. Constructor bounds, reentrant callbacks and unbounded integer overflow stay separate."
+
+[[fixtures]]
+path = "tests/differential/stdlib/itertools_islice_constructor_context.py"
+sha256 = "f28b3ce9535c658b88b01a5dd2b8741a7240fdda16c3a971065922758cb7d263"
+
+[[fixtures.observations]]
+id = "itertools.islice-constructor-context"
+reference_operation = "itertools.islice_constructor"
+description = "Observe bounded start, stop and step coercion order, argument-specific errors and iterator exception identity under an active or absent enclosing exception."
+model = "formal/lean/MoltPython/Spec/IsliceCustody.lean"
+checker = "formal/tests/check_python_itertools_islice_constructor.py"
+next = "Verify real native and Wasm. Arity, subclasses, reentrancy and target width remain separate."

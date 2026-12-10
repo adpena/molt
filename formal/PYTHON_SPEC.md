@@ -3362,3 +3362,11 @@ without constructing the entire sequence or calling host-sized `len`.
 It also checks that CPython hashes this normalized tuple and uses equal
 ranges interchangeably as dictionary keys. The Lean operation does not
 compute the numeric tuple hash or attest compiled runtime behavior.
+
+`itertools.islice_constructor` is a bounded reference for the three explicit
+constructor bounds, including None and failing index callbacks. It preserves
+callback order, distinguishes the stop, indices and step errors, and observes
+when a direct iterator exception retains its identity and enclosing exception.
+This does not cover arity, subclasses, allocation, target-sized conversion,
+or compiled Molt behavior. The existing custody operation covers bounded
+iterator pulls after admission.

@@ -136,6 +136,7 @@ def main() -> None:
                          "check_python_tuple_hash_custody.py",
                          "check_python_tuple_index_custody.py",
                          "check_python_itertools_islice_custody.py",
+                         "check_python_itertools_islice_constructor.py",
                          "check_python_str_join_custody.py",
                          "check_python_list_search_custody.py",
                          "check_python_dict_fromkeys.py",

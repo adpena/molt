@@ -107,3 +107,113 @@ def probe (j : Json) : Except String Json := do
 
 def outputs (rows : List Json) : Except String (List Json) := rows.mapM probe
 end MoltPython.Spec.IsliceCustody
+namespace MoltPython.Spec.IsliceCustody.Constructor
+
+/-- One already-admitted optional bound; the caller may emit an index callback. -/
+inductive Bound where
+  | none | invalid | value (n : Int)
+  deriving Repr, DecidableEq
+
+inductive Event where
+  | start | stop | step | iter
+  deriving Repr, DecidableEq
+
+inductive Failure where
+  | stop | indices | step | iterator (identity : Nat)
+  deriving Repr, DecidableEq
+
+def effects (event : Event) : Bound → List Event
+  | .none => []
+  | _ => [event]
+
+def converted (default : Int) : Bound → Int
+  | .none => default
+  | .invalid => -1
+  | .value n => n
+
+def explicitBadStop : Bound → Bool
+  | .invalid => true
+  | .value n => n == -1
+  | .none => false
+
+/-- Conditional on correct arity and already-sized conversions. No allocation or subclass model. -/
+def observe (start stop step : Bound) (outer iteratorError : Option Nat) :
+    List Event × Option Failure × Option Nat :=
+  let before := effects .start start ++ effects .stop stop
+  if explicitBadStop stop then (before, some .stop, outer)
+  else if converted 0 start < 0 ∨ converted (-1) stop < -1 then
+    (before, some .indices, outer)
+  else
+    let checked := before ++ effects .step step
+    if converted 1 step < 1 then (checked, some .step, outer)
+    else (checked ++ [.iter], iteratorError.map .iterator,
+      if iteratorError.isSome then outer else none)
+
+theorem rejectedStop (start stop step : Bound) (outer it : Option Nat)
+    (h : explicitBadStop stop = true) :
+    observe start stop step outer it =
+      (effects .start start ++ effects .stop stop, some .stop, outer) := by
+  simp [observe, h]
+
+theorem failedStartStillChecksStop (stop step : Bound) (outer it : Option Nat) :
+    (observe .invalid stop step outer it).1 = [.start] ++ effects .stop stop := by
+  by_cases h : explicitBadStop stop = true
+  · simp [observe, h, effects]
+  · simp [observe, h, effects, converted]
+
+theorem admittedIteratorFailure (start stop step : Bound) (outer : Option Nat)
+    (identity : Nat) (h0 : explicitBadStop stop = false)
+    (h1 : ¬ (converted 0 start < 0 ∨ converted (-1) stop < -1))
+    (h2 : ¬ converted 1 step < 1) :
+    observe start stop step outer (some identity) =
+      ((effects .start start ++ effects .stop stop) ++ effects .step step ++ [.iter],
+       some (.iterator identity), outer) := by
+  simp [observe, h0, h1, h2]
+
+end MoltPython.Spec.IsliceCustody.Constructor
+
+namespace MoltPython.Spec.IsliceCustody.Constructor
+open Lean
+
+private def parseBound (j : Json) : Except String Bound :=
+  match j with
+  | .null => pure .none
+  | .str "raise" => pure .invalid
+  | _ => do
+      let n : Int ← fromJson? j
+      unless -32 ≤ n && n ≤ 32 do throw "outside bounded constructor model"
+      return .value n
+
+private def label : Event → String
+  | .start => "start"
+  | .stop => "stop"
+  | .step => "step"
+  | .iter => "iter"
+
+private def reason : Option Failure → String
+  | none => "success"
+  | some .stop => "stop"
+  | some .indices => "indices"
+  | some .step => "step"
+  | some (.iterator _) => "iterator"
+
+private def row (j : Json) : Except String Json := do
+  let a ← j.getArr?
+  unless a.size = 5 do throw "expected three bounds and two context switches"
+  let start ← parseBound a[0]!
+  let stop ← parseBound a[1]!
+  let step ← parseBound a[2]!
+  let active : Bool ← fromJson? a[3]!
+  let badIter : Bool ← fromJson? a[4]!
+  let (events, err, outer) := observe start stop step
+    (if active then some 11 else none) (if badIter then some 29 else none)
+  let identity := match err with
+    | some (.iterator id) => some id
+    | _ => none
+  return Json.mkObj [
+    ("events", toJson (events.map label)), ("reason", toJson (reason err)),
+    ("identity", toJson identity), ("outer", toJson outer)]
+
+def outputs (rows : List Json) : Except String (List Json) := rows.mapM row
+
+end MoltPython.Spec.IsliceCustody.Constructor
