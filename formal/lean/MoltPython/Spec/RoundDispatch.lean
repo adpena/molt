@@ -13,7 +13,7 @@ inductive Digits where
   deriving DecidableEq
 
 inductive Answer where
-  | object | noneValue | notImplemented | raises
+  | object | noneValue | notImplemented | raises | raisesAttribute
   deriving DecidableEq
 
 def callTag (digits : Digits) : String :=
@@ -28,6 +28,7 @@ def resultTag : Answer → String
   | .noneValue => "None"
   | .notImplemented => "NotImplemented"
   | .raises => "CallError"
+  | .raisesAttribute => "CallAttributeError"
 
 def dispatch (receiver : Receiver) (digits : Digits) (result : Answer) : List String × String :=
   match receiver with
@@ -85,5 +86,107 @@ private def observe (row : Json) : Except String Json := do
   return Json.mkObj [("trace", toJson trace), ("outcome", toJson outcome)]
 
 def outputs (rows : List Json) : Except String (List Json) := rows.mapM observe
+
+/-- Integral-valued math entry points have a different fallback from builtin
+    round. The finite exact-float grid is in quarters, not arbitrary IEEE
+    conversion. A present special-method result does not undergo validation. -/
+inductive IntegralOp where
+  | floor | ceil | trunc
+  deriving DecidableEq
+
+def gridRound (op : IntegralOp) (quarters : Int) : Int :=
+  match op with
+  | .floor => quarters / 4
+  | .ceil => -((-quarters) / 4)
+  | .trunc => if quarters < 0 then -((-quarters) / 4) else quarters / 4
+
+inductive IntegralCase where
+  | finite (quarters : Int) | nan | infinity | hugeInt
+  | floatFallback | indexFallback | bothFallback | brokenFloat | badIndex
+  | plain | shadow | disabled | method | descriptor | bindFailure | bindOtherFailure
+  deriving DecidableEq
+
+def integralDispatch (minor : Nat) (op : IntegralOp) (input : IntegralCase) (result : Answer) : List String × String :=
+  match input with
+  | .finite n => ([], toString (gridRound op n))
+  | .nan => ([], "ValueError")
+  | .infinity => ([], "OverflowError")
+  | .hugeInt => ([], toString (10 ^ 400 : Nat))
+  | .floatFallback | .bothFallback =>
+    if op == .trunc then ([], "TypeError") else (["float"], toString (gridRound op (-7)))
+  | .indexFallback =>
+    if op == .trunc then ([], "TypeError") else (["index"], "-7")
+  | .brokenFloat =>
+    if op == .trunc then ([], "TypeError") else (["float"], "FloatError")
+  | .badIndex =>
+    if op == .trunc then ([], "TypeError") else (["index"], "TypeError")
+  | .plain | .shadow | .disabled => ([], "TypeError")
+  | .method => (["call"], resultTag result)
+  | .descriptor => (["bind", "call"], resultTag result)
+  | .bindFailure =>
+    if minor < 14 then (["bind"], "AttributeError")
+    else if op == .trunc then (["bind"], "TypeError")
+    else (["bind", "float"], toString (gridRound op (-7)))
+  | .bindOtherFailure => (["bind"], "BindError")
+
+theorem integral_trunc_never_uses_numeric_fallback (result : Answer) :
+    integralDispatch 15 .trunc .bothFallback result = ([], "TypeError") ∧
+    integralDispatch 15 .trunc .indexFallback result = ([], "TypeError") := ⟨rfl, rfl⟩
+
+theorem integral_floor_and_ceil_use_float_before_index (result : Answer) :
+    integralDispatch 15 .floor .bothFallback result = (["float"], "-2") ∧
+    integralDispatch 15 .ceil .bothFallback result = (["float"], "-1") := ⟨rfl, rfl⟩
+
+theorem integral_binding_attribute_error_cutoff :
+    integralDispatch 13 .floor .bindFailure .object = (["bind"], "AttributeError") ∧
+    integralDispatch 14 .floor .bindFailure .object = (["bind", "float"], "-2") ∧
+    integralDispatch 14 .trunc .bindFailure .object = (["bind"], "TypeError") := ⟨rfl, rfl, rfl⟩
+
+theorem integral_callback_attribute_error_still_propagates (minor : Nat) (op : IntegralOp) :
+    integralDispatch minor op .descriptor .raisesAttribute =
+      (["bind", "call"], "CallAttributeError") := rfl
+
+
+
+private def integralObserve (row : Json) : Except String Json := do
+  let minor ← row.getObjValAs? Nat "minor"
+  if minor < 12 || minor > 15 then throw "unsupported Python minor"
+  let op ← match (← row.getObjValAs? String "function") with
+    | "floor" => pure IntegralOp.floor
+    | "ceil" => pure IntegralOp.ceil
+    | "trunc" => pure IntegralOp.trunc
+    | _ => throw "unsupported integral math operation"
+  let input : IntegralCase ← match (← row.getObjValAs? String "receiver") with
+    | "finite" => do
+      let n ← row.getObjValAs? Int "quarters"
+      if n < -64 || n > 64 then throw "outside exact quarter grid"
+      pure (.finite n)
+    | "nan" => pure .nan
+    | "infinity" => pure .infinity
+    | "huge-int" => pure .hugeInt
+    | "float" => pure .floatFallback
+    | "index" => pure .indexFallback
+    | "both" => pure .bothFallback
+    | "float-fails" => pure .brokenFloat
+    | "bad-index" => pure .badIndex
+    | "plain" => pure .plain
+    | "instance-shadow" => pure .shadow
+    | "disabled" => pure .disabled
+    | "method" => pure .method
+    | "descriptor" => pure .descriptor
+    | "bind-failure" => pure .bindFailure
+    | "bind-other-failure" => pure .bindOtherFailure
+    | _ => throw "unsupported integral math receiver"
+  let result ← match (← row.getObjValAs? String "result") with
+    | "object" => pure Answer.object
+    | "none" => pure Answer.noneValue
+    | "not-implemented" => pure Answer.notImplemented
+    | "raises" => pure Answer.raises
+    | "raises-attribute" => pure Answer.raisesAttribute
+    | _ => throw "unsupported integral math hook answer"
+  let (trace, outcome) := integralDispatch minor op input result
+  return Json.mkObj [("trace", toJson trace), ("outcome", toJson outcome)]
+
+def integralOutputs (rows : List Json) : Except String (List Json) := rows.mapM integralObserve
 
 end MoltPython.Spec.RoundDispatch

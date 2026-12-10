@@ -137,6 +137,7 @@ private def response (args : Json) : Except String Json := do
     | "builtin.format_dispatch" => args.getObjValAs? (List Json) "inputs" >>= FormatDispatch.outputs
     | "builtin.sum_lifecycle" => args.getObjValAs? (List Json) "inputs" >>= SumLifecycle.outputs
     | "builtin.sum_compensated" => args.getObjValAs? (List Json) "inputs" >>= SumCompensated.outputs
+    | "math.integral_dispatch" => args.getObjValAs? (List Json) "inputs" >>= RoundDispatch.integralOutputs
     | "builtin.round_dispatch" => args.getObjValAs? (List Json) "inputs" >>= RoundDispatch.outputs
     | "builtin.hash_dispatch" => args.getObjValAs? (List Json) "inputs" >>= HashDispatch.outputs
     | "builtin.tuple_hash_custody" => args.getObjValAs? (List Json) "inputs" >>= TupleHashCustody.outputs

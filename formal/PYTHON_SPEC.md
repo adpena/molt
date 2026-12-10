@@ -3202,3 +3202,22 @@ This is a narrow, serial boundary from [CPython's loader transaction](https://gi
 It does not prove arbitrary spec callbacks, custom mappings, lock ordering,
 dotted imports, reload, traceback-owned lifetimes, or native and Wasm conformance.
 Existing import-admission observations still own discovery and parent resolution.
+
+
+## Integral math protocol dispatch
+
+`math.integral_dispatch` shares the existing rounding protocol model and
+distinguishes `math.floor`, `math.ceil`, and `math.trunc` from builtin
+`round`. The exact-float fast case is checked over a finite quarter grid,
+plus NaN and infinity error classes. Non-float objects first use the
+corresponding type-level special method; the return value passes through
+unchanged, including `NotImplemented`. On CPython 3.12 and 3.13, a descriptor binding `AttributeError` propagates.
+The new helper in 3.14 and 3.15 treats that binding error as an absent hook.
+Floor and ceiling can then use float conversion, trying the index protocol
+only without a float conversion slot; truncation raises the missing-hook
+`TypeError`. A callback's own `AttributeError` and a non-attribute binding
+error still propagate. The large-int case exercises preservation of the
+exact result without coercion to float. The checker is replayed against four
+pinned CPython versions; see [the CPython implementation](https://github.com/python/cpython/blob/v3.15.2/Modules/mathmodule.c).
+This does not establish arbitrary IEEE conversion, frontend intrinsic
+routing, or native and Wasm parity.
