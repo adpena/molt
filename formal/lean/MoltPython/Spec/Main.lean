@@ -42,6 +42,7 @@ import MoltPython.Spec.RoundDispatch
 import MoltPython.Spec.ExceptionState
 import MoltPython.Spec.HashDispatch
 import MoltPython.Spec.TupleHashCustody
+import MoltPython.Spec.TupleIndex
 import MoltPython.Spec.StringJoin
 import MoltPython.Spec.StringTranslate
 import MoltPython.Spec.StringPartition
@@ -154,6 +155,7 @@ private def response (args : Json) : Except String Json := do
     | "builtin.round_dispatch" => args.getObjValAs? (List Json) "inputs" >>= RoundDispatch.outputs
     | "builtin.hash_dispatch" => args.getObjValAs? (List Json) "inputs" >>= HashDispatch.outputs
     | "builtin.tuple_hash_custody" => args.getObjValAs? (List Json) "inputs" >>= TupleHashCustody.outputs
+    | "tuple.index_custody" => args.getObjValAs? (List Json) "inputs" >>= TupleIndex.outputs
     | "text.surrogatepass_encoding" => args.getObjValAs? (List Json) "inputs" >>= MoltPython.EncodedText.SurrogatePass.outputs
     | "builtin.character_protocol" => args.getObjValAs? (List Json) "inputs" >>= CharacterProtocol.outputs
     | "bytes.hex_protocol" => args.getObjValAs? (List Json) "inputs" >>= BytesHexProtocol.outputs

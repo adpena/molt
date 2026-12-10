@@ -2542,3 +2542,15 @@ description = "After one-shot reentrant hash or equality, use live state, retain
 model = "formal/lean/MoltPython/Spec/DictKeyIdentity.lean"
 checker = "formal/tests/check_python_dict_setdefault_callbacks.py"
 next = "Verify real native and Wasm. Bounds exclude reflected equality, throwing truth conversion, allocation and other growth geometries."
+
+[[fixtures]]
+path = "tests/differential/basic/tuple_index_custody.py"
+sha256 = "aa577284982ed2b90ad97a4cf07e11845e1aad92d69dd0c7a4a7d519196f0679"
+
+[[fixtures.observations]]
+id = "tuple.index-bound-comparison-custody"
+reference_operation = "tuple.index_custody"
+description = "Convert start then stop with exact error custody; scan only selected forward positions and stop at the first identity or truth match or exception."
+model = "formal/lean/MoltPython/Spec/TupleIndex.lean"
+checker = "formal/tests/check_python_tuple_index_custody.py"
+next = "Verify real native and Wasm. Bounds exclude wrong receivers, direct non-index objects and broader tuple storage effects."
