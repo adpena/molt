@@ -87,9 +87,10 @@ pub(super) fn lower_op_many(
         return Vec::new();
     };
     if let Some(runtime) = op.runtime
-        && molt_ir::tir::call_targets::carries_runtime_symbol(lowered.kind)
+        && let Some(spelling) =
+            molt_ir::tir::call_targets::simpleir_runtime_spelling(lowered.kind, runtime)
     {
-        lowered.s_value = Some(runtime.symbol().to_owned());
+        lowered.s_value = Some(spelling.to_owned());
     }
     vec![lowered]
 }

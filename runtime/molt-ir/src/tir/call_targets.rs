@@ -42,19 +42,30 @@ pub fn gpu_runtime_fn_for_simple_kind(kind: crate::OpKind) -> Option<RuntimeFn> 
         .find_map(|(source, function, _)| (*source == kind).then_some(*function))
 }
 
+const BOUND_BUILTIN_METHODS: &[(RuntimeFn, &str)] = &[
+    (RuntimeFn::FastListAppend, "BoundMethod:list:append"),
+    (RuntimeFn::FastStrJoin, "BoundMethod:str:join"),
+    (RuntimeFn::FastDictGet, "BoundMethod:dict:get"),
+    (RuntimeFn::FastStrStartswith, "BoundMethod:str:startswith"),
+    (RuntimeFn::FastStrUpper, "BoundMethod:str:upper"),
+    (RuntimeFn::FastStrLower, "BoundMethod:str:lower"),
+    (RuntimeFn::FastStrStrip, "BoundMethod:str:strip"),
+];
+
 /// Decode the frontend's exact builtin bound-method fact at its wire boundary.
-pub(super) fn bound_builtin_method(hint: &str, operands: usize) -> Option<RuntimeFn> {
-    let runtime = match hint {
-        "BoundMethod:list:append" => RuntimeFn::FastListAppend,
-        "BoundMethod:str:join" => RuntimeFn::FastStrJoin,
-        "BoundMethod:dict:get" => RuntimeFn::FastDictGet,
-        "BoundMethod:str:startswith" => RuntimeFn::FastStrStartswith,
-        "BoundMethod:str:upper" => RuntimeFn::FastStrUpper,
-        "BoundMethod:str:lower" => RuntimeFn::FastStrLower,
-        "BoundMethod:str:strip" => RuntimeFn::FastStrStrip,
-        _ => return None,
-    };
-    (runtime.params() == operands).then_some(runtime)
+fn bound_builtin_method(hint: &str, operands: usize) -> Option<RuntimeFn> {
+    BOUND_BUILTIN_METHODS
+        .iter()
+        .find_map(|&(runtime, spelling)| {
+            (spelling == hint && runtime.params() == operands).then_some(runtime)
+        })
+}
+
+pub(super) fn admits_bound_builtin_runtime(runtime: RuntimeFn, operands: usize) -> bool {
+    runtime.params() == operands
+        && BOUND_BUILTIN_METHODS
+            .iter()
+            .any(|&(function, _)| function == runtime)
 }
 
 /// The runtime entry a SimpleIR operation executes, decoded once at TIR
@@ -85,13 +96,22 @@ pub(crate) fn runtime_symbol_for_kind(kind: crate::OpKind, symbol: &str) -> Opti
     (kind != crate::OpKind::AllocTask || runtime.poll_key().is_some()).then_some(runtime)
 }
 
-/// Wire operations whose `s_value` transports their selected runtime entry.
-/// Fixed intrinsics and method dispatch select it from other typed facts.
-pub fn carries_runtime_symbol(kind: crate::OpKind) -> bool {
+/// Wire operations whose `s_value` is the runtime entry's link symbol.
+fn carries_runtime_symbol(kind: crate::OpKind) -> bool {
     matches!(
         kind,
         crate::OpKind::AllocTask | crate::OpKind::BuiltinFunc | crate::OpKind::CallAsync
     ) || simpleir_call_target_role(kind) == Some(SimpleIrCallTargetRole::ExternalOrRuntime)
+}
+
+/// Emit the existing SimpleIR spelling from the admitted TIR entry.
+pub fn simpleir_runtime_spelling(kind: crate::OpKind, runtime: RuntimeFn) -> Option<&'static str> {
+    if kind == crate::OpKind::CallMethod {
+        return BOUND_BUILTIN_METHODS
+            .iter()
+            .find_map(|&(function, hint)| (function == runtime).then_some(hint));
+    }
+    carries_runtime_symbol(kind).then(|| runtime.symbol())
 }
 
 /// A runtime candidate can bypass binding only for its boxed, borrowing

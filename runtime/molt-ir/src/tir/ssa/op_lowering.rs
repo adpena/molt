@@ -281,7 +281,7 @@ impl<'a> SsaContext<'a> {
             );
         }
 
-        let name = if carries_name {
+        let name = if carries_name && !(op.kind == crate::OpKind::CallMethod && runtime.is_some()) {
             op.s_value
                 .as_deref()
                 .or((op.kind == crate::OpKind::RangeNew).then_some("range"))

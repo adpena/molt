@@ -491,8 +491,8 @@ fn verify_op_attributes(func: &TirFunction, errors: &mut Vec<VerifyError>) {
                         ));
                     }
                 }
-                (_, Some(runtime)) if !names_runtime_target(op, func.names(), runtime) => errors
-                    .push(VerifyError::op(
+                (_, Some(runtime)) if !admits_runtime_target(op, runtime) => {
+                    errors.push(VerifyError::op(
                         *bid,
                         op_idx,
                         format!(
@@ -500,7 +500,8 @@ fn verify_op_attributes(func: &TirFunction, errors: &mut Vec<VerifyError>) {
                             op.opcode,
                             runtime.symbol()
                         ),
-                    )),
+                    ))
+                }
                 (_, Some(_)) => {}
                 (_, None) => {}
             }
@@ -1605,22 +1606,13 @@ fn verify_ssa(func: &TirFunction, errors: &mut Vec<VerifyError>) {
 // ---------------------------------------------------------------------------
 
 /// The typed runtime target must agree with the operation's call role.
-fn names_runtime_target(
-    op: &TirOp,
-    names: &TirNameInterner,
-    runtime: crate::runtime_fn_generated::RuntimeFn,
-) -> bool {
-    if op.callee.is_some() {
+fn admits_runtime_target(op: &TirOp, runtime: crate::runtime_fn_generated::RuntimeFn) -> bool {
+    if op.callee.is_some() || op.attrs.contains_key("s_value") {
         return false;
     }
     if op.opcode == OpCode::CallMethod {
-        return op
-            .name(names)
-            .and_then(|hint| super::call_targets::bound_builtin_method(hint, op.operands.len()))
-            == Some(runtime);
-    }
-    if op.attrs.contains_key("s_value") {
-        return false;
+        return op.name_id().is_none()
+            && super::call_targets::admits_bound_builtin_runtime(runtime, op.operands.len());
     }
     match (op.opcode, op.origin) {
         (OpCode::AllocTask, _) => runtime.poll_key().is_some(),
