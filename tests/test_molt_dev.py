@@ -423,6 +423,7 @@ def _commit_file(repo: Path, rel: str, content: str, msg: str) -> str:
         "green",
         "red",
         "cas-race",
+        "last-green-lock",
         "advanced-publication",
         "rewritten-upstream",
         "upstream-ref-race",
@@ -517,6 +518,8 @@ def test_postsubmit_records_main_health_and_only_a_pass_advances_green(
             raise failure
         if outcome == "cas-race":
             _git(repo, "update-ref", queue.LAST_GREEN_REF, head, base)
+        if outcome == "last-green-lock":
+            (repo / ".git" / f"{queue.LAST_GREEN_REF}.lock").touch()
         if outcome in {"upstream-ref-race", "advanced-publication"}:
             successor = _git(
                 repo, "commit-tree", f"{head}^{{tree}}", "-p", head, "-m", "new tip"
@@ -561,11 +564,21 @@ def test_postsubmit_records_main_health_and_only_a_pass_advances_green(
         )
 
     monkeypatch.setattr(queue, "_run_postsubmit_gates", execute)
-    state = queue._postsubmit(
-        argparse.Namespace(remote="origin", branch="main", pinned_controller=None),
-        git,
-        paths,
+    args = argparse.Namespace(
+        repo=str(repo), remote="origin", branch="main", pinned_controller=None
     )
+    if outcome == "last-green-lock":
+        monkeypatch.setattr(queue, "queue_paths", lambda _repo: paths)
+        monkeypatch.setattr(queue, "integration_controller", lambda _args: None)
+        monkeypatch.setattr(
+            queue,
+            "run_from_pinned_controller",
+            lambda *_args: pytest.fail("reran a published verdict"),
+        )
+        assert queue.cmd_queue_postsubmit(args) == EXIT_OK
+        state = queue.PostsubmitStatus.GREEN
+    else:
+        state = queue._postsubmit(args, git, paths)
     assert events == (["push"] if starting_green is None else ["push", "postsubmit"])
     # Every postsubmit start requests the signal for its own repository.
     assert _instruction_signal_requests == [repo]
@@ -587,6 +600,7 @@ def test_postsubmit_records_main_health_and_only_a_pass_advances_green(
             "advanced-publication",
             "cas-race",
             "deferred",
+            "last-green-lock",
             "rewritten-upstream",
             "upstream-ref-race",
         }

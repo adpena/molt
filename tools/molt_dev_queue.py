@@ -2637,9 +2637,10 @@ def cmd_queue_postsubmit(args: argparse.Namespace) -> int:
         return EXIT_FAIL
     if health is PostsubmitStatus.GREEN and last_green(git) == newest:
         return EXIT_OK
-    red = _last_decisive_red(paths)
-    if health is PostsubmitStatus.RED and red is not None and red["commit"] == newest:
-        return EXIT_FAIL
+    decisive = postsubmit_results(paths, limit=1, statuses=DECISIVE_POSTSUBMIT)
+    if decisive and decisive[0]["commit"] == newest and decisive[0]["status"] == health:
+        # A failed last-green projection leaves the exact verdict durable.
+        return EXIT_OK if health is PostsubmitStatus.GREEN else EXIT_FAIL
     # Main moved (a landing, or the culprit's revert) or the run was cancelled.
     return run_from_pinned_controller(
         args,
