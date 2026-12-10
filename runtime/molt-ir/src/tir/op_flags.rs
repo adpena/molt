@@ -157,6 +157,7 @@ impl fmt::Debug for TirOpFlags {
             TirOpFlag::CheckedCallResult,
             TirOpFlag::ProvenTarget,
             TirOpFlag::InlineTeeStep,
+            TirOpFlag::InlineIterStep,
         ] {
             if self.contains(flag) {
                 flags.entry(&flag);
