@@ -3433,3 +3433,11 @@ The failed-callback case represents an operand kept alive by its traceback;
 it does not install a replacement. The reference is bounded to these
 sequential GIL traces and does not model arbitrary object aliases, allocation
 failure, free threading, or compiled Molt behavior.
+
+`itertools.tee_frontier` models a buffered read during the source's callback
+and rejection at the next unbuffered position while the source is running.
+It distinguishes caught and propagated reentry, consumed source attempts,
+source stop without a retained payload, and an upstream error which keeps its
+identity. The model's logical buffer has no storage block representation;
+the Python fixture also crosses physical block boundaries. Finalization,
+collection and concurrent threads are outside this contract.

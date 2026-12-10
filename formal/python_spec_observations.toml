@@ -2674,3 +2674,15 @@ description = "Differentiate operand finalization before publication from displa
 model = "formal/lean/MoltPython/Spec/AccumulateCustody.lean"
 checker = "formal/tests/check_python_itertools_accumulate_custody.py"
 next = "Run the actual Molt witness on native and Wasm; model broader aliases separately."
+
+[[fixtures]]
+path = "tests/differential/stdlib/itertools_tee_shared_frontier.py"
+sha256 = "b8fd8f59cd66d9a618bb70803c5dd3d80d6498bfb37fb8677af9095882483f36"
+
+[[fixtures.observations]]
+id = "itertools.tee-shared-buffer-frontier"
+reference_operation = "itertools.tee_frontier"
+description = "Distinguish cached tee reentry from polling the shared frontier, including stop and error continuation."
+model = "formal/lean/MoltPython/Spec/TeeFrontier.lean"
+checker = "formal/tests/check_python_itertools_tee_frontier.py"
+next = "Run product native and Wasm witnesses and cover block finalizers as a separate model."
