@@ -6598,8 +6598,6 @@ gates = [
 [[rule]]
 name = "runtime-vfs"
 toolchains = ["python", "rustc", "cargo"]
-# Browser VFS tests execute Node over private tar fixtures, never Cargo.
-pytest_cargo_target_access = "none"
 description = "Runtime VFS satellite crate: all-target clippy, feature coverage, and browser adapter smoke."
 globs = [
   "runtime/molt-runtime-vfs/**/*.rs",
@@ -6611,8 +6609,8 @@ gates = [
   "cargo clippy --config 'build.warnings=\"deny\"' --locked -p molt-runtime-vfs --all-targets --all-features",
   "cargo test --locked --profile dev-fast -p molt-runtime-vfs --all-features --no-fail-fast",
 ]
-pytest = [
-  "tests/test_browser_vfs.py",
+pytest_select = [
+  { all = true, targets = ["tests/test_browser_vfs.py"], toolchains = ["python", "node"] },
 ]
 
 # Every path to main runs it (HF-937): `land --fast` and the lane precheck run

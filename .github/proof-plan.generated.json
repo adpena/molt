@@ -9831,7 +9831,7 @@
       "local.runtime-regex.pytest": "shared",
       "local.runtime-vfs.0": "shared",
       "local.runtime-vfs.1": "shared",
-      "local.runtime-vfs.pytest": "none",
+      "local.runtime-vfs.pytest-select-0": "none",
       "local.runtime-wasm-signatures.0": "shared",
       "local.runtime-wasm-signatures.1": "shared",
       "local.rust-clippy-changed.0": "shared",
@@ -9992,7 +9992,7 @@
       "local.runtime-regex.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=0.5 tests/test_stdlib_re.py",
       "local.runtime-vfs.0": "cargo clippy --config 'build.warnings=\"deny\"' --locked -p molt-runtime-vfs --all-targets --all-features",
       "local.runtime-vfs.1": "cargo test --locked --profile dev-fast -p molt-runtime-vfs --all-features --no-fail-fast",
-      "local.runtime-vfs.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=2.5 tests/test_browser_vfs.py",
+      "local.runtime-vfs.pytest-select-0": "python -m pytest -q -n auto --molt-worker-memory-gb=2.5 tests/test_browser_vfs.py",
       "local.runtime-wasm-signatures.0": "python -m molt.cli internal-runtime-wasm-build --build-profile dev --stdlib-profile full --kind both --json",
       "local.runtime-wasm-signatures.1": "python -m pytest -q tests/test_wasm_runtime_call_signature_authority.py",
       "local.rust-clippy-changed.0": "python tools/check_changed_clippy.py --base {integration_upstream_commit} --mode {landing_mode}",
@@ -12904,7 +12904,7 @@
         "command_ids": [
           "local.runtime-vfs.0",
           "local.runtime-vfs.1",
-          "local.runtime-vfs.pytest"
+          "local.runtime-vfs.pytest-select-0"
         ],
         "description": "Runtime VFS satellite crate: all-target clippy, feature coverage, and browser adapter smoke.",
         "gates": [
@@ -12918,10 +12918,18 @@
           "wasm/molt_vfs_browser.js"
         ],
         "name": "runtime-vfs",
-        "pytest": [
-          "tests/test_browser_vfs.py"
+        "pytest_select": [
+          {
+            "all": true,
+            "targets": [
+              "tests/test_browser_vfs.py"
+            ],
+            "toolchains": [
+              "python",
+              "node"
+            ]
+          }
         ],
-        "pytest_cargo_target_access": "none",
         "toolchains": [
           "python",
           "rustc",
@@ -14045,12 +14053,9 @@
         "git",
         "kache"
       ],
-      "local.runtime-vfs.pytest": [
+      "local.runtime-vfs.pytest-select-0": [
         "python",
-        "rustc",
-        "cargo",
-        "git",
-        "kache"
+        "node"
       ],
       "local.runtime-wasm-signatures.0": [
         "python",
