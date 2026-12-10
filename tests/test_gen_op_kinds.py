@@ -3070,8 +3070,7 @@ def test_residual_tir_semantic_roles_delegate_to_generated_tables() -> None:
         {"opcode": "LoadMethod", "rule": "method_load"},
         {"opcode": "LoadSpecialMethod", "rule": "method_load"},
         {"opcode": "LoadSuperMethod", "rule": "method_load"},
-        {"opcode": "UnpackSequence", "rule": "unpack_shape"},
-        {"opcode": "UnpackStar", "rule": "unpack_shape"},
+        {"opcode": "UnpackStar", "rule": "unpack_star"},
     ]
     assert "sroa_const_immediate_rules" not in data
     assert data["strength_reduction_rules"] == [
@@ -3117,8 +3116,8 @@ def test_residual_tir_semantic_roles_delegate_to_generated_tables() -> None:
     rendered_expectations = {
         "OpCode::Call => TirVerifyAttrRule::CallCallee": rendered,
         "OpCode::LoadSpecialMethod => MethodLookupRule::Special": rendered,
-        "OpCode::UnpackSequence => TirVerifyAttrRule::UnpackShape": rendered,
-        "OpCode::UnpackStar => TirVerifyAttrRule::UnpackShape": rendered,
+        "OpCode::UnpackSequence => TirVerifyAttrRule::None": rendered,
+        "OpCode::UnpackStar => TirVerifyAttrRule::UnpackStar": rendered,
         "OpCode::FloorDiv => StrengthReductionRule::PowerTwoFloorDiv": rendered,
         "OpCode::Mod => StrengthReductionRule::PowerTwoMod": rendered,
         "OpCode::Add => ScevExprRule::Add": rendered,
