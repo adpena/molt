@@ -21,6 +21,7 @@ from .runtime_requirements import (
 )
 from .schema import (
     ALLOCATION_FAILURE_VALUES,
+    INTEGER_OPERAND_USE_RULES,
     FRESH_CONTAINER_RULES,
     FUNCTION_REFERENCE_ROLES,
     _EXCEPTION_REGION_NESTING_ROLES,
@@ -2049,6 +2050,12 @@ def _render_opcode_definitions(opcodes: list[dict], data: dict) -> str:
         "    DirectObserver, TypedSlotStore, TransparentAlias, NeverObserver, ConservativeObserver,",
         "}",
         "",
+        "/// Integer operand observation and the result carrier's dependence on its inputs.",
+        "#[derive(Clone, Copy, PartialEq, Eq)]",
+        "pub enum IntegerOperandUseRule {",
+        *(f"    {variant}," for variant in INTEGER_OPERAND_USE_RULES.values()),
+        "}",
+        "",
         "/// Opcode-local facts. Instance effects still come from the runtime ABI,",
         "/// operand facts and proofs; alias refinement still owns operand identity.",
         "pub struct OpcodeDefinition {",
@@ -2059,6 +2066,7 @@ def _render_opcode_definitions(opcodes: list[dict], data: dict) -> str:
         "    pub slot_observation: AliasSlotObservation,",
         "    pub rc_barrier: bool,",
         "    pub read_only_access: bool,",
+        "    pub integer_operand_use: IntegerOperandUseRule,",
         "}",
         "",
         "impl OpCode {",
@@ -2078,6 +2086,7 @@ def _render_opcode_definitions(opcodes: list[dict], data: dict) -> str:
         observation = slot_observations.get(
             name, "AliasSlotObservation::ConservativeObserver"
         )
+        integer_operand_use = INTEGER_OPERAND_USE_RULES[row["integer_operand_use"]]
         lines.extend(
             [
                 f"            Self::{name} => &OpcodeDefinition {{",
@@ -2092,6 +2101,7 @@ def _render_opcode_definitions(opcodes: list[dict], data: dict) -> str:
                 f"                slot_observation: {observation},",
                 f"                rc_barrier: {str(name in rc_barriers).lower()},",
                 f"                read_only_access: {str(name in read_only).lower()},",
+                f"                integer_operand_use: IntegerOperandUseRule::{integer_operand_use},",
                 "            },",
             ]
         )

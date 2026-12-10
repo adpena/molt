@@ -13,6 +13,7 @@ from tools.correspondence_sources import parse_rust_enum_variants
 from .paths import TABLE, tir_path
 from .schema import (
     ALLOCATION_FAILURE_VALUES,
+    INTEGER_OPERAND_USE_RULES,
     FRESH_CONTAINER_RULES,
     opcode_raises,
     FUNCTION_REFERENCE_ROLES,
@@ -332,6 +333,12 @@ def load_table(table_path: Path = TABLE) -> dict:
         # discipline): a new OpCode cannot render until it states whether each
         # operand is borrowed or consumed. Fail-loud — no silent borrow default.
         _validate_operand_ownership(name, row.get("operand_ownership"))
+        integer_operand_use = row.get("integer_operand_use")
+        if (
+            not isinstance(integer_operand_use, str)
+            or integer_operand_use not in INTEGER_OPERAND_USE_RULES
+        ):
+            raise OpKindTableError(f"opcode {name}: invalid or missing integer_operand_use")
         if not isinstance(row.get("result_absorbs_operands"), bool):
             raise OpKindTableError(
                 f"opcode {name}: 'result_absorbs_operands' must be a bool"

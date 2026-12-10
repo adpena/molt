@@ -2664,6 +2664,9 @@ operand = "all"
 #                     "impure"         (not a pure computation).
 #   may_call_python : mandatory synchronous callback capability, independent
 #                     of throwing, mutation, and deferred callable references.
+#   integer_operand_use records which physical carriers can be passed without
+#                     observing Python object identity, and whether the raw
+#                     result requires raw operands.
 #   may_access_arbitrary_heap : callback/global-memory floor used by alias and
 #                     MemorySSA. Defaults true for impure opcodes and false for
 #                     exact pure classes; only positive runtime evidence may
@@ -2679,6 +2682,7 @@ operand = "all"
 
 [[opcode]]
 name = "FrameSetLocation"
+integer_operand_use = "never"
 may_call_python = false
 operand_arity = 0
 may_throw = false
@@ -2692,6 +2696,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "SplicedFrameSlot"
+integer_operand_use = "never"
 may_call_python = false
 operand_arity = 0
 operand_independent_result_types = ["i64"]
@@ -2706,6 +2711,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "SplicedFrameObserved"
+integer_operand_use = "never"
 may_call_python = false
 operand_arity = 1
 operand_independent_result_types = ["bool"]
@@ -2720,6 +2726,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "Add"
+integer_operand_use = "exact_int_arithmetic"
 may_call_python = true
 operand_arity = 2
 may_throw = true
@@ -2732,6 +2739,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "Sub"
+integer_operand_use = "exact_int_arithmetic"
 may_call_python = true
 operand_arity = 2
 may_throw = true
@@ -2744,6 +2752,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "Mul"
+integer_operand_use = "exact_int_arithmetic"
 may_call_python = true
 operand_arity = 2
 may_throw = true
@@ -2756,6 +2765,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "CheckedAdd"
+integer_operand_use = "binary_raw_dependent"
 may_call_python = true
 operand_arity = 2
 operand_independent_result_types = ["operand", "bool"]
@@ -2770,6 +2780,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "CheckedMul"
+integer_operand_use = "binary_raw_dependent"
 may_call_python = true
 operand_arity = 2
 operand_independent_result_types = ["operand", "bool"]
@@ -2784,6 +2795,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "InplaceAdd"
+integer_operand_use = "exact_int_arithmetic"
 may_call_python = true
 operand_arity = 2
 may_throw = true
@@ -2796,6 +2808,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "InplaceSub"
+integer_operand_use = "exact_int_arithmetic"
 may_call_python = true
 operand_arity = 2
 may_throw = true
@@ -2808,6 +2821,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "InplaceMul"
+integer_operand_use = "exact_int_arithmetic"
 may_call_python = true
 operand_arity = 2
 may_throw = true
@@ -2820,6 +2834,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "Div"
+integer_operand_use = "exact_int_arithmetic"
 may_call_python = true
 operand_arity = 2
 may_throw = true
@@ -2832,6 +2847,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "FloorDiv"
+integer_operand_use = "exact_int_arithmetic"
 mnemonic = "floordiv"
 may_call_python = true
 operand_arity = 2
@@ -2845,6 +2861,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "Mod"
+integer_operand_use = "exact_int_arithmetic"
 may_call_python = true
 operand_arity = 2
 may_throw = true
@@ -2857,6 +2874,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "Pow"
+integer_operand_use = "exact_int_arithmetic"
 may_call_python = true
 operand_arity = 2
 # `0 ** -1` / `0.0 ** -1.0` raise ZeroDivisionError; a negative base with a
@@ -2876,6 +2894,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "Neg"
+integer_operand_use = "exact_int_arithmetic"
 may_call_python = true
 operand_arity = 1
 may_throw = true
@@ -2888,6 +2907,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "Pos"
+integer_operand_use = "unary_raw_result"
 may_call_python = true
 operand_arity = 1
 may_throw = true
@@ -2900,6 +2920,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "Eq"
+integer_operand_use = "binary_raw"
 may_call_python = true
 operand_arity = 2
 may_throw = true
@@ -2913,6 +2934,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "Ne"
+integer_operand_use = "binary_raw"
 may_call_python = true
 operand_arity = 2
 may_throw = true
@@ -2926,6 +2948,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "Lt"
+integer_operand_use = "binary_raw"
 may_call_python = true
 operand_arity = 2
 may_throw = true
@@ -2939,6 +2962,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "Le"
+integer_operand_use = "binary_raw"
 may_call_python = true
 operand_arity = 2
 may_throw = true
@@ -2952,6 +2976,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "Gt"
+integer_operand_use = "binary_raw"
 may_call_python = true
 operand_arity = 2
 may_throw = true
@@ -2965,6 +2990,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "Ge"
+integer_operand_use = "binary_raw"
 may_call_python = true
 operand_arity = 2
 may_throw = true
@@ -2978,6 +3004,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "Is"
+integer_operand_use = "always"
 may_call_python = false
 operand_arity = 2
 may_throw = false
@@ -2991,6 +3018,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "IsNot"
+integer_operand_use = "always"
 may_call_python = false
 operand_arity = 2
 may_throw = false
@@ -3004,6 +3032,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "In"
+integer_operand_use = "always"
 may_call_python = true
 operand_arity = 2
 may_throw = true
@@ -3018,6 +3047,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "NotIn"
+integer_operand_use = "always"
 may_call_python = true
 operand_arity = 2
 may_throw = true
@@ -3032,6 +3062,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "BitAnd"
+integer_operand_use = "binary_raw_result"
 may_call_python = true
 operand_arity = 2
 may_throw = true
@@ -3044,6 +3075,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "BitOr"
+integer_operand_use = "binary_raw_result"
 may_call_python = true
 operand_arity = 2
 may_throw = true
@@ -3056,6 +3088,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "BitXor"
+integer_operand_use = "binary_raw_result"
 may_call_python = true
 operand_arity = 2
 may_throw = true
@@ -3068,6 +3101,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "BitNot"
+integer_operand_use = "unary_raw_result"
 may_call_python = true
 operand_arity = 1
 may_throw = true
@@ -3080,6 +3114,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "Shl"
+integer_operand_use = "exact_int_arithmetic"
 may_call_python = true
 operand_arity = 2
 # `1 << -1` raises ValueError("negative shift count"); the exception is
@@ -3097,6 +3132,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "Shr"
+integer_operand_use = "exact_int_arithmetic"
 may_call_python = true
 operand_arity = 2
 # `1 >> -1` raises ValueError("negative shift count") — same contract as `Shl`.
@@ -3110,6 +3146,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "And"
+integer_operand_use = "always"
 may_call_python = true
 operand_arity = 2
 may_throw = true
@@ -3123,6 +3160,7 @@ result_mints_owned_selected_operand = true
 
 [[opcode]]
 name = "Or"
+integer_operand_use = "always"
 may_call_python = true
 operand_arity = 2
 may_throw = true
@@ -3136,6 +3174,7 @@ result_mints_owned_selected_operand = true
 
 [[opcode]]
 name = "Not"
+integer_operand_use = "unary_raw"
 may_call_python = true
 operand_arity = 1
 may_throw = true
@@ -3150,6 +3189,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "Bool"
+integer_operand_use = "unary_raw"
 may_call_python = true
 operand_arity = 1
 may_throw = true
@@ -3164,6 +3204,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "Alloc"
+integer_operand_use = "always"
 may_call_python = false
 may_throw = false
 allocation_failure = "fixed"
@@ -3178,6 +3219,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "StackAlloc"
+integer_operand_use = "always"
 may_call_python = false
 may_throw = false
 allocation_failure = "none"
@@ -3192,6 +3234,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "ObjectNewBound"
+integer_operand_use = "always"
 may_call_python = true
 may_throw = true
 allocation_failure = "fixed"
@@ -3211,6 +3254,7 @@ result_absorbs_operands = false
 # wire it is the `object_new_bound` that carries the plan.
 [[opcode]]
 name = "ObjectAllocPlanned"
+integer_operand_use = "always"
 wire_kind = "object_new_bound"
 may_call_python = false
 may_throw = false
@@ -3224,6 +3268,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "Free"
+integer_operand_use = "always"
 may_call_python = true
 may_throw = false
 allocation_failure = "none"
@@ -3235,6 +3280,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "LoadAttr"
+integer_operand_use = "always"
 may_call_python = true
 may_throw = true
 allocation_failure = "sized"
@@ -3248,6 +3294,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "StoreAttr"
+integer_operand_use = "always"
 may_call_python = true
 may_throw = true
 allocation_failure = "sized"
@@ -3259,6 +3306,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "DelAttr"
+integer_operand_use = "always"
 may_call_python = true
 may_throw = true
 allocation_failure = "sized"
@@ -3270,6 +3318,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "Index"
+integer_operand_use = "always"
 may_call_python = true
 operand_arity = 2
 may_throw = true
@@ -3284,6 +3333,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "StoreIndex"
+integer_operand_use = "always"
 may_call_python = true
 may_throw = true
 allocation_failure = "sized"
@@ -3299,6 +3349,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "DelIndex"
+integer_operand_use = "always"
 may_call_python = true
 may_throw = true
 allocation_failure = "sized"
@@ -3310,6 +3361,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "DeleteVar"
+integer_operand_use = "always"
 may_call_python = true
 may_throw = false
 allocation_failure = "none"
@@ -3321,6 +3373,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "Call"
+integer_operand_use = "always"
 may_call_python = true
 may_throw = true
 allocation_failure = "sized"
@@ -3332,6 +3385,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "CallClassCandidate"
+integer_operand_use = "always"
 may_call_python = true
 may_throw = true
 allocation_failure = "sized"
@@ -3343,6 +3397,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "CallMethod"
+integer_operand_use = "always"
 may_call_python = true
 may_throw = true
 allocation_failure = "sized"
@@ -3359,6 +3414,7 @@ result_absorbs_operands = false
 # operand 1 of CallLoadedMethod or CallargsPushMethodReceiver may consume it.
 [[opcode]]
 name = "LoadMethod"
+integer_operand_use = "always"
 may_call_python = true
 operand_arity = 1
 operand_independent_result_types = ["dynbox", "dynbox"]
@@ -3375,6 +3431,7 @@ result_absorbs_operands = false
 # [receiver] -> (callable, self_or_null). A missing method raises TypeError.
 [[opcode]]
 name = "LoadSpecialMethod"
+integer_operand_use = "always"
 may_call_python = true
 operand_arity = 1
 operand_independent_result_types = ["dynbox", "dynbox"]
@@ -3391,6 +3448,7 @@ result_absorbs_operands = false
 # without a super object. An empty cell raises LOAD_DEREF's NameError.
 [[opcode]]
 name = "LoadSuperMethod"
+integer_operand_use = "always"
 may_call_python = true
 operand_arity = 2
 operand_independent_result_types = ["dynbox", "dynbox"]
@@ -3407,6 +3465,7 @@ result_absorbs_operands = false
 # `callable(*args)`. It is always a source call that adopts every operand.
 [[opcode]]
 name = "CallLoadedMethod"
+integer_operand_use = "always"
 may_call_python = true
 may_throw = true
 allocation_failure = "sized"
@@ -3421,6 +3480,7 @@ result_absorbs_operands = false
 # is released on both continuations. No nullable word enters Python frame state.
 [[opcode]]
 name = "CallargsPushMethodReceiver"
+integer_operand_use = "always"
 may_call_python = true
 operand_arity = 2
 may_throw = true
@@ -3433,6 +3493,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "CallBuiltin"
+integer_operand_use = "always"
 may_call_python = true
 may_throw = true
 allocation_failure = "sized"
@@ -3444,6 +3505,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "OrdAt"
+integer_operand_use = "always"
 may_call_python = true
 operand_arity = 2
 may_throw = true
@@ -3457,6 +3519,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "StringSplitFieldSpan"
+integer_operand_use = "never"
 may_call_python = false
 operand_arity = 3
 may_throw = true
@@ -3470,6 +3533,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "StringSplitFieldOrdAtBounds"
+integer_operand_use = "never"
 may_call_python = true
 operand_arity = 5
 may_throw = true
@@ -3483,6 +3547,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "StringSplitFieldEqAtBounds"
+integer_operand_use = "never"
 may_call_python = false
 operand_arity = 4
 may_throw = false
@@ -3496,6 +3561,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "BoxVal"
+integer_operand_use = "always"
 may_call_python = false
 operand_arity = 1
 # Full-width i64 boxing allocates a BigInt outside the inline payload range:
@@ -3513,6 +3579,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "UnboxVal"
+integer_operand_use = "always"
 may_call_python = false
 operand_arity = 1
 may_throw = false
@@ -3534,6 +3601,7 @@ result_absorbs_operands = false
 # touches the result's Python representation; the slow CFG executes the call.
 [[opcode]]
 name = "TryBuffer2dLoadI64"
+integer_operand_use = "never"
 may_call_python = false
 operand_arity = 3
 operand_independent_result_types = ["i64", "bool"]
@@ -3550,6 +3618,7 @@ result_absorbs_operands = false
 # A miss leaves the physical invocation available on the false continuation.
 [[opcode]]
 name = "TryBuffer2dStoreI64"
+integer_operand_use = "never"
 may_call_python = false
 operand_arity = 4
 operand_independent_result_types = ["bool"]
@@ -3567,6 +3636,7 @@ result_absorbs_operands = false
 # are usable only on success and while the borrowed owner remains live.
 [[opcode]]
 name = "TryAcquirePackedBuffer2d"
+integer_operand_use = "never"
 may_call_python = false
 operand_arity = 3
 operand_independent_result_types = ["i64", "i64", "bool"]
@@ -3583,6 +3653,7 @@ result_absorbs_operands = false
 # A coordinate that is still boxed must pass the integer-tag check.
 [[opcode]]
 name = "LoadPackedBuffer2d"
+integer_operand_use = "never"
 may_call_python = false
 operand_arity = 5
 operand_independent_result_types = ["i64", "bool"]
@@ -3597,6 +3668,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "StorePackedBuffer2d"
+integer_operand_use = "never"
 may_call_python = false
 operand_arity = 6
 operand_independent_result_types = ["bool"]
@@ -3612,6 +3684,7 @@ result_absorbs_operands = false
 # Read a borrowed field word from a proven fixed layout. A miss returns None.
 [[opcode]]
 name = "ProbeInlineField"
+integer_operand_use = "never"
 may_call_python = false
 operand_arity = 1
 operand_independent_result_types = ["dynbox"]
@@ -3627,6 +3700,7 @@ result_absorbs_operands = false
 # Test the shared physical frame-entry contract without reserving storage.
 [[opcode]]
 name = "FrameEntryAdmits"
+integer_operand_use = "never"
 may_call_python = false
 operand_arity = 1
 operand_independent_result_types = ["bool"]
@@ -3641,6 +3715,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "FrameRegionAdmits"
+integer_operand_use = "never"
 may_call_python = false
 operand_arity = 0
 operand_independent_result_types = ["bool"]
@@ -3655,6 +3730,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "StringLiteralCellReady"
+integer_operand_use = "never"
 may_call_python = false
 operand_arity = 0
 operand_independent_result_types = ["bool"]
@@ -3669,6 +3745,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "IsInlineInt"
+integer_operand_use = "never"
 proves_immediate_on_true = true
 may_call_python = false
 operand_arity = 1
@@ -3683,6 +3760,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "UnboxInlineInt"
+integer_operand_use = "never"
 may_call_python = false
 operand_arity = 1
 operand_independent_result_types = ["i64"]
@@ -3696,6 +3774,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "IsBoolWord"
+integer_operand_use = "never"
 proves_immediate_on_true = true
 may_call_python = false
 operand_arity = 1
@@ -3710,6 +3789,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "UnboxBoolWord"
+integer_operand_use = "never"
 may_call_python = false
 operand_arity = 1
 operand_independent_result_types = ["bool"]
@@ -3727,6 +3807,7 @@ result_absorbs_operands = false
 # inverse is BoxVal of an f64 (runtime spec 2.1.1), which cannot raise.
 [[opcode]]
 name = "IsFloatWord"
+integer_operand_use = "never"
 proves_immediate_on_true = true
 may_call_python = false
 operand_arity = 1
@@ -3741,6 +3822,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "UnboxFloatWord"
+integer_operand_use = "never"
 may_call_python = false
 operand_arity = 1
 operand_independent_result_types = ["f64"]
@@ -3755,6 +3837,7 @@ result_absorbs_operands = false
 # Strict raw-f64 square root; Python domain policy lives in shared late TIR.
 [[opcode]]
 name = "FloatSqrt"
+integer_operand_use = "never"
 may_call_python = false
 operand_arity = 1
 operand_independent_result_types = ["f64"]
@@ -3771,6 +3854,7 @@ result_absorbs_operands = false
 # CPython computes: the int converted, then the float operation (HF-821).
 [[opcode]]
 name = "IntToFloat"
+integer_operand_use = "unary_raw"
 may_call_python = false
 operand_arity = 1
 operand_independent_result_types = ["f64"]
@@ -3784,6 +3868,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "BoxInlineInt"
+integer_operand_use = "always"
 may_call_python = false
 operand_arity = 1
 operand_independent_result_types = ["dynbox"]
@@ -3804,6 +3889,7 @@ result_absorbs_operands = false
 # lowering stage.
 [[opcode]]
 name = "CodeIs"
+integer_operand_use = "always"
 may_call_python = false
 operand_arity = 1
 operand_independent_result_types = ["bool"]
@@ -3817,6 +3903,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "DirectCall"
+integer_operand_use = "always"
 may_call_python = true
 may_throw = true
 allocation_failure = "sized"
@@ -3836,6 +3923,7 @@ result_absorbs_operands = false
 # binds the environment to an owned alias before releasing that function.
 [[opcode]]
 name = "FunctionClosure"
+integer_operand_use = "always"
 may_call_python = false
 operand_arity = 1
 operand_independent_result_types = ["dynbox"]
@@ -3854,6 +3942,7 @@ result_absorbs_operands = false
 # releases it after the call. Produced only by the final lowering stage.
 [[opcode]]
 name = "RecursionAdmits"
+integer_operand_use = "always"
 may_call_python = false
 operand_arity = 0
 operand_independent_result_types = ["bool"]
@@ -3867,6 +3956,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "RecursionCount"
+integer_operand_use = "always"
 may_call_python = false
 operand_arity = 0
 may_throw = false
@@ -3879,6 +3969,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "RecursionRelease"
+integer_operand_use = "always"
 may_call_python = false
 operand_arity = 0
 may_throw = false
@@ -3893,6 +3984,7 @@ result_absorbs_operands = false
 # TirOp.runtime (HF-821). Produced only by the final lowering stage.
 [[opcode]]
 name = "CallRuntime"
+integer_operand_use = "always"
 may_call_python = true
 may_throw = true
 allocation_failure = "sized"
@@ -3912,6 +4004,7 @@ result_absorbs_operands = false
 # Python and raise. Both are produced only by the final lowering stage.
 [[opcode]]
 name = "NativeSymbolAddr"
+integer_operand_use = "always"
 may_call_python = false
 operand_arity = 0
 operand_independent_result_types = ["i64"]
@@ -3925,6 +4018,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "CallNative"
+integer_operand_use = "always"
 may_call_python = true
 may_throw = true
 allocation_failure = "sized"
@@ -3936,6 +4030,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "IncRef"
+integer_operand_use = "never"
 may_call_python = false
 operand_arity = 1
 may_throw = false
@@ -3948,6 +4043,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "DecRef"
+integer_operand_use = "never"
 may_call_python = true
 operand_arity = 1
 may_throw = false
@@ -3963,6 +4059,7 @@ result_absorbs_operands = false
 # it otherwise, so backend lowerings never need a second release authority.
 [[opcode]]
 name = "DelBoundary"
+integer_operand_use = "never"
 may_call_python = true
 may_throw = false
 allocation_failure = "none"
@@ -3974,6 +4071,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "BuildList"
+integer_operand_use = "always"
 may_call_python = false
 operand_arity = "variable"
 may_throw = false
@@ -3989,6 +4087,7 @@ result_absorbs_operands = true
 
 [[opcode]]
 name = "BuildDict"
+integer_operand_use = "always"
 may_call_python = true
 operand_arity = "variable_pairs"
 may_throw = true
@@ -4004,6 +4103,7 @@ result_absorbs_operands = true
 
 [[opcode]]
 name = "BuildTuple"
+integer_operand_use = "always"
 may_call_python = false
 operand_arity = "variable"
 may_throw = false
@@ -4018,6 +4118,7 @@ result_absorbs_operands = true
 
 [[opcode]]
 name = "BuildSet"
+integer_operand_use = "always"
 may_call_python = true
 operand_arity = "variable"
 may_throw = true
@@ -4033,6 +4134,7 @@ result_absorbs_operands = true
 
 [[opcode]]
 name = "BuildSlice"
+integer_operand_use = "always"
 may_call_python = false
 may_throw = false
 allocation_failure = "fixed"
@@ -4048,6 +4150,7 @@ result_absorbs_operands = true
 
 [[opcode]]
 name = "GetIter"
+integer_operand_use = "always"
 may_call_python = true
 operand_arity = 1
 may_throw = true
@@ -4060,6 +4163,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "IterNext"
+integer_operand_use = "always"
 may_call_python = true
 operand_arity = 1
 may_throw = true
@@ -4072,6 +4176,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "IterNextUnboxed"
+integer_operand_use = "always"
 may_call_python = true
 operand_arity = 1
 operand_independent_result_types = ["operand", "bool"]
@@ -4088,6 +4193,7 @@ result_absorbs_operands = false
 # initialized only on the not-done edge.
 [[opcode]]
 name = "IterNextUnpack2"
+integer_operand_use = "always"
 may_call_python = true
 operand_arity = 1
 operand_independent_result_types = ["operand", "operand", "bool"]
@@ -4101,6 +4207,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "UnpackSequence"
+integer_operand_use = "always"
 may_call_python = true
 operand_arity = 1
 may_throw = true
@@ -4116,6 +4223,7 @@ result_absorbs_operands = false
 # result is owned.
 [[opcode]]
 name = "UnpackStar"
+integer_operand_use = "always"
 may_call_python = true
 operand_arity = 1
 may_throw = true
@@ -4128,6 +4236,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "ForIter"
+integer_operand_use = "always"
 may_call_python = true
 operand_arity = 1
 may_throw = true
@@ -4140,6 +4249,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "AllocTask"
+integer_operand_use = "always"
 may_call_python = false
 may_throw = false
 allocation_failure = "fixed"
@@ -4151,6 +4261,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "StateSwitch"
+integer_operand_use = "always"
 may_call_python = false
 may_throw = false
 allocation_failure = "none"
@@ -4162,6 +4273,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "StateTransition"
+integer_operand_use = "always"
 operand_arity = 2
 may_call_python = false
 may_throw = true
@@ -4174,6 +4286,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "StateSet"
+integer_operand_use = "always"
 may_call_python = false
 operand_arity = 0
 may_throw = false
@@ -4186,6 +4299,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "IsPending"
+integer_operand_use = "always"
 may_call_python = false
 operand_independent_result_types = ["bool"]
 operand_arity = 1
@@ -4199,6 +4313,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "TaskWait"
+integer_operand_use = "always"
 may_call_python = false
 operand_arity = 1
 may_throw = false
@@ -4211,6 +4326,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "StateYield"
+integer_operand_use = "always"
 may_call_python = false
 may_throw = false
 allocation_failure = "none"
@@ -4222,6 +4338,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "ClosureLoad"
+integer_operand_use = "always"
 may_call_python = false
 may_throw = true
 allocation_failure = "sized"
@@ -4233,6 +4350,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "FrameContextSet"
+integer_operand_use = "always"
 may_call_python = true
 operand_arity = 3
 may_throw = true
@@ -4245,6 +4363,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "ClosureStore"
+integer_operand_use = "always"
 may_call_python = true
 may_throw = true
 allocation_failure = "sized"
@@ -4256,6 +4375,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "Yield"
+integer_operand_use = "always"
 may_call_python = false
 may_throw = false
 allocation_failure = "none"
@@ -4267,6 +4387,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "YieldFrom"
+integer_operand_use = "always"
 may_call_python = true
 may_throw = false
 allocation_failure = "none"
@@ -4278,6 +4399,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "Raise"
+integer_operand_use = "always"
 may_call_python = true
 may_throw = true
 allocation_failure = "sized"
@@ -4289,6 +4411,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "CheckException"
+integer_operand_use = "always"
 may_call_python = false
 may_throw = false
 allocation_failure = "none"
@@ -4301,6 +4424,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "ExceptionPending"
+integer_operand_use = "always"
 may_call_python = false
 operand_arity = 0
 operand_independent_result_types = ["bool"]
@@ -4321,6 +4445,7 @@ result_absorbs_operands = false
 # unpromoted loop, which polls, when it is set.
 [[opcode]]
 name = "AsyncWorkPending"
+integer_operand_use = "always"
 may_call_python = false
 operand_arity = 0
 operand_independent_result_types = ["bool"]
@@ -4343,6 +4468,7 @@ result_absorbs_operands = false
 # load) and compares against 0 ("never mutated since creation").
 [[opcode]]
 name = "FunctionDefaultsVersion"
+integer_operand_use = "always"
 may_call_python = false
 may_throw = false
 allocation_failure = "none"
@@ -4355,6 +4481,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "TryStart"
+integer_operand_use = "always"
 may_call_python = false
 may_throw = false
 allocation_failure = "none"
@@ -4366,6 +4493,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "TryEnd"
+integer_operand_use = "always"
 may_call_python = false
 may_throw = false
 allocation_failure = "none"
@@ -4377,6 +4505,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "StateBlockStart"
+integer_operand_use = "always"
 may_call_python = false
 may_throw = false
 allocation_failure = "none"
@@ -4388,6 +4517,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "StateBlockEnd"
+integer_operand_use = "always"
 may_call_python = false
 may_throw = false
 allocation_failure = "none"
@@ -4399,6 +4529,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "ModuleSlot"
+integer_operand_use = "always"
 may_call_python = false
 operand_arity = 0
 may_throw = false
@@ -4412,6 +4543,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "ConstInt"
+integer_operand_use = "always"
 may_call_python = false
 operand_arity = 0
 may_throw = false
@@ -4425,6 +4557,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "ConstBigInt"
+integer_operand_use = "always"
 mnemonic = "const_bigint"
 may_call_python = false
 operand_arity = 0
@@ -4443,6 +4576,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "ConstFloat"
+integer_operand_use = "always"
 may_call_python = false
 operand_arity = 0
 may_throw = false
@@ -4456,6 +4590,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "ConstStr"
+integer_operand_use = "always"
 may_call_python = false
 operand_arity = 0
 may_throw = false
@@ -4469,6 +4604,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "ConstBool"
+integer_operand_use = "always"
 may_call_python = false
 operand_arity = 0
 may_throw = false
@@ -4482,6 +4618,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "ConstNone"
+integer_operand_use = "always"
 may_call_python = false
 operand_arity = 0
 may_throw = false
@@ -4495,6 +4632,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "ConstBytes"
+integer_operand_use = "always"
 may_call_python = false
 operand_arity = 0
 may_throw = false
@@ -4508,6 +4646,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "Copy"
+integer_operand_use = "always"
 may_call_python = true
 operand_arity = "variable"
 may_throw = false
@@ -4520,6 +4659,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "ModuleImportClosed"
+integer_operand_use = "always"
 may_call_python = true
 operand_arity = 1
 operand_independent_result_types = ["dynbox"]
@@ -4533,6 +4673,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "ImportFrom"
+integer_operand_use = "always"
 may_call_python = true
 may_throw = true
 allocation_failure = "sized"
@@ -4544,6 +4685,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "ModuleCacheGet"
+integer_operand_use = "always"
 may_call_python = true
 operand_arity = 1
 may_throw = true
@@ -4558,6 +4700,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "ModuleCacheSet"
+integer_operand_use = "always"
 may_call_python = true
 may_throw = true
 allocation_failure = "sized"
@@ -4569,6 +4712,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "ModuleCacheDel"
+integer_operand_use = "always"
 may_call_python = true
 may_throw = true
 allocation_failure = "sized"
@@ -4580,6 +4724,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "ModuleGetAttr"
+integer_operand_use = "always"
 may_call_python = true
 operand_arity = 2
 may_throw = true
@@ -4593,6 +4738,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "ModuleImportFrom"
+integer_operand_use = "always"
 may_call_python = true
 operand_arity = 2
 may_throw = true
@@ -4606,6 +4752,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "ModuleGetGlobal"
+integer_operand_use = "always"
 may_call_python = true
 operand_arity = 2
 may_throw = true
@@ -4619,6 +4766,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "GlobalSlotBase"
+integer_operand_use = "always"
 may_call_python = false
 operand_arity = 1
 may_throw = false
@@ -4632,6 +4780,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "StaticCellBase"
+integer_operand_use = "always"
 may_call_python = false
 operand_arity = 0
 may_throw = false
@@ -4645,6 +4794,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "StaticCellLoad"
+integer_operand_use = "always"
 may_call_python = false
 operand_arity = 0
 may_throw = false
@@ -4658,6 +4808,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "StaticCellSet"
+integer_operand_use = "always"
 may_call_python = true
 operand_arity = 2
 may_throw = false
@@ -4670,6 +4821,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "GlobalSlotGet"
+integer_operand_use = "always"
 may_call_python = true
 operand_arity = 3
 may_throw = true
@@ -4683,6 +4835,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "ModuleGetName"
+integer_operand_use = "always"
 may_call_python = true
 operand_arity = 2
 may_throw = true
@@ -4696,6 +4849,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "ModuleSetAttr"
+integer_operand_use = "always"
 may_call_python = true
 may_throw = true
 allocation_failure = "sized"
@@ -4711,6 +4865,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "ModuleDelGlobal"
+integer_operand_use = "always"
 may_call_python = true
 may_throw = true
 allocation_failure = "sized"
@@ -4722,6 +4877,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "ModuleDelGlobalIfPresent"
+integer_operand_use = "always"
 may_call_python = true
 may_throw = true
 allocation_failure = "sized"
@@ -4733,6 +4889,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "WarnStderr"
+integer_operand_use = "always"
 may_call_python = false
 may_throw = false
 allocation_failure = "none"
@@ -4744,6 +4901,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "ScfIf"
+integer_operand_use = "always"
 may_call_python = true
 may_throw = false
 allocation_failure = "none"
@@ -4755,6 +4913,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "ScfFor"
+integer_operand_use = "always"
 may_call_python = true
 may_throw = false
 allocation_failure = "none"
@@ -4766,6 +4925,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "ScfWhile"
+integer_operand_use = "always"
 may_call_python = true
 may_throw = false
 allocation_failure = "none"
@@ -4777,6 +4937,7 @@ result_absorbs_operands = false
 
 [[opcode]]
 name = "ScfYield"
+integer_operand_use = "always"
 may_call_python = false
 may_throw = false
 allocation_failure = "none"

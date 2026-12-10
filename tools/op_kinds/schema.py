@@ -11,6 +11,16 @@ _PURITY_VALUES = {"pure", "pure_may_throw", "impure"}
 # What an allocation failure does (op_kinds.toml, [[opcode]] `allocation_failure`;
 # verified-subset contract, "Allocation failure").
 ALLOCATION_FAILURE_VALUES = {"none": "None", "fixed": "Fixed", "sized": "Sized"}
+INTEGER_OPERAND_USE_RULES = {
+    "always": "Always",
+    "never": "Never",
+    "unary_raw": "UnaryRaw",
+    "binary_raw": "BinaryRaw",
+    "binary_raw_dependent": "BinaryRawDependent",
+    "unary_raw_result": "UnaryRawResult",
+    "binary_raw_result": "BinaryRawResult",
+    "exact_int_arithmetic": "ExactIntArithmetic",
+}
 # The container a fresh-container constructor builds (`fresh_container_rules`).
 FRESH_CONTAINER_RULES = {"tuple": "Tuple", "dict": "Dict", "set": "Set"}
 
