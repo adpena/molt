@@ -11,7 +11,8 @@ import tempfile
 from conformance_evidence import compare_rows, read_reply, record_reference_pass, require_equal
 
 OP = "importlib.live_registry_writes"
-NAME_MODES = ("insert-name-error", "insert-switch", "pop-switch", "set-switch")
+RETIREMENT_MODES = ("retain-created", "replace-created", "retire-rebind")
+NAME_MODES = ("insert-name-error", "insert-switch", "pop-switch", "set-switch", *RETIREMENT_MODES)
 MODES = ("unchanged", "create-rebind", "exec-rebind", "exec-rebind-error")
 
 def run(mode):
@@ -71,10 +72,20 @@ def run_name(mode):
     events, reads = [], 0
     class MarkerError(Exception): pass
     marker = MarkerError()
+    from types import ModuleType
+    class Created(ModuleType):
+        def __del__(self):
+            events.append("release-created")
+            if mode == "retire-rebind":
+                sys.modules = registries[1]
+    substitution = ModuleType(name)
     class Loader:
-        def create_module(self, spec): return None
+        def create_module(self, spec):
+            return Created(name) if mode in RETIREMENT_MODES else None
         def exec_module(self, module):
             events.append('exec')
+            if mode in ("replace-created", "retire-rebind"):
+                registries[0][name] = substitution
     class Spec(m.ModuleSpec):
         def __setattr__(self, k, v):
             if k == '_initializing':
@@ -101,8 +112,17 @@ def run_name(mode):
         except Exception as exc:
             result = 'original-error' if exc is marker else type(exc).__name__
         else:
-            result = 'module' if ans.__name__ == name else 'unexpected'
-        values = [('missing' if name not in d else 'prior' if d[name] == 'prior' else 'module') for d in registries]
+            if ans is substitution:
+                result = "replacement"
+            else:
+                result = "module" if ans.__name__ == name else "unexpected"
+        def slot(d):
+            if name not in d:
+                return "missing"
+            if d[name] is substitution:
+                return "replacement"
+            return "prior" if d[name] == "prior" else "module"
+        values = [slot(d) for d in registries]
         return dict(mode=mode, events=events, result=result, final=values)
     finally:
         sys.modules = original

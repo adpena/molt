@@ -75,11 +75,19 @@ theorem failure_leaves_old_registry_and_rolls_back_active_slot :
 
 /-- A callback on spec.name may rebind the live dict after the expression
     has already captured its receiver. An insertion name failure is before
-    the loader's rollback handler. Finalizer and general mapping effects are
-    outside this two-dict model. -/
+    the loader's rollback handler. A replaced local may retire after pop;
+    general finalizer liveness and custom mappings are outside the model. -/
 inductive NameSchedule where
   | insertError | insertSwitch | popSwitch | setSwitch
+  | retainCreated | replaceCreated | retireRebind
   deriving DecidableEq, Repr
+
+def retiresCreated (mode : NameSchedule) : Bool :=
+  mode == .replaceCreated || mode == .retireRebind
+
+/-- The popped value becomes the current local before the next dict is chosen. -/
+def afterLocalAssignment (mode : NameSchedule) (popped : State) : State :=
+  if mode == .retireRebind then rebind popped else popped
 
 def nameTerminal (mode : NameSchedule) : State × String × Nat :=
   let insertReceiver := empty.active
@@ -88,15 +96,19 @@ def nameTerminal (mode : NameSchedule) : State × String × Nat :=
   else
     let inserted := writeAt (if mode == .insertSwitch then rebind empty else empty)
       insertReceiver (some .created)
-    let popReceiver := inserted.active
-    let atPop := if mode == .popSwitch then rebind inserted else inserted
+    let afterExec := if retiresCreated mode then write inserted (some .substituted) else inserted
+    let popReceiver := afterExec.active
+    let atPop := if mode == .popSwitch then rebind afterExec else afterExec
     match readAt atPop popReceiver with
     | none => (atPop, "KeyError", 2)
     | some value =>
       let popped := writeAt atPop popReceiver none
-      let setReceiver := popped.active
-      let atSet := if mode == .setSwitch then rebind popped else popped
-      (writeAt atSet setReceiver (some value), "module", 4)
+      let afterAssignment := afterLocalAssignment mode popped
+      let setReceiver := afterAssignment.active
+      let atSet := if mode == .setSwitch then rebind afterAssignment else afterAssignment
+      let returnLabel := if retiresCreated mode && value == .substituted then
+        "replacement" else "module"
+      (writeAt atSet setReceiver (some value), returnLabel, 4)
 
 theorem insert_name_error_preserves_callback_write :
     (nameTerminal .insertError).1.original = some .substituted := rfl
@@ -108,6 +120,14 @@ theorem pop_reads_captured_receiver_but_set_uses_new_registry :
 theorem set_receiver_is_captured_before_name_callback :
     (nameTerminal .setSwitch).1.original = some .created ∧
     (nameTerminal .setSwitch).1.replacement = none := ⟨rfl, rfl⟩
+
+theorem reentrant_local_retirement_changes_set_receiver :
+    (nameTerminal .retireRebind).1.original = none ∧
+    (nameTerminal .retireRebind).1.replacement = some .substituted := ⟨rfl, rfl⟩
+
+theorem replacing_created_without_rebind_keeps_original_receiver :
+    (nameTerminal .replaceCreated).1.original = some .substituted ∧
+    (nameTerminal .replaceCreated).1.replacement = none := ⟨rfl, rfl⟩
 
 open Lean
 
@@ -130,11 +150,12 @@ private def nameRender (label : String) (mode : NameSchedule) : Json :=
   let event (n : Nat) := "name:" ++ toString n
   let events := ["initializing:True", event 1] ++
     (if count == 1 then [] else ["exec", event 2]) ++
-    (if count == 4 then [event 3, event 4] else []) ++ ["initializing:False"]
+    (if count == 4 then (if retiresCreated mode then ["release-created"] else []) ++
+      [event 3, event 4] else []) ++ ["initializing:False"]
   let slot : Option Value → String
     | none => "missing"
     | some .created => "module"
-    | some .substituted => "prior"
+    | some .substituted => if retiresCreated mode then "replacement" else "prior"
   Json.mkObj [("mode", toJson label), ("events", toJson events),
     ("result", toJson result), ("final", toJson [slot state.original, slot state.replacement])]
 
@@ -145,6 +166,9 @@ private def row (request : Json) : Except String Json := do
     | "insert-switch" => some .insertSwitch
     | "pop-switch" => some .popSwitch
     | "set-switch" => some .setSwitch
+    | "retain-created" => some .retainCreated
+    | "replace-created" => some .replaceCreated
+    | "retire-rebind" => some .retireRebind
     | _ => none
   if let some mode := nameMode then
     return nameRender label mode
