@@ -28,14 +28,14 @@ impl<'a> LiteralPayload<'a> {
                 (Some(text), Some(bytes)) if text.as_bytes() != bytes => {
                     Err("const_str has conflicting bytes and string payloads".into())
                 }
-                (_, Some(bytes)) => {
+                (Some(text), _) => Ok(Self::Text(text)),
+                (None, Some(bytes)) => {
                     crate::python_string::PythonString::validate_utf8_surrogatepass(bytes)
                         .map_err(|offset| {
                             format!("const_str has invalid surrogatepass UTF-8 at byte {offset}")
                         })?;
                     Ok(Self::Bytes(bytes))
                 }
-                (Some(text), None) => Ok(Self::Text(text)),
                 (None, None) => Err("const_str missing bytes or string payload".into()),
             },
             Some(OwnedLiteralPayloadKind::Bytes) => match (text, bytes) {
@@ -276,9 +276,12 @@ mod tests {
         }
         for (opcode, text) in [(OpCode::ConstStr, ""), (OpCode::ConstStr, "a\0é")] {
             let typed = tir(opcode, OpPayload::literal_text(text));
-            let simple = lower_tir_literal(&typed, None).unwrap();
+            let mut simple = lower_tir_literal(&typed, None).unwrap();
             assert_eq!(simple.s_value.as_deref(), Some(text));
             assert_eq!(required_simple_literal_bytes(&simple), text.as_bytes());
+            simple.bytes = Some(text.as_bytes().to_vec());
+            let admitted = LiteralPayload::from_simple(&simple).unwrap().into_tir();
+            assert_eq!(admitted.literal_text_value(), Some(text));
         }
     }
 
