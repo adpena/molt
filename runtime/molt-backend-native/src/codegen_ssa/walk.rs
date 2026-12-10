@@ -23,7 +23,7 @@ use super::{constants, pending, returns};
 use crate::representation_plan::ProducerCarrierPlan;
 use crate::tir::blocks::{BlockId, Terminator};
 use crate::tir::function::TirFunction;
-use crate::tir::ops::{AttrValue, OpCode, TirOp};
+use crate::tir::ops::{OpCode, TirOp};
 
 /// Where in the walk an op lowers: its block and the function's blocks,
 /// for the ops that end their block with an edge.
@@ -977,7 +977,7 @@ mod tests {
         ThreadState, run_function, run_function_in,
     };
     use crate::tir::blocks::TirBlock;
-    use crate::tir::ops::{AttrDict, AttrValue, OpPayload};
+    use crate::tir::ops::OpPayload;
     use crate::tir::types::TirType;
     use crate::tir::values::{TirValue, ValueId};
 

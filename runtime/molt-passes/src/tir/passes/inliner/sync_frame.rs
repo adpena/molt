@@ -283,7 +283,7 @@ impl SyncFrame {
                     }
                     state.published = false;
                 } else if op.opcode == OpCode::FrameSetLocation {
-                    if !state.live || !op.published_location().is_some_and(|value| value >= 0) {
+                    if !state.live || op.published_location().is_none_or(|value| value < 0) {
                         return Err(R::Liveness);
                     }
                     state.had_location = true;

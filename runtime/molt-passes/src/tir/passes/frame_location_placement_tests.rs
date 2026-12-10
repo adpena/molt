@@ -1,5 +1,6 @@
 use super::*;
 use crate::ir::FunctionIR;
+use crate::tir::ops::AttrValue;
 
 /// A synchronous frame with one parameter home (slot 0) and a function-level
 /// exception label 9 that exits the frame.

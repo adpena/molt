@@ -1,6 +1,7 @@
 use super::*;
 use crate::tir::analysis::AnalysisManager;
 use crate::tir::op_kinds_generated::ProofKind;
+use crate::tir::ops::AttrValue;
 
 const HANDLER_LABEL: i64 = 9;
 

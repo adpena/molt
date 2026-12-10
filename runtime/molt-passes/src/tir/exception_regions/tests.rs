@@ -9,7 +9,7 @@ use super::path_state::{
 use super::*;
 use crate::tir::analysis::AnalysisId;
 use crate::tir::blocks::{BlockId, Terminator, TirBlock};
-use crate::tir::ops::{AttrValue, Dialect, OpCode, TirOp};
+use crate::tir::ops::{Dialect, OpCode, TirOp};
 use crate::tir::types::TirType;
 use crate::tir::values::ValueId;
 
