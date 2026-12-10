@@ -21,10 +21,53 @@ def inputs():
         rows += [dict(simple, receiver=kind, result=answer)
                  for kind in ("method", "descriptor")
                  for answer in ("object", "none", "not-implemented", "raises", "raises-attribute")]
+        rows += [dict(simple, receiver="binding-replay", mutate=mutate) for mutate in (False, True)]
     return rows
+
+def observe_binding_replay(name, mutate):
+    hook = "__" + name + "__"
+    trace = []
+    marker = AttributeError("binding marker")
+    sentinel = object()
+
+    def old_float(self):
+        trace.append("float:old")
+        return -9.5
+
+    def new_float(self):
+        trace.append("float:new")
+        return -1.75
+
+    def new_hook(self):
+        trace.append("call")
+        return sentinel
+
+    class Binding:
+        def __get__(self, instance, owner):
+            trace.append("bind")
+            if mutate:
+                owner.__float__ = new_float
+                setattr(owner, hook, new_hook)
+            raise marker
+
+    obj = type("ReentrantReceiver", (), {hook: Binding(), "__float__": old_float})()
+    def call():
+        trace.clear()
+        try:
+            result = getattr(math, name)(obj)
+        except Exception as exc:
+            outcome = "AttributeError" if exc is marker else type(exc).__name__
+        else:
+            outcome = "object" if result is sentinel else str(result)
+        return {"trace": trace.copy(), "outcome": outcome}
+
+    return {"first": call(), "second": call()}
+
 
 def observe(row):
     name, receiver, answer = (row[k] for k in ("function", "receiver", "result"))
+    if receiver == "binding-replay":
+        return observe_binding_replay(name, row["mutate"])
     magic = "__" + name + "__"
     trace = []
     result_object = object()
@@ -117,11 +160,16 @@ def main():
             rejected = replay([invalid])
             require_equal(checker, OP, invalid, 2, rejected.returncode, kind="protocol_error")
             require_equal(checker, OP, invalid, "", rejected.stdout, kind="protocol_output")
+        binding = next(row for row in rows if row["receiver"] == "binding-replay")
+        for invalid in (dict(binding, mutate="false"), {k: v for k, v in binding.items() if k != "mutate"}):
+            rejected = replay([invalid])
+            require_equal(checker, OP, invalid, 2, rejected.returncode, kind="protocol_error")
+            require_equal(checker, OP, invalid, "", rejected.stdout, kind="protocol_output")
     spec = script.parents[1] / "lean/MoltPython/Spec"
     record_reference_pass(checker, OP, rows, expected, observed, [script,
         script.with_name("conformance_evidence.py"), spec / "Main.lean", spec / "RoundDispatch.lean"])
     print(f"{len(rows)} integral math dispatch and exact quarter rows matched "
-          f"CPython {sys.version.split()[0]}; six malformed controls rejected")
+          f"CPython {sys.version.split()[0]}; eight malformed controls rejected")
 
 if __name__ == "__main__":
     main()

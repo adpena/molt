@@ -106,14 +106,15 @@ inductive IntegralCase where
   | plain | shadow | disabled | method | descriptor | bindFailure | bindOtherFailure
   deriving DecidableEq
 
-def integralDispatch (minor : Nat) (op : IntegralOp) (input : IntegralCase) (result : Answer) : List String × String :=
+def integralDispatch (minor : Nat) (op : IntegralOp) (input : IntegralCase) (result : Answer)
+    (floatQuarters : Int := -7) : List String × String :=
   match input with
   | .finite n => ([], toString (gridRound op n))
   | .nan => ([], "ValueError")
   | .infinity => ([], "OverflowError")
   | .hugeInt => ([], toString (10 ^ 400 : Nat))
   | .floatFallback | .bothFallback =>
-    if op == .trunc then ([], "TypeError") else (["float"], toString (gridRound op (-7)))
+    if op == .trunc then ([], "TypeError") else (["float"], toString (gridRound op floatQuarters))
   | .indexFallback =>
     if op == .trunc then ([], "TypeError") else (["index"], "-7")
   | .brokenFloat =>
@@ -126,7 +127,7 @@ def integralDispatch (minor : Nat) (op : IntegralOp) (input : IntegralCase) (res
   | .bindFailure =>
     if minor < 14 then (["bind"], "AttributeError")
     else if op == .trunc then (["bind"], "TypeError")
-    else (["bind", "float"], toString (gridRound op (-7)))
+    else (["bind", "float"], toString (gridRound op floatQuarters))
   | .bindOtherFailure => (["bind"], "BindError")
 
 theorem integral_trunc_never_uses_numeric_fallback (result : Answer) :
@@ -148,6 +149,26 @@ theorem integral_callback_attribute_error_still_propagates (minor : Nat) (op : I
 
 
 
+/-- A binding error ends the current special lookup. A class mutation is
+    already visible to numeric fallback and persists into the next call. -/
+def integralBindingReplay (minor : Nat) (op : IntegralOp) (mutate : Bool) :
+    (List String × String) × (List String × String) :=
+  let (trace, outcome) := integralDispatch minor op .bindFailure .object (if mutate then -7 else -38)
+  let first := (trace.map fun event => if event == "float" then
+    if mutate then "float:new" else "float:old" else event, outcome)
+  let second := if mutate then integralDispatch minor op .method .object else first
+  (first, second)
+
+theorem integral_mutation_is_visible_without_special_lookup_retry :
+    integralBindingReplay 14 .floor true = ((["bind", "float:new"], "-2"), (["call"], "object")) ∧
+    integralBindingReplay 15 .ceil false = ((["bind", "float:old"], "-9"), (["bind", "float:old"], "-9")) ∧
+    integralBindingReplay 14 .trunc true = ((["bind"], "TypeError"), (["call"], "object")) ∧
+    integralBindingReplay 13 .floor true = ((["bind"], "AttributeError"), (["call"], "object")) :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+private def integralTraceJson (trace : List String × String) : Json :=
+  Json.mkObj [("trace", toJson trace.1), ("outcome", toJson trace.2)]
+
 private def integralObserve (row : Json) : Except String Json := do
   let minor ← row.getObjValAs? Nat "minor"
   if minor < 12 || minor > 15 then throw "unsupported Python minor"
@@ -156,7 +177,12 @@ private def integralObserve (row : Json) : Except String Json := do
     | "ceil" => pure IntegralOp.ceil
     | "trunc" => pure IntegralOp.trunc
     | _ => throw "unsupported integral math operation"
-  let input : IntegralCase ← match (← row.getObjValAs? String "receiver") with
+  let receiver ← row.getObjValAs? String "receiver"
+  if receiver == "binding-replay" then
+    let mutate ← row.getObjValAs? Bool "mutate"
+    let (first, second) := integralBindingReplay minor op mutate
+    return Json.mkObj [("first", integralTraceJson first), ("second", integralTraceJson second)]
+  let input : IntegralCase ← match receiver with
     | "finite" => do
       let n ← row.getObjValAs? Int "quarters"
       if n < -64 || n > 64 then throw "outside exact quarter grid"
@@ -184,8 +210,7 @@ private def integralObserve (row : Json) : Except String Json := do
     | "raises" => pure Answer.raises
     | "raises-attribute" => pure Answer.raisesAttribute
     | _ => throw "unsupported integral math hook answer"
-  let (trace, outcome) := integralDispatch minor op input result
-  return Json.mkObj [("trace", toJson trace), ("outcome", toJson outcome)]
+  return integralTraceJson (integralDispatch minor op input result)
 
 def integralOutputs (rows : List Json) : Except String (List Json) := rows.mapM integralObserve
 

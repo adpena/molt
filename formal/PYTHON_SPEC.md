@@ -3216,7 +3216,12 @@ The new helper in 3.14 and 3.15 treats that binding error as an absent hook.
 Floor and ceiling can then use float conversion, trying the index protocol
 only without a float conversion slot; truncation raises the missing-hook
 `TypeError`. A callback's own `AttributeError` and a non-attribute binding
-error still propagate. The large-int case exercises preservation of the
+error still propagate. The two-call binding replay covers a descriptor that
+replaces its own hook and the float slot before raising: modern floor and
+ceiling observe the new float slot on the first call without restarting
+special lookup, and the next call observes the replacement special hook.
+The no-mutation replay is a control for the old float slot.
+The large-int case exercises preservation of the
 exact result without coercion to float. The checker is replayed against four
 pinned CPython versions; see [the CPython implementation](https://github.com/python/cpython/blob/v3.15.2/Modules/mathmodule.c).
 This does not establish arbitrary IEEE conversion, frontend intrinsic
