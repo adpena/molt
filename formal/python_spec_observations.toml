@@ -2554,3 +2554,15 @@ description = "Convert start then stop with exact error custody; scan only selec
 model = "formal/lean/MoltPython/Spec/TupleIndex.lean"
 checker = "formal/tests/check_python_tuple_index_custody.py"
 next = "Verify real native and Wasm. Bounds exclude wrong receivers, direct non-index objects and broader tuple storage effects."
+
+[[fixtures]]
+path = "tests/differential/stdlib/itertools_islice_source_custody.py"
+sha256 = "343d900d589020d5944f04495d91f5b91be7986a227582baa8f9205f36b3e66a"
+
+[[fixtures.observations]]
+id = "itertools.islice-bounded-source-custody"
+reference_operation = "itertools.islice_custody"
+description = "A finite islice drains to its initial target, clamps later targets to stop, and stops pulling its source after an exception or exhaustion."
+model = "formal/lean/MoltPython/Spec/IsliceCustody.lean"
+checker = "formal/tests/check_python_itertools_islice_custody.py"
+next = "Verify native and Wasm. Constructor bounds, reentrant callbacks and unbounded integer overflow stay separate."
