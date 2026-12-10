@@ -2429,3 +2429,20 @@ description = "The same file also observes fsum numeric results, separate from p
 model = "formal/lean/MoltPython/Spec/FsumReduction.lean"
 checker = "formal/tests/check_python_math_fsum.py"
 next = "Verify the independent nonfinite, rounding, and overflow witnesses in actual native and Wasm guests."
+
+[[fixtures]]
+path = "tests/differential/stdlib/public_object_identity.py"
+sha256 = "9a265efe8d5cb06943d70d37d971c9dd3e700d8c00193a2a368220965d5b275f"
+
+[[fixtures.observations]]
+id = "math.sumprod-basic-exact-pair-accumulation"
+reference_operation = "math.sumprod_lifecycle"
+description = "Exact integer pair product and final addition in a mixed public-object fixture."
+model = "formal/lean/MoltPython/Spec/SumProdLifecycle.lean"
+checker = "formal/tests/check_python_math_sumprod.py"
+next = "Run explicit pull-order, arithmetic error precedence, and float-precision witnesses beyond this exact integer sample."
+
+[[fixtures.observations]]
+id = "public.builtin-metadata-and-adapted-identity"
+description = "Public object metadata, reduction, and nonbinding adapter behavior are separate from pairwise arithmetic."
+next = "Keep exact public-object adapter controls separate from math.sumprod conformance."

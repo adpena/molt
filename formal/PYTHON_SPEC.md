@@ -3247,3 +3247,14 @@ Separate traced special-value cases distinguish opposite infinities,
 NaN, signed zero, deferred infinity errors, and later iterator or conversion
 errors. This does not qualify arbitrary intermediate overflow, floating-point
 status flags, finalizer order, or compiled parity.
+
+## Pairwise products with observable effects
+
+`math.sumprod_lifecycle` checks both iterator acquisitions, ordered
+left-then-right pulls, immediate propagation of a pull or arithmetic error,
+and distinguishing a length mismatch from an error on the other side. It
+models exact integer accumulation and the effects of generic multiply and
+add failure. This model does not certify float products, lifetime ordering
+or the current compiled standard library. A separate source replay can
+test the materializing implementation without confusing it with guest
+execution.

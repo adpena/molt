@@ -1,0 +1,86 @@
+import MoltPython.Spec.SumLifecycle
+
+/-! Pairwise pull order and generic Python numeric custody for math.sumprod.
+    Exact integer rows model mathematical products and additions, not CPython's
+    optimization decisions. Float product precision is a separate obligation. -/
+namespace MoltPython.Spec.SumProdLifecycle
+open Lean
+
+abbrev Entry := SumLifecycle.Entry
+
+inductive LeftPull where
+  | integer (value : Int)
+  | raises | multiplyError | additionError
+
+inductive RightPull where
+  | integer (value : Int)
+  | raises
+
+def paired (total : Int) : List LeftPull → List RightPull → List String × String
+  | .raises :: _, _ => (["next:p"], "LeftPullError")
+  | _, .raises :: _ => (["next:p", "next:q"], "RightPullError")
+  | [], [] => (["next:p", "next:q"], toString total)
+  | [], _ :: _ | _ :: _, [] => (["next:p", "next:q"], "UnequalLengths")
+  | .multiplyError :: _, _ :: _ => (["next:p", "next:q", "mul"], "MultiplyError")
+  | .additionError :: _, _ :: _ => (["next:p", "next:q", "mul", "add"], "AdditionError")
+  | .integer x :: left, .integer y :: right =>
+    let (rest, result) := paired (total + x * y) left right
+    ("next:p" :: "next:q" :: rest, result)
+
+def enter (streams : List LeftPull × List RightPull) : Entry → Entry → List String × String
+  | .raises, _ => (["iter:p"], "LeftIteratorError")
+  | .invalidIterator, _ => (["iter:p"], "TypeError")
+  | .iterates, .raises => (["iter:p", "iter:q"], "RightIteratorError")
+  | .iterates, .invalidIterator => (["iter:p", "iter:q"], "TypeError")
+  | .iterates, .iterates =>
+    let (trace, outcome) := paired 0 streams.1 streams.2
+    ("iter:p" :: "iter:q" :: trace, outcome)
+
+theorem left_failure_never_pulls_right (p : List LeftPull) (q : List RightPull) :
+    paired 0 (.raises :: p) q = (["next:p"], "LeftPullError") := rfl
+
+theorem right_failure_after_left_exhaustion_is_not_length_error (q : List RightPull) :
+    paired 0 [] (.raises :: q) = (["next:p", "next:q"], "RightPullError") := rfl
+
+theorem multiply_failure_precedes_later_length_mismatch :
+    paired 0 [.multiplyError, .integer 2] [.integer 3] =
+      (["next:p", "next:q", "mul"], "MultiplyError") := rfl
+
+theorem right_acquisition_failure_precedes_any_pull
+    (p : List LeftPull) (q : List RightPull) :
+    enter (p,q) .iterates .raises = (["iter:p", "iter:q"], "RightIteratorError") := rfl
+
+private def entry : String → Except String Entry
+  | "ok" => .ok .iterates
+  | "raises" => .ok .raises
+  | "invalid" => .ok .invalidIterator
+  | _ => .error "unknown sumprod iterator admission"
+
+private def observe (row : Json) : Except String Json := do
+  let minor ← row.getObjValAs? Nat "minor"
+  if minor < 12 || minor > 15 then throw "unsupported Python minor"
+  let p ← row.getObjValAs? (List String) "p"
+  let q ← row.getObjValAs? (List String) "q"
+  if p.length > 12 || q.length > 12 then throw "too many sumprod pulls"
+  let left ← p.mapM fun t =>
+    match t with
+    | "small" => pure (.integer (-2) : LeftPull)
+    | "wide" => pure (.integer (2^147))
+    | "pull-error" => pure .raises
+    | "multiply-error" => pure .multiplyError
+    | "addition-error" => pure .additionError
+    | _ => throw "unknown left sumprod pull"
+  let right ← q.mapM fun t =>
+    match t with
+    | "small" => pure (.integer 3 : RightPull)
+    | "wide" => pure (.integer (2^173))
+    | "pull-error" => pure .raises
+    | _ => throw "unknown right sumprod pull"
+  let l ← row.getObjValAs? String "p_entry" >>= entry
+  let r ← row.getObjValAs? String "q_entry" >>= entry
+  let (trace, outcome) := enter (left,right) l r
+  return Json.mkObj [("trace", toJson trace), ("outcome", toJson outcome)]
+
+def outputs (rows : List Json) : Except String (List Json) := rows.mapM observe
+
+end MoltPython.Spec.SumProdLifecycle
