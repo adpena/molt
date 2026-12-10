@@ -2770,3 +2770,15 @@ description = "Separate initial source admission, cursor exhaustion, and key fai
 model = "formal/lean/MoltPython/Spec/HeapMergeDemand.lean"
 checker = "formal/tests/check_python_heapq_merge_callback_admission.py"
 next = "Check the exact released product on native and Wasm; separately exercise delegation reopen errors and arbitrary comparison callbacks."
+
+[[fixtures]]
+path = "tests/differential/stdlib/heapq_merge_tail_delegation.py"
+sha256 = "57f7608d74dbffabc503a849e17b9034f06cb07b75ef3300a73743545a9c8c09"
+
+[[fixtures.observations]]
+id = "heapq.merge-tail-delegation-handoff"
+reference_operation = "heapq.merge_tail_delegation"
+description = "Distinguish a direct staged head from an entered yield-from tail, including send, throw, close and original iterator reopen failure."
+model = "formal/lean/MoltPython/Spec/Delegation.lean"
+checker = "formal/tests/check_python_heapq_merge_tail_delegation.py"
+next = "Verify the same public handoff through compiled native and Wasm consumers; separately test descriptors and delegated StopIteration payload lifetime."

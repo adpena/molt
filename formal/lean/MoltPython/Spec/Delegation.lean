@@ -85,6 +85,18 @@ private def onSend (lookup : SendLookup) (method : MethodResult) : Projection :=
   | .noncallable => finishOuter ["lookup:send"] "raise:TypeError"
   | .missing => finishOuter ["lookup:send"] "raise:AttributeError"
 
+private def activeDelegation (sendLookup : SendLookup) (sendMethod throwMethod : MethodResult)
+    (closeMethod : DelegateClose) (continued : Projection) (action : DelegationAction) : Projection :=
+  match action with
+  | .next | .sendNone => continued
+  | .sendValue => onSend sendLookup sendMethod
+  | .throwError => onMethod throwMethod "throw:same" "same:LookupError"
+  | .close =>
+    match closeMethod with
+    | .absent => finishOuter [] "close:none"
+    | .returns => finishOuter ["close"] "close:none"
+    | .fails => finishOuter ["close"] "same:ValueError"
+
 private def delegationTransition (sendLookup : SendLookup) (sendMethod throwMethod : MethodResult)
     (closeMethod : DelegateClose)
     (stage : DelegationStage) (action : DelegationAction) : Projection :=
@@ -97,14 +109,9 @@ private def delegationTransition (sendLookup : SendLookup) (sendMethod throwMeth
   | .afterDelegate, .throwError => finishOuter [] "same:LookupError"
   | .afterDelegate, .close => finishOuter [] "close:none"
   | .afterDelegate, _ => finishOuter [] "stop:23"
-  | .active, .next | .active, .sendNone => finishDelegate ["next"] "19"
-  | .active, .sendValue => onSend sendLookup sendMethod
-  | .active, .throwError => onMethod throwMethod "throw:same" "same:LookupError"
-  | .active, .close =>
-    match closeMethod with
-    | .absent => finishOuter [] "close:none"
-    | .returns => finishOuter ["close"] "close:none"
-    | .fails => finishOuter ["close"] "same:ValueError"
+  | .active, command =>
+    activeDelegation sendLookup sendMethod throwMethod closeMethod
+      (finishDelegate ["next"] "19") command
 
 private theorem never_reenters_exhausted_delegate
     (lookup : SendLookup) (sendMethod throwMethod : MethodResult) (closeMethod : DelegateClose)
@@ -140,5 +147,98 @@ private def probeDelegation (row : Lean.Json) : Except String Lean.Json := do
 
 def generatorDelegationOutputs (inputs : List Lean.Json) : Except String (List Lean.Json) :=
   inputs.mapM probeDelegation
+
+/-! The heap's own final head is not a currently delegating suspension.
+The active region reuses the same PEP 380 control dispatcher. -/
+namespace HeapMergeTail
+open Lean
+
+private inductive Phase where
+  | head | delegated
+  deriving DecidableEq
+
+private inductive Reopen where
+  | normal | stop | fail
+  deriving DecidableEq
+
+private def rowObservation (value : Json) (events : List Json) : Json :=
+  .arr #[value, toJson events]
+
+private def returned (value : Json) : Json := .arr #[toJson "returned", value]
+
+private def activated (action : DelegationAction) (method : MethodResult)
+    (close : DelegateClose) : Projection :=
+  activeDelegation .ordinary method method close ⟨.active, ["next"], "yield:20"⟩ action
+
+private def activeEvent (event : String) : Option Json :=
+  match event with
+  | "next" => some (.arr #[toJson "next", toJson (2 : Nat)])
+  | "send:7" => some (.arr #[toJson "send", toJson (7 : Nat)])
+  | "throw:same" => some (.arr #[toJson "throw", toJson true])
+  | "close" => some (toJson ["close"])
+  | _ => none
+
+private def activeResult (result : String) : Except String Json :=
+  match result with
+  | "yield:20" => pure (returned (toJson (20 : Nat)))
+  | "yield:13" => pure (returned (toJson (13 : Nat)))
+  | "close:none" => pure (returned .null)
+  | "same:LookupError" | "same:ValueError" => pure (toJson ["marker"])
+  | "raise:AttributeError" => pure (toJson ["missing-send"])
+  | _ => throw "unmodeled tail activation result"
+
+private def headObservation (reopen : Reopen) (action : DelegationAction) : Json :=
+  match action with
+  | .close => rowObservation (returned .null) []
+  | .throwError => rowObservation (toJson ["marker"]) []
+  | _ =>
+    let opening := toJson ["iter"]
+    match reopen with
+    | .stop => rowObservation (toJson ["reopen-stop-cause"]) [opening]
+    | .fail => rowObservation (toJson ["marker"]) [opening]
+    | .normal =>
+      rowObservation (returned (toJson (10 : Nat)))
+        [opening, .arr #[toJson "next", toJson (1 : Nat)]]
+
+private theorem head_send_is_not_forwarded (mode : Reopen) :
+    headObservation mode .sendValue = headObservation mode .next := by
+  cases mode <;> rfl
+
+private theorem head_close_does_not_reopen (mode : Reopen) :
+    headObservation mode .close = rowObservation (returned .null) [] := by
+  cases mode <;> rfl
+
+private theorem delegated_close_calls_the_cursor_even_when_it_fails :
+    (activated .close .yields .fails).events.filterMap activeEvent =
+    [toJson ["close"]] := rfl
+
+private def project (j : Json) : Except String Json := do
+  let fields ← j.getArr?
+  unless fields.size == 4 do throw "expected tail phase, action, protocol and reopen behavior"
+  let phase : Phase ← match ← fields[0]!.getStr? with
+    | "head" => pure .head
+    | "delegated" => pure .delegated
+    | _ => throw "unknown heap tail phase"
+  let action ← DelegationAction.parse (← fields[1]!.getStr?)
+  let methods ← match ← fields[2]!.getStr? with
+    | "missing" => pure (MethodResult.absent, DelegateClose.absent)
+    | "present" => pure (.yields, .returns)
+    | "close-fail" => pure (.yields, .fails)
+    | _ => throw "unknown heap tail cursor protocol"
+  let reopen : Reopen ← match ← fields[3]!.getStr? with
+    | "normal" => pure .normal
+    | "stop" => pure .stop
+    | "fail" => pure .fail
+    | _ => throw "unknown tail reopening behavior"
+  match phase, reopen with
+  | .head, _ => pure (headObservation reopen action)
+  | .delegated, .normal =>
+    let projected := activated action methods.1 methods.2
+    pure (rowObservation (← activeResult projected.result) (projected.events.filterMap activeEvent))
+  | .delegated, _ => throw "failed reopening cannot reach active delegation"
+
+def outputs (inputs : List Json) : Except String (List Json) := inputs.mapM project
+
+end HeapMergeTail
 
 end MoltPython.Spec

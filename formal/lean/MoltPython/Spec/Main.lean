@@ -199,6 +199,7 @@ private def response (args : Json) : Except String Json := do
     | "dict.union_mixed_slots" => args.getObjValAs? (List Json) "inputs" >>= DictUpdate.mixedSlotOutputs
     | "heapq.merge_demand" => args.getObjValAs? (List Json) "inputs" >>= HeapMergeDemand.outputs
     | "heapq.merge_callback_admission" => args.getObjValAs? (List Json) "inputs" >>= HeapMergeDemand.faultOutputs
+    | "heapq.merge_tail_delegation" => args.getObjValAs? (List Json) "inputs" >>= HeapMergeTail.outputs
     | "dict.fromkeys_custody" => args.getObjValAs? (List Json) "inputs" >>= DictFromKeys.outputs
     | "set.update_publication" => args.getObjValAs? (List Json) "inputs" >>= SetDisjointness.Update.outputs
     | "set.disjointness" => args.getObjValAs? (List Json) "inputs" >>= SetDisjointness.outputs

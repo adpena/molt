@@ -3514,3 +3514,11 @@ error terminates the generator. Surviving tails keep the key-free path. The
 fixture distinguishes which calls occur and whether the error is the original
 marker. It does not model arbitrary key values, failures reopening the delegated
 tail, or user comparison effects.
+
+The [heap tail handoff fixture](../tests/differential/stdlib/heapq_merge_tail_delegation.py)
+uses the shared [PEP 380 control dispatcher](lean/MoltPython/Spec/Delegation.lean)
+once merge has entered delegation. A send to the staged final head is
+consumed by the outer yield, and throw or close there does not call a cursor
+method. Once delegation starts, supported controls reach the actual iterator.
+StopIteration when reopening the tail is distinct from ordinary iterator
+exhaustion: it becomes RuntimeError with the original exception as cause.

@@ -158,6 +158,7 @@ def main() -> None:
                          "check_python_dict_union_mixed_slots.py",
                          "check_python_heapq_merge_demand.py",
                          "check_python_heapq_merge_callback_admission.py",
+                         "check_python_heapq_merge_tail_delegation.py",
                          "check_python_set_disjointness.py",
                          "check_python_set_result_custody.py",
                          "check_python_str_translate.py",
