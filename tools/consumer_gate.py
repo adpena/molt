@@ -644,6 +644,7 @@ def run(
             for test in tests:
                 print(f"  {test}")
     flaky_reruns: list[str] | None = []
+    preexisting: list[str] = []
     slow_cases: list[tuple[str, float]] = []
     importer_argv: list[str] = []
     farm = (
@@ -652,7 +653,24 @@ def run(
         else None
     )
     if farm is not None:
+        from molt.pytest_junit import PytestOutcome, junit_outcomes
+
         failed, report, importer_argv = _run_importers_on_farm(root, run_now, farm)
+        if failed:
+            # The farm owns its isolation attempts. A local retry cannot
+            # clear a failure from the farm's execution cell.
+            try:
+                outcomes = junit_outcomes(report)
+            except ValueError:
+                outcomes = {}
+            return refuse(
+                f"consumer-gate: importer tests failed on {farm}",
+                failed_tests=[
+                    node
+                    for node, outcome in outcomes.items()
+                    if outcome is PytestOutcome.FAILED
+                ],
+            )
         slow_cases = _slow_cases(report) if report.is_file() else []
         for name, seconds in slow_cases:
             print(
@@ -660,25 +678,6 @@ def run(
                 "mark it @pytest.mark.slow or make it fast",
                 file=sys.stderr,
                 flush=True,
-            )
-        preexisting: list[str] = []
-        still_failing: list[str] = []
-        if failed and report.is_file():
-            # Only the failures rerun here: alone (load or flake), then on base
-            # (main's own defects), as the local path does.
-            flaky_reruns, still_failing = _rerun_failures_alone(
-                root, report, dict(os.environ)
-            )
-            failed = flaky_reruns is None
-            if failed and still_failing:
-                preexisting = _failures_on_base(
-                    root, base, still_failing, dict(os.environ)
-                )
-                failed = preexisting != still_failing
-        if failed:
-            return refuse(
-                f"consumer-gate: importer tests failed on {farm}",
-                failed_tests=[t for t in still_failing if t not in preexisting],
             )
         refused = [
             name
@@ -780,7 +779,6 @@ def run(
                     file=sys.stderr,
                     flush=True,
                 )
-            preexisting: list[str] = []
             still_failing: list[str] = []
             if failed:
                 flaky_reruns, still_failing = _rerun_failures_alone(root, report, env)
@@ -837,7 +835,7 @@ def run(
         "flaky_reruns": flaky_reruns,
         # Tests that fail on the base commit too (Chromium's "without patch"
         # retry): main's defects, not this change's; their owners fix main.
-        "preexisting_failures": preexisting if run_now else [],
+        "preexisting_failures": preexisting,
         # Unmarked tests that ran SLOW_TEST_S or more (AGENTS.md 60 s rule).
         "slow_unmarked": [[name, round(seconds, 1)] for name, seconds in slow_cases],
         # The owner's bounded bypass: its reason and the importers not run here.

@@ -1143,7 +1143,7 @@ def test_the_farm_runs_the_presubmit_importer_session_at_head(
 ) -> None:
     """The farm runs the same presubmit command with its own interpreter, as
     one pytest gate at the checkout's HEAD; a farm failure is reported with
-    the farm's JUnit report so the failures rerun here."""
+    the farm's JUnit report."""
     from tools import trunk_landing
 
     sent: list[tuple[str, list[SelectedGate], str]] = []
@@ -1184,3 +1184,33 @@ def test_the_farm_runs_the_presubmit_importer_session_at_head(
     assert (sent_head, host) == (head, "farm-a")
     assert gates[0].command == molt_dev_policy.backend_prebuild_command()
     assert len(gates) == 2 and gates[1].pytest and gates[1].toolchains == ("python",)
+
+
+def test_a_farm_importer_failure_survives_a_local_skip(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    path = "tests/test_lib.py"
+    node = f"{path}::test_value"
+    (repo / path).write_text(
+        "import pytest\n\ndef test_value():\n    pytest.skip('requires the farm')\n",
+        encoding="utf-8",
+    )
+    _commit_all(repo, "importer only runs on the farm")
+    report = tmp_path / "farm.junit.xml"
+    report.write_text(
+        '<testsuite><testcase classname="tests.test_lib" name="test_value">'
+        f'<properties><property name="molt_nodeid" value="{node}"/></properties>'
+        '<failure message="failed on Linux"/></testcase></testsuite>',
+        encoding="utf-8",
+    )
+    _graph(monkeypatch, (path,))
+    monkeypatch.setattr(consumer_gate, "_farm_host_for", lambda *_: "molt-linux")
+    monkeypatch.setattr(
+        consumer_gate, "_run_importers_on_farm", lambda *_: (True, report, [])
+    )
+
+    assert consumer_gate.run(repo, [path], pytest_args=None, base="HEAD^") == 1
+    tree = consumer_gate.commit_tree(repo, [path])
+    assert consumer_gate.passing_receipt(repo, tree) is None
+    receipt = json.loads(consumer_gate.receipt_path(repo, tree).read_text())
+    assert receipt["failed_tests"] == [node]
