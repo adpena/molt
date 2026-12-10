@@ -3162,6 +3162,23 @@ the registry. When the pop succeeds, the local assignment retires a replaced
 original before the reinsertion receiver is selected. The oracle compares
 callback order and which dictionary received the replacement.
 
+Five versioned legacy schedules exercise a replacement registry, a legacy
+callback error, a missing entry, a read-only loader attribute, and an unrelated
+metadata error. [CPython 3.12–3.14's fallback](https://github.com/python/cpython/blob/v3.14.10/Lib/importlib/_bootstrap.py)
+uses the installed entry, not the loader's return value. A callback error can
+move its already published entry to the end and preserve the original error
+without initializing metadata. Metadata runs after successful publication:
+read-only loader assignment does not stop the remaining setup, but a
+non-attribute metadata read error propagates without removing the entry.
+[CPython 3.15](https://github.com/python/cpython/blob/v3.15.2/Lib/importlib/_bootstrap.py)
+does not call the removed fallback; the matched legacy-only loader reaches
+construction and fails on missing `exec_module`, rolling back its entry.
+The executable checker verifies the version cutoff, callback order, committed
+dict entries and order, output identity, and selected metadata. Lean proves
+the specified cutoff and the two distinct error boundaries of these schedules.
+This extends the same operation, not discovery/Quint, and does not certify
+legacy loader support in a compiled Molt program.
+
 This is a narrow, serial boundary from [CPython's loader transaction](https://github.com/python/cpython/blob/v3.15.2/Lib/importlib/_bootstrap.py).
 It does not prove arbitrary spec callbacks, custom mappings, lock ordering,
 dotted imports, reload, traceback-owned lifetimes, or native and Wasm conformance.

@@ -129,6 +129,58 @@ theorem replacing_created_without_rebind_keeps_original_receiver :
     (nameTerminal .replaceCreated).1.original = some .substituted ∧
     (nameTerminal .replaceCreated).1.replacement = none := ⟨rfl, rfl⟩
 
+/-- Legacy loaders are a separate versioned transition of the same publication
+    operation. A failing legacy callback can leave an entry that is moved, not
+    rolled back. Metadata is initialized only after successful publication. -/
+inductive LegacySchedule where
+  | rebind | rebindError | missingEntry | readonlyLoader | metadataError
+  deriving DecidableEq, Repr
+
+structure LegacyResult where
+  state : State
+  events : List String
+  outcome : String
+  importedMetadata : Bool
+  order : List String
+  deriving Repr
+
+def legacyTerminal (minor : Nat) (mode : LegacySchedule) : LegacyResult :=
+  if minor >= 15 then
+    ⟨empty, ["create"], "AttributeError", false, []⟩
+  else
+    let live := if mode == .rebind || mode == .rebindError then rebind empty else empty
+    let loaded := if mode == .missingEntry then live else write live (some .substituted)
+    let events := ["ImportWarning", "load"]
+    let lateKey := "later"
+    let key := "module"
+    let loadedOrder := (if (read loaded).isSome then [key] else []) ++ [lateKey]
+    match read loaded with
+    | none => ⟨loaded, events, "KeyError", false, loadedOrder⟩
+    | some published =>
+      let current := write (write loaded none) (some published)
+      let order := loadedOrder.filter (· != key) ++ [key]
+      if mode == .rebindError then ⟨current, events, "marker", false, order⟩
+      else
+        let metadata := events ++ ["get:__loader__", "set:__loader__", "get:__package__"]
+        if mode == .metadataError then ⟨current, metadata, "marker", false, order⟩
+        else
+          ⟨current, metadata ++ ["get:__name__", "set:__package__", "get:__path__",
+            "set:__package__", "get:__spec__", "set:__spec__"], "registry-module", true, order⟩
+
+theorem legacy_failure_preserves_current_entry_without_initializing_metadata :
+    (legacyTerminal 14 .rebindError).state.replacement = some .substituted ∧
+    (legacyTerminal 14 .rebindError).outcome = "marker" ∧
+    (legacyTerminal 14 .rebindError).importedMetadata = false ∧
+    (legacyTerminal 14 .rebindError).order = ["later", "module"] := ⟨rfl, rfl, rfl, rfl⟩
+
+theorem legacy_metadata_failure_does_not_rollback :
+    (legacyTerminal 14 .metadataError).state.original = some .substituted ∧
+    (legacyTerminal 14 .metadataError).outcome = "marker" := ⟨rfl, rfl⟩
+
+theorem removed_legacy_path_never_calls_legacy_loader (mode : LegacySchedule) :
+    (legacyTerminal 15 mode).events = ["create"] ∧
+    (legacyTerminal 15 mode).state = empty := ⟨rfl, rfl⟩
+
 open Lean
 
 private def render (label : String) (schedule : Schedule) : Json :=
@@ -159,8 +211,29 @@ private def nameRender (label : String) (mode : NameSchedule) : Json :=
   Json.mkObj [("mode", toJson label), ("events", toJson events),
     ("result", toJson result), ("final", toJson [slot state.original, slot state.replacement])]
 
+private def legacyRender (label : String) (minor : Nat) (schedule : LegacySchedule) : Json :=
+  let r := legacyTerminal minor schedule
+  Json.mkObj [("mode", toJson label), ("minor", toJson minor), ("events", toJson r.events),
+    ("result", toJson r.outcome),
+    ("final", toJson [r.state.original.isSome, r.state.replacement.isSome]),
+    ("order", toJson r.order),
+    ("metadata", if r.importedMetadata then
+      toJson [toJson (schedule != .readonlyLoader), toJson "_molt_legacy", toJson true]
+      else Json.null)]
+
 private def row (request : Json) : Except String Json := do
   let label ← request.getObjValAs? String "mode"
+  let legacyMode : Option LegacySchedule := match label with
+    | "legacy-rebind" => some .rebind
+    | "legacy-rebind-error" => some .rebindError
+    | "legacy-missing-entry" => some .missingEntry
+    | "legacy-readonly-loader" => some .readonlyLoader
+    | "legacy-metadata-error" => some .metadataError
+    | _ => none
+  if let some mode := legacyMode then
+    let minor ← request.getObjValAs? Nat "minor"
+    if minor < 12 || minor > 15 then throw "unsupported CPython minor for legacy loader"
+    return legacyRender label minor mode
   let nameMode : Option NameSchedule := match label with
     | "insert-name-error" => some .insertError
     | "insert-switch" => some .insertSwitch

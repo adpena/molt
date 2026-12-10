@@ -13,6 +13,8 @@ from conformance_evidence import compare_rows, read_reply, record_reference_pass
 OP = "importlib.live_registry_writes"
 RETIREMENT_MODES = ("retain-created", "replace-created", "retire-rebind")
 NAME_MODES = ("insert-name-error", "insert-switch", "pop-switch", "set-switch", *RETIREMENT_MODES)
+LEGACY_MODES = ("legacy-rebind", "legacy-rebind-error", "legacy-missing-entry",
+                "legacy-readonly-loader", "legacy-metadata-error")
 MODES = ("unchanged", "create-rebind", "exec-rebind", "exec-rebind-error")
 
 def run(mode):
@@ -123,7 +125,78 @@ def run_name(mode):
                 return "replacement"
             return "prior" if d[name] == "prior" else "module"
         values = [slot(d) for d in registries]
-        return dict(mode=mode, events=events, result=result, final=values)
+        # A retained module can be finalized after this observation when
+        # cyclic GC collects the fixture. Freeze the in-transaction trace.
+        return dict(mode=mode, events=events.copy(), result=result, final=values)
+    finally:
+        sys.modules = original
+
+
+def run_legacy(mode):
+    """Use the real loader transaction, including its deprecated branch."""
+    import importlib._bootstrap as bootstrap
+    import warnings
+
+    name = "_molt_legacy.probe"
+    original = sys.modules
+    registries = [{}, {}]
+    trace = []
+    marker = RuntimeError("intentional legacy loader or metadata failure")
+
+    class Module(types.ModuleType):
+        def __getattribute__(self, key):
+            if key in {"__loader__", "__package__", "__name__", "__path__", "__spec__"}:
+                trace.append("get:" + key)
+            if key == "__package__" and mode == "legacy-metadata-error":
+                raise marker
+            return super().__getattribute__(key)
+
+        def __setattr__(self, key, value):
+            if key in {"__loader__", "__package__", "__spec__"}:
+                trace.append("set:" + key)
+            if key == "__loader__" and mode == "legacy-readonly-loader":
+                raise AttributeError("read-only loader")
+            return super().__setattr__(key, value)
+
+    published = Module(name)
+
+    class Loader:
+        def create_module(self, spec):
+            trace.append("create")
+            return types.ModuleType(name)
+
+        def load_module(self, key):
+            trace.append("load")
+            if mode in {"legacy-rebind", "legacy-rebind-error"}:
+                sys.modules = registries[1]
+            if mode != "legacy-missing-entry":
+                sys.modules[key] = published
+            sys.modules["later"] = object()
+            if mode == "legacy-rebind-error":
+                raise marker
+            return object()  # The registry, not this return value, is authoritative.
+
+    loader = Loader()
+    spec = ModuleSpec(name, loader)
+    metadata = None
+    try:
+        with warnings.catch_warnings(module=warnings):
+            warnings.simplefilter("always", ImportWarning)
+            warnings.showwarning = lambda message, category, *args, **kwargs: trace.append(category.__name__)
+            sys.modules = registries[0]
+            try:
+                result = bootstrap._load_unlocked(spec)
+            except Exception as error:
+                outcome = "marker" if error is marker else type(error).__name__
+            else:
+                outcome = "registry-module" if result is published else "unexpected"
+                attrs = vars(result)
+                metadata = [attrs.get("__loader__") is loader, attrs.get("__package__"),
+                            attrs.get("__spec__") is spec]
+        return dict(mode=mode, minor=sys.version_info.minor, events=trace, result=outcome,
+                    final=[name in registry for registry in registries],
+                    order=["module" if key == name else key for key in sys.modules],
+                    metadata=metadata)
     finally:
         sys.modules = original
 
@@ -132,8 +205,10 @@ def main():
     if len(sys.argv) != 2 or sys.implementation.name != "cpython":
         raise SystemExit("usage: check_python_import_registry_writes.py /path/to/python_spec")
     executable = Path(sys.argv[1]).resolve(strict=True)
-    inputs = [{"mode": mode} for mode in (*MODES, *NAME_MODES)]
-    expected = [run(mode) for mode in MODES] + [run_name(mode) for mode in NAME_MODES]
+    inputs = ([{"mode": mode} for mode in (*MODES, *NAME_MODES)] +
+              [{"mode": mode, "minor": sys.version_info.minor} for mode in LEGACY_MODES])
+    expected = ([run(mode) for mode in MODES] + [run_name(mode) for mode in NAME_MODES] +
+                [run_legacy(mode) for mode in LEGACY_MODES])
     with tempfile.TemporaryDirectory(prefix="molt-plain-registry-writes-") as folder:
         request = Path(folder) / "request.json"
 
@@ -143,7 +218,10 @@ def main():
 
         observed = read_reply(executable, OP, replay(inputs), len(inputs))
         compare_rows(executable, OP, inputs, expected, observed)
-        for bad in ({"mode": "finder-rebind"}, {"mode": 42}, {}):
+        for bad in ({"mode": "finder-rebind"}, {"mode": 42}, {}, {"mode": LEGACY_MODES[0]},
+                    {"mode": LEGACY_MODES[0], "minor": 11},
+                    {"mode": LEGACY_MODES[0], "minor": 16},
+                    {"mode": LEGACY_MODES[0], "minor": "15"}):
             reply = replay([bad])
             require_equal(executable, OP, bad, 2, reply.returncode, kind="protocol_error")
             require_equal(executable, OP, bad, "", reply.stdout, kind="protocol_output")
@@ -152,7 +230,7 @@ def main():
     record_reference_pass(executable, OP, inputs, expected, observed,
                           [here, here.with_name("conformance_evidence.py"),
                            spec / "Main.lean", spec / "ImportRegistryWrites.lean"])
-    print(f"{len(inputs)} exact-dict cold-loader publication traces matched CPython {sys.version.split()[0]}; 3 malformed controls refused")
+    print(f"{len(inputs)} exact-dict cold-loader publication traces matched CPython {sys.version.split()[0]}; 7 malformed controls refused")
 
 
 if __name__ == "__main__":
