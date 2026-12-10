@@ -805,14 +805,22 @@ def test_landing_envelopes_come_from_pre_push_cells_without_builds():
             "tiers": ["pre-push", "pr"],
             "resource_class": "python-tests",
             "toolchains": ["python", "uv"],
-            "pytest": ["tests/unit/", "tests/test_nodes.py::test_a"],
+            "pytest": [
+                "tests/unit/",
+                "tests/test_nodes.py::test_a",
+                "tests/test_mixed.py",
+            ],
         },
         {
             "id": "build",
             "tiers": ["pre-push", "pr"],
             "resource_class": "compiler-build-resource",
             "toolchains": ["python", "cargo"],
-            "pytest": ["tests/test_built.py", "tests/test_nodes.py::test_b"],
+            "pytest": [
+                "tests/test_built.py",
+                "tests/test_nodes.py::test_b",
+                "tests/test_mixed.py::test_builds",
+            ],
         },
         {
             "id": "main-only",
@@ -824,6 +832,12 @@ def test_landing_envelopes_come_from_pre_push_cells_without_builds():
     ]
     envelopes, others = landing_envelopes(commands)
     assert envelopes["tests/unit/"].targets == ("tests/unit/",)
+    # 2026-12-10: a whole-file landing ran a build cell's case and built LLVM
+    # under a Python-only cap. The build's named case stays with its cell.
+    assert envelopes["tests/test_mixed.py"].skip == (
+        "tests/test_mixed.py::test_builds",
+    )
+    assert envelopes["tests/test_nodes.py"].skip == ()
     # A node-owned file runs only its pre-push nodes.
     assert envelopes["tests/test_nodes.py"].targets == ("tests/test_nodes.py::test_a",)
     assert "tests/test_built.py" not in envelopes

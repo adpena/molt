@@ -2128,7 +2128,9 @@ class LandingEnvelope:
     always skips the file's ``slow`` tests (``--skip-slow``), even for a test
     file the change edits. Postsubmit runs every slow case on the farm and
     reverts on a new failure; complementary selectors run the file unfiltered.
-    Cells that require a compiler build retain their separate proof owner.
+    Cells that require a compiler build retain their separate proof owner,
+    including a build cell's named cases inside a whole file: ``skip`` lists
+    them, and the landing omits them (``--molt-skip-selection``).
     """
 
     targets: tuple[str, ...]
@@ -2137,6 +2139,7 @@ class LandingEnvelope:
     select: tuple[str, ...] = ()
     cells: tuple[str, ...] = ()
     skip_slow: bool = False
+    skip: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -2198,7 +2201,10 @@ def landing_envelopes(
     A command of a ``foreign_cells`` cell verifies another platform (its hosted
     toolchains are absent here), so its own cell owns its tests, as does a
     command that needs a compiler build (``build_bound``, computed from
-    ``commands`` unless the caller passes the whole plan's).
+    ``commands`` unless the caller passes the whole plan's). A build command's
+    named case in a file a landing runs whole stays with the build's cell: the
+    file's envelope skips it (2026-12-10: the frontend unit cell's postsubmit
+    run built the LLVM backend for such a case under a Python-only memory cap).
     """
     commands = tuple(commands)
     if build_bound is None:
@@ -2208,6 +2214,8 @@ def landing_envelopes(
     slow_whole: dict[str, list[Mapping]] = {}
     slow_nodes: dict[str, list[tuple[str, Mapping]]] = {}
     others: dict[str, list[str]] = {}
+    build_nodes: dict[str, list[str]] = {}
+    landing_nodes: set[str] = set()
     for command in commands:
         targets = command.get("pytest") or ()
         tiers = command.get("tiers") or ()
@@ -2229,6 +2237,10 @@ def landing_envelopes(
         )
         for target in targets:
             path, separator, _node = target.partition("::")
+            if separator and str(command["id"]) in build_bound:
+                build_nodes.setdefault(path, []).append(target)
+            elif separator and landing:
+                landing_nodes.add(target)
             if not landing:
                 others.setdefault(path, []).append(str(command["id"]))
                 if (
@@ -2272,6 +2284,15 @@ def landing_envelopes(
             tuple(
                 dict.fromkeys(
                     str(owner["cell"]) for owner in owners if owner.get("cell")
+                )
+            ),
+            skip=tuple(
+                dict.fromkeys(
+                    node
+                    for file, file_nodes in build_nodes.items()
+                    if path in whole and _owned_by(file, {path: None}) == path
+                    for node in file_nodes
+                    if node not in landing_nodes
                 )
             ),
         )
@@ -2387,7 +2408,9 @@ def graph_selection(
     )
     for test in selected:
         owner = _owned_by(test.partition("::")[0], envelopes)
-        if owner is not None:
+        if owner is not None and test in envelopes[owner].skip:
+            deferred[test] = others[test.partition("::")[0]]
+        elif owner is not None:
             envelope = envelopes[owner]
             # Every presubmit graph target is a changed test or direct reader.
             # Presubmit runs no slow case; postsubmit runs them all and reverts
@@ -2400,6 +2423,9 @@ def graph_selection(
                 () if presubmit else postsubmit_select(envelope.select),
                 envelope.cells,
                 skip_slow=presubmit,
+                skip=tuple(
+                    node for node in envelope.skip if node.partition("::")[0] == test
+                ),
             )
         else:
             other = _owned_by(test.partition("::")[0], others)

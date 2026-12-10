@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import shlex
 import tomllib
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path
@@ -1102,7 +1102,11 @@ class GateConfig:
                 (target, envelope)
                 for target, envelope in graph_runs
                 if not self.result_cache.reusable(
-                    target, cohort_options(envelope.select, envelope.skip_slow)
+                    target,
+                    (
+                        *cohort_options(envelope.select, envelope.skip_slow),
+                        *build_skips(envelope.skip),
+                    ),
                 )
             ]
         # Graph commands keep their failure-first order and fail-fast policy.
@@ -1114,6 +1118,7 @@ class GateConfig:
                 bool,
                 tuple[str, ...],
                 CargoTargetAccess,
+                tuple[str, ...],
             ],
             list[str],
         ] = {}
@@ -1137,18 +1142,25 @@ class GateConfig:
                 envelope.skip_slow,
                 envelope.toolchains,
                 access,
+                envelope.skip,
             )
             filtered.setdefault(key, []).append(target)
-        for (_, select, skip_slow, cohort_tools, cohort_access), targets in sorted(
-            filtered.items(), key=lambda item: item[0][0]
-        ):
+        for (
+            (_, select, skip_slow, cohort_tools, cohort_access, skip),
+            targets,
+        ) in sorted(filtered.items(), key=lambda item: item[0][0]):
+            # A build cell's named cases stay with that cell (LandingEnvelope).
+            skips = build_skips(skip)
             match mode:
                 case LandingMode.PRESUBMIT:
                     # tests/conftest.py skips `slow` tests under --skip-slow; a
                     # skip, unlike -m "not slow", never empties the session.
-                    options = cohort_options(select, skip_slow, self.fail_fast)
+                    options = (
+                        *cohort_options(select, skip_slow, self.fail_fast),
+                        *skips,
+                    )
                 case LandingMode.POSTSUBMIT:
-                    options = select
+                    options = (*select, *skips)
                 case _:
                     assert_never(mode)
             for shard in pytest_shards(targets):
@@ -1163,7 +1175,7 @@ class GateConfig:
                 )
                 if self.result_cache is not None and mode is LandingMode.PRESUBMIT:
                     key_file = self.result_cache.key_file(
-                        shard, cohort_options(select, skip_slow)
+                        shard, (*cohort_options(select, skip_slow), *skips)
                     )
                     if key_file is not None:
                         recorded = (
@@ -1456,6 +1468,11 @@ def left_to_postsubmit(
 
 # The toolchains a differential program's build and its CPython oracle need.
 DIFFERENTIAL_TOOLCHAINS: Final = ("python", "uv", "rustc", "cargo")
+
+
+def build_skips(nodes: Iterable[str]) -> tuple[str, ...]:
+    """Options that omit a build cell's named cases from a landing cohort."""
+    return tuple(f"--molt-skip-selection={node}" for node in nodes)
 
 
 def cohort_options(
