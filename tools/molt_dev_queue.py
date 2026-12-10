@@ -158,7 +158,9 @@ def last_green(git) -> str | None:
     return _driver().require_git_object_id(result.stdout.strip(), label="last green")
 
 
-def _advance_last_green(git, upstream_ref: str, commit: str, green: str) -> str | None:
+def _advance_last_green(
+    git: Git, upstream_ref: str, commit: str, green: str
+) -> str | None:
     """Move last green to a green ``commit`` still in main's history.
 
     Last green is the newest commit of main's history with a green verdict. A
@@ -184,7 +186,7 @@ def _advance_last_green(git, upstream_ref: str, commit: str, green: str) -> str 
 
 
 def _apply_retained_green(
-    git, paths: "QueuePaths", upstream_ref: str, green: str | None
+    git: Git, paths: QueuePaths, upstream_ref: str, green: str | None
 ) -> str | None:
     """Apply the newest decisive verdict when it is green past the ref."""
     if green is None:
