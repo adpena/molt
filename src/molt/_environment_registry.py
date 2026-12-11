@@ -4363,6 +4363,16 @@ _REGISTRY_JSON = r"""{
       "values": []
     },
     {
+      "audience": "internal",
+      "default": "",
+      "kind": "path",
+      "name": "MOLT_MEMORY_GUARD_STOP_RECORD",
+      "output_neutral": true,
+      "owner": "tools/memory_guard.py",
+      "summary": "tools/memory_guard.py sets it for every guarded child to a file under the stops directory of the memory-guard state root; a guard that stops its tree for memory writes its violation there, and the parent guard adopts it only when its direct child wrote it, so a nested guard's stop reaches the parent's verdict with its numbers.",
+      "values": []
+    },
+    {
       "audience": "developer",
       "default": "2",
       "kind": "float",

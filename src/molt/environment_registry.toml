@@ -2810,6 +2810,15 @@ owner = "src/molt/memory_guard_paths.py"
 summary = "Sole control-state root for one guarded process tree (active markers, scratch generations, with pytest custody and harness logs beside it); a relative path resolves under the repo root, proof-queue runs supply an external root, and unset derives tmp/memory_guard under MOLT_EXT_ROOT, else the first MOLT_EXTERNAL_ARTIFACT_ROOTS entry, else the unconfigured checkout-family root."
 
 [[variable]]
+name = "MOLT_MEMORY_GUARD_STOP_RECORD"
+audience = "internal"
+kind = "path"
+output_neutral = true
+default = ""
+owner = "tools/memory_guard.py"
+summary = "tools/memory_guard.py sets it for every guarded child to a file under the stops directory of the memory-guard state root; a guard that stops its tree for memory writes its violation there, and the parent guard adopts it only when its direct child wrote it, so a nested guard's stop reaches the parent's verdict with its numbers."
+
+[[variable]]
 name = "MOLT_MEMORY_GUARD_TERMINATION_WAIT_SEC"
 audience = "developer"
 kind = "float"

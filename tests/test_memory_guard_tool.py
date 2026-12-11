@@ -7934,6 +7934,61 @@ def test_run_guarded_enforces_tree_rss_across_a_new_session_grandchild(
         stop_test_processes_carrying(marker)
 
 
+@pytest.mark.skipif(os.name != "posix", reason="POSIX sampled process-tree RSS")
+def test_a_nested_guards_memory_stop_reaches_its_parent_with_numbers(
+    tmp_path: Path,
+) -> None:
+    """2026-12-11, landing d617c908e704: pytest's own guard stopped its tree
+    at 1.52 of 1.50 GB; the gate's guard saw a bare 137 with Cargo running
+    and refused for unresolved Cargo recovery, scope global."""
+    from tools import harness_memory_guard, proof_plan
+    from tools.memory_guard_core.cli_contract import guardian_argv
+
+    marker = hung_child_marker()
+    held = (
+        "buf = bytearray(220 * 1024 * 1024); buf[::4096] = b'x' * len(buf[::4096])\n"
+        f"{HUNG_CHILD_SOURCE}"
+    )
+    bytecode = tmp_path / "guardian-bytecode"
+    bytecode.mkdir()
+    inner = guardian_argv(
+        sys.executable,
+        Path(memory_guard.__file__),
+        verifier_bytecode_prefix=bytecode,
+    ) + [
+        "--max-rss-gb",
+        "1",
+        "--max-total-rss-gb",
+        "0.18",
+        "--poll-interval",
+        "0.05",
+        "--child-rlimit-gb",
+        "0",
+        "--",
+        sys.executable,
+        "-c",
+        held,
+        marker,
+    ]
+    try:
+        result = memory_guard.run_guarded(
+            inner,
+            max_rss_kb=4 * 1024 * 1024,
+            max_total_rss_kb=4 * 1024 * 1024,
+            poll_interval=0.05,
+            child_rlimit_kb=None,
+            timeout=60.0,
+        )
+        assert result.violation is None
+        text = proof_plan.memory_pressure_text(
+            harness_memory_guard.memory_violation_payload(result)
+        )
+        assert text.startswith("unsafe memory pressure: process_tree RSS "), text
+        assert " over its 0.18 GiB limit (" in text, text
+    finally:
+        stop_test_processes_carrying(marker)
+
+
 @pytest.mark.parametrize("tracked_cleanup_signalled", [False, True])
 def test_run_guarded_reuses_its_post_exit_snapshot_until_a_signal(
     monkeypatch: pytest.MonkeyPatch,

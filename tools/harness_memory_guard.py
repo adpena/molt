@@ -821,7 +821,9 @@ def memory_violation_payload(result: object) -> dict[str, object] | None:
     """
     record = _rss_record_payload(getattr(result, "violation", None))
     if record is None:
-        return None
+        # A nested guard stopped the child; its record names the numbers.
+        nested = getattr(result, "nested_violation", None)
+        return None if nested is None else dict(nested)
     limits = getattr(result, "limit_at_violation", None)
     if limits is not None:
         tree = record["scope"] == "process_tree"

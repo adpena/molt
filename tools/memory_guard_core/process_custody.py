@@ -200,6 +200,9 @@ class GuardResult:
     # The output bound that ended the command, when silence ended it.
     output_stall_s: float | None = None
     child_cpu_seconds: float | None = None
+    # A nested guard's memory stop (memory_guard.NESTED_STOP_ENV), when this
+    # guard's child was that guard and this guard saw none of its own.
+    nested_violation: Mapping[str, object] | None = None
 
 
 ChildExitResourceUsage = _process_model.ChildExitResourceUsage

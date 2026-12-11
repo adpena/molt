@@ -329,6 +329,11 @@ ACTIVE_ENV = "MOLT_MEMORY_GUARD_ACTIVE"
 ACTIVE_GUARD_PID_ENV = "MOLT_MEMORY_GUARD_PID"
 ACTIVE_GUARD_TOKEN_ENV = "MOLT_MEMORY_GUARD_TOKEN"
 ACTIVE_GUARD_MARKER_ENV = "MOLT_MEMORY_GUARD_MARKER"
+# A guard that stops its tree for memory writes that stop to the path its
+# parent guard names here, so the parent's verdict carries the numbers: a
+# nested pytest guard's stop otherwise reached its gate as a bare 137, which
+# the gate misread as unresolved Cargo recovery (landing d617c908e704).
+NESTED_STOP_ENV = "MOLT_MEMORY_GUARD_STOP_RECORD"
 _INTERNAL_ENV_KEYS = (
     INTERNAL_COMMAND_ENV,
     INTERNAL_WORKER_ENV,
@@ -640,6 +645,42 @@ def termination_wait_seconds(env: Mapping[str, str] | None = None) -> float:
         if parsed >= 0:
             return parsed
     return DEFAULT_TERMINATION_WAIT_SEC
+
+
+def _publish_stop_for_parent(result: GuardResult) -> None:
+    """Hand this guard's memory stop to the guard that encloses it."""
+    target = os.environ.get(NESTED_STOP_ENV)
+    if not target or result.violation is None:
+        return
+    import json
+
+    from molt.file_publication import atomic_write_bytes
+    from tools.harness_memory_guard import memory_violation_payload
+
+    payload = memory_violation_payload(result)
+    if payload is None:
+        return
+    payload["guard_pid"] = os.getpid()
+    atomic_write_bytes(Path(target), json.dumps(payload).encode("utf-8"))
+
+
+def _adopt_nested_stop(path: Path, *, child_pid: int) -> dict[str, object] | None:
+    """The memory stop of a guard that ran as this guard's direct child.
+
+    A deeper guard (one a test starts) can inherit the same path; only the
+    direct child's record explains how the child ended.
+    """
+    import json
+
+    try:
+        payload = json.loads(path.read_bytes())
+    except FileNotFoundError:
+        return None
+    finally:
+        path.unlink(missing_ok=True)
+    if not isinstance(payload, dict) or payload.get("guard_pid") != child_pid:
+        return None
+    return payload
 
 
 def _write_active_guard_marker(
@@ -1038,6 +1079,9 @@ def run_guarded(
     )
     child_env[ACTIVE_GUARD_TOKEN_ENV] = guard_token
     child_env[ACTIVE_GUARD_MARKER_ENV] = str(guard_marker)
+    stop_record = guard_marker.parent.parent / "stops" / guard_marker.name
+    stop_record.parent.mkdir(parents=True, exist_ok=True)
+    child_env[NESTED_STOP_ENV] = str(stop_record)
     # Peaks per pytest worker subtree and per test size the next run's workers.
     worker_peaks = WorkerPeakTracker.for_child(
         child_env, current_test_file_env=_PYTEST_CURRENT_TEST_FILE_ENV, root=ROOT
@@ -2986,9 +3030,11 @@ def run_guarded(
             )
             if final_returncode == 0:
                 final_returncode = INFRASTRUCTURE_RETURN_CODE
+        nested_violation = _adopt_nested_stop(stop_record, child_pid=proc.pid)
         result = GuardResult(
             returncode=final_returncode,
             violation=violation,
+            nested_violation=None if violation is not None else nested_violation,
             peak=peak,
             peak_total=peak_total,
             stdout=stdout,
@@ -3068,6 +3114,7 @@ def run_guarded(
                 else _exit_signal_payload(128 + result.guard_signal)
             ),
         )
+        _publish_stop_for_parent(result)
         if summary_publisher is not None:
             # No running summary may follow the terminal one the caller writes.
             summary_publisher.retire()
