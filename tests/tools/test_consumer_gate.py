@@ -353,6 +353,12 @@ def test_an_unmarked_test_past_the_refusal_limit_leaves_no_receipt(
     assert consumer_gate.run(repo, paths, pytest_args=["-p", "no:cacheprovider"]) == 1
     assert "0 s or more again alone; no receipt" in capsys.readouterr().err
     assert consumer_gate.check(repo, paths) == 1
+    monkeypatch.setattr(consumer_gate, "RERUN_LIMIT", 0)
+    assert consumer_gate.run(repo, paths, pytest_args=["-p", "no:cacheprovider"]) == 1
+    diagnostic = capsys.readouterr().err
+    assert "no isolated times measured" in diagnostic
+    assert "again alone" not in diagnostic
+    assert consumer_gate.check(repo, paths) == 1
 
 
 def test_a_touched_test_slow_only_under_load_keeps_the_receipt(

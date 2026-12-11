@@ -1055,15 +1055,19 @@ def run(
                 "consumer-gate: importer tests failed",
                 failed_tests=[t for t in still_failing if t not in preexisting],
             )
-        refused = _slow_alone(
-            root,
-            [
-                name
-                for name, seconds in slow_cases
-                if seconds >= SLOW_TEST_REFUSE_S and _case_in_paths(name, paths)
-            ],
-            env,
-        )
+        try:
+            refused = _slow_alone(
+                root,
+                [
+                    name
+                    for name, seconds in slow_cases
+                    if seconds >= SLOW_TEST_REFUSE_S and _case_in_paths(name, paths)
+                ],
+                env,
+            )
+        except DriverError as exc:
+            print(f"consumer-gate: {exc}, no receipt", file=sys.stderr)
+            return 1
         if refused:
             print(
                 f"consumer-gate: {len(refused)} unmarked test(s) this change "
@@ -1263,25 +1267,32 @@ def _case_in_paths(name: str, paths: Sequence[str]) -> bool:
 def _slow_cases(report: Path) -> list[tuple[str, float]]:
     """Each test case in a JUnit report that ran at least SLOW_TEST_S, with its
     time, slowest first; an unreadable report names none."""
+    return sorted(
+        ((name, t) for name, t in _case_times(report).items() if t >= SLOW_TEST_S),
+        key=lambda item: -item[1],
+    )
+
+
+def _case_times(report: Path) -> dict[str, float]:
+    """Keep the longest recorded time per executed case."""
     import xml.etree.ElementTree as ElementTree
 
     try:
         cases = ElementTree.parse(report).getroot().iter("testcase")
     except (OSError, ElementTree.ParseError):
-        return []
-    slow: list[tuple[str, float]] = []
+        return {}
+    times: dict[str, float] = {}
     for case in cases:
         if case.find("skipped") is not None:
             continue
         try:
-            seconds = float(case.get("time", "0"))
+            seconds = float(case.get("time", ""))
         except ValueError:
             continue
-        if seconds >= SLOW_TEST_S:
-            slow.append(
-                (f"{case.get('classname', '')}::{case.get('name', '')}", seconds)
-            )
-    return sorted(slow, key=lambda item: -item[1])
+        if seconds >= 0:
+            name = f"{case.get('classname', '')}::{case.get('name', '')}"
+            times[name] = max(times.get(name, 0.0), seconds)
+    return times
 
 
 def _failed_node_ids(root: Path, report: Path) -> list[str] | None:
@@ -1318,15 +1329,24 @@ def _slow_alone(root: Path, cases: list[str], env: Mapping[str, str]) -> list[st
     """The ``cases`` (JUnit ``classname::name``) that reach SLOW_TEST_S again
     when rerun once, alone and serially. A run beside the suite's load is not
     a median: on 2026-11-30 tests that take 7-33 s ran 150-165 s at load 17
-    on a contended disk. Two runs at or past the limit are the evidence; a
-    case that cannot be rerun, or a rerun that fails or times out, stays slow.
+    on a contended disk. Two runs at or past the limit are the evidence; an
+    inconclusive rerun refuses the receipt without claiming a second timing.
     """
+    from tools.driver_errors import DriverError
+
+    if not cases:
+        return []
+    if len(cases) > RERUN_LIMIT:
+        raise DriverError(
+            f"{len(cases)} slow cases exceed the rerun limit of {RERUN_LIMIT}, "
+            "no isolated times measured"
+        )
     ids = [
         _node_id(root, classname, name)
         for classname, _, name in (case.partition("::") for case in cases)
     ]
-    if not cases or len(cases) > RERUN_LIMIT or None in ids:
-        return cases
+    if None in ids:
+        raise DriverError("slow rerun has an unresolved test ID")
     print(f"consumer-gate: rerunning {len(ids)} slow test(s) alone once", flush=True)
     with tempfile.TemporaryDirectory(prefix="consumer-gate-slow-") as scratch:
         report = Path(scratch) / "alone.junit.xml"
@@ -1335,13 +1355,15 @@ def _slow_alone(root: Path, cases: list[str], env: Mapping[str, str]) -> list[st
             if _COMMANDS.run(
                 rerun, cwd=root, env=env, timeout=RERUN_TIMEOUT_S
             ).returncode:
-                return cases
-        except subprocess.TimeoutExpired:
-            return cases
-        alone = dict(_slow_cases(report))
-    still = [case for case in cases if case in alone]
+                raise DriverError("isolated slow-test rerun failed")
+        except subprocess.TimeoutExpired as exc:
+            raise DriverError("isolated slow-test rerun timed out") from exc
+        alone = _case_times(report)
+        if not set(cases).issubset(alone):
+            raise DriverError("isolated rerun lacks complete test timings")
+    still = [case for case in cases if alone[case] >= SLOW_TEST_S]
     for case in cases:
-        if case not in alone:
+        if case not in still:
             print(f"consumer-gate: slow only under load, fast alone: {case}")
     return still
 
