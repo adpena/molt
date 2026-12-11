@@ -189,7 +189,29 @@ def launcher_verdict(
     for field in ("consumer", "use_stamp", "path"):
         if verdict.get(field) is not None:
             verdict[field] = os.fsdecode(bytes(verdict[field]))
+    if not verdict["hit"]:
+        _log_miss(record, verdict)
     return verdict
+
+
+def _log_miss(record: Path, verdict: dict[str, object]) -> None:
+    """Name every miss in the failing test's report (pytest shows captured
+    log records, which `capsys` does not consume), so a count or currency
+    assert that fails says why the launcher missed (HF-1118)."""
+    import logging
+    import time
+
+    detail = f"launcher miss: {verdict['miss']} {verdict['path']} ({record})"
+    if verdict["miss"] == "MaintenanceDue":
+        import msgspec
+
+        from molt import build_record_schema_generated as schema
+
+        decoded = msgspec.msgpack.decode(record.read_bytes(), type=schema.BuildRecord)
+        detail += (
+            f": now_ns={time.time_ns()} maintained_at_ns={decoded.maintained_at_ns}"
+        )
+    logging.getLogger("molt.tests.launcher").warning(detail)
 
 
 def launcher_check(
