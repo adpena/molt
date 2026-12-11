@@ -307,7 +307,7 @@ impl<'t> Emitter<'t> {
             self.end_handler(failed, None, Exit::Normal, pos);
             self.raise_prepared(original, pos);
         }
-        self.failed_handler(failed, None, outer, pos);
+        self.failed_handler(failed, None, pos);
         if exit != StatementExit::Normal {
             return Ok(exit);
         }
@@ -322,13 +322,10 @@ impl<'t> Emitter<'t> {
         &mut self,
         cleanup: i64,
         bound: Option<HandlerName<'t>>,
-        outer: i64,
         pos: Option<Position>,
     ) {
         self.emit_label(OpKind::Label, cleanup, pos);
         self.end_handler(cleanup, bound, Exit::Raise, pos);
-        self.forward_exception(outer, pos);
-        self.emit_label(OpKind::Jump, outer, pos);
     }
 
     fn try_except(
@@ -410,7 +407,7 @@ impl<'t> Emitter<'t> {
                 self.end_handler(cleanup, bound, Exit::Normal, pos);
                 self.emit_label(OpKind::Jump, done, pos);
             }
-            self.failed_handler(cleanup, bound, outer, pos);
+            self.failed_handler(cleanup, bound, pos);
             self.exception_label = failed;
             if type_.is_some() {
                 self.push(OpIR::new(OpKind::EndIf), pos);
@@ -430,10 +427,7 @@ impl<'t> Emitter<'t> {
             self.push(OpIR::new(OpKind::ExceptionPop), pos);
             self.raise_prepared(error, pos);
         }
-        self.emit_label(OpKind::Label, failed, pos);
-        self.end_handler(failed, None, Exit::Raise, pos);
-        self.forward_exception(outer, pos);
-        self.emit_label(OpKind::Jump, outer, pos);
+        self.failed_handler(failed, None, pos);
         self.emit_label(OpKind::Label, done, pos);
         self.homes.fill(Home::MaybeUnbound);
         Ok(StatementExit::Normal)
@@ -467,6 +461,14 @@ impl<'t> Emitter<'t> {
             self.push(OpIR::new(OpKind::ExceptionPush), pos);
             self.push(OpIR::new(OpKind::ExceptionPop), pos);
         }
+        // Clearing a global binding runs checked namespace operations.
+        // Separate the incoming unwind from a new failure during cleanup.
+        let pending =
+            (exit == Exit::Raise && matches!(bound, Some(HandlerName::Global(_)))).then(|| {
+                let error = self.finally_pending(pos);
+                self.push(OpIR::new(OpKind::ExceptionClear), pos);
+                error
+            });
         for action in regions::region_exit(RegionKind::Handler, exit).actions {
             match action {
                 RegionAction::ClearHandlerName => {
@@ -486,6 +488,12 @@ impl<'t> Emitter<'t> {
                 RegionAction::PassOutward => {}
                 _ => unreachable!("synchronous handler exit"),
             }
+        }
+        if let Some(error) = pending {
+            self.raise_prepared(error, pos);
+        } else if exit == Exit::Raise {
+            self.forward_exception(self.exception_label, pos);
+            self.emit_label(OpKind::Jump, self.exception_label, pos);
         }
     }
 
