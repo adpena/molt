@@ -30,6 +30,7 @@ import pytest
 from molt.cli.module_registry import RUNTIME_BUILTIN_MODULES
 from molt.cli.module_resolution import _ModuleResolutionCache, _stdlib_root_path
 from molt.cli.module_stdlib_policy import _stdlib_allowlist
+from molt.stdlib_intrinsic_policy import UNAVAILABLE_STDLIB_MODULES
 from molt.target_python import TargetPythonVersion, _parse_target_python_version
 from molt.target_python_policy import REQUIRED_TARGET_PYTHON_SHORT_VERSIONS
 from tests.test_molt_discovery_syntax import _cpython
@@ -201,13 +202,42 @@ def _molt(
     return rows
 
 
-def _classify(expected: Row, actual: Row) -> str | None:
-    """None for agreement, an exception id, or the defect class."""
+UNAVAILABLE = "unavailable (HF-855)"
+PACKAGE_DATA = "package data, not carried"
+
+# Stdlib names the contract's stated map excludes by name.
+_STATED_ABSENT = {
+    "__hello__": "CPython test-only, excluded",
+    "__phello__": "CPython test-only, excluded",
+    "__phello__.spam": "CPython test-only, excluded",
+    "_testinternalcapi": "CPython test-only, excluded",
+    "_xxtestfuzz": "CPython test-only, excluded",
+    "xxsubtype": "CPython test-only, excluded",
+    "_missing_stdlib_info": "absent by design",
+}
+
+# Classes the contract states; they count in the summary, not as failures.
+_STATED = {"E4", "E6", UNAVAILABLE, PACKAGE_DATA, *_STATED_ABSENT.values()}
+
+
+def _classify(name: str, expected: Row, actual: Row) -> str | None:
+    """None for agreement, a stated class, or the defect class."""
     if expected == actual:
         return None
-    kind, origin, _package, _portions = expected
+    kind, origin, _package, portions = expected
     if kind.startswith("error:"):
         return "oracle-error"
+    if actual[0] == "absent":
+        if name in _STATED_ABSENT:
+            return _STATED_ABSENT[name]
+        parts = name.split(".")
+        ancestry = {".".join(parts[:n]) for n in range(1, len(parts) + 1)}
+        # The declared gap list is the one authority for owned absences; a
+        # data directory takes the class of its package.
+        if ancestry & UNAVAILABLE_STDLIB_MODULES:
+            return UNAVAILABLE
+        if kind == "namespace" and all(p.startswith("stdlib:") for p in portions):
+            return PACKAGE_DATA
     # E4: CPython's C modules and startup modules map to Molt's stdlib
     # sources and Rust intrinsics.
     if kind in ("builtin", "extension") and (
@@ -243,7 +273,7 @@ def _defects(target: TargetPythonVersion, roots: list[Path]) -> Counter[str]:
     classes: Counter[str] = Counter()
     examples: dict[str, list[str]] = {}
     for name in sorted(expected):
-        verdict = _classify(expected[name], actual[name])
+        verdict = _classify(name, expected[name], actual[name])
         if verdict is None:
             continue
         classes[verdict] += 1
@@ -255,7 +285,7 @@ def _defects(target: TargetPythonVersion, roots: list[Path]) -> Counter[str]:
     for verdict, shown in sorted(examples.items()):
         for line in shown:
             print(f"  {verdict} {line}")
-    return Counter({k: v for k, v in classes.items() if not k.startswith("E")})
+    return Counter({k: v for k, v in classes.items() if k not in _STATED})
 
 
 def test_stdlib_resolution_matches_cpython(target: TargetPythonVersion) -> None:

@@ -1711,6 +1711,15 @@ because the Molt provider does that importer's work.
 | `email` | `importlib.metadata` | The Rust intrinsics behind the patched `importlib.metadata` |
 | `_missing_stdlib_info` | `traceback` | Absent by design. CPython's build writes it to describe that build's disabled extensions; pinned `traceback.py` imports it inside `try`/`except ImportError` |
 
+Three more stated classes count in the differential's summary, not as
+failures. "Unavailable (HF-855)": a module, or a data directory inside a
+package, that `UNAVAILABLE_STDLIB_MODULES` in `src/molt/stdlib_intrinsic_policy.py`
+declares absent; the test reads that list as its one authority. "CPython
+test-only, excluded": CPython's own test helpers, named in the test's
+`_STATED_ABSENT`. "Package data, not carried": a data directory with no module,
+inside a package Molt ships, which CPython answers as a namespace package
+(HF-820 names them).
+
 The map holds no stub. The generated `posixpath` stub, which raises on every
 attribute, does not stand in for `genericpath`. The no-op `dis` subset does not
 stand in for `opcode` or `_opcode_metadata`. Those three are defects in the
