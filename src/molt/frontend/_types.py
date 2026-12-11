@@ -874,7 +874,6 @@ class SourceCallableDecision(StrEnum):
     CAPTURE = "capture"
     DISPATCH = "dispatch"
     CALL_FORM = "call_form"
-    TEMPORARY_NAMES = "temporary_names"
 
 
 class FuncInfo(TypedDict):

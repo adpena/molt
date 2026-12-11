@@ -130,13 +130,6 @@ def test_owned_def_method_and_lambda_skip_visit_and_publish_exact_locations(
             SourceCallableDecision.DISPATCH,
         ),
         (
-            "def f(x): return x\nv0 = 0",
-            None,
-            "ignore",
-            (),
-            SourceCallableDecision.TEMPORARY_NAMES,
-        ),
-        (
             "def f(x): return x." + "method(" + ",".join(["1"] * 31) + ")",
             None,
             "ignore",

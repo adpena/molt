@@ -264,12 +264,6 @@ class StatementScopeVisitorMixin(GeneratorMixinBase):
             )
         node = selected
         self._reserve_source_identifiers(node)
-        if self._source_callable_nodes:
-            self._source_callable_temporary_names = {
-                name
-                for name in self.reserved_python_identifiers
-                if name.startswith("v") and name[1:].isdigit()
-            }
         prev_python_binding_index = self.python_binding_index
         prev_module_import_flow = self.module_import_flow
         self.python_binding_index = analyze_python_bindings(

@@ -274,8 +274,6 @@ class FunctionLifecycleMixin(GeneratorMixinBase):
             or self.current_ops[1].args != [2]
         ):
             return SourceCallableDecision.FRAME_LAYOUT
-        if not self._source_callable_temporary_names.issubset(body.parameters):
-            return SourceCallableDecision.TEMPORARY_NAMES
         if body.max_call_stack > STACK_USE_GUIDELINE:
             return SourceCallableDecision.CALL_FORM
         for read in body.reads:
