@@ -215,7 +215,7 @@ pub enum BuiltinContainer {
 }
 
 /// Which entries a receiver write may change.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MappingWriteScope {
     Key,
     Update,

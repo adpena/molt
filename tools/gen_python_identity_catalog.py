@@ -1671,7 +1671,7 @@ def render_discovery_rust(schema: Schema) -> str:
     lines.append("}\n\n")
     lines.append(
         "/// Which entries a receiver write may change.\n"
-        "#[derive(Clone, Copy, Debug, PartialEq, Eq)]\n"
+        "#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]\n"
         "pub enum MappingWriteScope { Key, Update, Contents }\n\n"
         "/// What a native descriptor does to its receiver.\n"
         "#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]\n"
