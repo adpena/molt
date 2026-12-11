@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import errno
 import hashlib
+import importlib.machinery
 import importlib.util
 import json
 import multiprocessing
@@ -699,11 +700,18 @@ def test_pre_recording_module_bytecode_remains_an_executed_input(
     package.mkdir()
     (package / "__init__.py").write_text("", encoding="utf-8")
     (package / "part.py").write_text("VALUE = 1\n", encoding="utf-8")
-    monkeypatch.syspath_prepend(str(tmp_path))
-    early_package = importlib.import_module("early_package")
-    early_part = importlib.import_module("early_package.part")
-    monkeypatch.delitem(sys.modules, "early_package.part")
-    monkeypatch.delitem(sys.modules, "early_package")
+    loaded = {}
+    for name, search in (
+        ("early_package", [str(tmp_path)]),
+        ("early_package.part", None),
+    ):
+        spec = importlib.machinery.PathFinder.find_spec(
+            name, search or loaded["early_package"].__path__
+        )
+        assert spec is not None and spec.loader is not None
+        loaded[name] = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(loaded[name])
+    early_package, early_part = loaded["early_package"], loaded["early_package.part"]
     install_module_view(
         monkeypatch,
         "sys",

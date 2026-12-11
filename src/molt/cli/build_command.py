@@ -157,13 +157,22 @@ def _preferred_paths(module: object, modules: dict[str, object]) -> list[str]:
         if not isinstance(entry, str):
             continue
         root = os.path.abspath(entry or os.curdir)
-        forms = [
-            *(os.path.join(root, tail, f"__init__{suffix}") for suffix in suffixes),
-            *(os.path.join(root, f"{tail}{suffix}") for suffix in suffixes),
-        ]
+        package = os.path.join(root, tail)
+        package_forms = [os.path.join(package, f"__init__{s}") for s in suffixes]
+        forms = [*package_forms, *(os.path.join(root, tail + s) for s in suffixes)]
+        before = forms[: forms.index(hit)] if hit in forms else forms
+        # An absent ancestor binds every path below it, as a negative lookup
+        # binds its nearest missing directory: one probe for a missing entry
+        # or a missing package directory instead of one per form.
+        if hit not in forms and not os.path.isdir(root):
+            preferred.append(root)
+        elif package_forms[0] in before and not os.path.isdir(package):
+            preferred.append(package)
+            preferred.extend(path for path in before if path not in package_forms)
+        else:
+            preferred.extend(before)
         if hit in forms:
-            return preferred + forms[: forms.index(hit)]
-        preferred.extend(forms)
+            return preferred
     return []
 
 
