@@ -3069,6 +3069,88 @@ def reclaim_slot_toolchain_partitions(
     return free
 
 
+def reclaim_farm_host_temp(host: cross_run.Host, custody: Path) -> bool:
+    """Reclaim closed guard leases in this farm's host-temp namespaces."""
+    from molt.dx import ARTIFACT_ROOT_ENV, SCRATCH_STORAGE_ENV, SHARED_MEMORY_ROOT
+    from molt.temporary_artifacts import (
+        ScratchRetention,
+        reclaim_terminal_scratch,
+        scratch_roots,
+    )
+
+    if host.checkout is None:
+        return False
+    checkout = Path(host.checkout)
+    environment = {ARTIFACT_ROOT_ENV: str(custody)}
+    roots: set[Path] = set()
+    for base in (SHARED_MEMORY_ROOT, Path("/tmp")):
+        if not base.is_dir():
+            continue
+        base = base.resolve()
+        roots.update(
+            root
+            for root in scratch_roots(
+                checkout, {**environment, SCRATCH_STORAGE_ENV: f"disk:{base}"}
+            )
+            if root.is_relative_to(base) and root.is_dir()
+        )
+    if not roots:
+        return False
+    from molt.memory_guard_paths import active_guard_marker_dir
+    from molt.process_model import ProcessSnapshotError, sample_processes
+    from tools.memory_guard_core.active_custody import (
+        ActiveCustodyError,
+        reconcile_active_guard_markers,
+    )
+
+    active = active_guard_marker_dir(checkout, environment)
+    if active.is_dir():
+        try:
+            reconcile_active_guard_markers(active, sample_processes, apply=True)
+        except (ActiveCustodyError, ProcessSnapshotError, OSError) as error:
+            print(f"{host.name}: active scratch custody unavailable: {error}")
+            return False
+    reclaimed = False
+    for root in sorted(roots):
+        result = reclaim_terminal_scratch(
+            root, retention=ScratchRetention(count=0, bytes=0)
+        )
+        if result["reclaimed"]:
+            reclaimed = True
+            print(f"{host.name}: reclaimed host-temp scratch at {root}")
+        if errors := result["errors"]:
+            print(f"{host.name}: host-temp scratch at {root}: {errors}")
+    return reclaimed
+
+
+def release_farm_run_scratch(checkout: Path, env: Mapping[str, str]) -> None:
+    """Retire this checkout's scratch once its guarded commands have closed."""
+    from molt.checkout_state import (
+        CheckoutOwner,
+        bound_checkout_owner,
+        checkout_state_retirement,
+    )
+    from molt.dx import artifact_root, scratch_root
+    from molt.file_publication import durable_remove_path, resolve_owned_path
+    from tools.disk_guard import _guard_protection, assert_safe_to_delete
+
+    root = artifact_root(checkout, env)
+    path = scratch_root(checkout, env)
+    with checkout_state_retirement(path) as exclusive:
+        if (
+            exclusive
+            and path.is_dir()
+            and resolve_owned_path(path) == path
+            and path.stat().st_dev == root.stat().st_dev
+            and bound_checkout_owner(path, root) == CheckoutOwner(checkout, "scratch")
+            and not _guard_protection((root,)).protects(path, root)
+        ):
+            assert_safe_to_delete(path, root)
+            durable_remove_path(
+                path, retirement_scope="scratch", reclaim_existing=False
+            )
+
+
 def reclaim_farm_scratch(
     host: cross_run.Host,
     custody: Path,
@@ -3196,7 +3278,7 @@ def collect_farm_targets(
         return
     try:
         before = measure(custody)
-        free = before
+        free = measure(custody) if reclaim_farm_host_temp(host, custody) else before
         env = os.environ if environ is None else environ
         if free < required_free_bytes and host.checkout is not None:
             cache = _default_molt_cache(environ=env, cwd=Path(host.checkout))
@@ -3345,7 +3427,7 @@ def worker_environment(record: dict, slot: int) -> dict[str, str]:
 
     # DX owns source/toolchain/artifact addresses. Do not inherit a service's
     # foreign virtualenv or cross-cell pytest arguments into the task.
-    from molt.dx import CANONICAL_RUN_ENV_KEYS, DX_ENV_KEYS
+    from molt.dx import CANONICAL_RUN_ENV_KEYS, DX_ENV_KEYS, SCRATCH_STORAGE_ENV
 
     baseline = dict(proof_child_environment(os.environ))
     for key in {
@@ -3358,6 +3440,7 @@ def worker_environment(record: dict, slot: int) -> dict[str, str]:
         "TMP",
         "TEMP",
         "TMPDIR",
+        SCRATCH_STORAGE_ENV,
     }:
         baseline.pop(key, None)
     baseline.update(
@@ -3841,6 +3924,7 @@ def worker(record_path: Path) -> int:
     cells = []
     lock = None
     target = None
+    env = None
     slot_acquired_at: datetime | None = None
     unresolved_child = False
     # A landing waits for the host's integration slot before it takes a
@@ -3860,6 +3944,8 @@ def worker(record_path: Path) -> int:
             if "landing" in record
             else FarmPurpose.EXEC
         )
+        if inherited_slot:
+            reclaim_farm_host_temp(host, Path(record["host"]["custody_root"]))
         for path, commit in (
             (Path(record["checkout"]), record["commit"]),
             (_REPO_ROOT, record["controller_commit"]),
@@ -4050,6 +4136,11 @@ def worker(record_path: Path) -> int:
                 terminal=terminal,
                 slot_acquired_at=slot_acquired_at,
             )
+            if inherited_slot and env is not None:
+                try:
+                    release_farm_run_scratch(Path(record["checkout"]), env)
+                except (OSError, ValueError) as error:
+                    print(f"farm run scratch retained: {error}", file=sys.stderr)
             if target is not None:
                 try:
                     artifact_index.touch_artifact(target, root=target.parent.parent)

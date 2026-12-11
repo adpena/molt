@@ -1328,14 +1328,17 @@ def _slow_alone(root: Path, cases: list[str], env: Mapping[str, str]) -> list[st
     if not cases or len(cases) > RERUN_LIMIT or None in ids:
         return cases
     print(f"consumer-gate: rerunning {len(ids)} slow test(s) alone once", flush=True)
-    report = Path(tempfile.mkdtemp(prefix="consumer-gate-slow-")) / "alone.junit.xml"
-    rerun = [sys.executable, "-m", "pytest", "-q", *ids, f"--junitxml={report}"]
-    try:
-        if _COMMANDS.run(rerun, cwd=root, env=env, timeout=RERUN_TIMEOUT_S).returncode:
+    with tempfile.TemporaryDirectory(prefix="consumer-gate-slow-") as scratch:
+        report = Path(scratch) / "alone.junit.xml"
+        rerun = [sys.executable, "-m", "pytest", "-q", *ids, f"--junitxml={report}"]
+        try:
+            if _COMMANDS.run(
+                rerun, cwd=root, env=env, timeout=RERUN_TIMEOUT_S
+            ).returncode:
+                return cases
+        except subprocess.TimeoutExpired:
             return cases
-    except subprocess.TimeoutExpired:
-        return cases
-    alone = dict(_slow_cases(report))
+        alone = dict(_slow_cases(report))
     still = [case for case in cases if case in alone]
     for case in cases:
         if case not in alone:

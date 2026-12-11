@@ -609,6 +609,15 @@ uv run --no-project python -B tools/venv_exec.py python tools/trunk_landing.py e
   _ "$base"
 ```
 
+Linux farm gates use the farm's disk scratch. The worker retires its
+checkout's scratch once its guarded commands close and declared evidence is
+in the archive. The collector uses the memory guard's closure records to reclaim
+scratch leases under `/dev/shm` and `/tmp`. Linux admission samples
+`MemAvailable`, which already accounts for tmpfs allocations. A name
+beginning with `molt-` does not establish ownership. For an installed-consumer
+replay, stage candidate evidence on the farm's custody disk, collect the
+declared outputs, and remove the staging directory when the replay exits.
+
 Approved replacement (owner, 2026-12-08; not built): one lease-based queue as
 one closed typed state machine.
 

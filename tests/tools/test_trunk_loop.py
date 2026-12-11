@@ -764,7 +764,13 @@ def test_farm_shortfall_retires_bytecode_only_for_absent_worktrees(
 def test_farm_scratch_reclamation_uses_closed_run_owners_and_usage_records(
     tmp_path: Path,
 ) -> None:
-    from molt.checkout_state import LAST_USE_STAMP, scratch_state_root
+    from molt.checkout_state import (
+        LAST_USE_STAMP,
+        CheckoutOwner,
+        checkout_state_use,
+        scratch_state_root,
+    )
+    from molt.dx import ARTIFACT_ROOT_ENV
 
     custody = tmp_path.resolve()
     host = cross_run.Host(
@@ -797,6 +803,57 @@ def test_farm_scratch_reclamation_uses_closed_run_owners_and_usage_records(
     )
     assert kept_live.is_dir() and kept_foreign.is_dir()
     assert not old.exists()
+    with checkout_state_use([(kept_live, CheckoutOwner(live, "scratch"))]):
+        trunk_loop.release_farm_run_scratch(live, {ARTIFACT_ROOT_ENV: str(custody)})
+        assert kept_live.is_dir()
+    trunk_loop.release_farm_run_scratch(live, {ARTIFACT_ROOT_ENV: str(custody)})
+    assert not kept_live.exists() and kept_foreign.is_dir()
+
+
+def test_farm_host_temp_reclaims_closed_guard_scratch_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from molt import dx, temporary_artifacts as scratch
+
+    custody = tmp_path / "farm"
+    checkout = custody / "molt-src"
+    checkout.mkdir(parents=True)
+    base = tmp_path / "shm"
+    base.mkdir()
+    monkeypatch.setattr(dx, "SHARED_MEMORY_ROOT", base)
+    host = cross_run.Host(
+        "farm",
+        "aarch64-unknown-linux-gnu",
+        "ssh",
+        custody_root=str(custody),
+        checkout=str(checkout),
+    )
+    unowned = base / "molt-unowned"
+    unowned.mkdir()
+    environment = {
+        dx.ARTIFACT_ROOT_ENV: str(custody),
+        dx.SCRATCH_STORAGE_ENV: f"disk:{base}",
+        "MOLT_MEMORY_GUARD_TOKEN": "a" * 32,
+        "MOLT_MEMORY_GUARD_MARKER": str(custody / "guard.json"),
+    }
+    leased = scratch.acquire_guard_scratch(checkout, environment)
+    (leased.target / "payload").write_bytes(b"scratch")
+    try:
+        trunk_loop.reclaim_farm_host_temp(host, custody)
+        assert (leased.target / "payload").read_bytes() == b"scratch"
+        scratch.finish_guard_scratch(
+            leased,
+            closed=True,
+            success=False,
+            evidence={"authority": "fixture", "child_returncode": 1},
+            timings=scratch.ScratchFinalizationTimings(),
+        )
+    finally:
+        leased.release()
+    assert leased.generation.is_dir()
+    trunk_loop.reclaim_farm_host_temp(host, custody)
+    assert not leased.generation.exists()
+    assert unowned.is_dir()
 
 
 def test_wsl_capacity_credits_the_images_own_slack(tmp_path: Path) -> None:
