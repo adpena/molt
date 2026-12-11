@@ -37,6 +37,7 @@ import tempfile
 import time
 import tomllib
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 
@@ -55,7 +56,7 @@ from tools.proof_command_argv import proof_child_environment  # noqa: E402
 if TYPE_CHECKING:
     from molt.host_capacity import HostWorkDemand
     from tools.test_dependency_graph import DependencyGraph
-    from tools.molt_dev_policy import GateConfig, SelectedGate
+    from tools.molt_dev_policy import Deferred, GateConfig, SelectedGate
     from tools.trunk_landing import RemoteRun
 
 # Git probes and the importer-test child run under the developer-test guard.
@@ -503,22 +504,56 @@ def _run_selected_reader_gates(
     return [display(gate.command) for gate in gates]
 
 
-def landing_built_tests(root: Path) -> dict[str, tuple[str, ...]]:
-    """Test files whose proof-plan command needs a compiler build first.
+@dataclass(frozen=True, slots=True)
+class ImporterNeeds:
+    """What the plan's owners of each test file need beyond a bare session.
 
     A pytest command consumes what its dependency closure in
     tools/proof_plan.toml produces. Only a compiler build (resource class
     `compiler-build-resource`, for example the checkout's WASM runtime pair)
     makes an artifact that a pre-commit run cannot provide: the proof executor
-    builds it from the committed tree, so the landing runs these tests.
-    Ordering dependencies on checks keep a test in the pre-commit run. A
-    checkout with no proof plan declares no builds.
+    builds it from the committed tree, so the landing runs these tests
+    (``builds``). Ordering dependencies on checks keep a test in the
+    pre-commit run. Every rule that runs a file declares its toolchains
+    (``toolchains``); the importer session is admitted for theirs, so a
+    refused toolchain defers the session instead of failing its tests.
     """
+
+    builds: dict[str, tuple[str, ...]]
+    toolchains: dict[str, tuple[str, ...]]
+
+    def session_toolchains(self, tests: Sequence[str]) -> tuple[str, ...]:
+        return tuple(
+            dict.fromkeys(
+                (
+                    "python",
+                    *(name for test in tests for name in self.toolchains.get(test, ())),
+                )
+            )
+        )
+
+
+def importer_needs(root: Path, config: GateConfig | None) -> ImporterNeeds:
+    """Each test file's needs, from the whole plan: never only the rules a
+    change selects. A checkout with no proof plan declares none."""
     from tools.proof_plan import ProofPlan
 
     manifest = root / "tools" / "proof_plan.toml"
-    if not manifest.is_file():
-        return {}
+    if not manifest.is_file() or config is None:
+        return ImporterNeeds({}, {})
+    toolchains: dict[str, dict[str, None]] = {}
+    for rule in config.rules:
+        owned = [(target, "pytest") for target in rule.pytest] + [
+            (target, f"pytest-select-{index}")
+            for index, cohort in enumerate(rule.pytest_select)
+            for target in cohort.targets
+        ]
+        for target, kind in owned:
+            toolchains.setdefault(target.partition("::")[0], {}).update(
+                dict.fromkeys(
+                    config.prerequisites[f"local.{rule.name}.{kind}"].toolchains
+                )
+            )
     commands = {command.id: command for command in ProofPlan.load(manifest).commands}
 
     def builds(command_id: str) -> tuple[str, ...]:
@@ -542,7 +577,36 @@ def landing_built_tests(root: Path) -> dict[str, tuple[str, ...]]:
             continue
         for target in command.pytest_targets:
             owners.setdefault(target.split("::", 1)[0], needed)
-    return owners
+    return ImporterNeeds(
+        owners, {path: tuple(names) for path, names in toolchains.items()}
+    )
+
+
+def admit_importer_session(
+    root: Path,
+    config: GateConfig | None,
+    argv: Sequence[str],
+    toolchains: tuple[str, ...],
+) -> tuple[Mapping[str, str], tuple[Deferred, ...]]:
+    """The importer session's environment, admitted as a gate for
+    ``toolchains`` (``GateConfig.prepare``); a refused toolchain returns the
+    typed deferral with the host's reason instead."""
+    baseline = proof_child_environment(os.environ)
+    if config is None:
+        return baseline, ()
+    from tools import molt_dev as drv
+    from tools.molt_dev_policy import SelectedGate
+
+    prepared = config.prepare(
+        [SelectedGate(shlex.join(argv), toolchains, pytest=True)],
+        baseline=baseline,
+        prepare_python=lambda environment, needed: drv.prepare_gate_environment(
+            root, environment, requires_python=needed
+        ),
+    )
+    if prepared.deferred:
+        return baseline, prepared.deferred
+    return prepared.environments[toolchains].environment, ()
 
 
 def _importer_demand(argv: Sequence[str], files: int, *, root: Path) -> HostWorkDemand:
@@ -671,7 +735,8 @@ def run(
     # changes, not every test below a conftest that uses one of its functions.
     graph = load_graph(root)
     readers = graph.direct_readers(changed, before=git_blob_reader(root, base))
-    build_owners = landing_built_tests(root)
+    needs = importer_needs(root, config)
+    build_owners = needs.builds
     landing_built = {
         test: build_owners[test] for test in readers.importers if test in build_owners
     }
@@ -785,7 +850,9 @@ def run(
         from molt.pytest_junit import PytestOutcome, junit_outcomes
 
         try:
-            remote, report, importer_argv = _run_importers_on_farm(root, run_now, farm)
+            remote, report, importer_argv = _run_importers_on_farm(
+                root, run_now, farm, needs.session_toolchains(run_now)
+            )
         except DriverError as exc:
             return refuse(
                 f"consumer-gate: importer tests could not run: {exc}",
@@ -793,7 +860,9 @@ def run(
             )
         if remote.deferred:
             return refuse(
-                f"consumer-gate: {farm} deferred required importer proof",
+                f"consumer-gate: {farm} refused a toolchain of the importer session "
+                f"({', '.join(needs.session_toolchains(run_now))}); its reason: "
+                f"{remote.logs}",
                 owed_importers=run_now,
             )
         if remote.failure is not None:
@@ -837,6 +906,16 @@ def run(
             argv = presubmit_pytest_argv(root, run_now)
         else:
             argv = [sys.executable, "-m", "pytest", "-q", *pytest_args, *run_now]
+        session, deferred = admit_importer_session(
+            root, config, argv, needs.session_toolchains(run_now)
+        )
+        if deferred:
+            return refuse(
+                "consumer-gate: importer tests not run: "
+                + "; ".join(item.diagnostic() for item in deferred),
+                deferred_importers=[item.diagnostic() for item in deferred],
+                owed_importers=run_now,
+            )
         from molt import host_capacity
 
         # The importer run takes a share of the host's development capacity:
@@ -861,10 +940,7 @@ def run(
                 )
             # The importer tests are the holder's job: a test that runs a
             # consumer gate in a child is admitted inside this slot.
-            env = {
-                **proof_child_environment(os.environ),
-                **host_capacity.held_slot_environment(),
-            }
+            env = {**session, **host_capacity.held_slot_environment()}
             if admission.grant is not None:
                 from tools.proof_command_argv import allocated_pytest_argv
 
@@ -1029,7 +1105,7 @@ def _farm_host_for(root: Path, tree: str) -> str | None:
 
 
 def _run_importers_on_farm(
-    root: Path, tests: Sequence[str], host: str
+    root: Path, tests: Sequence[str], host: str, toolchains: tuple[str, ...]
 ) -> tuple[RemoteRun, Path, list[str]]:
     """Run the presubmit importer session on ``host`` at HEAD with keep-going.
 
@@ -1045,7 +1121,7 @@ def _run_importers_on_farm(
     head = _git(root, "rev-parse", "HEAD^{commit}")
     print(f"consumer-gate: importer tests run on {host} at {head[:12]}", flush=True)
     gates = with_backend_prebuild(
-        [SelectedGate(shlex.join(command), ("python",), pytest=True)]
+        [SelectedGate(shlex.join(command), toolchains, pytest=True)]
     )
     run = run_remote_keep_going(
         root,

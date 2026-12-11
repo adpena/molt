@@ -616,13 +616,22 @@ def test_a_tool_change_selects_the_repository_policy_gates(
     assert selected
 
 
-def test_importers_needing_landing_built_artifacts_are_left_to_the_landing() -> None:
+def test_importers_carry_what_their_owners_need_from_the_whole_plan() -> None:
     # The real manifest: the WASM export-signature test consumes the runtime
     # pair that the compiler build wasm.build.shared-runtime makes from the
     # committed tree.
     from tools.consumer_gate import ROOT
+    from tools.molt_dev_policy import GateConfig
 
-    deps = consumer_gate.landing_built_tests(ROOT)
+    needs = consumer_gate.importer_needs(
+        ROOT, GateConfig.load(ROOT / "tools" / "proof_plan.toml")
+    )
+    # 2026-12-11: a change to tools/generators.py selected this importer, and
+    # the session ran it without node; 16 tests failed for want of a tool
+    # its rule (browser-loader-deployment) declares. No change selects it.
+    session = needs.session_toolchains(["tests/test_browser_asset_closure.py"])
+    assert {"python", "node", "browser-acorn"} <= set(session)
+    deps = needs.builds
     assert deps["tests/test_wasm_runtime_call_signature_authority.py"] == (
         "wasm.build.shared-runtime",
     )
@@ -744,7 +753,7 @@ def test_wasm_signature_reader_keeps_its_producer_when_the_reader_is_cheaper(
     config = GateConfig.parse(plan.read_text(encoding="utf-8"), str(plan), root=root)
     gates, _ = config.select(changed)
     readers = consumer_gate.selected_reader_gates(
-        root, gates, tuple(consumer_gate.landing_built_tests(root))
+        root, gates, tuple(consumer_gate.importer_needs(root, config).builds)
     )
     (reader,) = [gate for gate, targets in readers.items() if test in targets]
     relevant = gate_dependency_closure(gates, (reader,), repo=root)
@@ -929,7 +938,7 @@ def test_consumer_selects_checks_that_a_landing_exposed(
             and not path.startswith(("tests/", "docs/", ".github/"))
         ]
     assert changed
-    _, _, _, gates, _ = select_landing_gates(
+    _, config, _, gates, _ = select_landing_gates(
         Git(root),
         root,
         tree,
@@ -942,8 +951,9 @@ def test_consumer_selects_checks_that_a_landing_exposed(
             changed, before=git_blob_reader(root, upstream)
         )
         path = test.partition("::")[0]
-        if path in readers.importers and path not in consumer_gate.landing_built_tests(
-            root
+        if (
+            path in readers.importers
+            and path not in consumer_gate.importer_needs(root, config).builds
         ):
             return
     for gate in gates:
@@ -1356,8 +1366,10 @@ def test_the_bypass_leaves_own_landing_built_tests_to_the_landing(
     _graph(monkeypatch, ("tests/test_lib.py",))
     monkeypatch.setattr(
         consumer_gate,
-        "landing_built_tests",
-        lambda root: {"tests/test_built.py": ("wasm.build.shared-runtime",)},
+        "importer_needs",
+        lambda root, config: consumer_gate.ImporterNeeds(
+            {"tests/test_built.py": ("wasm.build.shared-runtime",)}, {}
+        ),
     )
     (repo / "lib.py").write_text("VALUE = 2\n", encoding="utf-8")
     (repo / "tests/test_built.py").write_text(
