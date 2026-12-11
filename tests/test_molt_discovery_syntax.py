@@ -10,6 +10,9 @@ library and the pinned Ruff parser corpus:
   universe, initializer bindings, isolate spawn line and flat callables.
 - the nested symbol tables: lexical block kind, nesting and each symbol's
   resolved scope, also over the compiled-program differential corpus.
+- the lowering scope tree (`closed_world::scope`): the storage each scope's
+  code reads for each name it uses, against the symtable scope classes, over
+  the same sources. Lowering reads this tree, not the symtable port.
 
 The universe oracle reads each symbol's real scope. ``Lib/symtable.py``
 also treats any table named ``top`` as module scope (``module_scope =
@@ -21,6 +24,7 @@ from __future__ import annotations
 
 import json
 import sys
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -334,3 +338,135 @@ def test_rust_symbols_match_cpython_symtable(target: TargetPythonVersion) -> Non
     assert (
         _mismatches(target, _NAMES, "module_names_dump", extra_sources=programs) == []
     )
+
+
+_SCOPES = r"""
+import symtable, sys
+GLOBAL = (symtable.GLOBAL_IMPLICIT, symtable.GLOBAL_EXPLICIT)
+def storage(block, scope):
+    if block == "module" or scope in GLOBAL: return "global"
+    if scope == symtable.FREE: return "free"
+    if scope == symtable.CELL: return "cell"
+    if scope == symtable.LOCAL: return "class" if block == "class" else "fast"
+    return "unclassified"
+def used(symbol):
+    # A free name that only passes a capture through this scope is not read
+    # or written by its code, so lowering never asks for its storage.
+    return (symbol.is_referenced() or symbol.is_assigned() or symbol.is_parameter()
+            or symbol.is_imported() or symbol.is_declared_global() or symbol.is_nonlocal())
+def dump(table):
+    block = table.get_type()
+    block = getattr(block, "value", block)
+    print(f"B\t{block}\t{table.get_name()}\t{table.get_lineno()}")
+    for name in sorted(table.get_identifiers()):
+        symbol = table.lookup(name)
+        if used(symbol):
+            print(f"N\t{name}\t{storage(block, symbol._Symbol__scope)}")
+    for child in table.get_children():
+        dump(child)
+for line in sys.stdin:
+    path = line.rstrip("\n")
+    print(f"#\t{path}")
+    try:
+        text = open(path, "rb").read().decode("utf-8")
+        table = symtable.symtable(text, "<module>", "exec")
+    except (SyntaxError, ValueError, UnicodeDecodeError, RecursionError, MemoryError):
+        print("REFUSED")
+        continue
+    dump(table)
+"""
+
+type _ScopeBlocks = dict[tuple[str, ...], dict[str, str]] | None
+
+
+def _scope_blocks(output: str) -> dict[str, _ScopeBlocks]:
+    files: dict[str, _ScopeBlocks] = {}
+    for path, lines in _by_file(output).items():
+        blocks: dict[tuple[str, ...], dict[str, str]] = {}
+        seen: Counter[tuple[str, ...]] = Counter()
+        names: dict[str, str] = {}
+        refused = False
+        for line in lines:
+            if line == "REFUSED":
+                refused = True
+                break
+            tag, *fields = line.split("\t")
+            if tag == "B":
+                head = tuple(fields)
+                seen[head] += 1
+                names = blocks.setdefault((*head, str(seen[head])), {})
+            else:
+                names[fields[0]] = fields[1]
+        files[path] = None if refused else blocks
+    return files
+
+
+def _scope_differences(
+    expected: dict[str, _ScopeBlocks], actual: dict[str, _ScopeBlocks]
+) -> tuple[Counter[str], dict[str, str], int]:
+    """Count storage disagreements by class, with one example of each."""
+    table: Counter[str] = Counter()
+    examples: dict[str, str] = {}
+    compared = 0
+
+    def note(difference: str, where: str) -> None:
+        table[difference] += 1
+        examples.setdefault(difference, where)
+
+    for path, cpython in expected.items():
+        rust = actual.get(path)
+        if cpython is None or rust is None:
+            if (cpython is None) != (rust is None):
+                note(
+                    f"file refused by {'CPython' if cpython is None else 'Rust'}", path
+                )
+            continue
+        for block in sorted(cpython.keys() | rust.keys()):
+            where = f"{path}:{block[2]} {block[0]} {block[1]}"
+            if block not in rust:
+                note(f"{block[0]} block only in CPython", where)
+                continue
+            if block not in cpython:
+                note(f"{block[0]} block only in Rust", where)
+                continue
+            ours, theirs = rust[block], cpython[block]
+            for name in sorted(ours.keys() | theirs.keys()):
+                if name not in ours:
+                    note(
+                        f"{block[0]}: {theirs[name]} name only in CPython",
+                        f"{where}: {name}",
+                    )
+                elif name not in theirs:
+                    note(
+                        f"{block[0]}: {ours[name]} name only in Rust",
+                        f"{where}: {name}",
+                    )
+                else:
+                    compared += 1
+                    if ours[name] != theirs[name]:
+                        note(
+                            f"{block[0]}: CPython {theirs[name]}, Rust {ours[name]}",
+                            f"{where}: {name}",
+                        )
+    return table, examples, compared
+
+
+@pytest.mark.slow
+def test_rust_scope_storage_matches_cpython_symtable(
+    target: TargetPythonVersion,
+) -> None:
+    """Lowering reads `ScopeTree::storage`, not the symtable port; check it."""
+    programs = tuple(str(path) for path in (ROOT / "tests/differential").rglob("*.py"))
+    corpus = sorted({*_corpus(target), *programs})
+    expected = _scope_blocks(
+        _cpython(target, _SCOPES, "".join(f"{path}\n" for path in corpus))
+    )
+    actual = _scope_blocks(_rust("scopes_dump", target.feature_version[1], corpus))
+    table, examples, compared = _scope_differences(expected, actual)
+    print(
+        f"{target.short} scopes_dump: {len(corpus)} sources, {compared} names compared",
+        file=sys.stderr,
+    )
+    for difference, count in table.most_common():
+        print(f"{count}\t{difference}\t{examples[difference]}", file=sys.stderr)
+    assert not table
