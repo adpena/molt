@@ -1669,10 +1669,13 @@ def _isolate_cargo_tests(
     from tools.check_changed_crate_tests import RERUN_OPTION
 
     shown = display(gate.command)
+    # The log names the failed tests, so the crate-test tool reruns them
+    # itself. Appending the option to the gate's own command put it after a
+    # consumer gate's `--` as a path, and `git ls-files` refused it (exit 128,
+    # molt-linux 2026-12-11).
+    rerun = ("python", "tools/check_changed_crate_tests.py", RERUN_OPTION, str(log))
     command: str | tuple[str, ...] = (
-        f"{gate.command} {RERUN_OPTION} {shlex.quote(str(log))}"
-        if isinstance(gate.command, str)
-        else (*gate.command, RERUN_OPTION, str(log))
+        shlex.join(rerun) if isinstance(gate.command, str) else rerun
     )
     record = json.loads(
         next(

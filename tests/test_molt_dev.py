@@ -4667,8 +4667,17 @@ def test_heavy_gates_rerun_once_one_at_a_time_after_a_failure(drv, tmp_path, sec
 
 
 @pytest.mark.parametrize("second_rc", [0, 1])
+@pytest.mark.parametrize(
+    "gate_command",
+    [
+        "python tools/check_changed_crate_tests.py --base abc",
+        # A consumer gate runs the crate tests inside; the rerun must not
+        # land after its `--` as a path (molt-linux 2026-12-11).
+        "python tools/consumer_gate.py run --base abc -- a.rs",
+    ],
+)
 def test_a_failed_crate_test_gate_reruns_only_its_failed_tests(
-    drv: ModuleType, tmp_path: Path, second_rc: int
+    drv: ModuleType, tmp_path: Path, second_rc: int, gate_command: str
 ) -> None:
     # 2026-11-15: a whole rerun of changed-crate-tests spent 808.2 s to fail
     # the same two tests again. A run whose last line names its failed tests
@@ -4717,7 +4726,7 @@ def test_a_failed_crate_test_gate_reruns_only_its_failed_tests(
         return _gate_outcome(1, "", "", None)
 
     gate = SelectedGate(
-        command="python tools/check_changed_crate_tests.py --base abc",
+        command=gate_command,
         toolchains=("python", "cargo"),
         rules=("rust-test-changed",),
     )
@@ -4735,7 +4744,10 @@ def test_a_failed_crate_test_gate_reruns_only_its_failed_tests(
             molt_dev_gates.run_selected_gates([gate], runtime, [], host_limit=lambda: 1)
         assert any("first attempt" in note for note in exc.value.__notes__)
     # The first run, then only the failed-test rerun: never the whole gate.
-    assert len(launched) == 2 and RERUN_OPTION in launched[1]
+    assert len(launched) == 2
+    assert launched[1].startswith(
+        f"python tools/check_changed_crate_tests.py {RERUN_OPTION} "
+    )
     assert any("retry alone: 1 failed Rust test(s)" in line for line in said)
 
 
