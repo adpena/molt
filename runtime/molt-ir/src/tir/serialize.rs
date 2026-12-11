@@ -691,19 +691,24 @@ mod tests {
 
         let bytes = serialize(&function).unwrap();
         function.intern_name("unrelated");
-        function.intern_name("molt_getframe");
+        function.intern_name(RuntimeFn::Getframe.symbol());
         assert_eq!(serialize(&function).unwrap(), bytes);
 
         let restored = deserialize(&bytes).expect("runtime acquisition survives cache replay");
         let op = &restored.block(entry).ops[0];
         assert_eq!(op.routing().runtime_symbol, Some(RuntimeFn::Getframe));
         assert_eq!(op.runtime, None);
-        assert!(restored.names().find("molt_getframe").is_none());
+        assert!(
+            restored
+                .names()
+                .find(RuntimeFn::Getframe.symbol())
+                .is_none()
+        );
 
         let mut stale: serde_json::Value =
             rmp_serde::from_slice(&bytes[TIR_FUNCTION_CACHE_MAGIC.len()..]).unwrap();
         stale["blocks"][0][1]["ops"][0]["routing"]["runtime_symbol"] =
-            serde_json::json!("molt_missing_runtime_entry");
+            serde_json::json!(format!("{}_missing", RuntimeFn::Getframe.symbol()));
         let mut stale_bytes = TIR_FUNCTION_CACHE_MAGIC.to_vec();
         stale_bytes.extend(rmp_serde::to_vec_named(&stale).unwrap());
         assert!(deserialize(&stale_bytes).is_none());
