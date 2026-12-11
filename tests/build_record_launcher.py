@@ -201,7 +201,10 @@ def _log_miss(record: Path, verdict: dict[str, object]) -> None:
     import logging
     import time
 
-    detail = f"launcher miss: {verdict['miss']} {verdict['path']} ({record})"
+    # repr: a POSIX path may hold non-UTF-8 bytes, which xdist cannot ship.
+    detail = (
+        f"launcher miss: {verdict['miss']} {verdict['path']!r} ({os.fspath(record)!r})"
+    )
     if verdict["miss"] == "MaintenanceDue":
         import msgspec
 
