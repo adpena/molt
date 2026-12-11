@@ -5818,6 +5818,7 @@ def test_python_bootstrap_installs_custody_under_isolated_startup(
 
 
 @pytest.mark.slow
+@capability_aware_proof_execution
 def test_real_minimal_cargo_link_has_one_selection_per_unit_and_compact_custody(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
