@@ -168,6 +168,10 @@ class InputLedger:
         with self._lock:
             pending = sorted(self.pending_bytecode)
             self.pending_bytecode.clear()
+        if not pending:
+            return
+        started_ns = time.monotonic_ns()
+        bound = 0
         for name in pending:
             outcome = resolved_probe(name)
             token = stat_token(name) if outcome is not None and outcome[0] else None
@@ -175,10 +179,23 @@ class InputLedger:
             if token is not None and digest is not None:
                 with self._lock:
                     self._file_locked(name, token, digest, FileEvidence.BYTECODE)
+                bound += 1
             else:
                 self.probe(name, outcome)
                 if outcome is not None and outcome[0]:
                     self.file(name, token, None)
+        if os.environ.get("MOLT_BUILD_DIAGNOSTICS", "").strip().lower() in {
+            "1",
+            "true",
+            "yes",
+            "on",
+        }:
+            elapsed_ms = (time.monotonic_ns() - started_ns) / 1e6
+            print(
+                f"MOLT_BUILD_DIAGNOSTICS bytecode_binding: {bound} caches, "
+                f"{elapsed_ms:.2f} ms",
+                file=sys.stderr,
+            )
 
     def read_started(self, receipt: ReadReceiptId, path: Path | str) -> None:
         path = os.fspath(path)

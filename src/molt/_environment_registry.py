@@ -1450,7 +1450,7 @@ _REGISTRY_JSON = r"""{
       "name": "MOLT_BUILD_DIAGNOSTICS",
       "output_neutral": false,
       "owner": "src/molt/cli/build_diagnostics.py",
-      "summary": "Enables build diagnostics in molt build and the runtime-wasm build (phase timings and a JSON summary line on stderr); 1/true/yes/on enable, and --diagnostics overrides it.",
+      "summary": "Enables build diagnostics in molt build and the runtime-wasm build (phase timings and a JSON summary line on stderr, plus the count and time of build-record bytecode binding); 1/true/yes/on enable, and --diagnostics overrides it.",
       "values": []
     },
     {
