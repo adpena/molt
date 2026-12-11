@@ -654,14 +654,14 @@ def _publish_stop_for_parent(result: GuardResult) -> None:
         return
     import json
 
-    from molt.file_publication import atomic_write_bytes
     from tools.harness_memory_guard import memory_violation_payload
 
     payload = memory_violation_payload(result)
     if payload is None:
         return
     payload["guard_pid"] = os.getpid()
-    atomic_write_bytes(Path(target), json.dumps(payload).encode("utf-8"))
+    # The parent reads it only after reaping this process: no torn read.
+    Path(target).write_bytes(json.dumps(payload).encode("utf-8"))
 
 
 def _adopt_nested_stop(path: Path, *, child_pid: int) -> dict[str, object] | None:
@@ -1079,8 +1079,10 @@ def run_guarded(
     )
     child_env[ACTIVE_GUARD_TOKEN_ENV] = guard_token
     child_env[ACTIVE_GUARD_MARKER_ENV] = str(guard_marker)
-    stop_record = guard_marker.parent.parent / "stops" / guard_marker.name
-    stop_record.parent.mkdir(parents=True, exist_ok=True)
+    # Beside the marker: no marker, lock or stage name matches "stop-".
+    stop_record = guard_marker.with_name(
+        "stop-" + guard_marker.name.removeprefix("guard-")
+    )
     child_env[NESTED_STOP_ENV] = str(stop_record)
     # Peaks per pytest worker subtree and per test size the next run's workers.
     worker_peaks = WorkerPeakTracker.for_child(
