@@ -2231,7 +2231,7 @@ def _check_own_bytecode_write(tmp_path: Path) -> None:
     output = tmp_path / "app"
     output.write_bytes(b"11")
     record, reason = _write(tmp_path, ledger, output)
-    assert reason is None
+    assert reason is None, reason
     assert _current(record, output), "the next build loads the cache it bound"
 
 
