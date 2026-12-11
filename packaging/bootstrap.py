@@ -115,7 +115,6 @@ def _release_inputs(root: Path) -> tuple[Path, str]:
                 raise SystemExit(
                     f"molt: bundled {name} differs from the release manifest"
                 )
-            identity.update(bytes.fromhex(digest))
             verified[name] = content
         return verified[name]
 
@@ -124,6 +123,14 @@ def _release_inputs(root: Path) -> tuple[Path, str]:
     source_modules = release_source_modules(
         lambda module: verify(f"src/molt/{module}.py")
     )
+    # The identity hashes the inputs in the closure's dependency order, not
+    # the order verification met them.
+    for name in (
+        "pyproject.toml",
+        "uv.lock",
+        *(f"src/molt/{module}.py" for module in source_modules),
+    ):
+        identity.update(bytes.fromhex(inputs[name]["sha256"]))
     # Admit the complete dependency closure before executing any source. The
     # package has no filesystem search path: only these verified modules exist,
     # independently of any ambient or installed Molt package.
