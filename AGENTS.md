@@ -250,8 +250,9 @@ that path after startup, build-slot and memory costs. Batch reads and proofs, av
 assignments, duplicate proofs and overlapping writers and respect concurrency limits.
 The parent owns architecture and integration. One owner per ledger family, no copied facts.
 
-Honor the operator’s model and effort on dispatch and resume. Defaults are Codex
-`gpt-6.2-sol` at `high` and `gpt-6.2-astra` for the hardest work. Never use `ultra`.
+Honor the operator’s model and effort on dispatch and resume. Workers are Codex
+`gpt-6.3-astra` (owner, 2026-12-11): `medium` by default and `high` for the hardest,
+design-heavy work, at most two of each at once. No Claude subagents. Never use `ultra`.
 Claude follows the same evidence and custody rules.
 
 Use validated `DispatchBounds` via `tools/dispatch_prompt.py` and existing coordination
