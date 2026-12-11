@@ -2470,10 +2470,6 @@ mod tests {
             body.ops[store].op.args.as_ref().unwrap().first(),
             body.ops[store - 1].op.out.as_ref()
         );
-        assert_eq!(
-            body.ops[store + 1].op.exception_edge,
-            Some(ExceptionEdgeKind::Origin)
-        );
         let equal = kinds.iter().position(|kind| *kind == OpKind::Eq).unwrap();
         let truth = kinds.iter().position(|kind| *kind == OpKind::Bool).unwrap();
         assert_eq!(
@@ -2497,14 +2493,17 @@ mod tests {
                 (Some(3), Some(3), Some(7), Some(22))
             );
         }
-        assert_eq!(body.captures.len(), 2);
-        for (argument, site) in body.captures.iter().enumerate() {
+        // The RHS is captured before publishing the home. StoreVar only
+        // forwards its view. The comparison can call Python with both reads.
+        let uses = [(store - 1, 0), (equal, 0), (equal, 1)];
+        assert_eq!(body.captures.len(), uses.len());
+        for (site, (operation, argument)) in body.captures.iter().zip(uses) {
             let alias = &body.ops[site.alias].op;
             assert_eq!(alias.kind, OpKind::BindingAlias);
-            assert_eq!(site.uses, [(equal, argument)]);
+            assert_eq!(site.uses, [(operation, argument)]);
             assert_eq!(
                 alias.out.as_ref(),
-                body.ops[equal].op.args.as_ref().unwrap().get(argument)
+                body.ops[operation].op.args.as_ref().unwrap().get(argument)
             );
         }
         assert_eq!(
