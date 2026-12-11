@@ -343,6 +343,8 @@ git -C {shlex.quote(checkout)} checkout --quiet --detach {commit}
 cd {shlex.quote(checkout)}
 rustup show active-toolchain
 "$uv" sync --locked --group dev
+# The farm worker probes its Cargo toolchain closure before admitting gates.
+"$uv" run --locked python -m molt.tool_releases provision kache
 "$uv" run --locked molt doctor --json --strict
 """
 
