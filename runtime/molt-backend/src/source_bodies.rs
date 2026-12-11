@@ -1,6 +1,7 @@
 //! Lower complete synchronous source bodies from their admitted, canonical tree.
 //! Declaration publication binds the first operation's code-owner symbol. The
 //! ordinary module location publisher consumes the end-line facts after assembly.
+mod comprehensions;
 mod module_initializer;
 mod protected;
 mod publication;
@@ -263,6 +264,7 @@ struct Emitter<'t> {
     operands: Vec<String>,
     locals: Vec<String>,
     homes: Vec<Home>,
+    inline_slots: Vec<usize>,
     writable_frame: bool,
     next_temp: usize,
     current_line: Option<u32>,
@@ -323,6 +325,7 @@ impl<'t> Emitter<'t> {
             tree: source.tree(),
             target: source.target(),
             homes: vec![Home::Entry; slots.len()],
+            inline_slots: Vec::new(),
             slots,
             operands: Vec::new(),
             locals: Vec::new(),
@@ -932,6 +935,12 @@ impl<'t> Emitter<'t> {
         orelse: &[NodeId],
         pos: Position,
     ) -> Lowered<StatementExit> {
+        let iterator = self.acquire_iterator(iter, pos)?;
+        let entry = self.begin_iteration(target, &iterator, pos)?;
+        self.finish_loop(body, orelse, entry, Some(iterator), pos)
+    }
+
+    fn acquire_iterator(&mut self, iter: NodeId, pos: Position) -> Lowered<String> {
         let iterable = self.captured_expression(iter)?;
         let iterator = self.emit_value(OpKind::Iter, [iterable.name], Some(pos));
         let none = self.literal(&Constant::None, Some(pos)).name;
@@ -941,10 +950,19 @@ impl<'t> Emitter<'t> {
         self.raise_builtin(BuiltinExc::TypeError, Some(message), Some(pos));
         self.push(OpIR::new(OpKind::EndIf), Some(pos));
 
+        Ok(iterator)
+    }
+
+    fn begin_iteration(
+        &mut self,
+        target: NodeId,
+        iterator: &str,
+        pos: Position,
+    ) -> Lowered<Vec<Home>> {
         let item = self.int(0);
         let done = self.int(1);
         let entry = self.begin_loop(pos);
-        let pair = self.emit_value(OpKind::IterNext, [iterator.clone()], Some(pos));
+        let pair = self.emit_value(OpKind::IterNext, [iterator.to_owned()], Some(pos));
         let done = self.iteration_result(&pair, done, Some(pos));
         let mut exhausted = OpIR::new(OpKind::LoopBreakIfTrue);
         exhausted.args = Some(vec![done]);
@@ -952,7 +970,7 @@ impl<'t> Emitter<'t> {
         self.push(exhausted, Some(pos));
         let value = self.iteration_result(&pair, item, Some(pos));
         self.assign_target(target, value, pos)?;
-        self.finish_loop(body, orelse, entry, Some(iterator), pos)
+        Ok(entry)
     }
 
     fn iteration_result(&mut self, pair: &str, index: String, pos: Option<Position>) -> String {
@@ -1091,11 +1109,23 @@ impl<'t> Emitter<'t> {
         self.emit_effect(OpKind::ModuleDelGlobal, [active, key], pos);
     }
 
-    fn store_callable_name(&mut self, name: &str, value: String, pos: Position) -> Lowered<()> {
-        match self
-            .callable_scope
-            .map(|(scopes, scope)| scopes.storage(scope, name))
+    // A PEP 709 target occupies a host slot even if the same name
+    // outside this comprehension has global storage.
+    fn callable_storage(&self, name: &str) -> Option<Storage> {
+        if !self.inline_slots.is_empty()
+            && self
+                .slots
+                .get(name)
+                .is_some_and(|slot| self.inline_slots.contains(slot))
         {
+            return Some(Storage::Fast);
+        }
+        self.callable_scope
+            .map(|(scopes, scope)| scopes.storage(scope, name))
+    }
+
+    fn store_callable_name(&mut self, name: &str, value: String, pos: Position) -> Lowered<()> {
+        match self.callable_storage(name) {
             Some(Storage::Global) => {
                 self.store_global(name, value, Some(pos));
                 return Ok(());
@@ -1143,11 +1173,15 @@ impl<'t> Emitter<'t> {
         store.value = Some(slot as i64);
         store.args = Some(vec![value]);
         let view = self.value(store, pos);
-        // The frame owns the binding and SSA carries its view across branches.
+        self.transport_view(slot, view.name, pos);
+    }
+
+    // The frame owns the binding and SSA carries its view across branches.
+    fn transport_view(&mut self, slot: usize, view: String, pos: Option<Position>) {
         let mut transport = OpIR::new(OpKind::StoreVar);
         transport.var = Some(Self::transport_name(slot));
-        transport.args = Some(vec![view.name]);
-        self.effect(transport, pos);
+        transport.args = Some(vec![view]);
+        self.push(transport, pos);
     }
 
     fn clear_local(&mut self, slot: usize, pos: Option<Position>) {
@@ -1640,34 +1674,28 @@ impl<'t> Emitter<'t> {
         if let Some(value) = self.load_task_free(name, pos) {
             return Ok(value);
         }
-        let slot = if let Some(&slot) = self.slots.get(name) {
-            slot
-        } else {
-            match self
-                .callable_scope
-                .map(|(scopes, owner)| scopes.storage(owner, name))
-            {
-                Some(Storage::Global) => {
-                    // The active compiled frame supplies globals and captured builtins.
-                    let active = self.value(OpIR::new(OpKind::ConstNone), None).name;
-                    return self.load_module_global(active, name, pos);
-                }
-                // The direct declaration plan admits exactly one free
-                // cell here, the implicit cell of the enclosing class.
-                Some(Storage::Cell(_)) => {
-                    let cell = self
-                        .class_free_cell
-                        .clone()
-                        .ok_or(BodyRefusal::NonParameterRead)?;
-                    return Ok(Operand::owned(self.runtime_call(
-                        RuntimeFn::CellGet,
-                        [cell],
-                        pos,
-                    )));
-                }
-                Some(Storage::Fast) if self.stateful.is_none() => self.local_slot(name),
-                _ => return Err(BodyRefusal::NonParameterRead),
+        let slot = match self.callable_storage(name) {
+            Some(Storage::Fast) | None if self.slots.contains_key(name) => self.slots[name],
+            Some(Storage::Global) => {
+                // The active compiled frame supplies globals and captured builtins.
+                let active = self.value(OpIR::new(OpKind::ConstNone), None).name;
+                return self.load_module_global(active, name, pos);
             }
+            // The direct declaration plan admits exactly one free
+            // cell here, the implicit cell of the enclosing class.
+            Some(Storage::Cell(_)) => {
+                let cell = self
+                    .class_free_cell
+                    .clone()
+                    .ok_or(BodyRefusal::NonParameterRead)?;
+                return Ok(Operand::owned(self.runtime_call(
+                    RuntimeFn::CellGet,
+                    [cell],
+                    pos,
+                )));
+            }
+            Some(Storage::Fast) if self.stateful.is_none() => self.local_slot(name),
+            _ => return Err(BodyRefusal::NonParameterRead),
         };
         if let Some(frame) = &self.stateful {
             return Ok(self.load_task_local(name, frame.lexical_offsets[slot], pos));
@@ -1773,6 +1801,11 @@ impl<'t> Emitter<'t> {
                     pos.ok_or(BodyRefusal::Expression)?,
                 )?;
                 Ok(result)
+            }
+            Node::ListComp { .. } | Node::SetComp { .. } | Node::DictComp { .. }
+                if self.callable_scope.is_some() && self.stateful.is_none() =>
+            {
+                self.comprehension(id)
             }
             Node::JoinedStr { values } => self.joined_string(values, pos),
             Node::Tuple {
