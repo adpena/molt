@@ -250,7 +250,7 @@ impl Emitter<'_> {
         self.current_line = None;
         let failed = self.label();
         self.exception_label = failed;
-        self.emit_label(OpKind::TryStart, failed, pos);
+        self.start_protected(failed, pos);
         for &clause in handlers {
             let Node::ExceptHandler { type_, name, body } = self.tree.node(clause) else {
                 return Err(BodyRefusal::Statement);
@@ -274,7 +274,7 @@ impl Emitter<'_> {
                 None
             };
             let cleanup = self.label();
-            self.emit_label(OpKind::TryStart, cleanup, pos);
+            self.start_protected(cleanup, pos);
             self.exception_label = cleanup;
             self.regions.push(Region::Handler {
                 handler: cleanup,
@@ -312,8 +312,7 @@ impl Emitter<'_> {
             self.raise_prepared(error, pos);
         }
         self.emit_label(OpKind::Label, failed, pos);
-        self.emit_label(OpKind::TryEnd, failed, pos);
-        self.push(OpIR::new(OpKind::ExceptionPop), pos);
+        self.end_handler(failed, None, Exit::Raise, pos);
         self.forward_exception(outer, pos);
         self.emit_label(OpKind::Jump, outer, pos);
         self.emit_label(OpKind::Label, done, pos);
@@ -337,6 +336,12 @@ impl Emitter<'_> {
         pos: Option<Position>,
     ) {
         self.emit_label(OpKind::TryEnd, handler, pos);
+        if exit == Exit::Raise {
+            // The dispatch or suite guard opens a level only on failure.
+            // Release that level before restoring the enclosing caught one.
+            self.push(OpIR::new(OpKind::ExceptionPush), pos);
+            self.push(OpIR::new(OpKind::ExceptionPop), pos);
+        }
         for action in regions::region_exit(RegionKind::Handler, exit).actions {
             match action {
                 RegionAction::ClearHandlerName => {
