@@ -25,6 +25,10 @@ section 9.4.2):
   gate and this gate does not run it again;
   a crate no source names runs its default-truth unit,
   `cargo test --profile dev-fast -p C --lib` (`DEFAULT_TRUTH_PROFILE`);
+* merge: a cell folds into a wider cell of the same profile, default-features
+  and `--lib` choice whose features, `--config` values, libtest flags and
+  skips contain its own (`merge_cells`), so each build runs once and each
+  package's lib runs once per build, not once per source;
 * edited tests: a changed file under a member's `tests/` runs the integration
   test target it feeds (a shared helper feeds every target of its crate),
   read from the manifest by Cargo's target rules (`integration_tests`). The
@@ -682,6 +686,70 @@ def place_edited_tests(
     return tuple(refused), tuple(deferred)
 
 
+def _build_parts(key: CellKey) -> tuple[tuple[str, ...], frozenset[str]]:
+    """A cell's build tokens without `--config`, and its `--config` values."""
+    core: list[str] = []
+    configs: set[str] = set()
+    tokens = iter(key.build)
+    for token in tokens:
+        if token == "--config":
+            configs.add(next(tokens))
+        else:
+            core.append(token)
+    return tuple(core), frozenset(configs)
+
+
+def subsumes(host: Cell, cell: Cell) -> bool:
+    """Whether `host`'s build can run `cell`: the same profile, default-features
+    choice and `--lib` choice, and features, `--config` values, libtest flags
+    and skips that contain `cell`'s.
+
+    Features and `--config` values only add, and no plan declaration says a
+    test needs one absent. Skips `cell` adds would drop the host's tests; a
+    host skip `cell` lacks filters its tests by name, so the gate's
+    per-package counts show any test it drops.
+    Libtest flags apply to every target of a run, so a host with flags `cell`
+    lacks takes it only when it already runs `cell`'s packages and targets.
+    """
+    core, configs = _build_parts(cell.key)
+    host_core, host_configs = _build_parts(host.key)
+    if (
+        core != host_core
+        or cell.key.lib != host.key.lib
+        or not set(cell.key.features) <= set(host.key.features)
+        or not configs <= host_configs
+        or not set(cell.key.libtest) <= set(host.key.libtest)
+        or not cell.skips <= host.skips
+    ):
+        return False
+    return cell.key.libtest == host.key.libtest or (
+        cell.packages.keys() <= host.packages.keys() and cell.tests <= host.tests
+    )
+
+
+def merge_cells(cells: Sequence[Cell]) -> tuple[Cell, ...]:
+    """One build per profile: fold each cell into the first wider cell whose
+    build runs it (`subsumes`), so each package's lib runs once per build."""
+
+    def width(cell: Cell) -> int:
+        _core, configs = _build_parts(cell.key)
+        return len(cell.key.features) + len(configs) + len(cell.key.libtest)
+
+    kept: list[Cell] = []
+    for cell in sorted(cells, key=width, reverse=True):
+        host = next((host for host in kept if subsumes(host, cell)), None)
+        if host is None:
+            kept.append(cell)
+            continue
+        host.packages.update(cell.packages)
+        host.declared.update(cell.declared)
+        host.toolchains.update(cell.toolchains)
+        host.tests.update(cell.tests)
+        host.dropped.update(cell.dropped)
+        host.sources.extend(s for s in cell.sources if s not in host.sources)
+    return tuple(cell for cell in cells if any(cell is host for host in kept))
+
+
 def select(
     sources: Iterable[Source],
     reach: Reach,
@@ -778,7 +846,7 @@ def select(
     reached_runner = bool(testable & runner_owned)
     return Selection(
         reach=reach,
-        cells=tuple(cells.values()),
+        cells=merge_cells(tuple(cells.values())),
         runner=runner_argv if reached_runner and not runner_in_batch else None,
         runner_packages=frozenset(testable & runner_owned),
         unverified=tuple(unverified),
