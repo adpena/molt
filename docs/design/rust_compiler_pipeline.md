@@ -765,19 +765,32 @@ build path to demonstrate the end-to-end budget and eliminated work.
 
 ## Order
 
-By measured share of user compile latency; each query states its before and after numbers. The
-query graph has independent frontiers, so separate lanes port separate queries at once without
-touching the same files: the binding solve (the 677 CPU s of SQLGlot discovery), the no-change check
-(it reads only the build record), and frontend lowering of a module whose analysis answers are
-already Rust queries. The phases below name where the queries live, not a sequence of switches.
+Body lowering is the critical path. Discovery resolves computed imports by waves over facts the
+compiler itself derives from lowered bodies, so the discovery cutover waits on lowering, not the
+reverse. On the SQLGlot cold build (December 11, census at `b86ecc97de`), Rust lowers 900 of
+11,374 callable bodies (56,076 of about 1.59 million operations), and the build adopts 786 of them.
 
-1. Discovery and binding analysis: `runtime/molt-discovery`, guarded module-local tables, global
-   solve, shipped stdlib tables (HF-938; lane in flight).
-2. Frontend lowering from the Ruff-backed source tree to typed TIR. The current
-   Python AST to SimpleIR path is the largest remaining Python phase of a cold build.
-3. The no-change check: answer an unchanged build from the build record in Rust before any
-   Python starts, so the floor falls from ~0.25 s toward 10 ms (`build_early_cutoff.md`).
-4. The rest of the CLI driver, until no Python runs on the build path.
+Each step names its consumer and the work it lets cease:
+
+1. Builtin identity as a typed fact on the load and one TIR fold, in four stacks: the identity
+   leaf crate, the per-(module, name) no-writer fact with its writer diagnostic, the stamp at
+   SimpleIR-to-TIR admission with the fold, and the Python frontend's switch to the generic form.
+   Consumer: every frontend's builtin calls. Ceases: the spelled `Named` builtin target and
+   `_emit_proven_shape_builtin_call`.
+2. Plain bodies get the module context. Adoption is judged on emitted TIR: no guarded call
+   (`molt_function_direct_call_eligible`) and no generic call on a builtin load. Consumer:
+   `_adopt_source_callable`. Ceases: the Python lowering of each adopted body.
+3. Statements in census order: `raise`, `for`, `try`, `while`, nested `def`, then non-simple
+   assignment targets. Consumer: the same adoption. Ceases: the refusal rows each statement
+   holds as first cause.
+4. Expressions, in census order. Ceases: the `expression` refusal rows.
+5. Synchronous function bodies without cells or free variables, covered in full. This is the
+   first construct family whose coverage lets a Python visitor die: the frontend's plain-function
+   body path. Consumer: every build. Ceases: that visitor and its tests.
+6. Discovery cutover by waves, once the lowered facts it reads come from Rust.
+
+The no-change check (`build_early_cutoff.md`) and the rest of the CLI driver are independent
+frontiers; they do not wait on this order.
 
 Cargo and Molt answer different edit questions. Cargo keeps the pure discovery crate reusable
 when only a downstream projection changes. The backend build owns the digest for syntax, owner
@@ -785,6 +798,14 @@ and executable-body publications. Its digest still includes the discovery and ad
 that can change those answers. Replacing a publication input therefore invalidates shared facts
 without rebuilding discovery. The checked Cargo units and the application edit receipts establish
 these two obligations independently.
+
+## Where call binding lives
+
+The frontend emits the generic form of every call: a load of the callee and `CallFunc`. The IR
+binds it from SSA identity (a closure-free `func_new` value, an init-dominated cell read) and
+whole-program no-writer facts. No frontend classifies callees, and nothing checks agreement
+with the Python binding index; CPython is the oracle. Stage status and receipts live in
+[call_anatomy.md](foundation/call_anatomy.md), stage 3.
 
 ## Porting method
 
@@ -799,6 +820,7 @@ Use the source pin for each target minor. [Source pins](../../config/cpython_reg
 | Part | Model | Oracle |
 |---|---|---|
 | Binding | Resolve each name to a typed local, cell, free, explicit or implicit global, or class namespace access. Keep comprehension and annotation scopes explicit. Start from the existing Rust symbol table. | Compare each lexical scope and symbol with the selected CPython's `symtable` on its pinned `Lib` and the program corpus. Check cell ordering, implicit class cells and code-object free variables against the corresponding CPython compiled code objects. |
+| Scope storage | `closed_world::scope::ScopeTree` gives each name the storage lowering reads: fast, class namespace, global or a cell with its owner. Inlined comprehensions read their host. | `test_rust_scope_storage_matches_cpython_symtable` compares it with CPython 3.15's `symtable` on the pinned `Lib`, the Ruff corpus and the differential programs: 264,644 names, every remaining difference a stated class with its reason. |
 | Lowering | For each node kind and context, record evaluation order, the TIR operations and effects, and any refusal. Put specialization facts on typed values and identities. | Run observable differential cases against CPython and use regrtest. Compare the old frontend IR to locate a discrepancy. |
 | Regions | Use typed transitions for `try`/`finally`, `with`, loops with `else`, generators and async. Model pending exits and cleanup, including a cleanup that replaces an exit or suspends. | Compare CPython's observable order, payloads and exceptions through normal and abrupt exits, nested cleanup, and suspension or resumption. |
 
