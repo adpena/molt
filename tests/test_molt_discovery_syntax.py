@@ -119,7 +119,6 @@ IMPLICIT = {"__name__", "__package__", "__spec__", "__path__", "__file__",
             "__annotations__", "__annotate__", "__conditional_annotations__",
             "__dict__", "__getattr__", "__dir__", "__class__", "__debug__"}
 GLOBAL = (symtable.GLOBAL_IMPLICIT, symtable.GLOBAL_EXPLICIT)
-PEP695 = ("type alias", "type parameters", "type variable")
 IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 def scope_names(table):
     names = {s.get_name() for s in table.get_symbols()}
@@ -344,6 +343,7 @@ def test_rust_symbols_match_cpython_symtable(target: TargetPythonVersion) -> Non
 _SCOPES = r"""
 import symtable, sys
 GLOBAL = (symtable.GLOBAL_IMPLICIT, symtable.GLOBAL_EXPLICIT)
+PEP695 = ("type alias", "type parameters", "type variable")
 def storage(block, scope):
     if block == "module" or scope in GLOBAL: return "global"
     if scope == symtable.FREE: return "free"
