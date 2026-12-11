@@ -96,6 +96,8 @@ from tools.proof_executor import (  # noqa: E402
     execution_memory_budget,
     CommandAllocation,
     execute_commands as _execute_commands,
+    record_share_overrun,
+    snapshot_evidence,
 )
 
 from tools import proof_plan_cli as _proof_plan_cli  # type: ignore  # noqa: E402
@@ -6003,23 +6005,11 @@ def _run_command(
         cancelled or status in {"success", "cancelled"}
     ):
         status, returncode = "failure", 2
-    evidence_outputs: list[dict[str, Any]] = []
-    evidence_error: str | None = None
-    for relative in command.evidence_outputs:
-        try:
-            evidence_outputs.append(
-                proof_receipts.snapshot_evidence_output(ROOT, relative)
-            )
-        except (OSError, ValueError) as exc:
-            if status == "success":
-                status = "failure"
-                returncode = 2
-                evidence_error = str(exc)
-                failure_scope, failure_reason = (
-                    "partition",
-                    "declared evidence unavailable",
-                )
-            break
+    evidence = snapshot_evidence(ROOT, command, passed=status == "success")
+    evidence_outputs, evidence_error = evidence.outputs, evidence.error
+    if evidence_error is not None:
+        status, returncode = "failure", 2
+        failure_scope, failure_reason = "partition", "declared evidence unavailable"
     record = {
         **proof_receipts.command_record(command),
         "launch_argv": list(executed_argv),
@@ -6079,15 +6069,7 @@ def _run_command(
         "environment_policies_applied": list(applied_environment_policies),
         "evidence_outputs": evidence_outputs,
     }
-    share = None if allocation is None else allocation.memory_bytes
-    peak = record["peak_rss_bytes"]
-    if share is not None and isinstance(peak, int) and peak > share:
-        # Not a stop: the declaration is wrong; gate_yield counts these.
-        record["share_overrun"] = {
-            "peak_bytes": peak,
-            "share_bytes": share,
-            "block_budget_bytes": memory_limit,
-        }
+    record_share_overrun(record, allocation, memory_limit)
     if evidence_error is not None:
         record["evidence_error"] = evidence_error
     if custody_error is not None:

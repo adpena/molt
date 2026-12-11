@@ -31,6 +31,44 @@ class CommandAllocation:
     memory_bytes: int | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class EvidenceSnapshot:
+    """A command's declared evidence, read after its guard's verdict. The
+    first unreadable output stops the read; it fails only a passed command."""
+
+    outputs: list[dict[str, Any]]
+    error: str | None
+
+
+def snapshot_evidence(
+    root: Path, command: ReceiptCommand, *, passed: bool
+) -> EvidenceSnapshot:
+    outputs: list[dict[str, Any]] = []
+    for relative in command.evidence_outputs:
+        try:
+            outputs.append(proof_receipts.snapshot_evidence_output(root, relative))
+        except (OSError, ValueError) as exc:
+            return EvidenceSnapshot(outputs, str(exc) if passed else None)
+    return EvidenceSnapshot(outputs, None)
+
+
+def record_share_overrun(
+    record: dict[str, Any],
+    allocation: CommandAllocation | None,
+    memory_limit: int | None,
+) -> None:
+    """Record a peak above the command's declared share. Not a stop: the
+    declaration is wrong; gate_yield counts these."""
+    share = None if allocation is None else allocation.memory_bytes
+    peak = record["peak_rss_bytes"]
+    if share is not None and isinstance(peak, int) and peak > share:
+        record["share_overrun"] = {
+            "peak_bytes": peak,
+            "share_bytes": share,
+            "block_budget_bytes": memory_limit,
+        }
+
+
 def execution_memory_budget(environ: Mapping[str, str]) -> int | None:
     """One block's memory admission: available memory less the reserve, one
     sample, read when the block starts."""
