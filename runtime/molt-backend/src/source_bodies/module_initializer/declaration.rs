@@ -609,9 +609,8 @@ impl Emitter<'_> {
         let class_free = !plan.code.freevars.is_empty();
         let enclosing_regions = std::mem::take(&mut declarations.regions);
         let body = Emitter::lower(
-            source.tree(),
+            source,
             plan.owner,
-            source.target(),
             frame_locals_exposed,
             Some(ModuleCallableContext {
                 scopes: source.lexical_scopes(),
@@ -635,7 +634,7 @@ impl Emitter<'_> {
             },
         );
         let regions = std::mem::replace(&mut declarations.regions, enclosing_regions);
-        let mut body = body?;
+        let mut body = body.map_err(|(cause, _)| cause)?;
         if !signature
             .positional
             .iter()

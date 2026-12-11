@@ -18,9 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use molt_discovery::Operator;
 use molt_discovery::closed_world::program::ProgramSource;
 use molt_discovery::closed_world::scope::{ScopeId, ScopeTree, Storage};
-use molt_discovery::{
-    CmpOp, Constant, Ctx, Node, NodeId, Position, SourceKey, TargetMinor, Tree, UnaryOp,
-};
+use molt_discovery::{CmpOp, Constant, Ctx, Node, NodeId, Position, SourceKey, Tree, UnaryOp};
 use molt_ir::call_binding::KeywordNames;
 use molt_ir::deterministic_hash::HashMap;
 use molt_ir::frame_entry::FrameShape;
@@ -145,16 +143,7 @@ pub fn lower_callable_bodies(source: &ProgramSource) -> CallableBodies {
         debug_assert!(owner.line > 0);
         let body = node
             .ok_or((BodyRefusal::AmbiguousOwner, None))
-            .and_then(|node| {
-                Emitter::lower_noting(
-                    source.tree(),
-                    node,
-                    source.target(),
-                    false,
-                    None,
-                    Emitter::statement,
-                )
-            });
+            .and_then(|node| Emitter::lower(source, node, false, None, Emitter::statement));
         match body {
             Ok(body) => result.admitted.push(body),
             Err((cause, node)) => result.refused.push(RefusedBody { owner, cause, node }),
@@ -298,34 +287,19 @@ impl<'t> Emitter<'t> {
         }
     }
 
-    fn lower(
-        tree: &'t Tree,
-        owner: NodeId,
-        target: TargetMinor,
-        load_live_parameters: bool,
-        context: Option<ModuleCallableContext<'t>>,
-        statement: impl FnMut(&mut Self, NodeId) -> Lowered<StatementExit>,
-    ) -> Lowered<CallableBody> {
-        Self::lower_noting(
-            tree,
-            owner,
-            target,
-            load_live_parameters,
-            context,
-            statement,
-        )
-        .map_err(|(cause, _)| cause)
-    }
-
     /// Lower one callable, or name the refusal and the node that met it.
-    fn lower_noting(
-        tree: &'t Tree,
+    fn lower(
+        source: &'t ProgramSource,
         owner: NodeId,
-        target: TargetMinor,
         load_live_parameters: bool,
         context: Option<ModuleCallableContext<'t>>,
         mut statement: impl FnMut(&mut Self, NodeId) -> Lowered<StatementExit>,
     ) -> Result<CallableBody, (BodyRefusal, Option<NodeId>)> {
+        let tree = source.tree();
+        let scopes = source.lexical_scopes();
+        let scope = scopes
+            .scope_of(owner)
+            .ok_or((BodyRefusal::DeclarationLayout, None))?;
         let arguments = match tree.node(owner) {
             Node::FunctionDef {
                 is_async: false,
@@ -352,9 +326,11 @@ impl<'t> Emitter<'t> {
             .map(|(i, p)| (p.clone(), i))
             .collect();
         let mut emitter = Self::new(tree, slots);
+        // Lexical storage belongs to the source revision. Only layout and
+        // import decisions have to wait for the module graph.
+        emitter.callable_scope = Some((scopes, scope));
         let class_free = context.as_ref().is_some_and(|context| context.class_free);
         if let Some(context) = context {
-            emitter.callable_scope = Some((context.scopes, context.scope));
             emitter.module_layout = Some((context.module, context.global_layout));
             emitter.module_imports = Some(context.imports);
             emitter.reserved_code_symbols = Some(context.reserved_code_symbols);
@@ -422,7 +398,7 @@ impl<'t> Emitter<'t> {
         }
         let shape = FrameShape {
             homes: locals + u32::from(class_free),
-            descending: target.minor() >= 14,
+            descending: source.target().minor() >= 14,
         };
         emitter.ops[0].op.value = Some(shape.entry_value());
         Ok(CallableBody {
@@ -1073,12 +1049,6 @@ impl<'t> Emitter<'t> {
     }
 
     fn dynamic_receiver(&mut self, id: NodeId) -> Lowered<Operand> {
-        if !matches!(
-            self.tree.node(id),
-            Node::Name { .. } | Node::Attribute { .. } | Node::Subscript { .. } | Node::Call { .. }
-        ) {
-            return Err(BodyRefusal::CallBinding);
-        }
         let receiver = self.expression(id)?;
         if let Some(slot) = receiver.home
             && slot < self.operands.len()
@@ -1154,6 +1124,7 @@ impl<'t> Emitter<'t> {
         keywords: &[NodeId],
         pos: Option<Position>,
     ) -> Lowered<Operand> {
+        self.max_call_stack = self.max_call_stack.max(args.len() + 2 * keywords.len());
         let tree = self.tree;
         let Node::Attribute {
             value,
@@ -1161,17 +1132,13 @@ impl<'t> Emitter<'t> {
             ctx: Ctx::Load,
         } = tree.node(func)
         else {
-            if self.module.is_some() || self.callable_scope.is_some() {
-                return self.dynamic_source_call(func, args, keywords, pos);
-            }
-            return Err(BodyRefusal::CallBinding);
+            return self.dynamic_source_call(func, args, keywords, pos);
         };
         // The ordinary split owner specializes even an open receiver by
         // testing the builtin str, bytes and bytearray descriptors at runtime.
         if attr.as_ref() == "split" || !simpleir_runtime_attribute_requirements(attr).is_empty() {
             return Err(BodyRefusal::CallBinding);
         }
-        self.max_call_stack = self.max_call_stack.max(args.len() + 2 * keywords.len());
         let receiver = self.captured_receiver(*value)?;
         let mut load = OpIR::new(OpKind::LoadMethod);
         load.args = Some(vec![receiver.name]);
@@ -1265,6 +1232,7 @@ impl<'t> Emitter<'t> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use molt_discovery::TargetMinor;
 
     fn bodies(text: &str, minor: u8) -> CallableBodies {
         let target = TargetMinor::from_minor(minor).unwrap();
@@ -1407,7 +1375,10 @@ mod tests {
                 .as_deref(),
             Some("two")
         );
-        let withdrawn = bodies("def pick(x):\n    return a.two()\n", 15);
+        let global = bodies("def pick(x):\n    return a.two()\n", 15);
+        assert_eq!(global.admitted[0].owner, next.owner);
+        // A later local store changes the earlier read from global to fast.
+        let withdrawn = bodies("def pick(x):\n    x = a.two()\n    a = x\n", 15);
         assert!(withdrawn.admitted.is_empty());
         assert_eq!(refused(&withdrawn, BodyRefusal::NonParameterRead), 1);
         let unsupported = bodies(
