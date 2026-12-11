@@ -647,9 +647,13 @@ def termination_wait_seconds(env: Mapping[str, str] | None = None) -> float:
     return DEFAULT_TERMINATION_WAIT_SEC
 
 
-def _publish_stop_for_parent(result: GuardResult) -> None:
-    """Hand this guard's memory stop to the guard that encloses it."""
-    target = os.environ.get(NESTED_STOP_ENV)
+def _publish_stop_for_parent(result: GuardResult, environ: Mapping[str, str]) -> None:
+    """Hand this guard process's memory stop to the guard that runs it.
+
+    Only the CLI guard publishes: an in-process run_guarded call belongs to
+    its caller, whose enclosing guard did not run it.
+    """
+    target = environ.get(NESTED_STOP_ENV)
     if not target or result.violation is None:
         return
     import json
@@ -3116,7 +3120,6 @@ def run_guarded(
                 else _exit_signal_payload(128 + result.guard_signal)
             ),
         )
-        _publish_stop_for_parent(result)
         if summary_publisher is not None:
             # No running summary may follow the terminal one the caller writes.
             summary_publisher.retire()
@@ -3720,6 +3723,7 @@ def main(
         ),
         closure_progress=closure_progress,
     )
+    _publish_stop_for_parent(result, current_env)
     incident = _incident_payload(result)
     repro_payload: dict[str, object] | None = None
     if incident is not None:
