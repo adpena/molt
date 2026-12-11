@@ -154,6 +154,7 @@ class GuardedCompletedProcess[Output: str | bytes](subprocess.CompletedProcess[O
         worker_peaks: WorkerPeakSummary | None = None,
         output_stall_s: float | None = None,
         child_cpu_seconds: float | None = None,
+        dropped_output_bytes: tuple[int, int] | None = None,
     ) -> None:
         self.requested_argv = tuple(args)
         super().__init__(
@@ -162,6 +163,7 @@ class GuardedCompletedProcess[Output: str | bytes](subprocess.CompletedProcess[O
             stdout=stdout,
             stderr=stderr,
         )
+        self.dropped_output_bytes = dropped_output_bytes
         self.elapsed_s = elapsed_s
         self.child_elapsed_s = child_elapsed_s
         self.cleanup_elapsed_s = cleanup_elapsed_s
@@ -1226,6 +1228,7 @@ def guarded_completed_process(
     stdout_capture_path: str | Path | None = None,
     stderr_capture_path: str | Path | None = None,
     capture_tail_bytes: int | None = None,
+    capture_limit_bytes: int | None = None,
     text: bool = True,
     timeout: float | None = None,
     limits: HarnessMemoryLimits | None = None,
@@ -1326,6 +1329,11 @@ def guarded_completed_process(
             stdout_capture_path=stdout_capture_path,
             stderr_capture_path=stderr_capture_path,
             capture_tail_bytes=capture_tail_bytes,
+            **(
+                {}
+                if capture_limit_bytes is None
+                else {"capture_limit_bytes": capture_limit_bytes}
+            ),
             input=input,
             stream=stream,
             text=text,
@@ -1517,6 +1525,7 @@ def guarded_completed_process(
         descendants_closed=guarded.descendants_closed,
         worker_peaks=guarded.worker_peaks,
         output_stall_s=guarded.output_stall_s,
+        dropped_output_bytes=guarded.dropped_output_bytes,
     )
 
 

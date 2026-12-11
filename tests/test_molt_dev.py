@@ -3800,30 +3800,36 @@ def kept_gate_stdout(out: str) -> list[str]:
     return [Path(event["stdout_path"]).read_text(encoding="utf-8") for event in events]
 
 
-def test_integrate_always_gates_run_together_and_report_in_declared_order(
+def test_integrate_reports_each_completion_before_the_other_gate_can_finish(
     drv, origin_and_clone, monkeypatch, capfd, borrowed_gate_python
-):
+) -> None:
     _, work = origin_and_clone
     marker = str(work.parent / "second-ran")
     first = _wait_for(marker, then="print('first' + '-gate-output')")
-    second = _integration_python(
-        f"import pathlib; pathlib.Path({marker!r}).touch(); print('second' + '-gate-output')"
-    )
+    second = _integration_python("print('second' + '-gate-output')")
     _commit_integration_policy(work, [first, second])
     monkeypatch.setattr(drv, "concurrent_gate_limit", lambda: 2)
+    emit = drv._IntegrationProgress.emit
+
+    def release_first(
+        progress: molt_dev._IntegrationProgress, event: str, **details: object
+    ) -> None:
+        emit(progress, event, **details)
+        if event == "gate_finished" and details["gate_ordinal"] == 2:
+            Path(marker).touch()
+
+    monkeypatch.setattr(drv._IntegrationProgress, "emit", release_first)
     assert drv.cmd_integrate(_integrate_ns(drv, repo=str(work), no_push=True)) == 0
     output = capfd.readouterr()
-    # The first gate finished last, yet its event comes first, and each
-    # event names the file that holds that gate's own output.
     finished = [
         json.loads(line)["gate_ordinal"]
         for line in output.out.splitlines()
         if line.startswith("{") and '"gate_finished"' in line
     ]
-    assert finished == [1, 2]
+    assert finished == [2, 1]
     assert kept_gate_stdout(output.out) == [
-        "first-gate-output\n",
         "second-gate-output\n",
+        "first-gate-output\n",
     ]
     assert "first-gate-output" not in output.out, (
         "a passing gate's output stays in its file"
@@ -12219,6 +12225,7 @@ def test_a_remote_landing_request_names_the_toolchains_admission_records() -> No
 
 @pytest.mark.parametrize("keep_going", [False, True])
 @pytest.mark.parametrize("exitcode", [0, 7])
+@pytest.mark.skipif(os.name != "posix", reason="farm capture uses POSIX pipes")
 def test_remote_landing_executes_selected_gates_without_publishing(
     drv: ModuleType,
     origin_and_clone: tuple[Path, Path],
@@ -12231,35 +12238,64 @@ def test_remote_landing_executes_selected_gates_without_publishing(
 
     _, work = origin_and_clone
     upstream = _git(work, "rev-parse", "origin/main").stdout.strip()
+    output = tmp_path / "remote-output"
+    deferred = keep_going
+    ordinal = 2 if deferred else 1
+    stdout = output / f"gate-{ordinal:03d}.stdout.log"
+    stderr = output / f"gate-{ordinal:03d}.stderr.log"
+    limit = 256 * 1024
+    half = limit // 2
     command = _integration_python(
-        f"print('remote gate ran'); raise SystemExit({exitcode})"
+        "import os, sys; "
+        "sys.stdout.buffer.write(b'a' * 131072 + b'x' * 400000 + b'b' * 131072); "
+        "sys.stderr.buffer.write(b'c' * 131072 + b'y' * 500000 + b'd' * 131072); "
+        f"assert os.stat({str(stdout)!r}).st_size <= {limit}; "
+        f"assert os.stat({str(stderr)!r}).st_size <= {limit}; "
+        f"raise SystemExit({exitcode})"
     )
-    commit = _commit_integration_policy(work, [command])
+    policy = "always = " + json.dumps([command]) + "\n"
+    if deferred:
+        policy += '[[toolchain_policy]]\nname = "node"\nexecutable = "node"\n'
+    commit = _commit_file(work, "tools/proof_plan.toml", policy, "policy")
     gate = SelectedGate(command, ())
+    gates = [gate]
+    tools = []
+    if deferred:
+        gates.insert(0, SelectedGate("exit 99", ("node",)))
+        tools = ["node"]
+        (tmp_path / "provision.json").write_text(
+            json.dumps({"admission": {"refused": {"node": "unavailable"}}}),
+            encoding="utf-8",
+        )
     request = {
         "commit": commit,
         "tree": _git(work, "rev-parse", "HEAD^{tree}").stdout.strip(),
-        "gates": trunk_landing.gate_records([gate]),
-        "toolchains": [],
+        "gates": trunk_landing.gate_records(gates),
+        "toolchains": tools,
         "keep_going": keep_going,
         "purpose": "postsubmit" if keep_going else "landing",
     }
-    output = tmp_path / "remote-output"
     output.mkdir()
     rc = trunk_landing.execute({"landing": request, "checkout": str(work)}, output)
     receipt = json.loads((output / "receipt.json").read_text(encoding="utf-8"))
-    assert rc == (0 if exitcode == 0 else 1)
-    assert receipt["status"] == ("success" if exitcode == 0 else "failure")
-    assert "remote gate ran" in (output / "gate-001.stdout.log").read_text(
-        encoding="utf-8"
-    )
+    assert rc == (0 if exitcode == 0 else 1), receipt
+    assert receipt["status"] == ("success" if exitcode == 0 else "failure"), receipt
+    assert stdout.read_bytes() == b"a" * half + b"b" * half
+    assert stderr.read_bytes() == b"c" * half + b"d" * half
+    lines = (output / "gate-events.jsonl").read_bytes().splitlines(keepends=True)
+    assert all(len(line) <= 256 for line in lines)
+    start, end = map(json.loads, lines)
+    assert start == {"event": "gate_started", "gate": ordinal, "dir": ".", "attempt": 1}
+    assert end["event"] == "gate_finished"
+    assert end["gate"] == start["gate"] and end["attempt"] == start["attempt"]
+    assert end["rc"] == exitcode and end["dropped"] == [400000, 500000]
     if exitcode and not keep_going:
         with pytest.raises(CandidateFailure, match="remote landing gate failed"):
             trunk_landing.admit_result(receipt, request, config=_gate_config())
     else:
         # A keep-going failure is admitted; its receipt names no passed gate.
         trunk_landing.admit_result(receipt, request, config=_gate_config())
-        assert receipt["passed"] == ([] if exitcode else [0])
+        assert receipt["passed"] == ([] if exitcode else [ordinal - 1])
     assert (
         _git(work, "ls-remote", "origin", "refs/heads/main").stdout.split()[0]
         == upstream

@@ -120,7 +120,7 @@ class GuardSamplingTelemetry:
 
 
 GuardInfrastructurePhase: TypeAlias = Literal[
-    "temporary_artifact_custody", "rss_trip_evidence"
+    "temporary_artifact_custody", "rss_trip_evidence", "output_capture"
 ]
 _INFRASTRUCTURE_FAILURE_PHASES = frozenset(get_args(GuardInfrastructurePhase))
 
@@ -205,6 +205,7 @@ class GuardResult:
     nested_violation: Mapping[str, object] | None = None
     # Why a child that ran has no peak; None when it has one.
     peak_unknown: _process_model.PeakUnknown | None = None
+    dropped_output_bytes: tuple[int, int] | None = None
 
 
 ChildExitResourceUsage = _process_model.ChildExitResourceUsage

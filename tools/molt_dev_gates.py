@@ -1043,6 +1043,7 @@ def run_selected_gates(
     *,
     host_limit: Callable[[], int] = concurrent_gate_limit,
     keep_going: bool = False,
+    ordinals: Sequence[int] | None = None,
 ) -> None:
     """Run read-only checks first, then admit and execute heavy gates.
 
@@ -1072,7 +1073,9 @@ def run_selected_gates(
     ``incomplete`` (postsubmit after main moved, docs/ops/INTEGRATION.md).
     """
     try:
-        _run_with_cancellation(gates, runtime, gate_seconds, host_limit, keep_going)
+        _run_with_cancellation(
+            gates, runtime, gate_seconds, host_limit, keep_going, ordinals
+        )
     except (DriverError, OSError, ValueError) as stop:
         if runtime.mode is LandingMode.POSTSUBMIT and runtime.try_run is None:
             # Only completed execution discharges an obligation. Collection
@@ -1098,9 +1101,12 @@ def _run_with_cancellation(
     gate_seconds: list[tuple[float, str]],
     host_limit: Callable[[], int],
     keep_going: bool,
+    ordinals: Sequence[int] | None,
 ) -> None:
     try:
-        _run_selected_phases(gates, runtime, gate_seconds, host_limit, keep_going)
+        _run_selected_phases(
+            gates, runtime, gate_seconds, host_limit, keep_going, ordinals
+        )
     except (GateCancellation, GateFailure) as stop:
         unclean = getattr(stop, "unresolved", ()) or (
             isinstance(stop, GateFailure) and not stop.clean_closure
@@ -1161,11 +1167,16 @@ def _run_selected_phases(
     gate_seconds: list[tuple[float, str]],
     host_limit: Callable[[], int],
     keep_going: bool,
+    ordinals: Sequence[int] | None,
 ) -> None:
     for item in runtime.deferred:
         runtime.say(item.diagnostic())
     _write_gate_prerequisites(gates, runtime, runtime.deferred)
-    ordered = list(enumerate(gates, start=1))
+    ordered = (
+        list(enumerate(gates, start=1))
+        if ordinals is None
+        else list(zip(ordinals, gates, strict=True))
+    )
     failures = runtime.failed
     collections = [
         (ordinal, gate) for ordinal, gate in ordered if gate.collection_command
@@ -2026,6 +2037,7 @@ def _run_serial_gate(
         details["backend_cargo_profile"] = profile.value
     if collection:
         details["command"] = {"kind": "argv", "argv": list(cmd)}
+    details.update(attempt=1, directory="collection" if collection else ".")
     runtime.progress.emit(f"{phase}_started", **details)
     rc = None
     outcome: GateOutcome | None = None
@@ -2054,6 +2066,7 @@ def _run_serial_gate(
         rc = outcome.returncode
     finally:
         elapsed = time.monotonic() - started
+        completed = outcome if rc is not None else None
         runtime.progress.emit(
             f"{phase}_finished",
             **details,
@@ -2061,6 +2074,15 @@ def _run_serial_gate(
             **classified,
             returncode=rc,
             duration_seconds=elapsed,
+            peak_rss_bytes=None if completed is None else completed.peak_rss_bytes,
+            descendants_closed=(
+                completed is not None and completed.guard_result.descendants_closed
+            ),
+            dropped_output_bytes=(
+                None
+                if completed is None
+                else completed.guard_result.dropped_output_bytes
+            ),
         )
         if paths:
             runtime.observe_capacity(
@@ -2494,6 +2516,12 @@ def _run_executor_block(
         )
         streams, stream_error = prepare_gate_streams(attempt_dir, command.ordinal)
         record.update(stream_record(streams, stream_error))
+        details = gate_details(command.ordinal, command.gate)
+        details.update(
+            attempt=allocation.attempt,
+            directory=os.path.relpath(log_dir, runtime.output_dir),
+        )
+        launched = False
         try:
             overrides = {
                 "MOLT_GUARD_PROFILE_LOG": str(
@@ -2540,13 +2568,15 @@ def _run_executor_block(
             record["launch_argv"] = (
                 list(argv) if not isinstance(argv, str) else ["/bin/sh", "-c", argv]
             )
+            before = _admit_gate_launch_capacity(runtime, paths, environment, shown)
             # The declared `-n auto` hides the bound count and grant.
             runtime.progress.emit(
                 "gate_started",
-                **gate_details(command.ordinal, command.gate),
+                **details,
                 launch_argv=record["launch_argv"],
                 memory_slice_bytes=allocation.memory_bytes,
             )
+            launched = True
             before = _admit_gate_launch_capacity(runtime, paths, environment, shown)
             declared = _gate_work_demand(
                 command.gate, runtime.repo, record.get("pytest_workers") or 1
@@ -2583,6 +2613,22 @@ def _run_executor_block(
             )
             record["executed_argv"] = list(outcome.guard_result.args)
             record["child_cpu_seconds"] = outcome.guard_result.child_cpu_seconds
+            record["duration_seconds"] = round(time.monotonic() - started, 6)
+            record["peak_rss_bytes"] = outcome.peak_rss_bytes
+            record["returncode"] = outcome.returncode
+            record["dropped_output_bytes"] = outcome.guard_result.dropped_output_bytes
+            launched = False
+            runtime.progress.emit(
+                "gate_finished",
+                **details,
+                **stream_record(streams, stream_error),
+                **classified,
+                returncode=record["returncode"],
+                duration_seconds=record["duration_seconds"],
+                peak_rss_bytes=record["peak_rss_bytes"],
+                dropped_output_bytes=record["dropped_output_bytes"],
+                descendants_closed=outcome.guard_result.descendants_closed,
+            )
             if paths:
                 runtime.observe_capacity(
                     paths,
@@ -2615,9 +2661,16 @@ def _run_executor_block(
         except BaseException as exc:  # an interrupt stops the block at once
             outcomes[command.id] = exc
             raise
-        record["duration_seconds"] = round(time.monotonic() - started, 6)
-        record["peak_rss_bytes"] = outcome.peak_rss_bytes
-        record["returncode"] = outcome.returncode
+        finally:
+            if launched:
+                runtime.progress.emit(
+                    "gate_finished",
+                    **details,
+                    **stream_record(streams, stream_error),
+                    status="failure",
+                    returncode=None,
+                    duration_seconds=round(time.monotonic() - started, 6),
+                )
         runtime.exit_codes[display(command.gate.command)] = outcome.returncode
         outcomes[command.id] = outcome
         return {**record, **classified}
@@ -2698,17 +2751,6 @@ def _run_executor_block(
             control_failures.append(f"before {shown}")
             continue
         elapsed = float(record.get("duration_seconds") or 0.0)
-        runtime.progress.emit(
-            "gate_finished",
-            **gate_details(command.ordinal, command.gate),
-            **{
-                key: record[key]
-                for key in ("stdout_path", "stderr_path", "output_error")
-                if key in record
-            },
-            returncode=record.get("returncode"),
-            duration_seconds=elapsed,
-        )
         if isinstance(outcome, BaseException) or outcome.returncode != 0:
             runtime.say(f"    gate: {shown}")
         if isinstance(outcome, GateOutcome) and outcome.returncode != 0:

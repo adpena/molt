@@ -144,6 +144,7 @@ from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import TextIO, cast
 
 # Bind both tools and molt before loading any repository module; an editable
 # installation or an unrelated cwd must not select another checkout.
@@ -718,6 +719,7 @@ def run_captured_gate(
     streams: tuple[Path, Path] | None = None,
     *,
     timeout: float | None = None,
+    capture_limit_bytes: int | None = None,
 ) -> GateOutcome:
     """Run one landing gate in ``run_gate``'s environment, writing its streams
     to ``streams`` while it runs, under the executor's cancellation."""
@@ -747,6 +749,7 @@ def run_captured_gate(
         label=f"gate {argv_head(cmd.split() if isinstance(cmd, str) else cmd)}",
         timeout=timeout,
         memory_lease=context.memory_lease,
+        capture_limit_bytes=capture_limit_bytes,
     )
     return GateOutcome(result)
 
@@ -1012,6 +1015,7 @@ def _gate_runtime(
     cancel_reason: CancelReason | None = None,
     deferred: tuple[Deferred, ...] = (),
     gate_timeout: float | None = None,
+    capture_limit_bytes: int | None = None,
 ) -> GateRuntime:
     from tools.molt_dev_policy import FAST_LANDING_BUDGET
     from tools.proof_plan import load_toolchain_policies
@@ -1040,6 +1044,16 @@ def _gate_runtime(
         stopped: Callable[[], bool],
         streams: tuple[Path, Path] | None,
     ) -> GateOutcome:
+        if capture_limit_bytes is not None:
+            return run_captured_gate(
+                command,
+                cwd,
+                environment,
+                stopped,
+                streams,
+                timeout=gate_timeout,
+                capture_limit_bytes=capture_limit_bytes,
+            )
         if gate_timeout is None:
             return run_captured_gate(command, cwd, environment, stopped, streams)
         return run_captured_gate(
@@ -1250,6 +1264,8 @@ class _IntegrationProgress:
     # a failed landing restores the original, so its citations stay stable.
     unpublished_citation_amend: tuple[str, str] | None = None
     environments: dict[tuple[str, ...], GateEnvironment] = field(default_factory=dict)
+    stream: TextIO | None = field(default=None, repr=False)
+    _farm_attempts: int = field(default=0, init=False)
     # Concurrent gates emit from their own threads; one line at a time.
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
@@ -1258,6 +1274,37 @@ class _IntegrationProgress:
             self._emit(event, **details)
 
     def _emit(self, event: str, **details: object) -> None:
+        if self.stream is not None:
+            payload = {
+                "event": event,
+                "gate": details["gate_ordinal"],
+                "dir": details["directory"],
+                "attempt": details["attempt"],
+            }
+            if event.endswith("_started"):
+                if self._farm_attempts >= 1024:
+                    raise DriverError(
+                        "farm gate exceeded its 1024-attempt evidence budget"
+                    )
+                self._farm_attempts += 1
+            else:
+                # An attempted launch without proven closure leaves its start
+                # visible. The run's terminal receipt owns the failure reason.
+                if details.get("descendants_closed") is not True:
+                    return
+                payload.update(
+                    status=details.get("status", "failure"),
+                    rc=details.get("returncode"),
+                    ms=round(1000 * cast(float, details["duration_seconds"])),
+                    rss=details.get("peak_rss_bytes"),
+                    dropped=details.get("dropped_output_bytes"),
+                )
+            line = json.dumps(payload, separators=(",", ":"), ensure_ascii=True) + "\n"
+            if len(line) > 256:
+                raise DriverError("farm gate event exceeded its 256-byte record limit")
+            self.stream.write(line)
+            self.stream.flush()
+            return
         now = time.monotonic()
         payload = {
             "schema": "molt.integration-progress.v1",

@@ -642,7 +642,10 @@ def execute(record: dict, output: Path) -> int:
         ]
         result["deferred"] = deferred
         result["refused_toolchains"] = refused_reasons(output)
-        runnable = [g for ordinal, g in enumerate(gates) if ordinal not in deferred]
+        admitted = tuple(
+            ordinal for ordinal in range(len(gates)) if ordinal not in deferred
+        )
+        runnable = [gates[ordinal] for ordinal in admitted]
         env = dict(os.environ)
         bind_repo_src_pythonpath(repo, env)
         env["PYTHONPATH"] = os.pathsep.join(
@@ -669,34 +672,47 @@ def execute(record: dict, output: Path) -> int:
                 environment.environment, protected_python_root=environment.python_root
             )
         purpose = FarmPurpose(request["purpose"])
-        runtime = drv._gate_runtime(
-            git,
-            request["commit"],
-            repo=repo,
-            policy=(repo / "tools/proof_plan.toml").read_text(encoding="utf-8"),
-            config=config,
-            environments=prepared.environments,
-            cargo_outputs=outputs,
-            capacity_requirements=capacity,
-            progress=drv._IntegrationProgress(),
-            toolchains=prepared.fingerprints,
-            mode=landing_mode(purpose),
-            gate_timeout=FAST_LANDING_BUDGET.seconds if request["keep_going"] else None,
-        )
-        runtime = replace(
-            runtime,
-            receipt_path=output / "proof.json",
-            output_dir=output,
-            pytest_timing_dir=staged_pytest_timing_directory(output, env),
-            integration=purpose.integration,
-            measured_memory=measured_memory,
-            retry_failures=not (request["keep_going"] and purpose.integration),
-        )
         result["toolchains"] = prepared.fingerprints
-        if runnable:
-            run_selected_gates(
-                runnable, runtime, seconds, keep_going=request["keep_going"]
+        output.mkdir(parents=True, exist_ok=True)
+        with (output / "gate-events.jsonl").open("x", encoding="utf-8") as events:
+            runtime = drv._gate_runtime(
+                git,
+                request["commit"],
+                repo=repo,
+                policy=(repo / "tools/proof_plan.toml").read_text(encoding="utf-8"),
+                config=config,
+                environments=prepared.environments,
+                cargo_outputs=outputs,
+                capacity_requirements=capacity,
+                progress=drv._IntegrationProgress(
+                    source_commit=request["commit"],
+                    gate_total=len(gates),
+                    stream=events,
+                ),
+                toolchains=prepared.fingerprints,
+                mode=landing_mode(purpose),
+                gate_timeout=FAST_LANDING_BUDGET.seconds
+                if request["keep_going"]
+                else None,
+                capture_limit_bytes=256 * 1024,
             )
+            runtime = replace(
+                runtime,
+                receipt_path=output / "proof.json",
+                output_dir=output,
+                pytest_timing_dir=staged_pytest_timing_directory(output, env),
+                measured_memory=measured_memory,
+                retry_failures=not (request["keep_going"] and purpose.integration),
+                integration=purpose.integration,
+            )
+            if runnable:
+                run_selected_gates(
+                    runnable,
+                    runtime,
+                    seconds,
+                    keep_going=request["keep_going"],
+                    ordinals=tuple(ordinal + 1 for ordinal in admitted),
+                )
         if len(runtime.passed) != len(runnable):
             raise DriverError("remote executor omitted selected gates")
         drv._assert_integration_source(git, request["commit"])

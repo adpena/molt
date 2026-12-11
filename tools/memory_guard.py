@@ -11,6 +11,7 @@ from functools import partial
 import os
 import platform
 from pathlib import Path
+import selectors
 import signal
 import subprocess
 import sys
@@ -18,7 +19,7 @@ import tempfile
 import threading
 import time
 from types import FrameType
-from typing import Any, Unpack, cast
+from typing import IO, Any, BinaryIO, TextIO, Unpack, cast
 
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -973,6 +974,81 @@ def _sampling_telemetry_payload(
     return _reporting.sampling_telemetry_payload(telemetry)
 
 
+class _BoundedCapture:
+    def __init__(
+        self,
+        pipes: tuple[IO[Any], IO[Any]],
+        files: tuple[BinaryIO, BinaryIO],
+        limit: int,
+    ) -> None:
+        self.pipes = pipes
+        self.files = files
+        self.head_limit = limit // 2
+        self.tail_limit = limit - self.head_limit
+        self.seen = [0, 0]
+        self.tails = [bytearray(), bytearray()]
+        self.stop = threading.Event()
+        self.error: OSError | None = None
+        self.thread = threading.Thread(target=self.drain, name="guard-output")
+        self.thread.start()
+
+    def drain(self) -> None:
+        from array import array
+        import fcntl
+        from termios import FIONREAD
+
+        try:
+            with selectors.DefaultSelector() as selector:
+                for index, pipe in enumerate(self.pipes):
+                    selector.register(pipe, selectors.EVENT_READ, index)
+                while selector.get_map() and not self.stop.is_set():
+                    for key, _ in selector.select(0.05):
+                        data = os.read(key.fd, 64 * 1024)
+                        if data:
+                            self.retain(key.data, data)
+                        else:
+                            selector.unregister(key.fd)
+                # Drain only the queued bytes on shutdown. An unresolved or
+                # transferred descendant can still hold and write to the pipe.
+                for key in selector.get_map().values():
+                    pending = array("i", [0])
+                    fcntl.ioctl(key.fd, FIONREAD, pending)
+                    remaining = pending[0]
+                    while remaining:
+                        data = os.read(key.fd, min(remaining, 64 * 1024))
+                        if not data:
+                            break
+                        self.retain(key.data, data)
+                        remaining -= len(data)
+        except OSError as error:
+            self.error = error
+            for pipe in self.pipes:
+                pipe.close()
+
+    def retain(self, index: int, data: bytes) -> None:
+        head = max(0, self.head_limit - self.seen[index])
+        self.seen[index] += len(data)
+        if head:
+            self.files[index].write(data[:head])
+            self.files[index].flush()
+        tail = self.tails[index]
+        tail.extend(data[head:])
+        del tail[: max(0, len(tail) - self.tail_limit)]
+
+    def finish(self) -> tuple[int, int]:
+        self.stop.set()
+        self.thread.join()
+        for pipe in self.pipes:
+            pipe.close()
+        if self.error is not None:
+            raise self.error
+        for file, tail in zip(self.files, self.tails, strict=True):
+            file.write(tail)
+            file.flush()
+        limit = self.head_limit + self.tail_limit
+        return max(0, self.seen[0] - limit), max(0, self.seen[1] - limit)
+
+
 def run_guarded(
     command: Sequence[str],
     *,
@@ -984,6 +1060,7 @@ def run_guarded(
     stdout_capture_path: str | Path | None = None,
     stderr_capture_path: str | Path | None = None,
     capture_tail_bytes: int | None = None,
+    capture_limit_bytes: int | None = None,
     cwd: str | Path | None = None,
     logical_cwd: str | Path | None = None,
     env: Mapping[str, str] | None = None,
@@ -1042,6 +1119,12 @@ def run_guarded(
         raise ValueError("capture_tail_bytes must be positive")
     if capture_tail_bytes is not None and stdout_capture_path is None:
         raise ValueError("capture_tail_bytes requires external capture paths")
+    if capture_limit_bytes is not None and (
+        capture_limit_bytes < 2 or stdout_capture_path is None or os.name != "posix"
+    ):
+        raise ValueError(
+            "bounded capture requires a POSIX host and external capture paths"
+        )
     if (
         stdout_capture_path is not None
         and stderr_capture_path is not None
@@ -1149,6 +1232,7 @@ def run_guarded(
     caught_exception: BaseException | None = None
     stdout_capture: Any = None
     stderr_capture: Any = None
+    bounded_capture: _BoundedCapture | None = None
     guard_interrupted = False
 
     def finish_temporary_artifacts(
@@ -1326,7 +1410,10 @@ def run_guarded(
                 stderr_path = Path(stderr_capture_path)
                 stdout_path.parent.mkdir(parents=True, exist_ok=True)
                 stderr_path.parent.mkdir(parents=True, exist_ok=True)
-                if text:
+                if capture_limit_bytes is not None:
+                    stdout_capture = stdout_path.open(mode="x+b")
+                    stderr_capture = stderr_path.open(mode="x+b")
+                elif text:
                     stdout_capture = stdout_path.open(
                         mode="x+t", encoding=encoding, errors=errors
                     )
@@ -1375,7 +1462,10 @@ def run_guarded(
             # locale code page (cp1252 corrupted non-ASCII generator input).
             popen_kwargs["encoding"] = encoding
             popen_kwargs["errors"] = errors
-        if capture_output:
+        if capture_limit_bytes is not None:
+            popen_kwargs["stdout"] = subprocess.PIPE
+            popen_kwargs["stderr"] = subprocess.PIPE
+        elif capture_output:
             popen_kwargs["stdout"] = stdout_capture.fileno()
             popen_kwargs["stderr"] = stderr_capture.fileno()
         else:
@@ -1442,6 +1532,13 @@ def run_guarded(
                 raise ProcessLaunchError(launch.command, exc) from exc
             raise
         _close_fds(launch.close_fds)
+        if capture_limit_bytes is not None:
+            assert proc.stdout is not None and proc.stderr is not None
+            bounded_capture = _BoundedCapture(
+                (proc.stdout, proc.stderr),
+                cast(tuple[BinaryIO, BinaryIO], (stdout_capture, stderr_capture)),
+                capture_limit_bytes,
+            )
         # Freeze the owned launch identity from the launch contract, never a
         # kernel query. A POSIX child started with start_new_session is a
         # session leader once Popen returns (CPython raises if setsid fails),
@@ -2299,9 +2396,13 @@ def run_guarded(
             nonlocal output_size_seen, output_silence_s
             if no_output_timeout is None:
                 return False
-            size = sum(
-                os.fstat(capture.fileno()).st_size
-                for capture in (stdout_capture, stderr_capture)
+            size = (
+                sum(bounded_capture.seen)
+                if bounded_capture is not None
+                else sum(
+                    os.fstat(capture.fileno()).st_size
+                    for capture in (stdout_capture, stderr_capture)
+                )
             )
             if size != output_size_seen:
                 output_size_seen, output_silence_s = size, 0.0
@@ -2562,8 +2663,29 @@ def run_guarded(
             if child_exit_usage.max_rss_kb > current_limits.max_process_rss_kb:
                 violation = rusage_peak
                 limit_at_violation = current_limits
-        stdout: str | bytes = "" if text else b""
-        stderr: str | bytes = "" if text else b""
+
+        def captured_stream(
+            capture: TextIO | BinaryIO | None, path: str | Path | None
+        ) -> str | bytes:
+            if capture is None:
+                return "" if text else b""
+            capture.flush()
+            if capture_tail_bytes is not None and path is not None:
+                with Path(path).open("rb") as handle:
+                    handle.seek(0, os.SEEK_END)
+                    handle.seek(max(0, handle.tell() - capture_tail_bytes))
+                    data = handle.read()
+            else:
+                capture.seek(0)
+                data = capture.read()
+            return (
+                data.decode(encoding, errors=errors)
+                if text and isinstance(data, bytes)
+                else data
+            )
+
+        dropped_bytes = None
+        capture_failure: OSError | None = None
         orphaned_process_groups: tuple[int, ...] = ()
         post_exit_observation: TerminalProcessObservation | None = None
         root_exit_census: dict[str, object] = {}
@@ -2717,36 +2839,15 @@ def run_guarded(
                 )
             if stdin_thread is not None:
                 stdin_thread.join(timeout=1.0)
-            if stdout_capture is not None:
-                stdout_capture.flush()
-                if capture_tail_bytes is not None and stdout_capture_path is not None:
-                    with Path(stdout_capture_path).open("rb") as tail_handle:
-                        tail_handle.seek(0, os.SEEK_END)
-                        tail_handle.seek(
-                            max(0, tail_handle.tell() - capture_tail_bytes)
-                        )
-                        tail_data = tail_handle.read()
-                    stdout = (
-                        tail_data.decode(encoding, errors=errors) if text else tail_data
-                    )
-                else:
-                    stdout_capture.seek(0)
-                    stdout = stdout_capture.read()
-            if stderr_capture is not None:
-                stderr_capture.flush()
-                if capture_tail_bytes is not None and stderr_capture_path is not None:
-                    with Path(stderr_capture_path).open("rb") as tail_handle:
-                        tail_handle.seek(0, os.SEEK_END)
-                        tail_handle.seek(
-                            max(0, tail_handle.tell() - capture_tail_bytes)
-                        )
-                        tail_data = tail_handle.read()
-                    stderr = (
-                        tail_data.decode(encoding, errors=errors) if text else tail_data
-                    )
-                else:
-                    stderr_capture.seek(0)
-                    stderr = stderr_capture.read()
+            if bounded_capture is not None:
+                try:
+                    dropped_bytes = bounded_capture.finish()
+                except OSError as error:
+                    capture_failure = error
+                finally:
+                    bounded_capture = None
+            stdout = captured_stream(stdout_capture, stdout_capture_path)
+            stderr = captured_stream(stderr_capture, stderr_capture_path)
         finally:
             if stdout_capture is not None:
                 stdout_capture.close()
@@ -3026,12 +3127,24 @@ def run_guarded(
             if scratch_failure_details
             else None
         )
+        if capture_failure is not None:
+            details = (str(capture_failure),)
+            if infrastructure_failure is not None:
+                details += infrastructure_failure.details
+            infrastructure_failure = GuardInfrastructureFailure(
+                phase="output_capture", details=details
+            )
         if infrastructure_failure is not None:
+            diagnostic = (
+                f"output capture incomplete: {capture_failure}"
+                if capture_failure is not None
+                else "temporary artifact custody incomplete: "
+                f"{'; '.join(scratch_failure_details)}; "
+                "see temporary_artifacts in the guard summary"
+            )
             stderr = _append_guard_message(
                 stderr,
-                "memory_guard: temporary artifact custody incomplete: "
-                f"{'; '.join(scratch_failure_details)}; "
-                "see temporary_artifacts in the guard summary\n",
+                f"memory_guard: {diagnostic}\n",
                 text=text,
             )
             if final_returncode == 0:
@@ -3087,6 +3200,7 @@ def run_guarded(
             worker_peaks=None if worker_peaks is None else worker_peaks.summary(),
             output_stall_s=no_output_timeout if output_stalled else None,
             child_cpu_seconds=child_cpu_seconds,
+            dropped_output_bytes=dropped_bytes,
         )
         state_closed = result.descendants_closed
         _update_active_guard_marker(
@@ -3252,6 +3366,13 @@ def run_guarded(
                 ),
                 temporary_artifacts=temporary_artifacts,
             )
+        if bounded_capture is not None:
+            with contextlib.suppress(OSError):
+                bounded_capture.finish()
+        if proc is not None and capture_limit_bytes is not None:
+            for pipe in (proc.stdout, proc.stderr):
+                if pipe is not None:
+                    pipe.close()
         if stdout_capture is not None and not getattr(stdout_capture, "closed", False):
             stdout_capture.close()
         if stderr_capture is not None and not getattr(stderr_capture, "closed", False):
