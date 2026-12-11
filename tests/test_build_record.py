@@ -2180,6 +2180,48 @@ def _check_cached_code_and_source(tmp_path: Path, prefixed: bool, changed: str) 
     assert not _current(record, output)
 
 
+def test_a_build_that_writes_its_own_bytecode_records_it_current(
+    tmp_path: Path,
+) -> None:
+    _in_fresh_interpreter(_check_own_bytecode_write, tmp_path)
+
+
+def _check_own_bytecode_write(tmp_path: Path) -> None:
+    # HF-1117: a first import read an absent cache (a lookup), compiled the
+    # source and wrote the cache, and the record refused it twice over: the
+    # lookup changed, and the cache changed after the recording started.
+    from molt.cli import build_command
+
+    sys.dont_write_bytecode = False
+    sys.pycache_prefix = str(tmp_path / "cache")
+    source = tmp_path / "cold_subject.py"
+    source.write_text("VALUE = 11\n", encoding="utf-8")
+    cache = Path(importlib.util.cache_from_source(str(source)))
+    time.sleep(0.01)
+    ledger = _future_ledger()
+    input_report.install_sink(ledger, str(tmp_path / "unused-worker-log"))
+    try:
+        spec = importlib.util.spec_from_file_location("cold_subject", source)
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        sys.modules["cold_subject"] = module
+        spec.loader.exec_module(module)
+    finally:
+        input_report.remove_sink()
+    assert cache.is_file(), "the import wrote its cache during the build"
+    # The recording started after the source was written, before the cache.
+    written = (source.stat().st_ctime_ns, cache.stat().st_ctime_ns)
+    assert written[0] < written[1]
+    ledger.started_ns = sum(written) // 2 + build_record.DIGEST_RACY_WINDOW_NS
+    build_command._report_executed_code(ledger)
+    build_record.resolve_observed(ledger, ())
+    output = tmp_path / "app"
+    output.write_bytes(b"11")
+    record, reason = _write(tmp_path, ledger, output)
+    assert reason is None
+    assert _current(record, output), "the next build loads the cache it bound"
+
+
 def test_worker_reports_source_using_its_own_cache_prefix(
     tmp_path: Path, transient: Path
 ) -> None:

@@ -118,7 +118,11 @@ class InputLedger:
             self.files[name] = FileObservation(token, sha256, evidence)
             return
         if prior.token != token:
-            self.refusals.append(f"file changed during the build: {name}")
+            if evidence & FileEvidence.BYTECODE:
+                # Its digest, compared below, decides; keep its token.
+                prior.token = token
+            elif not prior.evidence & FileEvidence.BYTECODE:
+                self.refusals.append(f"file changed during the build: {name}")
         if prior.sha256 is not None and sha256 is not None and prior.sha256 != sha256:
             self.refusals.append(f"file bytes changed during the build: {name}")
         prior.evidence |= evidence
@@ -142,6 +146,10 @@ class InputLedger:
     ) -> None:
         with self._lock:
             self._file_locked(os.fspath(path), token, sha256, FileEvidence.CONSUMED)
+
+    def bytecode_file(self, path: Path | str, token: StatToken, sha256: str) -> None:
+        with self._lock:
+            self._file_locked(os.fspath(path), token, sha256, FileEvidence.BYTECODE)
 
     def read_started(self, receipt: ReadReceiptId, path: Path | str) -> None:
         path = os.fspath(path)
@@ -252,7 +260,13 @@ class InputLedger:
             name
             for name, fact in self.files.items()
             if fact.token.ctime_ns >= limit
-            and (fact.evidence != FileEvidence.CONSUMED or fact.sha256 is None)
+            and (
+                fact.sha256 is None
+                or (
+                    fact.evidence != FileEvidence.CONSUMED
+                    and not fact.evidence & FileEvidence.BYTECODE
+                )
+            )
         ]
         racy.extend(
             name for name, token in self.directories.items() if token.ctime_ns >= limit
@@ -772,7 +786,7 @@ def write_record(
                 path=table.intern(name),
                 token=_wire_token(fact.token),
                 validation=_schema.FileValidation.CHECKSUM
-                if fact.evidence & FileEvidence.CONSUMED
+                if fact.evidence & (FileEvidence.CONSUMED | FileEvidence.BYTECODE)
                 else _schema.FileValidation.METADATA,
                 sha256=None if fact.sha256 is None else bytes.fromhex(fact.sha256),
             )

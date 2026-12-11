@@ -49,6 +49,10 @@ class FileEvidence(IntFlag):
     UNBOUND = 1
     CUSTODY = 2
     CONSUMED = 4
+    # A bytecode cache bound by its content digest (HF-1117). A digest sees
+    # an in-flight change that a stat token cannot, so stat-based refusals
+    # skip it; a different digest still refuses.
+    BYTECODE = 8
 
 
 class BuildOutputRole(StrEnum):
@@ -68,6 +72,7 @@ class WorkerFactKind(StrEnum):
     READ_STARTED = "read_started"
     READ_FINISHED = "read_finished"
     CONSUMED_FILE = "consumed_file"
+    BYTECODE_FILE = "bytecode_file"
 
 
 def report_use(path: Path | str, *, kind: WorkerFactKind = WorkerFactKind.FILE) -> None:
@@ -148,6 +153,8 @@ class FactSink(Protocol):
     def consumed_file(
         self, path: str, token: StatToken | None, sha256: str
     ) -> None: ...
+
+    def bytecode_file(self, path: str, token: StatToken, sha256: str) -> None: ...
 
     def read_started(self, receipt: ReadReceiptId, path: str) -> None: ...
 
@@ -304,8 +311,10 @@ def _observe(entry: tuple[str, str]) -> None:
     if kind == "file" and name.endswith((".pyc", ".pyo")):
         import importlib.util
 
-        # Actual bytecode remains an input even for an unmapped cache name.
-        report_data_file(name)
+        # Actual bytecode is an input, bound by its content: what this load
+        # runs. An absent cache is not one: the importer compiles the source
+        # reported below, and the cache it may write is bound at record time.
+        report_bytecode(name)
         try:
             source = importlib.util.source_from_cache(name)
         except (ValueError, NotImplementedError):
@@ -523,6 +532,9 @@ def _merge_worker_fact(sink: FactSink, entry: list[Any]) -> None:
         sink.consumed_file(
             name, None if token is None else StatToken.from_payload(token), sha256
         )
+    elif kind is WorkerFactKind.BYTECODE_FILE:
+        _, name, token, sha256 = entry
+        sink.bytecode_file(name, StatToken.from_payload(token), sha256)
     elif kind is WorkerFactKind.READ_STARTED or kind is WorkerFactKind.READ_FINISHED:
         identity = entry[1]
         if (
@@ -782,6 +794,37 @@ def report_data_file(path: Path | str) -> None:
     _report_probe_fact(name, outcome)
     if outcome is not None and outcome[0]:
         _report_file_fact(name, stat_token(name), None)
+
+
+def report_bytecode(path: Path | str) -> None:
+    """Bind an existing bytecode cache by its content digest; an absent one
+    is not an input. CPython validates a timestamp cache by source metadata,
+    not by equal code (PEP 552), so the digest, not the stat, decides."""
+    report_use(path)
+    if not active():
+        return
+    name = os.fspath(path)
+    if resolved_probe(name) is None:
+        return
+    token = stat_token(name)
+    if token is None:
+        report_data_file(name)
+        return
+    with _REPORTED_LOCK:
+        if name in _REPORTED:
+            return
+        _REPORTED.add(name)
+    from molt.toolchain_identity import stable_file_sha256
+
+    try:
+        digest = stable_file_sha256(Path(name), label="bytecode cache")
+    except (OSError, ValueError):
+        _report_file_fact(name, token, None)
+        return
+    if _SINK is not None:
+        _SINK.bytecode_file(name, token, digest)
+    else:
+        _worker_log([WorkerFactKind.BYTECODE_FILE, name, token, digest])
 
 
 def report_import_topology(topology: ImportTopologyEvidence) -> bool:

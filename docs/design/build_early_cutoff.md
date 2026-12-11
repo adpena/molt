@@ -96,7 +96,8 @@ to those reads.
   Consumers that own archive linking must still invalidate C output inputs.
 - [CPython bytecode validation](https://peps.python.org/pep-0552/)
   checks source metadata or its hash; it does not establish equality between
-  cached code and current source. Both are build inputs.
+  cached code and current source. Both are build inputs; the cache binds
+  by content digest, not by stat.
   [`source_from_cache`](https://docs.python.org/3/library/importlib.html#importlib.util.source_from_cache)
   owns the cache layout in the interpreter that observed the read, including
   its `sys.pycache_prefix`.
@@ -179,7 +180,14 @@ conflict:
   forked child drops the copied ledger and resets its reporting lock before
   logging its own facts. Recognized bytecode reads report both the actual
   cache file and its source in the observing interpreter, including workers
-  with a different cache prefix. Windows prefixed caches discard the source
+  with a different cache prefix. The cache binds by its content digest at
+  the read: what ran. An absent cache is not an input; the importer compiles
+  the source, and the executed-code report binds whatever cache exists at
+  record time (written by this build or a sibling), which is what the next
+  build loads. A digest sees an in-flight change that a stat token cannot, so
+  a digest-bound cache skips the stat-based refusals (lookup changed, input
+  changed after the recording started); a different digest still refuses
+  (HF-1117). Windows prefixed caches discard the source
   drive ([CPython cache mapping](https://github.com/python/cpython/blob/v3.12.15/Lib/importlib/_bootstrap_external.py#L503-L524));
   the observer keeps their actual cache dependency and refuses record reuse
   when the source drive cannot be recovered. It never guesses a drive. They use the existing explicit file/probe
