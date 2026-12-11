@@ -204,7 +204,6 @@ from tools.molt_dev_probe import probe_path, probe_pid  # noqa: E402
 from tools.molt_dev_lanes import add_lane_arguments  # noqa: E402
 from tools.molt_dev_queue import add_queue_arguments  # noqa: E402
 from tools import venv_exec  # noqa: E402
-from tools.memory_guard_core.memory_limits import MemoryLease  # noqa: E402
 from tools.memory_guard_core.repro_context import argv_head  # noqa: E402
 from tools.molt_dev_gates import (  # noqa: E402
     CancelReason,
@@ -715,7 +714,6 @@ def run_captured_gate(
     context: GateEnvironment,
     cancelled: Callable[[], bool],
     streams: tuple[Path, Path] | None = None,
-    memory_lease: MemoryLease | None = None,
 ) -> GateOutcome:
     """Run one landing gate in ``run_gate``'s environment, writing its streams
     to ``streams`` while it runs, under the executor's cancellation."""
@@ -744,7 +742,7 @@ def run_captured_gate(
             streams=streams,
             # The guard repeats this label every keepalive; keep it short.
             label=f"gate {argv_head(cmd.split() if isinstance(cmd, str) else cmd)}",
-            memory_lease=memory_lease,
+            memory_lease=context.memory_lease,
         )
     )
 

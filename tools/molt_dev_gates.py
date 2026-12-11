@@ -2314,10 +2314,9 @@ def _run_executor_block(
                 outcome = runtime.run_captured_gate(
                     argv,
                     runtime.repo,
-                    environment,
+                    replace(environment, memory_lease=lease),
                     lambda: cancel.is_set() or runtime.cancelled(),
                     streams,
-                    **({} if lease is None else {"memory_lease": lease}),
                 )
             finally:
                 if ledger is not None:
