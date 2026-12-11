@@ -43,6 +43,9 @@ class CandidateFailure(DriverError):
     # ``shown`` names, set by molt_dev_queue._run_postsubmit_gates, which
     # holds the selection. Plain data: this low module imports no policy.
     failed_gates: tuple[tuple[str | tuple[str, ...], tuple[str, ...]], ...] = ()
+    # Postsubmit only: the pass stopped after main moved past its commit, so
+    # ``shown`` names the failures found so far, not every failure.
+    incomplete: bool = False
 
 
 class GateFailure(CandidateFailure):

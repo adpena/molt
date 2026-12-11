@@ -436,6 +436,9 @@ class GateRuntime:
     passed_logs: dict[str, Path] = field(default_factory=dict)
     # Each gate's last exit code, by shown command.
     exit_codes: dict[str, int | None] = field(default_factory=dict)
+    # keep_going: the clean candidate failures collected so far. Its owner
+    # may share the list to stop a red run early (molt_dev_queue postsubmit).
+    failed: list[CandidateFailure] = field(default_factory=list)
     # Where passes are recorded and reused by key (tools/gate_result_cache.py);
     # None runs every gate and records nothing.
     result_cache: Path | None = None
@@ -1004,8 +1007,47 @@ def run_selected_gates(
     then lets every gate finish (``collect``), so its receipt still records
     each one for ``tools/gate_yield.py``; the other read-only checks run one at
     a time. Each batch reruns gates that a failure cancelled. Runner, custody
-    and cancellation faults still stop at once.
+    and cancellation faults still stop at once. A keep_going run that its owner
+    cancels after a clean failure raises the failures found so far, marked
+    ``incomplete`` (postsubmit after main moved, docs/ops/INTEGRATION.md).
     """
+    try:
+        _run_selected_phases(gates, runtime, gate_seconds, host_limit, keep_going)
+    except (GateCancellation, GateFailure) as stop:
+        unclean = getattr(stop, "unresolved", ()) or (
+            isinstance(stop, GateFailure) and not stop.clean_closure
+        )
+        if not keep_going or unclean or not runtime.cancelled():
+            raise
+        if isinstance(stop, GateFailure) and stop not in runtime.failed:
+            runtime.failed.append(stop)
+        if not runtime.failed:
+            raise
+        failure = _collected_failure(runtime.failed)
+        failure.incomplete = True
+        raise failure from stop
+
+
+def _collected_failure(failures: Sequence[CandidateFailure]) -> CandidateFailure:
+    """One CandidateFailure naming every failed gate of ``failures``."""
+    shown = tuple(dict.fromkeys(name for each in failures for name in each.shown))
+    lines = []
+    for each in failures:
+        # A collected block's failure names its other failed gates.
+        lines.append(str(each).splitlines()[0])
+        lines.extend(f"gate failed: {name}" for name in each.shown[1:])
+    failure = CandidateFailure(f"{len(shown)} gate(s) failed:\n" + "\n".join(lines))
+    failure.shown = shown
+    return failure
+
+
+def _run_selected_phases(
+    gates: Sequence[Gate],
+    runtime: GateRuntime,
+    gate_seconds: list[tuple[float, str]],
+    host_limit: Callable[[], int],
+    keep_going: bool,
+) -> None:
     for item in runtime.deferred:
         runtime.say(item.diagnostic())
     from molt.file_publication import atomic_write_bytes
@@ -1029,7 +1071,7 @@ def run_selected_gates(
     except OSError as exc:
         raise DriverError(f"cannot retain prerequisite evidence: {exc}") from exc
     ordered = list(enumerate(gates, start=1))
-    failures: list[CandidateFailure] = []
+    failures = runtime.failed
     collections = [
         (ordinal, gate) for ordinal, gate in ordered if gate.collection_command
     ]
@@ -1110,9 +1152,7 @@ def run_selected_gates(
             failures.append(failure)
     _check_cancellation(runtime)
     try:
-        failures += _run_heavy_batches(
-            heavy, runtime, gate_seconds, host_limit, keep_going
-        )
+        _run_heavy_batches(heavy, runtime, gate_seconds, host_limit, keep_going)
     except GateFailure as failure:
         if not keep_going:
             not_run = [
@@ -1129,15 +1169,7 @@ def run_selected_gates(
         raise
     _check_cancellation(runtime)
     if failures:
-        shown = tuple(name for each in failures for name in each.shown)
-        lines = []
-        for each in failures:
-            # A collected block's failure names its other failed gates.
-            lines.append(str(each).splitlines()[0])
-            lines.extend(f"gate failed: {name}" for name in each.shown[1:])
-        failure = CandidateFailure(f"{len(shown)} gate(s) failed:\n" + "\n".join(lines))
-        failure.shown = shown
-        raise failure
+        raise _collected_failure(failures)
 
 
 def _run_heavy_batches(
@@ -1146,11 +1178,11 @@ def _run_heavy_batches(
     gate_seconds: list[tuple[float, str]],
     host_limit: Callable[[], int],
     keep_going: bool,
-) -> list[CandidateFailure]:
+) -> None:
     from molt import host_capacity
 
     prebuild = backend_prebuild_command()
-    failures: list[CandidateFailure] = []
+    failures = runtime.failed
     continuation = 0
     try_run = runtime.try_run
     postsubmit = runtime.mode is LandingMode.POSTSUBMIT and try_run is None
@@ -1227,7 +1259,6 @@ def _run_heavy_batches(
                         if gate not in runtime.passed
                         and display(gate.command) not in failed
                     ]
-    return failures
 
 
 def _postsubmit_budget() -> HostWorkBudget:
