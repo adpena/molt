@@ -369,6 +369,22 @@ fn captured_fixed_entry_reads_the_live_default_and_preserves_the_original_refusa
     slot.init_once = false;
     open[1].1.block_mut(entry).ops[0].set_global_slot(Some(slot));
     assert!(bind_captured_calls(&Default::default(), &mut open).is_empty());
+    // A closure-free `func_new` result is its function by SSA identity; a
+    // closure's is not, since its cells are not part of the publication.
+    let mut made = rows.clone();
+    let maker = &mut made[1].1.block_mut(entry).ops[0];
+    maker.opcode = OpCode::Copy;
+    maker.origin = Some(OpKind::FuncNew);
+    maker.set_global_slot(None);
+    let mut closure = made.clone();
+    closure[1].1.block_mut(entry).ops[0].origin = Some(OpKind::FuncNewClosure);
+    assert!(bind_captured_calls(&Default::default(), &mut closure).is_empty());
+    assert_eq!(
+        bind_captured_calls(&Default::default(), &mut made)
+            .iter()
+            .collect::<Vec<_>>(),
+        [FunctionId(1)]
+    );
     let mut different_custody = rows.clone();
     different_custody[0]
         .1

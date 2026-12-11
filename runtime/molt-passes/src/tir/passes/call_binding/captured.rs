@@ -26,12 +26,16 @@ struct Binding {
     observed: usize,
 }
 
+/// A value that is one known Python function: a read of an init-dominated
+/// module cell holding it, or the closure-free `func_new` that made it. The
+/// `func_new` result needs no slot fact: SSA identity is the proof.
 fn published_function(op: &TirOp) -> Option<(ValueId, (FunctionId, &PythonSignature<TirNameId>))> {
-    if !matches!(op.opcode, OpCode::ModuleGetGlobal | OpCode::StaticCellLoad)
-        || !op
+    let made = op.opcode == OpCode::Copy && op.origin == Some(OpKind::FuncNew);
+    let read = matches!(op.opcode, OpCode::ModuleGetGlobal | OpCode::StaticCellLoad)
+        && op
             .global_slot()
-            .is_some_and(|slot| slot.cell && slot.init_once)
-    {
+            .is_some_and(|slot| slot.cell && slot.init_once);
+    if !made && !read {
         return None;
     }
     let [value] = op.results.as_slice() else {
@@ -134,7 +138,7 @@ pub fn bind_captured_calls(
                 let Some((target, signature)) = publications.get(root) else {
                     if let Some(diagnostics) = &mut report {
                         writeln!(diagnostics,
-                            "{} line {}: positional call stays generic: the callable has no init-dominated Python function publication",
+                            "{} line {}: positional call stays generic: the callable is neither an init-dominated Python function publication nor a closure-free func_new",
                             body.name, line()).expect("write to string");
                     }
                     continue;
