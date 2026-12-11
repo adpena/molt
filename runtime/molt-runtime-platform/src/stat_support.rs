@@ -66,7 +66,10 @@ pub const UF_HIDDEN: i64 = 0x00008000;
 pub const SF_ARCHIVED: i64 = 0x00010000;
 pub const SF_IMMUTABLE: i64 = 0x00020000;
 pub const SF_APPEND: i64 = 0x00040000;
-pub const SF_SETTABLE: i64 = 0x3fff0000;
+// CPython's _stat uses the Apple SDK flags on Apple targets. Elsewhere
+// the portable mask includes the two bits reserved for synthetic flags there.
+const APPLE_FLAGS: bool = cfg!(target_vendor = "apple");
+pub const SF_SETTABLE: i64 = if APPLE_FLAGS { 0x3fff0000 } else { 0xffff0000 };
 pub const SF_RESTRICTED: i64 = 0x00080000;
 pub const SF_NOUNLINK: i64 = 0x00100000;
 pub const SF_SNAPSHOT: i64 = 0x00200000;
@@ -160,8 +163,16 @@ pub fn stat_constants_payload(has_313_constants: bool) -> Vec<i64> {
         if has_313_constants { SF_RESTRICTED } else { 0 },
         if has_313_constants { SF_FIRMLINK } else { 0 },
         if has_313_constants { SF_DATALESS } else { 0 },
-        if has_313_constants { SF_SUPPORTED } else { 0 },
-        if has_313_constants { SF_SYNTHETIC } else { 0 },
+        if has_313_constants && APPLE_FLAGS {
+            SF_SUPPORTED
+        } else {
+            0
+        },
+        if has_313_constants && APPLE_FLAGS {
+            SF_SYNTHETIC
+        } else {
+            0
+        },
         FILE_ATTRIBUTE_ARCHIVE,
         FILE_ATTRIBUTE_COMPRESSED,
         FILE_ATTRIBUTE_DEVICE,

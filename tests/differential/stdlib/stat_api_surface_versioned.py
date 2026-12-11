@@ -1,10 +1,11 @@
-"""Purpose: assert stat API/version gating across CPython 3.12/3.13/3.14."""
+"""Purpose: assert stat API/version gating across CPython 3.12+."""
 
 import stat
 import sys
 
 HAS_313_CONSTS = sys.version_info >= (3, 13)
 HAS_WINDOWS_CONSTS = sys.platform.startswith("win")
+APPLE_FLAGS = HAS_313_CONSTS and sys.platform in ("darwin", "ios", "tvos", "watchos")
 VERSIONED_313_NAMES = [
     "UF_SETTABLE",
     "UF_TRACKED",
@@ -13,9 +14,8 @@ VERSIONED_313_NAMES = [
     "SF_RESTRICTED",
     "SF_FIRMLINK",
     "SF_DATALESS",
-    "SF_SUPPORTED",
-    "SF_SYNTHETIC",
 ]
+APPLE_NAMES = ["SF_SUPPORTED", "SF_SYNTHETIC"]
 WINDOWS_NAMES = [
     "IO_REPARSE_TAG_APPEXECLINK",
     "IO_REPARSE_TAG_MOUNT_POINT",
@@ -26,6 +26,9 @@ for name in VERSIONED_313_NAMES:
     has = hasattr(stat, name)
     assert has == HAS_313_CONSTS, (name, has, HAS_313_CONSTS)
 
+for name in APPLE_NAMES:
+    assert hasattr(stat, name) == APPLE_FLAGS, name
+
 for name in WINDOWS_NAMES:
     has = hasattr(stat, name)
     assert has == HAS_WINDOWS_CONSTS, (name, has, HAS_WINDOWS_CONSTS)
@@ -35,13 +38,14 @@ if HAS_313_CONSTS:
         "UF_SETTABLE": 0x0000FFFF,
         "UF_TRACKED": 0x00000040,
         "UF_DATAVAULT": 0x00000080,
-        "SF_SETTABLE": 0x3FFF0000,
+        "SF_SETTABLE": 0x3FFF0000 if APPLE_FLAGS else 0xFFFF0000,
         "SF_RESTRICTED": 0x00080000,
         "SF_FIRMLINK": 0x00800000,
         "SF_DATALESS": 0x40000000,
-        "SF_SUPPORTED": 0x009F0000,
-        "SF_SYNTHETIC": 0xC0000000,
     }
+    if APPLE_FLAGS:
+        assert stat.SF_SUPPORTED == 0x009F0000
+        assert stat.SF_SYNTHETIC == 0xC0000000
     for name, value in expected_313.items():
         assert getattr(stat, name) == value, (name, getattr(stat, name), value)
 
@@ -77,6 +81,8 @@ upper_int_items = sorted(
 )
 upper_int_count = len(upper_int_items)
 expected_count = 68
+if APPLE_FLAGS:
+    expected_count += len(APPLE_NAMES)
 if HAS_WINDOWS_CONSTS:
     expected_count += len(WINDOWS_NAMES)
 if HAS_313_CONSTS:
