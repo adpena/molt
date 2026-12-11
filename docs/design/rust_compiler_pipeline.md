@@ -840,6 +840,23 @@ At `ddb7b00788`, SQLGlot adopted 1,772 Rust callables. First refusals for call
 binding fell from 2,287 to 80. The build matched 58,114 bytes of CPython 3.15.2 output.
 Three cached modules preclude a cold comparison. Dispatch still declined 1,235 offers.
 
+The cold LLVM dev full build at `db289d5fb7` compiled all 181 modules, including
+16 Rust initializers. It emitted 2,292 Rust bodies (140,360 operations) and 9,009
+Python bodies (1,433,475 operations). Linux AArch64 wall time was 362.10 s and
+peak RSS was 4,636,216 KiB. All 58,114 output bytes matched CPython. There is
+no matched timing control. The product accepted 2,220 callable offers. Dispatch
+declined 2,179, source support 1,226, capture 194, frame layout 111 and call form
+one. These counters cover attempted adoptions across all execution kinds.
+
+Count synchronous cell-free source owners separately. Pair code objects compiled
+by CPython against the actual worker paths, using opcode positions for same-line
+definitions. Of 5,385 paired functions and lambdas, Rust offered 4,651. All
+734 refusals had a cause, led by starred expressions (172), call binding (97),
+name acquisition (90), list comprehensions (76) and imports (76). All 4,350
+unpaired code objects were generated annotation helpers. An offer does not
+establish which implementation ran. Completion needs the selected body for
+each paired owner, including owners in accepted Rust initializers.
+
 For pinned CPython 3.15.2 Lib, including tests, pair optimized synchronous code
 objects without cells or free variables with their function or lambda by name
 and first line. This first pass excludes 35 ambiguous pairs, 11 files with
@@ -856,6 +873,22 @@ Every other pair had a refusal. At `8d9a2abb07` the first causes included
 backends matched CPython on the control-flow and operator witnesses, including
 the zero-trip unbound read that failed at `84c7199875`. Offers measure source
 production. Adoption and emitted cost require the product checks above.
+
+With opcode positions resolving those 35 pairs, `9e736b33bf` offered 49,077 of
+62,275 pinned Lib owners. Native compilation exposed an exception-level mismatch
+in `sys._current_stream`. Handler guards must acquire a level only on failure.
+The fix in `db289d5fb7` initially left old guards in stored bodies because the
+publication key omitted the new emitter. Cargo and the publication digest now
+walk the same emitter, identity and lowering-model source trees.
+
+At `89771c3dc4` the reused store emitted the corrected guards. Both native
+dev backends matched CPython on eight protected-flow differentials and a
+separate witness for cleanup replacement, loop transfers, captured builtin
+aliases and local names colliding with transport identifiers. Allocate lexical
+slots from the complete code layout before lowering reachable statements.
+This preserves dead declarations and avoids a module-wide temporary-name
+veto. Each synchronous final suite runs with its own region removed, so
+a new transfer replaces the pending one and can only unwind outer regions.
 
 The no-change check (`build_early_cutoff.md`) and the rest of the CLI driver are independent
 frontiers; they do not wait on this order.
@@ -877,8 +910,10 @@ with the Python binding index; CPython is the oracle. Stage status and receipts 
 
 An ordinary global read uses the active compiled frame's globals and captured builtins.
 Preserve the loaded object before evaluating arguments, including arguments that can change
-the binding. A positional borrowing call on the exact SSA result of a proven builtin load
-can use its generated runtime entry. Only remove the load if all its uses folded. Passing
+the binding. A positional borrowing call can use a generated runtime entry when its callee
+is a proven builtin load or an exact SSA alias. Follow the shared Python value
+forwarding relation across frame stores and captures. Preserve publication and
+reference custody even when the call folds. Only remove the load if all its uses folded. Passing
 that object as an argument, forwarding it on an edge or returning it still needs the object.
 An unproved namespace or an unknown receiver retains dynamic dispatch.
 
