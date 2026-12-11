@@ -38,7 +38,7 @@ use crate::catalog_generated::{
     INERT_ALIAS_OWNER_IDENTITIES, INTRINSIC_ACQUISITION_IDENTITIES, LOCALS_READER_CALL_IDENTITIES,
     NAMESPACE_READER_CALL_IDENTITIES, NATIVE_SELECTOR_CONSTRUCTORS,
     OPTIONAL_INTRINSIC_ACQUISITION_IDENTITIES, OTHER_IDENTITY, SOURCE_CALLABLE_IDENTITIES,
-    TargetProperty, UNBOUND_IDENTITY, USER_CALLABLE_IDENTITIES, builtin_identity, builtin_shape,
+    TargetProperty, UNBOUND_IDENTITY, USER_CALLABLE_IDENTITIES, builtin_shape,
     canonical_import_identity, canonical_member_identities, compiler_intrinsic_callable,
     intrinsic_attribute_read, intrinsic_callable_identity, intrinsic_namespace_entry_read,
     intrinsic_target_property,
@@ -56,7 +56,9 @@ use crate::facts::builtin_shapes::{
 };
 use crate::facts::effects;
 use crate::facts::result::{Deferred, DemandPhase, ResultId, Results};
-use molt_python_identity::{IdentityMask, MemberMask, PythonIdentity, PythonMember};
+use molt_python_identity::{
+    IdentityMask, MemberMask, PythonIdentity, PythonMember, builtin_identity,
+};
 
 /// No effects (`NO_EFFECTS`).
 const NO_EFFECTS: PythonEffectMask = 0;
