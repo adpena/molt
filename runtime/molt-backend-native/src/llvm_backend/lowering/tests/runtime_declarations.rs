@@ -126,6 +126,7 @@ fn iterator_ops_lower_to_real_runtime_exports() {
             values: vec![result],
         };
 
+        lower_positional_call(&mut func, opcode);
         let ir = try_lower_tir_to_llvm(&func, &backend)
             .unwrap()
             .print_to_string()
