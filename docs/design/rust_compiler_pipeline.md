@@ -1635,6 +1635,67 @@ these overlapping schedules and the cost of a Rust incremental solver remain ope
 [Discovery regression](../../tests/cli/test_cli_import_collection.py) ·
 [Quint cache model](../../formal/quint/molt_cache_coherence.qnt)
 
+### Discovery and entry resolution contract
+
+This contract governs the Rust port of entry resolution and module discovery
+(slice 1a, then 1b). The pinned CPython of the target minor is the oracle.
+The Python discovery that the port replaces is a subject, never an oracle.
+
+**Inputs.** The entry selector (a script path or a `-m` module name), the
+invocation directory and `safe_path`. The target: platform, architecture and
+Python minor. The ordered program roots and their aliases, and the admitted
+external roots and packages. The pinned stdlib root and profile, the include
+modules and the runtime import machinery.
+
+**Outputs.**
+
+- The entry: its module name, file, package flag and `sys.path[0]`.
+- For each module of the program, one provider: a source file with its package
+  flag, ordered namespace portions, an admitted native artifact, a fixed
+  provider, or absent. Each module carries its reasons (entry root, entry
+  closure, runtime import root and closure, core requirement).
+- The import edges, each with its source key.
+- The facts the build record binds: file digests, directory listings and
+  negative lookups, as typed facts. Rust emits them; no audit hook observes
+  them.
+
+**Invariants.**
+
+1. Resolution: each provider is the one CPython's `PathFinder` selects for the
+   same name over the same ordered roots, after the stated exceptions.
+2. Closure soundness: every module that CPython imports when it runs a corpus
+   program is in the program's module set. A superset is allowed (E5).
+3. Determinism: the same inputs give the same set, the same edges and the same
+   order.
+4. Identity: modules and providers cross the boundary as typed identities.
+   Facts are keyed by content identity, never by an absolute path. A reclone
+   or a moved checkout keeps every fact whose content did not change.
+5. No Python runs these stages on the product route.
+
+**Oracle.** The target's pinned CPython runs with `-I -S` and `sys.path`
+built from the same roots. It answers each name with
+`importlib.machinery.PathFinder.find_spec` (and the builtin and frozen
+importers). The differential compares, module by module, the provider kind,
+the file relative to its root, the package flag and the ordered namespace
+portions. The universe is every module in the pinned `Lib` and every module
+under the corpus packages. Closure soundness compares CPython's imports while
+running each corpus entry with the program's module set.
+[Resolution differential](../../tests/test_import_resolution_differential.py)
+
+**Stated exceptions.** This list is closed. A difference outside it is a
+defect in the subject, never a tolerance. Each line names the diagnostic the
+user sees.
+
+| Id | Molt differs from CPython | Diagnostic |
+|---|---|---|
+| E1 | An import whose name does not reduce to finite strings at build time is refused ([0216](../spec/areas/compat/contracts/dynamic_execution_policy_contract.md)). CPython resolves it when it runs. | Build error at the call site, for example `dynamic import argument expansion` or `non-literal __import__ level`, with the file, line and column. |
+| E2 | Writes to `sys.path`, `sys.meta_path` or `sys.path_hooks` at run time do not change resolution. The search plan is fixed at build time. | New in 1a: build error `module search path is fixed at build time: <file>:<line> writes sys.<name>`. |
+| E3 | Zip archives on the path, `.pth` path entries and code, and `sitecustomize`/`usercustomize` take no part in resolution. | New in 1a: build error `module <name> resolves only through <entry>, which Molt does not read; add the directory as a module root`. |
+| E4 | The stdlib resolves to the pinned, patched stdlib and the fixed-provider table: Rust intrinsics stand in for CPython's C modules. The differential compares through that stated map. | None for a mapped module. An unmapped C module gives the existing missing-provider error with the module name. |
+| E5 | The module set can hold modules CPython does not import on a given run: imports in untaken branches and `ImportError` fallbacks. | None. A module CPython imports that the set lacks is a defect. |
+| E6 | Native extensions load only from admitted, source-built packages. CPython loads any `.so` on the path. | Existing build error: `module <importer> imports <name> (<path>), which resolves under an external root outside every admitted external package; admit its package ... or move it under a program root`. |
+| E7 | Resolution follows the declared target platform and Python minor, not the host. | New in 1a: build error `module <name> is not available for target <platform>/<minor>`, when only another target provides it. |
+
 ## Phase 1 progress
 
 - R1, source admission (2026-11-29): `runtime/molt-discovery` parses a module for a target minor
