@@ -1247,7 +1247,9 @@ def test_the_batch_reuses_only_a_receipt_run_on_exactly_the_tree(
 
 
 def test_a_test_failing_on_the_base_too_is_main_red_not_the_changes(
-    repo: Path, monkeypatch: pytest.MonkeyPatch
+    repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     # 2026-11-15: tests that failed on clean main blocked the receipt of every
     # change broad enough to select them, so nothing touching dx.py could be
@@ -1261,6 +1263,11 @@ def test_a_test_failing_on_the_base_too_is_main_red_not_the_changes(
     (repo / "lib.py").write_text("VALUE = 2\n", encoding="utf-8")
     paths = ["lib.py"]
     assert consumer_gate.run(repo, paths, pytest_args=["-p", "no:cacheprovider"]) == 0
+    assert (
+        capsys.readouterr()
+        .out.splitlines()[-1]
+        .startswith("consumer-gate: MAIN IS RED: 1 test(s) fail on ")
+    )
     receipt = json.loads(
         consumer_gate.receipt_path(
             repo, consumer_gate.commit_tree(repo, paths)
