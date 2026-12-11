@@ -116,6 +116,8 @@ fn native_entrypoint_resolves_bundle_and_preserves_argv_and_exit() {
         String::from_utf8_lossy(&broken.stderr).contains("bound Python interpreter"),
         "{broken:?}"
     );
+    // cp keeps an existing file's mode; the broken binding is not executable.
+    fs::remove_file(&private_python).expect("unbind the broken interpreter");
     install_executable(python, &private_python);
     verify(&executable, None, false, None);
     #[cfg(unix)]
