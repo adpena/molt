@@ -95,16 +95,7 @@ impl<B: RecordPlacement> FunctionCx<'_, B> {
                     self.task_wait(b, op, frame);
                 }
             }
-            // Module and import operations: positional borrowed runtime calls
-            // with canonical rows.
             OpCode::ImportFrom => self.module_call(b, op, RuntimeFn::ModuleGetAttr, 2),
-            OpCode::ModuleCacheSet => self.module_call(b, op, RuntimeFn::ModuleCacheSet, 2),
-            OpCode::ModuleCacheDel => self.module_call(b, op, RuntimeFn::ModuleCacheDel, 1),
-            OpCode::ModuleSetAttr => self.module_call(b, op, RuntimeFn::ModuleSetAttr, 3),
-            OpCode::ModuleDelGlobal => self.module_call(b, op, RuntimeFn::ModuleDelGlobal, 2),
-            OpCode::ModuleDelGlobalIfPresent => {
-                self.module_call(b, op, RuntimeFn::ModuleDelGlobalIfPresent, 2)
-            }
             OpCode::ClosureLoad | OpCode::ClosureStore => self.closure_slot_op(b, op),
             // A direct call's inline recursion charge.
             OpCode::RecursionAdmits | OpCode::RecursionCount | OpCode::RecursionRelease => {

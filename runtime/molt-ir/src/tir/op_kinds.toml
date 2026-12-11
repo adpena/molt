@@ -7262,6 +7262,47 @@ exception_protocol = "pending_exception"
 native = "runtime"
 llvm = "runtime"
 
+[[runtime_call]]
+kind = "module_cache_set"
+function = "molt_module_cache_set"
+tir_opcode = "ModuleCacheSet"
+exception_protocol = "pending_exception"
+native = "runtime"
+llvm = "runtime"
+
+[[runtime_call]]
+kind = "module_cache_del"
+function = "molt_module_cache_del"
+tir_opcode = "ModuleCacheDel"
+exception_protocol = "pending_exception"
+native = "runtime"
+llvm = "runtime"
+
+[[runtime_call]]
+kind = "module_set_attr"
+function = "molt_module_set_attr"
+tir_opcode = "ModuleSetAttr"
+exception_protocol = "pending_exception"
+native = "runtime"
+llvm = "runtime"
+
+[[runtime_call]]
+kind = "module_del_global"
+function = "molt_module_del_global"
+tir_opcode = "ModuleDelGlobal"
+exception_protocol = "pending_exception"
+native = "runtime"
+llvm = "runtime"
+
+[[runtime_call]]
+kind = "module_del_global_if_present"
+function = "molt_module_del_global_if_present"
+tir_opcode = "ModuleDelGlobalIfPresent"
+exception_protocol = "pending_exception"
+native = "runtime"
+llvm = "runtime"
+
+
 # CPython error versus exception_unwind event, carried by exceptional checks.
 [[exception_edge_kind]]
 name = "Origin"

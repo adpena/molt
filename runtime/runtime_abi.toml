@@ -6054,34 +6054,9 @@ import_name = "function_defaults_version"
 args = ["local:0"]
 
 [[op_loop_runtime_call]]
-kind = "module_cache_set"
-import_name = "module_cache_set"
-args = ["local:0", "local:1"]
-
-[[op_loop_runtime_call]]
-kind = "module_cache_del"
-import_name = "module_cache_del"
-args = ["local:0"]
-
-[[op_loop_runtime_call]]
 kind = "frame_context_set"
 import_name = "frame_context_set"
 args = ["local:0", "local:1", "local:2"]
-
-[[op_loop_runtime_call]]
-kind = "module_set_attr"
-import_name = "module_set_attr"
-args = ["local:0", "local:1", "local:2"]
-
-[[op_loop_runtime_call]]
-kind = "module_del_global"
-import_name = "module_del_global"
-args = ["local:0", "local:1"]
-
-[[op_loop_runtime_call]]
-kind = "module_del_global_if_present"
-import_name = "module_del_global_if_present"
-args = ["local:0", "local:1"]
 
 [[op_loop_runtime_call]]
 kind = "abs"
