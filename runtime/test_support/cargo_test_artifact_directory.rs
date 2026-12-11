@@ -1,6 +1,10 @@
-// Shared placement for artifacts compiled by Rust tests. Cargo target custody,
-// not a test-scope destructor, owns retention and eventual retirement. Keeping
-// generated inputs and images permits content-bound receipt capture and replay.
+// Shared placement for artifacts produced by Rust tests. The creator owns the
+// lifetime: the guard removes its `<pid>-<seq>` directory when a passing test
+// drops it, and keeps it when the test panics, for diagnosis. A declared
+// reader takes a directory with `hand_over` and removes it after capture
+// (runtime descendant streams: tools/runtime_descendant_receipts.py). Kept
+// failures and crashed runs remain until the Cargo target collector
+// (src/molt/artifact_index.py) finds their pid dead.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -8,6 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 pub struct CargoTestArtifacts {
     path: PathBuf,
+    handed_over: bool,
 }
 
 impl CargoTestArtifacts {
@@ -74,7 +79,10 @@ impl CargoTestArtifacts {
             match std::fs::create_dir(&path) {
                 Ok(()) => {
                     std::fs::write(path.join("artifact-label.txt"), label)?;
-                    return Ok(Self { path });
+                    return Ok(Self {
+                        path,
+                        handed_over: false,
+                    });
                 }
                 // Another module or preserved prior run owns this name.
                 // Exclusive creation never reuses or erases its contents.
@@ -86,5 +94,20 @@ impl CargoTestArtifacts {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// Leave the directory to a declared reader, which removes it after capture.
+    pub fn hand_over(mut self) -> PathBuf {
+        self.handed_over = true;
+        self.path.clone()
+    }
+}
+
+impl Drop for CargoTestArtifacts {
+    fn drop(&mut self) {
+        // A failure that cannot remove the directory leaves it to the collector.
+        if !self.handed_over && !std::thread::panicking() {
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
     }
 }

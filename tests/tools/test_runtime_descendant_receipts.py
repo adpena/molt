@@ -1132,14 +1132,16 @@ def test_isolated_resource_retention_covers_later_children_after_original_cleanu
 ):
     receipt, records = lib_receipt(tmp_path, support.RESOURCE_OWNERS)
     descendants.retain_receipt_files(receipt, root=tmp_path / "receipts")
-    expected = {receipt["executable_resolved"]}
+    image = receipt["executable_resolved"]
+    expected = {image}
     for record in records:
         for stream in ("stdout", "stderr"):
             path = Path(record[stream]["path"])
             expected.update((str(path), str(path.parent / "artifact-label.txt")))
     assert set(receipt["retained_files"]) == expected
-    for source in expected:
-        Path(source).unlink()
+    # The reader removed the stream directories handed to it.
+    assert not any(Path(source).exists() for source in expected - {image})
+    Path(image).unlink()
     assert verify(receipt)["children"] == 4
     support.corrupt_retained_file(receipt, Path(records[-1]["stdout"]["path"]))
     with pytest.raises(descendants.DescendantEvidenceError, match="custody file"):

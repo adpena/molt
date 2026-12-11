@@ -125,10 +125,15 @@ pub fn capture(command: &mut Command, role: &str, mode: &str) -> Output {
         .name()
         .expect("runtime descendants require their libtest-named owning test")
         .to_owned();
-    let source_identity = match std::env::var(SOURCE_IDENTITY_ENV) {
-        Ok(value) => serde_json::from_str::<serde_json::Value>(&value)
-            .expect("admitted source identity must be JSON"),
-        Err(std::env::VarError::NotPresent) => serde_json::Value::Null,
+    // The receipt runner always sets this variable (JSON null without an
+    // admitted identity); its presence declares the reader of the streams.
+    let (source_identity, reader) = match std::env::var(SOURCE_IDENTITY_ENV) {
+        Ok(value) => (
+            serde_json::from_str::<serde_json::Value>(&value)
+                .expect("admitted source identity must be JSON"),
+            true,
+        ),
+        Err(std::env::VarError::NotPresent) => (serde_json::Value::Null, false),
         Err(error) => panic!("invalid source identity transport: {error}"),
     };
     let executable_sha256 = file_sha256(&image);
@@ -156,5 +161,8 @@ pub fn capture(command: &mut Command, role: &str, mode: &str) -> Output {
         .write_all(line.as_bytes())
         .and_then(|()| stderr.flush())
         .expect("publish runtime descendant record");
+    if reader {
+        owner.hand_over();
+    }
     output
 }

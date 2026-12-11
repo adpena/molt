@@ -1,13 +1,17 @@
 use super::*;
 
-struct Scratch(PathBuf);
+// The guard field ends the directory's lifetime with the test.
+struct Scratch(
+    PathBuf,
+    #[allow(dead_code)] crate::cargo_test_artifacts::CargoTestArtifacts,
+);
 
 impl Scratch {
     fn new() -> Self {
         let artifacts =
             crate::cargo_test_artifacts::CargoTestArtifacts::new("molt-launcher-root-fence")
                 .expect("Cargo-owned scratch");
-        Self(artifacts.path().to_path_buf())
+        Self(artifacts.path().to_path_buf(), artifacts)
     }
 }
 

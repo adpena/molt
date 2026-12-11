@@ -2442,7 +2442,8 @@ def test_binary_runner_never_forwards_an_inherited_source_identity(
     returncode = binary_runner.main(
         ["--timeout-seconds", "30", "--receipt-dir", str(receipts), "--", str(image)]
     )
-    assert ["MOLT_TEST_SOURCE_IDENTITY_JSON" in env for env in seen] == [False]
+    # The runner declares itself the stream reader with JSON null.
+    assert [json.loads(env["MOLT_TEST_SOURCE_IDENTITY_JSON"]) for env in seen] == [None]
     [receipt_path] = list(receipts.glob("*.json"))
     receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
     # Owners passed without an admitted source; their children cannot promote.

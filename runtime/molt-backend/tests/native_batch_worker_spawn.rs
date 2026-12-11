@@ -484,6 +484,8 @@ fn native_batch_worker_spawn_path_batches_shared_stdlib_cache_object() {
     };
     // Concurrent feature cells can republish Cargo's public executable path.
     // Every invocation here compares cache keys for one backend generation.
+    // A hard link would bump the shared inode's ctime, which the executable
+    // stamp binds, and change the identity of concurrent tests' backend.
     let cargo_backend = Path::new(env!("CARGO_BIN_EXE_molt-backend"));
     let backend = tmp
         .path()

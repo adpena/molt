@@ -1053,14 +1053,14 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         source_identity = decoded_identity
 
-    # Self-image runtime descendants echo only this admitted source identity;
-    # an inherited value from another run must never reach them.
+    # Self-image runtime descendants echo only this admitted source identity
+    # (JSON null without one); an inherited value from another run must never
+    # reach them. Its presence declares this runner the reader of their
+    # streams: the creator hands the directories over, and retention removes them.
     child_environment = dict(os.environ)
-    child_environment.pop(runtime_descendant_receipts.SOURCE_IDENTITY_ENV, None)
-    if source_identity is not None:
-        child_environment[runtime_descendant_receipts.SOURCE_IDENTITY_ENV] = json.dumps(
-            source_identity, sort_keys=True
-        )
+    child_environment[runtime_descendant_receipts.SOURCE_IDENTITY_ENV] = json.dumps(
+        source_identity, sort_keys=True
+    )
     _ACTIVE_CHILD_ENVIRONMENT = child_environment
     executable, *inherited_args = command
     executable_resolved, executable_size, executable_sha256 = _executable_identity(

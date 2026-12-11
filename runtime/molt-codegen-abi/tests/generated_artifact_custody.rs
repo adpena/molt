@@ -6,7 +6,7 @@ mod cargo_test_artifacts {
 }
 
 #[test]
-fn generated_outputs_retain_distinct_cargo_owned_inputs_and_images_after_test_scope() {
+fn generated_outputs_end_with_a_passing_owner_unless_handed_to_a_reader() {
     let first = cargo_test_artifacts::CargoTestArtifacts::new("custody").unwrap();
     let second = cargo_test_artifacts::CargoTestArtifacts::new("custody").unwrap();
     let image = std::env::current_exe().unwrap().canonicalize().unwrap();
@@ -16,18 +16,14 @@ fn generated_outputs_retain_distinct_cargo_owned_inputs_and_images_after_test_sc
     std::fs::write(first.path().join("payload"), b"first").unwrap();
     std::fs::write(second.path().join("payload"), b"second").unwrap();
     let first_path = first.path().to_path_buf();
-    let second_path = second.path().to_path_buf();
     drop(first);
-    assert_eq!(std::fs::read(first_path.join("payload")).unwrap(), b"first");
+    assert!(!first_path.exists());
+    let second_path = second.hand_over();
     assert_eq!(
         std::fs::read(second_path.join("payload")).unwrap(),
         b"second"
     );
-    drop(second);
-    assert_eq!(
-        std::fs::read(second_path.join("payload")).unwrap(),
-        b"second"
-    );
+    std::fs::remove_dir_all(second_path).unwrap();
 }
 
 #[test]
@@ -59,7 +55,6 @@ fn descriptive_labels_are_retained_without_inflating_compiler_output_paths() {
             owner.parent().unwrap(),
             image.parent().unwrap().join("molt-test-artifacts")
         );
-        drop(artifacts);
         assert_eq!(
             std::fs::read_to_string(owner.join("artifact-label.txt")).unwrap(),
             label

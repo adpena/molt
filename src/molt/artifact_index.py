@@ -899,6 +899,43 @@ BUILD_LOCK_PATTERNS = (
 )
 
 
+_TEST_ARTIFACT_NAME = re.compile(r"([0-9a-f]{1,8})-[0-9a-f]{1,16}")
+
+
+def _retire_dead_test_artifacts(target: Path, delete: Deleter) -> int:
+    """Remove kept Rust test outputs whose creating process is dead.
+
+    runtime/test_support/cargo_test_artifact_directory.rs places them at
+    ``<profile>/deps/molt-test-artifacts/<pid hex>-<seq hex>`` and removes a
+    passing test's directory itself. Failures and crashes leave theirs here.
+    The profile directories are the ones whose Cargo locks
+    ``BUILD_LOCK_PATTERNS`` already lists; nothing else is walked. A live or
+    unprovable pid keeps its directory. Returns the number removed.
+    """
+    from molt.process_model import pid_alive
+
+    removed = 0
+    for pattern in BUILD_LOCK_PATTERNS:
+        if not pattern.endswith(".cargo-lock"):
+            continue
+        for lock in target.glob(pattern):
+            root = lock.parent / "deps" / "molt-test-artifacts"
+            try:
+                names = os.listdir(root)
+            except OSError:
+                continue
+            for name in names:
+                match = _TEST_ARTIFACT_NAME.fullmatch(name)
+                try:
+                    if match is None or pid_alive(int(match[1], 16)):
+                        continue
+                except OSError:
+                    continue
+                if delete(root / name, root, root / name)[0]:
+                    removed += 1
+    return removed
+
+
 def build_lock_held(path: Path) -> bool:
     """True if a process now HOLDS a build lock under ``path``.
 
@@ -1162,6 +1199,11 @@ def collect_cargo_targets(
             index_device = index.anchor.stat().st_dev
         free = measure(index.anchor)
         free_before += free
+        if mode is CollectMode.APPLY and sum(
+            _retire_dead_test_artifacts(record.path, delete or _default_delete)
+            for record, *_ in records
+        ):
+            free = measure(index.anchor)
         orphans: list[_Candidate] = []
         lru: list[_Candidate] = []
         for record, root, used, adopted in records:

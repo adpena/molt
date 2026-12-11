@@ -799,7 +799,11 @@ mod tests {
     use super::*;
     use serde_bytes::{ByteArray, ByteBuf};
 
-    struct Scratch(PathBuf);
+    // The guard field ends the directory's lifetime with the test.
+    struct Scratch(
+        PathBuf,
+        #[allow(dead_code)] super::super::cargo_test_artifacts::CargoTestArtifacts,
+    );
 
     impl Scratch {
         fn new(name: &str) -> Self {
@@ -807,7 +811,7 @@ mod tests {
                 "molt-launcher-record-{name}"
             ))
             .expect("Cargo-owned scratch");
-            Self(artifacts.path().to_path_buf())
+            Self(artifacts.path().to_path_buf(), artifacts)
         }
     }
 

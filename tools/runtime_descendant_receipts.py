@@ -27,6 +27,7 @@ from io import StringIO
 from pathlib import Path
 
 from molt.exact_json import loads_exact
+from molt.file_deletion import delete_path
 from molt.toolchain_identity import StableRegularFileObservation
 from tools.libtest_results import (
     isolated_test_rows,
@@ -562,6 +563,7 @@ def retain_receipt_files(receipt: dict, *, root: Path) -> None:
     ):
         raise DescendantEvidenceError("executed image changed before retention")
     sources = {image}
+    owners: set[Path] = set()
     if _engaged(receipt):
         for _rows, records in _parent_evidence(receipt, image, custody):
             for record in records:
@@ -572,6 +574,7 @@ def retain_receipt_files(receipt: dict, *, root: Path) -> None:
                     _descendant_stream(value, image=image, name=name)
                     path = _canonical(value["path"])
                     sources.update((path, path.parent / "artifact-label.txt"))
+                    owners.add(path.parent)
     retained = {
         str(path): retain_file(path, root, observed=observed if path == image else None)
         for path in sorted(sources)
@@ -579,6 +582,12 @@ def retain_receipt_files(receipt: dict, *, root: Path) -> None:
     observed.verify(label="executed image")
     receipt["retained_root"] = str(root)
     receipt["retained_files"] = retained
+    # The creator handed these directories to this reader; the CAS now holds
+    # their bytes, so the reader ends their lifetime.
+    for owner in sorted(owners):
+        removed, reason = delete_path(owner, owning_root=owner.parent)
+        if not removed:
+            raise DescendantEvidenceError(f"cannot remove captured streams: {reason}")
 
 
 def _exact(value: object, expected: object) -> bool:

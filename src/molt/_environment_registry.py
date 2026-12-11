@@ -5785,7 +5785,7 @@ _REGISTRY_JSON = r"""{
       "name": "MOLT_TEST_SOURCE_IDENTITY_JSON",
       "output_neutral": false,
       "owner": "runtime/test_support/captured_runtime_children.rs",
-      "summary": "JSON object describing the admitted Cargo truth source identity; tools/cargo_test_binary_runner.py sets it for the cargo test binary child, and runtime/test_support/captured_runtime_children.rs reads it into the source_identity field of each MOLT_RUNTIME_DESCENDANT_RECEIPT record, panicking on invalid JSON; unset records null; a person never sets it.",
+      "summary": "JSON describing the admitted Cargo truth source identity, or JSON null without one; tools/cargo_test_binary_runner.py always sets it for the cargo test binary child, and its presence declares that runner the reader of runtime descendant streams (the creator hands their directories over and retention removes them). runtime/test_support/captured_runtime_children.rs reads it into the source_identity field of each MOLT_RUNTIME_DESCENDANT_RECEIPT record, panicking on invalid JSON; unset records null; a person never sets it.",
       "values": []
     },
     {
