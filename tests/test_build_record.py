@@ -693,12 +693,28 @@ def test_pre_recording_module_bytecode_remains_an_executed_input(
     rewritten = ModuleType("rewritten")
     rewritten.__spec__ = importlib.util.spec_from_loader("rewritten", object())
     rewritten.__cached__ = str(tmp_path / "phantom.pyc")
+    # A package the path finder loaded before recording: a package of the
+    # same name beside its module file would win the next import (HF-1119).
+    package = tmp_path / "early_package"
+    package.mkdir()
+    (package / "__init__.py").write_text("", encoding="utf-8")
+    (package / "part.py").write_text("VALUE = 1\n", encoding="utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    early_package = importlib.import_module("early_package")
+    early_part = importlib.import_module("early_package.part")
+    monkeypatch.delitem(sys.modules, "early_package.part")
+    monkeypatch.delitem(sys.modules, "early_package")
     install_module_view(
         monkeypatch,
         "sys",
         sys,
         build_command,
-        modules={"early_compiler": module, "rewritten": rewritten},
+        modules={
+            "early_compiler": module,
+            "rewritten": rewritten,
+            "early_package": early_package,
+            "early_package.part": early_part,
+        },
     )
     ledger = _future_ledger()
     build_command._report_executed_code(ledger)
@@ -707,6 +723,11 @@ def test_pre_recording_module_bytecode_remains_an_executed_input(
     record, reason = _write(tmp_path, ledger, output)
     assert reason is None and _current(record, output)
     assert rewritten.__cached__ not in ledger.probes
+    shadow = package / "part" / "__init__.py"
+    shadow.parent.mkdir()
+    shadow.write_text("VALUE = 2\n", encoding="utf-8")
+    assert not _current(record, output), "a package now shadows the module"
+    shutil.rmtree(shadow.parent)
     cached.write_bytes(
         cached.read_bytes()[:16]
         + marshal.dumps(compile("VALUE = 'second'\n", str(source), "exec"))

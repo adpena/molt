@@ -197,7 +197,12 @@ conflict:
   pays it once, a reuse pays nothing, and `--verbose` prints the count and
   time. A cache path is an input only for a loader that uses it: a module's
   `__cached__` binds only when its loader's `get_code` is the standard
-  source loader's. Windows prefixed caches discard the source
+  source loader's. An input is a path whose state can change resolution or content; a
+  directory's stat token is neither. For each module imported before the
+  recording, whose lookups the hook never saw, the record probes by name the
+  paths the path finder would have preferred: every form in earlier path
+  entries, then in its own entry the package forms before the module forms,
+  in the finder's loader suffix order (HF-1119). Windows prefixed caches discard the source
   drive ([CPython cache mapping](https://github.com/python/cpython/blob/v3.12.15/Lib/importlib/_bootstrap_external.py#L503-L524));
   the observer keeps their actual cache dependency and refuses record reuse
   when the source drive cannot be recovered. It never guesses a drive. They use the existing explicit file/probe

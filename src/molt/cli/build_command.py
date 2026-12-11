@@ -16,9 +16,16 @@ from molt.compilation_target import target_name
 from molt.compilation_target import TargetKind, is_wasm_target
 
 import functools
-from importlib.machinery import SourceFileLoader
+from importlib.machinery import (
+    BYTECODE_SUFFIXES,
+    EXTENSION_SUFFIXES,
+    SOURCE_SUFFIXES,
+    ExtensionFileLoader,
+    SourceFileLoader,
+    SourcelessFileLoader,
+)
 import os
-import stat
+import time
 import sys
 from collections.abc import Generator
 from contextlib import ExitStack, contextmanager
@@ -121,10 +128,51 @@ def _miss_message(handoff: Handoff) -> str:
     return f"{kind} {detail}" if detail else kind
 
 
+def _preferred_paths(module: object, modules: dict[str, object]) -> list[str]:
+    """Paths the path finder would have chosen before this module's file.
+
+    The finder searches its path entries in order. Within an entry it tries
+    the package forms (`name/__init__<suffix>`) before the module forms
+    (`name<suffix>`), each in its loaders' suffix order. Any of these paths
+    appearing changes resolution. The audit hook probes them for an import
+    during the recording; a module imported before it needs them bound here
+    (HF-1119). A module the path finder did not load binds none.
+    """
+    spec = getattr(module, "__spec__", None)
+    origin = getattr(spec, "origin", None)
+    if not isinstance(origin, str) or not isinstance(
+        getattr(spec, "loader", None),
+        (ExtensionFileLoader, SourceFileLoader, SourcelessFileLoader),
+    ):
+        return []
+    parent, _, tail = spec.name.rpartition(".")
+    search = getattr(modules.get(parent), "__path__", None) if parent else sys.path
+    if search is None:
+        return []
+    # The finder's own loader order: extensions, then sources, then bytecode.
+    suffixes = (*EXTENSION_SUFFIXES, *SOURCE_SUFFIXES, *BYTECODE_SUFFIXES)
+    hit = os.path.abspath(origin)
+    preferred: list[str] = []
+    for entry in search:
+        if not isinstance(entry, str):
+            continue
+        root = os.path.abspath(entry or os.curdir)
+        forms = [
+            *(os.path.join(root, tail, f"__init__{suffix}") for suffix in suffixes),
+            *(os.path.join(root, f"{tail}{suffix}") for suffix in suffixes),
+        ]
+        if hit in forms:
+            return preferred + forms[: forms.index(hit)]
+        preferred.extend(forms)
+    return []
+
+
 def _report_executed_code(ledger: _build_record.InputLedger) -> None:
     """Every module this process executed is compiler code the build ran."""
-    package_roots: set[str] = set()
-    for module in list(sys.modules.values()):
+    started_ns = time.monotonic_ns()
+    modules = dict(sys.modules)
+    preferred: set[str] = set()
+    for module in list(modules.values()):
         filename = getattr(module, "__file__", None)
         if isinstance(filename, str):
             ledger.file(filename, _input_report.stat_token(filename), None)
@@ -144,14 +192,13 @@ def _report_executed_code(ledger: _build_record.InputLedger) -> None:
             # Only the standard source loader's get_code reads and writes
             # __cached__; under any other loader the path is not an input.
             ledger.bytecode_pending(cached)
-        locations = getattr(module, "__path__", ())
-        package_roots.update(os.path.abspath(location) for location in locations)
-    for root in sorted(package_roots):
-        token = _input_report.stat_token(root)
-        if token is not None and stat.S_ISDIR(token.mode):
-            ledger.directory(root, token)
-        else:
-            ledger.probe(root, _input_report.resolved_probe(root))
+        preferred.update(_preferred_paths(module, modules))
+    # An input is a path whose state can change resolution or content: these
+    # candidates, by name. A package directory's stat token is neither.
+    for path in sorted(preferred):
+        ledger.probe(path, _input_report.resolved_probe(path))
+    ledger.preferred_probes += len(preferred)
+    ledger.preferred_probe_ns += time.monotonic_ns() - started_ns
 
 
 def _guard_profile_roots(compiler_root: Path) -> tuple[Path, ...]:
@@ -366,6 +413,11 @@ def recording_launcher_build(
                     print(
                         f"Build record: bound {ledger.bytecode_bound} bytecode "
                         f"caches in {ledger.bytecode_binding_ns / 1e6:.2f} ms",
+                        file=sys.stderr,
+                    )
+                    print(
+                        f"Build record: probed {ledger.preferred_probes} preferred "
+                        f"import paths in {ledger.preferred_probe_ns / 1e6:.2f} ms",
                         file=sys.stderr,
                     )
                 if reason is not None and request.verbose:

@@ -98,6 +98,10 @@ class InputLedger:
     # build's verbose report.
     bytecode_bound: int = 0
     bytecode_binding_ns: int = 0
+    # Paths the path finder would have preferred to a pre-recording
+    # module's file, probed by name, and the time that took (HF-1119).
+    preferred_probes: int = 0
+    preferred_probe_ns: int = 0
     build_stages: set[Path] = field(default_factory=set)
     output_selections: dict[BuildOutputRole, BuildOutputSelection] = field(
         default_factory=dict
