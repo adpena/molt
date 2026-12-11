@@ -2046,10 +2046,10 @@ mod tests {
             "            import marker.child as selected\n",
             "            global selected\n            import marker.child as selected\n",
         ] {
-            // While is unsupported before lowering sees its body. The
+            // The protected suite defers before visiting the import. The
             // method's symbol table still owns its complete import facts.
             let text = format!(
-                "import module_marker\nclass Owner:\n    import class_marker\n    def read(self, value):\n        while value:\n{local_import}            return value\n"
+                "import module_marker\nclass Owner:\n    import class_marker\n    def read(self, value):\n        with value:\n{local_import}            return value\n"
             );
             let source = Arc::new(ProgramSource::parse(&text, TargetMinor::Py315).unwrap());
             let tree = source.tree();
@@ -2097,8 +2097,8 @@ mod tests {
 
     #[test]
     fn deferred_class_body_consumes_one_issued_revision_without_relowering() {
-        let text = "class Owner:\n    def read(self, value):\n        while value:\n            return value\n";
-        let direct = "class Owner:\n    def read(self, value):\n        return value\n";
+        let text = "class Owner:\n    def read(self, value):\n        with value:\n            return value\n";
+        let direct = "class Owner:\n    def read(self, value):\n        while value:\n            return value\n";
         let target = TargetMinor::Py315;
         let source = Arc::new(ProgramSource::parse(text, target).unwrap());
         let direct = ProgramSource::parse(direct, target).unwrap();

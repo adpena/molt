@@ -631,7 +631,7 @@ mod tests {
         let target = TargetMinor::Py315;
         let row = initializer(
             "provider",
-            "import objects\nclass Owner:\n    def choose(self, value):\n        while value:\n            return objects.find(value)\n",
+            "import objects\nclass Owner:\n    def choose(self, value):\n        with value:\n            return objects.find(value)\n",
         );
         let mut request = wire::ProgramInitializers {
             store: std::env::temp_dir().to_str().unwrap().to_owned(),
