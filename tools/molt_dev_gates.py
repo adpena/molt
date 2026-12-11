@@ -207,7 +207,7 @@ def _classify_gate(
         "cancelled": guard.cancelled,
         "descendants_closed": guard.descendants_closed,
         "timed_out": guard.timed_out,
-        "memory_violation": harness_memory_guard._rss_record_payload(guard.violation),
+        "memory_violation": harness_memory_guard.memory_violation_payload(guard),
         "guard_signal": guard.guard_signal,
         "exit_signal": (
             None

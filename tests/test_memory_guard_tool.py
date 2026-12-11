@@ -7916,6 +7916,17 @@ def test_run_guarded_enforces_tree_rss_across_a_new_session_grandchild(
         assert result.violation is not None
         assert result.violation.scope == "process_tree"
         assert result.violation.rss_kb > 180 * 1024
+        # The refusal names the sample, the limit and both trees (2026-12-11:
+        # three landings stopped on a bare "unsafe memory pressure").
+        from tools import harness_memory_guard, proof_plan
+
+        text = proof_plan.memory_pressure_text(
+            harness_memory_guard.memory_violation_payload(result)
+        )
+        assert text.startswith("unsafe memory pressure: process_tree RSS "), text
+        assert " over its 0.18 GiB limit (" in text, text
+        assert len(result.violation_trees) == 2, text
+        assert f"pid {grandchild_pid} " in text, text
         # Closure observed its exit: it runs nothing now.
         assert grandchild_pid not in processes_carrying(marker)
     finally:

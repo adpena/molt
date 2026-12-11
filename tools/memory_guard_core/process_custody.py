@@ -177,6 +177,8 @@ class GuardResult:
     # Guard overhead outside child execution, including setup and cleanup.
     cleanup_elapsed_s: float | None = None
     limit_at_violation: ResolvedMemoryLimits | None = None
+    # The three largest trees under the root when a limit tripped.
+    violation_trees: tuple[RssViolation, ...] = ()
     orphaned_process_groups: tuple[int, ...] = ()
     cargo_incremental_quarantine: CargoIncrementalQuarantine | None = None
     guard_signal: int | None = None

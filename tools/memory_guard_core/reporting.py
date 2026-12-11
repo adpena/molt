@@ -480,6 +480,9 @@ def write_summary_json(
             if result.limit_at_violation is None
             else memory_limits_payload(result.limit_at_violation)
         ),
+        "violation_trees": [
+            _rss_record_payload(tree) for tree in result.violation_trees
+        ],
         "exit_signal": (
             None
             if (
@@ -646,6 +649,7 @@ def _running_summary_payload(
         "sampling_telemetry": None,
         "cargo_incremental_quarantine": None,
         "limit_at_violation": None,
+        "violation_trees": [],
         "exit_signal": None,
         "guard_signal": None,
         "incident": {

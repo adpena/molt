@@ -1000,7 +1000,17 @@ def _pytest_gate(*args: str) -> SelectedGate:
 
 
 def _private_presubmit_run(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Run the fixture's complete file without the repository's host policy."""
+    """Run the fixture's complete file without the repository's host policy.
+
+    The fixture repository has no backend, so its prebuild is a no-op. The
+    real one built the release backend inside this file's 0.5 GB workers
+    (2026-12-11: rustc at 1.4 GB stopped three landings).
+    """
+    from tools import molt_dev_policy
+
+    monkeypatch.setattr(
+        molt_dev_policy, "backend_prebuild_command", lambda: ("python", "-c", "pass")
+    )
     monkeypatch.setattr(
         consumer_gate,
         "presubmit_pytest_argv",

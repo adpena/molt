@@ -765,7 +765,6 @@
         "tests/test_artifact_poison_gate.py/**",
         "tests/tools/test_signed_ratio.py/**",
         "tests/tools/test_test_dependency_graph.py/**",
-        "tests/tools/test_consumer_gate.py/**",
         "tests/tools/test_check_typed_facts.py/**",
         "tests/tools/test_gate_yield.py/**"
       ],
@@ -795,7 +794,8 @@
         "**",
         "tests/test_molt_dev.py/**",
         "tests/test_molt_dev_lanes.py/**",
-        "tests/test_generator_manifest.py/**"
+        "tests/test_generator_manifest.py/**",
+        "tests/tools/test_consumer_gate.py/**"
       ],
       "job": "repository-dev-tests",
       "job_reserve_seconds": 120,
@@ -3746,7 +3746,8 @@
       "pytest": [
         "tests/test_molt_dev.py",
         "tests/test_molt_dev_lanes.py",
-        "tests/test_generator_manifest.py"
+        "tests/test_generator_manifest.py",
+        "tests/tools/test_consumer_gate.py"
       ],
       "pytest_worker_memory_gb": 1.75,
       "resource_class": "repository-tests",
@@ -3933,7 +3934,6 @@
         "tests/test_artifact_poison_gate.py",
         "tests/tools/test_signed_ratio.py",
         "tests/tools/test_test_dependency_graph.py",
-        "tests/tools/test_consumer_gate.py",
         "tests/tools/test_check_typed_facts.py",
         "tests/tools/test_gate_yield.py"
       ],

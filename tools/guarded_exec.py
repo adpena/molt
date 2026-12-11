@@ -140,9 +140,7 @@ def main(argv: list[str] | None = None) -> int:
                     int(result.returncode)
                 )
             ),
-            "memory_violation": harness_memory_guard._rss_record_payload(
-                getattr(result, "violation", None)
-            ),
+            "memory_violation": harness_memory_guard.memory_violation_payload(result),
             "guard_signal": getattr(result, "guard_signal", None),
             "termination_reports": harness_memory_guard.memory_guard.termination_reports_payload(
                 getattr(result, "termination_reports", ())
