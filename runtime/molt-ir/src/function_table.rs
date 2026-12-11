@@ -481,12 +481,13 @@ mod tests {
 
     #[test]
     fn decode_moves_each_defined_symbol_into_a_typed_callee() {
+        let len = crate::runtime_fn_generated::RuntimeFn::Len.symbol();
         let mut functions = vec![
             function(
                 "entry",
                 vec![
                     named(OpKind::CallInternal, "helper"),
-                    named(OpKind::Call, "molt_len"),
+                    named(OpKind::Call, len),
                 ],
             ),
             function("helper", vec![]),
@@ -497,7 +498,7 @@ mod tests {
         // A runtime entry outside the table stays: TIR ingest decodes its
         // runtime target (HF-821 B1).
         assert_eq!(ops[1].callee, None);
-        assert_eq!(ops[1].s_value.as_deref(), Some("molt_len"));
+        assert_eq!(ops[1].s_value.as_deref(), Some(len));
     }
 
     #[test]
