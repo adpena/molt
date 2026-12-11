@@ -1288,7 +1288,8 @@ fn shared_unwind_join_forwards_only_the_slot_both_edges_agree_on() {
         );
         assert!(
             memory.reaching_def_for_use(join, 0).is_some(),
-            "the initialized slot is callback-free on both edges"
+            "slot presence lost: offset={after_offset}, registration={registration}, boxed={boxed}, slots={:?}",
+            memory.slot_access
         );
         crate::tir::passes::mem_gvn::run(
             &Default::default(),
