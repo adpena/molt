@@ -182,7 +182,8 @@ fn program() -> SimpleIR {
                 }
                 .with_cold(|cold| {
                     cold.native_callable_export = Some("native_probe.execute".to_string());
-                    cold.native_callable_binding = Some("direct_symbol".to_string());
+                    cold.native_callable_binding =
+                        Some(molt_ir::tir::op_routing::NativeCallableBinding::DirectSymbol);
                     cold.native_callable_abi = Some("molt.object_call_v1".to_string());
                     cold.native_callable_symbol = Some(SYMBOL.to_string());
                 }),
@@ -257,10 +258,16 @@ fn jit_refuses_a_required_callee_missing_from_the_document() {
         ..op(molt_ir::OpKind::CallGuarded)
     };
     match backend(provider()).compile_jit(ir) {
-        Err(JitCompileError::FunctionReferences(message)) => {
-            assert!(
-                message.contains(ENTRY) && message.contains("absent_provider"),
-                "{message}"
+        Err(JitCompileError::FunctionReferences(
+            molt_ir::function_table::FunctionReferenceError::UnresolvedTarget {
+                function,
+                symbol,
+                ..
+            },
+        )) => {
+            assert_eq!(
+                (function.as_str(), symbol.as_str()),
+                (ENTRY, "absent_provider")
             );
         }
         Err(other) => panic!("expected a missing function reference, got {other}"),

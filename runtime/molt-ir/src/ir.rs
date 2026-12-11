@@ -1753,7 +1753,9 @@ impl SimpleIR {
     fn new_validated_with(
         mut functions: Vec<FunctionIR>,
         profile: Option<PgoProfileIR>,
-        resolve: impl FnOnce(&mut [FunctionIR]) -> Result<(), String>,
+        resolve: impl FnOnce(
+            &mut [FunctionIR],
+        ) -> Result<(), crate::function_table::FunctionReferenceError>,
     ) -> Result<Self, String> {
         // As a function store admits each body before assembly: per-function
         // contracts read the wire form, then decode resolves callees, then
@@ -1761,8 +1763,8 @@ impl SimpleIR {
         functions
             .iter()
             .try_for_each(validate_function_transport_contract)
-            .and_then(|()| resolve(&mut functions))
             .map_err(|err| format!("invalid SimpleIR contract: {err}"))?;
+        resolve(&mut functions).map_err(|err| format!("invalid SimpleIR contract: {err}"))?;
         let ir = Self { functions, profile };
         validate_program_transport_contract(&ir)
             .map_err(|err| format!("invalid SimpleIR contract: {err}"))?;
@@ -1771,7 +1773,9 @@ impl SimpleIR {
 
     /// Resolve wire symbols and publish dominated cell reads from the complete
     /// program. A document projected from it keeps these publication decisions.
-    pub fn resolve_function_references(&mut self) -> Result<(), String> {
+    pub fn resolve_function_references(
+        &mut self,
+    ) -> Result<(), crate::function_table::FunctionReferenceError> {
         crate::function_table::resolve_function_references(&mut self.functions)
     }
 
@@ -2775,7 +2779,8 @@ mod json_parse_tests {
             cold.state_targets = Some(vec![(0, 17), (3, 23)]);
             cold.container_type = Some("list".to_string());
             cold.native_callable_export = Some("export".to_string());
-            cold.native_callable_binding = Some("binding".to_string());
+            cold.native_callable_binding =
+                Some(crate::tir::op_routing::NativeCallableBinding::ModuleAttr);
             cold.native_callable_symbol = Some("symbol".to_string());
             cold.native_callable_abi = Some("molt".to_string());
             cold.builtin_name = Some("len".to_string());
@@ -3655,7 +3660,8 @@ mod json_parse_tests {
                 ..crate::OpIR::new(crate::OpKind::InvokeFfi)
             }
             .with_cold(|cold| {
-                cold.native_callable_binding = Some("direct_symbol".into());
+                cold.native_callable_binding =
+                    Some(crate::tir::op_routing::NativeCallableBinding::DirectSymbol);
                 cold.native_callable_symbol = Some(symbol.into());
             }),
         );
@@ -4122,8 +4128,8 @@ mod json_parse_tests {
             Some("scipy.ndimage.distance_transform_edt")
         );
         assert_eq!(
-            op.cold().native_callable_binding.as_deref(),
-            Some("direct_symbol")
+            op.cold().native_callable_binding,
+            Some(crate::tir::op_routing::NativeCallableBinding::DirectSymbol)
         );
         assert_eq!(
             op.cold().native_callable_symbol.as_deref(),
@@ -4161,6 +4167,34 @@ mod json_parse_tests {
         .expect_err("native callable metadata belongs only on invoke_ffi");
 
         assert!(err.contains("op `call` cannot carry native callable export metadata"));
+    }
+
+    #[test]
+    fn simple_ir_from_json_str_rejects_unknown_native_callable_binding() {
+        // The typed field decodes the token once; no later stage re-parses it.
+        let err = SimpleIR::from_json_str(
+            r#"{
+                "functions": [
+                    {"return_abi": "void",
+                        "name": "__main__",
+                        "params": ["arg0"],
+                        "ops": [
+                            {
+                                "kind": "invoke_ffi",
+                                "args": ["arg0"],
+                                "out": "result",
+                                "native_callable_export": "scipy.ndimage.distance_transform_edt",
+                                "native_callable_binding": "dynamic",
+                                "native_callable_abi": "molt.object_call_v1"
+                            }
+                        ]
+                    }
+                ]
+            }"#,
+        )
+        .expect_err("an unknown binding token fails the decode");
+
+        assert!(err.contains("unknown variant `dynamic`"), "{err}");
     }
 
     #[test]

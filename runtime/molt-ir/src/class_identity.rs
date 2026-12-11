@@ -42,7 +42,7 @@ impl ClassId {
 ///
 /// Requires: `functions` is one whole document as decoded.
 /// Raises: Err naming both statements on a collision.
-pub fn check_class_identities(functions: &[FunctionIR]) -> Result<(), String> {
+pub fn check_class_identities(functions: &[FunctionIR]) -> Result<(), ClassIdCollision> {
     check_class_symbols(
         functions
             .iter()
@@ -59,19 +59,40 @@ pub(crate) fn class_symbol(op: &crate::OpIR) -> Option<&str> {
     })
 }
 
+/// Two distinct class statements of one program whose ids collide.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClassIdCollision {
+    pub first: String,
+    pub second: String,
+    pub id: ClassId,
+}
+
+impl std::fmt::Display for ClassIdCollision {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "class statements `{}` and `{}` share ClassId {:016x}",
+            self.first, self.second, self.id.0
+        )
+    }
+}
+
+impl std::error::Error for ClassIdCollision {}
+
 pub(crate) fn check_class_symbols<'a>(
     symbols: impl IntoIterator<Item = &'a str>,
-) -> Result<(), String> {
+) -> Result<(), ClassIdCollision> {
     let mut seen: HashMap<ClassId, &str> = HashMap::default();
     for symbol in symbols {
         let id = ClassId::of_definition(symbol);
         if let Some(other) = seen.insert(id, symbol)
             && other != symbol
         {
-            return Err(format!(
-                "class statements `{other}` and `{symbol}` share ClassId {:016x}",
-                id.0
-            ));
+            return Err(ClassIdCollision {
+                first: other.to_owned(),
+                second: symbol.to_owned(),
+                id,
+            });
         }
     }
     Ok(())

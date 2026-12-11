@@ -14,8 +14,69 @@
 use crate::deterministic_hash::HashMap;
 
 use crate::FunctionIR;
+use crate::class_identity::ClassIdCollision;
 
 pub(crate) mod published;
+
+/// Why a document's function references do not resolve. Each variant names
+/// the function, operation, kind and symbol the decode refused.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FunctionReferenceError {
+    /// Two rows define one compiled function symbol.
+    DuplicateOwner { symbol: String },
+    /// A reference operation carries no target symbol.
+    MissingTarget {
+        function: String,
+        op_index: usize,
+        kind: crate::OpKind,
+    },
+    /// A required target names no row, or an optional one also names no
+    /// runtime entry.
+    UnresolvedTarget {
+        function: String,
+        op_index: usize,
+        kind: crate::OpKind,
+        symbol: String,
+    },
+    /// Two distinct class statements share one id.
+    ClassIdCollision(ClassIdCollision),
+}
+
+impl std::fmt::Display for FunctionReferenceError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::DuplicateOwner { symbol } => {
+                write!(f, "compiled function symbol `{symbol}` has multiple owners")
+            }
+            Self::MissingTarget {
+                function,
+                op_index,
+                kind,
+            } => write!(
+                f,
+                "{function} op#{op_index}: {kind} missing static target symbol"
+            ),
+            Self::UnresolvedTarget {
+                function,
+                op_index,
+                kind,
+                symbol,
+            } => write!(
+                f,
+                "{function} op#{op_index}: `{kind}` target `{symbol}` has no admitted function or runtime entry"
+            ),
+            Self::ClassIdCollision(collision) => write!(f, "{collision}"),
+        }
+    }
+}
+
+impl std::error::Error for FunctionReferenceError {}
+
+impl From<ClassIdCollision> for FunctionReferenceError {
+    fn from(collision: ClassIdCollision) -> Self {
+        Self::ClassIdCollision(collision)
+    }
+}
 
 impl crate::FunctionReferenceRole {
     /// A stable cell gains a required target when Rust publishes the function
@@ -210,7 +271,9 @@ impl FromIterator<FunctionId> for FunctionSet {
 /// carries `callee` came from an internal transport and is left as is.
 /// Ensures: I2 and I3 for every op.
 /// Raises: Err for competing function owners or unresolved symbol references.
-pub fn resolve_function_references(functions: &mut [FunctionIR]) -> Result<(), String> {
+pub fn resolve_function_references(
+    functions: &mut [FunctionIR],
+) -> Result<(), FunctionReferenceError> {
     resolve_function_references_in(functions, OutsideSymbols::Reject)?;
     published::link_reads(functions);
     Ok(())
@@ -240,7 +303,7 @@ pub fn function_ids_by_symbol(functions: &[FunctionIR]) -> HashMap<&str, Functio
 pub fn resolve_function_references_in(
     functions: &mut [FunctionIR],
     outside: OutsideSymbols,
-) -> Result<(), String> {
+) -> Result<(), FunctionReferenceError> {
     let by_symbol = function_ids_by_symbol(functions);
     if by_symbol.len() != functions.len() {
         let duplicate = functions
@@ -250,10 +313,9 @@ pub fn resolve_function_references_in(
                 by_symbol[function.name.as_str()] != FunctionId::from_index(*index)
             })
             .expect("a function symbol with multiple owners");
-        return Err(format!(
-            "compiled function symbol `{}` has multiple owners",
-            duplicate.1.name
-        ));
+        return Err(FunctionReferenceError::DuplicateOwner {
+            symbol: duplicate.1.name.clone(),
+        });
     }
     let mut resolved: Vec<(usize, usize, FunctionId)> = Vec::new();
     for (function_index, function) in functions.iter().enumerate() {
@@ -280,7 +342,7 @@ pub fn resolve_function_references_in(
         op.callee = Some(id);
         op.s_value = None;
     }
-    crate::class_identity::check_class_identities(functions)
+    Ok(crate::class_identity::check_class_identities(functions)?)
 }
 
 pub(crate) fn bind_function_reference(
@@ -291,16 +353,18 @@ pub(crate) fn bind_function_reference(
     symbol: Option<&str>,
     symbols: &HashMap<&str, FunctionId>,
     outside: OutsideSymbols,
-) -> Result<Option<FunctionId>, String> {
+) -> Result<Option<FunctionId>, FunctionReferenceError> {
     use crate::FunctionReferenceRole::{None as NonReference, Required};
     if role == NonReference {
         return Ok(None);
     }
     let Some(symbol) = symbol.filter(|value| !value.is_empty()) else {
         if role == Required || kind == crate::OpKind::Call {
-            return Err(format!(
-                "{caller} op#{index}: {kind} missing static target symbol"
-            ));
+            return Err(FunctionReferenceError::MissingTarget {
+                function: caller.to_owned(),
+                op_index: index,
+                kind,
+            });
         }
         return Ok(None);
     };
@@ -309,9 +373,12 @@ pub(crate) fn bind_function_reference(
             && (role == Required
                 || crate::tir::call_targets::runtime_symbol_for_kind(kind, symbol).is_none()) =>
         {
-            Err(format!(
-                "{caller} op#{index}: `{kind}` target `{symbol}` has no admitted function or runtime entry"
-            ))
+            Err(FunctionReferenceError::UnresolvedTarget {
+                function: caller.to_owned(),
+                op_index: index,
+                kind,
+                symbol: symbol.to_owned(),
+            })
         }
         target => Ok(target),
     }
@@ -510,8 +577,17 @@ mod tests {
             function("py.m.main_1", vec![]),
         ];
         let error = resolve_function_references(&mut functions).unwrap_err();
-        assert!(error.contains("py.m.main"), "{error}");
-        assert!(error.contains("call_guarded"), "{error}");
+        assert!(
+            matches!(
+                &error,
+                FunctionReferenceError::UnresolvedTarget {
+                    kind: OpKind::CallGuarded,
+                    symbol,
+                    ..
+                } if symbol == "py.m.main"
+            ),
+            "{error}"
+        );
     }
 
     #[test]

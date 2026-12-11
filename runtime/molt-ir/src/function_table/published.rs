@@ -368,10 +368,10 @@ mod transport_tests {
             ops: vec![read],
             ..entry
         }];
-        assert!(
-            resolve_function_references(&mut rows)
-                .unwrap_err()
-                .contains("missing")
-        );
+        assert!(matches!(
+            resolve_function_references(&mut rows).unwrap_err(),
+            crate::function_table::FunctionReferenceError::UnresolvedTarget { symbol, .. }
+                if symbol == "missing"
+        ));
     }
 }

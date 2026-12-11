@@ -157,7 +157,9 @@ pub(super) fn resolve(
                 reference.symbol.as_deref(),
                 &symbols,
                 OutsideSymbols::Reject,
-            )? {
+            )
+            .map_err(|error| error.to_string())?
+            {
                 bound.push(FunctionBinding {
                     index: reference.index,
                     target,
@@ -171,7 +173,8 @@ pub(super) fn resolve(
         facts
             .iter()
             .flat_map(|row| row.class_symbols.iter().map(Box::as_ref)),
-    )?;
+    )
+    .map_err(|error| error.to_string())?;
     let publications = facts
         .iter()
         .map(|row| &row.publications)

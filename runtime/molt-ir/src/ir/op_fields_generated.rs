@@ -135,7 +135,7 @@ pub struct OpCold {
     pub task_vararg_slot: Option<u32>,
     pub container_type: Option<String>,
     pub native_callable_export: Option<String>,
-    pub native_callable_binding: Option<String>,
+    pub native_callable_binding: Option<crate::tir::op_routing::NativeCallableBinding>,
     pub native_callable_symbol: Option<String>,
     pub native_callable_abi: Option<String>,
     /// Python builtin or runtime intrinsic name consumed by `builtin_func`.
@@ -985,8 +985,10 @@ impl<'de> Deserialize<'de> for OpIR {
                         Some(value) => value,
                         None => return Err(serde::de::Error::invalid_length(23, &self)),
                     };
-                let native_callable_binding: Option<String> =
-                    match seq.next_element::<Option<String>>()? {
+                let native_callable_binding: Option<crate::tir::op_routing::NativeCallableBinding> =
+                    match seq
+                        .next_element::<Option<crate::tir::op_routing::NativeCallableBinding>>()?
+                    {
                         Some(value) => value,
                         None => return Err(serde::de::Error::invalid_length(24, &self)),
                     };
@@ -1210,7 +1212,9 @@ impl<'de> Deserialize<'de> for OpIR {
                 let mut task_vararg_slot: Option<Option<u32>> = None;
                 let mut container_type: Option<Option<String>> = None;
                 let mut native_callable_export: Option<Option<String>> = None;
-                let mut native_callable_binding: Option<Option<String>> = None;
+                let mut native_callable_binding: Option<
+                    Option<crate::tir::op_routing::NativeCallableBinding>,
+                > = None;
                 let mut native_callable_symbol: Option<Option<String>> = None;
                 let mut native_callable_abi: Option<Option<String>> = None;
                 let mut builtin_name: Option<Option<String>> = None;
@@ -1400,7 +1404,7 @@ impl<'de> Deserialize<'de> for OpIR {
                                     "native_callable_binding",
                                 ));
                             }
-                            native_callable_binding = Some(map.next_value::<Option<String>>()?);
+                            native_callable_binding = Some(map.next_value::<Option<crate::tir::op_routing::NativeCallableBinding>>()?);
                         }
                         OpField::NativeCallableSymbol => {
                             if native_callable_symbol.is_some() {

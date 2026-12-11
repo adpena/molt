@@ -37,6 +37,7 @@ pub(crate) fn prune_and_partition_native_stdlib(
         module_registry_roots,
         None,
     )
+    .expect("the fixture's function references resolve")
 }
 
 pub(crate) struct PartitionSourcePreparation<'a> {
@@ -54,7 +55,7 @@ pub(crate) fn prune_and_partition_recording(
     split_names: Option<
         &mut std::collections::BTreeMap<String, molt_backend::passes::SourceSplitNames>,
     >,
-) -> ReachableStdlibPartition {
+) -> Result<ReachableStdlibPartition, molt_ir::function_table::FunctionReferenceError> {
     let PartitionSourcePreparation {
         environment,
         pools,
@@ -65,8 +66,7 @@ pub(crate) fn prune_and_partition_recording(
     molt_ir::function_table::resolve_function_references_in(
         &mut ir.functions,
         molt_ir::function_table::OutsideSymbols::Reject,
-    )
-    .unwrap_or_else(|error| panic!("stdlib partition decode failed: {error}"));
+    )?;
     // Import bedrock: init bodies are reachable only through the registry
     // blob's MODULE_INIT_TABLE relocations, so the registry's init symbols
     // are dead-function-elimination roots here (invariant I5).
@@ -127,7 +127,7 @@ pub(crate) fn prune_and_partition_recording(
         .iter()
         .any(Option::is_some)
         .then_some(stdlib_contracts);
-    ReachableStdlibPartition {
+    Ok(ReachableStdlibPartition {
         user_remaining,
         covered,
         stdlib_funcs,
@@ -135,5 +135,5 @@ pub(crate) fn prune_and_partition_recording(
         stdlib_contracts,
         module_context,
         app_callable_manifest,
-    }
+    })
 }

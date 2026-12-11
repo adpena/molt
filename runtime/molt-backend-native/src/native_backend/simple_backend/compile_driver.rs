@@ -216,7 +216,7 @@ impl SimpleBackend {
     pub fn compile_checked(
         self,
         ir: SimpleIR,
-    ) -> Result<CompileOutput, molt_ir::ir_schema::FunctionOpShapeDiagnostic> {
+    ) -> Result<CompileOutput, crate::NativeApplicationError> {
         let backend = self.selected_object_backend();
         self.compile_selected_checked(ir, backend)
     }
@@ -244,7 +244,7 @@ impl SimpleBackend {
     pub fn compile_llvm_checked(
         self,
         ir: SimpleIR,
-    ) -> Result<CompileOutput, molt_ir::ir_schema::FunctionOpShapeDiagnostic> {
+    ) -> Result<CompileOutput, crate::NativeApplicationError> {
         self.compile_selected_checked(ir, NativeCodegenBackend::Llvm)
     }
 
@@ -252,13 +252,12 @@ impl SimpleBackend {
         self,
         ir: SimpleIR,
         backend: NativeCodegenBackend,
-    ) -> Result<CompileOutput, molt_ir::ir_schema::FunctionOpShapeDiagnostic> {
+    ) -> Result<CompileOutput, crate::NativeApplicationError> {
         let mut ir = ir;
         // Single linked Wasm objects and source constituents can receive a
         // projected document with the complete program's frozen linkage.
         if !self.skip_shared_stdlib_partition || self.module_context.is_none() {
-            ir.resolve_function_references()
-                .unwrap_or_else(|error| panic!("native SimpleIR decode failed: {error}"));
+            ir.resolve_function_references()?;
         }
         self.admit_program(&ir)?;
         Ok(self.compile_selected(ir, backend))

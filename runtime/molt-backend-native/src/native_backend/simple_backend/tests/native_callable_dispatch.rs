@@ -28,6 +28,7 @@ use crate::native_backend::simple_backend::tests::{
 use crate::test_support::native_object_execution;
 use crate::{FunctionIR, OpIR, SimpleBackend, SimpleIR};
 use molt_ir::OpKind;
+use molt_ir::tir::op_routing::NativeCallableBinding;
 use native_object_execution::{link_and_run_native_object, rustc_path};
 
 #[test]
@@ -200,7 +201,7 @@ fn ret(name: &str) -> OpIR {
 /// `invoke_ffi` with the given `binding`/`abi` and positional/callargs args.
 fn native_callable_program(
     export_name: &str,
-    binding: &str,
+    binding: NativeCallableBinding,
     abi: &str,
     symbol: Option<&str>,
     arg_names: &[&str],
@@ -217,7 +218,7 @@ fn native_callable_program(
         }
         .with_cold(|cold| {
             cold.native_callable_export = Some(export_name.to_string());
-            cold.native_callable_binding = Some(binding.to_string());
+            cold.native_callable_binding = Some(binding);
             cold.native_callable_abi = Some(abi.to_string());
             cold.native_callable_symbol = symbol.map(|s| s.to_string());
         }),
@@ -255,7 +256,7 @@ fn native_module_attr_object_call_dispatches_through_runtime_ffi() {
     // positional arg. The dispatch materializes a callargs builder and invokes.
     let ir = native_callable_program(
         "scipy.ndimage.distance_transform_edt",
-        "module_attr",
+        NativeCallableBinding::ModuleAttr,
         "molt.object_call_v1",
         None,
         &["callable_obj", "mask"],
@@ -281,7 +282,7 @@ fn native_module_attr_object_callargs_dispatches_through_runtime_ffi() {
     // directly as the callargs pointer (fixed arity 1).
     let ir = native_callable_program(
         "scipy.ndimage.gaussian_filter",
-        "module_attr",
+        NativeCallableBinding::ModuleAttr,
         "molt.object_callargs_v1",
         None,
         &["callable_obj", "callargs_payload"],
@@ -312,7 +313,7 @@ fn native_module_attr_object_callargs_rejects_extra_payload() {
     // verification.
     let ir = native_callable_program(
         "scipy.ndimage.gaussian_filter",
-        "module_attr",
+        NativeCallableBinding::ModuleAttr,
         "molt.object_callargs_v1",
         None,
         &["callable_obj", "callargs_payload", "stray_extra"],
@@ -325,7 +326,7 @@ fn native_direct_symbol_object_call_emits_relocation() {
     let symbol = "molt_native_object_call_probe";
     let ir = native_callable_program(
         "scipy.ndimage.distance_transform_edt",
-        "direct_symbol",
+        NativeCallableBinding::DirectSymbol,
         "molt.object_call_v1",
         Some(symbol),
         &["payload"],
@@ -342,7 +343,7 @@ fn native_direct_symbol_object_call_links_provider_archive_and_executes() {
     let rustc = rustc_path();
     let ir = native_callable_program(
         "native_probe.execute",
-        "direct_symbol",
+        NativeCallableBinding::DirectSymbol,
         "molt.object_call_v1",
         Some(SYMBOL),
         &["payload"],
@@ -2489,7 +2490,7 @@ fn native_direct_symbol_forward_f32_emits_relocation_and_bytes_bridge() {
     let symbol = "molt_native_forward_f32_probe";
     let ir = native_callable_program(
         "scipy.ndimage.distance_transform_edt",
-        "direct_symbol",
+        NativeCallableBinding::DirectSymbol,
         "molt.forward_f32_v1",
         Some(symbol),
         &["payload"],
@@ -2517,7 +2518,7 @@ fn native_direct_symbol_pyinit_emits_address_relocation_and_runtime_transaction(
     let symbol = "PyInit__native_probe";
     let ir = native_callable_program(
         "native_probe._native_probe",
-        "direct_symbol",
+        NativeCallableBinding::DirectSymbol,
         "molt.pyinit_module_v1",
         Some(symbol),
         &["module_name", "spec", "module"],
@@ -2551,7 +2552,7 @@ fn native_pyinit_transfers_initializer_address_and_operands_to_runtime_transacti
     let rustc = rustc_path();
     let ir = native_callable_program(
         "native_probe._native_execution_probe",
-        "direct_symbol",
+        NativeCallableBinding::DirectSymbol,
         "molt.pyinit_module_v1",
         Some(SYMBOL),
         &["module_name", "spec", "module"],
@@ -2706,7 +2707,7 @@ pub fn molt_refcount_admission() -> u64 {{ 0 }}
 fn native_direct_symbol_forward_f32_rejects_arity_drift() {
     let ir = native_callable_program(
         "native_probe.forward",
-        "direct_symbol",
+        NativeCallableBinding::DirectSymbol,
         "molt.forward_f32_v1",
         Some("molt_native_forward_f32_probe"),
         &["payload", "extra"],
@@ -2719,7 +2720,7 @@ fn native_direct_symbol_forward_f32_rejects_arity_drift() {
 fn native_direct_symbol_rejects_missing_symbol() {
     let ir = native_callable_program(
         "native_probe._native_probe",
-        "direct_symbol",
+        NativeCallableBinding::DirectSymbol,
         "molt.pyinit_module_v1",
         None,
         &["module_name", "spec", "module"],
@@ -2732,7 +2733,7 @@ fn native_direct_symbol_rejects_missing_symbol() {
 fn native_direct_symbol_rejects_empty_symbol() {
     let ir = native_callable_program(
         "native_probe._native_probe",
-        "direct_symbol",
+        NativeCallableBinding::DirectSymbol,
         "molt.pyinit_module_v1",
         Some(""),
         &["module_name", "spec", "module"],

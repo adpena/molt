@@ -144,7 +144,7 @@ pub enum JitCompileError {
     /// native code owner applies.
     Admission(molt_ir::ir_schema::FunctionOpShapeDiagnostic),
     /// A function reference in the incoming document cannot be resolved.
-    FunctionReferences(String),
+    FunctionReferences(molt_ir::function_table::FunctionReferenceError),
     /// A final TIR body was refused before it could execute.
     Lowering(Vec<String>),
     /// The JIT tier compiles with Cranelift only.
@@ -166,8 +166,8 @@ impl std::fmt::Display for JitCompileError {
             Self::Lowering(errors) => {
                 write!(f, "Cranelift lowering failed:\n{}", errors.join("\n"))
             }
-            Self::FunctionReferences(message) => {
-                write!(f, "program function references: {message}")
+            Self::FunctionReferences(error) => {
+                write!(f, "program function references: {error}")
             }
             Self::UnsupportedCodegenBackend(backend) => write!(
                 f,

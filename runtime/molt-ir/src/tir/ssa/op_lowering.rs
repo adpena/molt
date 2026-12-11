@@ -199,11 +199,7 @@ impl<'a> SsaContext<'a> {
             // Only a callable-operand invoke_ffi takes a dispatch mode. A
             // direct-symbol call names its target in the native routing.
             crate::OpKind::InvokeFfi
-                if op
-                    .cold()
-                    .native_callable_binding
-                    .as_deref()
-                    .and_then(super::super::op_routing::NativeCallableBinding::from_token)
+                if op.cold().native_callable_binding
                     == Some(super::super::op_routing::NativeCallableBinding::DirectSymbol) =>
             {
                 payload

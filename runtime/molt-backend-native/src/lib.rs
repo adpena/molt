@@ -72,7 +72,7 @@ pub(crate) mod app_resolver_abi;
 #[cfg(feature = "native-backend")]
 mod application_ir;
 #[cfg(feature = "native-backend")]
-pub use application_ir::prepare_native_application_ir;
+pub use application_ir::{NativeApplicationError, prepare_native_application_ir};
 // Both native instruction selectors consume terminal TIR through this walker.
 #[cfg(any(feature = "native-backend", feature = "llvm"))]
 pub(crate) mod codegen_ssa;

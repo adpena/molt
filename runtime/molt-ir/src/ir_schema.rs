@@ -80,7 +80,10 @@ impl std::fmt::Display for OpShapeDiagnostic {
                 write!(f, "forbids numeric `value`; program identity is symbolic")
             }
             OpShapeViolation::BuiltinExceptionSpelling => {
-                write!(f, "forbids `s_value`; the builtin exception tag is the sole identity")
+                write!(
+                    f,
+                    "forbids `s_value`; the builtin exception tag is the sole identity"
+                )
             }
             OpShapeViolation::CodeSlotSymbol => {
                 write!(f, "requires a nonempty code-owner symbol in `s_value`")
@@ -939,14 +942,9 @@ fn validate_native_callable_fields(op: &OpIR) -> Result<(), String> {
         );
     };
     validate_clean_symbol(export_name, "invoke_ffi native_callable_export")?;
-    let Some(binding) = op.cold().native_callable_binding.as_deref() else {
+    let Some(binding) = op.cold().native_callable_binding else {
         return Err(format!(
             "invoke_ffi native callable export `{export_name}` requires native_callable_binding"
-        ));
-    };
-    let Some(binding) = crate::tir::op_routing::NativeCallableBinding::from_token(binding) else {
-        return Err(format!(
-            "invoke_ffi native callable export `{export_name}` has unsupported binding `{binding}`"
         ));
     };
     let Some(abi) = op.cold().native_callable_abi.as_deref() else {

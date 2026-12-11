@@ -80,7 +80,7 @@ pub(crate) fn prepare(
         &options.code_slots,
         true,
     )
-    .map_err(|error| io::Error::other(error.to_string()))?;
+    .map_err(io::Error::other)?;
     let mut compiler = resources.object_compiler(environment, options.target_triple);
     compiler.module_registry = options.module_registry;
     compiler.code_slots = Some(options.code_slots);

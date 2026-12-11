@@ -37,29 +37,13 @@ impl ClassDefinition {
     }
 }
 
-/// How the source extension supplies a native callable.
+/// How the source extension supplies a native callable. Serde decodes the
+/// SimpleIR token once; an unknown token fails the decode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NativeCallableBinding {
     ModuleAttr,
     DirectSymbol,
-}
-
-impl NativeCallableBinding {
-    pub fn from_token(token: &str) -> Option<Self> {
-        match token {
-            "module_attr" => Some(Self::ModuleAttr),
-            "direct_symbol" => Some(Self::DirectSymbol),
-            _ => None,
-        }
-    }
-
-    pub const fn token(self) -> &'static str {
-        match self {
-            Self::ModuleAttr => "module_attr",
-            Self::DirectSymbol => "direct_symbol",
-        }
-    }
 }
 
 /// Container routing facts admitted by SimpleIR.
@@ -242,10 +226,7 @@ impl OpRouting {
                 .native_callable_export
                 .as_deref()
                 .map(|name| names.intern(name)),
-            native_callable_binding: cold.native_callable_binding.as_deref().map(|binding| {
-                NativeCallableBinding::from_token(binding)
-                    .expect("SimpleIR admits callable binding")
-            }),
+            native_callable_binding: cold.native_callable_binding,
             native_callable_symbol: cold
                 .native_callable_symbol
                 .as_deref()
