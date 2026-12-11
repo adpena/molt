@@ -219,7 +219,10 @@ fn native_callable_program(
         .with_cold(|cold| {
             cold.native_callable_export = Some(export_name.to_string());
             cold.native_callable_binding = Some(binding);
-            cold.native_callable_abi = Some(abi.to_string());
+            cold.native_callable_abi = Some(
+                molt_ir::native_callable_abi::parse_native_callable_abi(abi)
+                    .expect("fixture names a declared ABI"),
+            );
             cold.native_callable_symbol = symbol.map(|s| s.to_string());
         }),
     );

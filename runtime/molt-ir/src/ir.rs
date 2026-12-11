@@ -2782,7 +2782,8 @@ mod json_parse_tests {
             cold.native_callable_binding =
                 Some(crate::tir::op_routing::NativeCallableBinding::ModuleAttr);
             cold.native_callable_symbol = Some("symbol".to_string());
-            cold.native_callable_abi = Some("molt".to_string());
+            cold.native_callable_abi =
+                Some(crate::native_callable_abi::NativeCallableAbi::ObjectCallV1);
             cold.builtin_name = Some("len".to_string());
             cold.runtime_symbol = Some("molt_len".to_string());
             cold.class_definition = Some("class:module:Owner".to_string());
@@ -4136,8 +4137,8 @@ mod json_parse_tests {
             Some("molt_scipy_ndimage_distance_transform_edt")
         );
         assert_eq!(
-            op.cold().native_callable_abi.as_deref(),
-            Some("molt.forward_f32_v1")
+            op.cold().native_callable_abi,
+            Some(crate::native_callable_abi::NativeCallableAbi::ForwardF32V1)
         );
     }
 
@@ -4220,10 +4221,12 @@ mod json_parse_tests {
                 ]
             }"#,
         )
-        .expect_err("native callable ABI tokens must be canonical");
+        .expect_err("an unknown ABI token fails the decode");
 
-        assert!(err.contains("unknown native_callable_abi `molt.forward_f33_v1`"));
-        assert!(err.contains(crate::native_callable_abi::NATIVE_CALLABLE_ABI_CHOICES));
+        assert!(
+            err.contains("unknown variant `molt.forward_f33_v1`"),
+            "{err}"
+        );
     }
 
     #[test]

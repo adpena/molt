@@ -1,4 +1,3 @@
-use crate::native_callable_abi::{NATIVE_CALLABLE_ABI_CHOICES, parse_native_callable_abi};
 use crate::tir::op_kinds_generated::{
     SimpleIrCallTargetRole, SimpleIrOpValueRule, SimpleIrReturnShape, SimpleIrRuntimeRequirements,
     SimpleIrVarFieldRole, kind_consumed_operand_table, kind_is_source_call,
@@ -947,22 +946,17 @@ fn validate_native_callable_fields(op: &OpIR) -> Result<(), String> {
             "invoke_ffi native callable export `{export_name}` requires native_callable_binding"
         ));
     };
-    let Some(abi) = op.cold().native_callable_abi.as_deref() else {
+    let Some(abi) = op.cold().native_callable_abi else {
         return Err(format!(
             "invoke_ffi native callable export `{export_name}` requires native_callable_abi"
         ));
     };
-    validate_clean_symbol(abi, "invoke_ffi native_callable_abi")?;
-    let Some(parsed_abi) = parse_native_callable_abi(abi) else {
-        return Err(format!(
-            "invoke_ffi native callable export `{export_name}` has unknown native_callable_abi `{abi}`; expected one of: {NATIVE_CALLABLE_ABI_CHOICES}"
-        ));
-    };
     if binding == crate::tir::op_routing::NativeCallableBinding::ModuleAttr
-        && parsed_abi.requires_direct_symbol_binding()
+        && abi.requires_direct_symbol_binding()
     {
         return Err(format!(
-            "invoke_ffi native callable export `{export_name}` uses module_attr direct-symbol ABI `{abi}`"
+            "invoke_ffi native callable export `{export_name}` uses module_attr direct-symbol ABI `{}`",
+            abi.token()
         ));
     }
     if binding == crate::tir::op_routing::NativeCallableBinding::DirectSymbol {
@@ -978,12 +972,13 @@ fn validate_native_callable_fields(op: &OpIR) -> Result<(), String> {
             "invoke_ffi native callable export `{export_name}` requires an args payload"
         ));
     };
-    if let Some(fixed_payload_arity) = parsed_abi.fixed_arity() {
+    if let Some(fixed_payload_arity) = abi.fixed_arity() {
         let expected = fixed_payload_arity
             + usize::from(binding == crate::tir::op_routing::NativeCallableBinding::ModuleAttr);
         if args.len() != expected {
             return Err(format!(
-                "invoke_ffi native callable export `{export_name}` with ABI `{abi}` has {} argument(s), expected {expected}",
+                "invoke_ffi native callable export `{export_name}` with ABI `{}` has {} argument(s), expected {expected}",
+                abi.token(),
                 args.len()
             ));
         }

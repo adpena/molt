@@ -184,7 +184,8 @@ fn program() -> SimpleIR {
                     cold.native_callable_export = Some("native_probe.execute".to_string());
                     cold.native_callable_binding =
                         Some(molt_ir::tir::op_routing::NativeCallableBinding::DirectSymbol);
-                    cold.native_callable_abi = Some("molt.object_call_v1".to_string());
+                    cold.native_callable_abi =
+                        Some(molt_ir::native_callable_abi::NativeCallableAbi::ObjectCallV1);
                     cold.native_callable_symbol = Some(SYMBOL.to_string());
                 }),
                 OpIR {

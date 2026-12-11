@@ -180,7 +180,7 @@ impl SimpleBackend {
         owns_cell_layout: bool,
         timing: bool,
         compile_start: &std::time::Instant,
-    ) -> NativeCodegenProgram {
+    ) -> Result<NativeCodegenProgram, molt_ir::function_table::FunctionReferenceError> {
         let use_llvm = backend.uses_llvm();
         assert!(
             source_facts.is_none()
@@ -334,7 +334,7 @@ impl SimpleBackend {
         let app_callable_manifest =
             native_manifest.unwrap_or_else(|| self.take_app_callable_manifest(ir));
         if use_llvm && !self.skip_shared_stdlib_partition {
-            externalize_shared_stdlib_partition(&self.environment, ir, &module_registry_roots);
+            externalize_shared_stdlib_partition(&self.environment, ir, &module_registry_roots)?;
         }
         let mut final_functions = self.prepare_final_tir(
             ir,
@@ -362,11 +362,11 @@ impl SimpleBackend {
             eprintln!("MOLT_BACKEND_TIMING: IR passes took {passes_elapsed:.2?}");
         }
 
-        NativeCodegenProgram {
+        Ok(NativeCodegenProgram {
             emit_resolver_here,
             app_callable_manifest,
             final_functions,
-        }
+        })
     }
 }
 

@@ -260,7 +260,7 @@ impl SimpleBackend {
             ir.resolve_function_references()?;
         }
         self.admit_program(&ir)?;
-        Ok(self.compile_selected(ir, backend))
+        self.compile_selected(ir, backend)
     }
 
     /// Admit a program's op shapes and program-slot custody before any pass
@@ -282,13 +282,17 @@ impl SimpleBackend {
         Ok(())
     }
 
-    fn compile_selected(mut self, ir: SimpleIR, backend: NativeCodegenBackend) -> CompileOutput {
+    fn compile_selected(
+        mut self,
+        ir: SimpleIR,
+        backend: NativeCodegenBackend,
+    ) -> Result<CompileOutput, crate::NativeApplicationError> {
         let timing = backend_timing_enabled(&self.environment);
         let compile_start = std::time::Instant::now();
         let mut ir = ir;
         let program =
-            self.prepare_native_codegen(&mut ir, None, backend, true, timing, &compile_start);
-        self.emit_prepared_object(program, backend, timing, compile_start)
+            self.prepare_native_codegen(&mut ir, None, backend, true, timing, &compile_start)?;
+        Ok(self.emit_prepared_object(program, backend, timing, compile_start))
     }
 
     pub(super) fn emit_prepared_object(
@@ -555,14 +559,16 @@ impl SimpleBackend {
         self.skip_shared_stdlib_partition = true;
         self.admit_program(&ir).map_err(|error| error.to_string())?;
         let start = std::time::Instant::now();
-        let program = self.prepare_native_codegen(
-            &mut ir,
-            None,
-            NativeCodegenBackend::Cranelift,
-            false,
-            backend_timing_enabled(&self.environment),
-            &start,
-        );
+        let program = self
+            .prepare_native_codegen(
+                &mut ir,
+                None,
+                NativeCodegenBackend::Cranelift,
+                false,
+                backend_timing_enabled(&self.environment),
+                &start,
+            )
+            .map_err(|error| error.to_string())?;
         let mut final_functions = program.final_functions;
         final_functions.bind_shared_bodies(shared_stdlib);
         let registry = self
@@ -602,7 +608,7 @@ impl SimpleBackend {
         owns_cell_layout: bool,
         timing: bool,
         compile_start: &std::time::Instant,
-    ) -> NativeCodegenProgram {
+    ) -> Result<NativeCodegenProgram, molt_ir::function_table::FunctionReferenceError> {
         // Validate declarations already present on input before any pass can
         // rewrite their callers. The post-preparation validation below also
         // covers declarations created by shared-stdlib externalization.
@@ -614,7 +620,7 @@ impl SimpleBackend {
             owns_cell_layout,
             timing,
             compile_start,
-        );
+        )?;
         let emit_resolver_here = prepared.emit_resolver_here;
         assert!(
             (self.code_slots.is_none() && self.module_registry.is_none()) || emit_resolver_here,
@@ -631,7 +637,7 @@ impl SimpleBackend {
                 .validate_function_linkage_abis(declarations)
                 .unwrap_or_else(|error| panic!("invalid native module context: {error}"));
         }
-        prepared
+        Ok(prepared)
     }
 
     /// Lower every final function into the code owner, then emit the program
