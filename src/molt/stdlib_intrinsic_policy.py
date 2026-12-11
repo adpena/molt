@@ -63,8 +63,6 @@ UNAVAILABLE_STDLIB_MODULES: frozenset[str] = frozenset(
         "_pyrepl.fancycompleter",
         "_pyrepl.layout",
         "_pyrepl.render",
-        "importlib.metadata._context",
-        "importlib.metadata._typing",
         "profiling",
         "profiling.sampling",
         "profiling.sampling.__main__",
