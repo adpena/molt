@@ -420,94 +420,113 @@ pub enum Node {
     },
 }
 
+/// Project the CPython class of a node. Both the typed protocol and
+/// source locations use this exhaustive dispatch. A second argument gives
+/// the CPython spelling when it differs from the variant identifier.
+#[macro_export]
+macro_rules! syntax_node_class {
+    ($node:expr, $project:ident) => {{
+        use $crate::Node as SyntaxNode;
+        match $node {
+            SyntaxNode::Module { .. } => $project!(Module),
+            SyntaxNode::FunctionDef {
+                is_async: false, ..
+            } => $project!(FunctionDef),
+            SyntaxNode::FunctionDef { is_async: true, .. } => $project!(AsyncFunctionDef),
+            SyntaxNode::ClassDef { .. } => $project!(ClassDef),
+            SyntaxNode::Return { .. } => $project!(Return),
+            SyntaxNode::Delete { .. } => $project!(Delete),
+            SyntaxNode::Assign { .. } => $project!(Assign),
+            SyntaxNode::TypeAlias { .. } => $project!(TypeAlias),
+            SyntaxNode::AugAssign { .. } => $project!(AugAssign),
+            SyntaxNode::AnnAssign { .. } => $project!(AnnAssign),
+            SyntaxNode::For {
+                is_async: false, ..
+            } => $project!(For),
+            SyntaxNode::For { is_async: true, .. } => $project!(AsyncFor),
+            SyntaxNode::While { .. } => $project!(While),
+            SyntaxNode::If { .. } => $project!(If),
+            SyntaxNode::With {
+                is_async: false, ..
+            } => $project!(With),
+            SyntaxNode::With { is_async: true, .. } => $project!(AsyncWith),
+            SyntaxNode::Match { .. } => $project!(Match),
+            SyntaxNode::Raise { .. } => $project!(Raise),
+            SyntaxNode::Try { is_star: false, .. } => $project!(Try),
+            SyntaxNode::Try { is_star: true, .. } => $project!(TryStar),
+            SyntaxNode::Assert { .. } => $project!(Assert),
+            SyntaxNode::Import { .. } => $project!(Import),
+            SyntaxNode::ImportFrom { .. } => $project!(ImportFrom),
+            SyntaxNode::Global { .. } => $project!(Global),
+            SyntaxNode::Nonlocal { .. } => $project!(Nonlocal),
+            SyntaxNode::Expr { .. } => $project!(Expr),
+            SyntaxNode::Pass => $project!(Pass),
+            SyntaxNode::Break => $project!(Break),
+            SyntaxNode::Continue => $project!(Continue),
+            SyntaxNode::BoolOp { .. } => $project!(BoolOp),
+            SyntaxNode::NamedExpr { .. } => $project!(NamedExpr),
+            SyntaxNode::BinOp { .. } => $project!(BinOp),
+            SyntaxNode::UnaryOp { .. } => $project!(UnaryOp),
+            SyntaxNode::Lambda { .. } => $project!(Lambda),
+            SyntaxNode::IfExp { .. } => $project!(IfExp),
+            SyntaxNode::Dict { .. } => $project!(Dict),
+            SyntaxNode::Set { .. } => $project!(Set),
+            SyntaxNode::ListComp { .. } => $project!(ListComp),
+            SyntaxNode::SetComp { .. } => $project!(SetComp),
+            SyntaxNode::DictComp { .. } => $project!(DictComp),
+            SyntaxNode::GeneratorExp { .. } => $project!(GeneratorExp),
+            SyntaxNode::Await { .. } => $project!(Await),
+            SyntaxNode::Yield { .. } => $project!(Yield),
+            SyntaxNode::YieldFrom { .. } => $project!(YieldFrom),
+            SyntaxNode::Compare { .. } => $project!(Compare),
+            SyntaxNode::Call { .. } => $project!(Call),
+            SyntaxNode::FormattedValue { .. } => $project!(FormattedValue),
+            SyntaxNode::Interpolation { .. } => $project!(Interpolation),
+            SyntaxNode::JoinedStr { .. } => $project!(JoinedStr),
+            SyntaxNode::TemplateStr { .. } => $project!(TemplateStr),
+            SyntaxNode::Constant { .. } => $project!(Constant),
+            SyntaxNode::Attribute { .. } => $project!(Attribute),
+            SyntaxNode::Subscript { .. } => $project!(Subscript),
+            SyntaxNode::Starred { .. } => $project!(Starred),
+            SyntaxNode::Name { .. } => $project!(Name),
+            SyntaxNode::List { .. } => $project!(List),
+            SyntaxNode::Tuple { .. } => $project!(Tuple),
+            SyntaxNode::Slice { .. } => $project!(Slice),
+            SyntaxNode::Comprehension { .. } => $project!(Comprehension, "comprehension"),
+            SyntaxNode::ExceptHandler { .. } => $project!(ExceptHandler),
+            SyntaxNode::Arguments { .. } => $project!(Arguments, "arguments"),
+            SyntaxNode::Arg { .. } => $project!(Arg, "arg"),
+            SyntaxNode::Keyword { .. } => $project!(Keyword, "keyword"),
+            SyntaxNode::Alias { .. } => $project!(Alias, "alias"),
+            SyntaxNode::WithItem { .. } => $project!(Withitem, "withitem"),
+            SyntaxNode::MatchCase { .. } => $project!(MatchCase, "match_case"),
+            SyntaxNode::MatchValue { .. } => $project!(MatchValue),
+            SyntaxNode::MatchSingleton { .. } => $project!(MatchSingleton),
+            SyntaxNode::MatchSequence { .. } => $project!(MatchSequence),
+            SyntaxNode::MatchMapping { .. } => $project!(MatchMapping),
+            SyntaxNode::MatchClass { .. } => $project!(MatchClass),
+            SyntaxNode::MatchStar { .. } => $project!(MatchStar),
+            SyntaxNode::MatchAs { .. } => $project!(MatchAs),
+            SyntaxNode::MatchOr { .. } => $project!(MatchOr),
+            SyntaxNode::TypeVar { .. } => $project!(TypeVar),
+            SyntaxNode::ParamSpec { .. } => $project!(ParamSpec),
+            SyntaxNode::TypeVarTuple { .. } => $project!(TypeVarTuple),
+        }
+    }};
+}
+
 impl Node {
     /// The CPython class name (`type(node).__name__`).
     pub fn kind(&self) -> &'static str {
-        match self {
-            Self::Module { .. } => "Module",
-            Self::FunctionDef {
-                is_async: false, ..
-            } => "FunctionDef",
-            Self::FunctionDef { is_async: true, .. } => "AsyncFunctionDef",
-            Self::ClassDef { .. } => "ClassDef",
-            Self::Return { .. } => "Return",
-            Self::Delete { .. } => "Delete",
-            Self::Assign { .. } => "Assign",
-            Self::TypeAlias { .. } => "TypeAlias",
-            Self::AugAssign { .. } => "AugAssign",
-            Self::AnnAssign { .. } => "AnnAssign",
-            Self::For {
-                is_async: false, ..
-            } => "For",
-            Self::For { is_async: true, .. } => "AsyncFor",
-            Self::While { .. } => "While",
-            Self::If { .. } => "If",
-            Self::With {
-                is_async: false, ..
-            } => "With",
-            Self::With { is_async: true, .. } => "AsyncWith",
-            Self::Match { .. } => "Match",
-            Self::Raise { .. } => "Raise",
-            Self::Try { is_star: false, .. } => "Try",
-            Self::Try { is_star: true, .. } => "TryStar",
-            Self::Assert { .. } => "Assert",
-            Self::Import { .. } => "Import",
-            Self::ImportFrom { .. } => "ImportFrom",
-            Self::Global { .. } => "Global",
-            Self::Nonlocal { .. } => "Nonlocal",
-            Self::Expr { .. } => "Expr",
-            Self::Pass => "Pass",
-            Self::Break => "Break",
-            Self::Continue => "Continue",
-            Self::BoolOp { .. } => "BoolOp",
-            Self::NamedExpr { .. } => "NamedExpr",
-            Self::BinOp { .. } => "BinOp",
-            Self::UnaryOp { .. } => "UnaryOp",
-            Self::Lambda { .. } => "Lambda",
-            Self::IfExp { .. } => "IfExp",
-            Self::Dict { .. } => "Dict",
-            Self::Set { .. } => "Set",
-            Self::ListComp { .. } => "ListComp",
-            Self::SetComp { .. } => "SetComp",
-            Self::DictComp { .. } => "DictComp",
-            Self::GeneratorExp { .. } => "GeneratorExp",
-            Self::Await { .. } => "Await",
-            Self::Yield { .. } => "Yield",
-            Self::YieldFrom { .. } => "YieldFrom",
-            Self::Compare { .. } => "Compare",
-            Self::Call { .. } => "Call",
-            Self::FormattedValue { .. } => "FormattedValue",
-            Self::Interpolation { .. } => "Interpolation",
-            Self::JoinedStr { .. } => "JoinedStr",
-            Self::TemplateStr { .. } => "TemplateStr",
-            Self::Constant { .. } => "Constant",
-            Self::Attribute { .. } => "Attribute",
-            Self::Subscript { .. } => "Subscript",
-            Self::Starred { .. } => "Starred",
-            Self::Name { .. } => "Name",
-            Self::List { .. } => "List",
-            Self::Tuple { .. } => "Tuple",
-            Self::Slice { .. } => "Slice",
-            Self::Comprehension { .. } => "comprehension",
-            Self::ExceptHandler { .. } => "ExceptHandler",
-            Self::Arguments { .. } => "arguments",
-            Self::Arg { .. } => "arg",
-            Self::Keyword { .. } => "keyword",
-            Self::Alias { .. } => "alias",
-            Self::WithItem { .. } => "withitem",
-            Self::MatchCase { .. } => "match_case",
-            Self::MatchValue { .. } => "MatchValue",
-            Self::MatchSingleton { .. } => "MatchSingleton",
-            Self::MatchSequence { .. } => "MatchSequence",
-            Self::MatchMapping { .. } => "MatchMapping",
-            Self::MatchClass { .. } => "MatchClass",
-            Self::MatchStar { .. } => "MatchStar",
-            Self::MatchAs { .. } => "MatchAs",
-            Self::MatchOr { .. } => "MatchOr",
-            Self::TypeVar { .. } => "TypeVar",
-            Self::ParamSpec { .. } => "ParamSpec",
-            Self::TypeVarTuple { .. } => "TypeVarTuple",
+        macro_rules! spelling {
+            ($class:ident) => {
+                stringify!($class)
+            };
+            ($class:ident, $name:literal) => {
+                $name
+            };
         }
+        crate::syntax_node_class!(self, spelling)
     }
 
     /// Statement nodes (`isinstance(node, ast.stmt)`).
