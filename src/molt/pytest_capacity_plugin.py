@@ -47,12 +47,16 @@ import signal
 import subprocess
 import time
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
 from molt import host_capacity
 from molt.pytest_junit import NODE_ID_PROPERTY
+
+if TYPE_CHECKING:
+    from xdist.scheduler.protocol import Scheduling
+    from xdist.workermanage import WorkerController
 
 _GIB = 1024**3
 
@@ -261,7 +265,7 @@ def _exit_text(popen: subprocess.Popen[bytes] | None) -> str:
 
 
 @pytest.hookimpl(optionalhook=True)
-def pytest_testnodedown(node: Any, error: object | None) -> None:
+def pytest_testnodedown(node: WorkerController, error: object | None) -> None:
     if error is None:
         return
     worker = node.gateway.id
@@ -275,7 +279,7 @@ def pytest_testnodedown(node: Any, error: object | None) -> None:
 
 @pytest.hookimpl(optionalhook=True)
 def pytest_handlecrashitem(
-    crashitem: str, report: pytest.TestReport, sched: Any
+    crashitem: str, report: pytest.TestReport, sched: Scheduling
 ) -> None:
     status = _exit_status.get(report.node.gateway.id)  # type: ignore[attr-defined]
     if status is not None:
