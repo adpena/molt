@@ -495,23 +495,13 @@ closures (no finding closes as "measured, not worth it") carries the intent.
 
 ### A7. Dispatch prompts + subagent contract as code
 
-**Current contract:** `AGENTS.md` owns standing policy. `tools/dispatch_prompt.py`
-requires validated task bounds: outcome, deliverable, integration and proof
-owners, starting aperture, reserved paths, extra proof commands, time budget and
-stop condition. Implementation workers extend to canonical owners of their
-invariant with tests and generated outputs, report each extension and a class
-sweep, and return incomplete work only for reserved paths, unsettled semantics,
-budget or the explicit stop condition. Standard proof families remain available
-when the extra-command array is empty; the named proof owner selects affected
-obligations. See `docs/ops/MULTI_AGENT_COORDINATION.md` for dispatch details.
-`tools/subagent_contract.py` supplies optional routing blocks aligned with that
-policy. The former unconditional full-suite, reproduce-every-PASS and per-turn
-landing instructions are replaced by changed-contract proof, evidence reuse and
-parent-owned integration. Read-only work returns findings; it does not create
-another proof or landing lane. `tools/check_subagent_contract.py` checks routing
-integrity; the existing behavioral tests exercise missing/invalid bounds and
-composed assignments. These checks cannot enforce an agent's later tool use;
-the parent monitors the declared budget and stops scope drift.
+`AGENTS.md` owns standing policy. [Dispatch and handoff](../ops/MULTI_AGENT_COORDINATION.md#startup-discovery)
+defines the bounds validated by `tools/dispatch_prompt.py` and when to select
+optional blocks from `tools/subagent_contract.py`. The assigned stop condition
+controls completion. `tools/check_subagent_contract.py` checks block integrity.
+Behavioral tests exercise the composed brief. The integrator supervises scope,
+proof ownership and landing.
+
 **Mechanizes:** M05, M06, M12, M70. **Composes with:** agent_coordination.py,
 ORCHESTRATION.md conventions.
 

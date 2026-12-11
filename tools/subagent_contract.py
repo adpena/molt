@@ -3,7 +3,7 @@
 
 Routing blocks do not add proof, research or landing obligations. The composer
 requires an outcome, deliverable, owners, starting aperture, reserved paths,
-extra proof commands, budget and stop condition. Historical doctrine is documented
+extra proof commands and stop condition. Historical doctrine is documented
 in the owning apparatus doc.
 """
 
@@ -18,7 +18,6 @@ __all__ = [
     "GIT_CUSTODY",
     "GROUNDED_PROGRESS",
     "HANDOFF_PRECHECK",
-    "KEY_PHRASES",
     "LANDING_CONTRACT",
     "MECHANIZES",
     "MODEL_TIER",
@@ -33,40 +32,12 @@ __all__ = [
     "standard_contract",
 ]
 
-# Mandatory identity is outside the selectable routing-block registry.
-PROJECT_IDENTITY = """\
-Molt is a world-class, early-stage ahead-of-time (AOT) compiler for Python, not an interpreter.
-Build it the way leading compilers are built (LLVM and MLIR, Cranelift, rustc, GraalVM Native Image,
-mypyc, Codon). Prove facts at compile and build time in the closed world (spec 0216); compiled code
-calls the runtime only for work it cannot do itself.
-
-Work the way an early-stage, world-class AOT compiler project works (Bun's early years, Zig, Go
-2009-2012, early LLVM): before each decision, ask what such a project would do, and do it. Keep
-trunk green and moving with small changes; delete instead of keeping compatibility; prefer
-differential end-to-end tests over tests that pin an implementation; add process only for a
-measured bottleneck.
-
-Typing is our friend. Identity is typed, never spelled: runtime names are `NameId`; op kinds,
-exceptions and intrinsics are generated closed types; facts live on typed SSA values. Never compare,
-intern, allocate or look up a name that the compiler or the runtime can know: no
-`attr_name_bits_from_bytes`, no byte or str literal of a registered name, no string-keyed fact. When
-the typed form does not exist yet, add it at its one authority (for example the runtime name table)
-and use it; do not spell the name.
-
-Design data first. Prefer flat arrays indexed by dense typed ids over hash tables, indices over
-pointers, structures of arrays over arrays of structures, and hot bits packed into the index or the
-value word. A cache is a sign of a slow design: do not add one; redesign so the work is done once at
-build time or is cheap enough to repeat. (Content-addressed build caching of whole artifacts is not
-such a cache.)
-
-On a hot path, measure instructions retired and runtime calls per iteration before and after."""
-
-# --- The named contract blocks -------------------------------------------------------------
-#
-# Each constant is one self-contained instruction block. Keep them ASCII (molt runs on a
-# Windows cp1252 console; M43's read/write encoding class extends to what we print) and keep
-# the KEY_PHRASES fragment verbatim so the anti-rot gate can prove the block still says what
-# it must.
+PROJECT_IDENTITY = (
+    "Molt compiles Python ahead of time to standalone native and WASM programs. "
+    "Carry typed facts through SSA. Resolve immutable facts at compile time. "
+    "A guard, cache or site record requires a possible writer named in diagnostics "
+    "and measured justification."
+)
 
 GROUNDED_PROGRESS = (
     "GROUNDED PROGRESS: audit each claim against a tool result or matching retained evidence. "
@@ -75,13 +46,8 @@ GROUNDED_PROGRESS = (
 )
 
 NO_ENDING_ON_PROMISES = (
-    "COMPLETE THE ASSIGNMENT: check your last paragraph against the assigned deliverable and "
-    "stop condition. Finish that deliverable and return it; a bounded audit or review ends with "
-    "its findings. Diagnose ordinary obstacles (errors, timeouts, a failing test, a regression "
-    "your own change causes, a flaky tool) and work through them; they are not reasons to stop. "
-    "Stop only for a deliberate blocker: a reserved path, a decision that widens the verified "
-    "subset or the owner's scope, or a destructive or external action. The parent owns "
-    "integration and resolves reserved-path conflicts and unsettled semantic decisions."
+    "COMPLETE THE ASSIGNMENT: return the deliverable at the stated stop condition. "
+    "A timeout or failure count alone cannot identify a blocker."
 )
 
 VERIFY_CHANGED_CONTRACT = (
@@ -118,24 +84,16 @@ NO_FAKES = (
 )
 
 HANDOFF_PRECHECK = (
-    "HANDOFF PRECHECK: before reporting a commit ready, run `python -B tools/molt_dev.py land "
-    "--repo <your checkout> --precheck-only` with the slot image. It applies the plan's "
-    "repairs (committing any change), then runs the landing's static gates and its try run "
-    "(changed-crate Clippy, changed tests and their direct readers) "
-    "within the precheck budget "
-    "through main's controller, and queues nothing; a budget refusal exits 1. Run it and your changed tests from the "
-    "landing runner's plain environment (`env -u CARGO_TARGET_DIR -u UV_PROJECT_ENVIRONMENT "
-    "TMPDIR=<data-volume dir>`), never under a sourced lane env.sh: its exported selectors hide "
-    "failures the runner sees. Fix every failure. Commit each green slice at once with exact "
-    "paths; uncommitted work dies with the worker."
+    "HANDOFF PRECHECK: for a landing-ready commit the proof owner runs "
+    "tools/molt_dev.py land --repo <checkout> --precheck-only and changed tests in the "
+    "runner's plain environment outside lane env.sh. Precheck can commit repairs and "
+    "queues nothing. Resolve ownership before allowing repairs."
 )
 
 GIT_CUSTODY = (
     "GIT CUSTODY: use the assigned managed checkout and exact owned paths; preserve other work. "
     "NEVER `git add -A` or broadly stage, reset, clean or overwrite. Reuse existing WIP and "
-    "lanes; the integration owner owns publication and retirement under AGENTS.md. Generated "
-    "outputs of sources you change are in your write scope; regenerate them with "
-    "`tools/generators.py write`."
+    "lanes. Regenerate affected projections within scope. Escalate reserved outputs."
 )
 
 BUILD_ENV = (
@@ -155,8 +113,8 @@ DISTILL = (
 MODEL_TIER = (
     "MODEL AND DELEGATION: inherit the selected model and effort unless the operator or "
     "AGENTS.md directs otherwise. Never delegate: spawn no subagent, fork, Codex session or "
-    "other agent, and hand no part of the outcome to another worker. You own the whole "
-    "outcome; only the integrator dispatches. Open no independent proof fanout and no new "
+    "other agent. You own the assigned "
+    "deliverable. Only the integrator dispatches. Open no independent proof fanout and no new "
     "integration lane."
 )
 
@@ -176,14 +134,12 @@ DESIGN_REVIEW = (
     "DESIGN REVIEW (Elephant Goldfish Model): the egm plugin from "
     "github.com/google/elephant-goldfish-model is the authority for the method; read its files, "
     "not a summary of them. A Goldfish review needs fresh-context reviewer agents, and workers "
-    "spawn none, so the integrator runs it. Before implementation, write design.md beside your "
+    "spawn none, so the integrator runs it. For a design assignment, write design.md beside your "
     "brief, outside tracked source (the public-source boundary refuses a tracked artifacts/ "
     "entry, HF-768), against the plugin's resources/document_standards/feature-spec-standard.md: the "
     "measured problem, prior art, the mechanism, its invariants, the test plan and the consumers "
-    "it changes, meaning every hand-written list of sibling modules (proof-plan authority inputs "
-    "and globs, capture and closure lists, fingerprint role tables), every test fake of a changed "
-    "boundary or record, every reader of a new or newly set environment variable, every registry "
-    "and generated projection, and any existing runner, cell or tool that already does the job. "
+    "it changes. Trace affected rules, fixtures, environment readers, registries and "
+    "projections. Identify existing tools or cells that already do the job. "
     "List those consumer files in a GoldfishContext section, and add a Threading section: new "
     "global or static mutable state with its owner, every reliance on the interpreter lock, and "
     "refcount sequences checked against biased counting (call_anatomy.md 4.6; HF-980). design.md "
@@ -194,13 +150,12 @@ DESIGN_REVIEW = (
     "Structural requirements, such as one authority or no duplicate implementation, belong in "
     "those invariants and their generated checks, because output tests cannot see them. Keep "
     "the skeleton short: it states only the decisions that bind the implementation. Save "
-    "design.md (never commit it), report its path, and stop: the integrator runs egm-review and egm-resolve on it, "
-    "skeleton included, and returns the settled findings and skeleton as a dated Correction in "
-    "this brief; you implement against that and keep its types, signatures and owners. A "
-    "one-line fix needs no "
-    "design.md, and a brief that names a design whose Goldfish round is already recorded is "
-    "implemented against that design: write no new design.md and do not stop for review. "
-    "After implementation the integrator runs egm-drift-report against the design."
+    "design.md outside tracked source and return its path. The integrator runs egm-review "
+    "and egm-resolve before implementation and supplies the settled design and skeleton "
+    "in the implementation brief or a dated Correction. Keep its types, signatures and "
+    "owners. A one-line fix needs no design. If the brief names a design with a recorded "
+    "Goldfish round, use it without another review stop. The integrator runs "
+    "egm-drift-report after implementation."
 )
 
 TYPED_FACTS = (
@@ -211,14 +166,14 @@ TYPED_FACTS = (
     "Wrap a stringly framework API (pytest marks, CLI flags, JSON fields) in a typed "
     "constructor at its boundary. Annotate every parameter and return; no Any, no bare "
     "`type: ignore`. A runtime validator alone never satisfies this rule. A design "
-    "skeleton states each fact's type. A review answers: list every fact carried as str, "
-    "dict, Any or an untyped value, and say why a closed type is impossible or slower. "
+    "skeleton states each fact's type. Justify each exception in the changed contract. "
     "`tools/check_typed_facts.py` blocks new untyped signatures at landing."
 )
 
 # --- Registry (consumed by the anti-rot gate + the tests) ----------------------------------
 
 CONTRACT_CONSTANT_NAMES: tuple[str, ...] = (
+    "PROJECT_IDENTITY",
     "GROUNDED_PROGRESS",
     "NO_ENDING_ON_PROMISES",
     "VERIFY_CHANGED_CONTRACT",
@@ -238,6 +193,7 @@ CONTRACT_CONSTANT_NAMES: tuple[str, ...] = (
 )
 
 MECHANIZES: dict[str, str] = {
+    "PROJECT_IDENTITY": "M05",
     "GROUNDED_PROGRESS": "M05",
     "NO_ENDING_ON_PROMISES": "M12",
     "VERIFY_CHANGED_CONTRACT": "M05",
@@ -256,39 +212,9 @@ MECHANIZES: dict[str, str] = {
     "HANDOFF_PRECHECK": "M05/M12",
 }
 
-KEY_PHRASES: dict[str, str] = {
-    "GROUNDED_PROGRESS": "audit each claim against a tool result",
-    "NO_ENDING_ON_PROMISES": "check your last paragraph",
-    "VERIFY_CHANGED_CONTRACT": "Reuse matching evidence",
-    "EVIDENCE_REVIEW": "against the written specification",
-    "WEB_AUTHORITY": "primary sources",
-    "LANDING_CONTRACT": "integration owner",
-    "NO_FAKES": "zero stubs, zero theater",
-    "GIT_CUSTODY": "NEVER `git add -A`",
-    "BUILD_ENV": "never change source, seal, worktree, or toolchain custody",
-    "DISTILL": "advances the assigned outcome",
-    "MODEL_TIER": "Never delegate",
-    "TRIALITY_WIRING": "all three legs",
-    "PREMISE_VERIFICATION": "before your first Write",
-    "DESIGN_REVIEW": "Elephant Goldfish",
-    "TYPED_FACTS": "closed type generated from its one authority",
-    "HANDOFF_PRECHECK": "--precheck-only",
-}
 
-
-def standard_contract(names: tuple[str, ...] | None = None) -> str:
-    """Compose the contract text for a dispatcher prompt.
-
-    Args:
-        names: the constant names to include, in the order given (deduped). ``None`` (the
-            default) composes every block in :data:`CONTRACT_CONSTANT_NAMES` order.
-
-    Returns:
-        The selected blocks joined by blank lines. Raises ``KeyError`` if a requested name
-        is not a known contract constant (a typo must fail loud, never silently drop a block).
-    """
-    if names is None:
-        names = CONTRACT_CONSTANT_NAMES
+def standard_contract(names: tuple[str, ...]) -> str:
+    """Join selected blocks once, rejecting unknown names."""
     seen: set[str] = set()
     blocks: list[str] = []
     for name in names:
