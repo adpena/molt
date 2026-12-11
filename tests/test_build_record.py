@@ -1165,8 +1165,9 @@ def test_the_process_start_comes_from_the_kernel() -> None:
     after = time.time_ns()
     assert child.returncode == 0, child.stderr
     started = int(child.stdout)
-    # Linux reports boot time in whole seconds, rounded down.
-    assert before - 1_100_000_000 <= started <= after
+    # Exact to a clock tick; a guest clock step (about 160 ms) can move the
+    # boot epoch. The whole-second btime this replaced ran up to 1 s early.
+    assert before - 250_000_000 <= started <= after
 
 
 def test_refusals_and_changes_after_the_read_block_the_record(tmp_path: Path) -> None:

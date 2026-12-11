@@ -13,8 +13,22 @@ import sys
 import time
 
 
+# One process has one start. The Linux estimate reads two clocks, so its
+# nanoseconds vary between reads, and a clock step moves it; every caller in
+# a process must bound by the same value. Keyed by pid: a fork has its own.
+_STARTED: tuple[int, int | None] | None = None
+
+
 def current_process_started_ns() -> int | None:
     """Unix-epoch nanoseconds at or before this process's start, or None."""
+    global _STARTED
+    pid = os.getpid()
+    if _STARTED is None or _STARTED[0] != pid:
+        _STARTED = (pid, _read_started_ns())
+    return _STARTED[1]
+
+
+def _read_started_ns() -> int | None:
     try:
         if sys.platform.startswith("linux"):
             return _linux_started_ns()
