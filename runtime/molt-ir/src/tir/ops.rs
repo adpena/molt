@@ -1721,6 +1721,14 @@ impl TirOp {
         }
     }
 
+    /// An unverified check cannot establish that its taken path is empty.
+    pub fn exception_edge_may_write_heap(&self) -> bool {
+        self.opcode == OpCode::CheckException
+            && self
+                .exception_edge_body()
+                .is_none_or(ExceptionEdgeBody::may_write_heap)
+    }
+
     pub(crate) fn exception_edge_diagnostics(&self) -> [Option<&'static str>; 2] {
         if self.opcode != OpCode::CheckException {
             return [None, None];

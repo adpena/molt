@@ -112,11 +112,7 @@ pub(super) fn compute_with_cfg(
                     .entry(handler)
                     .or_default()
                     .push(IncomingEdge::Exception(bid, index));
-                if last_def.is_some_and(|last| index < last)
-                    || op
-                        .exception_edge_body()
-                        .is_some_and(|body| body.may_write_heap())
-                {
+                if last_def.is_some_and(|last| index < last) || op.exception_edge_may_write_heap() {
                     early_handlers.insert(handler);
                 }
             }
@@ -238,10 +234,7 @@ pub(super) fn compute_with_cfg(
                 // The check only observes pending state on the normal path.
                 // Traceback publication belongs to this one taken edge.
                 let mut taken = current;
-                if op
-                    .exception_edge_body()
-                    .is_some_and(|body| body.may_write_heap())
-                {
+                if op.exception_edge_may_write_heap() {
                     taken = MemVersion(next_version);
                     next_version += 1;
                     result.defs.insert(

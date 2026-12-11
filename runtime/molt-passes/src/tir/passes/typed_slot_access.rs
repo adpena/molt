@@ -395,10 +395,7 @@ pub fn analyze(
                     .get(&target)
                     .is_some_and(|preds| preds.as_slice() == [bid])
             {
-                if op
-                    .exception_edge_body()
-                    .is_some_and(|body| body.may_write_heap())
-                {
+                if op.exception_edge_may_write_heap() {
                     early_arrivals = Some(PristineObjects::default());
                 } else if let Some(state) = &mut early_arrivals {
                     intersect_slot_presence(state, &pristine);
@@ -631,10 +628,12 @@ impl FreshStoreFacts<'_> {
         for (index, op) in block.ops.iter().enumerate() {
             // The handler sees the facts before the transfer, less the
             // instances it receives under another name.
-            if let Some(handler) =
-                crate::tir::dominators::exception_transfer_target(op, &self.labels)
+            if exception_edge_binds_handler_arguments(op.opcode)
+                && let Some(handler) = exception_transfer_target(op, &self.labels)
             {
-                if op.operands.is_empty() {
+                if op.exception_edge_may_write_heap() || op.is_async_work_poll() {
+                    edge(handler, &FreshObjects::default());
+                } else if op.operands.is_empty() {
                     edge(handler, fresh);
                 } else {
                     let mut handed = fresh.clone();
