@@ -188,24 +188,30 @@ def _advance_last_green(
 def _apply_retained_green(
     git: Git, paths: QueuePaths, upstream_ref: str, green: str | None
 ) -> str | None:
-    """Apply the newest decisive verdict when it is green past the ref."""
+    """Apply the newest green verdict past the ref that main still contains.
+
+    A newer red verdict on a later commit does not hide it: last green names
+    the newest green commit of main's history, not the latest verdict.
+    """
     if green is None:
         return green
-    newest = postsubmit_results(paths, limit=1, statuses=DECISIVE_POSTSUBMIT)
-    if not newest:
-        return green
-    commit = newest[0]["commit"]
-    if (
-        PostsubmitStatus(newest[0]["status"]) is not PostsubmitStatus.GREEN
-        or commit == green
-    ):
-        return green
+    greens = postsubmit_results(paths, statuses=frozenset({PostsubmitStatus.GREEN}))
+    commit = None
     try:
-        refused = (
-            _advance_last_green(git, upstream_ref, commit, green)
-            if git.is_ancestor(green, commit)
-            else f"{green} is not an ancestor of it"
+        main = git.rev_parse(upstream_ref)
+        commit = next(
+            (
+                record["commit"]
+                for record in greens
+                if record["commit"] != green
+                and git.is_ancestor(green, record["commit"])
+                and git.is_ancestor(record["commit"], main)
+            ),
+            None,
         )
+        if commit is None:
+            return green
+        refused = _advance_last_green(git, upstream_ref, commit, green)
     except DriverError as exc:
         refused = str(exc)
     if refused:

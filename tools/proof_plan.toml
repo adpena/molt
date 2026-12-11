@@ -6385,16 +6385,16 @@ gates = [
 # dev-fast cell, which no landing ran. molt-runtime runs through its runtime
 # gate; a member no command names runs `cargo test -p <member> --lib`. A
 # declared member that runs 0 tests fails.
-# It runs at postsubmit only, on every landed commit, over every reached
-# crate and cell. Gate yield, 2026-12-07 (owner approval): 148 presubmit runs,
-# 20.8 gate-hours (506 s a run), 0 real catches; its five candidate failures
-# were all build capacity refusals (DiskCapacityError), not test failures.
-# changed-clippy still compiles every crate at presubmit; a worker runs the
-# focused tests of what it changed.
+# The consumer gate runs it before each commit (`commit = true`) and records
+# the pass under its gate key; a landing reuses that pass for the exact
+# candidate tree and runs the gate itself otherwise, and postsubmit runs it
+# again. Postsubmit-only (2026-12-07, after 0 catches in 148 presubmit runs)
+# let the typed-callee and typed-payload chains (c841d407e9, 4cabf01713) land
+# with 67 red lib tests on 2026-12-10.
 [[rule]]
 name = "rust-test-changed"
 toolchains = ["python", "rustc", "cargo"]
-modes = ["postsubmit"]
+commit = true
 description = "Whole-crate lib tests, in every declared profile and feature cell, for every Cargo package a change reaches."
 globs = [
   "runtime/**",
@@ -6567,41 +6567,6 @@ pytest = [
 
 # --- Rust source backend -----------------------------------------------
 # --- LLVM backend Rust (adds the +llvm lib test lane) --------------------
-
-[[rule]]
-name = "native-literal-cell-custody"
-toolchains = ["python", "rustc", "cargo"]
-modes = ["presubmit"]
-precheck = true
-commit = true
-description = "Check typed native operands, suspension order, verifier shapes, and typed frame and refinement consumers."
-globs = [
-  "runtime/molt-ir/src/ir_schema.rs",
-  "runtime/molt-ir/src/literal_payload.rs",
-  "runtime/molt-ir/src/tir/serialize.rs",
-  "runtime/molt-ir/src/tir/verify.rs",
-  "runtime/molt-backend-native/src/codegen_ssa/constants.rs",
-  "runtime/molt-backend-native/src/codegen_ssa/walk.rs",
-  "runtime/molt-passes/src/tir/lower_to_simple/runner.rs",
-  "runtime/molt-passes/src/tir/lower_to_simple/tests/basic_roundtrip.rs",
-  "runtime/molt-passes/src/tir/lower_to_simple/tests/block_order.rs",
-  "runtime/molt-passes/src/tir/passes/alias_analysis/tests.rs",
-  "runtime/molt-passes/src/tir/passes/frame_elision/tests.rs",
-  "runtime/molt-passes/src/tir/passes/inliner/observable_splice.rs",
-  "runtime/molt-passes/src/tir/passes/inliner/packed_wrapper_prefix.rs",
-  "runtime/molt-passes/src/tir/passes/inliner/sync_frame.rs",
-  "runtime/molt-passes/src/tir/passes/inliner/tests/splice.rs",
-  "runtime/molt-passes/src/tir/passes/module_slot_promotion/gates.rs",
-  "runtime/molt-passes/src/tir/passes/packed_region.rs",
-  "runtime/molt-passes/src/tir/type_refine/tests/mod.rs",
-  "runtime/molt-passes/src/tir/type_refine/tests/result_integer_bits.rs",
-  "runtime/molt-passes/tests/tir/ownership_memory/module_slot_promotion.rs",
-]
-gates = [
-  "cargo test --locked --profile dev-fast -p molt-backend-native --features molt-backend-native/native-backend --lib -- probing_a_literal_cell_only_sees_an_actual_fill_of_its_kind_and_payload an_unpacked_sequence_binds_each_target_the_runtime_wrote a_closure_slot_store_is_read_back_from_the_owners_payload",
-  "cargo test --locked --profile dev-fast -p molt-ir -p molt-passes --lib --no-fail-fast -- typed_origin_roundtrips_and_legacy_identity_channels_are_rejected generated_preserved_shapes_fail_before_target_lowering generated_shapes_reject_incomplete_and_excess_payloads_without_defaults three_suspensions_keep_resume_adjacency_default_and_metadata state_yield_resume_continuation_is_linearized_immediately_after_suspend a_frame_entering_callee_splices_with_its_frame_observable a_joined_home_gains_its_parameter_in_the_spliced_copy_only trace_lifecycle_is_nonowning_but_observes_arbitrary_heap a_leaf_over_exact_ints_links_no_record checked_runtime_integer_success_flows_to_arithmetic_and_keeps_promoted_storage",
-  "cargo test --locked --profile dev-fast -p molt-passes --features test-util --test ownership_memory_contracts -- threading_reachability_disables_promotion_module_wide",
-]
 
 [[rule]]
 name = "backend-llvm"
@@ -6846,12 +6811,7 @@ globs = [
   "wasm/native_callable_abi_generated.js",
   "tests/test_gen_native_callable_abi.py",
 ]
-gates = [
-  # One feature-unified build and the existing fast host profile exercise the
-  # same IR/native libtest family without a separate default-test dependency
-  # tree. native_callable includes native_callable_abi.
-  "cargo test --locked --profile dev-fast -p molt-ir -p molt-backend-native --features molt-backend-native/native-backend,molt-backend-native/llvm --lib --no-fail-fast -- native_callable scoped_frame_record_captures_a_zero_home_owner_and_skips_a_frameless_pop builtin_func_rejects_compiled_target_even_with_declared_machine_signature",
-]
+gates = []
 pytest = [
   "tests/test_gen_native_callable_abi.py",
 ]

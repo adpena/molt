@@ -17,8 +17,8 @@ Landing checks execute the generator and authority inputs captured from the exac
 | Hand-maintained path-to-proof authorities | 4 | 1 |
 | CI selection families | 5 | 15 |
 | Hashed executable authority inputs | 1 | 459 |
-| Local path rules | 35 | 97 |
-| Unique local commands | 73 | 92 |
+| Local path rules | 35 | 96 |
+| Unique local commands | 73 | 88 |
 | Handwritten Python classifier rule tables | 5 | 0 |
 
 ## CI families
@@ -434,7 +434,6 @@ Local commands declare Cargo target access independently of toolchain availabili
 | `maintained-regalloc-moves` | 1 | 1 |
 | `native-object-emission` | 5 | 1 |
 | `maintained-zlib-counters` | 13 | 2 |
-| `native-literal-cell-custody` | 20 | 3 |
 | `backend-llvm` | 8 | 1 |
 | `tir-midend` | 9 | 2 |
 | `wasm-host` | 9 | 2 |
@@ -445,7 +444,7 @@ Local commands declare Cargo target access independently of toolchain availabili
 | `python-identity-catalog-authority` | 9 | 0 |
 | `builtin-binding-guard-authority` | 9 | 1 |
 | `wasm-optimizer-policy` | 6 | 1 |
-| `native-callable-abi` | 22 | 1 |
+| `native-callable-abi` | 22 | 0 |
 | `native-launch-abi` | 9 | 1 |
 | `runtime-regex` | 16 | 2 |
 | `stringprep-leaf` | 2 | 1 |

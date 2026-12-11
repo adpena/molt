@@ -836,21 +836,21 @@ def build_order(cells: Sequence[Cell], plan: ProofPlan) -> list[Cell]:
             ) from exc
         return tuple(sorted(delta.items()))
 
-    keys = {cell.label: key(cell) for cell in cells}
+    keys = {cell.key: key(cell) for cell in cells}
     first: dict[tuple[tuple[str, str], ...], int] = {}
     for index, cell in enumerate(cells):
-        first.setdefault(keys[cell.label], index)
-    return sorted(cells, key=lambda cell: first[keys[cell.label]])
+        first.setdefault(keys[cell.key], index)
+    return sorted(cells, key=lambda cell: first[keys[cell.key]])
 
 
 def failed_tests(
-    cells: Sequence[Cell], results: Mapping[str, CellResult]
+    cells: Sequence[Cell], results: Mapping[CellKey, CellResult]
 ) -> list[dict] | None:
     """Each failed cell's rerun of its failed tests, or None when a failure
     is not a named failed test (a build failure, a missing summary)."""
     reruns: list[dict] = []
     for cell in cells:
-        result = results[cell.label]
+        result = results[cell.key]
         if not result.problems:
             continue
         if not result.failed or not all(
@@ -998,7 +998,9 @@ def main(argv: list[str] | None = None) -> int:
     records: list[dict] = []
     totals: dict[str, int] = {}
     declared: set[str] = set()
-    results: dict[str, CellResult] = {}
+    # Keyed by cell: several cells can share one source label, and a later
+    # pass must never replace an earlier cell's failure.
+    results: dict[CellKey, CellResult] = {}
     printing = threading.Lock()
     hard_failure = threading.Event()
     gate_started = time.monotonic()
@@ -1016,7 +1018,7 @@ def main(argv: list[str] | None = None) -> int:
             )
         try:
             result = run_cell(cell, root=ROOT, plan=proof_plan, echo=echo)
-            if result.problems and failed_tests((cell,), {cell.label: result}) is None:
+            if result.problems and failed_tests((cell,), {cell.key: result}) is None:
                 hard_failure.set()
             return result
         except ToolchainNotProvisioned:
@@ -1045,7 +1047,7 @@ def main(argv: list[str] | None = None) -> int:
         try:
             for future in as_completed(pending):
                 if (result := future.result()) is not None:
-                    results[pending[future].label] = result
+                    results[pending[future].key] = result
         except ToolchainNotProvisioned as exc:
             for future in pending:
                 future.cancel()
@@ -1055,7 +1057,7 @@ def main(argv: list[str] | None = None) -> int:
             runner_returncode = runner.result()
     skipped = []
     for cell in selection.cells:
-        result = results.get(cell.label)
+        result = results.get(cell.key)
         if result is None:
             skipped.append(f"[{cell.label}]: stopped after an earlier cell failed")
             continue

@@ -19,87 +19,20 @@ _DISCOVERY_SELECTION_CONTROLS = (
     ("c787db9dc0^", "c787db9dc0", "tests/test_molt_discovery_syntax.py"),
 )
 
+# Typed-payload changes whose lib tests a name-filtered gate once selected.
 _TYPED_PAYLOAD_SELECTION_CONTROLS = (
-    (
-        "e3687d2376^",
-        "e3687d2376",
-        "probing_a_literal_cell_only_sees_an_actual_fill_of_its_kind_and_payload",
-    ),
-    (
-        "4723660d43^",
-        "4723660d43",
-        "an_unpacked_sequence_binds_each_target_the_runtime_wrote",
-    ),
-    (
-        "4723660d43^",
-        "4723660d43",
-        "a_closure_slot_store_is_read_back_from_the_owners_payload",
-    ),
-    (
-        "4723660d43^",
-        "4723660d43",
-        "generated_preserved_shapes_fail_before_target_lowering",
-    ),
-    (
-        "4723660d43^",
-        "4723660d43",
-        "three_suspensions_keep_resume_adjacency_default_and_metadata",
-    ),
-    (
-        "4723660d43^",
-        "4723660d43",
-        "state_yield_resume_continuation_is_linearized_immediately_after_suspend",
-    ),
-    (
-        "9d057d19b7^",
-        "9d057d19b7",
-        "typed_origin_roundtrips_and_legacy_identity_channels_are_rejected",
-    ),
-    (
-        "4723660d43^",
-        "4723660d43",
-        "scoped_frame_record_captures_a_zero_home_owner_and_skips_a_frameless_pop",
-    ),
-    (
-        "f1da76265d^",
-        "f1da76265d",
-        "builtin_func_rejects_compiled_target_even_with_declared_machine_signature",
-    ),
-    (
-        "4723660d43^",
-        "4723660d43",
-        "a_joined_home_gains_its_parameter_in_the_spliced_copy_only",
-    ),
-    (
-        "f1da76265d^",
-        "f1da76265d",
-        "threading_reachability_disables_promotion_module_wide",
-    ),
-    (
-        "b53d020d46^",
-        "b53d020d46",
-        "trace_lifecycle_is_nonowning_but_observes_arbitrary_heap",
-    ),
-    (
-        "b53d020d46^",
-        "b53d020d46",
-        "a_leaf_over_exact_ints_links_no_record",
-    ),
-    (
-        "d02218510e^",
-        "d02218510e",
-        "checked_runtime_integer_success_flows_to_arithmetic_and_keeps_promoted_storage",
-    ),
-    (
-        "bbac245c51^",
-        "bbac245c51",
-        "generated_shapes_reject_incomplete_and_excess_payloads_without_defaults",
-    ),
+    ("e3687d2376^", "e3687d2376"),
+    ("4723660d43^", "4723660d43"),
+    ("9d057d19b7^", "9d057d19b7"),
+    ("f1da76265d^", "f1da76265d"),
+    ("b53d020d46^", "b53d020d46"),
+    ("d02218510e^", "d02218510e"),
+    ("bbac245c51^", "bbac245c51"),
 )
 
 
-@pytest.mark.parametrize(("base", "tip", "test"), _TYPED_PAYLOAD_SELECTION_CONTROLS)
-def test_typed_payload_changes_select_consumers(base: str, tip: str, test: str) -> None:
+@pytest.mark.parametrize(("base", "tip"), _TYPED_PAYLOAD_SELECTION_CONTROLS)
+def test_typed_payload_changes_select_consumers(base: str, tip: str) -> None:
     from tools.molt_dev import Git
     from tools.molt_dev_policy import GateConfig, _plan_changes
     from tools.proof_plan import PLAN_PATH
@@ -115,7 +48,11 @@ def test_typed_payload_changes_select_consumers(base: str, tip: str, test: str) 
         _plan_changes(Git(root), base, policy) if PLAN_PATH in changed else None
     )
     gates, _ = config.select(changed, plan_changes=plan_changes)
-    assert any(test in str(gate.command) for gate in gates)
+    # The whole lib of each reached crate runs before the commit.
+    assert any(
+        gate.commit and "tools/check_changed_crate_tests.py" in str(gate.command)
+        for gate in gates
+    )
 
 
 _RECEIPT_SELECTION_CONTROLS = (
@@ -603,7 +540,9 @@ def test_a_failing_static_gate_blocks_the_receipt_before_any_test(repo, monkeypa
     seen = _graph(monkeypatch, ("tests/test_lib.py",))
     failing = 'python -c "import sys; sys.exit(3)"'
     monkeypatch.setattr(
-        consumer_gate, "_selected", lambda *_: (SelectedGate(failing, ("python",)),)
+        consumer_gate,
+        "_selected",
+        lambda *_: ((SelectedGate(failing, ("python",)),), None),
     )
     (repo / "lib.py").write_text("VALUE = 2\n", encoding="utf-8")
 
@@ -616,7 +555,9 @@ def test_a_passing_run_records_its_static_gates(repo, monkeypatch):
     _graph(monkeypatch, ())
     passing = 'python -c "pass"'
     monkeypatch.setattr(
-        consumer_gate, "_selected", lambda *_: (SelectedGate(passing, ("python",)),)
+        consumer_gate,
+        "_selected",
+        lambda *_: ((SelectedGate(passing, ("python",)),), None),
     )
     (repo / "lib.py").write_text("VALUE = 2\n", encoding="utf-8")
 
@@ -667,7 +608,7 @@ def test_a_tool_change_selects_the_repository_policy_gates(
 
     monkeypatch.setattr(consumer_gate, "_git", read_tree)
     selected = [
-        gate for gate in consumer_gate._selected(root, tree, "HEAD") if gate.static
+        gate for gate in consumer_gate._selected(root, tree, "HEAD")[0] if gate.static
     ]
     # Which policy checks a tool change selects is the landing policy's
     # contract (tests/test_committed_gate_policy.py); the gate's contract is
@@ -1084,7 +1025,9 @@ def test_a_receipt_proves_the_gates_it_ran_and_no_other(
     _graph(monkeypatch, ("tests/test_lib.py",))
     passing = 'python -c "pass"'
     monkeypatch.setattr(
-        consumer_gate, "_selected", lambda *_: (SelectedGate(passing, ("python",)),)
+        consumer_gate,
+        "_selected",
+        lambda *_: ((SelectedGate(passing, ("python",)),), None),
     )
     (repo / "lib.py").write_text("VALUE = 2\n", encoding="utf-8")
     tree = consumer_gate.commit_tree(repo, ["lib.py"])
@@ -1125,8 +1068,11 @@ def test_a_scoped_or_legacy_receipt_cannot_prove_a_whole_importer_file(
         consumer_gate,
         "_selected",
         lambda *_: (
-            SelectedGate(passing, ("python",)),
-            SelectedGate(commit, ("python", "cargo"), commit=True),
+            (
+                SelectedGate(passing, ("python",)),
+                SelectedGate(commit, ("python", "cargo"), commit=True),
+            ),
+            None,
         ),
     )
     (repo / "lib.py").write_text("VALUE = 2\n", encoding="utf-8")
@@ -1153,14 +1099,16 @@ def test_a_scoped_or_legacy_receipt_cannot_prove_a_whole_importer_file(
         proven = consumer_gate.proven_gates(repo, tree)
         assert proven is not None
         assert proven(SelectedGate(command=passing, toolchains=()))
-        assert proven(SelectedGate(command=commit, toolchains=("cargo",), commit=True))
+        assert not proven(
+            SelectedGate(command=commit, toolchains=("cargo",), commit=True)
+        )
         assert not proven(_pytest_gate("--skip-slow", "tests/test_lib.py"))
         assert not proven(
             _pytest_gate("--skip-slow", "tests/test_lib.py::test_unselected")
         )
 
 
-def test_a_failing_commit_gate_blocks_the_receipt_and_a_passing_one_proves_itself(
+def test_a_failing_commit_gate_blocks_the_receipt_and_no_receipt_proves_one(
     repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _graph(monkeypatch, ())
@@ -1170,9 +1118,12 @@ def test_a_failing_commit_gate_blocks_the_receipt_and_a_passing_one_proves_itsel
     monkeypatch.setattr(
         consumer_gate,
         "_selected",
-        lambda *_: tuple(
-            SelectedGate(command, ("python", "cargo"), commit=True)
-            for command in commits
+        lambda *_: (
+            tuple(
+                SelectedGate(command, ("python", "cargo"), commit=True)
+                for command in commits
+            ),
+            None,
         ),
     )
     (repo / "lib.py").write_text("VALUE = 2\n", encoding="utf-8")
@@ -1185,13 +1136,12 @@ def test_a_failing_commit_gate_blocks_the_receipt_and_a_passing_one_proves_itsel
     receipt = json.loads(
         consumer_gate.receipt_path(repo, tree).read_text(encoding="utf-8")
     )
-    assert receipt["commit_gates"] == [passing]
+    assert receipt["status"] == "success"
     proven = consumer_gate.proven_gates(repo, tree)
     assert proven is not None
     cargo = ("python", "rustc", "cargo")
-    assert proven(SelectedGate(command=passing, toolchains=cargo, commit=True))
-    assert not proven(SelectedGate(command=failing, toolchains=cargo, commit=True))
-    # A Cargo gate the plan does not run before commits stays unproven.
+    # A commit gate proves itself by its gate key, never by the receipt.
+    assert not proven(SelectedGate(command=passing, toolchains=cargo, commit=True))
     assert not proven(SelectedGate(command=passing, toolchains=cargo))
 
 
@@ -1199,7 +1149,7 @@ def test_a_runtime_change_selects_the_reached_lib_tests_before_commit() -> None:
     # HF-937: no molt-runtime lib test ran on any path to main. The plan's
     # `commit = true` rules make the consumer gate run the runtime gate, and
     # clippy before it, so a lint fails before the commit, not in `land`.
-    # The other reached crates' lib tests run at postsubmit only.
+    # The whole lib tests of every reached crate run there too.
     root = consumer_gate.ROOT
     path = "runtime/molt-runtime/src/math_bridge.rs"
     with tempfile.TemporaryDirectory() as scratch:
@@ -1229,11 +1179,12 @@ def test_a_runtime_change_selects_the_reached_lib_tests_before_commit() -> None:
 
     selected = [
         display(gate.command)
-        for gate in consumer_gate._selected(root, tree, "HEAD")
+        for gate in consumer_gate._selected(root, tree, "HEAD")[0]
         if gate.commit and not gate.static
     ]
     assert any("tools/run_runtime_test_gate.py" in command for command in selected)
     assert any("tools/check_changed_clippy.py" in command for command in selected)
+    assert any("tools/check_changed_crate_tests.py" in command for command in selected)
 
 
 def test_the_batch_reuses_only_a_receipt_run_on_exactly_the_tree(

@@ -914,18 +914,15 @@ dominant gate; there is no waiver flag (section 10).
 #### 4.2 Changed-crate lib tests: `tools/check_changed_crate_tests.py`
 
 A sibling of `check_changed_clippy.py`, run by the `[[rule]]
-rust-test-changed` (`modes = ["postsubmit"]`, the same globs as
+rust-test-changed` (`commit = true`, every mode, the same globs as
 `rust-clippy-changed`, gate `python tools/check_changed_crate_tests.py --base
 {integration_upstream_commit}`). At postsubmit it runs over every reached crate
 and cell for the diff from last green to the tested tip. The owner moved it to
 postsubmit on 2026-12-07 after it caught no defects in 148 presubmit runs
 (20.8 gate-hours, 506 s a run). Its five candidate failures were build capacity
-refusals. No worker-side run left
-a receipt, and none reported a catch, so the worker check went too: a worker
-runs the focused tests of what it changed. Changed-clippy still compiles
-every crate and its tests in presubmit. The defect this lets through to
-postsubmit: a change that compiles but breaks a test, in its own crate or a
-dependent one.
+refusals. On 2026-12-10 that let the typed-callee and typed-payload chains
+(c841d407e9, 4cabf01713) land with 67 red lib tests, so it runs again before
+each commit and at landing, where a keyed pass of the exact tree is reused.
 
 **Reach.** `paths = check_changed_clippy.changed_paths(base)`;
 `reach = dependency_reach(Workspace.load(ROOT), paths, read_base)` with

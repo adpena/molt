@@ -364,6 +364,35 @@ class TryRunClock:
         return self.elapsed() >= self.seconds
 
 
+def gate_environment(
+    environment: GateEnvironment, profile: LandingBackendCargoProfile | None
+) -> GateEnvironment:
+    """A gate's admitted toolchain environment under its backend profile."""
+    if profile is None:
+        return environment
+    from molt.cli.cargo_profiles import (
+        BACKEND_PROFILE_ENV,
+        RELEASE_BACKEND_CARGO_PROFILE_ENV,
+    )
+
+    return environment.overlay(
+        {
+            BACKEND_PROFILE_ENV: "release",
+            RELEASE_BACKEND_CARGO_PROFILE_ENV: profile.value,
+        }
+    )
+
+
+def backend_cargo_profile(
+    gate: Gate, mode: LandingMode
+) -> LandingBackendCargoProfile | None:
+    """The backend profile a gate builds under, or None for a gate that builds
+    no backend."""
+    if gate.backend or gate.pytest or gate.command == backend_prebuild_command():
+        return mode.backend_cargo_profile
+    return None
+
+
 @dataclass(frozen=True)
 class GateRuntime:
     """What one landing's gates run against; integrate builds it once."""
@@ -417,27 +446,12 @@ class GateRuntime:
     failed_capacity_roots: set[Path] = field(default_factory=set)
 
     def backend_cargo_profile(self, gate: Gate) -> LandingBackendCargoProfile | None:
-        if gate.backend or gate.pytest or gate.command == backend_prebuild_command():
-            return self.mode.backend_cargo_profile
-        return None
+        return backend_cargo_profile(gate, self.mode)
 
     def environment_for(
         self, gate: Gate, profile: LandingBackendCargoProfile | None
     ) -> GateEnvironment:
-        environment = self.environments[gate.toolchains]
-        if profile is None:
-            return environment
-        from molt.cli.cargo_profiles import (
-            BACKEND_PROFILE_ENV,
-            RELEASE_BACKEND_CARGO_PROFILE_ENV,
-        )
-
-        return environment.overlay(
-            {
-                BACKEND_PROFILE_ENV: "release",
-                RELEASE_BACKEND_CARGO_PROFILE_ENV: profile.value,
-            }
-        )
+        return gate_environment(self.environments[gate.toolchains], profile)
 
 
 def gate_runs_pytest(gate: Gate, *, repo: Path) -> bool:
@@ -1964,47 +1978,75 @@ def _local_cargo_gates() -> int:
     )
 
 
-def _gate_key(gate: Gate, runtime: GateRuntime) -> str | None:
-    """The gate's result key (``tools.gate_result_cache``), or None for a gate
-    whose pass is a product other gates consume (the backend prebuild)."""
+def gate_key(
+    gate: Gate,
+    *,
+    repo: Path,
+    mode: LandingMode,
+    toolchains: Mapping[str, Mapping[str, Any]],
+    tree: str,
+    commit: str | None,
+) -> str:
+    """The result key (``tools.gate_result_cache``) of ``gate`` over ``tree``.
+
+    The landing and the consumer gate both key a pass here, so a pass the
+    consumer gate records for a tree is the pass a landing of that tree
+    looks up. ``toolchains`` are the admitted fingerprints
+    (``GateConfig.prepare``). A pytest gate narrows its inputs to the
+    dependency graph of ``commit`` at presubmit; without a commit, and for
+    every other gate, the inputs are the whole tree.
+    """
     from tools import gate_result_cache
     from tools.proof_command_argv import pytest_arguments
     from tools.proof_plan import _normalized_arch, _normalized_os
 
-    if runtime.result_cache is None or gate.command == backend_prebuild_command():
-        return None
-    source = runtime.source_identity()
     argv = gate.command if isinstance(gate.command, str) else list(gate.command)
     arguments = (
-        pytest_arguments(argv, root=runtime.repo)
-        if gate_runs_pytest(gate, repo=runtime.repo) and not isinstance(argv, str)
+        pytest_arguments(argv, root=repo)
+        if gate_runs_pytest(gate, repo=repo) and not isinstance(argv, str)
         else None
     )
     graph = None
     targets: list[str] = []
     # Postsubmit is the oracle for presubmit keys: it narrows nothing, so it
     # reuses only a pass of the same tree (a retry of the same range).
-    if arguments is not None and runtime.mode is LandingMode.PRESUBMIT:
+    if arguments is not None and mode is LandingMode.PRESUBMIT and commit is not None:
         from tools.test_dependency_graph import cached_graph
 
-        graph = cached_graph(runtime.repo, commit=source["commit"])
+        graph = cached_graph(repo, commit=commit)
         targets = [
             word
             for word in arguments
             if not word.startswith("-") and (word.startswith("tests/") or ".py" in word)
         ]
-    profile = runtime.backend_cargo_profile(gate)
+    profile = backend_cargo_profile(gate, mode)
     access = gate.cargo_target_access
     facts = {
         "argv": argv,
-        "toolchains": {name: runtime.toolchains.get(name) for name in gate.toolchains},
+        "toolchains": {name: toolchains.get(name) for name in gate.toolchains},
         "cargo_target_access": None if access is None else access.value,
         "backend_cargo_profile": None if profile is None else profile.value,
-        "mode": runtime.mode.value,
+        "mode": mode.value,
         "host": [_normalized_os(), _normalized_arch()],
     }
-    inputs = gate_result_cache.declared_inputs(graph, targets, source["tree"])
+    inputs = gate_result_cache.declared_inputs(graph, targets, tree)
     return gate_result_cache.gate_key(facts, inputs)
+
+
+def _gate_key(gate: Gate, runtime: GateRuntime) -> str | None:
+    """The gate's result key, or None for a gate whose pass is a product
+    other gates consume (the backend prebuild)."""
+    if runtime.result_cache is None or gate.command == backend_prebuild_command():
+        return None
+    source = runtime.source_identity()
+    return gate_key(
+        gate,
+        repo=runtime.repo,
+        mode=runtime.mode,
+        toolchains=runtime.toolchains,
+        tree=source["tree"],
+        commit=source["commit"],
+    )
 
 
 def _reuse_pass(

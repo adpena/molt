@@ -645,8 +645,15 @@ def test_postsubmit_records_main_health_and_only_a_pass_advances_green(
             else starting_green
         )
     if outcome == "advanced-publication":
-        # A green receipt retained by a lost race applies on the next pass.
+        # A green receipt retained by a lost race applies on the next pass,
+        # even when a newer red verdict was recorded after it.
         _git(repo, "update-ref", queue.LAST_GREEN_REF, base, head)
+        (paths.evidence / "newer.postsubmit-result.json").write_text(
+            json.dumps(
+                {**record, "status": "red", "finished_at": "2999-01-01T00:00:00+00:00"}
+            ),
+            encoding="utf-8",
+        )
         assert (
             queue._apply_retained_green(git, paths, "refs/remotes/origin/main", base)
             == head
@@ -6346,7 +6353,9 @@ def test_a_building_pytest_session_counts_as_a_session_and_waits_for_earlier_bui
 
     from molt import host_capacity
 
-    def run_captured_gate(*_args: object, **_kwargs: object) -> molt_dev_gates.GateOutcome:
+    def run_captured_gate(
+        *_args: object, **_kwargs: object
+    ) -> molt_dev_gates.GateOutcome:
         return _gate_outcome(0, "", "", None)
 
     gates = [
