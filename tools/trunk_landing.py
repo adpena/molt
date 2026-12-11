@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import replace
+from dataclasses import asdict, replace
 import functools
 import hashlib
 import json
@@ -29,6 +29,7 @@ bind_repository_imports(__file__)
 
 from tools.cross_run import FarmPurpose, Host, parse_inventory  # noqa: E402
 from tools.driver_errors import CandidateFailure, DriverError  # noqa: E402
+from tools.molt_dev_gates import GateMemoryObservation  # noqa: E402
 from tools.molt_dev_policy import (  # noqa: E402
     FAST_LANDING_BUDGET,
     GateConfig,
@@ -162,6 +163,7 @@ def landing_request(
     config: GateConfig,
     keep_going: bool,
     purpose: FarmPurpose,
+    gate_memory: Sequence[GateMemoryObservation | None] = (),
 ) -> dict[str, object]:
     """The selected gates of one exact commit, as the landing executor reads them.
 
@@ -169,7 +171,7 @@ def landing_request(
     toolchain closure), the one rule both sides share. ``keep_going``
     runs independent gates after a failure, so one run reports all failures.
     """
-    return {
+    request: dict[str, object] = {
         "commit": commit,
         "tree": tree,
         "gates": gate_records(gates),
@@ -177,6 +179,13 @@ def landing_request(
         "keep_going": keep_going,
         "purpose": purpose.value,
     }
+    if any(gate_memory):
+        if len(gate_memory) != len(gates) or purpose is not FarmPurpose.POSTSUBMIT:
+            raise DriverError("gate memory requires the ordered postsubmit selection")
+        request["gate_memory"] = [
+            asdict(item) if item else None for item in gate_memory
+        ]
+    return request
 
 
 def host_os(repo: Path, host: str) -> "HostOS":
@@ -447,7 +456,8 @@ def _run_remote(
         _local_command,
         cost_order,
         gate_cost_key,
-        recorded_gate_seconds,
+        recorded_gate_history,
+        backend_cargo_profile,
     )
 
     inventory_path = _inventory_path(repo)
@@ -455,7 +465,7 @@ def _run_remote(
     # The farm keeps no run history, so this Mac orders the request from the
     # host's collected receipts: cheap gates first, within each rule's order.
     # The farm keeps the order it is sent (an unseen gate counts as 0 s).
-    history = recorded_gate_seconds(
+    history = recorded_gate_history(
         (artifact_root(repo) / "evidence" / "trunk-loop").glob(
             f"*/{host}/landing/*/proof.heavy.json"
         )
@@ -464,15 +474,34 @@ def _run_remote(
         ordinal
         for ordinal, _gate in cost_order(
             list(enumerate(gates)),
-            lambda gate: history.get(
+            lambda gate: history.seconds.get(
                 gate_cost_key(_local_command(0, gate, "", repo=repo).argv), 0.0
             ),
         )
     ]
     gates = [gates[ordinal] for ordinal in order]
+    gate_memory = (
+        tuple(
+            history.memory.get(
+                (
+                    gate_cost_key(_local_command(0, gate, "", repo=repo).argv),
+                    backend_cargo_profile(gate, LandingMode.POSTSUBMIT),
+                )
+            )
+            for gate in gates
+        )
+        if purpose is FarmPurpose.POSTSUBMIT
+        else ()
+    )
     tree = trunk_loop.checked(["git", "-C", str(repo), "rev-parse", commit + "^{tree}"])
     request = landing_request(
-        commit, tree, gates, config=config, keep_going=keep_going, purpose=purpose
+        commit,
+        tree,
+        gates,
+        config=config,
+        keep_going=keep_going,
+        purpose=purpose,
+        gate_memory=gate_memory,
     )
     args = SimpleNamespace(
         inventory=inventory,
@@ -594,6 +623,16 @@ def execute(record: dict, output: Path) -> int:
         drv._assert_integration_source(git, request["commit"])
         if git.rev_parse("HEAD^{tree}") != request["tree"]:
             raise DriverError("remote landing source tree differs")
+        measurements = request.get("gate_memory", [None] * len(gates))
+        if not isinstance(measurements, list) or len(measurements) != len(gates):
+            raise DriverError(
+                "remote post-submit memory measurements differ from gate selection"
+            )
+        measured_memory = {
+            gate: GateMemoryObservation(**measurement)
+            for gate, measurement in zip(gates, measurements, strict=True)
+            if measurement is not None
+        }
         config = GateConfig.load(repo / "tools/proof_plan.toml")
         refused = _refused_toolchains(output)
         deferred = [
@@ -650,6 +689,7 @@ def execute(record: dict, output: Path) -> int:
             output_dir=output,
             pytest_timing_dir=staged_pytest_timing_directory(output, env),
             integration=purpose.integration,
+            measured_memory=measured_memory,
             retry_failures=not (request["keep_going"] and purpose.integration),
         )
         result["toolchains"] = prepared.fingerprints

@@ -691,16 +691,22 @@ class Demand:
     cpus: int
     bytes_per_cpu: int
     minimum_cpus: int | None = None
+    memory_floor_bytes: int = 0
 
     def __post_init__(self) -> None:
         if self.cpus < 1 or self.bytes_per_cpu < 1:
             raise ValueError("a host demand needs a CPU and a byte")
+        if self.memory_floor_bytes < 0:
+            raise ValueError("a host demand needs a nonnegative memory floor")
         if self.minimum_cpus is not None and not 1 <= self.minimum_cpus <= self.cpus:
             raise ValueError("a host demand's minimum must fit its CPUs")
 
     @property
     def memory_bytes(self) -> int:
-        return self.cpus * self.bytes_per_cpu
+        return self.memory_for(self.cpus)
+
+    def memory_for(self, cpus: int) -> int:
+        return max(cpus * self.bytes_per_cpu, self.memory_floor_bytes)
 
 
 @dataclass(frozen=True, slots=True)
@@ -779,7 +785,8 @@ def admit(
         top = max(1, min(top, budget.memory_bytes // unit))
     floor = top if demand.minimum_cpus is None else demand.minimum_cpus
     if floor > top or (
-        budget.memory_bytes is not None and floor * unit > budget.memory_bytes
+        budget.memory_bytes is not None
+        and demand.memory_for(floor) > budget.memory_bytes
     ):
         raise ValueError(
             f"the host cannot ever admit {floor} CPUs of {unit} bytes: "
@@ -798,9 +805,11 @@ def admit(
     cpus = min(top, free_cpus)
     if free_memory is not None:
         cpus = min(cpus, free_memory // unit)
-    if cpus < floor:
+    if cpus < floor or (
+        free_memory is not None and free_memory < demand.memory_floor_bytes
+    ):
         return Refusal(demand, free_cpus, free_memory, tuple(held))
-    return Lease(cpus, cpus * unit, free_memory, holder)
+    return Lease(cpus, demand.memory_for(cpus), free_memory, holder)
 
 
 def _try_exclusive(handle: BinaryIO) -> bool:

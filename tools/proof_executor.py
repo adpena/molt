@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
-from collections import Counter
 from dataclasses import dataclass, replace
 import datetime as dt
 from enum import Enum
@@ -79,30 +78,6 @@ def execution_memory_budget(environ: Mapping[str, str]) -> int | None:
     return max(1, available - host_capacity.headroom_bytes(capacity))
 
 
-def _pytest_shares(
-    plan: ProofPlan,
-    commands: tuple[ReceiptCommand, ...],
-    granted_cpus: int | None,
-) -> list[int]:
-    selected = Counter(
-        str(command.data["resource_class"])
-        for command in commands
-        if command.data.get("pytest")
-    )
-    if not selected:
-        return []
-    cpus = host_capacity.execution_cpu_count()
-    if granted_cpus is not None:
-        cpus = min(cpus, granted_cpus)
-    slots = min(
-        cpus,
-        plan.executor_max_workers,
-        sum(min(selected[p.name], p.max_parallel) for p in plan.resource_policies),
-    )
-    quotient, remainder = divmod(cpus, slots)
-    return [quotient + (index < remainder) for index in range(slots)]
-
-
 class FailurePolicy(str, Enum):
     """Whether a failed partition leaves independent work useful to its caller."""
 
@@ -117,9 +92,9 @@ class ProofPlan(Protocol):
     toolchain_policies: tuple[ToolchainPolicy, ...]
 
 
-def execute_commands(
+def execute_commands[CommandT: ReceiptCommand](
     plan: ProofPlan,
-    commands: Iterable[ReceiptCommand],
+    commands: Iterable[CommandT],
     receipt_path: Path,
     *,
     failure_policy: FailurePolicy = FailurePolicy.COLLECT_INDEPENDENT,
@@ -134,13 +109,14 @@ def execute_commands(
     _source_identity: Callable[[], dict[str, str]],
     _normalized_os: Callable[[], str],
     _normalized_arch: Callable[[], str],
-    _required_toolchains: Callable[[ReceiptCommand], tuple[str, ...]],
+    _required_toolchains: Callable[[CommandT], tuple[str, ...]],
     _run_command: Callable[
-        [ProofPlan, ReceiptCommand, threading.Event | None, CommandAllocation],
+        [ProofPlan, CommandT, threading.Event, CommandAllocation],
         dict[str, Any],
     ],
-    _cache_disposition: Callable[[ReceiptCommand], str],
-    _pytest_worker_bytes: Callable[[ReceiptCommand], int],
+    _cache_disposition: Callable[[CommandT], str],
+    _pytest_worker_bytes: Callable[[CommandT], int],
+    _pytest_memory_floor: Callable[[CommandT], int] = lambda _command: 0,
 ) -> int:
     if not isinstance(failure_policy, FailurePolicy):
         raise ValueError("receipt execution requires a typed failure policy")
@@ -178,8 +154,17 @@ def execute_commands(
     if granted_memory_bytes is not None and granted_memory_bytes < 1:
         raise ValueError("proof execution requires a positive memory grant")
     available_memory = granted_memory_bytes
-    available_shares = _pytest_shares(plan, command_list, granted_cpus)
-    cpu_budget = sum(available_shares)
+    pytest_ids = frozenset(
+        command.id for command in command_list if command.data.get("pytest")
+    )
+    cpu_budget = 0
+    if pytest_ids:
+        cpu_budget = (
+            granted_cpus
+            if granted_cpus is not None
+            else host_capacity.execution_cpu_count()
+        )
+    available_cpus = cpu_budget
     allocations: dict[str, CommandAllocation] = {}
     records_by_id: dict[str, dict[str, Any]] = {}
     requested_toolchains = tuple(
@@ -200,7 +185,6 @@ def execute_commands(
         "max_workers": plan.executor_max_workers,
         "pytest_cpu_budget": cpu_budget,
         "memory_budget_bytes": granted_memory_bytes,
-        "pytest_cpu_shares": list(available_shares),
         "resource_limits": resource_limits,
         "declared_timeout_seconds": sum(
             int(command.data["timeout_seconds"]) for command in command_list
@@ -263,7 +247,7 @@ def execute_commands(
                 ready_by_resource[resource], (command_index[command.id], command.id)
             )
     active_by_resource = {name: 0 for name in resource_limits}
-    active: dict[Future[dict[str, Any]], ReceiptCommand] = {}
+    active: dict[Future[dict[str, Any]], CommandT] = {}
     cancel_event = threading.Event()
     custody_errors: list[Exception] = []
     failed = False
@@ -295,7 +279,7 @@ def execute_commands(
             return f"candidate source identity unavailable: {exc}"
         return None
 
-    def skipped_record(command: ReceiptCommand, reason: str) -> dict[str, Any]:
+    def skipped_record(command: CommandT, reason: str) -> dict[str, Any]:
         return {
             **proof_receipts.command_record(command),
             "started_at": None,
@@ -350,9 +334,7 @@ def execute_commands(
                 )
             raise
 
-    def run_command(
-        command: ReceiptCommand, allocation: CommandAllocation
-    ) -> dict[str, Any]:
+    def run_command(command: CommandT, allocation: CommandAllocation) -> dict[str, Any]:
         from molt.process_spawn import ProcessLaunchError
         from tools.ci_triage import (
             InfrastructureClassification,
@@ -425,10 +407,7 @@ def execute_commands(
                             if ready
                             and resource not in waiting
                             and active_by_resource[resource] < resource_limits[resource]
-                            and (
-                                available_shares
-                                or not command_by_id[ready[0][1]].data.get("pytest")
-                            )
+                            and (available_cpus or ready[0][1] not in pytest_ids)
                         )
                         if not available_resources or available_memory == 0:
                             break
@@ -441,9 +420,26 @@ def execute_commands(
                             heapq.heappop(ready_by_resource[resource])
                             continue
                         command = command_by_id[command_id]
-                        cpus = (
-                            available_shares[0] if command.data.get("pytest") else None
-                        )
+                        cpus = None
+                        if command_id in pytest_ids:
+                            # Share with gates that can launch now. A selected
+                            # gate waiting on a producer uses no CPU.
+                            slots = min(
+                                available_cpus,
+                                plan.executor_max_workers - len(active),
+                                sum(
+                                    min(
+                                        resource_limits[name]
+                                        - active_by_resource[name],
+                                        sum(
+                                            item in pytest_ids
+                                            for _, item in ready_by_resource[name]
+                                        ),
+                                    )
+                                    for name in available_resources
+                                ),
+                            )
+                            cpus = (available_cpus + slots - 1) // slots
                         memory_bytes = None
                         if available_memory is not None and cpus is not None:
                             # The worker estimate is the admission demand.
@@ -454,7 +450,22 @@ def execute_commands(
                             # passes it. The first ready command of another
                             # class may pass it if that command fits; the
                             # block's work is finite, so the wait ends.
-                            demand = _pytest_worker_bytes(command) * cpus
+                            worker_bytes = _pytest_worker_bytes(command)
+                            floor = _pytest_memory_floor(command)
+                            if distribute_spare_memory:
+                                # A compiler tree's floor can exclude a ready
+                                # peer before either pytest process starts.
+                                slots = min(
+                                    slots,
+                                    max(
+                                        1, available_memory // max(worker_bytes, floor)
+                                    ),
+                                )
+                                cpus = min(
+                                    (available_cpus + slots - 1) // slots,
+                                    max(1, available_memory // slots // worker_bytes),
+                                )
+                            demand = max(worker_bytes * cpus, floor)
                             if demand > available_memory:
                                 if active:
                                     waiting.add(resource)
@@ -488,13 +499,13 @@ def execute_commands(
                         heapq.heappop(ready_by_resource[resource])
                         pending_ids.remove(command.id)
                         allocation = CommandAllocation(
-                            pytest_cpus=None
-                            if cpus is None
-                            else available_shares.pop(0),
+                            pytest_cpus=cpus,
                             memory_bytes=memory_bytes,
                         )
                         if available_memory is not None and memory_bytes is not None:
                             available_memory -= memory_bytes
+                        if cpus is not None:
+                            available_cpus -= cpus
                         allocations[command.id] = allocation
                         future = executor.submit(run_command, command, allocation)
                         active[future] = command
@@ -554,8 +565,7 @@ def execute_commands(
                     ):
                         available_memory += allocation.memory_bytes
                     if allocation.pytest_cpus is not None:
-                        available_shares.append(allocation.pytest_cpus)
-                        available_shares.sort(reverse=True)
+                        available_cpus += allocation.pytest_cpus
                     active.pop(future)
                     resource = str(command.data["resource_class"])
                     active_by_resource[resource] -= 1

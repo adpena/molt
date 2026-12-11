@@ -127,9 +127,12 @@ class GateMemoryPressure(DriverError):
     above a 7.3-8.3 GB share, on main and on the batch). ``shown`` names them.
     """
 
-    def __init__(self, message: str, shown: tuple[str, ...]) -> None:
+    def __init__(
+        self, message: str, shown: tuple[str, ...], peaks: Mapping[int, int]
+    ) -> None:
         super().__init__(message)
         self.shown = shown
+        self.peaks = peaks
 
 
 class Progress(Protocol):
@@ -409,6 +412,9 @@ class GateRuntime:
     cancel_reason: CancelReason | None = None
     deferred: tuple[Deferred, ...] = ()
     host_lease: Lease | None = None
+    measured_memory: Mapping[SelectedGate, GateMemoryObservation] = field(
+        default_factory=dict
+    )
     try_run: TryRunClock | None = None
     admission_timeout: float | None = None
     # A presubmit run with no try-run clock holds the host's integration
@@ -608,7 +614,12 @@ def gate_failure(
     return failure
 
 
-def _gate_work_demand(gate: SelectedGate, repo: Path, worker_limit: int) -> Demand:
+def _gate_work_demand(
+    gate: SelectedGate,
+    repo: Path,
+    worker_limit: int,
+    observation: GateMemoryObservation | None = None,
+) -> Demand:
     """Use the command's own worker request inside its memory envelope.
 
     A Cargo gate counts one worker for its whole build tree. A pytest session
@@ -622,17 +633,20 @@ def _gate_work_demand(gate: SelectedGate, repo: Path, worker_limit: int) -> Dema
     from molt.host_capacity import Demand
     from tools.proof_command_argv import pytest_allocation_request
 
+    uses_cargo = gate.cargo_target_access is not CargoTargetAccess.NONE
+    floor = LOCAL_CARGO_GATE_BYTES if uses_cargo else 0
+    if observation is not None:
+        floor = max(floor, observation.budget_bytes)
     if not gate_runs_pytest(gate, repo=repo):
-        uses_cargo = gate.cargo_target_access is not CargoTargetAccess.NONE
-        return Demand(
-            1, LOCAL_CARGO_GATE_BYTES if uses_cargo else CONCURRENT_GATE_BYTES
-        )
+        return Demand(1, max(CONCURRENT_GATE_BYTES, floor))
     argv = shlex.split(gate.command) if isinstance(gate.command, str) else gate.command
     _arguments, worker_memory, requested = pytest_allocation_request(argv, root=repo)
     workers = (
         worker_limit if requested is None else max(1, min(requested, worker_limit))
     )
-    return Demand(workers, max(CONCURRENT_GATE_BYTES, worker_memory))
+    return Demand(
+        workers, max(CONCURRENT_GATE_BYTES, worker_memory), memory_floor_bytes=floor
+    )
 
 
 def cargo_jobs_per_gate(cpus: int, cargo_gates: int) -> int:
@@ -878,11 +892,17 @@ def _heavy_gate_batches(
 
     worker_limit = host_limit() if runtime.try_run else max(1, cpu_count() // 2)
     demands = (
-        (ordinal, gate, _gate_work_demand(gate, runtime.repo, worker_limit))
+        (
+            ordinal,
+            gate,
+            _gate_work_demand(
+                gate, runtime.repo, worker_limit, runtime.measured_memory.get(gate)
+            ),
+        )
         for ordinal, gate in heavy
     )
-    for memory, same_memory in groupby(
-        demands, key=lambda entry: entry[2].bytes_per_cpu
+    for (memory, floor), same_memory in groupby(
+        demands, key=lambda entry: (entry[2].bytes_per_cpu, entry[2].memory_floor_bytes)
     ):
         group = list(same_memory)
         yield (
@@ -890,6 +910,7 @@ def _heavy_gate_batches(
             Demand(
                 cpus=min(worker_limit, sum(demand.cpus for _, _, demand in group)),
                 bytes_per_cpu=memory,
+                memory_floor_bytes=floor,
                 minimum_cpus=1,
             ),
         )
@@ -907,19 +928,44 @@ def gate_cost_key(argv: Sequence[str]) -> str:
     return _COMMIT_ID.sub("{commit}", "\0".join(argv))
 
 
-def recorded_gate_seconds(candidates: Iterable[Path]) -> dict[str, float]:
-    """Expected seconds per gate key: its newest successful duration in the
-    newest ``GATE_COST_RECEIPTS`` of the heavy-block receipts ``candidates``.
+@dataclass(frozen=True, slots=True)
+class GateMemoryObservation:
+    peak_bytes: int
+    pytest_workers: int | None
 
-    The receipts are the one authority; a gate they never saw has no entry.
-    """
+    def __post_init__(self) -> None:
+        if type(self.peak_bytes) is not int or self.peak_bytes < 1:
+            raise ValueError("gate RSS observation must be a positive byte count")
+        if self.pytest_workers is not None and (
+            type(self.pytest_workers) is not int or self.pytest_workers < 0
+        ):
+            raise ValueError("gate worker observation must be a nonnegative count")
+
+    @property
+    def budget_bytes(self) -> int:
+        # Give sampled process-tree peaks 25% headroom, as for the measured
+        # worker units in the plan. The guard enforces the resulting slice.
+        return (5 * self.peak_bytes + 3) // 4
+
+
+@dataclass(frozen=True, slots=True)
+class GateHistory:
+    seconds: dict[str, float]
+    memory: dict[tuple[str, LandingBackendCargoProfile | None], GateMemoryObservation]
+
+
+def recorded_gate_history(candidates: Iterable[Path]) -> GateHistory:
+    """Collect the newest duration and largest peak for passing gate commands."""
     seconds: dict[str, float] = {}
+    memory: dict[
+        tuple[str, LandingBackendCargoProfile | None], GateMemoryObservation
+    ] = {}
     try:
         receipts = sorted(
             candidates, key=lambda path: path.stat().st_mtime, reverse=True
         )[:GATE_COST_RECEIPTS]
     except OSError:
-        return seconds
+        return GateHistory(seconds, memory)
     for path in receipts:
         try:
             commands = json.loads(path.read_text(encoding="utf-8")).get("commands", ())
@@ -928,11 +974,35 @@ def recorded_gate_seconds(candidates: Iterable[Path]) -> dict[str, float]:
         for record in commands:
             if record.get("status") != "success" or not record.get("argv"):
                 continue
-            seconds.setdefault(
-                gate_cost_key(record["argv"]),
-                float(record.get("duration_seconds") or 0.0),
-            )
-    return seconds
+            key = gate_cost_key(record["argv"])
+            seconds.setdefault(key, float(record.get("duration_seconds") or 0.0))
+            peak = record.get("peak_rss_bytes")
+            if type(peak) is not int or peak <= 0:
+                continue
+            try:
+                profile = record.get("backend_cargo_profile")
+                profile = (
+                    None if profile is None else LandingBackendCargoProfile(profile)
+                )
+            except ValueError:
+                continue
+            workers = record.get("pytest_workers")
+            if workers is not None and (type(workers) is not int or workers < 0):
+                continue
+            memory_key = key, profile
+            previous = memory.get(memory_key)
+            if previous is None:
+                memory[memory_key] = GateMemoryObservation(peak, workers)
+            elif workers is not None and previous.pytest_workers is not None:
+                memory[memory_key] = GateMemoryObservation(
+                    max(peak, previous.peak_bytes),
+                    max(workers, previous.pytest_workers),
+                )
+            elif previous.pytest_workers is None and workers is None:
+                memory[memory_key] = GateMemoryObservation(
+                    max(peak, previous.peak_bytes), None
+                )
+    return GateHistory(seconds, memory)
 
 
 def cost_order(
@@ -1137,12 +1207,12 @@ def _run_selected_phases(
         if gate_resource_class(gate) != GATE_RESOURCE_CLASS
     ]
     if len(heavy) > 1:
-        history = recorded_gate_seconds(
+        history = recorded_gate_history(
             runtime.receipt_path.parent.glob("*.heavy.json")
         )
         heavy = cost_order(
             heavy,
-            lambda gate: history.get(
+            lambda gate: history.seconds.get(
                 gate_cost_key(_local_command(0, gate, "", repo=runtime.repo).argv), 0.0
             ),
         )
@@ -1152,6 +1222,7 @@ def _run_selected_phases(
     block = 0
     while block < len(light) and light[block][1].concurrent:
         block += 1
+    pressure: dict[int, int] = {}
     if block >= 2:
         try:
             _run_executor_block(
@@ -1161,6 +1232,18 @@ def _run_selected_phases(
                 host_limit(),
                 collect=keep_going,
             )
+        except GateMemoryPressure as stop:
+            if (
+                runtime.mode is not LandingMode.POSTSUBMIT
+                or not stop.peaks
+                or runtime.cancelled()
+            ):
+                raise
+            pressure.update(stop.peaks)
+            # A cancelled independent sibling still needs its first execution.
+            for ordinal, gate in light[:block]:
+                if gate not in runtime.passed and ordinal not in pressure:
+                    heavy.insert(0, (ordinal, gate))
         except GateFailure as failure:
             if not keep_going:
                 raise
@@ -1172,6 +1255,14 @@ def _run_selected_phases(
         _check_cancellation(runtime)
         try:
             _run_serial_gate(ordinal, gate, runtime, gate_seconds)
+        except GateMemoryPressure as stop:
+            if (
+                runtime.mode is not LandingMode.POSTSUBMIT
+                or not stop.peaks
+                or runtime.cancelled()
+            ):
+                raise
+            pressure.update(stop.peaks)
         except GateDeadline as exc:
             if not keep_going:
                 raise
@@ -1182,7 +1273,14 @@ def _run_selected_phases(
             failures.append(failure)
     _check_cancellation(runtime)
     try:
-        _run_heavy_batches(heavy, runtime, gate_seconds, host_limit, keep_going)
+        _run_heavy_batches(
+            heavy,
+            runtime,
+            gate_seconds,
+            host_limit,
+            keep_going,
+            [(o, g, pressure[o]) for o, g in light if o in pressure],
+        )
     except GateAdmissionDeadline as exc:
         if not failures:
             raise
@@ -1218,15 +1316,35 @@ def _run_heavy_batches(
     gate_seconds: list[tuple[float, str]],
     host_limit: Callable[[], int],
     keep_going: bool,
+    initial_replays: list[tuple[int, SelectedGate, int]],
 ) -> None:
     from molt import host_capacity
 
     prebuild = backend_prebuild_command()
     failures = runtime.failed
-    continuation = 0
+    continuation = int(bool(initial_replays))
     try_run = runtime.try_run
     postsubmit = runtime.mode is LandingMode.POSTSUBMIT and try_run is None
-    for batch, demand in _heavy_gate_batches(heavy, runtime, host_limit):
+    from collections import deque
+
+    pending = deque(
+        (batch, demand, False)
+        for batch, demand in _heavy_gate_batches(heavy, runtime, host_limit)
+    )
+
+    def replay(ordinal: int, gate: SelectedGate, peak: int) -> None:
+        declared = _gate_work_demand(
+            gate, runtime.repo, 1, runtime.measured_memory.get(gate)
+        )
+        required = max(
+            declared.memory_bytes, GateMemoryObservation(peak, None).budget_bytes
+        )
+        pending.appendleft(([(ordinal, gate)], host_capacity.Demand(1, required), True))
+
+    for ordinal, gate, peak in reversed(initial_replays):
+        replay(ordinal, gate, peak)
+    while pending:
+        batch, demand, replaying = pending.popleft()
         _check_cancellation(runtime)
         limit = runtime.admission_timeout
         deadline = time.monotonic() + limit if limit is not None else None
@@ -1301,6 +1419,22 @@ def _run_heavy_batches(
                     _run_heavy_gates(
                         remaining, attempt, gate_seconds, host_limit, collect=collect
                     )
+                    break
+                except GateMemoryPressure as stop:
+                    if (
+                        not postsubmit
+                        or replaying
+                        or runtime.cancelled()
+                        or not stop.peaks
+                    ):
+                        raise
+                    waiting = [(o, g) for o, g in remaining if g not in runtime.passed]
+                    siblings = [(o, g) for o, g in waiting if o not in stop.peaks]
+                    if siblings:
+                        pending.appendleft((siblings, demand, False))
+                    for ordinal, gate in reversed(waiting):
+                        if ordinal in stop.peaks:
+                            replay(ordinal, gate, stop.peaks[ordinal])
                     break
                 except GateFailure as failure:
                     if collect and failure.clean_closure:
@@ -1390,6 +1524,11 @@ def _run_heavy_gates(
             )
             return
         except (GateFailure, GateMemoryPressure) as failure:
+            if (
+                isinstance(failure, GateMemoryPressure)
+                and runtime.mode is LandingMode.POSTSUBMIT
+            ):
+                raise
             if not runtime.retry_failures:
                 raise
             # A gate this block's stop cancelled mid-compile leaves an
@@ -1957,6 +2096,20 @@ def _run_serial_gate(
         limit = runtime.admission_timeout
         bound = f"{limit:g} s " if limit is not None else ""
         raise GateDeadline(f"gate reached its {bound}deadline: {shown}")
+    guard = outcome.guard_result
+    if (
+        not collection
+        and runtime.mode is LandingMode.POSTSUBMIT
+        and guard.descendants_closed is True
+        and guard.violation is not None
+        and guard.infrastructure_failure is None
+        and not guard.cancelled
+    ):
+        raise GateMemoryPressure(
+            str(classified["failure_reason"]),
+            (shown,),
+            {ordinal: max(guard.violation.rss_kb * 1024, outcome.peak_rss_bytes or 0)},
+        )
     if classified["failure_scope"] == "global":
         raise DriverError(f"gate runner stopped: {classified['failure_reason']}")
     if rc != 0:
@@ -2494,6 +2647,11 @@ def _run_executor_block(
         _required_toolchains=lambda command: command.gate.toolchains,
         _run_command=run_command,
         _cache_disposition=lambda _command: "none",
+        _pytest_memory_floor=lambda command: (
+            _gate_work_demand(
+                command.gate, runtime.repo, 1, runtime.measured_memory.get(command.gate)
+            ).memory_floor_bytes
+        ),
         _pytest_worker_bytes=lambda command: pytest_allocation_request(
             command.argv, root=runtime.repo
         )[1],
@@ -2513,6 +2671,7 @@ def _run_executor_block(
     control_failures: list[str] = []
     # Control failures that are only the guard's memory stop with a closed tree.
     memory_stops: list[str] = []
+    peaks: dict[int, int] = {}
     # Cancelled gates whose guard closure stayed indeterminate.
     unresolved: list[str] = []
     # Gates that failed for their own reason, in declared order.
@@ -2574,6 +2733,10 @@ def _run_executor_block(
                     and outcome.guard_result.descendants_closed is True
                 ):
                     memory_stops.append(shown)
+                    if (violation := outcome.guard_result.violation) is not None:
+                        peaks[command.ordinal] = max(
+                            violation.rss_kb * 1024, outcome.peak_rss_bytes or 0
+                        )
             else:
                 failed.append(shown)
             continue
@@ -2659,7 +2822,7 @@ def _run_executor_block(
     if control_failures:
         if len(memory_stops) == len(control_failures) and not unresolved:
             raise GateMemoryPressure(
-                stopped("; ".join(control_failures)).args[0], tuple(memory_stops)
+                stopped("; ".join(control_failures)).args[0], tuple(memory_stops), peaks
             )
         raise stopped("; ".join(control_failures))
     if receipt.get("status") != "success":

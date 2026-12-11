@@ -728,6 +728,19 @@ def test_fixed_development_share_waits_for_all_its_workers() -> None:
     assert _share(host_capacity.admit(budget, demand, ())) == (4, 8 * _GIB_BYTES)
 
 
+def test_a_compiler_tree_memory_floor_does_not_cap_pytest_cpus() -> None:
+    gib = _GIB_BYTES
+    demand = host_capacity.Demand(24, gib, minimum_cpus=1, memory_floor_bytes=8 * gib)
+    budget = host_capacity.HostBudget(24, 24 * gib, 16 * gib)
+    assert _share(host_capacity.admit(budget, demand, ())) == (16, 16 * gib)
+    held = host_capacity.Lease(22, 16 * gib, 16 * gib)
+    assert _share(host_capacity.admit(budget, demand, (held,))) == (2, 8 * gib)
+    held = host_capacity.Lease(4, 17 * gib, 17 * gib)
+    assert isinstance(
+        host_capacity.admit(budget, demand, (held,)), host_capacity.Refusal
+    )
+
+
 def test_impossible_live_memory_admission_refuses_before_waiting() -> None:
     budget = host_capacity.HostBudget(8, 4 * _GIB_BYTES, 3 * _GIB_BYTES)
     demand = host_capacity.Demand(1, 5 * _GIB_BYTES)

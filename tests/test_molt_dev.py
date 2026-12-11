@@ -495,7 +495,7 @@ def test_postsubmit_records_main_health_and_only_a_pass_advances_green(
             raise GateFailure("candidate trigger with unresolved sibling custody")
         if outcome == "memory-pressure":
             raise molt_dev_gates.GateMemoryPressure(
-                "closed resource pressure", ("gate",)
+                "closed resource pressure", ("gate",), {1: 1024}
             )
         if outcome == "deferred":
             selection = molt_dev_gates.prerequisite_receipt_path(
@@ -4499,6 +4499,57 @@ def test_postsubmit_terminal_memory_pressure_preserves_identity_and_stops(
     )
 
 
+@pytest.mark.parametrize("light", [False, True])
+def test_closed_postsubmit_memory_stop_releases_the_lease_before_one_replay(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, light: bool
+) -> None:
+    from dataclasses import replace
+    from molt import host_capacity
+
+    gib = 1 << 30
+    state = tmp_path / "slots"
+    launches: list[int] = []
+    waits: list[int] = []
+    gate = (
+        SelectedGate(("echo", "probe"), ())
+        if light
+        else SelectedGate(("cargo", "check"), ("cargo",))
+    )
+    monkeypatch.setattr(host_capacity, "host_work_dir", lambda _repo: state)
+    monkeypatch.setattr(host_capacity, "_POLL_SECONDS", 0)
+
+    def observe() -> host_capacity.HostBudget:
+        if launches and not waits:
+            assert not list(state.glob("development.grants/*.grant"))
+            waits.append(len(launches))
+            return host_capacity.HostBudget(4, 64 * gib, gib)
+        return host_capacity.HostBudget(4, 64 * gib, 30 * gib)
+
+    monkeypatch.setattr(host_capacity.HostBudget, "observe", staticmethod(observe))
+
+    def run(command, repo, environment, cancelled, streams):
+        for stream in streams:
+            stream.open("x").close()
+        launches.append(len(waits))
+        if len(launches) == 1:
+            return _gate_outcome(
+                137,
+                "",
+                "",
+                peak=8 * gib,
+                violation=memory_guard.RssViolation(0, 8 * gib // 1024, "gate", "tree"),
+            )
+        return _gate_outcome(0, "", "")
+
+    runtime = replace(
+        _heavy_runtime(molt_dev_gates, tmp_path, [gate], run),
+        mode=LandingMode.POSTSUBMIT,
+    )
+    molt_dev_gates.run_selected_gates([gate], runtime, [], keep_going=True)
+    assert launches == [0, 1]
+    assert runtime.passed == [gate]
+
+
 @pytest.mark.parametrize("mode", ["presubmit", "postsubmit", "try-run"])
 def test_development_gate_groups_release_their_host_share(
     drv: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
@@ -5240,7 +5291,9 @@ def test_a_cheap_failing_gate_runs_first_and_stops_the_expensive_ones(
         ),
         encoding="utf-8",
     )
-    history = molt_dev_gates.recorded_gate_seconds(tmp_path.glob("*.heavy.json"))
+    history = molt_dev_gates.recorded_gate_history(
+        tmp_path.glob("*.heavy.json")
+    ).seconds
     declared = list(enumerate((crate_tests, clippy, consumer, op_kinds), start=1))
     assert [
         g
@@ -5445,7 +5498,8 @@ def test_gate_adapter_preserves_real_outcomes_after_shared_cancellation(
             events[command.gate.command] = cancel
             return run(plan, command, cancel, allocation)
 
-        return execute(*args, **{**kwargs, "_run_command": observe})
+        kwargs["_run_command"] = observe
+        return execute(*args, **kwargs)
 
     monkeypatch.setattr(
         molt_dev_gates.proof_executor, "execute_commands", observe_executor
@@ -5555,7 +5609,8 @@ def _observe_gate_cancellation(monkeypatch) -> dict:
             events[command.gate.command] = cancel
             return run(plan, command, cancel, allocation)
 
-        return execute(*args, **{**kwargs, "_run_command": observe})
+        kwargs["_run_command"] = observe
+        return execute(*args, **kwargs)
 
     monkeypatch.setattr(
         molt_dev_gates.proof_executor, "execute_commands", observe_executor
