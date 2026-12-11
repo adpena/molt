@@ -137,7 +137,7 @@ pub struct OpCold {
     pub native_callable_export: Option<String>,
     pub native_callable_binding: Option<crate::tir::op_routing::NativeCallableBinding>,
     pub native_callable_symbol: Option<String>,
-    pub native_callable_abi: Option<String>,
+    pub native_callable_abi: Option<crate::native_callable_abi::NativeCallableAbi>,
     /// Python builtin or runtime intrinsic name consumed by `builtin_func`.
     /// `s_value` remains the executable runtime symbol; this field names the
     /// metadata/default authority used by `molt_func_new_builtin_named`.
@@ -997,8 +997,10 @@ impl<'de> Deserialize<'de> for OpIR {
                         Some(value) => value,
                         None => return Err(serde::de::Error::invalid_length(25, &self)),
                     };
-                let native_callable_abi: Option<String> =
-                    match seq.next_element::<Option<String>>()? {
+                let native_callable_abi: Option<crate::native_callable_abi::NativeCallableAbi> =
+                    match seq
+                        .next_element::<Option<crate::native_callable_abi::NativeCallableAbi>>()?
+                    {
                         Some(value) => value,
                         None => return Err(serde::de::Error::invalid_length(26, &self)),
                     };
@@ -1216,7 +1218,9 @@ impl<'de> Deserialize<'de> for OpIR {
                     Option<crate::tir::op_routing::NativeCallableBinding>,
                 > = None;
                 let mut native_callable_symbol: Option<Option<String>> = None;
-                let mut native_callable_abi: Option<Option<String>> = None;
+                let mut native_callable_abi: Option<
+                    Option<crate::native_callable_abi::NativeCallableAbi>,
+                > = None;
                 let mut builtin_name: Option<Option<String>> = None;
                 let mut runtime_symbol: Option<Option<String>> = None;
                 let mut class_definition: Option<Option<String>> = None;
@@ -1420,7 +1424,7 @@ impl<'de> Deserialize<'de> for OpIR {
                                     "native_callable_abi",
                                 ));
                             }
-                            native_callable_abi = Some(map.next_value::<Option<String>>()?);
+                            native_callable_abi = Some(map.next_value::<Option<crate::native_callable_abi::NativeCallableAbi>>()?);
                         }
                         OpField::BuiltinName => {
                             if builtin_name.is_some() {
