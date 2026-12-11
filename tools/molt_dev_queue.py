@@ -860,20 +860,24 @@ def _run_postsubmit_shares(
     from tools.trunk_landing import RemoteGateSuperseded, gate_host, host_os
 
     red: list[CandidateFailure] = []
-    seen = [0.0, False]  # last check of ``moved`` and its latched answer
+    checked_at = 0.0  # last check of ``moved``
+    has_moved = False  # its latched answer
 
     def superseded() -> bool:
+        nonlocal checked_at, has_moved
         # Guards poll this every 0.1 s; ask Git at most every 10 s.
-        if red and moved is not None and not seen[1]:
-            if time.monotonic() - seen[0] >= 10.0:
-                seen[:] = [time.monotonic(), moved()]
-        return bool(red) and seen[1]
+        if red and moved is not None and not has_moved:
+            if time.monotonic() - checked_at >= 10.0:
+                checked_at, has_moved = time.monotonic(), moved()
+        return bool(red) and has_moved
 
     run_local = partial(_run_postsubmit_local_share, superseded=superseded, failed=red)
     repo = git.repo
     host = gate_host(repo, FarmPurpose.POSTSUBMIT)
-    foreign = config.foreign_cells(host_os(repo, host)) if host else None
-    remote = [gate for gate in gates if host and config.runs_on(gate, foreign)]
+    if not host:
+        return run_local(git, head, gates, policy, config, output)
+    foreign = config.foreign_cells(host_os(repo, host))
+    remote = [gate for gate in gates if config.runs_on(gate, foreign)]
     if not remote:
         return run_local(git, head, gates, policy, config, output)
 
