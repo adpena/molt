@@ -8,7 +8,42 @@ use crate::ir::{FunctionIR, ModuleRegistryIR, SimpleIR};
 use molt_ir::OpKind;
 use molt_ir::backend_environment::BackendEnvironment;
 use molt_ir::code_slots::CodeSlotBindings;
+use molt_ir::function_table::FunctionReferenceError;
 use molt_ir::ir_schema::FunctionOpShapeDiagnostic;
+
+/// Why a native application cannot be prepared.
+#[derive(Debug)]
+pub enum NativeApplicationError {
+    /// A function reference in the whole program does not resolve.
+    FunctionReferences(FunctionReferenceError),
+    /// An operation or program slot fails admission.
+    Admission(FunctionOpShapeDiagnostic),
+}
+
+impl std::fmt::Display for NativeApplicationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::FunctionReferences(error) => {
+                write!(f, "native application decode failed: {error}")
+            }
+            Self::Admission(diagnostic) => write!(f, "{diagnostic}"),
+        }
+    }
+}
+
+impl std::error::Error for NativeApplicationError {}
+
+impl From<FunctionReferenceError> for NativeApplicationError {
+    fn from(error: FunctionReferenceError) -> Self {
+        Self::FunctionReferences(error)
+    }
+}
+
+impl From<FunctionOpShapeDiagnostic> for NativeApplicationError {
+    fn from(diagnostic: FunctionOpShapeDiagnostic) -> Self {
+        Self::Admission(diagnostic)
+    }
+}
 
 /// Admit a native application, then prepare its IR before `SimpleBackend`
 /// compiles it. The entry returns to its launch owner. The native launcher
@@ -32,10 +67,9 @@ pub fn prepare_native_application_ir(
     module_registry: Option<&ModuleRegistryIR>,
     code_slots: &CodeSlotBindings,
     stdlib_split: bool,
-) -> Result<(), FunctionOpShapeDiagnostic> {
+) -> Result<(), NativeApplicationError> {
     if !stdlib_split {
-        ir.resolve_function_references()
-            .unwrap_or_else(|error| panic!("native application decode failed: {error}"));
+        ir.resolve_function_references()?;
     }
     code_slots.validate_functions(&ir.functions)?;
     molt_ir::ir::validate_module_slots(module_registry, &ir.functions)?;
@@ -116,6 +150,9 @@ mod tests {
             false,
         )
         .expect_err("an unbound code slot is refused");
+        let NativeApplicationError::Admission(diagnostic) = diagnostic else {
+            panic!("expected an admission refusal, got {diagnostic}");
+        };
         assert_eq!(diagnostic.function, "unreached");
         // Nothing was pruned: the refusal left the program as it was.
         assert_eq!(ir.functions.len(), 2);

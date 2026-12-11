@@ -387,10 +387,7 @@ fn lower_op(
                         .native_callable_export
                         .as_ref()
                         .map(|&name| names.resolve(name).to_owned());
-                    cold.native_callable_binding = op
-                        .routing()
-                        .native_callable_binding
-                        .map(|binding| binding.token().to_owned());
+                    cold.native_callable_binding = op.routing().native_callable_binding;
                     cold.native_callable_symbol = op
                         .routing()
                         .native_callable_symbol

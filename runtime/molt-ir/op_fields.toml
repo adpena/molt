@@ -207,7 +207,7 @@ transport = "always"
 
 [[field]]
 name = "native_callable_binding"
-type = "Option<String>"
+type = "Option<crate::tir::op_routing::NativeCallableBinding>"
 place = "cold"
 transport = "always"
 

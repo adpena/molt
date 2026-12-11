@@ -417,7 +417,14 @@ fn generated_function_references_retain_exact_symbols_without_guessed_companions
             if target == "undefined" {
                 // A reference to no row and no runtime entry is a decode
                 // error (D2), whatever its role.
-                assert!(decoded.unwrap_err().contains("undefined"), "{kind}");
+                assert!(
+                    matches!(
+                        decoded.unwrap_err(),
+                        molt_ir::function_table::FunctionReferenceError::UnresolvedTarget { symbol, .. }
+                            if symbol == "undefined"
+                    ),
+                    "{kind}"
+                );
                 continue;
             }
             decoded.unwrap();

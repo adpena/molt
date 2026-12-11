@@ -435,8 +435,9 @@ fn direct_and_dynamic_calls_release_only_discarded_owned_results() {
                             cold.argument_custody = (kind == OpKind::CallLoadedMethod)
                                 .then(|| vec![molt_ir::ParameterCustody::Transferred; argc]);
                             cold.native_callable_export = native_abi.map(|_| "native.probe".into());
-                            cold.native_callable_binding =
-                                native_abi.map(|_| "direct_symbol".into());
+                            cold.native_callable_binding = native_abi.map(|_| {
+                                molt_ir::tir::op_routing::NativeCallableBinding::DirectSymbol
+                            });
                             cold.native_callable_symbol = native_abi.map(|_| "native_probe".into());
                             cold.native_callable_abi = native_abi.map(str::to_string);
                         }),

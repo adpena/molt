@@ -365,6 +365,8 @@ pub enum ProgramAssemblyError {
     /// Program positions whose digest has neither a shipped body nor a
     /// resident one; the sender ships them and asks again.
     MissingFunctions(Vec<usize>),
+    /// The assembled program's function references do not resolve.
+    FunctionReferences(crate::function_table::FunctionReferenceError),
     /// The assembled program fails the cross-function transport contract.
     Invalid(String),
 }
@@ -378,6 +380,7 @@ impl fmt::Display for ProgramAssemblyError {
                 positions.len(),
                 positions.first().copied().unwrap_or_default()
             ),
+            Self::FunctionReferences(error) => write!(formatter, "{error}"),
             Self::Invalid(reason) => formatter.write_str(reason),
         }
     }
@@ -943,7 +946,7 @@ impl AddressedProgram {
         // Resident bodies stay symbolic (shared across programs); ids are
         // resolved on this program's own copies (HF-847 slice 1, D2).
         crate::function_table::resolve_function_references(&mut document.ir.functions)
-            .map_err(ProgramAssemblyError::Invalid)?;
+            .map_err(ProgramAssemblyError::FunctionReferences)?;
         validate_program_transport_contract(&document.ir).map_err(|error| {
             ProgramAssemblyError::Invalid(format!("invalid SimpleIR contract: {error}"))
         })?;

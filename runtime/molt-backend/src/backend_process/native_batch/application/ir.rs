@@ -26,7 +26,7 @@ pub(crate) fn prepare_native_application_ir(
         &options.code_slots,
         options.stdlib_split_enabled,
     )
-    .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidInput, error.to_string()))
+    .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidInput, error))
 }
 
 pub(crate) fn native_application_stats(ir: &SimpleIR) -> NativeApplicationStats {

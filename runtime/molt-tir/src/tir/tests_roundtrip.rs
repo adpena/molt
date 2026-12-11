@@ -1203,7 +1203,8 @@ mod tests {
             .with_cold(|cold| {
                 cold.native_callable_export =
                     Some("nativepkg.ndimage.distance_transform_edt".into());
-                cold.native_callable_binding = Some("direct_symbol".into());
+                cold.native_callable_binding =
+                    Some(molt_ir::tir::op_routing::NativeCallableBinding::DirectSymbol);
                 cold.native_callable_symbol =
                     Some("molt_nativepkg_ndimage_distance_transform_edt".into());
                 cold.native_callable_abi = Some("molt.object_call_v1".into());
@@ -1220,8 +1221,8 @@ mod tests {
             Some("nativepkg.ndimage.distance_transform_edt")
         );
         assert_eq!(
-            invoke.cold().native_callable_binding.as_deref(),
-            Some("direct_symbol")
+            invoke.cold().native_callable_binding,
+            Some(molt_ir::tir::op_routing::NativeCallableBinding::DirectSymbol)
         );
         assert_eq!(
             invoke.cold().native_callable_symbol.as_deref(),

@@ -70,6 +70,9 @@ pub(super) fn read_daemon_job_document(
         Err(ProgramAssemblyError::MissingFunctions(positions)) => {
             Ok(DaemonJobDocument::MissingFunctions(positions))
         }
+        Err(error @ ProgramAssemblyError::FunctionReferences(_)) => {
+            Err(lease_error(error.to_string()))
+        }
         Err(ProgramAssemblyError::Invalid(reason)) => Err(lease_error(reason)),
     }
 }
