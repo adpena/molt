@@ -42,6 +42,28 @@ COMPILER_SURFACE_FILES = frozenset(
 )
 
 
+# What one changed-crate Cargo cell can read: the compiler surface, Cargo's
+# configuration and the fixtures tests open. Keyed by Git tree id, never by
+# the commit or root tree, so a commit outside it keeps every cell key.
+CARGO_CELL_SURFACE = (
+    *(prefix.rstrip("/") for prefix in COMPILER_SURFACE_PREFIXES),
+    *sorted(COMPILER_SURFACE_FILES),
+    ".cargo",
+    "tests/fixtures",
+    "tests/tools/fixtures",
+)
+
+
+def surface_inputs(ls_tree: str) -> list[tuple[str, str]]:
+    """(path, object id) of each ``CARGO_CELL_SURFACE`` entry, read from
+    ``git ls-tree COMMIT -- CARGO_CELL_SURFACE``; an absent entry is ``-``."""
+    ids = {}
+    for line in ls_tree.splitlines():
+        meta, _, path = line.partition("\t")
+        ids[path] = meta.split()[2]
+    return [(path, ids.get(path, "-")) for path in CARGO_CELL_SURFACE]
+
+
 def declared_inputs(
     graph: DependencyGraph | None, targets: Sequence[str], root_tree: str
 ) -> list[tuple[str, str]]:
@@ -129,8 +151,10 @@ def record_pass(
     source: Mapping[str, str],
     logs: Mapping[str, Path],
     directory: Path,
+    result: Mapping[str, Any] | None = None,
 ) -> None:
-    """Store one pass: its logs first, the record last."""
+    """Store one pass: its logs first, the record last. ``result`` holds
+    what a reuse reports in place of the run (a cell's test counts)."""
     from molt.file_publication import atomic_write_bytes
 
     path = _record_path(key, directory)
@@ -150,6 +174,7 @@ def record_pass(
                 "seconds": round(seconds, 3),
                 "source": dict(source),
                 "logs": kept,
+                **({"result": dict(result)} if result is not None else {}),
             },
             sort_keys=True,
         ).encode(),

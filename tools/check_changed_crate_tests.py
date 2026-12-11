@@ -54,6 +54,9 @@ section 9.4.2):
   serializes their builds on the shared target and releases it before tests
   run, so one cell's tests overlap the next cell's build. Each cell's output
   prints whole when it finishes;
+* reuse: a cell with a recorded pass under its key (`cell_result_keys`)
+  prints `cell reused KEY` and does not run; only passes are recorded, and
+  the gate's verdict is still the conjunction of its cells;
 * retry: when every failure is a named failed test, the last line lists each
   failed cell's tests (`failed_tests`); `--rerun-failed LOG` reruns only those
   tests, one at a time, from that run's stdout log. The landing reruns them
@@ -99,6 +102,7 @@ from tools.cargo_reach import (  # noqa: E402
     dependency_reach,
 )
 from tools.command_execution import CommandExecutor  # noqa: E402
+from tools.gate_result_cache import recorded_pass, record_pass  # noqa: E402
 from tools.proof_queue_pkg.command_admission import parse_cargo_invocation  # noqa: E402
 from tools.run_cargo_test_truth import compiler_artifact_record  # noqa: E402
 from tools.runtime_test_gate_plan import SEMANTIC_IMAGES  # noqa: E402
@@ -1069,6 +1073,65 @@ def run_cargo_test(
     return result
 
 
+def cell_result_keys(
+    cells: Sequence[Cell], plan: ProofPlan, *, root: Path
+) -> tuple[dict[CellKey, str], Path]:
+    """Each cell's pass key and the record directory (tools/gate_result_cache.py).
+
+    A key binds the cell's argv, its toolchains' fingerprints, rustc, the host
+    class, the interpreter and the Git tree ids of ``CARGO_CELL_SURFACE``,
+    never the commit, so a landing after a tools-only or docs-only one reuses
+    every cell. A checkout whose surface differs from HEAD, or a cell whose
+    toolchains cannot be fingerprinted, gets no key and runs.
+    """
+    from tools import gate_result_cache
+    from tools.proof_plan import (
+        _normalized_arch,
+        _normalized_os,
+        toolchain_fingerprints,
+    )
+
+    def output(*argv: str) -> str:
+        return str(
+            COMMANDS.check_output(
+                list(argv), cwd=root, text=True, encoding="utf-8", timeout=60
+            )
+        )
+
+    common = output("git", "rev-parse", "--path-format=absolute", "--git-common-dir")
+    directory = gate_result_cache.cache_directory(Path(common.strip()))
+    surface = gate_result_cache.CARGO_CELL_SURFACE
+    if output("git", "status", "--porcelain", "--", *surface).strip():
+        return {}, directory
+    inputs = gate_result_cache.surface_inputs(
+        output("git", "ls-tree", "HEAD", "--", *surface)
+    )
+    rustc = output("rustc", "-vV")
+    keys: dict[CellKey, str] = {}
+    for cell in cells:
+        names = tuple(sorted(cell.toolchains))
+        try:
+            env = toolchain_environment(
+                plan, plan.toolchain_closure(names), environ=dict(os.environ)
+            )
+            fingerprints = toolchain_fingerprints(
+                plan.toolchain_policies,
+                names,
+                python_executable=Path(sys.executable),
+                environment={**os.environ, **env},
+            )
+        except (ToolchainNotProvisioned, ValueError):
+            continue
+        facts = {
+            "argv": list(cell.argv()),
+            "toolchains": fingerprints,
+            "rustc": rustc,
+            "host": [_normalized_os(), _normalized_arch()],
+        }
+        keys[cell.key] = gate_result_cache.gate_key(facts, inputs)
+    return keys, directory
+
+
 def run_runner(argv: Sequence[str], *, root: Path) -> int:
     print(f"changed-crate-tests: running {shlex.join(argv)}", flush=True)
     return COMMANDS.run(
@@ -1376,10 +1439,17 @@ def main(argv: list[str] | None = None) -> int:
     printing = threading.Lock()
     hard_failure = threading.Event()
     gate_started = time.monotonic()
+    keys, records_dir = cell_result_keys(selection.cells, proof_plan, root=ROOT)
 
     def run(cell: Cell) -> CellResult | None:
         if hard_failure.is_set() and not args.keep_going:
             return None
+        key = keys.get(cell.key)
+        record = None if key is None else recorded_pass(key, records_dir)
+        if record is not None and "result" in record:
+            with printing:
+                print(f"changed-crate-tests: cell reused {key} [{cell.label}]")
+            return CellResult(cell.argv(), 0, record["result"]["counts"], [])
         echo: list[str] = []
         cell_started = time.monotonic()
         with printing:
@@ -1392,6 +1462,16 @@ def main(argv: list[str] | None = None) -> int:
             result = run_cell(cell, root=ROOT, plan=proof_plan, echo=echo)
             if result.problems and failed_tests((cell,), {cell.key: result}) is None:
                 hard_failure.set()
+            if key is not None and result.returncode == 0 and not result.problems:
+                record_pass(
+                    key,
+                    cell.label,
+                    time.monotonic() - cell_started,
+                    {"argv": shlex.join(result.argv)},
+                    {},
+                    records_dir,
+                    result={"counts": result.counts},
+                )
             return result
         except ToolchainNotProvisioned:
             hard_failure.set()

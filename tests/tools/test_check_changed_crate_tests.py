@@ -693,3 +693,65 @@ def test_profile_roots_follow_the_manifest_inheritance() -> None:
         "release",
     ]
     assert _root("release-size") == "release"  # release-size -> release-output
+
+
+def test_a_tools_only_commit_keeps_every_cell_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The named defect: the gate was keyed by the whole tree, so a landing
+    # after a tools-only one reran every Cargo cell.
+    from tests.process_guard_common import run_guarded_test_process
+    import tools.proof_plan as proof_plan
+
+    def git(*args: str) -> None:
+        run_guarded_test_process(
+            [
+                "git",
+                "-C",
+                str(tmp_path),
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.invalid",
+                *args,
+            ],
+            check=True,
+        )
+
+    def commit(path: str, text: str) -> None:
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / path).write_text(text, encoding="utf-8")
+        git("add", "-A")
+        git("commit", "-qm", path)
+
+    class Commands:
+        @staticmethod
+        def check_output(argv, **kwargs):
+            if argv[0] == "rustc":
+                return "rustc 1.0.0\n"
+            return gate.COMMANDS.check_output(argv, **kwargs)
+
+    class Plan:
+        toolchain_policies = ()
+
+        @staticmethod
+        def toolchain_closure(names):
+            return names
+
+    monkeypatch.setattr(gate, "COMMANDS", Commands)
+    monkeypatch.setattr(gate, "toolchain_environment", lambda *a, **k: {})
+    monkeypatch.setattr(proof_plan, "toolchain_fingerprints", lambda *a, **k: {})
+    git("init", "-q")
+    commit("runtime/molt-x/src/lib.rs", "pub fn x() {}\n")
+    cell = gate.Cell(
+        gate.CellKey(("--profile", "dev-fast"), (), ()), {"molt-x": "molt-x"}
+    )
+
+    def key() -> str:
+        return gate.cell_result_keys([cell], Plan(), root=tmp_path)[0][cell.key]
+
+    before = key()
+    commit("tools/unrelated.py", "x = 1\n")
+    assert key() == before
+    commit("runtime/molt-x/src/lib.rs", "pub fn x() -> u8 { 1 }\n")
+    assert key() != before

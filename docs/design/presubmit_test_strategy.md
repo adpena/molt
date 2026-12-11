@@ -274,6 +274,15 @@ implement."
   landing of the same tree on the same host class finds their passes. The tree-keyed
   consumer receipt (`consumer_gate.proven_gates`) still proves static gates and importer
   cohorts; it no longer proves a commit gate.
+- **Changed-crate cells (2026-12-11).** `tools/check_changed_crate_tests.py` keys each Cargo
+  cell, not the gate: its argv, toolchain fingerprints, `rustc -vV`, host class, interpreter
+  and the Git tree ids of `gate_result_cache.CARGO_CELL_SURFACE` (the compiler surface plus
+  `.cargo/`, `tests/fixtures/`, `tests/tools/fixtures/`), never the commit or root tree. A
+  cell with a recorded pass prints `cell reused <key>` and does not run, so a landing after
+  a tools-only or docs-only one reruns no cell. A checkout dirty inside the surface keys none.
+- **Finer sound key (not built).** Cargo's dep-info files (`target/**/*.d`) list every file a
+  unit read, with its `rerun-if-changed` and `rerun-if-env-changed` inputs. Recorded with their
+  blob ids after a pass and checked by stat, they would key a cell by what it read.
 
 ## Gate result reuse across a rebase (approved 2026-12-08)
 
