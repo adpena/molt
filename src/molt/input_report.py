@@ -86,28 +86,55 @@ def report_use(path: Path | str, *, kind: WorkerFactKind = WorkerFactKind.FILE) 
     sys.audit("molt.input_use", kind, path)
 
 
+class _StatBindings(NamedTuple):
+    token_type: type[StatToken]
+    content_change_time_ns: Callable[[Path, os.stat_result], int | None] | None
+
+
+_STAT_BINDINGS: _StatBindings | None = None
+
+
+def _stat_bindings() -> _StatBindings:
+    """What `stat_token` calls, bound once. The audit hook binds it before it
+    is installed, so the hook never enters the import system (HF-1117)."""
+    global _STAT_BINDINGS
+    bindings = _STAT_BINDINGS
+    if bindings is None:
+        from molt.durable_file_identity import StatToken
+
+        change = None
+        if os.name == "nt":
+            from molt.file_hashing import _windows_file_api, content_change_time_ns
+
+            # Metadata queries must be ready before observing their own
+            # imports. Otherwise a bytecode-open audit can reenter the lazy
+            # binder with a partially initialized ctypes.wintypes module.
+            _windows_file_api()
+            change = content_change_time_ns
+        bindings = _StatBindings(StatToken, change)
+        _STAT_BINDINGS = bindings
+    return bindings
+
+
 def stat_token(
     path: Path | str, metadata: os.stat_result | None = None
 ) -> StatToken | None:
     """The token of ``path`` (following links), or None when it cannot be
     stated or the platform cannot report its content-change time."""
+    bindings = _stat_bindings()
     try:
         metadata = metadata if metadata is not None else os.stat(path)
     except (OSError, ValueError):
         return None
-    if os.name == "nt":
-        from molt.file_hashing import content_change_time_ns
-
-        change = content_change_time_ns(Path(path), metadata)
+    if bindings.content_change_time_ns is not None:
+        change = bindings.content_change_time_ns(Path(path), metadata)
         if change is None:
             return None
     else:
         change = metadata.st_ctime_ns
     if metadata.st_ino <= 0:
         return None
-    from molt.durable_file_identity import StatToken
-
-    return StatToken(
+    return bindings.token_type(
         metadata.st_ino,
         metadata.st_mode,
         # Windows by-name and handle metadata can report 4096 and 0 for
@@ -200,6 +227,7 @@ _REPORTED_LOCK = threading.Lock()
 # a directory the recording process merges.
 _HOOK_EVENTS = frozenset({"open", "os.listdir", "os.scandir", "subprocess.Popen"})
 _HOOK_INSTALLED = False
+_EXECUTABLE_CANDIDATES: Callable[..., Iterator[Any]] | None = None
 _HOOK_GUARD = threading.local()
 # Set in the recording process (for its workers) and in each worker (its own
 # log). A worker opens its log on its first fact.
@@ -272,9 +300,7 @@ def _reads_existing_content(flags: int) -> bool:
 
 
 def _worker_json_value(value: object) -> object:
-    from molt.durable_file_identity import StatToken
-
-    if isinstance(value, StatToken):
+    if isinstance(value, _stat_bindings().token_type):
         return value.payload()
     raise TypeError(f"unsupported worker fact: {type(value).__name__}")
 
@@ -404,9 +430,13 @@ def _audit_hook(event: str, args: tuple[Any, ...]) -> None:
 def _report_program_selection(
     program: str, environment: Mapping[Any, Any], cwd: Path
 ) -> None:
-    """Report how a started program is selected, through the search authority."""
-    from molt.toolchain_identity import executable_candidates
+    """Report how a started program is selected, through the search authority.
 
+    Only the audit hook calls this; `_install_hook` bound the authority.
+    """
+    executable_candidates = _EXECUTABLE_CANDIDATES
+    if executable_candidates is None:
+        raise RuntimeError("program selection reported before the audit hook")
     search: dict[str, str] = {}
     for name in ("PATH", "PATHEXT"):
         # Popen accepts str- or bytes-keyed environments (`os.environb`).
@@ -424,19 +454,16 @@ def _report_program_selection(
 def _install_hook() -> None:
     global _HOOK_INSTALLED
     if not _HOOK_INSTALLED:
+        global _EXECUTABLE_CANDIDATES
         import sys
 
-        # Worker codecs must be initialized before the audit hook can observe
-        # their imports; a spawned worker otherwise reenters a partial module.
-        from molt import durable_file_identity  # noqa: F401
+        # Bind everything the hook calls before it can fire: the hook never
+        # enters the import system (HF-1117). A spawned worker otherwise
+        # reenters a partial module (its codecs, ctypes.wintypes).
+        from molt.toolchain_identity import executable_candidates
 
-        if os.name == "nt":
-            from molt.file_hashing import _windows_file_api
-
-            # Metadata queries must be ready before observing their own
-            # imports. Otherwise a bytecode-open audit can reenter the lazy
-            # binder with a partially initialized ctypes.wintypes module.
-            _windows_file_api()
+        _stat_bindings()
+        _EXECUTABLE_CANDIDATES = executable_candidates
         sys.addaudithook(_audit_hook)
         _HOOK_INSTALLED = True
 
