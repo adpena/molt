@@ -632,6 +632,17 @@ A full landing runs missing selected gates and postsubmit runs the library
 tests again. A test deferred to another execution cell remains owed at landing
 and cannot prove a cohort containing it.
 
+Post-submit farm execution joins its selection to the collected passing landing
+receipt for the same commit, tree, host cell and controller. The controller
+reads the receipt from the retained archive after checking its digest. The farm checks
+the complete selected gate and its admitted toolchain fingerprints before it
+credits a pass. It still executes the producers required by the remaining
+gates, gates that change backend profile, and pytest gates whose JUnit evidence
+belongs to the current run. The farm receipt identifies the reused ordinals
+and binds the landing receipt through its request digest. HF-1095 tracks
+per-gate blob identity, environment and producer evidence needed for reuse
+across trees and execution environments.
+
 `land` checks that the checkout is clean, then repairs it: the lane's plan
 declares `repair` steps (encoding pins and formatting). Generators are not a
 landing repair; `tools/generators.py check` runs at postsubmit, and a lane

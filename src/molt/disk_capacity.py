@@ -1,15 +1,17 @@
-"""Read-only disk-capacity admission for build outputs and run scratch."""
+"""Disk-capacity admission for build outputs and run scratch."""
 
 from __future__ import annotations
 
 from molt.typed_cache import typed_cache
 
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
 from enum import StrEnum
 import json
 import math
 import os
+import re
 from pathlib import Path
 from molt.custody_layout import StorageClass, storage_rule
 from molt.storage_settings import (
@@ -745,6 +747,164 @@ def require_storage_capacity(
         remedy=_BUILD_REMEDY,
         measure_free_bytes=measure_free_bytes,
     )
+
+
+@dataclass(frozen=True, order=True, slots=True)
+class BuildVolume:
+    """The filesystem or APFS container that supplies build capacity."""
+
+    device: int
+
+    @classmethod
+    def at(cls, path: Path) -> BuildVolume:
+        directory = _nearest_existing_directory(path.resolve())
+        device = directory.stat().st_dev
+        if sys.platform != "darwin":
+            return cls(device)
+
+        import plistlib
+        import subprocess
+
+        try:
+            filesystem = (
+                subprocess.check_output(
+                    ["/bin/df", "-P", str(directory)],
+                    timeout=VOLUME_RESPONSE_DEADLINE_SECONDS,
+                )
+                .splitlines()[1]
+                .split()[0]
+            )
+            if not filesystem.startswith(b"/dev/disk"):
+                return cls(device)
+            info = plistlib.loads(
+                subprocess.check_output(
+                    ["/usr/sbin/diskutil", "info", "-plist", os.fsdecode(filesystem)],
+                    timeout=VOLUME_RESPONSE_DEADLINE_SECONDS,
+                )
+            )
+            container = info.get("APFSContainerReference")
+            if isinstance(container, str) and re.fullmatch(r"disk[0-9]+", container):
+                return cls((Path("/dev") / container).stat().st_rdev)
+            if container is not None or info.get("FilesystemType") == "apfs":
+                raise ValueError("APFS container identity is absent or invalid")
+            return cls(device)
+        except (IndexError, OSError, ValueError, subprocess.SubprocessError) as exc:
+            raise DiskCapacityError(
+                f"cannot identify the build capacity pool for {directory}: {exc}",
+                {"schema": DISK_CAPACITY_DIAGNOSTIC_SCHEMA, "device": device},
+            ) from exc
+
+    @property
+    def _lock(self) -> Path:
+        from molt.default_paths import _default_molt_cache, shared_cache_lock_path
+
+        # Project-specific cache and scratch settings must not split custody.
+        return shared_cache_lock_path(
+            _default_molt_cache(environ={}), f"build-volume-{self.device}"
+        )
+
+    def _reservations(self) -> Iterator[Path]:
+        return self._lock.with_suffix(".lima").glob("*.reserved")
+
+    def _reservation(self, owner: str) -> Path:
+        if not re.fullmatch(r"[0-9]{8}T[0-9]{6}Z-[0-9a-f]{32}", owner):
+            raise ValueError(
+                f"invalid farm run identity for volume reservation: {owner!r}"
+            )
+        return self._lock.with_suffix(".lima") / f"{owner}.reserved"
+
+    def _busy(self, owner: str) -> DiskCapacityError:
+        return DiskCapacityError(
+            f"build volume {self.device} is reserved by {owner}",
+            {"schema": DISK_CAPACITY_DIAGNOSTIC_SCHEMA, "device": self.device},
+        )
+
+    @contextmanager
+    def local_cargo(self) -> Generator[None]:
+        from molt.file_locks import _release_file_lock, _try_acquire_file_lock
+
+        handle = _try_acquire_file_lock(self._lock, shared=True)
+        if handle is None:
+            raise self._busy("Lima backing admission")
+        try:
+            if (held := next(self._reservations(), None)) is not None:
+                # Cargo has no declared growth bound for this device.
+                raise self._busy(f"Lima run {held.stem}")
+            yield
+        finally:
+            _release_file_lock(handle)
+
+    def reserve_lima(
+        self,
+        owner: str,
+        path: Path,
+        growth_bytes: int,
+        *,
+        measure_free_bytes: FreeSpaceMeasurement | None = None,
+    ) -> None:
+        from molt.file_locks import _release_file_lock, _try_acquire_file_lock
+        from molt.file_publication import atomic_write_bytes
+
+        if growth_bytes <= 0:
+            raise ValueError("Lima backing growth must be positive")
+        handle = _try_acquire_file_lock(self._lock)
+        if handle is None:
+            raise self._busy("a live Cargo build or another Lima admission")
+        try:
+            if self != BuildVolume.at(path):
+                raise self._busy("a replaced backing device")
+            reservation = self._reservation(owner)
+            committed = 0
+            for active in self._reservations():
+                try:
+                    reserved = int(active.read_bytes())
+                    if reserved <= 0:
+                        raise self._busy(f"an invalid Lima reservation at {active}")
+                    committed += reserved
+                except FileNotFoundError:
+                    # A proved-closed run can release while this admission reads.
+                    continue
+            require_storage_capacity(
+                (path,),
+                kind="cargo-target",
+                additional_bytes=committed + growth_bytes,
+                measure_free_bytes=measure_free_bytes,
+            )
+            atomic_write_bytes(
+                reservation, str(growth_bytes).encode("ascii"), exclusive=True
+            )
+        finally:
+            _release_file_lock(handle)
+
+    def release_lima(self, owner: str) -> None:
+        self._reservation(owner).unlink(missing_ok=True)
+
+
+@contextmanager
+def guarded_cargo_volumes(
+    command: Sequence[str],
+    *,
+    cwd: str | os.PathLike[str] | None,
+    environment: Mapping[str, str],
+) -> Generator[None]:
+    """Keep local Cargo's devices reserved through guard-owned closure."""
+    if sys.platform != "darwin":
+        yield
+        return
+    from molt.cargo_execution_policy import cargo_compiles, cargo_output_paths
+
+    with ExitStack() as stack:
+        if cargo_compiles(command):
+            from tempfile import gettempdir
+
+            root = Path.cwd() if cwd is None else Path(cwd)
+            scratch = Path(environment.get("TMPDIR") or gettempdir())
+            outputs = cargo_output_paths(command, cwd=root, env=environment)
+            paths = (*outputs, root / scratch)
+            for volume in sorted({BuildVolume.at(path) for path in paths}):
+                stack.enter_context(volume.local_cargo())
+            require_build_capacity(outputs, env=environment)
+        yield
 
 
 def probe_capacity(

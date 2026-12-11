@@ -18215,3 +18215,134 @@ def test_local_postsubmit_closes_a_stalled_gate(
     later_log = output / "gate-002.stdout.log"
     assert later_log.read_text(encoding="utf-8").strip() == "independent-gate-finished"
     assert molt_dev_queue._postsubmit_custody_blocker(repo) is None
+
+
+@pytest.mark.parametrize(
+    "input_change",
+    [
+        "none",
+        "tree",
+        "host",
+        "toolchain",
+        "archive",
+        pytest.param(
+            "compressed",
+            marks=pytest.mark.skipif(shutil.which("zstd") is None, reason="needs zstd"),
+        ),
+    ],
+)
+def test_postsubmit_reuses_only_a_matching_collected_landing_pass(
+    origin_and_clone: tuple[Path, Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    input_change: str,
+) -> None:
+    from tools import trunk_landing, trunk_loop
+
+    _, work = origin_and_clone
+    _commit_file(
+        work,
+        "tools/proof_plan.toml",
+        """
+[[toolchain_policy]]
+name = "git"
+executable = "git"
+version_args = ["--version"]
+version_pattern = "^git version"
+setup_value = "2.x"
+""",
+        "declare gate prerequisite",
+    )
+    head = _commit_file(work, "gate-input.txt", "landing\n", "gate input")
+    config = GateConfig.load(work / "tools/proof_plan.toml")
+    gate = SelectedGate(("git", "show", "HEAD:gate-input.txt"), ("git",))
+    host = {"name": "farm", "target": "x86_64-unknown-linux-gnu"}
+    prior = trunk_landing.landing_request(
+        head,
+        _git(work, "rev-parse", "HEAD^{tree}").stdout.strip(),
+        [gate],
+        config=config,
+        keep_going=False,
+        purpose=trunk_landing.FarmPurpose.LANDING,
+    )
+    run_id = "collected-landing"
+    landing = tmp_path / "landing" / run_id
+    landing.mkdir(parents=True)
+    record = {
+        "landing": prior,
+        "checkout": str(work),
+        "commit": head,
+        "host": host,
+        "controller_commit": head,
+    }
+    assert trunk_landing.execute(record, landing) == 0
+    assert (landing / "gate-001.stdout.log").read_text(encoding="utf-8") == "landing\n"
+    run = tmp_path / "runs" / run_id
+    run.mkdir(parents=True)
+    archive = run / (
+        trunk_loop.ResultArchive.ZSTD
+        if input_change == "compressed"
+        else trunk_loop.ResultArchive.ZIP
+    )
+    with trunk_loop._result_zip(archive, "x") as retained:
+        retained.write(landing / "receipt.json", "landing/receipt.json")
+    (run / "run.json").write_text(
+        json.dumps(
+            {
+                **record,
+                "state": "collected",
+                "terminal": {
+                    "status": "success",
+                    "commit": head,
+                    "run_id": run_id,
+                    "archive": archive.name,
+                    "archive_sha256": trunk_loop.digest(archive),
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    if input_change == "archive":
+        with archive.open("ab") as stream:
+            stream.write(b"changed after collection")
+    if input_change == "compressed":
+        # The positive restore case owns its headroom. A separate archive
+        # test exercises refusal at the real policy floor.
+        monkeypatch.setattr(
+            trunk_loop,
+            "disk_usage",
+            lambda _path: shutil._ntuple_diskusage(1 << 40, 0, 1 << 40),
+        )
+    evidence = trunk_landing._find_collected_landing(tmp_path)
+    assert (evidence is None) == (input_change == "archive")
+    if input_change == "tree":
+        head = _commit_file(work, "gate-input.txt", "postsubmit\n", "change gate input")
+    if input_change == "host":
+        record["host"] = {**host, "name": "other-farm"}
+    if input_change == "toolchain":
+        assert evidence is not None
+        evidence["receipt"]["toolchains"]["git"]["identity_sha256"] = "0" * 64
+    request = trunk_landing.landing_request(
+        head,
+        _git(work, "rev-parse", "HEAD^{tree}").stdout.strip(),
+        [gate],
+        config=config,
+        keep_going=True,
+        purpose=trunk_landing.FarmPurpose.POSTSUBMIT,
+    )
+    if evidence is not None:
+        request["collected_landing"] = evidence
+    output = tmp_path / "postsubmit"
+    output.mkdir()
+    assert trunk_landing.execute({**record, "landing": request}, output) == 0
+    receipt = json.loads((output / "receipt.json").read_text(encoding="utf-8"))
+    trunk_landing.admit_result(receipt, request, config=config)
+    assert receipt["passed"] == [0]
+    log = output / "gate-001.stdout.log"
+    if input_change in ("none", "compressed"):
+        assert receipt["reused"] == [0]
+        assert not log.exists()
+    else:
+        assert not receipt.get("reused")
+        expected = "postsubmit\n" if input_change == "tree" else "landing\n"
+        assert log.read_text(encoding="utf-8") == expected

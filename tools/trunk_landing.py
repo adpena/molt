@@ -16,8 +16,8 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-from types import SimpleNamespace
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, NamedTuple, TypedDict
+from zipfile import BadZipFile
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(_REPO_ROOT) not in sys.path:
@@ -40,6 +40,7 @@ from tools.proof_receipts import SourceTreeState  # noqa: E402
 
 if TYPE_CHECKING:
     from tools.cross_run import HostOS
+    from tools.molt_dev_gates import GateRuntime
 
 SCHEMA = "molt.remote-landing.v2"
 HOST_SETTING = "MOLT_LANDING_GATE_HOST"
@@ -209,6 +210,119 @@ class RemoteGateStopped(DriverError):
     """Farm admission refused or the run closed without deciding the candidate."""
 
 
+class CollectedLanding(TypedDict):
+    run_id: str
+    host: dict
+    controller_commit: str
+    request: dict
+    receipt: dict
+
+
+def _find_collected_landing(root: Path) -> CollectedLanding | None:
+    """Find a candidate in the existing evidence for this commit and host."""
+    from tools.trunk_loop import (
+        RunState,
+        TerminalStatus,
+        _result_zip,
+        archive_restore_lease,
+        verified_collected_archive,
+    )
+
+    for path in sorted((root / "runs").glob("*/run.json"), reverse=True):
+        try:
+            run = json.loads(path.read_text(encoding="utf-8"))
+            prior = run.get("landing")
+            terminal = run.get("terminal", {})
+            if (
+                run.get("state") != RunState.COLLECTED
+                or terminal.get("status") != TerminalStatus.SUCCESS
+                or terminal.get("commit") != run.get("commit")
+                or terminal.get("run_id") != path.parent.name
+                or prior is None
+                or prior.get("purpose") != FarmPurpose.LANDING
+            ):
+                continue
+            with archive_restore_lease(root):
+                archive = verified_collected_archive(path, terminal)
+                with _result_zip(archive, "r") as retained:
+                    receipt = json.loads(retained.read("landing/receipt.json"))
+            return CollectedLanding(
+                run_id=path.parent.name,
+                host=run["host"],
+                controller_commit=run["controller_commit"],
+                request=prior,
+                receipt=receipt,
+            )
+        except (
+            OSError,
+            ValueError,
+            KeyError,
+            AttributeError,
+            TypeError,
+            BadZipFile,
+            subprocess.SubprocessError,
+        ):
+            continue
+    return None
+
+
+def _landing_passes(
+    record: dict,
+    gates: Sequence[SelectedGate],
+    *,
+    config: GateConfig,
+    runtime: GateRuntime,
+) -> set[SelectedGate]:
+    """Check collected passes against this worker's admitted gate inputs."""
+    from tools.molt_dev_gates import gate_dependency_closure, gate_runs_pytest
+    from tools.trunk_loop import TerminalStatus
+
+    request = record["landing"]
+    evidence: CollectedLanding | None = request.get("collected_landing")
+    if evidence is None or request["purpose"] != FarmPurpose.POSTSUBMIT:
+        return set()
+    try:
+        prior, receipt = evidence["request"], evidence["receipt"]
+        if (
+            prior["purpose"] != FarmPurpose.LANDING
+            or prior["commit"] != request["commit"]
+            or prior["tree"] != request["tree"]
+            or evidence["host"] != record["host"]
+            or evidence["controller_commit"] != record["controller_commit"]
+            or receipt.get("status") != TerminalStatus.SUCCESS
+        ):
+            return set()
+        admit_result(receipt, prior, config=config)
+        old_gates = decode_gates(prior["gates"])
+    except (DriverError, KeyError, TypeError, ValueError, AttributeError):
+        return set()
+
+    matches = set()
+    current = set(gates)
+    old_tools = receipt["toolchains"]
+    for ordinal in receipt["passed"]:
+        gate = old_gates[ordinal]
+        # Profile-bearing gates need the release run. Pytest keeps its own
+        # attempt and JUnit custody until those artifacts are joined as well.
+        if (
+            gate not in current
+            or runtime.backend_cargo_profile(gate) is not None
+            or gate_runs_pytest(gate, repo=runtime.repo)
+        ):
+            continue
+        names = config.admitted_toolchain_names([gate])
+        if names and all(
+            isinstance(old_tools.get(name), dict)
+            and old_tools[name].get("identity_sha256")
+            and old_tools[name] == runtime.toolchains.get(name)
+            for name in names
+        ):
+            matches.add(gate)
+
+    needed = gate_dependency_closure(gates, current - matches, repo=runtime.repo)
+    return matches.difference(needed)
+
+
 def admit_result(receipt: dict, request: dict, *, config: GateConfig) -> None:
     expected = {
         "schema": SCHEMA,
@@ -242,11 +356,22 @@ def admit_result(receipt: dict, request: dict, *, config: GateConfig) -> None:
         )
     passed = receipt.get("passed")
     deferred = receipt.get("deferred", [])
+    reused = receipt.get("reused", [])
     selected = set(range(len(request["gates"])))
     if not isinstance(deferred, list) or not set(deferred) <= selected:
         raise DriverError("remote landing receipt defers gates it was not sent")
     if not isinstance(passed, list) or not set(passed) <= selected - set(deferred):
         raise DriverError("remote landing receipt names gates it was not sent")
+    if not isinstance(reused, list) or (
+        reused
+        and (
+            request.get("purpose") != FarmPurpose.POSTSUBMIT
+            or "collected_landing" not in request
+            or not set(reused) <= set(passed)
+            or len(reused) != len(set(reused))
+        )
+    ):
+        raise DriverError("remote landing receipt has invalid reused passes")
     if status is TerminalStatus.SUCCESS and sorted([*passed, *deferred]) != sorted(
         selected
     ):
@@ -276,7 +401,8 @@ def admit_result(receipt: dict, request: dict, *, config: GateConfig) -> None:
     # passed holds at least one per gate it ran.
     if not isinstance(receipt.get("seconds"), list) or (
         status is TerminalStatus.SUCCESS
-        and len(receipt["seconds"]) < len(request["gates"]) - len(deferred)
+        and len(receipt["seconds"])
+        < len(request["gates"]) - len(deferred) - len(reused)
     ):
         raise DriverError("remote landing receipt omits gate timings")
 
@@ -503,7 +629,13 @@ def _run_remote(
         purpose=purpose,
         gate_memory=gate_memory,
     )
-    args = SimpleNamespace(
+    collected_landing = None
+    if purpose is FarmPurpose.POSTSUBMIT:
+        evidence = artifact_root(repo) / "evidence" / "trunk-loop" / commit / host
+        collected_landing = _find_collected_landing(evidence)
+        if collected_landing is not None:
+            request["collected_landing"] = collected_landing
+    args = argparse.Namespace(
         inventory=inventory,
         host=host,
         commit=commit,
@@ -558,6 +690,10 @@ def _run_remote(
             remote_output, str(result.parent)
         )
     admit_result(receipt, request, config=config)
+    if collected_landing is not None and (reused := receipt.get("reused")):
+        print(
+            f"farm: reused {len(reused)} passes from landing {collected_landing['run_id']}"
+        )
     failure = (
         str(receipt.get("error"))
         if receipt["status"] == trunk_loop.TerminalStatus.FAILURE.value
@@ -608,6 +744,7 @@ def execute(record: dict, output: Path) -> int:
     gates = decode_gates(request["gates"])
     seconds = []
     runtime = None
+    reused: set[SelectedGate] = set()
     result = {
         "schema": SCHEMA,
         "source_commit": request["commit"],
@@ -705,15 +842,19 @@ def execute(record: dict, output: Path) -> int:
                 retry_failures=not (request["keep_going"] and purpose.integration),
                 integration=purpose.integration,
             )
-            if runnable:
+            reused = _landing_passes(record, runnable, config=config, runtime=runtime)
+            if reused:
+                result["reused"] = [i for i, gate in enumerate(gates) if gate in reused]
+            remaining = [i for i in admitted if gates[i] not in reused]
+            if remaining:
                 run_selected_gates(
-                    runnable,
+                    [gates[i] for i in remaining],
                     runtime,
                     seconds,
                     keep_going=request["keep_going"],
-                    ordinals=tuple(ordinal + 1 for ordinal in admitted),
+                    ordinals=tuple(i + 1 for i in remaining),
                 )
-        if len(runtime.passed) != len(runnable):
+        if len(runtime.passed) != len(remaining):
             raise DriverError("remote executor omitted selected gates")
         drv._assert_integration_source(git, request["commit"])
         result.update(
@@ -730,7 +871,7 @@ def execute(record: dict, output: Path) -> int:
             passed=[
                 ordinal
                 for ordinal, gate in enumerate(gates)
-                if runtime is not None and gate in runtime.passed
+                if gate in reused or (runtime is not None and gate in runtime.passed)
             ],
         )
     except Exception as exc:

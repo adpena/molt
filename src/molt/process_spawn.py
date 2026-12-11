@@ -72,10 +72,16 @@ class ProcessStateUse:
 
     def __enter__(self) -> Self:
         from .checkout_state import checkout_state_command_roots, checkout_state_use
+        from .disk_capacity import guarded_cargo_volumes
 
         if self._registered or self.released:
             raise RuntimeError("process state owner is single-use")
         try:
+            self.state_use.enter_context(
+                guarded_cargo_volumes(
+                    self.command, cwd=self.cwd, environment=self.environment
+                )
+            )
             self.state_use.enter_context(
                 checkout_state_use(
                     checkout_state_command_roots(

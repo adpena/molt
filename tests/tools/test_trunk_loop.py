@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -94,6 +95,162 @@ def test_declared_evidence_rides_in_the_cell_stage(tmp_path: Path) -> None:
         )
 
 
+def test_zstd_run_restores_zip_members(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if shutil.which("zstd") is None:
+        pytest.skip("host has no zstd executable")
+    from molt import disk_capacity
+
+    (tmp_path / "landing").mkdir()
+    (tmp_path / "landing/receipt.json").write_bytes(b"{}\n")
+    path = tmp_path / trunk_loop.ResultArchive.ZSTD
+    terminal = tmp_path / "terminal.json"
+    record = {
+        "cells": ["landing"],
+        "commit": "commit",
+        "run_id": "run",
+        "landing": {"purpose": cross_run.FarmPurpose.POSTSUBMIT},
+    }
+
+    def publish() -> None:
+        trunk_loop.publish_worker_result(
+            record,
+            tmp_path,
+            [],
+            trunk_loop.TerminalStatus.SUCCESS,
+            terminal=terminal.name,
+            slot_acquired_at=None,
+        )
+
+    def no_room(*_args: object, **_kwargs: object) -> None:
+        assert not path.exists()
+        raise OSError("archive creation would cross the disk floor")
+
+    with monkeypatch.context() as refused:
+        refused.setattr(disk_capacity, "require_storage_capacity", no_room)
+        with pytest.raises(OSError, match="creation would cross the disk floor"):
+            publish()
+    assert not path.exists() and not terminal.exists()
+    publish()
+    assert json.loads(terminal.read_bytes())["archive_bytes"] == path.stat().st_size
+    monkeypatch.setattr(
+        trunk_loop, "disk_usage", lambda _: shutil._ntuple_diskusage(1000, 775, 225)
+    )
+    with (
+        pytest.raises(OSError, match="free-space floor"),
+        trunk_loop._result_zip(path, "r"),
+    ):
+        pytest.fail("restore opened an archive beyond the disk floor")
+    monkeypatch.setattr(
+        trunk_loop,
+        "disk_usage",
+        lambda _: shutil._ntuple_diskusage(1 << 40, 0, 1 << 40),
+    )
+    with trunk_loop._result_zip(path, "r") as archive:
+        assert archive.read("landing/receipt.json") == b"{}\n"
+
+
+@pytest.mark.parametrize("admitted", [True, False])
+def test_archive_transfer_and_restore_share_evidence_lease(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, admitted: bool
+) -> None:
+    from molt import file_locks
+
+    if shutil.which("zstd") is None:
+        pytest.skip("host has no zstd executable")
+    root = tmp_path / "commit" / "host"
+    record_path = root / "runs/run/run.json"
+    record_path.parent.mkdir(parents=True)
+    archive_path = tmp_path / trunk_loop.ResultArchive.ZSTD
+    with trunk_loop._result_zip(archive_path, "x") as archive:
+        archive.writestr(
+            "landing/receipt.json",
+            json.dumps({"source_commit": "commit", "source_tree_state": "clean"}),
+        )
+        archive.writestr("landing/output.txt", b"result")
+
+    lock_path = tmp_path / "archive-restore.lock"
+    archive_bytes = archive_path.stat().st_size
+    downloaded = []
+
+    def assert_restore_owns_lease() -> None:
+        competing = file_locks._try_acquire_file_lock(lock_path, create=False)
+        if competing is not None:
+            file_locks._release_file_lock(competing)
+            pytest.fail("another run can restore against the same free space")
+        assert lock_path.is_file()
+
+    def measure(_path: Path) -> shutil._ntuple_diskusage:
+        assert_restore_owns_lease()
+        return shutil._ntuple_diskusage(1 << 40, 0, 1 << 40)
+
+    def download(name: str, destination: Path) -> None:
+        assert_restore_owns_lease()
+        assert name == archive_path.name
+        shutil.copyfile(archive_path, destination)
+        downloaded.append(destination)
+
+    def capacity(paths: tuple[Path, ...], *, kind: str, additional_bytes: int) -> None:
+        assert_restore_owns_lease()
+        assert paths == (record_path.parent,)
+        assert kind == "integration-receipts"
+        if not downloaded:
+            assert additional_bytes == archive_bytes
+            if not admitted:
+                raise OSError("transfer would cross the disk floor")
+
+    admit = trunk_loop.admitted_result_member
+
+    def checked_member(
+        item: zipfile.ZipInfo, cells: tuple[str, ...]
+    ) -> trunk_loop.PurePosixPath:
+        assert_restore_owns_lease()
+        return admit(item, cells)
+
+    monkeypatch.setattr(trunk_loop, "disk_usage", measure)
+    monkeypatch.setattr(trunk_loop, "admitted_result_member", checked_member)
+    from molt import disk_capacity
+
+    monkeypatch.setattr(disk_capacity, "require_storage_capacity", capacity)
+    terminal = {
+        "archive": archive_path.name,
+        "archive_bytes": archive_bytes,
+        "archive_sha256": trunk_loop.digest(archive_path),
+        "status": "success",
+        "commit": "commit",
+        "run_id": "run",
+        "cells": [{"id": "landing", "receipt": True}],
+    }
+
+    class ArchiveTransport(cross_run.SSHTransport):
+        def __init__(self) -> None:
+            pass
+
+        def pull(self, remote_name: str, destination: Path) -> None:
+            download(remote_name, destination)
+
+    def restore() -> trunk_loop.TerminalStatus:
+        return trunk_loop._retain_terminal_archive(
+            ArchiveTransport(),
+            record_path,
+            {"cells": ("landing",), "run_id": "run", "commit": "commit"},
+            terminal,
+            linux=True,
+        )
+
+    if not admitted:
+        with pytest.raises(OSError, match="transfer would cross the disk floor"):
+            restore()
+        assert downloaded == []
+        return
+    assert restore() == trunk_loop.TerminalStatus.SUCCESS
+    assert (root / "landing/run/output.txt").read_bytes() == b"result"
+    available = file_locks._try_acquire_file_lock(lock_path, create=False)
+    assert available is not None
+    file_locks._release_file_lock(available)
+
+
 class _Probe:
     def __init__(self, answer: str) -> None:
         self.answer, self.scripts = answer, []
@@ -152,6 +309,104 @@ def test_lima_backing_refusal_recovers_only_the_remaining_guest_deficit(
         assert host.checkout in transport.scripts[1]
         assert "run --no-project --no-python-downloads" in transport.scripts[1]
         assert "venv_exec.py" not in transport.scripts[1]
+
+
+@pytest.mark.parametrize(
+    "closure", ["cancelled", "vanished", "corrupt-results", "mismatched-terminal"]
+)
+def test_lima_reservation_excludes_local_cargo_until_run_closure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, closure: str
+) -> None:
+    from molt.disk_capacity import BuildVolume, DiskCapacityError
+
+    gib = 1024**3
+    volume = BuildVolume.at(tmp_path)
+    monkeypatch.setattr(
+        BuildVolume, "_lock", property(lambda dev: tmp_path / f"{dev.device}.lock")
+    )
+    first, second = (f"20261210T000000Z-{ordinal:032x}" for ordinal in (1, 2))
+    record_path = tmp_path / first / "run.json"
+    nonce = first.partition("-")[2]
+    record: dict[str, object] = {
+        "run_id": first,
+        "commit": "1" * 40,
+        "state": trunk_loop.RunState.PREPARING.value,
+        "lima_backing_device": volume.device,
+        "stage": f"/tmp/molt-cross-{nonce}",
+        "nonce": nonce,
+        "launch_attempted_at": "2026-12-10T00:00:00+00:00",
+    }
+
+    def free(_path: Path) -> int:
+        return 45 * gib
+
+    def reserve(owner: str) -> None:
+        volume.reserve_lima(owner, tmp_path, 20 * gib, measure_free_bytes=free)
+
+    with volume.local_cargo():
+        with pytest.raises(DiskCapacityError, match="live Cargo build"):
+            reserve(first)
+    trunk_loop._write_run_record(record_path, record)
+    reserve(first)
+    if closure == "cancelled":
+        trunk_loop.transition(record, trunk_loop.RunState.LAUNCHED)
+        trunk_loop._write_run_record(record_path, record)
+    with pytest.raises(DiskCapacityError, match=first):
+        with volume.local_cargo():
+            pytest.fail("Cargo started on the reserved Lima device")
+    with pytest.raises(DiskCapacityError) as excess:
+        reserve(second)
+    assert excess.value.rejected[0].required_bytes == 65 * gib
+    if closure == "cancelled":
+        trunk_loop.transition(record, trunk_loop.RunState.CANCELLED)
+        trunk_loop._write_run_record(record_path, record)
+    else:
+
+        def inactive(
+            transport: object, stage: str, *, wait_s: int, fence_nonce: str
+        ) -> tuple[bool, dict | None]:
+            assert wait_s == 0
+            assert fence_nonce == nonce and stage == record["stage"]
+            if closure in {"corrupt-results", "mismatched-terminal"}:
+                return False, {
+                    "run_id": first if closure == "corrupt-results" else second,
+                    "commit": record["commit"],
+                    "archive_sha256": "1" * 64,
+                    "status": "infrastructure",
+                }
+            return False, None
+
+        host = SimpleNamespace(os=cross_run.HostOS.LINUX, name="lima")
+        transport = SimpleNamespace(pull=lambda _remote, _local: None)
+        monkeypatch.setattr(
+            trunk_loop, "transfer_for_record", lambda _record: (host, transport)
+        )
+        monkeypatch.setattr(trunk_loop, "observe_farm_service", inactive)
+        if closure == "corrupt-results":
+            corrupt = record_path.with_name("results.zip")
+            corrupt.write_bytes(b"corrupt results")
+            with pytest.raises(
+                trunk_loop.ResultRefused, match="result archive differs"
+            ):
+                trunk_loop._collect_live(record_path, record)
+            assert corrupt.read_bytes() == b"corrupt results"
+            assert record["state"] == trunk_loop.RunState.PREPARING
+        elif closure == "mismatched-terminal":
+            with pytest.raises(
+                trunk_loop.ResultRefused, match="does not bind this run"
+            ):
+                trunk_loop._collect_live(record_path, record)
+            assert record["state"] == trunk_loop.RunState.PREPARING
+        else:
+            with pytest.raises(
+                trunk_loop.WorkerVanished, match="gone with no terminal receipt"
+            ):
+                trunk_loop._collect_live(record_path, record)
+            assert record["state"] == trunk_loop.RunState.VANISHED
+    with volume.local_cargo(), volume.local_cargo():
+        pass
+    reserve(second)
+    volume.release_lima(second)
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux farm flock")
@@ -816,6 +1071,9 @@ def test_cancel_closes_the_owned_service_when_the_terminal_archive_is_unusable(
     class Transport:
         remote_path = staticmethod(lambda name: str(remote_archive.with_name(name)))
 
+        def stage_file_size(self, name: str) -> int:
+            return remote_archive.with_name(name).stat().st_size
+
         def pull(self, name: str, destination: Path) -> None:
             destination.write_bytes(remote_archive.with_name(name).read_bytes())
 
@@ -828,7 +1086,13 @@ def test_cancel_closes_the_owned_service_when_the_terminal_archive_is_unusable(
     monkeypatch.setattr(
         trunk_loop, "transfer_for_record", lambda _r: (host, Transport())
     )
-    terminal = {"commit": "c", "run_id": "r", "archive_sha256": "0" * 64}
+    terminal = {
+        "commit": "c",
+        "run_id": "r",
+        "archive_sha256": "0" * 64,
+        "status": "infrastructure",
+        "cells": [],
+    }
     if archive == "corrupt":
         remote_archive.write_bytes(b"original result")
         terminal["archive_sha256"] = trunk_loop.digest(remote_archive)

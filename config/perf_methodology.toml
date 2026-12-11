@@ -127,7 +127,7 @@ schema = "molt-perf-methodology-v1"
 # v222 leaves an axis whose CPython reference failed unmeasured, never RED, and
 # compares each axis from the commit that last measured it.
 version = 223
-content_sha256 = "23d07bfbbbb069d83e81f136994e61297eb50b7f782b6214a9efe8e7e0a6897f"
+content_sha256 = "37fe04ee80ad1020943bb7d9a7cd91372279a97df70eb768271d336bc3bdc835"
 
 [[methodology]]
 path = "tools/safe_run.py"
@@ -263,6 +263,10 @@ role = "publishes measured suite incidents and actual termination claim time bef
 [[methodology]]
 path = "tools/memory_guard.py"
 role = "records guarded child elapsed time, RSS and terminal failure facts consumed by benchmark observations"
+
+[[mechanics]]
+path = "src/molt/disk_capacity.py"
+reason = "admits physical storage before guarded child execution. Retained samples and their comparisons are independent of disk capacity observations"
 
 [[mechanics]]
 path = "tools/perf_scoreboard_build_profiles.py"

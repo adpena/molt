@@ -1304,6 +1304,7 @@ def run_guarded(
         return scratch_cleanup_error
 
     from molt.checkout_state import checkout_state_command_roots, checkout_state_use
+    from molt.disk_capacity import guarded_cargo_volumes
 
     # A pinned startup worker restores its caller's cwd after its redirector
     # starts elsewhere. Retain the original selections through the same full
@@ -1312,6 +1313,13 @@ def run_guarded(
     state_closed = False
     try:
         command = _resolve_relative_executable(command)
+        state_use.enter_context(
+            guarded_cargo_volumes(
+                command,
+                cwd=cwd if logical_cwd is None else logical_cwd,
+                environment=child_env,
+            )
+        )
         state_use.enter_context(
             checkout_state_use(
                 checkout_state_command_roots(
