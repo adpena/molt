@@ -574,14 +574,16 @@ fn native_preparation_streams_final_callbacks_for_module_and_batch_paths() {
                 };
                 backend.skip_shared_stdlib_partition = true;
                 backend.emit_app_callable_resolver = false;
-                let prepared = backend.prepare_program_for_codegen(
-                    &mut ir,
-                    None,
-                    selection,
-                    false,
-                    false,
-                    &std::time::Instant::now(),
-                );
+                let prepared = backend
+                    .prepare_program_for_codegen(
+                        &mut ir,
+                        None,
+                        selection,
+                        false,
+                        false,
+                        &std::time::Instant::now(),
+                    )
+                    .expect("the program resolves its function references");
                 let finalized = prepared.final_functions;
                 assert!(
                     ir.functions.is_empty(),
@@ -791,7 +793,8 @@ fn final_partition_retires_body_facts_together_and_preserves_source_order() {
             &environment,
             &mut oracle,
             &roots,
-        );
+        )
+        .expect("the oracle resolves its function references");
         finalized.externalize_partition(&environment, needs_reachability, &roots);
         let rows = |functions: &[FunctionIR]| {
             functions

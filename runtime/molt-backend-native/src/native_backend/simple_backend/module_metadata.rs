@@ -1100,9 +1100,8 @@ pub(in crate::native_backend::simple_backend) fn prune_and_partition_native_stdl
     entry_module: &str,
     stdlib_modules: Option<&StdlibModules>,
     module_registry_roots: &molt_ir::FunctionSet,
-) -> (Vec<FunctionIR>, Vec<FunctionIR>) {
-    ir.resolve_function_references()
-        .unwrap_or_else(|error| panic!("stdlib partition decode failed: {error}"));
+) -> Result<(Vec<FunctionIR>, Vec<FunctionIR>), molt_ir::function_table::FunctionReferenceError> {
+    ir.resolve_function_references()?;
     eliminate_dead_functions_with_roots(environment, ir, module_registry_roots);
     let owners = bind_stdlib_functions(
         ir.functions
@@ -1111,7 +1110,7 @@ pub(in crate::native_backend::simple_backend) fn prune_and_partition_native_stdl
         entry_module,
         stdlib_modules,
     );
-    partition_user_owned_functions(ir, &owners)
+    Ok(partition_user_owned_functions(ir, &owners))
 }
 
 /// The names of the functions `externalize_shared_stdlib_partition` *will*
@@ -1173,16 +1172,16 @@ pub(in crate::native_backend::simple_backend) fn externalize_shared_stdlib_parti
     environment: &BackendEnvironment,
     ir: &mut SimpleIR,
     module_registry_roots: &molt_ir::FunctionSet,
-) {
+) -> Result<(), molt_ir::function_table::FunctionReferenceError> {
     let Some(stdlib_obj_path) = environment.var(BackendEnv::MOLT_STDLIB_OBJ).ok() else {
-        return;
+        return Ok(());
     };
     let Ok(entry_module) = environment.var(BackendEnv::MOLT_ENTRY_MODULE) else {
-        return;
+        return Ok(());
     };
     let stdlib_path = std::path::Path::new(&stdlib_obj_path);
     if !stdlib_path.exists() {
-        return;
+        return Ok(());
     }
     let explicit_stdlib_modules =
         crate::stdlib_modules::stdlib_modules_from_env_or_panic(environment);
@@ -1192,7 +1191,7 @@ pub(in crate::native_backend::simple_backend) fn externalize_shared_stdlib_parti
         &entry_module,
         explicit_stdlib_modules.as_ref(),
         module_registry_roots,
-    );
+    )?;
     let mut retained = std::mem::take(&mut user_remaining);
     // The user document already holds an extern row for each stdlib function
     // it references (HF-847 slice 1); the rest are appended as rows.
@@ -1205,4 +1204,5 @@ pub(in crate::native_backend::simple_backend) fn externalize_shared_stdlib_parti
         retained.push(func);
     }
     ir.functions = retained;
+    Ok(())
 }
