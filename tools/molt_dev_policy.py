@@ -268,6 +268,40 @@ class SelectedGate:
         return self.pytest or self.backend
 
     @property
+    def argv(self) -> tuple[str, ...]:
+        return (
+            tuple(shlex.split(self.command))
+            if isinstance(self.command, str)
+            else self.command
+        )
+
+    def default_pytest_files(
+        self, root: Path, *, skip_slow: bool = False
+    ) -> tuple[str, ...]:
+        """Known file arguments under the checkout's normal fixture configuration."""
+        from molt.pytest_memory_guard_bootstrap import parse_pytest_arguments
+        from tools.proof_command_argv import pytest_arguments
+
+        try:
+            args = pytest_arguments(self.argv, root=root)
+            if args is None or (skip_slow and "--skip-slow" not in args):
+                return ()
+            parsed = parse_pytest_arguments(args, plugin_options=True)
+        except ValueError:
+            return ()
+        if (
+            parsed.pyargs
+            or parsed.inifile is not None
+            or parsed.override_ini
+            or parsed.rootdir is not None
+            or parsed.noconftest
+            or parsed.confcutdir is not None
+            or parsed.plugins
+        ):
+            return ()
+        return tuple(target.path for target in parsed.targets)
+
+    @property
     def static(self) -> bool:
         """A gate that only reads the candidate's files."""
         return (
@@ -287,23 +321,40 @@ def backend_prebuild_command() -> tuple[str, ...]:
     return ("python", "-m", "molt.cli", *PREBUILD_ARGS)
 
 
-def with_backend_prebuild(
-    gates: Sequence[SelectedGate], *, profile: LandingBackendCargoProfile | None = None
-) -> list[SelectedGate]:
-    """``gates`` with the backend prebuild first when any gate admits the backend.
+def pytest_needs_backend(graph: DependencyGraph, targets: Sequence[str]) -> bool:
+    """Omit the producer only for a known selection behind the fixture gate."""
+    from tools.test_dependency_graph import function_node
 
-    Test fixtures and `backend = true` rules' gates admit the syntax facts
-    producer, and a merge that changes
-    Rust made its first admission a cold backend build inside one test's
-    timeout (2026-12-08: gate-004 stopped at 600 s while its xdist workers
-    waited 624-753 s on the build lock). The prebuild runs that build as its
-    own gate, and every gate that admits the backend waits for it
-    (``_shared_target_order``).
-    xdist already serialized the build; the step makes the landing account
-    for it, not prevent double builds.
-    """
+    harness = "tests/conftest.py"
+    producer = function_node(harness, "host_syntax_facts")
+    guard = function_node(harness, "_host_syntax_facts_gate")
+    return not targets or any(
+        (inputs := graph.inputs.get(target.partition("::")[0])) is None
+        or guard not in inputs.roots
+        or producer in inputs.roots
+        for target in targets
+    )
+
+
+def with_backend_prebuild(
+    gates: Sequence[SelectedGate],
+    *,
+    config: GateConfig | None = None,
+    profile: LandingBackendCargoProfile | None = None,
+) -> list[SelectedGate]:
+    """Keep the cold producer outside its consumers' test timeouts."""
     command = backend_prebuild_command()
-    readers = [gate for gate in gates if gate.requires_backend]
+
+    def reader(gate: SelectedGate) -> bool:
+        if gate.backend or not gate.pytest:
+            return gate.backend
+        if config is None or config.dependency_graph is None:
+            return True
+        return pytest_needs_backend(
+            config.dependency_graph(), gate.default_pytest_files(config.root)
+        )
+
+    readers = [gate for gate in gates if reader(gate)]
     if not readers or any(gate.command == command for gate in gates):
         return list(gates)
     prebuild = SelectedGate(
@@ -1387,13 +1438,8 @@ class GateConfig:
             context = observation_context(self.dependency_graph().tree, self.commands)
             observed_gates = []
             for gate in selected:
-                argv = (
-                    tuple(shlex.split(gate.command))
-                    if isinstance(gate.command, str)
-                    else gate.command
-                )
                 arguments = (
-                    pytest_arguments(argv, root=self.root) if gate.pytest else None
+                    pytest_arguments(gate.argv, root=self.root) if gate.pytest else None
                 )
                 targets = (
                     pytest_run_selections(arguments, root=self.root)
@@ -1419,7 +1465,7 @@ class GateConfig:
                     )
                     gate = replace(
                         gate,
-                        command=(*argv, *options),
+                        command=(*gate.argv, *options),
                         collection_command=(*gate.collection_command, *options)
                         if gate.collection_command is not None
                         else None,
@@ -1972,7 +2018,7 @@ def select_landing_gates(
         policy,
         config,
         touched,
-        with_backend_prebuild(bound, profile=profile),
+        with_backend_prebuild(bound, config=config, profile=profile),
         matched_rules,
     )
 
