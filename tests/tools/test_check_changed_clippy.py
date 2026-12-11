@@ -267,7 +267,7 @@ def test_separate_project_change_selects_only_its_own_command(workspace) -> None
 
 
 def test_member_change_selects_the_separate_projects_that_path_depend_on_it(
-    workspace,
+    workspace: cargo_reach.Workspace,
 ) -> None:
     # A fuzz project in its own workspace depends on backend; a change to core
     # reaches it through runtime and backend, as HF-1072 reached the fuzzer.
