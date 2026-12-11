@@ -1,11 +1,23 @@
 use std::fs;
 
-/// Install an executable fixture by hard link, never by copy. A copy opens a
-/// write descriptor here; a sibling test thread that forks before it closes
-/// hands that descriptor to its child, and exec of the copy fails with
-/// ETXTBSY until that child execs (Linux deny_write_access).
+/// Install an executable fixture through a short child process. A copy made
+/// here would hold a write descriptor in this process; a sibling test thread
+/// that forks before it closes hands that descriptor to its child, and exec of
+/// the copy fails with ETXTBSY until that child execs (Linux
+/// deny_write_access). A hard link has no descriptor but bumps the shared
+/// inode's ctime, which the launcher's build records bind.
 fn install_executable(source: impl AsRef<std::path::Path>, destination: &std::path::Path) {
-    fs::hard_link(source, destination).expect("link executable fixture");
+    #[cfg(unix)]
+    {
+        let status = std::process::Command::new("cp")
+            .arg(source.as_ref())
+            .arg(destination)
+            .status()
+            .expect("run cp");
+        assert!(status.success(), "cp executable fixture: {status}");
+    }
+    #[cfg(not(unix))]
+    fs::copy(source, destination).expect("copy executable fixture");
 }
 
 #[allow(dead_code)]
@@ -104,7 +116,6 @@ fn native_entrypoint_resolves_bundle_and_preserves_argv_and_exit() {
         String::from_utf8_lossy(&broken.stderr).contains("bound Python interpreter"),
         "{broken:?}"
     );
-    fs::remove_file(&private_python).expect("unbind the broken interpreter");
     install_executable(python, &private_python);
     verify(&executable, None, false, None);
     #[cfg(unix)]
@@ -410,8 +421,6 @@ fn an_admitted_native_run_launches_at_the_normal_entrypoint_without_the_interpre
     assert_eq!(admitted.stdout, b"guest-out\n", "{admitted:?}");
     assert_eq!(fs::read(&interpreter_starts).unwrap(), b"NoRecord\n");
     assert_eq!(fs::read_dir(control.join("active")).unwrap().count(), 0);
-    // A new file, so the linked Cargo probe keeps its bytes.
-    fs::remove_file(&guest).expect("remove guest");
     fs::write(&guest, b"replaced native product").expect("replace guest");
     assert_eq!(run().stdout, b"");
     assert_eq!(
