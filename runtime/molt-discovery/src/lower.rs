@@ -1122,14 +1122,14 @@ impl<'a> Lower<'a> {
         let id = self.reserve(Some(parent));
         self.at(id, interpolation.range);
         let value = self.expr(&interpolation.expression, id);
-        let conversion = interpolation.conversion as i32;
+        let conversion = interpolation.conversion;
         // A debug expression without a conversion or format spec formats
         // with `repr` (CPython sets conversion `r`).
         let conversion = if interpolation.debug_text.is_some()
-            && conversion == -1
+            && conversion == ast::ConversionFlag::None
             && interpolation.format_spec.is_none()
         {
-            b'r' as i32
+            ast::ConversionFlag::Repr
         } else {
             conversion
         };

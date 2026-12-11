@@ -4,6 +4,8 @@
 use crate::{Node, NodeId, Tree};
 use std::collections::BTreeSet;
 
+pub const STACK_USE_GUIDELINE: usize = 30;
+
 pub enum Step<'a> {
     Evaluate(NodeId),
     Positional(usize),
@@ -24,7 +26,6 @@ pub fn expanded(
     keywords: &[NodeId],
     imports: &BTreeSet<Box<str>>,
 ) -> bool {
-    const STACK_USE_GUIDELINE: usize = 30;
     if args
         .iter()
         .any(|&id| matches!(tree.node(id), Node::Starred { .. }))

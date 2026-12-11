@@ -115,10 +115,10 @@ fn attrs(node: &Node) -> String {
         | Node::Starred { ctx: c, .. }
         | Node::List { ctx: c, .. }
         | Node::Tuple { ctx: c, .. } => ctx(*c).into(),
-        Node::FormattedValue { conversion, .. } => conversion.to_string(),
+        Node::FormattedValue { conversion, .. } => (*conversion as i32).to_string(),
         Node::Interpolation {
             text, conversion, ..
-        } => format!("{} {conversion}", hex(text.as_bytes())),
+        } => format!("{} {}", hex(text.as_bytes()), *conversion as i32),
         Node::Constant { value } | Node::MatchSingleton { value } => constant(value),
         Node::Comprehension { is_async, .. } => (*is_async as u8).to_string(),
         Node::ExceptHandler { name, .. }

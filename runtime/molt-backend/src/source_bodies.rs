@@ -20,10 +20,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use molt_codegen_abi::exception_layout::BuiltinExc;
 use molt_discovery::Operator;
+use molt_discovery::call_arguments::STACK_USE_GUIDELINE;
 use molt_discovery::closed_world::program::ProgramSource;
 use molt_discovery::closed_world::scope::{ScopeId, ScopeTree, Storage};
 use molt_discovery::{
-    BoolOp, CmpOp, Constant, Ctx, Node, NodeId, Position, SourceKey, TargetMinor, Tree, UnaryOp,
+    BoolOp, CmpOp, Constant, ConversionFlag, Ctx, Node, NodeId, Position, SourceKey, TargetMinor,
+    Tree, UnaryOp,
 };
 use molt_ir::call_binding::KeywordNames;
 use molt_ir::deterministic_hash::HashMap;
@@ -1378,6 +1380,16 @@ impl<'t> Emitter<'t> {
     fn select(&mut self, id: NodeId, demand: Demand) -> Lowered<Selection> {
         let pos = self.tree.position(id);
         match self.tree.node(id) {
+            Node::Compare {
+                left,
+                ops,
+                comparators,
+            } if demand == Demand::Condition => {
+                return Ok(Selection {
+                    result: self.comparison(*left, ops, comparators, demand, pos)?,
+                    observed: None,
+                });
+            }
             Node::BoolOp { op, values }
                 if demand != Demand::Tested || self.target >= TargetMinor::Py314 =>
             {
@@ -1503,16 +1515,62 @@ impl<'t> Emitter<'t> {
         }
     }
 
+    // A comparison chain leaves the first false object on the stack, or
+    // the final comparison. Conditional jumps consume the truth test once.
     fn comparison(
         &mut self,
         left: NodeId,
         operators: &[CmpOp],
         comparators: &[NodeId],
+        demand: Demand,
         pos: Option<Position>,
     ) -> Lowered<Operand> {
-        let ([operator], [right]) = (operators, comparators) else {
-            return Err(BodyRefusal::Expression);
-        };
+        let mut lhs = self.captured_expression(left)?.name;
+        let mut stops = Vec::with_capacity(operators.len().saturating_sub(1));
+        let mut first_stop: Option<Vec<Home>> = None;
+        for (i, (operator, &right)) in operators.iter().zip(comparators).enumerate() {
+            let rhs = self.captured_expression(right)?.name;
+            let last = i + 1 == operators.len();
+            if last {
+                let compared = self.compare_pair(*operator, lhs, rhs, pos);
+                let mut result = if demand == Demand::Condition {
+                    Operand::owned(self.emit_value(OpKind::Bool, [compared.name], pos))
+                } else {
+                    compared
+                };
+                if let Some(homes) = first_stop {
+                    self.join_homes(&homes);
+                }
+                for stop in stops.into_iter().rev() {
+                    self.push(OpIR::new(OpKind::EndIf), pos);
+                    result =
+                        Operand::owned(self.emit_value(OpKind::Phi, [stop, result.name], None));
+                }
+                return Ok(result);
+            }
+            let compared = self.compare_pair(*operator, lhs, rhs.clone(), pos);
+            first_stop.get_or_insert_with(|| self.homes.clone());
+            let truth = self.emit_value(OpKind::Bool, [compared.name.clone()], pos);
+            let stop = self.emit_value(OpKind::Not, [truth.clone()], pos);
+            self.begin_if(stop, pos);
+            stops.push(if demand == Demand::Condition {
+                truth
+            } else {
+                compared.name
+            });
+            self.push(OpIR::new(OpKind::Else), pos);
+            lhs = rhs;
+        }
+        Err(BodyRefusal::Expression)
+    }
+
+    fn compare_pair(
+        &mut self,
+        operator: CmpOp,
+        lhs: String,
+        rhs: String,
+        pos: Option<Position>,
+    ) -> Operand {
         let (kind, reversed, inverted) = match operator {
             CmpOp::Eq => (OpKind::Eq, false, false),
             CmpOp::NotEq => (OpKind::Ne, false, false),
@@ -1525,29 +1583,19 @@ impl<'t> Emitter<'t> {
             CmpOp::In => (OpKind::Contains, true, false),
             CmpOp::NotIn => (OpKind::Contains, true, true),
         };
-        let (lhs, rhs) = if kind == OpKind::Is {
-            (self.expression(left)?, self.expression(*right)?)
-        } else {
-            // A rich comparison or containment hook may replace a live frame
-            // binding. Both operands were evaluated before entering that hook.
-            (
-                self.captured_expression(left)?,
-                self.captured_expression(*right)?,
-            )
-        };
         let mut op = OpIR::new(kind);
         op.args = Some(if reversed {
-            vec![rhs.name, lhs.name]
+            vec![rhs, lhs]
         } else {
-            vec![lhs.name, rhs.name]
+            vec![lhs, rhs]
         });
         let compared = self.value(op, pos);
         if inverted {
             let mut negate = OpIR::new(OpKind::Not);
             negate.args = Some(vec![compared.name]);
-            Ok(self.value(negate, pos))
+            self.value(negate, pos)
         } else {
-            Ok(compared)
+            compared
         }
     }
 
@@ -1685,7 +1733,7 @@ impl<'t> Emitter<'t> {
                 left,
                 ops,
                 comparators,
-            } => self.comparison(*left, ops, comparators, pos),
+            } => self.comparison(*left, ops, comparators, Demand::Value, pos),
             Node::UnaryOp { op, operand } => {
                 let value = self.captured_expression(*operand)?;
                 let kind = match op {
@@ -1750,23 +1798,9 @@ impl<'t> Emitter<'t> {
                     Node::List { .. } => (OpKind::ListNew, "list"),
                     _ => (OpKind::SetNew, "set"),
                 };
-                let mut operands = Vec::with_capacity(elts.len());
-                for elt in elts {
-                    operands.push(self.captured_expression(*elt)?.name);
-                }
-                Ok(self.collection(kind, hint, operands, pos))
+                self.sequence_display(kind, hint, elts, pos)
             }
-            Node::Dict { keys, values } => {
-                let mut operands = Vec::with_capacity(keys.len() * 2);
-                for (key, value) in keys.iter().zip(values) {
-                    operands.push(
-                        self.captured_expression(key.ok_or(BodyRefusal::Expression)?)?
-                            .name,
-                    );
-                    operands.push(self.captured_expression(*value)?.name);
-                }
-                Ok(self.collection(OpKind::DictNew, "dict", operands, pos))
-            }
+            Node::Dict { keys, values } => self.dict_display(keys, values, pos),
             Node::Call {
                 func,
                 args,
@@ -1784,6 +1818,118 @@ impl<'t> Emitter<'t> {
             self.receivers.insert(slot);
         }
         Ok(receiver)
+    }
+
+    // Build a flat prefix before the first expansion. A large display
+    // starts empty so that user hashing and iteration run at the same point
+    // as CPython's starunpack_helper_impl.
+    fn sequence_display(
+        &mut self,
+        kind: OpKind,
+        hint: &str,
+        elts: &[NodeId],
+        pos: Option<Position>,
+    ) -> Lowered<Operand> {
+        let prefix = if elts.len() > STACK_USE_GUIDELINE {
+            0
+        } else {
+            elts.iter()
+                .position(|&elt| matches!(self.tree.node(elt), Node::Starred { .. }))
+                .unwrap_or(elts.len())
+        };
+        let mut operands = Vec::with_capacity(prefix);
+        for &elt in &elts[..prefix] {
+            operands.push(self.captured_expression(elt)?.name);
+        }
+        if prefix == elts.len() {
+            return Ok(self.collection(kind, hint, operands, pos));
+        }
+        let (collection, add, extend) = if kind == OpKind::SetNew {
+            (
+                self.collection(kind, hint, operands, pos),
+                OpKind::SetAdd,
+                OpKind::SetUpdate,
+            )
+        } else {
+            (
+                self.collection(OpKind::ListNew, "list", operands, pos),
+                OpKind::ListAppend,
+                OpKind::ListExtend,
+            )
+        };
+        for &elt in &elts[prefix..] {
+            let (kind, value) = match self.tree.node(elt) {
+                Node::Starred { value, .. } => (extend, *value),
+                _ => (add, elt),
+            };
+            let item = self.captured_expression(value)?;
+            self.emit_effect(kind, [collection.name.clone(), item.name], pos);
+        }
+        if kind == OpKind::TupleNew {
+            Ok(Operand::owned(self.emit_value(
+                OpKind::TupleFromList,
+                [collection.name],
+                pos,
+            )))
+        } else {
+            Ok(collection)
+        }
+    }
+
+    fn dict_display(
+        &mut self,
+        keys: &[Option<NodeId>],
+        values: &[NodeId],
+        pos: Option<Position>,
+    ) -> Lowered<Operand> {
+        let mut result: Option<Operand> = None;
+        let mut start = 0;
+        while start < keys.len() {
+            if keys[start].is_none() {
+                let target = result.get_or_insert_with(|| {
+                    self.collection(OpKind::DictNew, "dict", Vec::new(), pos)
+                });
+                let source = self.captured_expression(values[start])?;
+                self.emit_effect(OpKind::DictUnpack, [target.name.clone(), source.name], pos);
+                start += 1;
+                continue;
+            }
+            // codegen_dict flushes the run including the entry following
+            // an over-limit prefix. Evaluate a short run before hashing.
+            let mut end = start + 1;
+            while end < keys.len()
+                && keys[end].is_some()
+                && 2 * (end - start - 1) <= STACK_USE_GUIDELINE
+            {
+                end += 1;
+            }
+            let large = 2 * (end - start) > STACK_USE_GUIDELINE;
+            let mut pairs = Vec::new();
+            let incremental =
+                large.then(|| self.collection(OpKind::DictNew, "dict", Vec::new(), pos));
+            for i in start..end {
+                let key = self.captured_expression(keys[i].expect("explicit dictionary key"))?;
+                let value = self.captured_expression(values[i])?;
+                if let Some(dict) = &incremental {
+                    self.emit_effect(
+                        OpKind::DictSet,
+                        [dict.name.clone(), key.name, value.name],
+                        pos,
+                    );
+                } else {
+                    pairs.extend([key.name, value.name]);
+                }
+            }
+            let part =
+                incremental.unwrap_or_else(|| self.collection(OpKind::DictNew, "dict", pairs, pos));
+            if let Some(dict) = &result {
+                self.emit_effect(OpKind::DictUnpack, [dict.name.clone(), part.name], pos);
+            } else {
+                result = Some(part);
+            }
+            start = end;
+        }
+        Ok(result.unwrap_or_else(|| self.collection(OpKind::DictNew, "dict", Vec::new(), pos)))
     }
 
     fn collection(
@@ -1808,10 +1954,23 @@ impl<'t> Emitter<'t> {
                 } => self.literal(lit, pos),
                 Node::FormattedValue {
                     value,
-                    conversion: -1,
+                    conversion,
                     format_spec,
                 } => {
-                    let obj = self.expression(*value)?;
+                    let kind = match conversion {
+                        ConversionFlag::None => None,
+                        ConversionFlag::Str => Some(OpKind::StrFromObj),
+                        ConversionFlag::Repr => Some(OpKind::ReprFromObj),
+                        ConversionFlag::Ascii => Some(OpKind::AsciiFromObj),
+                    };
+                    let mut obj = self.captured_expression(*value)?.name;
+                    // 3.12 FORMAT_VALUE converts after the spec. 3.13 split
+                    // CONVERT_VALUE out before the nested spec expressions.
+                    if let Some(kind) = kind
+                        && self.target >= TargetMinor::Py313
+                    {
+                        obj = self.emit_value(kind, [obj], pos);
+                    }
                     let spec = match format_spec {
                         None => self.literal(&Constant::Str("".into()), pos),
                         Some(spec) => match self.tree.node(*spec) {
@@ -1819,8 +1978,13 @@ impl<'t> Emitter<'t> {
                             _ => return Err(BodyRefusal::Expression),
                         },
                     };
+                    if let Some(kind) = kind
+                        && self.target == TargetMinor::Py312
+                    {
+                        obj = self.emit_value(kind, [obj], pos);
+                    }
                     let mut op = OpIR::new(OpKind::StringFormat);
-                    op.args = Some(vec![obj.name, spec.name]);
+                    op.args = Some(vec![obj, spec.name]);
                     self.value(op, pos)
                 }
                 _ => return Err(BodyRefusal::Expression),

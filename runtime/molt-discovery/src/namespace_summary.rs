@@ -305,9 +305,7 @@ pub(crate) fn format_piece(tree: &Tree, part: NodeId) -> FormatPiece<'_> {
             value,
             conversion,
             format_spec: None,
-        } if *conversion == ConversionFlag::None as i32
-            || *conversion == ConversionFlag::Str as i32 =>
-        {
+        } if *conversion == ConversionFlag::None || *conversion == ConversionFlag::Str => {
             FormatPiece::Field(*value)
         }
         _ => FormatPiece::Opaque,
