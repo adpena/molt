@@ -1,5 +1,13 @@
 use std::fs;
 
+/// Install an executable fixture by hard link, never by copy. A copy opens a
+/// write descriptor here; a sibling test thread that forks before it closes
+/// hands that descriptor to its child, and exec of the copy fails with
+/// ETXTBSY until that child execs (Linux deny_write_access).
+fn install_executable(source: impl AsRef<std::path::Path>, destination: &std::path::Path) {
+    fs::hard_link(source, destination).expect("link executable fixture");
+}
+
 #[allow(dead_code)]
 mod cargo_test_artifacts {
     include!(concat!(
@@ -26,7 +34,7 @@ fn native_entrypoint_resolves_bundle_and_preserves_argv_and_exit() {
     .expect("bundle manifest");
     fs::create_dir_all(&unrelated).expect("unrelated cwd");
     let executable = bin.join(if cfg!(windows) { "molt.exe" } else { "molt" });
-    fs::copy(env!("CARGO_BIN_EXE_molt"), &executable).expect("launcher");
+    install_executable(env!("CARGO_BIN_EXE_molt"), &executable);
     let python = env!("CARGO_BIN_EXE_molt-launcher-python-probe");
     let canonical_root = dunce::canonicalize(&bundle).expect("canonical bundle root");
     let private_python = bundle.join("libexec").join(if cfg!(windows) {
@@ -96,7 +104,8 @@ fn native_entrypoint_resolves_bundle_and_preserves_argv_and_exit() {
         String::from_utf8_lossy(&broken.stderr).contains("bound Python interpreter"),
         "{broken:?}"
     );
-    fs::copy(python, &private_python).expect("install private interpreter binding");
+    fs::remove_file(&private_python).expect("unbind the broken interpreter");
+    install_executable(python, &private_python);
     verify(&executable, None, false, None);
     #[cfg(unix)]
     {
@@ -139,17 +148,16 @@ fn native_entrypoint_runs_its_environment_interpreter_on_the_cli_module() {
     fs::create_dir_all(&unrelated).expect("unrelated cwd");
     fs::write(environment.join("pyvenv.cfg"), b"home = /nowhere\n").expect("pyvenv.cfg");
     let executable = scripts.join(if cfg!(windows) { "molt.exe" } else { "molt" });
-    fs::copy(env!("CARGO_BIN_EXE_molt"), &executable).expect("launcher");
+    install_executable(env!("CARGO_BIN_EXE_molt"), &executable);
     let interpreter = scripts.join(if cfg!(windows) {
         "python.exe"
     } else {
         "python3"
     });
-    fs::copy(
+    install_executable(
         env!("CARGO_BIN_EXE_molt-launcher-python-probe"),
         &interpreter,
-    )
-    .expect("environment interpreter");
+    );
     let output = artifacts
         .command(&executable)
         .expect("launcher command")
@@ -180,7 +188,7 @@ fn native_entrypoint_refuses_an_unrecognized_layout() {
     let directory = artifacts.path().join("loose");
     fs::create_dir_all(&directory).expect("directory");
     let executable = directory.join(if cfg!(windows) { "molt.exe" } else { "molt" });
-    fs::copy(env!("CARGO_BIN_EXE_molt"), &executable).expect("launcher");
+    install_executable(env!("CARGO_BIN_EXE_molt"), &executable);
     let output = artifacts
         .command(&executable)
         .expect("launcher command")
@@ -207,12 +215,11 @@ fn an_unchanged_build_hits_in_the_launcher_without_starting_python() {
     fs::create_dir_all(&project).expect("project");
     fs::write(environment.join("pyvenv.cfg"), b"home = /nowhere\n").expect("pyvenv.cfg");
     let executable = scripts.join("molt");
-    fs::copy(env!("CARGO_BIN_EXE_molt"), &executable).expect("launcher");
-    fs::copy(
+    install_executable(env!("CARGO_BIN_EXE_molt"), &executable);
+    install_executable(
         env!("CARGO_BIN_EXE_molt-launcher-handoff-probe"),
-        scripts.join("python3"),
-    )
-    .expect("compiler stand-in");
+        &scripts.join("python3"),
+    );
     let log = temporary.join("starts.log");
     let output = project.join("app");
     let run = |args: &[&str]| {
@@ -275,7 +282,7 @@ fn records_bind_the_selected_bundle_and_preserve_non_utf8_invocations() {
         fs::create_dir_all(bundle.join("source")).expect("source");
         fs::write(bundle.join("source/release-compiler-source.json"), b"{}").expect("manifest");
         let executable = bundle.join("bin/molt");
-        fs::copy(env!("CARGO_BIN_EXE_molt"), &executable).expect("launcher");
+        install_executable(env!("CARGO_BIN_EXE_molt"), &executable);
         executables.push(executable);
     }
     // APFS requires UTF-8 filenames. Linux filesystems also exercise raw cwd
@@ -354,15 +361,13 @@ fn an_admitted_native_run_launches_at_the_normal_entrypoint_without_the_interpre
     fs::create_dir_all(&scripts).expect("scripts");
     fs::create_dir_all(&project).expect("project");
     let launcher = scripts.join("molt");
-    fs::copy(env!("CARGO_BIN_EXE_molt"), &launcher).expect("launcher");
-    fs::copy(
+    install_executable(env!("CARGO_BIN_EXE_molt"), &launcher);
+    install_executable(
         env!("CARGO_BIN_EXE_molt-launcher-handoff-probe"),
-        scripts.join("python3"),
-    )
-    .expect("interpreter tripwire");
+        &scripts.join("python3"),
+    );
     let guest = project.join("app");
-    fs::copy(env!("CARGO_BIN_EXE_molt-launcher-handoff-probe"), &guest)
-        .expect("native guest fixture");
+    install_executable(env!("CARGO_BIN_EXE_molt-launcher-handoff-probe"), &guest);
     let control = root.join("control");
     let launch_plan = root.join("launch-facts.json");
     let plan = serde_json::json!({
@@ -405,6 +410,8 @@ fn an_admitted_native_run_launches_at_the_normal_entrypoint_without_the_interpre
     assert_eq!(admitted.stdout, b"guest-out\n", "{admitted:?}");
     assert_eq!(fs::read(&interpreter_starts).unwrap(), b"NoRecord\n");
     assert_eq!(fs::read_dir(control.join("active")).unwrap().count(), 0);
+    // A new file, so the linked Cargo probe keeps its bytes.
+    fs::remove_file(&guest).expect("remove guest");
     fs::write(&guest, b"replaced native product").expect("replace guest");
     assert_eq!(run().stdout, b"");
     assert_eq!(
@@ -427,7 +434,7 @@ fn bundle_admission_finishes_with_inherited_socket_and_stdio() {
     fs::create_dir_all(root.join("source")).expect("source");
     fs::write(root.join("source/release-compiler-source.json"), b"{}").expect("manifest");
     let launcher = root.join("bin/molt");
-    fs::copy(env!("CARGO_BIN_EXE_molt"), &launcher).expect("launcher");
+    install_executable(env!("CARGO_BIN_EXE_molt"), &launcher);
     let log = root.join("starts.log");
 
     // Keep the request environment identical in the unchanged-build case.
