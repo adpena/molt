@@ -21,13 +21,14 @@ from importlib.machinery import (
     EXTENSION_SUFFIXES,
     SOURCE_SUFFIXES,
     ExtensionFileLoader,
+    ModuleSpec,
     SourceFileLoader,
     SourcelessFileLoader,
 )
 import os
 import time
 import sys
-from collections.abc import Generator
+from collections.abc import Generator, Mapping
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable
@@ -128,7 +129,7 @@ def _miss_message(handoff: Handoff) -> str:
     return f"{kind} {detail}" if detail else kind
 
 
-def _preferred_paths(module: object, modules: dict[str, object]) -> list[str]:
+def _preferred_paths(module: object, modules: Mapping[str, object]) -> list[str]:
     """Paths the path finder would have chosen before this module's file.
 
     The finder searches its path entries in order. Within an entry it tries
@@ -139,9 +140,11 @@ def _preferred_paths(module: object, modules: dict[str, object]) -> list[str]:
     (HF-1119). A module the path finder did not load binds none.
     """
     spec = getattr(module, "__spec__", None)
-    origin = getattr(spec, "origin", None)
+    if not isinstance(spec, ModuleSpec):
+        return []
+    origin = spec.origin
     if not isinstance(origin, str) or not isinstance(
-        getattr(spec, "loader", None),
+        spec.loader,
         (ExtensionFileLoader, SourceFileLoader, SourcelessFileLoader),
     ):
         return []
