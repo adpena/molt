@@ -906,7 +906,8 @@ def _retire_dead_test_artifacts(target: Path, delete: Deleter) -> int:
     """Remove kept Rust test outputs whose creating process is dead.
 
     runtime/test_support/cargo_test_artifact_directory.rs places them at
-    ``<profile>/deps/molt-test-artifacts/<pid hex>-<seq hex>`` and removes a
+    ``<profile>/build/<package>/<hash>/out/molt-test-artifacts/<pid>-<seq>``
+    (hex; beside the test image in Cargo's build-dir layout) and removes a
     passing test's directory itself. Failures and crashes leave theirs here.
     The profile directories are the ones whose Cargo locks
     ``BUILD_LOCK_PATTERNS`` already lists; nothing else is walked. A live or
@@ -919,20 +920,20 @@ def _retire_dead_test_artifacts(target: Path, delete: Deleter) -> int:
         if not pattern.endswith(".cargo-lock"):
             continue
         for lock in target.glob(pattern):
-            root = lock.parent / "deps" / "molt-test-artifacts"
-            try:
-                names = os.listdir(root)
-            except OSError:
-                continue
-            for name in names:
-                match = _TEST_ARTIFACT_NAME.fullmatch(name)
+            for root in lock.parent.glob("build/*/*/out/molt-test-artifacts"):
                 try:
-                    if match is None or pid_alive(int(match[1], 16)):
-                        continue
+                    names = os.listdir(root)
                 except OSError:
                     continue
-                if delete(root / name, root, root / name)[0]:
-                    removed += 1
+                for name in names:
+                    match = _TEST_ARTIFACT_NAME.fullmatch(name)
+                    try:
+                        if match is None or pid_alive(int(match[1], 16)):
+                            continue
+                    except OSError:
+                        continue
+                    if delete(root / name, root, root / name)[0]:
+                        removed += 1
     return removed
 
 
