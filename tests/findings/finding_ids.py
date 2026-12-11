@@ -539,6 +539,7 @@ OpenFindingId = Literal[
     "HF-1102",
     "HF-1103",
     "HF-1104",
+    "HF-1109",
     "HF-1113",
     "HF-1114",
     "HF-1115",
