@@ -162,7 +162,8 @@ pub fn capture(command: &mut Command, role: &str, mode: &str) -> Output {
         .and_then(|()| stderr.flush())
         .expect("publish runtime descendant record");
     if reader {
-        owner.hand_over();
+        // The declared reader removes the directory after capture.
+        std::mem::forget(owner);
     }
     output
 }

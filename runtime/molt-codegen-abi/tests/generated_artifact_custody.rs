@@ -7,6 +7,7 @@ mod cargo_test_artifacts {
 
 #[test]
 fn generated_outputs_end_with_a_passing_owner_unless_handed_to_a_reader() {
+    // A reader takes a directory by forgetting its guard.
     let first = cargo_test_artifacts::CargoTestArtifacts::new("custody").unwrap();
     let second = cargo_test_artifacts::CargoTestArtifacts::new("custody").unwrap();
     let image = std::env::current_exe().unwrap().canonicalize().unwrap();
@@ -18,7 +19,8 @@ fn generated_outputs_end_with_a_passing_owner_unless_handed_to_a_reader() {
     let first_path = first.path().to_path_buf();
     drop(first);
     assert!(!first_path.exists());
-    let second_path = second.hand_over();
+    let second_path = second.path().to_path_buf();
+    std::mem::forget(second);
     assert_eq!(
         std::fs::read(second_path.join("payload")).unwrap(),
         b"second"
