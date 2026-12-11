@@ -9700,8 +9700,7 @@
         "postsubmit"
       ],
       "python tools/generators.py check --changed-since {integration_upstream_commit}": [
-        "presubmit",
-        "postsubmit"
+        "presubmit"
       ],
       "python tools/perf_methodology.py --check": [
         "presubmit",
