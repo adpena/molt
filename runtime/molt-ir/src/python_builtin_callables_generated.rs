@@ -250,3 +250,64 @@ pub fn python_builtin_callable(name: &str) -> Option<&'static PythonBuiltinCalla
         .ok()
         .map(|index| &PYTHON_BUILTIN_CALLABLES[index])
 }
+
+use crate::runtime_fn_generated::RuntimeFn;
+use molt_python_identity::PythonIdentity;
+
+pub(crate) const fn builtin_callable_entry(identity: PythonIdentity) -> Option<(RuntimeFn, bool)> {
+    Some(match identity {
+        PythonIdentity::BUILTIN_BUILD_CLASS => (RuntimeFn::BuildClassBuiltin, false),
+        PythonIdentity::BUILTINS_IMPORT => (RuntimeFn::ImportlibImportTransaction, true),
+        PythonIdentity::BUILTIN_ABS => (RuntimeFn::AbsBuiltin, true),
+        PythonIdentity::BUILTIN_AITER => (RuntimeFn::Aiter, true),
+        PythonIdentity::BUILTIN_ALL => (RuntimeFn::AllBuiltin, true),
+        PythonIdentity::BUILTIN_ANEXT => (RuntimeFn::AnextBuiltin, true),
+        PythonIdentity::BUILTIN_ANY => (RuntimeFn::AnyBuiltin, true),
+        PythonIdentity::BUILTIN_ASCII => (RuntimeFn::AsciiFromObj, true),
+        PythonIdentity::BUILTIN_BIN => (RuntimeFn::BinBuiltin, true),
+        PythonIdentity::BUILTIN_CALLABLE => (RuntimeFn::CallableBuiltin, true),
+        PythonIdentity::BUILTIN_CHR => (RuntimeFn::Chr, true),
+        PythonIdentity::BUILTIN_COMPILE => (RuntimeFn::CompileBuiltin, true),
+        PythonIdentity::BUILTIN_DELATTR => (RuntimeFn::DelAttrName, true),
+        PythonIdentity::BUILTIN_DIR => (RuntimeFn::DirBuiltin, true),
+        PythonIdentity::BUILTIN_DIVMOD => (RuntimeFn::DivmodBuiltin, true),
+        PythonIdentity::BUILTIN_ENUMERATE => (RuntimeFn::EnumerateBuiltin, true),
+        PythonIdentity::BUILTIN_FILTER => (RuntimeFn::FilterBuiltin, true),
+        PythonIdentity::BUILTIN_FORMAT => (RuntimeFn::FormatBuiltin, true),
+        PythonIdentity::BUILTIN_GETATTR => (RuntimeFn::GetattrBuiltin, true),
+        PythonIdentity::BUILTIN_GLOBALS => (RuntimeFn::GlobalsBuiltin, true),
+        PythonIdentity::BUILTIN_HASATTR => (RuntimeFn::HasAttrName, true),
+        PythonIdentity::BUILTIN_HASH => (RuntimeFn::HashBuiltin, true),
+        PythonIdentity::BUILTIN_HEX => (RuntimeFn::HexBuiltin, true),
+        PythonIdentity::BUILTIN_ID => (RuntimeFn::Id, true),
+        PythonIdentity::BUILTIN_ISINSTANCE => (RuntimeFn::Isinstance, true),
+        PythonIdentity::BUILTIN_ISSUBCLASS => (RuntimeFn::Issubclass, true),
+        PythonIdentity::BUILTIN_ITER => (RuntimeFn::IterBuiltin, true),
+        PythonIdentity::BUILTIN_LEN => (RuntimeFn::Len, true),
+        PythonIdentity::BUILTIN_LOCALS => (RuntimeFn::LocalsBuiltin, true),
+        PythonIdentity::BUILTIN_MAP => (RuntimeFn::MapBuiltin, false),
+        PythonIdentity::BUILTIN_MAX => (RuntimeFn::MaxBuiltin, false),
+        PythonIdentity::BUILTIN_MIN => (RuntimeFn::MinBuiltin, false),
+        PythonIdentity::BUILTIN_NEXT => (RuntimeFn::NextBuiltin, true),
+        PythonIdentity::BUILTIN_OCT => (RuntimeFn::OctBuiltin, true),
+        PythonIdentity::BUILTIN_ORD => (RuntimeFn::Ord, true),
+        PythonIdentity::BUILTIN_PRINT => (RuntimeFn::PrintBuiltin, false),
+        PythonIdentity::BUILTIN_REPR => (RuntimeFn::ReprBuiltin, true),
+        PythonIdentity::BUILTIN_REVERSED => (RuntimeFn::ReversedBuiltin, true),
+        PythonIdentity::BUILTIN_SETATTR => (RuntimeFn::SetAttrName, true),
+        PythonIdentity::BUILTIN_SORTED => (RuntimeFn::SortedBuiltin, false),
+        PythonIdentity::BUILTIN_SUM => (RuntimeFn::SumBuiltin, true),
+        PythonIdentity::BUILTIN_VARS => (RuntimeFn::VarsBuiltin, true),
+        PythonIdentity::BUILTIN_ZIP => (RuntimeFn::ZipBuiltin, false),
+        _ => return None,
+    })
+}
+
+/// The public builtin entry for an exact positional call.
+pub fn positional_builtin_entry(identity: PythonIdentity, arity: usize) -> Option<RuntimeFn> {
+    let (runtime, positional) = builtin_callable_entry(identity)?;
+    (positional
+        && crate::tir::call_targets::positional_runtime_candidate(runtime, arity.checked_add(1)?)
+            .is_some())
+    .then_some(runtime)
+}

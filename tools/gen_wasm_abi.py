@@ -884,6 +884,11 @@ def render_runtime_callable_abi_rs(data: dict) -> str:
 
 
 def render_python_builtin_callables_rs(data: dict) -> str:
+    from molt.compiler_analysis.python_identity_catalog_generated import (  # noqa: PLC0415
+        BUILTIN_IDENTITIES,
+        PythonIdentity,
+    )
+
     lines = [_runtime_callables_header("//")]
     # The runtime metadata and the compiler's late-bound lookup roots must be
     # projections of the same Python-name/ABI authority. These are possible
@@ -905,15 +910,32 @@ def render_python_builtin_callables_rs(data: dict) -> str:
         )
         for spec in runtime_fn_specs(data)
     }
+    identities: dict[PythonIdentity, tuple[str, bool]] = {}
     for entry in sorted(
         _python_builtin_global_callables(data), key=lambda entry: entry["python_name"]
     ):
+        runtime = variants[entry["runtime_name"]]
+        # Only names admitted by the closed-world identity catalog can be
+        # stamped. The public callable table also serves ordinary lookup.
+        binding = BUILTIN_IDENTITIES.get(entry["python_name"])
+        if entry["python_module"] == "builtins" and binding is not None:
+            identity, _ = binding
+            if identity in identities:
+                raise ValueError(
+                    f"multiple builtin callables share identity {identity.name}"
+                )
+            # A complete positional vector must be in physical parameter order.
+            # Packed varargs/varkw and keyword-only operands require binding.
+            positional = not (
+                entry["kwonly_params"] or entry["vararg"] or entry["varkw"]
+            )
+            identities[identity] = (runtime, positional)
         lines.extend(
             [
                 "    PythonBuiltinCallableSpec {\n",
                 f'        python_name: "{entry["python_name"]}",\n',
                 f"        python_module: {_rust_str_lit(entry['python_module'])},\n",
-                f"        runtime: crate::runtime_fn_generated::RuntimeFn::{variants[entry['runtime_name']]},\n",
+                f"        runtime: crate::runtime_fn_generated::RuntimeFn::{runtime},\n",
                 "    },\n",
             ]
         )
@@ -923,6 +945,27 @@ def render_python_builtin_callables_rs(data: dict) -> str:
             "pub fn python_builtin_callable(name: &str) -> Option<&'static PythonBuiltinCallableSpec> {\n",
             "    PYTHON_BUILTIN_CALLABLES.binary_search_by_key(&name, |spec| spec.python_name)\n",
             "        .ok().map(|index| &PYTHON_BUILTIN_CALLABLES[index])\n",
+            "}\n\n",
+            "use crate::runtime_fn_generated::RuntimeFn;\n",
+            "use molt_python_identity::PythonIdentity;\n\n",
+            "pub(crate) const fn builtin_callable_entry(identity: PythonIdentity) -> Option<(RuntimeFn, bool)> {\n",
+            "    Some(match identity {\n",
+        ]
+    )
+    lines.extend(
+        f"        PythonIdentity::{identity.name} => "
+        f"(RuntimeFn::{runtime}, {str(positional).lower()}),\n"
+        for identity, (runtime, positional) in identities.items()
+    )
+    lines.extend(
+        [
+            "        _ => return None,\n",
+            "    })\n",
+            "}\n\n",
+            "/// The public builtin entry for an exact positional call.\n",
+            "pub fn positional_builtin_entry(identity: PythonIdentity, arity: usize) -> Option<RuntimeFn> {\n",
+            "    let (runtime, positional) = builtin_callable_entry(identity)?;\n",
+            "    (positional && crate::tir::call_targets::positional_runtime_candidate(runtime, arity.checked_add(1)?).is_some()).then_some(runtime)\n",
             "}\n",
         ]
     )

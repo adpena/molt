@@ -840,6 +840,7 @@ impl FunctionIrContractDigest {
 pub struct ResolvedFunctionIrContract {
     portable: FunctionIrContractDigest,
     resolved_sites: Option<[u8; 32]>,
+    builtin_loads: crate::addressed_program::BuiltinLoadProof,
 }
 
 impl ResolvedFunctionIrContract {
@@ -857,6 +858,7 @@ impl ResolvedFunctionIrContract {
         Ok(Self {
             portable: FunctionIrContractDigest(portable),
             resolved_sites: resolved_sites.map(|sites| sites.finalize().into()),
+            builtin_loads: crate::addressed_program::BuiltinLoadProof::from_ops(&function.ops),
         })
     }
 
@@ -869,6 +871,7 @@ impl ResolvedFunctionIrContract {
         if let Some(sites) = self.resolved_sites {
             key.precomputed_digest_field(b"resolved-function-reference-sites", &sites);
         }
+        self.builtin_loads.add_to_key(key);
     }
 }
 

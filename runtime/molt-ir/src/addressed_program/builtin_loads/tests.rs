@@ -41,7 +41,7 @@ fn registry(builtins: &[PythonIdentity]) -> ModuleRegistryIR {
 #[test]
 fn only_own_module_function_loads_of_a_single_literal_are_candidates() {
     let function = body();
-    let loads = BuiltinLoad::of(&function);
+    let loads = BuiltinLoad::of(&function, None);
     let indices: Vec<_> = loads.iter().map(|load| load.index).collect();
     // `list` is a type, `d` is defined twice, and op 9 reads `other`'s slot.
     assert_eq!(indices, [1, 3]);
@@ -54,9 +54,34 @@ fn only_own_module_function_loads_of_a_single_literal_are_candidates() {
 
     let mut op = function.ops[1].clone();
     bound[0].stamp(&mut op);
-    assert_eq!(op.kind, OpKind::BuiltinFunc);
-    assert_eq!(op.args.as_deref(), Some(&["a".to_string()][..]));
-    assert_eq!(op.s_value.as_deref(), Some(RuntimeFn::Len.symbol()));
-    assert_eq!(op.cold().builtin_name.as_deref(), Some("len"));
-    crate::ir_schema::validate_required_fields(&op).expect("the stamped load is a builtin_func");
+    assert_eq!(op.cold().builtin_load, Some(PythonIdentity::BUILTIN_LEN));
+    let wire = serde_json::to_value(&op).unwrap();
+    assert_eq!(wire, serde_json::to_value(&function.ops[1]).unwrap());
+    assert_eq!(
+        serde_json::from_value::<OpIR>(wire.clone()).unwrap(),
+        function.ops[1]
+    );
+    let mut forged = wire;
+    forged["builtin_load"] = serde_json::json!(PythonIdentity::BUILTIN_LEN as u16);
+    assert!(serde_json::from_value::<OpIR>(forged).is_err());
+
+    let mut stamped = function.clone();
+    stamped.ops[1] = op;
+    let table = crate::FunctionTable::default();
+    let original = crate::ir::ResolvedFunctionIrContract::of(&function, &table).unwrap();
+    let resolved = crate::ir::ResolvedFunctionIrContract::of(&stamped, &table).unwrap();
+    assert_eq!(original.portable(), resolved.portable());
+    let mut opened = CompilationCacheKey::new(b"builtin-load-test");
+    let mut unopened = opened.clone();
+    let empty = opened.clone().finish_bytes();
+    BuiltinLoadProof::from_ops(&stamped.ops).add_to_key(&mut opened);
+    BuiltinLoadProof::resolved(&bound).add_to_key(&mut unopened);
+    assert_eq!(opened.clone().finish_bytes(), unopened.finish_bytes());
+    assert_ne!(opened.finish_bytes(), empty);
+
+    let mut base = CompilationCacheKey::new(b"prepared-tir-test");
+    let mut changed = base.clone();
+    original.add_to_key(&mut base);
+    resolved.add_to_key(&mut changed);
+    assert_ne!(base.finish_bytes(), changed.finish_bytes());
 }

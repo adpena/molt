@@ -67,6 +67,7 @@ impl RetainedApplicationSource {
 fn application_source_key(program: &ResolvedProgram, id: FunctionId) -> ApplicationSourceKey {
     let mut key = CompilationCacheKey::new(b"molt-addressed-native-source-v1");
     key.field(b"body", program.digest(id).as_bytes());
+    program.builtin_load_proof(id).add_to_key(&mut key);
     for (index, target, publication) in program.bindings(id) {
         let provider = &program.declarations()[target.index()];
         key.field(b"operation", &(index as u64).to_be_bytes());

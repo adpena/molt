@@ -38,6 +38,7 @@ use crate::ir::{
 
 mod app_callable;
 mod builtin_loads;
+pub use builtin_loads::BuiltinLoadProof;
 mod facts;
 mod link;
 pub use app_callable::{
@@ -529,6 +530,10 @@ impl ResolvedProgram {
 
     pub fn digest(&self, id: FunctionId) -> FunctionDigest {
         self.rows[id.index()].digest
+    }
+
+    pub fn builtin_load_proof(&self, id: FunctionId) -> BuiltinLoadProof {
+        BuiltinLoadProof::resolved(&self.rows[id.index()].builtin_loads)
     }
 
     pub fn operation_count(&self, id: FunctionId) -> usize {

@@ -57,7 +57,7 @@ impl FunctionAdmissionFacts {
             module_slots: Vec::new(),
             class_symbols: Vec::new(),
             publications: FunctionCellPublications::of(function, dominance),
-            builtin_loads: super::builtin_loads::BuiltinLoad::of(function),
+            builtin_loads: super::builtin_loads::BuiltinLoad::of(function, dominance),
         };
         for (index, op) in function.ops.iter().enumerate() {
             let role = op.function_reference_role();
