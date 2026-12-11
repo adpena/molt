@@ -81,6 +81,8 @@ upper_int_items = sorted(
 )
 upper_int_count = len(upper_int_items)
 expected_count = 68
+if sys.version_info >= (3, 15):
+    expected_count += 10  # STATX_ATTR_* flags, checked by name and value below
 if APPLE_FLAGS:
     expected_count += len(APPLE_NAMES)
 if HAS_WINDOWS_CONSTS:
