@@ -34,6 +34,7 @@ from tools.molt_dev_policy import (  # noqa: E402
     GateConfig,
     LandingMode,
     SelectedGate,
+    backend_prebuild_command,
 )
 from tools.proof_plan import CargoTargetAccess  # noqa: E402
 from tools.proof_receipts import SourceTreeState  # noqa: E402
@@ -641,6 +642,14 @@ def execute(record: dict, output: Path) -> int:
             mode=landing_mode(purpose),
             integration=purpose.integration,
         )
+        # Farm exec accepts arbitrary commands, including scripts outside the
+        # checked tree (HF-1123). Only the consumer gate's declared importer
+        # selection can share cached passes with the landing executor.
+        if purpose is FarmPurpose.EXEC and any(
+            not gate.pytest and gate.command != backend_prebuild_command()
+            for gate in gates
+        ):
+            runtime = replace(runtime, result_cache=None)
         result["toolchains"] = prepared.fingerprints
         if runnable:
             run_selected_gates(
