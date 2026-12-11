@@ -149,8 +149,13 @@ type Row = tuple[str, str | None, bool, tuple[str, ...]]
 
 def _oracle(target: TargetPythonVersion, roots: list[Path]) -> dict[str, Row]:
     try:
+        # -S, as the contract states: site, .pth files and sitecustomize take
+        # no part in resolution (E3), so no site import may freeze a module.
         output = _cpython(
-            target, _ORACLE, json.dumps({"roots": [str(root) for root in roots]})
+            target,
+            _ORACLE,
+            json.dumps({"roots": [str(root) for root in roots]}),
+            site=False,
         )
     except subprocess.CalledProcessError as error:
         pytest.fail(f"CPython oracle failed for {roots}:\n{error.stderr}")

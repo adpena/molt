@@ -207,13 +207,16 @@ def _ruff_parser_corpus() -> list[str]:
     return sorted(str(path) for path in resources.rglob("*.py"))
 
 
-def _cpython(target: TargetPythonVersion, script: str, stdin: str) -> str:
+def _cpython(
+    target: TargetPythonVersion, script: str, stdin: str, *, site: bool = True
+) -> str:
     with PythonIdentityVerifier() as verifier:
         command = python_interpreter.resolve_target_python_command(
             target, verifier=verifier, cwd=ROOT
         )
+    isolation = ("-I",) if site else ("-I", "-S")
     return run_guarded_test_process(
-        [*command, "-I", "-B", "-W", "ignore", "-c", script],
+        [*command, *isolation, "-B", "-W", "ignore", "-c", script],
         cwd=ROOT,
         check=True,
         capture_output=True,

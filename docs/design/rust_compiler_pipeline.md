@@ -1672,8 +1672,10 @@ modules and the runtime import machinery.
    or a moved checkout keeps every fact whose content did not change.
 5. No Python runs these stages on the product route.
 
-**Oracle.** The target's pinned CPython runs with `-I -S` and `sys.path`
-built from the same roots. It answers each name with
+**Oracle.** The target's pinned CPython runs with `-I -S -B` and `sys.path`
+built from the same roots. The test runs the same flags. `-S` follows E3: with
+`site` loaded, 3.15 imports eight startup modules (`os`, `stat`, `abc`,
+`posixpath`, ...) from frozen code, and they would answer "builtin". It answers each name with
 `importlib.machinery.PathFinder.find_spec` (and the builtin and frozen
 importers). The differential compares, module by module, the provider kind,
 the file relative to its root, the package flag and the ordered namespace
@@ -1707,6 +1709,7 @@ because the Molt provider does that importer's work.
 | `linecache` | `traceback` | The `molt_traceback_*` Rust intrinsics behind the patched `traceback` |
 | `_py_warnings` | `warnings` | `_warnings` and the `molt_warnings_*` Rust intrinsics behind the patched `warnings` |
 | `email` | `importlib.metadata` | The Rust intrinsics behind the patched `importlib.metadata` |
+| `_missing_stdlib_info` | `traceback` | Absent by design. CPython's build writes it to describe that build's disabled extensions; pinned `traceback.py` imports it inside `try`/`except ImportError` |
 
 The map holds no stub. The generated `posixpath` stub, which raises on every
 attribute, does not stand in for `genericpath`. The no-op `dis` subset does not
