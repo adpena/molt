@@ -127,9 +127,9 @@ fn module_builtins(module: &ModuleInputs<'_>, program: &[ModuleInputs<'_>]) -> M
         .map(|(name, (identity, guard))| {
             let binding = if let Some(writer) = &whole_module {
                 Err(writer.clone())
-            } else if binds(&*name) {
+            } else if binds(&name) {
                 Err(BuiltinWriter::ModuleBinding)
-            } else if foreign(&*name) {
+            } else if foreign(&name) {
                 let (writer, line) = locate(program, module.name, &name);
                 Err(BuiltinWriter::ForeignWrite { writer, line })
             } else if module.members.intersects(guard.mask()) {
