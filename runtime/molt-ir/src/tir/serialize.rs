@@ -17,6 +17,7 @@ use std::sync::Arc;
 
 /// Wire-format identity shared by the function codec and prepared cache keys.
 ///
+/// v44: qualified runtime acquisitions decode through the runtime ABI table.
 /// v43: builtin exception identity has only its numeric tag.
 /// v42: numeric immediates and source coordinates are typed; attribute maps were removed.
 /// v41: program slots and frame admission use interned owners.
@@ -55,7 +56,7 @@ use std::sync::Arc;
 /// v8: definition facts are stored as typed payloads.
 /// v7: a specialized clone carries its exact parameter types (HF-847 slice 3);
 /// v6 made callees relocations into `callee_symbols` (slice 1, I5).
-pub const TIR_FUNCTION_CACHE_MAGIC: &[u8] = b"MOLT:TIRFUNC:v43\0";
+pub const TIR_FUNCTION_CACHE_MAGIC: &[u8] = b"MOLT:TIRFUNC:v44\0";
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -660,6 +661,52 @@ mod tests {
         let op = &restored.blocks[&restored.entry_block].ops[0];
         assert_eq!(op.callee, Some(crate::FunctionId(7)));
         assert!(deserialize_tir_function(&first, &|_| None).is_none());
+    }
+
+    #[test]
+    fn cached_runtime_acquisition_is_independent_of_python_names() {
+        use crate::runtime_fn_generated::RuntimeFn;
+
+        let mut function = TirFunction::new(
+            "acquire".into(),
+            vec![TirType::DynBox, TirType::DynBox],
+            TirType::DynBox,
+            FunctionReturnAbi::Value,
+        );
+        let entry = function.entry_block;
+        let result = function.fresh_value();
+        let block = function.blocks.get_mut(&entry).unwrap();
+        let args = block.args.iter().map(|arg| arg.id).collect();
+        block.ops.push(
+            TirOp::new(OpCode::ModuleGetAttr, args, vec![result])
+                .with_origin(crate::OpKind::ModuleGetAttr)
+                .with_routing(OpRouting {
+                    runtime_symbol: Some(RuntimeFn::Getframe),
+                    ..OpRouting::EMPTY
+                }),
+        );
+        block.terminator = Terminator::Return {
+            values: vec![result],
+        };
+
+        let bytes = serialize(&function).unwrap();
+        function.intern_name("unrelated");
+        function.intern_name("molt_getframe");
+        assert_eq!(serialize(&function).unwrap(), bytes);
+
+        let restored = deserialize(&bytes).expect("runtime acquisition survives cache replay");
+        let op = &restored.block(entry).ops[0];
+        assert_eq!(op.routing().runtime_symbol, Some(RuntimeFn::Getframe));
+        assert_eq!(op.runtime, None);
+        assert!(restored.names().find("molt_getframe").is_none());
+
+        let mut stale: serde_json::Value =
+            rmp_serde::from_slice(&bytes[TIR_FUNCTION_CACHE_MAGIC.len()..]).unwrap();
+        stale["blocks"][0][1]["ops"][0]["routing"]["runtime_symbol"] =
+            serde_json::json!("molt_missing_runtime_entry");
+        let mut stale_bytes = TIR_FUNCTION_CACHE_MAGIC.to_vec();
+        stale_bytes.extend(rmp_serde::to_vec_named(&stale).unwrap());
+        assert!(deserialize(&stale_bytes).is_none());
     }
 
     #[test]

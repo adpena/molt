@@ -1642,7 +1642,9 @@ impl OpIR {
             self.runtime_requirement_bits,
         )?);
         for symbol in [
-            self.cold().runtime_symbol.as_deref(),
+            self.cold()
+                .runtime_symbol
+                .map(crate::runtime_fn_generated::RuntimeFn::symbol),
             self.cold().builtin_name.as_deref(),
         ]
         .into_iter()
@@ -2785,7 +2787,7 @@ mod json_parse_tests {
             cold.native_callable_abi =
                 Some(crate::native_callable_abi::NativeCallableAbi::ObjectCallV1);
             cold.builtin_name = Some("len".to_string());
-            cold.runtime_symbol = Some("molt_len".to_string());
+            cold.runtime_symbol = Some(crate::runtime_fn_generated::RuntimeFn::Len);
             cold.class_definition = Some("class:module:Owner".to_string());
             cold.exact_field_slots = None;
             cold.runtime_candidate = None;
@@ -3643,7 +3645,7 @@ mod json_parse_tests {
                 ..crate::OpIR::new(*kind)
             }
             .with_cold(|cold| {
-                cold.runtime_symbol = Some(symbol.into());
+                cold.runtime_symbol = Some(crate::runtime_fn_generated::RuntimeFn::FrameContextSet);
             })
         }));
         carriers.push(
@@ -3980,11 +3982,8 @@ mod json_parse_tests {
                 panic!("generated symbol carrier {kind} must parse: {error}")
             });
             assert_eq!(
-                accepted.functions[0].ops[0]
-                    .cold()
-                    .runtime_symbol
-                    .as_deref(),
-                Some("molt_getframe")
+                accepted.functions[0].ops[0].cold().runtime_symbol,
+                Some(crate::runtime_fn_generated::RuntimeFn::Getframe)
             );
         }
 
@@ -3993,6 +3992,12 @@ mod json_parse_tests {
         )
         .expect_err("runtime symbols must not leak onto unrelated op families");
         assert!(wrong_op.contains("cannot carry runtime_symbol"));
+
+        let unknown = SimpleIR::from_json_str(
+            r#"{"functions":[{"return_abi": "void", "name":"f","params":[],"ops":[{"kind":"module_get_attr","runtime_symbol":"molt_missing_runtime_entry","out":"value"}]}]}"#,
+        )
+        .expect_err("qualified acquisitions require a registered runtime entry");
+        assert!(unknown.contains("unknown runtime entry `molt_missing_runtime_entry`"));
     }
 
     #[test]

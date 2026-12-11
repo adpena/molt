@@ -1162,6 +1162,15 @@ overlapping families in that census.
 | Module and declaration joins, about 41 dotted-module sites and nine `ModuleCallableDeclaration` sites | The module resolver owns the module identity. Binding resolves names against that module's existing name pool and the function table. | Initializer roots, globals, published callable rows and linker projections consume the admitted identity. Persist stable module/provider identity and scoped name spelling where the pool ID is local. Replay re-interns in the destination pool and resolves the current row, including after shadowing or provider changes. Text literals stay data. |
 | Runtime callable joins, about 24 sites, and builtin recognition, 72 name-based decisions | The generated ABI owns `RuntimeFn`. Resolution supplies builtin and method identities when binding is proved. Wire decoding continues to admit legacy symbols and preserve shadowable call targets until binding settles. | Link demand, target admission and Cranelift/LLVM imports carry `RuntimeFn`. Cache replay binds runtime identity to the selected ABI authority and admits current signature and target facts. Resolve builtin/method identity in discovery before its facts reach passes. |
 
+Qualified runtime acquisition crosses the existing SimpleIR boundary as an export.
+The decoder admits it as a generated `RuntimeFn` independently of an executed call.
+Routing carries that ID through the addressed readers, SSA, rewrites and lowering.
+Prepared TIR v44 rejects unknown exports. Even in an explicit cache directory,
+the target contract includes the SHA-256 of the generated runtime ABI rows and
+machine parameter types before formatting. A signature, ownership or effects
+change invalidates reuse even if the export keeps its spelling. This conservative
+whole-table dependency can invalidate unrelated entries. No timing gain is claimed.
+
 Slice 1 replaces two addressed consumers of the entry-name join with typed entry roles.
 The cold producer and the resident body share the same admission facts. The replay oracle
 moves a host-only entry to a different function index, keeps it and its helper reachable,

@@ -2054,10 +2054,9 @@ mod tests {
                     typed.block_mut(forwarding_block).ops.push(operation);
                 }
                 "constructor_override" => {
-                    let name = typed.intern_name("user_constructor");
                     typed.block_mut(entry).ops[0].set_routing(
                         molt_ir::tir::op_routing::OpRouting {
-                            runtime_symbol: Some(name),
+                            runtime_symbol: Some(molt_ir::runtime_fn_generated::RuntimeFn::Len),
                             ..Default::default()
                         },
                     );

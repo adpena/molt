@@ -335,7 +335,7 @@ pub fn tir_pipeline_target_fingerprint(target_info: &TargetInfo) -> String {
     format!(
         concat!(
             "target={};profile={:?};",
-            "runtime_requirements={};",
+            "runtime_requirements={};runtime_abi={};",
             "pgo_hot_functions={};",
             "int_binop={};branch_mispredict={};call_overhead={};",
             "inline={};inline_hot={};pgo_hot={};",
@@ -346,6 +346,7 @@ pub fn tir_pipeline_target_fingerprint(target_info: &TargetInfo) -> String {
         target.as_str(),
         profile,
         supported_runtime_semantics.bits(),
+        molt_ir::runtime_fn_generated::RUNTIME_FN_ABI_SHA256,
         hot_functions,
         int_binop_cost,
         branch_mispredict_cost,
@@ -2495,6 +2496,14 @@ mod tests {
             tir_pipeline_target_fingerprint(&llvm)
         );
         let native_fingerprint = tir_pipeline_target_fingerprint(&native);
+        let other_abi = native_fingerprint.replace(
+            molt_ir::runtime_fn_generated::RUNTIME_FN_ABI_SHA256,
+            "another-runtime-abi",
+        );
+        let key = |contract: &str| {
+            preparation_key_prefix(TirPipelineCacheFlavor::Native, contract).finish_hex()
+        };
+        assert_ne!(key(&native_fingerprint), key(&other_abi));
         let mut semantic_mutations = Vec::new();
         let mut changed = native.clone();
         changed = changed.with_profile_data(super::super::target_info::ProfileData {
