@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import signal
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -12,6 +13,7 @@ import pytest
 
 from molt import host_capacity, pytest_capacity_plugin
 from tests.process_guard_common import (
+    close_owned_test_process,
     run_guarded_test_process,
     start_owned_test_process,
 )
@@ -518,10 +520,11 @@ def test_a_crashed_worker_report_records_how_its_process_ended(
             report = SimpleNamespace(node=worker, longrepr=crash)
             plugin.pytest_handlecrashitem("t.py::t", report, None)
             reports.append(report.longrepr)
-            child.kill()
+            # The guard's close signals the group (TERM, then KILL).
+            close_owned_test_process(child)
     finally:
-        child.kill()
-        child.wait()
+        close_owned_test_process(child)
+    ended = signal.Signals(-child.returncode).name
     seconds = r", \d+ s since its last report\)"
     assert re.fullmatch(
         re.escape(f"{crash} (pid {child.pid}, exit status unknown: ")
@@ -530,5 +533,5 @@ def test_a_crashed_worker_report_records_how_its_process_ended(
         reports[0],
     )
     assert re.fullmatch(
-        re.escape(f"{crash} (pid {child.pid}, SIGKILL") + seconds, reports[1]
+        re.escape(f"{crash} (pid {child.pid}, {ended}") + seconds, reports[1]
     )
