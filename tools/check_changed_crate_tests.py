@@ -25,12 +25,20 @@ section 9.4.2):
   gate and this gate does not run it again;
   a crate no source names runs its default-truth unit,
   `cargo test --profile dev-fast -p C --lib` (`DEFAULT_TRUTH_PROFILE`);
+* edited tests: a changed file under a member's `tests/` runs the integration
+  test target it feeds (a shared helper feeds every target of its crate),
+  read from the manifest by Cargo's target rules (`integration_tests`). The
+  target joins a cell that holds its crate, else a lib-less default-truth
+  cell, so a crate without a lib still runs it. An experimental backend's
+  target passes only when a declared cell at another stage runs it, and the
+  gate names that cell (`stage_running`). A file no cell at any stage runs
+  fails the gate and says why; it is never only reported unverified;
 * exclusions: an experimental backend's crate (`excluded_backend` in
   config/release_acceptance_matrix.toml) runs in no presubmit cell, as proof-plan
   validation requires of every static command; it is reported unverified and
   the schedule runs it;
-* when: postsubmit only, on every landed commit (tools/proof_plan.toml,
-  rule `rust-test-changed`); 148 presubmit runs caught nothing (2026-12-07);
+* when: before each commit (consumer gate), at landing, which reuses that
+  pass by key, and postsubmit (tools/proof_plan.toml, rule `rust-test-changed`);
 * accounting: each `Running unittests` binary is bound to its package through
   Cargo's compiler-artifact records, and its `test result:` line to that
   package; each declared integration binary must report a summary too. A cell that exits non-zero, a selected crate without a summary,
@@ -166,9 +174,13 @@ class Library:
     present: bool
     # `[lib] test = false` or `harness = false`: no libtest summary exists.
     harnessed: bool
-    # Its integration test targets: `[[test]]` names and, unless
-    # `autotests = false`, each `tests/*.rs` file.
-    tests: frozenset[str] = frozenset()
+    # Integration test target name -> root-relative source path
+    # ([`integration_tests`]).
+    tests: Mapping[str, str] = field(default_factory=dict)
+    # The member's root-relative directory.
+    directory: str = ""
+    # Test layouts [`integration_tests`] cannot resolve, each naming its file.
+    layout_errors: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -184,6 +196,11 @@ class Source:
     unrunnable: str | None = None  # why this host cannot run it
     toolchains: tuple[str, ...] = ()  # the source's declared toolchains
     tests: tuple[str, ...] = ()  # declared integration test targets
+    # It runs every integration test target of its packages: `--tests`,
+    # `--all-targets`, or no target selector at all.
+    all_tests: bool = False
+    workspace: bool = False  # `--workspace`: every member is its package
+    stage: str = ""  # the landing modes or tiers that run it
 
     @property
     def names(self) -> dict[str, str]:
@@ -196,6 +213,9 @@ class CellKey:
     build: tuple[str, ...]
     features: tuple[str, ...]
     libtest: tuple[str, ...]
+    # False for a cell that runs only integration test targets: one of its
+    # packages may have no lib.
+    lib: bool = True
 
 
 @dataclass(slots=True)
@@ -216,13 +236,19 @@ class Cell:
     def label(self) -> str:
         return "+".join(self.sources)
 
+    @property
+    def lib_packages(self) -> dict[str, str]:
+        """The packages whose lib this cell runs; each owes a lib summary."""
+        return self.packages if self.key.lib else {}
+
     def argv(self) -> tuple[str, ...]:
         argv = ["cargo", "test", *self.key.build]
         if self.key.features:
             argv += ["--features", ",".join(self.key.features)]
         for name in sorted(self.packages):
             argv += ["-p", self.packages[name]]
-        argv += ["--lib"]
+        if self.key.lib:
+            argv += ["--lib"]
         for name in sorted(self.tests):
             argv += ["--test", name]
         argv += ["--no-fail-fast", "--message-format=json-render-diagnostics"]
@@ -241,6 +267,12 @@ class Selection:
     runner: tuple[str, ...] | None  # the runtime gate argv, when this gate runs it
     runner_packages: frozenset[str]
     unverified: tuple[str, ...]
+    # A changed file under a member's `tests/` that no cell can run, and why;
+    # the gate fails on any.
+    refused: tuple[str, ...] = ()
+    # An edited target this gate cannot build, and the declared cell at
+    # another stage that runs it.
+    deferred: tuple[str, ...] = ()
     # The runtime gate's packages were reached, and a changed path selects the
     # gate's own rule, so the landing runs it as a gate of its own.
     runner_in_batch: bool = False
@@ -276,6 +308,7 @@ def parse_source(
     *,
     host: str,
     toolchains: Sequence[str] = (),
+    stage: str = "",
 ) -> Source | None:
     """A `cargo test` execution as a cell source; None for anything else."""
     if not argv or Path(argv[0]).name not in {"cargo", "cargo.exe"}:
@@ -312,6 +345,8 @@ def parse_source(
     tests = tuple(
         sorted({value for name, value in invocation.option_values if name == "--test"})
     )
+    selectors = invocation.flags & _TARGET_FLAGS
+    chosen = any(name in _TARGET_OPTIONS for name, _value in invocation.option_values)
     return Source(
         source_id,
         packages,
@@ -322,6 +357,10 @@ def parse_source(
         unrunnable,
         tuple(toolchains),
         tests,
+        all_tests=bool(selectors & {"--tests", "--all-targets"})
+        or not (selectors or chosen),
+        workspace=bool(invocation.flags & {"--workspace", "--all"}),
+        stage=stage,
     )
 
 
@@ -350,6 +389,40 @@ def plan_sources(plan: Mapping, *, host: str) -> tuple[Source, ...]:
         if source is not None:
             sources.append(source)
     return tuple(sources)
+
+
+def stage_sources(plan: Mapping, *, host: str) -> tuple[Source, ...]:
+    """Every `cargo test` the plan declares at any stage: each rule gate under
+    its landing modes and each command under its tiers."""
+    sources: list[Source] = []
+    for rule in plan.get("rule", ()):
+        stage = "+".join(rule.get("modes", ())) or "every landing mode"
+        for gate in rule.get("gates", ()):
+            source = parse_source(
+                f"rule:{rule['name']}", shlex.split(gate), host=host, stage=stage
+            )
+            if source is not None:
+                sources.append(source)
+    for command in plan.get("command", ()):
+        source = parse_source(
+            f"command:{command['id']}",
+            command["argv"],
+            host=host,
+            stage="+".join(command.get("tiers", ())),
+        )
+        if source is not None:
+            sources.append(source)
+    return tuple(sources)
+
+
+def stage_running(stages: Iterable[Source], package: str, target: str) -> Source | None:
+    """A declared `cargo test`, at any stage, that runs `package`'s
+    integration test `target`."""
+    for source in stages:
+        owns = package in source.names or (source.workspace and not source.packages)
+        if owns and (source.all_tests or target in source.tests):
+            return source
+    return None
 
 
 def runtime_gate(plan: Mapping) -> tuple[tuple[str, ...], frozenset[str]] | None:
@@ -388,30 +461,163 @@ def runtime_rule_selected(plan: Mapping, paths: Iterable[str]) -> bool:
     return found is not None and any(glob_matches(path, found[1]) for path in paths)
 
 
+def integration_tests(
+    root: Path, manifest: Path, data: Mapping
+) -> tuple[dict[str, str], tuple[str, ...]]:
+    """Each integration test target's name and root-relative source, by
+    Cargo's target rules, and the layouts those rules cannot resolve.
+
+    The one reading of Cargo's rules here. A `[[test]]` names a target; its
+    source is `path`, else `tests/NAME.rs`, else `tests/NAME/main.rs`.
+    Unless `autotests = false`, each `tests/*.rs` and `tests/*/main.rs` that
+    no declared target already builds is a target named for its stem or
+    directory. A layout these rules do not resolve is an error naming its
+    file, never a guess.
+    """
+    directory = manifest.parent
+    shown = manifest.relative_to(root).as_posix()
+    tests: dict[str, str] = {}
+    errors: list[str] = []
+
+    def source(path: Path) -> str | None:
+        try:
+            return path.resolve().relative_to(root).as_posix()
+        except ValueError:
+            errors.append(f"{shown}: test source {path} lies outside the repository")
+            return None
+
+    for entry in data.get("test", ()):
+        name = entry.get("name") if isinstance(entry, dict) else None
+        if not isinstance(name, str):
+            errors.append(f"{shown}: a [[test]] has no name")
+            continue
+        declared = entry.get("path")
+        candidates = (
+            [directory / declared]
+            if isinstance(declared, str)
+            else [
+                directory / "tests" / f"{name}.rs",
+                directory / "tests" / name / "main.rs",
+            ]
+        )
+        found = next((path for path in candidates if path.is_file()), None)
+        if found is None:
+            errors.append(f"{shown}: [[test]] {name} has no source file")
+            continue
+        if (path := source(found)) is not None:
+            tests[name] = path
+    if data.get("package", {}).get("autotests", True) is not False:
+        built = set(tests.values())
+        inferred = [
+            *((path.stem, path) for path in sorted((directory / "tests").glob("*.rs"))),
+            *(
+                (path.parent.name, path)
+                for path in sorted((directory / "tests").glob("*/main.rs"))
+            ),
+        ]
+        for name, found in inferred:
+            path = source(found)
+            if path is not None and path not in built:
+                tests.setdefault(name, path)
+    return tests, tuple(errors)
+
+
 def libraries(root: Path) -> dict[str, Library]:
-    """Each workspace member's lib target, from its manifest."""
+    """Each workspace member's lib and integration test targets, from its
+    manifest."""
+    root = root.resolve()
     result: dict[str, Library] = {}
     for name, manifest in workspace_member_packages(root).items():
+        manifest = manifest.resolve()
         data = tomllib.loads(manifest.read_text(encoding="utf-8"))
         lib = data.get("lib")
         present = (
             isinstance(lib, dict) or (manifest.parent / "src" / "lib.rs").is_file()
         )
         lib = lib if isinstance(lib, dict) else {}
-        tests = {
-            entry["name"]
-            for entry in data.get("test", ())
-            if isinstance(entry, dict) and isinstance(entry.get("name"), str)
-        }
-        if data.get("package", {}).get("autotests", True) is not False:
-            tests.update(path.stem for path in (manifest.parent / "tests").glob("*.rs"))
+        tests, errors = integration_tests(root, manifest, data)
         result[name] = Library(
             present=present,
             harnessed=lib.get("test", True) is not False
             and lib.get("harness", True) is not False,
-            tests=frozenset(tests),
+            tests=tests,
+            directory=manifest.parent.relative_to(root).as_posix(),
+            layout_errors=errors,
         )
     return result
+
+
+def edited_test_targets(path: str, lib: Library) -> frozenset[str] | None:
+    """The integration test targets a changed file under the member's
+    `tests/` feeds: the target it is the source of or lies under, else every
+    target (a shared helper). None when the file is not under `tests/`."""
+    if not path.startswith(f"{lib.directory}/tests/"):
+        return None
+    for name, source in lib.tests.items():
+        if path == source or (
+            source.endswith("/main.rs") and path.startswith(source[: -len("main.rs")])
+        ):
+            return frozenset({name})
+    return frozenset(lib.tests)
+
+
+def place_edited_tests(
+    cells: dict[CellKey, Cell],
+    libs: Mapping[str, Library],
+    changed: Iterable[str],
+    experimental: frozenset[str],
+    stages: Sequence[Source],
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Run each integration test target a changed file feeds, whether or not
+    its crate has a lib. Return why any such file cannot run, and where a
+    target this gate cannot build runs instead.
+
+    A target joins the first cell that already holds its package. Otherwise
+    one lib-less default-profile cell runs it. An experimental backend's
+    target passes here only when a declared cell at another stage runs it.
+    """
+    edited: dict[str, set[str]] = {}
+    refused: list[str] = []
+    deferred: list[str] = []
+    for path in sorted(set(changed)):
+        for name, lib in sorted(libs.items()):
+            targets = edited_test_targets(path, lib)
+            if targets is None:
+                continue
+            if lib.layout_errors:
+                refused.extend(f"{path}: {error}" for error in lib.layout_errors)
+            elif not targets:
+                refused.append(
+                    f"{path}: no integration test target of {name} builds it"
+                )
+            elif name in experimental:
+                for target in sorted(targets):
+                    later = stage_running(stages, name, target)
+                    if later is None:
+                        refused.append(
+                            f"{path}: no declared cell at any stage runs "
+                            f"{name} --test {target}"
+                        )
+                    else:
+                        deferred.append(
+                            f"{path}: {name} --test {target} runs at "
+                            f"{later.stage} in {later.id}"
+                        )
+            else:
+                edited.setdefault(name, set()).update(targets)
+    for name, targets in sorted(edited.items()):
+        holder = next((cell for cell in cells.values() if name in cell.packages), None)
+        if holder is None:
+            key = CellKey(
+                ("--locked", "--profile", DEFAULT_TRUTH_PROFILE), (), (), lib=False
+            )
+            holder = cells.setdefault(key, Cell(key))
+            holder.packages[name] = name
+            holder.toolchains.update(("rustc", "cargo"))
+            if "changed-tests" not in holder.sources:
+                holder.sources.append("changed-tests")
+        holder.tests.update(targets)
+    return tuple(refused), tuple(deferred)
 
 
 def select(
@@ -422,8 +628,11 @@ def select(
     *,
     experimental: frozenset[str],
     runner_in_batch: bool = False,
+    changed: Iterable[str] = (),
+    stages: Sequence[Source] = (),
 ) -> Selection:
-    """The cells that run every reached crate's whole lib in its declared cells.
+    """The cells that run every reached crate's whole lib in its declared cells,
+    and every integration test target a `changed` file under `tests/` feeds.
 
     `experimental` names the excluded backends' crates; none gets a cell.
     """
@@ -444,7 +653,7 @@ def select(
         lib = libs.get(name)
         if lib is None or not lib.present:
             unverified.append(
-                f"{name}: no lib target; its bins and tests stay with the batch"
+                f"{name}: no lib target; its bins and unedited tests stay with the batch"
             )
             continue
         if not lib.harnessed:
@@ -499,6 +708,7 @@ def select(
         cell.toolchains.update(("rustc", "cargo"))
         if "default-truth" not in cell.sources:
             cell.sources.append("default-truth")
+    refused, deferred = place_edited_tests(cells, libs, changed, experimental, stages)
     reached_runner = bool(testable & runner_owned)
     return Selection(
         reach=reach,
@@ -506,6 +716,8 @@ def select(
         runner=runner_argv if reached_runner and not runner_in_batch else None,
         runner_packages=frozenset(testable & runner_owned),
         unverified=tuple(unverified),
+        refused=refused,
+        deferred=deferred,
         runner_in_batch=reached_runner and runner_in_batch,
     )
 
@@ -596,7 +808,11 @@ def account(
             continue
         if running := _RUNNING_INTEGRATION.match(line):
             current = None
-            integration = Path(running["source"]).stem
+            source = Path(running["source"])
+            # Cargo names a `tests/NAME/main.rs` target for its directory.
+            integration = (
+                source.parent.name if source.name == "main.rs" else source.stem
+            )
             continue
         if (summary := _SUMMARY.search(line)) and integration is not None:
             integration_seen.add(integration)
@@ -659,7 +875,7 @@ def run_cell(
     return run_cargo_test(
         cell.argv(),
         cell.toolchains,
-        cell.packages,
+        cell.lib_packages,
         cell.tests,
         root=root,
         plan=plan,
@@ -747,6 +963,8 @@ def selection_for(base: str, *, root: Path = ROOT) -> Selection:
         runtime_gate(plan),
         experimental=excluded_backend_crates(excluded_backends(root)),
         runner_in_batch=runtime_rule_selected(plan, paths),
+        changed=paths,
+        stages=stage_sources(plan, host=host_triple()),
     )
 
 
@@ -785,6 +1003,10 @@ def describe(selection: Selection) -> list[str]:
         )
     lines.extend(
         f"changed-crate-tests: unverified: {item}" for item in selection.unverified
+    )
+    lines.extend(f"changed-crate-tests: refused: {item}" for item in selection.refused)
+    lines.extend(
+        f"changed-crate-tests: deferred: {item}" for item in selection.deferred
     )
     return lines
 
@@ -971,6 +1193,20 @@ def main(argv: list[str] | None = None) -> int:
     selection = selection_for(args.base)
     for line in describe(selection):
         print(line)
+    if selection.refused:
+        print(
+            json.dumps(
+                {
+                    "schema": SCHEMA,
+                    "status": "failed",
+                    "cells": [],
+                    "unverified": list(selection.unverified),
+                    "failures": [*selection.refused],
+                },
+                sort_keys=True,
+            )
+        )
+        return 1
     if not selection.cells and selection.runner is None:
         print("changed-crate-tests: no lib test cell reached; nothing to run")
         print(

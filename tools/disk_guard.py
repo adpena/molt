@@ -1218,6 +1218,7 @@ def ensure_free(
     apply: bool = True,
     budget_s: float = DEFAULT_ENSURE_BUDGET_S,
     log: bool = True,
+    refusal_bytes: int | None = None,
 ) -> ReclaimResult:
     """Preemptive high-water reclaim: keep free space above the threshold.
 
@@ -1231,6 +1232,10 @@ def ensure_free(
     ``root`` identifies the custody family. By default its own volume is under
     pressure. ``volume_root`` may select its bound hot mirror, retaining the
     same custody and live guard discovery across both volumes.
+
+    ``refusal_bytes`` is a refused build admission's floor: below it the
+    Cargo-target collector may retire recently used unleased targets
+    (``molt.artifact_index.collect_cargo_targets``).
 
     Deterministic and idempotent. Does NOT raise on a per-candidate delete
     error (recorded in ``errors``). This result describes reclamation only;
@@ -1314,6 +1319,7 @@ def ensure_free(
             required_free_bytes=target,
             free_bytes_fn=free_fn,
             now=now,
+            refusal_bytes=refusal_bytes,
         )
     result.phase_elapsed_s["cargo-targets"] = _elapsed_since(phase_started)
     free_now = free_fn() if apply else free_before
@@ -1476,6 +1482,7 @@ def _collect_cargo_targets(
     free_bytes_fn: Callable[[], int] | None = None,
     retired_lease: Path | None = None,
     now: float | None = None,
+    refusal_bytes: int | None = None,
 ) -> set[Path]:
     """Run the one Cargo-target collector (`molt.artifact_index`) and report
     each decision in ``result``; return the targets it retired.
@@ -1495,6 +1502,7 @@ def _collect_cargo_targets(
         ),
         protected=keeps,
         now=now,
+        refusal_bytes=refusal_bytes,
         delete=lambda tombstone, root, target: _timed_delete(
             tombstone, owning_root=root, result=result, reported=target
         ),
@@ -2777,13 +2785,17 @@ def retire_environments(
 
 
 def reclaim_shortfall(
-    shortfall: CapacityShortfall, *, env: Mapping[str, str]
+    shortfall: CapacityShortfall, *, env: Mapping[str, str], refused: bool = False
 ) -> ReclaimResult:
     """Reclaim on the one Molt-owned volume a measured shortfall names.
 
     Admission and the pressure wakeup share this entry (HF-1047): the hot
     mirror is reclaimed as its family's hot volume, the artifact root as its
     own volume, under the same custody either way.
+
+    A refused admission (``refused``) also lets the collector retire recently
+    used unleased Cargo targets while free space stays under its floor; the
+    pressure wakeup does not.
     """
     return ensure_free(
         shortfall.required_bytes / _GB,
@@ -2792,6 +2804,7 @@ def reclaim_shortfall(
             shortfall.pressure_root if shortfall.volume is CapacityVolume.HOT else None
         ),
         env=env,
+        refusal_bytes=shortfall.required_bytes if refused else None,
     )
 
 
@@ -2823,7 +2836,7 @@ def reclaim_for_refusal(
     except OSError:
         return None
     attempted.add(root)
-    return reclaim_shortfall(shortfall, env=env)
+    return reclaim_shortfall(shortfall, env=env, refused=True)
 
 
 def admit_build_capacity(

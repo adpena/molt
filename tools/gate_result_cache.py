@@ -64,10 +64,15 @@ def declared_inputs(
 
 
 def environment_key() -> list[str]:
-    """The interpreter a verdict ran under. The managed interpreter's path
-    names its content; the process environment holds per-run values (a farm
-    run's unit and temporary paths), so it is not part of the key."""
-    return [sys.executable, sys.version, sys.platform]
+    """The interpreter a verdict ran under: its environment and its build.
+
+    ``sys.prefix`` is the environment root, and a managed root's name carries
+    its lock digest (``molt.uv_environment.environment_root``). The entry
+    spelling is not identity: the landing worker starts ``bin/python3`` and
+    the gate executor ``bin/python`` of the same root. The process
+    environment holds per-run values (a farm run's unit and temporary
+    paths), so it is not part of the key."""
+    return [sys.prefix, sys.version, sys.platform]
 
 
 def gate_key(facts: Mapping[str, Any], inputs: Sequence[tuple[str, str]]) -> str:

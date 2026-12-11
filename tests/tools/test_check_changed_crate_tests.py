@@ -81,7 +81,7 @@ def test_hf205_cell_is_compiler_authorities_dev_fast_with_its_config(
     assert "-p molt-backend -p molt-backend-native --lib --test " in joined
     # The source's integration targets that a selected crate owns run too;
     # one that only an unselected crate owns would make Cargo refuse the cell.
-    owned = libs["molt-backend"].tests | libs["molt-backend-native"].tests
+    owned = libs["molt-backend"].tests.keys() | libs["molt-backend-native"].tests.keys()
     assert cell.tests and cell.tests <= owned
     assert {"daemon_server", "native_batch_worker_spawn"} <= cell.tests
     assert "wasm_link_facts_cli" not in cell.tests
@@ -355,8 +355,10 @@ def test_a_declared_integration_target_runs_only_where_a_selected_crate_owns_it(
     None
 ):
     libs = {
-        "a": gate.Library(present=True, harnessed=True, tests=frozenset({"it"})),
-        "b": gate.Library(present=True, harnessed=True, tests=frozenset({"other"})),
+        "a": gate.Library(present=True, harnessed=True, tests={"it": "a/tests/it.rs"}),
+        "b": gate.Library(
+            present=True, harnessed=True, tests={"other": "b/tests/other.rs"}
+        ),
     }
     source = gate.parse_source(
         "rule:x",

@@ -2210,7 +2210,10 @@ def test_completion_wakes_only_due_raw_volume_pressure(
         root: Path,
         volume_root: Path | None,
         env: Mapping[str, str],
+        refusal_bytes: int | None,
     ) -> dg.ReclaimResult:
+        # The pressure wakeup is not a refused admission.
+        assert refusal_bytes is None
         if volume == "hot":
             assert minimum == default_paths.HOT_STATE_MIN_FREE_BYTES / _GB
             assert volume_root == hot
