@@ -566,6 +566,24 @@ def terminal_exception(log: Path) -> str | None:
     )
 
 
+def reclaim_remote(repo: Path, host: str, *, deficit: int = 0) -> None:
+    """Use the staged controller without preparing a build on the full volume."""
+    from tools import trunk_loop
+
+    commit = trunk_loop.checked(["git", "-C", str(repo), "rev-parse", "HEAD^{commit}"])
+    run = _run_remote(
+        repo,
+        commit,
+        (),
+        host=host,
+        config=GateConfig.load(repo / "tools/proof_plan.toml"),
+        purpose=FarmPurpose.EXEC,
+        keep_going=False,
+        reclaim_bytes=deficit,
+    )
+    print(f"farm: collection completed on {host}, logs: {run.logs}")
+
+
 def _run_remote(
     repo: Path,
     commit: str,
@@ -576,6 +594,7 @@ def _run_remote(
     keep_going: bool,
     purpose: FarmPurpose,
     superseded: Callable[[], bool] | None = None,
+    reclaim_bytes: int | None = None,
 ) -> RemoteRun:
     from molt.dx import artifact_root
     from tools import trunk_loop
@@ -596,6 +615,8 @@ def _run_remote(
         (artifact_root(repo) / "evidence" / "trunk-loop").glob(
             f"*/{host}/landing/*/proof.heavy.json"
         )
+        if gates
+        else ()
     )
     order = [
         ordinal
@@ -630,6 +651,10 @@ def _run_remote(
         purpose=purpose,
         gate_memory=gate_memory,
     )
+    if reclaim_bytes is not None:
+        request["reclaim_bytes"] = reclaim_bytes
+        if not trunk_loop.reclaim_only(["landing"], request):
+            raise DriverError("reclaim must be a command-free exec")
     collected_landing = None
     if purpose is FarmPurpose.POSTSUBMIT:
         evidence = artifact_root(repo) / "evidence" / "trunk-loop" / commit / host
@@ -732,7 +757,7 @@ def refused_reasons(output: Path) -> dict[str, str]:
     return dict(_provision_admission(output).get("refused", {}))
 
 
-def execute(record: dict, output: Path) -> int:
+def execute(record: dict, output: Path, *, slot_fd: int | None = None) -> int:
     from tools import molt_dev as drv, trunk_loop
     from tools.molt_dev_gates import admit_selected_output_capacity, run_selected_gates
     from tools.proof_command_argv import staged_pytest_timing_directory
@@ -761,6 +786,29 @@ def execute(record: dict, output: Path) -> int:
         drv._assert_integration_source(git, request["commit"])
         if git.rev_parse("HEAD^{tree}") != request["tree"]:
             raise DriverError("remote landing source tree differs")
+        if trunk_loop.reclaim_only(record.get("cells", []), request):
+            # The supervisor already ran the collector with the worker lock.
+            # A maintenance request must never prepare or launch gates.
+            if slot_fd is None:
+                raise DriverError("reclaim requires the supervisor's slot")
+            result.update(
+                status=TerminalStatus.SUCCESS,
+                source_tree_state=SourceTreeState.CLEAN,
+                deferred=[],
+            )
+            trunk_loop.write_json(output / "receipt.json", result)
+            return 0
+
+        def recover_farm_capacity(environment: Mapping[str, str]) -> None:
+            from molt.disk_capacity import reclaim_target_bytes
+
+            trunk_loop.collect_farm_targets(
+                trunk_loop.record_host(record),
+                required_free_bytes=reclaim_target_bytes(environment),
+                environ=environment,
+                held_slot_fd=slot_fd,
+            )
+
         measurements = request.get("gate_memory", [None] * len(gates))
         if not isinstance(measurements, list) or len(measurements) != len(gates):
             raise DriverError(
@@ -848,6 +896,9 @@ def execute(record: dict, output: Path) -> int:
                 output_dir=output,
                 pytest_timing_dir=staged_pytest_timing_directory(output, env),
                 measured_memory=measured_memory,
+                recover_farm_capacity=recover_farm_capacity
+                if slot_fd is not None
+                else None,
                 retry_failures=not (request["keep_going"] and purpose.integration),
                 integration=purpose.integration,
             )
@@ -973,11 +1024,26 @@ def exec_remote(argv: Sequence[str]) -> int:
 def main() -> int:
     if sys.argv[1:2] == ["exec"]:
         return exec_remote(sys.argv[2:])
+    if sys.argv[1:2] == ["reclaim"]:
+        parser = argparse.ArgumentParser(
+            prog="trunk_landing.py reclaim",
+            description="Run only the farm collector under a worker slot, even below the build floor.",
+        )
+        parser.add_argument("--repo", type=Path, default=Path.cwd())
+        parser.add_argument("--host", required=True)
+        args = parser.parse_args(sys.argv[2:])
+        reclaim_remote(args.repo.resolve(), args.host)
+        return 0
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--record", type=Path, required=True)
+    parser.add_argument("--slot-fd", type=int)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
-    return execute(json.loads(args.record.read_text(encoding="utf-8")), args.output)
+    return execute(
+        json.loads(args.record.read_text(encoding="utf-8")),
+        args.output,
+        slot_fd=args.slot_fd,
+    )
 
 
 if __name__ == "__main__":

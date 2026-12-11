@@ -1132,6 +1132,37 @@ Everything else is created for a run and dies with that run.
 - *Daemons:* a process that outlives a run is a store's owner and is keyed
   by its settings (requirement 7). No other process outlives a run.
 
+**Bounded retention during migration (HF-1047).** On 2026-12-11 the
+101 GB Lima slot included 183 backend units totalling 18.8 GB. A worker
+already held its own slot at admission, so the collector skipped exactly
+the target that grew. WSL also refused a postsubmit gate 439,095,296 bytes
+below the floor. Keep whole active targets protected. The worker lends its
+slot descriptor only to its gate executor. Under pressure the collector
+checks the descriptor against the recorded slot and takes the target owner,
+record and Cargo locks before considering a unit. A competing launch keeps
+its hold. The same rule applies between gates.
+
+At the reclaim watermark, use the staged controller's Cargo.lock workspace
+packages, locked profile paths and Cargo 1.100 fingerprint records. No new
+persisted manifest or output size walk is needed. A flat rustc unit must
+bind its own dep-info and hashed outputs. The package, role (including test
+versus build), target, source path, profile and compile kind group replaceable
+units. Keep the most recently used in each group, ties, the two-hour protection
+window, build-script trees and ambiguous records. Last use takes the newer
+of writes and observed reads of the fingerprint marker or outputs. Linux
+relatime can coalesce reads, so age alone cannot grant custody. Recheck each
+unit under the locks, rename to the index tombstone, delete and remeasure.
+Cargo can rebuild an evicted variant on later demand.
+
+Below the build floor the existing full collector can also reclaim idle
+targets. For explicit recovery run
+`tools/trunk_landing.py reclaim --repo "$PWD" --host molt-linux` (or
+`molt-gate`) through the project launcher. This stages a command-free exec
+under the same slot with no toolchain selection. It reports collection,
+never a build pass. Lima backing pressure uses the same staged controller
+for the remaining deficit after discard. Normal work still needs its own
+admission. Disposable targets remain subject to the measurement below.
+
 **The cost to measure first.** Today a run is fast because it finds a warm
 Cargo target. A disposable run must take its warmth from the cache. Before
 any warm target is given up, measure on molt-linux, same commit, three

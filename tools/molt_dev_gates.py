@@ -441,6 +441,7 @@ class GateRuntime:
     retry_failures: bool = True
     capacity_recovery_lock: LockType = field(default_factory=threading.Lock)
     failed_capacity_roots: set[Path] = field(default_factory=set)
+    recover_farm_capacity: Callable[[Mapping[str, str]], None] | None = None
 
     def backend_cargo_profile(
         self, gate: SelectedGate
@@ -784,6 +785,8 @@ def _admit_gate_launch_capacity(
         # Only one launch can reclaim. Recheck under the lock so peers reuse
         # recovered capacity or see the same unresolved shortfall.
         with runtime.capacity_recovery_lock:
+            if runtime.recover_farm_capacity is not None:
+                runtime.recover_farm_capacity(env)
             receipt = admit_build_capacity(
                 paths,
                 env=env,
@@ -1576,11 +1579,11 @@ def _run_heavy_gates(
                     if tests is None and isinstance(failure, GateFailure)
                     else None
                 )
-                if tests is not None:
+                if tests is not None and isinstance(failure, GateFailure):
                     _isolate_tests(
                         ordinal, gate, tests, failure, runtime, gate_seconds, host_limit
                     )
-                elif rerun is not None:
+                elif rerun is not None and isinstance(failure, GateFailure):
                     _isolate_cargo_tests(
                         ordinal, gate, rerun, failure, runtime, gate_seconds
                     )

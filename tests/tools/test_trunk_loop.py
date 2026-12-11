@@ -294,21 +294,21 @@ def test_lima_backing_refusal_recovers_only_the_remaining_guest_deficit(
     monkeypatch.setattr(disk_capacity, "require_storage_capacity", admit)
     deficit = trunk_loop.lima_backing_deficit(host, transport)
     assert deficit == (0 if discard_suffices else 2 * gib)
-    if deficit:
-        trunk_loop.reclaim_lima_backing(
-            host,
-            transport,
-            deficit=deficit,
-        )
-    assert len(transport.scripts) == (1 if discard_suffices else 2)
+    assert len(transport.scripts) == 1
     assert "fstrim" in transport.scripts[0]
     assert "disk_guard" not in transport.scripts[0]
-    if not discard_suffices:
-        assert "collect_farm_targets" in transport.scripts[1]
-        assert f"available_kib * 1024 + {2 * gib}" in transport.scripts[1]
-        assert host.checkout in transport.scripts[1]
-        assert "run --no-project --no-python-downloads" in transport.scripts[1]
-        assert "venv_exec.py" not in transport.scripts[1]
+    request = dict(
+        purpose="exec", gates=[], toolchains=[], keep_going=False, reclaim_bytes=deficit
+    )
+    assert trunk_loop.reclaim_only(["landing"], request)
+    for invalid in (
+        dict(gates=[{"command": ["cargo", "build"]}]),
+        dict(toolchains=["cargo"]),
+        dict(purpose="postsubmit"),
+        dict(reclaim_bytes=-1),
+    ):
+        assert not trunk_loop.reclaim_only(["landing"], {**request, **invalid})
+    assert not trunk_loop.reclaim_only(["landing", "other"], request)
 
 
 @pytest.mark.parametrize(
@@ -605,6 +605,120 @@ def test_farm_collection_keeps_foreign_locks_and_stops_at_measured_headroom(
     assert "record-held" in output
     assert ("collector stopped after low reclamation gain" in output) is stalled
     assert f"free bytes before=0 after={0 if stalled else 1 << 30}" in output
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the Linux farm inherits a flock")
+def test_worker_reclaims_superseded_units_in_its_own_locked_slot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from molt import artifact_index, disk_capacity
+    from molt.file_locks import _release_file_lock, _try_acquire_file_lock
+
+    host = cross_run.Host(
+        name="farm",
+        target="aarch64-unknown-linux-gnu",
+        transport="ssh",
+        os=cross_run.HostOS.LINUX,
+        custody_root=str(tmp_path),
+        remote_dir=str(tmp_path),
+        max_workers=1,
+    )
+    target = trunk_loop.slot_cargo_target(tmp_path, 0)
+    profile = target / "dev-fast"
+    profile.mkdir(parents=True)
+    cargo = profile / ".cargo-build-lock"
+    cargo.touch()
+    (profile / ".cargo-artifact-lock").touch()
+    record = artifact_index.record_artifact(
+        target, root=target.parent.parent, lease=None, used_at=time.time()
+    )
+    assert record is not None
+
+    def unit(tag: str, used: float, role: str = "lib-molt_backend") -> Path:
+        path = profile / "build" / "molt-backend" / (tag * 16)
+        fp, out = path / "fingerprint", path / "out"
+        fp.mkdir(parents=True)
+        out.mkdir()
+        dep = fp / ("dep-" + role)
+        dep.touch()
+        (fp / role).write_text("0123456789abcdef")
+        (fp / "invoked.timestamp").touch()
+        (fp / (role + ".json")).write_text(
+            json.dumps(
+                {
+                    "target": 8,
+                    "path": 2,
+                    "profile": 5,
+                    "compile_kind": 0,
+                    "local": [
+                        {
+                            "CheckDepInfo": {
+                                "dep_info": dep.relative_to(target).as_posix(),
+                                "fingerprint": "mtime",
+                            }
+                        }
+                    ],
+                }
+            )
+        )
+        for suffix in (".d", ".rlib"):
+            (out / f"molt_backend-{path.name}{suffix}").write_bytes(b"compiled")
+        for item in (*fp.iterdir(), *out.iterdir(), fp, out, path):
+            os.utime(item, (used, used))
+        return path
+
+    old = unit("a", 3)
+    newer = unit("b", 4)
+    test = unit("c", 1, "test-lib-molt_backend")
+    uncertain = unit("d", 1)
+    (uncertain / "fingerprint" / "other.json").touch()
+    recent = unit("e", 1)
+    os.utime(next((recent / "out").glob("*.rlib")), (time.time(), 1))
+    latest = unit("f", time.time())
+    linked = old.parent / ("0" * 16)
+    linked.symlink_to(old, target_is_directory=True)
+    goal = disk_capacity.reclaim_target_bytes({})
+    free = disk_capacity.minimum_headroom_bytes({}) + 1
+    monkeypatch.setattr(
+        disk_capacity,
+        "_default_measure_free_bytes",
+        lambda _: free if old.exists() else goal,
+    )
+    slot = trunk_loop._acquire_worker_slot(
+        tmp_path, trunk_loop.worker_slot_locks(host), rank=2, arrival_ns=10
+    )
+    try:
+
+        def admit() -> None:
+            trunk_loop.require_worker_capacity(
+                host,
+                trunk_loop._REPO_ROOT,
+                tmp_path,
+                target,
+                {},
+                held_slot_fd=slot.lock.file.fileno(),
+            )
+
+        lock = _try_acquire_file_lock(cargo)
+        assert lock is not None
+        try:
+            admit()
+            assert old.is_dir()
+            free = disk_capacity.minimum_headroom_bytes({}) - 1
+            with pytest.raises(disk_capacity.DiskCapacityError):
+                admit()
+            assert old.is_dir()
+        finally:
+            _release_file_lock(lock)
+        # The supervising worker still owns the slot. A peer cannot take it.
+        trunk_loop.collect_farm_targets(host, required_free_bytes=goal, units_only=True)
+        assert old.is_dir()
+        admit()
+        assert not old.exists() and linked.is_symlink()
+        assert all(path.is_dir() for path in (newer, test, uncertain, recent, latest))
+        assert _try_acquire_file_lock(trunk_loop.worker_slot_locks(host)[0]) is None
+    finally:
+        _release_file_lock(slot.lock)
 
 
 def test_farm_shortfall_retires_old_compiler_partition_before_the_target(

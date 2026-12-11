@@ -592,50 +592,6 @@ def lima_backing_deficit(
         return probe.required_bytes - probe.available_bytes
 
 
-def reclaim_lima_backing(
-    host: cross_run.Host,
-    transport: cross_run.SSHTransport,
-    *,
-    deficit: int,
-) -> None:
-    # This runs before staging. Use the resident checkout and the host's
-    # declared interpreter, with Python downloads and project sync disabled.
-    assert host.custody_root is not None and host.checkout is not None
-    custody = shlex.quote(host.custody_root)
-    reclaim = remote_argv(
-        host,
-        [
-            host_uv(host),
-            "run",
-            "--no-project",
-            "--no-python-downloads",
-            "python",
-            "-B",
-            "-c",
-            "import json, sys\n"
-            "from tools import trunk_loop\n"
-            "if not hasattr(trunk_loop, 'collect_farm_targets'):\n"
-            "    sys.exit('the inventoried checkout predates farm storage collection')\n"
-            "trunk_loop.collect_farm_targets("
-            "trunk_loop.record_host(json.loads(sys.argv[1])), "
-            "required_free_bytes=int(sys.argv[2]))",
-            json.dumps({"host": asdict(host)}),
-        ],
-        cwd=host.checkout,
-    )
-    result = transport.shell_command(
-        f"""set -eu
-available_kib=$(df -Pk {custody} | awk 'END {{print $4}}')
-test -n "$available_kib"
-target=$((available_kib * 1024 + {deficit}))
-{reclaim} "$target"
-""",
-        timeout=_RETIREMENT_TIMEOUT_S,
-    )
-    print(result)
-    require_lima_backing_room(host)
-
-
 def require_wsl_headroom(host: cross_run.Host, used: int) -> int:
     """df's used blocks include the host-owned Cargo/uv caches on this root
     filesystem. Reserve a whole proof build before shrinking, installing or
@@ -667,7 +623,12 @@ cat {stored} 2>/dev/null || true
 """
 
 
-def admit_wsl_host(host: cross_run.Host, transport: cross_run.SSHTransport) -> None:
+def admit_wsl_host(
+    host: cross_run.Host,
+    transport: cross_run.SSHTransport,
+    *,
+    maintenance: bool = False,
+) -> None:
     """Admit the profile and guest once per instance and guest state; check
     disk headroom on every run.
 
@@ -678,7 +639,8 @@ def admit_wsl_host(host: cross_run.Host, transport: cross_run.SSHTransport) -> N
     instance, size, stamps, used, *stored = transport.shell_command(
         _wsl_admission_facts_script(host)
     ).splitlines()
-    require_wsl_headroom(host, int(used) * 1024)
+    if not maintenance:
+        require_wsl_headroom(host, int(used) * 1024)
     row = json.dumps(asdict(host), sort_keys=True, default=str)
     key = hashlib.sha256(
         "\0".join((instance, size, stamps, row)).encode("utf-8")
@@ -1458,6 +1420,20 @@ Write-Output 'idle'
 """
 
 
+def reclaim_only(cells: list[str], landing: dict | None) -> bool:
+    """Only a serialized, command-free exec can enter below the build floor."""
+    return bool(
+        cells == ["landing"]
+        and landing is not None
+        and landing.get("purpose") == authorities().FarmPurpose.EXEC.value
+        and landing.get("gates") == []
+        and landing.get("toolchains") == []
+        and landing.get("keep_going") is False
+        and type(landing.get("reclaim_bytes")) is int
+        and landing["reclaim_bytes"] >= 0
+    )
+
+
 def start(
     args: argparse.Namespace,
     *,
@@ -1492,8 +1468,11 @@ def start(
     )
     transport = cross.SSHTransport(host)
     checkout, control = host_paths(host, transport._nonce)
+    maintenance = reclaim_only(args.cell, landing)
+    if maintenance and host.os is not cross.HostOS.LINUX:
+        raise ValueError("serialized reclaim requires a Linux worker slot")
     if host.wsl_distribution:
-        admit_wsl_host(host, transport)
+        admit_wsl_host(host, transport, maintenance=maintenance)
     from molt.disk_capacity import BuildVolume, require_build_capacity
     from molt.dx import artifact_root
 
@@ -1502,7 +1481,8 @@ def start(
     run_root = (
         artifact / "evidence" / "trunk-loop" / subject / host.name / "runs" / run_id
     )
-    require_build_capacity((run_root,), artifact_root=artifact)
+    if not maintenance:
+        require_build_capacity((run_root,), artifact_root=artifact)
     run_root.mkdir(parents=True, exist_ok=False)
     # The starter holds this lease until the launch is recorded; the OS frees
     # it when the starter exits by any path, so the sweep can close a run
@@ -1525,7 +1505,11 @@ def start(
         record_path = run_root / "run.json"
         if landing is not None:
             record["landing"] = landing
-        backing = BuildVolume.at(host.lima_dir) if host.lima_vm is not None else None
+        backing = (
+            BuildVolume.at(host.lima_dir)
+            if host.lima_vm is not None and not maintenance
+            else None
+        )
         if backing is not None:
             record["lima_backing_device"] = backing.device
         _write_run_record(record_path, record)
@@ -1539,7 +1523,11 @@ def start(
                     )
 
                 if deficit := lima_backing_deficit(host, transport, admit=reserve):
-                    reclaim_lima_backing(host, transport, deficit=deficit)
+                    # Stage the exact controller on a command-free worker. A
+                    # resident checkout may predate the current collector.
+                    from tools.trunk_landing import reclaim_remote
+
+                    reclaim_remote(repo, host.name, deficit=deficit)
                     reserve()
             script = _prepare_launch(
                 args,
@@ -3249,6 +3237,8 @@ def collect_farm_targets(
     required_free_bytes: int,
     measure_free: Callable[[Path], int] | None = None,
     environ: Mapping[str, str] | None = None,
+    held_slot_fd: int | None = None,
+    units_only: bool = False,
 ) -> None:
     """Reclaim farm artifacts from their recorded last use on one host."""
     from molt import artifact_index
@@ -3278,9 +3268,13 @@ def collect_farm_targets(
         return
     try:
         before = measure(custody)
-        free = measure(custody) if reclaim_farm_host_temp(host, custody) else before
+        free = (
+            measure(custody)
+            if not units_only and reclaim_farm_host_temp(host, custody)
+            else before
+        )
         env = os.environ if environ is None else environ
-        if free < required_free_bytes and host.checkout is not None:
+        if not units_only and free < required_free_bytes and host.checkout is not None:
             cache = _default_molt_cache(environ=env, cwd=Path(host.checkout))
             if (
                 cache.is_relative_to(custody)
@@ -3319,7 +3313,7 @@ def collect_farm_targets(
                         f"{host.name}: retired bytecode of {len(retired)} removed worktree(s)"
                     )
                     free = measure(custody)
-        if free < required_free_bytes and host.checkout is not None:
+        if not units_only and free < required_free_bytes and host.checkout is not None:
             free = reclaim_farm_scratch(
                 host, custody, free, required_free_bytes, measure
             )
@@ -3348,11 +3342,23 @@ def collect_farm_targets(
                 if free >= required_free_bytes:
                     break
                 try:
-                    handle = _try_acquire_file_lock(lock, create=False)
+                    own = held_slot_fd is not None and os.path.samestat(
+                        os.fstat(held_slot_fd), lock.lstat()
+                    )
+                    if own:
+                        # Prove this descriptor, inherited from the worker, owns
+                        # the flock. Never unlock the supervisor's description.
+                        import fcntl
+
+                        assert held_slot_fd is not None
+                        fcntl.flock(held_slot_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        handle = None
+                    else:
+                        handle = _try_acquire_file_lock(lock, create=False)
                 except OSError as error:
                     print(f"{host.name}: slot {slot} skipped: {error}")
                     continue
-                if handle is None:
+                if handle is None and not own:
                     print(f"{host.name}: slot {slot} skipped: slot in use")
                     continue
                 try:
@@ -3383,6 +3389,14 @@ def collect_farm_targets(
                             and admitted
                             and artifact_index.read_records(index) == records
                         ):
+                            free = artifact_index.retire_superseded_units(
+                                records[0],
+                                _REPO_ROOT / "Cargo.lock",
+                                required_free_bytes=required_free_bytes,
+                                measure_free=lambda _: measure(custody),
+                            )
+                            if units_only or free >= required_free_bytes:
+                                continue
                             free = reclaim_slot_toolchain_partitions(
                                 target,
                                 custody=custody,
@@ -3391,6 +3405,8 @@ def collect_farm_targets(
                                 measure=measure,
                                 environ=env,
                             )
+                    if own or units_only:
+                        continue
                     if free >= required_free_bytes:
                         break
                     report = artifact_index.collect_cargo_targets(
@@ -3410,7 +3426,8 @@ def collect_farm_targets(
                         )
                         break
                 finally:
-                    _release_file_lock(handle)
+                    if handle is not None:
+                        _release_file_lock(handle)
         after = measure(custody)
         print(f"{host.name}: free bytes before={before} after={after}")
         if host.lima_vm is not None and after > before:
@@ -3552,14 +3569,16 @@ def require_worker_capacity(
     stage: Path,
     target: Path,
     env: Mapping[str, str],
+    *,
+    held_slot_fd: int | None = None,
 ) -> None:
     """The run's build capacity: its stage, checkout and toolchain volumes.
 
     Admit once after the worker takes its slot and before provisioning. A
     capacity observation before slot acquisition can expire while waiting.
 
-    Only a measurable shortfall that an idle farm slot could relieve starts
-    collection, followed by another admission measurement.
+    At the reclaim watermark retire only superseded units. Below the
+    floor run the full collector and remeasure before admitting work.
     """
     from molt.disk_capacity import (
         DISK_GUARD_HIGH_WATER_ENV,
@@ -3597,6 +3616,14 @@ def require_worker_capacity(
         paths, env=env, artifact_root=root, measure_free_bytes=measure
     )
     if not isinstance(admission, DiskCapacityError):
+        if admission.below_reclaim_target(target, env):
+            collect_farm_targets(
+                host,
+                required_free_bytes=reclaim_target_bytes(env),
+                environ=env,
+                held_slot_fd=held_slot_fd,
+                units_only=True,
+            )
         return
     device = root.stat().st_dev
     for probe in admission.rejected:
@@ -3617,6 +3644,7 @@ def require_worker_capacity(
         required_free_bytes=reclaim_target_bytes(env),
         measure_free=wsl_room if measure is not None else None,
         environ=env,
+        held_slot_fd=held_slot_fd,
     )
     second = build_capacity_shortfall(
         paths, env=env, artifact_root=root, measure_free_bytes=measure
@@ -4004,7 +4032,27 @@ def worker(record_path: Path) -> int:
         )
         env.update(CARGO_TARGET_DIR=str(target), MOLT_DIFF_CARGO_TARGET_DIR=str(target))
         checkout = Path(record["checkout"])
-        require_worker_capacity(host, checkout, stage, target, env)
+        slot_fd = lock.file.fileno() if inherited_slot else None
+        if reclaim_only(record["cells"], record.get("landing")):
+            from molt.disk_capacity import (
+                _default_measure_free_bytes,
+                reclaim_target_bytes,
+            )
+
+            custody = Path(record["host"]["custody_root"])
+            deficit = record["landing"]["reclaim_bytes"]
+            goal = (
+                _default_measure_free_bytes(custody) + deficit
+                if deficit
+                else reclaim_target_bytes(env)
+            )
+            collect_farm_targets(
+                host, required_free_bytes=goal, environ=env, held_slot_fd=slot_fd
+            )
+        else:
+            require_worker_capacity(
+                host, checkout, stage, target, env, held_slot_fd=slot_fd
+            )
         root = target.parent.parent
         root.mkdir(parents=True, exist_ok=True)
         if (
@@ -4064,6 +4112,8 @@ def worker(record_path: Path) -> int:
                     "--output",
                     str(directory),
                 ]
+                if slot_fd is not None:
+                    argv.extend(("--slot-fd", str(slot_fd)))
             write_json(
                 directory / "cmd.json",
                 {"argv": argv, "commit": record["commit"], "cwd": record["checkout"]},
@@ -4074,7 +4124,16 @@ def worker(record_path: Path) -> int:
                 chdir(record["checkout"]),
                 (directory / "run.log").open("w", encoding="utf-8", buffering=1) as log,
             ):
-                returncode = _exec_wait_rc(argv, child, log)
+                returncode = _exec_wait_rc(
+                    argv,
+                    child,
+                    log,
+                    pass_fds=(
+                        (slot_fd,)
+                        if slot_fd is not None and "landing" in record
+                        else ()
+                    ),
+                )
             (directory / "rc").write_text(str(returncode) + "\n", encoding="ascii")
             receipt = json.loads(
                 (directory / "receipt.json").read_text(encoding="utf-8")

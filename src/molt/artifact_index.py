@@ -35,6 +35,8 @@ from __future__ import annotations
 
 import atexit
 import hashlib
+import json
+import tomllib
 import os
 import re
 import secrets
@@ -873,25 +875,23 @@ def _lock_file_held(lock: Path) -> bool:
 # RuntimeCargoPlan pins intermediates under .molt-toolchains/<digest>.
 # Supported Cargo releases hold .cargo-lock or .cargo-build-lock there; a
 # check can hold its intermediate lock without a final-output exclusive lock.
+_CARGO_LOCKS = (".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock")
 BUILD_LOCK_PATTERNS = (
-    ".cargo-lock",
-    "*/.cargo-lock",
-    "*/*/.cargo-lock",
-    "sessions/*/*/.cargo-lock",
-    "sessions/*/*/*/.cargo-lock",
-    ".molt-toolchains/*/*/.cargo-lock",
-    ".molt-toolchains/*/*/*/.cargo-lock",
-    "sessions/*/.molt-toolchains/*/*/.cargo-lock",
-    "sessions/*/.molt-toolchains/*/*/*/.cargo-lock",
-    ".cargo-build-lock",
-    "*/.cargo-build-lock",
-    "*/*/.cargo-build-lock",
-    "sessions/*/*/.cargo-build-lock",
-    "sessions/*/*/*/.cargo-build-lock",
-    ".molt-toolchains/*/*/.cargo-build-lock",
-    ".molt-toolchains/*/*/*/.cargo-build-lock",
-    "sessions/*/.molt-toolchains/*/*/.cargo-build-lock",
-    "sessions/*/.molt-toolchains/*/*/*/.cargo-build-lock",
+    *(
+        prefix + lock
+        for lock in _CARGO_LOCKS
+        for prefix in (
+            "",
+            "*/",
+            "*/*/",
+            "sessions/*/*/",
+            "sessions/*/*/*/",
+            ".molt-toolchains/*/*/",
+            ".molt-toolchains/*/*/*/",
+            "sessions/*/.molt-toolchains/*/*/",
+            "sessions/*/.molt-toolchains/*/*/*/",
+        )
+    ),
     "diff_run.lock",
     "build_locks/*.lock",
     "backend_daemon/suite-leases/*/owner.lock",
@@ -952,7 +952,13 @@ def build_lock_held(path: Path) -> bool:
     return False
 
 
-def _hold_build_locks(stack: ExitStack, path: Path, roots: Iterable[Path]) -> bool:
+def _hold_build_locks(
+    stack: ExitStack,
+    path: Path,
+    roots: Iterable[Path],
+    *,
+    profiles: set[Path] | None = None,
+) -> bool:
     """Take every build lock under ``path`` and its build control exclusively,
     held by ``stack``; False (holding nothing more) when a live user has one.
 
@@ -978,7 +984,197 @@ def _hold_build_locks(stack: ExitStack, path: Path, roots: Iterable[Path]) -> bo
                 if handle is None:
                     return False
                 stack.callback(_release_file_lock, handle)
+                if (
+                    profiles is not None
+                    and place == path
+                    and lock.name == ".cargo-build-lock"
+                ):
+                    profiles.add(lock.parent)
     return True
+
+
+@dataclass(frozen=True, slots=True)
+class CargoUnit:
+    """A complete rustc unit in Cargo's locked build directory (HF-1047)."""
+
+    path: Path
+    family: tuple[str, int, int, int, int]
+    last_use_ns: int
+    inode: int
+
+    @classmethod
+    def read(cls, path: Path, profile: Path, device: int) -> CargoUnit | None:
+        # Build scripts own arbitrary generated trees. Only rustc leaves a
+        # flat, self-addressed output set and a matching CheckDepInfo record.
+        if not re.fullmatch("[0-9a-f]{16}", path.name):
+            return None
+        try:
+            info = path.lstat()
+            if not stat.S_ISDIR(info.st_mode) or info.st_dev != device:
+                return None
+            if set(os.listdir(path)) != {"fingerprint", "out"}:
+                return None
+            fp = path / "fingerprint"
+            out = path / "out"
+            for directory in (fp, out):
+                meta = directory.lstat()
+                if not stat.S_ISDIR(meta.st_mode) or meta.st_dev != device:
+                    return None
+            files = set(os.listdir(fp))
+            records = [name for name in files if name.endswith(".json")]
+            if len(records) != 1:
+                return None
+            role = records[0][:-5]
+            if not re.fullmatch(
+                r"(?:test-)?(?:lib|bin|integration-test|example|bench)-[\w-]+", role
+            ):
+                return None
+            dep = "dep-" + role
+            expected = {role, dep, records[0], "invoked.timestamp"}
+            if files - {"output-" + role} != expected:
+                return None
+            used = info.st_mtime_ns
+            for name in files:
+                meta = (fp / name).lstat()
+                if not stat.S_ISREG(meta.st_mode) or meta.st_dev != device:
+                    return None
+                if name == role:
+                    if meta.st_size != 16:
+                        return None
+                    used = max(used, meta.st_atime_ns)
+                used = max(used, meta.st_mtime_ns)
+            outputs = os.listdir(out)
+            if len(outputs) < 2 or sum(name.endswith(".d") for name in outputs) != 1:
+                return None
+            for name in outputs:
+                meta = (out / name).lstat()
+                if (
+                    not stat.S_ISREG(meta.st_mode)
+                    or meta.st_dev != device
+                    or not re.fullmatch(
+                        rf"[\w-]+-{path.name}(?:\.(?:d|rlib|rmeta|so|a))?", name
+                    )
+                ):
+                    return None
+                used = max(used, meta.st_mtime_ns, meta.st_atime_ns)
+            # Never refresh Cargo's last-use observations during collection.
+            fd = os.open(
+                fp / records[0],
+                os.O_RDONLY
+                | getattr(os, "O_NOATIME", 0)
+                | getattr(os, "O_NOFOLLOW", 0),
+            )
+            with os.fdopen(fd, "rb") as stream:
+                data = json.loads(stream.read(256 * 1024))
+            (local,) = data["local"]
+            binding = local["CheckDepInfo"]
+            relative = (fp / dep).relative_to(profile.parent)
+            if binding["fingerprint"] != "mtime" or binding["dep_info"] not in {
+                relative.as_posix(),
+                (Path(profile.parent.name) / relative).as_posix(),
+            }:
+                return None
+            identity = (
+                data["target"],
+                data["path"],
+                data["profile"],
+                data["compile_kind"],
+            )
+            if not all(type(field) is int for field in identity):
+                return None
+            return cls(path, (role, *identity), used, info.st_ino)
+        except (OSError, ValueError, TypeError, KeyError):
+            return None
+
+
+def retire_superseded_units(
+    record: ArtifactRecord,
+    cargo_lock: Path,
+    *,
+    required_free_bytes: int,
+    measure_free: Callable[[Path], int],
+) -> int:
+    """Under the slot, run-owner and exclusive record holds, retire oldest first."""
+    from molt.file_deletion import owned_leaf
+
+    root = record.index.anchor
+    target = record.path
+    free = measure_free(root)
+    if (
+        free >= required_free_bytes
+        or record.lease is not None
+        or apply_refusal((root,))
+    ):
+        return free
+    started = time.monotonic()
+    with cargo_lock.open("rb") as stream:
+        packages = {
+            row["name"]
+            for row in tomllib.load(stream)["package"]
+            if "source" not in row and re.fullmatch(r"[\w-]+", row["name"])
+        }
+    profiles: set[Path] = set()
+    device = root.stat().st_dev
+    cutoff = time.time_ns() - int(PROTECTION_WINDOW_S * 1e9)
+    retired = 0
+    with ExitStack() as stack:
+        if not _hold_build_locks(stack, target, (root,), profiles=profiles):
+            return free
+        candidates: list[CargoUnit] = []
+        for profile in sorted(profiles):
+            for package in sorted(packages):
+                directory = profile / "build" / package
+                if not directory.is_dir():
+                    continue
+                try:
+                    owned_leaf(directory, target)
+                    if directory.is_symlink() or directory.stat().st_dev != device:
+                        continue
+                    entries = os.listdir(directory)
+                except (OSError, ValueError):
+                    continue
+                units = [
+                    unit
+                    for name in entries
+                    if (unit := CargoUnit.read(directory / name, profile, device))
+                    is not None
+                ]
+                latest: dict[tuple[str, int, int, int, int], int] = {}
+                for unit in units:
+                    latest[unit.family] = max(
+                        latest.get(unit.family, 0), unit.last_use_ns
+                    )
+                candidates.extend(
+                    unit
+                    for unit in units
+                    if unit.last_use_ns < min(cutoff, latest[unit.family])
+                )
+        discovered = time.monotonic()
+        for unit in sorted(candidates, key=lambda item: (item.last_use_ns, item.path)):
+            if free >= required_free_bytes:
+                break
+            if CargoUnit.read(unit.path, unit.path.parents[2], device) != unit:
+                continue
+            tombstone = record.index.tombstones / f"{record.key}-{secrets.token_hex(8)}"
+            try:
+                owned_leaf(unit.path, root)
+                tombstone.parent.mkdir(parents=True, exist_ok=True)
+                owned_leaf(tombstone, root)
+                os.rename(unit.path, tombstone)
+            except (OSError, ValueError) as error:
+                print(f"{unit.path}: retained ({error})")
+                continue
+            ok, error = _default_delete(tombstone, root, unit.path)
+            if not ok:
+                print(f"{unit.path}: deletion pending ({error})")
+                break
+            retired += 1
+            free = measure_free(root)
+    print(
+        f"{target}: superseded Cargo units {retired}/{len(candidates)} retired, "
+        f"lookup {discovered - started:.3f}s, total {time.monotonic() - started:.3f}s"
+    )
+    return free
 
 
 def target_lock_held(path: Path, roots: Iterable[Path]) -> bool:

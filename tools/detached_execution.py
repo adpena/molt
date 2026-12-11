@@ -69,7 +69,11 @@ def _write_exec_message(message: str, log_file: TextIO | None) -> None:
 
 
 def _exec_wait_rc(
-    command: list[str], env: dict[str, str], log_file: TextIO | None = None
+    command: list[str],
+    env: dict[str, str],
+    log_file: TextIO | None = None,
+    *,
+    pass_fds: tuple[int, ...] = (),
 ) -> int:
     """Run ``command`` in the detached supervisor and return shell-style status."""
     if not command:
@@ -89,6 +93,7 @@ def _exec_wait_rc(
         proc = _COMMANDS.start_owned(
             command,
             env=env,
+            pass_fds=pass_fds,
             creationflags=(
                 _windows_owned_child_creationflags() if os.name == "nt" else 0
             ),
