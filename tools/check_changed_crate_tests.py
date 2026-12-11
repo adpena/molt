@@ -29,7 +29,9 @@ section 9.4.2):
   test target it feeds (a shared helper feeds every target of its crate),
   read from the manifest by Cargo's target rules (`integration_tests`). The
   target joins a cell that holds its crate, else a lib-less default-truth
-  cell, so a crate without a lib still runs it. An experimental backend's
+  cell, so a crate without a lib still runs it, with the toolchains of the
+  source that runs it at any stage, else the default-truth command's
+  (`truth_toolchains`). An experimental backend's
   target passes only when a declared cell at another stage runs it, and the
   gate names that cell (`stage_running`). A file no cell at any stage runs
   fails the gate and says why; it is never only reported unverified;
@@ -109,6 +111,9 @@ SCHEMA = "molt.changed-crate-tests.v1"
 PLAN_PATH = Path("tools") / "proof_plan.toml"
 LOCAL_TIER = "pre-push"
 RUNTIME_GATE = "tools/run_runtime_test_gate.py"
+# The default-truth command runs every workspace test no `cargo test` source
+# declares; an edited target without a declaring source takes its toolchains.
+TRUTH_RUNNER = "tools/run_cargo_test_truth.py"
 # dev-fast and the built-in test profile both inherit dev (Cargo.toml), so
 # debug assertions and overflow checks match (HF-205's concern); dev-fast
 # shares the build the runtime gate and the declared dev-fast cells make,
@@ -401,7 +406,11 @@ def stage_sources(plan: Mapping, *, host: str) -> tuple[Source, ...]:
         stage = "+".join(rule.get("modes", ())) or "every landing mode"
         for gate in rule.get("gates", ()):
             source = parse_source(
-                f"rule:{rule['name']}", shlex.split(gate), host=host, stage=stage
+                f"rule:{rule['name']}",
+                shlex.split(gate),
+                host=host,
+                toolchains=rule.get("toolchains", ()),
+                stage=stage,
             )
             if source is not None:
                 sources.append(source)
@@ -410,11 +419,20 @@ def stage_sources(plan: Mapping, *, host: str) -> tuple[Source, ...]:
             f"command:{command['id']}",
             command["argv"],
             host=host,
+            toolchains=command.get("toolchains", ()),
             stage="+".join(command.get("tiers", ())),
         )
         if source is not None:
             sources.append(source)
     return tuple(sources)
+
+
+def truth_toolchains(plan: Mapping) -> tuple[str, ...]:
+    """The toolchains the plan declares for its default-truth command."""
+    for command in plan.get("command", ()):
+        if TRUTH_RUNNER in command["argv"]:
+            return tuple(command.get("toolchains", ()))
+    raise LookupError(f"no proof-plan command runs {TRUTH_RUNNER}")
 
 
 def stage_running(stages: Iterable[Source], package: str, target: str) -> Source | None:
@@ -587,6 +605,7 @@ def place_edited_tests(
     experimental: frozenset[str],
     stages: Sequence[Source],
     root: Path = ROOT,
+    truth: Sequence[str] = ("rustc", "cargo"),
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """Run each integration test target a changed file feeds, whether or not
     its crate has a lib. Return why any such file cannot run, and where a
@@ -594,9 +613,10 @@ def place_edited_tests(
 
     A target joins the first cell that already holds its package. Otherwise
     one lib-less default-profile cell runs it; a target with
-    `required-features` runs in a lib-less cell with those features. An
-    experimental backend's target passes here only when a declared cell at
-    another stage runs it.
+    `required-features` runs in a lib-less cell with those features. Each
+    target brings the toolchains of the source that runs it at any stage,
+    else `truth`, the default-truth command's. An experimental backend's
+    target passes here only when a declared cell at another stage runs it.
     """
     edited: dict[str, set[str]] = {}
     refused: list[str] = []
@@ -638,6 +658,10 @@ def place_edited_tests(
             cell.sources.append("changed-tests")
         return cell
 
+    def owner_toolchains(name: str, target: str) -> Sequence[str]:
+        owner = stage_running(stages, name, target)
+        return truth if owner is None else owner.toolchains
+
     for name, targets in sorted(edited.items()):
         required = libs[name].required
         plain = {target for target in targets if target not in required}
@@ -645,14 +669,16 @@ def place_edited_tests(
         if plain and holder is None:
             holder = changed_tests_cell(())
             holder.packages[name] = name
-        if plain:
-            holder.tests.update(plain)
+        for target in sorted(plain):
+            holder.tests.add(target)
+            holder.toolchains.update(owner_toolchains(name, target))
         for target in sorted(targets - plain):
             cell = changed_tests_cell(
                 tuple(f"{name}/{feature}" for feature in required[target])
             )
             cell.packages[name] = name
             cell.tests.add(target)
+            cell.toolchains.update(owner_toolchains(name, target))
     return tuple(refused), tuple(deferred)
 
 
@@ -667,6 +693,7 @@ def select(
     changed: Iterable[str] = (),
     stages: Sequence[Source] = (),
     root: Path = ROOT,
+    truth: Sequence[str] = ("rustc", "cargo"),
 ) -> Selection:
     """The cells that run every reached crate's whole lib in its declared cells,
     and every integration test target a `changed` file under `tests/` feeds.
@@ -746,7 +773,7 @@ def select(
         if "default-truth" not in cell.sources:
             cell.sources.append("default-truth")
     refused, deferred = place_edited_tests(
-        cells, libs, changed, experimental, stages, root
+        cells, libs, changed, experimental, stages, root, truth
     )
     reached_runner = bool(testable & runner_owned)
     return Selection(
@@ -1004,6 +1031,7 @@ def selection_for(base: str, *, root: Path = ROOT) -> Selection:
         runner_in_batch=runtime_rule_selected(plan, paths),
         changed=paths,
         stages=stage_sources(plan, host=host_triple()),
+        truth=truth_toolchains(plan),
         root=root,
     )
 
