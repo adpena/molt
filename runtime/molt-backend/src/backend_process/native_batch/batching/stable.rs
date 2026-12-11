@@ -1,4 +1,5 @@
 use molt_backend::FunctionIR;
+use molt_ir::FunctionId;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
@@ -7,6 +8,16 @@ pub(crate) trait NativeBatchRow {
     fn operation_count(&self) -> usize;
 }
 
+impl NativeBatchRow for (FunctionId, FunctionIR) {
+    fn declaration(&self) -> &FunctionIR {
+        &self.1
+    }
+    fn operation_count(&self) -> usize {
+        self.1.ops.len()
+    }
+}
+
+#[cfg(test)]
 impl NativeBatchRow for FunctionIR {
     fn declaration(&self) -> &FunctionIR {
         self

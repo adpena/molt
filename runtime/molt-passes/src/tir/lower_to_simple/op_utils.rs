@@ -72,10 +72,7 @@ pub(super) fn annotate_lowered_op(
             .builtin_name
             .as_ref()
             .map(|&name| names.resolve(name).to_owned());
-        cold.runtime_symbol = routing
-            .runtime_symbol
-            .as_ref()
-            .map(|&name| names.resolve(name).to_owned());
+        cold.runtime_symbol = routing.runtime_symbol;
         cold.class_definition = routing
             .class_definition
             .as_ref()

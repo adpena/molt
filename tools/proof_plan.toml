@@ -6629,6 +6629,21 @@ gates = [
 
 # --- TIR midend Rust ------------------------------------------------------
 [[rule]]
+name = "module-slot-promotion-row-custody"
+toolchains = ["python", "rustc", "cargo"]
+modes = ["presubmit"]
+precheck = true
+commit = true
+description = "Check function identity and mutation refusal in loop slot promotion."
+globs = [
+  "runtime/molt-passes/src/tir/passes/module_slot_promotion/**",
+  "runtime/molt-passes/tests/tir/ownership_memory/module_slot_promotion.rs",
+]
+gates = [
+  "cargo test --locked --profile dev-fast -p molt-passes --features molt-passes/test-util --test ownership_memory_contracts a_polled_loop_whose_value_is_read_after_it_refuses_without_mutation",
+]
+
+[[rule]]
 name = "tir-midend"
 toolchains = ["python", "rustc", "cargo"]
 description = "TIR Rust: one feature-complete graph for final-body/fact custody."

@@ -130,7 +130,7 @@ def test_relocation_table_root_contributes_its_runtime_feature() -> None:
 def test_protected_isolate_entrypoint_is_a_root() -> None:
     # ``molt_isolate_*`` is a protected runtime entrypoint (the isolate import
     # dispatcher), so a module-init it references is reachable even with no edge
-    # from ``molt_main`` - mirroring runtime_roots.is_protected_runtime_entrypoint.
+    # from ``molt_main``. The generated compiled entry role seeds reachability.
     functions = [
         {"name": "molt_main", "params": [], "ops": []},
         {

@@ -2226,7 +2226,7 @@ mod tests {
             }
             for routing in [
                 crate::tir::op_routing::OpRouting {
-                    runtime_symbol: Some(len),
+                    runtime_symbol: Some(crate::runtime_fn_generated::RuntimeFn::Len),
                     ..Default::default()
                 },
                 crate::tir::op_routing::OpRouting {

@@ -53644,6 +53644,8 @@ const PARAMS_WWWWWWWWWWW: &[RuntimeMachineType] = &[
     RuntimeMachineType::Word,
     RuntimeMachineType::Word,
 ];
+pub const RUNTIME_FN_ABI_SHA256: &str =
+    "20105774acf0cae90c909c78410d349a4fd2fca80a8042f6b478712c939f589a";
 
 /// The boxed call `symbol` with exactly `arity` operands.
 pub fn runtime_boxed_abi(symbol: &str, arity: usize) -> Option<RuntimeBoxedAbi> {

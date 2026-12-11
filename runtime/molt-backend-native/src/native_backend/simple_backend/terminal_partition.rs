@@ -337,6 +337,8 @@ impl SimpleBackend {
         source_facts: Option<Vec<NativeSourceFunction>>,
     ) -> Result<NativeTerminalArchive, String> {
         self.admit_program(&ir).map_err(|error| error.to_string())?;
+        self.program_scope = NativeProgramScope::ApplicationArchive;
+        self.skip_shared_stdlib_partition = true;
         self.set_module_context(linkage);
         let backend = self.selected_object_backend();
         let program = self
@@ -396,7 +398,7 @@ impl SimpleBackend {
         let timing = backend_timing_enabled(&self.environment);
         let mut retained_referenced = 0usize;
         let mut retained_referenced_bytes = 0usize;
-        for (id, body) in functions.into_archive_functions() {
+        for (id, entry, body) in functions.into_archive_functions() {
             let (wire, operations, dependencies) = match body {
                 NativeFinalBody::Materialized(body) => {
                     let bytes = molt_ir::tir::serialize::serialize_tir_function(&body.tir, &table)
@@ -454,7 +456,7 @@ impl SimpleBackend {
             });
             definitions.push(TerminalObjectRow {
                 id,
-                entry: CompiledExecutionEntry::from_logical(&declaration.name),
+                entry,
                 declaration,
                 operations,
             });
@@ -613,8 +615,6 @@ mod tests {
                 NativeBackendModuleContext::default()
             };
             let mut backend = SimpleBackend::new(None, Default::default());
-            backend.program_scope = NativeProgramScope::ApplicationArchive;
-            backend.skip_shared_stdlib_partition = true;
             backend.tir_cache =
                 crate::tir::pipeline_cache::TirCacheLocation::Directory(directory.to_path_buf());
             let mut archive = backend.prepare_terminal_archive(ir, linkage, None).unwrap();

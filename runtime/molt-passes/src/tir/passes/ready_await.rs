@@ -228,7 +228,7 @@ fn specialize(func: &mut TirFunction, ready_bodies: &HashSet<FunctionId>) -> usi
     changed
 }
 
-pub(crate) fn run(module: &mut TirModule, external: &HashSet<String>) -> Vec<String> {
+pub(crate) fn run(module: &mut TirModule, external: &HashSet<String>) -> Vec<FunctionId> {
     let ready_bodies: HashSet<_> = module
         .ids
         .iter()
@@ -243,8 +243,10 @@ pub(crate) fn run(module: &mut TirModule, external: &HashSet<String>) -> Vec<Str
         return Vec::new();
     }
     module
-        .functions
-        .iter_mut()
-        .filter_map(|func| (specialize(func, &ready_bodies) != 0).then(|| func.name.clone()))
+        .ids
+        .iter()
+        .copied()
+        .zip(&mut module.functions)
+        .filter_map(|(id, func)| (specialize(func, &ready_bodies) != 0).then_some(id))
         .collect()
 }
