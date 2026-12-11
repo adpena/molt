@@ -165,7 +165,7 @@ impl<'t> Emitter<'t> {
         }
         if exit == StatementExit::Normal {
             let pos = plan.statements.last().and_then(|&id| tree.position(id));
-            let none = emit.literal(&Constant::None, pos)?;
+            let none = emit.literal(&Constant::None, pos);
             emit.exit(none, pos);
         }
         let frame = emit.stateful.take().expect("stateful lexical frame");
@@ -310,7 +310,7 @@ impl<'t> Emitter<'t> {
         self.check_task_suspension()?;
         let value = match value {
             Some(value) => self.expression(value)?,
-            None => self.literal(&Constant::None, pos)?,
+            None => self.literal(&Constant::None, pos),
         };
         let resume = self.stateful.as_mut().expect("yield frame").label();
         let mut suspend = OpIR::new(OpKind::StateYield);
@@ -334,7 +334,7 @@ impl<'t> Emitter<'t> {
         // result while clearing the persistent producer slot.
         let throw_offset = GEN_THROW_OFFSET as i64;
         let thrown = self.task_value(throw_offset, pos).name;
-        let none = self.literal(&Constant::None, pos)?.name;
+        let none = self.literal(&Constant::None, pos).name;
         let has_throw = self.emit_value(OpKind::IsNot, [thrown.clone(), none.clone()], pos);
         let mut branch = OpIR::new(OpKind::If);
         branch.args = Some(vec![has_throw]);
@@ -377,7 +377,7 @@ impl<'t> Emitter<'t> {
         self.current_line = None;
         self.task_cleanup_body(cleanup, pos)?;
         let replacement = self.task_finally_pending(Some(pos));
-        let none = self.literal(&Constant::None, Some(pos))?.name;
+        let none = self.literal(&Constant::None, Some(pos)).name;
         let has_replacement =
             self.emit_value(OpKind::IsNot, [replacement.clone(), none], Some(pos));
         self.begin_if(has_replacement, Some(pos));

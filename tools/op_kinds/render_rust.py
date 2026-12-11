@@ -9,7 +9,11 @@ from tools.generator_io import rustfmt_source
 from . import render_wire as _wire
 from .frontend_effects import frame_location_kinds
 from .primitive_effects import render_primitive_effects_rs
-from .registration import registered_simpleir_kinds, frontend_kinds_for_wire_kind
+from .registration import (
+    frontend_kinds_for_wire_kind,
+    frontend_wire_kinds,
+    registered_simpleir_kinds,
+)
 from .runtime_calls import render_runtime_calls
 from .runtime_requirements import (
     INTEGER_SEMANTIC_ROLES,
@@ -228,6 +232,21 @@ def _render_rs_unformatted(data: dict) -> str:
     out: list[str] = [_RS_HEADER]
 
     out.append(_wire.render_enum(data))
+    # Keep Ruff in discovery. The exhaustive match expands where the
+    # frontend and IR types meet, using the same rows as the Python emitter.
+    lowering = frontend_wire_kinds(data)
+    out.append(
+        "/// Ordinary and in-place operations for a source binary operator.\n"
+        "#[macro_export]\nmacro_rules! binary_operator_kinds {\n"
+        "    ($operator:ident, $value:expr) => {\n        match $value {\n"
+    )
+    for row in data.get("binary_op", []):
+        binary = _wire.kind_ref(lowering[row["binop_kind"]])
+        inplace = _wire.kind_ref(lowering[row["augassign_kind"]])
+        out.append(
+            f"            $operator::{row['ast_op']} => ($crate::{binary}, $crate::{inplace}),\n"
+        )
+    out.append("        }\n    };\n}\n")
     edges = data["exception_edge_kind"]
     out.append(
         "#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]\n"

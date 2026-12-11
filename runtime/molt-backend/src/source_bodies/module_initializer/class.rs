@@ -197,7 +197,7 @@ impl<'t> Emitter<'t> {
             && let Some(doc) = tree.statement_docstring(first)
         {
             let doc_position = self.statement_line(first)?;
-            let doc = self.literal(doc, Some(doc_position))?;
+            let doc = self.literal(doc, Some(doc_position));
             self.store_source_name(&module, "__doc__", doc.name, Some(doc_position));
             statements = rest;
         }

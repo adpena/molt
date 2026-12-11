@@ -654,9 +654,7 @@ fn lower_initializer(
         .split_first()
         .and_then(|(&first, rest)| tree.statement_docstring(first).map(|doc| (doc, rest)))
         .unwrap_or((&Constant::None, body.as_slice()));
-    let doc = emit
-        .literal(doc, None)
-        .map_err(|reason| refused(Tree::ROOT, reason))?;
+    let doc = emit.literal(doc, None);
     emit.store_module_attribute(&module, "__doc__", doc.name, None);
     emit.module = Some(module.clone());
     emit.module_imports = Some(input.imports);
@@ -678,9 +676,7 @@ fn lower_initializer(
 
     emit.check(SOURCE_FAILURE);
     emit.current_line = None;
-    let complete = emit
-        .literal(&Constant::True, None)
-        .expect("bool is representable");
+    let complete = emit.literal(&Constant::True, None);
     emit.store_module_attribute(&module, "__molt_module_complete__", complete.name, None);
     emit.push(OpIR::new(OpKind::TraceExit), None);
     emit.push(OpIR::new(OpKind::RetVoid), None);
@@ -930,9 +926,7 @@ impl<'t> Emitter<'t> {
                 let flag = self.value(flag, None).name;
                 let spec =
                     self.emit_value(OpKind::CallFunc, [class, name, loader, file, flag], None);
-                let yes = self
-                    .literal(&Constant::True, None)
-                    .expect("bool is representable");
+                let yes = self.literal(&Constant::True, None);
                 self.set_attribute(&spec, "has_location", yes.name);
                 if let Some(path) = path {
                     self.set_attribute(&spec, "submodule_search_locations", path);

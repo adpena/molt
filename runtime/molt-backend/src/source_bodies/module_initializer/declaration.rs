@@ -870,7 +870,7 @@ impl Emitter<'_> {
         let format = evaluator.value(load, pos).name;
         let limit = evaluator.int(2);
         let ordering = evaluator.emit_value(OpKind::Gt, [format, limit], pos);
-        let no = evaluator.literal(&Constant::False, None)?.name;
+        let no = evaluator.literal(&Constant::False, None).name;
         let supported = evaluator.emit_value(OpKind::Is, [ordering, no], pos);
         let unsupported = evaluator.emit_value(OpKind::Not, [supported], pos);
         evaluator.begin_if(unsupported, pos);

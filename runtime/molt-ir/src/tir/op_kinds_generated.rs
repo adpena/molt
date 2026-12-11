@@ -3131,6 +3131,27 @@ impl OpKind {
     }
 }
 
+/// Ordinary and in-place operations for a source binary operator.
+#[macro_export]
+macro_rules! binary_operator_kinds {
+    ($operator:ident, $value:expr) => {
+        match $value {
+            $operator::Add => ($crate::OpKind::Add, $crate::OpKind::InplaceAdd),
+            $operator::Sub => ($crate::OpKind::Sub, $crate::OpKind::InplaceSub),
+            $operator::Mult => ($crate::OpKind::Mul, $crate::OpKind::InplaceMul),
+            $operator::Div => ($crate::OpKind::Div, $crate::OpKind::InplaceDiv),
+            $operator::FloorDiv => ($crate::OpKind::Floordiv, $crate::OpKind::InplaceFloordiv),
+            $operator::Mod => ($crate::OpKind::Mod, $crate::OpKind::InplaceMod),
+            $operator::Pow => ($crate::OpKind::Pow, $crate::OpKind::InplacePow),
+            $operator::BitOr => ($crate::OpKind::BitOr, $crate::OpKind::InplaceBitOr),
+            $operator::BitAnd => ($crate::OpKind::BitAnd, $crate::OpKind::InplaceBitAnd),
+            $operator::BitXor => ($crate::OpKind::BitXor, $crate::OpKind::InplaceBitXor),
+            $operator::LShift => ($crate::OpKind::Lshift, $crate::OpKind::InplaceLshift),
+            $operator::RShift => ($crate::OpKind::Rshift, $crate::OpKind::InplaceRshift),
+            $operator::MatMult => ($crate::OpKind::Matmul, $crate::OpKind::InplaceMatmul),
+        }
+    };
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum ExceptionEdgeKind {
     #[serde(rename = "origin")]

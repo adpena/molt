@@ -118,9 +118,11 @@ impl Serialize for SourceOp {
         optional!("argument_custody", &op.cold().argument_custody);
         optional!("bytes", &op.bytes);
         optional!("col_offset", &op.col_offset);
+        optional!("container_type", &op.cold().container_type);
         optional!("end_col_offset", &op.end_col_offset);
         optional!("exception_edge", &op.exception_edge);
         optional!("exception_source", &op.cold().exception_source);
+        optional!("f_value", &op.cold().f_value);
         optional!("keyword_names", &op.cold().keyword_names);
         map.serialize_entry("kind", &op.kind)?;
         optional!("out", &op.out);
@@ -184,6 +186,14 @@ enum Demand {
 struct Selection {
     result: Operand,
     observed: Option<Operand>,
+}
+
+/// A target after its receiver and key have been evaluated. Augmented
+/// assignments reuse those exact objects after the operation calls user code.
+enum Place<'a> {
+    Name(&'a str),
+    Attribute { object: String, attr: &'a str },
+    Subscript { object: String, key: String },
 }
 
 struct Operand {
@@ -419,7 +429,7 @@ impl<'t> Emitter<'t> {
                         exit = statement(&mut emitter, stmt)?;
                     }
                     if exit != StatementExit::Return {
-                        let value = emitter.literal(&Constant::None, None)?;
+                        let value = emitter.literal(&Constant::None, None);
                         emitter.exit(value, body.last().and_then(|id| tree.position(*id)));
                     }
                 }
@@ -633,30 +643,27 @@ impl<'t> Emitter<'t> {
                     }
                     return Ok(StatementExit::Normal);
                 }
-                let [target] = targets.as_slice() else {
-                    return Err(BodyRefusal::Statement);
-                };
-                if self.callable_scope.is_some()
-                    && let Node::Attribute {
-                        value: receiver,
-                        attr,
-                        ctx: Ctx::Store,
-                    } = self.tree.node(*target)
-                {
-                    let operand = self.captured_expression(*value)?;
-                    let object = self.captured_expression(*receiver)?;
-                    let mut store = OpIR::new(OpKind::SetAttrGenericObj);
-                    store.s_value = Some(attr.to_string());
-                    store.args = Some(vec![object.name, operand.name]);
-                    self.effect(store, Some(pos));
-                    self.check(self.exception_label);
-                    return Ok(StatementExit::Normal);
+                self.assign(targets, *value, pos)?;
+                Ok(StatementExit::Normal)
+            }
+            Node::AnnAssign { target, value, .. } if self.callable_scope.is_some() => {
+                // A function-local annotation is never evaluated. An empty
+                // annotation still evaluates the target's address operands.
+                if let Some(value) = value {
+                    self.assign(std::slice::from_ref(target), *value, pos)?;
+                } else {
+                    self.place(*target)?;
                 }
-                let name = self.assignment_name(*target)?;
-                // Evaluate the RHS before replacing the frame home. A failing
-                // callback must see the previous binding at the assignment.
-                let operand = self.expression(*value)?;
-                self.store_callable_local(name, operand.name, pos)?;
+                Ok(StatementExit::Normal)
+            }
+            Node::AugAssign { target, op, value } if self.callable_scope.is_some() => {
+                let place = self.place(*target)?;
+                let old = self.read_place(*target, &place)?;
+                let old = self.capture(old, *target)?;
+                let rhs = self.captured_expression(*value)?;
+                let (_, kind) = molt_ir::binary_operator_kinds!(Operator, op);
+                let result = self.emit_value(kind, [old.name, rhs.name], Some(pos));
+                self.write_place(place, result, pos)?;
                 Ok(StatementExit::Normal)
             }
             Node::AnnAssign {
@@ -716,7 +723,7 @@ impl<'t> Emitter<'t> {
                 }
                 let result = match value {
                     Some(value) => self.expression(*value)?,
-                    None => self.literal(&Constant::None, Some(pos))?,
+                    None => self.literal(&Constant::None, Some(pos)),
                 };
                 self.exit(result, Some(pos));
                 Ok(StatementExit::Return)
@@ -790,7 +797,7 @@ impl<'t> Emitter<'t> {
             // Handled state includes a handler in a calling frame. A bare
             // raise preserves the active traceback, including its origin.
             let active = self.runtime_call(RuntimeFn::ExceptionActive, [], pos);
-            let none = self.literal(&Constant::None, pos)?;
+            let none = self.literal(&Constant::None, pos);
             let empty = self.emit_value(OpKind::Is, [active.clone(), none.name], pos);
             self.begin_if(empty, pos);
             let message = self.string("No active exception to reraise");
@@ -836,10 +843,9 @@ impl<'t> Emitter<'t> {
         orelse: &[NodeId],
         pos: Position,
     ) -> Lowered<StatementExit> {
-        let name = self.assignment_name(target)?;
         let iterable = self.captured_expression(iter)?;
         let iterator = self.emit_value(OpKind::Iter, [iterable.name], Some(pos));
-        let none = self.literal(&Constant::None, Some(pos))?.name;
+        let none = self.literal(&Constant::None, Some(pos)).name;
         let no_iterator = self.emit_value(OpKind::Is, [iterator.clone(), none], Some(pos));
         self.begin_if(no_iterator, Some(pos));
         let message = self.string("object is not iterable");
@@ -856,7 +862,7 @@ impl<'t> Emitter<'t> {
         exhausted.type_hint = Some("bool".into());
         self.push(exhausted, Some(pos));
         let value = self.iteration_result(&pair, item, Some(pos));
-        self.store_callable_local(name, value, self.tree.position(target).unwrap_or(pos))?;
+        self.assign_target(target, value, pos)?;
         self.finish_loop(body, orelse, entry, Some(iterator), pos)
     }
 
@@ -996,6 +1002,105 @@ impl<'t> Emitter<'t> {
         self.effect(transport, pos);
     }
 
+    fn assign(&mut self, targets: &[NodeId], value: NodeId, pos: Position) -> Lowered<()> {
+        if let [target] = targets
+            && matches!(self.tree.node(*target), Node::Name { .. })
+        {
+            let name = self.assignment_name(*target)?;
+            let result = self.expression(value)?;
+            return self.store_callable_local(name, result.name, pos);
+        }
+        let result = self.captured_expression(value)?;
+        for &target in targets {
+            self.assign_target(target, result.name.clone(), pos)?;
+        }
+        Ok(())
+    }
+
+    fn assign_target(&mut self, target: NodeId, value: String, pos: Position) -> Lowered<()> {
+        let pos = self.tree.position(target).unwrap_or(pos);
+        let (Node::Tuple { elts, .. } | Node::List { elts, .. }) = self.tree.node(target) else {
+            let place = self.place(target)?;
+            return self.write_place(place, value, pos);
+        };
+        // Each unpack must succeed before any of its targets are written.
+        // A nested failure retains stores completed by the enclosing unpack.
+        let star = elts
+            .iter()
+            .position(|&elt| matches!(self.tree.node(elt), Node::Starred { .. }));
+        let mut unpack = OpIR::new(if star.is_some() {
+            OpKind::UnpackStar
+        } else {
+            OpKind::UnpackSequence
+        });
+        unpack.value = Some(star.unwrap_or(elts.len()) as i64);
+        let mut operands = Vec::with_capacity(1 + elts.len());
+        operands.push(value);
+        operands.extend((0..elts.len()).map(|_| self.temp()));
+        unpack.args = Some(operands.clone());
+        self.effect(unpack, Some(pos));
+        for (&elt, item) in elts.iter().zip(operands.into_iter().skip(1)) {
+            let inner = match self.tree.node(elt) {
+                Node::Starred { value, .. } => *value,
+                _ => elt,
+            };
+            self.assign_target(inner, item, pos)?;
+        }
+        Ok(())
+    }
+
+    fn place(&mut self, id: NodeId) -> Lowered<Place<'t>> {
+        match self.tree.node(id) {
+            Node::Name { .. } => Ok(Place::Name(self.assignment_name(id)?)),
+            Node::Attribute { value, attr, .. } => Ok(Place::Attribute {
+                object: self.captured_receiver(*value)?.name,
+                attr,
+            }),
+            Node::Subscript { value, slice, .. } => Ok(Place::Subscript {
+                object: self.captured_receiver(*value)?.name,
+                key: self.captured_expression(*slice)?.name,
+            }),
+            _ => Err(BodyRefusal::Statement),
+        }
+    }
+
+    fn read_place(&mut self, id: NodeId, place: &Place<'_>) -> Lowered<Operand> {
+        let pos = self.tree.position(id);
+        match place {
+            Place::Name(name) => self.read_name(id, name),
+            Place::Attribute { object, attr } => {
+                if !simpleir_runtime_attribute_requirements(attr).is_empty() {
+                    return Err(BodyRefusal::Expression);
+                }
+                let mut op = OpIR::new(OpKind::GetAttrGenericObj);
+                op.args = Some(vec![object.clone()]);
+                op.s_value = Some(attr.to_string());
+                Ok(self.value(op, pos))
+            }
+            Place::Subscript { object, key } => Ok(Operand::owned(self.emit_value(
+                OpKind::Index,
+                [object.clone(), key.clone()],
+                pos,
+            ))),
+        }
+    }
+
+    fn write_place(&mut self, place: Place<'_>, value: String, pos: Position) -> Lowered<()> {
+        match place {
+            Place::Name(name) => return self.store_callable_local(name, value, pos),
+            Place::Attribute { object, attr } => {
+                let mut store = OpIR::new(OpKind::SetAttrGenericObj);
+                store.s_value = Some(attr.to_owned());
+                store.args = Some(vec![object, value]);
+                self.effect(store, Some(pos));
+            }
+            Place::Subscript { object, key } => {
+                self.emit_effect(OpKind::StoreIndex, [object, key, value], Some(pos));
+            }
+        }
+        Ok(())
+    }
+
     fn assignment_name(&self, target: NodeId) -> Lowered<&'t str> {
         let Node::Name {
             id: name,
@@ -1083,9 +1188,13 @@ impl<'t> Emitter<'t> {
             Node::IfExp { test, body, orelse } if demand != Demand::Tested => {
                 let condition = self.condition(*test)?;
                 self.begin_if(condition.name, pos);
+                let entry = self.homes.clone();
                 let taken = self.select(*body, demand)?;
+                let taken_homes = std::mem::replace(&mut self.homes, entry);
+                self.homes.resize(self.slots.len(), Home::MaybeUnbound);
                 self.push(OpIR::new(OpKind::Else), pos);
                 let other = self.select(*orelse, demand)?;
+                self.join_homes(&taken_homes);
                 return Ok(self.join_selection(taken, other, pos));
             }
             Node::UnaryOp {
@@ -1142,8 +1251,12 @@ impl<'t> Emitter<'t> {
         } else {
             Demand::Tested
         };
+        let mut first_stop = None;
         for &operand in prefix {
             let mut selected = self.select(operand, test)?;
+            // Expressions can assign but cannot delete a fast local.
+            // Only writes through the first operand dominate every exit.
+            first_stop.get_or_insert_with(|| self.homes.clone());
             let truth = selected
                 .observed
                 .as_ref()
@@ -1162,6 +1275,9 @@ impl<'t> Emitter<'t> {
             self.push(OpIR::new(OpKind::Else), pos);
         }
         let mut result = self.select(last, demand)?;
+        if let Some(stopped) = first_stop {
+            self.join_homes(&stopped);
+        }
         for stopped in stops.into_iter().rev() {
             result = self.join_selection(stopped, result, pos);
         }
@@ -1270,82 +1386,88 @@ impl<'t> Emitter<'t> {
         lowered
     }
 
-    fn expression_node(&mut self, id: NodeId) -> Lowered<Operand> {
+    fn read_name(&mut self, id: NodeId, name: &str) -> Lowered<Operand> {
         let pos = self.tree.position(id);
-        match self.tree.node(id) {
-            Node::Name {
-                id: name,
-                ctx: Ctx::Load,
-            } => {
-                if let Some(module) = self.module.clone() {
-                    return self.load_source_name(module, name, pos);
+        if let Some(module) = self.module.clone() {
+            return self.load_source_name(module, name, pos);
+        }
+        if let Some(value) = self.load_task_free(name, pos) {
+            return Ok(value);
+        }
+        let slot = if let Some(&slot) = self.slots.get(name) {
+            slot
+        } else {
+            match self
+                .callable_scope
+                .map(|(scopes, owner)| scopes.storage(owner, name))
+            {
+                Some(Storage::Global) => {
+                    // The active compiled frame supplies globals and captured builtins.
+                    let active = self.value(OpIR::new(OpKind::ConstNone), None).name;
+                    return self.load_module_global(active, name, pos);
                 }
-                if let Some(value) = self.load_task_free(name, pos) {
-                    return Ok(value);
-                }
-                if name.as_ref() == "__class__"
-                    && let Some(cell) = self.class_free_cell.clone()
-                {
+                // The direct declaration plan admits exactly one free
+                // cell here, the implicit cell of the enclosing class.
+                Some(Storage::Cell(_)) => {
+                    let cell = self
+                        .class_free_cell
+                        .clone()
+                        .ok_or(BodyRefusal::NonParameterRead)?;
                     return Ok(Operand::owned(self.runtime_call(
                         RuntimeFn::CellGet,
                         [cell],
                         pos,
                     )));
                 }
-                let slot = if let Some(&slot) = self.slots.get(name.as_ref()) {
-                    slot
-                } else {
-                    match self
-                        .callable_scope
-                        .map(|(scopes, owner)| scopes.storage(owner, name))
-                    {
-                        Some(Storage::Global) => {
-                            // The active compiled frame supplies globals and captured builtins.
-                            let active = self.value(OpIR::new(OpKind::ConstNone), None).name;
-                            return self.load_module_global(active, name, pos);
-                        }
-                        Some(Storage::Fast) if self.stateful.is_none() => self.local_slot(name),
-                        _ => return Err(BodyRefusal::NonParameterRead),
-                    }
-                };
-                if let Some(frame) = &self.stateful {
-                    return Ok(self.load_task_local(name, frame.lexical_offsets[slot], pos));
-                }
-                self.reads.push(self.tree.source_key(id));
-                let value = if self.writable_frame || self.homes[slot] != Home::Entry {
-                    let mut load = OpIR::new(OpKind::FrameHomeLoad);
-                    load.value = Some(slot as i64);
-                    self.value(load, pos).name
-                } else {
-                    self.operands[slot].clone()
-                };
-                let view = Operand {
-                    name: value,
-                    home: Some(slot),
-                    borrows: false,
-                };
-                // Lexical resolution alone cannot prove that a store ran.
-                if self.writable_frame || self.homes[slot] == Home::MaybeUnbound {
-                    self.check_local(&view, name, pos);
-                }
-                Ok(view)
+                Some(Storage::Fast) if self.stateful.is_none() => self.local_slot(name),
+                _ => return Err(BodyRefusal::NonParameterRead),
             }
+        };
+        if let Some(frame) = &self.stateful {
+            return Ok(self.load_task_local(name, frame.lexical_offsets[slot], pos));
+        }
+        self.reads.push(self.tree.source_key(id));
+        let value = if self.writable_frame || self.homes[slot] != Home::Entry {
+            let mut load = OpIR::new(OpKind::FrameHomeLoad);
+            load.value = Some(slot as i64);
+            self.value(load, pos).name
+        } else {
+            self.operands[slot].clone()
+        };
+        let view = Operand {
+            name: value,
+            home: Some(slot),
+            borrows: false,
+        };
+        // Lexical resolution alone cannot prove that a store ran.
+        if self.writable_frame || self.homes[slot] == Home::MaybeUnbound {
+            self.check_local(&view, name, pos);
+        }
+        Ok(view)
+    }
+
+    fn expression_node(&mut self, id: NodeId) -> Lowered<Operand> {
+        let pos = self.tree.position(id);
+        match self.tree.node(id) {
+            Node::Name {
+                id: name,
+                ctx: Ctx::Load,
+            } => self.read_name(id, name),
             Node::Await { value } if self.stateful.is_some() => self.await_task(*value, pos),
             Node::Yield { value } if self.stateful.is_some() => self.yield_task(*value, pos),
             Node::YieldFrom { .. } if self.stateful.is_some() => {
                 Err(BodyRefusal::StatefulDelegation)
             }
-            Node::Constant { value } => self.literal(value, pos),
-            Node::BinOp {
-                left,
-                op: Operator::Add,
-                right,
-            } => {
+            Node::Constant { value } => Ok(self.literal(value, pos)),
+            Node::BinOp { left, op, right } => {
+                let (kind, _) = molt_ir::binary_operator_kinds!(Operator, op);
                 let lhs = self.captured_expression(*left)?;
                 let rhs = self.captured_expression(*right)?;
-                let mut op = OpIR::new(OpKind::Add);
-                op.args = Some(vec![lhs.name, rhs.name]);
-                Ok(self.value(op, pos))
+                Ok(Operand::owned(self.emit_value(
+                    kind,
+                    [lhs.name, rhs.name],
+                    pos,
+                )))
             }
             Node::IfExp { .. } | Node::BoolOp { .. } => Ok(self.select(id, Demand::Value)?.result),
             Node::Compare {
@@ -1353,39 +1475,45 @@ impl<'t> Emitter<'t> {
                 ops,
                 comparators,
             } => self.comparison(*left, ops, comparators, pos),
-            Node::UnaryOp {
-                op: UnaryOp::Not,
-                operand,
-            } => {
+            Node::UnaryOp { op, operand } => {
                 let value = self.captured_expression(*operand)?;
-                let mut negate = OpIR::new(OpKind::Not);
-                negate.args = Some(vec![value.name]);
-                Ok(self.value(negate, pos))
+                let kind = match op {
+                    UnaryOp::Not => OpKind::Not,
+                    UnaryOp::UAdd => OpKind::Pos,
+                    UnaryOp::USub => OpKind::Neg,
+                    UnaryOp::Invert => OpKind::Invert,
+                };
+                Ok(Operand::owned(self.emit_value(kind, [value.name], pos)))
             }
-            Node::Attribute {
-                value,
-                attr,
-                ctx: Ctx::Load,
-            } => {
-                if !simpleir_runtime_attribute_requirements(attr).is_empty() {
-                    return Err(BodyRefusal::Expression);
-                }
-                let receiver = self.captured_receiver(*value)?;
-                let mut op = OpIR::new(OpKind::GetAttrGenericObj);
-                op.args = Some(vec![receiver.name]);
-                op.s_value = Some(attr.to_string());
-                Ok(self.value(op, pos))
+            Node::Slice { lower, upper, step } => {
+                let mut component = |expr| match expr {
+                    Some(id) => self.captured_expression(id),
+                    None => Ok(self.literal(&Constant::None, pos)),
+                };
+                let parts = [
+                    component(*lower)?.name,
+                    component(*upper)?.name,
+                    component(*step)?.name,
+                ];
+                Ok(Operand::owned(self.emit_value(
+                    OpKind::SliceNew,
+                    parts,
+                    pos,
+                )))
             }
-            Node::Subscript {
-                value,
-                slice,
-                ctx: Ctx::Load,
-            } => {
-                let obj = self.captured_receiver(*value)?;
-                let index = self.captured_expression(*slice)?;
-                let mut op = OpIR::new(OpKind::Index);
-                op.args = Some(vec![obj.name, index.name]);
-                Ok(self.value(op, pos))
+            Node::Attribute { ctx: Ctx::Load, .. } | Node::Subscript { ctx: Ctx::Load, .. } => {
+                let place = self.place(id)?;
+                self.read_place(id, &place)
+            }
+            Node::NamedExpr { target, value } if self.callable_scope.is_some() => {
+                let name = self.assignment_name(*target)?;
+                let result = self.captured_expression(*value)?;
+                self.store_callable_local(
+                    name,
+                    result.name.clone(),
+                    pos.ok_or(BodyRefusal::Expression)?,
+                )?;
+                Ok(result)
             }
             Node::JoinedStr { values } => self.joined_string(values, pos),
             Node::Tuple {
@@ -1395,7 +1523,7 @@ impl<'t> Emitter<'t> {
                 && molt_discovery::module_names::constant_tuple_elements(self.tree, elts) =>
             {
                 // These constants require the code object's identity pool.
-                Err(BodyRefusal::Expression)
+                Err(BodyRefusal::LiteralRepresentation)
             }
             Node::Tuple {
                 elts,
@@ -1413,15 +1541,18 @@ impl<'t> Emitter<'t> {
                 };
                 let mut operands = Vec::with_capacity(elts.len());
                 for elt in elts {
-                    operands.push(self.expression(*elt)?.name);
+                    operands.push(self.captured_expression(*elt)?.name);
                 }
                 Ok(self.collection(kind, hint, operands, pos))
             }
             Node::Dict { keys, values } => {
                 let mut operands = Vec::with_capacity(keys.len() * 2);
                 for (key, value) in keys.iter().zip(values) {
-                    operands.push(self.expression(key.ok_or(BodyRefusal::Expression)?)?.name);
-                    operands.push(self.expression(*value)?.name);
+                    operands.push(
+                        self.captured_expression(key.ok_or(BodyRefusal::Expression)?)?
+                            .name,
+                    );
+                    operands.push(self.captured_expression(*value)?.name);
                 }
                 Ok(self.collection(OpKind::DictNew, "dict", operands, pos))
             }
@@ -1463,7 +1594,7 @@ impl<'t> Emitter<'t> {
             let part = match self.tree.node(*segment) {
                 Node::Constant {
                     value: lit @ Constant::Str(_),
-                } => self.literal(lit, pos)?,
+                } => self.literal(lit, pos),
                 Node::FormattedValue {
                     value,
                     conversion: -1,
@@ -1471,7 +1602,7 @@ impl<'t> Emitter<'t> {
                 } => {
                     let obj = self.expression(*value)?;
                     let spec = match format_spec {
-                        None => self.literal(&Constant::Str("".into()), pos)?,
+                        None => self.literal(&Constant::Str("".into()), pos),
                         Some(spec) => match self.tree.node(*spec) {
                             Node::JoinedStr { values } => self.joined_string(values, pos)?,
                             _ => return Err(BodyRefusal::Expression),
@@ -1488,7 +1619,7 @@ impl<'t> Emitter<'t> {
         if parts.len() == 1 {
             return Ok(parts.pop().expect("one format segment"));
         }
-        let sep = self.literal(&Constant::Str("".into()), pos)?;
+        let sep = self.literal(&Constant::Str("".into()), pos);
         if parts.is_empty() {
             return Ok(sep);
         }
@@ -1577,7 +1708,7 @@ impl<'t> Emitter<'t> {
         Ok(Some(names))
     }
 
-    fn literal(&mut self, value: &Constant, pos: Option<Position>) -> Lowered<Operand> {
+    fn literal(&mut self, value: &Constant, pos: Option<Position>) -> Operand {
         let op = match value {
             Constant::None => OpIR::new(OpKind::ConstNone),
             Constant::Ellipsis => OpIR::new(OpKind::ConstEllipsis),
@@ -1587,12 +1718,35 @@ impl<'t> Emitter<'t> {
                 op
             }
             Constant::Int(n) => {
-                let n = n
+                if let Some(small) = n
                     .as_i64()
                     .filter(|n| (IntRange::INLINE.lo..=IntRange::INLINE.hi).contains(n))
-                    .ok_or(BodyRefusal::LiteralRepresentation)?;
-                let mut op = OpIR::new(OpKind::Const);
-                op.value = Some(n);
+                {
+                    let mut op = OpIR::new(OpKind::Const);
+                    op.value = Some(small);
+                    op
+                } else {
+                    let mut op = OpIR::new(OpKind::ConstBigint);
+                    op.bytes = Some(match n {
+                        molt_discovery::value::PyInt::Small(value) => {
+                            molt_ir::literal_payload::integer_literal_bytes(i128::from(*value))
+                        }
+                        molt_discovery::value::PyInt::Big(value) => value.to_signed_bytes_be(),
+                    });
+                    op
+                }
+            }
+            Constant::Float(value) => {
+                let mut op = OpIR::new(OpKind::ConstFloat);
+                op.cold_mut().f_value = Some(*value);
+                op
+            }
+            Constant::Complex(real, imag) => {
+                let real = self.literal(&Constant::Float(*real), pos);
+                let imag = self.literal(&Constant::Float(*imag), pos);
+                let has_imag = self.literal(&Constant::True, pos);
+                let mut op = OpIR::new(OpKind::ComplexFromObj);
+                op.args = Some(vec![real.name, imag.name, has_imag.name]);
                 op
             }
             Constant::Str(text) => {
@@ -1609,9 +1763,8 @@ impl<'t> Emitter<'t> {
                 op.bytes = Some(bytes.to_vec());
                 op
             }
-            _ => return Err(BodyRefusal::LiteralRepresentation),
         };
-        Ok(self.value(op, pos))
+        self.value(op, pos)
     }
 }
 
