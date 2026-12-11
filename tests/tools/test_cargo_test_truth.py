@@ -2393,9 +2393,13 @@ def test_resource_runner_retains_each_isolated_owner_for_truth_replay(
     assert receipt["test_results"] == [
         {"identity": name, "status": "pass"} for name in names
     ]
-    # Original build and child output cleanup cannot invalidate retained evidence.
-    for source in receipt["retained_files"]:
-        Path(source).unlink()
+    # Retention removed the child stream directories handed to it; removing
+    # the original build too cannot invalidate retained evidence.
+    image = receipt["executable_resolved"]
+    assert not any(
+        Path(source).exists() for source in receipt["retained_files"] if source != image
+    )
+    Path(image).unlink()
     truth = run_cargo_test_truth
     [loaded] = truth.load_binary_receipts(
         receipts,
