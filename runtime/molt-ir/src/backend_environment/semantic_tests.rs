@@ -87,13 +87,7 @@ fn semantic_identity_is_lazy_cached_and_does_not_change_environment_equality() {
     let first = admitted.semantic_identity();
     let second = admitted.semantic_identity();
     assert_eq!(first, second);
-    assert_eq!(
-        admitted
-            .semantics
-            .get()
-            .and_then(|result| result.as_ref().ok()),
-        Some(&first)
-    );
+    assert_eq!(admitted.semantics.get(), Some(&first));
     assert_eq!(*admitted, same);
     let thread_identity = std::thread::spawn(move || admitted.semantic_identity())
         .join()
