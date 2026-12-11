@@ -17,11 +17,11 @@
 - Each audit scan reports all failed gates. `--json-out` preserves diagnostics on failure and marks incomplete analysis explicitly; `--update-doc` publishes this document only after all gates pass.
 
 ## Progress Summary (Generated)
-- Total audited modules: `950`
+- Total audited modules: `952`
 - `intrinsic-backed`: `39`
 - `intrinsic-partial`: `164`
 - `intrinsic-support`: `26`
-- `python-compiled`: `345`
+- `python-compiled`: `347`
 - `stub`: `376`
 - `policy-gate`: `0`
 
@@ -541,7 +541,9 @@
 - `getopt`
 - `importlib._bootstrap`
 - `importlib._bootstrap_external`
+- `importlib.metadata._context`
 - `importlib.metadata._itertools`
+- `importlib.metadata._typing`
 - `importlib.metadata.diagnose`
 - `io`
 - `json.__main__`
