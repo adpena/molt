@@ -3883,3 +3883,18 @@ median of 5 runs; subtract the empty program's instructions and divide by the un
 anatomy, disassembly and sampler steps are those of section 1. Stage 1 turns `p1`-`p8` into
 benchmark rows with the instruction budgets of section 5, on native and WASM, so each stage proves
 its budget through the benchmark authority (`tools/PERF_AUTHORITY.md`).
+
+## HF-1081 handler effects
+
+The shared terminal walker and MemorySSA read the same exception edge body.
+An unwind passes its payload unchanged. A taken origin publishes its location
+when present and calls `RuntimeFn::ExceptionFrameOrigin` with the frame homes
+or zero for a frameless site. The ABI effect of that call determines whether
+the edge defines a new heap version. The normal continuation keeps its own
+version. The linked-entry test checks which calls the Cranelift body emits.
+
+A join can forward a field only when every executable arrival proves the
+slot present and agrees on its reaching write. A taken check prevents removal
+of an earlier store that it can observe. A later load in the same block cannot
+supply a result to a path that skipped it. Registration alone executes no
+transfer. Cycles and disagreement retain the memory phi.

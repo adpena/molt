@@ -669,6 +669,33 @@ pub struct ExceptionFrameMetadata {
     pub admission: crate::frame_entry::FrameAdmission,
 }
 
+/// The late-TIR work on a taken exception edge. The normal continuation
+/// executes none of this body.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExceptionEdgeBody {
+    Unwind,
+    Origin {
+        location: Option<i64>,
+        capture: crate::runtime_fn_generated::RuntimeFn,
+    },
+}
+
+impl ExceptionEdgeBody {
+    pub fn may_write_heap(self) -> bool {
+        use crate::runtime_fn_generated::RuntimeEffects;
+
+        match self {
+            Self::Unwind => false,
+            Self::Origin { capture, .. } => match capture.effects() {
+                RuntimeEffects::NothrowRead => false,
+                RuntimeEffects::Impure
+                | RuntimeEffects::MayRaise
+                | RuntimeEffects::NothrowWrite => true,
+            },
+        }
+    }
+}
+
 /// The SimpleIR `var` field and the operand it supplied during SSA lift.
 /// The spelling is transported separately from SSA value identity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
@@ -1090,8 +1117,7 @@ pub fn operation_carries_name(opcode: OpCode, origin: Option<crate::OpKind>) -> 
     super::op_kinds_generated::opcode_has_ssa_name_table(opcode)
         || (opcode == OpCode::Copy
             && origin.is_some_and(|kind| {
-                kind.program_slot_kind().is_some()
-                    || kind == crate::OpKind::GetAttrSpecialObj
+                kind.program_slot_kind().is_some() || kind == crate::OpKind::GetAttrSpecialObj
             }))
 }
 
@@ -1680,6 +1706,33 @@ impl TirOp {
 
     pub fn exception_edge_kind(&self) -> Option<ExceptionEdgeKind> {
         self.exception_frame.as_ref()?.edge
+    }
+
+    pub fn exception_edge_body(&self) -> Option<ExceptionEdgeBody> {
+        if self.opcode != OpCode::CheckException {
+            return None;
+        }
+        match self.exception_edge_kind()? {
+            ExceptionEdgeKind::Unwind => Some(ExceptionEdgeBody::Unwind),
+            ExceptionEdgeKind::Origin => Some(ExceptionEdgeBody::Origin {
+                location: self.frame_location(),
+                capture: crate::runtime_fn_generated::RuntimeFn::ExceptionFrameOrigin,
+            }),
+        }
+    }
+
+    pub(crate) fn exception_edge_diagnostics(&self) -> [Option<&'static str>; 2] {
+        if self.opcode != OpCode::CheckException {
+            return [None, None];
+        }
+        [
+            self.exception_edge_body()
+                .is_none()
+                .then_some("exceptional check requires a typed Origin or Unwind source"),
+            self.exception_source_kind().is_some().then_some(
+                "exception producer requires a typed source kind separate from check edge kind",
+            ),
+        ]
     }
 
     pub fn set_exception_edge_kind(&mut self, kind: ExceptionEdgeKind) {
