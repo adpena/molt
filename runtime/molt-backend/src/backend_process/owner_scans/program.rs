@@ -8,7 +8,6 @@ use molt_discovery::closed_world::program::{
     ProgramModule, ProgramScanCache, SettledProgram, SourceAdmission,
 };
 use molt_discovery::closed_world::scan::LoweringImportRequirement;
-use molt_ir::builtin_bindings::BuiltinBindings;
 use molt_ir::content_digest::CompilationCacheKey;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -42,6 +41,20 @@ mod filesystem;
 pub(super) use filesystem::FilesystemState;
 
 impl Input {
+    fn builtin_inputs(&self) -> builtin_bindings::ModuleInputs<'_> {
+        builtin_bindings::ModuleInputs {
+            name: &self.name,
+            tree: self.source.tree(),
+            scopes: self.source.lexical_scopes(),
+            own_writes: self.own_writes.as_deref(),
+            foreign_writes: self.premise.foreign_writes.as_deref(),
+            namespace_reflected: self.namespace_reflected,
+            code_rebinding: self.premise.code_rebinding,
+            members: self.members,
+            writes: &self.builtin_writes,
+        }
+    }
+
     fn module<'a>(&'a self, policy: &'a UnitPolicy<'a>) -> ProgramModule<'a, 'a> {
         ProgramModule {
             name: &self.name,
@@ -149,8 +162,6 @@ pub(super) struct ProgramState {
     projections: projections::SourceProjections,
     answers: BTreeMap<String, Answer>,
     lowering: Option<LoweringSelection>,
-    /// The builtin bindings of the settled revision that computed them.
-    builtin_bindings: Option<(u64, BuiltinBindings)>,
 }
 
 enum SourceInputError {
@@ -298,38 +309,6 @@ impl OwnerSession {
             own_writes: namespace.own_writes.clone(),
             builtin_writes: Arc::clone(&namespace.builtin_writes),
         }))
-    }
-
-    /// The settled program's builtin bindings, computed once per revision.
-    /// A session that holds no settled program has none.
-    pub(in crate::backend_process) fn builtin_bindings(&mut self) -> BuiltinBindings {
-        let Some(revision) = self.program.revision else {
-            return BuiltinBindings::NoOwnerSession;
-        };
-        if let Some((cached, bindings)) = &self.program.builtin_bindings
-            && *cached == revision
-        {
-            return bindings.clone();
-        }
-        let inputs = self
-            .program
-            .sources
-            .values()
-            .map(|input| builtin_bindings::ModuleInputs {
-                name: &input.name,
-                tree: input.source.tree(),
-                scopes: input.source.lexical_scopes(),
-                own_writes: input.own_writes.as_deref(),
-                foreign_writes: input.premise.foreign_writes.as_deref(),
-                namespace_reflected: input.namespace_reflected,
-                code_rebinding: input.premise.code_rebinding,
-                members: input.members,
-                writes: &input.builtin_writes,
-            })
-            .collect::<Vec<_>>();
-        let bindings = builtin_bindings::builtin_bindings(&inputs);
-        self.program.builtin_bindings = Some((revision, bindings.clone()));
-        bindings
     }
 
     pub(in crate::backend_process) fn settle_program(
@@ -569,6 +548,14 @@ impl OwnerSession {
                     .cache
                     .plan_lowering(&catalog, &selected)
                     .map_err(|e| format!("lowering plan failure: {e:?}"))?;
+                // Every admitted module of this revision may write a builtin
+                // a selected module reads, so the table spans all of them.
+                let builtins = builtin_bindings::builtin_bindings(
+                    &policies
+                        .iter()
+                        .map(|(input, _)| input.builtin_inputs())
+                        .collect::<Vec<_>>(),
+                );
                 let plan = project_lowering(
                     &plan,
                     |id| {
@@ -577,6 +564,7 @@ impl OwnerSession {
                             .expect("planned source belongs to its catalog")
                     },
                     input_for,
+                    &builtins,
                     lowering.with_closures,
                 );
                 staged_lowering = Some(LoweringSelection {
@@ -659,6 +647,7 @@ fn project_lowering<'a>(
     plan: &LoweringPlan,
     name: impl Fn(ModuleId) -> &'a str,
     input_for: impl Fn(&str) -> &'a Input,
+    builtins: &builtin_bindings::ProgramBuiltins,
     with_closures: bool,
 ) -> wire::ProgramLoweringPlan {
     let mut closure_names = Vec::new();
@@ -703,6 +692,7 @@ fn project_lowering<'a>(
                 .map(|&provider| name(provider).to_owned())
                 .collect();
             dependencies.sort_unstable();
+            let (builtins, builtin_refusals) = builtin_bindings::lowering_fields(builtins, module);
             wire::ProgramLoweringModule {
                 name: module.into(),
                 source_key: source.key.clone(),
@@ -737,6 +727,8 @@ fn project_lowering<'a>(
                     .flatten()
                     .map(|candidate| candidate.to_string())
                     .collect(),
+                builtins,
+                builtin_refusals,
             }
         })
         .collect();

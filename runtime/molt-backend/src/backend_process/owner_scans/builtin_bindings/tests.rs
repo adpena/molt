@@ -67,10 +67,7 @@ fn each_builtin_load_names_its_identity_or_first_writer() {
             writes: &module.writes,
         })
         .collect::<Vec<_>>();
-    let bindings = builtin_bindings(&inputs);
-    let BuiltinBindings::Program(modules) = &bindings else {
-        panic!("a session computes a program table");
-    };
+    let modules = builtin_bindings(&inputs);
     let app = &modules["app"];
     let writer = |writer: &str| Some(Box::<str>::from(writer));
     assert_eq!(app["len"], Ok(PythonIdentity::BUILTIN_LEN));
@@ -96,8 +93,22 @@ fn each_builtin_load_names_its_identity_or_first_writer() {
         Err(BuiltinWriter::StarImport { line: 1 })
     );
     assert_eq!(modules["rebound"]["len"], Err(BuiltinWriter::CodeRebinding));
-    assert!(matches!(
-        BuiltinBindings::default().identity("app", "len"),
-        Err(molt_ir::builtin_bindings::Refusal::NoOwnerSession)
-    ));
+    let (mask, refusals) = lowering_fields(&modules, "app");
+    assert_eq!(
+        mask,
+        PythonIdentity::BUILTIN_LEN
+            .mask()
+            .union(PythonIdentity::BUILTIN_RANGE.mask())
+            .0
+            .to_vec()
+    );
+    assert!(
+        refusals
+            .iter()
+            .any(|refusal| refusal.name == "print" && refusal.writer == "w writes it at line 3")
+    );
+    assert_eq!(
+        lowering_fields(&modules, "absent"),
+        (vec![0; 4], Vec::new())
+    );
 }

@@ -1029,6 +1029,18 @@ pub(crate) struct ProgramLoweringModule {
     pub(crate) open_imports: Vec<ProgramLoweringImport>,
     /// Unanswered names in this row's source and resolver context.
     pub(crate) provider_queries: Vec<String>,
+    /// IdentityMask words: the builtins this module reads that no writer reaches.
+    pub(crate) builtins: Vec<u64>,
+    /// The builtin names this module reads that a writer reaches, each with its writer.
+    pub(crate) builtin_refusals: Vec<ProgramBuiltinRefusal>,
+}
+
+/// A builtin name read in a module whose load stays generic, and the writer that reaches it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramBuiltinRefusal {
+    pub(crate) name: String,
+    pub(crate) writer: String,
 }
 
 /// A dependency-ordered wave of independent units or one serial import cycle.

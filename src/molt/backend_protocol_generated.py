@@ -1045,6 +1045,19 @@ class ProgramLoweringModule(
     open_imports: tuple[ProgramLoweringImport, ...]
     # Unanswered names in this row's source and resolver context.
     provider_queries: tuple[str, ...]
+    # IdentityMask words: the builtins this module reads that no writer reaches.
+    builtins: tuple[int, ...]
+    # The builtin names this module reads that a writer reaches, each with its writer.
+    builtin_refusals: tuple[ProgramBuiltinRefusal, ...]
+
+
+class ProgramBuiltinRefusal(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """A builtin name read in a module whose load stays generic, and the writer that reaches it."""
+
+    name: str
+    writer: str
 
 
 class ProgramLoweringStage(
