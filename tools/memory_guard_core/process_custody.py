@@ -203,6 +203,8 @@ class GuardResult:
     # A nested guard's memory stop (memory_guard.NESTED_STOP_ENV), when this
     # guard's child was that guard and this guard saw none of its own.
     nested_violation: Mapping[str, object] | None = None
+    # Why a child that ran has no peak; None when it has one.
+    peak_unknown: _process_model.PeakUnknown | None = None
 
 
 ChildExitResourceUsage = _process_model.ChildExitResourceUsage
@@ -650,10 +652,10 @@ def find_rss_violation(
     )
 
 
-def _rusage_maxrss_kb(rusage: object) -> int | None:
+def _rusage_maxrss_kb(rusage: object) -> int | _process_model.PeakUnknown:
     raw = int(getattr(rusage, "ru_maxrss", 0) or 0)
     if raw <= 0:
-        return None
+        return _process_model.PeakUnknown.MAXRSS_ABSENT
     if sys.platform == "darwin":
         return max(1, raw // 1024)
     if sys.platform == "linux":
@@ -661,14 +663,17 @@ def _rusage_maxrss_kb(rusage: object) -> int | None:
         # vfork mm. A parent VmHWM at reap bounds that inherited contribution.
         parent_peak = _process_model.linux_self_rss_high_water_kb()
         if parent_peak is None or raw <= parent_peak:
-            return None
+            return _process_model.PeakUnknown.MAXRSS_NOT_ABOVE_GUARD_PEAK
     return raw
 
 
 def _child_exit_usage(usage: Any) -> ChildExitResourceUsage:
     """Attribute the sole wait4 observation, never global concurrent deltas."""
+    max_rss = _rusage_maxrss_kb(usage)
+    known = isinstance(max_rss, int)
     return ChildExitResourceUsage(
-        max_rss_kb=_rusage_maxrss_kb(usage),
+        max_rss_kb=max_rss if known else None,
+        max_rss_unknown=None if known else max_rss,
         cpu_seconds=float(usage.ru_utime) + float(usage.ru_stime),
     )
 
