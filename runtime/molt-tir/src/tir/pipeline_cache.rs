@@ -33,7 +33,7 @@ pub const TIR_OPTIMIZATION_WORKER_MEMORY_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 pub const TIR_OPTIMIZATION_WAVE_FUNCTIONS_PER_THREAD: usize = 1;
 pub const TIR_OPTIMIZATION_WAVE_OPS_PER_THREAD: usize = 1_000;
 
-const TIR_PIPELINE_SEMANTIC_EPOCH: &[u8] = b"molt-tir-pipeline-semantics-v4";
+const TIR_PIPELINE_SEMANTIC_EPOCH: &[u8] = b"molt-tir-pipeline-semantics-v5";
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum TirPipelineCacheFlavor {
@@ -1912,12 +1912,47 @@ mod tests {
         );
         let legacy_key = function_content_hash(&source[0], &Default::default(), &legacy_prefix);
         let legacy_wire = b"MOLT:TIRFUNC:v30\0";
+        // Seed a valid body at the address used before edge-sensitive
+        // MemorySSA, holding the current wire format and target constant.
+        let control_dir = cache_dir.join("epoch-control");
+        let control =
+            run_cached_tir_pipeline(&source, projection_test_options(&control_dir), |_| {});
+        let current_key = content_hash_for_function(
+            &source[0],
+            &molt_ir::FunctionTable::of(&source),
+            options.cache_flavor,
+            &options.target_info,
+        );
+        let old_epoch_wire = CompilationCache::open(&options.environment, control_dir)
+            .get(&current_key)
+            .expect("the control build stores a valid prepared body");
+        let mut old_epoch_prefix =
+            CompilationCacheKey::new(b"molt-cached-tir-prepared-function-key-v2");
+        old_epoch_prefix.field(
+            b"pipeline-semantic-epoch",
+            b"molt-tir-pipeline-semantics-v4",
+        );
+        old_epoch_prefix.field(b"tir-function-wire-format", TIR_FUNCTION_CACHE_MAGIC);
+        old_epoch_prefix.field(b"cache-flavor", options.cache_flavor.cache_discriminant());
+        old_epoch_prefix.field(
+            b"target-contract",
+            tir_pipeline_target_fingerprint(&options.target_info).as_bytes(),
+        );
+        let old_epoch_key = function_content_hash(
+            &source[0],
+            &molt_ir::FunctionTable::of(&source),
+            &old_epoch_prefix,
+        );
         {
             let mut cache = CompilationCache::open(&options.environment, cache_dir.clone());
             cache.put(&legacy_key, legacy_wire).unwrap();
+            cache.put(&old_epoch_key, &old_epoch_wire).unwrap();
         }
         let direct = run_cached_tir_pipeline(&source, projection_test_options(&cache_dir), |_| {});
-        assert_eq!(direct.uncached_count, 2);
+        assert_eq!(
+            direct.uncached_count, 2,
+            "an old semantic epoch must miss even when its wire is valid"
+        );
         assert_eq!(
             direct
                 .cached_tir
@@ -1928,6 +1963,7 @@ mod tests {
             ["first", "last"]
         );
         let expected_tir = cached_body_bytes(&direct);
+        assert_eq!(expected_tir, cached_body_bytes(&control));
         let direct_hit =
             run_cached_tir_pipeline(&source, projection_test_options(&cache_dir), |_| {});
         assert_eq!(direct_hit.uncached_count, 0);
@@ -2631,11 +2667,7 @@ mod tests {
     }
 
     #[test]
-    fn one_semantic_epoch_and_exhaustive_flavor_discriminants_own_cache_invalidation() {
-        assert_eq!(
-            TIR_PIPELINE_SEMANTIC_EPOCH,
-            b"molt-tir-pipeline-semantics-v4"
-        );
+    fn cache_flavors_have_distinct_discriminants() {
         let discriminants = [
             TirPipelineCacheFlavor::Native.cache_discriminant(),
             TirPipelineCacheFlavor::Llvm.cache_discriminant(),

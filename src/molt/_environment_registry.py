@@ -4269,7 +4269,7 @@ _REGISTRY_JSON = r"""{
       "name": "MOLT_MEMGVN_REPORT",
       "output_neutral": false,
       "owner": "runtime/molt-passes/src/tir/module_phase.rs",
-      "summary": "Exactly 1 makes the TIR module phase report on stderr, per module, how many functions hold a MemGVN-forwardable typed-slot load pair; unset skips the analysis so production builds pay nothing.",
+      "summary": "Exactly 1 makes the TIR module phase report on stderr, per function, its typed-slot field loads by MemorySSA class (pure use or Def) and MemGVN-forwardable pairs, and per module the totals; unset skips the analysis so production builds pay nothing.",
       "values": []
     },
     {

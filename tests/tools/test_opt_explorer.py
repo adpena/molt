@@ -312,6 +312,8 @@ def test_facts_reads_heap_refusals_eager_homes_and_final_tir() -> None:
             "  root v22 REJECTED: nothrow=false arbitrary_heap=true finalizer=false "
             "escape_state=GlobalEscape",
             "[TIR-PASS] py.bench_struct.main after sroa: blocks=75",
+            "[S5-1.5] fn=py.bench_struct.main module=bench_struct field_loads=7 "
+            "pure=4 memssa_def=3 field_region=2 forwardable_pairs=1",
             "[TIR-HOMES] word 2: write at BeforeOp(BlockId(16), 1) runs every iteration",
             "[LLVM] TIR for 'py.bench_struct.main':",
             "func @py.bench_struct.main() -> none {",
@@ -326,6 +328,12 @@ def test_facts_reads_heap_refusals_eager_homes_and_final_tir() -> None:
 
     (main,) = opt_explorer.parse_facts(log, "bench_struct.main")
 
+    assert main.to_json()["field_loads"] == {
+        "total": 7,
+        "pure": 4,
+        "memssa_def": 3,
+        "field_region": 2,
+    }
     assert (main.allocations, main.candidates, main.promoted) == (2, 0, 0)
     assert main.refusals == [
         "v46: nothrow=false arbitrary_heap=true finalizer=false escape_state=GlobalEscape",
