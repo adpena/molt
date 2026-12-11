@@ -317,6 +317,17 @@ impl ScopeTree {
         }
     }
 
+    /// The scope whose cell a free `name` in `scope` reads: the enclosing
+    /// function that binds it, else, for `__class__`, the enclosing class's
+    /// implicit cell (`symtable.c` `drop_class_free`).
+    fn free_owner(&self, scope: ScopeId, name: &str) -> Option<ScopeId> {
+        self.enclosing_owner(scope, name).or_else(|| {
+            (name == "__class__")
+                .then(|| self.enclosing_class(scope))
+                .flatten()
+        })
+    }
+
     /// The storage of `name` as `scope`'s code reads or writes it.
     pub fn storage(&self, scope: ScopeId, name: &str) -> Storage {
         let current = self.scope(scope);
@@ -324,7 +335,7 @@ impl ScopeTree {
             ScopeKind::Module => Storage::Global,
             _ if current.declarations.globals.contains(name) => Storage::Global,
             _ if current.declarations.nonlocals.contains(name) => self
-                .enclosing_owner(scope, name)
+                .free_owner(scope, name)
                 .map_or(Storage::Global, Storage::Cell),
             ScopeKind::Class if self.binds(scope, name) => Storage::ClassNamespace,
             ScopeKind::Function | ScopeKind::Comprehension if self.binds(scope, name) => {
@@ -334,13 +345,12 @@ impl ScopeTree {
                     Storage::Fast
                 }
             }
-            // `symtable.c` `drop_class_free`: a function nested in a class
-            // reads an unbound `__class__` from the class's implicit cell.
+            // A function nested in a class reads an unbound `__class__` from
+            // the class's implicit cell.
             ScopeKind::Function | ScopeKind::Comprehension | ScopeKind::Annotation
                 if name == "__class__" =>
             {
-                self.enclosing_owner(scope, name)
-                    .or_else(|| self.enclosing_class(scope))
+                self.free_owner(scope, name)
                     .map_or(Storage::Global, Storage::Cell)
             }
             _ => self
@@ -450,7 +460,15 @@ impl ScopeTree {
         }
         match tree.node(node) {
             Node::Name { id, ctx } => {
-                let _: &Ctx = ctx;
+                // `symtable.c`: a function-like scope that loads `super` uses
+                // `__class__`, the cell zero-argument `super()` reads.
+                if matches!(ctx, Ctx::Load)
+                    && id.as_ref() == "super"
+                    && self.scope(scope).kind != ScopeKind::Class
+                    && self.scope(scope).kind != ScopeKind::Module
+                {
+                    out.insert("__class__".into());
+                }
                 out.insert(id.clone());
             }
             Node::TypeAlias { .. } => {}

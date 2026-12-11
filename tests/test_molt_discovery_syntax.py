@@ -355,12 +355,20 @@ def used(symbol):
     return (symbol.is_referenced() or symbol.is_assigned() or symbol.is_parameter()
             or symbol.is_imported() or symbol.is_declared_global() or symbol.is_nonlocal())
 def bound(symbol):
-    return symbol.is_assigned() or symbol.is_imported()
-def dump(table):
+    # A walrus target in a module-level comprehension is a declared global.
+    return symbol.is_assigned() or symbol.is_imported() or symbol.is_declared_global()
+def dump(table, owner=""):
     block = table.get_type()
     block = getattr(block, "value", block)
     # Lambda and comprehension blocks are named `<lambda>`, `<genexpr>`, ...
-    print(f"B\t{block}\t{table.get_name().strip('<>')}\t{table.get_lineno()}")
+    name = table.get_name().strip("<>")
+    # The Rust tree spells a private definition name mangled, as it binds.
+    private = name.startswith("__") and not name.endswith("__")
+    if owner and private and block in ("function", "class"):
+        name = f"_{owner}{name}"
+    print(f"B\t{block}\t{name}\t{table.get_lineno()}")
+    if block == "class":
+        owner = table.get_name().lstrip("_")
     # Every module name is a global by rule, so the module block lists the
     # names it binds: the Rust module scope has no body region to read.
     keep = bound if block == "module" else used
@@ -369,7 +377,7 @@ def dump(table):
         if keep(symbol):
             print(f"N\t{name}\t{storage(block, symbol._Symbol__scope)}")
     for child in table.get_children():
-        dump(child)
+        dump(child, owner)
 for line in sys.stdin:
     path = line.rstrip("\n")
     print(f"#\t{path}")
@@ -402,6 +410,24 @@ _STATED_CLASS_CELL = (
     "even without a `__class__` read (for `super()`); lowering builds that cell "
     "from the class layout, not from `storage`"
 )
+_STATED_CONDITIONAL = (
+    "`__conditional_annotations__`: CPython 3.14+ compiler bookkeeping for "
+    "conditional class annotations; the class plan refuses such a class"
+)
+_STATED_IMPLICIT_PARAMETER = (
+    "`.0`: the implicit iterator parameter of a generator expression; lowering "
+    "passes the first iterator as the argument, not by name"
+)
+_STATED_CLASS_COMPREHENSION = (
+    "inline comprehension in a class body: CPython's merged table marks its "
+    "targets local to the class block, but they run as fast locals "
+    "(`LOAD_FAST_AND_CLEAR`), as Rust says"
+)
+_STATED_ANNOTATION_READ = (
+    "annotation-only read: Rust counts a name an annotation reads; CPython 3.14+ "
+    "moves it into `__annotate__` or never evaluates it (a local's annotation); "
+    "lowering reads no storage for it"
+)
 
 
 def _stated_difference(
@@ -409,15 +435,25 @@ def _stated_difference(
     name: str | None,
     line: str,
     generic_lines: frozenset[str],
-    *,
-    only_cpython: bool = False,
+    cpython: str | None = None,
+    rust: str | None = None,
 ) -> str | None:
     if kind == "annotation":
         return _STATED_ANNOTATION
     if kind in _TYPE_PARAMETER_BLOCKS or line in generic_lines:
         return _STATED_GENERIC
-    if name == "__class__" and only_cpython:
+    if name is None:
+        return None
+    if rust is None and name == "__class__":
         return _STATED_CLASS_CELL
+    if rust is None and name == "__conditional_annotations__":
+        return _STATED_CONDITIONAL
+    if rust is None and name.startswith("."):
+        return _STATED_IMPLICIT_PARAMETER
+    if kind == "class" and (cpython, rust) == ("class", "fast"):
+        return _STATED_CLASS_COMPREHENSION
+    if kind in ("class", "function") and cpython is None and rust == "global":
+        return _STATED_ANNOTATION_READ
     return None
 
 
@@ -491,14 +527,17 @@ def _scope_differences(
                         f"{where}: {name}",
                         reason
                         or _stated_difference(
-                            block[0], name, block[2], generic_lines, only_cpython=True
+                            block[0], name, block[2], generic_lines, theirs[name]
                         ),
                     )
                 elif name not in theirs:
                     note(
                         f"{block[0]}: {ours[name]} name only in Rust",
                         f"{where}: {name}",
-                        reason,
+                        reason
+                        or _stated_difference(
+                            block[0], name, block[2], generic_lines, None, ours[name]
+                        ),
                     )
                 else:
                     compared += 1
@@ -506,7 +545,15 @@ def _scope_differences(
                         note(
                             f"{block[0]}: CPython {theirs[name]}, Rust {ours[name]}",
                             f"{where}: {name}",
-                            reason,
+                            reason
+                            or _stated_difference(
+                                block[0],
+                                name,
+                                block[2],
+                                generic_lines,
+                                theirs[name],
+                                ours[name],
+                            ),
                         )
     return table, stated, examples, compared
 
