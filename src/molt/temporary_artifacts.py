@@ -669,6 +669,15 @@ class OwnedTemporaryDirectory:
         )
 
     @classmethod
+    def for_guard(
+        cls, environ: Mapping[str, str], *, prefix: str
+    ) -> OwnedTemporaryDirectory:
+        """Bind the identity of a helper allocation under its execution lease."""
+        owner = cls.__new__(cls)
+        owner._initialize(new_guarded_directory(environ, prefix=prefix))
+        return owner
+
+    @classmethod
     def for_publication(
         cls, destination: Path, *, purpose: str
     ) -> OwnedTemporaryDirectory:
