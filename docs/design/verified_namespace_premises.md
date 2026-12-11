@@ -2,7 +2,9 @@
 
 Status: tooling source closures, user-program discovery and frontend premise transport
 are implemented (2026-10-30). Target qualification remains a separate obligation.
-Owner finding HF-226.
+HF-226 owns the namespace contract. The [compiler pipeline](rust_compiler_pipeline.md#order)
+owns the migration of these facts through discovery to call binding (HF-900,
+HF-938, HF-981 and HF-908). The results below describe the revisions measured.
 
 ## Problem
 

@@ -23,8 +23,6 @@ pub(in crate::source_bodies) struct StatefulFrame<'t> {
     free_cells: Vec<&'t str>,
     pub(in crate::source_bodies) lexical_offsets: Vec<i64>,
     kind: CodeExecutionKind,
-    exception_stack: String,
-    exception_depth: String,
     protected: Vec<i64>,
     in_cleanup: bool,
     next_offset: i64,
@@ -120,22 +118,12 @@ impl<'t> Emitter<'t> {
         enter.value = Some(FRAME_ENTRY_STATEFUL);
         emit.push(enter, None);
         emit.check(super::NO_FRAME_FAILURE);
-        let mut own_context = |kind| {
-            let name = emit.temp();
-            let mut operation = OpIR::new(kind);
-            operation.out = Some(name.clone());
-            emit.push(operation, None);
-            name
-        };
-        let exception_stack = own_context(OpKind::ExceptionStackEnter);
-        let exception_depth = own_context(OpKind::ExceptionStackDepth);
+        emit.enter_exception_stack();
         emit.stateful = Some(StatefulFrame {
             closure: context.class_free.then_some(first),
             free_cells: plan.code.freevars.clone(),
             lexical_offsets,
             kind: contract.execution,
-            exception_stack,
-            exception_depth,
             protected: Vec::new(),
             in_cleanup: false,
             next_offset,
@@ -168,7 +156,7 @@ impl<'t> Emitter<'t> {
             landing.cold_mut().exception_source = Some(ExceptionEdgeKind::Unwind);
             emit.push(landing, None);
             if label == super::SOURCE_FAILURE {
-                emit.restore_task_exceptions(&frame.exception_stack, &frame.exception_depth, true);
+                emit.restore_exception_stack(true);
             }
             let mut leave = OpIR::new(OpKind::TraceExit);
             leave.cold_mut().exception_source = Some(ExceptionEdgeKind::Unwind);
@@ -204,32 +192,11 @@ impl<'t> Emitter<'t> {
 
     pub(in crate::source_bodies) fn prepare_stateful_return(&mut self) {
         let Some(frame) = &self.stateful else { return };
-        let (stack, depth, yields) = (
-            frame.exception_stack.clone(),
-            frame.exception_depth.clone(),
-            frame.yields(),
-        );
-        self.restore_task_exceptions(&stack, &depth, false);
-        if yields {
+        if frame.yields() {
             let mut complete = OpIR::new(OpKind::StateSet);
             complete.value = Some(GENERATOR_RESUME_RETURNED);
             self.push(complete, None);
         }
-    }
-
-    fn restore_task_exceptions(&mut self, stack: &str, depth: &str, unwind: bool) {
-        let mut restore = OpIR::new(OpKind::ExceptionStackSetDepth);
-        restore.args = Some(vec![depth.to_owned()]);
-        if unwind {
-            restore.cold_mut().exception_source = Some(ExceptionEdgeKind::Unwind);
-            self.push(restore, None);
-        } else {
-            self.push(restore, None);
-            self.check(self.exception_label);
-        }
-        let mut leave = OpIR::new(OpKind::ExceptionStackExit);
-        leave.args = Some(vec![stack.to_owned()]);
-        self.push(leave, None);
     }
 
     pub(in crate::source_bodies) fn task_value(

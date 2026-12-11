@@ -67,6 +67,8 @@ pub struct Declarations {
     /// Explicit deletions and implicit deletion of an exception target.
     /// Keep source identities so clients can resolve their own slot layout.
     pub clears: Vec<NodeId>,
+    /// This activation can push exception handlers, excluding nested bodies.
+    pub has_handlers: bool,
 }
 
 /// Whether a node is a `LexicalDefinitionNode`.
@@ -510,6 +512,10 @@ impl DeclarationCollector<'_> {
             Node::TypeAlias { name, .. } => self.visit(*name),
             Node::Global { names } => self.declarations.globals.extend(names.iter().cloned()),
             Node::Nonlocal { names } => self.declarations.nonlocals.extend(names.iter().cloned()),
+            Node::Try { .. } | Node::With { .. } => {
+                self.declarations.has_handlers = true;
+                self.generic(node);
+            }
             Node::ExceptHandler { name, .. } => {
                 if let Some(name) = name {
                     self.declarations.clears.push(node);
@@ -644,6 +650,7 @@ pub fn definition_declarations(
             globals: BTreeSet::new(),
             nonlocals,
             clears: Vec::new(),
+            has_handlers: false,
         };
     }
     scope_declarations(

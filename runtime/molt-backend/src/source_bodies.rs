@@ -269,6 +269,7 @@ struct Emitter<'t> {
     receivers: BTreeSet<usize>,
     max_call_stack: usize,
     exception_label: i64,
+    exception_baseline: Option<[String; 2]>,
     next_label: i64,
     regions: Vec<Region>,
     module: Option<String>,
@@ -331,6 +332,7 @@ impl<'t> Emitter<'t> {
             receivers: BTreeSet::new(),
             max_call_stack: 0,
             exception_label: SOURCE_FAILURE,
+            exception_baseline: None,
             next_label: NO_FRAME_FAILURE + 1,
             regions: Vec::new(),
             module: None,
@@ -399,6 +401,9 @@ impl<'t> Emitter<'t> {
         emitter.writable_frame = load_live_parameters;
         emitter.push(OpIR::new(OpKind::TraceEnterSlot), None);
         emitter.check(NO_FRAME_FAILURE);
+        if scopes.scope(scope).declarations.has_handlers {
+            emitter.enter_exception_stack();
+        }
         for (slot, name) in parameters.iter().enumerate() {
             let mut home = OpIR::new(OpKind::FrameHomeStore);
             home.args = Some(vec![name.clone()]);
@@ -480,6 +485,9 @@ impl<'t> Emitter<'t> {
             landing.value = Some(label);
             landing.cold_mut().exception_source = Some(ExceptionEdgeKind::Unwind);
             self.push(landing, None);
+            if label == SOURCE_FAILURE {
+                self.restore_exception_stack(true);
+            }
             let mut exit = OpIR::new(OpKind::TraceExit);
             let mut ret = OpIR::new(OpKind::RetVoid);
             ret.unwind = true;
@@ -595,6 +603,7 @@ impl<'t> Emitter<'t> {
             operand
         };
         self.leave_regions(Exit::Return, pos);
+        self.restore_exception_stack(false);
         self.prepare_stateful_return();
         self.push(OpIR::new(OpKind::TraceExit), pos);
         let mut ret = OpIR::new(OpKind::Ret);

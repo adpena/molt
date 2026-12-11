@@ -7,6 +7,7 @@ use molt_discovery::{Constant, Node, NodeId, Position};
 use molt_ir::tir::lowering_model::{
     Exit, Form, NodeKind, Protocol, RegionAction, RegionKind, Shape, Step, nodes, regions,
 };
+use molt_ir::tir::op_kinds_generated::ExceptionEdgeKind;
 use molt_ir::{OpIR, OpKind};
 
 #[derive(Clone)]
@@ -35,6 +36,35 @@ pub(super) struct Manager {
 }
 
 impl Emitter<'_> {
+    pub(super) fn enter_exception_stack(&mut self) {
+        let baseline = [OpKind::ExceptionStackEnter, OpKind::ExceptionStackDepth].map(|kind| {
+            let name = self.temp();
+            let mut operation = OpIR::new(kind);
+            operation.out = Some(name.clone());
+            self.push(operation, None);
+            name
+        });
+        self.exception_baseline = Some(baseline);
+    }
+
+    pub(super) fn restore_exception_stack(&mut self, unwind: bool) {
+        let Some([stack, depth]) = self.exception_baseline.clone() else {
+            return;
+        };
+        let mut restore = OpIR::new(OpKind::ExceptionStackSetDepth);
+        restore.args = Some(vec![depth]);
+        if unwind {
+            restore.cold_mut().exception_source = Some(ExceptionEdgeKind::Unwind);
+            self.push(restore, None);
+        } else {
+            self.push(restore, None);
+            self.check(super::SOURCE_FAILURE);
+        }
+        let mut leave = OpIR::new(OpKind::ExceptionStackExit);
+        leave.args = Some(vec![stack]);
+        self.push(leave, None);
+    }
+
     pub(super) fn label(&mut self) -> i64 {
         let label = self.next_label;
         self.next_label += 1;

@@ -92,7 +92,8 @@ def direct_callable_scope(
             python_first_arg=frontend._python_first_positional_arg(node.args),
             params=transport,
             type_facts_name=type_facts_name,
-            has_exception_handlers=frontend._body_has_exception_handlers(node.body),
+            # The selected body producer owns its handler stack.
+            has_exception_handlers=False,
             code_slots=code_slots,
             source_node=node,
         )
@@ -222,21 +223,24 @@ class FunctionLifecycleMixin(GeneratorMixinBase):
         self, node: ast.FunctionDef | ast.Lambda, *, generated: bool = False
     ) -> bool:
         """Publish a complete source body only under its actual entry and read facts."""
-        if self.source_callable_bodies is None:
-            return False
-        required: set[PythonSourceKey] = set()
-        decision = self._source_callable_decision(
-            node, generated=generated, required=required
-        )
-        self.source_callable_decisions[decision] += 1
-        if decision != SourceCallableDecision.ACCEPTED:
-            return False
-        data = self.funcs_map[self.current_func_name]
-        data["source_callable_body"] = self._source_callable_nodes[node].bind_captures(
-            required
-        )
-        self.current_ops.clear()
-        return True
+        if self.source_callable_bodies is not None:
+            required: set[PythonSourceKey] = set()
+            decision = self._source_callable_decision(
+                node, generated=generated, required=required
+            )
+            self.source_callable_decisions[decision] += 1
+            if decision == SourceCallableDecision.ACCEPTED:
+                data = self.funcs_map[self.current_func_name]
+                data["source_callable_body"] = self._source_callable_nodes[
+                    node
+                ].bind_captures(required)
+                self.current_ops.clear()
+                return True
+        if isinstance(node, ast.FunctionDef) and self._body_has_exception_handlers(
+            node.body
+        ):
+            self._enter_exception_stack()
+        return False
 
     def _source_callable_decision(
         self,
@@ -662,30 +666,31 @@ class FunctionLifecycleMixin(GeneratorMixinBase):
         else:
             self.funcs_map[name].pop("frame_entry_failure_label", None)
         if has_exception_handlers:
-            self.exception_stack_prev_baseline = MoltValue(
-                self.next_var(), type_hint="int"
-            )
-            self.emit(
-                MoltOp(
-                    kind="EXCEPTION_STACK_ENTER",
-                    args=[],
-                    result=self.exception_stack_prev_baseline,
-                )
-            )
-            self.exception_stack_depth_baseline = MoltValue(
-                self.next_var(), type_hint="int"
-            )
-            self.emit(
-                MoltOp(
-                    kind="EXCEPTION_STACK_DEPTH",
-                    args=[],
-                    result=self.exception_stack_depth_baseline,
-                )
-            )
+            self._enter_exception_stack()
         else:
             self.exception_stack_prev_baseline = None
             self.exception_stack_depth_baseline = None
         self._apply_type_facts(type_facts_name or name)
+
+    def _enter_exception_stack(self) -> None:
+        self.exception_stack_prev_baseline = MoltValue(self.next_var(), type_hint="int")
+        self.emit(
+            MoltOp(
+                kind="EXCEPTION_STACK_ENTER",
+                args=[],
+                result=self.exception_stack_prev_baseline,
+            )
+        )
+        self.exception_stack_depth_baseline = MoltValue(
+            self.next_var(), type_hint="int"
+        )
+        self.emit(
+            MoltOp(
+                kind="EXCEPTION_STACK_DEPTH",
+                args=[],
+                result=self.exception_stack_depth_baseline,
+            )
+        )
 
     @staticmethod
     def _python_first_positional_arg(arguments: ast.arguments) -> str | None:
