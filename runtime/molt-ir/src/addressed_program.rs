@@ -406,6 +406,9 @@ pub struct ResolvedProgram {
     pub profile: Option<PgoProfileIR>,
     pub module_registry: Option<ModuleRegistryIR>,
     pub code_slots: CodeSlotBindings,
+    /// Supplied by the owner session that holds the program; a compile
+    /// without one keeps `NoOwnerSession`.
+    pub builtin_bindings: crate::builtin_bindings::BuiltinBindings,
 }
 
 /// Metadata for an addressed row. Body admission is explicit even if the
@@ -931,6 +934,7 @@ impl AddressedProgram {
             profile,
             module_registry,
             code_slots,
+            builtin_bindings: Default::default(),
         })
     }
 

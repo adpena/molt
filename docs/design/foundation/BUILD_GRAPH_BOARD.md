@@ -28,6 +28,7 @@ None  -  every dependency edge respects the declared layer ordering.
 | 11 | `molt-runtime-platform` | L0 | molt-cext-discovery, molt-lang-cpython-abi, molt-runtime, molt-runtime-capi, molt-runtime-compression, molt-runtime-crypto... |
 | 8 | `molt-host-process` | L0 | molt-backend, molt-backend-native, molt-jit, molt-launcher, molt-passes, molt-tir... |
 | 8 | `molt-lang-cpython-abi` | L3 | molt-cext-discovery, molt-runtime, molt-runtime-capi, molt-runtime-compression, molt-runtime-crypto, molt-runtime-http... |
+| 8 | `molt-python-identity` | L0 | molt-backend, molt-backend-native, molt-discovery, molt-ir, molt-jit, molt-passes... |
 | 8 | `molt-python-text` | L0 | molt-backend, molt-backend-native, molt-discovery, molt-ir, molt-jit, molt-passes... |
 | 7 | `molt-artifact-publish` | L0 | molt-backend, molt-backend-native, molt-jit, molt-launcher, molt-passes, molt-tir... |
 | 7 | `molt-runtime-capi` | L4 | molt-cext-discovery, molt-runtime, molt-runtime-compression, molt-runtime-crypto, molt-runtime-http, molt-runtime-path... |
@@ -47,7 +48,6 @@ None  -  every dependency edge respects the declared layer ordering.
 | 2 | `molt-runtime-asyncio` | L3 | molt-cext-discovery, molt-runtime |
 | 2 | `molt-runtime-audit` | L3 | molt-cext-discovery, molt-runtime |
 | 2 | `molt-runtime-collections` | L3 | molt-cext-discovery, molt-runtime |
-| 2 | `molt-python-identity` | L0 | molt-backend, molt-discovery |
 | 2 | `molt-runtime-compression` | L5 | molt-cext-discovery, molt-runtime |
 | 2 | `molt-runtime-constants` | L3 | molt-cext-discovery, molt-runtime |
 | 2 | `molt-runtime-crypto` | L5 | molt-cext-discovery, molt-runtime |
@@ -95,4 +95,5 @@ None  -  every dependency edge respects the declared layer ordering.
 **Allowed same-layer edges:** 
 - `molt-backend-native` -> `molt-backend-llvm`
 - `molt-build-record` -> `molt-source-capture`
+- `molt-ir` -> `molt-python-identity`
 - `molt-ir` -> `molt-python-text`

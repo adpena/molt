@@ -2871,6 +2871,7 @@ version = "0.1.0"
 dependencies = [
  "hashbrown 0.17.1",
  "libc",
+ "molt-python-identity",
  "molt-python-text",
  "rmp-serde",
  "rustc-hash 2.1.3",

@@ -2,6 +2,7 @@ use molt_backend::module_registry::ApplicationRegistryPacker;
 use molt_ir::addressed_program::{
     AddressedProgram, FunctionDigest, ProgramAssemblyError, ResolvedProgram,
 };
+use molt_ir::builtin_bindings::BuiltinBindings;
 
 use super::super::DaemonIrSource;
 use super::super::cache::DaemonCache;
@@ -54,19 +55,24 @@ pub(super) fn read_daemon_job_document(
         .collect();
     // A missing input leaves the connection's typed bodies available for the
     // next request. Move them only after every wire body has been admitted.
+    let mut builtin_bindings = BuiltinBindings::NoOwnerSession;
     if let Some(owners) = owners {
         let fragments = owners.take_initializers(held).map_err(lease_error)?;
         program.supply_fragments(fragments).map_err(lease_error)?;
+        builtin_bindings = owners.builtin_bindings();
     }
     // Both admission and assembly visit the remaining unshipped positions in
     // program order.
     let mut resident = pinned.into_iter();
     let assembled = program.resolve(|_, _| resident.next());
     match assembled {
-        Ok(document) => Ok(DaemonJobDocument::Ready(
-            Box::new(document),
-            AddressedInputIdentity::new(lease, function_digests),
-        )),
+        Ok(mut document) => {
+            document.builtin_bindings = builtin_bindings;
+            Ok(DaemonJobDocument::Ready(
+                Box::new(document),
+                AddressedInputIdentity::new(lease, function_digests),
+            ))
+        }
         Err(ProgramAssemblyError::MissingFunctions(positions)) => {
             Ok(DaemonJobDocument::MissingFunctions(positions))
         }

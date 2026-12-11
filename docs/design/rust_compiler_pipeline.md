@@ -775,6 +775,8 @@ Each step names its consumer and the work it lets cease:
 1. Builtin identity as a typed fact on the load and one TIR fold, in four stacks: the identity
    leaf crate, the per-(module, name) no-writer fact with its writer diagnostic, the stamp at
    SimpleIR-to-TIR admission with the fold, and the Python frontend's switch to the generic form.
+   The write set into `builtins` is the premise's existing `member_writes` mask; the owner session
+   computes the table once per revision and hands it to the compile on `ResolvedProgram`.
    Consumer: every frontend's builtin calls. Ceases: the spelled `Named` builtin target and
    `_emit_proven_shape_builtin_call`.
 2. Plain bodies get the module context. Adoption is judged on emitted TIR: no guarded call

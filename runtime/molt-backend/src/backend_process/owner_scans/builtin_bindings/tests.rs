@@ -1,0 +1,103 @@
+use super::*;
+use molt_discovery::TargetMinor;
+use molt_discovery::closed_world::program::ProgramSource;
+use molt_discovery::namespace_summary::namespace_summary;
+use molt_python_identity::{PythonIdentity, PythonMember};
+
+struct Module {
+    name: &'static str,
+    source: ProgramSource,
+    own: Option<Vec<Box<str>>>,
+    writes: Arc<[NamedWrite]>,
+    foreign: Vec<String>,
+    code_rebinding: bool,
+}
+
+fn module(name: &'static str, text: &str, foreign: &[&str], code_rebinding: bool) -> Module {
+    let target = TargetMinor::from_minor(15).unwrap();
+    let source = ProgramSource::parse(text, target).unwrap();
+    let summary = namespace_summary(source.tree(), None, target);
+    Module {
+        name,
+        own: summary
+            .own_names
+            .as_ref()
+            .map(|own| own.iter().cloned().collect()),
+        writes: builtin_writes(&summary),
+        source,
+        foreign: foreign.iter().map(|name| name.to_string()).collect(),
+        code_rebinding,
+    }
+}
+
+/// Each refusal names its first writer; a load no writer reaches keeps its
+/// builtin. The member mask is the premise's whole-program `member_writes`.
+#[test]
+fn each_builtin_load_names_its_identity_or_first_writer() {
+    let program = [
+        module(
+            "app",
+            "sorted = list\n\
+             def f(x):\n    global repr\n    repr = str\n    \
+             return len(x), print(x), sorted(x), open(x), range(x)\n",
+            &["print"],
+            false,
+        ),
+        module(
+            "w",
+            "import app\nimport builtins\napp.print = None\nbuiltins.open = None\n",
+            &[],
+            false,
+        ),
+        module("star", "from os import *\nlen(())\n", &[], false),
+        module("rebound", "len(())\n", &[], true),
+    ];
+    let members = PythonMember::BUILTINS_OPEN.mask();
+    let inputs = program
+        .iter()
+        .map(|module| ModuleInputs {
+            name: module.name,
+            tree: module.source.tree(),
+            scopes: module.source.lexical_scopes(),
+            own_writes: module.own.as_deref(),
+            foreign_writes: Some(module.foreign.as_slice()),
+            namespace_reflected: false,
+            code_rebinding: module.code_rebinding,
+            members,
+            writes: &module.writes,
+        })
+        .collect::<Vec<_>>();
+    let bindings = builtin_bindings(&inputs);
+    let BuiltinBindings::Program(modules) = &bindings else {
+        panic!("a session computes a program table");
+    };
+    let app = &modules["app"];
+    let writer = |writer: &str| Some(Box::<str>::from(writer));
+    assert_eq!(app["len"], Ok(PythonIdentity::BUILTIN_LEN));
+    assert_eq!(app["range"], Ok(PythonIdentity::BUILTIN_RANGE));
+    assert_eq!(app["sorted"], Err(BuiltinWriter::ModuleBinding));
+    assert_eq!(app["repr"], Err(BuiltinWriter::ModuleBinding));
+    assert_eq!(
+        app["print"],
+        Err(BuiltinWriter::ForeignWrite {
+            writer: writer("w"),
+            line: 3
+        })
+    );
+    assert_eq!(
+        app["open"],
+        Err(BuiltinWriter::BuiltinsWrite {
+            writer: writer("w"),
+            line: 4
+        })
+    );
+    assert_eq!(
+        modules["star"]["len"],
+        Err(BuiltinWriter::StarImport { line: 1 })
+    );
+    assert_eq!(modules["rebound"]["len"], Err(BuiltinWriter::CodeRebinding));
+    assert!(matches!(
+        BuiltinBindings::default().identity("app", "len"),
+        Err(molt_ir::builtin_bindings::Refusal::NoOwnerSession)
+    ));
+}

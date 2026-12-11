@@ -70,6 +70,11 @@ impl<T: Hash + Eq> Interner<T> {
             .map(|index| Id::from_index(u32::try_from(index).expect("an interned id")))
     }
 
+    /// Every interned value, in interning order.
+    pub fn values(&self) -> impl Iterator<Item = &T> {
+        self.values.iter()
+    }
+
     pub fn len(&self) -> usize {
         self.values.len()
     }

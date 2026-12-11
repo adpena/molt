@@ -8,6 +8,7 @@ use molt_discovery::closed_world::program::{
     ProgramModule, ProgramScanCache, SettledProgram, SourceAdmission,
 };
 use molt_discovery::closed_world::scan::LoweringImportRequirement;
+use molt_ir::builtin_bindings::BuiltinBindings;
 use molt_ir::content_digest::CompilationCacheKey;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -28,6 +29,11 @@ struct Input {
     normal_none_intrinsics: Bits<4>,
     entry_members: Bits<3>,
     members: Bits<3>,
+    namespace_reflected: bool,
+    /// The module's deferred global writes; `None` when it reflects its own
+    /// namespace.
+    own_writes: Option<Vec<Box<str>>>,
+    builtin_writes: Arc<[builtin_bindings::NamedWrite]>,
 }
 
 #[cfg(all(feature = "filesystem-discovery", any(unix, windows)))]
@@ -143,6 +149,8 @@ pub(super) struct ProgramState {
     projections: projections::SourceProjections,
     answers: BTreeMap<String, Answer>,
     lowering: Option<LoweringSelection>,
+    /// The builtin bindings of the settled revision that computed them.
+    builtin_bindings: Option<(u64, BuiltinBindings)>,
 }
 
 enum SourceInputError {
@@ -286,7 +294,42 @@ impl OwnerSession {
             normal_none_intrinsics: normal_none_intrinsics(premise)?,
             entry_members: members(&premise.entry_member_writes)?,
             members: members(&premise.member_writes)?,
+            namespace_reflected: binding.namespace_reflected,
+            own_writes: namespace.own_writes.clone(),
+            builtin_writes: Arc::clone(&namespace.builtin_writes),
         }))
+    }
+
+    /// The settled program's builtin bindings, computed once per revision.
+    /// A session that holds no settled program has none.
+    pub(in crate::backend_process) fn builtin_bindings(&mut self) -> BuiltinBindings {
+        let Some(revision) = self.program.revision else {
+            return BuiltinBindings::NoOwnerSession;
+        };
+        if let Some((cached, bindings)) = &self.program.builtin_bindings
+            && *cached == revision
+        {
+            return bindings.clone();
+        }
+        let inputs = self
+            .program
+            .sources
+            .values()
+            .map(|input| builtin_bindings::ModuleInputs {
+                name: &input.name,
+                tree: input.source.tree(),
+                scopes: input.source.lexical_scopes(),
+                own_writes: input.own_writes.as_deref(),
+                foreign_writes: input.premise.foreign_writes.as_deref(),
+                namespace_reflected: input.namespace_reflected,
+                code_rebinding: input.premise.code_rebinding,
+                members: input.members,
+                writes: &input.builtin_writes,
+            })
+            .collect::<Vec<_>>();
+        let bindings = builtin_bindings::builtin_bindings(&inputs);
+        self.program.builtin_bindings = Some((revision, bindings.clone()));
+        bindings
     }
 
     pub(in crate::backend_process) fn settle_program(

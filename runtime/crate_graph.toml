@@ -516,6 +516,11 @@ reason = "The launcher and compiler validate the same physical source witness wi
 
 [[allowed_same_layer_edges]]
 from = "molt-ir"
+to = "molt-python-identity"
+reason = "SimpleIR-to-TIR admission stamps builtin loads with the identity the owner session proved, so discovery and IR share one identity enum"
+
+[[allowed_same_layer_edges]]
+from = "molt-ir"
 to = "molt-python-text"
 reason = "The shared literal carrier lets discovery use one Rust type without depending on the IR"
 

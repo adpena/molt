@@ -1,6 +1,7 @@
 //! Synchronous, revision-owned deferred source queries on the frontend carrier.
 
 mod application_entries;
+mod builtin_bindings;
 mod initializers;
 mod program;
 pub(super) mod source_bodies;
@@ -64,6 +65,7 @@ fn activation_key(key: &wire::SourceKey) -> Option<SourceKey> {
 struct OwnerNamespace {
     own_writes: Option<Vec<Box<str>>>,
     refinements: HashSet<SourceKey>,
+    builtin_writes: Arc<[builtin_bindings::NamedWrite]>,
 }
 
 impl From<&NamespaceSummary> for OwnerNamespace {
@@ -79,6 +81,7 @@ impl From<&NamespaceSummary> for OwnerNamespace {
                 .filter(|row| row.key_source.is_some() || !row.borrowed_if.is_empty())
                 .filter_map(|row| row.source_owner)
                 .collect(),
+            builtin_writes: builtin_bindings::builtin_writes(summary),
         }
     }
 }
