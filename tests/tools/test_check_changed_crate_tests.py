@@ -743,7 +743,7 @@ def test_a_tools_only_commit_keeps_every_cell_key(
         toolchain_policies = ()
 
         @staticmethod
-        def toolchain_closure(names):
+        def toolchain_closure(names: tuple[str, ...]) -> tuple[str, ...]:
             return names
 
     monkeypatch.setattr(gate, "COMMANDS", Commands)
