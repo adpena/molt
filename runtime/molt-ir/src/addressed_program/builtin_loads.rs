@@ -14,8 +14,7 @@
 //! exception classes and constants are not `builtin_func` values, so their
 //! loads stay generic.
 
-use std::collections::HashMap;
-
+use crate::deterministic_hash::HashMap;
 use crate::ir::ModuleRegistryIR;
 use crate::python_builtin_callables_generated::PYTHON_BUILTIN_CALLABLES;
 use crate::runtime_fn_generated::RuntimeFn;
@@ -45,7 +44,7 @@ impl BuiltinLoad {
             return Vec::new();
         }
         // Each variable's literal, when its one definition is a `const_str`.
-        let mut literals: HashMap<&str, Option<&str>> = HashMap::new();
+        let mut literals: HashMap<&str, Option<&str>> = HashMap::default();
         for param in &function.params {
             literals.insert(param, None);
         }
