@@ -7,6 +7,9 @@ use molt_backend::tir::verify::verify_function;
 use molt_backend::{CompileOutput, FunctionIR, OpIR, SimpleBackend, SimpleIR};
 use object::{Object, ObjectSymbol};
 
+#[path = "support/calling_program.rs"]
+mod calling_program;
+
 fn op(kind: molt_ir::OpKind) -> OpIR {
     OpIR::new(kind)
 }
@@ -24,10 +27,46 @@ fn op(kind: molt_ir::OpKind) -> OpIR {
 /// `RuntimeCallableSymbols::required_symbols` only covers *in-crate* unit tests;
 /// integration tests link `molt-backend` as a non-test library, so they take
 /// the canonical `emit_app_callable_resolver = false` path instead.
+///
+/// Codegen still admits each runtime call against the linked runtime's
+/// callable set (9e982dca42), so the request selects every runtime entry, as
+/// the CLI does for a linked runtime.
 fn compile_standalone(ir: SimpleIR) -> CompileOutput {
-    let mut backend = SimpleBackend::new();
+    let mut backend = SimpleBackend::with_compiler_resources(
+        None,
+        linked_runtime_environment(),
+        Default::default(),
+        Default::default(),
+    );
     backend.emit_app_callable_resolver = false;
     backend.compile(ir)
+}
+
+/// A request environment whose admitted callable set is the whole runtime;
+/// the request keeps the admitted set, so the file is gone before codegen.
+fn linked_runtime_environment() -> std::sync::Arc<molt_ir::backend_environment::BackendEnvironment>
+{
+    use molt_ir::backend_environment::BackendEnvironment;
+    use molt_ir::runtime_fn_generated::RuntimeFn;
+    let path = std::env::temp_dir().join(format!(
+        "molt-loop-join-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let symbols: Vec<&str> = RuntimeFn::ALL.iter().map(|f| f.symbol()).collect();
+    let digest = calling_program::write_symbols(&path, &symbols);
+    let request = serde_json::json!({
+        "MOLT_RUNTIME_CALLABLE_SYMBOLS": path,
+        "MOLT_RUNTIME_CALLABLE_SYMBOLS_SHA256": digest,
+    });
+    let environment = std::sync::Arc::new(
+        BackendEnvironment::default()
+            .from_request(request.as_object().expect("request object"))
+            .expect("admitted request environment"),
+    );
+    molt_ir::runtime_callable_symbols::RuntimeCallableSymbols::capture(&environment);
+    std::fs::remove_file(&path).expect("remove selected runtime exports");
+    environment
 }
 
 /// Assert that `func_name` was lowered to a real, defined symbol in the
