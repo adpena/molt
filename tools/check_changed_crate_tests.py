@@ -29,8 +29,10 @@ section 9.4.2):
   test target it feeds (a shared helper feeds every target of its crate),
   read from the manifest by Cargo's target rules (`integration_tests`). The
   target joins a cell that holds its crate, else a lib-less default-truth
-  cell, so a crate without a lib still runs it. A file no cell can run fails
-  the gate and says why; it is never only reported unverified;
+  cell, so a crate without a lib still runs it. An experimental backend's
+  target passes only when a declared cell at another stage runs it, and the
+  gate names that cell (`stage_running`). A file no cell at any stage runs
+  fails the gate and says why; it is never only reported unverified;
 * exclusions: an experimental backend's crate (`excluded_backend` in
   config/release_acceptance_matrix.toml) runs in no presubmit cell, as proof-plan
   validation requires of every static command; it is reported unverified and
@@ -194,6 +196,11 @@ class Source:
     unrunnable: str | None = None  # why this host cannot run it
     toolchains: tuple[str, ...] = ()  # the source's declared toolchains
     tests: tuple[str, ...] = ()  # declared integration test targets
+    # It runs every integration test target of its packages: `--tests`,
+    # `--all-targets`, or no target selector at all.
+    all_tests: bool = False
+    workspace: bool = False  # `--workspace`: every member is its package
+    stage: str = ""  # the landing modes or tiers that run it
 
     @property
     def names(self) -> dict[str, str]:
@@ -263,6 +270,9 @@ class Selection:
     # A changed file under a member's `tests/` that no cell can run, and why;
     # the gate fails on any.
     refused: tuple[str, ...] = ()
+    # An edited target this gate cannot build, and the declared cell at
+    # another stage that runs it.
+    deferred: tuple[str, ...] = ()
     # The runtime gate's packages were reached, and a changed path selects the
     # gate's own rule, so the landing runs it as a gate of its own.
     runner_in_batch: bool = False
@@ -298,6 +308,7 @@ def parse_source(
     *,
     host: str,
     toolchains: Sequence[str] = (),
+    stage: str = "",
 ) -> Source | None:
     """A `cargo test` execution as a cell source; None for anything else."""
     if not argv or Path(argv[0]).name not in {"cargo", "cargo.exe"}:
@@ -334,6 +345,8 @@ def parse_source(
     tests = tuple(
         sorted({value for name, value in invocation.option_values if name == "--test"})
     )
+    selectors = invocation.flags & _TARGET_FLAGS
+    chosen = any(name in _TARGET_OPTIONS for name, _value in invocation.option_values)
     return Source(
         source_id,
         packages,
@@ -344,6 +357,10 @@ def parse_source(
         unrunnable,
         tuple(toolchains),
         tests,
+        all_tests=bool(selectors & {"--tests", "--all-targets"})
+        or not (selectors or chosen),
+        workspace=bool(invocation.flags & {"--workspace", "--all"}),
+        stage=stage,
     )
 
 
@@ -372,6 +389,40 @@ def plan_sources(plan: Mapping, *, host: str) -> tuple[Source, ...]:
         if source is not None:
             sources.append(source)
     return tuple(sources)
+
+
+def stage_sources(plan: Mapping, *, host: str) -> tuple[Source, ...]:
+    """Every `cargo test` the plan declares at any stage: each rule gate under
+    its landing modes and each command under its tiers."""
+    sources: list[Source] = []
+    for rule in plan.get("rule", ()):
+        stage = "+".join(rule.get("modes", ())) or "every landing mode"
+        for gate in rule.get("gates", ()):
+            source = parse_source(
+                f"rule:{rule['name']}", shlex.split(gate), host=host, stage=stage
+            )
+            if source is not None:
+                sources.append(source)
+    for command in plan.get("command", ()):
+        source = parse_source(
+            f"command:{command['id']}",
+            command["argv"],
+            host=host,
+            stage="+".join(command.get("tiers", ())),
+        )
+        if source is not None:
+            sources.append(source)
+    return tuple(sources)
+
+
+def stage_running(stages: Iterable[Source], package: str, target: str) -> Source | None:
+    """A declared `cargo test`, at any stage, that runs `package`'s
+    integration test `target`."""
+    for source in stages:
+        owns = package in source.names or (source.workspace and not source.packages)
+        if owns and (source.all_tests or target in source.tests):
+            return source
+    return None
 
 
 def runtime_gate(plan: Mapping) -> tuple[tuple[str, ...], frozenset[str]] | None:
@@ -515,15 +566,19 @@ def place_edited_tests(
     libs: Mapping[str, Library],
     changed: Iterable[str],
     experimental: frozenset[str],
-) -> tuple[str, ...]:
+    stages: Sequence[Source],
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """Run each integration test target a changed file feeds, whether or not
-    its crate has a lib; return why any such file cannot run.
+    its crate has a lib. Return why any such file cannot run, and where a
+    target this gate cannot build runs instead.
 
     A target joins the first cell that already holds its package. Otherwise
-    one lib-less default-profile cell runs it.
+    one lib-less default-profile cell runs it. An experimental backend's
+    target passes here only when a declared cell at another stage runs it.
     """
     edited: dict[str, set[str]] = {}
     refused: list[str] = []
+    deferred: list[str] = []
     for path in sorted(set(changed)):
         for name, lib in sorted(libs.items()):
             targets = edited_test_targets(path, lib)
@@ -536,9 +591,18 @@ def place_edited_tests(
                     f"{path}: no integration test target of {name} builds it"
                 )
             elif name in experimental:
-                refused.append(
-                    f"{path}: {name} is an experimental backend; no cell builds it"
-                )
+                for target in sorted(targets):
+                    later = stage_running(stages, name, target)
+                    if later is None:
+                        refused.append(
+                            f"{path}: no declared cell at any stage runs "
+                            f"{name} --test {target}"
+                        )
+                    else:
+                        deferred.append(
+                            f"{path}: {name} --test {target} runs at "
+                            f"{later.stage} in {later.id}"
+                        )
             else:
                 edited.setdefault(name, set()).update(targets)
     for name, targets in sorted(edited.items()):
@@ -553,7 +617,7 @@ def place_edited_tests(
             if "changed-tests" not in holder.sources:
                 holder.sources.append("changed-tests")
         holder.tests.update(targets)
-    return tuple(refused)
+    return tuple(refused), tuple(deferred)
 
 
 def select(
@@ -565,6 +629,7 @@ def select(
     experimental: frozenset[str],
     runner_in_batch: bool = False,
     changed: Iterable[str] = (),
+    stages: Sequence[Source] = (),
 ) -> Selection:
     """The cells that run every reached crate's whole lib in its declared cells,
     and every integration test target a `changed` file under `tests/` feeds.
@@ -643,7 +708,7 @@ def select(
         cell.toolchains.update(("rustc", "cargo"))
         if "default-truth" not in cell.sources:
             cell.sources.append("default-truth")
-    refused = place_edited_tests(cells, libs, changed, experimental)
+    refused, deferred = place_edited_tests(cells, libs, changed, experimental, stages)
     reached_runner = bool(testable & runner_owned)
     return Selection(
         reach=reach,
@@ -652,6 +717,7 @@ def select(
         runner_packages=frozenset(testable & runner_owned),
         unverified=tuple(unverified),
         refused=refused,
+        deferred=deferred,
         runner_in_batch=reached_runner and runner_in_batch,
     )
 
@@ -898,6 +964,7 @@ def selection_for(base: str, *, root: Path = ROOT) -> Selection:
         experimental=excluded_backend_crates(excluded_backends(root)),
         runner_in_batch=runtime_rule_selected(plan, paths),
         changed=paths,
+        stages=stage_sources(plan, host=host_triple()),
     )
 
 
@@ -938,6 +1005,9 @@ def describe(selection: Selection) -> list[str]:
         f"changed-crate-tests: unverified: {item}" for item in selection.unverified
     )
     lines.extend(f"changed-crate-tests: refused: {item}" for item in selection.refused)
+    lines.extend(
+        f"changed-crate-tests: deferred: {item}" for item in selection.deferred
+    )
     return lines
 
 
