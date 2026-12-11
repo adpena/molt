@@ -12595,6 +12595,7 @@
           "tests/tools/test_release_supply_chain.py"
         ],
         "name": "installed-compiler-distribution",
+        "paths_from": "packaging/bootstrap.py:release_source_paths",
         "pytest": [
           "tests/cli/test_installed_compiler.py",
           "tests/cli/test_installed_runtime.py",
