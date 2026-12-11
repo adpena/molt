@@ -12,6 +12,107 @@ type SyntaxRefusalKind = Literal[
     "parse", "symbol_table", "module_scope_nonlocal", "docstring_encoding"
 ]
 
+# Why Rust lowering refused a callable body: the first refusal its emitter met (`source_bodies::BodyRefusal`).
+type BodyRefusalKind = Literal[
+    "execution_kind",
+    "stateful_cells",
+    "stateful_delegation",
+    "stateful_protected_control",
+    "stateful_cleanup_suspension",
+    "stateful_async_iteration",
+    "declaration_layout",
+    "statement",
+    "expression",
+    "non_parameter_read",
+    "call_binding",
+    "import_decision",
+    "callable_import_integration",
+    "literal_representation",
+    "ambiguous_owner",
+    "reserved_name_write",
+]
+
+# A syntax node's CPython class (`type(node).__name__`), in wire spelling.
+type SyntaxNodeKind = Literal[
+    "module",
+    "function_def",
+    "async_function_def",
+    "class_def",
+    "return",
+    "delete",
+    "assign",
+    "type_alias",
+    "aug_assign",
+    "ann_assign",
+    "for",
+    "async_for",
+    "while",
+    "if",
+    "with",
+    "async_with",
+    "match",
+    "raise",
+    "try",
+    "try_star",
+    "assert",
+    "import",
+    "import_from",
+    "global",
+    "nonlocal",
+    "expr",
+    "pass",
+    "break",
+    "continue",
+    "bool_op",
+    "named_expr",
+    "bin_op",
+    "unary_op",
+    "lambda",
+    "if_exp",
+    "dict",
+    "set",
+    "list_comp",
+    "set_comp",
+    "dict_comp",
+    "generator_exp",
+    "await",
+    "yield",
+    "yield_from",
+    "compare",
+    "call",
+    "formatted_value",
+    "interpolation",
+    "joined_str",
+    "template_str",
+    "constant",
+    "attribute",
+    "subscript",
+    "starred",
+    "name",
+    "list",
+    "tuple",
+    "slice",
+    "comprehension",
+    "except_handler",
+    "arguments",
+    "arg",
+    "keyword",
+    "alias",
+    "withitem",
+    "match_case",
+    "match_value",
+    "match_singleton",
+    "match_sequence",
+    "match_mapping",
+    "match_class",
+    "match_star",
+    "match_as",
+    "match_or",
+    "type_var",
+    "param_spec",
+    "type_var_tuple",
+]
+
 # How one row reaches a module namespace (`PythonNamespaceWriteConstruct`).
 type NamespaceWriteConstruct = Literal[
     "attribute",
@@ -269,6 +370,19 @@ class ModuleSyntaxFacts(
     namespace: NamespaceSummaryFacts | None
     # The parser or symbol-table reason for a refused source.
     refusal: SyntaxRefusal | None
+    # Callable bodies Rust lowering refused, in owner order. Empty unless the source declares callables.
+    body_refusals: tuple[SourceBodyRefusal, ...]
+
+
+class SourceBodyRefusal(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """One callable body Rust lowering refused: its owner, the first refusal and the innermost node whose lowering refused."""
+
+    owner: SourceKey
+    cause: BodyRefusalKind
+    # Absent when no statement or expression refused (an owner-level refusal).
+    node: SyntaxNodeKind | None
 
 
 class SyntaxFactsResult(

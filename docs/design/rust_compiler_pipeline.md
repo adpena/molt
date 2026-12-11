@@ -207,6 +207,11 @@ and target keyed receipt carries the lexical reads, frame layout, dynamic
 receiver slots, and the operations that capture a read across callbacks. The
 build's binding facts select the required captures. Python still selects
 declarations, lowers other bodies, and publishes declaration location tables.
+Each refused body carries its owner, its first refusal and the innermost
+statement or expression that met it, as typed enums in the module's syntax
+facts. The facts store keeps them, so a store hit still reports them. The build
+diagnostics list the rows as `source_body_refusals` and count them by cause and
+by cause and node class. That census chooses the next admitted body shape.
 
 Rust publishes the final operation array when settled binding removes every
 optional read capture and the declaration needs only that array's positions.

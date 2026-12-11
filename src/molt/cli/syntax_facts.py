@@ -47,6 +47,7 @@ from molt.backend_protocol_generated import (
     ModuleNamesFacts,
     ModulePublicationsFacts,
     ModuleSyntaxFacts,
+    SourceBodyRefusal,
     NamespaceSummaryFacts,
     ProgramProjectionGroup,
     ProgramApplicationEntries,
@@ -514,6 +515,10 @@ class SyntaxFactsStats:
     projection_layout_hits: int = 0
     owner_source_parses: int = 0
     owner_initializer_solves: int = 0
+    # Callable bodies Rust lowering refused: (module path or key, refusal row).
+    source_body_refusals: list[tuple[str, SourceBodyRefusal]] = field(
+        default_factory=list
+    )
 
     def payload(self) -> dict[str, object]:
         return {
@@ -546,6 +551,32 @@ class SyntaxFactsStats:
             ),
             "round_trip_ms": round(self.round_trip_s * 1000, 3),
             "resent_text": self.resent_text,
+            **self._source_body_refusals(),
+        }
+
+    def _source_body_refusals(self) -> dict[str, object]:
+        by_cause: dict[str, int] = {}
+        by_cause_node: dict[str, dict[str, int]] = {}
+        for _, row in self.source_body_refusals:
+            by_cause[row.cause] = by_cause.get(row.cause, 0) + 1
+            nodes = by_cause_node.setdefault(row.cause, {})
+            node = row.node or "owner"
+            nodes[node] = nodes.get(node, 0) + 1
+        return {
+            "source_body_refusals": [
+                {
+                    "module": module,
+                    "owner": _source_key(row.owner),
+                    "cause": row.cause,
+                    "node": row.node,
+                }
+                for module, row in self.source_body_refusals
+            ],
+            "source_body_refusals_by_cause": dict(sorted(by_cause.items())),
+            "source_body_refusals_by_cause_node": {
+                cause: dict(sorted(nodes.items()))
+                for cause, nodes in sorted(by_cause_node.items())
+            },
         }
 
 
@@ -1315,6 +1346,9 @@ class SyntaxFactsTable:
                         self._selected_functions[slot] = facts.selected_functions
                 text_slot = (minor, source.key)
                 if text_slot not in self._owner_candidates:
+                    self.stats.source_body_refusals.extend(
+                        (source.path or source.key, row) for row in facts.body_refusals
+                    )
                     self._owner_candidates[text_slot] = (
                         frozenset(map(_source_key, facts.names.transfer_owners))
                         if facts.names is not None

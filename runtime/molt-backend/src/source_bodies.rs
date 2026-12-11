@@ -53,9 +53,18 @@ pub enum BodyRefusal {
     ReservedNameWrite,
 }
 
+/// One callable body lowering refused: its owner, the first refusal and the
+/// innermost statement or expression that met it (none for an owner-level refusal).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RefusedBody {
+    pub owner: SourceKey,
+    pub cause: BodyRefusal,
+    pub node: Option<NodeId>,
+}
+
 pub struct CallableBodies {
     pub admitted: Vec<CallableBody>,
-    pub refused: BTreeMap<BodyRefusal, usize>,
+    pub refused: Vec<RefusedBody>,
 }
 
 pub struct CallableBody {
@@ -130,24 +139,26 @@ impl Serialize for SourceOp {
 pub fn lower_callable_bodies(source: &ProgramSource) -> CallableBodies {
     let mut result = CallableBodies {
         admitted: Vec::new(),
-        refused: BTreeMap::new(),
+        refused: Vec::new(),
     };
     for (owner, node) in source.callable_owners() {
-        let body = node.ok_or(BodyRefusal::AmbiguousOwner).and_then(|node| {
-            Emitter::lower(
-                source.tree(),
-                node,
-                source.target(),
-                false,
-                None,
-                Emitter::statement,
-            )
-        });
+        debug_assert!(owner.line > 0);
+        let body = node
+            .ok_or((BodyRefusal::AmbiguousOwner, None))
+            .and_then(|node| {
+                Emitter::lower_noting(
+                    source.tree(),
+                    node,
+                    source.target(),
+                    false,
+                    None,
+                    Emitter::statement,
+                )
+            });
         match body {
             Ok(body) => result.admitted.push(body),
-            Err(reason) => *result.refused.entry(reason).or_default() += 1,
+            Err((cause, node)) => result.refused.push(RefusedBody { owner, cause, node }),
         }
-        debug_assert!(owner.line > 0);
     }
     result
 }
@@ -225,6 +236,8 @@ struct Emitter<'t> {
     module_imports: Option<ModuleImportPolicy<'t>>,
     constant_tuples: module_initializer::ConstantTuples,
     used_module_imports: Vec<ImportDependency>,
+    /// The innermost statement or expression whose lowering refused first.
+    refusal_node: Option<NodeId>,
 }
 
 fn capture_uses(mut captures: Vec<CaptureSite>, ops: &[SourceOp]) -> Vec<CaptureSite> {
@@ -281,6 +294,7 @@ impl<'t> Emitter<'t> {
             module_imports: None,
             constant_tuples: module_initializer::ConstantTuples::default(),
             used_module_imports: Vec::new(),
+            refusal_node: None,
         }
     }
 
@@ -290,8 +304,28 @@ impl<'t> Emitter<'t> {
         target: TargetMinor,
         load_live_parameters: bool,
         context: Option<ModuleCallableContext<'t>>,
-        mut statement: impl FnMut(&mut Self, NodeId) -> Lowered<StatementExit>,
+        statement: impl FnMut(&mut Self, NodeId) -> Lowered<StatementExit>,
     ) -> Lowered<CallableBody> {
+        Self::lower_noting(
+            tree,
+            owner,
+            target,
+            load_live_parameters,
+            context,
+            statement,
+        )
+        .map_err(|(cause, _)| cause)
+    }
+
+    /// Lower one callable, or name the refusal and the node that met it.
+    fn lower_noting(
+        tree: &'t Tree,
+        owner: NodeId,
+        target: TargetMinor,
+        load_live_parameters: bool,
+        context: Option<ModuleCallableContext<'t>>,
+        mut statement: impl FnMut(&mut Self, NodeId) -> Lowered<StatementExit>,
+    ) -> Result<CallableBody, (BodyRefusal, Option<NodeId>)> {
         let arguments = match tree.node(owner) {
             Node::FunctionDef {
                 is_async: false,
@@ -300,7 +334,7 @@ impl<'t> Emitter<'t> {
                 ..
             } if type_params.is_empty() => *args,
             Node::Lambda { args, .. } => *args,
-            _ => return Err(BodyRefusal::ExecutionKind),
+            _ => return Err((BodyRefusal::ExecutionKind, None)),
         };
         let parameters: Vec<String> = molt_discovery::lexical::parameter_names(tree, arguments)
             .into_iter()
@@ -310,7 +344,7 @@ impl<'t> Emitter<'t> {
             .iter()
             .any(|name| name == molt_ir::MOLT_CLOSURE_PARAM_NAME)
         {
-            return Err(BodyRefusal::DeclarationLayout);
+            return Err((BodyRefusal::DeclarationLayout, None));
         }
         let slots = parameters
             .iter()
@@ -355,29 +389,34 @@ impl<'t> Emitter<'t> {
         } else {
             None
         };
-        match tree.node(owner) {
-            Node::Lambda { body, .. } => {
-                let result = emitter.expression(*body)?;
-                emitter.exit(result, tree.position(*body));
-            }
-            Node::FunctionDef { body, .. } => {
-                let mut exit = StatementExit::Normal;
-                for &stmt in body {
-                    if exit != StatementExit::Normal {
-                        return Err(BodyRefusal::Statement);
+        let walked = (|| -> Lowered<()> {
+            match tree.node(owner) {
+                Node::Lambda { body, .. } => {
+                    let result = emitter.expression(*body)?;
+                    emitter.exit(result, tree.position(*body));
+                }
+                Node::FunctionDef { body, .. } => {
+                    let mut exit = StatementExit::Normal;
+                    for &stmt in body {
+                        if exit != StatementExit::Normal {
+                            emitter.refusal_node.get_or_insert(stmt);
+                            return Err(BodyRefusal::Statement);
+                        }
+                        exit = statement(&mut emitter, stmt)?;
                     }
-                    exit = statement(&mut emitter, stmt)?;
+                    if exit != StatementExit::Return {
+                        let value = emitter.literal(&Constant::None, None)?;
+                        emitter.exit(value, body.last().and_then(|id| tree.position(*id)));
+                    }
                 }
-                if exit != StatementExit::Return {
-                    let value = emitter.literal(&Constant::None, None)?;
-                    emitter.exit(value, body.last().and_then(|id| tree.position(*id)));
-                }
+                _ => unreachable!(),
             }
-            _ => unreachable!(),
-        }
+            Ok(())
+        })();
+        walked.map_err(|cause| (cause, emitter.refusal_node))?;
         emitter.append_callable_unwind();
-        let locals =
-            u32::try_from(emitter.slots.len()).map_err(|_| BodyRefusal::DeclarationLayout)?;
+        let locals = u32::try_from(emitter.slots.len())
+            .map_err(|_| (BodyRefusal::DeclarationLayout, None))?;
         if let Some(home_op) = class_home {
             emitter.ops[home_op].op.value = Some(i64::from(locals));
         }
@@ -493,6 +532,20 @@ impl<'t> Emitter<'t> {
     }
 
     fn statement(&mut self, id: NodeId) -> Lowered<StatementExit> {
+        let lowered = self.statement_node(id);
+        self.note_refusal(id, &lowered);
+        lowered
+    }
+
+    /// Remember the first node whose own lowering refused. Recursion returns
+    /// innermost first, so this is the deepest refused statement or expression.
+    fn note_refusal<T>(&mut self, id: NodeId, lowered: &Lowered<T>) {
+        if lowered.is_err() && self.refusal_node.is_none() {
+            self.refusal_node = Some(id);
+        }
+    }
+
+    fn statement_node(&mut self, id: NodeId) -> Lowered<StatementExit> {
         let pos = self.statement_line(id)?;
         match self.tree.node(id) {
             Node::Expr { value } => {
@@ -841,6 +894,12 @@ impl<'t> Emitter<'t> {
     }
 
     fn expression(&mut self, id: NodeId) -> Lowered<Operand> {
+        let lowered = self.expression_node(id);
+        self.note_refusal(id, &lowered);
+        lowered
+    }
+
+    fn expression_node(&mut self, id: NodeId) -> Lowered<Operand> {
         let pos = self.tree.position(id);
         match self.tree.node(id) {
             Node::Name {
@@ -1213,6 +1272,14 @@ mod tests {
         lower_callable_bodies(&program)
     }
 
+    fn refused(lowered: &CallableBodies, cause: BodyRefusal) -> usize {
+        lowered
+            .refused
+            .iter()
+            .filter(|row| row.cause == cause)
+            .count()
+    }
+
     #[test]
     fn dead_literal_after_returning_branches_is_not_emitted() {
         let lowered = bodies(
@@ -1221,7 +1288,7 @@ mod tests {
         );
         assert_eq!(lowered.admitted.len(), 1);
         assert_eq!(lowered.admitted[0].owner.line, 5);
-        assert_eq!(lowered.refused[&BodyRefusal::Statement], 1);
+        assert_eq!(refused(&lowered, BodyRefusal::Statement), 1);
     }
 
     #[test]
@@ -1232,8 +1299,8 @@ mod tests {
         );
         assert_eq!(lowered.admitted.len(), 1);
         assert_eq!(lowered.admitted[0].owner.line, 3);
-        assert_eq!(lowered.refused[&BodyRefusal::Expression], 1);
-        assert_eq!(lowered.refused[&BodyRefusal::CallBinding], 1);
+        assert_eq!(refused(&lowered, BodyRefusal::Expression), 1);
+        assert_eq!(refused(&lowered, BodyRefusal::CallBinding), 1);
     }
 
     #[test]
@@ -1342,16 +1409,13 @@ mod tests {
         );
         let withdrawn = bodies("def pick(x):\n    return a.two()\n", 15);
         assert!(withdrawn.admitted.is_empty());
-        assert_eq!(
-            withdrawn.refused.get(&BodyRefusal::NonParameterRead),
-            Some(&1)
-        );
+        assert_eq!(refused(&withdrawn, BodyRefusal::NonParameterRead), 1);
         let unsupported = bodies(
             "def f(x):\n    x.start()\n    try: x.stop()\n    finally: x.close()\n",
             15,
         );
         assert!(unsupported.admitted.is_empty());
-        assert_eq!(unsupported.refused.get(&BodyRefusal::Statement), Some(&1));
+        assert_eq!(refused(&unsupported, BodyRefusal::Statement), 1);
     }
 
     #[test]

@@ -18,8 +18,9 @@ use std::time::Instant;
 
 use super::owner_scans::{
     OwnerSession, PreparedSource,
-    source_bodies::{store_body_record, usable_receipt},
+    source_bodies::{body_refusals, store_body_record, usable_receipt},
 };
+use molt_backend::source_bodies::lower_callable_bodies;
 use molt_discovery::closed_world::program::ProgramSyntax;
 use molt_discovery::module_names::{InitializerShape, ModuleFunction, ModulePublications};
 use molt_discovery::namespace_summary::{
@@ -268,10 +269,18 @@ fn describe(source: &SyntaxFactsSource, target: TargetMinor, store: Option<&Path
             body_write_failed: false,
         };
     };
-    let (facts, program) = compute(source, &text, target);
-    let body = match (store, &program) {
-        (Some(store), Some(program)) if program.may_publish_callables => {
-            store_body_record(store, &source.key, program)
+    let (mut facts, program) = compute(source, &text, target);
+    // One lowering answers both the refusal census and the body record.
+    let bodies = program
+        .as_ref()
+        .filter(|program| program.may_publish_callables)
+        .map(|program| (program, lower_callable_bodies(&program.program)));
+    if let Some((program, bodies)) = &bodies {
+        facts.body_refusals = body_refusals(program.program.tree(), &bodies.refused);
+    }
+    let body = match (store, &bodies) {
+        (Some(store), Some((program, bodies))) => {
+            store_body_record(store, &source.key, program, bodies)
         }
         _ => Ok(None),
     };
@@ -363,6 +372,7 @@ fn compute(
         selected_functions,
         namespace,
         refusal,
+        body_refusals: Vec::new(),
     };
     let syntax = match ProgramSyntax::parse(text, target) {
         Ok(syntax) => syntax,

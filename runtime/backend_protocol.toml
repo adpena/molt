@@ -14,7 +14,7 @@
 # The compile request and response envelopes (`jobs`, `health`, ...) are still
 # hand-written on both sides; HF-994 migrates them here.
 
-version = 28
+version = 29
 
 [[enum]]
 name = "SyntaxRefusalKind"
@@ -28,6 +28,111 @@ variants = [
   "module_scope_nonlocal",
   # The target code generator refuses the decoded docstring.
   "docstring_encoding",
+]
+
+[[enum]]
+name = "BodyRefusalKind"
+doc = "Why Rust lowering refused a callable body: the first refusal its emitter met (`source_bodies::BodyRefusal`)."
+variants = [
+  "execution_kind",
+  "stateful_cells",
+  "stateful_delegation",
+  "stateful_protected_control",
+  "stateful_cleanup_suspension",
+  "stateful_async_iteration",
+  "declaration_layout",
+  "statement",
+  "expression",
+  "non_parameter_read",
+  "call_binding",
+  "import_decision",
+  "callable_import_integration",
+  "literal_representation",
+  "ambiguous_owner",
+  "reserved_name_write",
+]
+
+[[enum]]
+name = "SyntaxNodeKind"
+doc = "A syntax node's CPython class (`type(node).__name__`), in wire spelling."
+variants = [
+  "module",
+  "function_def",
+  "async_function_def",
+  "class_def",
+  "return",
+  "delete",
+  "assign",
+  "type_alias",
+  "aug_assign",
+  "ann_assign",
+  "for",
+  "async_for",
+  "while",
+  "if",
+  "with",
+  "async_with",
+  "match",
+  "raise",
+  "try",
+  "try_star",
+  "assert",
+  "import",
+  "import_from",
+  "global",
+  "nonlocal",
+  "expr",
+  "pass",
+  "break",
+  "continue",
+  "bool_op",
+  "named_expr",
+  "bin_op",
+  "unary_op",
+  "lambda",
+  "if_exp",
+  "dict",
+  "set",
+  "list_comp",
+  "set_comp",
+  "dict_comp",
+  "generator_exp",
+  "await",
+  "yield",
+  "yield_from",
+  "compare",
+  "call",
+  "formatted_value",
+  "interpolation",
+  "joined_str",
+  "template_str",
+  "constant",
+  "attribute",
+  "subscript",
+  "starred",
+  "name",
+  "list",
+  "tuple",
+  "slice",
+  "comprehension",
+  "except_handler",
+  "arguments",
+  "arg",
+  "keyword",
+  "alias",
+  "withitem",
+  "match_case",
+  "match_value",
+  "match_singleton",
+  "match_sequence",
+  "match_mapping",
+  "match_class",
+  "match_star",
+  "match_as",
+  "match_or",
+  "type_var",
+  "param_spec",
+  "type_var_tuple",
 ]
 
 [[enum]]
@@ -244,6 +349,16 @@ fields = [
   { name = "selected_functions", type = "[ModuleFunctionFacts]?", doc = "Callable declarations issued by the requested native support selection, if any." },
   { name = "namespace", type = "NamespaceSummaryFacts?", doc = "Present unless parsing failed or a support root names no top-level binding." },
   { name = "refusal", type = "SyntaxRefusal?", doc = "The parser or symbol-table reason for a refused source." },
+  { name = "body_refusals", type = "[SourceBodyRefusal]", doc = "Callable bodies Rust lowering refused, in owner order. Empty unless the source declares callables." },
+]
+
+[[struct]]
+name = "SourceBodyRefusal"
+doc = "One callable body Rust lowering refused: its owner, the first refusal and the innermost node whose lowering refused."
+fields = [
+  { name = "owner", type = "SourceKey" },
+  { name = "cause", type = "BodyRefusalKind" },
+  { name = "node", type = "SyntaxNodeKind?", doc = "Absent when no statement or expression refused (an owner-level refusal)." },
 ]
 
 [[struct]]

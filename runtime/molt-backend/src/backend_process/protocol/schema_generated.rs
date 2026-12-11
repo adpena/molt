@@ -13,6 +13,111 @@ pub(crate) enum SyntaxRefusalKind {
     DocstringEncoding,
 }
 
+/// Why Rust lowering refused a callable body: the first refusal its emitter met (`source_bodies::BodyRefusal`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum BodyRefusalKind {
+    ExecutionKind,
+    StatefulCells,
+    StatefulDelegation,
+    StatefulProtectedControl,
+    StatefulCleanupSuspension,
+    StatefulAsyncIteration,
+    DeclarationLayout,
+    Statement,
+    Expression,
+    NonParameterRead,
+    CallBinding,
+    ImportDecision,
+    CallableImportIntegration,
+    LiteralRepresentation,
+    AmbiguousOwner,
+    ReservedNameWrite,
+}
+
+/// A syntax node's CPython class (`type(node).__name__`), in wire spelling.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum SyntaxNodeKind {
+    Module,
+    FunctionDef,
+    AsyncFunctionDef,
+    ClassDef,
+    Return,
+    Delete,
+    Assign,
+    TypeAlias,
+    AugAssign,
+    AnnAssign,
+    For,
+    AsyncFor,
+    While,
+    If,
+    With,
+    AsyncWith,
+    Match,
+    Raise,
+    Try,
+    TryStar,
+    Assert,
+    Import,
+    ImportFrom,
+    Global,
+    Nonlocal,
+    Expr,
+    Pass,
+    Break,
+    Continue,
+    BoolOp,
+    NamedExpr,
+    BinOp,
+    UnaryOp,
+    Lambda,
+    IfExp,
+    Dict,
+    Set,
+    ListComp,
+    SetComp,
+    DictComp,
+    GeneratorExp,
+    Await,
+    Yield,
+    YieldFrom,
+    Compare,
+    Call,
+    FormattedValue,
+    Interpolation,
+    JoinedStr,
+    TemplateStr,
+    Constant,
+    Attribute,
+    Subscript,
+    Starred,
+    Name,
+    List,
+    Tuple,
+    Slice,
+    Comprehension,
+    ExceptHandler,
+    Arguments,
+    Arg,
+    Keyword,
+    Alias,
+    Withitem,
+    MatchCase,
+    MatchValue,
+    MatchSingleton,
+    MatchSequence,
+    MatchMapping,
+    MatchClass,
+    MatchStar,
+    MatchAs,
+    MatchOr,
+    TypeVar,
+    ParamSpec,
+    TypeVarTuple,
+}
+
 /// How one row reaches a module namespace (`PythonNamespaceWriteConstruct`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -301,6 +406,18 @@ pub(crate) struct ModuleSyntaxFacts {
     pub(crate) namespace: Option<NamespaceSummaryFacts>,
     /// The parser or symbol-table reason for a refused source.
     pub(crate) refusal: Option<SyntaxRefusal>,
+    /// Callable bodies Rust lowering refused, in owner order. Empty unless the source declares callables.
+    pub(crate) body_refusals: Vec<SourceBodyRefusal>,
+}
+
+/// One callable body Rust lowering refused: its owner, the first refusal and the innermost node whose lowering refused.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SourceBodyRefusal {
+    pub(crate) owner: SourceKey,
+    pub(crate) cause: BodyRefusalKind,
+    /// Absent when no statement or expression refused (an owner-level refusal).
+    pub(crate) node: Option<SyntaxNodeKind>,
 }
 
 /// One requested source's facts and where they came from.
