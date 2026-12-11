@@ -730,12 +730,14 @@ def test_a_tools_only_commit_keeps_every_cell_key(
         git("add", "-A")
         git("commit", "-qm", path)
 
+    real = gate.COMMANDS
+
     class Commands:
         @staticmethod
-        def check_output(argv, **kwargs):
+        def check_output(argv: list[str], **kwargs: object) -> str:
             if argv[0] == "rustc":
                 return "rustc 1.0.0\n"
-            return gate.COMMANDS.check_output(argv, **kwargs)
+            return str(real.check_output(argv, **kwargs))
 
     class Plan:
         toolchain_policies = ()
