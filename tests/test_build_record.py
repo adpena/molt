@@ -1283,13 +1283,16 @@ def _check_bytecode_observations(tmp_path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("", encoding="utf-8")
     ledger = _future_ledger()
-    sys.pycache_prefix = None
+    # The hook maps caches without a prefix; the compiler code after it
+    # imports under the run's own prefix, never beside the checkout's sources.
+    previous_prefix, sys.pycache_prefix = sys.pycache_prefix, None
     input_report._SINK = ledger
     try:
         for path in (cached, bytecode):
             input_report._audit_hook("open", (os.fspath(path), "r", 0))
     finally:
         input_report._SINK = None
+        sys.pycache_prefix = previous_prefix
     build_record.resolve_observed(ledger, (tmp_path / "cache",))
     assert set(ledger.files) == {os.fspath(kept), os.fspath(bytecode)}
 
@@ -2137,7 +2140,9 @@ def test_actual_cached_code_and_source_both_bind_the_record(
 
 
 def _check_cached_code_and_source(tmp_path: Path, prefixed: bool, changed: str) -> None:
-    sys.pycache_prefix = str(tmp_path / "product-cache") if prefixed else None
+    previous_prefix = sys.pycache_prefix
+    fixture_prefix = str(tmp_path / "product-cache") if prefixed else None
+    sys.pycache_prefix = fixture_prefix
     source = tmp_path / "subject.py"
     source.write_text("VALUE = 11\n", encoding="utf-8")
     donor = tmp_path / "donor.py"
@@ -2157,6 +2162,8 @@ def _check_cached_code_and_source(tmp_path: Path, prefixed: bool, changed: str) 
         assert _execute_cached_fixture(source) == 11
     finally:
         input_report.remove_sink()
+        # The compiler code below imports under the run's own prefix.
+        sys.pycache_prefix = previous_prefix
     # The existing product exclusion may cover a shared cache. Actual observed
     # bytecode is an explicit potential input and cannot be discarded with it.
     build_record.resolve_observed(ledger, (cache.parent,))
@@ -2187,7 +2194,11 @@ def _check_cached_code_and_source(tmp_path: Path, prefixed: bool, changed: str) 
             invalidation_mode=py_compile.PycInvalidationMode.TIMESTAMP,
         )
         assert source.read_text(encoding="utf-8") == "VALUE = 11\n"
-        assert _execute_cached_fixture(source) == 22
+        sys.pycache_prefix = fixture_prefix
+        try:
+            assert _execute_cached_fixture(source) == 22
+        finally:
+            sys.pycache_prefix = previous_prefix
     else:
         source.write_text("VALUE = 33\n", encoding="utf-8")
     assert not _current(record, output)
@@ -2297,7 +2308,7 @@ def test_unmapped_bytecode_keeps_actual_input_without_guessing_source(
 
 
 def _check_unmapped_bytecode(tmp_path: Path, filename: str) -> None:
-    sys.pycache_prefix = None
+    previous_prefix, sys.pycache_prefix = sys.pycache_prefix, None
     path = tmp_path / filename
     path.write_bytes(b"bytecode")
     ledger = _future_ledger()
@@ -2306,6 +2317,7 @@ def _check_unmapped_bytecode(tmp_path: Path, filename: str) -> None:
         input_report._audit_hook("open", (str(path), "r", 0))
     finally:
         input_report._SINK = None
+        sys.pycache_prefix = previous_prefix
     assert ledger.observed == {("file", str(path))}
     build_record.resolve_observed(ledger, (tmp_path,))
     assert set(ledger.files) == {str(path)}
