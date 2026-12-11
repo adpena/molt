@@ -1696,6 +1696,23 @@ user sees.
 | E6 | Native extensions load only from admitted, source-built packages. CPython loads any `.so` on the path. | Existing build error: `module <importer> imports <name> (<path>), which resolves under an external root outside every admitted external package; admit its package ... or move it under a program root`. |
 | E7 | Resolution follows the declared target platform and Python minor, not the host. | New in 1a: build error `module <name> is not available for target <platform>/<minor>`, when only another target provides it. |
 
+The stated E4 map for pure-Python stdlib modules. CPython 3.15.2 imports each
+one on the SQLGlot build's route; the patched importer named here does not,
+because the Molt provider does that importer's work.
+
+| CPython module | CPython importer | Molt provider |
+|---|---|---|
+| `re._casefix`, `re._compiler`, `re._constants`, `re._parser` | `re` | The `molt_re_*` Rust intrinsics behind the patched `re` |
+| `ast`, `dis`, `token`, `tokenize`, `linecache` | `inspect` | The `molt_inspect_*` Rust intrinsics behind the patched `inspect` |
+| `linecache` | `traceback` | The `molt_traceback_*` Rust intrinsics behind the patched `traceback` |
+| `_py_warnings` | `warnings` | `_warnings` and the `molt_warnings_*` Rust intrinsics behind the patched `warnings` |
+| `email` | `importlib.metadata` | The Rust intrinsics behind the patched `importlib.metadata` |
+
+The map holds no stub. The generated `posixpath` stub, which raises on every
+attribute, does not stand in for `genericpath`. The no-op `dis` subset does not
+stand in for `opcode` or `_opcode_metadata`. Those three are defects in the
+patched stdlib, not exceptions.
+
 ## Phase 1 progress
 
 - R1, source admission (2026-11-29): `runtime/molt-discovery` parses a module for a target minor
