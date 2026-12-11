@@ -285,6 +285,184 @@ tests that drive a landing or a gate directly (`tests/test_molt_dev.py`,
 art: Bazel's single server lock per output base, Cargo's build-directory lock,
 GNU make's jobserver, which its sub-makes inherit through the environment.
 
+## Host budget (2026-12-11, HF-1116)
+
+Status: design; slices 1 and 3 are written on branches, none landed.
+
+### Problem, measured
+
+On 2026-12-11 the integrator read 2,098 gate receipts. 33 were memory
+refusals. 6 of them were real catches, from 3 commands. 27 were good runs
+refused while the host had at least 4x their peak free. 0 of 13 retries
+passed. One refusal: a tree at 1.57 GiB against a 1.50 GiB limit, with
+39.5 GiB free on the host. The refusal text, "unsafe memory pressure"
+(`tools/proof_plan.py:5656-5657`), reports a tree over its own share, not
+host pressure.
+
+Four mechanisms admit work, each from its own live sample (file:line at
+1d9b0ee813):
+
+1. **Cargo slots.** `_MAX_CONCURRENT_BUILDS = 2`
+   (`src/molt/cli/cargo_execution.py:40`) with flock slots (:571-588).
+   Cargo jobs: 2 GiB per job plus 2 GiB headroom
+   (`src/molt/cargo_execution_policy.py:711-716`), and `cargo_job_groups_fit`
+   (:731). Gate demand: a Cargo gate is 1 worker of 8 GiB
+   (`tools/molt_dev_gates.py:76`), other gates 1 GiB (:82). The host-work
+   grant (`HostWorkBudget`, `src/molt/host_capacity.py:722`) reads live
+   available memory less the reserve at the queue head.
+2. **Memory shares and the guard.** The executor gives each command
+   `min(demand, available)`, else `available // slots`
+   (`tools/proof_executor.py:431-450`), exported as
+   `MOLT_HOST_MEMORY_SLICE_BYTES`. The guard caps the tree at
+   `min(live global, slice)` (`tools/memory_guard_core/memory_limits.py:208-213`)
+   and re-resolves that cap every 0.1 s (`tools/memory_guard.py:2289-2303`).
+   The retry `_alone_memory_grant` (`tools/molt_dev_gates.py:1357`) waits up
+   to 600 s on live free memory.
+3. **Disk admission.** A 25 GiB build floor and a 40 GiB reclaim target
+   (`src/molt/disk_capacity.py:37`, :48); a 1 GiB write reserve (:42); a
+   4 GiB scratch budget (:51); a 20 % standing floor with 86,400 s idle
+   (:1066-1067); kache's cap (`src/molt/custody_layout.py:406-413`) and
+   recover point (`src/molt/cargo_execution_policy.py:339`); the farm raises
+   the floor to `proof_build_gb` (`tools/trunk_loop.py:3183-3184`).
+4. **pytest worker sizing.** `-n auto` takes
+   `(min(total, available, slice) - headroom) // unit` workers, with headroom 0
+   under a slice (`src/molt/pytest_capacity_plugin.py:172-184`,
+   `src/molt/host_capacity.py:284-306`).
+
+Eight collisions:
+
+1. `-n auto` fills the share, and the share is the kill limit
+   (`pytest_capacity_plugin.py:178`, `memory_limits.py:213`). A worker one
+   byte over its declared unit stops the gate whatever the host has free.
+2. Two reclaimers fire at 40 GiB: kache recovery
+   (`cargo_execution_policy.py:339`) and the collector wake
+   (`disk_capacity.py:404-411`).
+3. Three disk floors: 25 GiB, 40 GiB and 20 % of the volume
+   (`disk_capacity.py:1066`). On a 1 TB volume the last is about 200 GB.
+4. Two functions named `admit_build_capacity` (`disk_capacity.py:656`,
+   `tools/disk_guard.py:2842`), each with its own reclaimer.
+5. Four memory reserves on one resource: the host reserve
+   (`host_capacity.py:255` and again `memory_limits.py:154-163`), the Cargo
+   headroom (`cargo_execution_policy.py:712`) and `usable x 0.50`
+   (`memory_limits.py:168`).
+6. A grant from one sample, a cap from another (`host_capacity.py:735-741`
+   against `memory_limits.py:197-213`): memory another job takes after
+   admission shrinks a running gate's cap.
+7. One Cargo gate counted three ways: 8 GiB in the grant
+   (`molt_dev_gates.py:76`), cpus/N jobs (:651), 2 GiB per job
+   (`cargo_execution_policy.py:711`).
+8. Two waits with no bound: build slots (`cargo_execution.py:587`) and the
+   host-work queue (`host_capacity.py:991`).
+
+### Rule
+
+- **One `HostBudget` per host.** CPUs, memory bytes and disk bytes per
+  volume, each the total less its reserve. `StorageSettings`
+  (`src/molt/storage_settings.py`, storage_authority.md slice 1) is the disk
+  part of this budget, not a second authority.
+- **Each job declares a `Demand`.** CPUs, memory bytes, and disk bytes on a
+  named volume.
+- **One pure `admit(budget, demand, held)`.** It returns a `Lease` or a
+  `Refusal`. A refusal carries its numbers: the demand, the free budget and
+  the leases that hold the rest.
+- **One job state machine.** requested -> admitted -> running -> released.
+- **The lease is the limit, fixed for its life.** The kernel enforces where
+  it can: cgroup `memory.max` on Linux. The guard's poll enforces on macOS,
+  which has no kernel tree limit.
+- **An overrun corrects the declaration.** A job over its demand is
+  recorded (`share_overrun`), and the record corrects the demand. It is never
+  a stop while the budget holds. When the leases together exceed the budget,
+  the job furthest over its demand stops.
+- **No wait without a bound.** A wait names its holder and its deadline.
+- **No decision re-derived from a live sample after admission.** Worker
+  count, Cargo jobs and the kill limit come from the lease.
+
+Sketch:
+
+```python
+@dataclass(frozen=True)
+class Demand: cpus: int; memory_bytes: int; disk_bytes: int; volume: Path
+@dataclass(frozen=True)
+class HostBudget: cpus: int; memory_bytes: int; disk_bytes: Mapping[Path, int]
+@dataclass(frozen=True)
+class Lease: demand: Demand; id: str
+@dataclass(frozen=True)
+class Refusal: demand: Demand; free: Demand; held: tuple[Lease, ...]
+def admit(budget: HostBudget, demand: Demand, held: Sequence[Lease]) -> Lease | Refusal: ...
+```
+
+### Prior art (recalled, not re-surveyed)
+
+- **Kubernetes requests and limits.** Take: the scheduler admits on
+  requests, and the kernel enforces the limit (cgroup). Not taken: limits
+  above requests (overcommit) and eviction by live node pressure.
+- **Bazel's ResourceManager and local resources.** Take: each action
+  declares a resource set, admitted against the host's declared total. Not
+  taken: estimates with no enforcement. The current flag spelling
+  (`--local_resources=memory=...` replacing `--local_ram_resources`) is
+  unverified.
+- **Ninja pools and the Make jobserver.** Take: a bounded pool per class,
+  and a child inherits its parent's tokens (`MOLT_HOST_WORK_SLOT_HELD`
+  already does). Not taken: CPU-only tokens with no memory.
+- **Nix `min-free` / `max-free`.** Take: one hysteresis pair for disk, the
+  build floor and the reclaim target. Not taken: collection only at build
+  start.
+- **Slurm and Nomad.** Take: the request is the limit, enforced with
+  cgroups (Slurm). Not taken: backfill; arrival order stays (see "Cross-job
+  admission"). Nomad's memory oversubscription (`memory_max`) is unverified.
+
+### What it replaces and deletes
+
+Replaced by the budget, the demand and the lease:
+
+- `HostWorkBudget`, `HostWorkDemand`, `HostWorkGrant`
+  (`host_capacity.py:690-722`);
+- `LOCAL_CARGO_GATE_BYTES`, `CONCURRENT_GATE_BYTES` (as declared demands);
+- `_BYTES_PER_CARGO_JOB`, `_CARGO_JOB_MEMORY_HEADROOM`;
+- `_MAX_CONCURRENT_BUILDS`;
+- the 25 GiB floor, which becomes the disk reserve;
+- `DEFAULT_TOTAL_FRACTION_OF_GLOBAL`, `DEFAULT_PROCESS_FRACTION_OF_TOTAL`;
+- `MOLT_HOST_MEMORY_SLICE_BYTES` as a re-derived budget; it stays as the
+  lease export.
+
+Deleted:
+
+- the build-slot locks (`cargo_execution.py:553-588`);
+- `memory_bounded_cargo_jobs`, `cargo_job_groups_fit`;
+- `_alone_memory_grant` and its 600 s wait (done on the slice 1 branch);
+- the adaptive per-poll budget in `memory_limits.py` (about 300 lines);
+- one of the two `admit_build_capacity`;
+- the executor's live `available // slots`.
+
+### Slices, in order
+
+1. **Memory share split** (written, `memory-share-split-20261211`, +221/-78):
+   the share admits and sizes, the block grant is the kill limit, an overrun
+   is a `share_overrun` record, the block ledger stops the gate furthest over
+   its share.
+2. **Its four unmigrated paths** (about 100 lines): `_run_serial_gate`, the
+   CI executor (`proof_plan.py:5547`), nested guards that read the share as a
+   tree cap, and the repository sentinel's limits.
+3. **Typed `StorageSettings`** (written, `storage-settings-20261211`,
+   +320/-220, no behavior change).
+4. **Its second commit** (about 250 lines): one `admit_build_capacity`; the
+   requirement-6 budget, with kache's cap and recover point derived and
+   recover above the floor by the headroom; profiles from one TOML table.
+5. **CPU slots and Cargo jobs from the lease** (about 300 lines).
+6. **Disk demand per build** (about 200 lines): a build's declared output
+   bytes are its demand; the per-launch floor becomes a reservation.
+7. **Delete the build-slot locks and the two unbounded waits** (about 150
+   lines removed).
+
+### Not measured, and decided against
+
+- Not measured: the cost of recording peak trees on every new peak (slice 1
+  records them; land only under a few percent of the guard's poll); the
+  peak per worker of the 3 commands with real catches.
+- Decided against: passes that yield to a newer main (they starve; see
+  `docs/ops/INTEGRATION.md`, queue postsubmit); a tunable kill margin over
+  the share (a knob that hides a wrong declaration).
+
 ## Storage
 
 Capacity includes where state lives. The frontend's source record store
