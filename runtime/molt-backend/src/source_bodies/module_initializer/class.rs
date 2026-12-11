@@ -2,7 +2,7 @@
 
 use super::{
     BodyRefusal, Emitter, FrameLocations, Lowered, ModuleCallableDeclarations,
-    ModuleInitializerInput, NO_FRAME_FAILURE, Operand, RequestedCallableBody, SourceOp,
+    ModuleInitializerInput, Operand, RequestedCallableBody, SourceOp,
 };
 use crate::source_bodies::ClassNamespace;
 use molt_discovery::closed_world::program::{ClassStatementPlan, ProgramSource};
@@ -149,8 +149,8 @@ impl<'t> Emitter<'t> {
 
         // One landing per inline class. It exits only this class if the entry
         // actually linked a frame, then continues in the outer initializer.
-        let cleanup = NO_FRAME_FAILURE + 1 + 2 * i64::from(id.0);
-        let done = cleanup + 1;
+        let cleanup = self.label();
+        let done = self.label();
         let outer_failure = std::mem::replace(&mut self.exception_label, cleanup);
         self.runtime_call(
             RuntimeFn::ClassFrameEnter,

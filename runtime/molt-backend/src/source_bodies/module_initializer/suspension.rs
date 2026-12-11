@@ -28,7 +28,6 @@ pub(in crate::source_bodies) struct StatefulFrame<'t> {
     protected: Vec<i64>,
     in_cleanup: bool,
     next_offset: i64,
-    next_label: i64,
 }
 
 impl StatefulFrame<'_> {
@@ -50,16 +49,10 @@ impl StatefulFrame<'_> {
         )
     }
 
-    fn label(&mut self) -> i64 {
-        let label = self.next_label;
-        self.next_label += 1;
-        label
-    }
-
-    fn await_site(&mut self) -> Lowered<(u32, i64, i64, i64)> {
+    fn await_slot(&mut self) -> Lowered<u32> {
         let slot = u32::try_from(self.next_offset).map_err(|_| BodyRefusal::DeclarationLayout)?;
         self.next_offset += 8;
-        Ok((slot, self.label(), self.label(), self.label()))
+        Ok(slot)
     }
 }
 
@@ -146,7 +139,6 @@ impl<'t> Emitter<'t> {
             protected: Vec::new(),
             in_cleanup: false,
             next_offset,
-            next_label: 3,
         });
         let dispatch = emit.ops.len();
         emit.effect(OpIR::new(OpKind::StateSwitch), None);
@@ -312,7 +304,7 @@ impl<'t> Emitter<'t> {
             Some(value) => self.expression(value)?,
             None => self.literal(&Constant::None, pos),
         };
-        let resume = self.stateful.as_mut().expect("yield frame").label();
+        let resume = self.label();
         let mut suspend = OpIR::new(OpKind::StateYield);
         suspend.args = Some(vec![value.name]);
         suspend.value = Some(resume);
@@ -327,7 +319,7 @@ impl<'t> Emitter<'t> {
             .protected
             .clone();
         for handler in open {
-            self.emit_lazy_task_region(handler, pos);
+            self.start_protected(handler, pos);
         }
 
         // Throw takes precedence over send. The transport load owns its
@@ -356,8 +348,7 @@ impl<'t> Emitter<'t> {
         cleanup: &[NodeId],
         pos: Position,
     ) -> Lowered<StatementExit> {
-        let frame = self.stateful.as_mut().expect("protected task frame");
-        let (unwind, normal) = (frame.label(), frame.label());
+        let (unwind, normal) = (self.label(), self.label());
         let outer = self.exception_label;
         let body_exit = self.protected_task_body(unwind, body, pos)?;
         if body_exit == StatementExit::Normal {
@@ -411,8 +402,8 @@ impl<'t> Emitter<'t> {
     }
 
     fn task_cleanup_body(&mut self, cleanup: &[NodeId], pos: Position) -> Lowered<()> {
+        let (unwind, join) = (self.label(), self.label());
         let frame = self.stateful.as_mut().expect("task cleanup frame");
-        let (unwind, join) = (frame.label(), frame.label());
         let enclosing_cleanup = std::mem::replace(&mut frame.in_cleanup, true);
         let exit = self.protected_task_body(unwind, cleanup, pos);
         self.stateful
@@ -444,7 +435,7 @@ impl<'t> Emitter<'t> {
             .expect("protected task frame")
             .protected
             .push(handler);
-        self.emit_lazy_task_region(handler, Some(pos));
+        self.start_protected(handler, Some(pos));
         let exit = self.branch(body, pos, &mut Self::statement);
         self.stateful
             .as_mut()
@@ -453,13 +444,6 @@ impl<'t> Emitter<'t> {
             .pop();
         self.exception_label = outer;
         exit
-    }
-
-    fn emit_lazy_task_region(&mut self, handler: i64, pos: Option<Position>) {
-        let mut start = OpIR::new(OpKind::TryStart);
-        start.value = Some(handler);
-        start.cold_mut().lazy_handler_level = Some(true);
-        self.push(start, pos);
     }
 
     fn set_task_pending(&mut self, value: String, pos: Option<Position>) {
@@ -499,11 +483,12 @@ impl<'t> Emitter<'t> {
         self.check_task_suspension()?;
         let inner = self.expression(value)?;
         let awaited = self.runtime_call(RuntimeFn::GetAwaitable, [inner.name], pos);
-        let (slot, pending, poll, ready) = self
+        let slot = self
             .stateful
             .as_mut()
             .ok_or(BodyRefusal::ExecutionKind)?
-            .await_site()?;
+            .await_slot()?;
+        let (pending, poll, ready) = (self.label(), self.label(), self.label());
         let cursor = self.temp();
         self.store_await_cursor(&cursor, awaited);
         let mut jump = OpIR::new(OpKind::Jump);

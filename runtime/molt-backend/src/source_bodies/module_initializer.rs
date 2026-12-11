@@ -2,7 +2,10 @@
 //! namespace publication. Program-level registry bindings are resolved later.
 
 use super::publication::FrameLocations;
-use super::{BodyRefusal, Emitter, Lowered, Operand, SourceOp, StatementExit};
+use super::{
+    BodyRefusal, Emitter, Lowered, NO_FRAME_FAILURE, Operand, SOURCE_FAILURE, SourceOp,
+    StatementExit,
+};
 use molt_discovery::closed_world::program::ProgramSource;
 use molt_discovery::{Constant, Node, NodeId, Position, SourceKey, Tree};
 use molt_ir::addressed_program::AddressedProgram;
@@ -507,9 +510,6 @@ pub struct ModuleInitializerRefusal {
     pub source: SourceKey,
     pub reason: BodyRefusal,
 }
-
-const SOURCE_FAILURE: i64 = 1;
-const NO_FRAME_FAILURE: i64 = 2;
 
 pub fn lower_module_initializer(
     source: &ProgramSource,
@@ -2035,15 +2035,15 @@ mod tests {
     fn deferred_import_body_stays_with_the_ordinary_module_owner() {
         for local_import in [
             "",
-            "            from marker import read as selected\n",
-            "            from . import marker as selected\n",
-            "            import marker.child as selected\n",
-            "            global selected\n            import marker.child as selected\n",
+            "                from marker import read as selected\n",
+            "                from . import marker as selected\n",
+            "                import marker.child as selected\n",
+            "                global selected\n                import marker.child as selected\n",
         ] {
-            // The protected suite defers before visiting the import. The
+            // The match suite defers before visiting the import. The
             // method's symbol table still owns its complete import facts.
             let text = format!(
-                "import module_marker\nclass Owner:\n    import class_marker\n    def read(self, value):\n        with value:\n{local_import}            return value\n"
+                "import module_marker\nclass Owner:\n    import class_marker\n    def read(self, value):\n        match value:\n            case _:\n{local_import}                return value\n"
             );
             let source = Arc::new(ProgramSource::parse(&text, TargetMinor::Py315).unwrap());
             let tree = source.tree();
@@ -2091,7 +2091,7 @@ mod tests {
 
     #[test]
     fn deferred_class_body_consumes_one_issued_revision_without_relowering() {
-        let text = "class Owner:\n    def read(self, value):\n        with value:\n            return value\n";
+        let text = "class Owner:\n    def read(self, value):\n        match value:\n            case _:\n                return value\n";
         let direct = "class Owner:\n    def read(self, value):\n        while value:\n            return value\n";
         let target = TargetMinor::Py315;
         let source = Arc::new(ProgramSource::parse(text, target).unwrap());

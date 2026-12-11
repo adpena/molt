@@ -64,6 +64,9 @@ pub struct Declarations {
     pub bound: BTreeSet<Box<str>>,
     pub globals: BTreeSet<Box<str>>,
     pub nonlocals: BTreeSet<Box<str>>,
+    /// Explicit deletions and implicit deletion of an exception target.
+    /// Keep source identities so clients can resolve their own slot layout.
+    pub clears: Vec<NodeId>,
 }
 
 /// Whether a node is a `LexicalDefinitionNode`.
@@ -474,6 +477,9 @@ impl DeclarationCollector<'_> {
         let tree = self.tree;
         match tree.node(node) {
             Node::Name { id, ctx } => {
+                if matches!(ctx, Ctx::Del) {
+                    self.declarations.clears.push(node);
+                }
                 if !matches!(ctx, crate::tree::Ctx::Load) {
                     self.declarations.bound.insert(id.clone());
                 }
@@ -506,6 +512,7 @@ impl DeclarationCollector<'_> {
             Node::Nonlocal { names } => self.declarations.nonlocals.extend(names.iter().cloned()),
             Node::ExceptHandler { name, .. } => {
                 if let Some(name) = name {
+                    self.declarations.clears.push(node);
                     self.declarations.bound.insert(name.clone());
                 }
                 self.generic(node);
@@ -571,6 +578,7 @@ pub fn scope_declarations<'p>(
         bound,
         globals,
         nonlocals,
+        ..
     } = &mut declarations;
     bound.retain(|name| !globals.contains(name) && !nonlocals.contains(name));
     declarations
@@ -635,6 +643,7 @@ pub fn definition_declarations(
             bound: regions.parameters.into_iter().collect(),
             globals: BTreeSet::new(),
             nonlocals,
+            clears: Vec::new(),
         };
     }
     scope_declarations(

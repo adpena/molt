@@ -2,6 +2,7 @@
 //! Declaration publication binds the first operation's code-owner symbol. The
 //! ordinary module location publisher consumes the end-line facts after assembly.
 mod module_initializer;
+mod protected;
 mod publication;
 use module_initializer::ImportDependency;
 pub use module_initializer::{
@@ -11,6 +12,8 @@ pub use module_initializer::{
     RequestedCallableBody, SourceCallableExecutables, TaskLocal, lower_module_initializer,
     plan_module_initializer,
 };
+use molt_ir::tir::lowering_model::Exit;
+use protected::Region;
 pub use publication::{SourceFrameBody, SourceOperationFacts};
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -125,6 +128,7 @@ impl Serialize for SourceOp {
         optional!("f_value", &op.cold().f_value);
         optional!("keyword_names", &op.cold().keyword_names);
         map.serialize_entry("kind", &op.kind)?;
+        optional!("lazy_handler_level", &op.cold().lazy_handler_level);
         optional!("out", &op.out);
         optional!("s_value", &op.s_value);
         optional!("source_end_line", &self.end_line);
@@ -246,6 +250,9 @@ impl Home {
     }
 }
 
+const SOURCE_FAILURE: i64 = 1;
+const NO_FRAME_FAILURE: i64 = 2;
+
 struct Emitter<'t> {
     target: TargetMinor,
     tree: &'t Tree,
@@ -262,6 +269,8 @@ struct Emitter<'t> {
     receivers: BTreeSet<usize>,
     max_call_stack: usize,
     exception_label: i64,
+    next_label: i64,
+    regions: Vec<Region>,
     module: Option<String>,
     class_namespace: Option<ClassNamespace<'t>>,
     class_free_cell: Option<String>,
@@ -321,7 +330,9 @@ impl<'t> Emitter<'t> {
             captures: Vec::new(),
             receivers: BTreeSet::new(),
             max_call_stack: 0,
-            exception_label: 1,
+            exception_label: SOURCE_FAILURE,
+            next_label: NO_FRAME_FAILURE + 1,
+            regions: Vec::new(),
             module: None,
             class_namespace: None,
             class_free_cell: None,
@@ -387,7 +398,7 @@ impl<'t> Emitter<'t> {
         }
         emitter.writable_frame = load_live_parameters;
         emitter.push(OpIR::new(OpKind::TraceEnterSlot), None);
-        emitter.check(2);
+        emitter.check(NO_FRAME_FAILURE);
         for (slot, name) in parameters.iter().enumerate() {
             let mut home = OpIR::new(OpKind::FrameHomeStore);
             home.args = Some(vec![name.clone()]);
@@ -464,7 +475,7 @@ impl<'t> Emitter<'t> {
     }
 
     fn append_callable_unwind(&mut self) {
-        for label in [1, 2] {
+        for label in [SOURCE_FAILURE, NO_FRAME_FAILURE] {
             let mut landing = OpIR::new(OpKind::Label);
             landing.value = Some(label);
             landing.cold_mut().exception_source = Some(ExceptionEdgeKind::Unwind);
@@ -472,7 +483,7 @@ impl<'t> Emitter<'t> {
             let mut exit = OpIR::new(OpKind::TraceExit);
             let mut ret = OpIR::new(OpKind::RetVoid);
             ret.unwind = true;
-            if label == 2 {
+            if label == NO_FRAME_FAILURE {
                 exit.cold_mut().exception_source = Some(ExceptionEdgeKind::Unwind);
                 ret.cold_mut().exception_source = Some(ExceptionEdgeKind::Unwind);
             }
@@ -583,6 +594,7 @@ impl<'t> Emitter<'t> {
         } else {
             operand
         };
+        self.leave_regions(Exit::Return, pos);
         self.prepare_stateful_return();
         self.push(OpIR::new(OpKind::TraceExit), pos);
         let mut ret = OpIR::new(OpKind::Ret);
@@ -630,6 +642,14 @@ impl<'t> Emitter<'t> {
             }
             Node::Pass => Ok(StatementExit::Normal),
             Node::Global { .. } if self.module.is_some() || self.callable_scope.is_some() => {
+                Ok(StatementExit::Normal)
+            }
+            Node::Delete { targets }
+                if self.callable_scope.is_some() && self.stateful.is_none() =>
+            {
+                for &target in targets {
+                    self.delete_target(target, pos)?;
+                }
                 Ok(StatementExit::Normal)
             }
             Node::Assign { targets, value, .. } => {
@@ -691,6 +711,44 @@ impl<'t> Emitter<'t> {
             }
             Node::For { is_async: true, .. } if self.stateful.is_some() => {
                 Err(BodyRefusal::StatefulAsyncIteration)
+            }
+            Node::Break | Node::Continue
+                if self.stateful.is_none() && self.callable_scope.is_some() =>
+            {
+                if !self
+                    .regions
+                    .iter()
+                    .any(|r| matches!(r, Region::Loop { .. }))
+                {
+                    return Err(BodyRefusal::Statement);
+                }
+                let exit = if matches!(self.tree.node(id), Node::Break) {
+                    Exit::Break
+                } else {
+                    Exit::Continue
+                };
+                self.leave_regions(exit, Some(pos));
+                Ok(StatementExit::Return)
+            }
+            Node::With {
+                is_async: false,
+                items,
+                body,
+            } if self.callable_scope.is_some() && self.stateful.is_none() => {
+                self.with_items(items, body, pos)
+            }
+            Node::Try {
+                is_star: false,
+                body,
+                handlers,
+                orelse,
+                finalbody,
+            } if self.callable_scope.is_some()
+                && self.stateful.is_none()
+                && finalbody.is_empty()
+                && !handlers.is_empty() =>
+            {
+                self.try_except(body, handlers, orelse, pos)
             }
             Node::Try {
                 is_star: false,
@@ -897,10 +955,21 @@ impl<'t> Emitter<'t> {
         iterator: Option<String>,
         pos: Position,
     ) -> Lowered<StatementExit> {
+        self.regions.push(Region::Loop {
+            iterator,
+            after_else: None,
+        });
         if self.branch(body, pos, &mut Self::statement)? == StatementExit::Normal {
             self.push(OpIR::new(OpKind::LoopContinue), Some(pos));
         }
         self.push(OpIR::new(OpKind::LoopEnd), Some(pos));
+        let Some(Region::Loop {
+            iterator,
+            after_else,
+        }) = self.regions.pop()
+        else {
+            unreachable!("open loop")
+        };
         if let Some(iterator) = iterator {
             // END_FOR releases the iterator before entering the else suite.
             self.emit_effect(OpKind::DecRef, [iterator], Some(pos));
@@ -908,20 +977,43 @@ impl<'t> Emitter<'t> {
         // The body need never run. In particular, a loop target with
         // no previous binding still contains the missing sentinel.
         self.join_homes(&entry);
-        self.branch(orelse, pos, &mut Self::statement)
+        let exhausted = self.branch(orelse, pos, &mut Self::statement)?;
+        if let Some(label) = after_else {
+            self.emit_label(OpKind::Label, label, Some(pos));
+            self.join_homes(&entry);
+            self.current_line = None;
+            Ok(StatementExit::Normal)
+        } else {
+            Ok(exhausted)
+        }
     }
 
     fn begin_loop(&mut self, pos: Position) -> Vec<Home> {
         // The backedge may rebind a parameter even when the first read in
         // source order precedes its store. HomeBindings can forward a
         // stable home after the predecessor set is complete.
+        self.join_unknown_predecessor();
+        self.push(OpIR::new(OpKind::LoopStart), Some(pos));
+        self.homes.clone()
+    }
+
+    fn join_unknown_predecessor(&mut self) {
         for home in &mut self.homes {
             if *home == Home::Entry {
                 *home = Home::Bound;
             }
         }
-        self.push(OpIR::new(OpKind::LoopStart), Some(pos));
-        self.homes.clone()
+        if let Some((scopes, scope)) = self.callable_scope {
+            for &site in &scopes.scope(scope).declarations.clears {
+                let name = match self.tree.node(site) {
+                    Node::Name { id, .. } | Node::ExceptHandler { name: Some(id), .. } => id,
+                    _ => unreachable!("lexical clear site"),
+                };
+                if let Some(&slot) = self.slots.get(name.as_ref()) {
+                    self.homes[slot] = Home::MaybeUnbound;
+                }
+            }
+        }
     }
 
     fn join_homes(&mut self, incoming: &[Home]) {
@@ -1000,6 +1092,54 @@ impl<'t> Emitter<'t> {
         transport.var = Some(name.to_owned());
         transport.args = Some(vec![view.name]);
         self.effect(transport, pos);
+    }
+
+    fn clear_local(&mut self, slot: usize, pos: Option<Position>) {
+        let mut clear = OpIR::new(OpKind::FrameHomeClear);
+        clear.value = Some(slot as i64);
+        self.push(clear, pos);
+        self.homes[slot] = Home::MaybeUnbound;
+    }
+
+    fn delete_target(&mut self, target: NodeId, position: Position) -> Lowered<()> {
+        let pos = self.tree.position(target).or(Some(position));
+        match self.tree.node(target) {
+            Node::Tuple { elts, .. } | Node::List { elts, .. } => {
+                for &elt in elts {
+                    self.delete_target(elt, position)?;
+                }
+            }
+            Node::Name {
+                id: name,
+                ctx: Ctx::Del,
+            } => {
+                if molt_discovery::lexical::reserved_name_write(name, Ctx::Del).is_some() {
+                    return Err(BodyRefusal::ReservedNameWrite);
+                }
+                let (scopes, scope) = self.callable_scope.ok_or(BodyRefusal::DeclarationLayout)?;
+                if scopes.storage(scope, name) != Storage::Fast {
+                    return Err(BodyRefusal::DeclarationLayout);
+                }
+                let slot = self.local_slot(name);
+                if self.writable_frame || self.homes[slot] == Home::MaybeUnbound {
+                    self.load_local(slot, name, pos);
+                }
+                self.clear_local(slot, pos);
+            }
+            _ => match self.place(target)? {
+                Place::Subscript { object, key } => {
+                    self.emit_value(OpKind::DelIndex, [object, key], pos);
+                }
+                Place::Attribute { object, attr } => {
+                    let mut op = OpIR::new(OpKind::DelAttrGenericObj);
+                    op.s_value = Some(attr.to_owned());
+                    op.args = Some(vec![object]);
+                    self.value(op, pos);
+                }
+                Place::Name(_) => return Err(BodyRefusal::Statement),
+            },
+        }
+        Ok(())
     }
 
     fn assign(&mut self, targets: &[NodeId], value: NodeId, pos: Position) -> Lowered<()> {
@@ -1427,6 +1567,10 @@ impl<'t> Emitter<'t> {
             return Ok(self.load_task_local(name, frame.lexical_offsets[slot], pos));
         }
         self.reads.push(self.tree.source_key(id));
+        Ok(self.load_local(slot, name, pos))
+    }
+
+    fn load_local(&mut self, slot: usize, name: &str, pos: Option<Position>) -> Operand {
         let value = if self.writable_frame || self.homes[slot] != Home::Entry {
             let mut load = OpIR::new(OpKind::FrameHomeLoad);
             load.value = Some(slot as i64);
@@ -1443,7 +1587,7 @@ impl<'t> Emitter<'t> {
         if self.writable_frame || self.homes[slot] == Home::MaybeUnbound {
             self.check_local(&view, name, pos);
         }
-        Ok(view)
+        view
     }
 
     fn expression_node(&mut self, id: NodeId) -> Lowered<Operand> {
@@ -1657,28 +1801,44 @@ impl<'t> Emitter<'t> {
             return Err(BodyRefusal::CallBinding);
         }
         let receiver = self.captured_receiver(*value)?;
-        let mut load = OpIR::new(OpKind::LoadMethod);
-        load.args = Some(vec![receiver.name]);
-        load.s_value = Some(attr.to_string());
-        let callable = self.temp();
-        let self_or_null = self.temp();
-        load.var = Some(callable.clone());
-        load.out = Some(self_or_null.clone());
-        self.push(load, tree.position(func));
-        self.check(self.exception_label);
-        let mut operands = vec![callable, self_or_null];
+        let pair = self.load_method(OpKind::LoadMethod, receiver.name, attr, tree.position(func));
+        let mut operands = Vec::from(pair);
         for arg in args {
             operands.push(self.captured_expression(*arg)?.name);
         }
         let names = self.keyword_operands(keywords, &mut operands)?;
+        Ok(self.call_loaded(operands, names, pos))
+    }
+
+    fn load_method(
+        &mut self,
+        kind: OpKind,
+        receiver: String,
+        attr: &str,
+        pos: Option<Position>,
+    ) -> [String; 2] {
+        let mut load = OpIR::new(kind);
+        load.args = Some(vec![receiver]);
+        load.s_value = Some(attr.to_owned());
+        let pair = [self.temp(), self.temp()];
+        load.var = Some(pair[0].clone());
+        load.out = Some(pair[1].clone());
+        self.effect(load, pos);
+        pair
+    }
+
+    fn call_loaded(
+        &mut self,
+        operands: Vec<String>,
+        names: Option<KeywordNames>,
+        pos: Option<Position>,
+    ) -> Operand {
         let mut call = OpIR::new(OpKind::CallLoadedMethod);
-        if let Some(names) = names {
-            call.cold_mut().keyword_names = Some(names);
-        }
+        call.cold_mut().keyword_names = names;
         call.cold_mut().argument_custody =
             Some(vec![ParameterCustody::Transferred; operands.len()]);
         call.args = Some(operands);
-        Ok(self.value(call, pos))
+        self.value(call, pos)
     }
 
     fn keyword_operands(
