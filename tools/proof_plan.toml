@@ -1552,9 +1552,9 @@ tiers = ["pre-push", "pr", "main"]
 required = true
 # Cover the resource-serialized DAG, including runtime fresh-process witnesses,
 # both WASI consumers and compiler/standalone C-API consumers, the three
-# cargo-fuzz workspace checks, plus setup.
+# cargo-fuzz workspace checks, the proof supervisor check, plus setup.
 # This backstop changes no individual command deadline.
-timeout_minutes = 330
+timeout_minutes = 334
 # Observed setup/post-proof total 218s, rounded up to whole minutes.
 job_reserve_seconds = 240
 resource_class = "compiler-build-resource"
@@ -3826,6 +3826,21 @@ timeout_budget = "cold"
 cache_domain = "cargo-workspace"
 dependencies = []
 argv = ["cargo", "check", "--locked", "--bins", "--manifest-path", "runtime/molt-runtime/fuzz/Cargo.toml"]
+toolchains = ["rustc", "cargo"]
+
+# The proof supervisor is its own workspace; it path-depends on
+# molt-artifact-publish and molt-lang-obj-model, so a change to either
+# selects this cell in the changed-Cargo gate.
+[[command]]
+id = "rust.check.proof-supervisor"
+family = "rust"
+cell = "linux-x86_64-rust-native-dev"
+tiers = ["pre-push", "pr", "main"]
+resource_class = "compiler-build-resource"
+timeout_budget = "cross-check"
+cache_domain = "cargo-workspace"
+dependencies = []
+argv = ["cargo", "check", "--locked", "--all-targets", "--manifest-path", "tools/proof_supervisor/Cargo.toml"]
 toolchains = ["rustc", "cargo"]
 
 # One build of the actual crate proves source/artifact synchronization, numerical

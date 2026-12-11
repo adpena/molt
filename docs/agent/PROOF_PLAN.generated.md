@@ -55,7 +55,7 @@ GitHub job budgets cover the deterministic command-deadline DAG projection plus 
 | `python_unit_collection` | pr, main | yes | `github-matrix` | 24 min | 1320 s per cell | 60 s | 60 s | `python-tests` | none | `python-unit-collection` needs `classify-changes` | 11 |
 | `native_integration` | pre-push, pr, main | yes | `github-job` | 63 min | 3600 s | 180 s | 0 s | `compiler-build-resource` | none | `native-integration` needs `classify-changes` | 41 |
 | `browser_simd` | pre-push, pr, main | yes | `github-job` | 10 min | 480 s | 120 s | 0 s | `compiler-build-resource` | none | `browser-simd` needs `classify-changes` | 13 |
-| `rust` | pre-push, pr, main | yes | `github-job` | 330 min | 19560 s | 240 s | 0 s | `compiler-build-resource` | none | `rust-build-unit-smoke` needs `classify-changes` | 23 |
+| `rust` | pre-push, pr, main | yes | `github-job` | 334 min | 19800 s | 240 s | 0 s | `compiler-build-resource` | none | `rust-build-unit-smoke` needs `classify-changes` | 23 |
 | `llvm` | pre-push, pr, main, scheduled | yes | `github-job` | 77 min | 3900 s | 120 s | 600 s | `compiler-build-resource` | none | `llvm-backend` needs `classify-changes` | 44 |
 | `python_security` | pr, main, scheduled | yes | `github-job` | 20 min | 900 s | 60 s | 240 s | `network-audit` | none | `security-hardening` needs `classify-changes` | 4 |
 | `rust_security` | pr, main, scheduled | yes | `github-job` | 21 min | 900 s | 360 s | 0 s | `network-audit` | none | `security-hardening` needs `classify-changes` | 9 |
@@ -312,6 +312,7 @@ The wrapper conflict was reconfirmed by native CI run `30211145633` job `8981749
 | `rust.check.fuzz` | `rust` | `linux-x86_64-rust-native-dev` | `cross-check` | 240 s | `compiler-build-resource` | 0 |
 | `rust.check.fuzz-backend` | `rust` | `linux-x86_64-rust-native-dev` | `cross-check` | 240 s | `compiler-build-resource` | 0 |
 | `rust.check.fuzz-runtime` | `rust` | `linux-x86_64-rust-native-dev` | `cold` | 1200 s | `compiler-build-resource` | 0 |
+| `rust.check.proof-supervisor` | `rust` | `linux-x86_64-rust-native-dev` | `cross-check` | 240 s | `compiler-build-resource` | 0 |
 | `browser-simd.contract` | `browser_simd` | `linux-x86_64-py312-browser-simd-release` | `cross-check` | 240 s | `compiler-build-resource` | 0 |
 | `rust.clippy.browser-simd` | `browser_simd` | `linux-x86_64-py312-browser-simd-release` | `cross-check` | 240 s | `compiler-build-resource` | 0 |
 | `rust.check.math-aarch64` | `rust` | `linux-x86_64-rust-aarch64-dev` | `cross-check` | 240 s | `compiler-build-resource` | 0 |

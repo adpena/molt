@@ -1142,7 +1142,7 @@
         "pr",
         "main"
       ],
-      "timeout_minutes": 330,
+      "timeout_minutes": 334,
       "workflow": ".github/workflows/ci.yml"
     },
     {
@@ -7698,6 +7698,33 @@
     },
     {
       "argv": [
+        "cargo",
+        "check",
+        "--locked",
+        "--all-targets",
+        "--manifest-path",
+        "tools/proof_supervisor/Cargo.toml"
+      ],
+      "cache_domain": "cargo-workspace",
+      "cell": "linux-x86_64-rust-native-dev",
+      "dependencies": [],
+      "family": "rust",
+      "id": "rust.check.proof-supervisor",
+      "resource_class": "compiler-build-resource",
+      "tiers": [
+        "pre-push",
+        "pr",
+        "main"
+      ],
+      "timeout_budget": "cross-check",
+      "timeout_seconds": 240,
+      "toolchains": [
+        "rustc",
+        "cargo"
+      ]
+    },
+    {
+      "argv": [
         "uv",
         "run",
         "--python",
@@ -9311,14 +9338,14 @@
         }
       },
       "rust": {
-        "budget_seconds": 19800,
+        "budget_seconds": 20040,
         "critical_path_seconds": 9000,
         "headroom_seconds": 0,
         "job_reserve_seconds": 240,
-        "projected_makespan_seconds": 19560,
-        "required_job_seconds": 19800,
+        "projected_makespan_seconds": 19800,
+        "required_job_seconds": 20040,
         "resource_capacity_floor_seconds": {
-          "compiler-build-resource": 19560
+          "compiler-build-resource": 19800
         }
       },
       "rust_security": {

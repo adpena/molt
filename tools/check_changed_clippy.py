@@ -14,10 +14,12 @@ identity and execution budget; commands without one remain unchanged:
 * lock and understood local-patch changes reach consumers in the union of the
   base and current locked graphs; policy changes and unproven identities reach
   the whole workspace, as does shared Rust source outside Cargo projects;
-* a path inside a separate Cargo project (excluded or standalone) reaches only
-  that project; rust-toolchain.toml, clippy.toml and .cargo/ reach them all;
+* a path inside a separate Cargo project (excluded or standalone) reaches that
+  project, as does a reached member the project path-depends on, read from its
+  own manifests; rust-toolchain.toml, clippy.toml and .cargo/ reach them all;
 * a `--workspace` command covers every member, a `-p` command its packages,
-  and a command with its own `cwd` the separate project there.
+  and a Cargo command with its own `cwd` or `--manifest-path` the separate
+  project there, whatever its subcommand.
 
 Each selected command runs with its declared toolchains projected exactly as
 tools/toolchain_env.py projects them, so the gate and CI lint the same cells.
@@ -37,7 +39,7 @@ import argparse
 import json
 import os
 import sys
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from pathlib import Path, PurePosixPath
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -71,6 +73,7 @@ from tools.proof_plan import (  # noqa: E402
 from tools.cargo_reach import (  # noqa: E402
     base_reader,
     changed_paths,
+    consuming_projects,
     Reach,
     Workspace,
     dependency_reach,
@@ -103,6 +106,21 @@ def clippy_argv(command: ProofCommand) -> tuple[str, ...] | None:
     if invocation.subcommand != "clippy":
         raise ValueError(f"{command.id}: lint operation does not invoke Cargo clippy")
     return operation.command
+
+
+def project_of(command: ProofCommand) -> str | None:
+    """The separate Cargo project a Cargo command runs in (`cwd` or
+    `--manifest-path`); None for the root workspace or a non-Cargo command."""
+    if _basename(command.argv[0]) not in {"cargo", "cargo.exe"}:
+        return None
+    if (cwd := command.data.get("cwd")) is not None:
+        return PurePosixPath(cwd).as_posix()
+    invocation = command_admission.parse_cargo_invocation(command.argv)
+    manifests = [
+        value for name, value in invocation.option_values if name == "--manifest-path"
+    ]
+    directory = PurePosixPath(manifests[-1]).parent.as_posix() if manifests else "."
+    return None if directory == "." else directory
 
 
 def clippy_packages(command: ProofCommand) -> frozenset[str] | None:
@@ -151,7 +169,9 @@ def local_clippy_commands(plan: ProofPlan) -> tuple[ProofCommand, ...]:
         if (cell.data["os"], cell.data["arch"]) == host
     }
     clippy = tuple(
-        command for command in plan.commands if clippy_argv(command) is not None
+        command
+        for command in plan.commands
+        if clippy_argv(command) is not None or project_of(command) is not None
     )
     host_commands: dict[str, list[ProofCommand]] = {}
     for command in clippy:
@@ -176,17 +196,24 @@ def local_clippy_commands(plan: ProofPlan) -> tuple[ProofCommand, ...]:
 
 
 def select(
-    commands: Iterable[ProofCommand], change: Reach
+    commands: Iterable[ProofCommand],
+    change: Reach,
+    consumers: Mapping[str, frozenset[str]] | None = None,
 ) -> tuple[tuple[ProofCommand, str], ...]:
-    """Commands the change reaches, each with the reason it was selected."""
+    """Commands the change reaches, each with the reason it was selected.
+    `consumers` maps a separate project to the reached members it
+    path-depends on (`cargo_reach.consuming_projects`)."""
     selected: list[tuple[ProofCommand, str]] = []
     for command in commands:
-        cwd = command.data.get("cwd")
-        if cwd is not None:
+        project = project_of(command)
+        if project is not None:
             if change.toolchain:
                 selected.append((command, "Rust toolchain or clippy configuration"))
-            elif PurePosixPath(cwd).as_posix() in change.projects:
-                selected.append((command, f"standalone project {cwd}"))
+            elif project in change.projects:
+                selected.append((command, f"changed project {project}"))
+            elif reached := (consumers or {}).get(project):
+                members = ", ".join(sorted(reached))
+                selected.append((command, f"{project} path-depends on {members}"))
             continue
         covered = clippy_packages(command)
         if not change.packages:
@@ -206,9 +233,9 @@ def presubmit_deferral(command: ProofCommand, *, root: Path = ROOT) -> str | Non
     A lint in a profile whose root is `release` repeats the dev lint without
     debug assertions; a `--no-default-features` lint proves a feature tier
     builds clean. Both are feature-gating proofs postsubmit owns. A
-    separate project (`cwd`) has only its own cell, so it always runs.
+    separate project has only its own cell, so it always runs.
     """
-    if command.data.get("cwd") is not None:
+    if project_of(command) is not None:
         return None
     argv = clippy_argv(command)
     if argv is None:
@@ -235,7 +262,7 @@ def run(command: ProofCommand, plan: ProofPlan) -> int:
         toolchain_environment(plan, plan.required_toolchains(command), environ=env)
     )
     cwd = ROOT / str(command.data.get("cwd", "."))
-    operation = clippy_argv(command)
+    operation = command.argv if project_of(command) else clippy_argv(command)
     if operation is None:
         raise ValueError(f"{command.id}: command has no Cargo clippy operation")
     if operation == command.argv:
@@ -278,7 +305,17 @@ def main(argv: list[str] | None = None) -> int:
     paths = changed_paths(args.base)
     workspace = Workspace.load(ROOT)
     change = dependency_reach(workspace, paths, base_reader(args.base))
-    selected = select(local_clippy_commands(plan), change)
+    commands = local_clippy_commands(plan)
+    projects = {project for command in commands if (project := project_of(command))}
+    try:
+        # A project's manifests are read only once its boundary is admitted.
+        for project in sorted(projects):
+            require_cargo_workspace_root(ROOT / project / "Cargo.toml")
+        consumers = consuming_projects(workspace, projects, change.packages)
+    except ValueError as exc:
+        print(f"changed-clippy: {exc}", file=sys.stderr)
+        return 1
+    selected = select(commands, change, consumers)
     if mode == "presubmit":
         kept: list[tuple[ProofCommand, str]] = []
         for command, reason in selected:
@@ -297,7 +334,7 @@ def main(argv: list[str] | None = None) -> int:
         # standalone failure must not follow a full workspace clippy build.
         for command, _reason in selected:
             require_cargo_workspace_root(
-                ROOT / str(command.data.get("cwd", ".")) / "Cargo.toml"
+                ROOT / (project_of(command) or ".") / "Cargo.toml"
             )
     except ValueError as exc:
         print(f"changed-clippy: {exc}", file=sys.stderr)

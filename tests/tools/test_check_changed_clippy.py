@@ -261,9 +261,38 @@ def test_toolchain_inputs_also_reach_standalone_projects(workspace, path: str) -
 
 def test_separate_project_change_selects_only_its_own_command(workspace) -> None:
     assert _selected(workspace, "deploy/simd/src/lib.rs") == {
-        "simd": "standalone project deploy/simd"
+        "simd": "changed project deploy/simd"
     }
     assert _selected(workspace, "crates/excluded/src/lib.rs") == {}
+
+
+def test_member_change_selects_the_separate_projects_that_path_depend_on_it(
+    workspace: cargo_reach.Workspace,
+) -> None:
+    # A fuzz project in its own workspace depends on backend; a change to core
+    # reaches it through runtime and backend, as HF-1072 reached the fuzzer.
+    _package(
+        workspace.root, "crates/backend/fuzz", "fuzz", 'backend = { path = ".." }\n'
+    )
+    manifest = workspace.root / "crates/backend/fuzz/Cargo.toml"
+    manifest.write_text(manifest.read_text(encoding="utf-8") + "[workspace]\n")
+    check = _command(
+        "fuzz",
+        ["cargo", "check", "--manifest-path", "crates/backend/fuzz/Cargo.toml"],
+    )
+    for path, expected in (
+        (
+            "crates/core/src/lib.rs",
+            {"fuzz": "crates/backend/fuzz path-depends on backend"},
+        ),
+        ("crates/tool/a.rs", {}),
+    ):
+        change = cargo_reach.reach(workspace, [path])
+        consumers = cargo_reach.consuming_projects(
+            workspace, [gate.project_of(check)], change.packages
+        )
+        selected = gate.select([check], change, consumers)
+        assert {command.id: reason for command, reason in selected} == expected
 
 
 def test_clippy_command_without_a_package_scope_is_refused() -> None:
@@ -292,8 +321,8 @@ def test_every_local_proof_plan_clippy_command_names_real_packages(monkeypatch) 
     }
     members = set(workspace_package_names(ROOT))
     for command in commands:
-        if command.data.get("cwd") is not None:
-            assert (ROOT / command.data["cwd"] / "Cargo.toml").is_file(), command.id
+        if (project := gate.project_of(command)) is not None:
+            assert (ROOT / project / "Cargo.toml").is_file(), command.id
             continue
         packages = gate.clippy_packages(command)
         assert packages is None or packages <= members, command.id
@@ -332,6 +361,7 @@ def test_local_clippy_reuses_only_the_declared_host_execution(
         if (
             command.argv[:2] == ("cargo", "clippy")
             or command is by_id["rust.clippy.wasi32"]
+            or gate.project_of(command) is not None
         )
         and "pre-push" in command.data["tiers"]
     )

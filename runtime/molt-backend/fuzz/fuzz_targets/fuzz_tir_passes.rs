@@ -1,7 +1,7 @@
 #![no_main]
 use libfuzzer_sys::fuzz_target;
 
-use molt_ir::deterministic_hash::HashMap;
+use molt_ir::backend_environment::BackendEnvironment;
 
 use molt_backend::tir::blocks::{BlockId, LoopRole, Terminator, TirBlock};
 use molt_backend::tir::function::TirFunction;
@@ -225,8 +225,10 @@ fuzz_target!(|data: &[u8]| {
         return;
     }
 
-    // Run the full optimization pipeline. A panic is a pass defect.
+    // Run the full optimization pipeline. A panic is a pass defect. No
+    // setting is present, so a fuzz run never reads the host environment.
     let stats = passes::run_pipeline_with_translation_validation(
+        &BackendEnvironment::default(),
         &mut func,
         &TargetInfo::native_release_fast(),
     );

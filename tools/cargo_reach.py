@@ -153,6 +153,31 @@ def reach(workspace: Workspace, paths: Iterable[str]) -> Reach:
     return Reach(packages, whole_workspace, toolchain, frozenset(projects))
 
 
+def consuming_projects(
+    workspace: Workspace, directories: Iterable[str], packages: frozenset[str]
+) -> dict[str, frozenset[str]]:
+    """Separate projects among `directories` that path-depend on a member in
+    `packages`, each with those members, read from the project's own
+    manifests as Cargo reads them."""
+    names = {
+        (workspace.root / directory / "Cargo.toml").resolve(): name
+        for directory, name in workspace.members.items()
+    }
+    consumers: dict[str, frozenset[str]] = {}
+    for directory in directories:
+        own = (workspace.root / directory / "Cargo.toml").resolve()
+        facts = workspace_manifest_facts(workspace.root / directory)
+        # The reach is closed over members, so a direct edge decides.
+        reached = {
+            names.get(edge.dependency_manifest)
+            for edge in facts.dependencies
+            if edge.source_manifest == own
+        }
+        if reached := frozenset(name for name in reached if name in packages):
+            consumers[directory] = reached
+    return consumers
+
+
 def dependency_reach(
     workspace: Workspace, paths: Iterable[str], read_base: Callable[[str], str]
 ) -> Reach:
