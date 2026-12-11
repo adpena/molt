@@ -584,6 +584,7 @@ impl Emitter<'_> {
             let context = ModuleCallableContext {
                 scopes: source.lexical_scopes(),
                 scope: plan.scope,
+                variables: &plan.code.variables,
                 module: input.module,
                 global_layout: input.global_layout,
                 class_free: !plan.code.freevars.is_empty(),
@@ -614,6 +615,7 @@ impl Emitter<'_> {
             Some(ModuleCallableContext {
                 scopes: source.lexical_scopes(),
                 scope: plan.scope,
+                variables: &plan.code.variables,
                 module: input.module,
                 global_layout: input.global_layout,
                 class_free,
@@ -877,7 +879,7 @@ impl Emitter<'_> {
         evaluator.raise_builtin(BuiltinExc::NotImplementedError, None, pos);
         evaluator.push(OpIR::new(OpKind::EndIf), pos);
         let result = evaluator.annotation_mapping(items, pos);
-        evaluator.exit(result, pos);
+        evaluator.exit(result, pos)?;
         evaluator.append_callable_unwind();
         let mut locations = FrameLocations::from_body(&evaluator.ops);
         let table = locations.code_table(i64::from(location.line));

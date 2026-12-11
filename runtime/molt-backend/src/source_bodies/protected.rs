@@ -11,7 +11,13 @@ use molt_ir::tir::op_kinds_generated::ExceptionEdgeKind;
 use molt_ir::{OpIR, OpKind};
 
 #[derive(Clone)]
-pub(super) enum Region {
+pub(super) enum Region<'t> {
+    Finally {
+        handler: i64,
+        outer: i64,
+        body: &'t [NodeId],
+        position: Position,
+    },
     With(Manager),
     Try {
         handler: i64,
@@ -35,7 +41,7 @@ pub(super) struct Manager {
     exit: [String; 2],
 }
 
-impl Emitter<'_> {
+impl<'t> Emitter<'t> {
     pub(super) fn enter_exception_stack(&mut self) {
         let baseline = [OpKind::ExceptionStackEnter, OpKind::ExceptionStackDepth].map(|kind| {
             let name = self.temp();
@@ -132,7 +138,6 @@ impl Emitter<'_> {
             outer,
             exit: exit.expect("exit method"),
         }));
-        let entry = self.homes.clone();
         if let Some(target) = optional_vars {
             self.assign_target(target, entered.name, position)?;
         }
@@ -149,19 +154,38 @@ impl Emitter<'_> {
         self.close_manager(&manager, Exit::Raise, pos);
         self.emit_label(OpKind::Label, done, pos);
         // A suppressed exception can arrive before any store in this item.
-        self.join_homes(&entry);
-        self.join_unknown_predecessor();
+        self.homes.fill(Home::MaybeUnbound);
         self.current_line = None;
         Ok(StatementExit::Normal)
     }
 
     // The result has already been captured. An exit failure belongs to
     // the enclosing scope, never to the manager whose exit was invoked.
-    pub(super) fn leave_regions(&mut self, exit: Exit, pos: Option<Position>) {
+    pub(super) fn leave_regions(&mut self, exit: Exit, pos: Option<Position>) -> Lowered<bool> {
         use RegionAction as A;
         let saved = self.exception_label;
         'unwind: for index in (0..self.regions.len()).rev() {
             match self.regions[index].clone() {
+                Region::Finally {
+                    handler,
+                    outer,
+                    body,
+                    position,
+                } => {
+                    self.exception_label = outer;
+                    self.emit_label(OpKind::TryEnd, handler, pos);
+                    // As in CPython's unwind_fblock, the continuation owns
+                    // the evaluated result. A transfer inside cleanup can
+                    // only see regions outside the one it is replacing.
+                    let suspended = self.regions.split_off(index);
+                    self.current_line = None;
+                    let cleanup = self.branch(body, position, &mut Self::statement)?;
+                    self.regions.extend(suspended);
+                    if cleanup != StatementExit::Normal {
+                        self.exception_label = saved;
+                        return Ok(false);
+                    }
+                }
                 Region::Try { handler, outer } => {
                     self.exception_label = outer;
                     self.emit_label(OpKind::TryEnd, handler, pos);
@@ -215,9 +239,93 @@ impl Emitter<'_> {
             }
         }
         self.exception_label = saved;
+        Ok(true)
     }
 
-    pub(super) fn try_except(
+    pub(super) fn try_statement(
+        &mut self,
+        body: &[NodeId],
+        handlers: &[NodeId],
+        orelse: &[NodeId],
+        finalbody: &'t [NodeId],
+        position: Position,
+    ) -> Lowered<StatementExit> {
+        if finalbody.is_empty() {
+            return self.try_except(body, handlers, orelse, position);
+        }
+        let pos = Some(position);
+        let handler = self.label();
+        let outer = std::mem::replace(&mut self.exception_label, handler);
+        self.start_protected(handler, pos);
+        self.regions.push(Region::Finally {
+            handler,
+            outer,
+            body: finalbody,
+            position,
+        });
+        let exit = if handlers.is_empty() {
+            self.branch(body, position, &mut Self::statement)?
+        } else {
+            self.try_except(body, handlers, orelse, position)?
+        };
+        self.regions.pop();
+        self.exception_label = outer;
+        let normal = self.label();
+        if exit == StatementExit::Normal {
+            self.emit_label(OpKind::TryEnd, handler, pos);
+            self.emit_label(OpKind::Jump, normal, pos);
+        }
+        let normal_homes = self.homes.clone();
+        self.emit_label(OpKind::Label, handler, pos);
+        self.emit_label(OpKind::TryEnd, handler, pos);
+        self.push(OpIR::new(OpKind::ExceptionPush), pos);
+        let original = self.finally_pending(pos);
+        self.emit_effect(OpKind::ExceptionContextSet, [original.clone()], pos);
+        self.push(OpIR::new(OpKind::ExceptionClear), pos);
+        self.homes.fill(Home::MaybeUnbound);
+        self.current_line = None;
+        // A pending exception makes this cleanup a handler. Its caught
+        // context must be restored on every exit, including replacement.
+        let failed = self.label();
+        self.exception_label = failed;
+        self.start_protected(failed, pos);
+        self.regions.push(Region::Handler {
+            handler: failed,
+            outer,
+            bound: None,
+        });
+        let cleanup = self.branch(finalbody, position, &mut Self::statement)?;
+        self.regions.pop();
+        self.exception_label = outer;
+        if cleanup == StatementExit::Normal {
+            self.end_handler(failed, None, Exit::Normal, pos);
+            self.raise_prepared(original, pos);
+        }
+        self.failed_handler(failed, None, outer, pos);
+        if exit != StatementExit::Normal {
+            return Ok(exit);
+        }
+        self.emit_label(OpKind::Label, normal, pos);
+        self.homes = normal_homes;
+        self.homes.resize(self.slots.len(), Home::MaybeUnbound);
+        self.current_line = None;
+        self.branch(finalbody, position, &mut Self::statement)
+    }
+
+    fn failed_handler(
+        &mut self,
+        cleanup: i64,
+        bound: Option<usize>,
+        outer: i64,
+        pos: Option<Position>,
+    ) {
+        self.emit_label(OpKind::Label, cleanup, pos);
+        self.end_handler(cleanup, bound, Exit::Raise, pos);
+        self.forward_exception(outer, pos);
+        self.emit_label(OpKind::Jump, outer, pos);
+    }
+
+    fn try_except(
         &mut self,
         body: &[NodeId],
         handlers: &[NodeId],
@@ -288,10 +396,7 @@ impl Emitter<'_> {
                 self.end_handler(cleanup, bound, Exit::Normal, pos);
                 self.emit_label(OpKind::Jump, done, pos);
             }
-            self.emit_label(OpKind::Label, cleanup, pos);
-            self.end_handler(cleanup, bound, Exit::Raise, pos);
-            self.forward_exception(outer, pos);
-            self.emit_label(OpKind::Jump, outer, pos);
+            self.failed_handler(cleanup, bound, outer, pos);
             self.exception_label = failed;
             if type_.is_some() {
                 self.push(OpIR::new(OpKind::EndIf), pos);
@@ -318,6 +423,12 @@ impl Emitter<'_> {
         self.emit_label(OpKind::Label, done, pos);
         self.homes.fill(Home::MaybeUnbound);
         Ok(StatementExit::Normal)
+    }
+
+    pub(super) fn finally_pending(&mut self, pos: Option<Position>) -> String {
+        let mut observer = OpIR::new(OpKind::ExceptionFinallyPendingObserver);
+        observer.cold_mut().exception_source = Some(ExceptionEdgeKind::Unwind);
+        self.value(observer, pos).name
     }
 
     fn take_pending(&mut self, pos: Option<Position>) -> String {

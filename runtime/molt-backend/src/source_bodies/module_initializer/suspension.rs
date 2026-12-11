@@ -146,7 +146,7 @@ impl<'t> Emitter<'t> {
         if exit == StatementExit::Normal {
             let pos = plan.statements.last().and_then(|&id| tree.position(id));
             let none = emit.literal(&Constant::None, pos);
-            emit.exit(none, pos);
+            emit.exit(none, pos)?;
         }
         let frame = emit.stateful.take().expect("stateful lexical frame");
         emit.ops[dispatch].op.value = Some(frame.next_offset);
@@ -326,7 +326,7 @@ impl<'t> Emitter<'t> {
         self.emit_label(OpKind::Label, unwind, Some(pos));
         self.emit_label(OpKind::TryEnd, unwind, Some(pos));
         self.push(OpIR::new(OpKind::ExceptionPush), Some(pos));
-        let original = self.task_finally_pending(Some(pos));
+        let original = self.finally_pending(Some(pos));
         let mut context = OpIR::new(OpKind::ExceptionContextSet);
         context.args = Some(vec![original.clone()]);
         context.cold_mut().exception_source = Some(ExceptionEdgeKind::Unwind);
@@ -334,7 +334,7 @@ impl<'t> Emitter<'t> {
         self.push(OpIR::new(OpKind::ExceptionClear), Some(pos));
         self.current_line = None;
         self.task_cleanup_body(cleanup, pos)?;
-        let replacement = self.task_finally_pending(Some(pos));
+        let replacement = self.finally_pending(Some(pos));
         let none = self.literal(&Constant::None, Some(pos)).name;
         let has_replacement =
             self.emit_value(OpKind::IsNot, [replacement.clone(), none], Some(pos));
@@ -418,12 +418,6 @@ impl<'t> Emitter<'t> {
         op.args = Some(vec![value]);
         op.cold_mut().exception_source = Some(ExceptionEdgeKind::Unwind);
         self.push(op, pos);
-    }
-
-    fn task_finally_pending(&mut self, pos: Option<Position>) -> String {
-        let mut observer = OpIR::new(OpKind::ExceptionFinallyPendingObserver);
-        observer.cold_mut().exception_source = Some(ExceptionEdgeKind::Unwind);
-        self.value(observer, pos).name
     }
 
     fn check_task_suspension(&self) -> Lowered<()> {

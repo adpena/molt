@@ -162,6 +162,7 @@ pub fn lower_callable_bodies(source: &ProgramSource) -> CallableBodies {
 }
 
 struct ModuleCallableContext<'a> {
+    variables: &'a [&'a str],
     scopes: &'a ScopeTree,
     scope: ScopeId,
     module: &'a str,
@@ -271,7 +272,7 @@ struct Emitter<'t> {
     exception_label: i64,
     exception_baseline: Option<[String; 2]>,
     next_label: i64,
-    regions: Vec<Region>,
+    regions: Vec<Region<'t>>,
     module: Option<String>,
     class_namespace: Option<ClassNamespace<'t>>,
     class_free_cell: Option<String>,
@@ -393,6 +394,28 @@ impl<'t> Emitter<'t> {
         // import decisions have to wait for the module graph.
         emitter.callable_scope = Some((scopes, scope));
         let class_free = context.as_ref().is_some_and(|context| context.class_free);
+        // Slots belong to the code object, including assignments after a
+        // terminator and stores in cleanup suites entered on multiple edges.
+        let layout;
+        let variables = if let Some(context) = &context {
+            context.variables
+        } else {
+            layout = source
+                .code_name_layout(owner)
+                .ok_or((BodyRefusal::DeclarationLayout, None))?;
+            &layout.variables
+        };
+        if !variables
+            .iter()
+            .take(parameters.len())
+            .copied()
+            .eq(parameters.iter().map(String::as_str))
+        {
+            return Err((BodyRefusal::DeclarationLayout, None));
+        }
+        for name in &variables[parameters.len()..] {
+            emitter.local_slot(name);
+        }
         if let Some(context) = context {
             emitter.module_layout = Some((context.module, context.global_layout));
             emitter.module_imports = Some(context.imports);
@@ -433,20 +456,19 @@ impl<'t> Emitter<'t> {
             match tree.node(owner) {
                 Node::Lambda { body, .. } => {
                     let result = emitter.expression(*body)?;
-                    emitter.exit(result, tree.position(*body));
+                    emitter.exit(result, tree.position(*body))?;
                 }
                 Node::FunctionDef { body, .. } => {
                     let mut exit = StatementExit::Normal;
                     for &stmt in body {
                         if exit != StatementExit::Normal {
-                            emitter.refusal_node.get_or_insert(stmt);
-                            return Err(BodyRefusal::Statement);
+                            break;
                         }
                         exit = statement(&mut emitter, stmt)?;
                     }
                     if exit != StatementExit::Return {
                         let value = emitter.literal(&Constant::None, None);
-                        emitter.exit(value, body.last().and_then(|id| tree.position(*id)));
+                        emitter.exit(value, body.last().and_then(|id| tree.position(*id)))?;
                     }
                 }
                 _ => unreachable!(),
@@ -594,7 +616,7 @@ impl<'t> Emitter<'t> {
         self.value(op, pos).name
     }
 
-    fn exit(&mut self, operand: Operand, pos: Option<Position>) {
+    fn exit(&mut self, operand: Operand, pos: Option<Position>) -> Lowered<()> {
         let value = if operand.home.is_some() || operand.borrows {
             let mut capture = OpIR::new(OpKind::BindingAlias);
             capture.args = Some(vec![operand.name]);
@@ -602,13 +624,16 @@ impl<'t> Emitter<'t> {
         } else {
             operand
         };
-        self.leave_regions(Exit::Return, pos);
+        if !self.leave_regions(Exit::Return, pos)? {
+            return Ok(());
+        }
         self.restore_exception_stack(false);
         self.prepare_stateful_return();
         self.push(OpIR::new(OpKind::TraceExit), pos);
         let mut ret = OpIR::new(OpKind::Ret);
         ret.args = Some(vec![value.name]);
         self.push(ret, pos);
+        Ok(())
     }
 
     fn statement_line(&mut self, id: NodeId) -> Lowered<Position> {
@@ -736,7 +761,7 @@ impl<'t> Emitter<'t> {
                 } else {
                     Exit::Continue
                 };
-                self.leave_regions(exit, Some(pos));
+                self.leave_regions(exit, Some(pos))?;
                 Ok(StatementExit::Return)
             }
             Node::With {
@@ -752,12 +777,8 @@ impl<'t> Emitter<'t> {
                 handlers,
                 orelse,
                 finalbody,
-            } if self.callable_scope.is_some()
-                && self.stateful.is_none()
-                && finalbody.is_empty()
-                && !handlers.is_empty() =>
-            {
-                self.try_except(body, handlers, orelse, pos)
+            } if self.callable_scope.is_some() && self.stateful.is_none() => {
+                self.try_statement(body, handlers, orelse, finalbody, pos)
             }
             Node::Try {
                 is_star: false,
@@ -792,7 +813,7 @@ impl<'t> Emitter<'t> {
                     Some(value) => self.expression(*value)?,
                     None => self.literal(&Constant::None, Some(pos)),
                 };
-                self.exit(result, Some(pos));
+                self.exit(result, Some(pos))?;
                 Ok(StatementExit::Return)
             }
             Node::Raise { exc, cause } if self.callable_scope.is_some() => {
@@ -1089,6 +1110,12 @@ impl<'t> Emitter<'t> {
         slot
     }
 
+    // Physical slots are dense and cannot collide with source parameters
+    // or reserved SimpleIR operands such as the null singleton.
+    fn transport_name(slot: usize) -> String {
+        format!(".home{slot}")
+    }
+
     fn store_fast_name(&mut self, name: &str, value: String, pos: Option<Position>) {
         let slot = self.local_slot(name);
         self.homes[slot] = Home::Bound;
@@ -1098,7 +1125,7 @@ impl<'t> Emitter<'t> {
         let view = self.value(store, pos);
         // The frame owns the binding and SSA carries its view across branches.
         let mut transport = OpIR::new(OpKind::StoreVar);
-        transport.var = Some(name.to_owned());
+        transport.var = Some(Self::transport_name(slot));
         transport.args = Some(vec![view.name]);
         self.effect(transport, pos);
     }
@@ -1310,8 +1337,7 @@ impl<'t> Emitter<'t> {
         let mut exit = StatementExit::Normal;
         for &stmt in statements {
             if exit != StatementExit::Normal {
-                // A dead suffix can contribute declarations and locations.
-                return Err(BodyRefusal::Statement);
+                break;
             }
             exit = statement(self, stmt)?;
             if exit == StatementExit::Return {
@@ -1580,12 +1606,21 @@ impl<'t> Emitter<'t> {
     }
 
     fn load_local(&mut self, slot: usize, name: &str, pos: Option<Position>) -> Operand {
-        let value = if self.writable_frame || self.homes[slot] != Home::Entry {
-            let mut load = OpIR::new(OpKind::FrameHomeLoad);
-            load.value = Some(slot as i64);
-            self.value(load, pos).name
-        } else {
-            self.operands[slot].clone()
+        let value = match self.homes[slot] {
+            Home::Entry if !self.writable_frame => self.operands[slot].clone(),
+            // Every reaching store published a view. Let SSA place the
+            // loop and branch joins. A writer or an exceptional predecessor
+            // instead requires the live home, including its missing sentinel.
+            Home::Bound if !self.writable_frame && slot >= self.operands.len() => {
+                let mut load = OpIR::new(OpKind::LoadVar);
+                load.var = Some(Self::transport_name(slot));
+                self.value(load, pos).name
+            }
+            _ => {
+                let mut load = OpIR::new(OpKind::FrameHomeLoad);
+                load.value = Some(slot as i64);
+                self.value(load, pos).name
+            }
         };
         let view = Operand {
             name: value,
@@ -1958,12 +1993,22 @@ mod tests {
     #[test]
     fn dead_literal_after_returning_branches_is_not_emitted() {
         let lowered = bodies(
-            "def dead(x):\n if x: return 1\n else: return 2\n return 3\ndef complete(x):\n if x: return 1\n else: return 2\n",
+            "def dead(x):\n if x: return 1\n else: return 2\n dead_local = 3\ndef complete(x):\n if x: return 1\n else: return 2\n",
             15,
         );
-        assert_eq!(lowered.admitted.len(), 1);
-        assert_eq!(lowered.admitted[0].owner.line, 5);
-        assert_eq!(refused(&lowered, BodyRefusal::Statement), 1);
+        assert_eq!(lowered.admitted.len(), 2);
+        let dead = lowered
+            .admitted
+            .iter()
+            .find(|row| row.owner.line == 1)
+            .unwrap();
+        assert_eq!(dead.locals, ["dead_local"]);
+        assert!(
+            !dead
+                .ops
+                .iter()
+                .any(|row| row.op.kind == OpKind::Const && row.op.value == Some(3))
+        );
     }
 
     #[test]
@@ -2090,12 +2135,6 @@ mod tests {
             15,
         );
         assert_eq!(refused(&captured, BodyRefusal::NonParameterRead), 1);
-        let unsupported = bodies(
-            "def f(x):\n    x.start()\n    try: x.stop()\n    finally: x.close()\n",
-            15,
-        );
-        assert!(unsupported.admitted.is_empty());
-        assert_eq!(refused(&unsupported, BodyRefusal::Statement), 1);
     }
 
     #[test]
@@ -2146,7 +2185,7 @@ mod tests {
             .position(|kind| *kind == OpKind::StoreVar)
             .unwrap();
         assert_eq!(body.ops[store - 1].op.kind, OpKind::FrameHomeStore);
-        assert_eq!(body.ops[store].op.var.as_deref(), Some("chosen"));
+        let variable = body.ops[store].op.var.as_ref().unwrap();
         assert_eq!(
             body.ops[store].op.args.as_ref().unwrap().first(),
             body.ops[store - 1].op.out.as_ref()
@@ -2191,7 +2230,9 @@ mod tests {
         assert_eq!(
             body.ops
                 .iter()
-                .filter(|row| row.op.kind == OpKind::FrameHomeLoad && row.op.value == Some(3))
+                .filter(
+                    |row| row.op.kind == OpKind::LoadVar && row.op.var.as_ref() == Some(variable)
+                )
                 .count(),
             2
         );
