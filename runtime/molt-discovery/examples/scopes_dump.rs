@@ -142,7 +142,13 @@ fn main() -> io::Result<()> {
                 } else {
                     storage(scopes, id, &name, &own)
                 };
-                blocks[host].2.entry(name).or_insert(class);
+                // CPython keeps one slot per name in the merged block, saved and
+                // restored around the comprehension: a cell the comprehension
+                // owns makes the host's name a cell.
+                let entry = blocks[host].2.entry(name).or_insert(class);
+                if class == "cell" {
+                    *entry = class;
+                }
             }
         }
         for (header, _, names) in blocks {
