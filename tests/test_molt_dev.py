@@ -12176,6 +12176,46 @@ def test_farm_exec_runs_one_command_at_the_exact_commit(
         assert rc == 0 and f"logs: {tmp_path}" in output.out
 
 
+def test_farm_exec_observes_changed_external_script_at_same_path(
+    drv: ModuleType,
+    origin_and_clone: tuple[Path, Path],
+    tmp_path: Path,
+    borrowed_gate_python: object,
+) -> None:
+    from tools import trunk_landing
+    from tools.proof_plan import CargoTargetAccess
+
+    _, work = origin_and_clone
+    script = tmp_path / "job.py"
+    command = (
+        sys.executable,
+        "-c",
+        "import runpy, sys; runpy.run_path(sys.argv[1])",
+        str(script),
+    )
+    commit = _commit_file(work, "tools/proof_plan.toml", _CARGO_TOOL_POLICY, "policy")
+    request = trunk_landing.landing_request(
+        commit,
+        _git(work, "rev-parse", "HEAD^{tree}").stdout.strip(),
+        [
+            SelectedGate(
+                command, ("cargo",), cargo_target_access=CargoTargetAccess.ISOLATED
+            )
+        ],
+        config=GateConfig.load(work / "tools/proof_plan.toml"),
+        keep_going=False,
+        purpose=trunk_landing.FarmPurpose.EXEC,
+    )
+    for code in (0, 1):
+        script.write_text(f"raise SystemExit({code})", encoding="utf-8")
+        output = tmp_path / f"output-{code}"
+        output.mkdir()
+        rc = trunk_landing.execute({"landing": request, "checkout": str(work)}, output)
+        receipt = json.loads((output / "receipt.json").read_bytes())
+        assert rc == code
+        assert receipt["status"] == ("failure" if code else "success"), receipt
+
+
 def test_a_remote_landing_request_names_the_toolchains_admission_records() -> None:
     """The remote host fingerprints each gate's toolchain closure (a cargo gate
     also admits git). The request must name that same closure, or a passing
