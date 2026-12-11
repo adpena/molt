@@ -1,0 +1,239 @@
+"""CPython differential for module resolution (HF-938, discovery slice 1a).
+
+The contract is "Discovery and entry resolution contract" in
+docs/design/rust_compiler_pipeline.md. The oracle is the target minor's own
+CPython: ``importlib.machinery.PathFinder`` over the same ordered roots, after
+the modules its isolated startup has already imported. The subject is the
+production resolver (``_ModuleResolutionCache.resolve_module`` and
+``package_locations``); slice 1a puts the Rust resolver in its place.
+
+Two universes:
+
+- the pinned stdlib: every module name in the target's ``Lib``, its
+  ``lib-dynload`` and its builtin modules, resolved by Molt from its stdlib root;
+- program roots: each directory that holds programs under ``tests/differential``
+  and ``tests/benchmarks/apps``. CPython puts the script's directory first on
+  ``sys.path``, so a program module can shadow a stdlib module.
+
+A difference is either one of the contract's stated exceptions or a defect.
+"""
+
+from __future__ import annotations
+
+import json
+from collections import Counter
+from pathlib import Path
+
+import pytest
+
+from molt.cli.module_registry import RUNTIME_BUILTIN_MODULES
+from molt.cli.module_resolution import _ModuleResolutionCache, _stdlib_root_path
+from molt.cli.module_stdlib_policy import _stdlib_allowlist
+from molt.target_python import TargetPythonVersion, _parse_target_python_version
+from molt.target_python_policy import REQUIRED_TARGET_PYTHON_SHORT_VERSIONS
+from tests.test_molt_discovery_syntax import _cpython
+
+ROOT = Path(__file__).resolve().parents[1]
+
+pytestmark = pytest.mark.parametrize(
+    "target",
+    tuple(map(_parse_target_python_version, REQUIRED_TARGET_PYTHON_SHORT_VERSIONS)),
+    ids=lambda target: target.short,
+)
+
+# Reads {"roots": [...]} on stdin; an empty list selects the target's own Lib.
+# Prints one JSON row per module: name, kind, tagged file, package, portions.
+_ORACLE = r"""
+import sys
+STARTUP = dict(sys.modules)
+import importlib.machinery as machinery, json, os, sysconfig
+request = json.loads(sys.stdin.read())
+lib = sysconfig.get_paths()["stdlib"]
+dynload = os.path.join(lib, "lib-dynload")
+program = request["roots"]
+tags = [(os.path.realpath(r), "root") for r in program]
+tags += [(os.path.realpath(dynload), "dynload"), (os.path.realpath(lib), "stdlib")]
+path = [*program, lib, dynload]
+def tag(origin):
+    if origin is None:
+        return None
+    real = os.path.realpath(origin)
+    for base, name in tags:
+        if real.startswith(base + os.sep):
+            return name + ":" + os.path.relpath(real, base)
+    return "other:" + real
+names = set()
+for base in program or [lib, dynload]:
+    for current, dirs, files in os.walk(base):
+        rel = os.path.relpath(current, base)
+        parts = () if rel == "." else tuple(rel.split(os.sep))
+        if not all(p.isidentifier() for p in parts):
+            dirs[:] = []
+            continue
+        dirs[:] = sorted(d for d in dirs if d.isidentifier() and d != "site-packages")
+        if parts:
+            names.add(".".join(parts))
+        for file in files:
+            for suffix in machinery.all_suffixes():
+                if file.endswith(suffix):
+                    stem = file[: -len(suffix)]
+                    if stem == "__init__":
+                        pass
+                    elif stem.isidentifier():
+                        names.add(".".join((*parts, stem)))
+                    break
+if not program:
+    names.update(sys.builtin_module_names)
+specs = {}
+def find(name):
+    if name in specs:
+        return specs[name]
+    parent, _, _ = name.rpartition(".")
+    if name in STARTUP and name != "__main__":
+        spec = STARTUP[name].__spec__
+    elif not parent and name in sys.builtin_module_names:
+        spec = machinery.BuiltinImporter.find_spec(name)
+    elif parent:
+        owner = find(parent)
+        locations = None if owner is None else owner.submodule_search_locations
+        spec = None if locations is None else machinery.PathFinder.find_spec(name, list(locations))
+    else:
+        spec = machinery.PathFinder.find_spec(name, path)
+    specs[name] = spec
+    return spec
+def kind(spec):
+    if spec is None:
+        return "absent"
+    if spec.origin in (None, "namespace") and spec.submodule_search_locations is not None:
+        return "namespace"
+    if spec.origin in ("built-in", "frozen") or not spec.has_location:
+        return "builtin"
+    if spec.origin.endswith(tuple(machinery.EXTENSION_SUFFIXES)):
+        return "extension"
+    if spec.origin.endswith(tuple(machinery.BYTECODE_SUFFIXES)):
+        return "bytecode"
+    return "source"
+for name in sorted(names):
+    spec = find(name)
+    k = kind(spec)
+    portions = []
+    if spec is not None and spec.submodule_search_locations is not None and k == "namespace":
+        portions = [tag(p) for p in spec.submodule_search_locations]
+    origin = None if k in ("absent", "namespace", "builtin") else tag(spec.origin)
+    package = spec is not None and spec.submodule_search_locations is not None
+    print(json.dumps([name, k, origin, package, portions]))
+"""
+
+type Row = tuple[str, str | None, bool, tuple[str, ...]]
+
+
+def _oracle(target: TargetPythonVersion, roots: list[Path]) -> dict[str, Row]:
+    output = _cpython(
+        target, _ORACLE, json.dumps({"roots": [str(root) for root in roots]})
+    )
+    rows: dict[str, Row] = {}
+    for line in output.splitlines():
+        name, kind, origin, package, portions = json.loads(line)
+        rows[name] = (kind, origin, package, tuple(portions))
+    return rows
+
+
+def _molt(
+    target: TargetPythonVersion, names: list[str], roots: list[Path]
+) -> dict[str, Row]:
+    stdlib = _stdlib_root_path()
+    allowlist = _stdlib_allowlist(target)
+    cache = _ModuleResolutionCache(target_python=target, module_root_aliases=())
+    bases = [(root.resolve(), "root") for root in roots] + [(stdlib, "stdlib")]
+
+    def tag(path: Path) -> str:
+        real = path.resolve()
+        for base, label in bases:
+            if real.is_relative_to(base):
+                return f"{label}:{real.relative_to(base)}"
+        return f"other:{real}"
+
+    rows: dict[str, Row] = {}
+    for name in names:
+        source = cache.resolve_module(name, roots, stdlib, allowlist)
+        portions = cache.package_locations(name, list(roots), stdlib, allowlist)
+        if source is not None:
+            row = ("source", tag(source), source.name == "__init__.py", ())
+        elif portions:
+            row = ("namespace", None, True, tuple(tag(p) for p in portions))
+        elif name.partition(".")[0] in RUNTIME_BUILTIN_MODULES:
+            row = ("builtin", None, False, ())
+        else:
+            row = ("absent", None, False, ())
+        rows[name] = row
+    return rows
+
+
+def _classify(expected: Row, actual: Row) -> str | None:
+    """None for agreement, an exception id, or the defect class."""
+    if expected == actual:
+        return None
+    kind, origin, _package, _portions = expected
+    # E4: CPython's C modules and startup modules map to Molt's stdlib
+    # sources and Rust intrinsics.
+    if kind in ("builtin", "extension") and (
+        actual[0] == "builtin"
+        or (actual[0] == "source" and (actual[1] or "").startswith("stdlib:"))
+    ):
+        return "E4"
+    # E6: an extension under a program root loads only from an admitted package.
+    if kind == "extension" and (origin or "").startswith("root:"):
+        return "E6"
+    if actual[0] == "absent":
+        return "missing"
+    if kind == "absent":
+        return "extra"
+    if kind != actual[0]:
+        return "kind"
+    if origin != actual[1]:
+        return "file"
+    return "portions"
+
+
+def _program_roots() -> list[Path]:
+    programs = [
+        *(ROOT / "tests/differential").rglob("*.py"),
+        *(ROOT / "tests/benchmarks/apps").glob("*.py"),
+    ]
+    return sorted({path.parent for path in programs})
+
+
+def _defects(target: TargetPythonVersion, roots: list[Path]) -> Counter[str]:
+    expected = _oracle(target, roots)
+    actual = _molt(target, sorted(expected), roots)
+    classes: Counter[str] = Counter()
+    examples: dict[str, list[str]] = {}
+    for name in sorted(expected):
+        verdict = _classify(expected[name], actual[name])
+        if verdict is None:
+            continue
+        classes[verdict] += 1
+        shown = examples.setdefault(verdict, [])
+        if len(shown) < 5:
+            shown.append(f"{name}: CPython {expected[name]} Molt {actual[name]}")
+    label = "stdlib" if not roots else f"{len(roots)} program roots"
+    print(f"{target.short} {label}: {len(expected)} modules, {dict(classes)}")
+    for verdict, shown in sorted(examples.items()):
+        for line in shown:
+            print(f"  {verdict} {line}")
+    return Counter({k: v for k, v in classes.items() if not k.startswith("E")})
+
+
+def test_stdlib_resolution_matches_cpython(target: TargetPythonVersion) -> None:
+    assert _defects(target, []) == Counter()
+
+
+def test_program_root_resolution_matches_cpython(
+    target: TargetPythonVersion,
+) -> None:
+    roots = _program_roots()
+    assert roots
+    defects: Counter[str] = Counter()
+    for root in roots:
+        defects.update(_defects(target, [root]))
+    assert defects == Counter()

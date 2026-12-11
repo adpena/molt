@@ -5542,6 +5542,7 @@
         "tests/test_debug_ir.py",
         "tests/test_molt_discovery_parse_acceptance.py",
         "tests/test_molt_discovery_syntax.py",
+        "tests/test_import_resolution_differential.py",
         "tests/test_molt_discovery_facts.py"
       ],
       "pytest_worker_memory_gb": 1.75,
@@ -5607,6 +5608,7 @@
         "tests/test_debug_ir.py",
         "tests/test_molt_discovery_parse_acceptance.py",
         "tests/test_molt_discovery_syntax.py",
+        "tests/test_import_resolution_differential.py",
         "tests/test_molt_discovery_facts.py"
       ],
       "pytest_worker_memory_gb": 1.75,
