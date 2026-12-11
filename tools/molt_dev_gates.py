@@ -1379,47 +1379,6 @@ def _run_heavy_gates(
             return
 
 
-#: How long a gate the guard stopped at its memory share waits for the host's
-#: free memory to exceed that share before it reruns alone anyway.
-MEMORY_RETRY_WAIT_SECONDS = 600.0
-_MEMORY_RETRY_POLL_SECONDS = 10.0
-
-
-def _alone_memory_grant(
-    runtime: GateRuntime,
-    *,
-    clock: Callable[[], float] = time.monotonic,
-    sleep: Callable[[float], None] = time.sleep,
-) -> HostWorkGrant | None:
-    """The grant a memory-stopped gate reruns alone with: its workers, and the
-    host's free memory beyond the reserve as its share.
-
-    The guard stops a gate's tree at its share of the batch grant, which is
-    the declared per-worker memory times its workers. Rerun alone at that
-    same share, the gate is stopped again while the host has memory free
-    (2026-12-08..10: five postsubmit runs ended inconclusive this way, with
-    17.8-23.3 of 23.5 GB available at each stop). The rerun waits, bounded,
-    until free memory exceeds the first share, and states why.
-    """
-    from molt.host_capacity import HostWorkGrant
-
-    grant = runtime.host_grant
-    if grant is None:
-        return None  # The executor already sizes the block from free memory.
-    deadline = clock() + MEMORY_RETRY_WAIT_SECONDS
-    while True:
-        free = proof_executor.execution_memory_budget(os.environ)
-        if free is None or free > grant.memory_bytes or clock() >= deadline:
-            break
-        runtime.say(
-            f"    retry waits for memory: {free} bytes free beyond the reserve, "
-            f"not above the first share of {grant.memory_bytes} bytes"
-        )
-        sleep(_MEMORY_RETRY_POLL_SECONDS)
-    memory = grant.memory_bytes if free is None else max(free, grant.memory_bytes)
-    return HostWorkGrant(grant.workers, memory)
-
-
 def _retry_whole_gates(
     failed: list[tuple[int, Gate]],
     first: GateFailure | GateMemoryPressure,
@@ -1431,18 +1390,11 @@ def _retry_whole_gates(
         f"    retry: {len(failed)} failed heavy gate(s) alone after: "
         f"{str(first).splitlines()[0]}"
     )
-    alone = runtime
-    if isinstance(first, GateMemoryPressure):
-        alone = replace(runtime, host_grant=_alone_memory_grant(runtime))
-        if alone.host_grant is not None:
-            runtime.say(
-                f"    retry share: {alone.host_grant.memory_bytes} bytes, "
-                f"{alone.host_grant.workers} worker(s)"
-            )
+    # Alone, a memory-stopped gate holds the whole block grant as its limit.
     try:
         _run_executor_block(
             failed,
-            alone,
+            runtime,
             gate_seconds,
             1,
             receipt_kind="heavy-retry" + (f"-{rounds}" if rounds else ""),
@@ -2235,6 +2187,13 @@ def _run_executor_block(
     memory_budget = proof_executor.execution_memory_budget(
         os.environ, grant_bytes=None if grant is None else grant.memory_bytes
     )
+    # The block's grant is each gate's kill limit, fixed for the block; a
+    # declared share only admits and sizes (memory_limits.BlockMemoryLedger).
+    ledger = (
+        None
+        if memory_budget is None
+        else harness_memory_guard.memory_guard.BlockMemoryLedger(memory_budget)
+    )
     cargo_jobs = None
     pytest_cpu_budget = None
     if grant is not None:
@@ -2346,13 +2305,34 @@ def _run_executor_block(
                 memory_slice_bytes=allocation.memory_bytes,
             )
             before = _admit_gate_launch_capacity(runtime, paths, environment, shown)
-            outcome = runtime.run_captured_gate(
-                argv,
-                runtime.repo,
-                environment,
-                lambda: cancel.is_set() or runtime.cancelled(),
-                streams,
+            declared = _gate_work_demand(
+                command.gate, runtime.repo, record.get("pytest_workers") or 1
             )
+            share = declared.workers * declared.bytes_per_worker
+            lease = None if ledger is None else ledger.lease(command.id, share)
+            try:
+                outcome = runtime.run_captured_gate(
+                    argv,
+                    runtime.repo,
+                    environment,
+                    lambda: cancel.is_set() or runtime.cancelled(),
+                    streams,
+                    **({} if lease is None else {"memory_lease": lease}),
+                )
+            finally:
+                if ledger is not None:
+                    ledger.release(command.id)
+            if lease is not None and lease.peak_kb > lease.share_kb:
+                # Not a stop: the declaration is wrong; gate_yield counts these.
+                record["share_overrun"] = {
+                    "peak_bytes": lease.peak_kb * 1024,
+                    "share_bytes": share,
+                    "block_budget_bytes": lease.ledger.budget_kb * 1024,
+                    "trees": [
+                        harness_memory_guard._rss_record_payload(tree)
+                        for tree in outcome.guard_result.peak_trees
+                    ],
+                }
             classified = _classify_gate(
                 outcome,
                 runtime.toolchain_policies,

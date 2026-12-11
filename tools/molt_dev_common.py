@@ -142,6 +142,7 @@ def _run_captured_gate(
     cancelled: Callable[[], bool],
     streams: tuple[Path, Path] | None = None,
     label: str | None = None,
+    memory_lease: harness_memory_guard.memory_guard.MemoryLease | None = None,
 ) -> harness_memory_guard.GuardedCompletedProcess[str]:
     """Run one gate: capture its streams, honor cancellation.
 
@@ -169,6 +170,7 @@ def _run_captured_gate(
         timeout=None,
         cancellation_requested=cancelled,
         progress_label=label,
+        memory_lease=memory_lease,
         **files,
     )
     if not isinstance(proc, harness_memory_guard.GuardedCompletedProcess) or tuple(

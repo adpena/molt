@@ -170,12 +170,15 @@ passing pytest admission requires JUnit beside that gate's exact successful
 stream, including the executor's numbered launch attempts. Failure isolation
 reads the latest attempt's evidence and retains the original gate identity.
 An unclean failure never enters a continuation and records inconclusive main
-health without suspect commits or restoration advice. A gate the guard stops
-at its memory share reruns alone, in any round, with the host's free memory
-beyond the reserve as its share; it first waits up to 600 s for free memory to
-exceed the first share (`_alone_memory_grant`). Until 2026-12-10 the rerun kept
-the batch's share, so it was stopped again while the host had 17.8-23.3 of
-23.5 GB free: five postsubmit runs ended inconclusive that way. Memory pressure
+health without suspect commits or restoration advice. A gate's declared share admits it and sizes its workers; its kill limit is
+its block's grant, fixed for the block (`memory_limits.BlockMemoryLedger`). A
+gate over its own share runs on and its record gains `share_overrun` (peak,
+share, block budget, three largest trees), which `tools/gate_yield.py`
+counts. The guard stops a gate only when the block's trees together exceed
+the block grant, and then only the gate furthest over its share; that gate
+reruns alone, in any round, with the whole grant. Until 2026-12-11 the share
+was also the kill limit: 27 of 33 recorded memory refusals were a gate over
+its own share with at least 4x host headroom, and 0 of 13 retries passed. Memory pressure
 that also stops the rerun alone stops postsubmit as inconclusive without
 replaying independent gates.
 Cancelled work can still

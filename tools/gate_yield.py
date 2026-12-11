@@ -57,6 +57,8 @@ class GateYield:
     flake: int = 0
     cancelled: int = 0
     infrastructure: int = 0
+    # Runs whose tree passed its declared share (the declaration is low).
+    share_overruns: int = 0
     commits: set[str] = field(default_factory=set)
 
     def record(self) -> dict[str, object]:
@@ -70,6 +72,7 @@ class GateYield:
             "flakes": self.flake,
             "cancelled": self.cancelled,
             "infrastructure_failures": self.infrastructure,
+            "share_overruns": self.share_overruns,
             "commits": len(self.commits),
         }
 
@@ -135,6 +138,7 @@ def gate_yields(receipts: list[tuple[Path, dict]]) -> list[GateYield]:
                 gate.peak_rss_bytes, int(command.get("peak_rss_bytes") or 0)
             )
             gate.commits.add(source)
+            gate.share_overruns += command.get("share_overrun") is not None
             reason = command.get("failure_reason")
             if reason is None:
                 continue
@@ -184,13 +188,14 @@ def main(argv: list[str] | None = None) -> int:
     total = sum(gate.seconds for gate in gates) or 1.0
     print(
         f"{'hours':>6} {'share':>6} {'runs':>5} {'cand':>4} {'flake':>5} "
-        f"{'cancl':>5} {'infra':>5}  gate"
+        f"{'cancl':>5} {'infra':>5} {'overrun':>7}  gate"
     )
     for gate in gates[: args.top]:
         print(
             f"{gate.seconds / 3600:6.1f} {100 * gate.seconds / total:5.1f}% "
             f"{gate.runs:5d} {gate.candidate:4d} {gate.flake:5d} "
-            f"{gate.cancelled:5d} {gate.infrastructure:5d}  {gate.command[:110]}"
+            f"{gate.cancelled:5d} {gate.infrastructure:5d} {gate.share_overruns:7d}  "
+            f"{gate.command[:110]}"
         )
     print(
         f"gate-yield: {len(gates)} gates, {total / 3600:.1f} gate-hours in {directory}"

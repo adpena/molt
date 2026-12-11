@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 import os
+import threading
 
 from molt import host_capacity
 from molt.guard_scope import require_guard_stem
@@ -307,3 +308,86 @@ def resolve_memory_limits(
         dynamic_total_rss=dynamic_total_rss,
         dynamic_global_rss=dynamic_global_rss,
     )
+
+
+_GIB_KB = 1024 * 1024
+# The largest kill limit the guard accepts (``max_rss_kb_from_gb``).
+_HARD_LIMIT_KB = int(DEFAULT_HARD_MAX_RSS_GB * _GIB_KB) - 1024
+
+
+class BlockMemoryLedger:
+    """One gate block's memory budget, fixed when admission granted it.
+
+    A gate's declared share admits it and sizes its workers. Its kill limit is
+    the block budget. Each gate's guard reports its tree RSS every poll
+    (``MemoryLease.budget``). A gate over its own share runs on; only when the
+    block's trees together exceed the budget is one stopped: the gate furthest
+    over its share. Linux and macOS both enforce it through the guard's poll.
+    """
+
+    def __init__(self, budget_bytes: int) -> None:
+        self.budget_kb = max(1, min(budget_bytes // 1024, _HARD_LIMIT_KB))
+        self._lock = threading.Lock()
+        self._rss_kb: dict[str, int] = {}
+        self._share_kb: dict[str, int] = {}
+
+    def lease(self, gate: str, share_bytes: int) -> MemoryLease:
+        with self._lock:
+            self._rss_kb[gate] = 0
+            self._share_kb[gate] = max(1, share_bytes // 1024)
+        return MemoryLease(self, gate, max(1, share_bytes // 1024))
+
+    def observe(self, gate: str, rss_kb: int) -> int | None:
+        """Record ``gate``'s tree RSS; the block total when ``gate`` must stop."""
+        with self._lock:
+            self._rss_kb[gate] = rss_kb
+            total = sum(self._rss_kb.values())
+            if total <= self.budget_kb:
+                return None
+            worst = max(
+                self._rss_kb, key=lambda name: self._rss_kb[name] - self._share_kb[name]
+            )
+            return total if worst == gate else None
+
+    def release(self, gate: str) -> None:
+        with self._lock:
+            self._rss_kb.pop(gate, None)
+            self._share_kb.pop(gate, None)
+
+
+@dataclass(slots=True)
+class MemoryLease:
+    """One gate's place in a ``BlockMemoryLedger``; ``budget`` is its guard's
+    ``adaptive_budget_provider``."""
+
+    ledger: BlockMemoryLedger
+    gate: str
+    share_kb: int
+    peak_kb: int = 0
+
+    def budget(self, rss_kb: int) -> AdaptiveMemoryBudget:
+        self.peak_kb = max(self.peak_kb, rss_kb)
+        limit_gb = self.ledger.budget_kb / _GIB_KB
+        total_gb = limit_gb
+        source = "block budget"
+        if (block_kb := self.ledger.observe(self.gate, rss_kb)) is not None:
+            # Below this tree's RSS: the guard stops this gate now.
+            total_gb = max(1, rss_kb - _GIB_KB // 1024) / _GIB_KB
+            source = (
+                f"block trees {block_kb / _GIB_KB:.2f} GiB over the block budget "
+                f"{limit_gb:.2f} GiB; this gate is furthest over its share of "
+                f"{self.share_kb / _GIB_KB:.2f} GiB"
+            )
+        return AdaptiveMemoryBudget(
+            max_process_rss_gb=limit_gb,
+            max_total_rss_gb=total_gb,
+            max_global_rss_gb=limit_gb,
+            reserve_gb=0.0,
+            physical_gb=None,
+            available_gb=None,
+            source=source,
+            accounted_rss_gb=rss_kb / _GIB_KB,
+        )
+
+    def child_rlimit_kb(self) -> int:
+        return child_rlimit_kb_from_gb(self.ledger.budget_kb / _GIB_KB)

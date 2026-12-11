@@ -12020,3 +12020,34 @@ def test_python_timeout_retains_the_blocked_frame_before_termination(
     )
     with pytest.raises(subprocess.TimeoutExpired, match="blocked_child_frame"):
         raise_for_guard_outcome([sys.executable, "-c", source], result, timeout=1)
+
+
+def test_a_gate_over_its_share_runs_on_until_the_block_is_over_budget() -> None:
+    # 27 of 33 recorded memory refusals stopped a gate over its own declared
+    # share while the host had at least 4x headroom (2026-12-10). The share
+    # admits and sizes; only the block's trees over the block grant stop one
+    # gate, the one furthest over its share.
+    gib = 1024 * 1024
+    ledger = memory_guard.BlockMemoryLedger(10 * gib * 1024)
+    small = ledger.lease("small", 1 * gib * 1024)
+    large = ledger.lease("large", 4 * gib * 1024)
+
+    def stopped(lease: memory_guard.MemoryLease, rss_kb: int) -> bool:
+        limits = memory_guard.resolve_memory_limits(
+            max_process_rss_kb=ledger.budget_kb,
+            max_total_rss_kb=ledger.budget_kb,
+            adaptive_budget_provider=lease.budget,
+            dynamic_process_rss=True,
+            dynamic_total_rss=True,
+            accounted_rss_kb=rss_kb,
+        )
+        assert limits.max_process_rss_kb == ledger.budget_kb
+        return rss_kb > (limits.max_total_rss_kb or 0)
+
+    assert not stopped(small, 3 * gib)  # 3x its share, block 3 of 10 GiB
+    assert not stopped(large, 5 * gib)  # block 8 of 10 GiB
+    assert stopped(small, 6 * gib)  # block 11 GiB; small is 5 GiB over share
+    assert not stopped(large, 5 * gib)  # large is 1 GiB over: it runs on
+    assert small.peak_kb == 6 * gib > small.share_kb
+    ledger.release("small")
+    assert not stopped(large, 9 * gib)

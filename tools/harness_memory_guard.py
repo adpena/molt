@@ -15,6 +15,7 @@ import threading
 import time
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from types import ModuleType
+from typing import Any
 
 from tools import git_transfer, memory_guard, process_sentinel
 
@@ -128,6 +129,7 @@ class GuardedCompletedProcess[Output: str | bytes](subprocess.CompletedProcess[O
         timed_out: bool = False,
         limit_at_violation: ResolvedMemoryLimits | None = None,
         violation_trees: Sequence[memory_guard.RssViolation] = (),
+        peak_trees: Sequence[memory_guard.RssViolation] = (),
         orphaned_process_groups: Sequence[int] = (),
         cargo_incremental_quarantine: (
             memory_guard.CargoIncrementalQuarantine | None
@@ -167,6 +169,7 @@ class GuardedCompletedProcess[Output: str | bytes](subprocess.CompletedProcess[O
         self.descendants_closed = descendants_closed
         self.limit_at_violation = limit_at_violation
         self.violation_trees = tuple(violation_trees)
+        self.peak_trees = tuple(peak_trees)
         self.orphaned_process_groups = tuple(orphaned_process_groups)
         self.cargo_incremental_quarantine = cargo_incremental_quarantine
         self.child_process = child_process
@@ -1231,7 +1234,10 @@ def guarded_completed_process(
     running_summary_json: str | None = None,
     running_summary_environ: Mapping[str, str] | None = None,
     sampling_scope: str = "global",
+    memory_lease: memory_guard.MemoryLease | None = None,
 ) -> GuardedCompletedProcess:
+    """``memory_lease`` replaces the limits from ``env``: the kill limit is the
+    lease's block budget, fixed, and its ledger decides a block overrun."""
     command, env, no_output_timeout = _bound_git_transfer(
         command, cwd=cwd, env=env, capture_output=capture_output
     )
@@ -1244,6 +1250,31 @@ def guarded_completed_process(
     # Suite sentinels own suite-wide observation. Each command still owns its
     # isolated descendant tree and must close that tree before retiring scratch.
     cleanup_tracked_orphans = True if cleanup_orphans is None else cleanup_orphans
+    leased_limits: dict[str, Any] = (
+        {
+            "max_rss_kb": memory_lease.ledger.budget_kb,
+            "max_total_rss_kb": memory_lease.ledger.budget_kb,
+            "child_rlimit_kb": memory_lease.child_rlimit_kb(),
+            "adaptive_budget_provider": memory_lease.budget,
+            "dynamic_process_rss": True,
+            "dynamic_total_rss": True,
+        }
+        if memory_lease is not None
+        else {
+            "max_rss_kb": resolved_limits.max_process_rss_kb,
+            "max_total_rss_kb": resolved_limits.max_total_rss_kb,
+            "child_rlimit_kb": resolved_limits.current_child_rlimit_kb(env),
+            "adaptive_budget_provider": lambda accounted: (
+                memory_guard.adaptive_memory_budget(
+                    resolved_limits.adaptive_prefix,
+                    _effective_env(env),
+                    accounted_rss_kb=accounted,
+                )
+            ),
+            "dynamic_process_rss": resolved_limits.dynamic_process_rss,
+            "dynamic_total_rss": resolved_limits.dynamic_total_rss,
+        }
+    )
     sentinel_context = (
         contextlib.nullcontext(None)
         if sampling_scope == "owned_tree"
@@ -1266,8 +1297,7 @@ def guarded_completed_process(
         )
         guarded = memory_guard.run_guarded(
             list(command),
-            max_rss_kb=resolved_limits.max_process_rss_kb,
-            max_total_rss_kb=resolved_limits.max_total_rss_kb,
+            **leased_limits,
             poll_interval=resolved_limits.poll_interval,
             cwd=cwd,
             logical_cwd=logical_cwd,
@@ -1277,19 +1307,9 @@ def guarded_completed_process(
             stdout_capture_path=stdout_capture_path,
             stderr_capture_path=stderr_capture_path,
             capture_tail_bytes=capture_tail_bytes,
-            child_rlimit_kb=resolved_limits.current_child_rlimit_kb(env),
             input=input,
             stream=stream,
             text=text,
-            adaptive_budget_provider=(
-                lambda accounted: memory_guard.adaptive_memory_budget(
-                    resolved_limits.adaptive_prefix,
-                    _effective_env(env),
-                    accounted_rss_kb=accounted,
-                )
-            ),
-            dynamic_process_rss=resolved_limits.dynamic_process_rss,
-            dynamic_total_rss=resolved_limits.dynamic_total_rss,
             cleanup_orphans=cleanup_tracked_orphans,
             progress_label=active_progress_label,
             keepalive_interval=keepalive_interval,
@@ -1458,6 +1478,7 @@ def guarded_completed_process(
         timed_out=guarded.timed_out,
         limit_at_violation=guarded.limit_at_violation,
         violation_trees=guarded.violation_trees,
+        peak_trees=guarded.peak_trees,
         orphaned_process_groups=guarded.orphaned_process_groups,
         cargo_incremental_quarantine=guarded.cargo_incremental_quarantine,
         child_process=guarded.child_process,
@@ -1730,6 +1751,7 @@ def guarded_completed_process_to_tempfiles(
         timed_out=guarded.timed_out,
         limit_at_violation=guarded.limit_at_violation,
         violation_trees=guarded.violation_trees,
+        peak_trees=guarded.peak_trees,
         orphaned_process_groups=guarded.orphaned_process_groups,
         cargo_incremental_quarantine=guarded.cargo_incremental_quarantine,
         child_process=guarded.child_process,

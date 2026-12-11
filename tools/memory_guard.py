@@ -125,6 +125,7 @@ from tools.memory_guard_core.active_custody import (  # noqa: E402
     write_active_guard_marker,
 )
 from tools.memory_guard_core.memory_limits import (  # noqa: E402
+    BlockMemoryLedger as BlockMemoryLedger,
     DEFAULT_GLOBAL_FRACTION_OF_USABLE as DEFAULT_GLOBAL_FRACTION_OF_USABLE,
     DEFAULT_HARD_MAX_CHILD_RLIMIT_GB as DEFAULT_HARD_MAX_CHILD_RLIMIT_GB,
     DEFAULT_HARD_MAX_GLOBAL_RSS_GB as DEFAULT_HARD_MAX_GLOBAL_RSS_GB,
@@ -138,6 +139,7 @@ from tools.memory_guard_core.memory_limits import (  # noqa: E402
     DEFAULT_PROCESS_FRACTION_OF_TOTAL as DEFAULT_PROCESS_FRACTION_OF_TOTAL,
     DEFAULT_TOTAL_FRACTION_OF_GLOBAL as DEFAULT_TOTAL_FRACTION_OF_GLOBAL,
     AdaptiveMemoryBudget as AdaptiveMemoryBudget,
+    MemoryLease as MemoryLease,
     ResolvedMemoryLimits as ResolvedMemoryLimits,
     _float_env as _float_env,
     _gb_from_bytes as _gb_from_bytes,
@@ -1782,6 +1784,7 @@ def run_guarded(
         violation: RssViolation | None = None
         limit_at_violation: ResolvedMemoryLimits | None = None
         violation_trees: tuple[RssViolation, ...] = ()
+        peak_trees: tuple[RssViolation, ...] = ()
         peak: RssViolation | None = None
         peak_total: RssViolation | None = None
         launch_rss_kb = windows_process_handle_rss_kb(getattr(proc, "_handle", None))
@@ -2270,7 +2273,7 @@ def run_guarded(
         ) -> bool:
             """Account, record and enforce one tree observation; True on a trip."""
             nonlocal saw_cargo_build_state, peak, peak_total, last_limits
-            nonlocal violation, limit_at_violation, violation_trees
+            nonlocal violation, limit_at_violation, violation_trees, peak_trees
             saw_cargo_build_state = (
                 saw_cargo_build_state
                 or _samples_include_cargo_build_state(samples, watched)
@@ -2285,6 +2288,10 @@ def run_guarded(
                 peak_total is None or observed_total.rss_kb > peak_total.rss_kb
             ):
                 peak_total = observed_total
+                # A share overrun names the trees that held the peak.
+                peak_trees = _process_model.largest_subtrees(
+                    samples, root_pid=proc.pid, watched=watched
+                )
             if worker_peaks is not None:
                 worker_peaks.observe(samples, watched)
             current_limits = resolve_memory_limits(
@@ -2999,6 +3006,7 @@ def run_guarded(
             ),
             limit_at_violation=limit_at_violation,
             violation_trees=violation_trees,
+            peak_trees=peak_trees,
             orphaned_process_groups=orphaned_process_groups,
             cargo_incremental_quarantine=cargo_incremental_quarantine,
             guard_signal=guard_signal,

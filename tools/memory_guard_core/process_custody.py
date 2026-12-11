@@ -179,6 +179,8 @@ class GuardResult:
     limit_at_violation: ResolvedMemoryLimits | None = None
     # The three largest trees under the root when a limit tripped.
     violation_trees: tuple[RssViolation, ...] = ()
+    # The three largest trees under the root at the tree's peak.
+    peak_trees: tuple[RssViolation, ...] = ()
     orphaned_process_groups: tuple[int, ...] = ()
     cargo_incremental_quarantine: CargoIncrementalQuarantine | None = None
     guard_signal: int | None = None
