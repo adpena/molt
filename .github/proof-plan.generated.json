@@ -9870,7 +9870,6 @@
       "local.rust-clippy-changed.0": "shared",
       "local.rust-closed-domains.0": "none",
       "local.rust-source-scan-consumers.pytest": "none",
-      "local.rust-structural-ratchet.0": "none",
       "local.rust-test-changed.0": "shared",
       "local.rust-toolchain.0": "none",
       "local.rust-toolchain.pytest": "none",
@@ -9882,6 +9881,7 @@
       "local.stdlib-intrinsic-contracts.0": "none",
       "local.stringprep-leaf.0": "shared",
       "local.structural-baseline-validation.0": "none",
+      "local.structural-ratchet-changed.0": "none",
       "local.suite-honesty.0": "none",
       "local.suite-honesty.1": "none",
       "local.table-drift.0": "none",
@@ -10036,7 +10036,6 @@
       "local.rust-clippy-changed.0": "python tools/check_changed_clippy.py --base {integration_upstream_commit} --mode {landing_mode}",
       "local.rust-closed-domains.0": "python -m pytest -q -n 0 --skip-slow tests/test_generator_manifest.py::test_live_gate_has_no_gating_violations",
       "local.rust-source-scan-consumers.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=0.5 tests/test_rust_source_scan.py",
-      "local.rust-structural-ratchet.0": "python tools/structural_audit.py --check --base {integration_upstream_commit}",
       "local.rust-test-changed.0": "python tools/check_changed_crate_tests.py --base {integration_upstream_commit} --mode {landing_mode}",
       "local.rust-toolchain.0": "python tools/check_rust_toolchain.py",
       "local.rust-toolchain.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=1.0 tests/tools/test_rust_toolchain_contract.py tests/cli/test_backend_manifest_contract.py",
@@ -10048,6 +10047,7 @@
       "local.stdlib-intrinsic-contracts.0": "python tools/check_stdlib_intrinsics.py --critical-allowlist",
       "local.stringprep-leaf.0": "cargo check --locked --manifest-path Cargo.toml -p molt-runtime-stringprep --lib",
       "local.structural-baseline-validation.0": "python tools/structural_audit.py --check",
+      "local.structural-ratchet-changed.0": "python tools/structural_audit.py --check --base {integration_upstream_commit}",
       "local.suite-honesty.0": "python tools/check_differential_suite_layout.py",
       "local.suite-honesty.1": "python tools/check_suite_honesty.py",
       "local.table-drift.0": "python tools/check_table_drift.py --check",
@@ -11729,21 +11729,24 @@
       },
       {
         "command_ids": [
-          "local.rust-structural-ratchet.0"
+          "local.structural-ratchet-changed.0"
         ],
-        "description": "Compare structural findings on changed Rust paths against the integration base.",
+        "description": "Compare structural findings on changed Rust and Python paths against the integration base.",
         "gates": [
           "python tools/structural_audit.py --check --base {integration_upstream_commit}"
         ],
         "globs": [
+          "runtime/**/*.py",
           "runtime/**/*.rs",
+          "src/**/*.py",
           "src/**/*.rs",
+          "tools/**/*.py",
           "tools/**/*.rs"
         ],
         "modes": [
           "presubmit"
         ],
-        "name": "rust-structural-ratchet",
+        "name": "structural-ratchet-changed",
         "precheck": true,
         "toolchains": [
           "python",
@@ -11784,8 +11787,11 @@
           "python -m pytest -q -n 0 --skip-slow tests/test_generator_manifest.py::test_live_gate_has_no_gating_violations"
         ],
         "globs": [
+          "runtime/**/*.py",
           "runtime/**/*.rs",
+          "src/**/*.py",
           "src/**/*.rs",
+          "tools/**/*.py",
           "tools/**/*.rs"
         ],
         "modes": [
@@ -14238,10 +14244,6 @@
       "local.rust-source-scan-consumers.pytest": [
         "python"
       ],
-      "local.rust-structural-ratchet.0": [
-        "python",
-        "git"
-      ],
       "local.rust-test-changed.0": [
         "python",
         "rustc",
@@ -14285,6 +14287,10 @@
         "kache"
       ],
       "local.structural-baseline-validation.0": [
+        "python",
+        "git"
+      ],
+      "local.structural-ratchet-changed.0": [
         "python",
         "git"
       ],

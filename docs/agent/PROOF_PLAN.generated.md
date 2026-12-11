@@ -398,9 +398,9 @@ Local commands declare Cargo target access independently of toolchain availabili
 | `runtime-wasm-signatures` | 29 | 2 |
 | `wasm-split-runtime-bootstrap` | 3 | 1 |
 | `runtime-cargo-input-custody` | 60 | 0 |
-| `rust-structural-ratchet` | 3 | 1 |
+| `structural-ratchet-changed` | 6 | 1 |
 | `structural-baseline-validation` | 4 | 1 |
-| `rust-closed-domains` | 3 | 1 |
+| `rust-closed-domains` | 6 | 1 |
 | `cargo-lock-consistency` | 5 | 1 |
 | `rust-toolchain` | 11 | 1 |
 | `table-drift` | 20 | 1 |

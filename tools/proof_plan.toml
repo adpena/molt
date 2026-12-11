@@ -5632,12 +5632,19 @@ pytest_select = [
 
 # --- Rust toolchain authority -------------------------------------------
 [[rule]]
-name = "rust-structural-ratchet"
+name = "structural-ratchet-changed"
 toolchains = ["python", "git"]
 modes = ["presubmit"]
 precheck = true
-description = "Compare structural findings on changed Rust paths against the integration base."
-globs = ["runtime/**/*.rs", "src/**/*.rs", "tools/**/*.rs"]
+description = "Compare structural findings on changed Rust and Python paths against the integration base."
+globs = [
+  "runtime/**/*.py",
+  "runtime/**/*.rs",
+  "src/**/*.py",
+  "src/**/*.rs",
+  "tools/**/*.py",
+  "tools/**/*.rs",
+]
 gates = [
   "python tools/structural_audit.py --check --base {integration_upstream_commit}",
 ]
@@ -5663,7 +5670,14 @@ modes = ["presubmit"]
 precheck = true
 commit = true
 description = "Audit closed-domain matches when Rust source in the generator manifest audit's source roots changes."
-globs = ["runtime/**/*.rs", "src/**/*.rs", "tools/**/*.rs"]
+globs = [
+  "runtime/**/*.py",
+  "runtime/**/*.rs",
+  "src/**/*.py",
+  "src/**/*.rs",
+  "tools/**/*.py",
+  "tools/**/*.rs",
+]
 gates = [
   "python -m pytest -q -n 0 --skip-slow tests/test_generator_manifest.py::test_live_gate_has_no_gating_violations",
 ]

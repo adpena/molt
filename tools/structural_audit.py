@@ -28,7 +28,7 @@ Modes (mirrors tools/gen_op_kinds.py / tools/audit_op_kinds.py CI convention):
   structural_audit.py --path FILE      path-scoped diagnostic findings/metrics
   structural_audit.py --write-board    regenerate docs/design/foundation/STRUCTURAL_AUDIT_BOARD.md
   structural_audit.py --check          fail (exit 1) if any ratchet metric regressed vs baseline
-  structural_audit.py --check --base SHA  compare Rust findings in the changed paths
+  structural_audit.py --check --base SHA  compare findings in the changed .rs and .py paths
   structural_audit.py --update-baseline  re-pin tools/structural_audit_baseline.json
 
 Wire into .github/workflows/ci.yml next to gen_op_kinds.py --check.
@@ -930,11 +930,24 @@ def _scan_large_source_files(
 def _source_sibling_count(root: Path, directory: Path, suffix: str) -> int:
     operation = getattr(_AUDIT_STATE, "operation", None)
     if operation is not None and operation.snapshot is not None:
-        paths = (
-            root / relative
+        parent = directory.relative_to(root)
+        relatives = [
+            relative
             for relative in operation.snapshot.blobs
-            if Path(relative).parent == directory.relative_to(root)
+            if relative.endswith(suffix) and Path(relative).parent == parent
+        ]
+        # _is_generated reads each sibling's header: read them in one batch,
+        # not one git process each (a 397-file package cost 9.7 s).
+        unread = [
+            relative
+            for relative in relatives
+            if root / relative not in operation.contents
+        ]
+        operation.contents.update(
+            (root / relative, data)
+            for relative, data in operation.snapshot.read(unread).items()
         )
+        paths = (root / relative for relative in relatives)
     elif directory.is_dir():
         paths = (path for path in directory.iterdir() if path.is_file())
     else:
@@ -2850,7 +2863,9 @@ def _rust_snapshot_findings(
         return [finding for probe in PROBES for finding in probe(root)]
 
 
-def _check_rust_diff(root: Path, base: str, tip: str | None, *, emit_json: bool) -> int:
+def _check_changed_diff(
+    root: Path, base: str, tip: str | None, *, emit_json: bool
+) -> int:
     from tools.test_dependency_graph import RepositoryTree, _git
 
     def commit(ref: str) -> RepositoryTree:
@@ -2864,7 +2879,7 @@ def _check_rust_diff(root: Path, base: str, tip: str | None, *, emit_json: bool)
     paths = frozenset(
         path
         for path in before.blobs.keys() | after.blobs.keys()
-        if path.endswith(".rs")
+        if path.endswith((".rs", ".py"))
         and path.partition("/")[0] in _SOURCE_ROOTS
         and before.blobs.get(path) != after.blobs.get(path)
         and not _is_excluded(root / path, root)
@@ -2874,11 +2889,14 @@ def _check_rust_diff(root: Path, base: str, tip: str | None, *, emit_json: bool)
         if paths:
             old_scope = frozenset(paths & before.blobs.keys())
             new_scope = frozenset(paths & after.blobs.keys())
-            old_owners = _snapshot_rust_test_source_paths(before, old_scope)
+            # Rust test ownership reads only the Rust paths; Python findings
+            # need none.
+            rust = frozenset(path for path in paths if path.endswith(".rs"))
+            old_owners = _snapshot_rust_test_source_paths(before, old_scope & rust)
             new_owners = (
                 old_owners
-                if _same_rust_test_ownership(before, after, paths)
-                else _snapshot_rust_test_source_paths(after, new_scope)
+                if _same_rust_test_ownership(before, after, rust)
+                else _snapshot_rust_test_source_paths(after, new_scope & rust)
             )
             old = _rust_snapshot_findings(before, old_scope, old_owners)
             new = _rust_snapshot_findings(after, new_scope, new_owners)
@@ -2900,12 +2918,12 @@ def _check_rust_diff(root: Path, base: str, tip: str | None, *, emit_json: bool)
             )
         )
     elif regressed:
-        print("Changed Rust structural ratchet regressed:", file=sys.stderr)
+        print("Changed-path structural ratchet regressed:", file=sys.stderr)
         for key in regressed:
             print(f"  {key}: {baseline[key]:g} -> {metrics[key]:g}", file=sys.stderr)
         print(format_path_scope_report(new, metrics, paths), file=sys.stderr)
     else:
-        print(f"Changed Rust structural ratchet OK ({len(paths)} changed files)")
+        print(f"Changed-path structural ratchet OK ({len(paths)} changed files)")
     return int(bool(regressed))
 
 
@@ -3269,7 +3287,7 @@ def main(argv: list[str] | None = None, *, scan_records: bool = False) -> int:
     )
     ap.add_argument(
         "--base",
-        help="with --check, compare only changed Rust paths against this commit",
+        help="with --check, compare only changed Rust and Python paths against this commit",
     )
     ap.add_argument(
         "--tip", help="with --base, inspect this commit instead of the working tree"
@@ -3301,7 +3319,7 @@ def main(argv: list[str] | None = None, *, scan_records: bool = False) -> int:
             ap.error(
                 "--base requires --check without --receipt, --path or artifact writes"
             )
-        return _check_rust_diff(root, args.base, args.tip, emit_json=args.json)
+        return _check_changed_diff(root, args.base, args.tip, emit_json=args.json)
     if args.receipt is not None and (
         args.path or args.update_baseline or args.write_board
     ):

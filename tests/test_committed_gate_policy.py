@@ -840,7 +840,7 @@ def test_committed_gate_manifest_selects_tir_midend_ratchet(path):
     _, presubmit = cfg.select([path])
     assert [r.name for r in presubmit] == [
         *registry_rules,
-        "rust-structural-ratchet",
+        "structural-ratchet-changed",
         *(
             ["structural-baseline-validation"]
             if path == "runtime/molt-ir/src/tir/ops.rs"
@@ -980,7 +980,7 @@ def test_committed_source_checks_precede_complete_native_build_selection():
     # affected backend owner and its complete Cargo test/build requirements.
     source_names = {
         "op-kind-registry",
-        "rust-structural-ratchet",
+        "structural-ratchet-changed",
         "rust-closed-domains",
         "source-extension-package-sets",
         "source-extension-proof-policy",
@@ -1054,7 +1054,7 @@ def test_committed_gate_manifest_selects_backend_native_llvm():
     _, presubmit = cfg.select([path])
     assert [r.name for r in presubmit] == [
         "op-kind-registry",
-        "rust-structural-ratchet",
+        "structural-ratchet-changed",
         "rust-closed-domains",
         "rust-clippy-changed",
         "rust-test-changed",
@@ -1119,7 +1119,7 @@ def test_committed_gate_manifest_selects_wasm_host_ratchet():
     _, presubmit = cfg.select(["runtime/molt-wasm-host/src/main.rs"])
     # Gate yield moved wasm-host to postsubmit.
     assert [r.name for r in presubmit] == [
-        "rust-structural-ratchet",
+        "structural-ratchet-changed",
         "rust-closed-domains",
         "rust-clippy-changed",
         "rust-test-changed",
