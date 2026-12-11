@@ -16,6 +16,9 @@ use molt_discovery::closed_world::program::ProgramSource;
 use molt_discovery::closed_world::scope::{ScopeId, ScopeKind, ScopeTree, Storage};
 use molt_discovery::{Node, TargetMinor, Tree};
 
+/// One block's names and their storage classes.
+type Names = BTreeMap<Box<str>, &'static str>;
+
 fn block(tree: &Tree, scopes: &ScopeTree, id: ScopeId) -> (&'static str, String) {
     let scope = scopes.scope(id);
     let kind = match scope.kind {
@@ -83,7 +86,7 @@ fn main() -> io::Result<()> {
         // CPython 3.12+ inlines list, set and dict comprehensions (PEP 709):
         // their names join the host's symbol table, which has no block for
         // them. Each scope maps to the block that lists its names.
-        let mut blocks: Vec<(String, ScopeId, BTreeMap<Box<str>, &str>)> = Vec::new();
+        let mut blocks: Vec<(String, ScopeId, Names)> = Vec::new();
         let mut block_of: Vec<usize> = Vec::with_capacity(scopes.scopes.len());
         for index in 0..scopes.scopes.len() {
             let id = ScopeId(u32::try_from(index).expect("fewer than 2**32 scopes"));
