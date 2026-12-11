@@ -25,6 +25,7 @@ import tempfile
 import time
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from contextlib import ExitStack
 from threading import Event
 from types import ModuleType
@@ -273,6 +274,11 @@ def main_red_failures(paths: QueuePaths) -> tuple[MainFailure, ...]:
     record = _last_decisive_red(paths)
     if record is None:
         return ()
+    if record.get("failures_complete") is False:
+        _warn(
+            f"main's red verdict at {str(record['commit'])[:10]} lists only the "
+            "failures found before main moved past it; others are unknown"
+        )
     return record_failures(record)
 
 
@@ -290,6 +296,8 @@ def main_health_report(paths: QueuePaths) -> str | None:
     shown = ", ".join(failing[:3]) + (
         f" and {len(failing) - 3} more" if len(failing) > 3 else ""
     )
+    if record.get("failures_complete") is False:
+        shown += " (incomplete: the pass stopped once main moved past it)"
     return (
         f"main's post-submit is RED at {str(record['commit'])[:10]} "
         f"(finished {record['finished_at']}): {len(failing)} failure(s): "
@@ -796,6 +804,8 @@ def _run_postsubmit_gates(
     head: str,
     green: str | None,
     output: Path,
+    *,
+    moved: Callable[[], bool] | None = None,
 ) -> tuple[dict, ...]:
     """The ordinary selection, admission, executor and receipts, without publication."""
     from tools.molt_dev_policy import select_landing_gates
@@ -813,7 +823,9 @@ def _run_postsubmit_gates(
     )
     drv._assert_integration_source(git, head)
     try:
-        return _run_postsubmit_shares(git, head, gates, policy, config, output)
+        return _run_postsubmit_shares(
+            git, head, gates, policy, config, output, moved=moved
+        )
     except CandidateFailure as exc:
         # The RED record names each failed gate (molt_dev_policy.MainFailure).
         exc.failed_gates = tuple(
@@ -832,9 +844,14 @@ def _run_postsubmit_shares(
     config: GateConfig,
     output: Path,
     *,
-    superseded: Callable[[], bool] | None = None,
+    moved: Callable[[], bool] | None = None,
 ) -> tuple[dict, ...]:
-    """Run the selection here, or split it between this host and the farm."""
+    """Run the selection here, or split it between this host and the farm.
+
+    Both shares collect clean failures in ``red``. Once one exists and main
+    ``moved`` past ``head``, both stop and the failures so far are raised
+    as incomplete (docs/ops/INTEGRATION.md, ``queue postsubmit``).
+    """
     from tools.molt_dev_gates import (
         POSTSUBMIT_FALLBACK_EVIDENCE_DIRECTORY,
         GateCancellation,
@@ -842,18 +859,23 @@ def _run_postsubmit_shares(
     from tools.cross_run import FarmPurpose
     from tools.trunk_landing import RemoteGateSuperseded, gate_host, host_os
 
+    red: list[CandidateFailure] = []
+    seen = [0.0, False]  # last check of ``moved`` and its latched answer
+
+    def superseded() -> bool:
+        # Guards poll this every 0.1 s; ask Git at most every 10 s.
+        if red and moved is not None and not seen[1]:
+            if time.monotonic() - seen[0] >= 10.0:
+                seen[:] = [time.monotonic(), moved()]
+        return bool(red) and seen[1]
+
+    run_local = partial(_run_postsubmit_local_share, superseded=superseded, failed=red)
     repo = git.repo
     host = gate_host(repo, FarmPurpose.POSTSUBMIT)
-    if not host:
-        return _run_postsubmit_local_share(
-            git, head, gates, policy, config, output, superseded=superseded
-        )
-    foreign = config.foreign_cells(host_os(repo, host))
-    remote = [gate for gate in gates if config.runs_on(gate, foreign)]
+    foreign = config.foreign_cells(host_os(repo, host)) if host else None
+    remote = [gate for gate in gates if host and config.runs_on(gate, foreign)]
     if not remote:
-        return _run_postsubmit_local_share(
-            git, head, gates, policy, config, output, superseded=superseded
-        )
+        return run_local(git, head, gates, policy, config, output)
 
     local = [gate for gate in gates if gate not in remote]
     _step(f"postsubmit: {len(remote)} of {len(gates)} gate(s) run on {host}")
@@ -864,15 +886,7 @@ def _run_postsubmit_shares(
     with ThreadPoolExecutor(max_workers=1) as executor:
         local_result = (
             executor.submit(
-                _run_postsubmit_local_share,
-                git,
-                head,
-                local,
-                policy,
-                config,
-                output,
-                stop=stop_local,
-                superseded=superseded,
+                run_local, git, head, local, policy, config, output, stop=stop_local
             )
             if local
             else None
@@ -889,6 +903,11 @@ def _run_postsubmit_shares(
             )
             if farm.failure is not None:
                 _warn(f"farm postsubmit gates failed: {farm.failure}")
+                farm_failure = CandidateFailure(
+                    f"farm postsubmit gates failed: {farm.failure}"
+                )
+                farm_failure.shown = farm.failed
+                red.append(farm_failure)
             try:
                 deferred = local_result.result() if local_result is not None else ()
             except CandidateFailure as exc:
@@ -898,6 +917,7 @@ def _run_postsubmit_shares(
                 local_failure = None
         except RemoteGateSuperseded:
             stop_local.set()
+            stopped = None
             if local_result is not None:
                 try:
                     local_result.result()
@@ -907,7 +927,12 @@ def _run_postsubmit_shares(
                 except CandidateFailure as exc:
                     if isinstance(exc, GateFailure) and not exc.clean_closure:
                         raise
-            raise
+                    stopped = exc
+            if stopped is None:
+                raise
+            # A red pass that main moved past: the farm's gates stay unrun.
+            stopped.incomplete = True
+            raise stopped from None
         finally:
             stop_local.set()
 
@@ -917,14 +942,13 @@ def _run_postsubmit_shares(
         if fallback and not (
             isinstance(local_failure, GateFailure) and not local_failure.clean_closure
         ):
-            deferred += _run_postsubmit_local_share(
+            deferred += run_local(
                 git,
                 head,
                 fallback,
                 policy,
                 config,
                 output / POSTSUBMIT_FALLBACK_EVIDENCE_DIRECTORY,
-                superseded=superseded,
             )
         if local_failure is not None:
             raise local_failure
@@ -947,6 +971,7 @@ def _run_postsubmit_local_share(
     *,
     stop: Event | None = None,
     superseded: Callable[[], bool] | None = None,
+    failed: list[CandidateFailure] | None = None,
 ) -> tuple[dict, ...]:
     from molt.dx import RunContext
     from tools.molt_dev_gates import (
@@ -999,6 +1024,8 @@ def _run_postsubmit_local_share(
         deferred=prepared.deferred,
     )
     runtime = replace(runtime, output_dir=output, receipt_path=output / "receipt.json")
+    if failed is not None:
+        runtime = replace(runtime, failed=failed)
     run_selected_gates(gates, runtime, [], keep_going=True)
     from tools.molt_dev_gates import display, junit_path
 
@@ -1172,6 +1199,7 @@ def _postsubmit(args: argparse.Namespace, git, paths: QueuePaths) -> PostsubmitS
     error = None
     failed: tuple[MainFailure, ...] = ()
     failed_gates: tuple[SelectedGate, ...] = ()
+    incomplete = False
     deferred: list[dict] = []
 
     def run_failures() -> tuple[MainFailure, ...]:
@@ -1213,7 +1241,15 @@ def _postsubmit(args: argparse.Namespace, git, paths: QueuePaths) -> PostsubmitS
         if sandbox.head_sha() != head:
             sandbox._run(["switch", "--detach", head])
         _step(f"postsubmit main {head} since {green}")
-        deferred = list(_run_postsubmit_gates(sandbox, head, green, output))
+        deferred = list(
+            _run_postsubmit_gates(
+                sandbox,
+                head,
+                green,
+                output,
+                moved=lambda: git.rev_parse(upstream_ref) != head,
+            )
+        )
         failed = run_failures()
         if failed:
             # This run's own JUnit lists failing tests: a failing test is a
@@ -1247,10 +1283,12 @@ def _postsubmit(args: argparse.Namespace, git, paths: QueuePaths) -> PostsubmitS
             if exc.clean_closure
             else ()
         )
+        incomplete = exc.clean_closure and exc.incomplete
     except CandidateFailure as exc:
         # Main's own commits decided this failure (a gate failed for its own
         # reason, or main's gate policy is invalid).
         state, error = PostsubmitStatus.RED, str(exc)
+        incomplete = exc.incomplete
         failed_gates = tuple(SelectedGate(*gate) for gate in exc.failed_gates)
     except (DriverError, OSError, ValueError) as exc:
         # A runner, guard or storage stop cannot implicate main's commits.
@@ -1275,6 +1313,9 @@ def _postsubmit(args: argparse.Namespace, git, paths: QueuePaths) -> PostsubmitS
         "last_green": green,
         "finished_at": _now(),
         "failures": [failure.record() for failure in failed],
+        # False: the pass stopped once main moved past its red commit, so
+        # "failures" lists only the failures found by then.
+        "failures_complete": not incomplete,
         "flaky_tests": sorted(recorded_flaky_tests(output)),
         "suspects": suspects,
         "revert_commands": reverts,

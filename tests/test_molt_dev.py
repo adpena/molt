@@ -464,6 +464,7 @@ def test_postsubmit_records_main_health_and_only_a_pass_advances_green(
         commit: str,
         green: str | None,
         output: Path,
+        **_kwargs: object,
     ) -> tuple[dict[str, object], ...]:
         events.append("postsubmit")
         assert selected.head_sha() == head == commit and green == starting_green
@@ -1145,6 +1146,7 @@ def test_postsubmit_overlaps_host_shares_and_replays_only_farm_deferrals(
         directory: Path,
         stop: Event | None = None,
         superseded: Callable[[], bool] | None = None,
+        failed: list[CandidateFailure] | None = None,
     ) -> tuple[dict[str, object], ...]:
         assert commit == "c" * 40
         local_runs.append((tuple(gates), directory))
@@ -4166,6 +4168,59 @@ def test_postsubmit_keeps_going_and_names_every_failed_gate(
         "light-2": "success",
         "light-3": "failure",
     }
+
+
+def test_a_red_postsubmit_stops_once_main_moved_past_it(
+    drv: ModuleType, tmp_path: Path
+) -> None:
+    # A pass already red ran its remaining gates for hours after main moved
+    # past its commit. Its owner now cancels it: the failure found so far is
+    # raised, marked incomplete, and no later gate starts.
+    from types import SimpleNamespace
+
+    ran: list[str] = []
+
+    def run_captured_gate(command, repo, environment, cancelled, streams=None):
+        ran.append(str(command[-1]))
+        for path in streams or ():
+            path.open("x").close()
+        return _gate_outcome(3 if command[-1] == "light-1" else 0, "", "", None)
+
+    failed: list[CandidateFailure] = []
+    runtime = molt_dev_gates.GateRuntime(
+        repo=tmp_path,
+        environments={
+            ("python",): GateEnvironment(ProcessEnvironment(os.environ), None, False)
+        },
+        cargo_outputs={},
+        capacity_requirements={},
+        progress=SimpleNamespace(emit=lambda *_args, **_kwargs: None),
+        check_source=lambda: None,
+        source_changes=lambda: (),
+        source_identity=lambda: {"commit": "0" * 40, "tree": "1" * 40},
+        policy_text="",
+        executor_max_workers=None,
+        resource_limits={},
+        toolchains={},
+        receipt_path=tmp_path / "receipt.json",
+        output_dir=tmp_path / "receipt.d" / "run",
+        run_captured_gate=run_captured_gate,
+        observe_capacity=lambda *args, **kwargs: (),
+        say=lambda message: None,
+        ok=lambda message: None,
+        cancelled=lambda: bool(failed),  # main has moved past the commit
+        cancel_reason=molt_dev_gates.CancelReason.UPSTREAM_ADVANCED,
+        failed=failed,
+    )
+    gates = [
+        SelectedGate(command=("gate", f"light-{index}"), toolchains=("python",))
+        for index in (1, 2)
+    ]
+    with pytest.raises(CandidateFailure) as exc:
+        molt_dev_gates.run_selected_gates(gates, runtime, [], keep_going=True)
+    assert exc.value.incomplete is True
+    assert exc.value.shown == ("gate light-1",)
+    assert ran == ["light-1"]
 
 
 def test_postsubmit_continuation_preserves_real_cancelled_streams(
@@ -17299,6 +17354,7 @@ def test_postsubmit_retries_only_the_tip_after_an_inconclusive_run(
         head: str,
         base: str | None,
         _output: Path,
+        **_kwargs: object,
     ) -> tuple[dict, ...]:
         assert selected.head_sha() == head
         assert head == newest
