@@ -111,6 +111,8 @@ def _is_exit(reason: object) -> bool:
 
 def gate_yields(receipts: list[tuple[Path, dict]]) -> list[GateYield]:
     """Aggregate receipts, given as (path, payload), most costly first."""
+    from tools.proof_plan import MEMORY_PRESSURE
+
     passed_retries: set[tuple[str, str]] = set()
     for path, payload in receipts:
         if "retry" not in path.name:
@@ -137,7 +139,7 @@ def gate_yields(receipts: list[tuple[Path, dict]]) -> list[GateYield]:
             if reason is None:
                 continue
             retried = (source, key) in passed_retries
-            if retried and (_is_exit(reason) or reason == "unsafe memory pressure"):
+            if retried and (_is_exit(reason) or reason.startswith(MEMORY_PRESSURE)):
                 gate.flake += 1
             elif _is_exit(reason):
                 gate.candidate += 1

@@ -2546,6 +2546,46 @@ def total_rss(
     )
 
 
+def largest_subtrees(
+    samples: Mapping[int, ProcessSample],
+    *,
+    root_pid: int,
+    watched: AbcSet[int],
+    count: int = 3,
+) -> tuple[RssViolation, ...]:
+    """The ``count`` largest trees of ``watched`` by summed RSS, largest first.
+
+    The root's own RSS is one tree; each other process belongs to the tree of
+    its highest watched ancestor below the root. A refusal names them, so a
+    tree-cap stop says which child held the memory.
+    """
+    sizes: dict[int, int] = {}
+    for pid, sample in samples.items():
+        if pid not in watched:
+            continue
+        head = pid
+        while head != root_pid:
+            parent = samples[head].ppid
+            if (
+                parent in (root_pid, head)
+                or parent not in watched
+                or parent not in samples
+            ):
+                break
+            head = parent
+        sizes[head] = sizes.get(head, 0) + sample.rss_kb
+    ranked = sorted(sizes.items(), key=lambda item: item[1], reverse=True)[:count]
+    return tuple(
+        RssViolation(
+            pid=head,
+            rss_kb=size,
+            command=samples[head].command,
+            scope="process_subtree",
+        )
+        for head, size in ranked
+    )
+
+
 def find_rss_violation(
     samples: Mapping[int, ProcessSample],
     *,

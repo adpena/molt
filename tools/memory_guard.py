@@ -1781,6 +1781,7 @@ def run_guarded(
             stdin_thread.start()
         violation: RssViolation | None = None
         limit_at_violation: ResolvedMemoryLimits | None = None
+        violation_trees: tuple[RssViolation, ...] = ()
         peak: RssViolation | None = None
         peak_total: RssViolation | None = None
         launch_rss_kb = windows_process_handle_rss_kb(getattr(proc, "_handle", None))
@@ -2269,7 +2270,7 @@ def run_guarded(
         ) -> bool:
             """Account, record and enforce one tree observation; True on a trip."""
             nonlocal saw_cargo_build_state, peak, peak_total, last_limits
-            nonlocal violation, limit_at_violation
+            nonlocal violation, limit_at_violation, violation_trees
             saw_cargo_build_state = (
                 saw_cargo_build_state
                 or _samples_include_cargo_build_state(samples, watched)
@@ -2316,6 +2317,9 @@ def run_guarded(
                     )
                 return False
             limit_at_violation = current_limits
+            violation_trees = _process_model.largest_subtrees(
+                samples, root_pid=proc.pid, watched=watched
+            )
             # Evidence writes and the kill's host-table read follow; the
             # enforcer signals the root group if they stall past the slack.
             if enforcer is not None:
@@ -2994,6 +2998,7 @@ def run_guarded(
                 else max(0.0, elapsed_s - child_elapsed_s)
             ),
             limit_at_violation=limit_at_violation,
+            violation_trees=violation_trees,
             orphaned_process_groups=orphaned_process_groups,
             cargo_incremental_quarantine=cargo_incremental_quarantine,
             guard_signal=guard_signal,

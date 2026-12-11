@@ -5640,6 +5640,45 @@ def _guarded_failure_scope(
     return ("none", None) if returncode == 0 else ("partition", "command failed")
 
 
+MEMORY_PRESSURE = "unsafe memory pressure"
+
+
+def memory_pressure_text(violation: object) -> str:
+    """The memory refusal with the sample and limit that decided it.
+
+    ``violation`` is ``harness_memory_guard.memory_violation_payload``: the
+    measured RSS, its scope and pid, the limit it crossed and where that limit
+    came from, the second it tripped, and the three largest process trees.
+    """
+    if not isinstance(violation, Mapping) or not isinstance(
+        violation.get("rss_kb"), int
+    ):
+        return MEMORY_PRESSURE
+    gib = 1024**2
+    text = (
+        f"{MEMORY_PRESSURE}: {violation.get('scope')} RSS "
+        f"{violation['rss_kb'] / gib:.2f} GiB (pid {violation.get('pid')})"
+    )
+    limit = violation.get("limit_gb")
+    if isinstance(limit, (int, float)):
+        text += f" over its {limit:.2f} GiB limit ({violation.get('limit_source')})"
+    elapsed = violation.get("elapsed_s")
+    if isinstance(elapsed, (int, float)):
+        text += f" at {elapsed:.1f} s"
+    trees = [
+        tree
+        for tree in violation.get("trees") or ()
+        if isinstance(tree, Mapping) and isinstance(tree.get("rss_kb"), int)
+    ]
+    if trees:
+        text += "; largest trees: " + ", ".join(
+            f"pid {tree.get('pid')} {tree['rss_kb'] / gib:.2f} GiB "
+            f"{str(tree.get('command'))[:80]}"
+            for tree in trees
+        )
+    return text
+
+
 def _guard_closure_failure(
     metrics: Mapping[str, Any],
     admitted_linker_helpers: Mapping[str, Collection[str]] | None = None,
@@ -5653,8 +5692,8 @@ def _guard_closure_failure(
         return "guard infrastructure or ownership failure"
     if metrics.get("descendants_closed") is not True:
         return "guard descendant closure is uncertain"
-    if metrics.get("memory_violation") is not None:
-        return "unsafe memory pressure"
+    if (violation := metrics.get("memory_violation")) is not None:
+        return memory_pressure_text(violation)
     if metrics.get("guard_signal") is not None:
         return "guard interrupted by signal"
     reports = metrics.get("termination_reports", [])

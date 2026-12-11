@@ -127,6 +127,7 @@ class GuardedCompletedProcess[Output: str | bytes](subprocess.CompletedProcess[O
         peak_total: memory_guard.RssViolation | None = None,
         timed_out: bool = False,
         limit_at_violation: ResolvedMemoryLimits | None = None,
+        violation_trees: Sequence[memory_guard.RssViolation] = (),
         orphaned_process_groups: Sequence[int] = (),
         cargo_incremental_quarantine: (
             memory_guard.CargoIncrementalQuarantine | None
@@ -165,6 +166,7 @@ class GuardedCompletedProcess[Output: str | bytes](subprocess.CompletedProcess[O
         self.cancelled = cancelled
         self.descendants_closed = descendants_closed
         self.limit_at_violation = limit_at_violation
+        self.violation_trees = tuple(violation_trees)
         self.orphaned_process_groups = tuple(orphaned_process_groups)
         self.cargo_incremental_quarantine = cargo_incremental_quarantine
         self.child_process = child_process
@@ -809,6 +811,29 @@ _rss_record_payload = _harness_outcomes.rss_record_payload
 _guarded_command_status = _harness_outcomes.guarded_command_status
 
 
+def memory_violation_payload(result: object) -> dict[str, object] | None:
+    """A guard's memory violation with the limit it crossed and the trees
+    that held the memory, or None. A refusal's text reads it
+    (``proof_plan._guard_closure_failure``), so the stop explains itself.
+    """
+    record = _rss_record_payload(getattr(result, "violation", None))
+    if record is None:
+        return None
+    limits = getattr(result, "limit_at_violation", None)
+    if limits is not None:
+        tree = record["scope"] == "process_tree"
+        record["limit_gb"] = (
+            limits.max_total_rss_gb if tree else limits.max_process_rss_gb
+        )
+        budget = limits.adaptive_budget
+        record["limit_source"] = "fixed" if budget is None else budget.source
+    record["elapsed_s"] = getattr(result, "child_elapsed_s", None)
+    record["trees"] = [
+        _rss_record_payload(tree) for tree in getattr(result, "violation_trees", ())
+    ]
+    return record
+
+
 def _github_context_payload(env: Mapping[str, str]) -> dict[str, str] | None:
     keys = (
         "GITHUB_WORKFLOW",
@@ -1383,6 +1408,7 @@ def guarded_completed_process(
         violation=guarded.violation,
         timed_out=guarded.timed_out,
         limit_at_violation=guarded.limit_at_violation,
+        violation_trees=guarded.violation_trees,
         orphaned_process_groups=guarded.orphaned_process_groups,
         peak=guarded.peak,
         peak_total=guarded.peak_total,
@@ -1432,6 +1458,7 @@ def guarded_completed_process(
         peak_total=guarded.peak_total,
         timed_out=guarded.timed_out,
         limit_at_violation=guarded.limit_at_violation,
+        violation_trees=guarded.violation_trees,
         orphaned_process_groups=guarded.orphaned_process_groups,
         cargo_incremental_quarantine=guarded.cargo_incremental_quarantine,
         child_process=guarded.child_process,
@@ -1657,6 +1684,7 @@ def guarded_completed_process_to_tempfiles(
         violation=guarded.violation,
         timed_out=guarded.timed_out,
         limit_at_violation=guarded.limit_at_violation,
+        violation_trees=guarded.violation_trees,
         orphaned_process_groups=guarded.orphaned_process_groups,
         peak=guarded.peak,
         peak_total=guarded.peak_total,
@@ -1703,6 +1731,7 @@ def guarded_completed_process_to_tempfiles(
         peak_total=guarded.peak_total,
         timed_out=guarded.timed_out,
         limit_at_violation=guarded.limit_at_violation,
+        violation_trees=guarded.violation_trees,
         orphaned_process_groups=guarded.orphaned_process_groups,
         cargo_incremental_quarantine=guarded.cargo_incremental_quarantine,
         child_process=guarded.child_process,
