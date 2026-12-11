@@ -13430,11 +13430,15 @@ def test_selected_output_capacity_reclaims_a_measured_shortfall_on_its_own_root(
         root: Path,
         volume_root: Path | None,
         env: ProcessEnvironment,
+        refusal_bytes: int | None,
     ) -> disk_guard.ReclaimResult:
         nonlocal free
         assert root == artifact.resolve()
         assert env == environment
         assert minimum > 0
+        # A refused admission lends the collector its own floor.
+        assert refusal_bytes is not None
+        assert abs(refusal_bytes - minimum * disk_guard._GB) < 1
         reclaim_calls.append((root, volume_root))
         before = free
         if recovery_succeeds:
@@ -13504,6 +13508,7 @@ def test_a_cargo_build_under_a_test_reclaims_its_short_root(
         root: Path,
         volume_root: Path | None,
         env: ProcessEnvironment,
+        refusal_bytes: int | None,
     ) -> disk_guard.ReclaimResult:
         nonlocal free
         reclaimed.append(root)
