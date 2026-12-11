@@ -65,6 +65,11 @@
 #                           include their transitive declared consumers.
 #   sync_test       str   — the pytest pinning the output, or
 #   sync_test_reason str  — why byte-identity is not the gate.
+#   source          str   — the inputs, `+`-separated. Each entry's first word
+#                           is a path, directory or glob; words after it are
+#                           prose. A change to one selects the generator's
+#                           check at commit and at landing
+#                           (`generators.py check --changed-since`).
 
 schema_version = 1
 
@@ -763,7 +768,7 @@ discovery_only = false
 [[generator]]
 tool = "tools/gen_browser_asset_graph.py"
 outputs = ["wasm/browser_asset_graph.generated.json"]
-source = "src/molt/browser_asset_graph.toml + declared wasm assets + tools/browser_asset_graph/{scan.mjs,package-lock.json} + tools/generator_io.py"
+source = "src/molt/browser_asset_graph.toml + declared wasm assets + tools/browser_asset_graph/scan.mjs + tools/browser_asset_graph/package-lock.json + tools/generator_io.py"
 upstream_generators = [
   "tools/gen_target_feature_manifest.py",
   "tools/gen_host_capabilities.py",
@@ -924,7 +929,7 @@ outputs = [
   "tests/differential/stdlib/TESTS.txt",
   "tests/differential/pyperformance/TESTS.txt",
 ]
-source = "tests/differential/COVERAGE_INDEX.yaml + tests/differential/{basic,stdlib,pyperformance}/*.py + tools/generator_io.py"
+source = "tests/differential/COVERAGE_INDEX.yaml + tests/differential/basic/*.py + tests/differential/stdlib/*.py + tests/differential/pyperformance/*.py + tools/generator_io.py"
 check_mode = true
 toolchains = []
 check_command = "tools/gen_diff_lanes.py --check"

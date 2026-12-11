@@ -46,6 +46,7 @@ import sys
 import time
 import tomllib
 from dataclasses import dataclass
+from fnmatch import fnmatchcase
 from pathlib import Path, PurePosixPath
 from types import ModuleType
 from typing import Any
@@ -89,7 +90,8 @@ class Generator:
     reproducible: bool
     toolchains: tuple[str, ...]
     outputs: tuple[str, ...] = ()
-    # The manifest's `source` entries: `+`-separated, each a path or prose.
+    # The first word of each `+`-separated manifest `source` entry: a path,
+    # directory or glob. The words after it are prose.
     sources: tuple[str, ...] = ()
 
 
@@ -105,7 +107,7 @@ def manifest_generators(manifest: Path = MANIFEST) -> list[Generator]:
             toolchains=tuple(row["toolchains"]),
             outputs=tuple(str(item) for item in row.get("outputs", ())),
             sources=tuple(
-                entry.strip()
+                entry.split()[0]
                 for entry in str(row.get("source", "")).split("+")
                 if entry.strip()
             ),
@@ -144,8 +146,8 @@ def changed_generators(
     The changed paths are those whose content differs between ``since`` (any
     tree-ish) and the working tree, deletions included. A generator is
     reached when the dependency graph derives a changed input from its source,
-    when one of its manifest ``source`` entries names a changed tracked file
-    or a directory above one (inputs the scan cannot see, such as a path
+    when one of its manifest ``source`` entries names a changed tracked file,
+    a directory above one or a glob matching one (inputs the scan cannot see, such as a path
     constant imported from another module), or when a declared output changed,
     since an output is never edited by hand. Relative to an empty tree every
     path changed, so every reproducible generator renders without a graph.
@@ -176,6 +178,12 @@ def changed_generators(
         or changed.intersection(generator.outputs)
         or changed.intersection(generator.sources)
         or directories.intersection(generator.sources)
+        or any(
+            fnmatchcase(path, source)
+            for source in generator.sources
+            if "*" in source
+            for path in changed
+        )
     )
 
 

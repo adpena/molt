@@ -18,7 +18,7 @@ Landing checks execute the generator and authority inputs captured from the exac
 | CI selection families | 5 | 15 |
 | Hashed executable authority inputs | 1 | 460 |
 | Local path rules | 35 | 96 |
-| Unique local commands | 73 | 88 |
+| Unique local commands | 73 | 89 |
 | Handwritten Python classifier rule tables | 5 | 0 |
 
 ## CI families
