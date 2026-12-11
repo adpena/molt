@@ -1742,7 +1742,7 @@ def test_stale_toolchain_partitions_retire_and_the_newest_stays(tmp_path: Path) 
     _make_dir(recent, size_bytes=_GB, age_s=2 * DAY, now=now)
     _make_dir(newest, size_bytes=_GB, age_s=60, now=now)
     # Written by the previous compiler identity half an hour ago (HF-1047);
-    # only the guard's own rail (DEFAULT_MIN_IDLE_MIN) is younger.
+    # only the guard's own rail (reclaim_min_idle) is younger.
     previous = partitions / ("e" * 64)
     _make_dir(previous, size_bytes=_GB, age_s=30 * 60, now=now)
     not_a_partition = partitions / "notes"
@@ -2219,7 +2219,7 @@ def test_completion_wakes_only_due_raw_volume_pressure(
             assert volume_root == hot
         else:
             # Pressure reclaims toward the target, above the build floor.
-            assert minimum == disk_capacity.DEFAULT_RECLAIM_TARGET_BYTES / _GB
+            assert minimum == disk_capacity.HOST_STORAGE.reclaim_target.bytes / _GB
             assert volume_root is None
         assert root == artifact
         assert env["MOLT_EXT_ROOT"] == str(artifact)
@@ -5819,8 +5819,9 @@ def test_external_llvm_use_writes_only_admitted_control_files(
         "LLVM_SYS": pin.env_var,
     }[selector]
     environment = {name: str(prefix)}
-    with storage_write_check(ROOT, environment), toolchain_state_use(
-        (prefix,), create=True
+    with (
+        storage_write_check(ROOT, environment),
+        toolchain_state_use((prefix,), create=True),
     ):
         pass
     written = {path for path in (owner / "target").rglob("*") if path.is_file()}
@@ -5846,8 +5847,9 @@ def test_an_explicit_wasi_sdk_use_writes_only_admitted_control_files(
     prefix = toolchains / "toolchains/wasi-sdk-34.0-x86_64-linux-d34e38d01e428fe3"
     (prefix / "sdk").mkdir(parents=True)
     environment = {"WASI_SDK_PATH": str(prefix / "sdk")}
-    with storage_write_check(ROOT, environment), toolchain_state_use(
-        (prefix,), create=True
+    with (
+        storage_write_check(ROOT, environment),
+        toolchain_state_use((prefix,), create=True),
     ):
         pass
     written = {path for path in (toolchains / "target").rglob("*") if path.is_file()}

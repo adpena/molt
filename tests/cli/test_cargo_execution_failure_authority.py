@@ -17,7 +17,8 @@ from molt.cargo_execution_policy import (
     RUST_COMPILER_CACHE_ENV,
     normalize_cargo_environment,
 )
-from molt.disk_capacity import DEFAULT_MINIMUM_HEADROOM_BYTES, DiskCapacityError
+from molt.disk_capacity import DiskCapacityError
+from molt.storage_settings import HOST_STORAGE
 from tests.runtime_build_identity_helper import RuntimeFixtureRoot, runtime_cargo_plan
 
 
@@ -186,12 +187,12 @@ def test_cargo_capacity_rejection_has_probe_evidence_and_never_spawns(
     monkeypatch.setattr(
         DISK_CAPACITY,
         "_default_measure_free_bytes",
-        lambda _path: DEFAULT_MINIMUM_HEADROOM_BYTES - 1,
+        lambda _path: HOST_STORAGE.build_floor.bytes - 1,
     )
     monkeypatch.setattr(
         DISK_CAPACITY,
         "_darwin_important_usage_bytes",
-        lambda path: DEFAULT_MINIMUM_HEADROOM_BYTES - 1,
+        lambda path: HOST_STORAGE.build_floor.bytes - 1,
     )
     monkeypatch.setattr(
         CARGO,
@@ -215,15 +216,15 @@ def test_cargo_capacity_rejection_has_probe_evidence_and_never_spawns(
         {
             "requested_path": str(target.resolve()),
             "measured_path": str(tmp_path.resolve()),
-            "free_bytes": DEFAULT_MINIMUM_HEADROOM_BYTES - 1,
+            "free_bytes": HOST_STORAGE.build_floor.bytes - 1,
             "important_usage_bytes": (
-                DEFAULT_MINIMUM_HEADROOM_BYTES - 1 if platform == "darwin" else None
+                HOST_STORAGE.build_floor.bytes - 1 if platform == "darwin" else None
             ),
-            "available_bytes": DEFAULT_MINIMUM_HEADROOM_BYTES - 1,
+            "available_bytes": HOST_STORAGE.build_floor.bytes - 1,
             "measurement": (
                 "darwin-important-usage" if platform == "darwin" else "filesystem"
             ),
-            "required_bytes": DEFAULT_MINIMUM_HEADROOM_BYTES,
+            "required_bytes": HOST_STORAGE.build_floor.bytes,
             "error": None,
         }
     ]
@@ -287,8 +288,8 @@ def test_cargo_admits_explicit_build_dir_as_a_second_output_root(
     target.mkdir()
     build_dir.mkdir()
     free_by_path = {
-        target.resolve(): DEFAULT_MINIMUM_HEADROOM_BYTES + 1,
-        build_dir.resolve(): DEFAULT_MINIMUM_HEADROOM_BYTES - 1,
+        target.resolve(): HOST_STORAGE.build_floor.bytes + 1,
+        build_dir.resolve(): HOST_STORAGE.build_floor.bytes - 1,
     }
     executed: list[list[str]] = []
     monkeypatch.setattr(
@@ -325,8 +326,8 @@ def test_cargo_admits_explicit_build_dir_as_a_second_output_root(
         str(build_dir.resolve()),
     ]
     assert [probe["free_bytes"] for probe in probes] == [
-        DEFAULT_MINIMUM_HEADROOM_BYTES + 1,
-        DEFAULT_MINIMUM_HEADROOM_BYTES - 1,
+        HOST_STORAGE.build_floor.bytes + 1,
+        HOST_STORAGE.build_floor.bytes - 1,
     ]
 
 

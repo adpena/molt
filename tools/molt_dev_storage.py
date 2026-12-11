@@ -40,7 +40,8 @@ from molt.custody_layout import (
     storage_rule,
     PackageEnvironmentKind,
 )
-from molt.disk_capacity import FLOOR_MIN_IDLE_S, below_free_space_floor
+from molt.disk_capacity import below_free_space_floor
+from molt.storage_settings import HOST_STORAGE
 from molt.dx import artifact_root, storage_path, storage_location
 from molt.file_locks import (
     _file_lock_owned_operation,
@@ -739,7 +740,7 @@ def retire_regenerable(
             # data cannot make every lane rebuild cold.
             or (
                 free_space_low is not None
-                and now - last_use >= FLOOR_MIN_IDLE_S
+                and now - last_use >= HOST_STORAGE.standing_floor_idle.seconds
                 and free_space_low(root)
             )
         )

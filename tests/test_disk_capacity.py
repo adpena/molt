@@ -8,9 +8,8 @@ from pathlib import Path
 
 import pytest
 
+from molt.storage_settings import HOST_STORAGE
 from molt.disk_capacity import (
-    DEFAULT_MINIMUM_HEADROOM_BYTES,
-    DEFAULT_SCRATCH_BUDGET_BYTES,
     DISK_GUARD_HIGH_WATER_ENV,
     DISK_GUARD_TARGET_ENV,
     SCRATCH_BUDGET_ENV,
@@ -26,7 +25,7 @@ from molt.disk_capacity import (
 
 def test_minimum_headroom_default_and_fractional_override_rounds_up() -> None:
     assert minimum_headroom_bytes({}) == 25 * 1024**3
-    assert DEFAULT_MINIMUM_HEADROOM_BYTES == 25 * 1024**3
+    assert HOST_STORAGE.build_floor.bytes == 25 * 1024**3
     assert minimum_headroom_bytes({DISK_GUARD_HIGH_WATER_ENV: "0.0000000001"}) == 1
 
 
@@ -68,7 +67,7 @@ def test_minimum_headroom_is_independent_of_decimal_context() -> None:
         context.prec = 1
         assert (
             minimum_headroom_bytes({DISK_GUARD_HIGH_WATER_ENV: "25.0000000001"})
-            == DEFAULT_MINIMUM_HEADROOM_BYTES + 1
+            == HOST_STORAGE.build_floor.bytes + 1
         )
 
 
@@ -318,7 +317,7 @@ def test_cargo_admission_measures_the_roots_the_cargo_build_writes(
             cwd=workspace,
             env=env,
             measure_free_bytes=lambda path: (
-                measured.append(path) or DEFAULT_MINIMUM_HEADROOM_BYTES - 1
+                measured.append(path) or HOST_STORAGE.build_floor.bytes - 1
             ),
         )
     assert set(measured) == {tmp_path}  # the nearest existing parent of each root
@@ -400,7 +399,7 @@ def test_every_tool_that_spells_a_cargo_compile_admits_build_capacity() -> None:
 
 
 def test_scratch_budget_default_and_override() -> None:
-    assert scratch_budget_bytes({}) == DEFAULT_SCRATCH_BUDGET_BYTES == 4 * 1024**3
+    assert scratch_budget_bytes({}) == HOST_STORAGE.scratch_budget.bytes == 4 * 1024**3
     assert scratch_budget_bytes({SCRATCH_BUDGET_ENV: "0.5"}) == 512 * 1024**2
     with pytest.raises(DiskCapacityError, match=SCRATCH_BUDGET_ENV):
         scratch_budget_bytes({SCRATCH_BUDGET_ENV: "0"})
@@ -439,7 +438,7 @@ def test_darwin_ample_raw_capacity_never_queries_estimated_capacity(
     from molt import disk_capacity
 
     monkeypatch.setattr(disk_capacity, "sys", SimpleNamespace(platform="darwin"))
-    required = DEFAULT_MINIMUM_HEADROOM_BYTES
+    required = HOST_STORAGE.build_floor.bytes
     monkeypatch.setattr(
         disk_capacity, "_default_measure_free_bytes", lambda path: required
     )
@@ -455,7 +454,7 @@ def test_darwin_ample_raw_capacity_never_queries_estimated_capacity(
 
 
 @pytest.mark.parametrize(
-    "estimated", [0, DEFAULT_MINIMUM_HEADROOM_BYTES - 1, DEFAULT_MINIMUM_HEADROOM_BYTES]
+    "estimated", [0, HOST_STORAGE.build_floor.bytes - 1, HOST_STORAGE.build_floor.bytes]
 )
 def test_darwin_low_raw_capacity_uses_explicit_native_measurement(
     tmp_path, monkeypatch, estimated
@@ -470,7 +469,7 @@ def test_darwin_low_raw_capacity_uses_explicit_native_measurement(
         "_darwin_important_usage_bytes",
         lambda path: calls.append(path) or estimated,
     )
-    if estimated < DEFAULT_MINIMUM_HEADROOM_BYTES:
+    if estimated < HOST_STORAGE.build_floor.bytes:
         with pytest.raises(DiskCapacityError) as caught:
             require_build_capacity([tmp_path / "missing"], env={})
         probe = caught.value.diagnostic["probes"][0]

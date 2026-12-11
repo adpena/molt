@@ -121,6 +121,7 @@ from molt.disk_capacity import (  # noqa: E402
     reclaim_target_bytes,
     volumes_under_pressure,
 )
+from molt.storage_settings import HOST_STORAGE, minutes_override  # noqa: E402
 from molt.custody_layout import (  # noqa: E402
     SCRATCH_DIRNAME,
     _read_git_path,
@@ -181,9 +182,7 @@ from tools.memory_guard_core.active_custody import (  # noqa: E402
 
 _GB = 1024**3
 
-# --- thresholds (env-overridable; deterministic defaults) -------------------
-DEFAULT_MIN_IDLE_MIN = 15.0  # never touch a dir modified within this
-DEFAULT_ENSURE_BUDGET_S = 20.0  # wall-clock ceiling on one ensure_free reclaim
+# The thresholds and their overrides: molt.storage_settings.HOST_STORAGE.
 
 # Env keys. Reclamation policy is independent of process custody.
 ENV_MIN_IDLE = "MOLT_DISK_GUARD_MIN_IDLE_MIN"
@@ -210,8 +209,7 @@ CandidateKind = Literal[
 # the newest retires with no idle bound of its own (HF-1047): successive
 # compiler identities wrote two 9 GB partitions within one hour, and a refused
 # gate costs more than the rebuild. A live Cargo lock and the guard's rail
-# (DEFAULT_MIN_IDLE_MIN, between one Cargo run and the next) still keep one.
-TOOLCHAIN_PARTITION_IDLE_S = 7 * 86400.0
+# (reclaim_min_idle, between one Cargo run and the next) still keep one.
 _TOOLCHAIN_PARTITIONS = ".molt-toolchains"
 _TOOLCHAIN_PARTITION = re.compile(r"[0-9a-f]{64}")
 ReclaimOperation = Literal[
@@ -250,17 +248,6 @@ def _human(n: int) -> str:
     return f"{f:.1f}TB"
 
 
-def _env_float(env: Mapping[str, str], key: str, default: float) -> float:
-    raw = str(env.get(key, "")).strip()
-    if not raw:
-        return default
-    try:
-        val = float(raw)
-    except ValueError:
-        return default
-    return val if val > 0 else default
-
-
 # --- config -----------------------------------------------------------------
 
 
@@ -290,7 +277,9 @@ class GuardConfig:
             reclaim_target_bytes(env) if target_gb is None else int(target_gb * _GB)
         )
         target_bytes = max(target, high_water_bytes)
-        min_idle = _env_float(env, ENV_MIN_IDLE, DEFAULT_MIN_IDLE_MIN) * 60.0
+        min_idle = minutes_override(
+            env, ENV_MIN_IDLE, HOST_STORAGE.reclaim_min_idle
+        ).seconds
         return cls(
             high_water_bytes=high_water_bytes,
             target_bytes=target_bytes,
@@ -604,7 +593,10 @@ def reclaim_roots(root: Path) -> tuple[Path, ...]:
 
 
 def stale_toolchain_partitions(
-    target: Path, *, now: float, idle_s: float = TOOLCHAIN_PARTITION_IDLE_S
+    target: Path,
+    *,
+    now: float,
+    idle_s: float = HOST_STORAGE.toolchain_partition_idle.seconds,
 ) -> dict[Path, float]:
     """Last activity of idle partitions, excluding the target's newest."""
     partitions = [
@@ -628,7 +620,7 @@ def stale_toolchain_partitions(
 def _toolchain_partition_idle_s(root: Path, limits: RetentionLimits) -> float:
     if limits.free_space_low is not None and limits.free_space_low(root):
         return 0.0
-    return TOOLCHAIN_PARTITION_IDLE_S
+    return HOST_STORAGE.toolchain_partition_idle.seconds
 
 
 def _is_reclaimable(path: Path, root: Path) -> CandidateKind | None:
@@ -1216,7 +1208,7 @@ def ensure_free(
     free_bytes_fn: Callable[[], int] | None = None,
     now_fn: Callable[[], float] = time.time,
     apply: bool = True,
-    budget_s: float = DEFAULT_ENSURE_BUDGET_S,
+    budget_s: float = HOST_STORAGE.reclaim_budget.seconds,
     log: bool = True,
     refusal_bytes: int | None = None,
 ) -> ReclaimResult:
@@ -2001,7 +1993,7 @@ def _collect_retired_roots(
     from molt.file_locks import _try_acquire_file_lock, _release_file_lock
 
     if deadline is None:
-        deadline = time.monotonic() + DEFAULT_ENSURE_BUDGET_S
+        deadline = time.monotonic() + HOST_STORAGE.reclaim_budget.seconds
     records: dict[str, tuple[Path, Path]] = {}
     for owning_root in sorted({custody_root(root) for root in scope_roots}):
         retired_dir = owning_root / RETIRED_DIR
@@ -2224,7 +2216,7 @@ def reclaim_retired(
     env: Mapping[str, str] | None = None,
     apply: bool = False,
     max_roots: int = 128,
-    budget_s: float = DEFAULT_ENSURE_BUDGET_S,
+    budget_s: float = HOST_STORAGE.reclaim_budget.seconds,
     now_fn: Callable[[], float] = time.time,
     log: bool = True,
 ) -> ReclaimResult:
@@ -3759,7 +3751,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument(
         "--budget-seconds",
         type=float,
-        default=DEFAULT_ENSURE_BUDGET_S,
+        default=HOST_STORAGE.reclaim_budget.seconds,
         help="retired backlog pass deadline, checked between atomic deletions",
     )
     ap.add_argument("--dry-run", action="store_true", help="report only; never delete")

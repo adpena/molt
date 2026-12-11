@@ -916,13 +916,14 @@ def cmd_lane_start(args: argparse.Namespace) -> int:
     repo = Path(args.repo).resolve()
     # The daily checkout-state GC and cache retention enforce the capacity
     # floor (HF-942); a lane start only reports a volume below it (one statfs).
-    from molt.disk_capacity import FREE_SPACE_FLOOR, below_free_space_floor
+    from molt.disk_capacity import below_free_space_floor
+    from molt.storage_settings import HOST_STORAGE
     from molt.dx import artifact_root
 
     artifact = artifact_root(repo, os.environ)
     if below_free_space_floor(artifact):
         print(
-            f"lane start: {artifact} holds less than {FREE_SPACE_FLOOR:.0%} free; "
+            f"lane start: {artifact} holds less than {HOST_STORAGE.standing_free_fraction:.0%} free; "
             "the daily retention reclaims idle entries, or run "
             "`molt_dev.py storage trim --apply`",
             file=sys.stderr,

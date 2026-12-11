@@ -29,6 +29,7 @@ from collections.abc import Mapping
 # Relative: the release bootstrap admits this module in memory before any
 # `molt` package is importable (packaging/bootstrap.py).
 from .path_custody import host_path_is_within, resolved_host_path_key
+from .storage_settings import HOST_STORAGE
 
 MAIN_CHECKOUT_DIRNAME = "molt-src"
 WORKTREES_DIRNAME = "worktrees"
@@ -411,7 +412,7 @@ def storage_rule(kind: StorageClass) -> StorageRule:
                 "artifact",
                 "kache",
                 (".kache",),
-                Regenerable(month, 40 * gib),
+                Regenerable(month, HOST_STORAGE.kache_cap.bytes),
                 admission="build-headroom",
             )
         case "toolchains":

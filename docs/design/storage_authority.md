@@ -569,7 +569,7 @@ had `max_bytes: null`, so nothing reacted to bytes or free space.
    Slot-07's target held 9 partitions, 22.9
    GiB of its 32.0 GiB. The product store (97.1 GiB) stays on the data volume
    until it has a byte bound on the hot volume.
-3. Capacity: every Molt volume keeps 20% free (`disk_capacity.FREE_SPACE_FLOOR`).
+3. Capacity: every Molt volume keeps 20% free (`storage_settings.HOST_STORAGE.standing_free_fraction`).
    Below it, checkout state (the disk guard's daily GC, reason
    `free-space-floor`) and the regenerable classes `storage trim` sizes give up
    entries a day idle by last use, rechecked after each removal; the day keeps
@@ -708,7 +708,9 @@ Prior art (recalled, not re-surveyed):
 **Slices.**
 
 1. The settings type, with the thresholds migrated into it and no behavior
-   change. Duplicate variables are deleted.
+   change. Duplicate variables are deleted. First commit (2026-12-11):
+   `src/molt/storage_settings.py` holds the disk thresholds and parses their
+   overrides; the budget of requirement 6 and the TOML table come next.
 2. The artifact index, written at publish for the large kinds: Cargo targets,
    Python environments, product generations and farm runs.
 3. The collector with reclaim on admission. The path-glob candidate sets

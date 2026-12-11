@@ -21,7 +21,6 @@ import tomllib
 
 from . import host_capacity
 from .disk_capacity import (
-    DEFAULT_RECLAIM_TARGET_BYTES,
     DiskCapacityReceipt,
     FreeSpaceMeasurement,
     reclaim_target_bytes,
@@ -336,7 +335,7 @@ class KacheSelection:
     max_bytes: int
     # kache evicts its own entries while free space is below this: the
     # reclaim target, so the hot volume settles above the build floor.
-    recovery_target_bytes: int = DEFAULT_RECLAIM_TARGET_BYTES
+    recovery_target_bytes: int
 
     def environment(self) -> dict[str, str]:
         return {
@@ -356,7 +355,7 @@ class KacheSelection:
 
 
 # Every name the selection writes.
-KACHE_ENV_NAMES: Final = tuple(KacheSelection(Path(), Path(), 1).environment())
+KACHE_ENV_NAMES: Final = tuple(KacheSelection(Path(), Path(), 1, 0).environment())
 
 
 def rust_compiler_cache_mode(environ: Mapping[str, str]) -> RustCompilerCacheMode:
@@ -406,7 +405,9 @@ def kache_selection(environ: Mapping[str, str], *, cwd: Path) -> KacheSelection 
     limit = rule.retention.max_bytes
     if requested := environ.get(_KACHE_MAX_SIZE):
         if not re.fullmatch(r"[1-9][0-9]{0,18}", requested):
-            raise RustCompilerCacheRefusal("KACHE_MAX_SIZE must be a positive byte count")
+            raise RustCompilerCacheRefusal(
+                "KACHE_MAX_SIZE must be a positive byte count"
+            )
         limit = min(limit, int(requested))
     store = hot_path(artifact, *rule.relative)
     if os.name != "nt":

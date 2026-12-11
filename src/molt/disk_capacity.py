@@ -12,7 +12,12 @@ import math
 import os
 from pathlib import Path
 from molt.custody_layout import StorageClass, storage_rule
-import re
+from molt.storage_settings import (
+    GIB,
+    HOST_STORAGE,
+    MAX_SUPPORTED_BYTES,
+    gib_override,
+)
 import shutil
 import stat
 import sys
@@ -25,30 +30,9 @@ if TYPE_CHECKING:
     from molt.default_paths import HotState
 
 
-_GIB = 1024**3
-_MAX_SUPPORTED_BYTES = (1 << 63) - 1
-_MAX_CONFIG_TEXT_LENGTH = 256
-_POSITIVE_DECIMAL = re.compile(
-    r"\+?(?:(?P<integer>[0-9]+)(?:\.(?P<fraction>[0-9]*))?"
-    r"|\.(?P<leading_fraction>[0-9]+))"
-    r"(?:[eE](?P<exponent>[+-]?[0-9]+))?\Z"
-)
-
-DEFAULT_MINIMUM_HEADROOM_BYTES = 25 * _GIB
-# A "declared-write" storage class needs its declared bytes plus this reserve.
-# The reserve covers what other writers (guard logs, receipts, records) append
-# to the same volume during one admission window; it is far above any single
-# evidence index and 25x below the build floor.
-DECLARED_WRITE_RESERVE_BYTES = 1 * _GIB
+# The thresholds and their overrides: molt.storage_settings.
 DISK_GUARD_HIGH_WATER_ENV = "MOLT_DISK_GUARD_HIGH_WATER_GB"
-# Reclaim runs to this free space once it starts: the gap above the build
-# floor is the hysteresis that keeps a reclaim from freeing just enough to
-# clear the floor and starting again at the next build (kswapd low/high
-# watermarks). The disk guard and kache's own recovery both use it.
-DEFAULT_RECLAIM_TARGET_BYTES = 40 * _GIB
 DISK_GUARD_TARGET_ENV = "MOLT_DISK_GUARD_TARGET_GB"
-# A guarded run starts only when its scratch volume has this much free space.
-DEFAULT_SCRATCH_BUDGET_BYTES = 4 * _GIB
 SCRATCH_BUDGET_ENV = "MOLT_SCRATCH_BUDGET_GB"
 DISK_CAPACITY_DIAGNOSTIC_SCHEMA = "molt.disk-capacity.v2"
 # A volume whose free space `statvfs` still reports can refuse every file open:
@@ -214,34 +198,16 @@ class DiskCapacityError(ValueError):
         return None
 
 
-def _setting_error(
-    name: str, default_bytes: int, raw_value: object, reason: str
-) -> DiskCapacityError:
-    diagnostic: dict[str, object] = {
-        "schema": DISK_CAPACITY_DIAGNOSTIC_SCHEMA,
-        "status": "invalid-configuration",
-        "environment_variable": name,
-        "configured_value": raw_value,
-        "error": reason,
-    }
-    return DiskCapacityError(
-        f"invalid {name} value {raw_value!r}: {reason}. "
-        f"Set it to a positive finite number of GiB, or unset it to use the "
-        f"{default_bytes / _GIB:g} GiB default.",
-        diagnostic,
-    )
-
-
 def capacity_bytes_from_gib(value: float) -> int:
     """Convert a caller's non-negative GiB budget to bounded whole bytes."""
-    byte_value = value * _GIB
+    byte_value = value * GIB
     if (
         not math.isfinite(byte_value)
         or byte_value < 0
-        or byte_value > _MAX_SUPPORTED_BYTES
+        or byte_value > MAX_SUPPORTED_BYTES
     ):
         raise ValueError(
-            f"capacity must be finite and non-negative, at most {_MAX_SUPPORTED_BYTES} bytes"
+            f"capacity must be finite and non-negative, at most {MAX_SUPPORTED_BYTES} bytes"
         )
     return math.ceil(byte_value)
 
@@ -250,9 +216,7 @@ def minimum_headroom_bytes(
     env: Mapping[str, str] | None = None, *, hot: HotState | None = None
 ) -> int:
     """Return the build floor in bytes, including the selected hot reserve."""
-    floor = _gib_setting_bytes(
-        env, DISK_GUARD_HIGH_WATER_ENV, DEFAULT_MINIMUM_HEADROOM_BYTES
-    )
+    floor = gib_override(env, DISK_GUARD_HIGH_WATER_ENV, HOST_STORAGE.build_floor).bytes
     return floor if hot is None else max(floor, hot.reserve_bytes)
 
 
@@ -260,100 +224,14 @@ def reclaim_target_bytes(
     env: Mapping[str, str] | None = None, *, hot: HotState | None = None
 ) -> int:
     """Return the free space a reclaim restores, never below the build floor."""
-    target = _gib_setting_bytes(
-        env, DISK_GUARD_TARGET_ENV, DEFAULT_RECLAIM_TARGET_BYTES
-    )
+    target = gib_override(env, DISK_GUARD_TARGET_ENV, HOST_STORAGE.reclaim_target).bytes
     return max(target, minimum_headroom_bytes(env, hot=hot))
 
 
 def scratch_budget_bytes(env: Mapping[str, str] | None = None) -> int:
     """Return the free space a guarded run's scratch volume needs, in bytes."""
 
-    return _gib_setting_bytes(env, SCRATCH_BUDGET_ENV, DEFAULT_SCRATCH_BUDGET_BYTES)
-
-
-def _gib_setting_bytes(
-    env: Mapping[str, str] | None, name: str, default_bytes: int
-) -> int:
-    """Parse one GiB setting into bytes.
-
-    The parser is deliberately strict and rounds fractional byte values
-    upward. Invalid configuration rejects admission rather than silently
-    falling back to the default.
-    """
-
-    environment = os.environ if env is None else env
-    if name not in environment:
-        return default_bytes
-
-    raw_value = environment[name]
-    if not isinstance(raw_value, str):
-        raise _setting_error(
-            name, default_bytes, raw_value, "expected a string containing GiB"
-        )
-    text = raw_value.strip()
-    if not text or len(text) > _MAX_CONFIG_TEXT_LENGTH:
-        raise _setting_error(
-            name,
-            default_bytes,
-            raw_value,
-            "expected a positive finite decimal number of GiB",
-        )
-    match = _POSITIVE_DECIMAL.fullmatch(text)
-    if match is None:
-        raise _setting_error(
-            name,
-            default_bytes,
-            raw_value,
-            "expected a positive finite decimal number of GiB",
-        )
-
-    integer = match.group("integer")
-    if integer is None:
-        fractional = match.group("leading_fraction") or ""
-        digits = fractional
-    else:
-        fractional = match.group("fraction") or ""
-        digits = integer + fractional
-    significant_digits = digits.lstrip("0")
-    if not significant_digits:
-        raise _setting_error(
-            name,
-            default_bytes,
-            raw_value,
-            "expected a positive finite decimal number of GiB",
-        )
-    coefficient = int(significant_digits)
-    exponent = int(match.group("exponent") or "0")
-    decimal_scale = len(fractional) - exponent
-    numerator = coefficient * _GIB
-
-    if decimal_scale >= len(str(numerator)):
-        return 1
-    if decimal_scale >= 0:
-        denominator = 10**decimal_scale
-        quotient, remainder = divmod(numerator, denominator)
-        required_bytes = quotient + bool(remainder)
-    else:
-        decimal_shift = -decimal_scale
-        maximum_digits = len(str(_MAX_SUPPORTED_BYTES))
-        if len(str(numerator)) + decimal_shift > maximum_digits:
-            raise _setting_error(
-                name,
-                default_bytes,
-                raw_value,
-                f"value exceeds the supported {_MAX_SUPPORTED_BYTES}-byte range",
-            )
-        required_bytes = numerator * 10**decimal_shift
-
-    if required_bytes < 1 or required_bytes > _MAX_SUPPORTED_BYTES:
-        raise _setting_error(
-            name,
-            default_bytes,
-            raw_value,
-            f"value exceeds the supported {_MAX_SUPPORTED_BYTES}-byte range",
-        )
-    return required_bytes
+    return gib_override(env, SCRATCH_BUDGET_ENV, HOST_STORAGE.scratch_budget).bytes
 
 
 def _path_sort_key(path: Path) -> str:
@@ -855,7 +733,7 @@ def require_storage_capacity(
         case "build-headroom":
             floor = minimum_headroom_bytes(env)
         case "declared-write":
-            floor = DECLARED_WRITE_RESERVE_BYTES
+            floor = HOST_STORAGE.declared_write_reserve.bytes
         case "never":
             raise ValueError(f"Molt never writes storage class {kind!r}")
         case _:
@@ -885,7 +763,7 @@ def probe_capacity(
     if (
         not isinstance(required_bytes, int)
         or isinstance(required_bytes, bool)
-        or not 0 <= required_bytes <= _MAX_SUPPORTED_BYTES
+        or not 0 <= required_bytes <= MAX_SUPPORTED_BYTES
     ):
         raise ValueError("required capacity must be a non-negative int64")
     raw_path = Path(path)
@@ -956,7 +834,7 @@ def _measure_capacity(
             if (
                 not isinstance(important_usage_bytes, int)
                 or isinstance(important_usage_bytes, bool)
-                or not 0 <= important_usage_bytes <= _MAX_SUPPORTED_BYTES
+                or not 0 <= important_usage_bytes <= MAX_SUPPORTED_BYTES
             ):
                 raise ValueError(
                     "Darwin important-usage capacity must be a non-negative int64"
@@ -1057,14 +935,12 @@ def _require_capacity(
     return DiskCapacityReceipt(required_bytes=required_bytes, probes=tuple(probes))
 
 
-# The capacity floor (HF-942): every Molt volume keeps at least this fraction
-# free. APFS slows sharply near full, and the data volume was 96% full on
-# 2026-11-20. Below it, regenerable classes and checkout state give up entries
-# idle at least FLOOR_MIN_IDLE_S by last use, rechecked after each removal.
-# The headroom above (minimum_headroom_bytes) stays the emergency trigger of
-# the disk guard's pressure reclaim; this floor is the standing policy.
-FREE_SPACE_FLOOR = 0.20
-FLOOR_MIN_IDLE_S = 86400.0
+# The standing floor (HF-942, HOST_STORAGE.standing_free_fraction): APFS slows
+# sharply near full, and the data volume was 96% full on 2026-11-20. Below it,
+# regenerable classes and checkout state give up entries idle at least
+# standing_floor_idle by last use, rechecked after each removal. The build
+# floor (minimum_headroom_bytes) stays the emergency trigger of the disk
+# guard's pressure reclaim; this floor is the standing policy.
 
 
 class _VolumeUsage(Protocol):
@@ -1077,9 +953,9 @@ class _VolumeUsage(Protocol):
 def below_free_space_floor(
     path: Path, *, usage: Callable[[Path], _VolumeUsage] = shutil.disk_usage
 ) -> bool:
-    """Whether ``path``'s volume holds less than ``FREE_SPACE_FLOOR`` free."""
+    """Whether ``path``'s volume holds less than the standing free fraction free."""
     try:
         observed = usage(path)
     except OSError:
         return False
-    return observed.free < FREE_SPACE_FLOOR * observed.total
+    return observed.free < HOST_STORAGE.standing_free_fraction * observed.total

@@ -202,7 +202,7 @@ def test_guard_admits_the_managed_artifact_volume_only_for_hot_pressure(
                 raise OSError("hot capacity probe failed")
             return 0 if scenario == "queued" else hot_free
         if path == artifact and scenario == "spill":
-            return disk_capacity.DEFAULT_SCRATCH_BUDGET_BYTES
+            return disk_capacity.HOST_STORAGE.scratch_budget.bytes
         return 0
 
     monkeypatch.setattr(Path, "stat", fixture_stat)

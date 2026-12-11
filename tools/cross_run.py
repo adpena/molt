@@ -113,6 +113,7 @@ TOOLS_ROOT = REPO / "tools"
 from tools import harness_memory_guard  # noqa: E402
 from molt.dx import ARTIFACT_ROOT_ENV, artifact_root  # noqa: E402
 from molt.temporary_artifacts import OwnedTemporaryDirectory  # noqa: E402
+from molt.storage_settings import GIB, HOST_STORAGE  # noqa: E402
 
 VALID_SHELLS = ("bash", "sh", "powershell")
 VALID_TRANSPORTS = ("ssh", "docker")
@@ -414,7 +415,7 @@ class Host:
     wsl_engine_version: str | None = None
     # Owner approval for provision to apt-install the declared guest packages.
     install_system_packages: bool = False
-    proof_build_gb: int = 20
+    proof_build_gb: int = HOST_STORAGE.farm_proof_build.bytes // GIB
     # The farm runs this host takes by default unless MOLT_LANDING_GATE_HOST
     # names another (tools/trunk_landing.gate_host); one host per purpose.
     gate_purposes: tuple[FarmPurpose, ...] = ()
@@ -530,7 +531,9 @@ def parse_inventory(path: Path) -> list[Host]:
             wsl_swap_gb=entry.get("wsl_swap_gb"),
             wsl_engine_version=entry.get("wsl_engine_version"),
             install_system_packages=entry.get("install_system_packages", False),
-            proof_build_gb=entry.get("proof_build_gb", 20),
+            proof_build_gb=entry.get(
+                "proof_build_gb", HOST_STORAGE.farm_proof_build.bytes // GIB
+            ),
             gate_purposes=tuple(
                 FarmPurpose(purpose) for purpose in entry.get("gate_purposes", [])
             ),
@@ -556,9 +559,10 @@ def parse_inventory(path: Path) -> list[Host]:
             raise ValueError(
                 f"host {name!r}: Python is owned by uv; remove inventory python"
             )
-        if type(host.proof_build_gb) is not int or host.proof_build_gb < 20:
+        least = HOST_STORAGE.farm_proof_build.bytes // GIB
+        if type(host.proof_build_gb) is not int or host.proof_build_gb < least:
             raise ValueError(
-                "proof_build_gb must admit at least one 20 GiB proof build"
+                f"proof_build_gb must admit at least one {least} GiB proof build"
             )
         if type(host.install_system_packages) is not bool or (
             host.install_system_packages and host.wsl_distribution is None

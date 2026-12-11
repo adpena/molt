@@ -54,7 +54,7 @@ from .default_paths import (
     lock_stripe,
     resolve_environment_path,
 )
-from .disk_capacity import FLOOR_MIN_IDLE_S
+from .storage_settings import HOST_STORAGE
 from .exact_json import ExactJsonError, read_exact, write_exact
 from .process_environment import ProcessEnvironment
 
@@ -1614,7 +1614,7 @@ class RetentionLimits:
     session_idle_s: float
     scratch_idle_s: float = DEFAULT_SCRATCH_IDLE_DAYS * 86400.0
     # The capacity floor (HF-942): while it holds for the artifact root, a
-    # root idle at least FLOOR_MIN_IDLE_S retires too. None in tests and
+    # root idle at least the standing floor idle retires too. None in tests and
     # readers; the disk guard's GC passes its volume's floor.
     free_space_low: Callable[[Path], bool] | None = None
 
@@ -2212,7 +2212,7 @@ def checkout_state_decision(
         return "owner-gone"
     if (
         limits.free_space_low is not None
-        and idle >= FLOOR_MIN_IDLE_S
+        and idle >= HOST_STORAGE.standing_floor_idle.seconds
         and limits.free_space_low(artifact_root)
     ):
         return "free-space-floor"

@@ -593,7 +593,7 @@ def test_verifier_build_refused_below_the_capacity_floor_starts_no_cargo(
 
     launched: list[list[str]] = []
     measured: list[object] = []
-    free_bytes = disk_capacity.DEFAULT_MINIMUM_HEADROOM_BYTES - 1
+    free_bytes = disk_capacity.HOST_STORAGE.build_floor.bytes - 1
 
     class _RecordingCommands:
         def run(self, command, **_kwargs):
@@ -628,7 +628,7 @@ def test_verifier_build_refused_below_the_capacity_floor_starts_no_cargo(
     assert launched == []
 
     # Control: with capacity admitted, the same request reaches Cargo.
-    free_bytes = disk_capacity.DEFAULT_MINIMUM_HEADROOM_BYTES
+    free_bytes = disk_capacity.HOST_STORAGE.build_floor.bytes
     with pytest.raises(FileNotFoundError):  # the recording Cargo builds nothing
         rust_ir_verifier.verifier_binary(env=env)
     assert launched == [
