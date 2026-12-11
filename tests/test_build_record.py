@@ -1033,7 +1033,7 @@ def _check_threaded_python_capture_dependencies(
             assert pool.submit(_capture_threaded_python_tree, root).result() == len(
                 expected
             )
-    assert not ledger.refusals
+    assert not ledger.refusals, ledger.refusals
     assert {name: ledger.files[name].sha256 for name in expected} == expected
     assert os.fspath(root) in ledger.directories
     assert ledger.probes[os.fspath(root / "pybuilddir.txt")] is None

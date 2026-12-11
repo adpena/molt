@@ -392,8 +392,12 @@ def _audit_hook(event: str, args: tuple[Any, ...]) -> None:
                     env if env is not None else os.environ,
                     Path(os.fsdecode(cwd)) if cwd is not None else Path.cwd(),
                 )
-    except Exception:  # noqa: BLE001 - an audit hook must never break the build
-        refuse(f"unobservable {event} event")
+    except Exception as exc:  # noqa: BLE001 - an audit hook must never break the build
+        # The refusal carries its evidence: the failure and what it observed.
+        subject = args[0] if args else None
+        refuse(
+            f"unobservable {event} event on {subject!r}: {type(exc).__name__}: {exc}"
+        )
     finally:
         _HOOK_GUARD.busy = False
 
