@@ -711,6 +711,11 @@ bootstrap admission and before starting the final compiler:
   names the miss, and later rows may be skipped on a miss. Output and product
   generations are fenced again at the decision. A record published more than
   a day ago is a miss, allowing the ordinary build to schedule maintenance.
+  Age is the wall-clock difference from the stamp. A stamp later than now is
+  a clock fact, not age: a clock that stepped back since the write (a VM host
+  sync, NTP) keeps the record current. A stamp more than a day ahead is a
+  wrong clock at write time and is a miss, or it would never come due
+  (HF-1118).
   An environment-launcher hit returns the structured result or prints the
   success line when visible, renews the environment use stamp at most hourly
   when present, and starts no process.

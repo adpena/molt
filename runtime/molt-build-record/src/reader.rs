@@ -579,8 +579,13 @@ fn check_before_close(
     if let Err(reason) = certificate.validate(cwd) {
         return Verdict::Miss(reason);
     }
-    let now = now_ns();
-    if !(0..=MAINTENANCE_INTERVAL_NS).contains(&now.saturating_sub(record.maintained_at_ns)) {
+    // Maintenance is due when the record's age has reached the period. A
+    // stamp later than `now` is a clock fact, not age: a wall clock that
+    // stepped back since the write (a VM host sync, NTP) is not due. A stamp
+    // more than one period ahead is a wrong clock at write time; it would
+    // otherwise never come due, so it is due (HF-1118).
+    let age = now_ns().saturating_sub(record.maintained_at_ns);
+    if !(-MAINTENANCE_INTERVAL_NS..MAINTENANCE_INTERVAL_NS).contains(&age) {
         return miss(MissKind::MaintenanceDue, None);
     }
     let (result_json, native_plan) = match record.result_json.as_deref() {
@@ -1147,6 +1152,26 @@ mod tests {
         record.maintained_at_ns = now_ns();
         record.files[0].path = NO_PATH;
         assert_eq!(reason(&record), MissKind::Unreadable);
+    }
+
+    #[test]
+    fn a_record_stamped_after_now_is_current() {
+        // A wall clock that steps back 160 ms every 10 s (a VM host sync)
+        // leaves a fresh record stamped in the future (HF-1118).
+        let scratch = Scratch::new("future-stamp");
+        let source = scratch.0.join("app.py");
+        let output = scratch.0.join("app");
+        let record_path = scratch.0.join("record.rec");
+        fs::write(&source, b"print(1)\n").expect("source");
+        fs::write(&output, b"binary").expect("output");
+        let key = [7u8; 32];
+        let mut record = record_for(&scratch.0, &output, &source, key);
+        record.maintained_at_ns = now_ns() + 200_000_000;
+        fs::write(&record_path, rmp_serde::to_vec(&record).expect("encode")).expect("record");
+        assert!(matches!(
+            check(&record_path, &key, &scratch.0),
+            Verdict::Hit(_)
+        ));
     }
 
     #[test]
