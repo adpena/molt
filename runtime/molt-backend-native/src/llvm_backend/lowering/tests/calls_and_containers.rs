@@ -907,6 +907,7 @@ fn handwritten_container_owned_results_release_when_discarded() {
             values: vec![fallback],
         };
 
+        lower_positional_call(&mut func, opcode);
         let llvm_fn = lower_tir_to_llvm(&func, &backend);
         backend
             .module
@@ -1098,6 +1099,7 @@ fn iterator_calls_box_and_retire_raw_inputs() {
             values: vec![fallback],
         };
 
+        lower_positional_call(&mut func, opcode);
         let llvm_fn = lower_tir_to_llvm(&func, &backend);
         backend
             .module
