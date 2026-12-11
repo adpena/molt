@@ -230,8 +230,10 @@ controller  →  fetch  →  rebase  →  verify-commits  →  cite  →  marker
    Managed Python gates select the admitted image's read-only empty bytecode
    namespace before startup and disable bytecode writes. Verifiers use a
    separate fresh empty namespace; see [checkout provisioning](#checkout-provisioning).
-   No gate result is
-   reused: the receipt is evidence, not a cache.
+   A gate whose key (argv, environment, toolchain fingerprints, host class and
+   declared input object ids) holds a recorded pass is reused and printed as
+   `gate reused <key> from <record>`; only passes are recorded
+   ([gate keys](../design/presubmit_test_strategy.md#gate-keys-built-2026-12-10)).
 7. **push** — `git push origin <captured-commit>:refs/heads/main`. Foreign Git
    hooks remain active and both rejection streams are retained. Git identity
    reads ignore local replacement refs. The push command's **exit code is

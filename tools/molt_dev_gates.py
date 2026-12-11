@@ -407,6 +407,9 @@ class GateRuntime:
     passed_logs: dict[str, Path] = field(default_factory=dict)
     # Each gate's last exit code, by shown command.
     exit_codes: dict[str, int | None] = field(default_factory=dict)
+    # Where passes are recorded and reused by key (tools/gate_result_cache.py);
+    # None runs every gate and records nothing.
+    result_cache: Path | None = None
     # A failed heavy gate reruns its failed tests or itself alone before it
     # counts; `land --fast --keep-going` reports first attempts instead.
     retry_failures: bool = True
@@ -471,6 +474,7 @@ def _pytest_report_command(
         case _:
             assert_never(runtime.mode)
     import shlex
+
     argv = tuple(shlex.split(command)) if isinstance(command, str) else command
     timing = (
         pytest_timing_options(runtime.pytest_timing_dir)
@@ -598,23 +602,30 @@ def gate_failure(
 
 
 def _gate_work_demand(gate: Gate, repo: Path, worker_limit: int) -> HostWorkDemand:
-    """Use the command's own worker request inside its memory envelope."""
+    """Use the command's own worker request inside its memory envelope.
+
+    A Cargo gate counts one worker for its whole build tree. A pytest session
+    counts its xdist workers at their declared memory, Cargo access or not:
+    the backend prebuild runs first, so its tests reuse that build. Counting
+    such a session as one 8 GiB Cargo tree ran it at `-n 1` (b744c26b72,
+    2026-12-10: 32 sessions, 6,824 s, measured tree peaks 0.17-1.77 GiB).
+    """
     import shlex
 
     from molt.host_capacity import HostWorkDemand
     from tools.proof_command_argv import pytest_allocation_request
 
-    uses_cargo = gate.cargo_target_access is not CargoTargetAccess.NONE
-    memory = LOCAL_CARGO_GATE_BYTES if uses_cargo else CONCURRENT_GATE_BYTES
     if not gate_runs_pytest(gate, repo=repo):
-        return HostWorkDemand(1, memory)
+        uses_cargo = gate.cargo_target_access is not CargoTargetAccess.NONE
+        return HostWorkDemand(
+            1, LOCAL_CARGO_GATE_BYTES if uses_cargo else CONCURRENT_GATE_BYTES
+        )
     argv = shlex.split(gate.command) if isinstance(gate.command, str) else gate.command
     _arguments, worker_memory, requested = pytest_allocation_request(argv, root=repo)
     workers = (
         worker_limit if requested is None else max(1, min(requested, worker_limit))
     )
-    # The Cargo envelope covers the entire build process tree.
-    return HostWorkDemand(1 if uses_cargo else workers, max(memory, worker_memory))
+    return HostWorkDemand(workers, max(CONCURRENT_GATE_BYTES, worker_memory))
 
 
 def cargo_jobs_per_gate(cpus: int, cargo_gates: int) -> int:
@@ -878,17 +889,15 @@ def _heavy_gate_batches(
 
 
 # A gate's identity across landings: its argv without commit ids, which
-# change with every base, or the per-run result-key file.
+# change with every base.
 _COMMIT_ID = re.compile(r"\b[0-9a-f]{40}\b")
-_RESULT_KEYS_OPTION = "--molt-result-keys="
 # How many of the newest heavy-block receipts give expected gate seconds
 # (50 read in 22 ms warm on 2026-12-06; 200 took 0.33 s warm, 6.3 s cold).
 GATE_COST_RECEIPTS = 50
 
 
 def gate_cost_key(argv: Sequence[str]) -> str:
-    words = [word for word in argv if not word.startswith(_RESULT_KEYS_OPTION)]
-    return _COMMIT_ID.sub("{commit}", "\0".join(words))
+    return _COMMIT_ID.sub("{commit}", "\0".join(argv))
 
 
 def recorded_gate_seconds(candidates: Iterable[Path]) -> dict[str, float]:
@@ -1125,6 +1134,7 @@ def _run_heavy_batches(
     keep_going: bool,
 ) -> list[CandidateFailure]:
     from molt import host_capacity
+
     prebuild = backend_prebuild_command()
     failures: list[CandidateFailure] = []
     continuation = 0
@@ -1237,8 +1247,9 @@ def _run_heavy_gates(
     failed a lane outright after 905 s. A failed changed-crate-tests gate
     whose last line names its failed tests reruns only those, alone
     (``_isolate_cargo_tests``): on 2026-11-15 a whole rerun spent 808.2 s to
-    fail the same two tests again. Any other failed gate, and a memory
-    stop, reruns whole and alone, in the first round only. Custody, closure,
+    fail the same two tests again. Any other failed gate reruns whole and
+    alone, in the first round only; a memory stop does so in any round, with
+    the host's free memory as its share (``_retry_whole_gates``). Custody, closure,
     cancellation and runner faults stop at once: a retry must never hide
     them, so a failure retries only with a clean closure. The one exception
     is the cleanup of a gate this block's own stop cancelled: it permits a
@@ -1306,12 +1317,14 @@ def _run_heavy_gates(
                     _isolate_cargo_tests(
                         ordinal, gate, rerun, failure, runtime, gate_seconds
                     )
-                elif rounds == 0 and not tests_only:
+                elif (
+                    rounds == 0 or isinstance(failure, GateMemoryPressure)
+                ) and not tests_only:
                     whole.append((ordinal, gate))
                 else:
                     raise
             if whole:
-                _retry_whole_gates(whole, failure, runtime, gate_seconds)
+                _retry_whole_gates(whole, failure, runtime, gate_seconds, rounds)
         rounds += 1
         # Each round passes or raises on every gate it names as failed.
         block = [
@@ -1321,23 +1334,73 @@ def _run_heavy_gates(
             return
 
 
+#: How long a gate the guard stopped at its memory share waits for the host's
+#: free memory to exceed that share before it reruns alone anyway.
+MEMORY_RETRY_WAIT_SECONDS = 600.0
+_MEMORY_RETRY_POLL_SECONDS = 10.0
+
+
+def _alone_memory_grant(
+    runtime: GateRuntime,
+    *,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+) -> HostWorkGrant | None:
+    """The grant a memory-stopped gate reruns alone with: its workers, and the
+    host's free memory beyond the reserve as its share.
+
+    The guard stops a gate's tree at its share of the batch grant, which is
+    the declared per-worker memory times its workers. Rerun alone at that
+    same share, the gate is stopped again while the host has memory free
+    (2026-12-08..10: five postsubmit runs ended inconclusive this way, with
+    17.8-23.3 of 23.5 GB available at each stop). The rerun waits, bounded,
+    until free memory exceeds the first share, and states why.
+    """
+    from molt.host_capacity import HostWorkGrant
+
+    grant = runtime.host_grant
+    if grant is None:
+        return None  # The executor already sizes the block from free memory.
+    deadline = clock() + MEMORY_RETRY_WAIT_SECONDS
+    while True:
+        free = proof_executor.execution_memory_budget(os.environ)
+        if free is None or free > grant.memory_bytes or clock() >= deadline:
+            break
+        runtime.say(
+            f"    retry waits for memory: {free} bytes free beyond the reserve, "
+            f"not above the first share of {grant.memory_bytes} bytes"
+        )
+        sleep(_MEMORY_RETRY_POLL_SECONDS)
+    memory = grant.memory_bytes if free is None else max(free, grant.memory_bytes)
+    return HostWorkGrant(grant.workers, memory)
+
+
 def _retry_whole_gates(
     failed: list[tuple[int, Gate]],
     first: GateFailure | GateMemoryPressure,
     runtime: GateRuntime,
     gate_seconds: list[tuple[float, str]],
+    rounds: int = 0,
 ) -> None:
     runtime.say(
         f"    retry: {len(failed)} failed heavy gate(s) alone after: "
         f"{str(first).splitlines()[0]}"
     )
+    alone = runtime
+    if isinstance(first, GateMemoryPressure):
+        alone = replace(runtime, host_grant=_alone_memory_grant(runtime))
+        if alone.host_grant is not None:
+            runtime.say(
+                f"    retry share: {alone.host_grant.memory_bytes} bytes, "
+                f"{alone.host_grant.workers} worker(s)"
+            )
     try:
         _run_executor_block(
             failed,
-            runtime,
+            alone,
             gate_seconds,
             1,
-            receipt_kind="heavy-retry",
+            receipt_kind="heavy-retry" + (f"-{rounds}" if rounds else ""),
             log_dir=runtime.output_dir / "heavy-retry",
         )
     except BaseException as second:
@@ -1901,6 +1964,103 @@ def _local_cargo_gates() -> int:
     )
 
 
+def _gate_key(gate: Gate, runtime: GateRuntime) -> str | None:
+    """The gate's result key (``tools.gate_result_cache``), or None for a gate
+    whose pass is a product other gates consume (the backend prebuild)."""
+    from tools import gate_result_cache
+    from tools.proof_command_argv import pytest_arguments
+    from tools.proof_plan import _normalized_arch, _normalized_os
+
+    if runtime.result_cache is None or gate.command == backend_prebuild_command():
+        return None
+    source = runtime.source_identity()
+    argv = gate.command if isinstance(gate.command, str) else list(gate.command)
+    arguments = (
+        pytest_arguments(argv, root=runtime.repo)
+        if gate_runs_pytest(gate, repo=runtime.repo) and not isinstance(argv, str)
+        else None
+    )
+    graph = None
+    targets: list[str] = []
+    # Postsubmit is the oracle for presubmit keys: it narrows nothing, so it
+    # reuses only a pass of the same tree (a retry of the same range).
+    if arguments is not None and runtime.mode is LandingMode.PRESUBMIT:
+        from tools.test_dependency_graph import cached_graph
+
+        graph = cached_graph(runtime.repo, commit=source["commit"])
+        targets = [
+            word
+            for word in arguments
+            if not word.startswith("-") and (word.startswith("tests/") or ".py" in word)
+        ]
+    profile = runtime.backend_cargo_profile(gate)
+    access = gate.cargo_target_access
+    facts = {
+        "argv": argv,
+        "toolchains": {name: runtime.toolchains.get(name) for name in gate.toolchains},
+        "cargo_target_access": None if access is None else access.value,
+        "backend_cargo_profile": None if profile is None else profile.value,
+        "mode": runtime.mode.value,
+        "host": [_normalized_os(), _normalized_arch()],
+    }
+    inputs = gate_result_cache.declared_inputs(graph, targets, source["tree"])
+    return gate_result_cache.gate_key(facts, inputs)
+
+
+def _reuse_pass(
+    ordinal: int,
+    gate: Gate,
+    key: str | None,
+    runtime: GateRuntime,
+    gate_seconds: list[tuple[float, str]],
+    log_dir: Path,
+) -> bool:
+    """Count ``gate`` as passed when a pass is recorded under its key."""
+    from tools import gate_result_cache
+
+    if key is None or runtime.result_cache is None:
+        return False
+    record = gate_result_cache.recorded_pass(key, runtime.result_cache)
+    if record is None:
+        return False
+    stdout = log_dir / f"gate-{ordinal:03d}.stdout.log"
+    gate_result_cache.restore_logs(
+        record, {"stdout.log": stdout, "junit.xml": junit_path(log_dir, ordinal)}
+    )
+    shown = display(gate.command)
+    runtime.passed.append(gate)
+    runtime.passed_logs[shown] = stdout
+    gate_seconds.append((0.0, shown))
+    runtime.ok(f"gate reused {key} from {record['path']}: {shown}")
+    return True
+
+
+def _record_gate_pass(
+    key: str | None,
+    command: _LocalGateCommand,
+    runtime: GateRuntime,
+    seconds: float,
+    record: Mapping[str, Any],
+) -> None:
+    """The one write site: a gate that passed in its own run records its key."""
+    from tools import gate_result_cache
+
+    if key is None or runtime.result_cache is None:
+        return
+    stdout = Path(record["stdout_path"])
+    gate_result_cache.record_pass(
+        key,
+        display(command.gate.command),
+        seconds,
+        runtime.source_identity(),
+        {
+            "stdout.log": stdout,
+            "junit.xml": junit_path(stdout.parent, command.ordinal),
+        },
+        runtime.result_cache,
+    )
+
+
 def _local_command(
     ordinal: int, gate: Gate, cell: str, *, repo: Path
 ) -> _LocalGateCommand:
@@ -1960,6 +2120,14 @@ def _run_executor_block(
     raised names each failed gate.
     """
     log_dir = runtime.output_dir if log_dir is None else log_dir
+    keys = {ordinal: _gate_key(gate, runtime) for ordinal, gate in gates}
+    gates = [
+        (ordinal, gate)
+        for ordinal, gate in gates
+        if not _reuse_pass(ordinal, gate, keys[ordinal], runtime, gate_seconds, log_dir)
+    ]
+    if not gates:
+        return
     from tools.proof_command_argv import pytest_allocation_request
     from tools.proof_plan import _normalized_arch, _normalized_os
 
@@ -2025,6 +2193,8 @@ def _run_executor_block(
             "duration_seconds": 0.0,
             "peak_rss_bytes": None,
             "cache_disposition": "none",
+            # The key this run's pass is recorded under (tools/gate_result_cache.py).
+            "result_key": keys[command.ordinal],
             "guard_metrics_schema": None,
             "returncode": None,
         }
@@ -2061,7 +2231,9 @@ def _run_executor_block(
             }
             if allocation.memory_bytes is not None:
                 overrides[host_capacity.MEMORY_SLICE_ENV] = str(allocation.memory_bytes)
-            environment = runtime.environment_for(command.gate, profile).overlay(overrides)
+            environment = runtime.environment_for(command.gate, profile).overlay(
+                overrides
+            )
             if (
                 cargo_jobs is not None
                 and command.gate.cargo_target_access is not CargoTargetAccess.NONE
@@ -2165,7 +2337,9 @@ def _run_executor_block(
         else proof_executor.FailurePolicy.CANCEL_REMAINING,
         granted_memory_bytes=memory_budget,
         granted_cpus=pytest_cpu_budget,
-        distribute_spare_memory=runtime.mode is LandingMode.POSTSUBMIT,
+        # A block's only command (a rerun alone) takes the whole budget.
+        distribute_spare_memory=runtime.mode is LandingMode.POSTSUBMIT
+        or len(commands) == 1,
         _source_tree_changes=runtime.source_changes,
         toolchain_fingerprints=lambda _policies, _names: dict(runtime.toolchains),
         _authority_sha256=lambda _plan: authority.hexdigest(),
@@ -2264,6 +2438,7 @@ def _run_executor_block(
         runtime.passed.append(command.gate)
         if "stdout_path" in record:
             runtime.passed_logs[shown] = Path(record["stdout_path"])
+            _record_gate_pass(keys[command.ordinal], command, runtime, elapsed, record)
         runtime.ok(f"gate passed in {elapsed:.1f} s: {shown}")
     if (
         runtime.cancelled()

@@ -33,7 +33,6 @@ from tools.driver_errors import EXIT_USAGE, CandidateFailure, DriverError  # noq
 
 if TYPE_CHECKING:
     from tools.cross_run import HostOS
-    from tools.test_result_cache import PresubmitResultCache
     from tools.molt_dev import Git
     from tools.test_dependency_graph import (
         DependencyGraph,
@@ -374,9 +373,6 @@ class GateConfig:
     # The graph that selects tests by what they read. Without one (a driver
     # test's synthetic policy), rules alone select.
     dependency_graph: Callable[[], DependencyGraph] | None = None
-    # Presubmit only: reuse of content-keyed whole-file passes
-    # (tools/test_result_cache.py). Postsubmit never sets it.
-    result_cache: "PresubmitResultCache | None" = None
     # Presubmit graph cohorts stop at their first failure; `land --fast
     # --keep-going` runs every test instead.
     fail_fast: bool = True
@@ -1095,20 +1091,6 @@ class GateConfig:
                 if target not in seen_pytest:
                     seen_pytest.add(target)
                     pytest_targets.append(target)
-        # A graph file whose content key holds a recorded pass is not run again;
-        # changed files and a red main's failing files are never reused.
-        if self.result_cache is not None and mode is LandingMode.PRESUBMIT:
-            graph_runs = [
-                (target, envelope)
-                for target, envelope in graph_runs
-                if not self.result_cache.reusable(
-                    target,
-                    (
-                        *cohort_options(envelope.select, envelope.skip_slow),
-                        *build_skips(envelope.skip),
-                    ),
-                )
-            ]
         # Graph commands keep their failure-first order and fail-fast policy.
         # Rule-owned pytest commands retain their selectors and prerequisites.
         filtered: dict[
@@ -1173,17 +1155,6 @@ class GateConfig:
                         for node in explicit_nodes.get(target, ())
                     ),
                 )
-                if self.result_cache is not None and mode is LandingMode.PRESUBMIT:
-                    key_file = self.result_cache.key_file(
-                        shard, (*cohort_options(select, skip_slow), *skips)
-                    )
-                    if key_file is not None:
-                        recorded = (
-                            *options,
-                            "-p",
-                            "tests.result_cache",
-                            f"--molt-result-keys={key_file}",
-                        )
                 command = local_pytest_argv(
                     shard, recorded, memory_units=self.pytest_memory_units
                 )
@@ -1761,7 +1732,6 @@ def select_landing_gates(
     recent_failures: Collection[str] = (),
     diff_base: str | None = None,
     trigger_paths: list[str] | None = None,
-    reuse_local_results: bool = True,
     fail_fast: bool = True,
     execution_os: Callable[[], HostOS] | None = None,
 ) -> tuple[str, GateConfig, list[str], list[SelectedGate], list[GateRule]]:
@@ -1810,20 +1780,6 @@ def select_landing_gates(
 
     # The selected commit's tree, read through Git objects: what executes.
     config.dependency_graph = lambda: cached_graph(repo, commit=commit)
-    # A result key file belongs to the executor that created it. Remote
-    # selection must keep the tests and let that executor produce receipts.
-    if reuse_local_results and mode is LandingMode.PRESUBMIT and upstream is not None:
-        from tools.test_result_cache import PresubmitResultCache
-
-        config.result_cache = PresubmitResultCache(
-            config.dependency_graph(),
-            backend_cargo_profile=mode.backend_cargo_profile,
-            always_run=frozenset(
-                path
-                for path in (*touched, *(t.partition("::")[0] for t in recent_failures))
-                if path.startswith("tests/")
-            ),
-        )
     config.fail_fast = fail_fast
     # Postsubmit (no upstream) selects every tracked input; nothing to refine.
     config.change_base = upstream
@@ -1853,15 +1809,6 @@ def select_landing_gates(
         mode=mode,
         recent_failures=recent_failures,
     )
-    if config.result_cache is not None and config.result_cache.reused:
-        reused = config.result_cache.reused
-        print(
-            f"    reused {len(reused)} passing test file(s) from the result cache "
-            "(tools/test_result_cache.py):",
-            *(f"      {test} {key[:12]}" for test, key in sorted(reused.items())),
-            sep="\n",
-            flush=True,
-        )
     if upstream is not None:
         programs = changed_differential_programs(
             touched,

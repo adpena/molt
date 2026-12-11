@@ -474,7 +474,6 @@ def precheck_landing(
         base,
         extra=[],
         recent_failures=recent,
-        reuse_local_results=not (farm_host or keep_going),
         fail_fast=not keep_going,
     )
     # The same selection object that chose the gates (GateConfig memoizes it).

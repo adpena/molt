@@ -34,6 +34,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path, PurePosixPath
@@ -47,11 +48,13 @@ from tools.import_file import bind_repository_imports  # noqa: E402
 
 ROOT = bind_repository_imports(__file__)
 
+from tools import gate_result_cache  # noqa: E402
 from tools.command_execution import CommandExecutor  # noqa: E402
 from tools.proof_command_argv import proof_child_environment  # noqa: E402
 
 if TYPE_CHECKING:
     from molt.host_capacity import HostWorkDemand
+    from tools.test_dependency_graph import DependencyGraph
     from tools.molt_dev_policy import SelectedGate
     from tools.trunk_landing import RemoteRun
 
@@ -310,7 +313,7 @@ def _selected(root: Path, tree: str, base: str) -> tuple[SelectedGate, ...]:
 
     head = _git(root, "rev-parse", base)
     _policy, _config, _touched, gates, _rules = select_landing_gates(
-        drv.Git(root), root, tree, head, extra=[], reuse_local_results=False
+        drv.Git(root), root, tree, head, extra=[]
     )
     return tuple(gates)
 
@@ -557,9 +560,8 @@ def run(
         )
     # A changed module selects the tests that reach the definitions it
     # changes, not every test below a conftest that uses one of its functions.
-    readers = load_graph(root).direct_readers(
-        changed, before=git_blob_reader(root, base)
-    )
+    graph = load_graph(root)
+    readers = graph.direct_readers(changed, before=git_blob_reader(root, base))
     build_owners = landing_built_tests(root)
     landing_built = {
         test: build_owners[test] for test in readers.importers if test in build_owners
@@ -654,6 +656,22 @@ def run(
         if run_now and pytest_args is None and exact
         else None
     )
+    # A local canonical run of an exact tree is keyed (tools/gate_result_cache.py);
+    # a farm run proves itself in its own cell.
+    key = (
+        _importer_key(graph, tree, presubmit_pytest_argv(root, run_now), run_now)
+        if farm is None and run_now and pytest_args is None and exact
+        else None
+    )
+    results = gate_result_cache.cache_directory(
+        Path(_git(root, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+    )
+    reused = None if key is None else gate_result_cache.recorded_pass(key, results)
+    if reused is not None:
+        report = junit_path(root, tree)
+        gate_result_cache.restore_logs(reused, {"junit.xml": report})
+        importer_argv = presubmit_pytest_argv(root, run_now)
+        print(f"consumer-gate: importers reused {key} from {reused['path']}")
     if farm is not None:
         from molt.pytest_junit import PytestOutcome, junit_outcomes
 
@@ -704,7 +722,8 @@ def run(
                 file=sys.stderr,
             )
             return 1
-    elif run_now:
+    elif run_now and reused is None:
+        started = time.monotonic()
         if pytest_args is None:
             argv = presubmit_pytest_argv(root, run_now)
         else:
@@ -824,6 +843,15 @@ def run(
                 file=sys.stderr,
             )
             return 1
+        if key is not None and not flaky_reruns and not preexisting:
+            gate_result_cache.record_pass(
+                key,
+                shlex.join(argv),
+                time.monotonic() - started,
+                {"tree": tree},
+                {"junit.xml": report},
+                results,
+            )
     if commit_tree(root, paths) != tree:
         print("consumer-gate: the change moved while its tests ran", file=sys.stderr)
         return 1
@@ -865,6 +893,21 @@ def run(
     path = _write_receipt(root, tree, payload)
     print(f"consumer-gate: receipt {path}")
     return 0
+
+
+def _importer_key(
+    graph: DependencyGraph, tree: str, argv: Sequence[str], tests: Sequence[str]
+) -> str:
+    """The importer session's result key (tools/gate_result_cache.py)."""
+    from tools.proof_plan import _normalized_arch, _normalized_os
+
+    facts = {
+        "argv": list(argv),
+        "mode": "consumer",
+        "host": [_normalized_os(), _normalized_arch()],
+    }
+    inputs = gate_result_cache.declared_inputs(graph, tests, tree)
+    return gate_result_cache.gate_key(facts, inputs)
 
 
 def _farm_host_for(root: Path, tree: str) -> str | None:

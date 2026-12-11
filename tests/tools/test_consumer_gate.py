@@ -279,6 +279,8 @@ def _graph(monkeypatch, importers: tuple[str, ...]) -> list[list[str]]:
     seen: list[list[str]] = []
 
     class Graph:
+        inputs: dict[str, object] = {}  # No closure: keys take the root tree.
+
         def direct_readers(
             self, changed: list[str], *, before: object = None
         ) -> DirectReaders:
@@ -725,7 +727,6 @@ def test_required_target_change_selects_unicode_differential(
         upstream,
         extra=[],
         trigger_paths=changed,
-        reuse_local_results=False,
     )
     (command,) = (
         argv
@@ -845,7 +846,6 @@ def test_cargo_layout_change_selects_split_runtime_bootstrap(
         upstream,
         extra=[],
         trigger_paths=changed,
-        reuse_local_results=False,
     )
     assert any(
         gate.try_run and gate.command == f"python -m pytest -q {node}" for gate in gates
@@ -995,7 +995,6 @@ def test_consumer_selects_checks_that_a_landing_exposed(
         upstream,
         extra=[],
         trigger_paths=changed,
-        reuse_local_results=False,
     )
     if not exact_node:
         readers = cached_graph(root, commit=tree).direct_readers(
@@ -1048,7 +1047,6 @@ def test_landing_selects_static_checks_that_a_verdict_exposed(
         extra=[],
         trigger_paths=changed,
         mode=mode,
-        reuse_local_results=False,
     )
     assert command.format(base=upstream) in {
         display(gate.command) for gate in gates if gate.static

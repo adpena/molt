@@ -181,7 +181,7 @@ from tools.molt_dev_common import (  # noqa: E402
     _step,
     _warn,
 )
-from tools import landing_receipt  # noqa: E402
+from tools import gate_result_cache, landing_receipt  # noqa: E402
 from tools import molt_dev_change_ids, molt_dev_controller, molt_dev_retire  # noqa: E402
 
 from tools.git_identity import (  # noqa: E402
@@ -1053,6 +1053,11 @@ def _gate_runtime(
         cancelled=cancelled,
         cancel_reason=cancel_reason,
         deferred=deferred,
+        result_cache=(
+            None
+            if (common := _git_common_directory(repo)) is None
+            else gate_result_cache.cache_directory(common)
+        ),
     )
 
 
@@ -1563,7 +1568,6 @@ def _integrate_exclusive(
         upstream_before,
         extra=list(args.extra_gate or []),
         recent_failures=recent_failures,
-        reuse_local_results=not farm_host,
         execution_os=(lambda: host_os(repo, farm_host)) if farm_host else None,
     )
     progress.source_commit = selected_commit

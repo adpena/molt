@@ -1223,83 +1223,38 @@ def test_changed_slow_only_test_uses_its_declared_non_build_owner(landing_graph)
     assert build_only.deferred == {"tests/test_changed.py": ("slow",)}
 
 
-def test_remote_presubmit_selects_tests_without_local_result_keys(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    from types import SimpleNamespace
-
-    from tools import test_result_cache
-    from tools.molt_dev import Git
+def test_gate_key_reruns_a_gate_whose_declared_input_changed(tmp_path: Path) -> None:
+    """A recorded pass is reused only while every declared input is unchanged."""
+    from tools import gate_result_cache
+    from tools.test_dependency_graph import load_graph
 
     repo = _repository(
         tmp_path / "repo",
         {
             "src/pkg/__init__.py": "",
-            "src/pkg/hub.py": "def value(): return 1\n",
-            "tests/test_direct.py": "from pkg.hub import value\n",
-            "tests/test_changed.py": "def test_other(): pass\n",
-            "tools/proof_plan.toml": """
-                [[command]]
-                id = "ordinary"
-                family = "unit"
-                cell = "test-cell"
-                tiers = ["pre-push", "main"]
-                resource_class = "python-tests"
-                toolchains = ["python"]
-                argv = ["python", "-m", "pytest"]
-                pytest = ["tests/test_direct.py", "tests/test_changed.py"]
-                pytest_worker_memory_gb = 1.0
-            """,
+            "src/pkg/hub.py": "VALUE = 1\n",
+            "tests/test_reader.py": "from pkg.hub import VALUE\n",
+            "tools/unrelated.py": "X = 1\n",
         },
     )
-    git = Git(repo)
-    base = git.head_sha()
-    (repo / "src/pkg/hub.py").write_text("def value(): return 2\n", encoding="utf-8")
-    (repo / "tests/test_changed.py").write_text(
-        "def test_other(): assert True\n", encoding="utf-8"
-    )
-    _git(
-        repo,
-        "-c",
-        "user.name=t",
-        "-c",
-        "user.email=t@example.invalid",
-        "commit",
-        "-qam",
-        "fixture edit",
-    )
-    head = git.head_sha()
+    cache = tmp_path / "cache"
 
-    key_file = tmp_path / "primary-result-keys.json"
-    cache = SimpleNamespace(
-        reusable=lambda test, _options: test == "tests/test_direct.py",
-        key_file=lambda _tests, _options: key_file,
-        reused={},
-    )
-    monkeypatch.setattr(
-        test_result_cache, "PresubmitResultCache", lambda *_a, **_k: cache
-    )
-
-    def selected_arguments(*, reuse_local_results: bool) -> set[str]:
-        _, _, _, gates, _ = select_landing_gates(
-            git, repo, head, base, extra=[], reuse_local_results=reuse_local_results
+    def key() -> str:
+        graph = load_graph(repo, cache=None)
+        inputs = gate_result_cache.declared_inputs(
+            graph, ["tests/test_reader.py"], "root-tree"
         )
-        return {
-            argument
-            for gate in gates
-            if isinstance(gate.command, tuple)
-            for argument in gate.command
-        }
+        return gate_result_cache.gate_key({"argv": ["pytest"]}, inputs)
 
-    local = selected_arguments(reuse_local_results=True)
-    assert "tests/test_direct.py" not in local
-    assert "tests/test_changed.py" in local
-    assert f"--molt-result-keys={key_file}" in local
-
-    remote = selected_arguments(reuse_local_results=False)
-    assert {"tests/test_direct.py", "tests/test_changed.py"} <= remote
-    assert "tests.result_cache" not in remote
-    assert not any(argument.startswith("--molt-result-keys=") for argument in remote)
+    passed = key()
+    gate_result_cache.record_pass(passed, "pytest", 1.0, {}, {}, cache)
+    (repo / "tools/unrelated.py").write_text("X = 2\n", encoding="utf-8")
+    assert key() == passed
+    assert gate_result_cache.recorded_pass(passed, cache) is not None
+    (repo / "src/pkg/hub.py").write_text("VALUE = 2\n", encoding="utf-8")
+    changed = key()
+    assert changed != passed
+    assert gate_result_cache.recorded_pass(changed, cache) is None
 
 
 def test_first_postsubmit_without_last_green_selects_all_source(

@@ -170,8 +170,14 @@ passing pytest admission requires JUnit beside that gate's exact successful
 stream, including the executor's numbered launch attempts. Failure isolation
 reads the latest attempt's evidence and retains the original gate identity.
 An unclean failure never enters a continuation and records inconclusive main
-health without suspect commits or restoration advice. Terminal memory pressure
-also stops postsubmit as inconclusive without replaying independent gates.
+health without suspect commits or restoration advice. A gate the guard stops
+at its memory share reruns alone, in any round, with the host's free memory
+beyond the reserve as its share; it first waits up to 600 s for free memory to
+exceed the first share (`_alone_memory_grant`). Until 2026-12-10 the rerun kept
+the batch's share, so it was stopped again while the host had 17.8-23.3 of
+23.5 GB free: five postsubmit runs ended inconclusive that way. Memory pressure
+that also stops the rerun alone stops postsubmit as inconclusive without
+replaying independent gates.
 Cancelled work can still
 repeat; independent-collection scheduling remains a separate optimization.
 Postsubmit shares the development class in batches of consecutive heavy gates
@@ -1481,7 +1487,10 @@ development grant. The grant ends with that group. A Cargo gate's envelope
 therefore stops reserving memory when a later Python-only group starts.
 Each pytest command can reserve its requested workers even in a group of
 one. The host caps those workers by CPU and memory. Cargo reserves one
-process-tree envelope per build command.
+process-tree envelope per build command. A pytest session that builds through
+Cargo still counts its workers at their declared memory: the backend prebuild
+runs first. Until 2026-12-10 such a session counted as one 8 GiB Cargo tree and
+ran at `-n 1` (b744c26b72: 32 sessions, 6,824 s, tree peaks 0.17-1.77 GiB).
 Admission wait for each group is outside the execution budget. The passing
 attempt's log retains its original gate ordinal in that group's evidence.
 The enclosing cancellation still wins over a child deadline or retry. Diagnostic
