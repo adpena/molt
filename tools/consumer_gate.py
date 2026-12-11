@@ -406,8 +406,10 @@ def run_commit_gates(
                     prepared.environments[gate.toolchains],
                     backend_cargo_profile(gate, LandingMode.PRESUBMIT),
                 ).environment,
+                capture_output=True,
                 stdout_capture_path=stdout,
                 stderr_capture_path=stderr,
+                capture_tail_bytes=64 * 1024,
             ).returncode
             sys.stdout.write(stdout.read_text(encoding="utf-8", errors="replace"))
             sys.stdout.flush()
