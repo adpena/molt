@@ -742,6 +742,10 @@ def _probe_row(table: _PathTable, name: str, outcome: ProbeOutcome) -> _schema.P
     )
 
 
+# The racy inputs a refusal names before it counts the rest.
+RACY_INPUTS_SHOWN = 5
+
+
 def write_record(
     path: Path, key: bytes, ledger: InputLedger, *, output: BuildOutputSelection
 ) -> str | None:
@@ -765,7 +769,11 @@ def write_record(
         return "pending captured read receipt"
     racy = ledger.racy_inputs()
     if racy:
-        return f"input changed after the recording process started: {racy[0]}"
+        # Name every racy input up to a bound, so one refusal shows each cause.
+        shown = ", ".join(racy[:RACY_INPUTS_SHOWN])
+        more = len(racy) - RACY_INPUTS_SHOWN
+        suffix = f" (and {more} more)" if more > 0 else ""
+        return f"input changed after the recording process started: {shown}{suffix}"
     linked_selection = ledger.output_selections.get(BuildOutputRole.LINKED_WASM)
     product_paths = () if ledger.products is None else ledger.products.paths()
     probes = dict(ledger.probes)
