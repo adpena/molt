@@ -4180,7 +4180,13 @@ def test_a_red_postsubmit_stops_once_main_moved_past_it(
 
     ran: list[str] = []
 
-    def run_captured_gate(command, repo, environment, cancelled, streams=None):
+    def run_captured_gate(
+        command: Sequence[str],
+        repo: Path,
+        environment: object,
+        cancelled: Callable[[], bool],
+        streams: tuple[Path, ...] | None = None,
+    ) -> object:
         ran.append(str(command[-1]))
         for path in streams or ():
             path.open("x").close()
