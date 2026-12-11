@@ -155,8 +155,11 @@ class InputLedger:
             self.pending_bytecode.add(os.fspath(path))
 
     def bind_pending_bytecode(self) -> None:
-        """Bind each pending bytecode cache by its content as it stands now:
-        when the recording closes and before a record is written.
+        """Bind each pending bytecode cache by its content as it stands now.
+
+        Every consumer of the ledger's facts binds first: the recording
+        close, `resolve_observed` and `write_record`. A second call binds
+        only what was added since.
 
         A cache the build loaded or wrote is what the next build loads, so
         its digest, not its stat, decides reuse. An absent cache stays an
@@ -580,6 +583,7 @@ def resolve_observed(
 
     from molt.checkout_state import is_checkout_state_control_file
 
+    ledger.bind_pending_bytecode()
     outputs = tuple(Path(os.path.realpath(path)) for path in published_outputs)
     observed = sorted(ledger.observed)
     resolved_paths = {name: os.path.realpath(name) for _kind, name in observed}
