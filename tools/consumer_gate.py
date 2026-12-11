@@ -1119,6 +1119,14 @@ def run(
     }
     path = _write_receipt(root, tree, payload)
     print(f"consumer-gate: receipt {path}")
+    if preexisting:
+        # The change passed, but main did not: say so last, where a reader
+        # of a "passed" gate looks.
+        print(
+            f"consumer-gate: MAIN IS RED: {len(preexisting)} test(s) fail on "
+            f"{base}: " + ", ".join(preexisting),
+            flush=True,
+        )
     return 0
 
 
