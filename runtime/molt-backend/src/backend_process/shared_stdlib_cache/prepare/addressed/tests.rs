@@ -9,9 +9,13 @@ use molt_ir::{BackendIrDocument, FunctionReturnAbi, OpIR, OpKind};
 
 #[test]
 fn builtin_load_keeps_the_published_value_when_one_use_is_bound() {
+    use molt_backend::module_registry::ApplicationRegistryPacker;
     use molt_backend::tir::lower_from_simple::lower_to_tir_for_target;
     use molt_backend::tir::target_info::TargetInfo;
-    use molt_ir::ir::ModuleRegistryRowIR;
+    use molt_codegen_abi::module_registry::{MODULE_KIND_SOURCE, MODULE_REGISTRY_SCHEMA_VERSION};
+    use molt_ir::ir::registry_catalog::{
+        ModuleRegistryCatalog, ModuleRegistryCatalogRow, RegistryCatalogPacker,
+    };
     use molt_ir::runtime_fn_generated::RuntimeFn;
     use molt_ir::tir::ops::OpCode;
     use molt_python_identity::{IdentityMask, PythonIdentity};
@@ -29,16 +33,30 @@ fn builtin_load_keeps_the_published_value_when_one_use_is_bound() {
     )
     .unwrap();
     let resolved = |mask: IdentityMask| {
+        let registry = ApplicationRegistryPacker::pack(ModuleRegistryCatalog {
+            schema: MODULE_REGISTRY_SCHEMA_VERSION,
+            registry_digest: "0".repeat(64),
+            roots_fingerprint: 0,
+            manifest_fingerprint: 0,
+            catalog_rows: vec![ModuleRegistryCatalogRow {
+                name: "app".into(),
+                init_symbol: None,
+                parent: None,
+                alias_target: None,
+                kind: MODULE_KIND_SOURCE,
+                flags: 0,
+                runtime_root: None,
+                origin: String::new(),
+                portions: Vec::new(),
+                globals: Vec::new(),
+                static_cells: None,
+                builtins: mask.0,
+            }],
+        })
+        .unwrap();
         AddressedProgram::from_compiler_document(BackendIrDocument {
             ir: source.clone(),
-            module_registry: Some(molt_ir::ModuleRegistryIR {
-                rows: vec![ModuleRegistryRowIR {
-                    name: "app".into(),
-                    builtins: mask.0,
-                    ..Default::default()
-                }],
-                ..Default::default()
-            }),
+            module_registry: Some(registry),
             code_slots: Default::default(),
         })
         .unwrap()
