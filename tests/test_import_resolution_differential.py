@@ -21,6 +21,7 @@ A difference is either one of the contract's stated exceptions or a defect.
 from __future__ import annotations
 
 import json
+import subprocess
 from collections import Counter
 from pathlib import Path
 
@@ -70,7 +71,9 @@ for base in program or [lib, dynload]:
         if not all(p.isidentifier() for p in parts):
             dirs[:] = []
             continue
-        dirs[:] = sorted(d for d in dirs if d.isidentifier() and d != "site-packages")
+        dirs[:] = sorted(
+            d for d in dirs if d.isidentifier() and d not in ("site-packages", "__pycache__")
+        )
         if parts:
             names.add(".".join(parts))
         for file in files:
@@ -114,8 +117,12 @@ def kind(spec):
         return "bytecode"
     return "source"
 for name in sorted(names):
-    spec = find(name)
-    k = kind(spec)
+    try:
+        spec = find(name)
+        k = kind(spec)
+    except Exception as error:
+        print(json.dumps([name, "error:" + type(error).__name__, str(error)[:200], False, []]))
+        continue
     portions = []
     if spec is not None and spec.submodule_search_locations is not None and k == "namespace":
         portions = [tag(p) for p in spec.submodule_search_locations]
@@ -128,9 +135,12 @@ type Row = tuple[str, str | None, bool, tuple[str, ...]]
 
 
 def _oracle(target: TargetPythonVersion, roots: list[Path]) -> dict[str, Row]:
-    output = _cpython(
-        target, _ORACLE, json.dumps({"roots": [str(root) for root in roots]})
-    )
+    try:
+        output = _cpython(
+            target, _ORACLE, json.dumps({"roots": [str(root) for root in roots]})
+        )
+    except subprocess.CalledProcessError as error:
+        pytest.fail(f"CPython oracle failed for {roots}:\n{error.stderr}")
     rows: dict[str, Row] = {}
     for line in output.splitlines():
         name, kind, origin, package, portions = json.loads(line)
@@ -174,6 +184,8 @@ def _classify(expected: Row, actual: Row) -> str | None:
     if expected == actual:
         return None
     kind, origin, _package, _portions = expected
+    if kind.startswith("error:"):
+        return "oracle-error"
     # E4: CPython's C modules and startup modules map to Molt's stdlib
     # sources and Rust intrinsics.
     if kind in ("builtin", "extension") and (
