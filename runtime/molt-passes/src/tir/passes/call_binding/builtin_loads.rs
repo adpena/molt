@@ -4,36 +4,67 @@ use molt_ir::tir::function::TirFunction;
 use molt_ir::tir::ops::OpCode;
 use molt_ir::tir::ssa::BuiltinValue;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Uses {
+    None,
+    BoundCalls,
+    NeedsObject,
+}
+
 /// Bind borrowing positional calls through exact SSA results of proved loads.
-/// The load, argument values, result and authored observation edges stay in
-/// place. Source calls that transfer inputs need their existing custody path.
+/// A load can disappear only when every use became a direct call. Keep the
+/// published object for argument transfers, escapes and control-flow edges.
 pub(crate) fn bind_builtin_load_calls(function: &mut TirFunction, values: &[BuiltinValue]) {
     if values.is_empty() {
         return;
     }
     let mut identities = vec![None; function.next_value as usize];
     for &BuiltinValue { value, identity } in values {
-        identities[value.0 as usize] = Some(identity);
+        identities[value.0 as usize] = Some((identity, Uses::None));
     }
-    for op in function.blocks_mut().flat_map(|block| &mut block.ops) {
-        if op.opcode != OpCode::Call
-            || op.origin != Some(OpKind::CallFunc)
-            || op.argument_custody().is_some()
-            || op.simple_ir_var().is_some()
-            || op.results.len() != 1
-        {
-            continue;
+    let mut changed = false;
+    for block in function.blocks_mut() {
+        for op in &mut block.ops {
+            if op.opcode == OpCode::Call
+                && op.origin == Some(OpKind::CallFunc)
+                && op.argument_custody().is_none()
+                && op.simple_ir_var().is_none()
+                && op.results.len() == 1
+                && let Some((callee, arguments)) = op.operands.split_first()
+                && let Some((identity, uses)) = &mut identities[callee.0 as usize]
+                && let Some(runtime) = positional_builtin_entry(*identity, arguments.len())
+            {
+                if *uses == Uses::None {
+                    *uses = Uses::BoundCalls;
+                }
+                op.opcode = OpCode::CallRuntime;
+                op.origin = None;
+                op.runtime = Some(runtime);
+                op.operands.remove(0);
+                changed = true;
+            }
+            // The same value can be both the callee and an argument.
+            for operand in &op.operands {
+                if let Some((_, uses)) = &mut identities[operand.0 as usize] {
+                    *uses = Uses::NeedsObject;
+                }
+            }
         }
-        let Some((callee, arguments)) = op.operands.split_first() else {
-            continue;
-        };
-        let Some(runtime) = identities[callee.0 as usize]
-            .and_then(|identity| positional_builtin_entry(identity, arguments.len()))
-        else {
-            continue;
-        };
-        op.opcode = OpCode::CallRuntime;
-        op.runtime = Some(runtime);
-        op.operands.remove(0);
+        block.terminator.for_each_value(|operand| {
+            if let Some((_, uses)) = &mut identities[operand.0 as usize] {
+                *uses = Uses::NeedsObject;
+            }
+        });
+    }
+    if changed {
+        for block in function.blocks_mut() {
+            block.ops.retain(|op| {
+                let [id] = op.results.as_slice() else {
+                    return true;
+                };
+                op.opcode != OpCode::ModuleGetGlobal
+                    || !matches!(identities[id.0 as usize], Some((_, Uses::BoundCalls)))
+            });
+        }
     }
 }

@@ -32,7 +32,7 @@ fn builtin_load_keeps_the_published_value_when_one_use_is_bound() {
             {"kind":"ret","args":["size"]}]}]}"#,
     )
     .unwrap();
-    let resolved = |mask: IdentityMask| {
+    let resolved = |source: SimpleIR, mask: IdentityMask| {
         let registry = ApplicationRegistryPacker::pack(ModuleRegistryCatalog {
             schema: MODULE_REGISTRY_SCHEMA_VERSION,
             registry_digest: "0".repeat(64),
@@ -55,7 +55,7 @@ fn builtin_load_keeps_the_published_value_when_one_use_is_bound() {
         })
         .unwrap();
         AddressedProgram::from_compiler_document(BackendIrDocument {
-            ir: source.clone(),
+            ir: source,
             module_registry: Some(registry),
             code_slots: Default::default(),
         })
@@ -64,8 +64,12 @@ fn builtin_load_keeps_the_published_value_when_one_use_is_bound() {
         .unwrap()
     };
     let id = FunctionId::from_index(0);
-    let mut proven = resolved(PythonIdentity::BUILTIN_LEN.mask());
-    let mut revoked = resolved(IdentityMask::EMPTY);
+    let mut proven = resolved(source.clone(), PythonIdentity::BUILTIN_LEN.mask());
+    let mut revoked = resolved(source.clone(), IdentityMask::EMPTY);
+    let mut direct = source;
+    // Remove the escaping use but keep the call and its proof identical.
+    direct.functions[0].ops.drain(2..5);
+    let mut direct = resolved(direct, PythonIdentity::BUILTIN_LEN.mask());
     assert_eq!(proven.digest(id), revoked.digest(id));
     assert_ne!(
         application_source_key(&proven, id),
@@ -80,6 +84,20 @@ fn builtin_load_keeps_the_published_value_when_one_use_is_bound() {
             &TargetInfo::native_release_fast(),
         )
     };
+    let direct = lower(&mut direct);
+    molt_ir::tir::verify::verify_function(&direct).unwrap();
+    let direct_ops: Vec<_> = direct.blocks().flat_map(|block| &block.ops).collect();
+    assert!(
+        direct_ops
+            .iter()
+            .any(|op| op.runtime == Some(RuntimeFn::Len))
+    );
+    assert!(
+        direct_ops
+            .iter()
+            .all(|op| op.opcode != OpCode::ModuleGetGlobal)
+    );
+
     let function = lower(&mut proven);
     molt_ir::tir::verify::verify_function(&function).unwrap();
     let ops: Vec<_> = function.blocks().flat_map(|block| &block.ops).collect();
