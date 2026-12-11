@@ -47,7 +47,7 @@ pytestmark = pytest.mark.parametrize(
 _ORACLE = r"""
 import sys
 STARTUP = dict(sys.modules)
-import importlib.machinery as machinery, json, os, sysconfig
+import importlib.machinery as machinery, importlib.util as util, json, os, sysconfig
 request = json.loads(sys.stdin.read())
 lib = sysconfig.get_paths()["stdlib"]
 dynload = os.path.join(lib, "lib-dynload")
@@ -102,7 +102,14 @@ def find(name):
     elif parent:
         owner = find(parent)
         locations = locations_of.get(parent)
-        spec = None if locations is None else machinery.PathFinder.find_spec(name, list(locations))
+        if locations is None:
+            spec = None
+        else:
+            # A namespace child reads its parent from sys.modules. Bind the
+            # module the import system would create, without executing it.
+            if parent not in sys.modules:
+                sys.modules[parent] = util.module_from_spec(owner)
+            spec = machinery.PathFinder.find_spec(name, list(locations))
     else:
         spec = machinery.PathFinder.find_spec(name, path)
     specs[name] = spec
@@ -235,9 +242,9 @@ def _defects(target: TargetPythonVersion, roots: list[Path]) -> Counter[str]:
         if verdict is None:
             continue
         classes[verdict] += 1
-        shown = examples.setdefault(verdict, [])
-        if len(shown) < 5:
-            shown.append(f"{name}: CPython {expected[name]} Molt {actual[name]}")
+        examples.setdefault(verdict, []).append(
+            f"{name}: CPython {expected[name]} Molt {actual[name]}"
+        )
     label = "stdlib" if not roots else f"{len(roots)} program roots"
     print(f"{target.short} {label}: {len(expected)} modules, {dict(classes)}")
     for verdict, shown in sorted(examples.items()):
