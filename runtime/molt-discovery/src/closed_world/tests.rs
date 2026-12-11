@@ -2791,20 +2791,51 @@ fn owner_scans_fixture_agrees_with_python() {
         } else {
             let mut record = record;
             let output = &mut record["output"];
-            // The frozen producer escaped the module for the globals()
-            // argument of _load_payload. The intrinsic can write into that
-            // mapping, but the argument publishes no other function. Keep
-            // comparing every remaining demand on these six owners.
-            if output["module_name"] == "_frozen_importlib_external"
-                && matches!(
-                    output["source_owner"][0].as_u64(),
-                    Some(28 | 35 | 60 | 65 | 69 | 73)
-                )
-            {
-                let expected = output["source_demands"].as_array_mut().unwrap();
-                let count = expected.len();
-                expected.retain(|row| !(row[0][4] == "Module" && row[1] == "escape"));
-                assert_eq!(expected.len() + 1, count);
+            // This frozen Python scan widened every global after _load_payload
+            // passed globals() to the intrinsic. Only that actual argument
+            // escapes the module. The builtin isinstance and RuntimeError
+            // calls and the two intrinsic uses retain their known bindings.
+            // Subtract just the obsolete incidences, checking each exists.
+            if output["module_name"] == "_frozen_importlib_external" {
+                let owner = &output["source_owner"];
+                let mut remove = Vec::new();
+                let mut obsolete = |source: [u32; 4], kind: &str, phase: &str| {
+                    let [a, b, c, d] = source;
+                    remove.push(serde_json::json!([
+                        [a, b, c, d, kind],
+                        phase,
+                        null,
+                        owner,
+                        null
+                    ]));
+                };
+                match owner[0].as_u64() {
+                    Some(28) => {
+                        obsolete([8, 13, 8, 72], "Call", "escape");
+                        obsolete([29, 66, 29, 75], "Call", "escape");
+                        obsolete([29, 66, 29, 75], "Call", "release");
+                        obsolete([29, 14, 29, 76], "Call", "escape");
+                        obsolete([30, 11, 30, 36], "Call", "truth");
+                        obsolete([31, 14, 31, 86], "Call", "protocol");
+                    }
+                    Some(line @ (35 | 60 | 65 | 69 | 73)) => {
+                        obsolete([0; 4], "Module", "escape");
+                        if line == 35 {
+                            obsolete([37, 14, 37, 88], "Call", "protocol");
+                        } else if line == 73 {
+                            obsolete([8, 13, 8, 72], "Call", "escape");
+                        }
+                    }
+                    _ => {}
+                }
+                let demands = output["source_demands"].as_array_mut().unwrap();
+                for row in remove {
+                    let index = demands
+                        .iter()
+                        .position(|d| d == &row)
+                        .expect("frozen demand");
+                    demands.swap_remove(index);
+                }
             }
             records.push(record);
         }
