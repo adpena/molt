@@ -499,8 +499,8 @@ always = [
   { gate = "python tools/generators.py check", modes = ["postsubmit"] },
   # A change to a generator's declared inputs runs that generator's check at
   # commit and at landing (postsubmit checks every generator); about 2 s
-  # when no input changed. 2026-12-11: a
-  # ledger edit landed without gen_finding_ids --check, main held a stale
+  # when no input changed. 2026-12-11: a ledger edit landed without
+  # gen_finding_ids --check, main held a stale
   # tests/findings/finding_ids.py for 45 minutes and the next landing failed.
   { gate = "python tools/generators.py check --changed-since {integration_upstream_commit}", modes = ["presubmit"] },
   "python tools/check_environment_registry.py --check",
