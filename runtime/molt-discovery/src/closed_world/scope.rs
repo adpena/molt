@@ -68,7 +68,8 @@ pub enum Storage {
     /// back to the builtins.
     Global,
     /// A cell owned by this function scope (its own captured local, or the
-    /// target of a nested `nonlocal`).
+    /// target of a nested `nonlocal`), or the implicit `__class__` cell of the
+    /// class a method reads it from.
     Cell(ScopeId),
 }
 
@@ -333,10 +334,59 @@ impl ScopeTree {
                     Storage::Fast
                 }
             }
+            // `symtable.c` `drop_class_free`: a function nested in a class
+            // reads an unbound `__class__` from the class's implicit cell.
+            ScopeKind::Function | ScopeKind::Comprehension | ScopeKind::Annotation
+                if name == "__class__" =>
+            {
+                self.enclosing_owner(scope, name)
+                    .or_else(|| self.enclosing_class(scope))
+                    .map_or(Storage::Global, Storage::Cell)
+            }
             _ => self
                 .enclosing_owner(scope, name)
                 .map_or(Storage::Global, Storage::Cell),
         }
+    }
+
+    /// For an inline comprehension, the scopes whose storage its code reads
+    /// directly: the inline comprehensions enclosing it and their host, the
+    /// first enclosing scope that is not an inline comprehension. Empty for
+    /// any other scope.
+    fn inline_chain(&self, tree: &Tree, scope: ScopeId) -> Vec<ScopeId> {
+        let inline = |id: ScopeId| {
+            matches!(
+                tree.node(self.scope(id).node),
+                Node::ListComp { .. } | Node::SetComp { .. } | Node::DictComp { .. }
+            )
+        };
+        let mut chain = Vec::new();
+        if !inline(scope) {
+            return chain;
+        }
+        let mut current = self.scope(scope).parent;
+        while let Some(id) = current {
+            chain.push(id);
+            if !inline(id) {
+                break;
+            }
+            current = self.scope(id).parent;
+        }
+        chain
+    }
+
+    /// The nearest class enclosing `scope`, crossing function scopes: the
+    /// owner of the implicit `__class__` cell its methods read.
+    fn enclosing_class(&self, scope: ScopeId) -> Option<ScopeId> {
+        let mut current = self.scope(scope).parent;
+        while let Some(id) = current {
+            match self.scope(id).kind {
+                ScopeKind::Class => return Some(id),
+                ScopeKind::Module => return None,
+                _ => current = self.scope(id).parent,
+            }
+        }
+        None
     }
 
     /// Mark every captured local: a name a nested scope reads or writes that
@@ -345,15 +395,12 @@ impl ScopeTree {
         let mut captured: Vec<(ScopeId, Box<str>)> = Vec::new();
         for index in 1..self.scopes.len() {
             let id = ScopeId(index as u32);
-            // Inline comprehensions isolate their targets but read the
-            // enclosing storage directly. Actual nested closures in their
-            // bodies have their own scopes and still mark captures below.
-            if matches!(
-                tree.node(self.scope(id).node),
-                Node::ListComp { .. } | Node::SetComp { .. } | Node::DictComp { .. }
-            ) {
-                continue;
-            }
+            // Inline comprehensions (PEP 709) isolate their targets but read
+            // their host's storage directly: a read that resolves to the host
+            // or to an inline comprehension between is no capture. A read that
+            // resolves past the host captures from the host's enclosing
+            // function, as CPython's merged symbol table does.
+            let inline_chain = self.inline_chain(tree, id);
             for name in self.names_used(tree, id) {
                 if self.binds(id, &name) && !self.scope(id).declarations.nonlocals.contains(&name) {
                     continue;
@@ -361,7 +408,9 @@ impl ScopeTree {
                 if self.scope(id).declarations.globals.contains(&name) {
                     continue;
                 }
-                if let Some(owner) = self.enclosing_owner(id, &name) {
+                if let Some(owner) = self.enclosing_owner(id, &name)
+                    && !inline_chain.contains(&owner)
+                {
                     captured.push((owner, name));
                 }
             }

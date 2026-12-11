@@ -354,13 +354,19 @@ def used(symbol):
     # or written by its code, so lowering never asks for its storage.
     return (symbol.is_referenced() or symbol.is_assigned() or symbol.is_parameter()
             or symbol.is_imported() or symbol.is_declared_global() or symbol.is_nonlocal())
+def bound(symbol):
+    return symbol.is_assigned() or symbol.is_imported()
 def dump(table):
     block = table.get_type()
     block = getattr(block, "value", block)
-    print(f"B\t{block}\t{table.get_name()}\t{table.get_lineno()}")
+    # Lambda and comprehension blocks are named `<lambda>`, `<genexpr>`, ...
+    print(f"B\t{block}\t{table.get_name().strip('<>')}\t{table.get_lineno()}")
+    # Every module name is a global by rule, so the module block lists the
+    # names it binds: the Rust module scope has no body region to read.
+    keep = bound if block == "module" else used
     for name in sorted(table.get_identifiers()):
         symbol = table.lookup(name)
-        if used(symbol):
+        if keep(symbol):
             print(f"N\t{name}\t{storage(block, symbol._Symbol__scope)}")
     for child in table.get_children():
         dump(child)
@@ -377,6 +383,42 @@ for line in sys.stdin:
 """
 
 type _ScopeBlocks = dict[tuple[str, ...], dict[str, str]] | None
+
+_TYPE_PARAMETER_BLOCKS = frozenset({"type parameters", "type alias", "type variable"})
+
+# Differences that are model choices, each with why lowering does not read the
+# storage the two sides disagree on. Any other difference fails the test.
+_STATED_ANNOTATION = (
+    "annotation scopes: CPython 3.14+ has one `__annotate__` block per annotated "
+    "definition, Rust one scope per deferred annotation expression; annotation "
+    "scopes are not compared"
+)
+_STATED_GENERIC = (
+    "PEP 695 generic definition: Rust has no type-parameter scopes, and lowering "
+    "refuses the definition (`type_params` on a def, the class plan's `parameters`)"
+)
+_STATED_CLASS_CELL = (
+    "implicit `__class__`: CPython lists the class cell and a method's free name "
+    "even without a `__class__` read (for `super()`); lowering builds that cell "
+    "from the class layout, not from `storage`"
+)
+
+
+def _stated_difference(
+    kind: str,
+    name: str | None,
+    line: str,
+    generic_lines: frozenset[str],
+    *,
+    only_cpython: bool = False,
+) -> str | None:
+    if kind == "annotation":
+        return _STATED_ANNOTATION
+    if kind in _TYPE_PARAMETER_BLOCKS or line in generic_lines:
+        return _STATED_GENERIC
+    if name == "__class__" and only_cpython:
+        return _STATED_CLASS_CELL
+    return None
 
 
 def _scope_blocks(output: str) -> dict[str, _ScopeBlocks]:
@@ -403,13 +445,21 @@ def _scope_blocks(output: str) -> dict[str, _ScopeBlocks]:
 
 def _scope_differences(
     expected: dict[str, _ScopeBlocks], actual: dict[str, _ScopeBlocks]
-) -> tuple[Counter[str], dict[str, str], int]:
-    """Count storage disagreements by class, with one example of each."""
+) -> tuple[Counter[str], Counter[str], dict[str, str], int]:
+    """Count storage disagreements by class, with one example of each.
+
+    The first table holds unstated differences; the second counts the stated
+    model classes by reason.
+    """
     table: Counter[str] = Counter()
+    stated: Counter[str] = Counter()
     examples: dict[str, str] = {}
     compared = 0
 
-    def note(difference: str, where: str) -> None:
+    def note(difference: str, where: str, reason: str | None = None) -> None:
+        if reason is not None:
+            stated[reason] += 1
+            return
         table[difference] += 1
         examples.setdefault(difference, where)
 
@@ -421,13 +471,17 @@ def _scope_differences(
                     f"file refused by {'CPython' if cpython is None else 'Rust'}", path
                 )
             continue
+        generic_lines = frozenset(
+            block[2] for block in cpython if block[0] in _TYPE_PARAMETER_BLOCKS
+        )
         for block in sorted(cpython.keys() | rust.keys()):
             where = f"{path}:{block[2]} {block[0]} {block[1]}"
+            reason = _stated_difference(block[0], None, block[2], generic_lines)
             if block not in rust:
-                note(f"{block[0]} block only in CPython", where)
+                note(f"{block[0]} block only in CPython", where, reason)
                 continue
             if block not in cpython:
-                note(f"{block[0]} block only in Rust", where)
+                note(f"{block[0]} block only in Rust", where, reason)
                 continue
             ours, theirs = rust[block], cpython[block]
             for name in sorted(ours.keys() | theirs.keys()):
@@ -435,11 +489,16 @@ def _scope_differences(
                     note(
                         f"{block[0]}: {theirs[name]} name only in CPython",
                         f"{where}: {name}",
+                        reason
+                        or _stated_difference(
+                            block[0], name, block[2], generic_lines, only_cpython=True
+                        ),
                     )
                 elif name not in theirs:
                     note(
                         f"{block[0]}: {ours[name]} name only in Rust",
                         f"{where}: {name}",
+                        reason,
                     )
                 else:
                     compared += 1
@@ -447,8 +506,9 @@ def _scope_differences(
                         note(
                             f"{block[0]}: CPython {theirs[name]}, Rust {ours[name]}",
                             f"{where}: {name}",
+                            reason,
                         )
-    return table, examples, compared
+    return table, stated, examples, compared
 
 
 @pytest.mark.slow
@@ -462,11 +522,13 @@ def test_rust_scope_storage_matches_cpython_symtable(
         _cpython(target, _SCOPES, "".join(f"{path}\n" for path in corpus))
     )
     actual = _scope_blocks(_rust("scopes_dump", target.feature_version[1], corpus))
-    table, examples, compared = _scope_differences(expected, actual)
+    table, stated, examples, compared = _scope_differences(expected, actual)
     print(
         f"{target.short} scopes_dump: {len(corpus)} sources, {compared} names compared",
         file=sys.stderr,
     )
+    for reason, count in stated.most_common():
+        print(f"stated {count}\t{reason}", file=sys.stderr)
     for difference, count in table.most_common():
         print(f"{count}\t{difference}\t{examples[difference]}", file=sys.stderr)
     assert not table
