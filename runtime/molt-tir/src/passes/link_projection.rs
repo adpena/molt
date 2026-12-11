@@ -4,9 +4,7 @@ use molt_ir::addressed_program::{FunctionLinkFacts, ResolvedProgram};
 use molt_ir::deterministic_hash::HashMap;
 use molt_ir::runtime_fn_generated::RuntimeFn;
 use molt_ir::stdlib_modules::{StdlibModules, bind_stdlib_functions};
-use molt_ir::{
-    BackendIrDocument, FunctionId, FunctionReferenceRole, FunctionSet, ModuleRegistryIR,
-};
+use molt_ir::{BackendIrDocument, FunctionId, FunctionSet, ModuleRegistryIR};
 
 use super::dead_functions::reachable_from_symbols;
 
@@ -37,7 +35,10 @@ pub fn project_link_requirements(
     let facts: Vec<_> = functions
         .iter()
         .map(|function| {
-            FunctionLinkFacts::of(function, |id| functions[id.index()].name.as_str().into())
+            FunctionLinkFacts::of(function, |id| {
+                let target = &functions[id.index()];
+                target.is_extern.then_some(target.name.as_str())
+            })
         })
         .collect();
     project_links(
@@ -50,7 +51,13 @@ pub fn project_link_requirements(
             })
             .collect(),
         &document.module_registry,
-        facts.iter(),
+        facts.iter().zip(functions.iter().map(|function| {
+            function
+                .ops
+                .iter()
+                .enumerate()
+                .filter_map(|(position, op)| op.callee.map(|target| (position, target)))
+        })),
         compiled_symbol_prefixes,
         stdlib,
     )
@@ -72,18 +79,24 @@ pub fn project_addressed_link_requirements(
             })
             .collect(),
         &program.module_registry,
-        (0..functions.len()).map(|index| program.link_facts(FunctionId::from_index(index))),
+        (0..functions.len()).map(|index| {
+            let id = FunctionId::from_index(index);
+            let bindings = program
+                .bindings(id)
+                .map(|(position, target, _)| (position, target));
+            (program.link_facts(id), bindings)
+        }),
         compiled_symbol_prefixes,
         stdlib,
     )
 }
 
-/// Link policy is a caller decision. Source addresses and preparsed bodies
-/// supply the same symbolic input to this graph projection.
-fn project_links<'a>(
+/// Read admitted bindings in operation order, while retaining unresolved
+/// linker names for diagnostics and external runtime demand.
+fn project_links<'a, I: Iterator<Item = (usize, FunctionId)>>(
     functions: Vec<LinkDeclaration<'_>>,
     registry: &Option<ModuleRegistryIR>,
-    rows: impl Iterator<Item = &'a FunctionLinkFacts>,
+    rows: impl Iterator<Item = (&'a FunctionLinkFacts, I)>,
     compiled_symbol_prefixes: &[String],
     stdlib: Option<StdlibProjectionRoots<'_>>,
 ) -> LinkProjection {
@@ -95,19 +108,20 @@ fn project_links<'a>(
     let mut references = Vec::with_capacity(functions.len());
     let mut missing = Vec::new();
     let mut missing_names = BTreeSet::new();
-    for (function, row) in functions.iter().zip(rows) {
+    for (function, (row, bindings)) in functions.iter().zip(rows) {
         let mut edges = Vec::new();
+        let mut bindings = bindings.peekable();
         let mut intrinsic_symbols = row.runtime_entries.clone();
         for site in &row.sites {
             let name = site.symbol.as_ref();
-            let definition = site.callee.or_else(|| defined.get(name).copied());
-            if matches!(
-                site.role,
-                FunctionReferenceRole::Optional | FunctionReferenceRole::Required
-            ) && let Some(target) = definition
-            {
-                edges.push(target);
-            }
+            edges.extend(
+                std::iter::from_fn(|| bindings.next_if(|&(position, _)| position < site.position))
+                    .map(|(_, target)| target),
+            );
+            let definition = bindings
+                .next_if(|&(position, _)| position == site.position)
+                .map(|(_, target)| target);
+            edges.extend(definition);
             if site.direct_call
                 && definition.is_none()
                 && compiled_symbol_prefixes
@@ -123,6 +137,7 @@ fn project_links<'a>(
                 intrinsic_symbols.insert(symbol);
             }
         }
+        edges.extend(bindings.map(|(_, target)| target));
         edges.extend(
             row.gpu_body_symbols(|name| defined.contains_key(name))
                 .filter_map(|name| defined.get(name).copied()),

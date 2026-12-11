@@ -2,6 +2,60 @@ use super::*;
 use molt_ir::backend_environment::{self as backend_env, BackendEnv};
 
 #[test]
+fn link_projection_counts_runtime_demand_through_a_published_cell() {
+    use crate::passes::{project_addressed_link_requirements, project_link_requirements};
+    use molt_ir::addressed_program::{AddressedProgram, encode_complete_lease};
+    use molt_ir::runtime_fn_generated::RuntimeFn;
+    use molt_ir::{BackendIrDocument, ModuleRegistryIR};
+    use serde_json::json;
+
+    let ir = serde_json::from_value(json!({"functions": [
+        {"name": "molt_main", "params": ["base"], "return_abi": "void", "ops": [
+            {"kind": "static_cell_load", "args": ["base"], "out": "callee",
+             "global_slot": {"module": "provider", "index": 0, "cell": true, "init_once": true},
+             "python_signature": {"positional": [], "positional_only": 0, "keyword_only": [],
+                "positional_defaults": 0, "keyword_only_defaults": [],
+                "var_positional": false, "var_keyword": false},
+             "s_value": "provider.f"},
+            {"kind": "ret_void"}
+        ]},
+        {"name": "provider.f", "params": [], "return_abi": "void", "ops": [
+            {"kind": "const_str", "out": "symbol", "s_value": RuntimeFn::ReCompile.symbol()},
+            {"kind": "ret_void"}
+        ]},
+        {"name": "initialize", "params": [], "return_abi": "void", "ops": [{"kind": "ret_void"}]}
+    ]}))
+    .unwrap();
+    let document = BackendIrDocument {
+        ir,
+        module_registry: Some(ModuleRegistryIR {
+            blob: vec![0; 8],
+            relocs: vec![(0, "initialize".into())],
+            rows: vec![molt_ir::ir::ModuleRegistryRowIR {
+                name: "provider".into(),
+                extension: false,
+                init_symbol: Some("initialize".into()),
+                static_cells: Some(1),
+            }],
+            ..Default::default()
+        }),
+        code_slots: Default::default(),
+    };
+    let wire = encode_complete_lease(&document).unwrap();
+    let addressed = AddressedProgram::from_msgpack_reader_keeping_wire(&mut wire.as_slice())
+        .unwrap()
+        .resolve(|_, _| unreachable!())
+        .unwrap();
+    for projection in [
+        project_link_requirements(&document, &[], None),
+        project_addressed_link_requirements(&addressed, &[], None),
+    ] {
+        assert_eq!(projection.runtime_entries, [RuntimeFn::ReCompile].into());
+        assert!(projection.compiled_call_issue.is_none());
+    }
+}
+
+#[test]
 fn constant_integer_facts_require_one_canonical_producer() {
     for kind in [
         molt_ir::OpKind::Const,
