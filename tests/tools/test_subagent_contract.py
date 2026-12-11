@@ -92,7 +92,8 @@ def test_bounds_are_required_even_without_routing_sections() -> None:
     assert "Additional proof commands: []" in prompt
     assert "Proof owner: parent" in prompt
     assert "Work budget" not in prompt
-    assert "Report milestones and blockers" in prompt
+    assert "Report milestones" in prompt and "blockers" in prompt
+    assert "outstanding defects to the integration owner" in prompt
     assert "AGENTS.md" in prompt
 
 

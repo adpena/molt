@@ -646,8 +646,9 @@ adds (prior art: reviewdog `filter-mode=added`, Tricorder's diff-scoped analysis
 
 Files `ty` does not check (`[tool.ty.src] exclude`) and generator outputs are skipped. The backlog
 the rule leaves (2026-11-08, ruff on `src/molt`: 311 `Any` in signatures, 690 unannotated
-parameters, 128 missing returns) burns down through a `gate_flip` per rule family. `TYPED_FACTS`
-in `tools/subagent_contract.py` puts the same check in every brief and design review
-(`dispatch_prompt.py --sections typed`, and in `egm`). A write-time hook waits for the pipeline
+parameters, 128 missing returns) burns down through a `gate_flip` per rule family.
+Select `--sections typed` for the optional `TYPED_FACTS` reminder or
+`--sections egm,typed` for a design that needs both blocks. The static gate
+applies independently of the brief. A write-time hook waits for the pipeline
 redesign (HF-810): it must resolve the edited file's own checkout and run that checkout's launcher,
 since lanes edit slots, not the primary checkout.
