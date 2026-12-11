@@ -5262,7 +5262,7 @@ def _provision_checkout_inputs(
     from molt import checkout_provisioning
 
     try:
-        checkout_provisioning.ensure_all(
+        ensured = checkout_provisioning.ensure_all(
             root,
             environment,
             names=inputs,
@@ -5270,6 +5270,13 @@ def _provision_checkout_inputs(
         )
     except checkout_provisioning.ProvisioningError as exc:
         return f"checkout input provisioning failed: {exc}"
+    for item in ensured:
+        state = "provisioned" if item.provisioned else "current"
+        print(
+            f"checkout input {item.name}: {state} in {item.seconds:.2f} s",
+            file=sys.stderr,
+            flush=True,
+        )
     return None
 
 

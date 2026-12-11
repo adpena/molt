@@ -2443,7 +2443,10 @@ def slot_retirement_script(
         f" {index}) lock={shlex.quote(path.as_posix())};;"
         for index, path in enumerate(worker_slot_locks(host))
     )
-    authority = f"test ! -e {slot}" if pre_slot_refusal else f"""case "$(cat {slot})" in
+    authority = (
+        f"test ! -e {slot}"
+        if pre_slot_refusal
+        else f"""case "$(cat {slot})" in
 {choices}
  *) echo 'missing or invalid farm slot; allocations retained' >&2; exit 1;;
 esac
@@ -2455,6 +2458,7 @@ else
   printf '%s\\n' busy
   exit 0
 fi"""
+    )
     return f"""set -eu
 if test ! -e {stage_word} && test ! -L {stage_word}; then
   if ! ( {check_absent} ); then
@@ -2680,7 +2684,6 @@ def discard_lima_free_blocks(custody: Path) -> None:
         )
 
 
-
 def recorded_worker_slot_locks(stage: Path) -> Iterator[tuple[int, Path]]:
     """Discover occupied or ended slots from their persistent lock files."""
     yield 0, stage / "trunk-worker.lock"
@@ -2691,7 +2694,6 @@ def recorded_worker_slot_locks(stage: Path) -> Iterator[tuple[int, Path]]:
                 path.lstat().st_mode
             ):
                 yield int(slot), path
-
 
 
 def reclaim_slot_toolchain_partitions(
@@ -3231,7 +3233,21 @@ def check_worker_toolchains(
         probe_proof_toolchains,
     )
 
+    from tools.proof_plan import (
+        _provision_checkout_inputs,
+        project_toolchains,
+        toolchain_closure,
+    )
+
     policies = proof_toolchain_policies(root, names)
+    # Provision checkout inputs from their locks before any probe, as the
+    # run's own admission does (proof_plan.admit_toolchains). Probing first
+    # refused runs for a browser-acorn tree the run would have installed.
+    closure = toolchain_closure(policies, names)
+    projection = project_toolchains(policies, closure, environ=os.environ, root=root)
+    provisioning = _provision_checkout_inputs(
+        policies, closure, root=root, environment={**os.environ, **projection.delta}
+    )
     fingerprints = {}
     refused = {}
     projected: dict[str, str] = {}
@@ -3243,9 +3259,11 @@ def check_worker_toolchains(
                 root, policies, selection, {**os.environ, **projected}
             )
         except ValueError as exc:
+            # A failed provision is the reason the probe found nothing.
+            reason = str(exc) if provisioning is None else f"{exc}; {provisioning}"
             if not allow_split:
-                raise
-            refused[selection[0]] = str(exc)[:2000]
+                raise ValueError(reason) from exc
+            refused[selection[0]] = reason[:2000]
         else:
             fingerprints.update(admitted.fingerprints)
             projected.update(admitted.environment)
@@ -3586,9 +3604,12 @@ def worker(record_path: Path) -> int:
         require_worker_capacity(host, checkout, stage, target, env)
         root = target.parent.parent
         root.mkdir(parents=True, exist_ok=True)
-        if artifact_index.record_artifact(
-            target, root=root, lease=None, used_at=time.time()
-        ) is None:
+        if (
+            artifact_index.record_artifact(
+                target, root=root, lease=None, used_at=time.time()
+            )
+            is None
+        ):
             raise RuntimeError(f"farm slot {target} is outside its storage index")
         artifact_index.touch_artifact(target, root=root)
         if held_work_dir is not None:
