@@ -28,7 +28,7 @@ fn builtin_load_keeps_the_published_value_when_one_use_is_bound() {
             {"kind":"const_str","s_value":"map","out":"map_name"},
             {"kind":"module_get_global","args":["m","map_name"],"out":"mapper"},
             {"kind":"call_func","args":["mapper","length","xs"],"out":"mapped"},
-            {"kind":"frame_home_store","value":0,"args":["length"],"out":"view"},
+            {"kind":"binding_alias","args":["length"],"out":"view"},
             {"kind":"store_var","var":"f","args":["view"]},
             {"kind":"load_var","var":"f","out":"local"},
             {"kind":"call_func","args":["local","x"],"out":"size"},
