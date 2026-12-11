@@ -301,11 +301,15 @@ def main(argv: list[str] | None = None) -> int:
     change = dependency_reach(workspace, paths, base_reader(args.base))
     commands = local_clippy_commands(plan)
     projects = {project for command in commands if (project := project_of(command))}
-    change = dataclasses.replace(
-        change,
-        projects=change.projects
-        | consuming_projects(workspace, projects, change.packages),
-    )
+    try:
+        # A project's manifests are read only once its boundary is admitted.
+        for project in sorted(projects):
+            require_cargo_workspace_root(ROOT / project / "Cargo.toml")
+        consumers = consuming_projects(workspace, projects, change.packages)
+    except ValueError as exc:
+        print(f"changed-clippy: {exc}", file=sys.stderr)
+        return 1
+    change = dataclasses.replace(change, projects=change.projects | consumers)
     selected = select(commands, change)
     if mode == "presubmit":
         kept: list[tuple[ProofCommand, str]] = []

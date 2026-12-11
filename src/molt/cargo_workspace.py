@@ -94,16 +94,18 @@ def workspace_member_manifests(project_root: Path) -> tuple[Path, ...]:
     """Return unique declared member manifests in deterministic manifest order."""
     root = project_root.resolve()
     manifest = root / "Cargo.toml"
-    workspace = _read_manifest(manifest).get("workspace")
+    data = _read_manifest(manifest)
+    workspace = data.get("workspace")
     if not isinstance(workspace, dict):
         raise ValueError(f"{manifest}: missing [workspace] authority")
     members = _patterns(
-        workspace.get("members"), field="workspace.members", manifest=manifest
+        workspace.get("members", []), field="workspace.members", manifest=manifest
     )
     excludes = _patterns(
         workspace.get("exclude", []), field="workspace.exclude", manifest=manifest
     )
-    result: dict[Path, None] = {}
+    # Cargo's rule: the root package is always a member; `members` may be absent.
+    result: dict[Path, None] = {manifest: None} if "package" in data else {}
     for pattern in members:
         candidates = (
             sorted(root.glob(pattern))
