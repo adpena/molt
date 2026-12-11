@@ -1096,3 +1096,61 @@ removes the need.
 Prior art (recalled, not re-surveyed): Bazel's disk cache and output base,
 Buck2's content-addressed materializer, the Nix store with garbage-collection
 roots, Cargo's global cache tracker and its `build-dir` layout, sccache.
+
+## Disposable builders: no resident state on a farm host (2026-12-11)
+
+The owner, on the Go team's practice: "I like the idea of all of that, but
+especially the disposable builders, no resident state." This section makes
+requirement 11 above a design. HF-1115 owns it.
+
+**Resident state found on the farm hosts (2026-12-10 and 12-11).**
+
+| State | Host | Defect it caused |
+|---|---|---|
+| A resident checkout at 048e2f9377 | molt-linux | Every shortfall ran a stale collector, without the fixes landed since |
+| A kache daemon started 2026-12-06 | molt-gate | Ran four days on the policy of its start day |
+| 5,413 dead test-output directories, 18.9 GB | molt-linux | No collector pass reached them |
+| Cargo targets of 76 GB and 49 GB in slots | both | Grew across runs until the floor stopped a verdict after 95 min |
+| A second kache daemon on `~/.cache/kache` | molt-linux | Started by one status command without the farm's settings |
+
+**Rule.** A farm host is an image plus stores that each have one owner.
+Everything else is created for a run and dies with that run.
+
+- *Image:* the operating system, the pinned toolchains and the bootstrap
+  tools. It changes only through `molt setup` with opt-in.
+- *Owned stores:* the content-addressed build cache and the toolchain
+  store. Each has a record, a budget from `StorageSettings` and the one
+  collector. A store holds no file that is not addressed by content.
+- *Per run:* the checkout, the Cargo target, scratch, test output and any
+  daemon the run starts. The run's record names them; the end of the run
+  retires them, whatever its outcome. A failed run keeps what its
+  diagnosis needs, bounded by the collector's class horizon.
+- *Code:* every tool a run uses on the host comes from the run's own
+  checkout. Nothing executes from a resident checkout.
+- *Daemons:* a process that outlives a run is a store's owner and is keyed
+  by its settings (requirement 7). No other process outlives a run.
+
+**The cost to measure first.** Today a run is fast because it finds a warm
+Cargo target. A disposable run must take its warmth from the cache. Before
+any warm target is given up, measure on molt-linux, same commit, three
+times each: a consumer gate on the warm slot target; the same gate on an
+empty target restored from the kache store; the same on an empty target
+and an empty store. The second number is the price of this design. If it
+is within the landing budget, slot targets become per-run. If it is not,
+the gap names the work: what the cache fails to restore, and why.
+
+**Slices.**
+
+1. The run's tools come from the run's checkout; the resident checkout is
+   deleted with its last caller. (Removes the stale collector.)
+2. The three-way measurement above, recorded here.
+3. Per-run targets restored from the store, if slice 2 allows; else the
+   cache gaps it named, then this.
+4. A host check at run start: any process or directory that no record
+   names is reported and retired by the collector. A host that drifts
+   from image plus stores is a failure, not a habit.
+
+Slices 1 and 4 belong to stack S4 above. Prior art (recalled, not
+re-surveyed): Go's build coordinator with one fresh VM or container per
+build and a shared module and build cache; Bazel remote execution with
+hermetic actions; ephemeral GitHub Actions and Buildkite runners.
