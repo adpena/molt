@@ -3539,3 +3539,17 @@ See the official [CPython 3.15.2 implementation](https://github.com/python/cpyth
 and the [differential fixture](../tests/differential/stdlib/heapq_selection_custody.py).
 This is bounded reference evidence, not a proof of general heap comparisons,
 memory usage, Python object lifetimes, or compiled Molt parity.
+
+### Heap root custody after a rich comparison
+
+The bounded `heapq.pushpop_custody` operation uses a one-slot heap in which
+the comparison replaces the current root. A successful rich comparison
+result can be retired before the original root. Either finalizer can clear
+the heap before a true comparison rechecks it, whereas a false comparison
+returns the incoming object without a new root lookup. If the comparison
+or its Boolean conversion raises, the original marker wins; the traceback
+can retain the old root or the rich result respectively.
+See the [CPython implementation](https://github.com/python/cpython/blob/v3.15.2/Modules/_heapqmodule.c)
+and the [differential fixture](../tests/differential/stdlib/heapq_pushpop_truth_release.py).
+This models the shown finalizer and callback order, not general sift
+comparisons or compiled Molt conformance.

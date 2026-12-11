@@ -2802,3 +2802,15 @@ description = "CPython 3.15 length-based sorting returns the full result when a 
 model = "formal/lean/MoltPython/Spec/HeapSelection.lean"
 checker = "formal/tests/check_python_heapq_selection_custody.py"
 next = "Test the explicit compatibility version switch on native and Wasm; unbounded iterator space remains unverified."
+
+[[fixtures]]
+path = "tests/differential/stdlib/heapq_pushpop_truth_release.py"
+sha256 = "b6e695e5462a841182ce94ed17d5e7eba63f75a25ce355ce16aef306034803d3"
+
+[[fixtures.observations]]
+id = "heapq.pushpop-comparison-release"
+reference_operation = "heapq.pushpop_custody"
+description = "One-slot heap: retire the comparison result and old root before selecting the current root; preserve direct versus truth-callback error custody."
+model = "formal/lean/MoltPython/Spec/HeapPushPopCustody.lean"
+checker = "formal/tests/check_python_heapq_pushpop_custody.py"
+next = "Verify the candidate in actual native and Wasm guests; compare multi-slot sift and native/managed list paths separately."
