@@ -2381,6 +2381,16 @@ def _retirement_record(tmp_path, *, state="collected", worker=None):
         "stage": "/home/u/Molt/scratch/trunk-loop/molt-cross-" + "a" * 32,
         "checkout": "/home/u/Molt/worktrees/trunk-" + "a" * 32,
         "controller": "/home/u/Molt/worktrees/trunk-controller-" + "a" * 32,
+        # The snapshot as an older producer wrote it: its gate purpose has
+        # since been retired, and retirement must not need to parse it.
+        "host": {
+            "name": "farm",
+            "os": "linux",
+            "custody_root": "/home/u/Molt",
+            "checkout": "/home/u/Molt/molt-src",
+            "remote_dir": "/home/u/Molt/scratch/trunk-loop",
+            "gate_purposes": ["postsubmit-retry"],
+        },
     }
     if worker is not None:
         record["worker"] = worker
@@ -2424,7 +2434,9 @@ def _retirement_host(monkeypatch, transport, *, inventory_matches=True):
         if inventory_matches
         else dataclasses.replace(host, remote_dir="/elsewhere")
     )
-    monkeypatch.setattr(trunk_loop, "transfer_for_record", lambda _r: (host, transport))
+    monkeypatch.setattr(
+        trunk_loop, "transfer_for_host", lambda _r, _h: (host, transport)
+    )
     monkeypatch.setattr(
         trunk_loop.authorities(), "parse_inventory", lambda _path: [inventory]
     )
@@ -2447,7 +2459,9 @@ def test_retirement_removes_only_the_runs_registered_worktrees_then_its_stage(
     ):
         assert f"path={path}; head={commit}" in script
     assert "worktree remove --force" in script and "prune" not in script
-    assert script.index("flock -n -E 75 9") < script.index("worktree remove --force")
+    assert script.index("--property=ActiveState") < script.index(
+        "worktree remove --force"
+    )
     assert script.index("worktree remove --force") < script.index("echo cleanup-stage")
     stored = json.loads(record_path.read_text(encoding="utf-8"))
     assert stored["state"] == "collected"
@@ -2455,7 +2469,7 @@ def test_retirement_removes_only_the_runs_registered_worktrees_then_its_stage(
     assert (tmp_path / "worker.log").exists()
     # Retired is final: a second call contacts nothing.
     monkeypatch.setattr(
-        trunk_loop, "transfer_for_record", lambda _r: pytest.fail("retired twice")
+        trunk_loop, "transfer_for_host", lambda *_: pytest.fail("retired twice")
     )
     assert (
         trunk_loop.retire_remote_run(record_path, stored)

@@ -1691,12 +1691,16 @@ def record_host(record: dict):
 
 
 def transfer_for_record(record: dict):
+    return transfer_for_host(record, record_host(record))
+
+
+def transfer_for_host(record: dict, host):
+    """The run's transport on ``host``, whose paths must match the record's."""
     cross = authorities()
     if record.get("schema") != SCHEMA or not re.fullmatch(
         r"[0-9a-f]{32}", record.get("nonce", "")
     ):
         raise ValueError("invalid run recovery record")
-    host = record_host(record)
     checkout, control = host_paths(host, record["nonce"])
     transport = cross.SSHTransport(host)
     transport._nonce = record["nonce"]
@@ -2356,22 +2360,31 @@ def _retire_allocations(
     *,
     inventory: tuple[cross_run.Host, ...] | None,
 ) -> tuple[RemoteRetirement, str]:
-    host, transport = transfer_for_record(record)
+    # Retirement acts on the inventory's host. The record's host snapshot
+    # need only name it and agree on custody paths; its other fields (such
+    # as a gate purpose since retired) say nothing about what to remove.
+    snapshot = record["host"]
     hosts = (
         authorities().parse_inventory(_REPO_ROOT / "tools/cross_hosts.toml")
         if inventory is None
         else inventory
     )
-    trusted = next((item for item in hosts if item.name == host.name), None)
-    if trusted is None or (
-        trusted.os,
-        trusted.custody_root,
-        trusted.checkout,
-        trusted.remote_dir,
-    ) != (host.os, host.custody_root, host.checkout, host.remote_dir):
+    host = next((item for item in hosts if item.name == snapshot["name"]), None)
+    if host is None or (
+        host.os.value,
+        host.custody_root,
+        host.checkout,
+        host.remote_dir,
+    ) != (
+        snapshot["os"],
+        snapshot["custody_root"],
+        snapshot["checkout"],
+        snapshot["remote_dir"],
+    ):
         raise ValueError(
-            f"{host.name}: the run record's custody paths differ from the inventory"
+            f"{snapshot['name']}: the run record's custody paths differ from the inventory"
         )
+    host, transport = transfer_for_host(record, host)
     for path in (record["stage"], record["checkout"], record["controller"]):
         parts = (PureWindowsPath if host.is_windows else PurePosixPath)(path).parts
         if ".." in parts:
@@ -2394,16 +2407,7 @@ def _retire_allocations(
             transport.pull("worker.log", log)
     script = worktree_retirement_script(host, allocations)
     if not never_launched:
-        terminal = record.get("terminal", {})
-        pre_slot_refusal = (
-            RunState(record["state"]) is RunState.COLLECTED
-            and terminal.get("status") == TerminalStatus.INFRASTRUCTURE
-            and "slot_acquired_at" in terminal
-            and terminal["slot_acquired_at"] is None
-        )
-        script = slot_retirement_script(
-            host, record, allocations, script, pre_slot_refusal=pre_slot_refusal
-        )
+        script = slot_retirement_script(record, allocations, script)
         result = transport.shell_command(
             script + transport.cleanup_script() + "\nprintf '%s\\n' retired\n",
             timeout=_RETIREMENT_TIMEOUT_S,
@@ -2424,41 +2428,34 @@ def _retire_allocations(
 
 
 def slot_retirement_script(
-    host: cross_run.Host,
     record: dict,
     allocations: list[tuple[str, str]],
     script: str,
-    *,
-    pre_slot_refusal: bool,
 ) -> str:
+    """Retire a launched run once its own service has stopped.
+
+    The run's worker slot lock lives in its service's file-descriptor store
+    (``retain_linux_slot``), which the service does not preserve past its
+    stop. So the run holds a slot exactly while its service is not inactive
+    or failed. The shared slot lock cannot say which run holds it, and a
+    run that died before taking one has no slot file to read.
+    """
     stage = PurePosixPath(record["stage"])
     stage_word = shlex.quote(str(stage))
-    slot = shlex.quote(str(stage / "worker-slot.json"))
     owner = shlex.quote(str(stage / ".molt-owner"))
+    unit = shlex.quote(farm_service(record["stage"]))
     check_absent = " && ".join(
         f"test ! -e {shlex.quote(path)} && test ! -L {shlex.quote(path)}"
         for path, _ in allocations
     )
-    choices = "\n".join(
-        f" {index}) lock={shlex.quote(path.as_posix())};;"
-        for index, path in enumerate(worker_slot_locks(host))
-    )
-    authority = (
-        f"test ! -e {slot}"
-        if pre_slot_refusal
-        else f"""case "$(cat {slot})" in
-{choices}
- *) echo 'missing or invalid farm slot; allocations retained' >&2; exit 1;;
-esac
-exec 9<"$lock"
-if flock -n -E 75 9; then :
-else
-  status=$?
-  if test "$status" != 75; then exit "$status"; fi
+    authority = f"""{user_service_environment()}state=$(systemctl --user show --property=ActiveState --value -- {unit})
+case "$state" in
+ inactive|failed) ;;
+ activating|active|deactivating|reloading|refreshing|maintenance)
   printf '%s\\n' busy
-  exit 0
-fi"""
-    )
+  exit 0;;
+ *) echo "unknown farm service state: $state" >&2; exit 1;;
+esac"""
     return f"""set -eu
 if test ! -e {stage_word} && test ! -L {stage_word}; then
   if ! ( {check_absent} ); then
@@ -2470,7 +2467,6 @@ if test ! -e {stage_word} && test ! -L {stage_word}; then
 fi
 test ! -L {stage_word}
 test ! -L {owner}
-test ! -L {slot}
 test "$(cat {owner})" = {shlex.quote(record["nonce"])}
 {authority}
 {script}"""
