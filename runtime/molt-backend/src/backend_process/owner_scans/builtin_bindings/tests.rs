@@ -61,7 +61,6 @@ fn each_builtin_load_names_its_identity_or_first_writer() {
             scopes: module.source.lexical_scopes(),
             own_writes: module.own.as_deref(),
             foreign_writes: Some(module.foreign.as_slice()),
-            namespace_reflected: false,
             code_rebinding: module.code_rebinding,
             members,
             writes: &module.writes,

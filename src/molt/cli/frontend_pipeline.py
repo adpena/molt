@@ -514,7 +514,6 @@ def _prepare_frontend_analysis(
                     source=source_request,
                     is_package=is_package,
                     canonical_imports=True,
-                    namespace_reflected=premise.namespace_reflected,
                     native_class_preparation=True,
                     premise=wire_owner_scan_premise(premise.scan_view(names.universe)),
                 )

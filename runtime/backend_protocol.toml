@@ -14,7 +14,7 @@
 # The compile request and response envelopes (`jobs`, `health`, ...) are still
 # hand-written on both sides; HF-994 migrates them here.
 
-version = 30
+version = 32
 
 [[enum]]
 name = "SyntaxRefusalKind"
@@ -623,7 +623,6 @@ fields = [
   { name = "resolver_context", type = "str?", doc = "The admitted ordered roots and resolver policy digest for this importer." },
   { name = "is_package", type = "bool" },
   { name = "canonical_imports", type = "bool" },
-  { name = "namespace_reflected", type = "bool" },
   { name = "native_class_preparation", type = "bool" },
   { name = "premise", type = "OwnerScanPremise" },
 ]

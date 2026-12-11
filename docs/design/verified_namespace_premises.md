@@ -216,11 +216,24 @@ receiver behavior.
    loop over a literal tuple); the CPython 3.12.16 Lib census (686 non-test files) has no such
    guarded store: `globals()[<computed>] = ...` occurs in `importlib/abc.py` and `ast.py` (both
    PEP 562 caches keyed by a parameter) and `hashlib.py` (a module-scope loop the summary already
-   names), and `globals().update(...)` in 7 files. The general cut is in the transfer, not the
-   summary: an own store with an unknown key rebinds some global to its stored value, so a later
-   global read joins the static binding with the stored values' candidates instead of escaping
-   the whole module (`closed_world/transfer/expressions.rs`, the `fact.invalidated` arm of
-   `Node::Name`).
+   names), and `globals().update(...)` in 7 files. The transfer now separates an unknown key in the source's own
+   namespace from a computed foreign write. An own store publishes its right-hand side.
+   A subsequent invalidated read can see either the original binding or a published
+   value. Only a possible foreign writer of an unbounded key or code rebinding
+   requires opening the module on that read. Keep the stored object's demands,
+   including finalization, even when it has no static name.
+
+   **A reflection is a read.** A reached dictionary read still requires publication
+   of the module's names. The Python graph uses this fact for static-cell selection,
+   import observability and callable retention. The Rust callback and builtin
+   analyses consume the actual writers. A store through an alias, a retained bound
+   mutator, a computed key and a writable frame require separate evidence.
+   The builtin identity catalog supplies the receiver effect and key scope for
+   each exact native mapping method. A rebinding of the descriptor or a non-exact
+   receiver removes the native premise. The source demand solver follows actual
+   operands through formals to the receiving store. Unknown receivers stay open.
+   The frontend wire omits the read flag from the writer inputs as of version 32.
+
    **Open gap: escaped module dictionaries.** A `module_escape` row feeds escape writers only. A
    static-cell module whose value escapes can still have its mapping read through any receiver
    (`def f(m): return m.__dict__[k]`, then `f(mod)`), and the read misses the cells. Joining

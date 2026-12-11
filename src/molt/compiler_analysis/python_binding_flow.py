@@ -38,6 +38,7 @@ if TYPE_CHECKING:
     from _collections_abc import dict_items, dict_keys, dict_values
 
 from molt.compiler_analysis.python_identity_catalog_generated import (
+    MappingWriteScope,
     CODE_EXECUTION_CALL_IDENTITIES,
     DYNAMIC_IMPORT_CALL_IDENTITIES,
     DYNAMIC_IMPORT_MODULE_IDENTITIES,
@@ -157,7 +158,6 @@ from molt.compiler_analysis.builtin_binding_guards_generated import (
     BUILTIN_BINDING_GUARD_BITS,
 )
 from molt.compiler_analysis.python_builtin_shapes import (
-    MappingWriteScope,
     builtin_call_shape,
     builtin_mapping_write_scope,
     builtin_method_call_shape,

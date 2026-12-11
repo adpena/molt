@@ -354,10 +354,15 @@ def test_own_mapping_writes_distinguish_initialization_from_later_callback(opera
             assert namespace["flag"] == 1
 
 
-def test_escaping_initial_namespace_still_grants_future_writer_custody():
-    source = (
-        "flag = 0\nnamespace = globals()\ndef callback():\n    namespace['flag'] = 1\n"
-    )
+@pytest.mark.parametrize(
+    "source",
+    [
+        "flag = 0\nnamespace = globals()\ndef callback():\n    namespace['flag'] = 1\n",
+        "flag = 0\ndef len(mapping):\n    mapping['flag'] = 1\n"
+        "def forward(mapping):\n    len(mapping)\ndef callback():\n    forward(globals())\n",
+    ],
+)
+def test_escaping_namespace_still_grants_future_writer_custody(source: str):
     namespace = {}
     exec(compile(source, "<escaped-own-writer>", "exec"), namespace)
     assert namespace["flag"] == 0

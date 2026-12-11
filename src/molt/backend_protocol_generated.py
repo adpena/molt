@@ -676,7 +676,6 @@ class ProgramSourceInput(
     resolver_context: str | None
     is_package: bool
     canonical_imports: bool
-    namespace_reflected: bool
     native_class_preparation: bool
     premise: OwnerScanPremise
 

@@ -20,8 +20,8 @@ use molt_python_identity::{IdentityMask, MemberMask, PythonIdentity, builtin_ide
 pub(super) enum BuiltinWriter {
     /// Code may run the module's functions over another globals mapping.
     CodeRebinding,
-    /// Code may reach the module's namespace mapping by identity.
-    NamespaceReflection,
+    /// The module may write an unknown global through its own mapping.
+    ComputedOwnWrite,
     /// A write into the module's namespace has a computed name.
     ComputedForeignWrite,
     /// A star import may bind the name in the module's namespace.
@@ -42,7 +42,7 @@ impl fmt::Display for BuiltinWriter {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::CodeRebinding => f.write_str("code may rebind function globals"),
-            Self::NamespaceReflection => f.write_str("code may reach the module namespace"),
+            Self::ComputedOwnWrite => f.write_str("a local namespace write has a computed name"),
             Self::ComputedForeignWrite => f.write_str("a foreign write has a computed name"),
             Self::StarImport { line } => write!(f, "star import at line {line}"),
             Self::ModuleBinding => f.write_str("the module binds the name"),
@@ -107,12 +107,11 @@ pub(super) struct ModuleInputs<'a> {
     pub tree: &'a Tree,
     pub scopes: &'a ScopeTree,
     /// Globals the module's deferred code may rebind; `None` when it
-    /// reflects its own namespace.
+    /// can write an unknown global.
     pub own_writes: Option<&'a [Box<str>]>,
     /// Names graph code outside the module writes into it; `None` when a
     /// written name is computed.
     pub foreign_writes: Option<&'a [String]>,
-    pub namespace_reflected: bool,
     pub code_rebinding: bool,
     pub members: MemberMask,
     pub writes: &'a [NamedWrite],
@@ -186,8 +185,8 @@ fn module_builtins(module: &ModuleInputs<'_>, program: &[ModuleInputs<'_>]) -> M
     };
     let whole_module = if module.code_rebinding {
         Some(BuiltinWriter::CodeRebinding)
-    } else if module.namespace_reflected || module.own_writes.is_none() {
-        Some(BuiltinWriter::NamespaceReflection)
+    } else if module.own_writes.is_none() {
+        Some(BuiltinWriter::ComputedOwnWrite)
     } else if module.foreign_writes.is_none() {
         Some(BuiltinWriter::ComputedForeignWrite)
     } else if let Some(line) = star_line {

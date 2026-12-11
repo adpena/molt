@@ -690,7 +690,6 @@ pub(crate) struct ProgramSourceInput {
     pub(crate) resolver_context: Option<String>,
     pub(crate) is_package: bool,
     pub(crate) canonical_imports: bool,
-    pub(crate) namespace_reflected: bool,
     pub(crate) native_class_preparation: bool,
     pub(crate) premise: OwnerScanPremise,
 }

@@ -1005,6 +1005,29 @@ BUILTIN_CALLER_FRAME_IDENTITIES: Final[IdentityMask] = (
     0
 )
 
+BUILTIN_OBSERVES_ARGUMENTS_IDENTITIES: Final[IdentityMask] = (
+    int(PythonIdentity.BUILTIN_HASATTR) |
+    int(PythonIdentity.BUILTIN_BOOL) |
+    int(PythonIdentity.BUILTIN_DICT) |
+    int(PythonIdentity.BUILTIN_FROZENSET) |
+    int(PythonIdentity.BUILTIN_LEN) |
+    int(PythonIdentity.BUILTIN_LIST) |
+    int(PythonIdentity.BUILTIN_SET) |
+    int(PythonIdentity.BUILTIN_STR) |
+    int(PythonIdentity.BUILTIN_TUPLE) |
+    int(PythonIdentity.BUILTIN_ISINSTANCE) |
+    int(PythonIdentity.BUILTIN_ENUMERATE) |
+    int(PythonIdentity.BUILTIN_HASH) |
+    int(PythonIdentity.BUILTIN_ID) |
+    int(PythonIdentity.BUILTIN_ITER) |
+    int(PythonIdentity.BUILTIN_PRINT) |
+    int(PythonIdentity.BUILTIN_REPR) |
+    int(PythonIdentity.BUILTIN_REVERSED) |
+    int(PythonIdentity.BUILTIN_SORTED) |
+    int(PythonIdentity.BUILTIN_TYPE) |
+    0
+)
+
 BUILTIN_IDENTITIES: Final[Mapping[str, tuple[PythonIdentity, PythonMember]]] = MappingProxyType(
     {
         '__build_class__': (PythonIdentity.BUILTIN_BUILD_CLASS, PythonMember.BUILTINS_BUILD_CLASS),
@@ -1859,112 +1882,126 @@ CANONICAL_WILDCARD_WRITES: Final[tuple[tuple[PythonIdentity, MemberMask], ...]] 
 ANY_CANONICAL_MODULE_IDENTITY: Final[IdentityMask] = 26328072917139296674479506920917608079723774311305879657742598821
 # The module attributes the import protocol reads on a done module.
 IMPORT_SPEC_ATTRIBUTES: Final[frozenset[str]] = frozenset(('__spec__', '__class__', '__path__'))
-# Native builtin container descriptors: whether each writes its receiver.
-BUILTIN_METHODS_BY_KIND: Final[dict[str, dict[str, bool]]] = {
+IMPORT_SPEC_INITIALIZING: Final[str] = '_initializing'
+
+
+class IdentityWrite(StrEnum):
+    INSTANCE_CLASS = '__class__'
+    CELL_CONTENTS = 'cell_contents'
+
+
+class MappingWriteScope(StrEnum):
+    KEY = "key"
+    UPDATE = "update"
+    CONTENTS = "contents"
+
+
+# Known native descriptors and the scope of their direct writes.
+BUILTIN_METHODS_BY_KIND: Final[dict[str, dict[str, MappingWriteScope | None]]] = {
     'list': {
-        '__add__': False,
-        '__class_getitem__': False,
-        '__contains__': False,
-        '__delitem__': True,
-        '__eq__': False,
-        '__ge__': False,
-        '__getattribute__': False,
-        '__getitem__': False,
-        '__gt__': False,
-        '__iadd__': True,
-        '__imul__': True,
-        '__init__': True,
-        '__iter__': False,
-        '__le__': False,
-        '__len__': False,
-        '__lt__': False,
-        '__mul__': False,
-        '__ne__': False,
-        '__new__': False,
-        '__repr__': False,
-        '__reversed__': False,
-        '__rmul__': False,
-        '__setitem__': True,
-        '__sizeof__': False,
-        'append': True,
-        'clear': True,
-        'copy': False,
-        'count': False,
-        'extend': True,
-        'index': False,
-        'insert': True,
-        'pop': True,
-        'remove': True,
-        'reverse': True,
-        'sort': True,
+        '__add__': None,
+        '__class_getitem__': None,
+        '__contains__': None,
+        '__delitem__': MappingWriteScope.CONTENTS,
+        '__eq__': None,
+        '__ge__': None,
+        '__getattribute__': None,
+        '__getitem__': None,
+        '__gt__': None,
+        '__iadd__': MappingWriteScope.CONTENTS,
+        '__imul__': MappingWriteScope.CONTENTS,
+        '__init__': MappingWriteScope.CONTENTS,
+        '__iter__': None,
+        '__le__': None,
+        '__len__': None,
+        '__lt__': None,
+        '__mul__': None,
+        '__ne__': None,
+        '__new__': None,
+        '__repr__': None,
+        '__reversed__': None,
+        '__rmul__': None,
+        '__setitem__': MappingWriteScope.CONTENTS,
+        '__sizeof__': None,
+        'append': MappingWriteScope.CONTENTS,
+        'clear': MappingWriteScope.CONTENTS,
+        'copy': None,
+        'count': None,
+        'extend': MappingWriteScope.CONTENTS,
+        'index': None,
+        'insert': MappingWriteScope.CONTENTS,
+        'pop': MappingWriteScope.CONTENTS,
+        'remove': MappingWriteScope.CONTENTS,
+        'reverse': MappingWriteScope.CONTENTS,
+        'sort': MappingWriteScope.CONTENTS,
     },
     'dict': {
-        '__class_getitem__': False,
-        '__contains__': False,
-        '__delitem__': True,
-        '__eq__': False,
-        '__ge__': False,
-        '__getattribute__': False,
-        '__getitem__': False,
-        '__gt__': False,
-        '__init__': True,
-        '__ior__': True,
-        '__iter__': False,
-        '__le__': False,
-        '__len__': False,
-        '__lt__': False,
-        '__ne__': False,
-        '__new__': False,
-        '__or__': False,
-        '__repr__': False,
-        '__reversed__': False,
-        '__ror__': False,
-        '__setitem__': True,
-        '__sizeof__': False,
-        'clear': True,
-        'copy': False,
-        'fromkeys': False,
-        'get': False,
-        'items': False,
-        'keys': False,
-        'pop': True,
-        'popitem': True,
-        'setdefault': True,
-        'update': True,
-        'values': False,
+        '__class_getitem__': None,
+        '__contains__': None,
+        '__delitem__': MappingWriteScope.KEY,
+        '__eq__': None,
+        '__ge__': None,
+        '__getattribute__': None,
+        '__getitem__': None,
+        '__gt__': None,
+        '__init__': MappingWriteScope.CONTENTS,
+        '__ior__': MappingWriteScope.CONTENTS,
+        '__iter__': None,
+        '__le__': None,
+        '__len__': None,
+        '__lt__': None,
+        '__ne__': None,
+        '__new__': None,
+        '__or__': None,
+        '__repr__': None,
+        '__reversed__': None,
+        '__ror__': None,
+        '__setitem__': MappingWriteScope.KEY,
+        '__sizeof__': None,
+        'clear': MappingWriteScope.CONTENTS,
+        'copy': None,
+        'fromkeys': None,
+        'get': None,
+        'items': None,
+        'keys': None,
+        'pop': MappingWriteScope.KEY,
+        'popitem': MappingWriteScope.CONTENTS,
+        'setdefault': MappingWriteScope.KEY,
+        'update': MappingWriteScope.UPDATE,
+        'values': None,
     },
     'tuple': {
-        'count': False,
-        'index': False,
+        'count': None,
+        'index': None,
     },
     'str': {
-        'find': False,
-        'split': False,
-        'replace': False,
-        'startswith': False,
-        'endswith': False,
-        'count': False,
-        'join': False,
-        'lstrip': False,
-        'rstrip': False,
-        'strip': False,
+        'find': None,
+        'split': None,
+        'replace': None,
+        'startswith': None,
+        'endswith': None,
+        'count': None,
+        'join': None,
+        'lstrip': None,
+        'rstrip': None,
+        'strip': None,
     },
     'bytes': {
-        'find': False,
-        'split': False,
-        'replace': False,
-        'startswith': False,
-        'endswith': False,
-        'count': False,
-        'join': False,
+        'find': None,
+        'split': None,
+        'replace': None,
+        'startswith': None,
+        'endswith': None,
+        'count': None,
+        'join': None,
     },
     'bytearray': {
-        'find': False,
-        'split': False,
-        'replace': False,
-        'startswith': False,
-        'endswith': False,
-        'count': False,
-        'join': False,
+        'find': None,
+        'split': None,
+        'replace': None,
+        'startswith': None,
+        'endswith': None,
+        'count': None,
+        'join': None,
     },
 }

@@ -19,10 +19,13 @@ use ruff_python_ast::{CmpOp, Operator, UnaryOp};
 
 use crate::TargetMinor;
 use crate::catalog_generated::{
-    BuiltinContainer, IMPORT_SPEC_ATTRIBUTES, builtin_method_writes_receiver,
+    BUILTIN_OBSERVES_ARGUMENTS_IDENTITIES, BuiltinContainer, BuiltinMethodEffect,
+    CODE_EXECUTION_CALL_IDENTITIES, IMPORT_SPEC_ATTRIBUTES, IMPORT_SPEC_INITIALIZING,
+    MappingWriteScope, builtin_method_effect,
 };
 use crate::lexical::{self, AnnotationExecution, RegionKind};
 use crate::tree::{Constant, Ctx, Node, NodeId, SourceKey, Tree};
+use molt_python_identity::{IdentityMask, builtin_identity};
 
 /// `PythonNamespaceWriteConstruct`. The derived order is irrelevant:
 /// rows sort by [`WriteConstruct::name`], as Python sorts the literal.
@@ -110,7 +113,7 @@ pub struct WriteRow {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NamespaceSummary {
     /// Globals the module's deferred code may rebind; `None` when it
-    /// reflects its own namespace dynamically.
+    /// may write an unknown name through its own namespace.
     pub own_names: Option<BTreeSet<Box<str>>>,
     /// In `_source_order`.
     pub foreign_writes: Vec<WriteRow>,
@@ -118,41 +121,28 @@ pub struct NamespaceSummary {
     pub own_namespace_line: u32,
 }
 
-// Calls that only read their argument.
-const READ_METHODS: [&str; 9] = [
-    "get",
-    "keys",
-    "values",
-    "items",
-    "copy",
-    "__contains__",
-    "__getitem__",
-    "__len__",
-    "__iter__",
-];
-// Builtins that read an argument without keeping it.
-const WHOLE_READ_CALLS: [&str; 20] = [
-    "bool",
-    "dict",
-    "enumerate",
-    "frozenset",
-    "getattr",
-    "hasattr",
-    "hash",
-    "id",
-    "isinstance",
-    "iter",
-    "len",
-    "list",
-    "print",
-    "repr",
-    "reversed",
-    "set",
-    "sorted",
-    "str",
-    "tuple",
-    "type",
-];
+/// Whether calling the namespace mapping's `method` only reads the mapping.
+fn mapping_read(method: &str) -> bool {
+    builtin_method_effect(BuiltinContainer::Dict, method) == Some(BuiltinMethodEffect::Observes)
+}
+
+/// Whether calling `method` on a `kind` receiver changes it or returns a
+/// bound member that can change it.
+fn exposes_writer(kind: BuiltinContainer, method: &str) -> bool {
+    matches!(
+        builtin_method_effect(kind, method),
+        Some(BuiltinMethodEffect::Writes(_) | BuiltinMethodEffect::Binds)
+    )
+}
+
+/// Whether the builtin `name` only reads its arguments
+/// (`role = "observes_arguments"`). The caller proves no binding shadows it.
+fn builtin_observes_arguments(name: &str) -> bool {
+    builtin_identity(name).is_some_and(|(identity, _)| {
+        BUILTIN_OBSERVES_ARGUMENTS_IDENTITIES.intersects(identity.mask())
+    })
+}
+
 /// The standard import-hook objects and their native container kinds.
 const IMPORT_HOOK_OBJECTS: [(&str, BuiltinContainer); 4] = [
     ("sys.modules", BuiltinContainer::Dict),
@@ -204,24 +194,11 @@ fn inplace_method(op: Operator) -> &'static str {
     }
 }
 
-/// `MappingWriteScope`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum MappingWriteScope {
-    Key,
-    Update,
-    Contents,
-}
-
-/// `builtin_mapping_write_scope`.
 fn mapping_write_scope(method: &str) -> Option<MappingWriteScope> {
-    if !builtin_method_writes_receiver(BuiltinContainer::Dict, method) {
-        return None;
+    match builtin_method_effect(BuiltinContainer::Dict, method)? {
+        BuiltinMethodEffect::Writes(scope) => Some(scope),
+        BuiltinMethodEffect::Observes | BuiltinMethodEffect::Binds => None,
     }
-    Some(match method {
-        "pop" | "setdefault" | "__setitem__" | "__delitem__" => MappingWriteScope::Key,
-        "update" => MappingWriteScope::Update,
-        _ => MappingWriteScope::Contents,
-    })
 }
 
 fn literal_string(tree: &Tree, node: Option<NodeId>) -> Option<&str> {
@@ -623,7 +600,12 @@ fn mapping_observation(tree: &Tree, value: NodeId, parent: Option<NodeId>) -> bo
             true
         }
         Node::For { iter, .. } | Node::Comprehension { iter, .. } => *iter == value,
-        Node::Assert { test, .. } => *test == value,
+        Node::Assert { test, .. } | Node::If { test, .. } | Node::While { test, .. } => {
+            *test == value
+        }
+        Node::UnaryOp {
+            op: UnaryOp::Not, ..
+        } => true,
         Node::Expr { .. } => true,
         _ => false,
     }
@@ -637,7 +619,7 @@ struct MappingFlow {
     scopes: HashMap<NodeId, Option<NodeId>>,
     scope_bindings: HashMap<NodeId, HashSet<Box<str>>>,
     functions: HashMap<Box<str>, NodeId>,
-    rebound_builtins: HashSet<&'static str>,
+    mapping_readers: IdentityMask,
     written: HashSet<MappingSlot>,
 }
 
@@ -774,19 +756,23 @@ impl MappingFlow {
                 }
             }
         }
-        let rebound_builtins = ["eval", "exec"]
-            .into_iter()
-            .filter(|name| {
-                has_star_import
-                    || bindings.get(*name).is_some_and(|count| *count > 0)
-                    || declared_global.contains(*name)
-            })
-            .collect();
+        // The same shadowing rule applies to every reader. A local function
+        // with a builtin's name must contribute its actual parameter effects.
+        let mut mapping_readers = IdentityMask::EMPTY;
+        if !has_star_import {
+            mapping_readers =
+                CODE_EXECUTION_CALL_IDENTITIES | BUILTIN_OBSERVES_ARGUMENTS_IDENTITIES;
+            for name in bindings.keys().chain(&declared_global) {
+                if let Some((identity, _)) = builtin_identity(name) {
+                    mapping_readers &= !identity.mask();
+                }
+            }
+        }
         let mut flow = Self {
             scopes,
             scope_bindings,
             functions,
-            rebound_builtins,
+            mapping_readers,
             written: HashSet::new(),
         };
         flow.written = flow.solve(tree, &loads, &directives);
@@ -823,8 +809,8 @@ impl MappingFlow {
             }
             scope = self.scope(current);
         }
-        if (func_name == "eval" || func_name == "exec")
-            && !self.rebound_builtins.contains(func_name)
+        if builtin_identity(func_name)
+            .is_some_and(|(identity, _)| self.mapping_readers.intersects(identity.mask()))
         {
             return Some(Vec::new());
         }
@@ -908,13 +894,10 @@ impl MappingFlow {
                 let grandparent = tree.parent(parent_id);
                 let read = grandparent.is_some_and(|grandparent| {
                     call_parts(tree, grandparent).is_some_and(|(func, _, _)| func == parent_id)
-                }) && READ_METHODS.contains(&&**attr);
+                }) && mapping_read(attr);
                 return read.then(Vec::new);
             }
             Node::Call { func, .. } if *func != value => {
-                if name_id(tree, *func).is_some_and(|name| WHOLE_READ_CALLS.contains(&name)) {
-                    return Some(Vec::new());
-                }
                 return self.call_write_dependencies(tree, parent_id, value);
             }
             Node::Assign {
@@ -1098,7 +1081,7 @@ impl MappingFlow {
                                     && let Some((func, args, _)) = call_parts(tree, call)
                                     && func == parent_id
                                 {
-                                    if READ_METHODS.contains(&&**attr) {
+                                    if mapping_read(attr) {
                                         continue;
                                     }
                                     let scope = mapping_write_scope(attr);
@@ -1601,7 +1584,7 @@ impl<'t> Collector<'t> {
 
     fn star_hook_use(&mut self, site: Site, method: &str) {
         for (spelling, kind) in IMPORT_HOOK_OBJECTS {
-            if builtin_method_writes_receiver(kind, method) {
+            if exposes_writer(kind, method) {
                 self.import_hook_use(site, spelling);
             }
         }
@@ -1661,7 +1644,7 @@ impl<'t> Collector<'t> {
         match string_spelling(self.tree, name) {
             Spelling::Exact(name) => {
                 let conservative =
-                    IMPORT_SPEC_ATTRIBUTES.contains(&&*name) || &*name == "_initializing";
+                    IMPORT_SPEC_ATTRIBUTES.contains(&&*name) || &*name == IMPORT_SPEC_INITIALIZING;
                 let construct = if let Some(receiver) = receiver
                     && !conservative
                     && self.local_definition(receiver)
@@ -2014,13 +1997,7 @@ impl<'t> Collector<'t> {
         {
             if !args.is_empty() || !keywords.is_empty() {
                 if builtin == "vars" {
-                    self.record(
-                        None,
-                        None,
-                        WriteConstruct::Reflection,
-                        site,
-                        RecordExtra::default(),
-                    );
+                    self.escaped_namespace_builtin(site);
                 }
                 return;
             }
@@ -2037,13 +2014,18 @@ impl<'t> Collector<'t> {
             }
             return;
         }
-        self.record(
-            None,
-            None,
-            WriteConstruct::Reflection,
-            site,
-            RecordExtra::default(),
-        );
+        self.escaped_namespace_builtin(site);
+    }
+
+    /// A namespace builtin whose result this traversal cannot follow (an
+    /// escaped `vars`/`globals`/`locals`, or `vars(x)` through an alias):
+    /// the mapping it returns belongs to an unknown module and its uses are
+    /// unknown. It is a read by identity and a writer of any name of any
+    /// module.
+    fn escaped_namespace_builtin(&mut self, site: Site) {
+        for construct in [WriteConstruct::Reflection, WriteConstruct::Namespace] {
+            self.record(None, None, construct, site, RecordExtra::default());
+        }
     }
 
     /// `_module_value_use`.
@@ -2446,7 +2428,7 @@ impl<'t> Collector<'t> {
         } else if attr == "__builtins__" {
             self.namespace_use(site, Some("builtins".into()));
         } else if GLOBALS_ATTRIBUTES.contains(&attr) {
-            self.reflection_use(site, None);
+            self.namespace_use(site, None);
         } else if CODE_ATTRIBUTES.contains(&attr) {
             self.code_use(site);
         } else if attr == "f_locals" {
@@ -2505,7 +2487,7 @@ impl<'t> Collector<'t> {
                 let attribute = literal_string(tree, Some(args[1]));
                 match attribute {
                     Some(attribute) if GLOBALS_ATTRIBUTES.contains(&attribute) => {
-                        self.reflection_use(site, None)
+                        self.namespace_use(site, None)
                     }
                     Some(attribute) if CODE_ATTRIBUTES.contains(&attribute) => self.code_use(site),
                     Some("__dict__") => {
@@ -2520,13 +2502,7 @@ impl<'t> Collector<'t> {
                     {
                         let (is_module, module) = self.module_receiver(args[0]);
                         if is_module && module.as_deref() == Some("builtins") {
-                            self.record(
-                                None,
-                                None,
-                                WriteConstruct::Reflection,
-                                site,
-                                RecordExtra::default(),
-                            );
+                            self.escaped_namespace_builtin(site);
                         }
                     }
                     _ => {}
@@ -2629,19 +2605,23 @@ impl<'t> Collector<'t> {
         (site.node, site.parent, site.grandparent)
     }
 
-    /// `_reads_whole`.
-    fn reads_whole(tree: &Tree, value: NodeId, parent: Option<NodeId>) -> bool {
-        mapping_observation(tree, value, parent)
-            || parent.is_some_and(|parent| {
-                call_parts(tree, parent).is_some_and(|(func, args, _)| {
-                    name_id(tree, func).is_some_and(|name| WHOLE_READ_CALLS.contains(&name))
-                        && args.contains(&value)
-                })
-            })
+    /// `_reads_whole`: a builtin the call resolves to, past every binding
+    /// that could shadow it, only reads the mapping.
+    fn reads_whole(&mut self, value: NodeId, parent: Option<NodeId>) -> bool {
+        let tree = self.tree;
+        if mapping_observation(tree, value, parent) {
+            return true;
+        }
+        let Some((func, args, _)) = parent.and_then(|parent| call_parts(tree, parent)) else {
+            return false;
+        };
+        args.contains(&value)
+            && name_id(tree, func).is_some_and(builtin_observes_arguments)
+            && self.resolves_to_builtin(func)
     }
 
     /// `_item_write`: (writes, literal name).
-    fn item_write(&self, site: Site) -> (bool, Option<Box<str>>) {
+    fn item_write(&mut self, site: Site) -> (bool, Option<Box<str>>) {
         let tree = self.tree;
         let (value, parent, grandparent) = Self::consumer(tree, site);
         let Some(parent_id) = parent else {
@@ -2668,7 +2648,7 @@ impl<'t> Collector<'t> {
                     && let Some((func, args, _)) = call_parts(tree, grandparent)
                     && func == parent_id
                 {
-                    if READ_METHODS.contains(&&**attr) {
+                    if mapping_read(attr) {
                         return (false, None);
                     }
                     if mapping_write_scope(attr) == Some(MappingWriteScope::Key) {
@@ -2682,7 +2662,7 @@ impl<'t> Collector<'t> {
             }
             _ => {}
         }
-        if Self::reads_whole(tree, value, parent) {
+        if self.reads_whole(value, parent) {
             return (false, None);
         }
         (true, None)
@@ -2809,7 +2789,7 @@ impl<'t> Collector<'t> {
                         && grandparent.is_some_and(|grandparent| {
                             call_parts(tree, grandparent).is_some_and(|(func, _, _)| func == parent)
                         })
-                        && builtin_method_writes_receiver(BuiltinContainer::Dict, attr)
+                        && mapping_write_scope(attr).is_some()
                 }
                 _ => false,
             });
@@ -2859,8 +2839,8 @@ impl<'t> Collector<'t> {
                         && let Some((func, args, keywords)) = call_parts(tree, call)
                         && func == parent_id
                     {
-                        if !(builtin_method_writes_receiver(BuiltinContainer::List, attr)
-                            || builtin_method_writes_receiver(BuiltinContainer::Dict, attr))
+                        if !(exposes_writer(BuiltinContainer::List, attr)
+                            || exposes_writer(BuiltinContainer::Dict, attr))
                         {
                             if modules && &**attr == "get" {
                                 self.module_value_use(call, site, args.first().copied(), None);
@@ -2894,7 +2874,7 @@ impl<'t> Collector<'t> {
                     }
                 }
                 _ => {
-                    if Self::reads_whole(tree, value, parent) {
+                    if self.reads_whole(value, parent) {
                         return;
                     }
                 }

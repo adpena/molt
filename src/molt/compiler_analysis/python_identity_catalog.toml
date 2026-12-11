@@ -5,6 +5,7 @@ schema_version = 3
 # The module attributes the import protocol reads when ``import M`` finds M
 # done: ``__spec__`` (and its ``_initializing``), the module's class (which
 # owns attribute lookup) and ``__path__`` (``_handle_fromlist``).
+import_spec_initializing = "_initializing"
 import_spec_attributes = ["__spec__", "__class__", "__path__"]
 
 # The callables whose call values a source scan follows by call site
@@ -24,8 +25,12 @@ iteration = [
 selector_constructors = ["OPERATOR_ITEMGETTER", "OPERATOR_ATTRGETTER", "OPERATOR_METHODCALLER"]
 other = ["BUILTIN_DICT"]
 
-# Native descriptors of exact builtin containers and whether each directly
-# writes its receiver. Callbacks a method invokes are a separate fact.
+# Native descriptors of exact builtin containers and what each does to its
+# receiver: "observes" reads it, "writes" changes it directly, and "binds"
+# returns its members, so a bound writer can escape through the result.
+# Dictionary writes_key changes one key. A writes_update method accepts a
+# mapping and keywords. Other writes can affect the whole container.
+# Callbacks a method invokes are a separate fact.
 # List/dict rows cover their native callable descriptors, including slot
 # methods; the other kinds keep the currently modeled descriptor subset.
 
@@ -353,111 +358,118 @@ INTRINSIC_OPERATOR_METHODCALLER_TYPE = 212
 OPERATOR_METHODCALLER = 213
 OPERATOR_MODULE = 214
 
+# The attributes whose write changes an instance's type or a closure cell's
+# contents. A computed member store whose name may spell one writes that
+# identity premise.
+[identity_write]
+instance_class = "__class__"
+cell_contents = "cell_contents"
+
 [builtin_method.list]
-__add__ = false
-__class_getitem__ = false
-__contains__ = false
-__delitem__ = true
-__eq__ = false
-__ge__ = false
-__getattribute__ = false
-__getitem__ = false
-__gt__ = false
-__iadd__ = true
-__imul__ = true
-__init__ = true
-__iter__ = false
-__le__ = false
-__len__ = false
-__lt__ = false
-__mul__ = false
-__ne__ = false
-__new__ = false
-__repr__ = false
-__reversed__ = false
-__rmul__ = false
-__setitem__ = true
-__sizeof__ = false
-append = true
-clear = true
-copy = false
-count = false
-extend = true
-index = false
-insert = true
-pop = true
-remove = true
-reverse = true
-sort = true
+__add__ = "observes"
+__class_getitem__ = "observes"
+__contains__ = "observes"
+__delitem__ = "writes"
+__eq__ = "observes"
+__ge__ = "observes"
+__getattribute__ = "binds"
+__getitem__ = "observes"
+__gt__ = "observes"
+__iadd__ = "writes"
+__imul__ = "writes"
+__init__ = "writes"
+__iter__ = "observes"
+__le__ = "observes"
+__len__ = "observes"
+__lt__ = "observes"
+__mul__ = "observes"
+__ne__ = "observes"
+__new__ = "observes"
+__repr__ = "observes"
+__reversed__ = "observes"
+__rmul__ = "observes"
+__setitem__ = "writes"
+__sizeof__ = "observes"
+append = "writes"
+clear = "writes"
+copy = "observes"
+count = "observes"
+extend = "writes"
+index = "observes"
+insert = "writes"
+pop = "writes"
+remove = "writes"
+reverse = "writes"
+sort = "writes"
 
 [builtin_method.dict]
-__class_getitem__ = false
-__contains__ = false
-__delitem__ = true
-__eq__ = false
-__ge__ = false
-__getattribute__ = false
-__getitem__ = false
-__gt__ = false
-__init__ = true
-__ior__ = true
-__iter__ = false
-__le__ = false
-__len__ = false
-__lt__ = false
-__ne__ = false
-__new__ = false
-__or__ = false
-__repr__ = false
-__reversed__ = false
-__ror__ = false
-__setitem__ = true
-__sizeof__ = false
-clear = true
-copy = false
-fromkeys = false
-get = false
-items = false
-keys = false
-pop = true
-popitem = true
-setdefault = true
-update = true
-values = false
+__class_getitem__ = "observes"
+__contains__ = "observes"
+__delitem__ = "writes_key"
+__eq__ = "observes"
+__ge__ = "observes"
+__getattribute__ = "binds"
+__getitem__ = "observes"
+__gt__ = "observes"
+__init__ = "writes"
+__ior__ = "writes"
+__iter__ = "observes"
+__le__ = "observes"
+__len__ = "observes"
+__lt__ = "observes"
+__ne__ = "observes"
+__new__ = "observes"
+__or__ = "observes"
+__repr__ = "observes"
+__reversed__ = "observes"
+__ror__ = "observes"
+__setitem__ = "writes_key"
+__sizeof__ = "observes"
+clear = "writes"
+copy = "observes"
+fromkeys = "observes"
+get = "observes"
+items = "observes"
+keys = "observes"
+pop = "writes_key"
+popitem = "writes"
+setdefault = "writes_key"
+update = "writes_update"
+values = "observes"
 
 [builtin_method.tuple]
-count = false
-index = false
+count = "observes"
+index = "observes"
 
 [builtin_method.str]
-find = false
-split = false
-replace = false
-startswith = false
-endswith = false
-count = false
-join = false
-lstrip = false
-rstrip = false
-strip = false
+find = "observes"
+split = "observes"
+replace = "observes"
+startswith = "observes"
+endswith = "observes"
+count = "observes"
+join = "observes"
+lstrip = "observes"
+rstrip = "observes"
+strip = "observes"
 
 [builtin_method.bytes]
-find = false
-split = false
-replace = false
-startswith = false
-endswith = false
-count = false
-join = false
+find = "observes"
+split = "observes"
+replace = "observes"
+startswith = "observes"
+endswith = "observes"
+count = "observes"
+join = "observes"
 
 [builtin_method.bytearray]
-find = false
-split = false
-replace = false
-startswith = false
-endswith = false
-count = false
-join = false
+find = "observes"
+split = "observes"
+replace = "observes"
+startswith = "observes"
+endswith = "observes"
+count = "observes"
+join = "observes"
 
 [native_initializer]
 DATACLASS = ["PARAMETERS", "POSITIONAL", "DEFAULTS", "KWDEFAULTS", "CAPTURE_NAMES", "CAPTURES", "STORES", "POST_INIT_INPUTS", "FACTORY_MARKER", "FROZEN_OBJECT", "ANNOTATIONS", "GLOBALS", "MODULE"]
@@ -854,7 +866,9 @@ shape = false
 # `protocol`.
 # [[builtin]] rows: name, identity, guard, shape; optional return_capture and
 # role. role = "caller_frame" marks a builtin that reads the calling frame's
-# local bindings. The exception_class role is derived from
+# local bindings. role = "observes_arguments" marks a builtin whose call reads
+# its arguments and neither keeps one nor returns a bound member of one.
+# `getattr` is not one: `getattr(mapping, "update")` returns a bound writer. The exception_class role is derived from
 # runtime/exception_kinds.toml and is never declared here.
 [[builtin]]
 name = "__import__"
@@ -899,6 +913,7 @@ name = "hasattr"
 identity = "BUILTIN_HASATTR"
 guard = "BUILTINS_HASATTR"
 shape = false
+role = "observes_arguments"
 
 [[builtin]]
 name = "delattr"
@@ -925,6 +940,7 @@ name = "bool"
 identity = "BUILTIN_BOOL"
 guard = "BUILTINS_BOOL"
 shape = true
+role = "observes_arguments"
 
 [[builtin]]
 name = "bytearray"
@@ -949,6 +965,7 @@ name = "dict"
 identity = "BUILTIN_DICT"
 guard = "BUILTINS_DICT"
 shape = true
+role = "observes_arguments"
 
 [[builtin]]
 name = "float"
@@ -961,6 +978,7 @@ name = "frozenset"
 identity = "BUILTIN_FROZENSET"
 guard = "BUILTINS_FROZENSET"
 shape = true
+role = "observes_arguments"
 
 [[builtin]]
 name = "int"
@@ -973,12 +991,14 @@ name = "len"
 identity = "BUILTIN_LEN"
 guard = "BUILTINS_LEN"
 shape = true
+role = "observes_arguments"
 
 [[builtin]]
 name = "list"
 identity = "BUILTIN_LIST"
 guard = "BUILTINS_LIST"
 shape = true
+role = "observes_arguments"
 
 [[builtin]]
 name = "open"
@@ -997,18 +1017,21 @@ name = "set"
 identity = "BUILTIN_SET"
 guard = "BUILTINS_SET"
 shape = true
+role = "observes_arguments"
 
 [[builtin]]
 name = "str"
 identity = "BUILTIN_STR"
 guard = "BUILTINS_STR"
 shape = true
+role = "observes_arguments"
 
 [[builtin]]
 name = "tuple"
 identity = "BUILTIN_TUPLE"
 guard = "BUILTINS_TUPLE"
 shape = true
+role = "observes_arguments"
 
 [[module]]
 name = "__future__"
@@ -1229,6 +1252,7 @@ name = "isinstance"
 identity = "BUILTIN_ISINSTANCE"
 guard = "BUILTINS_ISINSTANCE"
 shape = false
+role = "observes_arguments"
 
 [[builtin]]
 name = "issubclass"
@@ -1337,6 +1361,7 @@ name = "enumerate"
 identity = "BUILTIN_ENUMERATE"
 guard = "BUILTINS_ENUMERATE"
 shape = false
+role = "observes_arguments"
 
 [[builtin]]
 name = "filter"
@@ -1355,6 +1380,7 @@ name = "hash"
 identity = "BUILTIN_HASH"
 guard = "BUILTINS_HASH"
 shape = false
+role = "observes_arguments"
 
 [[builtin]]
 name = "hex"
@@ -1367,12 +1393,14 @@ name = "id"
 identity = "BUILTIN_ID"
 guard = "BUILTINS_ID"
 shape = false
+role = "observes_arguments"
 
 [[builtin]]
 name = "iter"
 identity = "BUILTIN_ITER"
 guard = "BUILTINS_ITER"
 shape = false
+role = "observes_arguments"
 
 [[builtin]]
 name = "map"
@@ -1421,18 +1449,21 @@ name = "print"
 identity = "BUILTIN_PRINT"
 guard = "BUILTINS_PRINT"
 shape = false
+role = "observes_arguments"
 
 [[builtin]]
 name = "repr"
 identity = "BUILTIN_REPR"
 guard = "BUILTINS_REPR"
 shape = false
+role = "observes_arguments"
 
 [[builtin]]
 name = "reversed"
 identity = "BUILTIN_REVERSED"
 guard = "BUILTINS_REVERSED"
 shape = false
+role = "observes_arguments"
 
 [[builtin]]
 name = "slice"
@@ -1445,6 +1476,7 @@ name = "sorted"
 identity = "BUILTIN_SORTED"
 guard = "BUILTINS_SORTED"
 shape = false
+role = "observes_arguments"
 
 [[builtin]]
 name = "sum"
@@ -1464,6 +1496,7 @@ name = "type"
 identity = "BUILTIN_TYPE"
 guard = "BUILTINS_TYPE"
 shape = false
+role = "observes_arguments"
 
 [[builtin]]
 name = "zip"

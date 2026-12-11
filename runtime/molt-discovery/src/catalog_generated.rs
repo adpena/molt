@@ -181,6 +181,28 @@ pub const ALL_INVALID_MEMBERS: MemberMask =
 /// The module attributes the import protocol reads on a done module.
 pub const IMPORT_SPEC_ATTRIBUTES: [&str; 3] = ["__spec__", "__class__", "__path__"];
 
+pub const IMPORT_SPEC_INITIALIZING: &str = "_initializing";
+
+/// An attribute whose write changes an instance's type or a closure
+/// cell's contents (`identity_write`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum IdentityWrite {
+    InstanceClass,
+    CellContents,
+}
+
+impl IdentityWrite {
+    pub const ALL: [Self; 2] = [Self::InstanceClass, Self::CellContents];
+
+    /// The attribute's spelling, for matching source names.
+    pub const fn attribute(self) -> &'static str {
+        match self {
+            Self::InstanceClass => "__class__",
+            Self::CellContents => "cell_contents",
+        }
+    }
+}
+
 /// An exact builtin container kind with catalogued native descriptors.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BuiltinContainer {
@@ -192,146 +214,75 @@ pub enum BuiltinContainer {
     Bytearray,
 }
 
-/// Whether a native descriptor of `kind` directly writes its receiver
-/// (`builtin_method_writes_receiver`); unknown descriptors cannot.
-pub fn builtin_method_writes_receiver(kind: BuiltinContainer, method: &str) -> bool {
-    match kind {
-        BuiltinContainer::List => matches!(
-            method,
-            "__delitem__"
-                | "__iadd__"
-                | "__imul__"
-                | "__init__"
-                | "__setitem__"
-                | "append"
-                | "clear"
-                | "extend"
-                | "insert"
-                | "pop"
-                | "remove"
-                | "reverse"
-                | "sort"
-        ),
-        BuiltinContainer::Dict => matches!(
-            method,
-            "__delitem__"
-                | "__init__"
-                | "__ior__"
-                | "__setitem__"
-                | "clear"
-                | "pop"
-                | "popitem"
-                | "setdefault"
-                | "update"
-        ),
-        BuiltinContainer::Tuple => false,
-        BuiltinContainer::Str => false,
-        BuiltinContainer::Bytes => false,
-        BuiltinContainer::Bytearray => false,
-    }
+/// Which entries a receiver write may change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MappingWriteScope {
+    Key,
+    Update,
+    Contents,
 }
 
-/// Whether `kind` has a catalogued native descriptor `method`
-/// (`builtin_method_descriptor_known`).
-pub fn builtin_method_descriptor_known(kind: BuiltinContainer, method: &str) -> bool {
-    match kind {
-        BuiltinContainer::List => matches!(
-            method,
-            "__add__"
-                | "__class_getitem__"
-                | "__contains__"
-                | "__delitem__"
-                | "__eq__"
-                | "__ge__"
-                | "__getattribute__"
-                | "__getitem__"
-                | "__gt__"
-                | "__iadd__"
-                | "__imul__"
-                | "__init__"
-                | "__iter__"
-                | "__le__"
-                | "__len__"
-                | "__lt__"
-                | "__mul__"
-                | "__ne__"
-                | "__new__"
-                | "__repr__"
-                | "__reversed__"
-                | "__rmul__"
-                | "__setitem__"
-                | "__sizeof__"
-                | "append"
-                | "clear"
-                | "copy"
-                | "count"
-                | "extend"
-                | "index"
-                | "insert"
-                | "pop"
-                | "remove"
-                | "reverse"
-                | "sort"
-        ),
-        BuiltinContainer::Dict => matches!(
-            method,
-            "__class_getitem__"
-                | "__contains__"
-                | "__delitem__"
-                | "__eq__"
-                | "__ge__"
-                | "__getattribute__"
-                | "__getitem__"
-                | "__gt__"
-                | "__init__"
-                | "__ior__"
-                | "__iter__"
-                | "__le__"
-                | "__len__"
-                | "__lt__"
-                | "__ne__"
-                | "__new__"
-                | "__or__"
-                | "__repr__"
-                | "__reversed__"
-                | "__ror__"
-                | "__setitem__"
-                | "__sizeof__"
-                | "clear"
-                | "copy"
-                | "fromkeys"
-                | "get"
-                | "items"
-                | "keys"
-                | "pop"
-                | "popitem"
-                | "setdefault"
-                | "update"
-                | "values"
-        ),
-        BuiltinContainer::Tuple => matches!(method, "count" | "index"),
-        BuiltinContainer::Str => matches!(
-            method,
-            "find"
-                | "split"
-                | "replace"
-                | "startswith"
-                | "endswith"
-                | "count"
-                | "join"
-                | "lstrip"
-                | "rstrip"
-                | "strip"
-        ),
-        BuiltinContainer::Bytes => matches!(
-            method,
-            "find" | "split" | "replace" | "startswith" | "endswith" | "count" | "join"
-        ),
-        BuiltinContainer::Bytearray => matches!(
-            method,
-            "find" | "split" | "replace" | "startswith" | "endswith" | "count" | "join"
-        ),
-    }
+/// What a native descriptor does to its receiver.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BuiltinMethodEffect {
+    /// Reads the receiver.
+    Observes,
+    /// Changes the receiver directly.
+    Writes(MappingWriteScope),
+    /// Returns the receiver's members, so a bound writer can escape.
+    Binds,
+}
+
+/// The effect of the catalogued native descriptor `method` of `kind`
+/// (`builtin_method_effect`); `None` when it is not catalogued.
+pub fn builtin_method_effect(kind: BuiltinContainer, method: &str) -> Option<BuiltinMethodEffect> {
+    Some(match (kind, method) {
+        (
+            BuiltinContainer::List,
+            "__add__" | "__class_getitem__" | "__contains__" | "__eq__" | "__ge__" | "__getitem__"
+            | "__gt__" | "__iter__" | "__le__" | "__len__" | "__lt__" | "__mul__" | "__ne__"
+            | "__new__" | "__repr__" | "__reversed__" | "__rmul__" | "__sizeof__" | "copy"
+            | "count" | "index",
+        ) => BuiltinMethodEffect::Observes,
+        (
+            BuiltinContainer::List,
+            "__delitem__" | "__iadd__" | "__imul__" | "__init__" | "__setitem__" | "append"
+            | "clear" | "extend" | "insert" | "pop" | "remove" | "reverse" | "sort",
+        ) => BuiltinMethodEffect::Writes(MappingWriteScope::Contents),
+        (BuiltinContainer::List, "__getattribute__") => BuiltinMethodEffect::Binds,
+        (
+            BuiltinContainer::Dict,
+            "__class_getitem__" | "__contains__" | "__eq__" | "__ge__" | "__getitem__" | "__gt__"
+            | "__iter__" | "__le__" | "__len__" | "__lt__" | "__ne__" | "__new__" | "__or__"
+            | "__repr__" | "__reversed__" | "__ror__" | "__sizeof__" | "copy" | "fromkeys" | "get"
+            | "items" | "keys" | "values",
+        ) => BuiltinMethodEffect::Observes,
+        (BuiltinContainer::Dict, "__init__" | "__ior__" | "clear" | "popitem") => {
+            BuiltinMethodEffect::Writes(MappingWriteScope::Contents)
+        }
+        (BuiltinContainer::Dict, "__delitem__" | "__setitem__" | "pop" | "setdefault") => {
+            BuiltinMethodEffect::Writes(MappingWriteScope::Key)
+        }
+        (BuiltinContainer::Dict, "update") => {
+            BuiltinMethodEffect::Writes(MappingWriteScope::Update)
+        }
+        (BuiltinContainer::Dict, "__getattribute__") => BuiltinMethodEffect::Binds,
+        (BuiltinContainer::Tuple, "count" | "index") => BuiltinMethodEffect::Observes,
+        (
+            BuiltinContainer::Str,
+            "find" | "split" | "replace" | "startswith" | "endswith" | "count" | "join" | "lstrip"
+            | "rstrip" | "strip",
+        ) => BuiltinMethodEffect::Observes,
+        (
+            BuiltinContainer::Bytes,
+            "find" | "split" | "replace" | "startswith" | "endswith" | "count" | "join",
+        ) => BuiltinMethodEffect::Observes,
+        (
+            BuiltinContainer::Bytearray,
+            "find" | "split" | "replace" | "startswith" | "endswith" | "count" | "join",
+        ) => BuiltinMethodEffect::Observes,
+        _ => return None,
+    })
 }
 
 /// The identity an import of a standard module yields when the import
@@ -1892,6 +1843,13 @@ pub const BUILTIN_EXCEPTION_CLASS_IDENTITIES: IdentityMask = Bits([
 pub const BUILTIN_CALLER_FRAME_IDENTITIES: IdentityMask = Bits([
     0x00000000001b0000,
     0x0004000000000000,
+    0x0000000000000000,
+    0x0000000000000000,
+]);
+
+pub const BUILTIN_OBSERVES_ARGUMENTS_IDENTITIES: IdentityMask = Bits([
+    0x0000be4400000000,
+    0x0009701a40011000,
     0x0000000000000000,
     0x0000000000000000,
 ]);

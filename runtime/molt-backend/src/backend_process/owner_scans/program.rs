@@ -28,9 +28,8 @@ struct Input {
     normal_none_intrinsics: Bits<4>,
     entry_members: Bits<3>,
     members: Bits<3>,
-    namespace_reflected: bool,
-    /// The module's deferred global writes; `None` when it reflects its own
-    /// namespace.
+    /// The module's deferred global writes; `None` when it may write an
+    /// unknown global.
     own_writes: Option<Vec<Box<str>>>,
     builtin_writes: Arc<[builtin_bindings::NamedWrite]>,
 }
@@ -48,7 +47,6 @@ impl Input {
             scopes: self.source.lexical_scopes(),
             own_writes: self.own_writes.as_deref(),
             foreign_writes: self.premise.foreign_writes.as_deref(),
-            namespace_reflected: self.namespace_reflected,
             code_rebinding: self.premise.code_rebinding,
             members: self.members,
             writes: &self.builtin_writes,
@@ -176,7 +174,6 @@ struct ProgramBinding<'a> {
     package: Option<&'a str>,
     is_package: bool,
     canonical: bool,
-    namespace_reflected: bool,
     native_class: bool,
     premise: &'a wire::OwnerScanPremise,
 }
@@ -235,7 +232,6 @@ impl OwnerSession {
             package: input.package.as_deref(),
             is_package: row.is_package,
             canonical: row.canonical_imports,
-            namespace_reflected: row.namespace_reflected,
             native_class: row.native_class_preparation,
             premise: &row.premise,
         };
@@ -274,11 +270,7 @@ impl OwnerSession {
             &revision.source.table().names,
             premise.foreign_writes.as_deref().map(names).as_deref(),
             premise.foreign_universe.as_deref().map(names).as_deref(),
-            if binding.namespace_reflected {
-                None
-            } else {
-                namespace.own_writes.as_deref()
-            },
+            namespace.own_writes.as_deref(),
         );
         let opaque = premise
             .opaque_activation_sources
@@ -305,7 +297,6 @@ impl OwnerSession {
             normal_none_intrinsics: normal_none_intrinsics(premise)?,
             entry_members: members(&premise.entry_member_writes)?,
             members: members(&premise.member_writes)?,
-            namespace_reflected: binding.namespace_reflected,
             own_writes: namespace.own_writes.clone(),
             builtin_writes: Arc::clone(&namespace.builtin_writes),
         }))
@@ -836,7 +827,6 @@ mod tests {
             resolver_context: Some(text_key("test ordered roots")),
             is_package: false,
             canonical_imports: true,
-            namespace_reflected: false,
             native_class_preparation: false,
             premise: wire::OwnerScanPremise {
                 foreign_writes: Some(Vec::new()),
