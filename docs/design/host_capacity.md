@@ -257,8 +257,12 @@ The development class shares by capacity, not by count. A job that declares
 its demand (`Demand`: a range of pytest workers and each worker's declared
 memory, `--molt-worker-memory-gb`) holds a lease instead of the class
 (`<lock>.grants/*.grant`, locked for the body, with its record beside it in
-`*.json`). The budget (`HostBudget`) is this process's CPUs and physical
-memory less the reserve; `admit` caps the demand at the budget. The first
+`*.json`: `label`, `workers`, `memory_bytes`). The record is a protocol
+between live processes: every checkout of the install shares the host-work
+directory, so main's pinned controller during a landing and the consumer
+gates of other checkouts read the leases this checkout publishes. Its keys
+change only with every reader at once. The budget (`HostBudget`) is this
+process's CPUs and physical memory less the reserve; `admit` caps the demand at the budget. The first
 waiter in line takes the class lock for an instant, reads the live leases and
 publishes its own when it is admitted, so two admissions never read the same
 free capacity. Pytest's `-n` then follows the lease's CPUs
@@ -381,7 +385,14 @@ Eight collisions:
   share stops (`BlockMemoryLedger`). Today the guard's poll enforces the grant
   on every platform; cgroup `memory.max` will enforce it on Linux (slice 5).
 - **Cross-job arbitration is unenforced until slice 5.** Each job's grant
-  counts only the leases held when it was admitted.
+  counts only the shares of the leases held when it was admitted, so two
+  concurrent leases' limits can sum past host memory less the reserve: a job
+  admitted alone gets all free memory as its limit, and the next gets that
+  memory less the first's share. Today the guard's per-poll live global read
+  stops the host from running out: each guard caps its tree at the lesser of
+  its grant and the host's live usable memory (`memory_limits.py`, collision
+  6), so a tree that grows into memory another job holds is stopped. Slice 5
+  replaces that read with cgroup enforcement.
 - **No wait without a bound.** A wait names its holder and its deadline.
 - **No decision re-derived from a live sample after admission.** Worker
   count, Cargo jobs and the kill limit come from the lease.
@@ -460,8 +471,11 @@ copy of the memory reserve):
 7. **Delete the build-slot locks and the two unbounded waits** (about 150
    lines removed).
 
-### Not measured, and decided against
+### Open, not measured, and decided against
 
+- Open: the consumer gate records no `share_overrun`. It writes no command
+  record, and its guarded run returns no peak; recording one means carrying
+  the peak through `process_guard` (about 50 lines).
 - Not measured: the cost of recording peak trees on every new peak (slice 1
   records them; land only under a few percent of the guard's poll); the
   peak per worker of the 3 commands with real catches.
