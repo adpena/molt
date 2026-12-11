@@ -497,6 +497,11 @@ always = [
   "python -m ruff check .",
   "python tools/check_typed_facts.py --changed --base {integration_upstream_commit}",
   { gate = "python tools/generators.py check", modes = ["postsubmit"] },
+  # A change to a generator's declared inputs runs that generator's check at
+  # commit and at landing; about 2 s when no input changed. 2026-12-11: a
+  # ledger edit landed without gen_finding_ids --check, main held a stale
+  # tests/findings/finding_ids.py for 45 minutes and the next landing failed.
+  "python tools/generators.py check --changed-since {integration_upstream_commit}",
   "python tools/check_environment_registry.py --check",
   "python tools/check_test_ownership.py --check",
   { gate = "python tools/check_generator_manifest.py --check", modes = ["postsubmit"] },

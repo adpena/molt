@@ -1557,6 +1557,7 @@ def test_changed_generators_select_by_derived_inputs_and_declared_outputs(
     files = {
         "data/table.toml": "x = 1\n",
         "data/other.toml": "y = 1\n",
+        "data/glob/rows.toml": "r = 1\n",
         "tools/table_reader.py": (
             "from pathlib import Path\n\n"
             "TABLE = Path(__file__).resolve().parents[1] / 'data' / 'table.toml'\n\n"
@@ -1610,7 +1611,14 @@ def test_changed_generators_select_by_derived_inputs_and_declared_outputs(
     base = git("rev-parse", "HEAD")
     generators = [
         Generator("tools/gen_table.py", (), True, (), ("out/table.txt",)),
-        Generator("tools/gen_other.py", (), True, (), ("out/other.txt",)),
+        Generator(
+            "tools/gen_other.py",
+            (),
+            True,
+            (),
+            ("out/other.txt",),
+            ("data/*/rows.toml",),
+        ),
         Generator(
             "tools/gen_manifest.py",
             (),
@@ -1638,6 +1646,12 @@ def test_changed_generators_select_by_derived_inputs_and_declared_outputs(
         "tools/gen_other.py",
     )
     (tmp_path / "out/other.txt").write_text("fixed\n", encoding="utf-8")
+    # A declared source glob selects its generator.
+    (tmp_path / "data/glob/rows.toml").write_text("r = 2\n", encoding="utf-8")
+    assert changed_generators(generators, base, root=tmp_path) == (
+        "tools/gen_other.py",
+    )
+    (tmp_path / "data/glob/rows.toml").write_text("r = 1\n", encoding="utf-8")
     # A declared `source` file the scan cannot see still selects its generator.
     (tmp_path / "data/manifest.toml").write_text("m = 2\n", encoding="utf-8")
     assert changed_generators(generators, base, root=tmp_path) == (

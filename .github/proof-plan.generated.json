@@ -9699,6 +9699,10 @@
       "python tools/generators.py check": [
         "postsubmit"
       ],
+      "python tools/generators.py check --changed-since {integration_upstream_commit}": [
+        "presubmit",
+        "postsubmit"
+      ],
       "python tools/perf_methodology.py --check": [
         "presubmit",
         "postsubmit"
@@ -9728,7 +9732,8 @@
       "local.always.17",
       "local.always.18",
       "local.always.19",
-      "local.always.20"
+      "local.always.20",
+      "local.always.21"
     ],
     "cargo_target_access": {
       "local.always.0": "none",
@@ -9745,6 +9750,7 @@
       "local.always.19": "none",
       "local.always.2": "none",
       "local.always.20": "none",
+      "local.always.21": "none",
       "local.always.3": "none",
       "local.always.4": "none",
       "local.always.5": "none",
@@ -9898,25 +9904,26 @@
     "commands": {
       "local.always.0": "python -m ruff check .",
       "local.always.1": "python tools/check_typed_facts.py --changed --base {integration_upstream_commit}",
-      "local.always.10": "python tools/check_cargo_test_truth.py",
-      "local.always.11": "python tools/check_github_actions.py",
-      "local.always.12": "python tools/check_commit_attribution.py --range {integration_upstream_commit}..HEAD",
-      "local.always.13": "python tools/check_stdlib_intrinsic_surface.py --check",
-      "local.always.14": "python tools/build_graph_audit.py --check",
-      "local.always.15": "python tools/check_runtime_symbol_owners.py",
-      "local.always.16": "python tools/check_runtime_serial_bridge_imports.py",
-      "local.always.17": "python tools/check_perf_gate_wiring.py",
-      "local.always.18": "python tools/check_ratio_direction.py",
-      "local.always.19": "python tools/check_public_source_boundary.py",
+      "local.always.10": "python tools/check_subprocess_guard_coverage.py",
+      "local.always.11": "python tools/check_cargo_test_truth.py",
+      "local.always.12": "python tools/check_github_actions.py",
+      "local.always.13": "python tools/check_commit_attribution.py --range {integration_upstream_commit}..HEAD",
+      "local.always.14": "python tools/check_stdlib_intrinsic_surface.py --check",
+      "local.always.15": "python tools/build_graph_audit.py --check",
+      "local.always.16": "python tools/check_runtime_symbol_owners.py",
+      "local.always.17": "python tools/check_runtime_serial_bridge_imports.py",
+      "local.always.18": "python tools/check_perf_gate_wiring.py",
+      "local.always.19": "python tools/check_ratio_direction.py",
       "local.always.2": "python tools/generators.py check",
-      "local.always.20": "python tools/perf_methodology.py --check",
-      "local.always.3": "python tools/check_environment_registry.py --check",
-      "local.always.4": "python tools/check_test_ownership.py --check",
-      "local.always.5": "python tools/check_generator_manifest.py --check",
-      "local.always.6": "python tools/structural_audit.py --check",
-      "local.always.7": "python tools/degrade_to_slow_gate.py",
-      "local.always.8": "python tools/canonicalization_contract.py --check",
-      "local.always.9": "python tools/check_subprocess_guard_coverage.py",
+      "local.always.20": "python tools/check_public_source_boundary.py",
+      "local.always.21": "python tools/perf_methodology.py --check",
+      "local.always.3": "python tools/generators.py check --changed-since {integration_upstream_commit}",
+      "local.always.4": "python tools/check_environment_registry.py --check",
+      "local.always.5": "python tools/check_test_ownership.py --check",
+      "local.always.6": "python tools/check_generator_manifest.py --check",
+      "local.always.7": "python tools/structural_audit.py --check",
+      "local.always.8": "python tools/degrade_to_slow_gate.py",
+      "local.always.9": "python tools/canonicalization_contract.py --check",
       "local.apparatus-a11.0": "python tools/claims_status.py --check",
       "local.apparatus-a11.1": "python tools/check_sister_landed.py --check",
       "local.apparatus-a11.2": "python tools/commit_serializer.py --check",
@@ -13552,6 +13559,13 @@
         "node"
       ],
       "local.always.20": [
+        "python",
+        "git",
+        "rustfmt",
+        "browser-acorn",
+        "node"
+      ],
+      "local.always.21": [
         "python",
         "git",
         "rustfmt",
