@@ -127,7 +127,7 @@ schema = "molt-perf-methodology-v1"
 # v222 leaves an axis whose CPython reference failed unmeasured, never RED, and
 # compares each axis from the commit that last measured it.
 version = 223
-content_sha256 = "3ef6b202dcc44091ab171d8b31051bfcb653c2c28c91498c324a5a6257be44be"
+content_sha256 = "8bc3c95c1c161583f5adaf8a6883a498932a06f7bc7ad993798d6d5c66c765b3"
 
 [[methodology]]
 path = "tools/safe_run.py"

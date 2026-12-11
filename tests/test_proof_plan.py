@@ -6,7 +6,7 @@ import fnmatch
 import hashlib
 import json
 import os
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -5959,10 +5959,18 @@ def test_executor_preserves_admitted_path_provider_when_managed_projection_is_mi
         ),
     )
 
-    def run(_plan, current, _cancel, *, environment, memory_limit, allocation=None):
+    def run(
+        _plan: object,
+        current: proof_plan.ProofCommand,
+        _cancel: threading.Event,
+        *,
+        environment: Mapping[str, str],
+        memory_limit: int | None,
+        allocation: object = None,
+    ) -> dict[str, object]:
         assert environment["PATH"] == baseline_path
         with pytest.raises(TypeError):
-            environment["PATH"] = "/mutated"
+            environment["PATH"] = "/mutated"  # ty: ignore[invalid-assignment]
         return _successful_synthetic_record(current)
 
     monkeypatch.setattr(proof_plan, "_run_command", run)
@@ -6583,7 +6591,15 @@ def test_executor_partition_failure_preserves_independent_work_and_blocks_depend
     )
     live_started = threading.Event()
 
-    def fake_run(_plan, command, cancel, *, environment, memory_limit, allocation=None):
+    def fake_run(
+        _plan: object,
+        command: proof_plan.ProofCommand,
+        cancel: threading.Event,
+        *,
+        environment: Mapping[str, str],
+        memory_limit: int | None,
+        allocation: object = None,
+    ) -> dict[str, object]:
         if command.id == "synthetic.fail":
             assert live_started.wait(timeout=1)
             return {
@@ -7768,7 +7784,15 @@ def test_executor_stops_on_candidate_change_even_when_checkout_is_clean(
     )
     plan = _synthetic_executor_plan(commands, limits={"resource-a": 1})
 
-    def run(_plan, command, _cancel, *, environment, memory_limit, allocation=None):
+    def run(
+        _plan: object,
+        command: proof_plan.ProofCommand,
+        _cancel: threading.Event,
+        *,
+        environment: Mapping[str, str],
+        memory_limit: int | None,
+        allocation: object = None,
+    ) -> dict[str, object]:
         current[field] = "c" * 40
         return _successful_synthetic_record(command)
 
@@ -7803,7 +7827,15 @@ def test_executor_control_plane_interrupt_cancels_siblings_before_join(
     live_started = threading.Event()
     closed = threading.Event()
 
-    def run(_plan, command, cancel, *, environment, memory_limit, allocation=None):
+    def run(
+        _plan: object,
+        command: proof_plan.ProofCommand,
+        cancel: threading.Event,
+        *,
+        environment: Mapping[str, str],
+        memory_limit: int | None,
+        allocation: object = None,
+    ) -> dict[str, object]:
         if command.id == "interrupt":
             assert live_started.wait(1)
             raise KeyboardInterrupt
