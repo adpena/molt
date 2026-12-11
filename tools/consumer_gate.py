@@ -57,7 +57,11 @@ from tools.proof_command_argv import proof_child_environment  # noqa: E402
 if TYPE_CHECKING:
     from molt.host_capacity import Demand
     from tools.test_dependency_graph import DependencyGraph
-    from tools.molt_dev_policy import GateConfig, SelectedGate
+    from tools.molt_dev_policy import (
+        GateConfig,
+        LandingBackendCargoProfile,
+        SelectedGate,
+    )
     from tools.trunk_landing import RemoteRun
 
 # Git probes and the importer-test child run under the developer-test guard.
@@ -199,16 +203,20 @@ def proven_gates(
         return None
     statics = frozenset(payload["static_gates"])
     importers = frozenset(payload["importers"])
+    from tools.molt_dev_policy import LandingMode
+
+    expected = (
+        LandingMode.PRESUBMIT.backend_cargo_profile
+        if (root / "tools" / "proof_plan.toml").is_file()
+        else None
+    )
     clean_presubmit = (
         payload.get("canonical_presubmit") is True
+        and payload.get("backend_profile", "") == expected
         and not payload.get("preexisting_failures")
         and not payload.get("flaky_reruns")
     )
-    import shlex
-
     from tools.molt_dev_gates import display
-    from molt.pytest_memory_guard_bootstrap import parse_pytest_arguments
-    from tools.proof_command_argv import pytest_arguments
 
     from tools.molt_dev_policy import LandingBackendCargoProfile
 
@@ -222,34 +230,11 @@ def proven_gates(
             return False
         if not gate.pytest or not clean_presubmit:
             return False
-        argv = (
-            shlex.split(gate.command) if isinstance(gate.command, str) else gate.command
-        )
-        arguments = pytest_arguments(argv, root=root)
-        if arguments is None or "--skip-slow" not in arguments:
-            return False
-        # The cohort's targets as pytest's own parser reads them. An option
-        # that changes the configuration or conftests pytest loads makes the
-        # run differ from the receipt's, and a module target or a path the
-        # checkout lacks selects differently or fails: not proven.
-        try:
-            parsed = parse_pytest_arguments(arguments, plugin_options=True)
-        except ValueError:
-            return False
-        if (
-            parsed.pyargs
-            or parsed.inifile is not None
-            or parsed.override_ini
-            or parsed.rootdir is not None
-            or parsed.noconftest
-            or parsed.confcutdir is not None
-        ):
-            return False
-        targets = [Path(target.path) for target in parsed.targets]
+        targets = gate.default_pytest_files(root, skip_slow=True)
         return bool(targets) and all(
-            not target.is_absolute()
+            target in importers
+            and not Path(target).is_absolute()
             and (root / target).is_file()
-            and target.as_posix() in importers
             for target in targets
         )
 
@@ -394,11 +379,7 @@ def run_commit_gates(
             print(f"consumer-gate: commit gate reused {key} from {record['path']}")
             continue
         print(f"consumer-gate: commit gate: {shown}", flush=True)
-        argv = (
-            shlex.split(gate.command)
-            if isinstance(gate.command, str)
-            else list(gate.command)
-        )
+        argv = list(gate.argv)
         if argv and argv[0] == "python":
             argv[0] = sys.executable
         with tempfile.TemporaryDirectory() as scratch:
@@ -471,10 +452,7 @@ def selected_reader_gates(
     for gate in gates:
         if not gate.pytest:
             continue
-        argv = (
-            shlex.split(gate.command) if isinstance(gate.command, str) else gate.command
-        )
-        arguments = pytest_arguments(argv, root=root)
+        arguments = pytest_arguments(gate.argv, root=root)
         if arguments is None:
             continue
         targets = frozenset(pytest_run_selections(arguments, root=root))
@@ -605,42 +583,49 @@ def admit_importer_groups(
     root: Path,
     config: GateConfig | None,
     groups: Mapping[tuple[str, ...], tuple[str, ...]],
-) -> tuple[Mapping[str, str], tuple[str, ...], tuple[RefusedGroup, ...]]:
-    """Admit each group as its own gate (``GateConfig.prepare``). The session
-    runs the admitted groups' files under their union's environment; a
-    refused group keeps its files out, with the host's reason."""
+    profile: LandingBackendCargoProfile | None,
+) -> tuple[
+    Mapping[str, str], tuple[str, ...], tuple[RefusedGroup, ...], dict[str, dict]
+]:
+    """Admit distinct toolchains together, then project the runnable union."""
+    from tools import molt_dev as drv
+    from tools.molt_dev_gates import gate_environment
+    from tools.molt_dev_policy import PreparedGates, SelectedGate
+
     baseline = proof_child_environment(os.environ)
     if config is None:
-        return baseline, tuple(t for files in groups.values() for t in files), ()
-    from tools import molt_dev as drv
-    from tools.molt_dev_policy import SelectedGate
+        return baseline, tuple(t for files in groups.values() for t in files), (), {}
 
-    def admit(tools: tuple[str, ...]) -> Mapping[str, str] | str:
-        prepared = config.prepare(
-            [SelectedGate(f"importer tests ({', '.join(tools)})", tools, pytest=True)],
+    def prepare(sets: Sequence[tuple[str, ...]]) -> PreparedGates:
+        return config.prepare(
+            [
+                SelectedGate(f"importer tests ({', '.join(tools)})", tools, pytest=True)
+                for tools in sets
+            ],
             baseline=baseline,
             prepare_python=lambda environment, needed: drv.prepare_gate_environment(
                 root, environment, requires_python=needed
             ),
         )
-        if prepared.deferred:
-            return "; ".join(item.diagnostic() for item in prepared.deferred)
-        return prepared.environments[tools].environment
 
-    admitted: dict[tuple[str, ...], Mapping[str, str]] = {}
-    refused: list[RefusedGroup] = []
-    for tools, files in groups.items():
-        outcome = admit(tools)
-        if isinstance(outcome, str):
-            refused.append(RefusedGroup(tools, files, outcome))
-        else:
-            admitted[tools] = outcome
-    union = tuple(sorted({name for tools in admitted for name in tools}))
-    environment = admitted.get(union) or (admit(union) if admitted else baseline)
-    if isinstance(environment, str):
-        raise ValueError(f"the admitted importer groups' union refused: {environment}")
+    prepared = prepare(tuple(groups))
+    refused = tuple(
+        RefusedGroup(
+            item.command.toolchains, groups[item.command.toolchains], item.diagnostic()
+        )
+        for item in prepared.deferred
+    )
+    admitted = prepared.environments
+    if not admitted:
+        return baseline, (), refused, {}
     tests = tuple(test for tools in admitted for test in groups[tools])
-    return environment, tests, tuple(refused)
+    union = tuple(sorted({name for tools in admitted for name in tools}))
+    if union not in admitted:
+        prepared = prepare((union,))
+        if prepared.deferred:
+            raise ValueError(prepared.deferred[0].diagnostic())
+    session = gate_environment(prepared.environments[union], profile)
+    return session.environment, tests, refused, prepared.fingerprints
 
 
 def _importer_demand(argv: Sequence[str], files: int, *, root: Path) -> Demand:
@@ -661,7 +646,9 @@ def _importer_demand(argv: Sequence[str], files: int, *, root: Path) -> Demand:
     )
 
 
-def presubmit_pytest_argv(root: Path, tests: Sequence[str]) -> list[str]:
+def presubmit_pytest_argv(
+    root: Path, tests: Sequence[str], config: GateConfig | None = None
+) -> list[str]:
     """The importer run as presubmit makes it: the landing's own formatter
     (``local_pytest_argv``: ``-n auto``, the tests' declared worker memory)
     with ``--skip-slow``, so a `slow` test runs in postsubmit, as it does for
@@ -669,7 +656,9 @@ def presubmit_pytest_argv(root: Path, tests: Sequence[str]) -> list[str]:
     from tools.molt_dev_policy import GateConfig
     from tools.proof_plan import local_pytest_argv
 
-    units = GateConfig.load(root / "tools" / "proof_plan.toml").pytest_memory_units
+    units = (
+        config or GateConfig.load(root / "tools" / "proof_plan.toml")
+    ).pytest_memory_units
     command = local_pytest_argv(tests, ("--skip-slow",), memory_units=units)
     assert command[0] == "python", command
     return [sys.executable, *command[1:]]
@@ -765,7 +754,13 @@ def run(
         )
     # A changed module selects the tests that reach the definitions it
     # changes, not every test below a conftest that uses one of its functions.
-    graph = load_graph(root)
+    # Selection already loaded this exact Git tree. A partial checkout still
+    # needs its own live reads, including changes outside the commit.
+    graph = (
+        config.dependency_graph()
+        if exact and config is not None and config.dependency_graph is not None
+        else load_graph(root)
+    )
     readers = graph.direct_readers(changed, before=git_blob_reader(root, base))
     needs = importer_needs(root, config)
     build_owners = needs.builds
@@ -864,12 +859,20 @@ def run(
     )
     # Admit before cache lookup. A subset cannot consume or publish a pass
     # keyed to the full cohort, even if this host later gains a toolchain.
+    from tools.molt_dev_policy import LandingMode, pytest_needs_backend
+
+    profile = (
+        LandingMode.PRESUBMIT.backend_cargo_profile
+        if pytest_args is None and config is not None
+        else None
+    )
     refused_groups: tuple[RefusedGroup, ...] = ()
     session: Mapping[str, str] = proof_child_environment(os.environ)
+    fingerprints: dict[str, dict] = {}
     if farm is None and run_now:
         try:
-            session, admitted, refused_groups = admit_importer_groups(
-                root, config, needs.groups(run_now)
+            session, admitted, refused_groups, fingerprints = admit_importer_groups(
+                root, config, needs.groups(run_now), profile
             )
         except (DriverError, ValueError) as exc:
             return refuse(
@@ -879,9 +882,11 @@ def run(
         run_now = [test for test in run_now if test in admitted]
     # A local canonical run of an exact tree is keyed (tools/gate_result_cache.py);
     # a farm run proves itself in its own cell.
+    if farm is None and run_now and pytest_args is None:
+        importer_argv = presubmit_pytest_argv(root, run_now, config)
     key = (
-        _importer_key(graph, tree, presubmit_pytest_argv(root, run_now), run_now)
-        if farm is None and run_now and pytest_args is None and exact
+        _importer_key(graph, tree, importer_argv, run_now, profile, fingerprints)
+        if importer_argv and exact
         else None
     )
     results = gate_result_cache.cache_directory(
@@ -891,14 +896,16 @@ def run(
     if reused is not None:
         report = junit_path(root, tree)
         gate_result_cache.restore_logs(reused, {"junit.xml": report})
-        importer_argv = presubmit_pytest_argv(root, run_now)
         print(f"consumer-gate: importers reused {key} from {reused['path']}")
     if farm is not None:
         from molt.pytest_junit import PytestOutcome, junit_outcomes
 
         groups = needs.groups(run_now)
+        prebuild_required = pytest_needs_backend(graph, run_now)
         try:
-            remote, reports, importer_argv = _run_importers_on_farm(root, groups, farm)
+            remote, reports, importer_argv = _run_importers_on_farm(
+                root, groups, farm, prebuild_required, config
+            )
         except DriverError as exc:
             return refuse(
                 f"consumer-gate: importer tests could not run: {exc}",
@@ -906,7 +913,9 @@ def run(
             )
         refused_groups = tuple(
             RefusedGroup(tools, files, f"{farm} refused it; its reason: {remote.logs}")
-            for index, (tools, files) in enumerate(groups.items(), start=1)
+            for index, (tools, files) in enumerate(
+                groups.items(), start=int(prebuild_required)
+            )
             if index in remote.deferred
         )
         report = next((path for path in reports if path.is_file()), None)
@@ -952,7 +961,7 @@ def run(
     elif run_now and reused is None:
         started = time.monotonic()
         if pytest_args is None:
-            argv = presubmit_pytest_argv(root, run_now)
+            argv = importer_argv
         else:
             argv = [sys.executable, "-m", "pytest", "-q", *pytest_args, *run_now]
         from molt import host_capacity
@@ -1006,6 +1015,7 @@ def run(
             prebuild = [sys.executable, *backend_prebuild_command()[1:]]
             if (
                 pytest_args is None
+                and pytest_needs_backend(graph, run_now)
                 and _COMMANDS.run(prebuild, cwd=root, env=env).returncode != 0
             ):
                 return refuse(
@@ -1104,6 +1114,7 @@ def run(
         "deferred_importers": [group.line() for group in refused_groups],
         "owed_importers": owed,
         "canonical_presubmit": pytest_args is None and bool(run_now),
+        "backend_profile": profile,
         "pytest_argv": importer_argv,
         "landing_built_importers": {
             test: list(deps) for test, deps in landing_built.items()
@@ -1141,7 +1152,12 @@ def run(
 
 
 def _importer_key(
-    graph: DependencyGraph, tree: str, argv: Sequence[str], tests: Sequence[str]
+    graph: DependencyGraph,
+    tree: str,
+    argv: Sequence[str],
+    tests: Sequence[str],
+    profile: LandingBackendCargoProfile | None,
+    fingerprints: dict[str, dict],
 ) -> str:
     """The importer session's result key (tools/gate_result_cache.py)."""
     from tools.proof_plan import _normalized_arch, _normalized_os
@@ -1149,6 +1165,8 @@ def _importer_key(
     facts = {
         "argv": list(argv),
         "mode": "consumer",
+        "backend_profile": profile,
+        "toolchains": fingerprints,
         "admitted_importers": list(tests),
         "host": [_normalized_os(), _normalized_arch()],
     }
@@ -1168,11 +1186,15 @@ def _farm_host_for(root: Path, tree: str) -> str | None:
 
 
 def _run_importers_on_farm(
-    root: Path, groups: Mapping[tuple[str, ...], tuple[str, ...]], host: str
+    root: Path,
+    groups: Mapping[tuple[str, ...], tuple[str, ...]],
+    host: str,
+    prebuild_required: bool,
+    config: GateConfig | None,
 ) -> tuple[RemoteRun, list[Path], list[str]]:
     """Run the presubmit importer sessions on ``host`` at HEAD with keep-going:
     one gate per toolchain group, so the farm defers only a group it cannot
-    admit (``RemoteRun.deferred`` holds request indices, group N at N).
+    admit (``RemoteRun.deferred`` holds request indices, including any producer).
 
     Returns the farm result, each group's JUnit report and the requested
     command (one group's argv, or each group's joined argv). The farm's own
@@ -1183,27 +1205,29 @@ def _run_importers_on_farm(
     from tools.driver_errors import DriverError
     from tools.trunk_landing import run_remote_keep_going
 
+    config = config or GateConfig.load(root / "tools" / "proof_plan.toml")
     commands = [
-        ["python", *presubmit_pytest_argv(root, files)[1:]] for files in groups.values()
+        ["python", *presubmit_pytest_argv(root, files, config)[1:]]
+        for files in groups.values()
     ]
     head = _git(root, "rev-parse", "HEAD^{commit}")
     print(f"consumer-gate: importer tests run on {host} at {head[:12]}", flush=True)
-    gates = with_backend_prebuild(
-        [
-            SelectedGate(shlex.join(command), tools, pytest=True)
-            for command, tools in zip(commands, groups, strict=True)
-        ]
-    )
+    gates = [
+        SelectedGate(shlex.join(command), tools, pytest=True)
+        for command, tools in zip(commands, groups, strict=True)
+    ]
+    if prebuild_required:
+        gates = with_backend_prebuild(gates)
     run = run_remote_keep_going(
         root,
         head,
         gates,
         host=host,
-        config=GateConfig.load(root / "tools" / "proof_plan.toml"),
+        config=config,
         purpose=FarmPurpose.EXEC,
     )
     print(f"consumer-gate: {host} logs {run.logs}", flush=True)
-    if 0 not in run.deferred and 0 not in run.passed:
+    if prebuild_required and 0 not in run.deferred and 0 not in run.passed:
         raise DriverError(
             f"{host} importer backend prebuild failed: {run.failure}; see {run.logs}"
         )
@@ -1224,7 +1248,9 @@ def _run_importers_on_farm(
             run.logs / name,
         )
 
-    reports = [report(ordinal) for ordinal in range(2, len(gates) + 1)]
+    reports = [
+        report(ordinal) for ordinal in range(1 + int(prebuild_required), len(gates) + 1)
+    ]
     command = commands[0] if len(commands) == 1 else [shlex.join(c) for c in commands]
     return run, reports, command
 

@@ -144,16 +144,13 @@ def driver_repo(
     return _copy_repo(tmp_path, _integration_seed, monkeypatch)
 
 
-@pytest.mark.parametrize("seed_name", ["_seed", "_integration_seed"])
-def test_claim_seed_tracks_published_main(
-    seed_name: str, request: pytest.FixtureRequest
-) -> None:
-    seed = request.getfixturevalue(seed_name)
-    work = seed / "work"
-    tip = _git(work, "rev-parse", "HEAD")
-    assert _git(work, "rev-parse", "origin/main") == tip
-    assert _git(work, "ls-remote", "origin", "refs/heads/main").split()[0] == tip
-    assert _git(seed / "remote.git", "rev-parse", "refs/heads/main") == tip
+def test_claim_seed_tracks_published_main(_seed: Path, _integration_seed: Path) -> None:
+    for seed in (_seed, _integration_seed):
+        work = seed / "work"
+        tip = _git(work, "rev-parse", "HEAD")
+        assert _git(work, "rev-parse", "origin/main") == tip
+        assert _git(work, "ls-remote", "origin", "refs/heads/main").split()[0] == tip
+        assert _git(seed / "remote.git", "rev-parse", "refs/heads/main") == tip
 
 
 def test_prepared_claim_copies_keep_working_history_private(
