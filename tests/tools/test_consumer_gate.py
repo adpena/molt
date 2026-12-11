@@ -1531,17 +1531,53 @@ def test_farm_importers_require_proof_in_the_selected_cell(
         lambda *_: (remote, [tmp_path / "absent.xml" if deferred else report], []),
     )
 
-    assert consumer_gate.run(repo, [path], pytest_args=None, base="HEAD^") == 1
+    result = consumer_gate.run(repo, [path], pytest_args=None, base="HEAD^")
     tree = consumer_gate.commit_tree(repo, [path])
-    assert consumer_gate.passing_receipt(repo, tree) is None
     receipt = json.loads(
         consumer_gate.receipt_path(repo, tree).read_text(encoding="utf-8")
     )
     if deferred:
+        assert result == 0
         assert receipt["owed_importers"] == [path]
+        assert receipt["importers"] == []
         assert receipt["junit"] is None
+        proven = consumer_gate.proven_gates(repo, tree, exact=True)
+        assert proven is not None and not proven(_pytest_gate("--skip-slow", path))
     else:
+        assert result == 1
+        assert consumer_gate.passing_receipt(repo, tree) is None
         assert receipt["failed_tests"] == [node]
+
+
+def test_local_partial_run_cannot_cache_a_full_importer_pass(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first, other = "tests/test_lib.py", "tests/test_other.py"
+    (repo / other).write_text("def test_other():\n    assert False\n", encoding="utf-8")
+    (repo / "lib.py").write_text("VALUE = 2\n", encoding="utf-8")
+    _graph(monkeypatch, (first, other))
+    _private_presubmit_run(monkeypatch)
+    paths = ["lib.py", other]
+    tree = consumer_gate.commit_tree(repo, paths)
+    group = consumer_gate.RefusedGroup(("macos",), (other,), "needs macOS")
+    with monkeypatch.context() as partial:
+        partial.setattr(
+            consumer_gate,
+            "admit_importer_groups",
+            lambda *_: (
+                consumer_gate.proof_child_environment(os.environ),
+                (first,),
+                (group,),
+            ),
+        )
+        assert consumer_gate.run(repo, paths, pytest_args=None) == 0
+    proven = consumer_gate.proven_gates(repo, tree, exact=True)
+    assert proven is not None
+    assert proven(_pytest_gate("--skip-slow", first))
+    assert not proven(_pytest_gate("--skip-slow", other))
+    assert not proven(_pytest_gate("--skip-slow", first, other))
+    # Once both files are admitted the newly runnable failure must surface.
+    assert consumer_gate.run(repo, paths, pytest_args=None) == 1
 
 
 def test_ambient_pytest_options_cannot_replace_the_importer_session(

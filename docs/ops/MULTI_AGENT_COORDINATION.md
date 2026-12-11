@@ -26,7 +26,7 @@ The goal is highest expected signal per machine hour:
 The orchestrator selects a small set of release-critical outcomes by dependency,
 user impact and measured cost. Finish, land and retire a coherent outcome before
 opening adjacent apparatus work. A bounded review is complete when it returns its
-requested evidence; implementation ownership includes integration and retirement.
+requested evidence. The integrator owns integration and retirement.
 
 Choose the changed claim and a plausible defect, then the smallest independent
 check that distinguishes them. Stop focused development testing when that claim is
@@ -162,44 +162,37 @@ tooling rules and add no work to emitted programs.
 
 ## Startup Discovery
 
-Every composed brief begins with `tools/subagent_contract.py`'s one
-`PROJECT_IDENTITY` constant, including file briefs before their live-file header.
-It is mandatory and cannot be removed with `--sections`; optional routing blocks
-follow the task and validated bounds.
+Use `tools/dispatch_prompt.py --bounds bounds.json --task-file task.md --out brief.md`.
+The API and CLI require the same validated `DispatchBounds`. Specify the user
+`outcome`, assigned `deliverable`, `integration_owner`, `proof_owner` and observable
+`stop_when`. Supply all three arrays, even when empty.
 
-Every dispatch uses `tools.dispatch_prompt.DispatchBounds` (or the CLI's required
-`--bounds` JSON file). Specify `outcome`, `deliverable`, `integration_owner`,
-`proof_owner`, `owned_paths`, `reserved_paths`, `proof_commands` and `stop_when`. Every field is required; a missing `reserved_paths` array is an
-error, while an explicit empty array reserves no paths. `owned_paths` is the
-starting aperture for discovery, not the final write set. For implementation work,
-extend to the canonical owners of each changed invariant, including their tests
-and generated outputs, and list each extension in the report. An empty
-`owned_paths` array still means read-only work.
+- `owned_paths` starts discovery. Empty means read only. Within the assigned
+  outcome, follow changed invariants to their canonical owners, tests and
+  projections. Report extensions and the defect mechanism, siblings, paths
+  and unverified cells for each fix.
+- `reserved_paths` excludes those paths and descendants. Check current
+  coordination records for claims. The integrator resolves overlaps, assigns
+  expansion across reservations and makes unsettled semantic decisions.
+- `proof_commands` adds to affected obligations under `tools/proof_plan.toml`.
+  Only the proof owner runs them. Inspect matching receipts first.
 
-`reserved_paths` names paths held by other lanes, including their descendants;
-keep reservations as narrow as the actual custody. Read current assignments and
-their `owned_paths` from the existing coordination records when preparing bounds;
-do not create a second ownership registry. The parent resolves reserved-path
-conflicts and unsettled semantic decisions and assigns any delegation. Workers
-carry no time budget (owner, 2026-11-29): a worker works until its deliverable is
-landed, closing owned commands through their existing custody owner, and returns
-earlier only for a reserved path, an unsettled semantic decision, or evidence
-meeting the explicit stop condition. Context limits are not a stop. Instead of a
-budget, the worker sends the parent a short progress report at each milestone (a
-commit, a measurement, a gate or proof result, a blocker) and keeps working; the
-parent reads those reports and steers. Report a class sweep: each defect's mechanism, siblings found by that
-mechanism, their paths, and unverified cells.
+By default the brief adds no optional sections. Use `--list-sections` and select
+only those the deliverable needs, for example `--sections identity,typed` for
+compiler guidance. For a design use `egm` and set the stop to returning the
+design and skeleton. The integrator supplies fresh reviewers and runs Goldfish
+under `DESIGN_REVIEW` in `tools/subagent_contract.py` before implementation.
+A one-line fix needs no design. Name an already reviewed design and its recorded
+round to proceed without another stop. Use `handoff` only for landing-ready
+implementation. Its precheck can commit repairs. Keep design and handoff separate.
 
-`proof_commands` lists extras to the standard proof families, not an allowlist;
-an empty array adds no extras. Standard families are `land --precheck-only`, pytest
-of changed readers at `-n 4` or lower, owning native and WASM differentials, Cargo
-build/test/clippy for touched crates, generator write/check, and cost runs with
-`/usr/bin/time -l` on macOS or the owning platform's equivalent. Only the named
-proof owner launches them, selecting affected obligations under the proof plan
-and reusing matching evidence. This does not require unaffected proofs or turn a
-read-only review into an implementation lane. These are validated dispatch inputs
-and supervisory rules, not a sandbox or a mechanism that terminates arbitrary
-agent processes.
+Workers have no time budget. Report milestones and blockers, then continue
+independent work through context limits. On failure, pause dependent work,
+retain evidence and distinguish product, harness, artifact drift and unknown.
+Repair in scope and rerun affected checks when justified. A count of failures
+cannot decide when to stop. Route outstanding defects to the integrator for an
+owner and same-day slot. Close owned commands through their custody mechanism
+and return the agreed result at `stop_when`.
 
 ### Brief review
 
@@ -210,10 +203,11 @@ The parent reviews every brief before dispatch. A brief passes when:
    repository's own infrastructure (hooks, generators, launchers), so a brief never
    forbids what the repository requires. External facts cite a primary source.
 2. Each decision names the case it must refuse, its soundness condition and the
-   evidence that would overturn it. The worker stops and reports that evidence.
+   evidence that would overturn it. Report such evidence and pause the affected decision.
 3. Acceptance is an oracle: the invariant, plus tests that tell it from a plausible
    defect. It is not a list of implementation steps.
-4. It names the cost bar and how to measure it.
+4. For a cost claim, it names the bar and how to measure it. Inventory files
+   and consumers to the extent needed to establish the claim and ownership.
 5. It names the lanes in flight, the shared state it touches and the merge points.
 6. It changes no earlier decision silently. A changed decision says so, and why.
 7. It states the stop conditions and the report format.
@@ -221,7 +215,8 @@ The parent reviews every brief before dispatch. A brief passes when:
 The brief applies the engineering rules in `AGENTS.md` (typed lifecycles, minimum
 apparatus, whole-family migration); it does not restate them. Dispatch it as a file
 (`dispatch_prompt.py --out`), so a correction appended under a dated "Correction"
-heading reaches a running worker.
+heading reaches a running worker. Re-read it before each long command and
+before committing. Dated corrections override earlier instructions.
 
 Use one proof owner and inspect matching retained evidence before requesting a
 run. An independent reviewer challenges the changed contract and oracle; it does
@@ -529,9 +524,9 @@ guarantee delivery, or establish a source lock.
 
 `check` detects broad proof-lane collisions; it does not lock source files or
 merge dirty worktrees. The integrator must enforce disjoint write scopes and
-freeze affected writers before reconciliation. Record base revision, changed
-paths, deletions, evidence, unresolved findings, and a working-content identity
-at handoff. Recheck that identity before applying the reviewed changes; if it
+freeze affected writers before reconciliation. For a source handoff, record
+base revision, changed paths, deletions, evidence, unresolved findings and a
+working-content identity. Recheck that identity before applying the reviewed changes; if it
 changed, reconcile the new delta rather than overwrite it or repeat stale proof.
 
 Before design, implementation or deletion, record the worker's proactive search
@@ -543,16 +538,13 @@ ownership. Model choice never changes custody or the active worker/proof caps.
 
 Compare both working trees against their common base. Preserve unique changes
 and reconcile semantic conflicts before advancing a baseline or pruning a tree.
-Regenerate projections from the merged authority. Only the integrator stages,
-proves the integrated result, and lands; a completed worker is not a landed arc.
+Regenerate projections from the merged authority. The integrator stages and
+proves the integrated result and lands it. A completed worker is not a landed arc.
 
-Assign each worker a complete contract family and its completion obligations in
-that same coordination record. The worker owns producer and consumer migration,
-retirement of replaced paths, independent regression controls, failure and
-resource ownership, documentation, self-review and cleanup. Its handoff lists
-exact evidence and unverified coordinates; source readiness is not completion.
-The integrator returns exposed failures to that owner and keeps the worker
-responsible through accepted qualification and landing. Shared expensive builds
+For implementation, assign the full migration within the owned family, including
+regression proof, failure handling, documentation, self-review and cleanup.
+Record the handoff and any unverified cells. The integrator assigns follow-up
+for findings exposed during integration. Shared expensive builds
 have one named proof owner; workers supply their selectors and oracles to that
 build instead of starting competing copies. Close ownership only after checking
 the landed source, accepted evidence and remaining obligations against the
@@ -779,12 +771,20 @@ command should be treated as stale context, not an active lock.
 
 ## Completion Checklist
 
-- [ ] Owned files are staged in the intended ownership arc.
-- [ ] Task log names files touched, commands run, artifacts, and residual risk.
-- [ ] Targeted proof passed or the failure is documented with a closure plan.
-- [ ] Broad proof was run by one coordinator when required.
-- [ ] Spec/status/roadmap/matrix docs moved with any changed claim.
-- [ ] No partner work was reverted or silently overwritten.
+Return evidence for the assigned result, including failures, unknowns and
+command closure. Preserve other lanes' work throughout.
+
+- **Inspection** ends with findings and supporting observations. No staging
+  or proof run is required.
+- **Design** ends with the requested design, affected consumers and review
+  inputs. The integrator returns settled decisions in a dated correction.
+- **Implementation** ends at the agreed source and proof handoff. Identify
+  changed paths, commit if assigned, evidence and remaining obligations.
+  Update public claims that changed. For landing-ready work, include the
+  plain-environment precheck and changed-test results.
+- **Integration** ends when the integrator verifies the merge candidate,
+  confirms authorized publication and retires the lane. Report remaining
+  qualification separately.
 
 The [integration procedure](INTEGRATION.md#lanes-lane-start--retire--list)
 owns dispatch capacity and exceptions. The V1 ledger owns family strata.

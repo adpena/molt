@@ -88,12 +88,12 @@ def test_bounds_are_required_even_without_routing_sections() -> None:
         dp.compose("Inspect retained profile", sections=[])
     prompt = dp.compose("Inspect retained profile", bounds=_BOUNDS, sections=[])
     assert "Starting aperture: read only" in prompt
-    assert "This read-only assignment authorizes no source changes" in prompt
+    assert "Make no source changes" in prompt
     assert "Additional proof commands: []" in prompt
     assert "Proof owner: parent" in prompt
     assert "Work budget" not in prompt
-    assert "There is no time budget" in prompt
-    assert "Check in:" in prompt
+    assert "Report milestones" in prompt and "blockers" in prompt
+    assert "outstanding defects to the integration owner" in prompt
     assert "AGENTS.md" in prompt
 
 
@@ -122,46 +122,20 @@ def test_implementation_brief_extends_to_canonical_owners(sections) -> None:
     prompt = dp.compose("Fix dispatch scope", bounds=bounds, sections=sections)
     assert 'Starting aperture: ["tools/dispatch_prompt.py"]' in prompt
     assert (
-        'Reserved paths (held by other lanes): ["runtime/molt-runtime/src/arena.rs"]'
+        'Reserved paths (including descendants): ["runtime/molt-runtime/src/arena.rs"]'
         in prompt
     )
-    assert "Reserved paths remain excluded, including their descendants" in prompt
+    assert "Never edit reserved paths" in prompt
     assert "Extend to the canonical owners of each invariant you change" in prompt
     assert "tests and generated outputs" in prompt
-    assert "list each extension in the report" in prompt
-    assert "There is no time budget: work until the deliverable is landed" in prompt
-    assert "Class sweep" in prompt
-    assert (
-        "mechanism of each defect fixed, siblings found by mechanism, and paths"
-        in prompt
-    )
-    for contradiction in (
-        "Return new scope",
-        "Permitted proof commands",
-        "parent owns integration and scope expansion",
-        "conflicts or new scope",
-    ):
-        assert contradiction not in prompt
-
-
-@pytest.mark.parametrize(
-    "extras", [(), ("python -B tools/check_subagent_contract.py",)]
-)
-def test_standard_proof_families_do_not_depend_on_extras(extras) -> None:
-    bounds = replace(_BOUNDS, owned_paths=("tools",), proof_commands=extras)
-    prompt = dp.compose("Fix dispatch scope", bounds=bounds, sections=[])
-    for family in (
-        "land --repo <checkout> --precheck-only",
-        "pytest of changed readers at -n 4 or lower",
-        "owning differentials on native and WASM",
-        "cargo build/test/clippy for touched crates",
-        "generators write/check",
-        "/usr/bin/time -l",
-    ):
-        assert family in prompt
-    assert f"Additional proof commands: {json.dumps(extras)}" in prompt
-    assert "not an allowlist" in prompt
-    assert "Only the named proof owner may launch proof commands" in prompt
+    assert "Report extensions" in prompt
+    assert "affected siblings and unverified cells" in prompt
+    assert "Only the integration owner dispatches, lands and retires" in prompt
+    assert prompt.endswith(bounds.stop_when)
+    assert "until the deliverable is landed" not in prompt
+    assert "origin/main" not in prompt
+    assert "Only the named proof owner" in prompt
+    assert "tools/proof_plan.toml" in prompt
 
 
 @pytest.mark.parametrize("invalid", [None, "runtime/", [""], [" "], [3]])
@@ -215,7 +189,9 @@ def test_cli_out_writes_a_live_brief_and_prints_only_its_pointer(
         == 0
     )
     text = brief.read_text(encoding="utf-8")
-    assert text.startswith(sc.PROJECT_IDENTITY + "\n\n" + dp.BRIEF_HEADER + "\n\n")
+    assert text.startswith(dp.BRIEF_HEADER + "\n\n")
+    assert "Correction" in text
+    assert text.endswith(_BOUNDS.stop_when + "\n")
     assert "Assigned deliverable: Identify the dominant repeated harness cost" in text
     out = capsys.readouterr().out
     assert out.strip() == dp.launch_prompt(brief)
@@ -225,18 +201,9 @@ def test_cli_out_writes_a_live_brief_and_prints_only_its_pointer(
 # --- (module invariants) -------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("name", sc.CONTRACT_CONSTANT_NAMES)
-def test_constant_non_empty_and_keeps_key_phrase(name: str) -> None:
-    value = getattr(sc, name)
-    assert isinstance(value, str) and value.strip(), (
-        f"{name} must be a non-empty string"
-    )
-    assert sc.KEY_PHRASES[name] in value, f"{name} lost its key phrase"
-
-
 def test_registries_cover_exactly_the_constants() -> None:
     names = set(sc.CONTRACT_CONSTANT_NAMES)
-    assert set(sc.KEY_PHRASES) == names
+    assert set(gate.REQUIRED_KEY_PHRASES) == names
     assert set(sc.MECHANIZES) == names
     # Every block documents a real M## anchor.
     for name, anchor in sc.MECHANIZES.items():
@@ -252,11 +219,12 @@ def test_gate_required_set_matches_module_registry() -> None:
 # --- (a) compose() contains each requested constant's text ---------------------------------
 
 
-def test_compose_all_contains_every_block() -> None:
-    prompt = dp.compose("TASK BODY", bounds=_BOUNDS, sections=None)
-    assert prompt.startswith(sc.PROJECT_IDENTITY + "\n\nTASK BODY")
-    for name in sc.CONTRACT_CONSTANT_NAMES:
-        assert getattr(sc, name) in prompt, f"compose(all) missing {name}"
+def test_default_read_only_brief_carries_no_extra_obligations() -> None:
+    prompt = dp.compose("Inspect", bounds=_BOUNDS)
+    assert prompt == dp.compose("Inspect", bounds=_BOUNDS, sections=[])
+    assert all(getattr(sc, name) not in prompt for name in sc.CONTRACT_CONSTANT_NAMES)
+    for instruction in ("origin/main", "--precheck-only", "design.md", "pytest"):
+        assert instruction not in prompt
 
 
 def test_compose_subset_contains_only_requested_blocks() -> None:
@@ -392,11 +360,10 @@ def test_example_real_lane_prompt_renders() -> None:
     )
     prompt = dp.compose(
         task,
-        bounds=_BOUNDS,
+        bounds=replace(_BOUNDS, owned_paths=("runtime",)),
         sections=["verify", "fakes", "git", "build", "landing", "triality"],
     )
-    # Mandatory identity first, then task and selected routing blocks.
-    assert prompt.startswith(sc.PROJECT_IDENTITY + "\n\n" + task)
+    assert prompt.startswith(task)
     assert "\n\n" in prompt
     # The lane inherits the exact clauses it needs, mechanically:
     assert "Reuse matching evidence" in prompt  # VERIFY_CHANGED_CONTRACT (M05)
@@ -411,43 +378,16 @@ def test_example_real_lane_prompt_renders() -> None:
     )  # MODEL_TIER not selected
 
 
-@pytest.mark.parametrize("sections", [None, [], ["all"], ["web"], ["git", "verify"]])
-def test_project_identity_is_verbatim_first_and_unselectable(sections) -> None:
-    expected = sc.PROJECT_IDENTITY
-    # The owner's commitments, not a second copy of the text.
-    for commitment in (
-        "ahead-of-time (AOT) compiler for Python, not an interpreter",
-        "early-stage, world-class AOT compiler project",
-        "Typing is our friend.",
-        "Design data first.",
-        "measure instructions retired",
-    ):
-        assert commitment in expected
-    assert expected.isascii()
-    prompt = dp.compose("TASK BODY", bounds=_BOUNDS, sections=sections)
-    assert prompt.startswith(expected + "\n\nTASK BODY")
-    assert prompt.count(expected) == 1
-    assert "PROJECT_IDENTITY" not in sc.CONTRACT_CONSTANT_NAMES
-    assert all("PROJECT_IDENTITY" not in names for names in dp.SECTIONS.values())
-
-
-@pytest.mark.parametrize("sections", ["", "web", "all"])
-def test_cli_sections_cannot_drop_project_identity(tmp_path, capsys, sections) -> None:
-    bounds = tmp_path / "bounds.json"
-    bounds.write_text(json.dumps(asdict(_BOUNDS)), encoding="utf-8")
-    assert (
-        dp.main(
-            [
-                "--task-text",
-                "TASK BODY",
-                "--bounds",
-                str(bounds),
-                "--sections",
-                sections,
-            ]
-        )
-        == 0
-    )
-    prompt = capsys.readouterr().out
-    assert prompt.startswith(sc.PROJECT_IDENTITY + "\n\nTASK BODY")
-    assert prompt.count(sc.PROJECT_IDENTITY) == 1
+def test_design_and_handoff_are_separate_assignments() -> None:
+    bounds = replace(_BOUNDS, owned_paths=("tools",))
+    design = dp.compose("Design", bounds=_BOUNDS, sections=["egm"])
+    assert sc.DESIGN_REVIEW in design and sc.HANDOFF_PRECHECK not in design
+    handoff = dp.compose("Implement", bounds=bounds, sections=["handoff", "identity"])
+    assert sc.HANDOFF_PRECHECK in handoff and sc.PROJECT_IDENTITY in handoff
+    assert sc.DESIGN_REVIEW not in handoff
+    with pytest.raises(ValueError, match="handoff"):
+        dp.compose("Inspect", bounds=_BOUNDS, sections=["handoff"])
+    with pytest.raises(ValueError, match="handoff"):
+        dp.compose("Design", bounds=bounds, sections=["handoff", "egm"])
+    with pytest.raises(KeyError):
+        dp.compose("Inspect", bounds=_BOUNDS, sections=["all"])

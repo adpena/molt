@@ -10,14 +10,17 @@ Status: accepted design, 2026-10-29, for ledger family J (runtime execution cont
 cost, staged here), HF-561 (raise and catch) and the exception `__init__` descriptor row. Section 9
 holds the programs and the method to reproduce every number.
 
-This document is Molt's performance anchor. Read the stage status below before any performance
-analysis, benchmark interpretation, work ordering or speed claim; the session digest prints its
-summary line. A change that lands a stage or moves a measurement updates this table in the same
-change.
+Use the relevant stage row below for generated-code analysis, prioritization and
+speed claims. Update the row when a stage or measurement changes. For compiler
+latency use the [pipeline plan](../rust_compiler_pipeline.md) and active ledger
+integration row. Use both when a change affects both costs.
 
 ## Stage status
 
-Summary: 2026-11-14, release native, macOS arm64, median user time against the managed CPython 3.12.16 (-I): Molt runs at 0.66x CPython over the 9 benchmarks of 100 ms or more (0.81x over all 58 measurable on both sides, where interpreter startup flatters Molt in the 47 under 50 ms); stages 1, 2, 3 and 5 are partial, 4, 6 and 7 not started.
+Historical measurement on 2026-11-14, release native, macOS arm64, median user
+time against managed CPython 3.12.16 (`-I`). Molt ran at 0.66x CPython over the
+9 benchmarks of 100 ms or more and 0.81x over all 58 measurable on both sides.
+Interpreter startup favors Molt in the 47 under 50 ms.
 
 The bar is the native reference: instructions per iteration against C for the same loop. The
 CPython ratio is the correctness oracle's companion, not the target. The 2026-11-14 figures come

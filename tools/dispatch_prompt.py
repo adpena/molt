@@ -4,8 +4,7 @@
 Use --task-file or --task-text with --bounds bounds.json. Every DispatchBounds
 field is required; owned_paths is the starting aperture (empty means read only),
 reserved_paths names other lanes' paths, and proof_commands adds extras to the
-standard proof families. Every brief starts with the mandatory project identity;
---list-sections lists only optional routing blocks.
+standard proof families. Choose optional sections by deliverable with --sections.
 """
 
 from __future__ import annotations
@@ -23,6 +22,8 @@ if str(_REPO_ROOT) not in sys.path:
 from tools.import_file import bind_repository_imports  # noqa: E402
 
 bind_repository_imports(__file__)
+
+from tools import subagent_contract as sc  # noqa: E402
 
 
 @dataclass(frozen=True)
@@ -70,62 +71,34 @@ class DispatchBounds:
     def render(self) -> str:
         return "\n".join(
             (
-                "Read the assigned checkout's AGENTS.md; it owns standing project policy.",
-                "This code is yours: within the outcome below, what it is for and how it is "
-                "built are your call, and you will keep building on it. Merge repeated code and "
-                "fix related defects you find in the code you touch, with their tests; do not "
-                "report them for someone else to fix.",
+                "Follow the assigned checkout's AGENTS.md.",
                 f"User outcome: {self.outcome}",
                 f"Assigned deliverable: {self.deliverable}",
                 f"Integration owner: {self.integration_owner}",
                 f"Proof owner: {self.proof_owner}",
-                f"Starting aperture: {json.dumps(self.owned_paths) if self.owned_paths else 'read only; inspect retained evidence and return findings'}",
-                f"Reserved paths (held by other lanes): {json.dumps(self.reserved_paths)}",
+                f"Starting aperture: {json.dumps(self.owned_paths) if self.owned_paths else 'read only'}",
+                f"Reserved paths (including descendants): {json.dumps(self.reserved_paths)}",
                 (
-                    "Extend to the canonical owners of each invariant you change, with their "
-                    "tests and generated outputs; list each extension in the report. The "
-                    "starting aperture bounds discovery, not the end state. Reserved paths "
-                    "remain excluded, including their descendants."
+                    "Fix in-scope defects. Extend to the canonical owners of each invariant you change, "
+                    "including tests and generated outputs. Report extensions, defect mechanisms, "
+                    "affected siblings and unverified cells. Never edit reserved paths."
                     if self.owned_paths
-                    else "This read-only assignment authorizes no source changes."
+                    else "Make no source changes."
                 ),
-                "For implementation work, standard proof families are: "
-                "python -B tools/molt_dev.py land --repo <checkout> --precheck-only; "
-                "pytest of changed readers at -n 4 or lower; owning differentials on native "
-                "and WASM; cargo build/test/clippy for touched crates; generators write/check; "
-                "cost runs with /usr/bin/time -l on macOS or the owning platform's equivalent. "
-                "Select affected families under the proof plan and reuse matching receipts; "
-                "this is not an allowlist or a requirement to run unaffected families.",
                 f"Additional proof commands: {json.dumps(self.proof_commands)}",
-                "Only the named proof owner may launch proof commands; other workers inspect receipts.",
+                "Only the named proof owner runs affected proofs under tools/proof_plan.toml.",
+                "Only the integration owner dispatches, lands and retires the change.",
+                "Report milestones, blockers and outstanding defects to the integration owner. "
+                "Diagnose failures and continue independent work. Escalate collisions, scope "
+                "changes and unresolved decisions. Close owned commands before returning evidence.",
                 f"Stop condition: {self.stop_when}",
-                "There is no time budget: work until the deliverable is landed, or a reserved "
-                "path or an unsettled semantic decision needs the integrator. Context limits "
-                "are not a stop; the harness summarizes and you continue.",
-                "Check in: send the integration owner a short progress report at each "
-                "milestone (a commit, a measurement, a gate or proof result, a blocker) so it "
-                "can steer; then keep working without waiting for a reply unless you asked a "
-                "question. Close any owned commands canonically and report overturn evidence "
-                "under the stop condition.",
-                "Steps that need no approval: retrying a failed or timed-out command that is safe "
-                "to repeat, rerunning gates after a fix, fixing failures and regressions your "
-                "change exposes, re-measuring, merging origin/main into your lane, and choosing "
-                "between designs inside the settled contract.",
-                "Class sweep: report the mechanism of each defect fixed, siblings found by "
-                "mechanism, and paths, including unverified cells.",
             )
         )
 
 
-def _import_contract():
-    """Import the real contract module; the bootstrap makes `tools` resolvable."""
-    from tools import subagent_contract
-
-    return subagent_contract
-
-
 #: Short section key -> the ordered constant names it expands to.
 SECTIONS: dict[str, tuple[str, ...]] = {
+    "identity": ("PROJECT_IDENTITY",),
     "grounded": ("GROUNDED_PROGRESS",),
     "promises": ("NO_ENDING_ON_PROMISES",),
     "verify": ("VERIFY_CHANGED_CONTRACT", "EVIDENCE_REVIEW"),
@@ -138,31 +111,21 @@ SECTIONS: dict[str, tuple[str, ...]] = {
     "model-tier": ("MODEL_TIER",),
     "triality": ("TRIALITY_WIRING",),
     "preflight": ("PREMISE_VERIFICATION",),
-    "egm": ("DESIGN_REVIEW", "TYPED_FACTS"),
+    "egm": ("DESIGN_REVIEW",),
     "typed": ("TYPED_FACTS",),
     "handoff": ("HANDOFF_PRECHECK",),
 }
 
 
-def _resolve_sections(sections: list[str] | None, sc) -> tuple[str, ...]:
-    """Turn a list of section keys into an ordered, deduped list of constant names.
-
-    ``None`` or ``["all"]`` selects every block in canonical order. Otherwise each key is
-    expanded via :data:`SECTIONS`; an unknown key fails loud (never silently drops a block).
-    Regardless of the order the keys were given, blocks come out in canonical order so the
-    composed prompt is stable across dispatchers.
-    """
-    if sections is None or sections == ["all"] or "all" in (sections or ()):
-        return sc.CONTRACT_CONSTANT_NAMES
+def _resolve_sections(sections: list[str] | None) -> tuple[str, ...]:
+    """Expand only explicitly selected blocks, in canonical order."""
     wanted: set[str] = set()
-    for key in sections:
+    for key in sections or ():
         key = key.strip()
         if not key:
             continue
         if key not in SECTIONS:
-            raise KeyError(
-                f"unknown section {key!r}; known: {sorted(SECTIONS)} (or 'all')"
-            )
+            raise KeyError(f"unknown section {key!r}; known: {sorted(SECTIONS)}")
         wanted.update(SECTIONS[key])
     # Emit in canonical order for determinism.
     return tuple(n for n in sc.CONTRACT_CONSTANT_NAMES if n in wanted)
@@ -171,31 +134,18 @@ def _resolve_sections(sections: list[str] | None, sc) -> tuple[str, ...]:
 def compose(
     task: str, *, bounds: DispatchBounds, sections: list[str] | None = None
 ) -> str:
-    """Prefix project identity, then the task and selected routing blocks.
-
-    Args:
-        task: the task-specific body.
-        bounds: explicit assignment and stopping rules, never inferred from prose.
-        sections: short section keys to include (see :data:`SECTIONS`); ``None`` includes
-            every block in canonical order.
-
-    Returns:
-        ``"<identity>\\n\\n<task>\\n\\n<block>..."``. Raises ``KeyError`` on an unknown section.
-    """
+    """Compose the assignment with only the requested guidance."""
     if not isinstance(bounds, DispatchBounds):
         raise ValueError("dispatch requires validated DispatchBounds")
     if not task.strip():
         raise ValueError("dispatch requires a nonempty task")
-    sc = _import_contract()
-    names = _resolve_sections(sections, sc)
+    names = _resolve_sections(sections)
+    if "HANDOFF_PRECHECK" in names and (
+        "DESIGN_REVIEW" in names or not bounds.owned_paths
+    ):
+        raise ValueError("handoff requires an implementation assignment")
+    body = f"{task.rstrip()}\n\n{bounds.render()}"
     contract = sc.standard_contract(names)
-    body = (
-        f"{sc.PROJECT_IDENTITY}\n\n{task.rstrip()}\n\n{bounds.render()}\n\n"
-        "For an upstream merge, use the selected image's Python: "
-        "python -B tools/generated_merge.py merge origin/main. "
-        "It regenerates eligible generated conflicts after sources merge; "
-        "source conflicts still require resolution."
-    )
     return f"{body}\n\n{contract}" if contract else body
 
 
@@ -228,8 +178,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     ap.add_argument(
         "--sections",
-        default="all",
-        help="comma-separated section keys (default: all). e.g. landing,web,git,verify",
+        default="",
+        help="comma-separated section keys (default: none). e.g. landing,web,git,verify",
     )
     ap.add_argument(
         "--out",
@@ -246,7 +196,6 @@ def main(argv: list[str] | None = None) -> int:
     if args.list_sections:
         for key in SECTIONS:
             print(f"{key:12s} -> {', '.join(SECTIONS[key])}")
-        print(f"{'all':12s} -> every block, canonical order")
         return 0
 
     if args.bounds is None:
