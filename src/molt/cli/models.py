@@ -853,6 +853,9 @@ class _FrontendIntegrationState:
         default_factory=dict
     )
     module_dep_closures: Mapping[str, frozenset[str]] = field(default_factory=dict)
+    # IdentityMask words per module from the lowering plan: the builtins its
+    # global loads always find. The module registry carries them to the IR.
+    module_builtins: Mapping[str, tuple[int, ...]] = field(default_factory=dict)
     # Who can change what an import yields (bedrock §13, D1); unverified
     # until the import plan supplies the graph's fact.
     import_redirects: ImportRedirects = UNKNOWN_IMPORT_REDIRECTS

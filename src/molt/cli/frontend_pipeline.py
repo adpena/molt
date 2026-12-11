@@ -154,6 +154,8 @@ class _PreparedFrontendAnalysis:
     module_layers: list[list[str]]
     module_dep_closures: dict[str, frozenset[str]]
     scc_serial_modules: frozenset[str] = frozenset()
+    # IdentityMask words per module: the builtins its global loads always find.
+    module_builtins: dict[str, tuple[int, ...]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -597,6 +599,7 @@ def _prepare_frontend_analysis(
         module_layers=module_layers,
         module_dep_closures=module_dep_closures,
         scc_serial_modules=scc_serial_modules,
+        module_builtins={row.name: tuple(row.builtins) for row in plan.modules},
     ), None
 
 
@@ -1516,6 +1519,7 @@ def _prepare_frontend_pipeline(
     integration_state.module_dep_closures = (
         prepared_frontend_analysis.module_dep_closures
     )
+    integration_state.module_builtins = prepared_frontend_analysis.module_builtins
     integration_state.import_redirects = import_plan.import_redirects
     return (
         _PreparedFrontendPipelineBundle(

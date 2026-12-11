@@ -96,11 +96,19 @@ fn each_builtin_load_names_its_identity_or_first_writer() {
     let (mask, refusals) = lowering_fields(&modules, "app");
     assert_eq!(
         mask,
-        PythonIdentity::BUILTIN_LEN
-            .mask()
-            .union(PythonIdentity::BUILTIN_RANGE.mask())
-            .0
-            .to_vec()
+        [
+            PythonIdentity::BUILTIN_LEN,
+            PythonIdentity::BUILTIN_RANGE,
+            PythonIdentity::BUILTIN_LIST,
+            PythonIdentity::BUILTIN_STR,
+        ]
+        .into_iter()
+        .fold(
+            molt_python_identity::IdentityMask::EMPTY,
+            |mask, identity| { mask.union(identity.mask()) }
+        )
+        .0
+        .to_vec()
     );
     assert!(
         refusals

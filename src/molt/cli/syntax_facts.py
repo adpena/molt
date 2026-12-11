@@ -519,6 +519,8 @@ class SyntaxFactsStats:
     source_body_refusals: list[tuple[str, SourceBodyRefusal]] = field(
         default_factory=list
     )
+    # Builtin loads whose binding a writer reaches: (module, name, writer).
+    builtin_refusals: list[tuple[str, str, str]] = field(default_factory=list)
 
     def payload(self) -> dict[str, object]:
         return {
@@ -551,6 +553,10 @@ class SyntaxFactsStats:
             ),
             "round_trip_ms": round(self.round_trip_s * 1000, 3),
             "resent_text": self.resent_text,
+            "builtin_refusals": [
+                {"module": module, "name": name, "writer": writer}
+                for module, name, writer in self.builtin_refusals
+            ],
             **self._source_body_refusals(),
         }
 
@@ -1089,6 +1095,11 @@ class SyntaxFactsTable:
             raise SyntaxFactsError(
                 "the lowering plan describes different source generations"
             )
+        self.stats.builtin_refusals = [
+            (row.name, refusal.name, refusal.writer)
+            for row in result.plan.modules
+            for refusal in row.builtin_refusals
+        ]
         return result.plan
 
     def publish_application_entries(

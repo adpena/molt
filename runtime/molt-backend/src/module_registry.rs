@@ -371,6 +371,7 @@ fn admit_catalog(catalog: ModuleRegistryCatalog) -> Result<ModuleRegistryIR, Str
                 init_symbol: row.init_symbol,
                 extension: row.kind == MODULE_KIND_EXTENSION,
                 static_cells: row.static_cells,
+                builtins: row.builtins,
             })
             .collect(),
         partition_release_scan: None,
