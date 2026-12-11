@@ -1868,13 +1868,14 @@ def validate_sealed_systemd_terminal(raw: str, *, invocation: list[int]) -> None
 
 
 def sealed_systemd_import_properties(
-    nonce: str, sha256: str, input_file: str
+    nonce: str, sha256: str, input_file: str, error_file: str
 ) -> dict[str, str]:
     _sealed_nonce(nonce)
     if (
         not isinstance(sha256, str)
         or not re.fullmatch(r"[0-9a-f]{64}", sha256)
         or not re.fullmatch(r"/proc/[1-9][0-9]*/fd/[0-9]+", input_file)
+        or not re.fullmatch(r"/proc/[1-9][0-9]*/fd/[0-9]+", error_file)
     ):
         raise ValueError("sealed import has no exact immutable input coordinate")
     return {
@@ -1898,12 +1899,15 @@ def sealed_systemd_import_properties(
         "ProtectKernelTunables": "yes",
         "ProtectKernelLogs": "yes",
         "ProtectControlGroups": "strict",
-        "RestrictSUIDSGID": "yes",
+        # The immutable archive admits only ordinary 0444/0555 members, and
+        # the imported tree is checked again before use. systemd's mode filter
+        # blocks openat2 entirely, which GNU tar needs for nested members.
+        "RestrictSUIDSGID": "no",
         "RestrictNamespaces": "yes",
         "ReadWritePaths": f"/run/molt-release-{nonce}/rootfs",
         "StandardInput": "file:" + input_file,
         "StandardOutput": "null",
-        "StandardError": "null",
+        "StandardError": "file:" + error_file,
         "Environment": "LANG=C LC_ALL=C",
         "EnvironmentFile": "",
         "PassEnvironment": "",
@@ -1931,7 +1935,9 @@ def sealed_systemd_import_properties(
 def validate_sealed_systemd_import(
     raw: str, *, nonce: str, sha256: str, root: str
 ) -> dict:
-    properties = sealed_systemd_import_properties(nonce, sha256, "/proc/1/fd/0")
+    properties = sealed_systemd_import_properties(
+        nonce, sha256, "/proc/1/fd/0", "/proc/1/fd/2"
+    )
     if root != f"/run/molt-release-{nonce}/rootfs":
         raise ValueError("sealed import root belongs to another archive")
     expected = {
@@ -1940,6 +1946,7 @@ def validate_sealed_systemd_import(
         if k
         not in {
             "StandardInput",
+            "StandardError",
             "EnvironmentFile",
             "TimeoutStartSec",
             "TimeoutStopSec",
@@ -1983,6 +1990,7 @@ def validate_sealed_systemd_import(
         UMask=0o22,
         RuntimeDirectoryMode=0o755,
         StandardInput="file",
+        StandardError="file",
         EnvironmentFiles=[],
         TimeoutStartUSec=120000000,
         TimeoutStopUSec=10000000,
@@ -2272,9 +2280,12 @@ class SealedRootTransport:
             raise RuntimeError(
                 "sealed systemd execution requires an admitted native Linux runner"
             )
+        import fcntl
+
         self._provider_identity = self._provider()
         validate_sealed_systemd_provider(self._provider_identity, arch=arch)
         fd, archive_size = _sealed_archive_snapshot(archive, sha256=sha256)
+        stderr_fd = None
         try:
             self._source_root = archive.parent / "rootfs"
             self._files = execution_root.root_inventory(self._source_root)
@@ -2292,8 +2303,15 @@ class SealedRootTransport:
                 raise ValueError("sealed import runtime directory already exists")
             evidence.mkdir(parents=True, exist_ok=False)
             self._evidence = evidence
+            stderr_fd = os.memfd_create(
+                "molt-sealed-import-stderr", os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING
+            )
+            os.ftruncate(stderr_fd, 65536)
+            # F_ADD_SEALS / F_SEAL_GROW: the importer may write only within this buffer.
+            fcntl.fcntl(stderr_fd, 1024 + 9, 0x0004)
+            proc_fds = f"/proc/{os.getpid()}/fd"
             properties = sealed_systemd_import_properties(
-                nonce, sha256, f"/proc/{os.getpid()}/fd/{fd}"
+                nonce, sha256, f"{proc_fds}/{fd}", f"{proc_fds}/{stderr_fd}"
             )
             command = [
                 "/usr/bin/systemd-run",
@@ -2329,6 +2347,11 @@ class SealedRootTransport:
             self._unresolved.add(unit)
             try:
                 self._control(command, privileged=True, timeout=130)
+            except RuntimeError as failure:
+                stderr = os.pread(stderr_fd, 4096, 0).split(b"\0", 1)[0]
+                if stderr:
+                    failure.add_note(stderr.decode("utf-8", errors="replace").rstrip())
+                raise
             finally:
                 # Recover an acknowledged or uncertain dispatch only by the
                 # exact nonce/description, never by a PID or directory name.
@@ -2349,6 +2372,8 @@ class SealedRootTransport:
                     self._root_unit = unit
         finally:
             os.close(fd)
+            if stderr_fd is not None:
+                os.close(stderr_fd)
         imported = _sealed_owned_root(Path(self._root))
         if imported != self._files:
             raise ValueError("root-owned imported image differs from sealed archive")
