@@ -670,9 +670,10 @@ def staged_pytest_timing_directory(
 ) -> Path | None:
     """The farm stages its timing plugin beside its cell evidence directories."""
     stage = output.parent
-    if str(stage) in environment.get("PYTHONPATH", "").split(os.pathsep) and (
-        stage / "trunk_timings.py"
-    ).is_file():
+    if (
+        str(stage) in environment.get("PYTHONPATH", "").split(os.pathsep)
+        and (stage / "trunk_timings.py").is_file()
+    ):
         return output
     return None
 

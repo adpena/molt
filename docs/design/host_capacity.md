@@ -400,10 +400,32 @@ Eight collisions:
 As built (`src/molt/host_capacity.py`; disk joins in slice 6):
 
 ```python
-class Demand: cpus: int; bytes_per_cpu: int; minimum_cpus: int | None
-class HostBudget: cpus: int; memory_bytes: int | None; available_bytes: int | None
-class Lease: cpus: int; memory_bytes: int; limit_bytes: int | None; holder: str
-class Refusal: demand: Demand; free_cpus: int; free_memory_bytes: int | None; held: tuple[Lease, ...]
+class Demand:
+    cpus: int
+    bytes_per_cpu: int
+    minimum_cpus: int | None
+
+
+class HostBudget:
+    cpus: int
+    memory_bytes: int | None
+    available_bytes: int | None
+
+
+class Lease:
+    cpus: int
+    memory_bytes: int
+    limit_bytes: int | None
+    holder: str
+
+
+class Refusal:
+    demand: Demand
+    free_cpus: int
+    free_memory_bytes: int | None
+    held: tuple[Lease, ...]
+
+
 def admit(budget, demand, held, *, holder) -> Lease | Refusal: ...
 ```
 
