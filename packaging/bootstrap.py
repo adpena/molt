@@ -25,6 +25,7 @@ from types import ModuleType
 RELEASE_SOURCE_MODULES = (
     "path_custody",
     "process_environment",
+    "storage_settings",
     "custody_layout",
     "default_paths",
 )
