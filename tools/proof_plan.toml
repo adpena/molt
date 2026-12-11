@@ -4700,7 +4700,7 @@ globs = [
   "tools/record_discovery_vectors.py",
 ]
 gates = [
-  "cargo test --locked -p molt-discovery --features filesystem --lib",
+  "cargo test --locked --profile dev-fast -p molt-discovery --features filesystem --lib",
 ]
 pytest = [
   "tests/test_gen_backend_protocol.py",
@@ -6691,15 +6691,13 @@ globs = [
   "runtime/molt-gpu-runtime/Cargo.toml",
 ]
 gates = [
-  "cargo test --locked -p molt-gpu-runtime --all-features --no-fail-fast",
+  "cargo test --locked --profile dev-fast -p molt-gpu-runtime --all-features --no-fail-fast",
 ]
 
 # --- Runtime crate Rust (object model / runtime library) -----------------
 [[rule]]
 name = "runtime-vfs"
 toolchains = ["python", "rustc", "cargo"]
-# Browser VFS tests execute Node over private tar fixtures, never Cargo.
-pytest_cargo_target_access = "none"
 description = "Runtime VFS satellite crate: all-target clippy, feature coverage, and browser adapter smoke."
 globs = [
   "runtime/molt-runtime-vfs/**/*.rs",
@@ -6709,10 +6707,10 @@ globs = [
 ]
 gates = [
   "cargo clippy --config 'build.warnings=\"deny\"' --locked -p molt-runtime-vfs --all-targets --all-features",
-  "cargo test --locked -p molt-runtime-vfs --all-features --no-fail-fast",
+  "cargo test --locked --profile dev-fast -p molt-runtime-vfs --all-features --no-fail-fast",
 ]
-pytest = [
-  "tests/test_browser_vfs.py",
+pytest_select = [
+  { all = true, targets = ["tests/test_browser_vfs.py"], toolchains = ["python", "node"] },
 ]
 
 # Every path to main runs it (HF-937): `land --fast` and the lane precheck run
@@ -6751,7 +6749,7 @@ globs = [
   "tests/test_gen_python_effects.py",
 ]
 gates = [
-  "cargo test --locked -p molt-ir --lib python_effects_generated",
+  "cargo test --locked --profile dev-fast -p molt-ir --lib python_effects_generated",
 ]
 pytest = [
   "tests/test_gen_python_effects.py",
