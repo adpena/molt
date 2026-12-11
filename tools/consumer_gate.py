@@ -55,7 +55,7 @@ from tools.proof_command_argv import proof_child_environment  # noqa: E402
 if TYPE_CHECKING:
     from molt.host_capacity import HostWorkDemand
     from tools.test_dependency_graph import DependencyGraph
-    from tools.molt_dev_policy import SelectedGate
+    from tools.molt_dev_policy import GateConfig, SelectedGate
     from tools.trunk_landing import RemoteRun
 
 # Git probes and the importer-test child run under the developer-test guard.
@@ -196,7 +196,6 @@ def proven_gates(
     if exact and payload.get("exact") is not True:
         return None
     statics = frozenset(payload["static_gates"])
-    commits = frozenset(payload.get("commit_gates", ()))
     importers = frozenset(payload["importers"])
     clean_presubmit = (
         payload.get("canonical_presubmit") is True
@@ -213,8 +212,8 @@ def proven_gates(
         if gate.static:
             return display(gate.command) in statics
         if gate.commit:
-            # The same command over the same tree, as for a static gate.
-            return display(gate.command) in commits
+            # A commit gate proves itself by its key (run_commit_gates).
+            return False
         if not gate.pytest or not clean_presubmit:
             return False
         argv = (
@@ -304,18 +303,122 @@ def _needs_receipt(root: Path, changed: list[str]) -> bool:
     return bool(changed) and not set(changed) <= generator_outputs(root)
 
 
-def _selected(root: Path, tree: str, base: str) -> tuple[SelectedGate, ...]:
+def _selected(
+    root: Path, tree: str, base: str
+) -> tuple[tuple[SelectedGate, ...], GateConfig | None]:
     """Bind the landing policy to the prospective commit tree once."""
     if not (root / "tools" / "proof_plan.toml").is_file():
-        return ()
+        return (), None
     from tools import molt_dev as drv
     from tools.molt_dev_policy import select_landing_gates
 
     head = _git(root, "rev-parse", base)
-    _policy, _config, _touched, gates, _rules = select_landing_gates(
+    _policy, config, _touched, gates, _rules = select_landing_gates(
         drv.Git(root), root, tree, head, extra=[]
     )
-    return tuple(gates)
+    return tuple(gates), config
+
+
+def run_commit_gates(
+    root: Path,
+    gates: Sequence[SelectedGate],
+    config: GateConfig | None,
+    *,
+    tree: str,
+    exact: bool,
+) -> list[str]:
+    """Run the gates the plan runs before each commit; return those that failed.
+
+    Each runs in the toolchains the landing admits for it. On a checkout that
+    holds exactly ``tree``, a pass is recorded under the key a landing of the
+    same tree computes (``molt_dev_gates.gate_key``), and a recorded pass is
+    reused: the landing then proves the gate by key.
+    """
+    from tools.molt_dev_gates import backend_cargo_profile, display, gate_key
+    from tools.driver_errors import DriverError
+
+    if not gates:
+        return []
+    if config is None:
+        # A checkout without a proof plan has no toolchain policy to admit.
+        return run_static_gates(
+            root,
+            [display(gate.command) for gate in gates],
+            label="commit gate",
+            fail_fast=True,
+        )
+    from tools import molt_dev as drv
+    from tools.molt_dev_policy import LandingMode
+
+    prepared = config.prepare(
+        list(gates),
+        baseline=proof_child_environment(os.environ),
+        prepare_python=lambda baseline, needed: drv.prepare_gate_environment(
+            root, baseline, requires_python=needed
+        ),
+    )
+    if prepared.deferred:
+        for item in prepared.deferred:
+            print(f"consumer-gate: commit gate: {item.diagnostic()}", file=sys.stderr)
+        return [display(item.command.command) for item in prepared.deferred]
+    results = gate_result_cache.cache_directory(
+        Path(_git(root, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+    )
+    for gate in prepared.runnable():
+        shown = display(gate.command)
+        if backend_cargo_profile(gate, LandingMode.PRESUBMIT) is not None:
+            raise DriverError(
+                f"commit gate {shown} builds the backend; the consumer gate "
+                "does not run the landing's backend prebuild"
+            )
+        key = (
+            gate_key(
+                gate,
+                repo=root,
+                mode=LandingMode.PRESUBMIT,
+                toolchains=prepared.fingerprints,
+                tree=tree,
+                commit=None,
+            )
+            if exact
+            else None
+        )
+        if key is not None and (
+            record := gate_result_cache.recorded_pass(key, results)
+        ):
+            print(f"consumer-gate: commit gate reused {key} from {record['path']}")
+            continue
+        print(f"consumer-gate: commit gate: {shown}", flush=True)
+        argv = (
+            shlex.split(gate.command)
+            if isinstance(gate.command, str)
+            else list(gate.command)
+        )
+        if argv and argv[0] == "python":
+            argv[0] = sys.executable
+        with tempfile.TemporaryDirectory() as scratch:
+            stdout = Path(scratch) / "stdout.log"
+            started = time.monotonic()
+            returncode = _COMMANDS.run(
+                argv,
+                cwd=root,
+                env=prepared.environments[gate.toolchains].environment,
+                stdout_capture_path=stdout,
+            ).returncode
+            sys.stdout.write(stdout.read_text(encoding="utf-8", errors="replace"))
+            sys.stdout.flush()
+            if returncode != 0:
+                return [shown]
+            if key is not None:
+                gate_result_cache.record_pass(
+                    key,
+                    shown,
+                    time.monotonic() - started,
+                    {"tree": tree},
+                    {"stdout.log": stdout},
+                    results,
+                )
+    return []
 
 
 def run_static_gates(
@@ -500,11 +603,9 @@ def run(
     tree = commit_tree(root, paths)
     exact = checkout_matches(root, tree)
     changed = changed_paths(root, tree, base=base)
-    selected = _selected(root, tree, base)
+    selected, config = _selected(root, tree, base)
     statics = [display(gate.command) for gate in selected if gate.static]
-    commits = [
-        display(gate.command) for gate in selected if gate.commit and not gate.static
-    ]
+    commit_gates = [gate for gate in selected if gate.commit and not gate.static]
 
     report: Path | None = None
 
@@ -551,7 +652,7 @@ def run(
             + "\n".join(f"  {command}" for command in failed),
             failed_static_gates=failed,
         )
-    failed = run_static_gates(root, commits, label="commit gate", fail_fast=True)
+    failed = run_commit_gates(root, commit_gates, config, tree=tree, exact=exact)
     if failed:
         return refuse(
             "consumer-gate: commit gates failed:\n"
@@ -863,8 +964,6 @@ def run(
         "changed": changed,
         "status": "success",
         "static_gates": statics,
-        # The lib tests a Rust change reaches (`commit = true`, HF-937).
-        "commit_gates": commits,
         "importers": run_now,
         "canonical_presubmit": pytest_args is None and bool(run_now),
         "pytest_argv": importer_argv,

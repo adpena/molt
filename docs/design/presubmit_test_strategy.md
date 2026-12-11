@@ -43,10 +43,12 @@ linked module that a 30-line program pulls in.
    integration evidence store (`<tree>.consumer.d/junit.xml`), so its executed tests are
    counted like a landing's. Landing-built, Cargo and slow tests still run in the batch. A rebase onto a moved
    main is a new tree, so every gate runs again. Clippy and the lib tests a Rust change reaches
-   (`commit = true` rules: `rust-clippy-changed`, `runtime-lib`) also run in the consumer gate
-   before the commit and in the `land` try run, and its receipt proves them the same way
-   (HF-937): the bounded bypass pushes on that receipt alone, and the runtime gate takes about
-   3 minutes warm (188 s on a loaded host; 380 s cold with kache).
+   (`commit = true` rules: `rust-clippy-changed`, `runtime-lib`, `rust-test-changed`) also run
+   in the consumer gate before the commit (HF-937). The receipt does not prove them: the
+   consumer gate records each pass under the gate key a landing of the same tree computes
+   (`molt_dev_gates.gate_key`), and the landing reuses that pass or runs the gate. The runtime
+   gate takes about 3 minutes warm (188 s on a loaded host; 380 s cold with kache); the
+   changed-crate lib tests took 507 to 657 s on molt-linux on 2026-12-10.
 2. **Differential smoke per touched backend**: a fixed, coverage-chosen subset of the corpus
    (start: 150 basic + 100 stdlib programs) on native, plus WASM and LLVM when their crates
    or the shared frontend/midend change. Programs run against a cached runtime build
@@ -267,9 +269,11 @@ implement."
   commit and accepts a record only when its stored key is equal and its logs exist. It prints
   `gate reused <key> from <record>`.
 - **Consumer gate.** The importer session of an exact tree uses the same key and records
-  (`consumer_gate._importer_key`). The tree-keyed consumer receipt that landings read
-  (`consumer_gate.proven_gates`) remains a second reuse path; folding it needs the landing's
-  toolchain fingerprints in the consumer gate.
+  (`consumer_gate._importer_key`). Its commit gates run in the toolchains the landing admits
+  (`GateConfig.prepare`) and are keyed by `molt_dev_gates.gate_key` in presubmit mode, so a
+  landing of the same tree on the same host class finds their passes. The tree-keyed
+  consumer receipt (`consumer_gate.proven_gates`) still proves static gates and importer
+  cohorts; it no longer proves a commit gate.
 
 ## Gate result reuse across a rebase (approved 2026-12-08)
 

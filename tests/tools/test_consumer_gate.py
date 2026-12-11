@@ -603,7 +603,9 @@ def test_a_failing_static_gate_blocks_the_receipt_before_any_test(repo, monkeypa
     seen = _graph(monkeypatch, ("tests/test_lib.py",))
     failing = 'python -c "import sys; sys.exit(3)"'
     monkeypatch.setattr(
-        consumer_gate, "_selected", lambda *_: (SelectedGate(failing, ("python",)),)
+        consumer_gate,
+        "_selected",
+        lambda *_: ((SelectedGate(failing, ("python",)),), None),
     )
     (repo / "lib.py").write_text("VALUE = 2\n", encoding="utf-8")
 
@@ -616,7 +618,9 @@ def test_a_passing_run_records_its_static_gates(repo, monkeypatch):
     _graph(monkeypatch, ())
     passing = 'python -c "pass"'
     monkeypatch.setattr(
-        consumer_gate, "_selected", lambda *_: (SelectedGate(passing, ("python",)),)
+        consumer_gate,
+        "_selected",
+        lambda *_: ((SelectedGate(passing, ("python",)),), None),
     )
     (repo / "lib.py").write_text("VALUE = 2\n", encoding="utf-8")
 
@@ -1084,7 +1088,9 @@ def test_a_receipt_proves_the_gates_it_ran_and_no_other(
     _graph(monkeypatch, ("tests/test_lib.py",))
     passing = 'python -c "pass"'
     monkeypatch.setattr(
-        consumer_gate, "_selected", lambda *_: (SelectedGate(passing, ("python",)),)
+        consumer_gate,
+        "_selected",
+        lambda *_: ((SelectedGate(passing, ("python",)),), None),
     )
     (repo / "lib.py").write_text("VALUE = 2\n", encoding="utf-8")
     tree = consumer_gate.commit_tree(repo, ["lib.py"])
@@ -1125,8 +1131,11 @@ def test_a_scoped_or_legacy_receipt_cannot_prove_a_whole_importer_file(
         consumer_gate,
         "_selected",
         lambda *_: (
-            SelectedGate(passing, ("python",)),
-            SelectedGate(commit, ("python", "cargo"), commit=True),
+            (
+                SelectedGate(passing, ("python",)),
+                SelectedGate(commit, ("python", "cargo"), commit=True),
+            ),
+            None,
         ),
     )
     (repo / "lib.py").write_text("VALUE = 2\n", encoding="utf-8")
@@ -1153,14 +1162,16 @@ def test_a_scoped_or_legacy_receipt_cannot_prove_a_whole_importer_file(
         proven = consumer_gate.proven_gates(repo, tree)
         assert proven is not None
         assert proven(SelectedGate(command=passing, toolchains=()))
-        assert proven(SelectedGate(command=commit, toolchains=("cargo",), commit=True))
+        assert not proven(
+            SelectedGate(command=commit, toolchains=("cargo",), commit=True)
+        )
         assert not proven(_pytest_gate("--skip-slow", "tests/test_lib.py"))
         assert not proven(
             _pytest_gate("--skip-slow", "tests/test_lib.py::test_unselected")
         )
 
 
-def test_a_failing_commit_gate_blocks_the_receipt_and_a_passing_one_proves_itself(
+def test_a_failing_commit_gate_blocks_the_receipt_and_no_receipt_proves_one(
     repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _graph(monkeypatch, ())
@@ -1170,9 +1181,12 @@ def test_a_failing_commit_gate_blocks_the_receipt_and_a_passing_one_proves_itsel
     monkeypatch.setattr(
         consumer_gate,
         "_selected",
-        lambda *_: tuple(
-            SelectedGate(command, ("python", "cargo"), commit=True)
-            for command in commits
+        lambda *_: (
+            tuple(
+                SelectedGate(command, ("python", "cargo"), commit=True)
+                for command in commits
+            ),
+            None,
         ),
     )
     (repo / "lib.py").write_text("VALUE = 2\n", encoding="utf-8")
@@ -1185,13 +1199,12 @@ def test_a_failing_commit_gate_blocks_the_receipt_and_a_passing_one_proves_itsel
     receipt = json.loads(
         consumer_gate.receipt_path(repo, tree).read_text(encoding="utf-8")
     )
-    assert receipt["commit_gates"] == [passing]
+    assert receipt["status"] == "success"
     proven = consumer_gate.proven_gates(repo, tree)
     assert proven is not None
     cargo = ("python", "rustc", "cargo")
-    assert proven(SelectedGate(command=passing, toolchains=cargo, commit=True))
-    assert not proven(SelectedGate(command=failing, toolchains=cargo, commit=True))
-    # A Cargo gate the plan does not run before commits stays unproven.
+    # A commit gate proves itself by its gate key, never by the receipt.
+    assert not proven(SelectedGate(command=passing, toolchains=cargo, commit=True))
     assert not proven(SelectedGate(command=passing, toolchains=cargo))
 
 
@@ -1199,7 +1212,7 @@ def test_a_runtime_change_selects_the_reached_lib_tests_before_commit() -> None:
     # HF-937: no molt-runtime lib test ran on any path to main. The plan's
     # `commit = true` rules make the consumer gate run the runtime gate, and
     # clippy before it, so a lint fails before the commit, not in `land`.
-    # The other reached crates' lib tests run at postsubmit only.
+    # The whole lib tests of every reached crate run there too.
     root = consumer_gate.ROOT
     path = "runtime/molt-runtime/src/math_bridge.rs"
     with tempfile.TemporaryDirectory() as scratch:
@@ -1229,11 +1242,12 @@ def test_a_runtime_change_selects_the_reached_lib_tests_before_commit() -> None:
 
     selected = [
         display(gate.command)
-        for gate in consumer_gate._selected(root, tree, "HEAD")
+        for gate in consumer_gate._selected(root, tree, "HEAD")[0]
         if gate.commit and not gate.static
     ]
     assert any("tools/run_runtime_test_gate.py" in command for command in selected)
     assert any("tools/check_changed_clippy.py" in command for command in selected)
+    assert any("tools/check_changed_crate_tests.py" in command for command in selected)
 
 
 def test_the_batch_reuses_only_a_receipt_run_on_exactly_the_tree(
