@@ -35,6 +35,7 @@ use crate::ir::{
     symbolic_function_body, validate_function_transport_execution, validate_module_slots,
     validate_program_transport_contract,
 };
+use crate::runtime_callable_abi_generated::CompiledExecutionEntry;
 
 mod app_callable;
 mod facts;
@@ -522,6 +523,17 @@ impl ResolvedBody {
 impl ResolvedProgram {
     pub fn declarations(&self) -> &[FunctionDeclaration] {
         &self.declarations
+    }
+
+    /// Application-owned entry roles, in the same order as the function table.
+    pub fn compiled_entries(
+        &self,
+    ) -> impl ExactSizeIterator<Item = Option<CompiledExecutionEntry>> + '_ {
+        self.rows.iter().map(|row| row.facts.compiled_entry)
+    }
+
+    pub fn compiled_entry(&self, id: FunctionId) -> Option<CompiledExecutionEntry> {
+        self.rows[id.index()].facts.compiled_entry
     }
 
     pub fn digest(&self, id: FunctionId) -> FunctionDigest {

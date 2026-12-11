@@ -180,9 +180,9 @@ impl Selection {
             .as_ref()
             .map(|registry| registry.initializer_roots(|symbol| ids.get(symbol).copied()))
             .unwrap_or_default();
-        let reached = molt_backend::passes::reachable_with_symbols(
+        let reached = molt_backend::passes::reachable_with_entries(
             request.environment,
-            functions.iter().map(FunctionDeclaration::symbol),
+            program.compiled_entries(),
             &roots,
             |id, visit| {
                 program.callees(id).for_each(&mut *visit);
@@ -652,6 +652,7 @@ fn prepare_application<'a>(
     let mut unopened = 0;
     let mut misses = Vec::new();
     for id in selection.application {
+        let entry = program.compiled_entry(id);
         let header = &program.declarations()[id.index()];
         let hit = keys
             .get(header.symbol())
@@ -667,12 +668,12 @@ fn prepare_application<'a>(
                 id,
                 ApplicationRow {
                     declaration,
-                    facts: snapshot.prepared.facts.clone(),
+                    facts: snapshot.prepared.facts.clone().with_compiled_entry(entry),
                     retained: Some((body, snapshot)),
                 },
             );
         } else {
-            misses.push((id, body));
+            misses.push((id, entry, body));
         }
     }
     let opened = misses.len();
@@ -680,20 +681,21 @@ fn prepare_application<'a>(
         request
             .resources
             .thread_pools
-            .map(request.environment, misses, |(id, body)| {
+            .map(request.environment, misses, |(id, entry, body)| {
                 body.materialize()
-                    .map(|(function, origin)| (id, function, origin))
+                    .map(|(function, origin)| (id, entry, function, origin))
             });
     for body in app_bodies {
-        let (id, body, origin) = body.map_err(io::Error::other)?;
+        let (id, entry, body, origin) = body.map_err(io::Error::other)?;
         resident_decodes += usize::from(origin == BodyOrigin::ResidentWire);
         let split = molt_backend::passes::prepare_source_split(
             body,
+            entry,
             limit,
             &mut occupied,
             original_len + chunks.len(),
         );
-        let mut facts = NativeSourceFunction::default();
+        let mut facts = NativeSourceFunction::default().with_compiled_entry(entry);
         facts.record_split(split.outcome, limit);
         originals.insert(
             id,
@@ -747,11 +749,12 @@ fn prepare_application<'a>(
     let mut retained_rows = BTreeMap::new();
     let functions = rows
         .into_iter()
-        .map(|row| {
+        .enumerate()
+        .map(|(index, row)| {
             let mut facts = row.facts;
             if let Some((body, snapshot)) = row.retained {
                 facts = facts.with_addressed_body(body);
-                retained_rows.insert(row.declaration.name.clone(), snapshot);
+                retained_rows.insert(FunctionId::from_index(index), snapshot);
             }
             body_facts.push(facts);
             row.declaration
@@ -759,12 +762,15 @@ fn prepare_application<'a>(
         .chain(externs)
         .collect::<Vec<_>>();
     let table = FunctionTable::of(&functions);
-    let definitions: Vec<_> = functions.iter().filter(|row| !row.is_extern).collect();
-    let fresh_definitions: Vec<_> = definitions
+    let fresh_ids = table
+        .ids()
+        .filter(|id| table.defines(*id) && !retained_rows.contains_key(id))
+        .collect::<Vec<_>>();
+    let fresh_definitions = fresh_ids
         .iter()
-        .copied()
-        .filter(|row| !retained_rows.contains_key(&row.name))
-        .collect();
+        .map(|id| &functions[id.index()])
+        .collect::<Vec<_>>();
+    let definition_count = fresh_ids.len() + retained_rows.len();
     let (link, carriers_reused) = NativeBackendModuleContext::prepare_linkage_sources(
         request.environment,
         &request.resources.thread_pools,
@@ -773,15 +779,8 @@ fn prepare_application<'a>(
         CompilationCache::open_backend_namespace(request.environment, &request.resources.product)
             .as_mut(),
     );
-    for (facts, source) in body_facts
-        .iter_mut()
-        .zip(&functions)
-        .filter_map(|(facts, function)| {
-            (!function.is_extern && !retained_rows.contains_key(&function.name)).then_some(facts)
-        })
-        .zip(&link)
-    {
-        facts.contract = source.facts.contract;
+    for (id, source) in fresh_ids.iter().zip(&link) {
+        body_facts[id.index()].contract = source.facts.contract;
     }
     body_facts.resize(functions.len(), NativeSourceFunction::default());
     let mut linkage_dependencies = NativeBatchObjectJob::dependency_names(
@@ -799,14 +798,14 @@ fn prepare_application<'a>(
         linkage_dependencies.extend(callables.escaped_callable_targets.iter().cloned());
     }
     let context = NativeBackendModuleContext::from_prepared_sources(
-        fresh_definitions
+        fresh_ids
             .iter()
             .zip(&link)
-            .map(|(function, row)| (function.name.as_str(), row))
+            .map(|(&id, row)| (table.symbol(id), row))
             .chain(
                 retained_rows
                     .iter()
-                    .map(|(name, row)| (name.as_str(), &row.prepared)),
+                    .map(|(&id, row)| (table.symbol(id), &row.prepared)),
             ),
     )
     .join(
@@ -827,8 +826,8 @@ fn prepare_application<'a>(
     eprintln!(
         "{}: incremental -- compiling {} user functions ({} stdlib extern from {})",
         request.log_prefix,
-        definitions.len(),
-        functions.len() - definitions.len(),
+        definition_count,
+        functions.len() - definition_count,
         archive.display()
     );
     if timing_enabled(request.environment) {

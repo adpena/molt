@@ -189,6 +189,56 @@ fn profile_layout_rebinds_deferred_source_edges_before_a_local_miss() {
     assert_eq!(layout.functions[rebound.index()].name, OPTIONAL);
 }
 
+#[test]
+fn resident_host_entry_seeds_link_and_stdlib_reachability_after_reorder() {
+    use molt_ir::runtime_fn_generated::RuntimeFn;
+
+    let runtime = RuntimeFn::JsonParseScalarObj;
+    let mut document = program(false);
+    document.ir.functions.extend([
+        function(
+            molt_ir::HOST_INIT_SYMBOL,
+            "app",
+            vec![call(OpKind::CallInternal, "host_helper")],
+        ),
+        function(
+            "host_helper",
+            "lib",
+            vec![OpIR {
+                out: Some("literal".into()),
+                s_value: Some(runtime.symbol().into()),
+                ..OpIR::new(OpKind::ConstStr)
+            }],
+        ),
+        function("dead", "lib", Vec::new()),
+    ]);
+    let full = encode_complete_lease(&document).unwrap();
+    let admitted =
+        AddressedProgram::from_msgpack_reader_keeping_wire(&mut full.as_slice()).unwrap();
+    let stored: BTreeMap<_, _> = admitted
+        .shipped_wire()
+        .map(|(digest, body)| (digest, body.clone()))
+        .collect();
+    document.ir.functions.swap(3, 5);
+    let partial = encode_lease(&document, |_| false).unwrap();
+    let resolved = AddressedProgram::from_msgpack_reader_keeping_wire(&mut partial.as_slice())
+        .unwrap()
+        .resolve(|_, digest| stored.get(digest).cloned())
+        .unwrap();
+
+    let resources = crate::backend_process::BackendResources::default();
+    let selection = Selection::build(&resolved, &native_request(&resources));
+    assert_eq!(
+        resolved.body_origin(FunctionId(5)),
+        Some(BodyOrigin::ResidentWire)
+    );
+    assert!(selection.reached.contains(FunctionId(4)));
+    assert!(selection.reached.contains(FunctionId(5)));
+    assert!(!selection.reached.contains(FunctionId(3)));
+    let link = molt_backend::passes::project_addressed_link_requirements(&resolved, &[], None);
+    assert!(link.runtime_entries.contains(&runtime));
+}
+
 impl RetainedStdlibPartition {
     pub(crate) fn fixture(authority: [u8; 32]) -> Self {
         let mut original = program(false);

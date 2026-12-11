@@ -1,3 +1,4 @@
+use molt_ir::FunctionId;
 use molt_ir::runtime_fn_generated::RuntimeFn;
 use molt_passes::tir::blocks::{BlockId, Terminator, TirBlock};
 use molt_passes::tir::function::{TirFunction, TirModule};
@@ -167,7 +168,7 @@ fn promotes_bench_sum_shaped_loop() {
     let mut module = TirModule::with_own_table("m", vec![f]);
     let (stats, changed) = run_module_slot_promotion(&Default::default(), &mut module);
 
-    assert_eq!(changed, vec!["chunk".to_string()], "function promoted");
+    assert_eq!(changed, vec![FunctionId(0)], "function promoted");
     assert_eq!(stats.slots_promoted, 3, "total, i, N promoted");
     assert_eq!(stats.ops_eliminated, 5, "3 gets + 2 sets eliminated");
     let f = &module.functions[0];
@@ -345,7 +346,7 @@ fn thread_intrinsic_name_string_alone_does_not_refuse() {
     }
     let mut module = TirModule::with_own_table("m", vec![f, g]);
     let (stats, changed) = run_module_slot_promotion(&Default::default(), &mut module);
-    assert_eq!(changed, vec!["chunk".to_string()], "string alone is benign");
+    assert_eq!(changed, vec![FunctionId(0)], "string alone is benign");
     assert_eq!(stats.slots_promoted, 3);
 }
 
@@ -413,7 +414,7 @@ fn typed_field_initialization_in_loop_does_not_refuse_promotion() {
     let (stats, changed) = run_module_slot_promotion(&Default::default(), &mut module);
     assert_eq!(
         changed,
-        vec!["chunk".to_string()],
+        vec![FunctionId(0)],
         "callback-free fresh-field initialization does not alias ModuleDict"
     );
     assert_eq!(stats.slots_promoted, 3);
@@ -431,7 +432,7 @@ fn unrelated_raw_allocation_after_module_seeds_keeps_them_available() {
     molt_passes::tir::verify::verify_function(&f).expect("valid allocation after module seeds");
     let mut module = TirModule::with_own_table("m", vec![f]);
     let (stats, changed) = run_module_slot_promotion(&Default::default(), &mut module);
-    assert_eq!(changed, vec!["chunk".to_string()]);
+    assert_eq!(changed, vec![FunctionId(0)]);
     assert_eq!(stats.slots_promoted, 3);
     molt_passes::tir::verify::verify_function(&module.functions[0])
         .expect("valid seeded promotion");
@@ -514,7 +515,7 @@ fn a_loop_poll_versions_the_loop_and_promotes_the_copy_without_polls() {
     let (header, body) = (BlockId(1), BlockId(2));
     let mut module = TirModule::with_own_table("m", vec![polled_module_loop_func()]);
     let (stats, changed) = run_module_slot_promotion(&Default::default(), &mut module);
-    assert_eq!(changed, vec!["chunk".to_string()]);
+    assert_eq!(changed, vec![FunctionId(0)]);
     assert_eq!(stats.slots_promoted, 3);
     let f = &module.functions[0];
     molt_passes::tir::verify::verify_function(f)
@@ -614,7 +615,7 @@ fn a_polled_loop_whose_value_is_read_after_it_refuses_without_mutation() {
     let mut plain = TirModule::with_own_table("m", vec![escape(module_loop_func())]);
     assert_eq!(
         run_module_slot_promotion(&Default::default(), &mut plain).1,
-        vec!["chunk"]
+        vec![FunctionId(0)]
     );
 
     let f = escape(polled_module_loop_func());
@@ -664,7 +665,7 @@ fn a_name_constant_read_after_a_polled_loop_is_hoisted_not_refused() {
     molt_passes::tir::verify::verify_function(&f).expect("valid shared-name fixture");
     let mut module = TirModule::with_own_table("m", vec![f]);
     let (stats, changed) = run_module_slot_promotion(&Default::default(), &mut module);
-    assert_eq!(changed, vec!["chunk".to_string()]);
+    assert_eq!(changed, vec![FunctionId(0)]);
     assert_eq!(stats.slots_promoted, 3);
     let f = &module.functions[0];
     molt_passes::tir::verify::verify_function(f)

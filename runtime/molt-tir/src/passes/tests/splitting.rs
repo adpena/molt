@@ -73,6 +73,7 @@ fn a_new_exact_source_name_invalidates_an_earlier_split() {
     let original = BTreeSet::from([source.to_owned()]);
     let first = prepare_source_split(
         adversarial_named_large_function(source),
+        None,
         2,
         &mut original.clone(),
         1,
@@ -84,6 +85,7 @@ fn a_new_exact_source_name_invalidates_an_earlier_split() {
     assert!(!first.names.matches(&blocked));
     let second = prepare_source_split(
         adversarial_named_large_function(source),
+        None,
         2,
         &mut blocked.clone(),
         2,
@@ -96,8 +98,9 @@ fn a_new_exact_source_name_invalidates_an_earlier_split() {
 #[test]
 fn source_split_only_retains_rejections_that_survive_partitioning() {
     use crate::passes::{SourceSplitOutcome, split_megafunctions_with_custody};
+    use molt_ir::runtime_callable_abi_generated::CompiledExecutionEntry;
     let colliding = adversarial_named_large_function("app");
-    let protected = adversarial_named_large_function("molt_isolate_import");
+    let protected = adversarial_named_large_function("local_import_body");
     let blocker = FunctionIR {
         name: split_chunk_name("app", 0),
         return_abi: molt_ir::FunctionReturnAbi::Void,
@@ -108,10 +111,12 @@ fn source_split_only_retains_rejections_that_survive_partitioning() {
         profile: None,
     };
     let mut refused = BTreeSet::new();
+    let entries = [None, Some(CompiledExecutionEntry::MoltIsolateImport), None];
     assert!(
         split_megafunctions_with_custody(
             &mut ir,
             2,
+            Some(&entries),
             |_, _| true,
             |id, outcome| {
                 assert!(outcome == SourceSplitOutcome::RefusedBody);
@@ -130,6 +135,7 @@ fn source_split_only_retains_rejections_that_survive_partitioning() {
     let splits = split_megafunctions_with_custody(
         &mut ir,
         2,
+        Some(&entries[..2]),
         |id, _| !refused.contains(&id),
         |id, outcome| {
             assert_eq!(id, molt_ir::FunctionId::from_index(0));
@@ -137,7 +143,7 @@ fn source_split_only_retains_rejections_that_survive_partitioning() {
         },
     );
     assert!(!splits.is_empty());
-    assert!(splits.values().all(|name| name == "app"));
+    assert!(splits.values().all(|id| id.index() == 0));
 }
 
 #[test]
@@ -1611,7 +1617,7 @@ fn splitting_preserves_existing_document_callees_and_binds_new_chunk_rows() {
     };
     crate::validate_simple_ir(&ir).unwrap();
     let chunks =
-        super::super::megafunction_split::split_megafunctions_at_limit(&mut ir, 2, |_| true);
+        super::super::megafunction_split::split_megafunctions_at_limit(&mut ir, 2, None, |_| true);
     assert!(!chunks.is_empty());
     crate::validate_simple_ir(&ir).unwrap();
     let targets = |body: &FunctionIR| {
@@ -1624,11 +1630,13 @@ fn splitting_preserves_existing_document_callees_and_binds_new_chunk_rows() {
             })
             .collect::<Vec<_>>()
     };
-    let stub_targets: BTreeSet<_> = targets(&ir.functions[1])
-        .into_iter()
-        .map(|id| ir.functions[id.index()].name.as_str())
-        .collect();
-    assert_eq!(stub_targets, chunks.keys().map(String::as_str).collect());
+    let stub_targets: BTreeSet<_> = targets(&ir.functions[1]).into_iter().collect();
+    assert_eq!(stub_targets, chunks.keys().copied().collect());
+    assert!(
+        chunks
+            .values()
+            .all(|owner| *owner == molt_ir::FunctionId::from_index(1))
+    );
     let outlined_calls: Vec<_> = ir.functions[2..].iter().flat_map(targets).collect();
     assert_eq!(outlined_calls, [provider_id]);
 }
@@ -1668,15 +1676,21 @@ fn split_megafunctions_splits_module_chunks_at_native_default_threshold() {
     };
 
     let sources =
-        super::super::megafunction_split::split_megafunctions_at_limit(&mut ir, 2000, |_| true);
+        super::super::megafunction_split::split_megafunctions_at_limit(&mut ir, 2000, None, |_| {
+            true
+        });
     assert!(
         ir.functions
             .iter()
             .all(|function| function.codegen_partition)
     );
     for (chunk, source) in &sources {
-        assert_eq!(source, "builtins__molt_module_chunk_2");
-        assert!(ir.functions.iter().any(|function| &function.name == chunk));
+        assert_eq!(source.index(), 0);
+        assert!(
+            ir.functions[chunk.index()]
+                .name
+                .starts_with("__molt_chunk_v1_")
+        );
     }
     assert_eq!(sources.len() + 1, ir.functions.len());
 

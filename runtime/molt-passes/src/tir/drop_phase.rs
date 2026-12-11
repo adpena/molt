@@ -205,7 +205,7 @@ pub struct FinalizationCache<'a> {
     key_prefix: CompilationCacheKey,
     // Names have frozen archive linkage. A module writer revokes only the
     // local digest, since the freshly encoded body can still qualify the hit.
-    archive_inputs: Option<BTreeMap<String, Option<LocalTirAnswer>>>,
+    archive_inputs: Option<BTreeMap<FunctionId, Option<LocalTirAnswer>>>,
     archive_wire_budget: usize,
     archive_source_rows: usize,
     dump_rewritten_function: Option<String>,
@@ -401,7 +401,7 @@ impl<'a> FinalizationCache<'a> {
         environment: &BackendEnvironment,
         store: &'a mut super::cache::CompilationCache,
         target_contract: &str,
-        archive_inputs: Option<BTreeMap<String, LocalTirAnswer>>,
+        archive_inputs: Option<BTreeMap<FunctionId, LocalTirAnswer>>,
     ) -> Self {
         let mut key_prefix = CompilationCacheKey::new(if archive_inputs.is_some() {
             b"molt-terminal-tir-archive-v4"
@@ -427,7 +427,7 @@ impl<'a> FinalizationCache<'a> {
             archive_inputs: archive_inputs.map(|inputs| {
                 inputs
                     .into_iter()
-                    .map(|(name, digest)| (name, Some(digest)))
+                    .map(|(id, answer)| (id, Some(answer)))
                     .collect()
             }),
             archive_wire_budget,
@@ -437,14 +437,11 @@ impl<'a> FinalizationCache<'a> {
         }
     }
 
-    pub fn record_preterminal_writes<'name>(
-        &mut self,
-        written: impl IntoIterator<Item = &'name str>,
-    ) {
+    pub fn record_preterminal_writes(&mut self, written: impl IntoIterator<Item = FunctionId>) {
         if let Some(inputs) = self.archive_inputs.as_mut() {
-            for name in written {
-                if let Some(digest) = inputs.get_mut(name) {
-                    *digest = None;
+            for id in written {
+                if let Some(answer) = inputs.get_mut(&id) {
+                    *answer = None;
                 }
             }
         }
@@ -460,27 +457,30 @@ impl<'a> FinalizationCache<'a> {
 
     pub(in crate::tir) fn take_local_summary(
         &mut self,
+        id: FunctionId,
         func: &TirFunction,
         table: &FunctionTable,
     ) -> Option<LocalFunctionSummary> {
-        let answer = self
-            .archive_inputs
-            .as_mut()?
-            .get_mut(&func.name)?
-            .as_mut()?;
+        let answer = self.archive_inputs.as_mut()?.get_mut(&id)?.as_mut()?;
         let summary = answer.summary.take()?;
         debug_assert_eq!(summary, LocalFunctionSummary::of_body(func, table));
         Some(summary)
     }
 
-    fn key(&self, func: &TirFunction, table: &FunctionTable, calls: &FinalizationCalls) -> String {
+    fn key(
+        &self,
+        id: FunctionId,
+        func: &TirFunction,
+        table: &FunctionTable,
+        calls: &FinalizationCalls,
+    ) -> String {
         let mut key = self.key_prefix.clone();
         let encode = || {
             super::serialize::serialize_tir_function(func, table)
                 .unwrap_or_else(|error| panic!("final TIR input serialization: {error}"))
         };
         if let Some(inputs) = self.archive_inputs.as_ref() {
-            let digest = if let Some(Some(answer)) = inputs.get(&func.name) {
+            let digest = if let Some(Some(answer)) = inputs.get(&id) {
                 debug_assert_eq!(answer.digest, LocalTirAnswer::of_wire(&encode()).digest);
                 answer.digest
             } else {
@@ -505,7 +505,7 @@ impl<'a> FinalizationCache<'a> {
         calls: &FinalizationCalls,
     ) -> bool {
         assert_before_terminal_drops(func);
-        let key = self.key(func, table, calls);
+        let key = self.key(owner, func, table, calls);
         let mut refused_archive_record = false;
         if let Some(bytes) = self.store.get(&key) {
             let mut archived =
@@ -516,7 +516,7 @@ impl<'a> FinalizationCache<'a> {
                 && self
                     .archive_inputs
                     .as_ref()
-                    .is_some_and(|inputs| inputs.contains_key(&func.name));
+                    .is_some_and(|inputs| inputs.contains_key(&owner));
             let restore = |body: &[u8]| {
                 let restored = super::serialize::deserialize_tir_function(body, &|symbol| {
                     symbol_ids.get(symbol).copied()
@@ -1185,17 +1185,14 @@ fn finalize_with_guarded_targets(
 }
 
 /// Terminal drop phase over a [`TirModule`] in TIR form. Runs the drop phase on
-/// every function and returns the names of the functions it changed (those the
-/// caller must back-convert to SimpleIR; the LLVM lane lowers the module directly
-/// and ignores the return). The order of the returned names follows
-/// `module.functions`.
+/// every body and returns the changed function IDs in body order.
 pub fn finalize_module_drops(
     environment: &BackendEnvironment,
     module: &mut TirModule,
     tti: &TargetInfo,
     linkage: Option<&molt_ir::linkage_abi::FunctionSignatures>,
     cache: Option<&mut FinalizationCache<'_>>,
-) -> Vec<String> {
+) -> Vec<FunctionId> {
     finalize_document_drops(
         environment,
         module.ids.iter().copied().zip(module.functions.iter_mut()),
@@ -1216,7 +1213,7 @@ pub fn finalize_document_drops<'a>(
     linkage: Option<&molt_ir::linkage_abi::FunctionSignatures>,
     table: &molt_ir::FunctionTable,
     mut cache: Option<&mut FinalizationCache<'_>>,
-) -> Vec<String> {
+) -> Vec<FunctionId> {
     // A wire-decode projection, built once after module clones have their rows.
     // It carries no analysis facts and lives only through this document phase.
     let symbol_ids = cache.as_ref().map(|_| {
@@ -1304,7 +1301,7 @@ pub fn finalize_document_drops<'a>(
     bodies
         .into_iter()
         .filter(|row| row.3)
-        .map(|(_, f, ..)| f.name.clone())
+        .map(|(id, ..)| id)
         .collect()
 }
 
@@ -1346,15 +1343,15 @@ pub fn finalize_simple_ir_drops_with_tir_custody(
     environment: &BackendEnvironment,
     functions: &mut [crate::ir::FunctionIR],
     tti: &TargetInfo,
-    optimized_tir_by_name: &mut std::collections::BTreeMap<String, TirFunction>,
+    optimized_tir: &mut BTreeMap<FunctionId, TirFunction>,
     mut consume_final_tir: impl FnMut(&TirFunction),
 ) {
-    for func_ir in functions.iter_mut() {
+    for (index, func_ir) in functions.iter_mut().enumerate() {
         if func_ir.is_extern {
             continue;
         }
-        let mut tir_func = optimized_tir_by_name
-            .remove(&func_ir.name)
+        let mut tir_func = optimized_tir
+            .remove(&FunctionId::from_index(index))
             .unwrap_or_else(|| {
                 super::lower_from_simple::lower_to_tir_for_target(environment, func_ir, tti)
             });
@@ -1414,7 +1411,15 @@ mod tests {
             ..Default::default()
         };
         let mut body = super::super::lower_from_simple::lower_to_tir(&Default::default(), &source);
-        let table = FunctionTable::of(std::slice::from_ref(&source));
+        let table = FunctionTable::of(&[
+            FunctionIR {
+                name: "other".into(),
+                is_extern: true,
+                ..Default::default()
+            },
+            source,
+        ]);
+        let owner = FunctionId(1);
         let wire = super::super::serialize::serialize_tir_function(&body, &table).unwrap();
         let digest = LocalTirAnswer::of_wire(&wire);
         let calls = FinalizationCalls::default();
@@ -1422,16 +1427,16 @@ mod tests {
             &Default::default(),
             &mut store,
             "archive-target",
-            Some(BTreeMap::from([(body.name.clone(), digest)])),
+            Some(BTreeMap::from([(owner, digest)])),
         );
-        let from_digest = cache.key(&body, &table, &calls);
-        cache.record_preterminal_writes(["other"]);
-        assert_eq!(cache.key(&body, &table, &calls), from_digest);
-        cache.record_preterminal_writes(["leaf"]);
-        assert_eq!(cache.key(&body, &table, &calls), from_digest);
+        let from_digest = cache.key(owner, &body, &table, &calls);
+        cache.record_preterminal_writes([FunctionId(0)]);
+        assert_eq!(cache.key(owner, &body, &table, &calls), from_digest);
+        cache.record_preterminal_writes([owner]);
+        assert_eq!(cache.key(owner, &body, &table, &calls), from_digest);
 
         body.code_temperature = molt_ir::ir::CodeTemperature::Cold;
-        assert_ne!(cache.key(&body, &table, &calls), from_digest);
+        assert_ne!(cache.key(owner, &body, &table, &calls), from_digest);
     }
 
     #[test]
@@ -1786,10 +1791,14 @@ mod tests {
             }));
             source
                 .iter()
-                .map(|body| {
+                .enumerate()
+                .map(|(index, body)| {
                     let wire =
                         super::super::serialize::serialize_tir_function(body, &table).unwrap();
-                    (body.name.clone(), LocalTirAnswer::of_wire(&wire))
+                    (
+                        FunctionId::from_index(index),
+                        LocalTirAnswer::of_wire(&wire),
+                    )
                 })
                 .collect()
         });
@@ -1844,7 +1853,7 @@ mod tests {
                 super::super::serialize::serialize_tir_function(&first.functions[1], &first.table)
                     .unwrap()
             );
-            cache.record_preterminal_writes(["callee"]);
+            cache.record_preterminal_writes([FunctionId(1)]);
         }
         let mut releasing = source.clone();
         // A DynBox release can call a Python finalizer, even without a direct
@@ -2555,7 +2564,7 @@ mod tests {
         crate::tir::type_refine::refine_types(&mut tir);
         let mut module = TirModule::with_own_table("m", vec![tir]);
         let changed = finalize_module_drops(&Default::default(), &mut module, &target, None, None);
-        assert_eq!(changed, vec!["trivial"]);
+        assert_eq!(changed, vec![FunctionId(0)]);
         assert!(module.functions[0].drop_placement.complete);
         assert!(
             module.functions[0]
@@ -2640,7 +2649,7 @@ mod tests {
         };
 
         let mut custody = std::collections::BTreeMap::new();
-        custody.insert("custody".into(), tir);
+        custody.insert(FunctionId(0), tir);
         let mut consumed = Vec::new();
         finalize_simple_ir_drops_with_tir_custody(
             &Default::default(),

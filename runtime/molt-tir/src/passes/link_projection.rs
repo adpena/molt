@@ -2,11 +2,13 @@ use std::collections::BTreeSet;
 
 use molt_ir::addressed_program::{FunctionLinkFacts, ResolvedProgram};
 use molt_ir::deterministic_hash::HashMap;
+use molt_ir::runtime_callable_abi_generated::CompiledExecutionEntry;
 use molt_ir::runtime_fn_generated::RuntimeFn;
 use molt_ir::stdlib_modules::{StdlibModules, bind_stdlib_functions};
 use molt_ir::{BackendIrDocument, FunctionId, FunctionSet, ModuleRegistryIR};
 
-use super::dead_functions::reachable_from_symbols;
+use super::dead_functions::reachable_from_entries;
+use super::runtime_roots::compiled_entry;
 
 pub struct StdlibProjectionRoots<'a> {
     pub entry_module: &'a str,
@@ -24,6 +26,7 @@ struct LinkDeclaration<'a> {
     symbol: &'a str,
     module: Option<&'a str>,
     is_extern: bool,
+    entry: Option<CompiledExecutionEntry>,
 }
 
 pub fn project_link_requirements(
@@ -48,6 +51,7 @@ pub fn project_link_requirements(
                 symbol: &function.name,
                 module: function.module.as_deref(),
                 is_extern: function.is_extern,
+                entry: compiled_entry(function),
             })
             .collect(),
         &document.module_registry,
@@ -72,10 +76,12 @@ pub fn project_addressed_link_requirements(
     project_links(
         functions
             .iter()
-            .map(|function| LinkDeclaration {
+            .zip(program.compiled_entries())
+            .map(|(function, entry)| LinkDeclaration {
                 symbol: function.symbol(),
                 module: function.module(),
                 is_extern: function.is_extern(),
+                entry,
             })
             .collect(),
         &program.module_registry,
@@ -150,15 +156,11 @@ fn project_links<'a, I: Iterator<Item = (usize, FunctionId)>>(
         .map(|registry| registry.initializer_roots(|symbol| defined.get(symbol).copied()))
         .unwrap_or_default();
     let closure = |roots: &FunctionSet| {
-        reachable_from_symbols(
-            functions.iter().map(|row| row.symbol),
-            roots,
-            |id, visit| {
-                for &target in &references[id.index()].0 {
-                    visit(target);
-                }
-            },
-        )
+        reachable_from_entries(functions.iter().map(|row| row.entry), roots, |id, visit| {
+            for &target in &references[id.index()].0 {
+                visit(target);
+            }
+        })
     };
     let runtime_entries = closure(&registry_roots)
         .iter()
