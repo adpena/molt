@@ -1164,6 +1164,8 @@ mod tests {
         let record_path = scratch.0.join("record.rec");
         fs::write(&source, b"print(1)\n").expect("source");
         fs::write(&output, b"binary").expect("output");
+        // The directory row binds the record file: reserve it first.
+        fs::write(&record_path, b"").expect("record coordinate");
         let key = [7u8; 32];
         let mut record = record_for(&scratch.0, &output, &source, key);
         record.maintained_at_ns = now_ns() + 200_000_000;
