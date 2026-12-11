@@ -261,7 +261,7 @@ def test_toolchain_inputs_also_reach_standalone_projects(workspace, path: str) -
 
 def test_separate_project_change_selects_only_its_own_command(workspace) -> None:
     assert _selected(workspace, "deploy/simd/src/lib.rs") == {
-        "simd": "standalone project deploy/simd"
+        "simd": "changed project deploy/simd"
     }
     assert _selected(workspace, "crates/excluded/src/lib.rs") == {}
 
@@ -281,15 +281,18 @@ def test_member_change_selects_the_separate_projects_that_path_depend_on_it(
         ["cargo", "check", "--manifest-path", "crates/backend/fuzz/Cargo.toml"],
     )
     for path, expected in (
-        ("crates/core/src/lib.rs", {"fuzz"}),
-        ("crates/tool/a.rs", set()),
+        (
+            "crates/core/src/lib.rs",
+            {"fuzz": "crates/backend/fuzz path-depends on backend"},
+        ),
+        ("crates/tool/a.rs", {}),
     ):
         change = cargo_reach.reach(workspace, [path])
-        reached = cargo_reach.consuming_projects(
+        consumers = cargo_reach.consuming_projects(
             workspace, [gate.project_of(check)], change.packages
         )
-        change = replace(change, projects=change.projects | reached)
-        assert {command.id for command, _ in gate.select([check], change)} == expected
+        selected = gate.select([check], change, consumers)
+        assert {command.id: reason for command, reason in selected} == expected
 
 
 def test_clippy_command_without_a_package_scope_is_refused() -> None:

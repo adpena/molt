@@ -36,11 +36,10 @@ failed cell stops the gate without launching later cells.
 from __future__ import annotations
 
 import argparse
-import dataclasses
 import json
 import os
 import sys
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from pathlib import Path, PurePosixPath
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -197,9 +196,13 @@ def local_clippy_commands(plan: ProofPlan) -> tuple[ProofCommand, ...]:
 
 
 def select(
-    commands: Iterable[ProofCommand], change: Reach
+    commands: Iterable[ProofCommand],
+    change: Reach,
+    consumers: Mapping[str, frozenset[str]] | None = None,
 ) -> tuple[tuple[ProofCommand, str], ...]:
-    """Commands the change reaches, each with the reason it was selected."""
+    """Commands the change reaches, each with the reason it was selected.
+    `consumers` maps a separate project to the reached members it
+    path-depends on (`cargo_reach.consuming_projects`)."""
     selected: list[tuple[ProofCommand, str]] = []
     for command in commands:
         project = project_of(command)
@@ -207,7 +210,10 @@ def select(
             if change.toolchain:
                 selected.append((command, "Rust toolchain or clippy configuration"))
             elif project in change.projects:
-                selected.append((command, f"standalone project {project}"))
+                selected.append((command, f"changed project {project}"))
+            elif reached := (consumers or {}).get(project):
+                members = ", ".join(sorted(reached))
+                selected.append((command, f"{project} path-depends on {members}"))
             continue
         covered = clippy_packages(command)
         if not change.packages:
@@ -309,8 +315,7 @@ def main(argv: list[str] | None = None) -> int:
     except ValueError as exc:
         print(f"changed-clippy: {exc}", file=sys.stderr)
         return 1
-    change = dataclasses.replace(change, projects=change.projects | consumers)
-    selected = select(commands, change)
+    selected = select(commands, change, consumers)
     if mode == "presubmit":
         kept: list[tuple[ProofCommand, str]] = []
         for command, reason in selected:
