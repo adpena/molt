@@ -69,7 +69,6 @@ def _echo_body(node: ast.FunctionDef | ast.Lambda, minor: int) -> SourceCallable
         ("x",),
         (python_node_source_key(read),),
         (),
-        0,
         msgspec.Raw(msgspec.msgpack.encode(ops)),
     )
 
@@ -129,13 +128,6 @@ def test_owned_def_method_and_lambda_skip_visit_and_publish_exact_locations(
             (0,),
             SourceCallableDecision.DISPATCH,
         ),
-        (
-            "def f(x): return x." + "method(" + ",".join(["1"] * 31) + ")",
-            None,
-            "ignore",
-            (0,),
-            SourceCallableDecision.CALL_FORM,
-        ),
     ],
 )
 def test_incompatible_whole_body_is_never_materialized(
@@ -157,7 +149,6 @@ def test_incompatible_whole_body_is_never_materialized(
         ("x",),
         reads,
         receiver,
-        31 if reason == SourceCallableDecision.CALL_FORM else 0,
         msgspec.Raw(b"\xc0"),
     )
     premise = PythonNamespacePremise(None, 0, 0, (), (), frame_locals_writer=writer)
@@ -232,7 +223,6 @@ def test_capture_relocations_bind_only_the_observable_lexical_reads() -> None:
         ("left", "right"),
         (left, right),
         (),
-        0,
         msgspec.Raw(msgspec.msgpack.encode(ops)),
         captures=(
             SourceCapture(left, 1, ((3, 0),)),
@@ -300,9 +290,7 @@ def test_shared_code_owner_rebinds_rust_frame_indices_and_sibling_table() -> Non
         empty,
         (),
     )
-    body = SourceCallableBody(
-        (), (), (), 0, None, frame_without_optional_captures=frame
-    )
+    body = SourceCallableBody((), (), (), None, frame_without_optional_captures=frame)
     source = [
         {"name": "initializer", "ops": declarations},
         {"name": symbol, "ops": [{**original[0], "s_value": symbol}, *original[1:]]},

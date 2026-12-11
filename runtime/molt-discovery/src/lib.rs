@@ -8,6 +8,7 @@
 //! before that implementation is deleted.
 
 pub mod admission;
+pub mod call_arguments;
 pub mod canonical;
 pub mod catalog_generated;
 pub mod closed_world;

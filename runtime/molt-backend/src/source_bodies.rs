@@ -81,9 +81,6 @@ pub struct CallableBody {
     pub captures: Vec<CaptureSite>,
     /// Parameter positions that must lack a stronger static dispatch premise.
     pub dynamic_receivers: Vec<usize>,
-    /// The module-import-sensitive CPython call form is flat in either case
-    /// when this bound is within the target code generator's stack guideline.
-    pub max_call_stack: usize,
     pub ops: Vec<SourceOp>,
     used_global_slots: BTreeMap<String, Option<u32>>,
     used_module_imports: Vec<ImportDependency>,
@@ -268,7 +265,7 @@ struct Emitter<'t> {
     reads: Vec<SourceKey>,
     captures: Vec<CaptureSite>,
     receivers: BTreeSet<usize>,
-    max_call_stack: usize,
+    import_bindings: &'t BTreeSet<Box<str>>,
     exception_label: i64,
     exception_baseline: Option<[String; 2]>,
     next_label: i64,
@@ -331,7 +328,7 @@ impl<'t> Emitter<'t> {
             reads: Vec::new(),
             captures: Vec::new(),
             receivers: BTreeSet::new(),
-            max_call_stack: 0,
+            import_bindings: source.module_import_names(),
             exception_label: SOURCE_FAILURE,
             exception_baseline: None,
             next_label: NO_FRAME_FAILURE + 1,
@@ -492,7 +489,6 @@ impl<'t> Emitter<'t> {
             parameters,
             locals: emitter.locals,
             dynamic_receivers: emitter.receivers.into_iter().collect(),
-            max_call_stack: emitter.max_call_stack,
             reads: emitter.reads,
             captures: capture_uses(emitter.captures, &emitter.ops),
             ops: emitter.ops,
@@ -1822,6 +1818,72 @@ impl<'t> Emitter<'t> {
         Ok(self.value(join, pos))
     }
 
+    fn expanded_call(
+        &mut self,
+        func: NodeId,
+        args: &[NodeId],
+        keywords: &[NodeId],
+        pos: Option<Position>,
+    ) -> Lowered<Operand> {
+        use molt_codegen_abi::object_lifecycle::TYPE_TAG_TUPLE;
+        use molt_discovery::call_arguments::{Step, steps};
+        let callable = self.captured_expression(func)?.name;
+        let mut values = Vec::with_capacity(args.len() + keywords.len());
+        let mut builder: Option<String> = None;
+        for step in steps(self.tree, args, keywords) {
+            let (kind, index, key) = match step {
+                Step::Evaluate(id) => {
+                    values.push(self.captured_expression(id)?.name);
+                    continue;
+                }
+                Step::Positional(index) => (OpKind::CallargsPushPos, index, None),
+                Step::Named(index, name) => (OpKind::CallargsPushKw, index, Some(name)),
+                Step::KeywordStar(index) => (OpKind::CallargsExpandKwstar, index, None),
+                Step::Star {
+                    index,
+                    materialize_tuple,
+                } => {
+                    if materialize_tuple {
+                        let tag = self.int(TYPE_TAG_TUPLE);
+                        let constructor = self.emit_value(OpKind::BuiltinType, [tag], pos);
+                        let iterable = std::mem::take(&mut values[index]);
+                        values[index] =
+                            self.emit_value(OpKind::CallFunc, [constructor, iterable], pos);
+                    }
+                    (OpKind::CallargsExpandStar, index, None)
+                }
+            };
+            // Allocate at the first push. On a failed merge the mapping
+            // retires before the older operands still awaiting expansion.
+            let handle = builder
+                .get_or_insert_with(|| {
+                    let mut op = OpIR::new(OpKind::CallargsNew);
+                    op.s_value = molt_ir::CallArgumentForm::Expanded
+                        .wire_token()
+                        .map(str::to_owned);
+                    self.value(op, pos).name
+                })
+                .clone();
+            let value = std::mem::take(&mut values[index]);
+            if let Some(name) = key {
+                let name = self.string(name);
+                self.emit_value(kind, [handle, name, value], pos);
+            } else {
+                self.emit_value(kind, [handle, value], pos);
+            }
+        }
+        let mut call = OpIR::new(OpKind::CallBind);
+        call.args = Some(vec![
+            callable,
+            builder.expect("expanded calls have operands"),
+        ]);
+        call.cold_mut().argument_custody = Some(vec![
+            ParameterCustody::Borrowed,
+            ParameterCustody::Transferred,
+        ]);
+        Ok(self.value(call, pos))
+    }
+
     fn call(
         &mut self,
         func: NodeId,
@@ -1829,7 +1891,15 @@ impl<'t> Emitter<'t> {
         keywords: &[NodeId],
         pos: Option<Position>,
     ) -> Lowered<Operand> {
-        self.max_call_stack = self.max_call_stack.max(args.len() + 2 * keywords.len());
+        if molt_discovery::call_arguments::expanded(
+            self.tree,
+            func,
+            args,
+            keywords,
+            self.import_bindings,
+        ) {
+            return self.expanded_call(func, args, keywords, pos);
+        }
         let tree = self.tree;
         let Node::Attribute {
             value,

@@ -10,7 +10,6 @@ from __future__ import annotations
 
 from molt.compiler_analysis.python_binding_flow import frame_locals_exposed
 from molt.compiler_analysis.python_function_kind import FunctionKind
-from molt.compiler_analysis.python_call_arguments import STACK_USE_GUIDELINE
 from molt.compiler_analysis.python_binding_facts import reachable_statement_prefix
 from molt.python_private_names import python_definition_name
 from molt.compiler_analysis.python_source_keys import PythonSourceKey
@@ -274,8 +273,6 @@ class FunctionLifecycleMixin(GeneratorMixinBase):
             or self.current_ops[1].args != [2]
         ):
             return SourceCallableDecision.FRAME_LAYOUT
-        if body.max_call_stack > STACK_USE_GUIDELINE:
-            return SourceCallableDecision.CALL_FORM
         for read in body.reads:
             fact = (
                 self.python_binding_index.expression_fact_at(read)

@@ -9,7 +9,7 @@ pub(crate) const TYPE_TAG_STR: i64 = 5;
 pub(crate) const TYPE_TAG_BYTES: i64 = 6;
 pub(crate) const TYPE_TAG_BYTEARRAY: i64 = 7;
 pub(crate) const TYPE_TAG_LIST: i64 = 8;
-pub(crate) const TYPE_TAG_TUPLE: i64 = 9;
+pub(crate) use molt_codegen_abi::object_lifecycle::TYPE_TAG_TUPLE;
 pub(crate) const TYPE_TAG_DICT: i64 = 10;
 pub(crate) const TYPE_TAG_RANGE: i64 = 11;
 pub(crate) const TYPE_TAG_SLICE: i64 = 12;

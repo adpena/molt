@@ -678,6 +678,9 @@ pub fn generate_type_of<B: FrameBuilder>(
     b.get(result)
 }
 
+/// Tuple constructor used to materialize a sole starred argument.
+pub const TYPE_TAG_TUPLE: i64 = 9;
+
 /// The builtin-type tag of `object` (`BUILTIN_TYPE` operand; the frontend's
 /// `BUILTIN_TYPE_TAGS`, the runtime's `builtin_type_bits`).
 pub const BUILTIN_TAG_OBJECT: i64 = 100;

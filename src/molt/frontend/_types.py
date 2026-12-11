@@ -873,7 +873,6 @@ class SourceCallableDecision(StrEnum):
     BINDING = "binding"
     CAPTURE = "capture"
     DISPATCH = "dispatch"
-    CALL_FORM = "call_form"
 
 
 class FuncInfo(TypedDict):
