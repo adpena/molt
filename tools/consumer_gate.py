@@ -17,8 +17,9 @@ tree; it reads no test and runs nothing. A change that touches only generator
 outputs (``tools/generator_manifest.toml``) needs no receipt: the generator
 gates check those bytes.
 
-Presubmit runs importers. An exact committed tree also runs landing-selected
-commands for data readers and tests that need build artifacts. Remaining
+Presubmit runs admitted importers. A deferred group remains owed at landing
+and never counts toward the receipt's importer coverage. An exact committed
+tree also runs landing-selected commands for data readers and tests that need build artifacts. Remaining
 data readers run in postsubmit. The receipt records the commands that ran.
 Prior art: pytest-testmon and Bazel ``rdeps`` select tests by dependency; this
 tool only moves that selection before the commit.
@@ -611,20 +612,13 @@ def admit_importer_groups(
     from tools.molt_dev_policy import SelectedGate
 
     def admit(tools: tuple[str, ...]) -> Mapping[str, str] | str:
-        try:
-            prepared = config.prepare(
-                [
-                    SelectedGate(
-                        f"importer tests ({', '.join(tools)})", tools, pytest=True
-                    )
-                ],
-                baseline=baseline,
-                prepare_python=lambda environment, needed: drv.prepare_gate_environment(
-                    root, environment, requires_python=needed
-                ),
-            )
-        except ValueError as exc:  # an invalid toolchain: the probe's own text
-            return str(exc)
+        prepared = config.prepare(
+            [SelectedGate(f"importer tests ({', '.join(tools)})", tools, pytest=True)],
+            baseline=baseline,
+            prepare_python=lambda environment, needed: drv.prepare_gate_environment(
+                root, environment, requires_python=needed
+            ),
+        )
         if prepared.deferred:
             return "; ".join(item.diagnostic() for item in prepared.deferred)
         return prepared.environments[tools].environment
@@ -864,6 +858,21 @@ def run(
         if run_now and pytest_args is None and exact
         else None
     )
+    # Admit before cache lookup. A subset cannot consume or publish a pass
+    # keyed to the full cohort, even if this host later gains a toolchain.
+    refused_groups: tuple[RefusedGroup, ...] = ()
+    session: Mapping[str, str] = proof_child_environment(os.environ)
+    if farm is None and run_now:
+        try:
+            session, admitted, refused_groups = admit_importer_groups(
+                root, config, needs.groups(run_now)
+            )
+        except (DriverError, ValueError) as exc:
+            return refuse(
+                f"consumer-gate: importer admission failed: {exc}",
+                owed_importers=run_now,
+            )
+        run_now = [test for test in run_now if test in admitted]
     # A local canonical run of an exact tree is keyed (tools/gate_result_cache.py);
     # a farm run proves itself in its own cell.
     key = (
@@ -880,13 +889,6 @@ def run(
         gate_result_cache.restore_logs(reused, {"junit.xml": report})
         importer_argv = presubmit_pytest_argv(root, run_now)
         print(f"consumer-gate: importers reused {key} from {reused['path']}")
-    refused_groups: tuple[RefusedGroup, ...] = ()
-    session: Mapping[str, str] = proof_child_environment(os.environ)
-    if farm is None and run_now and reused is None:
-        session, admitted, refused_groups = admit_importer_groups(
-            root, config, needs.groups(run_now)
-        )
-        run_now = [test for test in run_now if test in admitted]
     if farm is not None:
         from molt.pytest_junit import PytestOutcome, junit_outcomes
 
@@ -903,7 +905,7 @@ def run(
             for index, (tools, files) in enumerate(groups.items(), start=1)
             if index in remote.deferred
         )
-        report = reports[0]
+        report = next((path for path in reports if path.is_file()), None)
         if remote.failure is not None:
             # The farm owns its isolation attempts. A local retry cannot
             # clear a failure from the farm's execution cell.
@@ -1075,15 +1077,14 @@ def run(
                 {"junit.xml": report},
                 results,
             )
-    for group in refused_groups:
-        print(group.line(), file=sys.stderr, flush=True)
-    if refused_groups:
-        return refuse(
-            f"consumer-gate: {len(refused_groups)} importer group(s) deferred; "
-            "the other groups ran",
-            deferred_importers=[group.line() for group in refused_groups],
-            owed_importers=[test for group in refused_groups for test in group.tests],
-        )
+    owed = [test for group in refused_groups for test in group.tests]
+    if owed:
+        for group in refused_groups:
+            print(group.line(), file=sys.stderr, flush=True)
+        print("consumer-gate: owed at landing: " + ", ".join(owed), file=sys.stderr)
+        # Farm requests include the deferred groups. Only executed files
+        # may satisfy a later cohort in proven_gates().
+        run_now = [test for test in run_now if test not in owed]
     if commit_tree(root, paths) != tree:
         print("consumer-gate: the change moved while its tests ran", file=sys.stderr)
         return 1
@@ -1096,6 +1097,8 @@ def run(
         "status": "success",
         "static_gates": statics,
         "importers": run_now,
+        "deferred_importers": [group.line() for group in refused_groups],
+        "owed_importers": owed,
         "canonical_presubmit": pytest_args is None and bool(run_now),
         "pytest_argv": importer_argv,
         "landing_built_importers": {
@@ -1142,6 +1145,7 @@ def _importer_key(
     facts = {
         "argv": list(argv),
         "mode": "consumer",
+        "admitted_importers": list(tests),
         "host": [_normalized_os(), _normalized_arch()],
     }
     inputs = gate_result_cache.declared_inputs(graph, tests, tree)
