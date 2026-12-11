@@ -814,11 +814,15 @@ def report_bytecode(path: Path | str) -> None:
         if name in _REPORTED:
             return
         _REPORTED.add(name)
-    from molt.toolchain_identity import stable_file_sha256
+    # Standard library only: this runs inside the audit hook, mid-import.
+    import hashlib
 
     try:
-        digest = stable_file_sha256(Path(name), label="bytecode cache")
-    except (OSError, ValueError):
+        with open(name, "rb") as handle:
+            digest = hashlib.file_digest(handle, "sha256").hexdigest()
+    except OSError:
+        digest = None
+    if digest is None or stat_token(name) != token:
         _report_file_fact(name, token, None)
         return
     if _SINK is not None:
