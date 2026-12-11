@@ -688,8 +688,17 @@ def test_pre_recording_module_bytecode_remains_an_executed_input(
 
     module = load()
     assert module.VALUE == "first" and Path(module.__cached__) == cached
+    # A loader that is not the source loader (pytest's assertion rewriter)
+    # never reads the path its module's __cached__ names.
+    rewritten = ModuleType("rewritten")
+    rewritten.__spec__ = importlib.util.spec_from_loader("rewritten", object())
+    rewritten.__cached__ = str(tmp_path / "phantom.pyc")
     install_module_view(
-        monkeypatch, "sys", sys, build_command, modules={"early_compiler": module}
+        monkeypatch,
+        "sys",
+        sys,
+        build_command,
+        modules={"early_compiler": module, "rewritten": rewritten},
     )
     ledger = _future_ledger()
     build_command._report_executed_code(ledger)
@@ -697,6 +706,7 @@ def test_pre_recording_module_bytecode_remains_an_executed_input(
     output.write_bytes(b"compiled")
     record, reason = _write(tmp_path, ledger, output)
     assert reason is None and _current(record, output)
+    assert rewritten.__cached__ not in ledger.probes
     cached.write_bytes(
         cached.read_bytes()[:16]
         + marshal.dumps(compile("VALUE = 'second'\n", str(source), "exec"))

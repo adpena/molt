@@ -195,7 +195,9 @@ conflict:
   (HF-1117). The digests cost about 0.054 ms per cache (molt-linux, test
   recordings: 375 caches in 20.03 ms, 241 in 13.21 ms); a recording build
   pays it once, a reuse pays nothing, and `--verbose` prints the count and
-  time. Windows prefixed caches discard the source
+  time. A cache path is an input only for a loader that uses it: a module's
+  `__cached__` binds only when its loader's `get_code` is the standard
+  source loader's. Windows prefixed caches discard the source
   drive ([CPython cache mapping](https://github.com/python/cpython/blob/v3.12.15/Lib/importlib/_bootstrap_external.py#L503-L524));
   the observer keeps their actual cache dependency and refuses record reuse
   when the source drive cannot be recovered. It never guesses a drive. They use the existing explicit file/probe

@@ -16,6 +16,7 @@ from molt.compilation_target import target_name
 from molt.compilation_target import TargetKind, is_wasm_target
 
 import functools
+from importlib.machinery import SourceFileLoader
 import os
 import stat
 import sys
@@ -128,12 +129,20 @@ def _report_executed_code(ledger: _build_record.InputLedger) -> None:
         if isinstance(filename, str):
             ledger.file(filename, _input_report.stat_token(filename), None)
         cached = getattr(module, "__cached__", None)
-        if isinstance(cached, str) and cached != filename:
+        spec = getattr(module, "__spec__", None)
+        if (
+            isinstance(cached, str)
+            and cached != filename
+            and getattr(type(getattr(spec, "loader", None)), "get_code", None)
+            is SourceFileLoader.get_code
+        ):
             # Modules loaded before recording can have executed bytecode even
             # though __file__ names the source. Keep both dependencies; cache
             # validation does not prove equality of their executable code, so
             # the cache binds by content: what ran, or, when this build
             # compiled the source, what the next build will load (HF-1117).
+            # Only the standard source loader's get_code reads and writes
+            # __cached__; under any other loader the path is not an input.
             ledger.bytecode_pending(cached)
         locations = getattr(module, "__path__", ())
         package_roots.update(os.path.abspath(location) for location in locations)
