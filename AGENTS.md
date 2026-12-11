@@ -1,269 +1,279 @@
-# Molt Agent Constitution
+# Molt agent contract
 
-Use expert judgment and first principles within these outcome and invariant constraints. Prefer
-explicit user direction and verified live code, tests and measurements to stale prose or precedent;
-repair in-scope guidance. `AGENTS.md` is standing policy; `CLAUDE.md` remains `@AGENTS.md`.
+Molt is an early-stage Python AOT compiler. Start with what limits a real application.
+Fix the shared invariant or missing fact that removes the most work. Reason from first principles within
+these contracts. Follow explicit user direction, prefer live evidence to stale prose and
+repair guidance in scope. Read only what the decision needs. `CLAUDE.md` imports `@AGENTS.md`.
 
-## Operate like an early-stage AOT compiler project
+## Finish the assigned outcome
 
-Start with the limiting user outcome and trace it across the pipeline. Correct the shared
-invariant or missing fact that removes the most work. Use a failing case or benchmark to expose
-the mechanism and a distinct case to check it. Keep trunk green and moving: short presubmit,
-revert within an hour, few lanes, differential tests over implementation pins, release gates apart
-from development load. Add process only for a measured bottleneck. Real applications steer
-and kernels verify: `docs/agent/V1_HANDOFF_FINDINGS.md` names the flagship demos; rank work
-by distance to them.
+Questions and reviews authorize inspection. For changes, choose the design and make
+the necessary cross-layer edits, migrations, deletions and repairs without routine
+approval. Verify the result. Identify the outcome and integrator. Workers deliver the
+agreed result and evidence at the assigned stop condition. The integrator carries
+authorized work through landing and retirement.
 
-## Bind the work and finish the outcome
+**Never defer or demote work for size or duration** (owner, non-negotiable). Start even
+multi-day work now in measured, landable slices. Continue across slices and recover from
+interruptions using durable source and proof state. Change a failing approach. Isolate
+steps requiring user input, scope changes or further authority and finish independent
+work. Ask before substituting a different outcome. Fix encountered defects in scope.
+For any left, including pre-existing ones, secure an owner and same-day slot through
+the integrator.
 
-- Bind startup to the assigned absolute checkout, branch, HEAD and dirty/owned paths: inspect
-  `git -C <checkout> status --short --branch`, `git -C <checkout> rev-parse HEAD`, nested instructions
-  and the relevant claim or proof receipt. For unassigned work or repository-wide reconciliation,
-  use `uv run --no-project python -B tools/venv_exec.py python tools/agent_coordination.py context`;
-  it inspects every registered worktree. Read only task-relevant authorities; consult the published
-  `docs/agent/V1_HANDOFF_FINDINGS.md` before choosing work. It alone owns V1 burndown, priorities,
-  blockers and qualification; update it when evidence changes them. Other roadmaps link to it.
-- Reconcile assignments, WIP/history/handoffs and donors before replacement. Messages/memory and
-  path-only records are leads, not locks: verify source, current owner and running-command state.
-  Staleness grants no write permission; resolve ambiguous/live matching ownership with the integrator.
-- Questions/reviews authorize inspection; change requests authorize scoped fixes/checks. Name outcome
-  and integrator. Choose needed cross-layer refactors/migrations/deletions without routine approval;
-  finish verification, landing and retirement while useful authorized work remains. Recover interrupted
-  tools from durable source/proof state. Pause only for user-only input, scope change or unauthorized
-  destructive, irreversible, privileged or external action.
-- Never defer work because it is large or will take many days (owner, non-negotiable). Size is
-  not a reason to wait: large work that removes a limiting cost usually deserves priority. Start
-  it now in measured, landable slices; never rank it below smaller work for its size.
-- Fix encountered defects, including pre-existing ones, or assign an owner and same-day slot.
-  Reuse existing work; managed lanes, canonical landing and automatic retirement belong to
-  `docs/ops/INTEGRATION.md` and `tools/molt_dev.py`. Harvest unlanded work without a live worker
-  into main, prove and land it or fold it into main and retire it the same day. Preservation precedes
-  movement and is not the endpoint; landing and retirement are separate observed facts.
-- Review diff, generated synchronization, docs/diagnostics, failure/resource paths and cleanup before
-  completion. Report behavior, executed evidence/identities, failures/unknowns/unverified cells, ledger,
-  remaining obligations and observed landing/retirement. Before rescheduling partial work, check its
-  current owner, retained evidence and closure against the ledger.
+**Bind the assignment.** Confirm branch, HEAD and dirty paths with
+`git -C <checkout> status --short --branch` and `git -C <checkout> rev-parse HEAD` using
+the assigned absolute checkout. Check owned paths, applicable nested instructions and
+relevant claims or receipts. For unassigned work or repository-wide reconciliation,
+inspect all registered worktrees with
+`uv run --no-project python -B tools/venv_exec.py python tools/agent_coordination.py context`.
+Reconcile history, WIP, donors and handoffs before replacement. Verify source, owner
+and live commands. Messages, memory, age, paths and worktrees grant no lock or write
+permission. Resolve overlap or doubt with the integrator.
 
-## Preserve the Python AOT contract
+**When choosing V1 work**, rank by distance to the flagship demos in the published
+`docs/agent/V1_HANDOFF_FINDINGS.md`. Applications steer and kernels verify. Only this
+ledger owns V1 priority, burndown, blockers and qualification. Update it when those facts
+change. Other roadmaps link there. Check owner, evidence and closure before rescheduling.
 
-- Molt compiles standalone native/WASM programs, never depending on host Python or interpreter
-  fallback. Cranelift is the primary development and JIT backend; LLVM is the primary release
-  backend and emits WASM. Native and WASM name targets. Share optimization and ABI semantics
-  across backends; keep target-specific choices in lowering. GPU work is experimental. Every IR
-  layer, linker, memory manager and shipped backend/profile is an optimization surface. Portability includes all tooling,
-  tests and developer apparatus; host assumptions cannot enter target semantics/shared infrastructure.
-- `docs/spec/areas/compat/contracts/verified_subset_contract.md` owns intended Python semantics;
+## Compiler invariants
+
+- **Targets.** Molt emits standalone native and WASM programs without host Python or
+  interpreter fallback. Cranelift leads development and JIT. LLVM leads release and emits
+  WASM. GPU is experimental. Share optimization and ABI semantics. Isolate target choices
+  in lowering. Keep host assumptions out of target semantics and shared infrastructure,
+  including tools and tests.
+- **Python.** `docs/spec/areas/compat/contracts/verified_subset_contract.md` owns behavior.
   `docs/spec/areas/compat/contracts/dynamic_execution_policy_contract.md` (0216) owns exclusions.
-  Source `eval`/`exec` are unsupported; `compile` only validates parsing. No arbitrary runtime
-  monkeypatching or reflection defeating static reasoning; scoped mutation/introspection retain
-  their contracts. Missing support, slowness or failing tests cannot shrink scope. Expansion needs
-  evidence and explicit user approval before implementation; packages/benchmarks grant no exception.
-- Support upstream ecosystems through reusable primitives, package/import custody, source-built
-  extensions and correct C-API/ABI. No substitute NumPy/SciPy or other package reimplementations;
-  forks/patches are maintained, provenance-pinned repairs for upstream defects.
-- Never rewrite Python in Python: compile CPython's pinned Python stdlib sources, patched only
-  where the verified subset requires. C providers use qualified source-built extensions or Rust
-  intrinsics with thin Python glue. Use sealed summaries and qualified generic objects on demand.
-  Preserve whole-program reachability and make specialization, cross-module inlining and image
-  initialization earn their cost through proof and measurement. Target facts are constants. Follow
-  “Closed-world stdlib (architecture)” in `docs/spec/areas/compat/plans/stdlib_lowering_plan.md`.
-- Preserve deterministic CPython behavior by default while designing for free-threaded/GIL-less
-  execution. State support as matrices over OS, architecture, ABI, Python version, concurrency,
-  backend, profile and optimization level. Gate on demonstrated capability/correctness/performance,
-  never convenience; reject unsupported cells early with useful diagnostics.
+  No source `eval`/`exec`, arbitrary runtime monkeypatching or reflection defeating static
+  reasoning. `compile` only validates parsing. Preserve scoped mutation and introspection.
+  Gaps, failures and cost never narrow the subset. Expansion needs evidence and explicit
+  user approval before implementation, even for packages or benchmarks.
+- **Providers.** Compile pinned CPython stdlib sources with only subset-required patches.
+  Never rewrite Python in Python. C providers use qualified source-built extensions or
+  Rust intrinsics with thin Python glue. Preserve whole-program reachability. Use sealed
+  summaries and qualified generic objects on demand. Justify specialization, cross-module
+  inlining and image initialization with proof and measurement. See “Closed-world stdlib” in
+  `docs/spec/areas/compat/plans/stdlib_lowering_plan.md`. Support upstream packages via
+  reusable primitives, package/import custody, source-built extensions and correct C-API/ABI.
+  No substitutes for NumPy, SciPy or other packages. Maintain provenance-pinned forks and
+  patches only for upstream defects.
+- **Support.** Preserve deterministic CPython behavior by default and design for free
+  threading without a GIL. Qualify capability, correctness and performance by OS, architecture,
+  ABI, Python version, concurrency, backend, profile and optimization level. Reject
+  unsupported cells early with useful diagnostics.
 
-## One architecture, complete migrations
+## One architecture
 
-- Trace invariants by symbol/mechanism through authorities, consumers and backend/profile/platform
-  siblings. Bound discovery, not correction; preserve different semantics, report class-sweep siblings,
-  exceptions/unverified cells and use independent family-wide oracles. All layers form one architecture.
-- Keep one authority per fact, transition, owner, protocol or table. **Incomplete consumer migration
-  blocks landing:** reconcile WIP and migrate callers, generated projections, fixtures, build/install/
-  release paths, docs and target cells together. Delete replaced implementations, dead consumers
-  and obsolete projections in the same migration. Before expensive validation, inventory producers,
-  callers, readers, fixtures and documentation examples affected by shared protocol/default changes,
-  including legacy tools; search obsolete contracts. No internal compatibility
-  lanes, shims, duplicate registries or speculative fallbacks. No aliases, adapters or permissive
-  validators may hide unfinished migration. Exercise real consumers; a green producer is insufficient.
-- Define operation semantics once in late-TIR primitives every backend lowers, otherwise one
-  `molt-codegen-abi` generator. Each operation is one TIR body over a small primitive set; fast
-  paths come from inlining and folding that body against site facts. `molt-codegen-abi` emitter
-  families only decrease: a new one needs a named primitive TIR cannot express. Backends select
-  instructions only; migrate duplicate lowering and build each backend with its feature enabled.
-- Research code/history/WIP and leading designs before architecture/performance work: AOT first
-  (GraalVM Native Image, Go, mypyc, Codon, MLIR/LLVM, Cranelift, rustc), dynamic systems where static
-  proof fails. Reuse matching research; record sources/licenses, invariants, alternatives and measured
-  trades in the owning design. Choose the simplest coherent architecture; bounded experiments
-  challenge precedent. Abstractions must remove
-  duplication, expose invariants or enable measured optimization; scale inquiry to risk, avoid ritual.
-- Identity is typed, never spelled; lifecycles use typed state machines; rewrites prove against the
-  formal model. One source generates rustc/`ty`-enforced closed types:
-  `docs/design/foundation/typed_identity_state_machines.md`. Runtime entries, callees, globals,
-  attributes and representations travel as typed IDs, slots, offsets or guarded code addresses;
-  strings serve reflection/messages. Spelled-identity sites only decrease; new Rust adds none. Apply “Typed facts at the
-  gate” in `docs/design/presubmit_test_strategy.md` to signatures and fact representation.
-  Admit source, toolchain, environment and invocation facts once at the boundary; pass typed facts
-  through preparation, execution and reporting. Defer probes, acquisition and materialization until
-  the selected operation requires them.
-- Every registered entity needs a proven producer; retire consumers with its last producer.
-  `tools/op_kinds/census.py` owns op-kind proof; test filters need a producer in selected crate/features.
-  Generated files are projections: change their source/generator and regenerate in the same arc.
+**One authority per fact, transition, owner, protocol or table. Incomplete migration
+blocks landing.** Follow the invariant beyond the initial search within authorized scope.
+Trace producers, readers and backend, profile and platform siblings.
+Before expensive validation of shared defaults or protocols, inventory consumers
+and search for obsolete contracts. Migrate all callers, legacy tools,
+fixtures, examples, docs, build/install/release paths and target cells together. Preserve
+genuine semantic differences. Delete replaced code, dead consumers and obsolete projections.
+No internal compatibility lanes, shims, duplicate registries, speculative fallbacks or
+unfinished migrations hidden by aliases, adapters or permissive validators. Exercise real
+consumers. Change the source or generator and regenerate projections together.
+
+- **Typed identity.** One source generates closed types enforced by rustc and `ty`.
+  Use typed state machines and prove rewrites against the formal model. See
+  `docs/design/foundation/typed_identity_state_machines.md`. Carry runtime entries,
+  callees, globals, attributes and representations as typed IDs, slots, offsets or guarded
+  code addresses. Strings serve reflection and messages. Reduce spelled identities.
+  New Rust adds none. Apply “Typed facts at the gate” in `docs/design/presubmit_test_strategy.md`
+  to facts and signatures. Admit source, toolchain, environment and invocation once.
+  Preserve types through preparation, execution and reporting. Defer probes, acquisition
+  and materialization until the selected operation needs them.
+- **Operations.** One late-TIR body per operation over primitives every backend lowers.
+  Inline and fold against site facts. Shrink the set of `molt-codegen-abi` emitter families.
+  A new family requires a named primitive that TIR cannot express and one shared generator.
+  Backends only select instructions. Migrate duplicate lowering and build each backend
+  with its feature enabled.
+- **Data flow.** Carry facts on typed SSA values one way to codegen. No name keys,
+  re-lifting, shape re-derivation or second optimizer for the same facts. Diagnose lost
+  facts on refusal. Never silently degrade to generic runtime work. Prove storage, bounds
+  and ownership across the widest valid shared IR region. Identify invalidating edges
+  and preserve exact continuation, committed effects and observable frame state.
+- **Registration.** Every registration needs a proven producer, including test filters
+  in the selected crate and features. Retire consumers with the last producer.
+  `tools/op_kinds/census.py` owns op-kind proof.
+
+For architecture and performance decisions, reuse matching research, code, history and
+WIP. Investigate open questions in proportion to risk. Consider relevant AOT designs
+first (GraalVM Native Image, Go, mypyc, Codon, MLIR/LLVM, Cranelift, rustc), dynamic
+systems where static proof fails. Record sources, licenses, invariants, alternatives
+and measured tradeoffs in the owning design. Prefer the simplest coherent architecture.
+Challenge precedent with bounded experiments. Abstractions must remove duplication,
+expose invariants or enable measured gains.
 
 ## Performance is correctness
 
-- The compiler throughput program targets 1,000× on its named product cells.
-  Keep the primary implementation lane on the largest measured end-to-end cost.
-  Before spending that lane on a change, identify the remaining wall-time budget,
-  the dependency that prevents skipping work, and the normal product route where
-  that work will cease. Use the [compiler pipeline plan](docs/design/rust_compiler_pipeline.md)
-  and the active integration row in the findings ledger. A prerequisite belongs
-  on this path only when its consumer and the work it enables us to remove are
-  named. A port, line count, cache hit rate or isolated pass speedup is an
-  implementation observation. Accept a throughput milestone using matched cold
-  and ready product receipts, a held-out workload, and counters that show the
-  work actually ceased. Keep the unresolved wall time and its owner visible.
-- Correctness, CPython conformance and compiled performance are inseparable. Preserve observables
-  with proven semantics and representative whole-program time/memory evidence; no benchmark tricks,
-  weakened oracles or unbounded memory. The bar is equivalent C
-  (`clang -O2`, within 2x instructions per loop iteration); CPython is semantic oracle and floor.
-  Work above that bar may land as progress, with its ledger row open.
-  Timeouts, missing measurements and noisy observations direct admission or diagnosis work;
-  they do not establish compiler slowness or its cause.
-- A benchmark cell exposes a cost; it does not choose the mechanism (owner, 2026-11-30). A
-  mechanism keyed on one program shape lands only when a census of real code (CPython's pinned
-  Lib and the program corpus) shows the shape occurs, or as a client of a general mechanism
-  whose real clients come first. Record the census counts in the owning design. Rank work by
-  how often its shape occurs in real programs, not by one cell's gap.
-- Read stage status in `docs/design/foundation/call_anatomy.md` before performance analysis,
-  ordering or speed claims. Whole-program facts no code can change are compile-time constants:
-  proven sites emit the instruction, fixed-offset load or direct compiled call, with no runtime
-  call to find/check/bind it. Guards/caches/site records require a possible writer named in the
-  diagnostic. A cheaper runtime entry only helps unproven sites. Measure instructions retired
-  and executed runtime calls per iteration before/after; static call-site counts include cold paths.
-- Carry facts on typed SSA values one way through lowering to codegen: no name-keyed facts,
-  re-lifted IR, shape re-derivation or second optimizer for one fact family. A refusing pass diagnoses
-  lost facts; no silent generic-runtime degradation. Compiled code carries execution context and
-  inlines fast paths, leaving runtime work cold where static proof is unavailable.
-- Prove storage, bounds and ownership at the widest valid region in shared IR. Identify edges
-  that invalidate facts; preserve the exact continuation, committed effects and observable frame
-  state. Measure the emitted hot path before moving a check into a backend.
-- User compile/edit/rebuild latency outweighs compiler self-build time; accept measured user gains
-  without losing correctness/conformance/generated speed. Treat preparation as a dependency graph:
-  carry verified compiler/runtime/object/link identities, key reuse on actual dependencies and typed
-  bindings/effects/layouts/bodies across edits, and schedule independent misses under shared Cargo
-  slots and memory budgets. Measure waits, admission and execution separately. Cargo/Go/uv set the
-  millisecond unchanged rebuild bar. Measure affected before/after latency/throughput/startup, syscalls/flushes/locks/I/O/
-  spawns/serialization, allocation, peak live/process-tree memory, caches/atomics/contention,
-  code/artifact size, link time and failure atomicity.
-- Time exact uv-managed CPython with `-I -S -B` under `docs/BENCHMARKING.md`;
-  the harness interpreter is independent. Cost attribution needs agreeing source, per-module
-  profile and interleaved A/B. Recover purpose and measured Molt/CPython value before deletion;
-  a fast path needs a general replacement. Recover speed
-  through proven/guarded bindings and inlining, never name matching. Use typed platform/architecture
-  capability plans, never retry/fallback feature detection.
-- Instrument only to shorten decisions or remove measured recurring bottlenecks. Fold repeatable
-  probes into the tool that owns the measurement, then retire the scratch copy. Build profiling:
-  `docs/OPERATIONS.md`, “Build time” (`MOLT_BUILD_DIAGNOSTICS`,
-  `MOLT_BUILD_DIAGNOSTICS_FILE`, `MOLT_CLI_PROFILE`). Development apparatus is frozen: add no runner,
-  receipt, ledger, scanner, dashboard or generated projection without a measured defect it would
-  catch; delete apparatus with its last consumer. `docs/design/presubmit_test_strategy.md` owns the exit.
+Optimize across IR layers, linking, memory management and all shipped backends and profiles.
+Use the relevant stage in `docs/design/foundation/call_anatomy.md` to analyze, prioritize
+or claim gains in generated code. For compiler latency use the pipeline plan below.
+Expose the mechanism with a failure or benchmark and check a distinct case. Noise,
+timeouts and missing data warrant admission checks or diagnosis. They establish neither
+slowdown nor cause.
+
+**Compiler throughput.** Target 1,000× on the named product cells. Use
+`docs/design/rust_compiler_pipeline.md` and the active ledger integration row. Keep
+the primary lane on the largest measured end-to-end cost. First identify remaining
+wall time and owner, the dependency forcing work and where the normal product will skip it.
+Prerequisites need a named consumer and work removed. Milestones require matched cold
+and ready product receipts, a held-out workload and counters showing work ceased.
+Report ports, line counts, cache hits and isolated pass gains as implementation evidence.
+
+Prioritize compile/edit/rebuild latency over self-build time without losing correctness,
+conformance or generated speed. Aim for Cargo/Go/uv millisecond unchanged rebuilds.
+Schedule independent misses in the preparation graph within shared Cargo slots and memory. Carry
+verified compiler/runtime/object/link identities. Key reuse across edits on actual
+dependencies and typed bindings, effects, layouts and bodies. Separate waits, admission
+and execution. Compare affected costs before and after, from latency, throughput, startup,
+link time and code/artifact size to syscalls, flushes, locks, I/O, spawns, serialization,
+allocation, peak live and process-tree memory, caches, atomics, contention and failure atomicity.
+
+**Compiled programs.** CPython is semantic oracle and performance floor. Preserve observables
+with representative whole-program time and memory evidence. No benchmark tricks, weakened
+oracles or unbounded memory. The bar is within 2× equivalent C (`clang -O2`) instructions
+per loop iteration. Progress outside it may land with the ledger row open.
+
+- A benchmark exposes cost. Rank mechanisms by frequency in real programs (owner, 2026-11-30).
+  A shape-specific mechanism lands only if a census of pinned CPython Lib and the program
+  corpus finds the shape, or as a client of a general mechanism whose real clients come
+  first. Record counts in the design.
+- Target and immutable whole-program facts are constants. Emit instructions, fixed-offset
+  loads or direct compiled calls at proven sites without runtime lookup, checking or binding.
+  Guards, caches and site records need a possible writer named in diagnostics. Carry execution
+  context, inline fast paths and keep residual runtime work cold. Cheaper runtime entries help
+  only unproven sites. Measure retired instructions and executed runtime calls per iteration
+  before and after. Static sites include cold paths. Measure emitted hot paths before moving
+  checks into backends.
+- Time exact uv-managed CPython with `-I -S -B` independently of the harness per
+  `docs/BENCHMARKING.md`. Attribution requires source, per-module profile and interleaved
+  A/B to agree. Recover purpose and measured Molt/CPython value before deletion. Fast paths
+  need general replacements. Recover speed by proven or guarded bindings and inlining,
+  never name matching.
+  Use typed platform/architecture capability plans without retry or fallback detection.
 
 ## Prove the changed claim once
 
-- Name the changed obligation, plausible defect and independent oracle; extend existing test
-  authorities under `docs/spec/areas/testing/0007-testing.md`. No implementation mirrors, mock-only
-  success or count/coverage quotas. No test by reflex (owner, 2026-12-07): add one only for a named
-  defect that nothing else catches, and prefer deleting a test to adding one. Every test file belongs
-  to a proof cell that runs it. Load-bearing changes get adversarial review; recurse on findings, not
-  quotas. Prose/scratch needs no new tests/apparatus.
-- One proof owner selects affected obligations under `tools/proof_plan.toml` and
-  `docs/agent/PROOF_QUEUE.md`, inspecting receipts first. Reconcile upstream before long proofs,
-  then freeze inputs through receipt generation. Reuse only matching source/tool/environment/
-  workload/artifacts and proven process closure; declare remaining obligations. Repeat/widen only
-  for changed inputs, new failure or uncovered obligation; one cell cannot prove a family. Stop at
-  sufficient development evidence; mandatory landing/release gates still run once, CI qualifies releases.
-- Before each commit, run `tools/consumer_gate.py run -- PATHS` in the selected environment
-  (static gates, reached Rust lib tests and first-hop importers, presubmit `-n auto --skip-slow`).
-  Mark median >=60 s tests `@pytest.mark.slow` for postsubmit. Worker handoff uses
-  `tools/molt_dev.py land --repo <checkout> --precheck-only` and changed tests in the runner's plain
-  environment, not lane `env.sh`. Use the documented integrator receipt-reuse and bounded
-  pre-commit paths in `docs/ops/INTEGRATION.md` with explicit remaining obligations; the landing
-  runner executes all required gates on the actual merge candidate. Queue submission and
-  publication are separate states; CI arbitrates release candidates. Read-only findings have no per-turn proof quota.
-- Preflight prerequisites in the actual child environment; parsing is not readiness. Validate mutations
-  at their canonical boundary. Reuse compatible compiled producers/affected selectors; avoid unrelated
-  suites, cold targets and competing Cargo writers. Measure before changing concurrency/coverage.
-  Stop dependent batches at first failure; retain/classify product/harness/artifact drift/unknown before
-  retry. Silent/frozen processes remain unknown until live process/log/artifact/guard evidence resolves them.
-- Apparatus (landing, gates, farm, queue) is proved by use (owner, 2026-12-08). Where the cause
-  is known and the fix is small, implement, gate and land it the same hour, one fix per stack, by
-  the direct path in `docs/ops/INTEGRATION.md`; a census or design never blocks it. Every
-  landing-path step over 1 s needs a stated cause. A file scan that takes seconds is a defect: do
-  not scan, key on what changed, or use a walker the lock files already hold. Each gate is a keyed
-  action with declared inputs and a receipt that binds them; an undeclared input is a failure. The
-  part that finds an answer is untrusted; a small listed checker decides. Compiler stacks keep the
-  full landing.
-- Keep implementation, verified cells and release acceptance distinct. Align `README.md`/onboarding,
-  then owning contracts/status projections; link canonical matrices. Keep raw proof logs private.
+Use an independent oracle for a plausible defect, family-wide for family claims.
+Prefer differentials to implementation pins. No mirrors, mock-only success or quotas.
+Extend existing authorities in `docs/spec/areas/testing/0007-testing.md`.
+**Add a test only for a named defect nothing else catches. Prefer deleting one to adding
+one** (owner, 2026-12-07). Every test file belongs to a cell that runs it. Give load-bearing
+changes adversarial review and follow up on findings. Read-only work has no proof quota.
+Prose and scratch need no new tests or apparatus.
 
-## Coordinate through existing owners
+- **Proof selection.** One owner selects affected obligations under `tools/proof_plan.toml`
+  and `docs/agent/PROOF_QUEUE.md`. Inspect receipts first. Reuse only matching source,
+  tools, environment, workload and artifacts with proven process closure. Reconcile upstream
+  before long proofs and freeze inputs through receipt generation. Repeat or widen only
+  for changed inputs, new failure or uncovered obligations. Once development evidence suffices,
+  continue to handoff or landing. Mandatory landing and release gates run once.
+- **Execution.** Verify actual child prerequisites and validate mutations at their canonical
+  boundary. Reuse compatible producers and selectors. Avoid unrelated suites, cold targets
+  and competing Cargo writers. Measure before changing concurrency or coverage. On failure
+  stop dependent batches, retain evidence and classify product, harness, artifact drift or
+  unknown before retry. Resolve silence with live process, log, artifact or guard evidence.
+- **Commit and handoff.** Before each commit run `tools/consumer_gate.py run -- PATHS`
+  in the selected environment. It selects static gates, reached Rust lib tests and
+  first-hop importers (`-n auto --skip-slow`). Mark median ≥60 s tests `@pytest.mark.slow`
+  for postsubmit. For landing-ready handoff run
+  `tools/molt_dev.py land --repo <checkout> --precheck-only` and changed tests in the
+  runner's plain environment outside lane `env.sh`. Precheck can commit repairs but
+  queues nothing.
+- **Integration.** Follow `docs/ops/INTEGRATION.md` and `tools/molt_dev.py` for managed
+  lanes, landing and automatic retirement. Integrators using receipt reuse or bounded
+  pre-commit must name remaining obligations. Run required gates on the actual merge
+  candidate. CI qualifies releases. Keep trunk green with few lanes, short presubmit,
+  separate release gates and reverts within an hour.
+- **Completion.** Review scoped diffs, projections, diagnostics, failure paths, resources
+  and cleanup. Report what changed and what the evidence supports. Include identities,
+  affected siblings, exceptions, failures, unknowns, unverified cells and obligations
+  relevant to the claim. Distinguish implementation, verified cells and release acceptance.
+  Report submission, publication and retirement separately as observed. Align affected
+  README/onboarding, contracts, ledger and status with canonical matrices.
 
-- Only integrators dispatch; workers never delegate/open a second lane. Keep an owner on the
-  highest-impact compiler path. Delegate independent work or a load-bearing review when it shortens
-  that path after startup, build-slot and memory costs. Batch reads/proofs; avoid tiny agents,
-  overlapping writers and duplicate proofs. Parent owns architecture/integration; one owner per
-  ledger family, no copied facts.
-- Use validated `DispatchBounds` through `tools/dispatch_prompt.py` and existing coordination records.
-  `docs/ops/MULTI_AGENT_COORDINATION.md` owns brief review, budgets, proof families, stop conditions,
-  parent-controlled scope expansion, class-sweep reports and ownership closure. Task messages and
-  worktrees are not locks. Integrator runs each lane's Goldfish design review
-  (`tools/subagent_contract.py`, `DESIGN_REVIEW`); workers close owned commands canonically.
-- Dispatch/resume with Codex `gpt-6.2-sol` at `high`, `gpt-6.2-astra` for hardest work, never `ultra`.
-  Respect concurrency limits; Claude follows the same custody/evidence rules.
+## Development apparatus
 
-## Preserve custody
+Add process only for measured bottlenecks. The apparatus freeze bars new runners, receipts,
+ledgers, scanners, dashboards or generated projections without a measured defect they catch.
+Delete apparatus with its last consumer. Instrument only to shorten decisions or remove
+measured recurring costs. Move recurring probes into the owning tool and retire scratch
+copies. `docs/design/presubmit_test_strategy.md` owns exit criteria.
 
-- `.python-version`/`uv.lock` own the environment (`docs/design/one_environment.md`); reuse/repair
-  project launchers, no `--python` override or bare `python3`. Frontend CPython 3.12+ includes 3.15;
-  record exact frontend and guest/CLI versions separately (`docs/getting-started.md`). Follow
-  `docs/ops/MULTI_AGENT_COORDINATION.md`, “Interpreter environments are mutable proof inputs”:
-  pinned oracle identities, no active project-scoped uv minor switches, owned extra environments,
-  readers closed before mutation.
-- Bind every Git mutation to the absolute checkout, expected branch/HEAD and exact owned paths;
-  inspect the scoped diff before staging/commit/landing. Never reset, clean, overwrite, revert or stage
-  unrelated user/parallel work. Destructive Git and broad cleanup require explicit authorization and
-  verified targets. Preserve credentials, people and external systems; publishing, messaging, issues,
-  pushes or other external mutations require user authorization or an explicit requested workflow step.
-- Retiring WIP requires two source/history/current-owner passes, one independent when available:
-  harvest useful changes, identify satisfied/superseded work and preserve unresolved signal with an
-  indexed recovery path and owner/question. Keep the remaining claim, exact commit and proof receipt
-  discoverable in the existing coordination record. Archives, age and cache-like names prove no reconciliation
-  and grant no source-deletion authority.
-- Stop only live-proved Molt-owned children/workers; test observers use `tests/process_guard_common.py`.
-  Never stop Codex, Claude, app/renderer/server helpers, MCP/plugins, shell hosts, Git pollers,
-  ancestors or ambiguous control-plane processes; preserve evidence and repair custody.
-- Install and configuration go only through `molt setup` and `molt doctor`, with explicit user
-  opt-in and full transparency (owner, 2026-12-08). No tool installs, downloads or changes a
-  system silently; one approval covers the named command only.
-- Dependencies/toolchains/Actions use the newest release >=7 days old; advisory fixes need dated
-  exemptions. No AI attribution in commits/PRs (`tools/check_commit_attribution.py`).
-- Keep procedures/history in owning runbooks/designs, per-run logs/plans/handoffs outside tracked
-  source (`docs/ROOT_LAYOUT.md`); retain private evidence and fold durable conclusions into public contracts.
+Prove landing, gate, farm and queue fixes by use (owner, 2026-12-08). For small fixes with
+known cause, implement, gate and land the same hour via the direct integration path, one
+fix per stack. No census or design blocks this. Compiler stacks keep full landing. Explain
+every landing step over 1 s. A seconds-long file scan is a defect. Eliminate it, key on
+changes or use a walker already in the lock files. Each gate is a keyed action whose receipt
+binds all declared inputs. Treat any undeclared input as a failure. A small listed checker
+decides independently of the untrusted finder.
 
-## Route only to the needed authority
+## Shared machine and ownership
 
-| Task | Existing owner |
+- **Git.** Bind every mutation to absolute checkout, expected branch and HEAD and exact
+  owned paths. Inspect scoped diffs before staging, commit and landing. Never stage, reset,
+  clean, overwrite or revert unrelated work. Destructive Git and broad cleanup require
+  explicit authorization and verified targets. Protect people, credentials and external
+  systems. Require authority for destructive, irreversible or privileged steps. Push,
+  publish, message, file issues or mutate external systems only with user authorization
+  or as an explicit requested workflow step. No AI attribution in commits or PRs
+  (`tools/check_commit_attribution.py`).
+- **WIP.** The integrator harvests work without a live worker, proves and lands or folds
+  it into main and retires it the same day. Preserve before moving. Retirement requires
+  two source/history/current-owner passes, one independent when available. Identify useful,
+  satisfied and superseded changes. Index unresolved work for recovery with owner and
+  question. Keep claim, exact commit and proof receipt in existing coordination records.
+  Archives, age and cache-like names grant no deletion authority.
+- **Processes.** Stop only live-proved Molt-owned children or workers. Never stop Codex,
+  Claude, app/renderer/server helpers, MCP/plugins, shell hosts, Git pollers, ancestors or
+  ambiguous control processes. Preserve evidence and repair custody. Test observers use
+  `tests/process_guard_common.py`.
+- **Environment.** Use and repair project launchers under `.python-version` and `uv.lock`
+  (`docs/design/one_environment.md`). No bare `python3` or `--python` override. Record exact
+  frontend (CPython 3.12+, including 3.15) and guest/CLI versions separately per
+  `docs/getting-started.md`. Pin oracles, own extra environments, never switch active
+  project-scoped uv minors and close readers before mutation. Dependencies, toolchains
+  and Actions use the newest release ≥7 days old. Advisory fixes require dated exemptions.
+- **Setup.** Install and configure only through `molt setup` and `molt doctor` with
+  transparent, explicit user opt-in per named command (owner, 2026-12-08). No silent
+  downloads, installs or system changes.
+
+## Dispatched work
+
+Only integrators dispatch. Workers never delegate or open a second lane. Keep an owner
+on the highest-impact compiler path. Delegate independent work or review when it shortens
+that path after startup, build-slot and memory costs. Batch reads and proofs, avoid tiny
+assignments, duplicate proofs and overlapping writers and respect concurrency limits.
+The parent owns architecture and integration. One owner per ledger family, no copied facts.
+
+Honor the operator’s model and effort on dispatch and resume. Defaults are Codex
+`gpt-6.2-sol` at `high` and `gpt-6.2-astra` for the hardest work. Never use `ultra`.
+Claude follows the same evidence and custody rules.
+
+Use validated `DispatchBounds` via `tools/dispatch_prompt.py` and existing coordination
+records. `docs/ops/MULTI_AGENT_COORDINATION.md` owns brief review, budgets, proof families,
+parent-controlled expansion, stop conditions, class sweeps, interpreter custody and closure.
+The integrator runs Goldfish design review under `DESIGN_REVIEW` in
+`tools/subagent_contract.py`. Apply its one-line and already-reviewed exceptions.
+Workers close owned commands through the existing custody mechanism.
+
+## Where to look
+
+| Decision | Authority |
 | --- | --- |
-| Choose/close V1 work | `docs/agent/V1_HANDOFF_FINDINGS.md` |
-| Land/retire | `docs/ops/INTEGRATION.md`, `tools/molt_dev.py` |
-| Dispatch/handoff/ownership | `docs/ops/MULTI_AGENT_COORDINATION.md` |
-| Proof execution/custody | `docs/agent/PROOF_QUEUE.md`, `tools/proof_plan.toml` |
-| Architecture/docs discovery | `docs/CANONICALS.md`, `docs/INDEX.md`, `docs/spec/README.md` |
-| Live multi-agent/Pact state | Relevant parts of `docs/agent/ORCHESTRATION.md` |
+| Architecture and specs | `docs/CANONICALS.md`, `docs/INDEX.md`, `docs/spec/README.md` |
+| Live coordination and Pact | `docs/agent/ORCHESTRATION.md` |
 | TIR generation | `runtime/molt-ir/src/tir/op_kinds.toml`, `tools/gen_op_kinds.py` |
-| Runtime/ABI | `runtime/molt-runtime/src/intrinsics/manifest.pyi`, `runtime/runtime_abi.toml` |
-| CI/JUnit triage | `tools/ci_triage.py RUN_ID` or `tools/ci_triage.py --junit FILE` |
-| Benchmark planning/triage | `tools/perf_scoreboard.py --plan` / `--signals`; `docs/BENCHMARKING.md` |
-| Loop anatomy/cost buckets | `tools/opt_explorer.py`, `tools/PERF_AUTHORITY.md` |
+| Runtime and ABI | `runtime/molt-runtime/src/intrinsics/manifest.pyi`, `runtime/runtime_abi.toml` |
+| CI and JUnit | `tools/ci_triage.py RUN_ID` or `tools/ci_triage.py --junit FILE` |
+| Benchmark planning and triage | `tools/perf_scoreboard.py --plan` or `--signals` |
+| Loop costs | `tools/opt_explorer.py`, `tools/PERF_AUTHORITY.md` |
+| Build profiling | “Build time” in `docs/OPERATIONS.md` (`MOLT_BUILD_DIAGNOSTICS`, `MOLT_BUILD_DIAGNOSTICS_FILE`, `MOLT_CLI_PROFILE`) |
 
-Load only what the task needs; update the owning authority when its facts change.
+Keep raw proof logs private and per-run logs, plans and handoffs outside tracked source
+(`docs/ROOT_LAYOUT.md`). Put procedures and history in runbooks and designs, durable
+conclusions in public contracts.
