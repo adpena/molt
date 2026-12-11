@@ -521,11 +521,9 @@ def render_rust(schema: Schema) -> str:
     lines.extend(["\npub const NATIVE_CALLABLE_ABIS: &[&str] = &[\n"])
     for abi in schema.abis:
         lines.append(f"    {abi.constant},\n")
-    choices = ", ".join(abi.token for abi in schema.abis)
     lines.extend(
         [
-            "];\n",
-            f"pub const NATIVE_CALLABLE_ABI_CHOICES: &str = {_rust_string(choices)};\n\n",
+            "];\n\n",
             "#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, "
             "serde::Deserialize, serde::Serialize)]\n",
             "pub enum NativeCallableAbi {\n",
@@ -763,9 +761,6 @@ def render_rust(schema: Schema) -> str:
         [
             "        _ => None,\n",
             "    }\n",
-            "}\n\n",
-            "pub fn is_known_native_callable_abi(abi: &str) -> bool {\n",
-            "    parse_native_callable_abi(abi).is_some()\n",
             "}\n\n",
             "#[cfg(test)]\n",
             "mod tests {\n",

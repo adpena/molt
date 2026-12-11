@@ -231,10 +231,7 @@ impl OpRouting {
                 .native_callable_symbol
                 .as_deref()
                 .map(|symbol| names.intern(symbol)),
-            native_callable_abi: cold.native_callable_abi.as_deref().map(|abi| {
-                crate::native_callable_abi::parse_native_callable_abi(abi)
-                    .expect("SimpleIR admits callable ABI")
-            }),
+            native_callable_abi: cold.native_callable_abi,
             method_site: cold.method_site,
             python_signature: cold
                 .python_signature

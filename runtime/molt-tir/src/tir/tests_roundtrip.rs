@@ -1207,7 +1207,8 @@ mod tests {
                     Some(molt_ir::tir::op_routing::NativeCallableBinding::DirectSymbol);
                 cold.native_callable_symbol =
                     Some("molt_nativepkg_ndimage_distance_transform_edt".into());
-                cold.native_callable_abi = Some("molt.object_call_v1".into());
+                cold.native_callable_abi =
+                    Some(molt_ir::native_callable_abi::NativeCallableAbi::ObjectCallV1);
             }),
             op_args(molt_ir::OpKind::Ret, &["out"]),
         ];
@@ -1229,8 +1230,8 @@ mod tests {
             Some("molt_nativepkg_ndimage_distance_transform_edt")
         );
         assert_eq!(
-            invoke.cold().native_callable_abi.as_deref(),
-            Some("molt.object_call_v1")
+            invoke.cold().native_callable_abi,
+            Some(molt_ir::native_callable_abi::NativeCallableAbi::ObjectCallV1)
         );
     }
 

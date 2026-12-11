@@ -449,7 +449,10 @@ fn direct_and_dynamic_calls_release_only_discarded_owned_results() {
                                 molt_ir::tir::op_routing::NativeCallableBinding::DirectSymbol
                             });
                             cold.native_callable_symbol = native_abi.map(|_| "native_probe".into());
-                            cold.native_callable_abi = native_abi.map(str::to_string);
+                            cold.native_callable_abi = native_abi.map(|abi| {
+                                molt_ir::native_callable_abi::parse_native_callable_abi(abi)
+                                    .expect("fixture names a declared ABI")
+                            });
                         }),
                         OpIR {
                             args: Some(vec![if bound { "result" } else { "value" }.into()]),

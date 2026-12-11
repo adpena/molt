@@ -219,7 +219,7 @@ transport = "always"
 
 [[field]]
 name = "native_callable_abi"
-type = "Option<String>"
+type = "Option<crate::native_callable_abi::NativeCallableAbi>"
 place = "cold"
 transport = "always"
 

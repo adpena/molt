@@ -14,8 +14,6 @@ pub const NATIVE_CALLABLE_ABIS: &[&str] = &[
     NATIVE_CALLABLE_ABI_FORWARD_F32_V1,
     NATIVE_CALLABLE_ABI_PYINIT_MODULE_V1,
 ];
-pub const NATIVE_CALLABLE_ABI_CHOICES: &str =
-    "molt.object_call_v1, molt.object_callargs_v1, molt.forward_f32_v1, molt.pyinit_module_v1";
 
 #[derive(
     Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, serde::Deserialize, serde::Serialize,
@@ -248,10 +246,6 @@ pub fn parse_native_callable_abi(abi: &str) -> Option<NativeCallableAbi> {
         NATIVE_CALLABLE_ABI_PYINIT_MODULE_V1 => Some(NativeCallableAbi::PyinitModuleV1),
         _ => None,
     }
-}
-
-pub fn is_known_native_callable_abi(abi: &str) -> bool {
-    parse_native_callable_abi(abi).is_some()
 }
 
 #[cfg(test)]

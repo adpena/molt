@@ -339,14 +339,16 @@ impl SimpleBackend {
         self.admit_program(&ir).map_err(|error| error.to_string())?;
         self.set_module_context(linkage);
         let backend = self.selected_object_backend();
-        let program = self.prepare_native_codegen(
-            &mut ir,
-            source_facts,
-            backend,
-            true,
-            backend_timing_enabled(&self.environment),
-            &std::time::Instant::now(),
-        );
+        let program = self
+            .prepare_native_codegen(
+                &mut ir,
+                source_facts,
+                backend,
+                true,
+                backend_timing_enabled(&self.environment),
+                &std::time::Instant::now(),
+            )
+            .map_err(|error| error.to_string())?;
         let mut linkage = self
             .module_context
             .take()

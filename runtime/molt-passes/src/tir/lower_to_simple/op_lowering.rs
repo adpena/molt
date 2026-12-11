@@ -393,10 +393,7 @@ fn lower_op(
                         .native_callable_symbol
                         .as_ref()
                         .map(|&name| names.resolve(name).to_owned());
-                    cold.native_callable_abi = op
-                        .routing()
-                        .native_callable_abi
-                        .map(|abi| abi.token().to_owned());
+                    cold.native_callable_abi = op.routing().native_callable_abi;
                 }),
             )
         }

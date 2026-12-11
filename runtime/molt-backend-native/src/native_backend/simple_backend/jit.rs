@@ -238,14 +238,16 @@ impl SimpleBackend {
             .map_err(JitCompileError::Admission)?;
         let timing = backend_timing_enabled(&self.environment);
         let compile_start = std::time::Instant::now();
-        let program = self.prepare_native_codegen(
-            &mut ir,
-            None,
-            NativeCodegenBackend::Cranelift,
-            true,
-            timing,
-            &compile_start,
-        );
+        let program = self
+            .prepare_native_codegen(
+                &mut ir,
+                None,
+                NativeCodegenBackend::Cranelift,
+                true,
+                timing,
+                &compile_start,
+            )
+            .map_err(JitCompileError::FunctionReferences)?;
         self.stage_jit_program(program, timing, compile_start)
     }
 
