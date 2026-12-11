@@ -1,11 +1,13 @@
 //! Numeric type bridge — PyLong_*, PyFloat_*, PyBool_*.
 
 use crate::abi_types::{
-    IMMORTAL_REFCNT, Py_False, Py_True, Py_complex, Py_ssize_t, PyComplexObject, PyFloatObject,
-    PyLongObject, PyLongValue, PyObject,
+    CLongDigit, CLongShape, CLongSign, CLongTag, Py_False, Py_True, Py_complex, Py_ssize_t,
+    PyComplexObject, PyFloatObject, PyLongObject, PyLongValue, PyObject,
 };
 use crate::bridge::{GLOBAL_BRIDGE, ResolvedPyObject, RuntimeValue, resolved_molt_handle};
 use crate::hooks::hooks_or_stubs;
+use molt_codegen_abi::NameId;
+use molt_codegen_abi::{CPYTHON_LONG_DIGIT_BITS, CPYTHON_LONG_SMALL_MAX, CPYTHON_LONG_SMALL_MIN};
 use molt_lang_obj_model::MoltObject;
 use molt_lang_obj_model::float_bits::{
     FloatNarrowError, f16_bits_to_f64, f32_bits_to_f64, f64_to_f16_bits, f64_to_f32_bits,
@@ -32,7 +34,7 @@ fn py_long_from_i64(v: i64) -> *mut PyObject {
 }
 
 fn py_long_from_u64(v: u64) -> *mut PyObject {
-    if v <= SMALL_INT_MAX as u64
+    if v <= CPYTHON_LONG_SMALL_MAX as u64
         && let Some(ptr) = cached_small_int_ptr(v as i64)
     {
         return ptr;
@@ -105,7 +107,7 @@ fn py_long_value(op: *mut PyObject) -> Result<LongValue, LongError> {
     if !crate::bridge::admit_reference(op) {
         return Err(LongError::Raised);
     }
-    if let Some(tag) = unsafe { layout_long_tag(op) } {
+    if let Some(tag) = unsafe { layout_long_shape(op) } {
         return unsafe { layout_long_value(op, tag) };
     }
     Err(LongError::NotInt)
@@ -240,50 +242,32 @@ fn masked_unsigned_value(op: *mut PyObject, width: u32) -> Result<u64, CheckedLo
     })
 }
 
-const PYLONG_BITS_IN_DIGIT: usize = 30;
-const PYLONG_SIGN_MASK: usize = 3;
-const PYLONG_ZERO_TAG: usize = 1;
-const PYLONG_NEGATIVE_TAG: usize = 2;
-
 // CPython's one canonical small-integer family. These objects are built in
 // static storage, carry the public compact-PyLong layout, and are immortal, so
 // all threads observe one deterministic pointer without initialization locks,
 // refcount writes, bridge-ledger entries, or heap traffic. The range is part of
-// CPython's public implementation behavior (`_PY_NSMALLNEGINTS == 5`,
-// `_PY_NSMALLPOSINTS == 257`); values outside it retain ordinary object
-// identity and must never be interned by value.
-const SMALL_INT_MIN: i64 = -5;
-const SMALL_INT_MAX: i64 = 256;
-const SMALL_INT_COUNT: usize = (SMALL_INT_MAX - SMALL_INT_MIN + 1) as usize;
+// CPython's 3.15 implementation behavior. Values outside it retain ordinary
+// object identity and must never be interned by value.
+const SMALL_INT_COUNT: usize = (CPYTHON_LONG_SMALL_MAX - CPYTHON_LONG_SMALL_MIN + 1) as usize;
 
 const fn build_small_int_cache() -> [PyLongObject; SMALL_INT_COUNT] {
     let mut values = [const {
         PyLongObject {
-            ob_base: PyObject {
-                ob_refcnt: IMMORTAL_REFCNT,
-                ob_type: std::ptr::null_mut(),
-            },
+            ob_base: PyObject::static_immortal(std::ptr::null_mut()),
             long_value: PyLongValue {
-                lv_tag: PYLONG_ZERO_TAG,
+                lv_tag: CLongTag::new(CLongSign::Zero, 0).unwrap().small(),
                 ob_digit: [0],
             },
         }
     }; SMALL_INT_COUNT];
     let mut index = 0;
     while index < SMALL_INT_COUNT {
-        let value = SMALL_INT_MIN + index as i64;
-        let (tag, digit) = if value == 0 {
-            (PYLONG_ZERO_TAG, 0)
-        } else if value < 0 {
-            ((1 << 3) | PYLONG_NEGATIVE_TAG, (-value) as u32)
-        } else {
-            (1 << 3, value as u32)
-        };
+        let value = CPYTHON_LONG_SMALL_MIN + index as i64;
+        let sign = CLongSign::from_number(value.signum()).unwrap();
+        let digit = value.unsigned_abs() as CLongDigit;
+        let tag = CLongTag::new(sign, (digit != 0) as usize).unwrap().small();
         values[index] = PyLongObject {
-            ob_base: PyObject {
-                ob_refcnt: IMMORTAL_REFCNT,
-                ob_type: &raw mut crate::abi_types::PyLong_Type,
-            },
+            ob_base: PyObject::static_immortal(&raw mut crate::abi_types::PyLong_Type),
             long_value: PyLongValue {
                 lv_tag: tag,
                 ob_digit: [digit],
@@ -306,10 +290,10 @@ static SMALL_INT_CACHE: SmallIntCache = SmallIntCache(UnsafeCell::new(build_smal
 
 #[inline]
 pub(crate) fn cached_small_int_ptr(value: i64) -> Option<*mut PyObject> {
-    if !(SMALL_INT_MIN..=SMALL_INT_MAX).contains(&value) {
+    if !(CPYTHON_LONG_SMALL_MIN..=CPYTHON_LONG_SMALL_MAX).contains(&value) {
         return None;
     }
-    let index = (value - SMALL_INT_MIN) as usize;
+    let index = (value - CPYTHON_LONG_SMALL_MIN) as usize;
     let base = SMALL_INT_CACHE.0.get().cast::<PyLongObject>();
     Some(unsafe { base.add(index).cast::<PyObject>() })
 }
@@ -330,7 +314,7 @@ pub(crate) fn cached_small_int_bits_from_ptr(ptr: *mut PyObject) -> Option<u64> 
     if index >= SMALL_INT_COUNT {
         return None;
     }
-    let value = SMALL_INT_MIN + index as i64;
+    let value = CPYTHON_LONG_SMALL_MIN + index as i64;
     MoltObject::try_from_int(value).map(MoltObject::bits)
 }
 
@@ -338,7 +322,7 @@ pub(crate) fn cached_small_int_bits_from_ptr(ptr: *mut PyObject) -> Option<u64> 
 pub(crate) fn is_cached_small_int_handle(bits: u64) -> bool {
     MoltObject::from_bits(bits)
         .as_int()
-        .is_some_and(|value| (SMALL_INT_MIN..=SMALL_INT_MAX).contains(&value))
+        .is_some_and(|value| (CPYTHON_LONG_SMALL_MIN..=CPYTHON_LONG_SMALL_MAX).contains(&value))
 }
 
 /// True when `op` carries the public CPython long layout directly.
@@ -415,48 +399,38 @@ unsafe fn layout_complex_value(op: *mut PyObject) -> Option<Py_complex> {
     Some(unsafe { std::ptr::read_unaligned(field) })
 }
 
-unsafe fn layout_long_tag(op: *mut PyObject) -> Option<usize> {
+unsafe fn read_long_tag(op: *mut PyObject) -> CLongTag {
+    let field = unsafe { &raw const (*op.cast::<PyLongObject>()).long_value.lv_tag };
+    unsafe { field.read_unaligned() }
+}
+
+unsafe fn layout_long_shape(op: *mut PyObject) -> Option<CLongShape> {
     if !unsafe { has_layout_long(op) } {
         return None;
     }
-    Some(unsafe {
-        std::ptr::read_unaligned(
-            &raw const (*op.cast::<crate::abi_types::PyLongObject>())
-                .long_value
-                .lv_tag,
-        )
-    })
+    unsafe { read_long_tag(op) }.shape()
 }
 
-#[inline]
-fn layout_long_sign(tag: usize) -> i8 {
-    match tag & PYLONG_SIGN_MASK {
-        PYLONG_ZERO_TAG => 0,
-        PYLONG_NEGATIVE_TAG => -1,
-        _ => 1,
-    }
-}
-
-unsafe fn layout_long_digit(op: *mut PyObject, index: usize) -> u32 {
+unsafe fn layout_long_digit(op: *mut PyObject, index: usize) -> CLongDigit {
     let first = unsafe {
         &raw const (*op.cast::<crate::abi_types::PyLongObject>())
             .long_value
             .ob_digit
     }
-    .cast::<u32>();
+    .cast::<CLongDigit>();
     unsafe { std::ptr::read_unaligned(first.add(index)) }
 }
 
-unsafe fn layout_long_value(op: *mut PyObject, tag: usize) -> Result<LongValue, LongError> {
-    let sign = layout_long_sign(tag);
-    let digits = tag >> 3;
+unsafe fn layout_long_value(op: *mut PyObject, tag: CLongShape) -> Result<LongValue, LongError> {
+    let sign = tag.sign.as_number();
+    let digits = tag.digits;
     if sign == 0 || digits == 0 {
         return Ok(LongValue::Signed(0));
     }
     let mut magnitude = 0u128;
     for index in (0..digits.min(3)).rev() {
-        magnitude =
-            (magnitude << PYLONG_BITS_IN_DIGIT) | unsafe { layout_long_digit(op, index) } as u128;
+        magnitude = (magnitude << CPYTHON_LONG_DIGIT_BITS)
+            | unsafe { layout_long_digit(op, index) } as u128;
     }
     if digits > 3 || magnitude > u64::MAX as u128 {
         let low = magnitude as u64;
@@ -488,19 +462,19 @@ unsafe fn layout_long_value(op: *mut PyObject, tag: usize) -> Result<LongValue, 
     }
 }
 
-unsafe fn layout_long_num_bits(op: *mut PyObject, tag: usize) -> usize {
-    let digits = tag >> 3;
+unsafe fn layout_long_num_bits(op: *mut PyObject, tag: CLongShape) -> usize {
+    let digits = tag.digits;
     if digits == 0 {
         return 0;
     }
     let top = unsafe { layout_long_digit(op, digits - 1) };
     (digits - 1)
-        .saturating_mul(PYLONG_BITS_IN_DIGIT)
+        .saturating_mul(CPYTHON_LONG_DIGIT_BITS)
         .saturating_add((u32::BITS - top.leading_zeros()) as usize)
 }
 
-unsafe fn layout_long_magnitude_is_power_of_two(op: *mut PyObject, tag: usize) -> bool {
-    let digits = tag >> 3;
+unsafe fn layout_long_magnitude_is_power_of_two(op: *mut PyObject, tag: CLongShape) -> bool {
+    let digits = tag.digits;
     let mut seen = false;
     for index in 0..digits {
         let digit = unsafe { layout_long_digit(op, index) };
@@ -517,13 +491,13 @@ unsafe fn layout_long_magnitude_is_power_of_two(op: *mut PyObject, tag: usize) -
 
 unsafe fn layout_long_as_byte_array(
     op: *mut PyObject,
-    tag: usize,
+    tag: CLongShape,
     bytes: *mut u8,
     n: usize,
     little_endian: c_int,
     is_signed: c_int,
 ) -> c_int {
-    let sign = layout_long_sign(tag);
+    let sign = tag.sign.as_number();
     if sign < 0 && is_signed == 0 {
         set_long_overflow_msg(c"can't convert negative int to unsigned");
         return -1;
@@ -538,16 +512,16 @@ unsafe fn layout_long_as_byte_array(
                 n - 1 - output_index
             };
             let bit = low_index * 8;
-            let digit_index = bit / PYLONG_BITS_IN_DIGIT;
-            let digit_shift = bit % PYLONG_BITS_IN_DIGIT;
-            let mut chunk = if digit_index < (tag >> 3) {
+            let digit_index = bit / CPYTHON_LONG_DIGIT_BITS;
+            let digit_shift = bit % CPYTHON_LONG_DIGIT_BITS;
+            let mut chunk = if digit_index < tag.digits {
                 (unsafe { layout_long_digit(op, digit_index) } as u64) >> digit_shift
             } else {
                 0
             };
-            if digit_shift > PYLONG_BITS_IN_DIGIT - 8 && digit_index + 1 < (tag >> 3) {
+            if digit_shift > CPYTHON_LONG_DIGIT_BITS - 8 && digit_index + 1 < tag.digits {
                 chunk |= (unsafe { layout_long_digit(op, digit_index + 1) } as u64)
-                    << (PYLONG_BITS_IN_DIGIT - digit_shift);
+                    << (CPYTHON_LONG_DIGIT_BITS - digit_shift);
             }
             *output = chunk as u8;
         }
@@ -589,7 +563,7 @@ unsafe fn layout_long_as_byte_array(
 }
 
 pub(crate) unsafe fn copy_layout_long_to_exact(op: *mut PyObject) -> *mut PyObject {
-    let Some(tag) = (unsafe { layout_long_tag(op) }) else {
+    let Some(tag) = (unsafe { layout_long_shape(op) }) else {
         return ptr::null_mut();
     };
     // Compact and unsigned-word values need only the final physical carrier.
@@ -601,7 +575,7 @@ pub(crate) unsafe fn copy_layout_long_to_exact(op: *mut PyObject) -> *mut PyObje
         Ok(LongValue::Wide { .. }) => {}
         Err(_) => return ptr::null_mut(),
     }
-    let sign = layout_long_sign(tag);
+    let sign = tag.sign.as_number();
     let bits = unsafe { layout_long_num_bits(op, tag) };
     let width = if sign < 0 {
         let base = bits.div_ceil(8).max(1);
@@ -877,9 +851,9 @@ unsafe fn py_textlike_bytes(op: *mut PyObject) -> Result<(Vec<u8>, bool), Numeri
         let hooks = hooks_or_stubs();
         let tag = unsafe { hooks.classify_heap(handle.bits()) };
         let mut len = 0usize;
-        let data = if tag == crate::abi_types::MoltTypeTag::Str as u8 {
+        let data = if tag == crate::abi_types::MoltTypeTag::Str {
             unsafe { (hooks.str_data)(handle.bits(), &raw mut len) }
-        } else if tag == crate::abi_types::MoltTypeTag::Bytes as u8 {
+        } else if tag == crate::abi_types::MoltTypeTag::Bytes {
             unsafe { (hooks.bytes_data)(handle.bits(), &raw mut len) }
         } else {
             return Err(NumericParseError::Type);
@@ -889,7 +863,7 @@ unsafe fn py_textlike_bytes(op: *mut PyObject) -> Result<(Vec<u8>, bool), Numeri
         }
         return Ok((
             unsafe { std::slice::from_raw_parts(data, len) }.to_vec(),
-            tag == crate::abi_types::MoltTypeTag::Str as u8,
+            tag == crate::abi_types::MoltTypeTag::Str,
         ));
     }
     if unsafe { crate::api::strings::PyUnicode_Check(op) } != 0 {
@@ -1034,8 +1008,8 @@ pub unsafe extern "C" fn PyLong_FromDouble(v: c_double) -> *mut PyObject {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn _PyLong_Sign(op: *mut PyObject) -> c_int {
-    if let Some(tag) = unsafe { layout_long_tag(op) } {
-        return layout_long_sign(tag) as c_int;
+    if let Some(tag) = unsafe { layout_long_shape(op) } {
+        return tag.sign.as_number() as c_int;
     }
     match py_long_value(op) {
         Ok(LongValue::Signed(value)) => value.signum() as c_int,
@@ -1050,8 +1024,8 @@ pub unsafe extern "C" fn PyUnstable_Long_IsCompact(
     op: *const crate::abi_types::PyLongObject,
 ) -> c_int {
     let obj = op.cast_mut().cast::<PyObject>();
-    if let Some(tag) = unsafe { layout_long_tag(obj) } {
-        return ((tag >> 3) < 2) as c_int;
+    if let Some(tag) = unsafe { layout_long_shape(obj) } {
+        return (tag.digits < 2) as c_int;
     }
     match py_long_value(obj) {
         Ok(LongValue::Signed(value)) => (value.unsigned_abs() < (1u64 << 30)) as c_int,
@@ -1065,12 +1039,12 @@ pub unsafe extern "C" fn PyUnstable_Long_CompactValue(
     op: *const crate::abi_types::PyLongObject,
 ) -> Py_ssize_t {
     let obj = op.cast_mut().cast::<PyObject>();
-    if let Some(tag) = unsafe { layout_long_tag(obj) } {
-        if (tag >> 3) == 0 {
+    if let Some(tag) = unsafe { layout_long_shape(obj) } {
+        if tag.digits == 0 {
             return 0;
         }
         let digit = unsafe { layout_long_digit(obj, 0) } as Py_ssize_t;
-        return if layout_long_sign(tag) < 0 {
+        return if tag.sign.as_number() < 0 {
             -digit
         } else {
             digit
@@ -1085,7 +1059,7 @@ pub unsafe extern "C" fn PyUnstable_Long_CompactValue(
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn _PyLong_NumBits(op: *mut PyObject) -> usize {
-    if let Some(tag) = unsafe { layout_long_tag(op) } {
+    if let Some(tag) = unsafe { layout_long_shape(op) } {
         return unsafe { layout_long_num_bits(op, tag) };
     }
     if op.is_null() {
@@ -1249,7 +1223,7 @@ pub(crate) unsafe fn long_as_double(
         }
         Ok(LongValue::Wide { .. }) => {
             // py_long_value admitted this physical integer storage.
-            let tag = unsafe { layout_long_tag(op) }.expect("admitted integer layout");
+            let tag = unsafe { layout_long_shape(op) }.expect("admitted integer layout");
             let value = unsafe { layout_long_to_f64_rounded(op, tag) };
             if value.is_finite() {
                 return Ok(value);
@@ -1266,14 +1240,14 @@ pub unsafe extern "C" fn PyLong_AsDouble(op: *mut PyObject) -> c_double {
     unsafe { long_as_double(op) }.unwrap_or(-1.0)
 }
 
-unsafe fn layout_long_to_f64_rounded(op: *mut PyObject, tag: usize) -> f64 {
+unsafe fn layout_long_to_f64_rounded(op: *mut PyObject, tag: CLongShape) -> f64 {
     let bit_len = unsafe { layout_long_num_bits(op, tag) };
     if bit_len == 0 {
         return 0.0;
     }
     let bit = |index: usize| unsafe {
-        let digit = layout_long_digit(op, index / PYLONG_BITS_IN_DIGIT);
-        (digit >> (index % PYLONG_BITS_IN_DIGIT)) & 1
+        let digit = layout_long_digit(op, index / CPYTHON_LONG_DIGIT_BITS);
+        (digit >> (index % CPYTHON_LONG_DIGIT_BITS)) & 1
     };
     let mut shift = bit_len.saturating_sub(53);
     let mut significand = 0u64;
@@ -1296,7 +1270,7 @@ unsafe fn layout_long_to_f64_rounded(op: *mut PyObject, tag: usize) -> f64 {
     } else {
         (significand as f64) * 2f64.powi(shift as i32)
     };
-    if layout_long_sign(tag) < 0 {
+    if tag.sign.as_number() < 0 {
         value = -value;
     }
     value
@@ -1679,14 +1653,14 @@ unsafe fn native_bytes_non_int(
 
 unsafe fn layout_long_as_native_bytes(
     op: *mut PyObject,
-    tag: usize,
+    tag: CLongShape,
     buffer: *mut c_void,
     n_bytes: Py_ssize_t,
     little: bool,
     unsigned_buffer: bool,
     reject_negative: bool,
 ) -> Py_ssize_t {
-    let sign = layout_long_sign(tag);
+    let sign = tag.sign.as_number();
     if sign < 0 && reject_negative {
         unsafe {
             crate::api::errors::PyErr_SetString(
@@ -1740,7 +1714,7 @@ pub unsafe extern "C" fn PyLong_AsNativeBytes(
     let unsigned_buffer = flags == -1 || flags & 4 != 0;
     let reject_negative = flags != -1 && flags & 8 != 0;
     let allow_index = flags != -1 && flags & 16 != 0;
-    if let Some(tag) = unsafe { layout_long_tag(op) } {
+    if let Some(tag) = unsafe { layout_long_shape(op) } {
         return unsafe {
             layout_long_as_native_bytes(
                 op,
@@ -1851,7 +1825,7 @@ pub unsafe extern "C" fn _PyLong_AsByteArray(
         unsafe { crate::api::errors::PyErr_BadInternalCall() };
         return -1;
     }
-    if let Some(tag) = unsafe { layout_long_tag(v.cast::<PyObject>()) } {
+    if let Some(tag) = unsafe { layout_long_shape(v.cast::<PyObject>()) } {
         return unsafe {
             layout_long_as_byte_array(
                 v.cast::<PyObject>(),
@@ -2255,10 +2229,7 @@ unsafe fn allocate_complex_carrier(
     unsafe {
         allocate_fixed_numeric(
             PyComplexObject {
-                ob_base: PyObject {
-                    ob_refcnt: 1,
-                    ob_type: &raw mut crate::abi_types::PyComplex_Type,
-                },
+                ob_base: PyObject::new(1, &raw mut crate::abi_types::PyComplex_Type),
                 cval: Py_complex { real, imag },
             },
             crate::bridge::NumericCarrierKind::Complex,
@@ -2380,9 +2351,9 @@ pub(crate) fn is_numeric_handle(bits: u64) -> bool {
         || value.is_ptr()
             && matches!(
                 unsafe { hooks_or_stubs().classify_heap(bits) },
-                tag if tag == crate::abi_types::MoltTypeTag::Int as u8
-                    || tag == crate::abi_types::MoltTypeTag::Float as u8
-                    || tag == crate::abi_types::MoltTypeTag::Complex as u8
+                tag if tag == crate::abi_types::MoltTypeTag::Int
+                    || tag == crate::abi_types::MoltTypeTag::Float
+                    || tag == crate::abi_types::MoltTypeTag::Complex
             )
 }
 
@@ -2400,11 +2371,11 @@ pub(crate) unsafe fn allocate_numeric_view(bits: u64) -> Option<crate::bridge::N
     let tag = if value.is_ptr() {
         unsafe { hooks.classify_heap(bits) }
     } else {
-        0
+        crate::abi_types::MoltTypeTag::Other
     };
     let float = if let Some(float) = value.as_float() {
         Some(float)
-    } else if tag == crate::abi_types::MoltTypeTag::Float as u8 {
+    } else if tag == crate::abi_types::MoltTypeTag::Float {
         let mut float = 0.0;
         if unsafe { (hooks.float_payload)(bits, &raw mut float) } != 0 {
             return None;
@@ -2417,22 +2388,19 @@ pub(crate) unsafe fn allocate_numeric_view(bits: u64) -> Option<crate::bridge::N
         return unsafe {
             allocate_fixed_numeric(
                 PyFloatObject {
-                    ob_base: PyObject {
-                        ob_refcnt: 1,
-                        ob_type: &raw mut crate::abi_types::PyFloat_Type,
-                    },
+                    ob_base: PyObject::new(1, &raw mut crate::abi_types::PyFloat_Type),
                     ob_fval: float,
                 },
                 crate::bridge::NumericCarrierKind::Float,
             )
         };
     }
-    if tag == crate::abi_types::MoltTypeTag::Int as u8 {
+    if tag == crate::abi_types::MoltTypeTag::Int {
         return unsafe {
             materialize_long_carrier(LongMagnitude::Runtime(bits), (hooks.int_sign)(bits))
         };
     }
-    if tag == crate::abi_types::MoltTypeTag::Complex as u8 {
+    if tag == crate::abi_types::MoltTypeTag::Complex {
         let mut real = 0.0;
         let mut imag = 0.0;
         if unsafe { (hooks.complex_parts)(bits, &raw mut real, &raw mut imag) } == 0 {
@@ -2463,24 +2431,19 @@ unsafe fn materialize_long_carrier(
             bit_len
         }
     };
-    if !matches!(sign, -1..=1) || sign == 0 && bit_len != 0 {
-        return None;
-    }
-    let digits = if sign == 0 {
-        0
-    } else {
-        bit_len.div_ceil(PYLONG_BITS_IN_DIGIT)
-    };
+    let sign_tag = CLongSign::from_number(i64::from(sign))?;
+    let digits = bit_len.div_ceil(CPYTHON_LONG_DIGIT_BITS);
+    let tag = CLongTag::new(sign_tag, digits)?;
     let digit_slots = digits.max(1);
     let Some(size) = digit_slots
-        .checked_mul(std::mem::size_of::<u32>())
-        .and_then(|digits| digits.checked_add(std::mem::size_of::<usize>()))
-        .and_then(|tail| tail.checked_add(std::mem::size_of::<PyObject>()))
+        .checked_mul(std::mem::size_of::<CLongDigit>())
+        .and_then(|bytes| PyLongObject::DIGITS_OFFSET.checked_add(bytes))
     else {
         unsafe { crate::api::errors::PyErr_NoMemory() };
         return None;
     };
-    let Ok(layout) = std::alloc::Layout::from_size_align(size, std::mem::align_of::<usize>())
+    let Ok(layout) =
+        std::alloc::Layout::from_size_align(size, std::mem::align_of::<PyLongObject>())
     else {
         unsafe { crate::api::errors::PyErr_NoMemory() };
         return None;
@@ -2499,10 +2462,10 @@ unsafe fn materialize_long_carrier(
             allocation_size: size,
         },
     };
-    let tag_ptr = unsafe { raw.add(std::mem::size_of::<PyObject>()).cast::<usize>() };
-    let digit_ptr = unsafe { tag_ptr.add(1).cast::<u32>() };
+    let tag_ptr = unsafe { raw.add(PyLongObject::TAG_OFFSET).cast::<CLongTag>() };
+    let digit_ptr = unsafe { raw.add(PyLongObject::DIGITS_OFFSET).cast::<CLongDigit>() };
     if let LongMagnitude::Runtime(bits) = source {
-        let capacity = digit_slots * std::mem::size_of::<u32>();
+        let capacity = digit_slots * std::mem::size_of::<CLongDigit>();
         // For d=ceil(bit_len/30), 32d-bit_len>=2d: the final tail has
         // sufficient room for signed byte transport, including its sign bit.
         let status = unsafe { (hooks.int_to_bytes)(bits, digit_ptr.cast(), capacity, 1, 1) };
@@ -2519,7 +2482,7 @@ unsafe fn materialize_long_carrier(
             }
         }
         for digit_index in (0..digits).rev() {
-            let source_bit = digit_index * PYLONG_BITS_IN_DIGIT;
+            let source_bit = digit_index * CPYTHON_LONG_DIGIT_BITS;
             let start = source_bit / 8;
             let shift = source_bit % 8;
             let mut window = 0u64;
@@ -2530,31 +2493,19 @@ unsafe fn materialize_long_carrier(
                 window |= u64::from(unsafe { digit_ptr.cast::<u8>().add(start + offset).read() })
                     << (offset * 8);
             }
-            let digit = ((window >> shift) & ((1_u64 << PYLONG_BITS_IN_DIGIT) - 1)) as u32;
+            let digit = ((window >> shift) & ((1_u64 << CPYTHON_LONG_DIGIT_BITS) - 1)) as u32;
             unsafe { digit_ptr.add(digit_index).write(digit) };
         }
     } else if let LongMagnitude::Word(value) = source {
         for digit_index in 0..digits {
-            let digit = ((value >> (digit_index * PYLONG_BITS_IN_DIGIT))
-                & ((1_u64 << PYLONG_BITS_IN_DIGIT) - 1)) as u32;
+            let digit = ((value >> (digit_index * CPYTHON_LONG_DIGIT_BITS))
+                & ((1_u64 << CPYTHON_LONG_DIGIT_BITS) - 1)) as u32;
             unsafe { digit_ptr.add(digit_index).write(digit) };
         }
     }
     unsafe {
-        op.write(PyObject {
-            ob_refcnt: 1,
-            ob_type: &raw mut crate::abi_types::PyLong_Type,
-        });
-        tag_ptr.write(
-            (digits << 3)
-                | if sign < 0 {
-                    PYLONG_NEGATIVE_TAG
-                } else if sign == 0 {
-                    PYLONG_ZERO_TAG
-                } else {
-                    0
-                },
-        );
+        op.write(PyObject::new(1, &raw mut crate::abi_types::PyLong_Type));
+        tag_ptr.write(tag);
     }
     Some(allocation)
 }
@@ -2595,27 +2546,16 @@ pub(crate) unsafe fn decode_standalone_numeric(
     let crate::bridge::NumericCarrierKind::Long { allocation_size } = kind else {
         return None;
     };
-    let prefix = std::mem::size_of::<PyObject>() + std::mem::size_of::<usize>();
+    let prefix = PyLongObject::DIGITS_OFFSET;
     if allocation_size < prefix {
         return None;
     }
-    let tag = unsafe {
-        pointer
-            .cast::<u8>()
-            .add(std::mem::size_of::<PyObject>())
-            .cast::<usize>()
-            .read_unaligned()
-    };
-    let digits = tag >> 3;
-    let sign = tag & PYLONG_SIGN_MASK;
-    if sign > PYLONG_NEGATIVE_TAG
-        || (sign == PYLONG_ZERO_TAG) != (digits == 0)
-        || digits > (allocation_size - prefix) / std::mem::size_of::<u32>()
-    {
+    let CLongShape { sign, digits } = unsafe { read_long_tag(pointer) }.shape()?;
+    if digits > (allocation_size - prefix) / std::mem::size_of::<CLongDigit>() {
         return None;
     }
     let length = digits
-        .checked_mul(PYLONG_BITS_IN_DIGIT)?
+        .checked_mul(CPYTHON_LONG_DIGIT_BITS)?
         .div_ceil(8)
         .checked_add(1)?;
     if length > isize::MAX as usize {
@@ -2629,17 +2569,17 @@ pub(crate) unsafe fn decode_standalone_numeric(
     bytes.resize(length, 0u8);
     for index in 0..digits {
         let digit = unsafe { layout_long_digit(pointer, index) };
-        if digit >= 1 << PYLONG_BITS_IN_DIGIT {
+        if digit >= 1 << CPYTHON_LONG_DIGIT_BITS {
             return None;
         }
-        for bit in 0..PYLONG_BITS_IN_DIGIT {
+        for bit in 0..CPYTHON_LONG_DIGIT_BITS {
             if digit & (1 << bit) != 0 {
-                let position = index * PYLONG_BITS_IN_DIGIT + bit;
+                let position = index * CPYTHON_LONG_DIGIT_BITS + bit;
                 bytes[position / 8] |= 1 << (position % 8);
             }
         }
     }
-    if sign == PYLONG_NEGATIVE_TAG {
+    if sign == CLongSign::Negative {
         let mut carry = 1u16;
         for byte in &mut bytes {
             let value = u16::from(!*byte) + carry;
@@ -2660,9 +2600,11 @@ pub(crate) unsafe fn free_numeric_allocation(
             unsafe { drop(Box::from_raw(op.cast::<PyFloatObject>())) };
         }
         crate::bridge::NumericCarrierKind::Long { allocation_size } => {
-            let layout =
-                std::alloc::Layout::from_size_align(allocation_size, std::mem::align_of::<usize>())
-                    .expect("PyLong carrier layout");
+            let layout = std::alloc::Layout::from_size_align(
+                allocation_size,
+                std::mem::align_of::<PyLongObject>(),
+            )
+            .expect("PyLong carrier layout");
             unsafe { std::alloc::dealloc(op.cast(), layout) };
         }
         crate::bridge::NumericCarrierKind::Complex => {
@@ -2715,7 +2657,7 @@ pub unsafe extern "C" fn PyComplex_AsCComplex(op: *mut PyObject) -> Py_complex {
             };
         }
     }
-    match unsafe { crate::api::object::call_optional_special_noargs(op, c"__complex__".as_ptr()) } {
+    match unsafe { crate::api::object::call_optional_special_noargs(op, NameId::DunderComplex) } {
         Err(crate::ErrorIndicatorSet) => {
             return Py_complex {
                 real: -1.0,
@@ -2803,7 +2745,7 @@ pub unsafe extern "C" fn PyComplex_RealAsDouble(op: *mut PyObject) -> c_double {
     if let Some(value) = unsafe { layout_complex_value(op) } {
         return value.real;
     }
-    if unsafe { (hooks_or_stubs().target_python_at_least)(3, 13) } {
+    if crate::hooks::target_python_version().at_least(3, 13) {
         return unsafe { PyComplex_AsCComplex(op) }.real;
     }
     unsafe { PyFloat_AsDouble(op) }
@@ -2817,7 +2759,7 @@ pub unsafe extern "C" fn PyComplex_ImagAsDouble(op: *mut PyObject) -> c_double {
     if let Some(value) = unsafe { layout_complex_value(op) } {
         return value.imag;
     }
-    if unsafe { (hooks_or_stubs().target_python_at_least)(3, 13) } {
+    if crate::hooks::target_python_version().at_least(3, 13) {
         let value = unsafe { PyComplex_AsCComplex(op) };
         return if !crate::api::errors::raised_error_pending() {
             value.imag
@@ -2928,7 +2870,7 @@ pub unsafe extern "C" fn PyNumber_Check(op: *mut PyObject) -> c_int {
         if is_numeric_handle(value.bits()) {
             return 1;
         }
-        for name in [c"__index__", c"__int__", c"__float__"] {
+        for name in [NameId::DunderIndex, NameId::DunderInt, NameId::DunderFloat] {
             match unsafe { crate::api::abstract_number::has_numeric_special(op, name) } {
                 Ok(true) => return 1,
                 Ok(false) => {}
@@ -2941,22 +2883,22 @@ pub unsafe extern "C" fn PyNumber_Check(op: *mut PyObject) -> c_int {
     if tp.is_null() {
         return 0;
     }
-    let num = unsafe { (*tp).tp_as_number }.cast::<crate::abi_types::PyNumberMethods>();
+    let num = unsafe { (*tp).tp_as_number };
     if num.is_null() {
         return 0;
     }
-    (!unsafe { (*num).nb_index }.is_null()
-        || !unsafe { (*num).nb_int }.is_null()
-        || !unsafe { (*num).nb_float }.is_null()) as c_int
+    (unsafe { (*num).nb_index }.is_some()
+        || unsafe { (*num).nb_int }.is_some()
+        || unsafe { (*num).nb_float }.is_some()) as c_int
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
         NumericParseError, PyLong_AsLongLong, PyLong_FromLong, cached_small_int_bits_from_ptr,
-        cached_small_int_ptr, parse_python_float_literal, parse_python_int_literal,
+        cached_small_int_ptr, parse_python_float_literal, parse_python_int_literal, read_long_tag,
     };
-    use crate::abi_types::{IMMORTAL_REFCNT, is_immortal_refcnt};
+    use crate::abi_types::{CObjectRefcount, is_immortal_refcnt};
     use crate::api::refcount::Py_DECREF;
     use molt_lang_obj_model::MoltObject;
 
@@ -3011,7 +2953,7 @@ mod tests {
 
     #[test]
     fn small_integer_family_has_one_immortal_bidirectional_authority() {
-        for value in [-5_i64, 0, 1, 101, 256] {
+        for value in [-5_i64, 0, 1, 101, 256, 257, 1024] {
             let first = unsafe { PyLong_FromLong(value as _) };
             let second = unsafe { PyLong_FromLong(value as _) };
             assert_eq!(first, second, "cached identity drifted for {value}");
@@ -3020,24 +2962,35 @@ mod tests {
                 cached_small_int_bits_from_ptr(first),
                 MoltObject::try_from_int(value).map(MoltObject::bits)
             );
-            assert_eq!(unsafe { PyLong_AsLongLong(first) }, value as _);
-            assert_eq!(unsafe { (*first).ob_refcnt }, IMMORTAL_REFCNT);
-            assert!(is_immortal_refcnt(unsafe { (*first).ob_refcnt }));
+            assert_eq!(unsafe { PyLong_AsLongLong(first) }, value);
+            assert_ne!(
+                unsafe { read_long_tag(first) }.as_raw() & (1 << 2),
+                0,
+                "CPython 3.15.2 small-integer tag marker"
+            );
+            assert_eq!(
+                unsafe { (*first).refcount.get() },
+                CObjectRefcount::static_immortal().get()
+            );
+            assert!(is_immortal_refcnt(unsafe { (*first).refcount.get() }));
             unsafe {
                 Py_DECREF(first);
                 Py_DECREF(second);
             }
-            assert_eq!(unsafe { (*first).ob_refcnt }, IMMORTAL_REFCNT);
+            assert_eq!(
+                unsafe { (*first).refcount.get() },
+                CObjectRefcount::static_immortal().get()
+            );
         }
 
         let below_a = unsafe { PyLong_FromLong(-6) };
         let below_b = unsafe { PyLong_FromLong(-6) };
-        let above_a = unsafe { PyLong_FromLong(257) };
-        let above_b = unsafe { PyLong_FromLong(257) };
+        let above_a = unsafe { PyLong_FromLong(1025) };
+        let above_b = unsafe { PyLong_FromLong(1025) };
         assert_ne!(below_a, below_b, "-6 must retain ordinary CPython identity");
         assert_ne!(
             above_a, above_b,
-            "257 must retain ordinary CPython identity"
+            "1025 must retain ordinary CPython identity"
         );
         assert_eq!(cached_small_int_bits_from_ptr(below_a), None);
         assert_eq!(cached_small_int_bits_from_ptr(above_a), None);

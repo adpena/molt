@@ -9,7 +9,7 @@ pub(super) fn importlib_find_in_path_payload(
     search_paths_bits: u64,
     package_context: bool,
 ) -> u64 {
-    let allowed = has_capability(_py, "fs.read");
+    let allowed = has_capability(_py, crate::CapabilityId::FsRead);
     audit_capability_decision(
         "importlib.find.in_path_payload",
         "fs.read",

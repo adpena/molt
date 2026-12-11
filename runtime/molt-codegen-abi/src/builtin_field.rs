@@ -8,7 +8,7 @@
 //! ```text
 //!   if free-threaded: cold
 //!   p = unbox_ptr(value)                          ; the fact proves a pointer
-//!   w = load [p + 8 * slot]
+//!   w = load [p + slot.byte_offset()]
 //!   Object:  w == MISSING -> None, or cold when the member raises
 //!            else retain w
 //!   PySsize: w == -1 and the member raises -> cold
@@ -30,7 +30,8 @@ use crate::boxed_word::{
 };
 use crate::exception_layout::{
     EXCEPTION_FIELD_MISSING_BITS, EXCEPTION_PY_SSIZE_MISSING, ExceptionFieldStorage,
-    ExceptionLayoutKind, ExceptionMissingRead, ExceptionTypedField, exception_field_slot,
+    ExceptionLayoutKind, ExceptionMissingRead, ExceptionPayloadSlot, ExceptionTypedField,
+    exception_field_slot,
 };
 use crate::frame_record::FrameBuilder;
 use crate::list_item::ListLocking;
@@ -40,9 +41,15 @@ use crate::word::WordComparison;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BuiltinFieldRead {
     /// A boxed word, retained; the missing marker reads as None or raises.
-    Object { slot: usize, missing_raises: bool },
+    Object {
+        slot: ExceptionPayloadSlot,
+        missing_raises: bool,
+    },
     /// A raw `Py_ssize_t`, boxed; -1 raises when the member says so.
-    PySsize { slot: usize, missing_raises: bool },
+    PySsize {
+        slot: ExceptionPayloadSlot,
+        missing_raises: bool,
+    },
 }
 
 /// The layout family that declares `field` (typed fields are unambiguous
@@ -83,10 +90,6 @@ pub const fn exception_field_read(field: ExceptionTypedField) -> BuiltinFieldRea
     }
 }
 
-fn slot_offset(slot: usize) -> i32 {
-    i32::try_from(slot * 8).expect("a builtin member slot is a small word index")
-}
-
 /// The member `read` of the builtin object `value` as an owned word: the
 /// slot's word (retained or boxed), None for an absent member that reads as
 /// None, or what `cold(value)` returns, the runtime getter that owns raising
@@ -119,7 +122,7 @@ pub fn generate_builtin_field_get<B: FrameBuilder>(
                     slot,
                     missing_raises,
                 } => {
-                    let word = b.load_word(pointer, slot_offset(slot));
+                    let word = b.load_word(pointer, slot.byte_offset());
                     let missing = b.constant(EXCEPTION_FIELD_MISSING_BITS);
                     if missing_raises {
                         let present = b.compare(WordComparison::NotEqual, word, missing);
@@ -140,7 +143,7 @@ pub fn generate_builtin_field_get<B: FrameBuilder>(
                     slot,
                     missing_raises,
                 } => {
-                    let raw = b.load_word(pointer, slot_offset(slot));
+                    let raw = b.load_word(pointer, slot.byte_offset());
                     if missing_raises {
                         let unset = b.constant(EXCEPTION_PY_SSIZE_MISSING);
                         let present = b.compare(WordComparison::NotEqual, raw, unset);

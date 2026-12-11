@@ -1,4 +1,5 @@
 use super::*;
+use crate::RuntimeName;
 use crate::header_from_obj_ptr;
 use crate::object::accessors::{
     molt_object_field_get_attached_body, molt_object_field_set_attached_body,

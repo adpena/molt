@@ -109,7 +109,7 @@ fn native_subtype_slots_align_and_survive_dictionary_and_class_changes() {
                 let object = construct(py, first, input);
                 let ptr = obj_from_bits(object).as_ptr().unwrap();
                 let base = unsafe { field_base(ptr) };
-                assert_eq!(base as usize % WORD, 0);
+                assert_eq!(base as usize % size_of::<u64>(), 0);
                 assert!(base as usize > ptr as usize);
                 let field = dynamic_attr_name_bits(py, b"field").unwrap();
                 let target = MoltObject::from_ptr(alloc_list(py, &[])).bits();
@@ -303,7 +303,7 @@ fn native_io_subtype_slots_preserve_payload_dictionary_and_cycle_retirement() {
             assert!(!unsafe { has_fields(exact_ptr) });
             assert_eq!(
                 unsafe { object_payload_size(exact_ptr) },
-                WORD // A 32-bit host pointer is padded to the existing allocation word.
+                size_of::<u64>() // A 32-bit host pointer is padded to the existing allocation word.
             );
             assert_eq!(unsafe { object_class_bits(exact_ptr) }, root);
             dec_ref_bits(py, exact);
@@ -564,6 +564,7 @@ fn code_replacement_metadata_subclasses_form_collectible_cycles() {
         ] {
             let source = crate::alloc_code_obj(
                 py,
+                crate::object::layout::CodeScopeKind::Function,
                 input,
                 input,
                 1,
@@ -624,6 +625,7 @@ fn code_metadata_publication_keeps_earlier_container_owners_collectible() {
         let names = MoltObject::from_ptr(alloc_tuple(py, &[])).bits();
         let code = crate::alloc_code_obj(
             py,
+            crate::object::layout::CodeScopeKind::Function,
             input,
             input,
             1,
@@ -682,6 +684,7 @@ fn code_sealing_preserves_atomic_container_fast_paths() {
         });
         let code = crate::alloc_code_obj(
             py,
+            crate::object::layout::CodeScopeKind::Function,
             input,
             input,
             1,
@@ -733,6 +736,7 @@ fn code_sealing_preserves_atomic_container_fast_paths() {
         let mutable_names = MoltObject::from_ptr(alloc_tuple(py, &[text])).bits();
         let mutable_code = crate::alloc_code_obj(
             py,
+            crate::object::layout::CodeScopeKind::Function,
             input,
             input,
             1,

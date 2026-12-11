@@ -13,26 +13,13 @@ use crate::object::class_storage::{
 use crate::object::ops_format::{FormatError, FormatOutput, FormatWriter, string_obj_bytes};
 use crate::object::seq_access::{PinnedTuple, pin_tuple};
 use crate::*;
+use molt_codegen_abi::{StatField, StructSequenceConstructor, StructSequenceSpec, StructTimeField};
 use molt_runtime_core::OwnedRuntimeValue;
 
-#[derive(Clone, Copy, Eq, PartialEq)]
-#[repr(i64)]
-enum Constructor {
-    Sequence = 0,
-    Forbidden = 1,
-    Stat = 2,
-    Time = 3,
-}
-impl Constructor {
-    fn decode(bits: u64) -> Option<Self> {
-        match obj_from_bits(bits).as_int()? {
-            0 => Some(Self::Sequence),
-            1 => Some(Self::Forbidden),
-            2 => Some(Self::Stat),
-            3 => Some(Self::Time),
-            _ => None,
-        }
-    }
+fn decode_constructor(bits: u64) -> Option<StructSequenceConstructor> {
+    obj_from_bits(bits)
+        .as_int()
+        .and_then(StructSequenceConstructor::from_abi)
 }
 
 fn exact(py: &PyToken<'_>, bits: u64, kind: u32) -> Option<*mut u8> {
@@ -58,40 +45,38 @@ fn valid_spec(py: &PyToken<'_>, bits: u64) -> bool {
         return false;
     };
     unsafe {
-        crate::object::seq_access::with_immutable_tuple_slice(ptr, |spec| {
-            if spec.len() != 6
-                || exact(py, spec[4], TYPE_ID_STRING).is_none()
-                || (!obj_from_bits(spec[5]).is_none()
-                    && exact(py, spec[5], TYPE_ID_STRING).is_none())
+        crate::object::seq_access::with_immutable_tuple_slice(ptr, |fields| {
+            let Some(spec) = StructSequenceSpec::from_words(fields) else {
+                return false;
+            };
+            if exact(py, spec.name, TYPE_ID_STRING).is_none()
+                || (!obj_from_bits(spec.doc).is_none()
+                    && exact(py, spec.doc, TYPE_ID_STRING).is_none())
             {
                 return false;
             }
             let (Some(names), Some(docs), Some(visible), Some(role)) = (
-                exact(py, spec[0], TYPE_ID_TUPLE),
-                exact(py, spec[1], TYPE_ID_TUPLE),
-                obj_from_bits(spec[2]).as_int(),
-                Constructor::decode(spec[3]),
+                exact(py, spec.names, TYPE_ID_TUPLE),
+                exact(py, spec.docs, TYPE_ID_TUPLE),
+                obj_from_bits(spec.visible)
+                    .as_int()
+                    .and_then(|count| usize::try_from(count).ok()),
+                decode_constructor(spec.constructor),
             ) else {
                 return false;
             };
             crate::object::seq_access::with_immutable_tuple_slice(names, |names| {
                 crate::object::seq_access::with_immutable_tuple_slice(docs, |docs| {
-                    if visible < 0
-                        || visible as usize > names.len()
+                    if visible > names.len()
                         || names.len() != docs.len()
                         || names.len() > u32::MAX as usize
+                        || !role.admits(visible, names.len())
                     {
-                        return false;
-                    }
-                    if role == Constructor::Stat && (visible != 10 || names.len() < 16) {
-                        return false;
-                    }
-                    if role == Constructor::Time && (visible != 9 || names.len() != 11) {
                         return false;
                     }
                     for (index, (&name, &doc)) in names.iter().zip(docs.iter()).enumerate() {
                         if obj_from_bits(name).is_none() {
-                            if index >= visible as usize {
+                            if index >= visible {
                                 return false;
                             }
                         } else if exact(py, name, TYPE_ID_STRING).is_none() {
@@ -122,15 +107,13 @@ pub(crate) fn assert_spec_shape(bits: u64) {
     unsafe {
         assert_eq!(object_type_id(pointer), TYPE_ID_TUPLE);
         crate::object::seq_access::with_immutable_tuple_slice(pointer, |fields| {
-            assert_eq!(fields.len(), 6);
-            for index in [0, 1] {
-                let tuple = obj_from_bits(fields[index])
-                    .as_ptr()
-                    .expect("sealed metadata tuple");
+            let spec = StructSequenceSpec::from_words(fields).expect("sealed spec fields");
+            for bits in [spec.names, spec.docs] {
+                let tuple = obj_from_bits(bits).as_ptr().expect("sealed metadata tuple");
                 assert_eq!(object_type_id(tuple), TYPE_ID_TUPLE);
             }
-            assert!(obj_from_bits(fields[2]).as_int().is_some());
-            assert!(Constructor::decode(fields[3]).is_some());
+            assert!(obj_from_bits(spec.visible).as_int().is_some());
+            assert!(decode_constructor(spec.constructor).is_some());
         })
         .expect("sealed spec storage");
     }
@@ -140,7 +123,7 @@ struct Spec<'a, 'py> {
     names: PinnedTuple<'a, 'py>,
     docs: PinnedTuple<'a, 'py>,
     visible: usize,
-    constructor: Constructor,
+    constructor: StructSequenceConstructor,
 }
 impl<'a, 'py> Spec<'a, 'py> {
     fn read(py: &'a PyToken<'py>, class: u64) -> Option<Self> {
@@ -159,11 +142,12 @@ impl<'a, 'py> Spec<'a, 'py> {
             crate::object::seq_access::with_immutable_tuple_slice(
                 obj_from_bits(bits).as_ptr().unwrap(),
                 |items| {
+                    let spec = StructSequenceSpec::from_words(items).expect("sealed spec fields");
                     Some(Self {
-                        names: pin_tuple(py, obj_from_bits(items[0]).as_ptr().unwrap())?,
-                        docs: pin_tuple(py, obj_from_bits(items[1]).as_ptr().unwrap())?,
-                        visible: obj_from_bits(items[2]).as_int().unwrap() as usize,
-                        constructor: Constructor::decode(items[3]).unwrap(),
+                        names: pin_tuple(py, obj_from_bits(spec.names).as_ptr().unwrap())?,
+                        docs: pin_tuple(py, obj_from_bits(spec.docs).as_ptr().unwrap())?,
+                        visible: obj_from_bits(spec.visible).as_int().unwrap() as usize,
+                        constructor: decode_constructor(spec.constructor).unwrap(),
                     })
                 },
             )
@@ -211,12 +195,11 @@ unsafe fn hidden_offset(py: &PyToken<'_>, class: *mut u8, ordinal: usize) -> usi
     unsafe {
         // Public descriptor names may repeat. Storage is indexed by the sealed
         // native slot declaration, independently of public namespace spelling.
-        let declaration = crate::object::layout::class_slot_declaration_bits(class);
-        let names = crate::object::seq_access::with_immutable_tuple_slice(
-            obj_from_bits(declaration).as_ptr().unwrap(),
-            |items| items[0],
-        )
-        .unwrap();
+        let crate::object::layout::ClassSlotDeclaration::Names(names) =
+            crate::object::layout::class_slot_declaration(class)
+        else {
+            unreachable!("sealed hidden member has a slot declaration");
+        };
         let name = crate::object::seq_access::with_immutable_tuple_slice(
             obj_from_bits(names).as_ptr().unwrap(),
             |items| items[ordinal],
@@ -310,7 +293,10 @@ pub(crate) unsafe fn disallows_instantiation(_py: &PyToken<'_>, class: *mut u8) 
         });
         crate::object::seq_access::with_immutable_tuple_slice(
             obj_from_bits(bits).as_ptr().unwrap(),
-            |items| Constructor::decode(items[3]) == Some(Constructor::Forbidden),
+            |items| {
+                let spec = StructSequenceSpec::from_words(items).expect("sealed spec fields");
+                decode_constructor(spec.constructor) == Some(StructSequenceConstructor::Forbidden)
+            },
         )
         .unwrap()
     }
@@ -400,12 +386,12 @@ pub(crate) unsafe fn time_fields(py: &PyToken<'_>, object: *mut u8) -> Option<(u
             return None;
         }
         let spec = Spec::read(py, MoltObject::from_ptr(class).bits())?;
-        if spec.constructor != Constructor::Time {
+        if spec.constructor != StructSequenceConstructor::Time {
             return None;
         }
         Some((
-            read_field(py, object, &spec, 9),
-            read_field(py, object, &spec, 10),
+            read_field(py, object, &spec, StructTimeField::Zone as usize),
+            read_field(py, object, &spec, StructTimeField::Gmtoff as usize),
         ))
     }
 }
@@ -419,8 +405,16 @@ pub(crate) extern "C" fn member_get(__context: u64, descriptor: u64, instance: u
         let Some(spec) = Spec::read(py, class) else {
             return MoltObject::none().bits();
         };
-        let index = unsafe { crate::object::layout::native_descriptor_operation(descriptor) }
-            .unwrap() as usize;
+        let Some(crate::builtins::types::NativeDescriptorSelector::StructSequence(index)) =
+            (unsafe { crate::object::layout::native_descriptor_operation(descriptor) })
+        else {
+            return raise_exception::<u64>(
+                py,
+                BuiltinExc::SystemError,
+                "invalid struct sequence member",
+            );
+        };
+        let index = index as usize;
         let value =
             unsafe { read_field(py, obj_from_bits(instance).as_ptr().unwrap(), &spec, index) };
         inc_ref_bits(py, value);
@@ -428,11 +422,11 @@ pub(crate) extern "C" fn member_get(__context: u64, descriptor: u64, instance: u
     })
 }
 
-fn set_attr(py: &PyToken<'_>, class: *mut u8, name: &[u8], value: u64) -> bool {
-    let Some(key) = dynamic_attr_name_bits(py, name) else {
+fn set_attr(py: &PyToken<'_>, class: *mut u8, name: NameId, value: u64) -> bool {
+    let key = name.bits(py);
+    if key == 0 {
         return false;
-    };
-    let _key = owned(py, key);
+    }
     unsafe {
         dict_set_in_place(
             py,
@@ -462,7 +456,7 @@ pub(crate) extern "C" fn structseq_construct(
             return MoltObject::none().bits();
         };
         let label = native_name(py, class);
-        if spec.constructor == Constructor::Forbidden {
+        if spec.constructor == StructSequenceConstructor::Forbidden {
             return raise_exception(
                 py,
                 BuiltinExc::TypeError,
@@ -573,15 +567,15 @@ pub(crate) extern "C" fn structseq_construct(
                 &format!("{label}() got duplicate or unexpected field name(s)"),
             );
         }
-        if spec.constructor == Constructor::Stat {
-            for index in 0..3 {
+        if spec.constructor == StructSequenceConstructor::Stat {
+            for (visible, hidden) in StatField::TIME_DEFAULTS {
                 unsafe {
-                    let offset = hidden_offset(py, class_ptr, index);
+                    let offset = hidden_offset(py, class_ptr, hidden as usize - StatField::VISIBLE);
                     let slot = crate::object::native_instance::field_base(object)
                         .add(offset)
                         .cast::<u64>();
                     if obj_from_bits(*slot).is_none() {
-                        let value = read_field(py, object, &spec, 7 + index);
+                        let value = read_field(py, object, &spec, visible as usize);
                         inc_ref_bits(py, value);
                         let old = slot.replace(value);
                         if obj_from_bits(value).as_ptr().is_some() {
@@ -863,10 +857,15 @@ pub(crate) fn molt_structseq_type_attached_body(
         if !crate::object::layout::validate_class_name(py, name) {
             return MoltObject::none().bits();
         }
-        let specification = owned(
-            py,
-            tuple(py, &[names, docs, visible, constructor, name, doc]),
-        );
+        let spec_fields = StructSequenceSpec {
+            names,
+            docs,
+            visible,
+            constructor,
+            name,
+            doc,
+        };
+        let specification = owned(py, tuple(py, &spec_fields.words()));
         if exception_pending(py) {
             return MoltObject::none().bits();
         }
@@ -903,8 +902,9 @@ pub(crate) fn molt_structseq_type_attached_body(
         let class_owner = owned(py, bits);
         crate::molt_class_set_base_attached_body(py, bits, builtin_classes(py).tuple);
         if exception_pending(py)
-            || (!obj_from_bits(module).is_none() && !set_attr(py, class, b"__module__", module))
-            || !set_attr(py, class, b"__doc__", doc)
+            || (!obj_from_bits(module).is_none()
+                && !set_attr(py, class, NameId::DunderModule, module))
+            || !set_attr(py, class, NameId::DunderDoc, doc)
         {
             return MoltObject::none().bits();
         }
@@ -917,9 +917,9 @@ pub(crate) fn molt_structseq_type_attached_body(
             .filter(|&&name| obj_from_bits(name).is_none())
             .count();
         for (key, value) in [
-            (b"n_fields".as_slice(), spec.names.len()),
-            (b"n_sequence_fields".as_slice(), spec.visible),
-            (b"n_unnamed_fields".as_slice(), unnamed),
+            (NameId::NFields, spec.names.len()),
+            (NameId::NSequenceFields, spec.visible),
+            (NameId::NUnnamedFields, unnamed),
         ] {
             if !set_attr(py, class, key, MoltObject::from_int(value as i64).bits()) {
                 return MoltObject::none().bits();
@@ -986,7 +986,9 @@ pub(crate) fn molt_structseq_type_attached_body(
                 .filter(|&name| !obj_from_bits(name).is_none()),
         );
         let match_names = owned(py, tuple(py, &match_names));
-        if exception_pending(py) || !set_attr(py, class, b"__match_args__", match_names.bits()) {
+        if exception_pending(py)
+            || !set_attr(py, class, NameId::DunderMatchArgs, match_names.bits())
+        {
             return MoltObject::none().bits();
         }
         let getter =
@@ -1005,7 +1007,9 @@ pub(crate) fn molt_structseq_type_attached_body(
                     py,
                     crate::builtins::types::NativeDescriptorSpec {
                         flavor: crate::builtins::types::NativeDescriptorFlavor::Member,
-                        operation: index as u32,
+                        operation: crate::builtins::types::NativeDescriptorSelector::StructSequence(
+                            u32::try_from(index).expect("struct sequence field index fits u32"),
+                        ),
                         owner: bits,
                         name: field,
                         doc,
@@ -1028,7 +1032,7 @@ pub(crate) fn molt_structseq_type_attached_body(
                 return MoltObject::none().bits();
             }
         }
-        if spec.constructor != Constructor::Forbidden {
+        if spec.constructor != StructSequenceConstructor::Forbidden {
             let function = crate::builtins::methods::builtin_variadic_func_bits(
                 py,
                 NativeCallableSpec::constructor(bits)
@@ -1140,7 +1144,7 @@ pub(crate) unsafe fn from_c_description(
     desc: *const molt_cpython_abi::abi_types::PyStructSequence_Desc,
     static_origin: bool,
 ) -> u64 {
-    unsafe { from_description(py, desc, static_origin, Constructor::Sequence) }
+    unsafe { from_description(py, desc, static_origin, StructSequenceConstructor::Sequence) }
 }
 
 /// The os producer selects this role from its compile-target field declaration.
@@ -1149,14 +1153,14 @@ pub(crate) unsafe fn from_stat_description(
     py: &PyToken<'_>,
     desc: *const molt_cpython_abi::abi_types::PyStructSequence_Desc,
 ) -> u64 {
-    unsafe { from_description(py, desc, false, Constructor::Stat) }
+    unsafe { from_description(py, desc, false, StructSequenceConstructor::Stat) }
 }
 
 unsafe fn from_description(
     py: &PyToken<'_>,
     desc: *const molt_cpython_abi::abi_types::PyStructSequence_Desc,
     static_origin: bool,
-    constructor: Constructor,
+    constructor: StructSequenceConstructor,
 ) -> u64 {
     unsafe fn text(py: &PyToken<'_>, pointer: *const std::os::raw::c_char) -> u64 {
         if pointer.is_null() {

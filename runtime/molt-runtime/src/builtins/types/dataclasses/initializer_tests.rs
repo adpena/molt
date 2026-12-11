@@ -1,4 +1,5 @@
 use super::*;
+use crate::RuntimeName;
 
 extern "C" fn observe_native_initializer_and_raise() -> u64 {
     crate::with_gil_entry_nopanic!(py, {
@@ -183,6 +184,7 @@ fn code_reconstruction_retains_its_body_plan_and_terminal_release_retires_it() {
         let empty = owned_tuple(py, &[]).unwrap();
         let source = crate::alloc_code_obj(
             py,
+            crate::object::layout::CodeScopeKind::Function,
             filename.bits,
             name.bits,
             2,
@@ -194,7 +196,10 @@ fn code_reconstruction_retains_its_body_plan_and_terminal_release_retires_it() {
             0,
         );
         assert!(!source.is_null());
-        let plan = Arc::new(InitPlan {
+        use crate::object::code_auxiliary::{self, CodeAuxiliary};
+        use std::sync::Arc;
+
+        let plan = InitPlan {
             stores: vec![],
             post_init: None,
             factory_marker: None,
@@ -202,24 +207,32 @@ fn code_reconstruction_retains_its_body_plan_and_terminal_release_retires_it() {
             arity: 0,
             cells: 0,
             frame: crate::builtins::frames::FramePlan::default(),
-        });
+        };
         unsafe {
-            code_plan_word(source).write(Arc::into_raw(plan.clone()));
+            code_auxiliary::publish(py, source, CodeAuxiliary::Dataclass(plan));
         }
+        let owner = unsafe { code_auxiliary::share_owner(source) };
+        let original = unsafe { code_auxiliary::initializer(source) }.unwrap();
         // A retained body plan must not change execution-kind metadata.
         assert!(!unsafe { crate::object::layout::code_is_module(source) });
         let clone =
             unsafe { crate::object::builders::clone_code_obj_with_protocol_flags(py, source, 0) };
         assert!(!clone.is_null());
         assert!(!unsafe { crate::object::layout::code_is_module(clone) });
-        assert_eq!(Arc::strong_count(&plan), 3);
-        assert_eq!(unsafe { *code_plan_word(clone) }, Arc::as_ptr(&plan));
+        assert_eq!(Arc::strong_count(&owner), 3);
+        assert!(std::ptr::eq(
+            unsafe { code_auxiliary::initializer(clone) }.unwrap(),
+            original,
+        ));
         dec_ref_bits(py, MoltObject::from_ptr(source).bits());
-        assert_eq!(Arc::strong_count(&plan), 2);
+        assert_eq!(Arc::strong_count(&owner), 2);
         // The clone still owns the body independently of the original code.
-        assert_eq!(unsafe { (**code_plan_word(clone)).arity }, 0);
+        assert_eq!(
+            unsafe { code_auxiliary::initializer(clone) }.unwrap().arity,
+            0
+        );
         dec_ref_bits(py, MoltObject::from_ptr(clone).bits());
-        assert_eq!(Arc::strong_count(&plan), 1);
+        assert_eq!(Arc::strong_count(&owner), 1);
         assert!(!exception_pending(py));
     });
 }

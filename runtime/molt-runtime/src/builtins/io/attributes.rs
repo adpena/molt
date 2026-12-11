@@ -3,6 +3,7 @@
 //! getsets remain data descriptors even when that dictionary contains their name.
 use super::*;
 use crate::BuiltinExc;
+use crate::builtins::types::NativeDescriptorSelector;
 use crate::builtins::types::{
     NativeDescriptorFlavor, NativeDescriptorSpec, alloc_native_descriptor,
 };
@@ -10,6 +11,7 @@ use crate::object::layout::{
     native_descriptor_getter_bits, native_descriptor_name_bits, native_descriptor_operation,
     native_descriptor_owner_bits,
 };
+use molt_codegen_abi::IoOperation;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum IoClass {
@@ -40,43 +42,6 @@ impl IoClass {
             Self::BytesIO => classes.bytes_io,
             Self::StringIO => classes.string_io,
         }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(u32)]
-pub(super) enum IoOperation {
-    Dictionary = 1,
-    Closed,
-    Name,
-    Mode,
-    Encoding,
-    Errors,
-    Newlines,
-    LineBuffering,
-    WriteThrough,
-    Buffer,
-    Closefd,
-    Raw,
-}
-
-impl IoOperation {
-    fn from_tag(tag: u32) -> Option<Self> {
-        Some(match tag {
-            1 => Self::Dictionary,
-            2 => Self::Closed,
-            3 => Self::Name,
-            4 => Self::Mode,
-            5 => Self::Encoding,
-            6 => Self::Errors,
-            7 => Self::Newlines,
-            8 => Self::LineBuffering,
-            9 => Self::WriteThrough,
-            10 => Self::Buffer,
-            11 => Self::Closefd,
-            12 => Self::Raw,
-            _ => return None,
-        })
     }
 }
 
@@ -256,7 +221,7 @@ pub(crate) fn io_publish_members(py: &PyToken<'_>) -> bool {
                     py,
                     NativeDescriptorSpec {
                         flavor: NativeDescriptorFlavor::GetSet,
-                        operation: member.operation as u32,
+                        operation: NativeDescriptorSelector::Io(member.operation),
                         owner,
                         name,
                         doc: MoltObject::none().bits(),
@@ -563,8 +528,8 @@ pub(crate) fn molt_io_member_get_attached_body(
                     "invalid IO member receiver",
                 );
             };
-            let Some(operation) =
-                native_descriptor_operation(descriptor).and_then(IoOperation::from_tag)
+            let Some(NativeDescriptorSelector::Io(operation)) =
+                native_descriptor_operation(descriptor)
             else {
                 return raise_exception::<_>(
                     py,

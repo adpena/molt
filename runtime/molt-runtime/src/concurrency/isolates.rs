@@ -1,4 +1,5 @@
 use crate::BuiltinExc;
+use crate::RuntimeName;
 use crate::{MoltObject, PyToken, alloc_list, raise_exception};
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -620,6 +621,7 @@ fn run_isolate_thread(
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod bootstrap_failure_tests {
     use super::*;
+    use crate::RuntimeName;
     use crate::runtime_flags::RuntimeFlag;
     use crate::{builtin_classes, runtime_state};
     use std::ffi::c_void;
@@ -1240,7 +1242,8 @@ mod bootstrap_failure_tests {
                 .env(MODE, mode)
                 .env(
                     "MOLT_CAPABILITY_TIER",
-                    molt_runtime_core::host_capabilities_generated::MAXIMUM_BUILTIN_CAPABILITY_TIER,
+                    molt_runtime_core::host_capabilities_generated::MAXIMUM_BUILTIN_CAPABILITY_TIER
+                        .as_str(),
                 )
                 .env(
                     RuntimeFlag::MOLT_THREAD_ISOLATED.name(),
@@ -1361,7 +1364,6 @@ mod bootstrap_failure_tests {
                 state.policy().stream_max_queued_bytes,
                 state.policy().thread_isolated,
                 state.capabilities.get().unwrap().clone(),
-                *state.trusted.get().unwrap(),
                 state.get_vfs().map(|vfs| vfs as *const _ as usize),
             )
         });
@@ -1383,7 +1385,14 @@ mod bootstrap_failure_tests {
                 },
             );
             std::env::set_var(keys[1], if expected.1 { "0" } else { "1" });
-            std::env::set_var(keys[2], if expected.3 { "none" } else { "full" });
+            std::env::set_var(
+                keys[2],
+                if expected.2.explicit_maximum_tier {
+                    "none"
+                } else {
+                    "full"
+                },
+            );
             std::env::set_var(keys[3], "test.late-grant");
             std::env::set_var(keys[4], "late-untrusted-isolate-bundle");
         }
@@ -1401,10 +1410,9 @@ mod bootstrap_failure_tests {
                         assert_eq!(state.policy().stream_max_queued_bytes, expected.0);
                         assert_eq!(state.policy().thread_isolated, expected.1);
                         assert_eq!(state.capabilities.get().unwrap(), &expected.2);
-                        assert_eq!(*state.trusted.get().unwrap(), expected.3);
                         assert_eq!(
                             state.get_vfs().map(|vfs| vfs as *const _ as usize),
-                            expected.4
+                            expected.3
                         );
                         verified.store(true, AtomicOrdering::Release);
                     })
@@ -1662,7 +1670,7 @@ mod bootstrap_failure_tests {
             };
             assert!(!native.as_ptr().is_null());
             let native_address = native.as_ptr().expose_provenance();
-            let native_refs = unsafe { (*native.as_ptr()).ob_refcnt };
+            let native_refs = unsafe { (*native.as_ptr()).refcount.get() };
             let primary_c_states =
                 object::runtime_retained_thread_state_count_for(primary.identity());
             assert_ne!(
@@ -1809,7 +1817,7 @@ mod bootstrap_failure_tests {
                 primary_c_states
             );
             assert!(gc::native_gc_is_enrolled(native_address));
-            assert_eq!(unsafe { (*native.as_ptr()).ob_refcnt }, native_refs);
+            assert_eq!(unsafe { (*native.as_ptr()).refcount.get() }, native_refs);
             for address in [frozen, ordinary] {
                 assert!(unsafe {
                     gc::gc_is_tracked(std::ptr::with_exposed_provenance_mut(address))

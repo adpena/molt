@@ -165,8 +165,17 @@ pub fn build_extension(
     let tool = compiler
         .try_get_compiler()
         .unwrap_or_else(|error| panic!("discover C compiler for {target}: {error}"));
-    let mut command = tool.to_command();
-    command.current_dir(artifacts.path());
+    let compiler_command = tool.to_command();
+    let mut command = artifacts
+        .command(compiler_command.get_program())
+        .expect("resolve C compiler before entering its artifact directory");
+    // cc supplies a complete environment snapshot. Preserve it and any
+    // compiler-wrapper arguments when the artifact owner resolves the program.
+    command.args(compiler_command.get_args()).env_clear().envs(
+        compiler_command
+            .get_envs()
+            .filter_map(|(key, value)| value.map(|value| (key, value))),
+    );
 
     #[cfg(windows)]
     {

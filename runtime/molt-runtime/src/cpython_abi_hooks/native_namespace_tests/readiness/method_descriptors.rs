@@ -161,15 +161,9 @@ fn methods_publish_descriptors_and_bind_the_exact_inherited_receiver() {
         subtype.tp_methods.is_null(),
         "declarations belong only to their owner"
     );
-    let owner_baseline = owner.ob_base.ob_base.ob_refcnt;
-    let mut receiver = PyObject {
-        ob_refcnt: 1,
-        ob_type: &raw mut *subtype,
-    };
-    let mut wrong = PyObject {
-        ob_refcnt: 1,
-        ob_type: &raw mut PyBaseObject_Type,
-    };
+    let owner_baseline = owner.ob_base.ob_base.refcount.get();
+    let mut receiver = PyObject::new(1, &raw mut *subtype);
+    let mut wrong = PyObject::new(1, &raw mut PyBaseObject_Type);
     unsafe {
         let descr = dict_value_by_name(owner.tp_dict, b"probe");
         assert_eq!((*descr).ob_type, &raw mut PyMethodDescr_Type);
@@ -203,8 +197,8 @@ fn methods_publish_descriptors_and_bind_the_exact_inherited_receiver() {
         );
         refcount::Py_DECREF(bound);
     }
-    assert_eq!(receiver.ob_refcnt, 1);
-    assert_eq!(owner.ob_base.ob_base.ob_refcnt, owner_baseline);
+    assert_eq!(receiver.refcount.get(), 1);
+    assert_eq!(owner.ob_base.ob_base.refcount.get(), owner_baseline);
 }
 
 #[test]
@@ -223,15 +217,9 @@ fn classmethod_descriptor_binds_explicit_or_inferred_subtype_and_ignores_object(
     subtype.tp_name = c"ClassMethodSubtype".as_ptr();
     subtype.tp_base = &raw mut *owner;
     assert_eq!(unsafe { typeobj::PyType_Ready(&raw mut *subtype) }, 0);
-    let subtype_baseline = subtype.ob_base.ob_base.ob_refcnt;
-    let mut receiver = PyObject {
-        ob_refcnt: 1,
-        ob_type: &raw mut *subtype,
-    };
-    let mut unrelated = PyObject {
-        ob_refcnt: 1,
-        ob_type: &raw mut PyBaseObject_Type,
-    };
+    let subtype_baseline = subtype.ob_base.ob_base.refcount.get();
+    let mut receiver = PyObject::new(1, &raw mut *subtype);
+    let mut unrelated = PyObject::new(1, &raw mut PyBaseObject_Type);
     unsafe {
         let descr = dict_value_by_name(owner.tp_dict, b"probe");
         assert_eq!((*descr).ob_type, &raw mut PyClassMethodDescr_Type);
@@ -265,8 +253,8 @@ fn classmethod_descriptor_binds_explicit_or_inferred_subtype_and_ignores_object(
         ));
         assert_type_error(object::PyObject_CallOneArg(descr, &raw mut receiver));
     }
-    assert_eq!(subtype.ob_base.ob_base.ob_refcnt, subtype_baseline);
-    assert_eq!((receiver.ob_refcnt, unrelated.ob_refcnt), (1, 1));
+    assert_eq!(subtype.ob_base.ob_base.refcount.get(), subtype_baseline);
+    assert_eq!((receiver.refcount.get(), unrelated.refcount.get()), (1, 1));
 }
 
 #[test]
@@ -292,10 +280,7 @@ fn defining_class_keywords_and_original_errors_survive_bound_and_unbound_calls()
     subtype.tp_name = c"DefiningSubtype".as_ptr();
     subtype.tp_base = &raw mut *owner;
     assert_eq!(unsafe { typeobj::PyType_Ready(&raw mut *subtype) }, 0);
-    let mut receiver = PyObject {
-        ob_refcnt: 1,
-        ob_type: &raw mut *subtype,
-    };
+    let mut receiver = PyObject::new(1, &raw mut *subtype);
     unsafe {
         let key = strings::PyUnicode_FromString(c"named".as_ptr());
         let names = sequences::PyTuple_FromArray((&raw const key).cast(), 1);
@@ -370,7 +355,7 @@ fn defining_class_keywords_and_original_errors_survive_bound_and_unbound_calls()
             refcount::Py_DECREF(value);
         }
     }
-    assert_eq!(receiver.ob_refcnt, 1);
+    assert_eq!(receiver.refcount.get(), 1);
 }
 
 unsafe extern "C" fn visit(edge: *mut PyObject, context: *mut c_void) -> c_int {
@@ -387,7 +372,7 @@ fn method_descriptor_metadata_and_gc_edges_share_the_common_header() {
     owner.tp_name = c"MetadataOwner".as_ptr();
     owner.tp_basicsize = std::mem::size_of::<PyObject>() as isize;
     assert_eq!(unsafe { typeobj::PyType_Ready(&raw mut *owner) }, 0);
-    let baseline = owner.ob_base.ob_base.ob_refcnt;
+    let baseline = owner.ob_base.ob_base.refcount.get();
     unsafe {
         for descr in [
             typeobj::PyDescr_NewMethod(&raw mut *owner, &raw mut definition),
@@ -420,11 +405,7 @@ fn method_descriptor_metadata_and_gc_edges_share_the_common_header() {
             refcount::Py_DECREF(representation);
             let header = descr.cast::<PyDescrObject>();
             let mut edges: Vec<usize> = Vec::new();
-            ((*(*descr).ob_type).tp_traverse.unwrap())(
-                descr,
-                visit as *const () as _,
-                (&raw mut edges).cast(),
-            );
+            ((*(*descr).ob_type).tp_traverse.unwrap())(descr, Some(visit), (&raw mut edges).cast());
             assert_eq!(
                 edges,
                 [
@@ -437,7 +418,7 @@ fn method_descriptor_metadata_and_gc_edges_share_the_common_header() {
             assert!(!crate::object::gc::native_gc_is_enrolled(descr.addr()));
         }
     }
-    assert_eq!(owner.ob_base.ob_base.ob_refcnt, baseline);
+    assert_eq!(owner.ob_base.ob_base.refcount.get(), baseline);
 }
 
 #[test]
@@ -452,10 +433,7 @@ fn static_method_publication_uses_the_runtime_wrapper_without_binding_self() {
     owner.tp_basicsize = std::mem::size_of::<PyObject>() as isize;
     owner.tp_methods = methods.as_mut_ptr();
     assert_eq!(unsafe { typeobj::PyType_Ready(&raw mut *owner) }, 0);
-    let mut receiver = PyObject {
-        ob_refcnt: 1,
-        ob_type: &raw mut *owner,
-    };
+    let mut receiver = PyObject::new(1, &raw mut *owner);
     unsafe {
         let wrapper = dict_value_by_name(owner.tp_dict, b"probe");
         let wrapper_type = typeobj::PyObject_Type(wrapper);
@@ -500,7 +478,7 @@ fn static_method_publication_uses_the_runtime_wrapper_without_binding_self() {
         OBSERVED.with(|slot| assert_eq!(slot.borrow().as_ref().unwrap().receiver, 0));
         refcount::Py_DECREF(original);
     }
-    assert_eq!(receiver.ob_refcnt, 1);
+    assert_eq!(receiver.refcount.get(), 1);
 }
 
 #[test]
@@ -512,17 +490,17 @@ fn cfunction_publication_retains_module_without_observing_open_container() {
         // may be retained, but cannot yet be semantically observed as a list.
         let module = sequences::PyList_New(1);
         assert!(!module.is_null());
-        let baseline = (*module).ob_refcnt;
+        let baseline = (*module).refcount.get();
         let callable = object::PyCFunction_NewEx(&raw mut method, ptr::null_mut(), module);
         assert!(!callable.is_null());
         assert!(errors::PyErr_Occurred().is_null());
         assert_eq!((*callable.cast::<PyCFunctionObject>()).m_module, module);
-        assert_eq!((*module).ob_refcnt, baseline + 1);
+        assert_eq!((*module).refcount.get(), baseline + 1);
         refcount::Py_INCREF(&raw mut Py_None);
         assert_eq!(sequences::PyList_SetItem(module, 0, &raw mut Py_None), 0);
         assert_eq!(sequences::PyList_GetItem(module, 0), &raw mut Py_None);
         refcount::Py_DECREF(callable);
-        assert_eq!((*module).ob_refcnt, baseline);
+        assert_eq!((*module).refcount.get(), baseline);
         refcount::Py_DECREF(module);
         assert!(errors::PyErr_Occurred().is_null());
     }
@@ -547,7 +525,7 @@ fn native_alias_of_managed_type_completes_its_own_declarations() {
             assert!(!managed.is_null());
             assert_eq!(typeobj::PyType_Ready(managed.cast()), 0);
             let dictionary = (*managed.cast::<PyTypeObject>()).tp_dict;
-            let references = (*dictionary).ob_refcnt;
+            let references = (*dictionary).refcount.get();
             let mut methods = [
                 declaration(c"alias_probe", METH_NOARGS, echo as _),
                 method_sentinel(),
@@ -562,7 +540,7 @@ fn native_alias_of_managed_type_completes_its_own_declarations() {
 
             assert_eq!(typeobj::PyType_Ready(alias_pointer), 0);
             assert_eq!(alias.tp_dict, dictionary);
-            assert_eq!((*dictionary).ob_refcnt, references + 1);
+            assert_eq!((*dictionary).refcount.get(), references + 1);
             let descriptor = dict_value_by_name(dictionary, b"alias_probe");
             assert_eq!((*descriptor).ob_type, &raw mut PyMethodDescr_Type);
             assert_eq!(
@@ -625,7 +603,7 @@ fn native_alias_of_managed_type_completes_its_own_declarations() {
                 GLOBAL_BRIDGE.unbind_static_pyobj_from_runtime_handle(alias_pointer.cast(), class)
             );
             drop(alias);
-            assert_eq!((*dictionary).ob_refcnt, references);
+            assert_eq!((*dictionary).refcount.get(), references);
             refcount::Py_DECREF(managed);
             crate::dec_ref_bits(py, class);
         }

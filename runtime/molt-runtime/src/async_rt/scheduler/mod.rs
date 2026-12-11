@@ -15,7 +15,7 @@ use crate::object::ops::string_obj_to_owned;
 use crate::{
     GilGuard, GilReleaseGuard, HEADER_FLAG_BLOCK_ON, HEADER_FLAG_SPAWN_RETAIN,
     HEADER_FLAG_TASK_DONE, HEADER_FLAG_TASK_QUEUED, HEADER_FLAG_TASK_RUNNING,
-    HEADER_FLAG_TASK_WAKE_PENDING, MoltHeader, MoltObject, PtrSlot, anext_default_poll_fn_addr,
+    HEADER_FLAG_TASK_WAKE_PENDING, MoltObject, PtrSlot, anext_default_poll_fn_addr,
     async_sleep_poll_fn_addr, asyncgen_poll_fn_addr, class_name_for_error, code_filename_bits,
     code_name_bits, dec_ref_bits, exception_handler_active, exception_pending,
     generator_raise_active, header_from_obj_ptr, inc_ref_bits, maybe_ptr_from_bits,
@@ -532,7 +532,7 @@ impl MoltScheduler {
         {
             unsafe {
                 let task_ptr = task.future_ptr;
-                let header = task_ptr.sub(std::mem::size_of::<MoltHeader>()) as *mut MoltHeader;
+                let header = header_from_obj_ptr(task_ptr);
                 let poll_fn_addr = crate::object::object_poll_fn(task_ptr);
                 let done = {
                     let _guard = task_queue_lock().lock().unwrap();
@@ -1018,7 +1018,7 @@ pub(crate) unsafe fn molt_block_on_attached_body(_py: &crate::PyToken<'_>, task_
                 eprintln!("molt async trace: block_on task=0x{:x}", task_ptr as usize);
             }
             cancel_tokens(_py);
-            let header = task_ptr.sub(std::mem::size_of::<MoltHeader>()) as *mut MoltHeader;
+            let header = header_from_obj_ptr(task_ptr);
             let poll_fn_addr = crate::object::object_poll_fn(task_ptr);
             if poll_fn_addr == 0 {
                 return 0;
@@ -1424,7 +1424,9 @@ mod context_queue_root_tests {
             let py = __attached_py;
             unsafe {
                 let ptr = std::ptr::with_exposed_provenance_mut::<u8>(raw as usize);
-                let var = *ptr.add(crate::GEN_CONTROL_SIZE).cast::<u64>();
+                let var = *ptr
+                    .add(molt_codegen_abi::GENERATOR_CONTROL_BYTES as usize)
+                    .cast::<u64>();
                 let value = context::get_variable(py, var, None).flatten().unwrap_or(0);
                 OBSERVED.store(value, AtomicOrdering::SeqCst);
                 if value != 0 {
@@ -1470,7 +1472,10 @@ mod context_queue_root_tests {
             with_gil(|py| {
                 install_deterministic_scheduler(py);
                 let scheduler = runtime_state(py).scheduler();
-                for kind in [crate::TASK_KIND_GENERATOR, crate::TASK_KIND_FUTURE] {
+                for kind in [
+                    molt_codegen_abi::TASK_KIND_GENERATOR,
+                    molt_codegen_abi::TASK_KIND_FUTURE,
+                ] {
                     for deferred in [false, true] {
                         POLLS.store(0, AtomicOrdering::SeqCst);
                         OBSERVED.store(0, AtomicOrdering::SeqCst);
@@ -1481,7 +1486,7 @@ mod context_queue_root_tests {
                         let task = crate::task_new_for_pending_invocation(
                             py,
                             poll as *const () as usize as u64,
-                            (crate::GEN_CONTROL_SIZE + 8) as u64,
+                            (molt_codegen_abi::GENERATOR_CONTROL_BYTES + 8) as u64,
                             kind,
                         );
                         let ptr = obj_from_bits(task).as_ptr().unwrap();
@@ -1489,7 +1494,7 @@ mod context_queue_root_tests {
                             crate::object::payload_refs::store_borrowed(
                                 py,
                                 ptr,
-                                crate::GEN_CONTROL_SIZE,
+                                molt_codegen_abi::GENERATOR_CONTROL_BYTES as usize,
                                 value_var,
                             );
                         }
@@ -1573,13 +1578,16 @@ mod context_queue_root_tests {
         crate::test_support::RuntimeTestTransaction::with_trusted_fresh_runtime(|| {
             with_gil(|py| {
                 POLLS.store(0, AtomicOrdering::SeqCst);
-                for kind in [crate::TASK_KIND_GENERATOR, crate::TASK_KIND_FUTURE] {
+                for kind in [
+                    molt_codegen_abi::TASK_KIND_GENERATOR,
+                    molt_codegen_abi::TASK_KIND_FUTURE,
+                ] {
                     let variable = var(py, b"unspawned-cycle");
                     let selected = context::new_context(py).unwrap();
                     let task = crate::task_new_for_pending_invocation(
                         py,
                         poll as *const () as usize as u64,
-                        crate::GEN_CONTROL_SIZE as u64,
+                        molt_codegen_abi::GENERATOR_CONTROL_BYTES as u64,
                         kind,
                     );
                     let ptr = obj_from_bits(task).as_ptr().unwrap();
@@ -1611,7 +1619,10 @@ mod context_queue_root_tests {
             with_gil(|py| {
                 install_deterministic_scheduler(py);
                 DEFER_FIRST.store(false, AtomicOrdering::SeqCst);
-                for kind in [crate::TASK_KIND_GENERATOR, crate::TASK_KIND_FUTURE] {
+                for kind in [
+                    molt_codegen_abi::TASK_KIND_GENERATOR,
+                    molt_codegen_abi::TASK_KIND_FUTURE,
+                ] {
                     // 0: complete, 1: cancellation during poll, 2: close with
                     // both a queued step and a far-future timer owned by loop.
                     for terminal in 0..3 {
@@ -1632,7 +1643,7 @@ mod context_queue_root_tests {
                         let task = crate::task_new_for_pending_invocation(
                             py,
                             poll as *const () as usize as u64,
-                            (crate::GEN_CONTROL_SIZE + 8) as u64,
+                            (molt_codegen_abi::GENERATOR_CONTROL_BYTES + 8) as u64,
                             kind,
                         );
                         let ptr = obj_from_bits(task).as_ptr().unwrap();
@@ -1640,7 +1651,7 @@ mod context_queue_root_tests {
                             crate::object::payload_refs::store_borrowed(
                                 py,
                                 ptr,
-                                crate::GEN_CONTROL_SIZE,
+                                molt_codegen_abi::GENERATOR_CONTROL_BYTES as usize,
                                 variable,
                             );
                         }

@@ -1,11 +1,13 @@
 use crate::builtins::functions::native_callable::{NativeCallableKind, NativeCallableSpec};
 use crate::runtime_flags::{self, RuntimeFlag};
 use crate::{
-    BIND_KIND_PACKED_BUILTIN, MoltObject, PyToken, TYPE_ID_DICT, TYPE_ID_DICT_ITEMS_VIEW,
-    TYPE_ID_DICT_KEYS_VIEW, TYPE_ID_FROZENSET, TYPE_ID_LIST_BOOL, TYPE_ID_LIST_INT, TYPE_ID_SET,
-    builtin_classes, builtin_func_bits, builtin_func_bits_with_bind_kind,
-    builtin_func_bits_with_defaults_tuple, obj_from_bits, object_type_id,
+    BIND_KIND_PACKED_BUILTIN, DictEntry, MoltObject, NameId, PyToken, SetEntry, TYPE_ID_DICT,
+    TYPE_ID_DICT_ITEMS_VIEW, TYPE_ID_DICT_KEYS_VIEW, TYPE_ID_FROZENSET, TYPE_ID_LIST_BOOL,
+    TYPE_ID_LIST_INT, TYPE_ID_SET, builtin_classes, builtin_func_bits,
+    builtin_func_bits_with_bind_kind, builtin_func_bits_with_defaults_tuple, obj_from_bits,
+    object_type_id,
 };
+use molt_codegen_abi::{DictKeys, TABLE_TOMBSTONE};
 
 pub(crate) fn is_set_like_type(type_id: u32) -> bool {
     type_id == TYPE_ID_SET || type_id == TYPE_ID_FROZENSET
@@ -677,7 +679,7 @@ crate::builtins::methods::native_method_table!(list_method_bits, publish_list_me
 
 /// Explicit base descriptors admit their physical receiver before delegating
 /// to owner-agnostic builtin operations. Subclass overrides remain bypassed.
-fn tuple_sequence_receiver(py: &PyToken<'_>, bits: u64, method: &str) -> bool {
+fn tuple_sequence_receiver(py: &PyToken<'_>, bits: u64, method: NameId) -> bool {
     crate::object::tuple_storage::TupleStorage::admit(py, bits, method).is_some()
 }
 
@@ -685,7 +687,7 @@ pub(crate) extern "C" fn tuple_iter_slot(__context: u64, bits: u64) -> u64 {
     let __attached_py = unsafe { crate::PyToken::from_attached_context(__context) };
 
     crate::with_attached_entry_nopanic!(__attached_py, py, {
-        if !tuple_sequence_receiver(py, bits, "__iter__") {
+        if !tuple_sequence_receiver(py, bits, NameId::DunderIter) {
             return MoltObject::none().bits();
         }
         crate::object::ops_iter::builtin_iter_slot(__attached_py.attached_context(), bits)
@@ -696,7 +698,7 @@ pub(crate) extern "C" fn tuple_len_slot(__context: u64, bits: u64) -> u64 {
     let __attached_py = unsafe { crate::PyToken::from_attached_context(__context) };
 
     crate::with_attached_entry_nopanic!(__attached_py, py, {
-        if !tuple_sequence_receiver(py, bits, "__len__") {
+        if !tuple_sequence_receiver(py, bits, NameId::DunderLen) {
             return MoltObject::none().bits();
         }
         crate::object::ops_sys::molt_len_builtin_attached_body(py, bits)
@@ -707,7 +709,7 @@ pub(crate) extern "C" fn tuple_getitem_slot(__context: u64, bits: u64, key: u64)
     let __attached_py = unsafe { crate::PyToken::from_attached_context(__context) };
 
     crate::with_attached_entry_nopanic!(__attached_py, py, {
-        if !tuple_sequence_receiver(py, bits, "__getitem__") {
+        if !tuple_sequence_receiver(py, bits, NameId::DunderGetitem) {
             return MoltObject::none().bits();
         }
         crate::object::ops::molt_getitem_builtin_attached_body(py, bits, key)
@@ -718,7 +720,7 @@ pub(crate) extern "C" fn tuple_contains_slot(__context: u64, bits: u64, item: u6
     let __attached_py = unsafe { crate::PyToken::from_attached_context(__context) };
 
     crate::with_attached_entry_nopanic!(__attached_py, py, {
-        if !tuple_sequence_receiver(py, bits, "__contains__") {
+        if !tuple_sequence_receiver(py, bits, NameId::DunderContains) {
             return MoltObject::none().bits();
         }
         crate::object::ops::molt_contains_builtin_attached_body(py, bits, item)
@@ -809,99 +811,26 @@ pub(crate) unsafe fn tuple_len(ptr: *mut u8) -> usize {
     unsafe { crate::object::seq_access::len(ptr) }
 }
 
-/// A stored hash can never be the Python error sentinel (-1). Its complement
-/// leaves zero for a vacant row without a separate occupancy allocation.
-#[repr(transparent)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct StoredHash(std::num::NonZeroU64);
+molt_codegen_abi::define_hash_container_payloads!(
+    crate::object::molt_vec::MoltVec<SetEntry>,
+    crate::object::molt_vec::MoltVec<usize>,
+    crate::builtins::namespace_slots::NamespaceBinding,
+    crate::object::backing::Generation,
+    crate::object::backing::MutationLock
+);
 
-impl StoredHash {
-    pub(crate) fn new(hash: u64) -> Option<Self> {
-        std::num::NonZeroU64::new(!hash).map(Self)
-    }
-    pub(crate) fn get(self) -> u64 {
-        !self.0.get()
-    }
+pub(crate) fn dict_storage_ptr(ptr: *mut u8) -> *mut DictStorage {
+    ptr.cast()
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(crate) struct DictEntry {
-    pub(crate) key: u64,
-    pub(crate) value: u64,
-    pub(crate) hash: Option<StoredHash>,
+pub(crate) fn set_storage_ptr(ptr: *mut u8) -> *mut SetStorage {
+    ptr.cast()
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(crate) struct SetEntry {
-    pub(crate) key: u64,
-    pub(crate) hash: Option<StoredHash>,
-}
-
-/// The stable entries and index owners retain their accounting/lock identity.
-/// `live`, physical entries length, and occupied index count are distinct facts.
-#[repr(C)]
-pub(crate) struct HashStorage<Entry> {
-    pub(crate) entries: *mut crate::object::molt_vec::MoltVec<Entry>,
-    pub(crate) table: *mut crate::object::molt_vec::MoltVec<usize>,
-    pub(crate) live: usize,
-    pub(crate) fill: usize,
-}
-
-/// This mode governs real dictionary key-table conversion. Both modes keep
-/// the same sparse row representation; moving to general keys compacts the
-/// table at the configured version's non-exact-string insertion phase.
-#[repr(u8)]
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(crate) enum DictKeyKind {
-    #[default]
-    Unicode,
-    General,
-}
-
-/// Dictionary append capacity is consumed even when a probe reuses a deleted
-/// index or popitem truncates the row extent. Sets retain occupied-slot fill.
-/// Every dictionary has this one layout: its index cells and rows live in one
-/// block (`object::dict_keys`); the object holds the counts, the namespace
-/// binding and the mutation words the block's readers check.
-#[repr(C)]
-pub(crate) struct DictStorage {
-    /// Never null on a live dictionary (`dict_keys` invariant 1).
-    pub(crate) keys: *mut crate::object::dict_keys::DictKeys,
-    pub(crate) live: usize,
-    pub(crate) usable: usize,
-    /// A module namespace's slot table or static cells, or none
-    /// (call_anatomy.md 4.5, 4.5a).
-    pub(crate) slots: crate::builtins::namespace_slots::NamespaceBinding,
-    /// Advances on every row insertion, removal and reset: an iterator's
-    /// "changed size" and "keys changed" tests read it.
-    pub(crate) structure_epoch: crate::object::backing::Generation,
-    /// Advances when the key layout is replaced (resize, reset, publication):
-    /// a probe that ran Python equality restarts when it moved.
-    pub(crate) layout_epoch: crate::object::backing::Generation,
-    pub(crate) kind: DictKeyKind,
-    /// The free-threaded publication boundary of a whole-contents swap.
-    pub(crate) lock: crate::object::backing::MutationLock,
-}
-
-const _: () = {
-    assert!(std::mem::size_of::<DictEntry>() == 24);
-    assert!(std::mem::size_of::<SetEntry>() == 16);
-    assert!(std::mem::size_of::<DictStorage>() <= 8 * std::mem::size_of::<u64>());
-    assert!(std::mem::size_of::<HashStorage<SetEntry>>() == 4 * std::mem::size_of::<usize>());
-};
-
-pub(crate) unsafe fn dict_storage(ptr: *mut u8) -> &'static mut DictStorage {
-    unsafe { &mut *ptr.cast() }
-}
-pub(crate) unsafe fn set_storage(ptr: *mut u8) -> &'static mut HashStorage<SetEntry> {
-    unsafe { &mut *ptr.cast() }
-}
 /// The dictionary's current storage block.
 #[inline(always)]
-pub(crate) unsafe fn dict_keys(ptr: *mut u8) -> *mut crate::object::dict_keys::DictKeys {
-    unsafe { dict_storage(ptr).keys }
+pub(crate) unsafe fn dict_keys(ptr: *mut u8) -> *mut DictKeys {
+    unsafe { (*dict_storage_ptr(ptr)).keys }
 }
 /// The dictionary's written rows and row capacity.
 #[inline(always)]
@@ -914,28 +843,26 @@ pub(crate) unsafe fn dict_table_slots(ptr: *mut u8) -> usize {
     unsafe { crate::object::dict_keys::slots(dict_keys(ptr)) }
 }
 pub(crate) unsafe fn dict_len(ptr: *mut u8) -> usize {
-    unsafe { dict_storage(ptr).live }
+    unsafe { (*dict_storage_ptr(ptr)).live }
+}
+pub(crate) unsafe fn dict_view_state(ptr: *mut u8) -> molt_cpython_abi::abi_types::DictViewState {
+    let storage = dict_storage_ptr(ptr);
+    let (live, keys) = unsafe { ((*storage).live, (*storage).keys) };
+    molt_cpython_abi::abi_types::DictViewState {
+        used: isize::try_from(live).expect("dictionary length fits Py_ssize_t"),
+        keys: keys.cast(),
+    }
 }
 pub(crate) unsafe fn set_entries_ptr(
     ptr: *mut u8,
 ) -> *mut crate::object::molt_vec::MoltVec<SetEntry> {
-    unsafe { set_storage(ptr).entries }
+    unsafe { (*set_storage_ptr(ptr)).entries }
 }
 pub(crate) unsafe fn set_table_ptr(ptr: *mut u8) -> *mut crate::object::molt_vec::MoltVec<usize> {
-    unsafe { set_storage(ptr).table }
-}
-pub(crate) unsafe fn set_entries(
-    ptr: *mut u8,
-) -> &'static mut crate::object::molt_vec::MoltVec<SetEntry> {
-    unsafe { &mut *set_entries_ptr(ptr) }
-}
-pub(crate) unsafe fn set_table(
-    ptr: *mut u8,
-) -> &'static mut crate::object::molt_vec::MoltVec<usize> {
-    unsafe { &mut *set_table_ptr(ptr) }
+    unsafe { (*set_storage_ptr(ptr)).table }
 }
 pub(crate) unsafe fn set_len(ptr: *mut u8) -> usize {
-    unsafe { set_storage(ptr).live }
+    unsafe { (*set_storage_ptr(ptr)).live }
 }
 
 /// Borrowed physical rows, in dictionary insertion order; no borrow may cross
@@ -954,11 +881,13 @@ pub(crate) unsafe fn dict_live_entries(
 /// callbacks can observe traversal order. The cursor is a table position.
 pub(crate) unsafe fn set_next_entry(ptr: *mut u8, cursor: &mut usize) -> Option<SetEntry> {
     unsafe {
-        while *cursor < set_table(ptr).len() {
-            let index = set_table(ptr)[*cursor];
+        let table = &*set_table_ptr(ptr);
+        let entries = &*set_entries_ptr(ptr);
+        while *cursor < table.len() {
+            let index = table[*cursor];
             *cursor += 1;
-            if index != 0 && index != usize::MAX {
-                let row = *set_entries(ptr).get(index - 1)?;
+            if index != 0 && index != TABLE_TOMBSTONE {
+                let row = *entries.get(index - 1)?;
                 if row.hash.is_some() {
                     return Some(row);
                 }
@@ -983,7 +912,7 @@ pub(crate) unsafe fn dict_next_entry(ptr: *mut u8, cursor: &mut usize) -> Option
 }
 
 pub(crate) unsafe fn dict_view_dict_bits(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr as *const u64) }
+    unsafe { (*ptr.cast::<molt_codegen_abi::DictionaryViewPayload>()).dictionary }
 }
 
 pub(crate) unsafe fn dict_view_len(ptr: *mut u8) -> usize {

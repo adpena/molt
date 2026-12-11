@@ -155,10 +155,7 @@ fn pending_native_clear_reports_inner_runtime_error_and_preserves_both_outer_cha
         kind.tp_name = c"ClearCallback".as_ptr();
         kind.tp_clear = Some(clear_raises_runtime_error);
         let mut callback = ClearCallback {
-            object: PyObject {
-                ob_refcnt: 1,
-                ob_type: &raw mut kind,
-            },
+            object: PyObject::new(1, &raw mut kind),
             raised: inner,
         };
         unsafe {
@@ -214,7 +211,19 @@ fn pending_cleanup_preserves_lazy_runtime_traceback_without_projection() {
         let name = MoltObject::from_ptr(alloc_string(py, b"pending_cleanup")).bits();
         let empty = MoltObject::from_ptr(alloc_tuple(py, &[])).bits();
         let locations = MoltObject::from_ptr(crate::alloc_bytes(py, b"\xe8\x00")).bits();
-        let code = alloc_code_obj(py, filename, name, 7, locations, empty, empty, 0, 0, 0);
+        let code = alloc_code_obj(
+            py,
+            crate::object::layout::CodeScopeKind::Function,
+            filename,
+            name,
+            7,
+            locations,
+            empty,
+            empty,
+            0,
+            0,
+            0,
+        );
         assert!(!code.is_null());
         for bits in [filename, name, empty, locations] {
             dec_ref_bits(py, bits);
@@ -445,19 +454,16 @@ fn cold_exception_class_projection_failure_preserves_numeric_error_and_outputs()
             let float = refcount::OwnedPyObject::from_owned(numbers::PyFloat_FromDouble(2.5));
             assert!(!index.as_ptr().is_null() && !float.as_ptr().is_null());
             let mut slots: PyNumberMethods = std::mem::zeroed();
-            slots.nb_index = class_projection_index as *const () as *mut std::ffi::c_void;
-            slots.nb_float = class_projection_float as *const () as *mut std::ffi::c_void;
+            slots.nb_index = Some(class_projection_index);
+            slots.nb_float = Some(class_projection_float);
             let mut kind = NativeType::subtype(
                 &raw mut molt_cpython_abi::abi_types::PyBaseObject_Type,
                 c"ClassProjectionNumeric",
             );
-            kind.tp_as_number = (&raw mut slots).cast();
+            kind.tp_as_number = &raw mut slots;
             assert_eq!(kind.ready(), 0);
             let mut value = ClassProjectionNumeric {
-                object: PyObject {
-                    ob_refcnt: 1,
-                    ob_type: &raw mut *kind,
-                },
+                object: PyObject::new(1, &raw mut *kind),
                 error: exception.bits(),
                 fail: true,
                 calls: 0,
@@ -470,9 +476,9 @@ fn cold_exception_class_projection_failure_preserves_numeric_error_and_outputs()
             // CPython public structmember codes T_LONG=2 and T_DOUBLE=4.
             let mut member = PyMemberDef {
                 name: c"field".as_ptr(),
-                type_: 2,
+                type_: molt_cpython_abi::abi_types::MemberType::LONG,
                 offset: 0,
-                flags: 0,
+                flags: molt_cpython_abi::abi_types::MemberFlags::NONE,
                 doc: ptr::null(),
             };
             let (_, attempts) =
@@ -491,7 +497,7 @@ fn cold_exception_class_projection_failure_preserves_numeric_error_and_outputs()
                     assert_eq!(crate::exception_last_bits_noinc(py), Some(exception.bits()));
                     assert_eq!(refs(), before + 1);
                     crate::clear_exception(py);
-                    member.type_ = 4;
+                    member.type_ = molt_cpython_abi::abi_types::MemberType::DOUBLE;
                     assert_eq!(
                         transaction.with_target_python_minor(py, 13, || {
                             typeobj::PyMember_SetOne(
@@ -524,7 +530,7 @@ fn cold_exception_class_projection_failure_preserves_numeric_error_and_outputs()
                 });
             assert!(attempts > 0);
             assert_eq!(value.calls, 4);
-            assert_eq!(value.object.ob_refcnt, 1);
+            assert_eq!(value.object.refcount.get(), 1);
             assert_eq!(refs(), before);
             assert_eq!(
                 (*header_from_obj_ptr(class_ptr)).ref_count_snapshot(),
@@ -546,13 +552,13 @@ fn cold_exception_class_projection_failure_preserves_numeric_error_and_outputs()
             assert_eq!(crate::exception_last_bits_noinc(py), Some(exception.bits()));
             crate::clear_exception(py);
             value.fail = false;
-            member.type_ = 2;
+            member.type_ = molt_cpython_abi::abi_types::MemberType::LONG;
             assert_eq!(
                 typeobj::PyMember_SetOne((&raw mut long_field).cast(), &raw mut member, operand),
                 0
             );
             assert_eq!(long_field, 41);
-            member.type_ = 4;
+            member.type_ = molt_cpython_abi::abi_types::MemberType::DOUBLE;
             assert_eq!(
                 typeobj::PyMember_SetOne((&raw mut float_field).cast(), &raw mut member, operand),
                 0
@@ -564,7 +570,7 @@ fn cold_exception_class_projection_failure_preserves_numeric_error_and_outputs()
                 });
             }
             assert_eq!(value.calls, 8);
-            assert_eq!(value.object.ob_refcnt, 1);
+            assert_eq!(value.object.refcount.get(), 1);
             assert_eq!(refs(), before);
             assert!(!crate::exception_pending(py));
             assert!(errors::PyErr_Occurred().is_null());
@@ -673,10 +679,7 @@ fn explicit_cleanup_preserves_both_errors_through_sequence_retirement_and_item_t
             for mode in 0..4 {
                 SEQUENCE_INPUT_DROPS.with(|count| count.set(0));
                 let input = Box::into_raw(Box::new(RetiringSequenceInput {
-                    object: PyObject {
-                        ob_refcnt: 1,
-                        ob_type: &raw mut *kind,
-                    },
+                    object: PyObject::new(1, &raw mut *kind),
                     runtime_error: cleanup,
                     c_error: cleanup_view,
                 }))
@@ -926,19 +929,13 @@ fn pending_callback_completion_preserves_emergency_and_publishes_other_operands(
         let value = unsafe { GLOBAL_BRIDGE.borrowed_handle_to_new_pyobj(value_bits) };
         assert!(!args.is_null() && !name.is_null() && !value.is_null());
         let mut kind: PyTypeObject = unsafe { std::mem::zeroed() };
-        kind.ob_base.ob_base.ob_refcnt = 1;
+        kind.ob_base.ob_base.refcount.set(1);
         kind.tp_name = c"PendingCallback".as_ptr();
         kind.tp_call = Some(pending_callback_call);
         kind.tp_setattro = Some(pending_callback_set);
-        let mut result = PyObject {
-            ob_refcnt: 1,
-            ob_type: ptr::null_mut(),
-        };
+        let mut result = PyObject::new(1, ptr::null_mut());
         let mut call = PendingCallback {
-            object: PyObject {
-                ob_refcnt: 1,
-                ob_type: &raw mut kind,
-            },
+            object: PyObject::new(1, &raw mut kind),
             raise: false,
             succeed: true,
             value,
@@ -962,7 +959,8 @@ fn pending_callback_completion_preserves_emergency_and_publishes_other_operands(
                     .is_null()
             );
             assert_eq!(
-                result.ob_refcnt, 1,
+                result.refcount.get(),
+                1,
                 "rejected successful result must be released"
             );
             assert_eq!(
@@ -997,7 +995,7 @@ fn pending_callback_completion_preserves_emergency_and_publishes_other_operands(
             assert!(!crate::exception_pending(py));
             drop(denied);
         }
-        assert_eq!(call.object.ob_refcnt, 1);
+        assert_eq!(call.object.refcount.get(), 1);
         unsafe {
             for pointer in [args, name, value, views[0], views[1]] {
                 refcount::Py_DECREF(pointer);
@@ -1030,10 +1028,7 @@ fn core_protected_value_preserves_both_errors_during_native_retirement() {
             for transfer in [false, true] {
                 SEQUENCE_INPUT_DROPS.with(|count| count.set(0));
                 let input = Box::into_raw(Box::new(RetiringSequenceInput {
-                    object: PyObject {
-                        ob_refcnt: 1,
-                        ob_type: &raw mut *kind,
-                    },
+                    object: PyObject::new(1, &raw mut *kind),
                     runtime_error: cleanup,
                     c_error: cleanup_view,
                 }))
@@ -1217,10 +1212,10 @@ fn static_native_owner_and_buffer_policies_preserve_their_actual_error_boundary(
         );
         kind.tp_dealloc = Some(retirement_probe_drop);
         let mut slots = abi_types::PyBufferProcs {
-            bf_getbuffer: retirement_probe_getbuffer as *const () as *mut _,
-            bf_releasebuffer: retirement_probe_releasebuffer as *const () as *mut _,
+            bf_getbuffer: Some(retirement_probe_getbuffer),
+            bf_releasebuffer: Some(retirement_probe_releasebuffer),
         };
-        kind.tp_as_buffer = (&raw mut slots).cast();
+        kind.tp_as_buffer = &raw mut slots;
         assert_eq!(unsafe { kind.ready() }, 0);
         let _reset = std::mem::DropGuard::new((), |()| {
             RETIREMENT_HOSTILE.with(|cell| cell.set(false));
@@ -1231,10 +1226,7 @@ fn static_native_owner_and_buffer_policies_preserve_their_actual_error_boundary(
                 RETIREMENT_OBSERVATION.with(|cell| cell.set(RetirementObservation::default()));
                 RETIREMENT_HOSTILE.with(|cell| cell.set(false));
                 let object = Box::into_raw(Box::new(RetirementProbe {
-                    object: PyObject {
-                        ob_refcnt: 1,
-                        ob_type: &raw mut *kind,
-                    },
+                    object: PyObject::new(1, &raw mut *kind),
                     byte: 42,
                 }))
                 .cast::<PyObject>();
@@ -1352,7 +1344,11 @@ fn static_native_owner_and_buffer_policies_preserve_their_actual_error_boundary(
                         "acquisition must not release an export"
                     );
                     unsafe {
-                        assert_eq!((*receiver).ob_refcnt, 1, "the export is the last owner");
+                        assert_eq!(
+                            (*receiver).refcount.get(),
+                            1,
+                            "the export is the last owner"
+                        );
                         assert_eq!((*lease.descriptor()).len, 1);
                         assert_eq!(*(*lease.descriptor()).buf.cast::<u8>(), 42);
                     }
@@ -1370,10 +1366,7 @@ fn static_native_owner_and_buffer_policies_preserve_their_actual_error_boundary(
                 RETIREMENT_OBSERVATION.with(|cell| cell.set(RetirementObservation::default()));
                 RETIREMENT_GET_RESULT.with(|cell| cell.set(Some((failure_view.addr(), status))));
                 let receiver = Box::into_raw(Box::new(RetirementProbe {
-                    object: PyObject {
-                        ob_refcnt: 1,
-                        ob_type: &raw mut *kind,
-                    },
+                    object: PyObject::new(1, &raw mut *kind),
                     byte: 42,
                 }))
                 .cast::<PyObject>();
@@ -1834,7 +1827,7 @@ fn numeric_allocation_failure_uses_the_declared_result_and_keeps_origins_unpubli
                             .managed_handle_for_pyobj(source.as_ptr())
                             .is_none()
                     );
-                    assert_eq!((*source.as_ptr()).ob_refcnt, 1);
+                    assert_eq!((*source.as_ptr()).refcount.get(), 1);
                     assert_c_emergency_is_observable_and_not_consumed(py);
                     assert_oom_prior_retired(prior);
                     errors::PyErr_Clear();
@@ -2427,12 +2420,12 @@ fn array_index_and_slice_coercion_reenter_before_live_storage_selection() {
     crate::with_gil_entry_nopanic!(py, {
         unsafe {
             let mut slots: PyNumberMethods = std::mem::zeroed();
-            slots.nb_index = array_reentrant_index as *const () as *mut _;
+            slots.nb_index = Some(array_reentrant_index);
             let mut kind = NativeType::subtype(
                 &raw mut molt_cpython_abi::abi_types::PyBaseObject_Type,
                 c"ArrayReentrantIndex",
             );
-            kind.tp_as_number = (&raw mut slots).cast();
+            kind.tp_as_number = &raw mut slots;
             assert_eq!(kind.ready(), 0);
             let native = refcount::OwnedPyObject::from_owned(
                 molt_cpython_abi::api::typeobj::PyType_GenericAlloc(&raw mut *kind, 0),

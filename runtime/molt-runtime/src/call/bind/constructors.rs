@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::BuiltinExc;
+use crate::RuntimeName;
 use crate::runtime_flags::{self, RuntimeFlag};
 
 pub(crate) unsafe fn dispatch_init_subclass_hooks(

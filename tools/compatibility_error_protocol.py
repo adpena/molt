@@ -484,8 +484,10 @@ mod tests {
             for (major, minor) in [(3, 0), (4, 0), (4, 14)] {
                 transaction.with_target_python(
                     py,
-                    Some(crate::state::runtime_state::PythonVersionInfo {
-                        major, minor, micro: 0, releaselevel: "final".to_string(), serial: 0,
+                    Some(molt_obj_model::python_version::PythonVersionInfo {
+                        major, minor, micro: 0,
+                        releaselevel: molt_obj_model::python_version::PythonReleaseLevel::Final,
+                        serial: 0,
                     }),
                     || {
                         assert_eq!(CompatibilityError::RawIoBaseReadinto.message(py),

@@ -43,6 +43,8 @@ pub mod literal_cell;
 pub mod method_site;
 pub mod module_ready;
 pub mod module_registry;
+mod name_id;
+pub use name_id::NameId;
 mod object_layout_generated;
 pub use object_layout_generated::*;
 pub mod object_lifecycle;
@@ -110,69 +112,6 @@ impl HostPlatform {
 }
 
 pub const HOST_PLATFORM: HostPlatform = HostPlatform::current();
-
-/// The function object's executable call target, from its payload pointer.
-/// Slot 0 is the callable's identity, which is a key, not an address, for a
-/// runtime callable; compiled code that calls a function object directly
-/// calls this word (runtime/molt-runtime/src/object/layout.rs owns the slots).
-pub const FUNCTION_CALL_TARGET_OFFSET: i32 = 64;
-
-pub const GENERATOR_CONTROL_BYTES: i32 = 48;
-// A generator's control region, the first `GENERATOR_CONTROL_BYTES` of its
-// payload. Edge slots own a boxed value that heap traversal visits and
-// detachment takes; raw words hold plain integers and are never edges.
-/// Edge: the value `send()` passes to the resumed body.
-pub const GEN_SEND_OFFSET: usize = 0;
-/// Edge: the exception `throw()` injects at the resumed yield.
-pub const GEN_THROW_OFFSET: usize = 8;
-/// Raw word: the activation's frame state (`async_rt::generators::FrameState`).
-pub const GEN_STATE_OFFSET: usize = 16;
-/// Edge: the generator's `__name__`, a str (CPython's `gi_name`).
-pub const GEN_NAME_OFFSET: usize = 24;
-/// Edge: the iterator a `yield from` delegates to.
-pub const GEN_YIELD_FROM_OFFSET: usize = 32;
-/// Edge: the generator's `__qualname__`, a str (CPython's `gi_qualname`).
-pub const GEN_QUALNAME_OFFSET: usize = 40;
-/// Every control-region slot that owns a reference, the one layout authority
-/// for heap traversal and detachment. The activation's saved exception state
-/// lives in its sidecar.
-pub const GEN_EDGE_OFFSETS: [usize; 5] = [
-    GEN_SEND_OFFSET,
-    GEN_THROW_OFFSET,
-    GEN_NAME_OFFSET,
-    GEN_YIELD_FROM_OFFSET,
-    GEN_QUALNAME_OFFSET,
-];
-
-/// The resume label a generator body stores at its normal return. The poll
-/// returns the yielded or returned value itself, with no `(value, done)`
-/// tuple, and this label tells the runtime that the body completed, as a Rust
-/// coroutine's `Returned` discriminant does. No resume label is `i64::MIN`:
-/// native labels are small and non-negative, and WASM stores `!index` of a
-/// dispatch target. The runtime turns the report into its frame state at once.
-pub const GENERATOR_RESUME_RETURNED: i64 = i64::MIN;
-pub const TASK_KIND_FUTURE: i64 = 0;
-pub const TASK_KIND_GENERATOR: i64 = 1;
-pub const TASK_KIND_COROUTINE: i64 = 2;
-
-pub const FUNC_DEFAULT_NONE: i64 = 1;
-pub const FUNC_DEFAULT_DICT_POP: i64 = 2;
-pub const FUNC_DEFAULT_DICT_UPDATE: i64 = 3;
-
-/// A task's persistent frame record lives in its sidecar, whose address the
-/// task header's aux word holds (every task has a sidecar): the record base's
-/// offset from that address. molt-runtime `object/aux_header.rs` asserts it.
-pub const SIDECAR_FRAME_RECORD_BASE_OFFSET: i32 = 136;
-/// Function object fields the inline push reads (molt-runtime object/layout.rs
-/// asserts both).
-pub const FUNCTION_CODE_OFFSET: i32 = 32;
-/// A function object's closure tuple, from its payload pointer: the lexical
-/// environment a closure target's entry takes first. The runtime writes it
-/// when it creates the function (molt-runtime object/layout.rs reads and
-/// writes the slot through this constant).
-pub const FUNCTION_CLOSURE_OFFSET: i32 = 24;
-/// A code object's compiled slot id plus one; zero when it has none.
-pub const CODE_FRAME_SLOT_OFFSET: i32 = 136;
 
 /// Why a function's declared parameter custody has no runtime entry encoding.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -301,11 +240,12 @@ pub struct GeneratedObjectAbiFacts {
     pub refcount_offset: i32,
     pub flags_offset: i32,
     pub aux_kind_offset: i32,
-    pub aux_offset: i32,
-    pub aux_kind_class_inline: u16,
-    pub aux_kind_none: u16,
-    pub aux_kind_state_inline: u16,
-    pub aux_kind_sidecar: u16,
+    pub inline_aux_offset: i32,
+    pub gc_inline_aux_offset: i32,
+    pub aux_kind_class_inline: HeaderAuxKind,
+    pub aux_kind_none: HeaderAuxKind,
+    pub aux_kind_state_inline: HeaderAuxKind,
+    pub aux_kind_sidecar: HeaderAuxKind,
     pub class_word_borrowed: u64,
     pub class_word_tag_mask: u64,
     pub class_word_bits_mask: u64,
@@ -323,7 +263,6 @@ pub struct GeneratedObjectAbiFacts {
     pub special_tag_base: i64,
     pub special_tag_limit: i64,
     pub immortal_refcount: u32,
-    pub generator_control_bytes: i32,
     pub list_storage_data_offset: i32,
     pub list_storage_len_offset: i32,
     pub inline_int_bias: i64,
@@ -352,7 +291,6 @@ pub struct GeneratedObjectAbiFacts {
     pub type_id_type: u32,
     pub type_id_list_bool: u32,
     pub frame_record_layout_abi: u64,
-    pub generator_resume_returned: i64,
     pub refcount_runtime_custody: u32,
     pub refcount_owner_limit: u32,
     pub compiled_plain_refcount_window: u64,
@@ -389,13 +327,26 @@ pub struct GeneratedObjectAbiFacts {
     pub allocation_layout_abi: u64,
     pub gc_layout_abi: u64,
     pub thread_record_layout_abi: u64,
-    pub header_layout_fingerprint: u64,
+    pub activation_layout_abi: u64,
+    pub function_payload_abi: u64,
+    pub code_payload_abi: u64,
+    pub code_word_kinds_abi: u64,
+    pub task_layout_abi: u64,
     pub c_heap_header_abi: u64,
-    pub value_boxing_fingerprint: u64,
+    pub tee_layout_abi: u64,
+    pub traceback_payload_abi: u64,
+    pub cached_iterator_payload_abi: u64,
+    pub namespace_storage_abi: u64,
+    pub native_descriptor_storage_abi: u64,
+    pub wrapper_storage_abi: u64,
+    pub frame_bindings_layout_abi: u64,
+    pub cell_payload_abi: u64,
+    pub builtin_type_tags_abi: u64,
+    pub class_shaped_storage_abi: u64,
 }
 
 impl GeneratedObjectAbiFacts {
-    pub const fn words(self) -> [u64; 97] {
+    pub const fn words(self) -> [u64; 109] {
         [
             self.header_size as i64 as u64,
             self.header_align as u64,
@@ -403,7 +354,8 @@ impl GeneratedObjectAbiFacts {
             self.refcount_offset as i64 as u64,
             self.flags_offset as i64 as u64,
             self.aux_kind_offset as i64 as u64,
-            self.aux_offset as i64 as u64,
+            self.inline_aux_offset as i64 as u64,
+            self.gc_inline_aux_offset as i64 as u64,
             self.aux_kind_class_inline as u64,
             self.aux_kind_none as u64,
             self.aux_kind_state_inline as u64,
@@ -425,7 +377,6 @@ impl GeneratedObjectAbiFacts {
             self.special_tag_base as u64,
             self.special_tag_limit as u64,
             self.immortal_refcount as u64,
-            self.generator_control_bytes as i64 as u64,
             self.list_storage_data_offset as i64 as u64,
             self.list_storage_len_offset as i64 as u64,
             self.inline_int_bias as u64,
@@ -454,7 +405,6 @@ impl GeneratedObjectAbiFacts {
             self.type_id_type as u64,
             self.type_id_list_bool as u64,
             self.frame_record_layout_abi,
-            self.generator_resume_returned as u64,
             self.refcount_runtime_custody as u64,
             self.refcount_owner_limit as u64,
             self.compiled_plain_refcount_window,
@@ -491,9 +441,22 @@ impl GeneratedObjectAbiFacts {
             self.allocation_layout_abi,
             self.gc_layout_abi,
             self.thread_record_layout_abi,
-            self.header_layout_fingerprint,
+            self.activation_layout_abi,
+            self.function_payload_abi,
+            self.code_payload_abi,
+            self.code_word_kinds_abi,
+            self.task_layout_abi,
             self.c_heap_header_abi,
-            self.value_boxing_fingerprint,
+            self.tee_layout_abi,
+            self.traceback_payload_abi,
+            self.cached_iterator_payload_abi,
+            self.namespace_storage_abi,
+            self.native_descriptor_storage_abi,
+            self.wrapper_storage_abi,
+            self.frame_bindings_layout_abi,
+            self.cell_payload_abi,
+            self.builtin_type_tags_abi,
+            self.class_shaped_storage_abi,
         ]
     }
 
@@ -524,11 +487,12 @@ pub const GENERATED_OBJECT_ABI_FACTS: GeneratedObjectAbiFacts = GeneratedObjectA
     refcount_offset: HEADER_REFCOUNT_OFFSET,
     flags_offset: HEADER_FLAGS_OFFSET,
     aux_kind_offset: HEADER_AUX_KIND_OFFSET,
-    aux_offset: HEADER_AUX_OFFSET,
-    aux_kind_class_inline: HEADER_AUX_KIND_CLASS_INLINE,
-    aux_kind_none: HEADER_AUX_KIND_NONE,
-    aux_kind_state_inline: HEADER_AUX_KIND_STATE_INLINE,
-    aux_kind_sidecar: HEADER_AUX_KIND_SIDECAR,
+    inline_aux_offset: inline_aux_payload_offset(false),
+    gc_inline_aux_offset: inline_aux_payload_offset(true),
+    aux_kind_class_inline: HeaderAuxKind::ClassInline,
+    aux_kind_none: HeaderAuxKind::None,
+    aux_kind_state_inline: HeaderAuxKind::StateInline,
+    aux_kind_sidecar: HeaderAuxKind::Sidecar,
     class_word_borrowed: HEADER_CLASS_WORD_BORROWED,
     class_word_tag_mask: HEADER_CLASS_WORD_TAG_MASK,
     class_word_bits_mask: HEADER_CLASS_WORD_BITS_MASK,
@@ -546,7 +510,6 @@ pub const GENERATED_OBJECT_ABI_FACTS: GeneratedObjectAbiFacts = GeneratedObjectA
     special_tag_base: SPECIAL_TAG_BASE,
     special_tag_limit: SPECIAL_TAG_LIMIT,
     immortal_refcount: IMMORTAL_REFCOUNT,
-    generator_control_bytes: GENERATOR_CONTROL_BYTES,
     list_storage_data_offset: LIST_STORAGE_DATA_OFFSET,
     list_storage_len_offset: LIST_STORAGE_LEN_OFFSET,
     inline_int_bias: INLINE_INT_BIAS,
@@ -567,15 +530,14 @@ pub const GENERATED_OBJECT_ABI_FACTS: GeneratedObjectAbiFacts = GeneratedObjectA
     tag_bool: TAG_BOOL,
     tag_none: TAG_NONE,
     tag_pending: TAG_PENDING,
-    task_kind_future: TASK_KIND_FUTURE,
-    task_kind_generator: TASK_KIND_GENERATOR,
-    task_kind_coroutine: TASK_KIND_COROUTINE,
+    task_kind_future: TASK_KIND_FUTURE as i64,
+    task_kind_generator: TASK_KIND_GENERATOR as i64,
+    task_kind_coroutine: TASK_KIND_COROUTINE as i64,
     type_id_object: TYPE_ID_OBJECT,
     type_id_function: TYPE_ID_FUNCTION,
     type_id_type: TYPE_ID_TYPE,
     type_id_list_bool: TYPE_ID_LIST_BOOL,
     frame_record_layout_abi: FRAME_RECORD_LAYOUT_ABI,
-    generator_resume_returned: GENERATOR_RESUME_RETURNED,
     refcount_runtime_custody: REFCOUNT_RUNTIME_CUSTODY,
     refcount_owner_limit: REFCOUNT_OWNER_LIMIT,
     compiled_plain_refcount_window: COMPILED_PLAIN_REFCOUNT_WINDOW,
@@ -612,21 +574,22 @@ pub const GENERATED_OBJECT_ABI_FACTS: GeneratedObjectAbiFacts = GeneratedObjectA
     allocation_layout_abi: ALLOCATION_LAYOUT_ABI,
     gc_layout_abi: GC_LAYOUT_ABI,
     thread_record_layout_abi: THREAD_RECORD_LAYOUT_ABI,
-    header_layout_fingerprint: HEADER_LAYOUT_FINGERPRINT,
+    activation_layout_abi: ACTIVATION_LAYOUT_ABI,
+    function_payload_abi: FUNCTION_PAYLOAD_ABI,
+    code_payload_abi: CODE_PAYLOAD_ABI,
+    code_word_kinds_abi: CODE_WORD_KINDS_ABI,
+    task_layout_abi: TASK_LAYOUT_ABI,
     c_heap_header_abi: C_HEAP_HEADER_ABI,
-    value_boxing_fingerprint: fingerprint_words([
-        QNAN,
-        TAG_MASK,
-        TAG_INT,
-        TAG_BOOL,
-        TAG_NONE,
-        TAG_PTR,
-        TAG_PENDING,
-        INT_MASK,
-        POINTER_MASK,
-        BOOL_PAYLOAD_MASK,
-        NAMESPACE_SLOT_UNBOUND,
-    ]),
+    tee_layout_abi: TEE_LAYOUT_ABI,
+    traceback_payload_abi: TRACEBACK_PAYLOAD_ABI,
+    cached_iterator_payload_abi: CACHED_ITERATOR_PAYLOAD_ABI,
+    namespace_storage_abi: NAMESPACE_STORAGE_ABI,
+    native_descriptor_storage_abi: NATIVE_DESCRIPTOR_STORAGE_ABI,
+    wrapper_storage_abi: WRAPPER_STORAGE_ABI,
+    frame_bindings_layout_abi: FRAME_BINDINGS_LAYOUT_ABI,
+    cell_payload_abi: CELL_PAYLOAD_ABI,
+    builtin_type_tags_abi: BUILTIN_TYPE_TAGS_ABI,
+    class_shaped_storage_abi: CLASS_SHAPED_STORAGE_ABI,
 };
 
 /// The runtime callable identity scheme that generated code embeds (HF-881):
@@ -677,20 +640,16 @@ pub const RUNTIME_CALLABLE_KEY_SCHEME: u64 = runtime_callable_key("molt_func_new
 /// Revision 18 binds Buffer2D's direct cell pointer and its distinct packed tag.
 /// Revision 19 binds the exception depth and baseline of the thread record.
 /// Revision 20 binds the active stack's virtual lexical entry admission.
-/// Revision 21 binds the Python entry count and moves virtual exception depth.
-/// Revision 22 binds the generated header geometry, flags and storage widths.
-/// Revision 23 binds the boxed value encodings.
-/// Revision 24 binds sequence storage and its shared word width.
-/// Revision 25 binds iterator layouts for both pointer widths.
-/// Revision 26 binds Buffer2D storage, tags and extents.
-/// Revision 27 binds the direct C heap prefix.
-/// Revision 28 binds class payload slots and their owned tails.
-/// Revision 29 binds method cache records.
-/// Revision 30 binds exception prefix slots and layout tags.
-/// Revision 31 binds allocator size classes and class lifecycle plan facts.
-/// Revision 32 binds the GC record and membership layout.
-/// Revision 33 binds the compiled thread-state prefix and pending work width.
-/// Revision 34 binds frame header and binding-home layouts.
+/// Revision 21 binds the checked build's Python entry count word, which
+/// moves the virtual exception depth from 128 to 136. Revision 22 binds the
+/// remainder of the sequence layout and its shared word width. Revision 23
+/// binds the range and iterator layouts for both pointer widths. Revision 24
+/// binds the boxed Buffer2D tag and both Buffer2D extents. Revision 25 binds
+/// the class payload, including its optional reference tail. Revision 26
+/// binds method-site records and their lookup discriminants. Revision 27
+/// binds the exception prefix, layout tags and typed member positions.
+/// Revision 28 binds the allocation bins and the packed lifecycle plan.
+/// Revision 29 binds GC membership geometry and the head encoding.
 const _: () = assert!(
     GENERATED_OBJECT_ABI_FACTS.fingerprint() == GENERATED_OBJECT_ABI_FINGERPRINT,
     "native generated-object ABI changed: update generated_object_identity",
@@ -1013,10 +972,10 @@ impl RefCountRevivalWindow<'_> {
     /// Record a stable ABI-view hold published while this window was open.
     #[inline(always)]
     pub fn record_stable_view_hold(&mut self) -> Result<u32, u32> {
-        if self.baseline != 1 {
+        if self.baseline != REFCOUNT_SINGLE_OWNER {
             return Err(self.baseline);
         }
-        self.baseline = 2;
+        self.baseline += REFCOUNT_SINGLE_OWNER;
         Ok(self.baseline)
     }
 
@@ -1035,19 +994,19 @@ impl RefCountRelease {
 
     #[inline(always)]
     pub const fn next(self) -> u32 {
-        self.previous - 1
+        self.previous - REFCOUNT_SINGLE_OWNER
     }
 
     #[inline(always)]
     pub const fn reached_zero(self) -> bool {
-        self.previous == 1
+        self.previous == REFCOUNT_SINGLE_OWNER
     }
 }
 
 /// Pure transition authority shared by runtime storage, tests, and formal proof.
 #[inline(always)]
 pub const fn retain_next(current: u32, count: u32, deallocating: bool) -> Result<u32, RetainError> {
-    if current == 0 {
+    if current == REFCOUNT_DEAD {
         return Err(RetainError::Zero);
     }
     if current == IMMORTAL_REFCOUNT {
@@ -1070,12 +1029,12 @@ pub const fn retain_next(current: u32, count: u32, deallocating: bool) -> Result
 
 #[inline(always)]
 pub const fn live_upgrade_next(current: u32, deallocating: bool) -> Result<u32, RetainError> {
-    retain_next(current, 1, deallocating)
+    retain_next(current, REFCOUNT_SINGLE_OWNER, deallocating)
 }
 
 #[inline(always)]
 pub const fn release_transition(previous: u32) -> Option<RefCountRelease> {
-    if previous == 0 || previous >= REFCOUNT_OWNER_LIMIT {
+    if previous == REFCOUNT_DEAD || previous >= REFCOUNT_OWNER_LIMIT {
         None
     } else {
         Some(RefCountRelease { previous })
@@ -1085,11 +1044,20 @@ pub const fn release_transition(previous: u32) -> Option<RefCountRelease> {
 /// Return the live baseline after adding the finalizer/weakref internal pin.
 #[inline(always)]
 pub const fn revival_window_baseline(previous: u32, has_stable_view_hold: bool) -> Option<u32> {
-    let expected = has_stable_view_hold as u32;
+    let expected = revival_owner_count(has_stable_view_hold);
     if previous == expected {
-        Some(expected + 1)
+        Some(expected + REFCOUNT_SINGLE_OWNER)
     } else {
         None
+    }
+}
+
+#[inline(always)]
+const fn revival_owner_count(has_stable_view_hold: bool) -> u32 {
+    if has_stable_view_hold {
+        REFCOUNT_SINGLE_OWNER
+    } else {
+        REFCOUNT_DEAD
     }
 }
 
@@ -1116,6 +1084,11 @@ pub struct MoltRefCount(RefCountWord);
 
 impl MoltRefCount {
     #[inline(always)]
+    pub const fn new_unique() -> Self {
+        Self::new(REFCOUNT_SINGLE_OWNER)
+    }
+
+    #[inline(always)]
     pub const fn new(value: u32) -> Self {
         assert!(
             value < REFCOUNT_OWNER_LIMIT || value == IMMORTAL_REFCOUNT,
@@ -1132,6 +1105,11 @@ impl MoltRefCount {
     #[inline(always)]
     pub fn snapshot_acquire(&self) -> u32 {
         refcount_word_owners(self.0.load(core::sync::atomic::Ordering::Acquire))
+    }
+
+    #[inline(always)]
+    pub fn has_unique_owner(&self) -> bool {
+        self.snapshot_acquire() == REFCOUNT_SINGLE_OWNER
     }
 
     /// Place the count word under runtime custody before a custody flag is
@@ -1267,7 +1245,7 @@ impl MoltRefCount {
         &self,
         has_stable_view_hold: bool,
     ) -> Result<RefCountRevivalWindow<'_>, u32> {
-        let expected = u32::from(has_stable_view_hold);
+        let expected = revival_owner_count(has_stable_view_hold);
         let Some(baseline) = revival_window_baseline(expected, has_stable_view_hold) else {
             unreachable!("constructed revival baseline must be legal");
         };
@@ -1306,7 +1284,7 @@ impl MoltRefCount {
             }
             match self.0.compare_exchange_weak(
                 word,
-                refcount_word_with_owners(word, current - 1),
+                refcount_word_with_owners(word, current - REFCOUNT_SINGLE_OWNER),
                 core::sync::atomic::Ordering::AcqRel,
                 core::sync::atomic::Ordering::Relaxed,
             ) {
@@ -1336,7 +1314,7 @@ impl MoltRefCount {
             // The immortal flag is still published; its retirement through
             // the header flag authority returns the word to plain custody.
             self.0.store(
-                1 | REFCOUNT_RUNTIME_CUSTODY,
+                REFCOUNT_SINGLE_OWNER | REFCOUNT_RUNTIME_CUSTODY,
                 core::sync::atomic::Ordering::Release,
             );
         }
@@ -1350,7 +1328,7 @@ impl MoltRefCount {
     pub unsafe fn restore_stable_view_hold_exclusive(&self) {
         let word = self.0.load(core::sync::atomic::Ordering::Relaxed);
         self.0.store(
-            refcount_word_with_owners(word, 1),
+            refcount_word_with_owners(word, REFCOUNT_SINGLE_OWNER),
             core::sync::atomic::Ordering::Release,
         );
     }
@@ -1363,7 +1341,7 @@ impl MoltRefCount {
     pub unsafe fn retire_stable_view_hold_exclusive(&self) {
         let word = self.0.load(core::sync::atomic::Ordering::Relaxed);
         self.0.store(
-            refcount_word_with_owners(word, 0),
+            refcount_word_with_owners(word, REFCOUNT_DEAD),
             core::sync::atomic::Ordering::Release,
         );
     }
@@ -1373,8 +1351,6 @@ const _: () = {
     assert!(core::mem::size_of::<MoltRefCount>() == core::mem::size_of::<u32>());
     assert!(core::mem::align_of::<MoltRefCount>() == core::mem::align_of::<u32>());
 };
-
-pub const CLASS_POLICY_INSTANCE_KIND_SHIFT: u32 = 32;
 
 pub const JIT_TYPE_ID_LIST_BOOL: i64 = TYPE_ID_LIST_BOOL as i64;
 
@@ -1632,11 +1608,20 @@ mod tests {
     #[test]
     fn pointer_boxing_admits_all_unsigned_payload_bits_without_truncation() {
         for (address, wire) in [
-            (0x0000_0000_0000_0000, 0x7ffc_0000_0000_0000),
-            (0x0000_7fff_ffff_ffff, 0x7ffc_7fff_ffff_ffff),
-            (0x0000_8000_0000_0000, 0x7ffc_8000_0000_0000),
-            (0x0000_fa89_0c6a_ca20, 0x7ffc_fa89_0c6a_ca20),
-            (0x0000_ffff_ffff_ffff, 0x7ffc_ffff_ffff_ffff),
+            (
+                0x0000_0000_0000_0000,
+                box_ptr_bits(0x0000_0000_0000_0000) as u64,
+            ),
+            (POINTER_MASK >> 1, box_ptr_bits(POINTER_MASK >> 1) as u64),
+            (
+                0x0000_8000_0000_0000,
+                box_ptr_bits(0x0000_8000_0000_0000) as u64,
+            ),
+            (
+                0x0000_fa89_0c6a_ca20,
+                box_ptr_bits(0x0000_fa89_0c6a_ca20) as u64,
+            ),
+            (POINTER_MASK, box_ptr_bits(POINTER_MASK) as u64),
         ] {
             assert_eq!(box_ptr_bits(address) as u64, wire);
             assert_eq!(ptr_payload_bits(wire), address);
@@ -1680,6 +1665,7 @@ mod tests {
     #[test]
     fn frame_record_layout_matches_wire_words() {
         use FrameHeaderField::{Code, Flags, Function, Location, Observer, Prev};
+        use FrameHomeKind::{Cell, Plain, PrivateCell, RawInt, Unbound};
         assert_eq!(FRAME_RECORD_HEADER_BYTES, 48);
         assert_eq!(
             [Prev, Function, Code, Flags, Observer, Location].map(FrameHeaderField::offset),
@@ -1697,6 +1683,12 @@ mod tests {
             GENERATED_OBJECT_ABI_FACTS.frame_record_layout_abi,
             FRAME_RECORD_LAYOUT_ABI
         );
+        assert_eq!(
+            [Unbound, Plain, RawInt, Cell, PrivateCell].map(FrameHomeKind::code),
+            [0, 1, 2, 3, 5]
+        );
+        assert!(FrameBindingHome::RETIRED_MALFORMED.is_retired_malformed());
+        assert!(!FrameBindingHome::RETIRED_MALFORMED.holds_reference());
     }
 
     #[test]

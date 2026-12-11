@@ -1,4 +1,5 @@
 use super::*;
+use crate::RuntimeName;
 use crate::builtins::functions::alloc_runtime_function_obj;
 use crate::object::builders::alloc_class_instance;
 use crate::{dynamic_attr_name_bits, exception_pending, header_from_obj_ptr, instance_dict_bits};
@@ -186,7 +187,10 @@ fn stack_constructor_shares_empty_field_and_payload_extent_authority() {
         let class = unsafe { object_class_bits(obj_from_bits(heap).as_ptr().unwrap()) };
         let class_owners = refcount(class);
         let mut storage = [0u64;
-            (molt_codegen_abi::GC_HEAD_BYTES + std::mem::size_of::<crate::MoltHeader>() + 16) / 8];
+            (molt_codegen_abi::inline_aux_prefix_bytes(true)
+                + std::mem::size_of::<crate::MoltHeader>()
+                + 16)
+                / 8];
         let stack = unsafe {
             crate::object::molt_object_init_stack_attached_body(
                 _py,
@@ -244,7 +248,9 @@ fn frame_storage_collects_inline_and_dictionary_cycles_before_scope_exit() {
             let class = unsafe { object_class_bits(obj_from_bits(heap).as_ptr().unwrap()) };
             let class_owners = refcount(class);
             let mut storage = [0u64;
-                (molt_codegen_abi::GC_HEAD_BYTES + std::mem::size_of::<crate::MoltHeader>() + 16)
+                (molt_codegen_abi::inline_aux_prefix_bytes(true)
+                    + std::mem::size_of::<crate::MoltHeader>()
+                    + 16)
                     / 8];
             let stack = unsafe {
                 crate::object::molt_object_init_stack_attached_body(
@@ -294,7 +300,10 @@ fn frame_candidate_with_different_sealed_extent_returns_owned_heap_storage() {
         let class = unsafe { object_class_bits(obj_from_bits(heap).as_ptr().unwrap()) };
         let class_owners = refcount(class);
         let mut storage = [u64::MAX;
-            (molt_codegen_abi::GC_HEAD_BYTES + std::mem::size_of::<crate::MoltHeader>() + 8) / 8];
+            (molt_codegen_abi::inline_aux_prefix_bytes(true)
+                + std::mem::size_of::<crate::MoltHeader>()
+                + 8)
+                / 8];
         let result = unsafe {
             crate::object::molt_object_init_stack_attached_body(
                 _py,
@@ -350,7 +359,10 @@ fn mutable_frame_candidate_survives_late_finalizer_resurrection_on_heap() {
         inc_ref_bits(_py, class);
         dec_ref_bits(_py, heap);
         let mut storage = [u64::MAX;
-            (molt_codegen_abi::GC_HEAD_BYTES + std::mem::size_of::<crate::MoltHeader>() + 16) / 8];
+            (molt_codegen_abi::inline_aux_prefix_bytes(true)
+                + std::mem::size_of::<crate::MoltHeader>()
+                + 16)
+                / 8];
         let result = unsafe {
             crate::object::molt_object_init_stack_attached_body(
                 _py,
@@ -402,7 +414,10 @@ fn immutable_finalizing_class_still_requires_heap_storage() {
             crate::object::class_set_immutable(_py, obj_from_bits(class).as_ptr().unwrap())
         });
         let mut storage = [u64::MAX;
-            (molt_codegen_abi::GC_HEAD_BYTES + std::mem::size_of::<crate::MoltHeader>() + 16) / 8];
+            (molt_codegen_abi::inline_aux_prefix_bytes(true)
+                + std::mem::size_of::<crate::MoltHeader>()
+                + 16)
+                / 8];
         let result = unsafe {
             crate::object::molt_object_init_stack_attached_body(
                 _py,
@@ -442,7 +457,10 @@ fn immutable_frame_candidate_with_mutable_base_remains_heap_owned() {
             assert!(crate::object::class_set_immutable(_py, class_ptr));
         }
         let mut storage = [u64::MAX;
-            (molt_codegen_abi::GC_HEAD_BYTES + std::mem::size_of::<crate::MoltHeader>() + 16) / 8];
+            (molt_codegen_abi::inline_aux_prefix_bytes(true)
+                + std::mem::size_of::<crate::MoltHeader>()
+                + 16)
+                / 8];
         let result = unsafe {
             crate::object::molt_object_init_stack_attached_body(
                 _py,
@@ -473,7 +491,10 @@ fn scoped_class_replacement_preserves_lifetime_admission_atomically() {
         let mutable_class =
             unsafe { object_class_bits(obj_from_bits(mutable_heap).as_ptr().unwrap()) };
         let mut storage = [0u64;
-            (molt_codegen_abi::GC_HEAD_BYTES + std::mem::size_of::<crate::MoltHeader>() + 16) / 8];
+            (molt_codegen_abi::inline_aux_prefix_bytes(true)
+                + std::mem::size_of::<crate::MoltHeader>()
+                + 16)
+                / 8];
         let result = unsafe {
             crate::object::molt_object_init_stack_attached_body(
                 _py,
@@ -659,7 +680,8 @@ fn classless_payload_tail_is_a_field_not_an_instance_dictionary() {
 fn task_capture_layout_excludes_nonowning_field_fast_paths_before_payload_writes() {
     let _transaction = crate::test_support::RuntimeTestTransaction::new();
     crate::with_gil_entry_nopanic!(_py, {
-        let task = crate::task_new_for_pending_invocation(_py, 0, 16, crate::TASK_KIND_FUTURE);
+        let task =
+            crate::task_new_for_pending_invocation(_py, 0, 16, molt_codegen_abi::TASK_KIND_FUTURE);
         let ptr = obj_from_bits(task).as_ptr().unwrap();
         assert!(unsafe {
             (*header_from_obj_ptr(ptr)).has_flag(crate::object::HEADER_FLAG_HAS_PTRS)

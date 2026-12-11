@@ -194,16 +194,40 @@ fn pickle_parse_float_bits(_py: &crate::PyToken<'_>, text: &str) -> Result<u64, 
     }
 }
 
+impl PickleGlobal {
+    fn wire_parts(self) -> (&'static str, crate::NameId) {
+        use crate::NameId;
+        let name = match self {
+            Self::CodecsEncode => return ("_codecs", NameId::Encode),
+            Self::Bytearray => NameId::Bytearray,
+            Self::Slice => NameId::Slice,
+            Self::Set => NameId::Set,
+            Self::FrozenSet => NameId::Frozenset,
+            Self::List => NameId::List,
+            Self::Tuple => NameId::Tuple,
+            Self::Dict => NameId::Dict,
+        };
+        (NameId::Builtins.as_str(), name)
+    }
+}
+
 fn pickle_resolve_global(module: &str, name: &str) -> Option<PickleGlobal> {
-    match (module, name) {
-        ("_codecs", "encode") => Some(PickleGlobal::CodecsEncode),
-        ("builtins", "bytearray") | ("__builtin__", "bytearray") => Some(PickleGlobal::Bytearray),
-        ("builtins", "slice") | ("__builtin__", "slice") => Some(PickleGlobal::Slice),
-        ("builtins", "set") | ("__builtin__", "set") => Some(PickleGlobal::Set),
-        ("builtins", "frozenset") | ("__builtin__", "frozenset") => Some(PickleGlobal::FrozenSet),
-        ("builtins", "list") | ("__builtin__", "list") => Some(PickleGlobal::List),
-        ("builtins", "tuple") | ("__builtin__", "tuple") => Some(PickleGlobal::Tuple),
-        ("builtins", "dict") | ("__builtin__", "dict") => Some(PickleGlobal::Dict),
+    use crate::NameId;
+    let name = name.as_bytes();
+    match module {
+        "_codecs" => {
+            (name == NameId::Encode.as_c_str().to_bytes()).then_some(PickleGlobal::CodecsEncode)
+        }
+        "builtins" | "__builtin__" => match NameId::from_bytes(name)? {
+            NameId::Bytearray => Some(PickleGlobal::Bytearray),
+            NameId::Slice => Some(PickleGlobal::Slice),
+            NameId::Set => Some(PickleGlobal::Set),
+            NameId::Frozenset => Some(PickleGlobal::FrozenSet),
+            NameId::List => Some(PickleGlobal::List),
+            NameId::Tuple => Some(PickleGlobal::Tuple),
+            NameId::Dict => Some(PickleGlobal::Dict),
+            _ => None,
+        },
         _ => None,
     }
 }
@@ -320,7 +344,7 @@ fn pickle_reduced_global_module(
     let module_bits =
         match binary::pickle_attr_optional(_py, obj_bits, crate::NameId::DunderModule)? {
             Some(bits) if bits != none => bits,
-            _ => alloc_string_bits(_py, "__main__").ok_or(none)?,
+            _ => alloc_string_bits(_py, crate::NameId::DunderMain.as_str()).ok_or(none)?,
         };
     let Some(module_name) = string_obj_to_owned(obj_from_bits(module_bits)) else {
         dec_ref_bits(_py, module_bits);

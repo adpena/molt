@@ -1,23 +1,12 @@
 //! Module API — PyModule_New, PyModule_AddObject, PyModuleDef_Init.
 
-use crate::abi_types::{PyMethodDef, PyModuleDef, PyObject};
+use crate::abi_types::{MODULE_GIL_NOT_USED, ModuleSlotCode, PyMethodDef, PyModuleDef, PyObject};
 use crate::bridge::{GLOBAL_BRIDGE, RuntimeValue};
 use crate::hooks;
+use molt_codegen_abi::NameId;
 use std::ffi::{CStr, CString};
 use std::os::raw::{c_char, c_int, c_long, c_void};
 use std::ptr;
-
-const PY_MOD_CREATE: c_int = 1;
-const PY_MOD_EXEC: c_int = 2;
-const PY_MOD_MULTIPLE_INTERPRETERS: c_int = 3;
-const PY_MOD_GIL: c_int = 4;
-
-/// `Py_MOD_GIL_NOT_USED == ((void *)1)` — the slot/SetGIL VALUE declaring the
-/// module safe to run without the GIL. `Py_MOD_GIL_USED == ((void *)0)`.
-/// Cross-header drift for these tokens is bound by
-/// `tools/check_table_drift.py` (`_PYMOD_SLOT_VALUES`); CPython authority is
-/// `Include/moduleobject.h` (3.13+).
-const PY_MOD_GIL_NOT_USED_VALUE: usize = 1;
 
 /// Record the PEP 703 free-threading declaration carried by a module
 /// definition: the `{Py_mod_gil, ...}` slot when present, else the CPython
@@ -42,11 +31,11 @@ unsafe fn record_def_gil_declaration(def: *mut PyModuleDef) {
     if !slots.is_null() {
         let mut cursor = slots;
         unsafe {
-            while (*cursor).slot != 0 {
-                if (*cursor).slot == PY_MOD_GIL {
+            while (*cursor).slot != ModuleSlotCode::END {
+                if (*cursor).slot.normalized() == ModuleSlotCode::GIL {
                     // CPython stores the raw slot value into md_gil and tests
                     // it against Py_MOD_GIL_NOT_USED; mirror exactly.
-                    decl = if (*cursor).value as usize == PY_MOD_GIL_NOT_USED_VALUE {
+                    decl = if ptr::eq((*cursor).value.raw, MODULE_GIL_NOT_USED) {
                         ModuleGilDeclaration::GilNotUsed
                     } else {
                         ModuleGilDeclaration::GilUsedExplicit
@@ -226,7 +215,7 @@ pub unsafe extern "C" fn PyUnstable_Module_SetGIL(
     use crate::gil_declarations::{
         ModuleGilDeclaration, record_module_gil_declaration, record_unresolved_gil_declaration,
     };
-    let decl = if gil as usize == PY_MOD_GIL_NOT_USED_VALUE {
+    let decl = if ptr::eq(gil, MODULE_GIL_NOT_USED) {
         ModuleGilDeclaration::GilNotUsed
     } else {
         ModuleGilDeclaration::GilUsedExplicit
@@ -254,7 +243,7 @@ pub unsafe extern "C" fn PyUnstable_Module_SetGIL(
 /// owner while legacy char-pointer getters borrow the module's storage.
 unsafe fn module_string_attribute(
     module: *mut PyObject,
-    key: &CStr,
+    key: NameId,
     error: *mut PyObject,
     message: &CStr,
 ) -> *mut PyObject {
@@ -268,7 +257,7 @@ unsafe fn module_string_attribute(
         ptr::null_mut()
     } else {
         // Borrowed reference; PyDict_GetItemString suppresses errors like CPython.
-        unsafe { crate::api::mapping::PyDict_GetItemString(dict, key.as_ptr()) }
+        unsafe { crate::api::mapping::PyDict_GetItemString(dict, key.as_c_str().as_ptr()) }
     };
     if name.is_null() || unsafe { crate::api::strings::PyUnicode_Check(name) } == 0 {
         unsafe {
@@ -285,7 +274,7 @@ unsafe fn module_get_name_object(module: *mut PyObject) -> *mut PyObject {
     unsafe {
         module_string_attribute(
             module,
-            c"__name__",
+            NameId::DunderName,
             (&raw mut crate::abi_types::PyExc_SystemError).cast(),
             c"nameless module",
         )
@@ -303,7 +292,7 @@ unsafe fn module_get_filename_object(module: *mut PyObject) -> *mut PyObject {
     unsafe {
         module_string_attribute(
             module,
-            c"__file__",
+            NameId::DunderFile,
             (&raw mut crate::abi_types::PyExc_SystemError).cast(),
             c"module filename missing",
         )
@@ -356,7 +345,7 @@ pub unsafe extern "C" fn PyModule_SetDocString(module: *mut PyObject, doc: *cons
     if value.is_null() {
         return -1;
     }
-    let rc = unsafe { PyModule_AddObjectRef(module, c"__doc__".as_ptr(), value) };
+    let rc = unsafe { PyModule_AddObjectRef(module, NameId::DunderDoc.as_c_str().as_ptr(), value) };
     unsafe { crate::api::errors::release_preserving_error(&[value]) };
     rc
 }
@@ -625,8 +614,12 @@ pub unsafe extern "C" fn PyModuleDef_Init(def: *mut PyModuleDef) -> *mut PyObjec
         return ptr::null_mut();
     }
     unsafe {
-        (*def).m_base.ob_base.ob_refcnt = 1;
-        (*def).m_base.ob_base.ob_type = &raw mut crate::abi_types::PyModuleDef_Type;
+        let header = &mut (*def).m_base.ob_base;
+        let ty = &raw mut crate::abi_types::PyModuleDef_Type;
+        if header.ob_type != ty {
+            header.refcount.set(1);
+            header.ob_type = ty;
+        }
         def.cast()
     }
 }
@@ -656,30 +649,9 @@ unsafe fn register_module_capi(
             module_state_size(def),
             !attach_legacy_state,
             hooks::ModuleGcCallbacks {
-                traverse: if (*def).m_traverse.is_null() {
-                    None
-                } else {
-                    Some(std::mem::transmute::<
-                        *mut c_void,
-                        unsafe extern "C" fn(*mut PyObject, *mut c_void, *mut c_void) -> c_int,
-                    >((*def).m_traverse))
-                },
-                clear: if (*def).m_clear.is_null() {
-                    None
-                } else {
-                    Some(std::mem::transmute::<
-                        *mut c_void,
-                        unsafe extern "C" fn(*mut PyObject) -> c_int,
-                    >((*def).m_clear))
-                },
-                free: if (*def).m_free.is_null() {
-                    None
-                } else {
-                    Some(std::mem::transmute::<
-                        *mut c_void,
-                        unsafe extern "C" fn(*mut c_void) -> c_int,
-                    >((*def).m_free))
-                },
+                traverse: (*def).m_traverse,
+                clear: (*def).m_clear,
+                free: (*def).m_free,
             },
         )
     };
@@ -778,19 +750,14 @@ unsafe fn module_from_def_and_slots(
     let mut module = ptr::null_mut();
     let mut cursor = slots;
     unsafe {
-        while !cursor.is_null() && (*cursor).slot != 0 {
+        while !cursor.is_null() && (*cursor).slot != ModuleSlotCode::END {
             let slot = &*cursor;
-            if slot.slot == PY_MOD_CREATE {
-                if slot.value.is_null() {
+            if slot.slot.normalized() == ModuleSlotCode::CREATE {
+                let Some(create) = slot.value.create else {
                     set_module_system_error("Py_mod_create slot is NULL");
                     crate::api::refcount::Py_XDECREF(name);
                     return ptr::null_mut();
-                }
-                type CreateFn = unsafe extern "C" fn(
-                    spec: *mut PyObject,
-                    def: *mut PyModuleDef,
-                ) -> *mut PyObject;
-                let create: CreateFn = std::mem::transmute(slot.value);
+                };
                 let result = {
                     let custody = hooks::ForeignExecutionGuard::capture();
                     let result = create(spec, def);
@@ -871,17 +838,15 @@ pub unsafe extern "C" fn PyModule_ExecDef(module: *mut PyObject, def: *mut PyMod
     }
     let mut cursor = slots;
     unsafe {
-        while (*cursor).slot != 0 {
+        while (*cursor).slot != ModuleSlotCode::END {
             let slot = &*cursor;
-            match slot.slot {
-                PY_MOD_CREATE => {}
-                PY_MOD_EXEC => {
-                    if slot.value.is_null() {
+            match slot.slot.normalized() {
+                ModuleSlotCode::CREATE => {}
+                ModuleSlotCode::EXEC => {
+                    let Some(exec) = slot.value.exec else {
                         set_module_system_error("Py_mod_exec slot is NULL");
                         return -1;
-                    }
-                    type ExecFn = unsafe extern "C" fn(module: *mut PyObject) -> c_int;
-                    let exec: ExecFn = std::mem::transmute(slot.value);
+                    };
                     crate::capi_trace::clear_last_silent_failure();
                     let result = {
                         let custody = hooks::ForeignExecutionGuard::capture();
@@ -893,9 +858,12 @@ pub unsafe extern "C" fn PyModule_ExecDef(module: *mut PyObject, def: *mut PyMod
                         return -1;
                     }
                 }
-                PY_MOD_MULTIPLE_INTERPRETERS | PY_MOD_GIL => {}
+                ModuleSlotCode::MULTIPLE_INTERPRETERS | ModuleSlotCode::GIL => {}
                 _ => {
-                    set_module_system_error(format!("unsupported PyModuleDef slot {}", slot.slot));
+                    set_module_system_error(format!(
+                        "unsupported PyModuleDef slot {}",
+                        slot.slot.as_abi()
+                    ));
                     return -1;
                 }
             }

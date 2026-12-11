@@ -230,7 +230,7 @@ unsafe fn stream_reader_pull(
             unsafe { std::slice::from_raw_parts(ptr, len) }.to_vec()
         }
         Ok(SendData::Owned(vec)) => vec,
-        Err(msg) => return Err(raise_exception::<u64>(_py, BuiltinExc::TypeError, &msg)),
+        Err(error) => return Err(error.raise(_py)),
     };
     if data.is_empty() {
         return Ok(ReaderPull::Data);
@@ -624,7 +624,7 @@ pub(crate) unsafe fn molt_stream_send_obj_attached_body(
     crate::with_attached_entry_nopanic!(_py, _py, {
         let send_data = match send_data_from_bits(data_bits) {
             Ok(data) => data,
-            Err(msg) => return raise_exception::<_>(_py, BuiltinExc::TypeError, &msg),
+            Err(error) => return error.raise(_py),
         };
         let (data_ptr, data_len, owned): (*const u8, usize, Option<Vec<u8>>) = match send_data {
             SendData::Borrowed(ptr, len) => (ptr, len, None),

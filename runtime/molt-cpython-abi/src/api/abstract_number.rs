@@ -9,12 +9,15 @@
 //! use the published physical integer layout; protocol predicates consult the
 //! existing type MRO without executing conversion methods.
 
-use crate::abi_types::{Py_ssize_t, PyNumberMethods, PyObject, PyTypeObject};
+use crate::abi_types::{
+    BinaryFunc, Py_ssize_t, PyNumberMethods, PyObject, PyTypeObject, TernaryFunc,
+};
 use crate::bridge::{ResolvedPyObject, observe_pyobject};
 use crate::hooks::{NumberBinaryOp, NumberUnaryOp};
 use crate::slot_result::{SlotResult, SlotTypeNames};
+use molt_codegen_abi::NameId;
 use molt_lang_obj_model::MoltObject;
-use std::os::raw::{c_int, c_void};
+use std::os::raw::c_int;
 use std::ptr;
 
 /// Observe one numeric operand exactly once. A non-NULL `None` result is a
@@ -148,11 +151,6 @@ unsafe fn pyobj_from_result(result: crate::hooks::OwnedHandleResult) -> *mut PyO
     }
 }
 
-type BinaryFunc = unsafe extern "C" fn(*mut PyObject, *mut PyObject) -> *mut PyObject;
-type UnaryFunc = unsafe extern "C" fn(*mut PyObject) -> *mut PyObject;
-type TernaryFunc =
-    unsafe extern "C" fn(*mut PyObject, *mut PyObject, *mut PyObject) -> *mut PyObject;
-
 #[derive(Clone, Copy)]
 pub(crate) enum BinarySlot {
     Add,
@@ -194,13 +192,13 @@ unsafe fn number_methods(o: *mut PyObject) -> *mut PyNumberMethods {
     if ty.is_null() {
         return ptr::null_mut();
     }
-    unsafe { (*ty).tp_as_number }.cast::<PyNumberMethods>()
+    unsafe { (*ty).tp_as_number }
 }
 
-unsafe fn binary_slot(o: *mut PyObject, slot: BinarySlot) -> *mut c_void {
+unsafe fn binary_slot(o: *mut PyObject, slot: BinarySlot) -> Option<BinaryFunc> {
     let methods = unsafe { number_methods(o) };
     if methods.is_null() {
-        return ptr::null_mut();
+        return None;
     }
     unsafe {
         match slot {
@@ -221,10 +219,10 @@ unsafe fn binary_slot(o: *mut PyObject, slot: BinarySlot) -> *mut c_void {
     }
 }
 
-unsafe fn inplace_slot(o: *mut PyObject, slot: InPlaceSlot) -> *mut c_void {
+unsafe fn inplace_slot(o: *mut PyObject, slot: InPlaceSlot) -> Option<BinaryFunc> {
     let methods = unsafe { number_methods(o) };
     if methods.is_null() {
-        return ptr::null_mut();
+        return None;
     }
     unsafe {
         match slot {
@@ -268,15 +266,6 @@ unsafe fn binop_type_error(o1: *mut PyObject, o2: *mut PyObject, op_name: &str) 
     ptr::null_mut()
 }
 
-unsafe fn call_binary_func(
-    slot: *mut c_void,
-    o1: *mut PyObject,
-    o2: *mut PyObject,
-) -> *mut PyObject {
-    let func: BinaryFunc = unsafe { std::mem::transmute(slot) };
-    unsafe { func(o1, o2) }
-}
-
 pub(crate) unsafe fn foreign_binary_op1(
     slot: BinarySlot,
     o1: *mut PyObject,
@@ -288,29 +277,34 @@ pub(crate) unsafe fn foreign_binary_op1(
     let mut slot2 = if !ptr::eq(type1, type2) {
         unsafe { binary_slot(o2, slot) }
     } else {
-        ptr::null_mut()
+        None
     };
-    if slot2 == slot1 {
-        slot2 = ptr::null_mut();
+    if slot1
+        .zip(slot2)
+        .is_some_and(|(left, right)| ptr::fn_addr_eq(left, right))
+    {
+        slot2 = None;
     }
 
-    if !slot1.is_null() {
-        if !slot2.is_null() && unsafe { crate::api::typeobj::PyType_IsSubtype(type2, type1) } == 1 {
-            let result = unsafe { call_binary_func(slot2, o1, o2) };
+    if let Some(left) = slot1 {
+        if let Some(right) = slot2
+            && unsafe { crate::api::typeobj::PyType_IsSubtype(type2, type1) } == 1
+        {
+            let result = unsafe { right(o1, o2) };
             if result.is_null() || !is_not_implemented(result) {
                 return result;
             }
             unsafe { discard_not_implemented(result) };
-            slot2 = ptr::null_mut();
+            slot2 = None;
         }
-        let result = unsafe { call_binary_func(slot1, o1, o2) };
+        let result = unsafe { left(o1, o2) };
         if result.is_null() || !is_not_implemented(result) {
             return result;
         }
         unsafe { discard_not_implemented(result) };
     }
-    if !slot2.is_null() {
-        let result = unsafe { call_binary_func(slot2, o1, o2) };
+    if let Some(right) = slot2 {
+        let result = unsafe { right(o1, o2) };
         if result.is_null() || !is_not_implemented(result) {
             return result;
         }
@@ -345,9 +339,8 @@ pub(crate) unsafe fn foreign_binary_iop1(
     o1: *mut PyObject,
     o2: *mut PyObject,
 ) -> *mut PyObject {
-    let slot = unsafe { inplace_slot(o1, inplace) };
-    if !slot.is_null() {
-        let result = unsafe { call_binary_func(slot, o1, o2) };
+    if let Some(slot) = unsafe { inplace_slot(o1, inplace) } {
+        let result = unsafe { slot(o1, o2) };
         if result.is_null() || !is_not_implemented(result) {
             return result;
         }
@@ -356,46 +349,31 @@ pub(crate) unsafe fn foreign_binary_iop1(
     unsafe { foreign_binary_op1(binary, o1, o2) }
 }
 
-unsafe fn power_slot(o: *mut PyObject) -> *mut c_void {
-    let methods = unsafe { number_methods(o) };
-    if methods.is_null() {
-        ptr::null_mut()
-    } else {
-        unsafe { (*methods).nb_power }
-    }
+unsafe fn power_slot(o: *mut PyObject) -> Option<TernaryFunc> {
+    unsafe { number_methods(o).as_ref() }?.nb_power
 }
 
-unsafe fn inplace_power_slot(o: *mut PyObject) -> *mut c_void {
-    let methods = unsafe { number_methods(o) };
-    if methods.is_null() {
-        ptr::null_mut()
-    } else {
-        unsafe { (*methods).nb_inplace_power }
-    }
-}
-
-unsafe fn call_ternary_func(
-    slot: *mut c_void,
-    o1: *mut PyObject,
-    o2: *mut PyObject,
-    o3: *mut PyObject,
-) -> *mut PyObject {
-    let func: TernaryFunc = unsafe { std::mem::transmute(slot) };
-    unsafe { func(o1, o2, o3) }
+unsafe fn inplace_power_slot(o: *mut PyObject) -> Option<TernaryFunc> {
+    unsafe { number_methods(o).as_ref() }?.nb_inplace_power
 }
 
 /// CPython's raw ternary slot order. Runtime handles and C objects use the
 /// same state machine; their invocation and reference owners remain local.
 /// `None` from an invocation means a consumed NotImplemented. The third slot
 /// is looked up only after prior callbacks, against the current modulus type.
-pub fn ternary_slot_dispatch<S: Eq, T>(
+pub fn ternary_slot_dispatch<S, T>(
     left: Option<S>,
     mut right: Option<S>,
     right_is_subtype: bool,
+    same_slot: impl Fn(&S, &S) -> bool,
     third: impl FnOnce() -> Result<Option<S>, T>,
     mut invoke: impl FnMut(&S) -> Option<T>,
 ) -> Option<T> {
-    if right == left {
+    if left
+        .as_ref()
+        .zip(right.as_ref())
+        .is_some_and(|(left, right)| same_slot(left, right))
+    {
         right = None;
     }
     if let Some(left) = left.as_ref() {
@@ -419,8 +397,8 @@ pub fn ternary_slot_dispatch<S: Eq, T>(
         Err(result) => return Some(result),
     };
     if let Some(third) = third.as_ref()
-        && Some(third) != left.as_ref()
-        && Some(third) != right.as_ref()
+        && !left.as_ref().is_some_and(|left| same_slot(left, third))
+        && !right.as_ref().is_some_and(|right| same_slot(right, third))
     {
         return invoke(third);
     }
@@ -432,25 +410,15 @@ unsafe fn foreign_power(o1: *mut PyObject, o2: *mut PyObject, o3: *mut PyObject)
         let type1 = (*o1).ob_type;
         let type2 = (*o2).ob_type;
         let slot1 = power_slot(o1);
-        let slot2 = if type1 != type2 {
-            power_slot(o2)
-        } else {
-            ptr::null_mut()
-        };
+        let slot2 = if type1 != type2 { power_slot(o2) } else { None };
         ternary_slot_dispatch(
-            (!slot1.is_null()).then_some(slot1),
-            (!slot2.is_null()).then_some(slot2),
+            slot1,
+            slot2,
             type1 != type2 && crate::api::typeobj::PyType_IsSubtype(type2, type1) == 1,
-            || {
-                let slot3 = if o3.is_null() {
-                    ptr::null_mut()
-                } else {
-                    power_slot(o3)
-                };
-                Ok((!slot3.is_null()).then_some(slot3))
-            },
+            |left, right| ptr::fn_addr_eq(*left, *right),
+            || Ok(power_slot(o3)),
             |&slot| {
-                let result = call_ternary_func(slot, o1, o2, o3);
+                let result = slot(o1, o2, o3);
                 if result.is_null() || !is_not_implemented(result) {
                     Some(result)
                 } else {
@@ -484,9 +452,8 @@ unsafe fn foreign_inplace_power(
     o2: *mut PyObject,
     o3: *mut PyObject,
 ) -> *mut PyObject {
-    let slot = unsafe { inplace_power_slot(o1) };
-    if !slot.is_null() {
-        let result = unsafe { call_ternary_func(slot, o1, o2, o3) };
+    if let Some(slot) = unsafe { inplace_power_slot(o1) } {
+        let result = unsafe { slot(o1, o2, o3) };
         if result.is_null() || !is_not_implemented(result) {
             return result;
         }
@@ -680,28 +647,21 @@ unsafe fn unary_op(op: NumberUnaryOp, o: *mut PyObject) -> *mut PyObject {
         let result = unsafe { (h.number_unary_op)(op as u32, value.bits()) };
         return unsafe { pyobj_from_result(result) };
     }
-    let methods = unsafe { number_methods(o) };
-    let (slot, op_name) = if methods.is_null() {
-        (ptr::null_mut(), "")
-    } else {
-        unsafe {
-            match op {
-                NumberUnaryOp::Negative => ((*methods).nb_negative, "unary -"),
-                NumberUnaryOp::Positive => ((*methods).nb_positive, "unary +"),
-                NumberUnaryOp::Absolute => ((*methods).nb_absolute, "abs()"),
-                NumberUnaryOp::Invert => ((*methods).nb_invert, "unary ~"),
-                NumberUnaryOp::Float
-                | NumberUnaryOp::FloatAsDouble
-                | NumberUnaryOp::Index
-                | NumberUnaryOp::Long => {
-                    unreachable!("numeric conversions use their typed conversion entrypoints")
-                }
-            }
+    let methods = unsafe { number_methods(o).as_ref() };
+    let (slot, op_name) = match op {
+        NumberUnaryOp::Negative => (methods.and_then(|table| table.nb_negative), "unary -"),
+        NumberUnaryOp::Positive => (methods.and_then(|table| table.nb_positive), "unary +"),
+        NumberUnaryOp::Absolute => (methods.and_then(|table| table.nb_absolute), "abs()"),
+        NumberUnaryOp::Invert => (methods.and_then(|table| table.nb_invert), "unary ~"),
+        NumberUnaryOp::Float
+        | NumberUnaryOp::FloatAsDouble
+        | NumberUnaryOp::Index
+        | NumberUnaryOp::Long => {
+            unreachable!("numeric conversions use their typed conversion entrypoints")
         }
     };
-    if !slot.is_null() {
-        let func: UnaryFunc = unsafe { std::mem::transmute(slot) };
-        return unsafe { func(o) };
+    if let Some(slot) = slot {
+        return unsafe { slot(o) };
     }
     let message = format!("bad operand type for {op_name}: '{}'", unsafe {
         type_name_of(o)
@@ -723,7 +683,7 @@ fn is_runtime_int(bits: u64) -> bool {
         || obj.is_bool()
         || obj.is_ptr()
             && unsafe { crate::hooks::hooks_or_stubs().classify_heap(bits) }
-                == crate::abi_types::MoltTypeTag::Int as u8
+                == crate::abi_types::MoltTypeTag::Int
 }
 
 /// Helper: build a PyObject from a float result.
@@ -877,27 +837,13 @@ fn conversion_exception_pending() -> bool {
 /// there stranded `_multiarray_umath` init with the opaque "returned non-zero
 /// without setting an exception".
 unsafe fn call_number_unary_slot(o: *mut PyObject, slot: NumberSlot) -> Option<*mut PyObject> {
-    let tp = unsafe { (*o).ob_type };
-    if tp.is_null() {
-        return None;
-    }
-    let num = unsafe { (*tp).tp_as_number }.cast::<crate::abi_types::PyNumberMethods>();
-    if num.is_null() {
-        return None;
-    }
-    let fptr = unsafe {
-        match slot {
-            NumberSlot::Int => (*num).nb_int,
-            NumberSlot::Float => (*num).nb_float,
-            NumberSlot::Index => (*num).nb_index,
-        }
-    };
-    if fptr.is_null() {
-        return None;
-    }
-    type UnaryFunc = unsafe extern "C" fn(*mut PyObject) -> *mut PyObject;
-    let f: UnaryFunc = unsafe { std::mem::transmute::<*mut c_void, UnaryFunc>(fptr) };
-    Some(unsafe { f(o) })
+    let number = unsafe { number_methods(o).as_ref() }?;
+    let convert = match slot {
+        NumberSlot::Int => number.nb_int,
+        NumberSlot::Float => number.nb_float,
+        NumberSlot::Index => number.nb_index,
+    }?;
+    Some(unsafe { convert(o) })
 }
 
 /// No native or foreign conversion applied: record the site on the permanent
@@ -1135,8 +1081,12 @@ pub unsafe extern "C" fn PyNumber_Long(o: *mut PyObject) -> *mut PyObject {
     }
     // CPython removed int() delegation to __trunc__ in Python 3.14. Use
     // the existing type-special resolver and warn before invoking the method.
-    if unsafe { !(crate::hooks::hooks_or_stubs().target_python_at_least)(3, 14) } {
-        let name = unsafe { crate::api::strings::PyUnicode_FromString(c"__trunc__".as_ptr()) };
+    if !crate::hooks::target_python_version().at_least(3, 14) {
+        let name = unsafe {
+            crate::api::strings::PyUnicode_FromString(
+                molt_codegen_abi::NameId::DunderTrunc.as_c_str().as_ptr(),
+            )
+        };
         if name.is_null() {
             return ptr::null_mut();
         }
@@ -1204,7 +1154,7 @@ pub unsafe fn float_slot_result(
     owner_name: impl FnOnce(bool) -> String,
 ) -> Result<(*mut PyObject, bool), crate::ErrorIndicatorSet> {
     use crate::api::errors;
-    let result = unsafe { errors::check_native_result(result, "__float__") };
+    let result = unsafe { errors::check_native_result(result, NameId::DunderFloat.as_str()) };
     if result.is_null() {
         return Err(crate::ErrorIndicatorSet);
     }
@@ -1405,10 +1355,10 @@ pub unsafe fn number_index(o: *mut PyObject) -> *mut PyObject {
 /// admission and foreign slot checks bypass this allocation entirely.
 pub(crate) unsafe fn has_numeric_special(
     o: *mut PyObject,
-    name: &std::ffi::CStr,
+    name: NameId,
 ) -> Result<bool, crate::ErrorIndicatorSet> {
     let probe = || {
-        let name = unsafe { crate::api::strings::PyUnicode_FromString(name.as_ptr()) };
+        let name = unsafe { crate::api::strings::PyUnicode_FromString(name.as_c_str().as_ptr()) };
         if name.is_null() {
             return Err(crate::ErrorIndicatorSet);
         }
@@ -1437,7 +1387,7 @@ pub unsafe extern "C" fn PyIndex_Check(o: *mut PyObject) -> c_int {
         if is_runtime_int(value.bits()) {
             return 1;
         }
-        return unsafe { has_numeric_special(o, c"__index__") }.unwrap_or(false) as c_int;
+        return unsafe { has_numeric_special(o, NameId::DunderIndex) }.unwrap_or(false) as c_int;
     }
     // Foreign object: CPython's `PyIndex_Check` tests `tp_as_number->nb_index`
     // (numpy integer scalars define it). A native non-integer (float) has no
@@ -1447,8 +1397,8 @@ pub unsafe extern "C" fn PyIndex_Check(o: *mut PyObject) -> c_int {
     if tp.is_null() {
         return 0;
     }
-    let num = unsafe { (*tp).tp_as_number }.cast::<crate::abi_types::PyNumberMethods>();
-    (!num.is_null() && !unsafe { (*num).nb_index }.is_null()) as c_int
+    let num = unsafe { (*tp).tp_as_number };
+    (!num.is_null() && unsafe { (*num).nb_index }.is_some()) as c_int
 }
 
 #[unsafe(no_mangle)]
@@ -1721,22 +1671,10 @@ mod conversion_slot_tests {
     use super::*;
     use crate::abi_types::{PyNumberMethods, PyObject, PyTypeObject};
 
-    static mut ADD_RESULT: PyObject = PyObject {
-        ob_refcnt: 1,
-        ob_type: ptr::null_mut(),
-    };
-    static mut BASE_RESULT: PyObject = PyObject {
-        ob_refcnt: 1,
-        ob_type: ptr::null_mut(),
-    };
-    static mut SUBCLASS_RESULT: PyObject = PyObject {
-        ob_refcnt: 1,
-        ob_type: ptr::null_mut(),
-    };
-    static mut INPLACE_RESULT: PyObject = PyObject {
-        ob_refcnt: 1,
-        ob_type: ptr::null_mut(),
-    };
+    static mut ADD_RESULT: PyObject = PyObject::new(1, ptr::null_mut());
+    static mut BASE_RESULT: PyObject = PyObject::new(1, ptr::null_mut());
+    static mut SUBCLASS_RESULT: PyObject = PyObject::new(1, ptr::null_mut());
+    static mut INPLACE_RESULT: PyObject = PyObject::new(1, ptr::null_mut());
 
     unsafe extern "C" fn fake_nb_int(_o: *mut PyObject) -> *mut PyObject {
         unsafe { crate::api::numbers::PyLong_FromLong(41) }
@@ -1779,27 +1717,21 @@ mod conversion_slot_tests {
         base: *mut PyTypeObject,
     ) -> (PyTypeObject, PyObject) {
         let mut ty: PyTypeObject = unsafe { std::mem::zeroed() };
-        ty.tp_as_number = methods.cast::<c_void>();
+        ty.tp_as_number = methods;
         ty.tp_name = name.as_ptr();
         ty.tp_base = base;
-        let obj = PyObject {
-            ob_refcnt: 1,
-            ob_type: &raw mut ty,
-        };
+        let obj = PyObject::new(1, &raw mut ty);
         (ty, obj)
     }
 
     #[test]
     fn py_number_add_dispatches_to_foreign_nb_add() {
         let mut methods: PyNumberMethods = unsafe { std::mem::zeroed() };
-        methods.nb_add = fake_nb_add as *mut c_void;
+        methods.nb_add = Some(fake_nb_add);
         let (mut ty, mut left) =
             unsafe { foreign_object(c"foreign_add", &raw mut methods, ptr::null_mut()) };
         left.ob_type = &raw mut ty;
-        let mut right = PyObject {
-            ob_refcnt: 1,
-            ob_type: &raw mut ty,
-        };
+        let mut right = PyObject::new(1, &raw mut ty);
 
         let result = unsafe { PyNumber_Add(&raw mut left, &raw mut right) };
         assert_eq!(result, &raw mut ADD_RESULT);
@@ -1808,13 +1740,13 @@ mod conversion_slot_tests {
     #[test]
     fn py_number_add_prioritizes_subclass_reflected_slot() {
         let mut base_methods: PyNumberMethods = unsafe { std::mem::zeroed() };
-        base_methods.nb_add = base_nb_add as *mut c_void;
+        base_methods.nb_add = Some(base_nb_add);
         let (mut base_ty, mut left) =
             unsafe { foreign_object(c"base_number", &raw mut base_methods, ptr::null_mut()) };
         left.ob_type = &raw mut base_ty;
 
         let mut subclass_methods: PyNumberMethods = unsafe { std::mem::zeroed() };
-        subclass_methods.nb_add = subclass_nb_add as *mut c_void;
+        subclass_methods.nb_add = Some(subclass_nb_add);
         let (mut subclass_ty, mut right) =
             unsafe { foreign_object(c"sub_number", &raw mut subclass_methods, &raw mut base_ty) };
         right.ob_type = &raw mut subclass_ty;
@@ -1826,15 +1758,12 @@ mod conversion_slot_tests {
     #[test]
     fn py_number_inplace_add_calls_nb_inplace_add() {
         let mut methods: PyNumberMethods = unsafe { std::mem::zeroed() };
-        methods.nb_add = fake_nb_add as *mut c_void;
-        methods.nb_inplace_add = fake_nb_inplace_add as *mut c_void;
+        methods.nb_add = Some(fake_nb_add);
+        methods.nb_inplace_add = Some(fake_nb_inplace_add);
         let (mut ty, mut left) =
             unsafe { foreign_object(c"foreign_iadd", &raw mut methods, ptr::null_mut()) };
         left.ob_type = &raw mut ty;
-        let mut right = PyObject {
-            ob_refcnt: 1,
-            ob_type: &raw mut ty,
-        };
+        let mut right = PyObject::new(1, &raw mut ty);
 
         let result = unsafe { PyNumber_InPlaceAdd(&raw mut left, &raw mut right) };
         assert_eq!(result, &raw mut INPLACE_RESULT);
@@ -1845,7 +1774,7 @@ mod conversion_slot_tests {
         let _thread_state = crate::api::object::AbiTestThreadStateTransaction::new();
         unsafe { crate::api::errors::PyErr_Clear() };
         let mut methods: PyNumberMethods = unsafe { std::mem::zeroed() };
-        methods.nb_add = not_implemented_nb_add as *mut c_void;
+        methods.nb_add = Some(not_implemented_nb_add);
         let (mut left_ty, mut left) =
             unsafe { foreign_object(c"left_number", &raw mut methods, ptr::null_mut()) };
         left.ob_type = &raw mut left_ty;
@@ -1875,14 +1804,11 @@ mod conversion_slot_tests {
         let _thread_state = crate::api::object::AbiTestThreadStateTransaction::new();
         let _ = crate::capi_trace::take_last_silent_failure();
         let mut num: PyNumberMethods = unsafe { std::mem::zeroed() };
-        num.nb_int = fake_nb_int as *mut c_void;
+        num.nb_int = Some(fake_nb_int);
         let mut ty: PyTypeObject = unsafe { std::mem::zeroed() };
-        ty.tp_as_number = (&raw mut num).cast::<c_void>();
+        ty.tp_as_number = &raw mut num;
         ty.tp_name = c"fake_scalar".as_ptr();
-        let mut obj = PyObject {
-            ob_refcnt: 1,
-            ob_type: &raw mut ty,
-        };
+        let mut obj = PyObject::new(1, &raw mut ty);
         let result = unsafe { PyNumber_Long(&raw mut obj) };
         assert!(!result.is_null());
         assert_eq!(unsafe { crate::api::numbers::PyLong_CheckExact(result) }, 1);

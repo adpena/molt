@@ -225,7 +225,7 @@ fn test_bridge_caches_second_lookup() {
     // Same pointer should be returned (cached)
     assert_eq!(py1, py2);
     // Refcount should be 2 now (initial 1 + cache hit incref)
-    assert_eq!(unsafe { (*py1).ob_refcnt }, 2);
+    assert_eq!(unsafe { (*py1).refcount.get() }, 2);
 
     unsafe {
         molt_cpython_abi::api::refcount::Py_DECREF(py1);
@@ -238,16 +238,16 @@ fn test_bridge_borrowed_lookup_does_not_incref_cached_entry() {
     let _abi_test = init();
     let bits = MoltObject::from_int(54321).bits();
     let py = unsafe { GLOBAL_BRIDGE.owned_handle_to_pyobj(bits) };
-    assert_eq!(unsafe { (*py).ob_refcnt }, 1);
+    assert_eq!(unsafe { (*py).refcount.get() }, 1);
 
     let borrowed = unsafe { GLOBAL_BRIDGE.handle_to_borrowed_pyobj(bits) };
     assert_eq!(borrowed, py);
-    assert_eq!(unsafe { (*py).ob_refcnt }, 1);
+    assert_eq!(unsafe { (*py).refcount.get() }, 1);
 
     unsafe {
         molt_cpython_abi::api::refcount::Py_INCREF(borrowed);
     }
-    assert_eq!(unsafe { (*py).ob_refcnt }, 2);
+    assert_eq!(unsafe { (*py).refcount.get() }, 2);
     unsafe {
         molt_cpython_abi::api::refcount::Py_DECREF(borrowed);
         molt_cpython_abi::api::refcount::Py_DECREF(py);
@@ -260,7 +260,7 @@ fn test_bridge_borrowed_lookup_materializes_cache_anchor() {
     let bits = MoltObject::from_int(54322).bits();
     let py = unsafe { GLOBAL_BRIDGE.handle_to_borrowed_pyobj(bits) };
     assert!(!py.is_null());
-    assert_eq!(unsafe { (*py).ob_refcnt }, 1);
+    assert_eq!(unsafe { (*py).refcount.get() }, 1);
     assert_eq!(
         GLOBAL_BRIDGE
             .pyobj_to_handle(py)
@@ -304,22 +304,38 @@ fn tag_table_uses_physical_types_only_for_exact_layout_carriers() {
         (MoltTypeTag::Int, managed),
         (MoltTypeTag::Float, managed),
         (MoltTypeTag::Complex, managed),
-        (MoltTypeTag::Str, managed),
-        (MoltTypeTag::Bytes, managed),
+        (
+            MoltTypeTag::Str,
+            &raw mut molt_cpython_abi::abi_types::PyUnicode_Type,
+        ),
+        (
+            MoltTypeTag::Bytes,
+            &raw mut molt_cpython_abi::abi_types::PyBytes_Type,
+        ),
+        (
+            MoltTypeTag::ByteArray,
+            &raw mut molt_cpython_abi::abi_types::PyByteArray_Type,
+        ),
         (MoltTypeTag::List, &raw mut PyList_Type),
         (MoltTypeTag::Tuple, &raw mut PyTuple_Type),
-        (MoltTypeTag::Dict, managed),
+        (
+            MoltTypeTag::Dict,
+            &raw mut molt_cpython_abi::abi_types::PyDict_Type,
+        ),
         (MoltTypeTag::Set, managed),
         (MoltTypeTag::FrozenSet, managed),
         (MoltTypeTag::Type, &raw mut PyType_Type),
         (MoltTypeTag::Module, managed),
-        (MoltTypeTag::Traceback, managed),
+        (
+            MoltTypeTag::Traceback,
+            &raw mut molt_cpython_abi::abi_types::PyTraceBack_Type,
+        ),
         (MoltTypeTag::Exception, managed),
         (MoltTypeTag::Other, managed),
     ];
 
     for (tag, expected_type) in expected {
-        let actual = unsafe { molt_cpython_abi::bridge::tag_to_type(tag) };
+        let actual = molt_cpython_abi::bridge::tag_to_type(tag);
         assert!(
             std::ptr::eq(actual, expected_type),
             "wrong physical carrier for {tag:?}"
@@ -337,6 +353,6 @@ fn test_init_idempotent() {
     molt_cpython_abi::bridge::molt_cpython_abi_init();
     molt_cpython_abi::bridge::molt_cpython_abi_init();
     // Should not panic or corrupt state
-    let tp = unsafe { molt_cpython_abi::bridge::tag_to_type(MoltTypeTag::Int) };
+    let tp = molt_cpython_abi::bridge::tag_to_type(MoltTypeTag::Int);
     assert!(!tp.is_null());
 }

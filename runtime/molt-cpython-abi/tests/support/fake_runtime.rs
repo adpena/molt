@@ -536,7 +536,7 @@ pub unsafe extern "C" fn dict_mutate(
     key: u64,
     value: u64,
     delete: u8,
-    publish: Option<unsafe extern "C" fn(*mut std::ffi::c_void) -> i32>,
+    publish: Option<molt_cpython_abi::hooks::DictPublishCallback>,
     context: *mut std::ffi::c_void,
 ) -> i32 {
     if !matches!(
@@ -761,22 +761,22 @@ pub unsafe extern "C" fn str_data(bits: u64, out_len: *mut usize) -> *const u8 {
     }
     std::ptr::null()
 }
-pub unsafe extern "C" fn classify_heap(bits: u64) -> u8 {
+pub unsafe extern "C" fn classify_heap(bits: u64) -> MoltTypeTag {
     let values = VALUES.lock().unwrap();
     match values.get(&bits).map(|entry| &entry.value) {
-        Some(Value::Integer(_) | Value::PatternInteger { .. }) => MoltTypeTag::Int as u8,
-        Some(Value::Float(_)) => MoltTypeTag::Float as u8,
-        Some(Value::Complex(_, _)) => MoltTypeTag::Complex as u8,
-        Some(Value::ManagedType) => MoltTypeTag::Type as u8,
-        Some(Value::CFunction { .. }) => MoltTypeTag::RuntimeCallable as u8,
-        Some(Value::Method { .. }) => MoltTypeTag::BoundMethod as u8,
-        Some(Value::String(_)) => MoltTypeTag::Str as u8,
-        Some(Value::Bytes(_)) => MoltTypeTag::Bytes as u8,
-        Some(Value::Dict(_)) => MoltTypeTag::Dict as u8,
-        Some(Value::List(_)) => MoltTypeTag::List as u8,
-        Some(Value::Tuple(_)) => MoltTypeTag::Tuple as u8,
-        Some(Value::Module(_)) => MoltTypeTag::Module as u8,
-        _ => MoltTypeTag::Other as u8,
+        Some(Value::Integer(_) | Value::PatternInteger { .. }) => MoltTypeTag::Int,
+        Some(Value::Float(_)) => MoltTypeTag::Float,
+        Some(Value::Complex(_, _)) => MoltTypeTag::Complex,
+        Some(Value::ManagedType) => MoltTypeTag::Type,
+        Some(Value::CFunction { .. }) => MoltTypeTag::RuntimeCallable,
+        Some(Value::Method { .. }) => MoltTypeTag::BoundMethod,
+        Some(Value::String(_)) => MoltTypeTag::Str,
+        Some(Value::Bytes(_)) => MoltTypeTag::Bytes,
+        Some(Value::Dict(_)) => MoltTypeTag::Dict,
+        Some(Value::List(_)) => MoltTypeTag::List,
+        Some(Value::Tuple(_)) => MoltTypeTag::Tuple,
+        Some(Value::Module(_)) => MoltTypeTag::Module,
+        _ => MoltTypeTag::Other,
     }
 }
 // Storage classification does not supply Python class identity. Public type
@@ -858,17 +858,17 @@ pub unsafe extern "C" fn runtime_class_borrowed(bits: u64) -> BorrowedHandleResu
     // Consult their installed classifier without holding the shared value lock.
     let tag = unsafe { molt_cpython_abi::hooks::hooks_or_stubs().classify_heap(bits) };
     let class = match tag {
-        tag if tag == MoltTypeTag::Type as u8 => classes.type_class,
-        tag if tag == MoltTypeTag::Str as u8 => classes.string,
-        tag if tag == MoltTypeTag::Bool as u8 => classes.boolean,
-        tag if tag == MoltTypeTag::Int as u8 => classes.integer,
-        tag if tag == MoltTypeTag::Float as u8 => classes.float,
-        tag if tag == MoltTypeTag::Complex as u8 => classes.complex,
-        tag if tag == MoltTypeTag::Bytes as u8 => classes.bytes,
-        tag if tag == MoltTypeTag::Dict as u8 => classes.dict,
-        tag if tag == MoltTypeTag::Module as u8 => classes.module,
-        tag if tag == MoltTypeTag::List as u8 => classes.list,
-        tag if tag == MoltTypeTag::Tuple as u8 => classes.tuple,
+        MoltTypeTag::Type => classes.type_class,
+        MoltTypeTag::Str => classes.string,
+        MoltTypeTag::Bool => classes.boolean,
+        MoltTypeTag::Int => classes.integer,
+        MoltTypeTag::Float => classes.float,
+        MoltTypeTag::Complex => classes.complex,
+        MoltTypeTag::Bytes => classes.bytes,
+        MoltTypeTag::Dict => classes.dict,
+        MoltTypeTag::Module => classes.module,
+        MoltTypeTag::List => classes.list,
+        MoltTypeTag::Tuple => classes.tuple,
         _ => classes.opaque,
     };
     BorrowedHandleResult::ok(class)
@@ -1031,12 +1031,13 @@ pub fn wire_numeric(hooks: &mut RuntimeHooks) {
 
 /// The shared language fixture declares its Python target, independently of
 /// the production interpreter owner. Version-specific tests supply their own hook.
-pub unsafe extern "C" fn target_python_at_least(major: i64, minor: i64) -> bool {
-    (3, 12) >= (major, minor)
+pub unsafe extern "C" fn target_python_version()
+-> molt_lang_obj_model::python_version::PythonVersionInfo {
+    super::fixture_python_version((3, 12))
 }
 
 pub fn wire(hooks: &mut RuntimeHooks) {
-    hooks.target_python_at_least = target_python_at_least;
+    hooks.target_python_version = target_python_version;
     wire_numeric(hooks);
     hooks.register_c_function = Some(register_c_function);
     hooks.method_new = Some(method_new);

@@ -637,7 +637,7 @@ pub(crate) fn molt_float_new_attached_body(
 fn float_value_bits_or_descriptor_error(
     _py: &PyToken<'_>,
     self_bits: u64,
-    method: &str,
+    method: NameId,
 ) -> Option<u64> {
     let obj = obj_from_bits(self_bits);
     if as_float_extended(obj).is_some() {
@@ -645,7 +645,8 @@ fn float_value_bits_or_descriptor_error(
     }
     let type_label = class_name_for_error(type_of_bits(_py, self_bits));
     let msg = format!(
-        "descriptor '{method}' for 'float' objects doesn't apply to a '{type_label}' object"
+        "descriptor '{}' for 'float' objects doesn't apply to a '{type_label}' object",
+        method.as_str()
     );
     let _ = raise_exception::<u64>(_py, BuiltinExc::TypeError, &msg);
     None
@@ -654,7 +655,7 @@ fn float_value_bits_or_descriptor_error(
 pub(in crate::object) fn float_value_or_descriptor_error(
     _py: &PyToken<'_>,
     self_bits: u64,
-    method: &str,
+    method: NameId,
 ) -> Option<f64> {
     let bits = float_value_bits_or_descriptor_error(_py, self_bits, method)?;
     as_float_extended(obj_from_bits(bits))
@@ -662,7 +663,8 @@ pub(in crate::object) fn float_value_or_descriptor_error(
 
 pub(crate) fn molt_float_float_attached_body(_py: &crate::PyToken<'_>, self_bits: u64) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let Some(bits) = float_value_bits_or_descriptor_error(_py, self_bits, "__float__") else {
+        let Some(bits) = float_value_bits_or_descriptor_error(_py, self_bits, NameId::DunderFloat)
+        else {
             return MoltObject::none().bits();
         };
         if crate::builtins::numbers::is_exact_float(_py, self_bits) {
@@ -676,7 +678,7 @@ pub(crate) fn molt_float_float_attached_body(_py: &crate::PyToken<'_>, self_bits
 
 pub(crate) fn molt_float_conjugate_attached_body(_py: &crate::PyToken<'_>, self_bits: u64) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let Some(value) = float_value_or_descriptor_error(_py, self_bits, "conjugate") else {
+        let Some(value) = float_value_or_descriptor_error(_py, self_bits, NameId::Conjugate) else {
             return MoltObject::none().bits();
         };
         float_result_bits(_py, value)
@@ -685,7 +687,7 @@ pub(crate) fn molt_float_conjugate_attached_body(_py: &crate::PyToken<'_>, self_
 
 pub(crate) fn molt_float_is_integer_attached_body(_py: &crate::PyToken<'_>, self_bits: u64) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let Some(value) = float_value_or_descriptor_error(_py, self_bits, "is_integer") else {
+        let Some(value) = float_value_or_descriptor_error(_py, self_bits, NameId::IsInteger) else {
             return MoltObject::none().bits();
         };
         let out = value.is_finite() && value.fract() == 0.0;
@@ -698,7 +700,7 @@ pub(crate) fn molt_float_as_integer_ratio_attached_body(
     self_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let Some(value) = float_value_or_descriptor_error(_py, self_bits, "as_integer_ratio")
+        let Some(value) = float_value_or_descriptor_error(_py, self_bits, NameId::AsIntegerRatio)
         else {
             return MoltObject::none().bits();
         };
@@ -771,7 +773,7 @@ pub(crate) fn molt_float_as_integer_ratio_attached_body(
 
 pub(crate) fn molt_float_hex_attached_body(_py: &crate::PyToken<'_>, self_bits: u64) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let Some(value) = float_value_or_descriptor_error(_py, self_bits, "hex") else {
+        let Some(value) = float_value_or_descriptor_error(_py, self_bits, NameId::Hex) else {
             return MoltObject::none().bits();
         };
         let text = format_hex_float(value);
@@ -954,7 +956,7 @@ pub(crate) extern "C" fn complex_complex(__context: u64, bits: u64) -> u64 {
             inc_ref_bits(py, bits);
             return bits;
         }
-        let parts = unsafe { *complex_ref(ptr) };
+        let parts = unsafe { complex_parts(ptr) };
         complex_bits(py, parts.re, parts.im)
     })
 }
@@ -1213,7 +1215,7 @@ pub(crate) fn molt_complex_from_obj_attached_body(
 
         let real_complex = complex_ptr_from_bits(real_bits);
         let (mut re, real_im) = if let Some(ptr) = real_complex {
-            let parts = unsafe { *complex_ref(ptr) };
+            let parts = unsafe { complex_parts(ptr) };
             (parts.re, parts.im)
         } else if let Some(value) = crate::object::ops::as_float_extended(obj_from_bits(real_bits))
             && lone
@@ -1232,7 +1234,7 @@ pub(crate) fn molt_complex_from_obj_attached_body(
         let mut im = if !has_imag {
             real_im
         } else if let Some(ptr) = complex_ptr_from_bits(imag_bits) {
-            let parts = unsafe { *complex_ref(ptr) };
+            let parts = unsafe { complex_parts(ptr) };
             re -= parts.im;
             parts.re
         } else {
@@ -1260,7 +1262,7 @@ pub(crate) fn molt_complex_conjugate_attached_body(_py: &crate::PyToken<'_>, val
                 "complex.conjugate expects complex",
             );
         };
-        let value = unsafe { *complex_ref(ptr) };
+        let value = unsafe { complex_parts(ptr) };
         complex_bits(_py, value.re, -value.im)
     })
 }
@@ -1437,7 +1439,7 @@ pub(crate) fn molt_int_bit_length_attached_body(_py: &crate::PyToken<'_>, self_b
 pub(in crate::object) fn int_method_value_bits_or_error(
     _py: &PyToken<'_>,
     self_bits: u64,
-    method: &str,
+    method: NameId,
 ) -> Option<u64> {
     let obj = obj_from_bits(self_bits);
     if obj.is_int() {
@@ -1456,7 +1458,8 @@ pub(in crate::object) fn int_method_value_bits_or_error(
     }
     let type_label = class_name_for_error(type_of_bits(_py, self_bits));
     let msg = format!(
-        "descriptor '{method}' requires a 'int' object but received '{}'",
+        "descriptor '{}' requires a 'int' object but received '{}'",
+        method.as_str(),
         type_label
     );
     let _ = raise_exception::<u64>(_py, BuiltinExc::TypeError, &msg);
@@ -1465,7 +1468,8 @@ pub(in crate::object) fn int_method_value_bits_or_error(
 
 pub(crate) fn molt_int_bit_count_attached_body(_py: &crate::PyToken<'_>, self_bits: u64) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let Some(value_bits) = int_method_value_bits_or_error(_py, self_bits, "bit_count") else {
+        let Some(value_bits) = int_method_value_bits_or_error(_py, self_bits, NameId::BitCount)
+        else {
             return MoltObject::none().bits();
         };
         let value_obj = obj_from_bits(value_bits);
@@ -1492,7 +1496,7 @@ pub(crate) fn molt_int_as_integer_ratio_attached_body(
     self_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let Some(num_bits) = int_method_value_bits_or_error(_py, self_bits, "as_integer_ratio")
+        let Some(num_bits) = int_method_value_bits_or_error(_py, self_bits, NameId::AsIntegerRatio)
         else {
             return MoltObject::none().bits();
         };
@@ -1507,7 +1511,8 @@ pub(crate) fn molt_int_as_integer_ratio_attached_body(
 
 pub(crate) fn molt_int_conjugate_attached_body(_py: &crate::PyToken<'_>, self_bits: u64) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let Some(out_bits) = int_method_value_bits_or_error(_py, self_bits, "conjugate") else {
+        let Some(out_bits) = int_method_value_bits_or_error(_py, self_bits, NameId::Conjugate)
+        else {
             return MoltObject::none().bits();
         };
         if obj_from_bits(out_bits).as_ptr().is_some() {
@@ -1519,7 +1524,7 @@ pub(crate) fn molt_int_conjugate_attached_body(_py: &crate::PyToken<'_>, self_bi
 
 pub(crate) fn molt_int_is_integer_attached_body(_py: &crate::PyToken<'_>, self_bits: u64) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        if int_method_value_bits_or_error(_py, self_bits, "is_integer").is_none() {
+        if int_method_value_bits_or_error(_py, self_bits, NameId::IsInteger).is_none() {
             return MoltObject::none().bits();
         }
         MoltObject::from_bool(true).bits()

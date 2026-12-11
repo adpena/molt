@@ -1,5 +1,6 @@
 use super::*;
 use crate::BuiltinExc;
+use crate::RuntimeName;
 use crate::builtins::functions::native_callable::NativeCallableKind;
 
 struct AttrValue {
@@ -73,8 +74,8 @@ pub(crate) fn molt_types_dynamic_class_attr_init_attached_body(
         let mut has_fdel = positional.len() >= 3;
         let mut has_doc = positional.len() >= 4;
         for (key, val_bits) in keywords.iter() {
-            match key.as_str() {
-                "fget" => {
+            match crate::NameId::from_bits(_py, key) {
+                Some(crate::NameId::Fget) => {
                     if has_fget {
                         return raise_exception::<_>(
                             _py,
@@ -82,10 +83,10 @@ pub(crate) fn molt_types_dynamic_class_attr_init_attached_body(
                             "DynamicClassAttribute.__init__() got multiple values for argument 'fget'",
                         );
                     }
-                    fget_bits = *val_bits;
+                    fget_bits = val_bits;
                     has_fget = true;
                 }
-                "fset" => {
+                Some(crate::NameId::Fset) => {
                     if has_fset {
                         return raise_exception::<_>(
                             _py,
@@ -93,10 +94,10 @@ pub(crate) fn molt_types_dynamic_class_attr_init_attached_body(
                             "DynamicClassAttribute.__init__() got multiple values for argument 'fset'",
                         );
                     }
-                    fset_bits = *val_bits;
+                    fset_bits = val_bits;
                     has_fset = true;
                 }
-                "fdel" => {
+                Some(crate::NameId::Fdel) => {
                     if has_fdel {
                         return raise_exception::<_>(
                             _py,
@@ -104,10 +105,10 @@ pub(crate) fn molt_types_dynamic_class_attr_init_attached_body(
                             "DynamicClassAttribute.__init__() got multiple values for argument 'fdel'",
                         );
                     }
-                    fdel_bits = *val_bits;
+                    fdel_bits = val_bits;
                     has_fdel = true;
                 }
-                "doc" => {
+                Some(crate::NameId::Doc) => {
                     if has_doc {
                         return raise_exception::<_>(
                             _py,
@@ -115,10 +116,12 @@ pub(crate) fn molt_types_dynamic_class_attr_init_attached_body(
                             "DynamicClassAttribute.__init__() got multiple values for argument 'doc'",
                         );
                     }
-                    doc_bits = *val_bits;
+                    doc_bits = val_bits;
                     has_doc = true;
                 }
                 _ => {
+                    let key =
+                        string_obj_to_owned(obj_from_bits(key)).expect("validated keyword name");
                     let msg = format!(
                         "DynamicClassAttribute.__init__() got an unexpected keyword argument '{}'",
                         key
@@ -218,8 +221,8 @@ pub(crate) fn molt_types_dynamic_class_attr_get_attached_body(
         // Packed ingress keeps the canonical keyword snapshot alive through
         // fget callbacks; direct descriptor ingress has no keyword carrier.
         for (key, val_bits) in keywords.iter().flat_map(|owned| owned.iter()) {
-            match key.as_str() {
-                "instance" => {
+            match crate::NameId::from_bits(_py, key) {
+                Some(crate::NameId::Instance) => {
                     if has_instance {
                         return raise_exception::<_>(
                             _py,
@@ -227,11 +230,13 @@ pub(crate) fn molt_types_dynamic_class_attr_get_attached_body(
                             "DynamicClassAttribute.__get__() got multiple values for argument 'instance'",
                         );
                     }
-                    instance_bits = *val_bits;
+                    instance_bits = val_bits;
                     has_instance = true;
                 }
-                "ownerclass" => {}
+                Some(crate::NameId::OwnerClass) => {}
                 _ => {
+                    let key =
+                        string_obj_to_owned(obj_from_bits(key)).expect("validated keyword name");
                     let msg = format!(
                         "DynamicClassAttribute.__get__() got an unexpected keyword argument '{}'",
                         key
@@ -696,14 +701,8 @@ pub(crate) fn dynamic_class_attribute_class(_py: &PyToken<'_>) -> u64 {
     init_cached_runtime_class(
         _py,
         &state.dynamic_class_attribute_class,
-        "DynamicClassAttribute",
-        crate::builtins::types::RuntimeClassLayout {
-            semantics: ClassSemanticPolicy::heap(false, true),
-            native_module: None,
-            layout_size: 8,
-            instance_shape: None,
-            native_slots: None,
-        },
+        crate::NameId::DynamicClassAttribute.as_str(),
+        RuntimeClassLayout::PYTHON_HEAP_DICT,
         &methods,
     )
 }

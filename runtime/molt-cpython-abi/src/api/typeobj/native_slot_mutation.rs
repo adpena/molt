@@ -1,13 +1,16 @@
 //! One namespace-to-physical-slot resolver for readiness and type mutation.
 //! Names, ABI groups and typed dispatchers belong to SLOT_WRAPPER_DEFS.
+use super::slot_wrappers::{SlotWrapperDef, declarations_for_name};
 use super::*;
 use crate::abi_types::*;
 use crate::api::{errors, refcount::OwnedPyObject, sequences, strings};
+use crate::hooks::NativeProtocolMask;
+use molt_codegen_abi::NameId;
 
 pub(crate) struct Mutation {
     root: OwnedPyObject,
     changed: OwnedPyObject,
-    groups: Vec<(SlotWrapper, Vec<(usize, OwnedPyObject)>)>,
+    groups: Vec<(SlotWrapper, Vec<(&'static SlotWrapperDef, OwnedPyObject)>)>,
 }
 
 unsafe fn lookup_current(
@@ -53,17 +56,12 @@ unsafe fn runtime_builtin_slot(
     bridge: &crate::bridge::ObjectBridge,
     tp: *mut PyTypeObject,
     descriptor: *mut PyObject,
-    row: &super::slot_wrappers::SlotWrapperDef,
+    row: &SlotWrapperDef,
 ) -> Option<*mut c_void> {
     unsafe {
         let descriptor = bridge.molt_handle_for_pyobj(descriptor)?;
-        let name = std::ffi::CStr::from_ptr(row.base.name).to_bytes();
-        let owner = (crate::hooks::hooks_or_stubs().builtin_slot_owner)(
-            descriptor.bits(),
-            name.as_ptr(),
-            name.len(),
-            row.slot == SlotWrapper::Direct(DirectSlot::New),
-        );
+        let owner =
+            (crate::hooks::hooks_or_stubs().builtin_slot_owner)(descriptor.bits(), row.name as u16);
         let crate::hooks::DecodedHandleResult::Ok(owner) = owner.decode() else {
             return None;
         };
@@ -94,7 +92,7 @@ unsafe fn runtime_builtin_slot(
 unsafe fn native_protocols(
     bridge: &crate::bridge::ObjectBridge,
     tp: *mut PyTypeObject,
-) -> Result<Option<u64>, crate::ErrorIndicatorSet> {
+) -> Result<Option<NativeProtocolMask>, crate::ErrorIndicatorSet> {
     if !bridge.type_uses_runtime_slots(tp) {
         return Ok(None);
     }
@@ -114,16 +112,14 @@ unsafe fn native_protocols(
                 Err(crate::ErrorIndicatorSet)
             }
             crate::hooks::DecodedHandleResult::Ok(bits) => {
-                let value = molt_lang_obj_model::MoltObject::from_bits(bits).as_int();
+                let protocols = molt_lang_obj_model::MoltObject::from_bits(bits)
+                    .as_int()
+                    .and_then(|value| u64::try_from(value).ok())
+                    .and_then(NativeProtocolMask::from_word);
                 errors::with_preserved_error(|| (crate::hooks::hooks_or_stubs().dec_ref)(bits));
-                match value {
-                    Some(mask)
-                        if mask >= 0
-                            && (mask as u64) & !crate::hooks::NativeProtocolSlot::ALL_MASK == 0 =>
-                    {
-                        Ok(Some(mask as u64))
-                    }
-                    _ => {
+                match protocols {
+                    Some(mask) => Ok(Some(mask)),
+                    None => {
                         errors::check_native_status(-1, "invalid native protocol declarations");
                         Err(crate::ErrorIndicatorSet)
                     }
@@ -151,26 +147,16 @@ fn protocol_slot(slot: SlotWrapper) -> Option<crate::hooks::NativeProtocolSlot> 
     })
 }
 
-fn declarations_for_name(
-    name: &[u8],
-) -> impl Iterator<Item = &'static super::slot_wrappers::SlotWrapperDef> + '_ {
-    SLOT_WRAPPER_DEFS.iter().filter(move |row| {
-        // Every declaration name is a pinned, NUL-terminated static C string.
-        unsafe { std::ffi::CStr::from_ptr(row.base.name).to_bytes() == name }
-    })
-}
-
-pub(crate) fn affects_slots(name: &[u8]) -> bool {
-    declarations_for_name(name).next().is_some()
+pub(crate) fn slot_name(bytes: &[u8]) -> Option<NameId> {
+    NameId::from_bytes(bytes).filter(|&name| declarations_for_name(name).next().is_some())
 }
 
 /// A wrapper for one ABI must not manufacture another when exactly one of the
 /// same-name declaring slots currently exists (CPython resolve_slotdups).
-unsafe fn unique_existing_slot(tp: *mut PyTypeObject, name: *const c_char) -> Option<SlotWrapper> {
+unsafe fn unique_existing_slot(tp: *mut PyTypeObject, name: NameId) -> Option<SlotWrapper> {
     unsafe {
-        let bytes = std::ffi::CStr::from_ptr(name).to_bytes();
         let mut unique = None;
-        for row in declarations_for_name(bytes) {
+        for row in declarations_for_name(name) {
             if !slot_wrapper_ptr(tp, row.slot).is_null() {
                 if unique.is_some_and(|slot| slot != row.slot) {
                     return None;
@@ -187,19 +173,17 @@ unsafe fn unique_existing_slot(tp: *mut PyTypeObject, name: *const c_char) -> Op
 pub(crate) unsafe fn prepare(
     tp: *mut PyTypeObject,
     name: *mut PyObject,
+    slot_name: Option<NameId>,
 ) -> Result<Mutation, crate::ErrorIndicatorSet> {
-    unsafe {
-        let bytes = strings::unicode_bytes(name)
-            .ok_or(crate::ErrorIndicatorSet)?
-            .to_vec();
-        let mut slots = Vec::new();
-        for declaration in declarations_for_name(&bytes) {
+    let mut slots = Vec::new();
+    if let Some(slot_name) = slot_name {
+        for declaration in declarations_for_name(slot_name) {
             if !slots.contains(&declaration.slot) {
                 slots.push(declaration.slot);
             }
         }
-        prepare_slots(tp, name, slots)
     }
+    unsafe { prepare_slots(tp, name, slots) }
 }
 
 /// CPython fixup_slot_dispatchers and update_slot share update_one_slot. A
@@ -239,14 +223,14 @@ unsafe fn prepare_slots(
         let mut groups = Vec::new();
         for slot in slots {
             let mut declarations = Vec::new();
-            for (index, row) in SLOT_WRAPPER_DEFS.iter().enumerate() {
+            for row in SLOT_WRAPPER_DEFS {
                 if row.slot == slot {
                     let key =
                         OwnedPyObject::from_owned(strings::PyUnicode_FromString(row.base.name));
                     if key.as_ptr().is_null() {
                         return Err(crate::ErrorIndicatorSet);
                     }
-                    declarations.push((index, key));
+                    declarations.push((row, key));
                 }
             }
             groups.push((slot, declarations));
@@ -351,14 +335,13 @@ impl Mutation {
                         continue;
                     }
                     let restricted = protocol_slot(*slot).is_some_and(|protocol| {
-                        protocols.is_some_and(|mask| mask & protocol.bit() == 0)
+                        protocols.is_some_and(|mask| !mask.contains(protocol))
                     });
                     let mut blocked_native_declaration = false;
                     let mut specific: *mut c_void = ptr::null_mut();
                     let mut generic: *mut c_void = ptr::null_mut();
                     let mut use_generic = false;
-                    for (index, key) in declarations {
-                        let row = &SLOT_WRAPPER_DEFS[*index];
+                    for (row, key) in declarations {
                         let (descriptor, declaring_type) =
                             match lookup_current(bridge, current, key.as_ptr(), owners) {
                                 Ok(value) => value,
@@ -420,16 +403,17 @@ impl Mutation {
                             let wrapper = descriptor.cast::<PyWrapperDescrObject>();
                             let base = (*wrapper).d_base;
                             let same_name = !base.is_null()
-                                && std::ffi::CStr::from_ptr((*base).name).to_bytes()
-                                    == std::ffi::CStr::from_ptr(row.base.name).to_bytes();
+                                && !(*base).name.is_null()
+                                && NameId::from_bytes(
+                                    std::ffi::CStr::from_ptr((*base).name).to_bytes(),
+                                ) == Some(row.name);
                             if same_name {
-                                if unique_existing_slot(current, row.base.name)
+                                if unique_existing_slot(current, row.name)
                                     .is_none_or(|unique| unique == *slot)
                                 {
                                     generic = row.base.function;
                                 }
-                                let compatible = (*base).wrapper.map(|f| f as *const ())
-                                    == row.base.wrapper.map(|f| f as *const ())
+                                let compatible = (*base).has_same_adapter(&row.base)
                                     && PyType_IsSubtype(current, (*wrapper).d_common.d_type) != 0;
                                 if compatible
                                     && (specific.is_null() || specific == (*wrapper).d_wrapped)

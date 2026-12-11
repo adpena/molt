@@ -13,7 +13,6 @@ use molt_cpython_abi::abi_types::{
     IMMORTAL_REFCNT, PyNumberMethods, PyObject, PySequenceMethods, PyTypeObject,
 };
 use molt_cpython_abi::api::{abstract_sequence, errors, numbers, refcount};
-use std::os::raw::c_void;
 use std::ptr;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicIsize, AtomicUsize, Ordering};
@@ -22,10 +21,7 @@ static TEST_LOCK: Mutex<()> = Mutex::new(());
 static LAST_SLOT: AtomicUsize = AtomicUsize::new(0);
 static LAST_COUNT: AtomicIsize = AtomicIsize::new(isize::MIN);
 
-static mut RESULT: PyObject = PyObject {
-    ob_refcnt: IMMORTAL_REFCNT,
-    ob_type: ptr::null_mut(),
-};
+static mut RESULT: PyObject = PyObject::new(IMMORTAL_REFCNT, ptr::null_mut());
 
 unsafe fn result(slot: usize) -> *mut PyObject {
     LAST_SLOT.store(slot, Ordering::SeqCst);
@@ -78,22 +74,19 @@ struct ForeignSequence {
 impl ForeignSequence {
     fn new() -> Self {
         let mut sequence: Box<PySequenceMethods> = Box::new(unsafe { std::mem::zeroed() });
-        sequence.sq_item = sequence_item as *mut c_void;
+        sequence.sq_item = Some(sequence_item);
 
         let mut number: Box<PyNumberMethods> = Box::new(unsafe { std::mem::zeroed() });
-        number.nb_add = number_add as *mut c_void;
-        number.nb_inplace_add = number_inplace_add as *mut c_void;
-        number.nb_multiply = number_multiply as *mut c_void;
-        number.nb_inplace_multiply = number_inplace_multiply as *mut c_void;
+        number.nb_add = Some(number_add);
+        number.nb_inplace_add = Some(number_inplace_add);
+        number.nb_multiply = Some(number_multiply);
+        number.nb_inplace_multiply = Some(number_inplace_multiply);
 
         let mut ty: Box<PyTypeObject> = Box::new(unsafe { std::mem::zeroed() });
         ty.tp_name = c"numeric_sequence".as_ptr();
-        ty.tp_as_sequence = (&raw mut *sequence).cast::<c_void>();
-        ty.tp_as_number = (&raw mut *number).cast::<c_void>();
-        let object = PyObject {
-            ob_refcnt: 1,
-            ob_type: &raw mut *ty,
-        };
+        ty.tp_as_sequence = &raw mut *sequence;
+        ty.tp_as_number = &raw mut *number;
+        let object = PyObject::new(1, &raw mut *ty);
         Self {
             object,
             _type: ty,
@@ -214,11 +207,11 @@ fn number_then_sequence_and_sequence_first_apis_have_distinct_order() {
     let _abi_test = reset();
     let mut left = ForeignSequence::new();
     let mut right = ForeignSequence::new();
-    left._number.nb_add = declining_numeric as *mut c_void;
-    right._number.nb_add = declining_numeric as *mut c_void; // identical slot must run once
-    left._number.nb_inplace_add = declining_inplace as *mut c_void;
-    left._sequence.sq_concat = physical_concat as *mut c_void;
-    left._sequence.sq_inplace_concat = physical_inplace_concat as *mut c_void;
+    left._number.nb_add = Some(declining_numeric);
+    right._number.nb_add = Some(declining_numeric); // identical slot must run once
+    left._number.nb_inplace_add = Some(declining_inplace);
+    left._sequence.sq_concat = Some(physical_concat);
+    left._sequence.sq_inplace_concat = Some(physical_inplace_concat);
     unsafe {
         EVENTS.lock().unwrap().clear();
         assert_eq!(
@@ -241,7 +234,7 @@ fn number_then_sequence_and_sequence_first_apis_have_distinct_order() {
             &raw mut RESULT
         );
         assert_eq!(*EVENTS.lock().unwrap(), ["inplace_concat"]);
-        left._number.nb_inplace_add = failing_numeric as *mut c_void;
+        left._number.nb_inplace_add = Some(failing_numeric);
         EVENTS.lock().unwrap().clear();
         assert!(number::PyNumber_InPlaceAdd(left.as_ptr(), right.as_ptr()).is_null());
         assert_eq!(*EVENTS.lock().unwrap(), ["error"]);
@@ -261,10 +254,10 @@ fn number_repeat_converts_index_once_and_never_mutates_right_sequence() {
     let _guard = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
     let _abi_test = reset();
     let mut sequence = ForeignSequence::new();
-    sequence._number.nb_multiply = declining_numeric as *mut c_void;
-    sequence._number.nb_inplace_multiply = declining_inplace as *mut c_void;
-    sequence._sequence.sq_repeat = physical_repeat as *mut c_void;
-    sequence._sequence.sq_inplace_repeat = physical_inplace_repeat as *mut c_void;
+    sequence._number.nb_multiply = Some(declining_numeric);
+    sequence._number.nb_inplace_multiply = Some(declining_inplace);
+    sequence._sequence.sq_repeat = Some(physical_repeat);
+    sequence._sequence.sq_inplace_repeat = Some(physical_inplace_repeat);
     unsafe {
         let count = numbers::PyLong_FromLong(3);
         EVENTS.lock().unwrap().clear();
@@ -295,11 +288,11 @@ fn inplace_repeat_does_not_cross_an_existing_empty_left_sequence_table() {
     let _abi_test = reset();
     let mut left = ForeignSequence::new();
     let mut right = ForeignSequence::new();
-    left._number.nb_multiply = declining_numeric as *mut c_void;
-    right._number.nb_multiply = declining_numeric as *mut c_void;
-    left._number.nb_inplace_multiply = declining_inplace as *mut c_void;
-    right._sequence.sq_repeat = physical_repeat as *mut c_void;
-    left._number.nb_index = counted_index as *mut c_void;
+    left._number.nb_multiply = Some(declining_numeric);
+    right._number.nb_multiply = Some(declining_numeric);
+    left._number.nb_inplace_multiply = Some(declining_inplace);
+    right._sequence.sq_repeat = Some(physical_repeat);
+    left._number.nb_index = Some(counted_index);
     // Ordinary multiplication reaches the right sequence's index conversion;
     // in-place multiplication must stop before this tier.
     unsafe {

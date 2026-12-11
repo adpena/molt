@@ -220,15 +220,7 @@ impl<'ctx> LlvmBackend<'ctx> {
                     }
                 }
             };
-            generate_task_construction(
-                b,
-                layout,
-                crate::GENERATOR_CONTROL_BYTES,
-                poll,
-                frame_bytes,
-                context,
-                payload,
-            )
+            generate_task_construction(b, layout, poll, frame_bytes, context, payload)
         })
     }
 

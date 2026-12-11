@@ -140,12 +140,9 @@ fn exercise_native_namespaces(
             // borrow it, including when a Rust assertion unwinds this fixture.
             let mut meta = NativeType::<PyTypeObject>::new();
             let mut native_type = NativeType::<PyTypeObject>::new();
-            let mut native = PyObject {
-                ob_refcnt: 1,
-                ob_type: &raw mut *native_type,
-            };
+            let mut native = PyObject::new(1, &raw mut *native_type);
             let mut class = NativeType::<PyTypeObject>::new();
-            class.ob_base.ob_base.ob_refcnt = 1;
+            class.ob_base.ob_base.refcount.set(1);
             class.ob_base.ob_base.ob_type = &raw mut PyType_Type;
             class.tp_base = &raw mut PyBaseObject_Type;
             class.tp_name = c"NativeManagedDescriptorReceiver".as_ptr();
@@ -172,10 +169,7 @@ fn exercise_native_namespaces(
             }
             let receiver_dictionary = refcount::OwnedPyObject::from_owned(mapping::PyDict_New());
             let mut receiver = NativeReceiver {
-                object: PyObject {
-                    ob_refcnt: 1,
-                    ob_type: &raw mut *class,
-                },
+                object: PyObject::new(1, &raw mut *class),
                 dictionary: receiver_dictionary.as_ptr(),
             };
             assert!(!class.tp_dict.is_null() && !receiver.dictionary.is_null());
@@ -191,14 +185,14 @@ fn exercise_native_namespaces(
             impl Drop for ReceiverRetirement<'_> {
                 fn drop(&mut self) {
                     self.final_refcount
-                        .set(Some(unsafe { (*self.receiver).ob_refcnt }));
+                        .set(Some(unsafe { (*self.receiver).refcount.get() }));
                 }
             }
             let _retirement = ReceiverRetirement {
                 receiver: receiver_ptr,
                 final_refcount: receiver_final_refcount,
             };
-            assert_eq!((*receiver_ptr).ob_refcnt, 1);
+            assert_eq!((*receiver_ptr).refcount.get(), 1);
             let receiver_bits = GLOBAL_BRIDGE.molt_value_for_pyobj(receiver_ptr).unwrap();
             let _receiver_owner = ExceptionValue::adopt(py, receiver_bits);
             let wrapper = obj_from_bits(receiver_bits).as_ptr().unwrap();
@@ -208,7 +202,7 @@ fn exercise_native_namespaces(
                 receiver_ptr.addr(),
             );
             assert_eq!(
-                (*receiver_ptr).ob_refcnt,
+                (*receiver_ptr).refcount.get(),
                 2,
                 "the foreign runtime owner retains exactly one C reference",
             );
@@ -478,7 +472,7 @@ fn exercise_native_namespaces(
             FAILURE.with(|slot| slot.set(0));
 
             // Metaclass data descriptors have the same precedence on native types.
-            meta.ob_base.ob_base.ob_refcnt = 1;
+            meta.ob_base.ob_base.refcount.set(1);
             meta.ob_base.ob_base.ob_type = &raw mut PyType_Type;
             meta.tp_base = &raw mut PyType_Type;
             meta.tp_name = c"ManagedDescriptorMeta".as_ptr();

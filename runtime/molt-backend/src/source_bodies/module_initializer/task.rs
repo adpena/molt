@@ -1,7 +1,7 @@
 //! Admission of the physical payload supplied for a compiler-issued poll body.
 
 use super::{BodyRefusal, Lowered};
-use molt_codegen_abi::GENERATOR_CONTROL_BYTES;
+use molt_codegen_abi::SEQUENCE_STORAGE_WORD_BYTES;
 use molt_codegen_abi::task_site::TaskConstructorLayout;
 use molt_ir::call_binding::PythonSignature;
 use molt_ir::compiled_declaration::CodeExecutionKind;
@@ -48,18 +48,18 @@ impl TaskLayout {
         let size = switches
             .next()
             .and_then(|op| op.value)
-            .filter(|size| *size >= 0 && size % 8 == 0 && switches.next().is_none())
+            .filter(|size| {
+                *size >= 0
+                    && size % SEQUENCE_STORAGE_WORD_BYTES as i64 == 0
+                    && switches.next().is_none()
+            })
             .ok_or(BodyRefusal::DeclarationLayout)?;
         let constructor = Self::constructor(kind)?;
         let has_closure = !free.is_empty();
-        let control = constructor.payload_base_offset(GENERATOR_CONTROL_BYTES) as u64;
+        let control = constructor.payload_base_offset() as u64;
         let closure_offset = has_closure.then_some(control);
-        let base = control + u64::from(has_closure) * 8;
-        let minimum = constructor.required_closure_size(
-            parameters.len(),
-            has_closure,
-            GENERATOR_CONTROL_BYTES,
-        ) as u64;
+        let base = constructor.required_closure_size(0, has_closure) as u64;
+        let minimum = constructor.required_closure_size(parameters.len(), has_closure) as u64;
         let extent = u64::try_from(size).map_err(|_| BodyRefusal::DeclarationLayout)?;
         if extent < minimum
             || !slots
@@ -77,9 +77,10 @@ impl TaskLayout {
                 || !names.insert(slot.name.as_str())
                 || slot.offset < base
                 || slot.offset >= extent
-                || slot.offset % 8 != 0
+                || slot.offset % SEQUENCE_STORAGE_WORD_BYTES as u64 != 0
                 || previous.is_some_and(|offset| offset >= slot.offset)
-                || (index < parameters.len() && slot.offset != base + index as u64 * 8)
+                || (index < parameters.len()
+                    && slot.offset != base + index as u64 * SEQUENCE_STORAGE_WORD_BYTES as u64)
             {
                 return Err(BodyRefusal::DeclarationLayout);
             }

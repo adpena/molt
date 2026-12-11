@@ -1,33 +1,13 @@
 #!/usr/bin/env python3
 """Cross-language / cross-file duplicate-authority drift gate.
 
-Molt has several tables that are hand-mirrored across the Python frontend and
-the Rust runtime (or across sibling Python tools). A one-value drift in any of
-them is a SILENT MISCOMPILE — the frontend emits an integer/ordinal/name that
-the runtime reads back to construct the WRONG builtin type or exception, or a
-supported-version bump lands coverage on one side only. Before this gate, no
-tool bound these copies (`tools/check_correspondence.py` matches the Lean/Python
-type-tag NAME but discards the integer).
+The generator owns builtin-type tags in both Python and Rust. Check that
+the frontend imports the generated tags and that the remaining version
+and C module-token consumers agree with their authorities.
 
-This is the enforcement authority for that class. It parses ALL copies from
-source (nothing hardcoded except the authoritative name<->name transforms) and
-asserts equality, failing on any mismatch. The bound tables are:
-
-  #1 builtin-type numeric tags     (frontend `BUILTIN_TYPE_TAGS`
-                                     <-> runtime `TYPE_TAG_*` / `BUILTIN_TAG_*`)
-  #4 supported target-Python vers  (cli authority <-> stdlib-union baseline
-                                     <-> gen_stdlib_module_union generator)
-  #5 PyModuleDef_Slot tokens        (inline `include/molt/Python.h`
-                                     <-> standalone `molt-cpython-abi/include/Python.h`
-                                     both vs CPython 3.12 moduleobject.h)
-
-Builtin exception codes and names are not mirrored: `runtime/exception_kinds.toml`
-generates both the runtime types and the frontend tables (HF-207).
-
-Authority: the Rust runtime owns #1; the CLI
-`target_python_policy` module is the single source for #4; CPython 3.12
-`Include/moduleobject.h` is the authority for #5. This gate binds the mirrors to
-those authorities.
+  #1 frontend builtin tag import  (generated Wasm ABI projection)
+  #4 supported target-Python vers (CLI policy, stdlib baseline and generator)
+  #5 PyModuleDef_Slot tokens       (runtime ABI manifest and shared header)
 
 Usage:
     uv run python3 tools/check_table_drift.py
@@ -44,6 +24,7 @@ import ast
 import json
 import re
 import sys
+import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -60,16 +41,9 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 from molt import target_python_policy  # noqa: E402
-from molt.rust_source_scan import mask_rust_comments_and_strings  # noqa: E402
 
 # --- Source paths ---------------------------------------------------------
 FRONTEND_TYPES_PY = ROOT / "src" / "molt" / "frontend" / "_types.py"
-TYPE_IDS_RS = ROOT / "runtime" / "molt-runtime" / "src" / "object" / "type_ids.rs"
-# Compiled code reads the `object` tag inline, so its authority is the codegen
-# ABI's lifecycle module; the runtime re-exports it.
-OBJECT_LIFECYCLE_RS = (
-    ROOT / "runtime" / "molt-codegen-abi" / "src" / "object_lifecycle.rs"
-)
 STDLIB_UNION_PY = ROOT / "tools" / "stdlib_module_union.py"
 GEN_STDLIB_UNION_PY = ROOT / "tools" / "gen_stdlib_module_union.py"
 # CPython-ABI PyModuleDef_Slot token headers (two ABI homes: inline + standalone lib).
@@ -147,23 +121,6 @@ def _parse_python_assign(text: str, name: str) -> ast.expr | None:
     return None
 
 
-def _camel_to_upper_snake(name: str) -> str:
-    """`BaseException` -> `BASE_EXCEPTION`, `int` -> `INT`."""
-    snake = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", name)
-    return snake.upper()
-
-
-def _parse_rust_i64_consts(text: str) -> dict[str, int]:
-    """Map bare Rust `const <NAME>: i64 = <int>;` declarations to values."""
-    out: dict[str, int] = {}
-    pat = re.compile(
-        r"const\s+([A-Z][A-Z0-9_]*)\s*:\s*i64\s*=\s*(-?\d+)\s*;",
-    )
-    for m in pat.finditer(mask_rust_comments_and_strings(text)):
-        out[m.group(1)] = int(m.group(2))
-    return out
-
-
 def _literal_tuple_of_str(node: ast.expr | None) -> tuple[str, ...] | None:
     if node is None:
         return None
@@ -176,75 +133,33 @@ def _literal_tuple_of_str(node: ast.expr | None) -> tuple[str, ...] | None:
     return None
 
 
-# --- Category #1: builtin-type numeric tags -------------------------------
+# --- Category #1: generated builtin-type tags -----------------------------
 def check_type_tags() -> CategoryResult:
-    result = CategoryResult(
-        "type-tags",
-        "#1 builtin-type numeric tags (frontend BUILTIN_TYPE_TAGS <-> runtime TYPE_TAG_*/BUILTIN_TAG_*)",
-    )
-    py_text = _read(FRONTEND_TYPES_PY)
-    rs_text = _read(TYPE_IDS_RS)
-    if not py_text:
-        result.items.append(CheckItem("source", False, f"missing {FRONTEND_TYPES_PY}"))
+    result = CategoryResult("type-tags", "#1 generated frontend builtin tags")
+    source = _read(FRONTEND_TYPES_PY)
+    try:
+        module = ast.parse(source)
+    except SyntaxError:
+        result.items.append(CheckItem("source", False, "frontend source does not parse"))
         return result
-    if not rs_text:
-        result.items.append(CheckItem("source", False, f"missing {TYPE_IDS_RS}"))
-        return result
-
-    rhs = _parse_python_assign(py_text, "BUILTIN_TYPE_TAGS")
-    py_tags: dict[str, int] | None = None
-    if rhs is not None:
-        try:
-            evaluated = ast.literal_eval(rhs)
-            if isinstance(evaluated, dict):
-                py_tags = {str(k): int(v) for k, v in evaluated.items()}
-        except (ValueError, SyntaxError):
-            py_tags = None
-    if not py_tags:
-        result.items.append(
-            CheckItem("BUILTIN_TYPE_TAGS", False, "could not parse frontend dict")
+    imported = any(
+        isinstance(node, ast.ImportFrom)
+        and node.level == 0
+        and node.module == "molt._wasm_abi_generated"
+        and any(
+            alias.name == "BUILTIN_TYPE_TAGS" and alias.asname is None
+            for alias in node.names
         )
-        return result
-
-    rust_consts = _parse_rust_i64_consts(rs_text) | _parse_rust_i64_consts(
-        _read(OBJECT_LIFECYCLE_RS)
+        for node in module.body
     )
+    local_copy = _parse_python_assign(source, "BUILTIN_TYPE_TAGS") is not None
     result.items.append(
         CheckItem(
-            "sources",
-            True,
-            f"frontend: {len(py_tags)} entries; runtime: {len(rust_consts)} i64 tag consts",
+            "BUILTIN_TYPE_TAGS",
+            imported and not local_copy,
+            "import the generated tags without redeclaring them",
         )
     )
-
-    for name, py_value in sorted(py_tags.items()):
-        suffix = _camel_to_upper_snake(name)
-        # The runtime uses TYPE_TAG_<X> for value-carrying types and
-        # BUILTIN_TAG_<X> for the object/type/exception/descriptor family.
-        candidates = [f"TYPE_TAG_{suffix}", f"BUILTIN_TAG_{suffix}"]
-        found = [c for c in candidates if c in rust_consts]
-        if not found:
-            result.items.append(
-                CheckItem(
-                    name,
-                    False,
-                    f"frontend tag {py_value} has no runtime const "
-                    f"({' or '.join(candidates)})",
-                )
-            )
-            continue
-        rust_name = found[0]
-        rust_value = rust_consts[rust_name]
-        ok = rust_value == py_value
-        result.items.append(
-            CheckItem(
-                name,
-                ok,
-                f"{name}={py_value} <-> {rust_name}={rust_value}"
-                if ok
-                else f"DRIFT: frontend {name}={py_value} but {rust_name}={rust_value}",
-            )
-        )
     return result
 
 
@@ -328,25 +243,6 @@ def check_target_python_versions() -> CategoryResult:
     return result
 
 
-# PyModuleDef_Slot tokens per CPython 3.12 Include/moduleobject.h.
-#   Slot IDs (int, assigned to PyModuleDef_Slot.slot):
-_PYMOD_SLOT_IDS = {
-    "Py_mod_create": "1",
-    "Py_mod_exec": "2",
-    "Py_mod_multiple_interpreters": "3",
-    "Py_mod_gil": "4",
-}
-#   Slot VALUES (void*, assigned to PyModuleDef_Slot.value) — CPython casts to
-#   (void *) so they slot directly into the pointer field without -Wint-conversion.
-_PYMOD_SLOT_VALUES = {
-    "Py_MOD_MULTIPLE_INTERPRETERS_NOT_SUPPORTED": "((void *)0)",
-    "Py_MOD_MULTIPLE_INTERPRETERS_SUPPORTED": "((void *)1)",
-    "Py_MOD_PER_INTERPRETER_GIL_SUPPORTED": "((void *)2)",
-    "Py_MOD_GIL_USED": "((void *)0)",
-    "Py_MOD_GIL_NOT_USED": "((void *)1)",
-}
-
-
 def _parse_c_defines(path: Path, names: set[str]) -> dict[str, str]:
     """Return {macro: whitespace-normalized body} for the requested #define names."""
     found: dict[str, str] = {}
@@ -366,51 +262,46 @@ def _parse_c_defines(path: Path, names: set[str]) -> dict[str, str]:
 
 
 def check_pymod_slot_tokens() -> CategoryResult:
-    """Bind PyModuleDef_Slot token values across both CPython-ABI header homes.
-
-    The inline header (include/molt/Python.h) and the standalone-lib header
-    (runtime/molt-cpython-abi/include/Python.h) both declare the Py_mod_* slot
-    IDs and Py_MOD_* slot values. A value-token drift (e.g. a plain ``2`` instead
-    of ``((void *)2)``) breaks any extension whose PyModuleDef_Slot array assigns
-    the token into the void* value field — the SciPy _nd_image build hit exactly
-    this. Authority is CPython 3.12 Include/moduleobject.h; this gate asserts both
-    headers match it and thus each other.
-    """
+    """Bind both transports to the manifest's generated CPython module tokens."""
+    layout = tomllib.loads((ROOT / "runtime/runtime_abi.toml").read_text(encoding="utf-8"))[
+        "cpython_module"
+    ]
+    expected = {
+        macro: f"_MOLT_MODULE_SLOT_ID({old},{new})"
+        for _, macro, old, new in layout["slot_ids"]
+    }
+    expected.update(
+        {macro: f"((void*){value})" for _, macro, value in layout["slot_values"]}
+    )
     result = CategoryResult(
         key="pymod-slot-tokens",
-        title="CPython-ABI PyModuleDef_Slot tokens (both header homes vs CPython 3.12)",
+        title="CPython 3.15 module slot tokens",
     )
-    expected = {
-        k: re.sub(r"\s+", "", v)
-        for k, v in {**_PYMOD_SLOT_IDS, **_PYMOD_SLOT_VALUES}.items()
-    }
-    headers = {
-        "inline (include/molt/Python.h)": CPYTHON_ABI_HEADER,
-        "standalone (molt-cpython-abi/include/Python.h)": CPYTHON_ABI_STANDALONE_HEADER,
-    }
-    all_names = set(expected)
-    for label, path in headers.items():
-        if not path.exists():
-            result.items.append(CheckItem(label, False, f"missing header {path}"))
-            continue
-        got = _parse_c_defines(path, all_names)
-        for name, want in expected.items():
-            have = got.get(name)
-            if have is None:
-                result.items.append(
-                    CheckItem(f"{label}:{name}", False, "define not found")
-                )
-            else:
-                ok = have == want
-                result.items.append(
-                    CheckItem(
-                        f"{label}:{name}",
-                        ok,
-                        f"{name} = {have}"
-                        if ok
-                        else f"DRIFT: expected {want}, got {have}",
-                    )
-                )
+    projection = ROOT / "include/molt/shared/_module_definition_abi.h"
+    macros = _parse_c_defines(projection, set(expected))
+    for name, value in expected.items():
+        got = macros.get(name)
+        result.items.append(
+            CheckItem(name, got == value, f"expected {value}, found {got}")
+        )
+    for path in (CPYTHON_ABI_HEADER, CPYTHON_ABI_STANDALONE_HEADER):
+        source = _read(path) or ""
+        included = bool(
+            re.search(
+                r'^\s*#\s*include\s*[<"](?:shared/)?_module_definition_abi\.h[>"]',
+                source,
+                re.MULTILINE,
+            )
+        )
+        copies = _parse_c_defines(path, set(expected))
+        result.items.append(
+            CheckItem(
+                str(path.relative_to(ROOT)),
+                included and not copies,
+                "shared header required; duplicate tokens: "
+                + (", ".join(sorted(copies)) or "none"),
+            )
+        )
     return result
 
 

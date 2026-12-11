@@ -439,7 +439,7 @@ pub(crate) fn molt_inplace_add_attached_body(_py: &crate::PyToken<'_>, a: u64, b
                                     record_memory_error_without_allocation(_py);
                                     return MoltObject::none().bits();
                                 };
-                                let total_sz = super::total_size_from_header(header, ptr);
+                                let total_sz = super::total_size_from_header(ptr);
                                 if total_sz >= needed {
                                     // Fast: spare capacity — append in place, zero alloc
                                     let l_data = string_bytes(ptr) as *mut u8;
@@ -448,7 +448,7 @@ pub(crate) fn molt_inplace_add_attached_body(_py: &crate::PyToken<'_>, a: u64, b
                                     // records them; `set_len` resets it.
                                     super::ops_string::utf8_cache_forget(_py, ptr);
                                     std::ptr::copy_nonoverlapping(r_data, l_data.add(l_len), r_len);
-                                    super::layout::InlineBytesStorage::set_len(ptr, content_len);
+                                    super::layout::set_inline_bytes_len(ptr, content_len);
                                     super::object_set_state(ptr, 0); // invalidate hash
                                     inc_ref_bits(_py, a);
                                     return a;
@@ -467,10 +467,7 @@ pub(crate) fn molt_inplace_add_attached_body(_py: &crate::PyToken<'_>, a: u64, b
                                     let n_data = string_bytes(new_ptr) as *mut u8;
                                     std::ptr::copy_nonoverlapping(l_data, n_data, l_len);
                                     std::ptr::copy_nonoverlapping(r_data, n_data.add(l_len), r_len);
-                                    super::layout::InlineBytesStorage::set_len(
-                                        new_ptr,
-                                        content_len,
-                                    );
+                                    super::layout::set_inline_bytes_len(new_ptr, content_len);
                                     // Caller dec-refs old LHS after storing result.
                                     return MoltObject::from_ptr(new_ptr).bits();
                                 }
@@ -1006,12 +1003,9 @@ unsafe fn list_repeat_in_place(_py: &PyToken<'_>, ptr: *mut u8, count: i64) -> b
 unsafe fn bytearray_repeat_in_place(_py: &PyToken<'_>, ptr: *mut u8, count: i64) -> bool {
     unsafe {
         if count <= 0 {
-            return crate::object::buffer_exports::bytearray_mutate(
-                _py,
-                ptr,
-                0,
-                crate::object::molt_vec::MoltVec::clear,
-            )
+            return crate::object::buffer_exports::bytearray_mutate(_py, ptr, 0, |bytes| {
+                bytes.clear()
+            })
             .is_some();
         }
         let count = match usize::try_from(count) {
@@ -1043,7 +1037,7 @@ unsafe fn bytearray_repeat_in_place(_py: &PyToken<'_>, ptr: *mut u8, count: i64)
         };
         crate::object::buffer_exports::bytearray_mutate(_py, ptr, total, |elems| {
             for _ in 1..count {
-                elems.extend_from_within(..len);
+                elems.extend_from_within(len);
             }
         })
         .is_some()
@@ -1783,10 +1777,16 @@ unsafe fn power_slot<'a, 'py>(
         };
         let native = match (left, right) {
             (Some(left), Some(right)) => {
-                let left_owner =
-                    crate::cpython_abi_hooks::builtin_slot_owner(py, left, b"__pow__", false);
-                let right_owner =
-                    crate::cpython_abi_hooks::builtin_slot_owner(py, right, b"__rpow__", false);
+                let left_owner = crate::cpython_abi_hooks::builtin_slot_owner(
+                    py,
+                    left,
+                    crate::NameId::DunderPow,
+                );
+                let right_owner = crate::cpython_abi_hooks::builtin_slot_owner(
+                    py,
+                    right,
+                    crate::NameId::DunderRpow,
+                );
                 left_owner
                     .filter(|&owner| Some(owner) == right_owner && issubclass_bits(class, owner))
                     .map(|_| (function_fn_ptr(obj_from_bits(left).as_ptr().unwrap()), left))
@@ -1853,6 +1853,7 @@ pub(crate) fn number_power(a: u64, b: u64, modulus: u64, inplace: bool) -> u64 {
                 left,
                 right,
                 left_type != right_type && issubclass_bits(right_type, left_type),
+                |left, right| left == right,
                 || power_slot(py, modulus, forward, reflected),
                 |slot| {
                     if let Some((_, callable)) = slot.native {
@@ -2737,7 +2738,7 @@ pub(crate) fn molt_neg_attached_body(_py: &crate::PyToken<'_>, val: u64) -> u64 
             return int_bits_from_bigint(_py, -big);
         }
         if let Some(ptr) = complex_ptr_from_bits(val) {
-            let value = unsafe { *complex_ref(ptr) };
+            let value = unsafe { complex_parts(ptr) };
             return complex_bits(_py, -value.re, -value.im);
         }
         let type_name = class_name_for_error(type_of_bits(_py, val));
@@ -2762,7 +2763,7 @@ pub(crate) fn molt_pos_attached_body(_py: &crate::PyToken<'_>, val: u64) -> u64 
             return int_bits_from_bigint(_py, big);
         }
         if let Some(ptr) = complex_ptr_from_bits(val) {
-            let value = unsafe { *complex_ref(ptr) };
+            let value = unsafe { complex_parts(ptr) };
             return complex_bits(_py, value.re, value.im);
         }
         let type_name = class_name_for_error(type_of_bits(_py, val));
@@ -3155,13 +3156,13 @@ mod tests {
         crate::with_gil_entry_nopanic!(_py, {
             let _ = crate::molt_exception_clear_attached_body(_py);
             let state = runtime_state(_py);
-            let saved = state.sys_version_info.lock().unwrap().clone();
+            let saved = *state.sys_version_info.lock().unwrap();
             let mut target = crate::object::ops_sys::runtime_target_python_info(state);
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 for minor in [12, 13, 14, 15] {
                     target.major = 3;
                     target.minor = minor;
-                    *state.sys_version_info.lock().unwrap() = Some(target.clone());
+                    *state.sys_version_info.lock().unwrap() = Some(target);
                     let integer = MoltObject::from_int(7).bits();
                     let float = MoltObject::from_float(7.0).bits();
                     let zero = MoltObject::from_bool(false).bits();

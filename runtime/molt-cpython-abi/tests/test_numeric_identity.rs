@@ -2,6 +2,7 @@
 //! CPython 3.12.13/3.13.11/3.14.3 longobject/floatobject constructors produce
 //! separate noncached objects; C getters return the retained original object.
 mod support;
+use molt_cpython_abi::abi_types::CLongTag;
 use molt_cpython_abi::hooks::{OwnedHandleResult, STUB_HOOKS};
 use molt_cpython_abi::{
     abi_types::*,
@@ -72,7 +73,7 @@ unsafe extern "C" fn mark(bits: u64, present: i32) -> i32 {
         unsafe { support::fake_runtime::try_mark_abi_view(bits, present) } != 0
             && !(present != 0
                 && REJECT_MARK.load(Ordering::SeqCst)
-                && (tag == MoltTypeTag::Int as u8 || tag == MoltTypeTag::Float as u8)),
+                && (tag == MoltTypeTag::Int || tag == MoltTypeTag::Float)),
     )
 }
 #[test]
@@ -84,7 +85,7 @@ fn numeric_identity_admission_preserves_origins_and_failed_sources() {
         let old_float = numbers::PyFloat_FromDouble(1.25);
         assert!(!old_int.is_null() && !old_float.is_null());
         bridge::molt_capi_any_incref(old_int);
-        assert_eq!((*old_int).ob_refcnt, 2);
+        assert_eq!((*old_int).refcount.get(), 2);
         assert_eq!(numbers::PyLong_AsLong(old_int), 1000);
         assert_eq!(numbers::PyFloat_AsDouble(old_float), 1.25);
         let original_bits = GLOBAL_BRIDGE.molt_handle_for_pyobj(old_int).unwrap().bits();
@@ -120,7 +121,7 @@ fn numeric_identity_admission_preserves_origins_and_failed_sources() {
                 GLOBAL_BRIDGE.handle_to_borrowed_pyobj(adopted),
                 pending_source.as_ptr()
             );
-            assert_eq!((*pending_source.as_ptr()).ob_refcnt, 1);
+            assert_eq!((*pending_source.as_ptr()).refcount.get(), 1);
             let observed = refcount::OwnedPyObject::from_owned(errors::PyErr_GetRaisedException());
             assert_eq!(observed.as_ptr(), original_error.as_ptr());
             drop(pending_source);
@@ -179,7 +180,7 @@ fn numeric_identity_admission_preserves_origins_and_failed_sources() {
             "producer refusal cannot become a foreign or inline identity"
         );
         assert_eq!(NEW_CALLS.load(Ordering::SeqCst), calls + 1);
-        assert_eq!((*c_only).ob_refcnt, 1);
+        assert_eq!((*c_only).refcount.get(), 1);
         assert_eq!(numbers::PyLong_AsLong(c_only), 1000);
         assert!(!errors::PyErr_Occurred().is_null());
         refcount::Py_DECREF(c_only);
@@ -193,9 +194,9 @@ fn numeric_identity_admission_preserves_origins_and_failed_sources() {
         );
         let calls = NEW_CALLS.load(Ordering::SeqCst);
         bridge::molt_capi_any_incref(old_int);
-        assert_eq!((*old_int).ob_refcnt, 3);
+        assert_eq!((*old_int).refcount.get(), 3);
         bridge::molt_capi_any_decref(old_int);
-        assert_eq!((*old_int).ob_refcnt, 2);
+        assert_eq!((*old_int).refcount.get(), 2);
         assert_eq!(
             NEW_CALLS.load(Ordering::SeqCst),
             calls,
@@ -214,7 +215,7 @@ fn numeric_identity_admission_preserves_origins_and_failed_sources() {
         REJECT_NEW.store(false, Ordering::SeqCst);
         REJECT_MARK.store(true, Ordering::SeqCst);
         assert_eq!(bridge::molt_capi_pyobj_to_handle(old_float), 0);
-        assert_eq!((*old_float).ob_refcnt, 1);
+        assert_eq!((*old_float).refcount.get(), 1);
         assert_eq!(numbers::PyFloat_AsDouble(old_float), 1.25);
         assert!(GLOBAL_BRIDGE.managed_handle_for_pyobj(old_float).is_none());
         assert_eq!(
@@ -237,7 +238,11 @@ fn numeric_identity_admission_preserves_origins_and_failed_sources() {
         let float_bits = bridge::molt_capi_pyobj_to_handle(old_float);
         assert!(MoltObject::from_bits(int_bits).is_ptr());
         assert!(MoltObject::from_bits(float_bits).is_ptr());
-        assert_eq!((*old_int).ob_refcnt, 2, "adoption preserves external N");
+        assert_eq!(
+            (*old_int).refcount.get(),
+            2,
+            "adoption preserves external N"
+        );
         support::fake_runtime::inc_ref(int_bits);
         bridge::molt_capi_any_decref(old_int);
         bridge::molt_capi_any_decref(old_int);
@@ -291,7 +296,7 @@ fn numeric_identity_admission_preserves_origins_and_failed_sources() {
             "failed raw decode producer retires its result before returning zero"
         );
         assert_eq!(errors::PyErr_Occurred(), (&raw mut PyExc_ValueError).cast());
-        assert_eq!((*errored_source).ob_refcnt, 1);
+        assert_eq!((*errored_source).refcount.get(), 1);
         assert_eq!(numbers::PyLong_AsUnsignedLongLong(errored_source), u64::MAX);
         errors::PyErr_Clear();
         refcount::Py_DECREF(errored_source);
@@ -301,9 +306,9 @@ fn numeric_identity_admission_preserves_origins_and_failed_sources() {
         let original_tag = *tag;
         let before_bytes = BYTE_CALLS.load(Ordering::SeqCst);
         let before_live = support::fake_runtime::live_numeric_count();
-        *tag = usize::MAX & !3usize; // impossible digit count, positive sign
+        *tag = CLongTag::from_raw(usize::MAX & !3usize); // impossible digit count, positive sign
         assert_eq!(bridge::molt_capi_pyobj_to_handle(malformed), 0);
-        assert_eq!((*malformed).ob_refcnt, 1);
+        assert_eq!((*malformed).refcount.get(), 1);
         assert_eq!(BYTE_CALLS.load(Ordering::SeqCst), before_bytes);
         assert_eq!(support::fake_runtime::live_numeric_count(), before_live);
         assert!(!errors::PyErr_Occurred().is_null());
@@ -336,7 +341,7 @@ fn numeric_identity_admission_preserves_origins_and_failed_sources() {
         assert_eq!(COMPLEX_CALLS.load(Ordering::SeqCst), before_complex);
         REJECT_NEW.store(true, Ordering::SeqCst);
         assert_eq!(bridge::molt_capi_pyobj_to_handle(complex), 0);
-        assert_eq!((*complex).ob_refcnt, 1);
+        assert_eq!((*complex).refcount.get(), 1);
         assert_eq!(numbers::PyComplex_RealAsDouble(complex), 1.25);
         errors::PyErr_Clear();
         REJECT_NEW.store(false, Ordering::SeqCst);

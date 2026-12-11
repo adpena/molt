@@ -535,13 +535,19 @@ mod tests {
     #[test]
     fn selected_mount_policy_preserves_grants_and_constraints() {
         let bundle = caps::mount_requirements("/bundle", true, true).unwrap();
-        assert_eq!(bundle.capabilities(), ["fs.bundle.read"]);
+        assert_eq!(
+            bundle
+                .capabilities()
+                .map(caps::MountCapability::token)
+                .collect::<Vec<_>>(),
+            ["fs.bundle.read"]
+        );
         assert!(bundle.read_only);
         let write = caps::mount_requirements("/bundle", false, true).unwrap();
-        assert!(write.capabilities().is_empty());
+        assert!(write.capabilities().next().is_none());
         assert!(write.read_only);
         let dev = caps::mount_requirements("/dev", true, true).unwrap();
-        assert!(dev.capabilities().is_empty());
+        assert!(dev.capabilities().next().is_none());
         assert!(!dev.read_only);
     }
 

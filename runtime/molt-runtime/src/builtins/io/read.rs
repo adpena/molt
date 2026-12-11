@@ -1436,7 +1436,7 @@ pub(crate) fn molt_file_getvalue_attached_body(_py: &crate::PyToken<'_>, handle_
                     MoltObject::from_ptr(ptr).bits()
                 }
             } else {
-                let data = match memory_backend_vec_ref(_py, handle) {
+                let data = match memory_backend_bytes(_py, handle) {
                     Ok(data) => data,
                     Err(bits) => return bits,
                 };

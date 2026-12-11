@@ -19,6 +19,7 @@ import hashlib
 import json
 import tomllib
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -48,18 +49,48 @@ from tools.wasm_abi_gen.attached_entries import (  # noqa: E402
 from tools.wasm_abi_gen import compiled_declaration  # noqa: E402
 from tools.wasm_abi_gen.object_layout import (  # noqa: E402
     lean_header_facts,
+    render_rust_activation_layout,
     render_rust_allocation_layout,
     render_rust_buffer2d_layout,
-    render_rust_c_heap_header,
+    render_python_builtin_type_tags,
+    render_python_generator_control,
+    render_python_registry_policy,
+    render_rust_builtin_type_tags,
+    render_rust_cell_storage,
+    render_rust_dictionary_storage,
     render_rust_class_storage,
+    render_rust_registry_records,
+    render_rust_registry_policy,
+    render_rust_class_layout_policy,
+    render_rust_code_payload,
+    render_rust_c_heap_header,
+    render_rust_cpython_long,
+    render_rust_cpython_refcount,
+    render_rust_cached_iterator_storage,
     render_rust_frame_record,
+    render_rust_frame_bindings,
+    render_rust_function_payload,
     render_rust_gc_layout,
     render_rust_header,
     render_rust_iterator_storage,
+    render_rust_inline_byte_storage,
     render_rust_method_site_storage,
+    render_rust_namespace_storage,
+    render_rust_class_shaped_storage,
+    render_rust_complex_storage,
+    render_rust_marshal_wire,
+    render_rust_memoryview_storage,
+    render_rust_type_expression_storage,
+    render_rust_context_trie_storage,
+    render_rust_context_payload_storage,
+    render_rust_native_descriptor_storage,
     render_rust_object_identity,
     render_rust_sequence_storage,
+    render_rust_spliced_home_key_space,
+    render_rust_tee_storage,
     render_rust_thread_record,
+    render_rust_traceback_payload,
+    render_rust_wrapper_storage,
 )
 from tools.wasm_abi_gen.value_boxing import (  # noqa: E402
     BoxedWord,
@@ -132,6 +163,8 @@ OUT_COMPILER_DECLARATION_RS = (
 OUT_OBJECT_LAYOUT_RS = ROOT / "runtime/molt-codegen-abi/src/object_layout_generated.rs"
 OUT_INLINE_INT_RS = ROOT / "runtime/molt-codegen-abi/src/inline_int_generated.rs"
 OUT_BOXING_LEAN = ROOT / "formal/lean/MoltTIR/Runtime/NanBoxFacts.lean"
+OUT_WEAKREF_STDLIB = ROOT / "src/molt/stdlib/weakref.py"
+OUT_SYS_STDLIB = ROOT / "src/molt/stdlib/sys.py"
 
 
 def _attached_entry_output_paths() -> tuple[Path, ...]:
@@ -151,6 +184,8 @@ def _attached_entry_output_paths() -> tuple[Path, ...]:
 # Every path this generator renders; the render cache holds exactly these.
 OUTPUT_PATHS: tuple[Path, ...] = (
     OUT_OBJECT_LAYOUT_RS,
+    OUT_WEAKREF_STDLIB,
+    OUT_SYS_STDLIB,
     OUT_INLINE_INT_RS,
     OUT_BOXING_LEAN,
     ROOT / "runtime/molt-codegen-abi/src/attached_context_generated.rs",
@@ -220,6 +255,21 @@ def _cache_relative_path(path: Path) -> str:
         return str(path)
 
 
+def _stdlib_wire_source_parts(path: Path, label: str) -> tuple[str, str]:
+    begin = f"# BEGIN GENERATED {label}\n"
+    end = f"# END GENERATED {label}\n"
+    source = path.read_text(encoding="utf-8")
+    if (
+        source.count(begin) != 1
+        or source.count(end) != 1
+        or source.index(begin) >= source.index(end)
+    ):
+        raise WasmAbiManifestError(
+            f"invalid generated {label} block in {path.name}"
+        )
+    return source.split(begin, 1)[0] + begin, end + source.split(end, 1)[1]
+
+
 def _render_cache_key(rustfmt_version: str) -> str:
     digest = hashlib.sha256()
     digest.update(f"{GENERATOR_CACHE_VERSION}\n".encode())
@@ -232,6 +282,13 @@ def _render_cache_key(rustfmt_version: str) -> str:
         digest.update(f"len={len(data)}\n".encode())
         digest.update(data)
         digest.update(b"\n")
+    for path, label in (
+        (OUT_WEAKREF_STDLIB, "WEAK CONTAINER ABI"),
+        (OUT_SYS_STDLIB, "STRUCT SEQUENCE ABI"),
+    ):
+        for part in _stdlib_wire_source_parts(path, label):
+            digest.update(f"source={_cache_relative_path(path)} len={len(part)}\n".encode())
+            digest.update(part.encode())
     for name, params, result in generator_runtime_export_signature_rows():
         digest.update(
             json.dumps(
@@ -773,6 +830,7 @@ def render_runtime_fn_rs(data: dict) -> str:
                 f"        {_rust_op_kind(kind)} => Some(RuntimeFn::{variant}),\n"
             )
     lines.extend(["        _ => None,\n", "    }\n", "}\n"])
+    lines.append("\n" + render_rust_spliced_home_key_space(data))
     return "".join(lines).replace("molt_ir::OpKind", "crate::OpKind")
 
 
@@ -1703,6 +1761,26 @@ pub fn decode_resolver_status(status: i32) -> Result<ResolverStatus, InvalidReso
     return "".join(lines)
 
 
+def socket_address_geometry(data: dict) -> tuple[dict[str, int], dict[str, tuple[int, int]]]:
+    layout = data["wasm_socket_address_layout"]
+    if set(layout) != {"prefix", "ipv4", "ipv6"}:
+        raise WasmAbiManifestError("socket address wire requires prefix, ipv4 and ipv6")
+    sizes = {}
+    offsets = {}
+    for group, stem in (("prefix", "PREFIX"), ("ipv4", "V4"), ("ipv6", "V6")):
+        extent = 0 if group == "prefix" else sizes["PREFIX_BYTES"]
+        for name, width in layout[group]:
+            if not re.fullmatch(r"[a-z][a-z_]*", name) or width not in (2, 4, 16):
+                raise WasmAbiManifestError(f"invalid socket address field: {name}")
+            key = name.upper() if group == "prefix" else f"{stem}_{name.upper()}"
+            if key in offsets:
+                raise WasmAbiManifestError(f"duplicate socket address field: {key}")
+            offsets[key] = (extent, width)
+            extent += width
+        sizes[f"{stem}_BYTES"] = extent
+    return sizes, offsets
+
+
 def render_wasm_socket_abi_rs(data: dict) -> str:
     table = wasm_socket_constant_table(data)
     lines = [_header("//")]
@@ -1765,12 +1843,23 @@ def render_wasm_socket_abi_rs(data: dict) -> str:
             )
             lines.append("            _ => None,\n        }\n    }\n")
         lines.append("}\n")
+    sizes, offsets = socket_address_geometry(data)
+    lines.append("mod wire {\n")
+    for name, value in sizes.items():
+        lines.append(f"    pub(super) const {name}: usize = {value};\n")
+    for name, (offset, width) in offsets.items():
+        lines.append(
+            f"    pub(super) const {name}: super::WireField<{width}> = super::WireField({offset});\n"
+        )
+    lines.append("}\n")
     return "".join(lines)
 
 
 def render_js_socket_abi(data: dict) -> str:
     table = wasm_socket_constant_table(data)
-    payload = json.dumps(table)
+    sizes, offsets = socket_address_geometry(data)
+    layout = sizes | {name: offset for name, (offset, _) in offsets.items()}
+    payload = json.dumps({**table, "ADDRESS_LAYOUT": layout})
     options = [row for row in data["wasm_socket_constant"] if row["kind"] == "option"]
     condition = " || ".join(
         f"(level === {table[row['option_level']]} && name === {row['value']})"
@@ -1778,6 +1867,7 @@ def render_js_socket_abi(data: dict) -> str:
     )
     return (
         _header("//") + "(function publishMoltSocketAbi(root, payload) {\n"
+        "  Object.freeze(payload.ADDRESS_LAYOUT);\n"
         "  payload.isKnownOption = (level, name) => " + condition + ";\n"
         "  const authority = Object.freeze(payload);\n"
         "  if (typeof module === 'object' && module && module.exports) module.exports = authority;\n"
@@ -1789,6 +1879,35 @@ def render_js_socket_abi(data: dict) -> str:
 def render_outputs(data: dict) -> dict[Path, str]:
     """Render every output from a loaded manifest, bypassing the render cache."""
     outputs: dict[Path, str] = {}
+    weak = data["iterator_storage"]["weak"]
+    before, after = _stdlib_wire_source_parts(OUT_WEAKREF_STDLIB, "WEAK CONTAINER ABI")
+    weakref_constants = [
+        "# From runtime/runtime_abi.toml. Regenerate with tools/generators.py.",
+        *(
+            f"_WEAK_{name.upper()} = {value}"
+            for name, value in weak["container_kinds"].items()
+        ),
+        *(f"_{name.upper()} = {value}" for name, value in weak["projections"].items()),
+    ]
+    outputs[OUT_WEAKREF_STDLIB] = before + "\n".join(weakref_constants) + "\n" + after
+    before, after = _stdlib_wire_source_parts(OUT_SYS_STDLIB, "STRUCT SEQUENCE ABI")
+    struct_sequence = data["class_shaped_storage"]["struct_sequence"]
+    struct_sequence_constants = [
+        "# From runtime/runtime_abi.toml. Regenerate with tools/generators.py.",
+        *(
+            f"_STRUCTSEQ_{name.upper()} = {value}"
+            for value, name in enumerate(struct_sequence["constructors"])
+            if name != "stat"
+        ),
+        f"_STRUCT_TIME_VISIBLE = {len(struct_sequence['time_visible'])}",
+        "_STRUCT_TIME_FIELDS = (",
+        *(
+            f'    "tm_{name}",'
+            for name in struct_sequence["time_visible"] + struct_sequence["time_hidden"]
+        ),
+        ")",
+    ]
+    outputs[OUT_SYS_STDLIB] = before + "\n".join(struct_sequence_constants) + "\n" + after
     boxing = BoxedWord.from_manifest(data)
     outputs[OUT_INLINE_INT_RS] = render_rust_inline_int(boxing)
     outputs[OUT_BOXING_LEAN] = render_lean_boxing(boxing, lean_header_facts(data))
@@ -1800,13 +1919,46 @@ def render_outputs(data: dict) -> dict[Path, str]:
         + "\n"
         + render_rust_sequence_storage(data)
         + "\n"
+        + render_rust_cell_storage(data)
+        + "\n"
+        + render_rust_inline_byte_storage(data)
+        + "\n"
+        + render_rust_complex_storage(data)
+        + render_rust_marshal_wire(data)
+        + "\n"
+        + render_rust_memoryview_storage(data)
+        + "\n"
+        + render_rust_type_expression_storage(data)
+        + "\n"
+        + render_rust_context_trie_storage(data)
+        + "\n"
+        + render_rust_context_payload_storage(data)
+        + "\n"
+        + render_rust_dictionary_storage(data)
+        + "\n"
         + render_rust_iterator_storage(data)
+        + "\n"
+        + render_rust_cached_iterator_storage(data)
+        + "\n"
+        + render_rust_namespace_storage(data)
+        + "\n"
+        + render_rust_class_shaped_storage(data)
+        + "\n"
+        + render_rust_native_descriptor_storage(data)
+        + "\n"
+        + render_rust_wrapper_storage(data)
         + "\n"
         + render_rust_buffer2d_layout(data)
         + "\n"
-        + render_rust_c_heap_header(data)
+        + render_rust_registry_records(data)
+        + "\n"
+        + render_rust_registry_policy(data)
         + "\n"
         + render_rust_class_storage(data)
+        + "\n"
+        + render_rust_class_layout_policy(data)
+        + "\n"
+        + render_rust_builtin_type_tags(data)
         + "\n"
         + render_rust_method_site_storage(data)
         + "\n"
@@ -1817,6 +1969,24 @@ def render_outputs(data: dict) -> dict[Path, str]:
         + render_rust_thread_record(data)
         + "\n"
         + render_rust_frame_record(data)
+        + "\n"
+        + render_rust_frame_bindings(data)
+        + "\n"
+        + render_rust_activation_layout(data)
+        + "\n"
+        + render_rust_function_payload(data)
+        + "\n"
+        + render_rust_code_payload(data)
+        + "\n"
+        + render_rust_c_heap_header(data)
+        + "\n"
+        + render_rust_cpython_refcount(data)
+        + "\n"
+        + render_rust_cpython_long(data)
+        + "\n"
+        + render_rust_tee_storage(data)
+        + "\n"
+        + render_rust_traceback_payload(data)
         + "\n"
         + render_rust_object_identity(data),
         label=OUT_OBJECT_LAYOUT_RS.name,
@@ -1859,7 +2029,13 @@ def render_outputs(data: dict) -> dict[Path, str]:
             render_attached_entries(data, ROOT), label="attached runtime entries"
         )
     )
-    outputs[OUT_PY] = render_py(data) + render_python_context_abi(data)
+    outputs[OUT_PY] = (
+        render_py(data)
+        + render_python_context_abi(data)
+        + render_python_builtin_type_tags(data)
+        + render_python_generator_control(data)
+        + render_python_registry_policy(data)
+    )
     outputs[OUT_JS_ABI] = render_js_abi(data)
     outputs[OUT_JS_EXECUTION_ABI] = render_js_execution_abi(data, boxing)
     outputs[OUT_JS_WASI_ERRNO] = render_js_wasi_errno(data)

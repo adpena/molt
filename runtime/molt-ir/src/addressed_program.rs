@@ -844,7 +844,8 @@ impl AddressedProgram {
             digests,
             shipped,
             profile,
-            module_registry: admit_single_registry(module_registry, module_catalog)?,
+            module_registry: admit_single_registry(module_registry, module_catalog)
+                .map_err(|error| error.to_string())?,
             code_slots,
             compiler_owned: false,
         })

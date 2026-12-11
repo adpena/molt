@@ -75,8 +75,8 @@ use core::sync::atomic::{{AtomicU32,AtomicU64,Ordering::SeqCst}};
 // The thread record prefix compiled code addresses (molt_codegen_abi
 // THREAD_RECORD_*): every word past `work` is zero, so refcount admission is
 // the runtime's.
-#[repr(C)] struct Record {{ pending:u8, invocation:u64, work:u64, rest:[u64; 11] }}
-static mut RECORD:Record=Record{{pending:0,invocation:0,work:0,rest:[0; 11]}};
+@THREAD_RECORD_STORAGE@
+static mut RECORD: FixtureThreadRecord = FixtureThreadRecord::new();
 static WORK:AtomicU32=AtomicU32::new(0);
 static CALLS:AtomicU64=AtomicU64::new(0);
 static PASSIVES:AtomicU64=AtomicU64::new(0);
@@ -84,14 +84,14 @@ static ERROR:AtomicU64=AtomicU64::new(0);
 static ORIGINS:AtomicU64=AtomicU64::new(0);
 #[no_mangle] pub static {abi}:u64=1;
 fn fixture_thread_record() ->u64 {{
- unsafe {{RECORD.work=core::ptr::addr_of!(WORK) as u64;}} core::ptr::addr_of!(RECORD) as u64
+ unsafe {{*FixtureThreadRecord::work(core::ptr::addr_of_mut!(RECORD))=core::ptr::addr_of!(WORK) as u64;}} core::ptr::addr_of!(RECORD) as u64
 }}
 #[export_name = "molt_exception_pending@EXECUTION_SUFFIX@"]
 pub extern "C" fn attached_molt_exception_pending(_context: u64) ->u64 {{
     assert_eq!(_context, fixed_execution_context(), "wrong attached context");
     molt_exception_pending()
 }}
-pub fn molt_exception_pending() ->u64 {{unsafe{{RECORD.pending as u64}}}}
+pub fn molt_exception_pending() ->u64 {{unsafe{{*FixtureThreadRecord::pending(core::ptr::addr_of_mut!(RECORD)) as u64}}}}
 #[export_name = "molt_async_work_poll_and_exception_pending@EXECUTION_SUFFIX@"]
 pub extern "C" fn attached_molt_async_work_poll_and_exception_pending(_context: u64) ->u64 {{
     assert_eq!(_context, fixed_execution_context(), "wrong attached context");
@@ -109,7 +109,7 @@ pub extern "C" fn attached_molt_exception_last_pending(_context: u64) ->u64 {{
     assert_eq!(_context, fixed_execution_context(), "wrong attached context");
     molt_exception_last_pending()
 }}
-pub fn molt_exception_last_pending() ->u64 {{assert!(unsafe{{RECORD.pending!=0}},"empty exception state entered passive capture");PASSIVES.fetch_add(1,SeqCst);@BOX_INT_7@}}
+pub fn molt_exception_last_pending() ->u64 {{assert!(unsafe{{*FixtureThreadRecord::pending(core::ptr::addr_of_mut!(RECORD))!=0}},"empty exception state entered passive capture");PASSIVES.fetch_add(1,SeqCst);@BOX_INT_7@}}
 // Lifecycle allocation and terminal free (object_lifecycle): the
 // fixture has no allocator and no planned objects, so an allocation
 // takes its runtime miss and no release frees inline.
@@ -139,7 +139,7 @@ pub extern "C" fn attached_molt_exception_frame_origin(_context: u64, _arg0: u64
     molt_exception_frame_origin(_arg0)
 }}
 pub fn molt_exception_frame_origin(homes:u64)->u64 {{assert_eq!(homes,0,"a frameless probe lends no homes");ORIGINS.fetch_add(1,SeqCst);0}}
-#[no_mangle] pub extern "C" fn poll_config(word:u32,pending:u8,error:u64){{WORK.store(word,SeqCst);unsafe{{RECORD.pending=pending;}}ERROR.store(error,SeqCst);CALLS.store(0,SeqCst);PASSIVES.store(0,SeqCst);ORIGINS.store(0,SeqCst);}}
+#[no_mangle] pub extern "C" fn poll_config(word:u32,pending:u8,error:u64){{WORK.store(word,SeqCst);unsafe{{*FixtureThreadRecord::pending(core::ptr::addr_of_mut!(RECORD))=pending;}}ERROR.store(error,SeqCst);CALLS.store(0,SeqCst);PASSIVES.store(0,SeqCst);ORIGINS.store(0,SeqCst);}}
 #[no_mangle] pub extern "C" fn origin_calls()->u64{{ORIGINS.load(SeqCst)}}
 #[no_mangle] pub extern "C" fn poll_calls()->u64{{CALLS.load(SeqCst)}}
 #[no_mangle] pub extern "C" fn passive_calls()->u64{{PASSIVES.load(SeqCst)}}
@@ -359,9 +359,9 @@ pub static GENERATED_OBJECT_ABI: u8 = 0;
 // The thread record prefix compiled code addresses (molt_codegen_abi
 // THREAD_RECORD_*): every word past `work` is zero, so refcount admission is
 // the runtime's.
-#[repr(C)] struct TestThreadRecord {{ pending: u8, invocation: u64, work: u64, rest: [u64; 11] }}
+@THREAD_RECORD_STORAGE@
 static WORK_WORD: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
-static mut EXCEPTION_PENDING_RECORD: TestThreadRecord = TestThreadRecord {{ pending: 0, invocation: 0, work: 0, rest: [0; 11] }};
+static mut EXCEPTION_PENDING_RECORD: FixtureThreadRecord = FixtureThreadRecord::new();
 #[export_name = "molt_dec_ref@EXECUTION_SUFFIX@"]
 pub extern "C" fn attached_molt_dec_ref(_context: u64, _arg0: u64)  {{
     assert_eq!(_context, fixed_execution_context(), "wrong attached context");
@@ -398,7 +398,7 @@ pub extern "C" fn attached_molt_exception_pending(_context: u64) -> u64 {{
 }}
 pub fn molt_exception_pending() -> u64 {{ 0 }}
 fn fixture_thread_record() -> u64 {{
-    unsafe {{ EXCEPTION_PENDING_RECORD.work = core::ptr::addr_of!(WORK_WORD) as u64; }} core::ptr::addr_of!(EXCEPTION_PENDING_RECORD) as u64
+    unsafe {{ *FixtureThreadRecord::work(core::ptr::addr_of_mut!(EXCEPTION_PENDING_RECORD)) = core::ptr::addr_of!(WORK_WORD) as u64; }} core::ptr::addr_of!(EXCEPTION_PENDING_RECORD) as u64
 }}
 #[export_name = "molt_int_from_i64@EXECUTION_SUFFIX@"]
 pub extern "C" fn attached_molt_int_from_i64(_context: u64, _arg0: i64) -> u64 {{
@@ -1560,10 +1560,10 @@ static INC_REFS: AtomicU64 = AtomicU64::new(0);
 static DEC_REFS: AtomicU64 = AtomicU64::new(0);
 static LIVE_REFS: AtomicU64 = AtomicU64::new(0);
 // The thread record prefix compiled code addresses (molt_codegen_abi THREAD_RECORD_*).
-#[repr(C)] struct TestThreadRecord { pending: u8, invocation: u64, work: u64, frame_top: u64, arena_top: u64, arena_limit: u64, admission: u64, profile: u64, depth: u64, limit: u64, terminal_release: u64, object_class: u64, gc_record: u64, missing_slot: u64 }
+@THREAD_RECORD_STORAGE@
 static WORK_WORD: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 static LIMIT: AtomicU64 = AtomicU64::new(1000);
-static mut EXCEPTION_PENDING_RECORD: TestThreadRecord = TestThreadRecord { pending: 0, invocation: 0, work: 0, frame_top: 0, arena_top: 0, arena_limit: 0, admission: 0, profile: 0, depth: 0, limit: 0, terminal_release: 0, object_class: 0, gc_record: 0, missing_slot: 0 };
+static mut EXCEPTION_PENDING_RECORD: FixtureThreadRecord = FixtureThreadRecord::new();
 static HASH_FAIL_ALLOC: AtomicU64 = AtomicU64::new(0);
 static HASH_FAIL_INSERT: AtomicU64 = AtomicU64::new(0);
 static HASH_INSERTS: AtomicU64 = AtomicU64::new(0);
@@ -1610,7 +1610,7 @@ pub extern "C" fn cleanup_oracle_reset() {
     HASH_INSERTS.store(0, Ordering::SeqCst);
     HASH_ERROR.store(0, Ordering::SeqCst);
     HASH_BOXES.store(0, Ordering::SeqCst);
-    unsafe { EXCEPTION_PENDING_RECORD.pending = 0; }
+    unsafe { *FixtureThreadRecord::pending(core::ptr::addr_of_mut!(EXCEPTION_PENDING_RECORD)) = 0; }
 }
 
 #[no_mangle]
@@ -1698,11 +1698,11 @@ pub fn molt_dec_ref(value: u64)  { molt_dec_ref_obj(value); }
 // Providers model ABI owner credits and failure boundaries, not hash semantics.
 fn hash_failure(code: u64) -> u64 {
     assert_eq!(HASH_ERROR.swap(code, Ordering::SeqCst), 0, "original exception overwritten");
-    unsafe { EXCEPTION_PENDING_RECORD.pending = 1; }
+    unsafe { *FixtureThreadRecord::pending(core::ptr::addr_of_mut!(EXCEPTION_PENDING_RECORD)) = 1; }
     BOXED_NONE
 }
 fn hash_insert(value: u64, operands: &[u64]) -> u64 {
-    assert_eq!(unsafe { EXCEPTION_PENDING_RECORD.pending }, 0, "insert after failed predecessor");
+    assert_eq!(unsafe { *FixtureThreadRecord::pending(core::ptr::addr_of_mut!(EXCEPTION_PENDING_RECORD)) }, 0, "insert after failed predecessor");
     let index = owner_index(value).expect("insert requires allocated hash container");
     assert_ne!(unsafe { REFS[index] }, 0, "insert into released container");
     for &operand in operands {
@@ -1772,10 +1772,10 @@ pub unsafe extern "C" fn attached_molt_dict_literal(_context: u64, _arg0: *const
 }
 pub unsafe fn molt_dict_literal(keys: *const u64, values: *const u64, len: u64) -> u64 {
     let result = hash_new();
-    if EXCEPTION_PENDING_RECORD.pending != 0 { return result; }
+    if *FixtureThreadRecord::pending(core::ptr::addr_of_mut!(EXCEPTION_PENDING_RECORD)) != 0 { return result; }
     for index in 0..len as usize {
         hash_insert(result, &[*keys.add(index), *values.add(index)]);
-        if EXCEPTION_PENDING_RECORD.pending != 0 {
+        if *FixtureThreadRecord::pending(core::ptr::addr_of_mut!(EXCEPTION_PENDING_RECORD)) != 0 {
             molt_dec_ref_obj(result);
             return BOXED_NONE;
         }
@@ -1853,7 +1853,7 @@ pub extern "C" fn attached_molt_exception_pending(_context: u64) -> u64 {
     assert_eq!(_context, fixed_execution_context(), "wrong attached context");
     molt_exception_pending()
 }
-pub fn molt_exception_pending() -> u64 { unsafe { EXCEPTION_PENDING_RECORD.pending as u64 } }
+pub fn molt_exception_pending() -> u64 { unsafe { *FixtureThreadRecord::pending(core::ptr::addr_of_mut!(EXCEPTION_PENDING_RECORD)) as u64 } }
 #[export_name = "molt_exception_frame_origin@EXECUTION_SUFFIX@"]
 pub extern "C" fn cleanup_exception_origin(context: u64, homes: u64) -> u64 {
     assert_eq!(context, fixed_execution_context());
@@ -1862,7 +1862,7 @@ pub extern "C" fn cleanup_exception_origin(context: u64, homes: u64) -> u64 {
     BOXED_NONE
 }
 fn fixture_thread_record() -> u64 {
-    unsafe { EXCEPTION_PENDING_RECORD.work = core::ptr::addr_of!(WORK_WORD) as u64; EXCEPTION_PENDING_RECORD.limit = core::ptr::addr_of!(LIMIT) as u64; } core::ptr::addr_of!(EXCEPTION_PENDING_RECORD) as u64
+    unsafe { *FixtureThreadRecord::work(core::ptr::addr_of_mut!(EXCEPTION_PENDING_RECORD)) = core::ptr::addr_of!(WORK_WORD) as u64; *FixtureThreadRecord::limit(core::ptr::addr_of_mut!(EXCEPTION_PENDING_RECORD)) = core::ptr::addr_of!(LIMIT) as u64; } core::ptr::addr_of!(EXCEPTION_PENDING_RECORD) as u64
 }
 #[export_name = "molt_async_work_poll_and_exception_pending@EXECUTION_SUFFIX@"]
 pub extern "C" fn attached_molt_async_work_poll_and_exception_pending(_context: u64) -> u64 {
@@ -2579,9 +2579,9 @@ pub static GENERATED_OBJECT_ABI: u8 = 0;
 // The thread record prefix compiled code addresses (molt_codegen_abi
 // THREAD_RECORD_*): every word past `work` is zero, so refcount admission is
 // the runtime's.
-#[repr(C)] struct TestThreadRecord {{ pending: u8, invocation: u64, work: u64, rest: [u64; 11] }}
+@THREAD_RECORD_STORAGE@
 static WORK_WORD: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
-static mut EXCEPTION_PENDING_RECORD: TestThreadRecord = TestThreadRecord {{ pending: 0, invocation: 0, work: 0, rest: [0; 11] }};
+static mut EXCEPTION_PENDING_RECORD: FixtureThreadRecord = FixtureThreadRecord::new();
 static INIT_CALLS: AtomicU64 = AtomicU64::new(0);
 static TRANSACTIONS: AtomicU64 = AtomicU64::new(0);
 static MODULE_RELEASES: AtomicU64 = AtomicU64::new(0);
@@ -2624,7 +2624,7 @@ pub extern "C" fn attached_molt_exception_pending(_context: u64) -> u64 {{
 }}
 pub fn molt_exception_pending() -> u64 {{ 0 }}
 fn fixture_thread_record() -> u64 {{
-    unsafe {{ EXCEPTION_PENDING_RECORD.work = core::ptr::addr_of!(WORK_WORD) as u64; }} core::ptr::addr_of!(EXCEPTION_PENDING_RECORD) as u64
+    unsafe {{ *FixtureThreadRecord::work(core::ptr::addr_of_mut!(EXCEPTION_PENDING_RECORD)) = core::ptr::addr_of!(WORK_WORD) as u64; }} core::ptr::addr_of!(EXCEPTION_PENDING_RECORD) as u64
 }}
 #[export_name = "molt_int_from_i64@EXECUTION_SUFFIX@"]
 pub extern "C" fn attached_molt_int_from_i64(_context: u64, _arg0: i64) -> u64 {{
@@ -2868,9 +2868,9 @@ const NONE: u64 = @NONE@;
 // The thread record prefix compiled code addresses (molt_codegen_abi
 // THREAD_RECORD_*): every word past `work` is zero, so refcount admission is
 // the runtime's.
-#[repr(C)] struct TestThreadRecord { pending: u8, invocation: u64, work: u64, rest: [u64; 11] }
+@THREAD_RECORD_STORAGE@
 static WORK_WORD: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
-static mut PENDING_RECORD: TestThreadRecord = TestThreadRecord { pending: 0, invocation: 0, work: 0, rest: [0; 11] };
+static mut PENDING_RECORD: FixtureThreadRecord = FixtureThreadRecord::new();
 static ATTEMPTS: AtomicU64 = AtomicU64::new(0);
 static CTOR_FAIL: AtomicU64 = AtomicU64::new(0);
 static CALLS: AtomicU64 = AtomicU64::new(0);
@@ -2941,7 +2941,7 @@ fn construct_words(values: &[u64]) -> u64 {
     CALLS.fetch_add(1, SeqCst); assert_eq!(molt_exception_pending(), 0);
     assert_eq!(values, &[@PTR_101@, @PTR_101@, @PTR_102@], "preserve repeated operand identity and order");
     assert_eq!(FIRST.load(SeqCst), 1); assert_eq!(SECOND.load(SeqCst), 1);
-    if CTOR_FAIL.load(SeqCst) != 0 {unsafe {PENDING_RECORD.pending = 1;} return NONE;}
+    if CTOR_FAIL.load(SeqCst) != 0 {unsafe {*FixtureThreadRecord::pending(core::ptr::addr_of_mut!(PENDING_RECORD)) = 1;} return NONE;}
     for &value in values {molt_inc_ref_obj(value)}
     RESULT_FIRST.store(2,SeqCst); RESULT_SECOND.store(1,SeqCst);
     RESULT.store(1, SeqCst); @PTR_200@
@@ -3002,7 +3002,7 @@ fn subscript_words(values:&[u64], expected:&[u64]) -> bool {
         let refs = match value {@PTR_101@ => &FIRST, @PTR_102@ => &SECOND, _ => continue};
         assert!(refs.load(SeqCst) > 0, "borrowed a released temporary box");
     }
-    if CTOR_FAIL.load(SeqCst) != 0 {unsafe {PENDING_RECORD.pending=1;} return false;}
+    if CTOR_FAIL.load(SeqCst) != 0 {unsafe {*FixtureThreadRecord::pending(core::ptr::addr_of_mut!(PENDING_RECORD))=1;} return false;}
     true
 }
 #[export_name = "molt_operator_index@EXECUTION_SUFFIX@"]
@@ -3098,8 +3098,8 @@ pub extern "C" fn attached_molt_exception_pending(_context: u64) ->u64 {
     assert_eq!(_context, fixed_execution_context(), "wrong attached context");
     molt_exception_pending()
 }
-pub fn molt_exception_pending() ->u64 {unsafe {PENDING_RECORD.pending as u64}}
-fn fixture_thread_record() ->u64 {unsafe { PENDING_RECORD.work = core::ptr::addr_of!(WORK_WORD) as u64; } core::ptr::addr_of!(PENDING_RECORD) as u64}
+pub fn molt_exception_pending() ->u64 {unsafe {*FixtureThreadRecord::pending(core::ptr::addr_of_mut!(PENDING_RECORD)) as u64}}
+fn fixture_thread_record() ->u64 {unsafe { *FixtureThreadRecord::work(core::ptr::addr_of_mut!(PENDING_RECORD)) = core::ptr::addr_of!(WORK_WORD) as u64; } core::ptr::addr_of!(PENDING_RECORD) as u64}
 #[export_name = "molt_async_work_poll_and_exception_pending@EXECUTION_SUFFIX@"]
 pub extern "C" fn attached_molt_async_work_poll_and_exception_pending(_context: u64) ->u64 {
     assert_eq!(_context, fixed_execution_context(), "wrong attached context");
@@ -3109,7 +3109,7 @@ pub fn molt_async_work_poll_and_exception_pending() ->u64 {molt_exception_pendin
 #[no_mangle] pub extern "C" fn fixed_reset(ctor_failure:u64) {
     assert_eq!(fixed_live(),0); ATTEMPTS.store(0,SeqCst); CALLS.store(0,SeqCst);
     DICT_SETS.store(0,SeqCst);
-    CTOR_FAIL.store(ctor_failure,SeqCst); unsafe {PENDING_RECORD.pending=0;}
+    CTOR_FAIL.store(ctor_failure,SeqCst); unsafe {*FixtureThreadRecord::pending(core::ptr::addr_of_mut!(PENDING_RECORD))=0;}
 }
 #[no_mangle] pub extern "C" fn fixed_live()->u64 {FIRST.load(SeqCst)+SECOND.load(SeqCst)+RESULT.load(SeqCst)}
 #[no_mangle] pub extern "C" fn fixed_attempts()->u64 {ATTEMPTS.load(SeqCst)}

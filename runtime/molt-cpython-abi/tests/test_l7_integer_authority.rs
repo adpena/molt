@@ -6,6 +6,7 @@ use molt_cpython_abi::abi_types::{
     _Py_FalseStruct, _Py_TrueStruct, Py_False, Py_True, Py_complex, PyLong_Type, PyLongObject,
     PyLongValue, PyObject,
 };
+use molt_cpython_abi::abi_types::{CLongSign, CLongTag};
 use molt_cpython_abi::bridge::GLOBAL_BRIDGE;
 use molt_cpython_abi::hooks::{
     BorrowedHandleResult, INT_BYTES_INVALID, INT_BYTES_NEGATIVE_UNSIGNED, INT_BYTES_OK,
@@ -216,7 +217,7 @@ fn init() -> support::AbiTestThreadStateTransaction {
     molt_cpython_abi_test_support::link();
     molt_cpython_abi::bridge::molt_cpython_abi_init();
     let mut hooks = STUB_HOOKS;
-    hooks.target_python_at_least = support::fake_runtime::target_python_at_least;
+    hooks.target_python_version = support::fake_runtime::target_python_version;
     support::fake_runtime::wire_sequences(&mut hooks);
     hooks.alloc_bytes = support::fake_runtime::alloc_bytes;
     hooks.bytes_data = support::fake_runtime::bytes_data;
@@ -273,9 +274,13 @@ fn float_from_string_preserves_str_and_bytes_numeric_whitespace() {
             }
         };
         assert!(!input.is_null());
-        let before = unsafe { (*input).ob_refcnt };
+        let before = unsafe { (*input).refcount.get() };
         let output = unsafe { molt_cpython_abi::api::numbers::PyFloat_FromString(input) };
-        assert_eq!(unsafe { (*input).ob_refcnt }, before, "input owner changed");
+        assert_eq!(
+            unsafe { (*input).refcount.get() },
+            before,
+            "input owner changed"
+        );
         if accepted {
             assert!(!output.is_null());
             assert_eq!(
@@ -438,12 +443,9 @@ fn compact_and_num_bits_cover_bridge_and_foreign_layouts_without_proxy_dereferen
     }
 
     let mut foreign = PyLongObject {
-        ob_base: PyObject {
-            ob_refcnt: 1,
-            ob_type: &raw mut PyLong_Type,
-        },
+        ob_base: PyObject::new(1, &raw mut PyLong_Type),
         long_value: PyLongValue {
-            lv_tag: (1 << 3) | 2,
+            lv_tag: CLongTag::new(CLongSign::Negative, 1).unwrap(),
             ob_digit: [123],
         },
     };
@@ -533,15 +535,12 @@ fn byte_arrays_are_arbitrary_width_endian_signed_and_partial_fill_correct() {
     #[repr(C)]
     struct ForeignLong3 {
         ob_base: PyObject,
-        lv_tag: usize,
+        lv_tag: CLongTag,
         digits: [u32; 3],
     }
     let mut foreign = ForeignLong3 {
-        ob_base: PyObject {
-            ob_refcnt: 1,
-            ob_type: &raw mut PyLong_Type,
-        },
-        lv_tag: 3 << 3,
+        ob_base: PyObject::new(1, &raw mut PyLong_Type),
+        lv_tag: CLongTag::new(CLongSign::Positive, 3).unwrap(),
         digits: [(1 << 30) - 1, 0, 1],
     };
     let foreign_ptr = (&raw mut foreign).cast::<PyLongObject>();
@@ -921,17 +920,17 @@ fn number_conversions_preserve_exact_carriers_and_normalize_bool() {
     // A mortal carrier is required to prove the new-reference increment;
     // cached small integers are immortal and intentionally ignore INCREF.
     let integer = unsafe { molt_cpython_abi::api::numbers::PyLong_FromLong(1000) };
-    let before = unsafe { (*integer).ob_refcnt };
+    let before = unsafe { (*integer).refcount.get() };
     let same_integer = unsafe { molt_cpython_abi::api::abstract_number::PyNumber_Long(integer) };
     assert_eq!(same_integer, integer);
-    assert_eq!(unsafe { (*integer).ob_refcnt }, before + 1);
+    assert_eq!(unsafe { (*integer).refcount.get() }, before + 1);
     unsafe { molt_cpython_abi::api::refcount::Py_DECREF(same_integer) };
 
     let float = unsafe { molt_cpython_abi::api::numbers::PyFloat_FromDouble(1.5) };
-    let before = unsafe { (*float).ob_refcnt };
+    let before = unsafe { (*float).refcount.get() };
     let same_float = unsafe { molt_cpython_abi::api::abstract_number::PyNumber_Float(float) };
     assert_eq!(same_float, float);
-    assert_eq!(unsafe { (*float).ob_refcnt }, before + 1);
+    assert_eq!(unsafe { (*float).refcount.get() }, before + 1);
     unsafe { molt_cpython_abi::api::refcount::Py_DECREF(same_float) };
 
     for convert in [

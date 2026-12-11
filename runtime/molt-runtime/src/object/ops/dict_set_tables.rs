@@ -1,5 +1,6 @@
 use super::*;
 use crate::BuiltinExc;
+use molt_codegen_abi::{DICT_MIN_SLOTS, DictKeys, TABLE_TOMBSTONE};
 
 #[cfg(test)]
 #[path = "dict_binding_tests.rs"]
@@ -9,26 +10,40 @@ mod dict_binding_tests;
 mod dict_increment_tests;
 
 pub(crate) unsafe fn dict_structural_epoch(ptr: *mut u8) -> u64 {
-    unsafe { dict_storage(ptr).structure_epoch.get() }
+    unsafe { (*dict_storage_ptr(ptr)).structure_epoch.get() }
 }
 
 pub(crate) unsafe fn dict_commit_structure(ptr: *mut u8) {
     unsafe {
-        dict_storage(ptr).structure_epoch.bump();
+        (*dict_storage_ptr(ptr)).structure_epoch.bump();
+        publish_dict_view(ptr);
+    }
+}
+
+unsafe fn publish_dict_view(ptr: *mut u8) {
+    let header = unsafe { &*header_from_obj_ptr(ptr) };
+    if header.load_synchronized_flags() & crate::object::HEADER_FLAG_HAS_ABI_VIEW != 0 {
+        unsafe {
+            molt_cpython_abi::bridge::GLOBAL_BRIDGE.update_dict_view(
+                MoltObject::from_ptr(ptr).bits(),
+                crate::builtins::containers::dict_view_state(ptr),
+            )
+        };
     }
 }
 
 /// The key-layout generation a callback-running probe compares.
 pub(crate) unsafe fn dict_layout_epoch(ptr: *mut u8) -> u64 {
-    unsafe { dict_storage(ptr).layout_epoch.get() }
+    unsafe { (*dict_storage_ptr(ptr)).layout_epoch.get() }
 }
 
 /// Replace the dictionary's storage block, mark the key layout replaced and
 /// free the old block. The old block's rows must own nothing any longer.
-unsafe fn dict_install_keys(ptr: *mut u8, keys: *mut crate::object::dict_keys::DictKeys) {
+unsafe fn dict_install_keys(ptr: *mut u8, keys: *mut DictKeys) {
     unsafe {
-        let old = std::mem::replace(&mut dict_storage(ptr).keys, keys);
-        dict_storage(ptr).layout_epoch.bump();
+        let old = std::mem::replace(&mut (*dict_storage_ptr(ptr)).keys, keys);
+        (*dict_storage_ptr(ptr)).layout_epoch.bump();
+        publish_dict_view(ptr);
         crate::object::dict_keys::free(old);
     }
 }
@@ -43,7 +58,7 @@ unsafe fn dict_install_keys(ptr: *mut u8, keys: *mut crate::object::dict_keys::D
 pub(crate) unsafe fn dict_commit_reset(py: &PyToken<'_>, ptr: *mut u8) {
     unsafe {
         dict_commit_structure(ptr);
-        dict_storage(ptr).layout_epoch.bump();
+        (*dict_storage_ptr(ptr)).layout_epoch.bump();
         crate::builtins::binding_guards::note_namespace_reset(py, ptr);
         crate::builtins::namespace_slots::note_rebuild(py, ptr);
     }
@@ -86,16 +101,25 @@ pub(crate) unsafe fn dict_publish_staged(py: &PyToken<'_>, live: *mut u8, staged
             None,
             None,
         );
-        dict_storage(live).lock.acquire();
+        (*dict_storage_ptr(live)).lock.acquire();
         let tracked =
             crate::object::gc::gc_is_tracked(live) || crate::object::gc::gc_is_tracked(staged);
-        std::mem::swap(&mut dict_storage(live).keys, &mut dict_storage(staged).keys);
-        std::mem::swap(&mut dict_storage(live).live, &mut dict_storage(staged).live);
         std::mem::swap(
-            &mut dict_storage(live).usable,
-            &mut dict_storage(staged).usable,
+            &mut (*dict_storage_ptr(live)).keys,
+            &mut (*dict_storage_ptr(staged)).keys,
         );
-        std::mem::swap(&mut dict_storage(live).kind, &mut dict_storage(staged).kind);
+        std::mem::swap(
+            &mut (*dict_storage_ptr(live)).live,
+            &mut (*dict_storage_ptr(staged)).live,
+        );
+        std::mem::swap(
+            &mut (*dict_storage_ptr(live)).usable,
+            &mut (*dict_storage_ptr(staged)).usable,
+        );
+        std::mem::swap(
+            &mut (*dict_storage_ptr(live)).kind,
+            &mut (*dict_storage_ptr(staged)).kind,
+        );
         let live_refs =
             (*header_from_obj_ptr(live)).has_flag(crate::object::HEADER_FLAG_CONTAINS_REFS);
         let staged_refs =
@@ -112,7 +136,7 @@ pub(crate) unsafe fn dict_publish_staged(py: &PyToken<'_>, live: *mut u8, staged
                 crate::object::gc::gc_track_dict(py, object);
             }
         }
-        dict_storage(live).lock.release();
+        (*dict_storage_ptr(live)).lock.release();
     }
 }
 
@@ -389,7 +413,7 @@ pub(crate) extern "C" fn dict_fromkeys_method(
                 unsafe {
                     let is_dict = source_class == builtins.dict;
                     let (length, kind) = if is_dict {
-                        (dict_len(source), dict_storage(source).kind)
+                        (dict_len(source), (*dict_storage_ptr(source)).kind)
                     } else {
                         (set_len(source), DictKeyKind::General)
                     };
@@ -985,8 +1009,6 @@ pub(crate) fn checked_set_table_capacity(entries: usize) -> Option<usize> {
     Some(cap)
 }
 
-const TABLE_TOMBSTONE: usize = usize::MAX;
-
 /// CPython's open-addressing walk (Objects/dictobject.c): the hash's high bits perturb
 /// each step, so keys whose hashes share their low bits (an int hashes to itself)
 /// do not pile into one run. Lookup, insertion, removal and rehash of every dict
@@ -1035,7 +1057,7 @@ impl IndexTable for [usize] {
 }
 
 /// A dictionary block's index cells.
-struct DictIndex(*mut crate::object::dict_keys::DictKeys);
+struct DictIndex(*mut DictKeys);
 
 impl IndexTable for DictIndex {
     #[inline(always)]
@@ -1092,12 +1114,12 @@ pub(crate) fn dict_usable_capacity(capacity: usize) -> usize {
 
 fn checked_dict_capacity(entries: usize) -> Option<usize> {
     let minimum = entries.checked_mul(3)?.checked_add(1)? / 2;
-    minimum.max(8).checked_next_power_of_two()
+    minimum.max(DICT_MIN_SLOTS).checked_next_power_of_two()
 }
 
 /// _PyDict_NewPresized bounds speculative preallocation, including huge hints.
 pub(crate) fn dict_presize_capacity(entries: usize) -> Option<usize> {
-    if entries <= dict_usable_capacity(8) {
+    if entries <= dict_usable_capacity(DICT_MIN_SLOTS) {
         Some(0)
     } else {
         checked_dict_capacity(entries.min(dict_usable_capacity(1 << 17)))
@@ -1116,7 +1138,9 @@ pub(crate) fn dict_literal_capacity(entries: usize) -> Option<usize> {
 }
 
 fn checked_dict_growth_capacity(live: usize) -> Option<usize> {
-    live.checked_mul(3)?.max(8).checked_next_power_of_two()
+    live.checked_mul(3)?
+        .max(DICT_MIN_SLOTS)
+        .checked_next_power_of_two()
 }
 
 /// Reserve every set allocation before moving any live row or changing the
@@ -1203,20 +1227,20 @@ unsafe fn dict_rebuild(
 /// Sets retain their existing occupied-index and tombstone compaction policy.
 unsafe fn reserve_set_storage(py: &PyToken<'_>, ptr: *mut u8, added: usize) -> bool {
     unsafe {
-        let storage = set_storage(ptr);
-        let live = storage.live;
-        let extent = (*storage.entries).len();
+        let storage = set_storage_ptr(ptr);
+        let live = (*storage).live;
+        let extent = (*(*storage).entries).len();
         let Some(next_live) = live.checked_add(added) else {
             crate::record_memory_error_without_allocation(py);
             return false;
         };
-        let Some(next_fill) = storage.fill.checked_add(added) else {
+        let Some(next_fill) = (*storage).fill.checked_add(added) else {
             crate::record_memory_error_without_allocation(py);
             return false;
         };
         let load_full = match (
             next_fill.checked_mul(10),
-            (*storage.table).len().checked_mul(7),
+            (*(*storage).table).len().checked_mul(7),
         ) {
             (Some(fill), Some(limit)) => fill >= limit,
             _ => {
@@ -1232,7 +1256,7 @@ unsafe fn reserve_set_storage(py: &PyToken<'_>, ptr: *mut u8, added: usize) -> b
             };
             capacity
         } else {
-            (*storage.table).len()
+            (*(*storage).table).len()
         };
         let Some(required) = (if compact { live } else { extent }).checked_add(added) else {
             crate::record_memory_error_without_allocation(py);
@@ -1240,8 +1264,8 @@ unsafe fn reserve_set_storage(py: &PyToken<'_>, ptr: *mut u8, added: usize) -> b
         };
         if !reserve_set_rows(
             py,
-            storage.entries,
-            storage.table,
+            (*storage).entries,
+            (*storage).table,
             live,
             (capacity, required),
             compact,
@@ -1249,7 +1273,7 @@ unsafe fn reserve_set_storage(py: &PyToken<'_>, ptr: *mut u8, added: usize) -> b
             return false;
         }
         if compact {
-            set_storage(ptr).fill = live;
+            (*set_storage_ptr(ptr)).fill = live;
         }
         true
     }
@@ -1270,11 +1294,11 @@ unsafe fn dict_resize(
         if !dict_rebuild(py, ptr, capacity, resolved) {
             return false;
         }
-        let storage = dict_storage(ptr);
-        storage.usable = usable - live;
+        let storage = dict_storage_ptr(ptr);
+        (*storage).usable = usable - live;
         // Resizing a general table never changes it back into a string table.
         if kind == DictKeyKind::General {
-            storage.kind = kind;
+            (*storage).kind = kind;
         }
         // Compaction moved rows: the slot table's row indices follow them.
         crate::builtins::namespace_slots::note_rebuild(py, ptr);
@@ -1286,7 +1310,9 @@ unsafe fn dict_resize(
 /// after absence on 3.13+. This is real row compaction/capacity, not history.
 unsafe fn dict_prepare_key(py: &PyToken<'_>, ptr: *mut u8, key: u64) -> bool {
     unsafe {
-        if dict_storage(ptr).kind == DictKeyKind::General || exact_string_bytes(py, key).is_some() {
+        if (*dict_storage_ptr(ptr)).kind == DictKeyKind::General
+            || exact_string_bytes(py, key).is_some()
+        {
             return true;
         }
         let Some(capacity) = checked_dict_growth_capacity(dict_len(ptr)) else {
@@ -1308,7 +1334,7 @@ unsafe fn dict_reserve_entries(
 ) -> bool {
     unsafe {
         assert!(added <= DICT_STRING_BINDING_LIMIT);
-        let mut usable = dict_storage(ptr).usable;
+        let mut usable = (*dict_storage_ptr(ptr)).usable;
         if added <= usable {
             return true;
         }
@@ -1329,7 +1355,7 @@ unsafe fn dict_reserve_entries(
             capacity = next_capacity;
             usable = dict_usable_capacity(capacity) - live;
         }
-        dict_resize(py, ptr, capacity, dict_storage(ptr).kind, resolved)
+        dict_resize(py, ptr, capacity, (*dict_storage_ptr(ptr)).kind, resolved)
     }
 }
 
@@ -1353,7 +1379,13 @@ pub(crate) unsafe fn dict_reserve_merge(
             crate::record_memory_error_without_allocation(py);
             return false;
         };
-        dict_resize(py, target, capacity, dict_storage(source).kind, &mut [])
+        dict_resize(
+            py,
+            target,
+            capacity,
+            (*dict_storage_ptr(source)).kind,
+            &mut [],
+        )
     }
 }
 
@@ -1393,13 +1425,13 @@ pub(crate) unsafe fn dict_clone_into_empty(
             }
             crate::object::dict_keys::push_row(block, row);
             if row.hash.is_some() {
-                dict_storage(target).live += 1;
+                (*dict_storage_ptr(target)).live += 1;
                 dict_commit_insertion(py, target, row.key, row.value);
             }
         }
-        dict_storage(target).live = dict_len(source);
-        dict_storage(target).usable = dict_storage(source).usable;
-        dict_storage(target).kind = dict_storage(source).kind;
+        (*dict_storage_ptr(target)).live = dict_len(source);
+        (*dict_storage_ptr(target)).usable = (*dict_storage_ptr(source)).usable;
+        (*dict_storage_ptr(target)).kind = (*dict_storage_ptr(source)).kind;
         // A bulk clone inherits conservative source membership even when its
         // current entries are atomic. Mutations do not demote a dict; CPython
         // preserves that fact in PyDict_Copy and the empty-target merge path.
@@ -1891,7 +1923,7 @@ unsafe fn set_probe_with_hash(
         'restart: loop {
             let epoch = crate::object::backing::tracked_vec_mutation_epoch(set_entries_ptr(set));
             let (address, length) = {
-                let table = set_table(set);
+                let table = &*set_table_ptr(set);
                 (table.as_ptr(), table.len())
             };
             if length == 0 {
@@ -1901,18 +1933,18 @@ unsafe fn set_probe_with_hash(
             let mut slot = hash as usize & mask;
             let mut perturb = hash;
             for _ in 0..probe_limit(length) {
-                let entry = set_table(set)[slot];
+                let entry = (&*set_table_ptr(set))[slot];
                 if entry == 0 {
                     return Ok(None);
                 }
                 if entry != TABLE_TOMBSTONE {
                     let index = entry - 1;
-                    let candidate = set_entries(set).get(index).map(|row| row.key);
-                    let candidate_hash = set_entries(set)
-                        .get(index)
-                        .and_then(|row| row.hash)
-                        .map(StoredHash::get);
-                    let (Some(candidate), Some(candidate_hash)) = (candidate, candidate_hash)
+                    let Some(
+                        row @ SetEntry {
+                            key: candidate,
+                            hash: Some(candidate_hash),
+                        },
+                    ) = (&*set_entries_ptr(set)).get(index).copied()
                     else {
                         raise_exception::<()>(
                             py,
@@ -1921,7 +1953,7 @@ unsafe fn set_probe_with_hash(
                         );
                         return Err(());
                     };
-                    if candidate_hash == hash {
+                    if candidate_hash.get() == hash {
                         if candidate == key {
                             return Ok(Some(HashProbe { row: index, slot }));
                         }
@@ -1935,20 +1967,14 @@ unsafe fn set_probe_with_hash(
                             dec_ref_bits(py, candidate);
                             let equal = equal.ok_or(())?;
                             let unchanged = {
-                                let table = set_table(set);
+                                let table = &*set_table_ptr(set);
                                 crate::object::backing::tracked_vec_mutation_epoch(set_entries_ptr(
                                     set,
                                 )) == epoch
                                     && table.as_ptr() == address
                                     && table.len() == length
                                     && table.get(slot).copied() == Some(entry)
-                                    && set_entries(set).get(index).map(|row| row.key)
-                                        == Some(candidate)
-                                    && set_entries(set)
-                                        .get(index)
-                                        .and_then(|row| row.hash)
-                                        .map(StoredHash::get)
-                                        == Some(hash)
+                                    && (&*set_entries_ptr(set)).get(index).copied() == Some(row)
                             };
                             if !unchanged {
                                 continue 'restart;
@@ -2376,8 +2402,8 @@ unsafe fn dict_append_reserved_row(
             },
         );
         install_hash_index(&mut DictIndex(block), index, hash);
-        dict_storage(ptr).usable -= 1;
-        dict_storage(ptr).live += 1;
+        (*dict_storage_ptr(ptr)).usable -= 1;
+        (*dict_storage_ptr(ptr)).live += 1;
         crate::object::field_storage::debug::dictionary(
             py,
             "dict_insert",
@@ -2411,7 +2437,7 @@ pub(crate) unsafe fn dict_fill_fresh_string_keys(
     pair: impl Fn(usize) -> (u64, u64),
 ) -> bool {
     unsafe {
-        debug_assert!(dict_len(ptr) == 0 && dict_storage(ptr).usable >= len);
+        debug_assert!(dict_len(ptr) == 0 && (*dict_storage_ptr(ptr)).usable >= len);
         let mut heap_refs = false;
         for index in 0..len {
             let (key, value) = pair(index);
@@ -2630,15 +2656,16 @@ unsafe fn set_insert_absent_with_hash(
             return false;
         }
         inc_ref_bits(py, key);
-        let index = set_entries(ptr).len();
-        set_entries(ptr).push(SetEntry {
+        let entries = &mut *set_entries_ptr(ptr);
+        let index = entries.len();
+        entries.push(SetEntry {
             key,
             hash: Some(hash),
         });
-        if install_hash_index(&mut set_table(ptr)[..], index, hash) {
-            set_storage(ptr).fill += 1;
+        if install_hash_index::<[usize]>(&mut *set_table_ptr(ptr), index, hash) {
+            (*set_storage_ptr(ptr)).fill += 1;
         }
-        set_storage(ptr).live += 1;
+        (*set_storage_ptr(ptr)).live += 1;
         crate::object::backing::tracked_vec_bump_mutation_epoch(set_entries_ptr(ptr));
         if crate::object::refcount_opt::is_heap_ref(key) {
             (*header_from_obj_ptr(ptr)).mark_contains_refs();
@@ -2871,9 +2898,11 @@ pub(crate) unsafe fn set_del_with_hash_in_place(
 
 unsafe fn set_remove_row(ptr: *mut u8, probe: HashProbe) -> u64 {
     unsafe {
-        let row = std::mem::take(&mut set_entries(ptr)[probe.row]);
-        set_table(ptr)[probe.slot] = TABLE_TOMBSTONE;
-        set_storage(ptr).live -= 1;
+        let entries = &mut *set_entries_ptr(ptr);
+        let table = &mut *set_table_ptr(ptr);
+        let row = std::mem::take(&mut entries[probe.row]);
+        table[probe.slot] = TABLE_TOMBSTONE;
+        (*set_storage_ptr(ptr)).live -= 1;
         crate::object::backing::tracked_vec_bump_mutation_epoch(set_entries_ptr(ptr));
         if set_len(ptr) == 0 {
             (*header_from_obj_ptr(ptr)).fetch_and_flags(!crate::object::HEADER_FLAG_CONTAINS_REFS);
@@ -2884,21 +2913,21 @@ unsafe fn set_remove_row(ptr: *mut u8, probe: HashProbe) -> u64 {
 
 pub(crate) unsafe fn set_pop_owned(ptr: *mut u8) -> Option<u64> {
     unsafe {
-        while set_entries(ptr)
+        while (&*set_entries_ptr(ptr))
             .last()
             .is_some_and(|row| row.hash.is_none())
         {
-            set_entries(ptr).pop();
+            (*set_entries_ptr(ptr)).pop();
         }
-        let row = set_entries(ptr).len().checked_sub(1)?;
-        let hash = set_entries(ptr)[row].hash?;
-        let slot = hash_slot_for_row(&set_table(ptr)[..], row, hash)?;
+        let row = (&*set_entries_ptr(ptr)).len().checked_sub(1)?;
+        let hash = (&*set_entries_ptr(ptr))[row].hash?;
+        let slot = hash_slot_for_row::<[usize]>(&*set_table_ptr(ptr), row, hash)?;
         let key = set_remove_row(ptr, HashProbe { row, slot });
-        while set_entries(ptr)
+        while (&*set_entries_ptr(ptr))
             .last()
             .is_some_and(|row| row.hash.is_none())
         {
-            set_entries(ptr).pop();
+            (*set_entries_ptr(ptr)).pop();
         }
         Some(key)
     }
@@ -2917,11 +2946,17 @@ pub(crate) unsafe fn set_publish_staged(_py: &PyToken<'_>, live: *mut u8, staged
         let _order_lock = crate::object::backing::tracked_vec_mutation_lock(order);
         let _table_lock = crate::object::backing::tracked_vec_mutation_lock(table);
         crate::object::backing::tracked_vec_swap_contents(order, set_entries_ptr(staged));
-        std::mem::swap(&mut set_storage(live).live, &mut set_storage(staged).live);
-        std::mem::swap(&mut set_storage(live).fill, &mut set_storage(staged).fill);
+        std::mem::swap(
+            &mut (*set_storage_ptr(live)).live,
+            &mut (*set_storage_ptr(staged)).live,
+        );
+        std::mem::swap(
+            &mut (*set_storage_ptr(live)).fill,
+            &mut (*set_storage_ptr(staged)).fill,
+        );
         crate::object::backing::tracked_vec_bump_mutation_epoch(order);
         crate::object::backing::tracked_vec_bump_mutation_epoch(set_entries_ptr(staged));
-        crate::object::backing::tracked_vec_swap_contents(table, set_table(staged));
+        crate::object::backing::tracked_vec_swap_contents(table, set_table_ptr(staged));
         let live_refs =
             (*header_from_obj_ptr(live)).has_flag(crate::object::HEADER_FLAG_CONTAINS_REFS);
         let staged_refs =
@@ -2940,9 +2975,9 @@ pub(crate) unsafe fn set_publish_staged(_py: &PyToken<'_>, live: *mut u8, staged
 pub(crate) unsafe fn set_clear_in_place(py: &PyToken<'_>, set: *mut u8) {
     unsafe {
         let rows = crate::object::backing::tracked_vec_take_contents(set_entries_ptr(set));
-        set_table(set).clear();
-        set_storage(set).live = 0;
-        set_storage(set).fill = 0;
+        (*set_table_ptr(set)).clear();
+        (*set_storage_ptr(set)).live = 0;
+        (*set_storage_ptr(set)).fill = 0;
         crate::object::backing::tracked_vec_bump_mutation_epoch(set_entries_ptr(set));
         (*header_from_obj_ptr(set)).fetch_and_flags(!crate::object::HEADER_FLAG_CONTAINS_REFS);
         for row in rows.iter().filter(|row| row.hash.is_some()) {
@@ -3067,7 +3102,7 @@ unsafe fn dict_remove_row<'a, 'py>(
         let block = dict_keys(ptr);
         let row = std::mem::take(&mut crate::object::dict_keys::rows(block)[probe.row]);
         crate::object::dict_keys::set_index(block, probe.slot, TABLE_TOMBSTONE);
-        dict_storage(ptr).live -= 1;
+        (*dict_storage_ptr(ptr)).live -= 1;
         dict_commit_structure(ptr);
         crate::builtins::binding_guards::note_namespace_rebind(py, ptr, row.key);
         crate::builtins::namespace_slots::note_remove(ptr, probe.row);
@@ -3125,10 +3160,10 @@ pub(crate) unsafe fn dict_detach_contents(
         crate::gil_assert();
         // The block leaves with its rows; commit_reset below bumps both epochs.
         let removed = crate::object::dict_keys::DetachedDictKeys::new(dict_keys(ptr));
-        dict_storage(ptr).keys = crate::object::dict_keys::empty();
-        dict_storage(ptr).live = 0;
-        dict_storage(ptr).usable = 0;
-        dict_storage(ptr).kind = DictKeyKind::Unicode;
+        (*dict_storage_ptr(ptr)).keys = crate::object::dict_keys::empty();
+        (*dict_storage_ptr(ptr)).live = 0;
+        (*dict_storage_ptr(ptr)).usable = 0;
+        (*dict_storage_ptr(ptr)).kind = DictKeyKind::Unicode;
         (*header_from_obj_ptr(ptr)).fetch_and_flags(!crate::object::HEADER_FLAG_CONTAINS_REFS);
         dict_commit_reset(_py, ptr);
         removed

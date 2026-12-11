@@ -222,7 +222,9 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
         let offset = op
             .field_offset()
             .and_then(|offset| i32::try_from(offset).ok())
-            .filter(|offset| *offset >= 0 && offset % 8 == 0);
+            .filter(|&offset| {
+                molt_codegen_abi::field_slot::inline_field_word_index(offset).is_some()
+            });
         let operands = self.operands();
         let receiver = op.operands[0];
         let word = if let Some(offset) = offset

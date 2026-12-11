@@ -33,7 +33,9 @@ fn declaration() -> PyWrapperBase {
         name: c"plain_callback".as_ptr(),
         offset: 0,
         function: ptr::null_mut(),
-        wrapper: Some(adapter),
+        wrapper: PyWrapperCallback {
+            positional: Some(adapter),
+        },
         doc: c"plain_callback($self, /)\n--\n\nReturn self.".as_ptr(),
         flags: 0,
         name_strobj: ptr::null_mut(),
@@ -59,17 +61,14 @@ fn public_wrapper_constructors_bind_physical_receiver_and_retain_owners() {
     owner.tp_name = c"Receiver".as_ptr();
     owner.tp_basicsize = std::mem::size_of::<PyObject>() as isize;
     assert_eq!(unsafe { typeobj::PyType_Ready(&raw mut *owner) }, 0);
-    let owner_baseline = owner.ob_base.ob_base.ob_refcnt;
-    let mut receiver = PyObject {
-        ob_refcnt: 1,
-        ob_type: &raw mut *owner,
-    };
+    let owner_baseline = owner.ob_base.ob_base.refcount.get();
+    let mut receiver = PyObject::new(1, &raw mut *owner);
     let mut base = declaration();
     let descr = unsafe {
         typeobj::PyDescr_NewWrapper(&raw mut *owner, &raw mut base, echo as *const () as _)
     };
     assert!(!descr.is_null());
-    assert_eq!(owner.ob_base.ob_base.ob_refcnt, owner_baseline + 1);
+    assert_eq!(owner.ob_base.ob_base.refcount.get(), owner_baseline + 1);
     assert_eq!(
         unsafe { (*descr.cast::<PyWrapperDescrObject>()).d_base },
         &raw mut base
@@ -82,7 +81,10 @@ fn public_wrapper_constructors_bind_physical_receiver_and_retain_owners() {
     let bound = unsafe { get(descr, &raw mut receiver, (&raw mut *owner).cast()) };
     assert!(!bound.is_null());
     assert_eq!(unsafe { (*bound).ob_type }, &raw mut _PyMethodWrapper_Type);
-    assert_eq!((receiver.ob_refcnt, unsafe { (*descr).ob_refcnt }), (2, 2));
+    assert_eq!(
+        (receiver.refcount.get(), unsafe { (*descr).refcount.get() }),
+        (2, 2)
+    );
     let empty = unsafe { sequences::PyTuple_New(0) };
     let result = unsafe { invoke(bound, empty) };
     assert_eq!(result, &raw mut receiver);
@@ -94,10 +96,7 @@ fn public_wrapper_constructors_bind_physical_receiver_and_retain_owners() {
     unsafe { refcount::Py_DECREF(result) };
     assert_eq!(CALLS.with(Cell::get), 2);
 
-    let mut wrong = PyObject {
-        ob_refcnt: 1,
-        ob_type: &raw mut PyBaseObject_Type,
-    };
+    let mut wrong = PyObject::new(1, &raw mut PyBaseObject_Type);
     assert!(unsafe { typeobj::PyWrapper_New(descr, &raw mut wrong) }.is_null());
     assert_eq!(CALLS.with(Cell::get), 2);
     assert_eq!(
@@ -109,11 +108,7 @@ fn public_wrapper_constructors_bind_physical_receiver_and_retain_owners() {
     let header = descr.cast::<PyDescrObject>();
     let mut edges: Vec<usize> = Vec::new();
     unsafe {
-        ((*(*descr).ob_type).tp_traverse.unwrap())(
-            descr,
-            visit as *const () as _,
-            (&raw mut edges).cast(),
-        )
+        ((*(*descr).ob_type).tp_traverse.unwrap())(descr, Some(visit), (&raw mut edges).cast())
     };
     assert_eq!(
         edges,
@@ -126,7 +121,10 @@ fn public_wrapper_constructors_bind_physical_receiver_and_retain_owners() {
         refcount::Py_DECREF(descr);
     }
     assert_eq!(
-        (owner.ob_base.ob_base.ob_refcnt, receiver.ob_refcnt),
+        (
+            owner.ob_base.ob_base.refcount.get(),
+            receiver.refcount.get()
+        ),
         (owner_baseline, 1)
     );
     assert!(!crate::object::gc::native_gc_is_enrolled(descr.addr()));
@@ -162,19 +160,13 @@ fn getset_and_member_share_receiver_admission_and_gc_header_ownership() {
     owner.tp_name = c"Payload".as_ptr();
     owner.tp_basicsize = std::mem::size_of::<Payload>() as isize;
     assert_eq!(unsafe { typeobj::PyType_Ready(&raw mut *owner) }, 0);
-    let owner_baseline = owner.ob_base.ob_base.ob_refcnt;
+    let owner_baseline = owner.ob_base.ob_base.refcount.get();
     let mut receiver = Payload {
-        header: PyObject {
-            ob_refcnt: 1,
-            ob_type: &raw mut *owner,
-        },
+        header: PyObject::new(1, &raw mut *owner),
         value: 42,
     };
     let mut wrong = Payload {
-        header: PyObject {
-            ob_refcnt: 1,
-            ob_type: &raw mut PyBaseObject_Type,
-        },
+        header: PyObject::new(1, &raw mut PyBaseObject_Type),
         value: 99,
     };
     let mut getset = PyGetSetDef {
@@ -186,9 +178,9 @@ fn getset_and_member_share_receiver_admission_and_gc_header_ownership() {
     };
     let mut member = PyMemberDef {
         name: c"value".as_ptr(),
-        type_: 1,
+        type_: MemberType::INT,
         offset: std::mem::offset_of!(Payload, value) as isize,
-        flags: 0,
+        flags: MemberFlags::NONE,
         doc: ptr::null(),
     };
     let descriptors = unsafe {
@@ -225,9 +217,7 @@ fn getset_and_member_share_receiver_admission_and_gc_header_ownership() {
         );
         unsafe { errors::PyErr_Clear() };
         let mut edges: Vec<usize> = Vec::new();
-        unsafe {
-            ((*ty).tp_traverse.unwrap())(descr, visit as *const () as _, (&raw mut edges).cast())
-        };
+        unsafe { ((*ty).tp_traverse.unwrap())(descr, Some(visit), (&raw mut edges).cast()) };
         assert_eq!(edges.len(), 2);
         assert_eq!(edges[0], (&raw mut *owner).addr());
     }
@@ -246,7 +236,7 @@ fn getset_and_member_share_receiver_admission_and_gc_header_ownership() {
         unsafe { refcount::Py_DECREF(descr) };
         assert!(!crate::object::gc::native_gc_is_enrolled(descr.addr()));
     }
-    assert_eq!(owner.ob_base.ob_base.ob_refcnt, owner_baseline);
+    assert_eq!(owner.ob_base.ob_base.refcount.get(), owner_baseline);
 }
 
 unsafe extern "C" fn bare_failure(_: *mut PyObject) -> *mut PyObject {
@@ -274,11 +264,8 @@ fn wrapper_failure_contract_releases_success_result_and_preserves_real_failure()
     owner.tp_name = c"FailureReceiver".as_ptr();
     owner.tp_basicsize = std::mem::size_of::<PyObject>() as isize;
     assert_eq!(unsafe { typeobj::PyType_Ready(&raw mut *owner) }, 0);
-    let owner_baseline = owner.ob_base.ob_base.ob_refcnt;
-    let mut receiver = PyObject {
-        ob_refcnt: 1,
-        ob_type: &raw mut *owner,
-    };
+    let owner_baseline = owner.ob_base.ob_base.refcount.get();
+    let mut receiver = PyObject::new(1, &raw mut *owner);
     let mut base = declaration();
     let args = unsafe { sequences::PyTuple_New(0) };
     for (callback, error) in [
@@ -328,10 +315,11 @@ fn wrapper_failure_contract_releases_success_result_and_preserves_real_failure()
             refcount::Py_DECREF(descr);
         }
         assert_eq!(
-            receiver.ob_refcnt, 1,
+            receiver.refcount.get(),
+            1,
             "result plus pending error must release the rejected owned result"
         );
-        assert_eq!(owner.ob_base.ob_base.ob_refcnt, owner_baseline);
+        assert_eq!(owner.ob_base.ob_base.refcount.get(), owner_baseline);
         assert!(!crate::object::gc::native_gc_is_enrolled(descr.addr()));
         assert!(!crate::object::gc::native_gc_is_enrolled(bound.addr()));
     }

@@ -35,7 +35,10 @@ C_API_MOLT_API_PATH = ROOT / "runtime/molt-runtime/src/c_api/molt_api.rs"
 C_API_SURFACE_PATH = (
     ROOT / "docs/spec/areas/compat/surfaces/c_api/libmolt_c_api_surface.md"
 )
-CPYTHON_ABI_HOOKS_PATH = ROOT / "runtime/molt-cpython-abi/src/hooks.rs"
+C_MOLT_BUFFER_VIEW_PATH = ROOT / "include/molt/shared/_molt_buffer_view.generated.h"
+RUST_MOLT_BUFFER_VIEW_PATH = (
+    ROOT / "runtime/molt-cpython-abi/src/buffer_layout_generated.rs"
+)
 
 MOLT_BUFFER_VIEW_FIELDS = [
     "data",
@@ -181,13 +184,18 @@ def test_memoryview_contains_streams_shared_iterator_and_scalar_access() -> None
 def test_molt_buffer_view_v2_layout_is_mirrored() -> None:
     header_source = MOLT_HEADER_PATH.read_text(encoding="utf-8")
     runtime_source = RUNTIME_MEMORYVIEW_PATH.read_text(encoding="utf-8")
-    cpython_abi_source = CPYTHON_ABI_HOOKS_PATH.read_text(encoding="utf-8")
+    c_buffer_source = C_MOLT_BUFFER_VIEW_PATH.read_text(encoding="utf-8")
+    rust_buffer_source = RUST_MOLT_BUFFER_VIEW_PATH.read_text(encoding="utf-8")
     c_api_symbols_source = C_API_MOLT_API_PATH.read_text(encoding="utf-8")
 
-    assert _c_molt_buffer_fields(header_source) == MOLT_BUFFER_VIEW_FIELDS
-    assert _rust_molt_buffer_fields(runtime_source) == MOLT_BUFFER_VIEW_FIELDS
-    assert _rust_molt_buffer_fields(cpython_abi_source) == MOLT_BUFFER_VIEW_FIELDS
-    assert _c_define_value(header_source, "MOLT_C_API_VERSION") == 5
+    assert '#include "shared/_molt_buffer_view.generated.h"' in header_source
+    assert _c_molt_buffer_fields(c_buffer_source) == MOLT_BUFFER_VIEW_FIELDS
+    assert _rust_molt_buffer_fields(rust_buffer_source) == MOLT_BUFFER_VIEW_FIELDS
+    assert re.search(
+        r"pub use molt_cpython_abi::hooks::\{[^}]*\bMoltBufferView\b[^}]*\}",
+        mask_rust_comments_and_strings(runtime_source),
+    )
+    assert _c_define_value(header_source, "MOLT_C_API_VERSION") >= 5
     assert (
         "int32_t molt_buffer_export(MoltHandle obj_bits, MoltBufferView *out_view);"
         in header_source

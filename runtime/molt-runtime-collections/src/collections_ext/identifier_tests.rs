@@ -7,9 +7,7 @@ use molt_obj_model::{
 fn namedtuple_identifiers_follow_target_xid_and_surrogate_domains() {
     // Public CPython namedtuple/str.isidentifier observations, independent of
     // Rust Alphabetic/Alphanumeric and of the generated table parser.
-    for version in SUPPORTED_TARGET_PYTHON_VERSIONS {
-        let (major, minor) = version.split_once('.').unwrap();
-        let (major, minor) = (major.parse::<i64>().unwrap(), minor.parse::<i64>().unwrap());
+    for (major, minor) in SUPPORTED_TARGET_PYTHON_VERSIONS {
         let data = UnicodeData::for_version((major, minor)).unwrap();
         for (name, expected) in [
             ("a²", false),
@@ -21,7 +19,7 @@ fn namedtuple_identifiers_follow_target_xid_and_surrogate_domains() {
             assert_eq!(
                 is_valid_identifier(data, name.as_bytes()),
                 expected,
-                "{version} {name:?}"
+                "{major}.{minor} {name:?}"
             );
         }
         assert!(!is_valid_identifier(data, b"a\xed\xa0\x80"));

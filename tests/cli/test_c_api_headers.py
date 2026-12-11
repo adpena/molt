@@ -221,7 +221,7 @@ def test_unicode_inquiries_accept_concrete_extension_pointers(
     ("selector", "diagnostic"),
     [
         ("Py_GIL_DISABLED", "CPython free-threaded object layout"),
-        ("Py_TRACE_REFS", "CPython 3.12 trace-reference object layout"),
+        ("Py_TRACE_REFS", "CPython trace-reference object layout"),
     ],
 )
 @pytest.mark.parametrize("value", ["", "=0", "=1"])
@@ -479,8 +479,6 @@ int probe(PyObject *value, PyVarObject *variable, PyTypeObject *type) {
     owner.write_text(
         """#include <stdint.h>
 typedef intptr_t Py_ssize_t;
-typedef uint32_t digit;
-typedef struct { double real; double imag; } Py_complex;
 """
         + f"#include <{scalar_header}>\n"
         + """

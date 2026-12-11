@@ -1,21 +1,36 @@
 use super::*;
-use crate::BuiltinExc;
 use crate::builtins::attr::{
     DescriptorMutation, DescriptorMutationOutcome, class_inferred_field_offset, descriptor_call1,
     descriptor_call2, descriptor_mutate,
 };
 use crate::object::class_layout::is_real_subtype;
+use crate::{BuiltinExc, NameId};
 use molt_cpython_abi::hooks::AttributeMutation;
+
+#[derive(Clone, Copy)]
+pub(crate) struct MutationAttribute<'a> {
+    bits: u64,
+    known: Option<NameId>,
+    text: &'a str,
+}
+
+impl<'a> MutationAttribute<'a> {
+    pub(crate) fn new(bits: u64, text: &'a str) -> Self {
+        Self {
+            bits,
+            known: NameId::from_bytes(text.as_bytes()),
+            text,
+        }
+    }
+}
 
 unsafe fn readonly_descriptor_metadata(
     py: &PyToken<'_>,
     object: *mut u8,
-    name: &str,
+    name: Option<NameId>,
 ) -> Option<u64> {
     if unsafe { object_type_id(object) } == crate::TYPE_ID_NATIVE_DESCRIPTOR
-        && crate::NameId::from_bytes(name.as_bytes())
-            .and_then(native_descriptor_metadata_field)
-            .is_some()
+        && name.and_then(native_descriptor_metadata_field).is_some()
     {
         Some(raise_exception::<u64>(
             py,
@@ -583,7 +598,7 @@ unsafe fn mutate_class_namespace(
     py: &PyToken<'_>,
     class_ptr: *mut u8,
     name_bits: u64,
-    name: &str,
+    name: Option<NameId>,
     value: Option<u64>,
 ) -> Result<bool, ()> {
     unsafe {
@@ -606,7 +621,7 @@ unsafe fn mutate_class_namespace(
                 None => return Ok(false),
             },
         };
-        if name == "__del__" {
+        if name == Some(NameId::DunderDel) {
             crate::object::class_refresh_declared_finalizer_flag(py, class_ptr);
         }
         let published = publication.publish();
@@ -687,25 +702,21 @@ pub(crate) unsafe fn molt_set_attr_generic_attached_body(
     }
 }
 
-/// The name slot a mutation of `attr_bits` on a generator writes, if any.
-fn generator_name_slot(py: &PyToken<'_>, type_id: u32, attr_bits: u64) -> Option<usize> {
-    if type_id != TYPE_ID_GENERATOR {
-        return None;
-    }
-    crate::async_rt::generators::generator_name_offset(crate::NameId::from_bits(py, attr_bits)?)
-}
-
 unsafe fn set_attr_ptr_with_name(
     _py: &PyToken<'_>,
     obj_ptr: *mut u8,
-    attr_bits: u64,
-    attr_name: &str,
+    attribute: MutationAttribute<'_>,
     val_bits: u64,
     access: AttributeMutation,
 ) -> Result<(), ()> {
+    let MutationAttribute {
+        bits: attr_bits,
+        known,
+        text: attr_name,
+    } = attribute;
     unsafe {
         let type_id = object_type_id(obj_ptr);
-        if readonly_descriptor_metadata(_py, obj_ptr, attr_name).is_some() {
+        if readonly_descriptor_metadata(_py, obj_ptr, known).is_some() {
             return Err(());
         }
         // Foreign (C-extension) object: route through its own `tp_setattro`
@@ -728,11 +739,13 @@ unsafe fn set_attr_ptr_with_name(
             }
             return Ok(());
         }
-        if let Some(offset) = generator_name_slot(_py, type_id, attr_bits) {
+        if type_id == TYPE_ID_GENERATOR
+            && let Some(slot) = known.and_then(molt_codegen_abi::GeneratorNameSlot::from_name)
+        {
             return crate::async_rt::generators::generator_set_name(
                 _py,
                 obj_ptr,
-                offset,
+                slot,
                 Some(val_bits),
             );
         }
@@ -750,7 +763,7 @@ unsafe fn set_attr_ptr_with_name(
             {
                 Ok(())
             } else {
-                object_setattr_raw(_py, obj_ptr, attr_bits, attr_name, val_bits)
+                object_setattr_raw(_py, obj_ptr, attribute, val_bits)
             };
             return result;
         }
@@ -786,7 +799,10 @@ unsafe fn set_attr_ptr_with_name(
                 return Err(());
             }
             if crate::object::class_definition_is_finished(obj_ptr)
-                && matches!(attr_name, "__molt_layout_size__" | "__molt_field_offsets__")
+                && matches!(
+                    known,
+                    Some(NameId::DunderMoltLayoutSize | NameId::DunderMoltFieldOffsets)
+                )
             {
                 raise_exception::<()>(
                     _py,
@@ -818,7 +834,7 @@ unsafe fn set_attr_ptr_with_name(
             let applied = if access == AttributeMutation::Generic {
                 mutate_class_physical_dictionary(_py, obj_ptr, attr_bits, Some(val_bits))?
             } else {
-                mutate_class_namespace(_py, obj_ptr, attr_bits, attr_name, Some(val_bits))?
+                mutate_class_namespace(_py, obj_ptr, attr_bits, known, Some(val_bits))?
             };
             if applied {
                 return Ok(());
@@ -864,11 +880,11 @@ unsafe fn set_attr_ptr_with_name(
                 );
                 return Err(());
             }
-            if attr_name == "__closure__" {
+            if known == Some(NameId::DunderClosure) {
                 raise_exception::<()>(_py, BuiltinExc::AttributeError, "readonly attribute");
                 return Err(());
             }
-            if attr_name == "__annotate__" && pep649_enabled(_py) {
+            if known == Some(NameId::DunderAnnotate) && pep649_enabled(_py) {
                 let val_obj = obj_from_bits(val_bits);
                 if !val_obj.is_none() {
                     let callable_ok = crate::builtins::callable::is_callable_impl(_py, val_bits);
@@ -885,7 +901,7 @@ unsafe fn set_attr_ptr_with_name(
                 function_set_annotate_bits(_py, obj_ptr, val_bits);
                 return Ok(());
             }
-            if attr_name == "__annotations__" {
+            if known == Some(NameId::DunderAnnotations) {
                 let val_obj = obj_from_bits(val_bits);
                 let ann_bits = if val_obj.is_none() {
                     let dict_ptr = alloc_dict_with_pairs(_py, &[]);
@@ -954,7 +970,7 @@ unsafe fn set_attr_ptr_with_name(
             {
                 return Ok(());
             }
-            let result = object_setattr_raw(_py, obj_ptr, attr_bits, attr_name, val_bits);
+            let result = object_setattr_raw(_py, obj_ptr, attribute, val_bits);
             return result;
         }
         setattr_no_attr_error_with_obj(
@@ -970,11 +986,15 @@ unsafe fn set_attr_ptr_with_name(
 unsafe fn module_delattr_namespace(
     _py: &PyToken<'_>,
     obj_ptr: *mut u8,
-    attr_bits: u64,
-    attr_name: &str,
+    attribute: MutationAttribute<'_>,
 ) -> Result<(), ()> {
+    let MutationAttribute {
+        bits: attr_bits,
+        known,
+        text: attr_name,
+    } = attribute;
     unsafe {
-        if attr_name == "__dict__" {
+        if known == Some(NameId::DunderDict) {
             raise_exception::<()>(_py, BuiltinExc::AttributeError, "readonly attribute");
             return Err(());
         }
@@ -989,11 +1009,11 @@ unsafe fn module_delattr_namespace(
             {
                 return Ok(());
             }
-            let annotations_bits = crate::NameId::DunderAnnotations.bits(_py);
-            if annotations_bits == 0 {
-                return Err(());
-            }
-            if crate::object::ops_compare::string_storage_equal(attr_bits, annotations_bits) {
+            if known == Some(NameId::DunderAnnotations) {
+                let annotations_bits = NameId::DunderAnnotations.bits(_py);
+                if annotations_bits == 0 {
+                    return Err(());
+                }
                 if dict_del_in_place(_py, dict_ptr, annotations_bits)? {
                     if pep649_enabled(_py) {
                         let annotate_bits = crate::NameId::DunderAnnotate.bits(_py);
@@ -1008,16 +1028,14 @@ unsafe fn module_delattr_namespace(
                     return Ok(());
                 }
                 // CPython's module `__annotations__` setter names only the key.
-                raise_exception::<()>(_py, BuiltinExc::AttributeError, "__annotations__");
+                raise_exception::<()>(
+                    _py,
+                    BuiltinExc::AttributeError,
+                    NameId::DunderAnnotations.as_str(),
+                );
                 return Err(());
             }
-            let annotate_bits = crate::NameId::DunderAnnotate.bits(_py);
-            if annotate_bits == 0 {
-                return Err(());
-            }
-            if crate::object::ops_compare::string_storage_equal(attr_bits, annotate_bits)
-                && pep649_enabled(_py)
-            {
+            if known == Some(NameId::DunderAnnotate) && pep649_enabled(_py) {
                 raise_exception::<()>(
                     _py,
                     BuiltinExc::TypeError,
@@ -1044,13 +1062,17 @@ unsafe fn module_delattr_namespace(
 unsafe fn del_attr_ptr_with_access(
     _py: &PyToken<'_>,
     obj_ptr: *mut u8,
-    attr_bits: u64,
-    attr_name: &str,
+    attribute: MutationAttribute<'_>,
     access: AttributeMutation,
 ) -> Result<(), ()> {
+    let MutationAttribute {
+        bits: attr_bits,
+        known,
+        text: attr_name,
+    } = attribute;
     unsafe {
         let type_id = object_type_id(obj_ptr);
-        if readonly_descriptor_metadata(_py, obj_ptr, attr_name).is_some() {
+        if readonly_descriptor_metadata(_py, obj_ptr, known).is_some() {
             return Err(());
         }
         if type_id == crate::TYPE_ID_FOREIGN {
@@ -1065,8 +1087,10 @@ unsafe fn del_attr_ptr_with_access(
             }
             return Ok(());
         }
-        if let Some(offset) = generator_name_slot(_py, type_id, attr_bits) {
-            return crate::async_rt::generators::generator_set_name(_py, obj_ptr, offset, None);
+        if type_id == TYPE_ID_GENERATOR
+            && let Some(slot) = known.and_then(molt_codegen_abi::GeneratorNameSlot::from_name)
+        {
+            return crate::async_rt::generators::generator_set_name(_py, obj_ptr, slot, None);
         }
         if type_id == TYPE_ID_MODULE {
             if access == AttributeMutation::Normal
@@ -1082,7 +1106,7 @@ unsafe fn del_attr_ptr_with_access(
             {
                 return Ok(());
             }
-            return object_delattr_raw(_py, obj_ptr, attr_bits, attr_name);
+            return object_delattr_raw(_py, obj_ptr, attribute);
         }
         if type_id == TYPE_ID_TYPE {
             let class_bits = MoltObject::from_ptr(obj_ptr).bits();
@@ -1116,7 +1140,10 @@ unsafe fn del_attr_ptr_with_access(
                 return Err(());
             }
             if crate::object::class_definition_is_finished(obj_ptr)
-                && matches!(attr_name, "__molt_layout_size__" | "__molt_field_offsets__")
+                && matches!(
+                    known,
+                    Some(NameId::DunderMoltLayoutSize | NameId::DunderMoltFieldOffsets)
+                )
             {
                 raise_exception::<()>(
                     _py,
@@ -1145,7 +1172,7 @@ unsafe fn del_attr_ptr_with_access(
             let applied = if access == AttributeMutation::Generic {
                 mutate_class_physical_dictionary(_py, obj_ptr, attr_bits, None)?
             } else {
-                mutate_class_namespace(_py, obj_ptr, attr_bits, attr_name, None)?
+                mutate_class_namespace(_py, obj_ptr, attr_bits, known, None)?
             };
             if applied {
                 return Ok(());
@@ -1204,7 +1231,7 @@ unsafe fn del_attr_ptr_with_access(
                 );
                 return Err(());
             }
-            if attr_name == "__annotate__" && pep649_enabled(_py) {
+            if known == Some(NameId::DunderAnnotate) && pep649_enabled(_py) {
                 raise_exception::<()>(
                     _py,
                     BuiltinExc::TypeError,
@@ -1212,7 +1239,7 @@ unsafe fn del_attr_ptr_with_access(
                 );
                 return Err(());
             }
-            if attr_name == "__annotations__" {
+            if known == Some(NameId::DunderAnnotations) {
                 function_set_annotations_bits(_py, obj_ptr, 0);
                 if pep649_enabled(_py) {
                     function_set_annotate_bits(_py, obj_ptr, MoltObject::none().bits());
@@ -1251,7 +1278,7 @@ unsafe fn del_attr_ptr_with_access(
             {
                 return Ok(());
             }
-            return object_delattr_raw(_py, obj_ptr, attr_bits, attr_name);
+            return object_delattr_raw(_py, obj_ptr, attribute);
         }
         // Final fallthrough: DEL of a missing attribute on a no-`__dict__` heap
         // builtin (str/tuple/bytes/frozenset/...). CPython routes del through the
@@ -1270,21 +1297,20 @@ unsafe fn del_attr_ptr_with_access(
 pub(crate) unsafe fn object_setattr_raw(
     _py: &PyToken<'_>,
     obj_ptr: *mut u8,
-    attr_bits: u64,
-    attr_name: &str,
+    attribute: MutationAttribute<'_>,
     val_bits: u64,
 ) -> Result<(), ()> {
+    let MutationAttribute {
+        bits: attr_bits,
+        known,
+        text: attr_name,
+    } = attribute;
     unsafe {
-        if readonly_descriptor_metadata(_py, obj_ptr, attr_name).is_some() {
+        if readonly_descriptor_metadata(_py, obj_ptr, known).is_some() {
             return Err(());
         }
         if object_class_bits(obj_ptr) == builtin_classes(_py).traceback
-            && crate::object::ops_sys::traceback_mutate_field(
-                _py,
-                obj_ptr,
-                attr_name,
-                Some(val_bits),
-            )?
+            && crate::object::ops_sys::traceback_mutate_field(_py, obj_ptr, known, Some(val_bits))?
         {
             return Ok(());
         }
@@ -1335,7 +1361,7 @@ pub(crate) unsafe fn object_setattr_raw(
             return object_field_set_ptr_raw(_py, obj_ptr, offset, val_bits);
         }
         if object_type_id(obj_ptr) == TYPE_ID_MODULE {
-            if attr_name == "__dict__" {
+            if known == Some(NameId::DunderDict) {
                 raise_exception::<()>(_py, BuiltinExc::AttributeError, "readonly attribute");
                 return Err(());
             }
@@ -1363,18 +1389,22 @@ pub(crate) unsafe fn object_setattr_raw(
     }
 }
 
-pub(crate) unsafe fn object_delattr_raw(
+unsafe fn object_delattr_raw(
     _py: &PyToken<'_>,
     obj_ptr: *mut u8,
-    attr_bits: u64,
-    attr_name: &str,
+    attribute: MutationAttribute<'_>,
 ) -> Result<(), ()> {
+    let MutationAttribute {
+        bits: attr_bits,
+        known,
+        text: attr_name,
+    } = attribute;
     unsafe {
-        if readonly_descriptor_metadata(_py, obj_ptr, attr_name).is_some() {
+        if readonly_descriptor_metadata(_py, obj_ptr, known).is_some() {
             return Err(());
         }
         if object_class_bits(obj_ptr) == builtin_classes(_py).traceback
-            && crate::object::ops_sys::traceback_mutate_field(_py, obj_ptr, attr_name, None)?
+            && crate::object::ops_sys::traceback_mutate_field(_py, obj_ptr, known, None)?
         {
             return Ok(());
         }
@@ -1419,7 +1449,7 @@ pub(crate) unsafe fn object_delattr_raw(
         {
             return Ok(());
         }
-        if object_type_id(obj_ptr) == TYPE_ID_MODULE && attr_name == "__dict__" {
+        if object_type_id(obj_ptr) == TYPE_ID_MODULE && known == Some(NameId::DunderDict) {
             raise_exception::<()>(_py, BuiltinExc::AttributeError, "readonly attribute");
             return Err(());
         }
@@ -1435,7 +1465,7 @@ pub(crate) unsafe fn object_delattr_raw(
             return Ok(());
         }
         if object_type_id(obj_ptr) == TYPE_ID_MODULE {
-            return module_delattr_namespace(_py, obj_ptr, attr_bits, attr_name);
+            return module_delattr_namespace(_py, obj_ptr, attribute);
         }
         if crate::object::accessors::instance_attribute_delete(_py, obj_ptr, attr_bits)? {
             return Ok(());
@@ -1757,12 +1787,13 @@ pub(crate) fn mutate_attr_name(
             );
             return Err(());
         };
+        let attribute = MutationAttribute::new(name, &attribute);
         match mutation {
             DescriptorMutation::Set(value) => {
-                set_attr_ptr_with_name(py, object_ptr, name, &attribute, value, access)
+                set_attr_ptr_with_name(py, object_ptr, attribute, value, access)
             }
             DescriptorMutation::Delete => {
-                del_attr_ptr_with_access(py, object_ptr, name, &attribute, access)
+                del_attr_ptr_with_access(py, object_ptr, attribute, access)
             }
         }
     }
@@ -1902,7 +1933,11 @@ fn explicit_mutation_admitted(
                 return true;
             }
         }
-        let operation = if delete { "__delattr__" } else { "__setattr__" };
+        let operation = if delete {
+            NameId::DunderDelattr
+        } else {
+            NameId::DunderSetattr
+        };
         raise_exception::<u64>(
             py,
             BuiltinExc::TypeError,
@@ -1965,9 +2000,9 @@ pub(crate) fn explicit_type_mutate_attr_name(object: u64, name: u64, value: Opti
             }
         }
         let operation = if value.is_some() {
-            "__setattr__"
+            NameId::DunderSetattr
         } else {
-            "__delattr__"
+            NameId::DunderDelattr
         };
         raise_exception::<u64>(
             py,

@@ -10,20 +10,12 @@
 #[cfg(kani)]
 mod object_proofs {
     use molt_codegen_abi::{
-        ALL_HEAP_TYPE_IDS, HEADER_AUX_KIND_CLASS_INLINE, HEADER_AUX_KIND_NONE,
-        HEADER_AUX_KIND_SIDECAR, HEADER_AUX_KIND_STATE_INLINE, HEADER_CLASS_WORD_BITS_MASK,
-        HEADER_CLASS_WORD_BORROWED, HEADER_CLASS_WORD_TAG_MASK, HEADER_FLAG_CANCEL_PENDING,
-        HEADER_FLAG_FINALIZER_RAN, HEADER_FLAG_GC_UNPUBLISHED, HEADER_FLAG_IMMORTAL,
-        HEADER_FLAG_TASK_DONE, HEADER_FLAG_TASK_QUEUED, HEADER_FLAG_TASK_RUNNING, MoltFlags,
+        ALL_HEAP_TYPE_IDS, HEADER_CLASS_WORD_BITS_MASK, HEADER_CLASS_WORD_BORROWED,
+        HEADER_CLASS_WORD_TAG_MASK, HEADER_FLAG_CANCEL_PENDING, HEADER_FLAG_FINALIZER_RAN,
+        HEADER_FLAG_GC_UNPUBLISHED, HEADER_FLAG_IMMORTAL, HEADER_FLAG_TASK_DONE,
+        HEADER_FLAG_TASK_QUEUED, HEADER_FLAG_TASK_RUNNING, MoltFlags,
     };
     use std::sync::atomic::Ordering;
-
-    const ALL_AUX_KINDS: [u16; 4] = [
-        HEADER_AUX_KIND_NONE,
-        HEADER_AUX_KIND_CLASS_INLINE,
-        HEADER_AUX_KIND_STATE_INLINE,
-        HEADER_AUX_KIND_SIDECAR,
-    ];
 
     // ---------------------------------------------------------------
     // Mirror of range_len_i64 from object/layout.rs.
@@ -75,20 +67,9 @@ mod object_proofs {
     // 3. HEADER FLAG BIT INDEPENDENCE
     // ===============================================================
 
-    /// The aux discriminator values are unique and the borrowed class-word tag
-    /// cannot leak into the aligned class handle recovered by the runtime.
+    /// The borrowed class-word tag cannot leak into the aligned class handle.
     #[kani::proof]
-    #[kani::unwind(5)]
-    fn aux_kinds_and_class_word_tags_are_disjoint() {
-        let mut i = 0;
-        while i < ALL_AUX_KINDS.len() {
-            let mut j = i + 1;
-            while j < ALL_AUX_KINDS.len() {
-                assert_ne!(ALL_AUX_KINDS[i], ALL_AUX_KINDS[j]);
-                j += 1;
-            }
-            i += 1;
-        }
+    fn class_word_tags_are_disjoint() {
         assert_eq!(
             HEADER_CLASS_WORD_BORROWED & HEADER_CLASS_WORD_TAG_MASK,
             HEADER_CLASS_WORD_BORROWED

@@ -22,7 +22,12 @@ struct DescriptorPayload {
     elsize: Py_ssize_t,
 }
 
-fn member(name: &'static [u8], type_: c_int, offset: usize, flags: c_int) -> PyMemberDef {
+fn member(
+    name: &'static [u8],
+    type_: MemberType,
+    offset: usize,
+    flags: MemberFlags,
+) -> PyMemberDef {
     assert_eq!(
         *name.last().unwrap(),
         0,
@@ -40,19 +45,12 @@ fn member(name: &'static [u8], type_: c_int, offset: usize, flags: c_int) -> PyM
 fn member_sentinel() -> PyMemberDef {
     PyMemberDef {
         name: ptr::null(),
-        type_: 0,
+        type_: MemberType::SHORT,
         offset: 0,
-        flags: 0,
+        flags: MemberFlags::NONE,
         doc: ptr::null(),
     }
 }
-
-// Member type codes (Py_T_*).
-const T_INT: c_int = 1;
-const T_OBJECT: c_int = 6;
-const T_CHAR: c_int = 7;
-const T_PYSSIZET: c_int = 19;
-const READONLY: c_int = 1;
 
 // ---------------------------------------------------------------------------
 // A getter/setter pair for a getset table (like arraydescr `names`).
@@ -108,27 +106,27 @@ fn ready_populates_tp_dict_from_members_and_getset() {
     let mut members = [
         member(
             b"type\0",
-            T_OBJECT,
+            MemberType::OBJECT,
             std::mem::offset_of!(DescriptorPayload, type_obj),
-            READONLY,
+            MemberFlags::READONLY,
         ),
         member(
             b"kind\0",
-            T_CHAR,
+            MemberType::CHAR,
             std::mem::offset_of!(DescriptorPayload, kind),
-            READONLY,
+            MemberFlags::READONLY,
         ),
         member(
             b"num\0",
-            T_INT,
+            MemberType::INT,
             std::mem::offset_of!(DescriptorPayload, type_num),
-            READONLY,
+            MemberFlags::READONLY,
         ),
         member(
             b"itemsize\0",
-            T_PYSSIZET,
+            MemberType::PYSSIZET,
             std::mem::offset_of!(DescriptorPayload, elsize),
-            READONLY,
+            MemberFlags::READONLY,
         ),
         member_sentinel(),
     ];
@@ -147,7 +145,7 @@ fn ready_populates_tp_dict_from_members_and_getset() {
     let mut tp = NativeType::<PyTypeObject>::new();
     tp.ob_base.ob_base.ob_type = &raw mut PyType_Type;
     tp.tp_base = &raw mut PyBaseObject_Type;
-    tp.ob_base.ob_base.ob_refcnt = 1;
+    tp.ob_base.ob_base.refcount.set(1);
     tp.tp_name = c"numpy.dtype_shaped".as_ptr();
     tp.tp_basicsize = std::mem::size_of::<DescriptorPayload>() as Py_ssize_t;
     tp.tp_members = members.as_mut_ptr();
@@ -200,10 +198,7 @@ fn ready_populates_tp_dict_from_members_and_getset() {
     }
 
     let mut inst = DescriptorPayload {
-        ob_base: PyObject {
-            ob_refcnt: 1,
-            ob_type: &mut *tp,
-        },
+        ob_base: PyObject::new(1, &mut *tp),
         type_obj: ptr::null_mut(),
         kind: b'i' as c_char,
         type_num: 7,
@@ -272,9 +267,9 @@ fn new_member_descriptor_has_correct_type_and_name() {
     let _transaction = init();
     let mut memb = member(
         b"num\0",
-        T_INT,
+        MemberType::INT,
         std::mem::offset_of!(DescriptorPayload, type_num),
-        READONLY,
+        MemberFlags::READONLY,
     );
     let mut tp = NativeType::<PyTypeObject>::new();
     tp.ob_base.ob_base.ob_type = &raw mut PyType_Type;
@@ -345,10 +340,7 @@ fn member_descriptor_get_reads_struct_field() {
     // Build an instance with a known type_num, then read it back through the
     // member_descriptor's tp_descr_get.
     let mut inst = DescriptorPayload {
-        ob_base: PyObject {
-            ob_refcnt: 1,
-            ob_type: ptr::null_mut(),
-        },
+        ob_base: PyObject::new(1, ptr::null_mut()),
         type_obj: ptr::null_mut(),
         kind: b'i' as c_char,
         type_num: 7,
@@ -356,9 +348,9 @@ fn member_descriptor_get_reads_struct_field() {
     };
     let mut memb = member(
         b"num\0",
-        T_INT,
+        MemberType::INT,
         std::mem::offset_of!(DescriptorPayload, type_num),
-        READONLY,
+        MemberFlags::READONLY,
     );
     let mut tp = NativeType::<PyTypeObject>::new();
     tp.ob_base.ob_base.ob_type = &raw mut PyType_Type;
@@ -406,10 +398,7 @@ fn getset_descriptor_get_invokes_getter() {
     tp.tp_name = c"owner".as_ptr();
     tp.tp_basicsize = std::mem::size_of::<DescriptorPayload>() as isize;
     assert_eq!(unsafe { ready(&mut *tp) }, 0);
-    let mut inst = PyObject {
-        ob_refcnt: 1,
-        ob_type: &mut *tp,
-    };
+    let mut inst = PyObject::new(1, &mut *tp);
 
     let descr = unsafe { molt_cpython_abi::api::typeobj::PyDescr_NewGetSet(&mut *tp, &mut gs) };
     assert!(!descr.is_null());
@@ -447,10 +436,7 @@ fn readonly_getset_set_raises_attributeerror() {
     tp.tp_name = c"owner".as_ptr();
     tp.tp_basicsize = std::mem::size_of::<DescriptorPayload>() as isize;
     assert_eq!(unsafe { ready(&mut *tp) }, 0);
-    let mut inst = PyObject {
-        ob_refcnt: 1,
-        ob_type: &mut *tp,
-    };
+    let mut inst = PyObject::new(1, &mut *tp);
 
     let descr = unsafe { molt_cpython_abi::api::typeobj::PyDescr_NewGetSet(&mut *tp, &mut gs) };
     let descr_type = unsafe { (*descr).ob_type };
@@ -683,7 +669,7 @@ fn native_annotation_reads_bind_owned_descriptors_and_reject_static_types() {
         assert_eq!(descriptor_type.ready(), 0);
         assert_eq!(static_class.ready(), 0);
         let mut slots = [PyType_Slot {
-            slot: 0,
+            slot: molt_cpython_abi::type_slots::TypeSlotCode::END,
             pfunc: ptr::null_mut(),
         }];
         let mut spec = PyType_Spec {

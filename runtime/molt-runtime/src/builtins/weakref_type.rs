@@ -4,7 +4,8 @@
 //! core protocol live here.  The Python `weakref` module builds containers and
 //! proxy/finalize policy on top; it does not manufacture the heap kind.
 
-use crate::BuiltinExc;
+use crate::RuntimeName;
+use crate::{BuiltinExc, NameId};
 use molt_obj_model::MoltObject;
 
 use crate::builtins::attributes::attr_lookup_ptr;
@@ -33,7 +34,7 @@ fn referent_name(_py: &crate::PyToken<'_>, target_ptr: *mut u8) -> Result<Option
     Ok(name)
 }
 
-fn weakref_receiver(_py: &crate::PyToken<'_>, self_bits: u64, method: &str) -> Option<*mut u8> {
+fn weakref_receiver(_py: &crate::PyToken<'_>, self_bits: u64, method: NameId) -> Option<*mut u8> {
     let self_obj = obj_from_bits(self_bits);
     if let Some(ptr) = self_obj.as_ptr()
         && unsafe { object_type_id(ptr) } == TYPE_ID_WEAKREF
@@ -42,7 +43,8 @@ fn weakref_receiver(_py: &crate::PyToken<'_>, self_bits: u64, method: &str) -> O
     }
     let self_type = type_name(_py, self_obj);
     let message = format!(
-        "descriptor '{method}' requires a 'weakref.ReferenceType' object but received a '{self_type}'"
+        "descriptor '{}' requires a 'weakref.ReferenceType' object but received a '{self_type}'",
+        method.as_str(),
     );
     raise_exception::<()>(_py, BuiltinExc::TypeError, &message);
     None
@@ -60,9 +62,12 @@ pub(crate) extern "C" fn weakref_new_method(__context: u64, args: u64, kwargs: u
     let __attached_py = unsafe { crate::PyToken::from_attached_context(__context) };
 
     crate::with_attached_entry_nopanic!(__attached_py, py, {
-        let Some(call) =
-            crate::builtins::native_arguments::NativeArguments::read(py, "__new__", args, kwargs)
-        else {
+        let Some(call) = crate::builtins::native_arguments::NativeArguments::read(
+            py,
+            NameId::DunderNew.as_str(),
+            args,
+            kwargs,
+        ) else {
             return MoltObject::none().bits();
         };
         let Some((class, _)) = crate::builtins::type_ops::native_constructor_receiver(
@@ -168,7 +173,7 @@ pub(crate) unsafe fn call_exact_no_args(
 
 pub(crate) fn molt_weakref_call_attached_body(_py: &crate::PyToken<'_>, self_bits: u64) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        if weakref_receiver(_py, self_bits, "__call__").is_none() {
+        if weakref_receiver(_py, self_bits, NameId::DunderCall).is_none() {
             return MoltObject::none().bits();
         }
         crate::object::weakref::weakref_peek_owned(_py, self_bits)
@@ -183,7 +188,7 @@ pub(crate) fn molt_weakref_init_attached_body(
     _callback_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        if weakref_receiver(_py, self_bits, "__init__").is_none() {
+        if weakref_receiver(_py, self_bits, NameId::DunderInit).is_none() {
             return MoltObject::none().bits();
         }
         MoltObject::none().bits()
@@ -196,7 +201,7 @@ pub(crate) fn molt_weakref_callback_get_attached_body(
     self_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        if weakref_receiver(_py, self_bits, "__callback__").is_none() {
+        if weakref_receiver(_py, self_bits, NameId::DunderCallback).is_none() {
             return MoltObject::none().bits();
         }
         crate::object::weakref::weakref_callback_owned(_py, self_bits)
@@ -229,7 +234,11 @@ fn weakref_richcompare(
     other_bits: u64,
     is_ne: bool,
 ) -> u64 {
-    let method = if is_ne { "__ne__" } else { "__eq__" };
+    let method = if is_ne {
+        NameId::DunderNe
+    } else {
+        NameId::DunderEq
+    };
     if weakref_receiver(_py, self_bits, method).is_none() {
         return MoltObject::none().bits();
     }
@@ -278,7 +287,7 @@ fn weakref_richcompare(
 
 pub(crate) fn molt_weakref_hash_attached_body(_py: &crate::PyToken<'_>, self_bits: u64) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        if weakref_receiver(_py, self_bits, "__hash__").is_none() {
+        if weakref_receiver(_py, self_bits, NameId::DunderHash).is_none() {
             return MoltObject::none().bits();
         }
         let hash = crate::object::weakref::weakref_cached_hash_or_compute(_py, self_bits);
@@ -292,7 +301,7 @@ pub(crate) fn molt_weakref_hash_attached_body(_py: &crate::PyToken<'_>, self_bit
 
 pub(crate) fn molt_weakref_repr_attached_body(_py: &crate::PyToken<'_>, self_bits: u64) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let Some(self_ptr) = weakref_receiver(_py, self_bits, "__repr__") else {
+        let Some(self_ptr) = weakref_receiver(_py, self_bits, NameId::DunderRepr) else {
             return MoltObject::none().bits();
         };
         let target = crate::object::weakref::weakref_peek_owned(_py, self_bits);

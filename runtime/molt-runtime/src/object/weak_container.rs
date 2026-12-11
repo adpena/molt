@@ -7,12 +7,16 @@
 //! removal without a second global registry.
 
 use crate::BuiltinExc;
+use std::ptr::NonNull;
 use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
-use crate::object::heap_lifecycle::DetachedEdgeSink;
-use crate::object::layout::{
-    iter_set_cached_tuple, iter_set_expected_version, iter_set_index, iter_set_projection,
+use molt_codegen_abi::{
+    WeakBucket, WeakBucketEntry, WeakEntryGeneration, WeakEntryVersion, WeakIteratorProjection,
+    WeakIteratorState, WeakOrderCursor, WeakSlot, WeakStructuralVersion,
 };
+
+use crate::object::heap_lifecycle::DetachedEdgeSink;
+use crate::object::layout::{iter_set_cached_tuple, iter_set_index};
 use crate::object::{
     MoltHeader, TYPE_ID_ITER, TYPE_ID_WEAK_CONTAINER_STATE, alloc_object, bits_from_ptr,
     dec_ref_bits, inc_ref_bits, object_type_id,
@@ -27,23 +31,6 @@ use super::weakref::{
     weakref_detach_container_cookie, weakref_has_live_target, weakref_peek_owned,
     weakref_seed_cached_hash,
 };
-
-pub(crate) const WEAK_CONTAINER_KIND_KEY_DICT: u8 = 1;
-pub(crate) const WEAK_CONTAINER_KIND_VALUE_DICT: u8 = 2;
-pub(crate) const WEAK_CONTAINER_KIND_SET: u8 = 3;
-
-pub(crate) const WEAK_CONTAINER_PROJECTION_KEYS: u8 = 1;
-pub(crate) const WEAK_CONTAINER_PROJECTION_VALUES: u8 = 2;
-pub(crate) const WEAK_CONTAINER_PROJECTION_ITEMS: u8 = 3;
-
-pub(crate) const WEAK_ITER_VERSION_UNSTARTED: u64 = u64::MAX;
-pub(crate) const WEAK_ITER_VERSION_FINISHED: u64 = u64::MAX - 1;
-const MAX_STRUCTURAL_VERSION: u64 = WEAK_ITER_VERSION_FINISHED - 1;
-const GENERATION_EXHAUSTED: u64 = u64::MAX;
-
-const TABLE_TOMBSTONE: u32 = u32::MAX;
-const SLOT_NONE: u32 = u32::MAX;
-const MAX_SLOT_COUNT: usize = (u32::MAX - 1) as usize;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum WeakTableError {
@@ -76,23 +63,9 @@ fn raise_table_error(_py: &PyToken<'_>, error: WeakTableError) -> u64 {
     raise_exception::<u64>(_py, exception, message)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum WeakContainerKind {
-    KeyDict,
-    ValueDict,
-    Set,
-}
+molt_codegen_abi::define_weak_container_kind!();
 
 impl WeakContainerKind {
-    fn from_u8(value: u8) -> Option<Self> {
-        match value {
-            WEAK_CONTAINER_KIND_KEY_DICT => Some(Self::KeyDict),
-            WEAK_CONTAINER_KIND_VALUE_DICT => Some(Self::ValueDict),
-            WEAK_CONTAINER_KIND_SET => Some(Self::Set),
-            _ => None,
-        }
-    }
-
     fn mutation_error(self) -> &'static str {
         match self {
             Self::Set => "Set changed size during iteration",
@@ -114,8 +87,8 @@ impl WeakContainerKind {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct WeakEntryId {
-    pub(crate) slot: u32,
-    pub(crate) generation: u64,
+    pub(crate) slot: WeakSlot,
+    pub(crate) generation: WeakEntryGeneration,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -125,40 +98,40 @@ enum EntryState {
 }
 
 struct WeakEntry {
-    generation: u64,
-    content_version: u64,
+    generation: WeakEntryGeneration,
+    content_version: WeakEntryVersion,
     state: EntryState,
     cached_hash: u64,
     weakref_bits: u64,
     /// KeyDict: owned value. ValueDict: owned original canonical key. Set: None.
     aux_bits: u64,
-    order_prev: u32,
-    order_next: u32,
-    pending_next: u32,
+    order_prev: Option<WeakSlot>,
+    order_next: Option<WeakSlot>,
+    pending_next: Option<WeakSlot>,
 }
 
 impl WeakEntry {
-    fn id(&self, slot: usize) -> WeakEntryId {
+    fn id(&self, slot: WeakSlot) -> WeakEntryId {
         WeakEntryId {
-            slot: slot as u32,
+            slot,
             generation: self.generation,
         }
     }
 }
 
 struct WeakTable {
-    buckets: Vec<u32>,
+    buckets: Vec<WeakBucket>,
     entries: Vec<Option<WeakEntry>>,
     /// State-wide generation source survives slot reuse and full clears.
-    next_generation: u64,
-    free_slots: Vec<usize>,
-    order_head: u32,
-    order_tail: u32,
-    pending_head: u32,
-    pending_tail: u32,
+    next_generation: WeakEntryGeneration,
+    free_slots: Vec<WeakSlot>,
+    order_head: Option<WeakSlot>,
+    order_tail: Option<WeakSlot>,
+    pending_head: Option<WeakSlot>,
+    pending_tail: Option<WeakSlot>,
     live_len: usize,
     tombstones: usize,
-    structural_version: u64,
+    structural_version: WeakStructuralVersion,
     structural_reservations: u64,
     active_iterators: usize,
     #[cfg(test)]
@@ -167,24 +140,24 @@ struct WeakTable {
 
 #[derive(Default)]
 struct PreparedInsert {
-    buckets: Option<Vec<u32>>,
+    buckets: Option<Vec<WeakBucket>>,
     bucket_len: Option<usize>,
     entries: Option<Vec<Option<WeakEntry>>>,
-    free_slots: Option<Vec<usize>>,
+    free_slots: Option<Vec<WeakSlot>>,
 }
 
 #[derive(Default)]
 struct DisplacedInsertBuffers {
-    buckets: Option<Vec<u32>>,
+    buckets: Option<Vec<WeakBucket>>,
     entries: Option<Vec<Option<WeakEntry>>>,
-    free_slots: Option<Vec<usize>>,
+    free_slots: Option<Vec<WeakSlot>>,
 }
 
 #[derive(Clone, Copy)]
 struct InsertAdmission {
-    slot: usize,
-    generation: u64,
-    structural_version: u64,
+    slot: WeakSlot,
+    generation: WeakEntryGeneration,
+    structural_version: WeakStructuralVersion,
 }
 
 impl WeakTable {
@@ -192,15 +165,15 @@ impl WeakTable {
         Self {
             buckets: Vec::new(),
             entries: Vec::new(),
-            next_generation: 1,
+            next_generation: WeakEntryGeneration::INITIAL,
             free_slots: Vec::new(),
-            order_head: SLOT_NONE,
-            order_tail: SLOT_NONE,
-            pending_head: SLOT_NONE,
-            pending_tail: SLOT_NONE,
+            order_head: None,
+            order_tail: None,
+            pending_head: None,
+            pending_tail: None,
             live_len: 0,
             tombstones: 0,
-            structural_version: 0,
+            structural_version: WeakStructuralVersion::INITIAL,
             structural_reservations: 0,
             active_iterators: 0,
             #[cfg(test)]
@@ -219,15 +192,9 @@ impl WeakTable {
         Ok(capacity.max(8))
     }
 
-    fn next_structural_version(&self) -> Result<u64, WeakTableError> {
-        let reserved_ceiling = MAX_STRUCTURAL_VERSION
-            .checked_sub(self.structural_reservations)
-            .ok_or(WeakTableError::StructuralVersionExhausted)?;
-        if self.structural_version >= reserved_ceiling {
-            return Err(WeakTableError::StructuralVersionExhausted);
-        }
+    fn next_structural_version(&self) -> Result<WeakStructuralVersion, WeakTableError> {
         self.structural_version
-            .checked_add(1)
+            .next(self.structural_reservations)
             .ok_or(WeakTableError::StructuralVersionExhausted)
     }
 
@@ -236,11 +203,7 @@ impl WeakTable {
             .structural_reservations
             .checked_add(1)
             .ok_or(WeakTableError::StructuralVersionExhausted)?;
-        if self
-            .structural_version
-            .checked_add(next_reservations)
-            .is_none_or(|value| value > MAX_STRUCTURAL_VERSION)
-        {
+        if !self.structural_version.can_reserve(next_reservations) {
             return Err(WeakTableError::StructuralVersionExhausted);
         }
         self.structural_reservations = next_reservations;
@@ -262,16 +225,15 @@ impl WeakTable {
             .ok_or(WeakTableError::StructuralVersionExhausted)?;
         let next_version = self
             .structural_version
-            .checked_add(1)
-            .filter(|version| *version <= MAX_STRUCTURAL_VERSION)
+            .next(0)
             .ok_or(WeakTableError::StructuralVersionExhausted)?;
         self.structural_reservations = remaining;
         self.structural_version = next_version;
         Ok(())
     }
 
-    fn next_generation(&self) -> Result<u64, WeakTableError> {
-        if self.next_generation == GENERATION_EXHAUSTED {
+    fn next_generation(&self) -> Result<WeakEntryGeneration, WeakTableError> {
+        if self.next_generation == WeakEntryGeneration::EXHAUSTED {
             Err(WeakTableError::GenerationExhausted)
         } else {
             Ok(self.next_generation)
@@ -279,17 +241,7 @@ impl WeakTable {
     }
 
     fn admit_insert(&self) -> Result<InsertAdmission, WeakTableError> {
-        if !Self::slot_domain_admits(self.entries.len(), !self.free_slots.is_empty()) {
-            return Err(WeakTableError::SlotDomainExhausted);
-        }
-        let slot = self
-            .free_slots
-            .last()
-            .copied()
-            .unwrap_or(self.entries.len());
-        if slot >= MAX_SLOT_COUNT {
-            return Err(WeakTableError::SlotDomainExhausted);
-        }
+        let slot = Self::admit_slot(self.entries.len(), self.free_slots.last().copied())?;
         let prospective_live = self
             .live_len
             .checked_add(1)
@@ -302,17 +254,22 @@ impl WeakTable {
         })
     }
 
-    fn slot_domain_admits(entries_len: usize, has_free_slot: bool) -> bool {
-        has_free_slot || entries_len < MAX_SLOT_COUNT
+    fn admit_slot(
+        entries_len: usize,
+        last_free: Option<WeakSlot>,
+    ) -> Result<WeakSlot, WeakTableError> {
+        last_free
+            .or_else(|| WeakSlot::from_index(entries_len))
+            .ok_or(WeakTableError::SlotDomainExhausted)
     }
 
     fn entry(&self, id: WeakEntryId) -> Option<&WeakEntry> {
-        let entry = self.entries.get(id.slot as usize)?.as_ref()?;
+        let entry = self.entries.get(id.slot.index())?.as_ref()?;
         (entry.generation == id.generation).then_some(entry)
     }
 
     fn entry_mut(&mut self, id: WeakEntryId) -> Option<&mut WeakEntry> {
-        let entry = self.entries.get_mut(id.slot as usize)?.as_mut()?;
+        let entry = self.entries.get_mut(id.slot.index())?.as_mut()?;
         (entry.generation == id.generation).then_some(entry)
     }
 
@@ -334,12 +291,12 @@ impl WeakTable {
         let mut bucket = (hash as usize) & mask;
         let mut first_tombstone = None;
         for _ in 0..self.buckets.len() {
-            match self.buckets[bucket] {
-                0 => {
+            match self.buckets[bucket].entry() {
+                WeakBucketEntry::Empty => {
                     let target = first_tombstone.unwrap_or(bucket);
                     return Ok((target, first_tombstone.is_some()));
                 }
-                TABLE_TOMBSTONE if first_tombstone.is_none() => {
+                WeakBucketEntry::Tombstone if first_tombstone.is_none() => {
                     first_tombstone = Some(bucket);
                 }
                 _ => {}
@@ -355,19 +312,15 @@ impl WeakTable {
         &mut self,
         bucket: usize,
         reused_tombstone: bool,
-        slot: u32,
+        slot: WeakSlot,
     ) -> Result<(), WeakTableError> {
-        let stored = slot
-            .checked_add(1)
-            .filter(|stored| *stored != TABLE_TOMBSTONE)
-            .ok_or(WeakTableError::SlotDomainExhausted)?;
         if reused_tombstone {
             self.tombstones = self
                 .tombstones
                 .checked_sub(1)
                 .ok_or(WeakTableError::InvalidPreparedCapacity)?;
         }
-        self.buckets[bucket] = stored;
+        self.buckets[bucket] = WeakBucket::occupied(slot);
         Ok(())
     }
 
@@ -377,7 +330,7 @@ impl WeakTable {
             return Err(WeakTableError::InvalidPreparedCapacity);
         }
         self.buckets.clear();
-        self.buckets.resize(capacity, 0);
+        self.buckets.resize(capacity, WeakBucket::EMPTY);
         self.tombstones = 0;
         for slot in 0..self.entries.len() {
             let Some(entry) = self.entries[slot].as_ref() else {
@@ -385,7 +338,7 @@ impl WeakTable {
             };
             if entry.state == EntryState::Live {
                 let hash = entry.cached_hash;
-                let slot = u32::try_from(slot).map_err(|_| WeakTableError::SlotDomainExhausted)?;
+                let slot = WeakSlot::from_index(slot).ok_or(WeakTableError::SlotDomainExhausted)?;
                 let (bucket, reused_tombstone) = self.find_insert_bucket(hash)?;
                 self.commit_insert_bucket(bucket, reused_tombstone, slot)?;
             }
@@ -495,19 +448,18 @@ impl WeakTable {
         }
         let mask = self.buckets.len() - 1;
         while probe_step < self.buckets.len() {
-            let bucket = ((hash as usize) + probe_step) & mask;
+            let bucket = (hash as usize).wrapping_add(probe_step) & mask;
             probe_step += 1;
-            let stored = self.buckets[bucket];
-            if stored == 0 {
-                return None;
-            }
-            if stored != TABLE_TOMBSTONE {
-                let slot = (stored - 1) as usize;
-                if let Some(entry) = self.entries.get(slot).and_then(Option::as_ref)
-                    && entry.state == EntryState::Live
-                    && entry.cached_hash == hash
-                {
-                    return Some((entry.id(slot), probe_step));
+            match self.buckets[bucket].entry() {
+                WeakBucketEntry::Empty => return None,
+                WeakBucketEntry::Tombstone => {}
+                WeakBucketEntry::Occupied(slot) => {
+                    if let Some(entry) = self.entries.get(slot.index()).and_then(Option::as_ref)
+                        && entry.state == EntryState::Live
+                        && entry.cached_hash == hash
+                    {
+                        return Some((entry.id(slot), probe_step));
+                    }
                 }
             }
         }
@@ -522,10 +474,10 @@ impl WeakTable {
         let mut bucket = (hash as usize) & mask;
         for _ in 0..self.buckets.len() {
             let stored = self.buckets[bucket];
-            if stored == 0 {
+            if stored == WeakBucket::EMPTY {
                 return None;
             }
-            if stored != TABLE_TOMBSTONE && stored - 1 == id.slot {
+            if stored == WeakBucket::occupied(id.slot) {
                 return Some(bucket);
             }
             bucket = (bucket + 1) & mask;
@@ -544,37 +496,27 @@ impl WeakTable {
             return Err(WeakTableError::InvalidPreparedCapacity);
         }
         let slot = admission.slot;
+        let slot_index = slot.index();
         let reuses_slot = self.free_slots.last().copied() == Some(slot);
         if reuses_slot {
-            if self.entries.get(slot).is_none_or(Option::is_some) {
+            if self.entries.get(slot_index).is_none_or(Option::is_some) {
                 return Err(WeakTableError::InvalidPreparedCapacity);
             }
         } else {
-            if slot != self.entries.len() || self.entries.len() == self.entries.capacity() {
+            if slot_index != self.entries.len() || self.entries.len() == self.entries.capacity() {
                 return Err(WeakTableError::InvalidPreparedCapacity);
             }
         }
-        let slot_u32 = u32::try_from(slot).map_err(|_| WeakTableError::SlotDomainExhausted)?;
-        if slot >= MAX_SLOT_COUNT || slot_u32 == SLOT_NONE {
-            return Err(WeakTableError::SlotDomainExhausted);
-        }
-        if self.order_tail != SLOT_NONE
-            && self
-                .entries
-                .get(self.order_tail as usize)
-                .is_none_or(Option::is_none)
+        if let Some(tail) = self.order_tail
+            && self.entries.get(tail.index()).is_none_or(Option::is_none)
         {
             return Err(WeakTableError::InvalidPreparedCapacity);
         }
         let next_generation = admission
             .generation
-            .checked_add(1)
+            .next()
             .ok_or(WeakTableError::GenerationExhausted)?;
         let (bucket, reused_tombstone) = self.find_insert_bucket(hash)?;
-        let stored_slot = slot_u32
-            .checked_add(1)
-            .filter(|stored| *stored != TABLE_TOMBSTONE)
-            .ok_or(WeakTableError::SlotDomainExhausted)?;
         let next_tombstones = if reused_tombstone {
             self.tombstones
                 .checked_sub(1)
@@ -595,33 +537,32 @@ impl WeakTable {
         self.next_generation = next_generation;
         self.structural_version = admission.structural_version;
         let id = WeakEntryId {
-            slot: slot_u32,
+            slot,
             generation: admission.generation,
         };
-        self.entries[slot] = Some(WeakEntry {
+        self.entries[slot_index] = Some(WeakEntry {
             generation: admission.generation,
-            content_version: 1,
+            content_version: WeakEntryVersion::INITIAL,
             state: EntryState::Live,
             cached_hash: hash,
             weakref_bits,
             aux_bits,
             order_prev: self.order_tail,
-            order_next: SLOT_NONE,
-            pending_next: SLOT_NONE,
+            order_next: None,
+            pending_next: None,
         });
-        if self.order_tail != SLOT_NONE {
-            let tail = self.order_tail;
-            self.entries[tail as usize]
+        if let Some(tail) = self.order_tail {
+            self.entries[tail.index()]
                 .as_mut()
                 .ok_or(WeakTableError::InvalidPreparedCapacity)?
-                .order_next = slot_u32;
+                .order_next = Some(slot);
         } else {
-            self.order_head = slot_u32;
+            self.order_head = Some(slot);
         }
-        self.order_tail = slot_u32;
+        self.order_tail = Some(slot);
         self.live_len = next_live_len;
         self.tombstones = next_tombstones;
-        self.buckets[bucket] = stored_slot;
+        self.buckets[bucket] = WeakBucket::occupied(slot);
         Ok(id)
     }
 
@@ -647,19 +588,16 @@ impl WeakTable {
         if self.free_slots.len() == self.free_slots.capacity() {
             return Err(WeakTableError::InvalidPreparedCapacity);
         }
-        if order_prev != SLOT_NONE
+        if let Some(previous) = order_prev
             && self
                 .entries
-                .get(order_prev as usize)
+                .get(previous.index())
                 .is_none_or(Option::is_none)
         {
             return Err(WeakTableError::InvalidPreparedCapacity);
         }
-        if order_next != SLOT_NONE
-            && self
-                .entries
-                .get(order_next as usize)
-                .is_none_or(Option::is_none)
+        if let Some(next) = order_next
+            && self.entries.get(next.index()).is_none_or(Option::is_none)
         {
             return Err(WeakTableError::InvalidPreparedCapacity);
         }
@@ -694,29 +632,27 @@ impl WeakTable {
         }
 
         if let Some(bucket) = bucket {
-            self.buckets[bucket] = TABLE_TOMBSTONE;
+            self.buckets[bucket] = WeakBucket::TOMBSTONE;
         }
         self.tombstones = next_tombstones;
-        if order_prev != SLOT_NONE {
-            let prev = order_prev;
-            if let Some(entry) = self.entries[prev as usize].as_mut() {
+        if let Some(previous) = order_prev {
+            if let Some(entry) = self.entries[previous.index()].as_mut() {
                 entry.order_next = order_next;
             }
         } else {
             self.order_head = order_next;
         }
-        if order_next != SLOT_NONE {
-            let next = order_next;
-            if let Some(entry) = self.entries[next as usize].as_mut() {
+        if let Some(next) = order_next {
+            if let Some(entry) = self.entries[next.index()].as_mut() {
                 entry.order_prev = order_prev;
             }
         } else {
             self.order_tail = order_prev;
         }
-        let Some(entry) = self.entries[id.slot as usize].take() else {
+        let Some(entry) = self.entries[id.slot.index()].take() else {
             return Ok(None);
         };
-        self.free_slots.push(id.slot as usize);
+        self.free_slots.push(id.slot);
         self.live_len = next_live_len;
         if let Some(version) = next_version {
             self.structural_version = version;
@@ -741,7 +677,7 @@ impl WeakTable {
     fn detach_live_entry_versioned(
         &mut self,
         id: WeakEntryId,
-        content_version: u64,
+        content_version: WeakEntryVersion,
         structural: bool,
     ) -> Result<Option<WeakEntry>, WeakTableError> {
         if self
@@ -765,11 +701,8 @@ impl WeakTable {
         }
         if self.active_iterators != 0 {
             let pending_tail = self.pending_tail;
-            if pending_tail != SLOT_NONE
-                && self
-                    .entries
-                    .get(pending_tail as usize)
-                    .is_none_or(Option::is_none)
+            if let Some(tail) = pending_tail
+                && self.entries.get(tail.index()).is_none_or(Option::is_none)
             {
                 return Err(WeakTableError::InvalidPreparedCapacity);
             }
@@ -789,16 +722,18 @@ impl WeakTable {
                 return Err(WeakTableError::InvalidPreparedCapacity);
             };
             entry.state = EntryState::PendingDead;
-            entry.pending_next = SLOT_NONE;
-            if pending_tail == SLOT_NONE {
-                self.pending_head = id.slot;
-            } else if let Some(tail) = self.entries[pending_tail as usize].as_mut() {
-                tail.pending_next = id.slot;
+            entry.pending_next = None;
+            if let Some(tail) = pending_tail {
+                if let Some(entry) = self.entries[tail.index()].as_mut() {
+                    entry.pending_next = Some(id.slot);
+                }
+            } else {
+                self.pending_head = Some(id.slot);
             }
-            self.pending_tail = id.slot;
+            self.pending_tail = Some(id.slot);
             self.live_len = next_live_len;
             self.tombstones = next_tombstones;
-            self.buckets[bucket] = TABLE_TOMBSTONE;
+            self.buckets[bucket] = WeakBucket::TOMBSTONE;
             return Ok(None);
         }
         self.detach_entry(id, false)
@@ -816,31 +751,30 @@ impl WeakTable {
         &mut self,
         structural: bool,
     ) -> Result<Option<WeakEntry>, WeakTableError> {
-        let slot = self.pending_head;
-        if slot == SLOT_NONE {
+        let Some(slot) = self.pending_head else {
             return Ok(None);
-        }
+        };
         #[cfg(test)]
         {
             self.pending_queue_visits += 1;
         }
-        let Some(entry) = self.entries[slot as usize].as_ref() else {
-            self.pending_head = SLOT_NONE;
-            self.pending_tail = SLOT_NONE;
+        let Some(entry) = self.entries[slot.index()].as_ref() else {
+            self.pending_head = None;
+            self.pending_tail = None;
             return Ok(None);
         };
         debug_assert_eq!(entry.state, EntryState::PendingDead);
-        let id = entry.id(slot as usize);
+        let id = entry.id(slot);
         let next = entry.pending_next;
         if structural {
             self.next_structural_version()?;
         }
         self.pending_head = next;
-        if next == SLOT_NONE {
-            self.pending_tail = SLOT_NONE;
+        if next.is_none() {
+            self.pending_tail = None;
         }
-        if let Some(entry) = self.entries[slot as usize].as_mut() {
-            entry.pending_next = SLOT_NONE;
+        if let Some(entry) = self.entries[slot.index()].as_mut() {
+            entry.pending_next = None;
         }
         self.detach_entry(id, structural)
     }
@@ -850,10 +784,10 @@ impl WeakTable {
             .then(|| self.next_structural_version())
             .transpose()?;
         self.buckets.clear();
-        self.order_head = SLOT_NONE;
-        self.order_tail = SLOT_NONE;
-        self.pending_head = SLOT_NONE;
-        self.pending_tail = SLOT_NONE;
+        self.order_head = None;
+        self.order_tail = None;
+        self.pending_head = None;
+        self.pending_tail = None;
         self.free_slots.clear();
         self.live_len = 0;
         if let Some(version) = next_version {
@@ -864,7 +798,7 @@ impl WeakTable {
     }
 }
 
-pub(crate) struct WeakContainerState {
+struct WeakContainerState {
     kind: WeakContainerKind,
     table: RwLock<WeakTable>,
 }
@@ -903,7 +837,7 @@ impl WeakContainerState {
         };
         entry.content_version = entry
             .content_version
-            .checked_add(1)
+            .next()
             .ok_or(WeakTableError::ContentVersionExhausted)?;
         Ok(Some(std::mem::replace(&mut entry.aux_bits, value_bits)))
     }
@@ -960,7 +894,7 @@ fn prepare_insert(_py: &PyToken<'_>, state: &WeakContainerState) -> Result<Prepa
             crate::record_memory_error_without_allocation(_py);
             MoltObject::none().bits()
         })?;
-        buckets.resize(capacity, 0);
+        buckets.resize(capacity, WeakBucket::EMPTY);
         Some(buckets)
     } else {
         None
@@ -989,17 +923,13 @@ fn prepare_insert(_py: &PyToken<'_>, state: &WeakContainerState) -> Result<Prepa
     })
 }
 
-unsafe fn state_from_ptr(ptr: *mut u8) -> Option<&'static WeakContainerState> {
-    if ptr.is_null() || unsafe { object_type_id(ptr) } != TYPE_ID_WEAK_CONTAINER_STATE {
-        return None;
-    }
-    Some(unsafe { &*ptr.cast::<WeakContainerState>() })
+/// The caller keeps the checked object alive for each borrow of the result.
+unsafe fn state_from_ptr(ptr: *mut u8) -> Option<NonNull<WeakContainerState>> {
+    let ptr = NonNull::new(ptr)?;
+    (unsafe { object_type_id(ptr.as_ptr()) } == TYPE_ID_WEAK_CONTAINER_STATE).then(|| ptr.cast())
 }
 
-fn state_from_bits(
-    _py: &PyToken<'_>,
-    bits: u64,
-) -> Result<(*mut u8, &'static WeakContainerState), u64> {
+fn state_from_bits(_py: &PyToken<'_>, bits: u64) -> Result<NonNull<WeakContainerState>, u64> {
     let Some(ptr) = maybe_ptr_from_bits(bits) else {
         return Err(raise_exception::<u64>(
             _py,
@@ -1014,7 +944,7 @@ fn state_from_bits(
             "invalid weak container state",
         ));
     };
-    Ok((ptr, state))
+    Ok(state)
 }
 
 fn hash_from_bits(bits: u64) -> u64 {
@@ -1083,7 +1013,7 @@ fn find_matching(
     state: &WeakContainerState,
     key_bits: u64,
     hash: u64,
-) -> Result<(Option<WeakEntryId>, u64), u64> {
+) -> Result<(Option<WeakEntryId>, WeakStructuralVersion), u64> {
     let mut probe_step = 0;
     let mut observed_version = None;
     loop {
@@ -1186,8 +1116,8 @@ pub(crate) fn molt_weakcontainer_store_probe_attached_body(
     hash_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let (_, state) = match state_from_bits(_py, state_bits) {
-            Ok(value) => value,
+        let state = match state_from_bits(_py, state_bits) {
+            Ok(state) => unsafe { state.as_ref() },
             Err(bits) => return bits,
         };
         let hash = hash_from_bits(hash_bits);
@@ -1246,8 +1176,8 @@ pub(crate) fn molt_weakcontainer_store_commit_attached_body(
     hash_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let (_, state) = match state_from_bits(_py, state_bits) {
-            Ok(value) => value,
+        let state = match state_from_bits(_py, state_bits) {
+            Ok(state) => unsafe { state.as_ref() },
             Err(bits) => return bits,
         };
         if maybe_ptr_from_bits(weakref_bits).is_none() {
@@ -1372,19 +1302,19 @@ pub(crate) fn molt_weakcontainer_store_commit_attached_body(
                     inc_ref_bits(_py, weakref_bits);
                     let replaced = (|| -> Result<Option<(u64, WeakEntryId)>, WeakTableError> {
                         let mut table = state.write();
-                        let slot = id.slot as usize;
+                        let slot = id.slot;
                         if table.live_entry(id).is_none() {
                             Ok(None)
                         } else {
                             let generation = table.next_generation()?;
                             let next_generation = generation
-                                .checked_add(1)
+                                .next()
                                 .ok_or(WeakTableError::GenerationExhausted)?;
                             table.reserve_structural_version()?;
                             table.next_generation = next_generation;
                             let old = {
                                 let Some(entry) =
-                                    table.entries.get_mut(slot).and_then(Option::as_mut)
+                                    table.entries.get_mut(slot.index()).and_then(Option::as_mut)
                                 else {
                                     table.release_structural_reservation()?;
                                     return Err(WeakTableError::InvalidPreparedCapacity);
@@ -1392,10 +1322,7 @@ pub(crate) fn molt_weakcontainer_store_commit_attached_body(
                                 entry.generation = generation;
                                 std::mem::replace(&mut entry.weakref_bits, weakref_bits)
                             };
-                            let new_id = WeakEntryId {
-                                slot: slot as u32,
-                                generation,
-                            };
+                            let new_id = WeakEntryId { slot, generation };
                             Ok(Some((old, new_id)))
                         }
                     })();
@@ -1464,8 +1391,8 @@ pub(crate) fn molt_weakcontainer_get_attached_body(
     hash_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let (_, state) = match state_from_bits(_py, state_bits) {
-            Ok(value) => value,
+        let state = match state_from_bits(_py, state_bits) {
+            Ok(state) => unsafe { state.as_ref() },
             Err(bits) => return bits,
         };
         let hash = hash_from_bits(hash_bits);
@@ -1509,8 +1436,8 @@ pub(crate) fn molt_weakcontainer_take_attached_body(
     raise_missing_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let (_, state) = match state_from_bits(_py, state_bits) {
-            Ok(value) => value,
+        let state = match state_from_bits(_py, state_bits) {
+            Ok(state) => unsafe { state.as_ref() },
             Err(bits) => return bits,
         };
         let raise_missing = is_truthy(_py, obj_from_bits(raise_missing_bits));
@@ -1565,8 +1492,8 @@ pub(crate) fn molt_weakcontainer_contains_attached_body(
     hash_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let (_, state) = match state_from_bits(_py, state_bits) {
-            Ok(value) => value,
+        let state = match state_from_bits(_py, state_bits) {
+            Ok(state) => unsafe { state.as_ref() },
             Err(bits) => return bits,
         };
         let found = match find_matching(_py, state, key_bits, hash_from_bits(hash_bits)) {
@@ -1582,8 +1509,8 @@ pub(crate) fn molt_weakcontainer_len_attached_body(
     state_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let (_, state) = match state_from_bits(_py, state_bits) {
-            Ok(value) => value,
+        let state = match state_from_bits(_py, state_bits) {
+            Ok(state) => unsafe { state.as_ref() },
             Err(bits) => return bits,
         };
         if state.kind == WeakContainerKind::ValueDict {
@@ -1612,26 +1539,32 @@ pub(crate) fn molt_weakcontainer_iter_attached_body(
         if state_from_bits(_py, state_bits).is_err() {
             return MoltObject::none().bits();
         }
-        let projection = to_i64(obj_from_bits(projection_bits)).unwrap_or(-1);
-        if !matches!(projection, 1..=3) {
+        let Some(projection) =
+            to_i64(obj_from_bits(projection_bits)).and_then(WeakIteratorProjection::from_abi)
+        else {
             return raise_exception::<_>(
                 _py,
                 BuiltinExc::ValueError,
                 "invalid weak iterator projection",
             );
-        }
+        };
         let total = std::mem::size_of::<MoltHeader>() + molt_codegen_abi::WEAK_ITER_PAYLOAD_BYTES;
-        let iter_ptr = alloc_object(_py, total, TYPE_ID_ITER);
+        let iter_ptr = super::alloc_object_zeroed_unpublished_with_aux(
+            _py,
+            total,
+            TYPE_ID_ITER,
+            super::ObjectAuxPreselection::Default,
+        );
         if iter_ptr.is_null() {
             return MoltObject::none().bits();
         }
         inc_ref_bits(_py, state_bits);
         unsafe {
             super::layout::iter_set_target_bits(iter_ptr, state_bits);
-            iter_set_index(iter_ptr, 0);
+            iter_set_index(iter_ptr, WeakOrderCursor::Start.encode());
             iter_set_cached_tuple(iter_ptr, std::ptr::null_mut());
-            iter_set_expected_version(iter_ptr, WEAK_ITER_VERSION_UNSTARTED);
-            iter_set_projection(iter_ptr, projection as u64);
+            WeakIteratorState::at_payload(iter_ptr).write(WeakIteratorState::new(projection));
+            super::gc::gc_publish_initialized(_py, iter_ptr);
         }
         bits_from_ptr(iter_ptr)
     })
@@ -1640,10 +1573,11 @@ pub(crate) fn molt_weakcontainer_iter_attached_body(
 pub(crate) fn weakcontainer_iter_begin(
     _py: &PyToken<'_>,
     state_ptr: *mut u8,
-) -> Result<Option<u64>, u64> {
+) -> Result<Option<WeakStructuralVersion>, u64> {
     let Some(state) = (unsafe { state_from_ptr(state_ptr) }) else {
         return Ok(None);
     };
+    let state = unsafe { state.as_ref() };
     let mut table = state.write();
     let Some(next) = table.active_iterators.checked_add(1) else {
         return Err(raise_table_error(
@@ -1659,6 +1593,7 @@ pub(crate) fn weakcontainer_iter_finish(_py: &PyToken<'_>, state_ptr: *mut u8) {
     let Some(state) = (unsafe { state_from_ptr(state_ptr) }) else {
         return;
     };
+    let state = unsafe { state.as_ref() };
     let drain = match state.write().finish_iterator() {
         Ok(drain) => drain,
         Err(error) => {
@@ -1683,6 +1618,7 @@ pub(crate) fn weakcontainer_iter_finish_detach(
     let Some(state) = (unsafe { state_from_ptr(state_ptr) }) else {
         return;
     };
+    let state = unsafe { state.as_ref() };
     let drain = state
         .write()
         .finish_iterator()
@@ -1702,30 +1638,28 @@ pub(crate) fn weakcontainer_iter_finish_detach(
 pub(crate) fn weakcontainer_iter_next_value(
     _py: &PyToken<'_>,
     state_ptr: *mut u8,
-    cursor: usize,
-    expected_version: u64,
-    projection: u8,
-) -> Result<(usize, Option<u64>), u64> {
+    cursor: WeakOrderCursor,
+    expected_version: WeakStructuralVersion,
+    projection: WeakIteratorProjection,
+) -> Result<Option<(WeakOrderCursor, u64)>, u64> {
     let Some(state) = (unsafe { state_from_ptr(state_ptr) }) else {
-        return Ok((cursor, None));
+        return Ok(None);
     };
+    let state = unsafe { state.as_ref() };
     loop {
         let snapshot = {
             let table = state.read();
             if table.structural_version != expected_version {
                 None
-            } else if cursor == usize::MAX {
-                return Ok((cursor, None));
             } else {
-                let mut slot = if cursor == 0 {
-                    table.order_head
-                } else {
-                    (cursor - 1) as u32
+                let mut slot = match cursor {
+                    WeakOrderCursor::Start => table.order_head,
+                    WeakOrderCursor::At(slot) => Some(slot),
+                    WeakOrderCursor::End => return Ok(None),
                 };
                 let mut found = None;
-                while slot != SLOT_NONE {
-                    let current = slot;
-                    let Some(entry) = table.entries[current as usize].as_ref() else {
+                while let Some(current) = slot {
+                    let Some(entry) = table.entries[current.index()].as_ref() else {
                         break;
                     };
                     slot = entry.order_next;
@@ -1736,17 +1670,8 @@ pub(crate) fn weakcontainer_iter_next_value(
                     if !obj_from_bits(entry.aux_bits).is_none() {
                         inc_ref_bits(_py, entry.aux_bits);
                     }
-                    let next = if slot == SLOT_NONE {
-                        usize::MAX
-                    } else {
-                        slot as usize + 1
-                    };
-                    found = Some((
-                        entry.id(current as usize),
-                        next,
-                        entry.weakref_bits,
-                        entry.aux_bits,
-                    ));
+                    let next = slot.map_or(WeakOrderCursor::End, WeakOrderCursor::At);
+                    found = Some((entry.id(current), next, entry.weakref_bits, entry.aux_bits));
                     break;
                 }
                 Some(found)
@@ -1760,7 +1685,7 @@ pub(crate) fn weakcontainer_iter_next_value(
             ));
         };
         let Some((id, next, weakref_bits, aux_bits)) = snapshot else {
-            return Ok((cursor, None));
+            return Ok(None);
         };
         let referent = weakref_peek_owned(_py, weakref_bits);
         if referent.is_none() {
@@ -1778,12 +1703,12 @@ pub(crate) fn weakcontainer_iter_next_value(
             continue;
         }
         let value = match (state.kind, projection) {
-            (WeakContainerKind::KeyDict, WEAK_CONTAINER_PROJECTION_KEYS) => referent,
-            (WeakContainerKind::KeyDict, WEAK_CONTAINER_PROJECTION_VALUES) => {
+            (WeakContainerKind::KeyDict, WeakIteratorProjection::Keys) => referent,
+            (WeakContainerKind::KeyDict, WeakIteratorProjection::Values) => {
                 inc_ref_bits(_py, aux_bits);
                 Some(aux_bits)
             }
-            (WeakContainerKind::KeyDict, WEAK_CONTAINER_PROJECTION_ITEMS) => {
+            (WeakContainerKind::KeyDict, WeakIteratorProjection::Items) => {
                 let key = referent.unwrap_or(MoltObject::none().bits());
                 let tuple = alloc_tuple(_py, &[key, aux_bits]);
                 if tuple.is_null() {
@@ -1792,12 +1717,12 @@ pub(crate) fn weakcontainer_iter_next_value(
                     Some(bits_from_ptr(tuple))
                 }
             }
-            (WeakContainerKind::ValueDict, WEAK_CONTAINER_PROJECTION_KEYS) => {
+            (WeakContainerKind::ValueDict, WeakIteratorProjection::Keys) => {
                 inc_ref_bits(_py, aux_bits);
                 Some(aux_bits)
             }
-            (WeakContainerKind::ValueDict, WEAK_CONTAINER_PROJECTION_VALUES) => referent,
-            (WeakContainerKind::ValueDict, WEAK_CONTAINER_PROJECTION_ITEMS) => {
+            (WeakContainerKind::ValueDict, WeakIteratorProjection::Values) => referent,
+            (WeakContainerKind::ValueDict, WeakIteratorProjection::Items) => {
                 let Some(value) = referent else {
                     dec_ref_bits(_py, weakref_bits);
                     dec_ref_bits(_py, aux_bits);
@@ -1818,7 +1743,6 @@ pub(crate) fn weakcontainer_iter_next_value(
                 }
             }
             (WeakContainerKind::Set, _) => referent,
-            _ => None,
         };
         if let Some(bits) = referent
             && value != Some(bits)
@@ -1832,7 +1756,7 @@ pub(crate) fn weakcontainer_iter_next_value(
         if value.is_none() && exception_pending(_py) {
             return Err(MoltObject::none().bits());
         }
-        return Ok((next, value));
+        return Ok(value.map(|bits| (next, bits)));
     }
 }
 
@@ -1841,8 +1765,8 @@ pub(crate) fn molt_weakcontainer_refs_attached_body(
     state_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let (_, state) = match state_from_bits(_py, state_bits) {
-            Ok(value) => value,
+        let state = match state_from_bits(_py, state_bits) {
+            Ok(state) => unsafe { state.as_ref() },
             Err(bits) => return bits,
         };
         let refs: Vec<u64> = loop {
@@ -1860,9 +1784,8 @@ pub(crate) fn molt_weakcontainer_refs_attached_body(
             }
             let mut slot = table.order_head;
             let mut invalid_order = false;
-            while slot != SLOT_NONE {
-                let current = slot;
-                let Some(entry) = table.entries.get(current as usize).and_then(Option::as_ref)
+            while let Some(current) = slot {
+                let Some(entry) = table.entries.get(current.index()).and_then(Option::as_ref)
                 else {
                     invalid_order = true;
                     break;
@@ -1903,8 +1826,8 @@ pub(crate) fn molt_weakcontainer_pop_attached_body(
     state_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let (_, state) = match state_from_bits(_py, state_bits) {
-            Ok(value) => value,
+        let state = match state_from_bits(_py, state_bits) {
+            Ok(state) => unsafe { state.as_ref() },
             Err(bits) => return bits,
         };
         loop {
@@ -1912,9 +1835,8 @@ pub(crate) fn molt_weakcontainer_pop_attached_body(
                 let table = state.read();
                 let mut slot = table.order_tail;
                 let mut found = None;
-                while slot != SLOT_NONE {
-                    let current = slot;
-                    let Some(entry) = table.entries.get(current as usize).and_then(Option::as_ref)
+                while let Some(current) = slot {
+                    let Some(entry) = table.entries.get(current.index()).and_then(Option::as_ref)
                     else {
                         return raise_exception::<_>(
                             _py,
@@ -1924,7 +1846,7 @@ pub(crate) fn molt_weakcontainer_pop_attached_body(
                     };
                     slot = entry.order_prev;
                     if entry.state == EntryState::Live {
-                        found = Some(entry.id(current as usize));
+                        found = Some(entry.id(current));
                         break;
                     }
                 }
@@ -1999,8 +1921,8 @@ pub(crate) fn molt_weakcontainer_clear_attached_body(
     state_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let (_, state) = match state_from_bits(_py, state_bits) {
-            Ok(value) => value,
+        let state = match state_from_bits(_py, state_bits) {
+            Ok(state) => unsafe { state.as_ref() },
             Err(bits) => return bits,
         };
         let entries = match state.write().detach_all(true) {
@@ -2018,8 +1940,8 @@ pub(crate) fn molt_weakcontainer_dead_attached_body(
     weakref_bits: u64,
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
-        let (_, state) = match state_from_bits(_py, state_bits) {
-            Ok(value) => value,
+        let state = match state_from_bits(_py, state_bits) {
+            Ok(state) => unsafe { state.as_ref() },
             Err(bits) => return bits,
         };
         let Some(cookie) = weakref_container_cookie(_py, weakref_bits) else {
@@ -2065,6 +1987,7 @@ pub(crate) fn weakcontainer_target_dead(_py: &PyToken<'_>, cookie: WeakContainer
     let Some(state) = (unsafe { state_from_ptr(state_ptr) }) else {
         return;
     };
+    let state = unsafe { state.as_ref() };
     let detached = match state.write().target_dead(cookie.entry) {
         Ok(detached) => detached,
         Err(error) => {
@@ -2088,6 +2011,7 @@ pub(crate) fn weakcontainer_target_dead_detach(
     let Some(state) = (unsafe { state_from_ptr(state_ptr) }) else {
         return;
     };
+    let state = unsafe { state.as_ref() };
     let detached = state
         .write()
         .target_dead(cookie.entry)
@@ -2104,6 +2028,7 @@ pub(crate) fn weakcontainer_target_dead_detach_edge_count(cookie: WeakContainerC
     let Some(state) = (unsafe { state_from_ptr(state_ptr) }) else {
         return 0;
     };
+    let state = unsafe { state.as_ref() };
     let table = state.read();
     if table.active_iterators != 0 {
         return 0;
@@ -2122,6 +2047,7 @@ pub(crate) fn weakcontainer_iter_finish_detach_edge_count(state_ptr: *mut u8) ->
     let Some(state) = (unsafe { state_from_ptr(state_ptr) }) else {
         return 0;
     };
+    let state = unsafe { state.as_ref() };
     let table = state.read();
     if table.active_iterators != 1 {
         return 0;
@@ -2144,6 +2070,7 @@ pub(crate) unsafe fn weakcontainer_traverse(ptr: *mut u8, visit: &mut dyn FnMut(
     let Some(state) = (unsafe { state_from_ptr(ptr) }) else {
         return;
     };
+    let state = unsafe { state.as_ref() };
     // Cycle collection owns a stop-the-world epoch, so the internal visitor
     // may borrow state edges directly without per-object scratch allocation.
     let table = state.read();
@@ -2167,6 +2094,7 @@ pub(crate) unsafe fn weakcontainer_detach_state(
     let Some(state) = (unsafe { state_from_ptr(ptr) }) else {
         return;
     };
+    let state = unsafe { state.as_ref() };
     let entries = state
         .write()
         .detach_all(false)
@@ -2210,7 +2138,8 @@ mod tests {
     #[test]
     fn weak_entry_stays_cache_line_sized() {
         assert!(std::mem::size_of::<WeakEntry>() <= 64);
-        assert_eq!(std::mem::size_of::<u32>(), 4);
+        assert_eq!(std::mem::size_of::<WeakBucket>(), 4);
+        assert_eq!(std::mem::size_of::<Option<WeakSlot>>(), 4);
         assert!(
             std::mem::align_of::<WeakContainerState>()
                 <= molt_codegen_abi::HEADER_ALLOC_ALIGN_BYTES
@@ -2224,6 +2153,11 @@ mod tests {
         let b = insert(&mut table, 9, 12, 22);
         assert_eq!(table.next_candidate(1, 0), Some((a, 1)));
         assert_eq!(table.next_candidate(9, 0), Some((b, 2)));
+
+        let first = insert(&mut table, u64::MAX, 13, 23);
+        let second = insert(&mut table, u64::MAX, 14, 24);
+        assert_eq!(table.next_candidate(u64::MAX, 0), Some((first, 1)));
+        assert_eq!(table.next_candidate(u64::MAX, 1), Some((second, 2)));
     }
 
     #[test]
@@ -2270,7 +2204,7 @@ mod tests {
         let mut table = WeakTable::new();
         let capacity = WeakTable::capacity_for(1).expect("bucket capacity");
         let mut prepared = PreparedInsert {
-            buckets: Some(vec![0; capacity]),
+            buckets: Some(vec![WeakBucket::EMPTY; capacity]),
             bucket_len: Some(capacity),
             entries: Some(reserved_vec(8).expect("entry storage")),
             free_slots: Some(reserved_vec(8).expect("free-slot storage")),
@@ -2316,8 +2250,8 @@ mod tests {
         table.active_iterators = 1;
         assert!(table.target_dead(second).expect("second death").is_none());
         assert!(table.target_dead(third).expect("third death").is_none());
-        assert_eq!(table.pending_head, second.slot);
-        assert_eq!(table.pending_tail, third.slot);
+        assert_eq!(table.pending_head, Some(second.slot));
+        assert_eq!(table.pending_tail, Some(third.slot));
 
         let drained_second = table
             .detach_next_pending(false)
@@ -2341,37 +2275,49 @@ mod tests {
 
     #[test]
     fn identity_sentinels_never_collide_with_live_domains() {
-        const {
-            assert!(MAX_STRUCTURAL_VERSION < WEAK_ITER_VERSION_FINISHED);
-            assert!(WEAK_ITER_VERSION_FINISHED < WEAK_ITER_VERSION_UNSTARTED);
-        }
-        assert_eq!(GENERATION_EXHAUSTED, u64::MAX);
-        assert_eq!(SLOT_NONE, TABLE_TOMBSTONE);
-        assert!(MAX_SLOT_COUNT <= u32::MAX as usize);
+        assert!(WeakEntryGeneration::EXHAUSTED.next().is_none());
+        let highest = WeakSlot::from_index(WeakSlot::MAX_COUNT - 1).expect("maximum slot");
+        assert!(WeakSlot::from_index(WeakSlot::MAX_COUNT).is_none());
+        assert!(matches!(WeakBucket::EMPTY.entry(), WeakBucketEntry::Empty));
+        assert!(matches!(
+            WeakBucket::TOMBSTONE.entry(),
+            WeakBucketEntry::Tombstone
+        ));
+        assert!(
+            matches!(WeakBucket::occupied(highest).entry(), WeakBucketEntry::Occupied(slot) if slot == highest)
+        );
+        let cursor = WeakOrderCursor::At(highest);
+        assert_eq!(WeakOrderCursor::decode(cursor.encode()), Some(cursor));
     }
 
     #[test]
     fn exhausted_counters_and_slot_domain_fail_before_mutation() {
         let mut table = WeakTable::new();
         let id = insert(&mut table, 1, 11, 21);
-        table.structural_version = MAX_STRUCTURAL_VERSION;
+        table.structural_version = WeakStructuralVersion::MAX;
         assert!(matches!(
             table.detach_live_entry(id, true),
             Err(WeakTableError::StructuralVersionExhausted)
         ));
         assert!(table.live_entry(id).is_some());
 
-        table.next_generation = GENERATION_EXHAUSTED;
+        table.next_generation = WeakEntryGeneration::EXHAUSTED;
         assert_eq!(
             table.admit_insert().map(|_| ()),
             Err(WeakTableError::GenerationExhausted)
         );
-        assert!(!WeakTable::slot_domain_admits(MAX_SLOT_COUNT, false));
-        assert!(WeakTable::slot_domain_admits(MAX_SLOT_COUNT, true));
+        assert_eq!(
+            WeakTable::admit_slot(WeakSlot::MAX_COUNT, None),
+            Err(WeakTableError::SlotDomainExhausted)
+        );
+        assert_eq!(
+            WeakTable::admit_slot(WeakSlot::MAX_COUNT, Some(id.slot)),
+            Ok(id.slot)
+        );
 
         let entry = table.live_entry_mut(id).expect("live entry");
-        entry.content_version = u64::MAX;
-        assert!(entry.content_version.checked_add(1).is_none());
+        entry.content_version = WeakEntryVersion::MAX;
+        assert!(entry.content_version.next().is_none());
     }
 
     #[test]
@@ -2386,7 +2332,7 @@ mod tests {
         );
 
         let mut table = WeakTable::new();
-        table.buckets = vec![0; 8];
+        table.buckets = vec![WeakBucket::EMPTY; 8];
         table.live_len = usize::MAX;
         assert_eq!(
             table.needs_bucket_rebuild_for_insert(),
@@ -2394,14 +2340,14 @@ mod tests {
         );
 
         table.live_len = 0;
-        table.structural_version = MAX_STRUCTURAL_VERSION;
+        table.structural_version = WeakStructuralVersion::MAX;
         table.structural_reservations = 1;
         assert_eq!(
             table.consume_structural_reservation(),
             Err(WeakTableError::StructuralVersionExhausted)
         );
         assert_eq!(table.structural_reservations, 1);
-        assert_eq!(table.structural_version, MAX_STRUCTURAL_VERSION);
+        assert_eq!(table.structural_version, WeakStructuralVersion::MAX);
 
         table.structural_reservations = 0;
         assert_eq!(
@@ -2411,12 +2357,6 @@ mod tests {
         assert_eq!(
             table.finish_iterator(),
             Err(WeakTableError::IteratorCountExhausted)
-        );
-
-        table.free_slots.push(MAX_SLOT_COUNT);
-        assert_eq!(
-            table.admit_insert().map(|_| ()),
-            Err(WeakTableError::SlotDomainExhausted)
         );
     }
 }

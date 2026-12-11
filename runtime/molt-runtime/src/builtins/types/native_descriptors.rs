@@ -9,20 +9,80 @@
 //! registry. No host function pointer is embedded in the object.
 
 use super::*;
-use crate::BuiltinExc;
 use crate::builtins::functions::native_callable::{NativeCallableKind, NativeCallableSpec};
+use crate::object::function_metadata::CallableMetadata;
 pub(crate) use crate::object::layout::{
     NativeDescriptorFlavor, native_descriptor_deleter_bits, native_descriptor_doc_bits,
     native_descriptor_flavor, native_descriptor_getter_bits, native_descriptor_name_bits,
     native_descriptor_owner_bits, native_descriptor_setter_bits,
 };
+use crate::{BuiltinExc, NameId};
 use crate::{TYPE_ID_MODULE, call_callable3};
+use molt_codegen_abi::{
+    ContextProperty, IoOperation, NativeDescriptorFamily, NativeDescriptorSelectorWire,
+    NumericMember, PartialMember, SentinelMember, WrapperMemberSelector,
+};
+use molt_cpython_abi::api::typeobj::TypeAttributeField;
+use molt_obj_model::ExceptionAttributeField;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum NativeDescriptorSelector {
+    NoSelector,
+    StructSequence(u32),
+    Callable(CallableMetadata),
+    RootMetadata(TypeAttributeField),
+    Exception(ExceptionAttributeField),
+    Wrapper(WrapperMemberSelector),
+    Numeric(NumericMember),
+    Io(IoOperation),
+    Partial(PartialMember),
+    Sentinel(SentinelMember),
+    Context(ContextProperty),
+}
+
+impl NativeDescriptorSelector {
+    pub(crate) const fn wire(self) -> NativeDescriptorSelectorWire {
+        use NativeDescriptorFamily as Family;
+        let (family, code) = match self {
+            Self::NoSelector => (Family::NoSelector, 0),
+            Self::StructSequence(index) => (Family::StructSequence, index),
+            Self::Callable(field) => (Family::Callable, field.operation()),
+            Self::RootMetadata(field) => (Family::RootMetadata, field as u32),
+            Self::Exception(field) => (Family::Exception, field.operation()),
+            Self::Wrapper(field) => (Family::Wrapper, field as u32),
+            Self::Numeric(field) => (Family::Numeric, field as u32),
+            Self::Io(field) => (Family::Io, field as u32),
+            Self::Partial(field) => (Family::Partial, field as u32),
+            Self::Sentinel(field) => (Family::Sentinel, field as u32),
+            Self::Context(field) => (Family::Context, field as u32),
+        };
+        NativeDescriptorSelectorWire { family, code }
+    }
+
+    pub(crate) fn from_wire(wire: NativeDescriptorSelectorWire) -> Option<Self> {
+        use NativeDescriptorFamily as Family;
+        let code = wire.code;
+        Some(match wire.family {
+            Family::NoSelector if code == 0 => Self::NoSelector,
+            Family::NoSelector => return None,
+            Family::StructSequence => Self::StructSequence(code),
+            Family::Callable => Self::Callable(CallableMetadata::from_operation(code)?),
+            Family::RootMetadata => Self::RootMetadata(TypeAttributeField::from_abi(code)?),
+            Family::Exception => Self::Exception(ExceptionAttributeField::from_operation(code)?),
+            Family::Wrapper => Self::Wrapper(WrapperMemberSelector::from_abi(code)?),
+            Family::Numeric => Self::Numeric(NumericMember::from_abi(code)?),
+            Family::Io => Self::Io(IoOperation::from_abi(code)?),
+            Family::Partial => Self::Partial(PartialMember::from_abi(code)?),
+            Family::Sentinel => Self::Sentinel(SentinelMember::from_abi(code)?),
+            Family::Context => Self::Context(ContextProperty::from_abi(code)?),
+        })
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct NativeDescriptorSpec {
     pub(crate) flavor: NativeDescriptorFlavor,
-    /// Scalar callback selector; zero means the callback needs no selector.
-    pub(crate) operation: u32,
+    pub(crate) operation: NativeDescriptorSelector,
     pub(crate) owner: u64,
     pub(crate) name: u64,
     pub(crate) doc: u64,
@@ -31,26 +91,17 @@ pub(crate) struct NativeDescriptorSpec {
     pub(crate) deleter: u64,
 }
 
-impl NativeDescriptorFlavor {
-    fn type_name(self) -> &'static str {
-        match self {
-            Self::Member | Self::ManagedSlot | Self::CallableMember => "member_descriptor",
-            Self::GetSet
-            | Self::InstanceDictionary
-            | Self::InstanceWeakref
-            | Self::CallableGetSet
-            | Self::RootMetadata => "getset_descriptor",
-        }
+fn descriptor_type_name(flavor: NativeDescriptorFlavor) -> &'static str {
+    match flavor {
+        NativeDescriptorFlavor::Member
+        | NativeDescriptorFlavor::ManagedSlot
+        | NativeDescriptorFlavor::CallableMember => "member_descriptor",
+        NativeDescriptorFlavor::GetSet
+        | NativeDescriptorFlavor::InstanceDictionary
+        | NativeDescriptorFlavor::InstanceWeakref
+        | NativeDescriptorFlavor::CallableGetSet
+        | NativeDescriptorFlavor::RootMetadata => "getset_descriptor",
     }
-}
-
-fn insert_class_attr(py: &PyToken<'_>, dict: *mut u8, name: &[u8], value: u64) -> bool {
-    let Some(name) = dynamic_attr_name_bits(py, name) else {
-        return false;
-    };
-    let stored = unsafe { dict_set_in_place(py, dict, name, value) };
-    dec_ref_bits(py, name);
-    stored
 }
 
 fn build_descriptor_class(py: &PyToken<'_>, flavor: NativeDescriptorFlavor, name: &str) -> u64 {
@@ -80,12 +131,12 @@ fn build_descriptor_class(py: &PyToken<'_>, flavor: NativeDescriptorFlavor, name
             ClassEdgeOwnership::Owned,
         )
     } {
-        return runtime_class_init_failed(py, class, flavor.type_name());
+        return runtime_class_init_failed(py, class, descriptor_type_name(flavor));
     }
     let base_result = molt_class_set_base_attached_body(py, class, builtins.object);
     dec_ref_bits(py, base_result);
     if exception_pending(py) {
-        return runtime_class_init_failed(py, class, flavor.type_name());
+        return runtime_class_init_failed(py, class, descriptor_type_name(flavor));
     }
 
     let new = crate::builtins::methods::builtin_variadic_func_bits(
@@ -144,24 +195,24 @@ fn build_descriptor_class(py: &PyToken<'_>, flavor: NativeDescriptorFlavor, name
         .into_iter()
         .any(|bits| bits == 0 || exception_pending(py))
     {
-        return runtime_class_init_failed(py, class, flavor.type_name());
+        return runtime_class_init_failed(py, class, descriptor_type_name(flavor));
     }
     let dict_bits = unsafe { class_dict_bits(class_ptr) };
     let Some(dict) = obj_from_bits(dict_bits).as_ptr() else {
-        return runtime_class_init_failed(py, class, flavor.type_name());
+        return runtime_class_init_failed(py, class, descriptor_type_name(flavor));
     };
     let module_ptr = alloc_string(py, b"builtins");
     if module_ptr.is_null() {
-        return runtime_class_init_failed(py, class, flavor.type_name());
+        return runtime_class_init_failed(py, class, descriptor_type_name(flavor));
     }
     let module = MoltObject::from_ptr(module_ptr).bits();
-    let complete = insert_class_attr(py, dict, b"__module__", module)
-        && insert_class_attr(py, dict, b"__new__", new)
-        && insert_class_attr(py, dict, b"__get__", get)
-        && insert_class_attr(py, dict, b"__set__", set)
-        && insert_class_attr(py, dict, b"__delete__", delete)
-        && insert_class_attr(py, dict, b"__repr__", repr)
-        && insert_class_attr(py, dict, b"__reduce__", reduce);
+    let complete = set_class_method(py, dict, NameId::DunderModule, module)
+        && set_class_method(py, dict, NameId::DunderNew, new)
+        && set_class_method(py, dict, NameId::DunderGet, get)
+        && set_class_method(py, dict, NameId::DunderSet, set)
+        && set_class_method(py, dict, NameId::DunderDelete, delete)
+        && set_class_method(py, dict, NameId::DunderRepr, repr)
+        && set_class_method(py, dict, NameId::DunderReduce, reduce);
     dec_ref_bits(py, module);
     if !complete
         || unsafe { crate::object::class_finish_definition(py, class_ptr) }.is_err()
@@ -170,7 +221,7 @@ fn build_descriptor_class(py: &PyToken<'_>, flavor: NativeDescriptorFlavor, name
                 .apply(py, class_ptr)
         }
     {
-        return runtime_class_init_failed(py, class, flavor.type_name());
+        return runtime_class_init_failed(py, class, descriptor_type_name(flavor));
     }
     class
 }
@@ -348,7 +399,7 @@ fn descriptor_ptr(
             BuiltinExc::SystemError,
             &format!(
                 "{} object has an inconsistent native descriptor class edge",
-                flavor.type_name(),
+                descriptor_type_name(flavor),
             ),
         );
     }
@@ -555,7 +606,7 @@ pub(crate) unsafe fn native_descriptor_get(
     instance: Option<u64>,
     owner: Option<u64>,
 ) -> Result<u64, ()> {
-    let (ptr, flavor) = descriptor_ptr(py, descriptor, "__get__").ok_or(())?;
+    let (ptr, flavor) = descriptor_ptr(py, descriptor, NameId::DunderGet.as_str()).ok_or(())?;
     let Some(instance) = instance else {
         if owner.is_none() {
             raise_exception::<()>(py, BuiltinExc::TypeError, "__get__(None, None) is invalid");
@@ -600,10 +651,16 @@ pub(crate) unsafe fn native_descriptor_get(
         NativeDescriptorFlavor::CallableGetSet | NativeDescriptorFlavor::CallableMember
     ) {
         let _inputs = DescriptorInputs::new(py, [descriptor, instance]);
-        let field = crate::builtins::functions::native_callable::CallableMetadata::from_operation(
-            unsafe { crate::object::layout::native_descriptor_operation(ptr) }.unwrap(),
-        )
-        .unwrap();
+        let Some(NativeDescriptorSelector::Callable(field)) =
+            (unsafe { crate::object::layout::native_descriptor_operation(ptr) })
+        else {
+            raise_exception::<()>(
+                py,
+                BuiltinExc::SystemError,
+                "invalid callable metadata operation",
+            );
+            return Err(());
+        };
         let Some(object) = obj_from_bits(instance).as_ptr() else {
             raise_exception::<()>(
                 py,
@@ -624,9 +681,8 @@ pub(crate) unsafe fn native_descriptor_get(
     }
     if flavor == NativeDescriptorFlavor::RootMetadata {
         let _inputs = DescriptorInputs::new(py, [descriptor, instance]);
-        let operation = unsafe { crate::object::layout::native_descriptor_operation(ptr) }.unwrap();
-        let Some(field) =
-            molt_cpython_abi::api::typeobj::TypeAttributeField::from_operation(operation)
+        let Some(NativeDescriptorSelector::RootMetadata(field)) =
+            (unsafe { crate::object::layout::native_descriptor_operation(ptr) })
         else {
             raise_exception::<()>(
                 py,
@@ -659,11 +715,11 @@ pub(crate) unsafe fn native_descriptor_mutate(
     value: Option<u64>,
 ) -> Result<(), ()> {
     let method = if value.is_some() {
-        "__set__"
+        NameId::DunderSet
     } else {
-        "__delete__"
+        NameId::DunderDelete
     };
-    let (ptr, flavor) = descriptor_ptr(py, descriptor, method).ok_or(())?;
+    let (ptr, flavor) = descriptor_ptr(py, descriptor, method.as_str()).ok_or(())?;
     if flavor == NativeDescriptorFlavor::ManagedSlot {
         let _inputs = DescriptorInputs::new(
             py,
@@ -718,10 +774,16 @@ pub(crate) unsafe fn native_descriptor_mutate(
                 value.unwrap_or(MoltObject::none().bits()),
             ],
         );
-        let field = crate::builtins::functions::native_callable::CallableMetadata::from_operation(
-            unsafe { crate::object::layout::native_descriptor_operation(ptr) }.unwrap(),
-        )
-        .unwrap();
+        let Some(NativeDescriptorSelector::Callable(field)) =
+            (unsafe { crate::object::layout::native_descriptor_operation(ptr) })
+        else {
+            raise_exception::<()>(
+                py,
+                BuiltinExc::SystemError,
+                "invalid callable metadata operation",
+            );
+            return Err(());
+        };
         let Some(object) = obj_from_bits(instance).as_ptr() else {
             raise_exception::<()>(
                 py,
@@ -743,9 +805,8 @@ pub(crate) unsafe fn native_descriptor_mutate(
                 value.unwrap_or(MoltObject::none().bits()),
             ],
         );
-        let operation = unsafe { crate::object::layout::native_descriptor_operation(ptr) }.unwrap();
-        let Some(field) =
-            molt_cpython_abi::api::typeobj::TypeAttributeField::from_operation(operation)
+        let Some(NativeDescriptorSelector::RootMetadata(field)) =
+            (unsafe { crate::object::layout::native_descriptor_operation(ptr) })
         else {
             raise_exception::<()>(
                 py,
@@ -845,7 +906,7 @@ pub(crate) unsafe fn native_descriptor_metadata(
 
 /// CPython-style stable representation of member and getset descriptors.
 pub(crate) unsafe fn native_descriptor_repr(py: &PyToken<'_>, descriptor: u64) -> u64 {
-    let Some((ptr, flavor)) = descriptor_ptr(py, descriptor, "__repr__") else {
+    let Some((ptr, flavor)) = descriptor_ptr(py, descriptor, NameId::DunderRepr.as_str()) else {
         return MoltObject::none().bits();
     };
     let (name, owner) = unsafe { descriptor_text(ptr) };
@@ -880,7 +941,7 @@ pub(crate) unsafe fn native_descriptor_reduce(py: &PyToken<'_>, descriptor: u64)
     if exception_pending(py) {
         return MoltObject::none().bits();
     }
-    let Some((ptr, _)) = descriptor_ptr(py, descriptor, "__reduce__") else {
+    let Some((ptr, _)) = descriptor_ptr(py, descriptor, NameId::DunderReduce.as_str()) else {
         return MoltObject::none().bits();
     };
     let owner = unsafe { native_descriptor_owner_bits(ptr) };
@@ -922,11 +983,12 @@ fn native_descriptor_method(
     kwargs_bits: u64,
 ) -> u64 {
     let method = match operation {
-        NativeDescriptorOperation::New => "__new__",
-        NativeDescriptorOperation::Get => "__get__",
-        NativeDescriptorOperation::Set => "__set__",
-        NativeDescriptorOperation::Delete => "__delete__",
-    };
+        NativeDescriptorOperation::New => NameId::DunderNew,
+        NativeDescriptorOperation::Get => NameId::DunderGet,
+        NativeDescriptorOperation::Set => NameId::DunderSet,
+        NativeDescriptorOperation::Delete => NameId::DunderDelete,
+    }
+    .as_str();
     let Some(args) = call_vararg_args(py, method, args_bits) else {
         return MoltObject::none().bits();
     };
@@ -977,7 +1039,7 @@ fn native_descriptor_method(
             BuiltinExc::TypeError,
             &format!(
                 "descriptor '{method}' for '{}' objects expected {expected} arguments, got {}",
-                flavor.type_name(),
+                descriptor_type_name(flavor),
                 args.len(),
             ),
         );
@@ -1116,9 +1178,9 @@ mod tests {
 
     #[test]
     fn descriptor_control_roundtrips_operation_without_growing_payload_and_rejects_corruption() {
-        use crate::object::layout::{
-            NATIVE_DESCRIPTOR_PREFIX_WORDS, NATIVE_DESCRIPTOR_REFERENCE_WORDS,
-            native_descriptor_control, native_descriptor_operation,
+        use crate::object::layout::native_descriptor_operation;
+        use molt_codegen_abi::{
+            NativeDescriptorControl, NativeDescriptorPayload, NativeDescriptorReference,
         };
         let _transaction = crate::test_support::RuntimeTestTransaction::new();
         crate::with_gil_entry_nopanic!(py, {
@@ -1127,15 +1189,19 @@ mod tests {
             let callback = callback_bits(py);
             let none = MoltObject::none().bits();
             let mut payload_size = None;
-            assert_eq!(NATIVE_DESCRIPTOR_REFERENCE_WORDS, 6);
-            assert_eq!(NATIVE_DESCRIPTOR_PREFIX_WORDS, 7);
+            assert_eq!(NativeDescriptorReference::ALL.len(), 6);
+            assert_eq!(std::mem::size_of::<NativeDescriptorPayload>(), 56);
             assert_eq!(NativeDescriptorFlavor::from_raw(0x101), None);
             for flavor in [
                 NativeDescriptorFlavor::Member,
                 NativeDescriptorFlavor::GetSet,
                 NativeDescriptorFlavor::ManagedSlot,
             ] {
-                for operation in [0, 1, u32::MAX] {
+                for operation in [
+                    NativeDescriptorSelector::NoSelector,
+                    NativeDescriptorSelector::StructSequence(1),
+                    NativeDescriptorSelector::StructSequence(u32::MAX),
+                ] {
                     let descriptor = alloc_native_descriptor(
                         py,
                         NativeDescriptorSpec {
@@ -1156,20 +1222,29 @@ mod tests {
                         assert_eq!(size, *payload_size.get_or_insert(size));
                         assert_eq!(native_descriptor_flavor(ptr), Some(flavor));
                         assert_eq!(native_descriptor_operation(ptr), Some(operation));
-                        let control = ptr.cast::<u64>().add(NATIVE_DESCRIPTOR_REFERENCE_WORDS);
-                        let valid = native_descriptor_control(flavor, operation);
-                        assert_eq!(*control, valid);
+                        let payload = ptr.cast::<NativeDescriptorPayload>();
+                        let control = &raw mut (*payload).control;
+                        let tag = NativeDescriptorControl::new(flavor, operation.wire());
+                        assert_eq!(*control, tag);
                         for corrupt in [
-                            valid | (1_u64 << 40),
-                            valid | (1_u64 << 63),
-                            valid & !0xff,
-                            (valid & !0xff) | 0xff,
+                            NativeDescriptorControl::from_raw(
+                                tag.as_raw() | (1_u64 << (u64::BITS - 1)),
+                            ),
+                            NativeDescriptorControl::from_raw(0),
+                            NativeDescriptorControl::from_raw(u64::MAX),
+                            NativeDescriptorControl::new(
+                                flavor,
+                                NativeDescriptorSelectorWire {
+                                    family: NativeDescriptorFamily::NoSelector,
+                                    code: 1,
+                                },
+                            ),
                         ] {
                             *control = corrupt;
                             assert_eq!(native_descriptor_flavor(ptr), None);
                             assert_eq!(native_descriptor_operation(ptr), None);
                         }
-                        *control = valid;
+                        *control = tag;
                     }
                     dec_ref_bits(py, descriptor);
                 }
@@ -1218,7 +1293,7 @@ mod tests {
                         py,
                         NativeDescriptorSpec {
                             flavor: NativeDescriptorFlavor::GetSet,
-                            operation: 0,
+                            operation: crate::builtins::types::NativeDescriptorSelector::NoSelector,
                             owner: declaring,
                             name,
                             doc: none,
@@ -1238,14 +1313,11 @@ mod tests {
                 inc_ref_bits(py, callable);
 
                 let mut class: PyTypeObject = std::mem::zeroed();
-                class.ob_base.ob_base.ob_refcnt = 1;
+                class.ob_base.ob_base.refcount.set(1);
                 class.ob_base.ob_base.ob_type = &raw mut PyType_Type;
                 class.tp_base = &raw mut PyBaseObject_Type;
                 class.tp_name = c"NativeReceiverProjection".as_ptr();
-                let mut value = PyObject {
-                    ob_refcnt: 1,
-                    ob_type: &raw mut class,
-                };
+                let mut value = PyObject::new(1, &raw mut class);
                 let class_bits = GLOBAL_BRIDGE
                     .molt_value_for_pyobj((&raw mut class).cast())
                     .unwrap();
@@ -1416,8 +1488,8 @@ mod tests {
                 ] {
                     dec_ref_bits(py, owned);
                 }
-                assert_eq!(value.ob_refcnt, 1);
-                assert_eq!(class.ob_base.ob_base.ob_refcnt, 1);
+                assert_eq!(value.refcount.get(), 1);
+                assert_eq!(class.ob_base.ob_base.refcount.get(), 1);
             }
         });
     }
@@ -1522,7 +1594,7 @@ mod tests {
                 py,
                 NativeDescriptorSpec {
                     flavor: NativeDescriptorFlavor::GetSet,
-                    operation: 0,
+                    operation: crate::builtins::types::NativeDescriptorSelector::NoSelector,
                     owner,
                     name,
                     doc: none,
@@ -1699,7 +1771,7 @@ mod tests {
                 py,
                 NativeDescriptorSpec {
                     flavor: NativeDescriptorFlavor::GetSet,
-                    operation: 0,
+                    operation: crate::builtins::types::NativeDescriptorSelector::NoSelector,
                     owner,
                     name,
                     doc: none,
@@ -1720,7 +1792,7 @@ mod tests {
                 member_descriptor_class(py),
                 crate::builtins::types::NativeDescriptorSpec {
                     flavor: NativeDescriptorFlavor::GetSet,
-                    operation: 0,
+                    operation: crate::builtins::types::NativeDescriptorSelector::NoSelector,
                     owner,
                     name,
                     doc: none,
@@ -1763,7 +1835,7 @@ mod tests {
                     py,
                     NativeDescriptorSpec {
                         flavor,
-                        operation: 0,
+                        operation: crate::builtins::types::NativeDescriptorSelector::NoSelector,
                         owner: builtin_classes(py).int,
                         name,
                         doc: none,
@@ -1819,7 +1891,7 @@ mod tests {
                 py,
                 NativeDescriptorSpec {
                     flavor: NativeDescriptorFlavor::GetSet,
-                    operation: u32::MAX,
+                    operation: NativeDescriptorSelector::NoSelector,
                     owner,
                     name,
                     doc,
@@ -1873,7 +1945,7 @@ mod tests {
                 py,
                 NativeDescriptorSpec {
                     flavor: NativeDescriptorFlavor::Member,
-                    operation: 0,
+                    operation: crate::builtins::types::NativeDescriptorSelector::NoSelector,
                     owner: builtin_classes(py).int,
                     name,
                     doc: none,

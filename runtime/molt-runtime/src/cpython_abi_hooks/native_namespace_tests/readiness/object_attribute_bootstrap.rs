@@ -54,7 +54,7 @@ fn ordinary_readied_child_uses_inherited_object_slots_for_its_descriptors() {
         },
     ];
     let mut kind = NativeType::<PyTypeObject>::new();
-    kind.ob_base.ob_base.ob_refcnt = 1;
+    kind.ob_base.ob_base.refcount.set(1);
     kind.tp_name = c"OrdinaryDescriptorChild".as_ptr();
     kind.tp_basicsize = std::mem::size_of::<Receiver>() as Py_ssize_t;
     // The declaration table retains its typed pointer through readiness.
@@ -65,10 +65,7 @@ fn ordinary_readied_child_uses_inherited_object_slots_for_its_descriptors() {
     assert!(kind.tp_getattro.is_some() && kind.tp_setattro.is_some());
 
     let mut receiver = Receiver {
-        object: PyObject {
-            ob_refcnt: 1,
-            ob_type: &raw mut *kind,
-        },
+        object: PyObject::new(1, &raw mut *kind),
         reads: 0,
         writes: 0,
         deletes: 0,
@@ -114,6 +111,6 @@ fn ordinary_readied_child_uses_inherited_object_slots_for_its_descriptors() {
         (receiver.reads, receiver.writes, receiver.deletes),
         (2, 2, 2)
     );
-    assert_eq!(receiver.object.ob_refcnt, 1);
+    assert_eq!(receiver.object.refcount.get(), 1);
     assert!(unsafe { errors::PyErr_Occurred() }.is_null());
 }

@@ -20,7 +20,7 @@ use std::cell::{Cell, RefCell};
 use std::ptr::NonNull;
 
 use super::{
-    HEADER_FLAG_SCOPED, ObjectAuxSnapshot, TYPE_ID_CONTEXT_BITMAP_NODE,
+    HEADER_FLAG_SCOPED, ObjectAuxStorage, TYPE_ID_CONTEXT_BITMAP_NODE,
     TYPE_ID_CONTEXT_COLLISION_NODE, TYPE_ID_DICT, TYPE_ID_EXCEPTION, TYPE_ID_FILTER,
     TYPE_ID_FROZENSET, TYPE_ID_LIST, TYPE_ID_OBJECT, TYPE_ID_SET, TYPE_ID_TRACEBACK_PAYLOAD,
     TYPE_ID_TUPLE, gc,
@@ -51,7 +51,7 @@ pub(super) struct TerminalRelease {
     pub(super) type_id: u32,
     pub(super) header_flags: u32,
     pub(super) header_size_class: u16,
-    pub(super) header_aux: ObjectAuxSnapshot,
+    pub(super) header_aux: ObjectAuxStorage,
 }
 
 /// A zero-reference object whose release waits.

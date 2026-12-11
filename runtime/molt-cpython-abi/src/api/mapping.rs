@@ -88,7 +88,7 @@ pub(crate) unsafe fn dict_mutate(
     key: *mut PyObject,
     value: *mut PyObject,
     delete: bool,
-    publish: Option<unsafe extern "C" fn(*mut std::ffi::c_void) -> i32>,
+    publish: Option<crate::hooks::DictPublishCallback>,
     context: *mut std::ffi::c_void,
 ) -> c_int {
     if op.is_null() || key.is_null() || (!delete && value.is_null()) {
@@ -1004,7 +1004,6 @@ mod dict_anchor_tests {
     #[test]
     fn getitemstring_witherror_null_key_is_bad_internal_call() {
         let _thread_state = crate::api::object::AbiTestThreadStateTransaction::new();
-        crate::bridge::init_tag_table();
         unsafe {
             crate::api::errors::PyErr_Clear();
             let recv = GLOBAL_BRIDGE.owned_handle_to_pyobj(MoltObject::from_int(0xD1C7).bits());

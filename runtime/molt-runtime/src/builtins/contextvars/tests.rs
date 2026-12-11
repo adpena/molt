@@ -180,8 +180,8 @@ fn copies_share_roots_but_tokens_require_the_original_context_identity() {
         let copy = copy_current(py).unwrap();
         assert_ne!(origin, copy);
         assert_eq!(
-            unsafe { context(origin).root },
-            unsafe { context(copy).root },
+            unsafe { (*context_ptr(origin)).root },
+            unsafe { (*context_ptr(copy)).root },
             "copy must retain one persistent root"
         );
         {
@@ -251,7 +251,7 @@ fn collision_persistence_removal_and_iteration_keep_every_physical_edge() {
             tokens.push(set_variable(py, var, integer(i as i64)).unwrap());
         }
         let snapshot = copy_current(py).unwrap();
-        let root = unsafe { context(snapshot).root };
+        let root = unsafe { (*context_ptr(snapshot)).root };
         let mut cursor = trie::Cursor::new(root);
         let mut got = Vec::new();
         while let Some((k, v)) = cursor.next() {
@@ -268,8 +268,8 @@ fn collision_persistence_removal_and_iteration_keep_every_physical_edge() {
         for (&var, &token) in vars.iter().zip(&tokens).rev() {
             assert!(reset_variable(py, var, token));
         }
-        assert_eq!(unsafe { context(current(py).unwrap()).len }, 0);
-        assert_eq!(unsafe { context(current(py).unwrap()).root }, 0);
+        assert_eq!(unsafe { (*context_ptr(current(py).unwrap())).len }, 0);
+        assert_eq!(unsafe { (*context_ptr(current(py).unwrap())).root }, 0);
         for (i, &var) in vars.iter().enumerate() {
             assert_eq!(
                 trie::lookup(root, var, var_hash(var)),
@@ -300,10 +300,10 @@ fn nested_enter_restores_previous_and_same_context_reentry_fails() {
             errors::PyErr_Clear();
         }
         assert_eq!(CURRENT.with(Cell::get), b);
-        assert_eq!(unsafe { context(b).previous }, a);
+        assert_eq!(unsafe { (*context_ptr(b)).previous }, a);
         assert!(exit(py, b));
         assert_eq!(CURRENT.with(Cell::get), a);
-        assert_eq!(unsafe { context(b).previous }, 0);
+        assert_eq!(unsafe { (*context_ptr(b)).previous }, 0);
         assert!(exit(py, a));
         assert_eq!(CURRENT.with(Cell::get), 0);
         assert!(enter(py, a));
@@ -446,7 +446,7 @@ fn allocation_failure_is_atomic_and_failed_reset_consumes_the_token() {
         let initial = set_variable(py, var, integer(1)).unwrap();
         let reset = set_variable(py, var, integer(2)).unwrap();
         let ctx = current(py).unwrap();
-        let root = unsafe { context(ctx).root };
+        let root = unsafe { (*context_ptr(ctx)).root };
         // Warm native class caches so each denial reaches the actual instance
         // allocator. All three iterator modes share that allocation authority.
         for iterator in [
@@ -461,7 +461,7 @@ fn allocation_failure_is_atomic_and_failed_reset_consumes_the_token() {
             let construct = || match operation {
                 0 => new_context(py),
                 1 => copy_context(py, ctx),
-                2 => new_variable(py, unsafe { variable(var).name }, Some(none())),
+                2 => new_variable(py, unsafe { (*variable_ptr(var)).name }, Some(none())),
                 mode => {
                     let bits = match mode {
                         3 => molt_contextvars_keys_attached_body(py, ctx),
@@ -484,7 +484,7 @@ fn allocation_failure_is_atomic_and_failed_reset_consumes_the_token() {
                 );
                 errors::PyErr_Clear();
             }
-            assert_eq!(unsafe { context(ctx).root }, root);
+            assert_eq!(unsafe { (*context_ptr(ctx)).root }, root);
             let recovered = construct().expect("allocation must recover after denial");
             assert!(!exception_pending(py));
             dec_ref_bits(py, recovered);
@@ -495,7 +495,7 @@ fn allocation_failure_is_atomic_and_failed_reset_consumes_the_token() {
         unsafe {
             errors::PyErr_Clear();
         }
-        assert_eq!(unsafe { context(ctx).root }, root);
+        assert_eq!(unsafe { (*context_ptr(ctx)).root }, root);
         assert_eq!(get_variable(py, var, None), Some(Some(integer(2))));
         let budget = deny();
         assert!(!reset_variable(py, var, reset));
@@ -503,7 +503,7 @@ fn allocation_failure_is_atomic_and_failed_reset_consumes_the_token() {
         unsafe {
             errors::PyErr_Clear();
         }
-        assert_eq!(unsafe { context(ctx).root }, root);
+        assert_eq!(unsafe { (*context_ptr(ctx)).root }, root);
         assert!(
             !reset_variable(py, var, reset),
             "failed mutation has already consumed the reset token"
@@ -553,7 +553,8 @@ fn scheduled_poll_leases_owned_context_but_manual_poll_inherits_and_restores() {
             dec_ref_bits(py, token);
         }
         let poll = observe_context_poll as *const () as usize as u64;
-        let task = crate::task_new_for_pending_invocation(py, poll, 8, crate::TASK_KIND_FUTURE);
+        let task =
+            crate::task_new_for_pending_invocation(py, poll, 8, molt_codegen_abi::TASK_KIND_FUTURE);
         let task_ptr = obj_from_bits(task).as_ptr().unwrap();
         unsafe {
             crate::object::payload_refs::store_borrowed(py, task_ptr, 0, var);
@@ -565,9 +566,8 @@ fn scheduled_poll_leases_owned_context_but_manual_poll_inherits_and_restores() {
                 integer(2)
             );
             assert_eq!(get_variable(py, var, None), Some(Some(integer(1))));
-            assert_eq!(
-                unsafe { context(selected).entered },
-                0,
+            assert!(
+                unsafe { (*context_ptr(selected)).entered } == ContextEntryState::Idle,
                 "each completed poll releases its entry lease"
             );
             assert_eq!(
@@ -713,7 +713,7 @@ fn staged_trie_failures_preserve_shared_snapshot_at_later_allocation_ordinals() 
             dec_ref_bits(py, token);
         }
         let snapshot = copy_current(py).unwrap();
-        let old_root = unsafe { context(snapshot).root };
+        let old_root = unsafe { (*context_ptr(snapshot)).root };
         let mut denied_later = false;
         let mut completed = false;
         for allowed in 0..32 {
@@ -737,10 +737,10 @@ fn staged_trie_failures_preserve_shared_snapshot_at_later_allocation_ordinals() 
                         errors::PyErr_Clear();
                     }
                     denied_later |= allowed > 1;
-                    assert_eq!(unsafe { context(working).root }, old_root);
+                    assert_eq!(unsafe { (*context_ptr(working)).root }, old_root);
                     assert_eq!(get_variable(py, vars[0], None), Some(Some(integer(10))));
                 }
-                assert_eq!(unsafe { context(snapshot).root }, old_root);
+                assert_eq!(unsafe { (*context_ptr(snapshot)).root }, old_root);
                 assert_eq!(
                     trie::lookup(old_root, vars[0], var_hash(vars[0])),
                     Some(integer(10))
@@ -762,7 +762,7 @@ fn staged_trie_failures_preserve_shared_snapshot_at_later_allocation_ordinals() 
             {
                 let _entry = EnteredContext::enter(py, working).unwrap();
                 let token = set_variable(py, vars[0], integer(20)).unwrap();
-                let before = unsafe { context(working).root };
+                let before = unsafe { (*context_ptr(working)).root };
                 set_tracker(Box::new(LimitedTracker::new(&ResourceLimits {
                     max_allocations: Some(allowed),
                     ..Default::default()
@@ -778,7 +778,7 @@ fn staged_trie_failures_preserve_shared_snapshot_at_later_allocation_ordinals() 
                         errors::PyErr_Clear();
                     }
                     reset_denied_later |= allowed > 0;
-                    assert_eq!(unsafe { context(working).root }, before);
+                    assert_eq!(unsafe { (*context_ptr(working)).root }, before);
                     assert_eq!(get_variable(py, vars[0], None), Some(Some(integer(20))));
                     assert!(
                         !reset_variable(py, vars[0], token),
@@ -788,7 +788,7 @@ fn staged_trie_failures_preserve_shared_snapshot_at_later_allocation_ordinals() 
                         errors::PyErr_Clear();
                     }
                 }
-                assert_eq!(unsafe { context(snapshot).root }, old_root);
+                assert_eq!(unsafe { (*context_ptr(snapshot)).root }, old_root);
                 dec_ref_bits(py, token);
             }
             dec_ref_bits(py, working);
@@ -838,7 +838,12 @@ fn owned_empty_poll_materializes_once_persists_and_restores_after_allocation_fai
         let var = variable_named(py, "empty-poll", Some(integer(0)));
         let ambient = set_variable(py, var, integer(1)).unwrap();
         let address = mutate_empty_context_poll as *const () as usize as u64;
-        let task = crate::task_new_for_pending_invocation(py, address, 8, crate::TASK_KIND_FUTURE);
+        let task = crate::task_new_for_pending_invocation(
+            py,
+            address,
+            8,
+            molt_codegen_abi::TASK_KIND_FUTURE,
+        );
         let pointer = obj_from_bits(task).as_ptr().unwrap();
         unsafe {
             crate::object::payload_refs::store_borrowed(py, pointer, 0, var);

@@ -131,7 +131,7 @@ const _: () = {
 /// `concurrency::GilReleaseGuard` via `#[no_mangle]` FFI functions.
 /// The token preserves GIL depth so nested releases work correctly.
 pub struct GilReleaseGuard {
-    token: u64,
+    token: molt_codegen_abi::GilSuspensionToken,
     _not_send_sync: std::marker::PhantomData<std::rc::Rc<()>>,
 }
 
@@ -143,7 +143,9 @@ impl GilReleaseGuard {
     /// Panics when the current thread does not hold the runtime GIL.
     #[inline]
     pub fn suspend() -> Self {
-        let token = unsafe { ffi::molt_gil_release_guard() };
+        let token = molt_codegen_abi::GilSuspensionToken::from_abi(unsafe {
+            ffi::molt_gil_release_guard()
+        });
         Self {
             token,
             _not_send_sync: std::marker::PhantomData,
@@ -154,7 +156,7 @@ impl GilReleaseGuard {
 impl Drop for GilReleaseGuard {
     #[inline]
     fn drop(&mut self) {
-        unsafe { ffi::molt_gil_reacquire_guard(self.token) };
+        unsafe { ffi::molt_gil_reacquire_guard(self.token.encode()) };
     }
 }
 
@@ -1698,7 +1700,6 @@ pub struct RuntimeVtable {
     pub intern_static_name: unsafe extern "C" fn(u64, *const u8, usize) -> u64,
 
     // --- Container helpers ---
-    pub bytearray_vec: unsafe extern "C" fn(*mut u8) -> *mut crate::molt_vec::MoltVec<u8>,
     /// Lookup: 1 writes a borrowed value, 0 is absent, -1 retains an error.
     /// Absent/error outcomes leave the output unchanged.
     pub dict_get_in_place: unsafe extern "C" fn(u64, *mut u8, u64, *mut u64) -> i32,

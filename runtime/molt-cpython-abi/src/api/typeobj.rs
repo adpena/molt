@@ -1,10 +1,12 @@
 //! Type object API — PyType_Ready, PyType_GenericAlloc, Py_TYPE checks.
 
 use crate::abi_types::{
-    Py_TPFLAGS_HAVE_GC, Py_TPFLAGS_HEAPTYPE, Py_TPFLAGS_READY, Py_ssize_t, PyHeapTypeObject,
-    PyObject, PyType_Spec, PyTypeObject,
+    BfGetBuffer, BfReleaseBuffer, CTypeSpecOffsetMember, MemberFlags, MemberType,
+    Py_TPFLAGS_HAVE_GC, Py_TPFLAGS_HEAPTYPE, Py_TPFLAGS_READY, Py_hash_t, Py_ssize_t,
+    PyHeapTypeObject, PyObject, PyType_Spec, PyTypeObject,
 };
 use crate::bridge::GLOBAL_BRIDGE;
+use molt_codegen_abi::NameId;
 use molt_lang_obj_model::sequence_compare::RichCompareOp;
 use once_cell::sync::Lazy;
 use parking_lot::Mutex;
@@ -32,7 +34,6 @@ mod protocol_storage;
 pub(crate) use object_construction::{
     object_init, object_new, object_repr, object_richcompare, object_str,
 };
-pub(crate) use protocol_storage::process_runtime_protocols;
 pub use protocol_storage::{ExternalStaticType, StructSequenceTypeProjection, TypeProtocolTables};
 pub(crate) mod native_slot_mutation;
 mod root_metadata;
@@ -40,7 +41,7 @@ pub use root_metadata::{TypeAttributeField, native_type_attribute_get, native_ty
 mod slot_wrappers;
 pub use descriptors::{PyDescr_NewGetSet, PyDescr_NewMember};
 pub(crate) use method_descriptors::completes_call_operands as method_descriptor_completes_call_operands;
-pub(crate) use method_descriptors::completes_vectorcall as method_descriptor_completes_vectorcall;
+pub(crate) use method_descriptors::method_vectorcall as method_descriptor_vectorcall;
 pub use method_descriptors::{
     PyClassMethod_New, PyDescr_NewClassMethod, PyDescr_NewMethod, PyStaticMethod_New,
 };
@@ -92,9 +93,9 @@ pub unsafe fn attribute_slot_wrapper_for_test<const DELETE: bool>(
     setter: unsafe extern "C" fn(*mut PyObject, *mut PyObject, *mut PyObject) -> c_int,
 ) -> *mut PyObject {
     let name = if DELETE {
-        c"__delattr__"
+        NameId::DunderDelattr.as_c_str()
     } else {
-        c"__setattr__"
+        NameId::DunderSetattr.as_c_str()
     };
     let definition = SLOT_WRAPPER_DEFS
         .iter()
@@ -203,7 +204,7 @@ impl TypeIdentity {
             return None;
         }
         let tp = ptr::with_exposed_provenance_mut::<PyTypeObject>(self.address);
-        (unsafe { (*tp).ob_base.ob_base.ob_refcnt } != 0).then_some(tp)
+        (unsafe { (*tp).ob_base.ob_base.refcount.get() } != 0).then_some(tp)
     }
 }
 
@@ -1143,113 +1144,107 @@ unsafe fn slot_wrapper_storage(tp: *mut PyTypeObject, slot: SlotWrapper) -> *mut
         match slot {
             SlotWrapper::Direct(slot) => direct_slot_storage(tp, slot),
             SlotWrapper::Number(slot) => {
-                let table = (*tp)
-                    .tp_as_number
-                    .cast::<crate::abi_types::PyNumberMethods>();
+                let table = (*tp).tp_as_number;
                 if table.is_null() {
                     return ptr::null_mut();
                 }
                 match slot {
-                    NumberSlot::Divmod => field_storage!(table, nb_divmod),
-                    NumberSlot::Add => field_storage!(table, nb_add),
-                    NumberSlot::Subtract => field_storage!(table, nb_subtract),
-                    NumberSlot::Multiply => field_storage!(table, nb_multiply),
-                    NumberSlot::Remainder => field_storage!(table, nb_remainder),
-                    NumberSlot::Power => field_storage!(table, nb_power),
-                    NumberSlot::Negative => field_storage!(table, nb_negative),
-                    NumberSlot::Positive => field_storage!(table, nb_positive),
-                    NumberSlot::Absolute => field_storage!(table, nb_absolute),
-                    NumberSlot::Bool => field_storage!(table, nb_bool),
-                    NumberSlot::Invert => field_storage!(table, nb_invert),
-                    NumberSlot::LShift => field_storage!(table, nb_lshift),
-                    NumberSlot::RShift => field_storage!(table, nb_rshift),
-                    NumberSlot::And => field_storage!(table, nb_and),
-                    NumberSlot::Xor => field_storage!(table, nb_xor),
-                    NumberSlot::Or => field_storage!(table, nb_or),
-                    NumberSlot::Int => field_storage!(table, nb_int),
-                    NumberSlot::Float => field_storage!(table, nb_float),
-                    NumberSlot::InPlaceAdd => field_storage!(table, nb_inplace_add),
+                    NumberSlot::Divmod => field_storage!(table, nb_divmod).cast(),
+                    NumberSlot::Add => field_storage!(table, nb_add).cast(),
+                    NumberSlot::Subtract => field_storage!(table, nb_subtract).cast(),
+                    NumberSlot::Multiply => field_storage!(table, nb_multiply).cast(),
+                    NumberSlot::Remainder => field_storage!(table, nb_remainder).cast(),
+                    NumberSlot::Power => field_storage!(table, nb_power).cast(),
+                    NumberSlot::Negative => field_storage!(table, nb_negative).cast(),
+                    NumberSlot::Positive => field_storage!(table, nb_positive).cast(),
+                    NumberSlot::Absolute => field_storage!(table, nb_absolute).cast(),
+                    NumberSlot::Bool => field_storage!(table, nb_bool).cast(),
+                    NumberSlot::Invert => field_storage!(table, nb_invert).cast(),
+                    NumberSlot::LShift => field_storage!(table, nb_lshift).cast(),
+                    NumberSlot::RShift => field_storage!(table, nb_rshift).cast(),
+                    NumberSlot::And => field_storage!(table, nb_and).cast(),
+                    NumberSlot::Xor => field_storage!(table, nb_xor).cast(),
+                    NumberSlot::Or => field_storage!(table, nb_or).cast(),
+                    NumberSlot::Int => field_storage!(table, nb_int).cast(),
+                    NumberSlot::Float => field_storage!(table, nb_float).cast(),
+                    NumberSlot::InPlaceAdd => field_storage!(table, nb_inplace_add).cast(),
                     NumberSlot::InPlaceSubtract => {
-                        field_storage!(table, nb_inplace_subtract)
+                        field_storage!(table, nb_inplace_subtract).cast()
                     }
                     NumberSlot::InPlaceMultiply => {
-                        field_storage!(table, nb_inplace_multiply)
+                        field_storage!(table, nb_inplace_multiply).cast()
                     }
                     NumberSlot::InPlaceRemainder => {
-                        field_storage!(table, nb_inplace_remainder)
+                        field_storage!(table, nb_inplace_remainder).cast()
                     }
-                    NumberSlot::InPlacePower => field_storage!(table, nb_inplace_power),
-                    NumberSlot::InPlaceLShift => field_storage!(table, nb_inplace_lshift),
-                    NumberSlot::InPlaceRShift => field_storage!(table, nb_inplace_rshift),
-                    NumberSlot::InPlaceAnd => field_storage!(table, nb_inplace_and),
-                    NumberSlot::InPlaceXor => field_storage!(table, nb_inplace_xor),
-                    NumberSlot::InPlaceOr => field_storage!(table, nb_inplace_or),
-                    NumberSlot::FloorDivide => field_storage!(table, nb_floor_divide),
-                    NumberSlot::TrueDivide => field_storage!(table, nb_true_divide),
+                    NumberSlot::InPlacePower => field_storage!(table, nb_inplace_power).cast(),
+                    NumberSlot::InPlaceLShift => field_storage!(table, nb_inplace_lshift).cast(),
+                    NumberSlot::InPlaceRShift => field_storage!(table, nb_inplace_rshift).cast(),
+                    NumberSlot::InPlaceAnd => field_storage!(table, nb_inplace_and).cast(),
+                    NumberSlot::InPlaceXor => field_storage!(table, nb_inplace_xor).cast(),
+                    NumberSlot::InPlaceOr => field_storage!(table, nb_inplace_or).cast(),
+                    NumberSlot::FloorDivide => field_storage!(table, nb_floor_divide).cast(),
+                    NumberSlot::TrueDivide => field_storage!(table, nb_true_divide).cast(),
                     NumberSlot::InPlaceFloorDivide => {
-                        field_storage!(table, nb_inplace_floor_divide)
+                        field_storage!(table, nb_inplace_floor_divide).cast()
                     }
                     NumberSlot::InPlaceTrueDivide => {
-                        field_storage!(table, nb_inplace_true_divide)
+                        field_storage!(table, nb_inplace_true_divide).cast()
                     }
-                    NumberSlot::Index => field_storage!(table, nb_index),
-                    NumberSlot::MatrixMultiply => field_storage!(table, nb_matrix_multiply),
+                    NumberSlot::Index => field_storage!(table, nb_index).cast(),
+                    NumberSlot::MatrixMultiply => field_storage!(table, nb_matrix_multiply).cast(),
                     NumberSlot::InPlaceMatrixMultiply => {
-                        field_storage!(table, nb_inplace_matrix_multiply)
+                        field_storage!(table, nb_inplace_matrix_multiply).cast()
                     }
                 }
             }
             SlotWrapper::Sequence(slot) => {
-                let table = (*tp)
-                    .tp_as_sequence
-                    .cast::<crate::abi_types::PySequenceMethods>();
+                let table = (*tp).tp_as_sequence;
                 if table.is_null() {
                     return ptr::null_mut();
                 }
                 match slot {
-                    SequenceSlot::Length => field_storage!(table, sq_length),
-                    SequenceSlot::Concat => field_storage!(table, sq_concat),
-                    SequenceSlot::Repeat => field_storage!(table, sq_repeat),
-                    SequenceSlot::Item => field_storage!(table, sq_item),
-                    SequenceSlot::AssItem => field_storage!(table, sq_ass_item),
-                    SequenceSlot::Contains => field_storage!(table, sq_contains),
-                    SequenceSlot::InPlaceConcat => field_storage!(table, sq_inplace_concat),
-                    SequenceSlot::InPlaceRepeat => field_storage!(table, sq_inplace_repeat),
+                    SequenceSlot::Length => field_storage!(table, sq_length).cast(),
+                    SequenceSlot::Concat => field_storage!(table, sq_concat).cast(),
+                    SequenceSlot::Repeat => field_storage!(table, sq_repeat).cast(),
+                    SequenceSlot::Item => field_storage!(table, sq_item).cast(),
+                    SequenceSlot::AssItem => field_storage!(table, sq_ass_item).cast(),
+                    SequenceSlot::Contains => field_storage!(table, sq_contains).cast(),
+                    SequenceSlot::InPlaceConcat => field_storage!(table, sq_inplace_concat).cast(),
+                    SequenceSlot::InPlaceRepeat => field_storage!(table, sq_inplace_repeat).cast(),
                 }
             }
             SlotWrapper::Mapping(slot) => {
-                let table = (*tp)
-                    .tp_as_mapping
-                    .cast::<crate::abi_types::PyMappingMethods>();
+                let table = (*tp).tp_as_mapping;
                 if table.is_null() {
                     return ptr::null_mut();
                 }
                 match slot {
-                    MappingSlot::Length => field_storage!(table, mp_length),
-                    MappingSlot::Subscript => field_storage!(table, mp_subscript),
-                    MappingSlot::AssSubscript => field_storage!(table, mp_ass_subscript),
+                    MappingSlot::Length => field_storage!(table, mp_length).cast(),
+                    MappingSlot::Subscript => field_storage!(table, mp_subscript).cast(),
+                    MappingSlot::AssSubscript => field_storage!(table, mp_ass_subscript).cast(),
                 }
             }
             SlotWrapper::Async(slot) => {
-                let table = (*tp).tp_as_async.cast::<crate::abi_types::PyAsyncMethods>();
+                let table = (*tp).tp_as_async;
                 if table.is_null() {
                     return ptr::null_mut();
                 }
                 match slot {
-                    AsyncSlot::Await => field_storage!(table, am_await),
-                    AsyncSlot::Iter => field_storage!(table, am_aiter),
-                    AsyncSlot::Next => field_storage!(table, am_anext),
-                    AsyncSlot::Send => field_storage!(table, am_send),
+                    AsyncSlot::Await => field_storage!(table, am_await).cast(),
+                    AsyncSlot::Iter => field_storage!(table, am_aiter).cast(),
+                    AsyncSlot::Next => field_storage!(table, am_anext).cast(),
+                    AsyncSlot::Send => field_storage!(table, am_send).cast(),
                 }
             }
             SlotWrapper::Buffer(slot) => {
-                let table = (*tp).tp_as_buffer.cast::<crate::abi_types::PyBufferProcs>();
+                let table = (*tp).tp_as_buffer;
                 if table.is_null() {
                     return ptr::null_mut();
                 }
                 match slot {
-                    BufferSlot::Get => field_storage!(table, bf_getbuffer),
-                    BufferSlot::Release => field_storage!(table, bf_releasebuffer),
+                    BufferSlot::Get => field_storage!(table, bf_getbuffer).cast(),
+                    BufferSlot::Release => field_storage!(table, bf_releasebuffer).cast(),
                 }
             }
         }
@@ -1265,45 +1260,30 @@ unsafe fn slot_wrapper_ptr(tp: *mut PyTypeObject, slot: SlotWrapper) -> *mut c_v
     }
 }
 
-pub(crate) type BfGetBuffer =
-    unsafe extern "C" fn(*mut PyObject, *mut crate::abi_types::Py_buffer, c_int) -> c_int;
-pub(crate) type BfReleaseBuffer =
-    unsafe extern "C" fn(*mut PyObject, *mut crate::abi_types::Py_buffer);
-
 /// Buffer callbacks share the physical slot authority used by PyType_GetSlot.
 /// Callers pin the object/type; no table borrow crosses a callback.
 pub(crate) unsafe fn type_bf_getbuffer(tp: *mut PyTypeObject) -> Option<BfGetBuffer> {
-    if tp.is_null() {
-        return None;
-    }
-    let raw = unsafe { slot_wrapper_ptr(tp, SlotWrapper::Buffer(BufferSlot::Get)) };
-    if raw.is_null() {
-        None
-    } else {
-        Some(unsafe { std::mem::transmute::<*mut c_void, BfGetBuffer>(raw) })
+    unsafe {
+        let table = tp.as_ref()?.tp_as_buffer;
+        table.as_ref()?.bf_getbuffer
     }
 }
 
 pub(crate) unsafe fn type_bf_releasebuffer(tp: *mut PyTypeObject) -> Option<BfReleaseBuffer> {
-    if tp.is_null() {
-        return None;
-    }
-    let raw = unsafe { slot_wrapper_ptr(tp, SlotWrapper::Buffer(BufferSlot::Release)) };
-    if raw.is_null() {
-        None
-    } else {
-        Some(unsafe { std::mem::transmute::<*mut c_void, BfReleaseBuffer>(raw) })
+    unsafe {
+        let table = tp.as_ref()?.tp_as_buffer;
+        table.as_ref()?.bf_releasebuffer
     }
 }
 
-fn stable_slot_wrapper(slot: c_int) -> Option<SlotWrapper> {
+fn stable_slot_wrapper(slot: ts::TypeSlotCode) -> Option<SlotWrapper> {
     use AsyncSlot as A;
     use BufferSlot as B;
     use DirectSlot as D;
     use MappingSlot as M;
     use NumberSlot as N;
     use SequenceSlot as S;
-    Some(match slot {
+    Some(match slot.normalized() {
         ts::Py_bf_getbuffer => SlotWrapper::Buffer(B::Get),
         ts::Py_bf_releasebuffer => SlotWrapper::Buffer(B::Release),
         ts::Py_mp_ass_subscript => SlotWrapper::Mapping(M::AssSubscript),
@@ -1389,11 +1369,14 @@ fn stable_slot_wrapper(slot: c_int) -> Option<SlotWrapper> {
     })
 }
 
-/// Return one CPython Stable-ABI type-slot value for every public id 1..=81.
+/// Return the CPython type-slot value for a supported public wire identifier.
 /// The numeric ids come from the single generated authority; the lookup reads
 /// the same concrete fields that `PyType_FromSpec*` populates.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn PyType_GetSlot(tp: *mut PyTypeObject, slot: c_int) -> *mut c_void {
+pub unsafe extern "C" fn PyType_GetSlot(
+    tp: *mut PyTypeObject,
+    slot: ts::TypeSlotCode,
+) -> *mut c_void {
     if tp.is_null() {
         unsafe { crate::api::errors::PyErr_BadInternalCall() };
         return ptr::null_mut();
@@ -1539,7 +1522,7 @@ unsafe fn builtin_slot_is_declared(
         crate::abi_types::exc_singleton_kind(tp.cast()).map(molt_lang_obj_model::BuiltinExc::spec)
     {
         let declared = match slot {
-            SlotWrapper::Direct(DirectSlot::Repr) => spec.declares_repr(),
+            SlotWrapper::Direct(DirectSlot::Repr) => spec.declared_repr_slot().is_some(),
             SlotWrapper::Direct(DirectSlot::Str) => {
                 spec.declared_str_slot().is_some()
                     || (policy == BuiltinSlotNamespacePolicy::ManualInheritance
@@ -1561,7 +1544,7 @@ unsafe fn builtin_slot_policy_delta(
     next: BuiltinSlotNamespacePolicy,
 ) -> Option<bool> {
     unsafe {
-        def.base.wrapper?;
+        def.base.invocation()?;
         let wrapped = slot_wrapper_ptr(tp, def.slot);
         if wrapped.is_null() || wrapped == def.base.function {
             return None;
@@ -1682,7 +1665,7 @@ pub unsafe fn stage_builtin_slot_namespace(
 unsafe fn add_operators_to_dict(tp: *mut PyTypeObject) -> c_int {
     unsafe {
         let dict = (*tp).tp_dict;
-        let policy = if (crate::hooks::hooks_or_stubs().target_python_at_least)(3, 14) {
+        let policy = if crate::hooks::target_python_version().at_least(3, 14) {
             BuiltinSlotNamespacePolicy::PairedInheritance
         } else {
             BuiltinSlotNamespacePolicy::ManualInheritance
@@ -1705,7 +1688,7 @@ unsafe fn add_operators_to_dict(tp: *mut PyTypeObject) -> c_int {
         for def in SLOT_WRAPPER_DEFS {
             // Mutation-only declarations (__getattr__/__new__) have their own
             // Python publication protocols and no physical wrapper adapter.
-            if def.base.wrapper.is_none() {
+            if def.base.invocation().is_none() {
                 continue;
             }
             let mut wrapped = slot_wrapper_ptr(tp, def.slot);
@@ -1869,8 +1852,6 @@ pub unsafe extern "C" fn molt_type_is_gc(op: *mut PyObject) -> c_int {
     (unsafe { (*ty).tp_flags } & Py_TPFLAGS_HEAPTYPE) as c_int
 }
 
-type TypeVisitProc = unsafe extern "C" fn(*mut PyObject, *mut c_void) -> c_int;
-
 /// Traverse the physical owners of native heap type objects.
 ///
 /// ``type_is_gc`` prevents collection of static types. Molt's shared native and
@@ -1881,23 +1862,25 @@ type TypeVisitProc = unsafe extern "C" fn(*mut PyObject, *mut c_void) -> c_int;
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn molt_type_traverse(
     op: *mut PyObject,
-    visit_raw: *mut c_void,
+    visit: Option<crate::abi_types::PyGcVisitProc>,
     arg: *mut c_void,
 ) -> c_int {
-    if op.is_null() || visit_raw.is_null() {
+    if op.is_null() {
         return 0;
     }
+    let Some(visit) = visit else {
+        return 0;
+    };
     if crate::bridge::GLOBAL_BRIDGE
         .managed_handle_for_pyobj(op)
         .is_some()
     {
-        return unsafe { crate::api::memory::molt_managed_gc_traverse(op, visit_raw, arg) };
+        return unsafe { crate::api::memory::molt_managed_gc_traverse(op, Some(visit), arg) };
     }
     let type_ = op.cast::<PyTypeObject>();
     let Some(heap) = heap_type_storage(type_) else {
         return 0;
     };
-    let visit: TypeVisitProc = unsafe { std::mem::transmute(visit_raw) };
     let references = unsafe {
         [
             (*type_).tp_dict,
@@ -2191,7 +2174,7 @@ unsafe fn apply_spec_slots(
     }
     unsafe {
         let mut slot = slots;
-        while (*slot).slot != 0 {
+        while (*slot).slot != ts::TypeSlotCode::END {
             let id = (*slot).slot;
             // These declarations are normalized once by the construction
             // transaction before allocator callbacks. No second ownership lane.
@@ -2203,7 +2186,7 @@ unsafe fn apply_spec_slots(
             let Some(wrapper) = stable_slot_wrapper(id) else {
                 crate::capi_trace::record_silent_failure(
                     "PyType_FromSpec",
-                    Some(&format!("unknown PyType_Slot id {id}")),
+                    Some(&format!("unknown PyType_Slot id {}", id.as_abi())),
                 );
                 crate::api::errors::PyErr_SetString(
                     (&raw mut crate::abi_types::PyExc_RuntimeError)
@@ -2262,7 +2245,7 @@ unsafe fn spec_bases(
         let mut declared = ptr::null_mut::<PyObject>();
         if bases.is_null() {
             let mut slot = (*spec).slots;
-            while !slot.is_null() && (*slot).slot != 0 {
+            while !slot.is_null() && (*slot).slot != ts::TypeSlotCode::END {
                 match (*slot).slot {
                     ts::Py_tp_base => base = (*slot).pfunc.cast(),
                     ts::Py_tp_bases => declared = (*slot).pfunc.cast(),
@@ -2306,7 +2289,7 @@ unsafe fn preflight_spec_slots(
         let mut seen_members = false;
         let mut seen_doc = false;
         let mut slot = (*spec).slots;
-        while !slot.is_null() && (*slot).slot != 0 {
+        while !slot.is_null() && (*slot).slot != ts::TypeSlotCode::END {
             if stable_slot_wrapper((*slot).slot).is_none() {
                 crate::api::errors::PyErr_SetString(
                     (&raw mut crate::abi_types::PyExc_RuntimeError).cast(),
@@ -2327,7 +2310,7 @@ unsafe fn preflight_spec_slots(
                     members = (*slot).pfunc.cast::<crate::abi_types::PyMemberDef>();
                     let mut member = members;
                     while !(*member).name.is_null() {
-                        if (*member).flags & crate::abi_types::Py_RELATIVE_OFFSET != 0
+                        if (*member).flags.contains(MemberFlags::RELATIVE_OFFSET)
                             && ((*spec).basicsize >= 0
                                 || (*member).offset < 0
                                 || i64::try_from((*member).offset).unwrap_or(i64::MAX)
@@ -2404,6 +2387,7 @@ unsafe fn type_from_spec_impl(
         // Custom metaclass allocation may reenter C. Own the declaration facts
         // before callbacks; descriptors finally borrow the heap type's copy.
         let mut member_records = Vec::new();
+        let mut layout_members = [None; CTypeSpecOffsetMember::ALL.len()];
         if member_records
             .try_reserve_exact(member_count as usize)
             .is_err()
@@ -2411,7 +2395,12 @@ unsafe fn type_from_spec_impl(
             return crate::api::errors::PyErr_NoMemory();
         }
         for index in 0..member_count {
-            member_records.push(ptr::read(members.offset(index)));
+            let member = ptr::read(members.offset(index));
+            let name = std::ffi::CStr::from_ptr(member.name);
+            if let Some(kind) = CTypeSpecOffsetMember::from_name(name) {
+                layout_members[kind as usize] = Some(member_records.len());
+            }
+            member_records.push(member);
         }
         let bases = spec_bases(spec, bases);
         if bases.as_ptr().is_null() {
@@ -2532,6 +2521,27 @@ unsafe fn type_from_spec_impl(
             reject_type_layout(c"type spec sizes are incompatible with its base layout");
             return ptr::null_mut();
         }
+        let mut layout_offsets = [None; CTypeSpecOffsetMember::ALL.len()];
+        for (kind, index) in CTypeSpecOffsetMember::ALL.into_iter().zip(layout_members) {
+            let Some(index) = index else {
+                continue;
+            };
+            let member = &member_records[index];
+            let flags = member.flags.without(MemberFlags::RELATIVE_OFFSET);
+            if member.type_ != MemberType::PYSSIZET || flags != MemberFlags::READONLY {
+                crate::api::errors::PyErr_SetString(
+                    (&raw mut crate::abi_types::PyExc_SystemError).cast(),
+                    c"special offset member must be a readonly Py_ssize_t".as_ptr(),
+                );
+                return ptr::null_mut();
+            }
+            let offset = if member.flags.contains(MemberFlags::RELATIVE_OFFSET) {
+                member.offset + data_offset
+            } else {
+                member.offset
+            };
+            layout_offsets[kind as usize] = Some(offset);
+        }
         // Capture the allocating metaclass request before any allocator callback.
         // Later mutations cannot enlarge this operation's minimum extent.
         let member_offset = (*metaclass).tp_basicsize as usize;
@@ -2616,11 +2626,11 @@ unsafe fn type_from_spec_impl(
         ptr::copy_nonoverlapping(name_bytes.as_ptr(), name.cast(), name_bytes.len());
         (*heap_ptr)._ht_tpname = name;
         (*tp).tp_name = name;
-        (*tp).tp_as_async = (&raw mut (*heap_ptr).as_async).cast();
-        (*tp).tp_as_number = (&raw mut (*heap_ptr).as_number).cast();
-        (*tp).tp_as_sequence = (&raw mut (*heap_ptr).as_sequence).cast();
-        (*tp).tp_as_mapping = (&raw mut (*heap_ptr).as_mapping).cast();
-        (*tp).tp_as_buffer = (&raw mut (*heap_ptr).as_buffer).cast();
+        (*tp).tp_as_async = &raw mut (*heap_ptr).as_async;
+        (*tp).tp_as_number = &raw mut (*heap_ptr).as_number;
+        (*tp).tp_as_sequence = &raw mut (*heap_ptr).as_sequence;
+        (*tp).tp_as_mapping = &raw mut (*heap_ptr).as_mapping;
+        (*tp).tp_as_buffer = &raw mut (*heap_ptr).as_buffer;
         (*tp).tp_basicsize = basicsize;
         (*tp).tp_itemsize = (*spec).itemsize as Py_ssize_t;
         // ht_name / ht_qualname: the `spec->name` segment after the last '.', as a
@@ -2665,32 +2675,17 @@ unsafe fn type_from_spec_impl(
                 .write(std::mem::zeroed());
             for index in 0..member_count {
                 let member = &mut *destination.offset(index);
-                if member.flags & crate::abi_types::Py_RELATIVE_OFFSET != 0 {
-                    member.flags &= !crate::abi_types::Py_RELATIVE_OFFSET;
+                if member.flags.contains(MemberFlags::RELATIVE_OFFSET) {
+                    member.flags = member.flags.without(MemberFlags::RELATIVE_OFFSET);
                     member.offset += data_offset;
-                }
-                let name = std::ffi::CStr::from_ptr(member.name);
-                let offset = if name == c"__weaklistoffset__" {
-                    Some(&raw mut (*tp).tp_weaklistoffset)
-                } else if name == c"__dictoffset__" {
-                    Some(&raw mut (*tp).tp_dictoffset)
-                } else if name == c"__vectorcalloffset__" {
-                    Some(&raw mut (*tp).tp_vectorcall_offset)
-                } else {
-                    None
-                };
-                if let Some(offset) = offset {
-                    if member.type_ != PY_T_PYSSIZET || member.flags != PY_READONLY {
-                        crate::api::errors::PyErr_SetString(
-                            (&raw mut crate::abi_types::PyExc_SystemError).cast(),
-                            c"special offset member must be a readonly Py_ssize_t".as_ptr(),
-                        );
-                        return ptr::null_mut();
-                    }
-                    offset.write(member.offset);
                 }
             }
             (*tp).tp_members = destination;
+        }
+        for (kind, offset) in CTypeSpecOffsetMember::ALL.into_iter().zip(layout_offsets) {
+            if let Some(offset) = offset {
+                kind.offset_ptr(tp).write(offset);
+            }
         }
 
         // Base and member ownership is complete; apply the ordinary slots.
@@ -2722,11 +2717,8 @@ unsafe fn type_from_spec_impl(
             let Some(size) = crate::api::memory::native_object_layout_size(tp, 0, false) else {
                 return crate::api::errors::PyErr_NoMemory();
             };
-            for offset in [
-                (*tp).tp_dictoffset,
-                (*tp).tp_weaklistoffset,
-                (*tp).tp_vectorcall_offset,
-            ] {
+            for kind in CTypeSpecOffsetMember::ALL {
+                let offset = kind.offset_ptr(tp).read();
                 if offset == 0 {
                     continue;
                 }
@@ -2752,10 +2744,14 @@ unsafe fn type_from_spec_impl(
         }
         // These two declarations configure layout; CPython removes their
         // temporary member descriptors instead of exposing raw offset reads.
-        for member in &member_records {
-            let name = std::ffi::CStr::from_ptr(member.name);
-            if (name == c"__dictoffset__" || name == c"__weaklistoffset__")
-                && crate::api::mapping::PyDict_DelItemString((*tp).tp_dict, member.name) < 0
+        for (kind, index) in CTypeSpecOffsetMember::ALL.into_iter().zip(layout_members) {
+            if let Some(index) = index
+                && kind.retires_descriptor()
+                && layout_offsets[kind as usize].is_some_and(|offset| offset != 0)
+                && crate::api::mapping::PyDict_DelItemString(
+                    (*tp).tp_dict,
+                    member_records[index].name,
+                ) < 0
             {
                 return ptr::null_mut();
             }
@@ -2765,7 +2761,7 @@ unsafe fn type_from_spec_impl(
         // already supplied under this key is an ordinary namespace owner and
         // must not be overwritten or invoked. ht_module is separate C state.
         let module_key = crate::api::refcount::OwnedPyObject::from_owned(
-            crate::api::strings::PyUnicode_FromString(c"__module__".as_ptr()),
+            crate::api::strings::PyUnicode_FromString(NameId::DunderModule.as_c_str().as_ptr()),
         );
         if module_key.as_ptr().is_null() {
             return ptr::null_mut();
@@ -2956,6 +2952,17 @@ pub unsafe extern "C" fn PyType_Check(op: *mut PyObject) -> c_int {
     unsafe { PyType_IsSubtype(meta, type_type) }
 }
 
+unsafe fn invalidate_specialization(ty: *mut PyTypeObject) {
+    unsafe {
+        (*ty).tp_flags &= !crate::abi_types::Py_TPFLAGS_VALID_VERSION_TAG;
+        (*ty).tp_version_tag = 0;
+        if let Some(heap) = heap_type_storage(ty) {
+            (*heap)._spec_cache.getitem = ptr::null_mut();
+            (*heap)._spec_cache.init = ptr::null_mut();
+        }
+    }
+}
+
 unsafe fn invalidate_type_identity(identity: TypeIdentity) {
     let Some(tp) = (unsafe { identity.live_type(&TYPE_SUBCLASSES.lock()) }) else {
         return;
@@ -3011,13 +3018,7 @@ unsafe fn invalidate_type_identity(identity: TypeIdentity) {
             return;
         }
     }
-    unsafe {
-        (*tp).tp_flags &= !crate::abi_types::Py_TPFLAGS_VALID_VERSION_TAG;
-        (*tp).tp_version_tag = 0;
-        if let Some(heap) = heap_type_storage(tp) {
-            (*heap)._spec_cache.getitem = ptr::null_mut();
-        }
-    }
+    unsafe { invalidate_specialization(tp) };
 }
 
 unsafe fn visit_type_invalidation(
@@ -3095,11 +3096,7 @@ impl TypeNamespaceInvalidation {
                 let Some(tp) = identity.live_type(&TYPE_SUBCLASSES.lock()) else {
                     continue;
                 };
-                (*tp).tp_flags &= !crate::abi_types::Py_TPFLAGS_VALID_VERSION_TAG;
-                (*tp).tp_version_tag = 0;
-                if let Some(heap) = heap_type_storage(tp) {
-                    (*heap)._spec_cache.getitem = ptr::null_mut();
-                }
+                invalidate_specialization(tp);
             }
             for identity in self.identities {
                 invalidate_type_identity(identity);
@@ -3321,7 +3318,7 @@ pub(crate) unsafe fn type_namespace_lookup_with_bridge(
                 .prepare_runtime_value(class, crate::bridge::RuntimeValueAccess::Observe)
                 .ok_or(crate::ErrorIndicatorSet)?;
             let hooks = crate::hooks::hooks_or_stubs();
-            if hooks.classify_heap(class.bits()) != crate::abi_types::MoltTypeTag::Type as u8 {
+            if hooks.classify_heap(class.bits()) != crate::abi_types::MoltTypeTag::Type {
                 crate::api::errors::PyErr_BadInternalCall();
                 return Err(crate::ErrorIndicatorSet);
             }
@@ -3401,7 +3398,7 @@ pub(crate) unsafe fn type_lookup_borrowed(
             crate::bridge::observe_pyobject(tp.cast()).ok_or(crate::ErrorIndicatorSet)?;
         if let crate::bridge::ResolvedPyObject::ManagedMolt(class) = observed {
             let hooks = crate::hooks::hooks_or_stubs();
-            if hooks.classify_heap(class.bits()) != crate::abi_types::MoltTypeTag::Type as u8 {
+            if hooks.classify_heap(class.bits()) != crate::abi_types::MoltTypeTag::Type {
                 crate::api::errors::PyErr_BadInternalCall();
                 return Err(crate::ErrorIndicatorSet);
             }
@@ -3496,9 +3493,7 @@ pub unsafe extern "C" fn PyDescr_NAME(descr: *mut PyObject) -> *mut PyObject {
     unsafe { (*descr.cast::<crate::abi_types::PyDescrObject>()).d_name }
 }
 
-pub(crate) fn builtin_number_table<const TAG: u8>() -> crate::abi_types::PyNumberMethods {
-    native_slot_dispatch::builtin_number_table::<TAG>()
-}
+pub(crate) use native_slot_dispatch::{builtin_number_table, number_owner};
 
 /// Install the shared physical descriptor lifecycle and typed wrapper slots.
 ///
@@ -3512,28 +3507,25 @@ pub unsafe fn init_descriptor_slots() {
     }
 }
 
-// Member type codes (CPython `Include/descrobject.h`, `Py_T_*`).
-const PY_T_SHORT: c_int = 0;
-const PY_T_INT: c_int = 1;
-const PY_T_LONG: c_int = 2;
-const PY_T_FLOAT: c_int = 3;
-const PY_T_DOUBLE: c_int = 4;
-const PY_T_STRING: c_int = 5;
-const PY_T_OBJECT: c_int = 6;
-const PY_T_CHAR: c_int = 7;
-const PY_T_BYTE: c_int = 8;
-const PY_T_UBYTE: c_int = 9;
-const PY_T_USHORT: c_int = 10;
-const PY_T_UINT: c_int = 11;
-const PY_T_ULONG: c_int = 12;
-const PY_T_STRING_INPLACE: c_int = 13;
-const PY_T_BOOL: c_int = 14;
-const PY_T_OBJECT_EX: c_int = 16;
-const PY_T_LONGLONG: c_int = 17;
-const PY_T_ULONGLONG: c_int = 18;
-const PY_T_PYSSIZET: c_int = 19;
-const PY_T_NONE: c_int = 20;
-const PY_READONLY: c_int = 1;
+/// Decode the physical target once so read, write and GC visit the same edge.
+/// The caller owns this object and its trusted C declaration.
+unsafe fn member_address(
+    object: *const PyObject,
+    member: &crate::abi_types::PyMemberDef,
+) -> Option<*mut u8> {
+    let mut offset = member.offset;
+    if member.flags.contains(MemberFlags::AFTER_ITEMS) {
+        let ty = unsafe { (*object).ob_type.as_ref() }?;
+        let itemsize = usize::try_from(ty.tp_itemsize).ok()?;
+        if itemsize != 0 {
+            let object = object.cast::<crate::abi_types::PyVarObject>();
+            let count = usize::try_from(unsafe { (*object).ob_size }).ok()?;
+            let extra = crate::api::memory::native_layout_bytes(0, itemsize, count)?;
+            offset = offset.checked_add(isize::try_from(extra).ok()?)?;
+        }
+    }
+    Some(unsafe { object.cast::<u8>().offset(offset).cast_mut() })
+}
 
 /// `PyMember_GetOne` — read one struct member into a Python object. Faithful to
 /// CPython `Python/structmember.c`. `addr` is the base address of the containing
@@ -3548,34 +3540,44 @@ pub unsafe extern "C" fn PyMember_GetOne(
         return ptr::null_mut();
     }
     unsafe {
-        if (*member).flags & crate::abi_types::Py_RELATIVE_OFFSET != 0 {
+        if (*member).flags.contains(MemberFlags::RELATIVE_OFFSET) {
             crate::api::errors::PyErr_SetString(
                 (&raw mut crate::abi_types::PyExc_SystemError).cast(),
                 c"PyMember_GetOne used with Py_RELATIVE_OFFSET".as_ptr(),
             );
             return ptr::null_mut();
         }
-        let field = addr.offset((*member).offset) as *const c_void;
+        let Some(field) = member_address(addr.cast(), &*member) else {
+            crate::api::errors::PyErr_BadInternalCall();
+            return ptr::null_mut();
+        };
+        let field = field.cast_const();
         // Width-correct constructors: `c_long` is 32-bit on Windows MSVC, so
         // 64-bit members must route through the LongLong/Ssize_t constructors to
         // avoid silent truncation. C `long`/`unsigned long` map to Ssize_t/Size_t
         // which are pointer-width and cover both LP64 and LLP64 hosts.
         match (*member).type_ {
-            PY_T_SHORT => crate::api::numbers::PyLong_FromSsize_t(*(field as *const i16) as isize),
-            PY_T_INT => crate::api::numbers::PyLong_FromSsize_t(*(field as *const i32) as isize),
-            PY_T_LONG => crate::api::numbers::PyLong_FromLongLong(
+            MemberType::SHORT => {
+                crate::api::numbers::PyLong_FromSsize_t(*(field as *const i16) as isize)
+            }
+            MemberType::INT => {
+                crate::api::numbers::PyLong_FromSsize_t(*(field as *const i32) as isize)
+            }
+            MemberType::LONG => crate::api::numbers::PyLong_FromLongLong(
                 *(field as *const std::os::raw::c_long) as c_longlong,
             ),
-            PY_T_FLOAT => crate::api::numbers::PyFloat_FromDouble(*(field as *const f32) as f64),
+            MemberType::FLOAT => {
+                crate::api::numbers::PyFloat_FromDouble(*(field as *const f32) as f64)
+            }
             // `field = addr + offset` is only guaranteed aligned to the C
             // object's struct alignment, which on wasm32 is 4 for a statically
             // declared object. An 8-byte `f64` read there would be a misaligned
             // dereference (UB; caught by the debug alignment check), so read it
             // unaligned. (4-byte members above are always ≥4-aligned = safe.)
-            PY_T_DOUBLE => crate::api::numbers::PyFloat_FromDouble(std::ptr::read_unaligned(
-                field as *const f64,
-            )),
-            PY_T_BOOL => {
+            MemberType::DOUBLE => crate::api::numbers::PyFloat_FromDouble(
+                std::ptr::read_unaligned(field as *const f64),
+            ),
+            MemberType::BOOL => {
                 let b = *field.cast::<c_char>() != 0;
                 let obj = if b {
                     (&raw mut crate::abi_types::Py_True).cast::<PyObject>()
@@ -3587,30 +3589,38 @@ pub unsafe extern "C" fn PyMember_GetOne(
             }
             // CPython reads `*(char *)addr`: the result follows the target's
             // `char` signedness (0..=255 on aarch64 Linux, -128..=127 elsewhere).
-            PY_T_BYTE => {
+            MemberType::BYTE => {
                 crate::api::numbers::PyLong_FromLong(c_long::from(*field.cast::<c_char>()))
             }
-            PY_T_UBYTE => crate::api::numbers::PyLong_FromSize_t(*field.cast::<u8>() as usize),
-            PY_T_USHORT => crate::api::numbers::PyLong_FromSize_t(*(field as *const u16) as usize),
-            PY_T_UINT => crate::api::numbers::PyLong_FromSize_t(*(field as *const u32) as usize),
-            PY_T_ULONG => crate::api::numbers::PyLong_FromUnsignedLongLong(
+            MemberType::UBYTE => {
+                crate::api::numbers::PyLong_FromSize_t(*field.cast::<u8>() as usize)
+            }
+            MemberType::USHORT => {
+                crate::api::numbers::PyLong_FromSize_t(*(field as *const u16) as usize)
+            }
+            MemberType::UINT => {
+                crate::api::numbers::PyLong_FromSize_t(*(field as *const u32) as usize)
+            }
+            MemberType::ULONG => crate::api::numbers::PyLong_FromUnsignedLongLong(
                 *(field as *const std::os::raw::c_ulong) as c_ulonglong,
             ),
-            // 8-byte members: `field` may be only 4-aligned (see PY_T_DOUBLE) —
+            // 8-byte members: `field` may be only 4-aligned (see MemberType::DOUBLE) —
             // read unaligned to avoid a misaligned dereference on wasm32.
-            PY_T_LONGLONG => crate::api::numbers::PyLong_FromLongLong(std::ptr::read_unaligned(
-                field as *const c_longlong,
-            )),
-            PY_T_ULONGLONG => crate::api::numbers::PyLong_FromUnsignedLongLong(
+            MemberType::LONGLONG => crate::api::numbers::PyLong_FromLongLong(
+                std::ptr::read_unaligned(field as *const c_longlong),
+            ),
+            MemberType::ULONGLONG => crate::api::numbers::PyLong_FromUnsignedLongLong(
                 std::ptr::read_unaligned(field as *const c_ulonglong),
             ),
-            PY_T_PYSSIZET => crate::api::numbers::PyLong_FromSsize_t(*(field as *const isize)),
-            PY_T_CHAR => {
+            MemberType::PYSSIZET => {
+                crate::api::numbers::PyLong_FromSsize_t(*(field as *const isize))
+            }
+            MemberType::CHAR => {
                 let c = *(field as *const c_char);
                 let buf = [crate::platform::c_char_to_u8(c), 0u8];
                 crate::api::strings::PyUnicode_FromStringAndSize(buf.as_ptr().cast(), 1)
             }
-            PY_T_STRING => {
+            MemberType::STRING => {
                 let s = *(field as *const *const c_char);
                 if s.is_null() {
                     let none = &raw mut crate::abi_types::Py_None;
@@ -3620,13 +3630,13 @@ pub unsafe extern "C" fn PyMember_GetOne(
                     crate::api::strings::PyUnicode_FromString(s)
                 }
             }
-            PY_T_STRING_INPLACE => crate::api::strings::PyUnicode_FromString(field.cast()),
-            PY_T_OBJECT | PY_T_OBJECT_EX => {
+            MemberType::STRING_INPLACE => crate::api::strings::PyUnicode_FromString(field.cast()),
+            MemberType::OBJECT | MemberType::OBJECT_EX => {
                 let v = *(field as *const *mut PyObject);
                 if v.is_null() {
-                    if (*member).type_ == PY_T_OBJECT_EX {
+                    if (*member).type_ == MemberType::OBJECT_EX {
                         let exception = (&raw mut crate::abi_types::PyExc_AttributeError).cast();
-                        if !(crate::hooks::hooks_or_stubs().target_python_at_least)(3, 13) {
+                        if !crate::hooks::target_python_version().at_least(3, 13) {
                             crate::api::errors::PyErr_Format(
                                 exception,
                                 c"'%.200s' object has no attribute '%s'".as_ptr(),
@@ -3651,7 +3661,7 @@ pub unsafe extern "C" fn PyMember_GetOne(
                     v
                 }
             }
-            PY_T_NONE => {
+            MemberType::NONE => {
                 let none = &raw mut crate::abi_types::Py_None;
                 crate::api::refcount::Py_INCREF(none);
                 none
@@ -3682,14 +3692,14 @@ pub unsafe extern "C" fn PyMember_SetOne(
         return -1;
     }
     unsafe {
-        if (*member).flags & crate::abi_types::Py_RELATIVE_OFFSET != 0 {
+        if (*member).flags.contains(MemberFlags::RELATIVE_OFFSET) {
             crate::api::errors::PyErr_SetString(
                 (&raw mut crate::abi_types::PyExc_SystemError).cast(),
                 c"PyMember_SetOne used with Py_RELATIVE_OFFSET".as_ptr(),
             );
             return -1;
         }
-        if (*member).flags & PY_READONLY != 0 {
+        if (*member).flags.contains(MemberFlags::READONLY) {
             crate::api::errors::PyErr_SetString(
                 (&raw mut crate::abi_types::PyExc_AttributeError)
                     .cast::<crate::abi_types::PyObject>(),
@@ -3698,12 +3708,16 @@ pub unsafe extern "C" fn PyMember_SetOne(
             return -1;
         }
         let ty = (*member).type_;
-        let field = addr.offset((*member).offset);
+        let Some(field) = member_address(addr.cast(), &*member) else {
+            crate::api::errors::PyErr_BadInternalCall();
+            return -1;
+        };
+        let field = field.cast::<c_char>();
         // CPython Python/structmember.c delete (v == NULL) rules: only T_OBJECT
         // (unconditionally) and T_OBJECT_EX (when already set) may be deleted;
         // deleting a numeric/char member is a TypeError.
         if value.is_null() {
-            if ty == PY_T_OBJECT_EX {
+            if ty == MemberType::OBJECT_EX {
                 if (*(field as *const *mut PyObject)).is_null() {
                     crate::api::errors::PyErr_SetString(
                         (&raw mut crate::abi_types::PyExc_AttributeError)
@@ -3712,7 +3726,7 @@ pub unsafe extern "C" fn PyMember_SetOne(
                     );
                     return -1;
                 }
-            } else if ty != PY_T_OBJECT {
+            } else if ty != MemberType::OBJECT {
                 crate::api::errors::PyErr_SetString(
                     (&raw mut crate::abi_types::PyExc_TypeError)
                         .cast::<crate::abi_types::PyObject>(),
@@ -3733,10 +3747,9 @@ pub unsafe extern "C" fn PyMember_SetOne(
         // CPython 3.12 published converter sentinels on these four wide signed
         // cases; 3.13+ checks conversion before publishing. Use target identity,
         // never the compiler host's Python version, for that observable split.
-        let writes_failed_sentinel =
-            || !(crate::hooks::hooks_or_stubs().target_python_at_least)(3, 13);
+        let writes_failed_sentinel = || !crate::hooks::target_python_version().at_least(3, 13);
         match ty {
-            PY_T_BOOL => {
+            MemberType::BOOL => {
                 let is_true = std::ptr::eq(
                     value,
                     (&raw mut crate::abi_types::Py_True).cast::<PyObject>(),
@@ -3756,7 +3769,7 @@ pub unsafe extern "C" fn PyMember_SetOne(
                 *field.cast::<c_char>() = c_char::from(is_true);
                 0
             }
-            PY_T_BYTE => {
+            MemberType::BYTE => {
                 let v = crate::api::numbers::PyLong_AsLong(value);
                 if v == -1 && err_set() {
                     return -1;
@@ -3768,7 +3781,7 @@ pub unsafe extern "C" fn PyMember_SetOne(
                 }
                 0
             }
-            PY_T_UBYTE => {
+            MemberType::UBYTE => {
                 let v = crate::api::numbers::PyLong_AsLong(value);
                 if v == -1 && err_set() {
                     return -1;
@@ -3779,7 +3792,7 @@ pub unsafe extern "C" fn PyMember_SetOne(
                 }
                 0
             }
-            PY_T_SHORT => {
+            MemberType::SHORT => {
                 let v = crate::api::numbers::PyLong_AsLong(value);
                 if v == -1 && err_set() {
                     return -1;
@@ -3790,7 +3803,7 @@ pub unsafe extern "C" fn PyMember_SetOne(
                 }
                 0
             }
-            PY_T_USHORT => {
+            MemberType::USHORT => {
                 let v = crate::api::numbers::PyLong_AsLong(value);
                 if v == -1 && err_set() {
                     return -1;
@@ -3801,7 +3814,7 @@ pub unsafe extern "C" fn PyMember_SetOne(
                 }
                 0
             }
-            PY_T_INT => {
+            MemberType::INT => {
                 let v = crate::api::numbers::PyLong_AsLong(value);
                 if v == -1 && err_set() {
                     return -1;
@@ -3814,7 +3827,7 @@ pub unsafe extern "C" fn PyMember_SetOne(
                 }
                 0
             }
-            PY_T_UINT | PY_T_ULONG | PY_T_ULONGLONG => {
+            MemberType::UINT | MemberType::ULONG | MemberType::ULONGLONG => {
                 enum UnsignedMember {
                     Long(c_ulong),
                     LongLong(c_ulonglong),
@@ -3832,12 +3845,12 @@ pub unsafe extern "C" fn PyMember_SetOne(
                     let signed = crate::api::numbers::PyLong_AsLong(index);
                     if signed == -1 && err_set() {
                         None
-                    } else if ty == PY_T_ULONGLONG {
+                    } else if ty == MemberType::ULONGLONG {
                         Some(UnsignedMember::LongLong(signed as c_ulonglong))
                     } else {
                         Some(UnsignedMember::Long(signed as c_ulong))
                     }
-                } else if ty == PY_T_ULONGLONG {
+                } else if ty == MemberType::ULONGLONG {
                     let unsigned = crate::api::numbers::PyLong_AsUnsignedLongLong(index);
                     if unsigned == c_ulonglong::MAX && err_set() {
                         None
@@ -3860,7 +3873,7 @@ pub unsafe extern "C" fn PyMember_SetOne(
                     return -1;
                 };
                 let truncated = match unsigned {
-                    UnsignedMember::Long(unsigned) if ty == PY_T_UINT => {
+                    UnsignedMember::Long(unsigned) if ty == MemberType::UINT => {
                         let widened = crate::platform::c_ulong_to_u64(unsigned);
                         *(field as *mut u32) = widened as u32;
                         widened > u64::from(u32::MAX)
@@ -3884,7 +3897,7 @@ pub unsafe extern "C" fn PyMember_SetOne(
                 }
                 0
             }
-            PY_T_LONG => {
+            MemberType::LONG => {
                 let v = crate::api::numbers::PyLong_AsLong(value);
                 if v == -1 && err_set() {
                     if writes_failed_sentinel() {
@@ -3895,7 +3908,7 @@ pub unsafe extern "C" fn PyMember_SetOne(
                 *(field as *mut std::os::raw::c_long) = v;
                 0
             }
-            PY_T_PYSSIZET => {
+            MemberType::PYSSIZET => {
                 let v = crate::api::numbers::PyLong_AsSsize_t(value);
                 if v == -1 && err_set() {
                     if writes_failed_sentinel() {
@@ -3906,7 +3919,7 @@ pub unsafe extern "C" fn PyMember_SetOne(
                 *(field as *mut isize) = v;
                 0
             }
-            PY_T_LONGLONG => {
+            MemberType::LONGLONG => {
                 let v = crate::api::numbers::PyLong_AsLongLong(value);
                 if v == -1 && err_set() {
                     if writes_failed_sentinel() {
@@ -3921,7 +3934,7 @@ pub unsafe extern "C" fn PyMember_SetOne(
                 std::ptr::write_unaligned(field as *mut c_longlong, v);
                 0
             }
-            PY_T_FLOAT => {
+            MemberType::FLOAT => {
                 let v = crate::api::numbers::PyFloat_AsDouble(value);
                 if v == -1.0 && err_set() {
                     return -1;
@@ -3929,7 +3942,7 @@ pub unsafe extern "C" fn PyMember_SetOne(
                 *(field as *mut f32) = v as f32;
                 0
             }
-            PY_T_DOUBLE => {
+            MemberType::DOUBLE => {
                 let v = crate::api::numbers::PyFloat_AsDouble(value);
                 if v == -1.0 && err_set() {
                     if writes_failed_sentinel() {
@@ -3941,7 +3954,7 @@ pub unsafe extern "C" fn PyMember_SetOne(
                 std::ptr::write_unaligned(field as *mut f64, v);
                 0
             }
-            PY_T_CHAR => {
+            MemberType::CHAR => {
                 let mut len: Py_ssize_t = 0;
                 let s = crate::api::strings::PyUnicode_AsUTF8AndSize(value, &raw mut len);
                 if s.is_null() || len != 1 {
@@ -3951,7 +3964,7 @@ pub unsafe extern "C" fn PyMember_SetOne(
                 *(field as *mut c_char) = *s;
                 0
             }
-            PY_T_STRING | PY_T_STRING_INPLACE => {
+            MemberType::STRING | MemberType::STRING_INPLACE => {
                 // T_STRING / T_STRING_INPLACE are readonly (CPython raises here).
                 crate::api::errors::PyErr_SetString(
                     (&raw mut crate::abi_types::PyExc_TypeError)
@@ -3960,7 +3973,7 @@ pub unsafe extern "C" fn PyMember_SetOne(
                 );
                 -1
             }
-            PY_T_OBJECT | PY_T_OBJECT_EX => {
+            MemberType::OBJECT | MemberType::OBJECT_EX => {
                 let slot = field as *mut *mut PyObject;
                 let old = *slot;
                 if !value.is_null() {
@@ -4156,10 +4169,8 @@ pub unsafe extern "C" fn PyType_IsSubtype(a: *mut PyTypeObject, b: *mut PyTypeOb
     ) = (a_identity, b_identity)
     {
         let hooks = crate::hooks::hooks_or_stubs();
-        if unsafe { hooks.classify_heap(a_bits.bits()) }
-            == crate::abi_types::MoltTypeTag::Type as u8
-            && unsafe { hooks.classify_heap(b_bits.bits()) }
-                == crate::abi_types::MoltTypeTag::Type as u8
+        if unsafe { hooks.classify_heap(a_bits.bits()) } == crate::abi_types::MoltTypeTag::Type
+            && unsafe { hooks.classify_heap(b_bits.bits()) } == crate::abi_types::MoltTypeTag::Type
         {
             return unsafe { (hooks.type_is_subtype)(a_bits.bits(), b_bits.bits()) };
         }
@@ -4225,7 +4236,7 @@ pub unsafe extern "C" fn PyType_GetName(tp: *mut PyTypeObject) -> *mut PyObject 
         .observed_handle_for_pyobj(tp.cast())
         .filter(|value| unsafe {
             crate::hooks::hooks_or_stubs().classify_heap(value.bits())
-                == crate::abi_types::MoltTypeTag::Type as u8
+                == crate::abi_types::MoltTypeTag::Type
         })
     {
         return unsafe { managed_type_name(value.bits(), crate::hooks::TypeMetadataField::Name) };
@@ -4298,7 +4309,7 @@ pub unsafe fn type_fully_qualified_name(tp: *mut PyTypeObject) -> String {
         .observed_handle_for_pyobj(tp.cast())
         .filter(|value| unsafe {
             crate::hooks::hooks_or_stubs().classify_heap(value.bits())
-                == crate::abi_types::MoltTypeTag::Type as u8
+                == crate::abi_types::MoltTypeTag::Type
         })
     {
         let name = unsafe {
@@ -4325,10 +4336,17 @@ pub unsafe fn type_fully_qualified_name(tp: *mut PyTypeObject) -> String {
     let module = if dict.is_null() {
         None
     } else {
-        text(unsafe { crate::api::mapping::PyDict_GetItemString(dict, c"__module__".as_ptr()) })
+        text(unsafe {
+            crate::api::mapping::PyDict_GetItemString(
+                dict,
+                NameId::DunderModule.as_c_str().as_ptr(),
+            )
+        })
     };
     match module {
-        Some(module) if module != "builtins" && module != "__main__" => {
+        Some(module)
+            if module != NameId::Builtins.as_str() && module != NameId::DunderMain.as_str() =>
+        {
             format!("{module}.{qualname}")
         }
         _ => qualname,
@@ -4488,7 +4506,7 @@ pub unsafe extern "C" fn PyType_GetQualName(tp: *mut PyTypeObject) -> *mut PyObj
         .observed_handle_for_pyobj(tp.cast())
         .filter(|value| unsafe {
             crate::hooks::hooks_or_stubs().classify_heap(value.bits())
-                == crate::abi_types::MoltTypeTag::Type as u8
+                == crate::abi_types::MoltTypeTag::Type
         })
     {
         return unsafe {
@@ -4553,7 +4571,7 @@ pub unsafe fn type_name_with_precision(tp: *mut PyTypeObject, precision: usize) 
 /// This is semantic version selection, not admission of a compiler target.
 #[unsafe(no_mangle)]
 pub extern "C" fn molt_capi_unicode_precision_drops_incomplete() -> bool {
-    unsafe { (crate::hooks::hooks_or_stubs().target_python_at_least)(3, 14) }
+    crate::hooks::target_python_version().at_least(3, 14)
 }
 
 /// One byte-precision rule for native C names, shared by managed and C-API
@@ -4784,30 +4802,14 @@ pub unsafe extern "C" fn PyObject_Str(op: *mut PyObject) -> *mut PyObject {
     unsafe { PyObject_Repr(op) }
 }
 
-// Comparison opcodes (CPython Include/object.h): Py_LT..Py_GE = 0..5.
-const CMP_LT: c_int = RichCompareOp::Lt as c_int;
-const CMP_LE: c_int = RichCompareOp::Le as c_int;
-const CMP_EQ: c_int = RichCompareOp::Eq as c_int;
-const CMP_NE: c_int = RichCompareOp::Ne as c_int;
-const CMP_GT: c_int = RichCompareOp::Gt as c_int;
-const CMP_GE: c_int = RichCompareOp::Ge as c_int;
-
-/// `_Py_SwappedOp[op]` — the reflected comparison operator.
-#[inline]
-fn swapped_op(op: c_int) -> c_int {
-    RichCompareOp::from_i32(op).map_or(op, |op| op.reversed() as c_int)
-}
-
-#[inline]
-fn cmp_opstring(op: c_int) -> &'static str {
+fn cmp_opstring(op: RichCompareOp) -> &'static str {
     match op {
-        CMP_LT => "<",
-        CMP_LE => "<=",
-        CMP_EQ => "==",
-        CMP_NE => "!=",
-        CMP_GT => ">",
-        CMP_GE => ">=",
-        _ => "?",
+        RichCompareOp::Lt => "<",
+        RichCompareOp::Le => "<=",
+        RichCompareOp::Eq => "==",
+        RichCompareOp::Ne => "!=",
+        RichCompareOp::Gt => ">",
+        RichCompareOp::Ge => ">=",
     }
 }
 
@@ -4823,13 +4825,13 @@ unsafe fn try_slot_richcompare(
     tp: *mut PyTypeObject,
     a: *mut PyObject,
     b: *mut PyObject,
-    op: c_int,
+    op: RichCompareOp,
 ) -> Option<*mut PyObject> {
     // Both semantic classes are admitted once by do_richcompare before any
     // callback. Re-observing carriers here would create a second dispatch
     // authority and could turn a failed lookup into an absent slot.
     let f = unsafe { (*tp).tp_richcompare }?;
-    Some(unsafe { f(a, b, op) })
+    Some(unsafe { f(a, b, op as c_int) })
 }
 
 #[inline]
@@ -4902,37 +4904,23 @@ unsafe fn comparison_bytes<'a>(
     object: *mut PyObject,
     kind: crate::abi_types::MoltTypeTag,
 ) -> Option<&'a [u8]> {
-    if let crate::bridge::ResolvedPyObject::ManagedMolt(handle) =
-        crate::bridge::observe_pyobject(object)?
-    {
-        let hooks = crate::hooks::hooks_or_stubs();
-        let mut len = 0;
-        let data = unsafe {
-            if kind == crate::abi_types::MoltTypeTag::Str {
-                (hooks.str_data)(handle.bits(), &raw mut len)
-            } else {
-                (hooks.bytes_data)(handle.bits(), &raw mut len)
-            }
-        };
-        if data.is_null() {
-            if !crate::api::errors::transfer_runtime_pending_to_current() {
-                unsafe { crate::api::errors::PyErr_BadInternalCall() };
-            }
-            return None;
-        }
+    let resolved = crate::bridge::observe_pyobject(object)?;
+    if kind == crate::abi_types::MoltTypeTag::Bytes {
+        let (data, len) = unsafe { crate::api::strings::declaring_bytes_layout(object) }?;
         return Some(unsafe { std::slice::from_raw_parts(data, len) });
     }
-    if kind == crate::abi_types::MoltTypeTag::Bytes {
-        let object = object.cast::<crate::abi_types::PyBytesObject>();
-        let len = unsafe { (*object).ob_base.ob_size };
-        if len < 0 {
+    let crate::bridge::ResolvedPyObject::ManagedMolt(handle) = resolved else {
+        return None;
+    };
+    let mut len = 0;
+    let data = unsafe { (crate::hooks::hooks_or_stubs().str_data)(handle.bits(), &raw mut len) };
+    if data.is_null() {
+        if !crate::api::errors::transfer_runtime_pending_to_current() {
             unsafe { crate::api::errors::PyErr_BadInternalCall() };
-            return None;
         }
-        let data = unsafe { (&raw const (*object).ob_sval).cast::<u8>() };
-        return Some(unsafe { std::slice::from_raw_parts(data, len as usize) });
+        return None;
     }
-    None
+    Some(unsafe { std::slice::from_raw_parts(data, len) })
 }
 
 /// Read bytes through the declaring storage, without consulting its buffer slot.
@@ -5173,7 +5161,7 @@ pub unsafe extern "C" fn molt_complex_richcompare(
     w: *mut PyObject,
     op: c_int,
 ) -> *mut PyObject {
-    if (op != CMP_EQ && op != CMP_NE)
+    if !RichCompareOp::from_i32(op).is_some_and(RichCompareOp::is_equality)
         || unsafe { crate::api::numbers::PyComplex_Check(v) } == 0
         || (unsafe { crate::api::numbers::PyComplex_Check(w) } == 0
             && unsafe { crate::api::numbers::PyFloat_Check(w) } == 0
@@ -5290,6 +5278,36 @@ pub unsafe extern "C" fn molt_generic_hash(op: *mut PyObject) -> isize {
     unsafe { hash_not_implemented(op) }
 }
 
+/// Shared bytes hash slot for managed objects and physical extension subtypes.
+pub unsafe extern "C" fn molt_declaring_bytes_hash(object: *mut PyObject) -> Py_hash_t {
+    use std::sync::atomic::Ordering::Relaxed;
+
+    let _gil = crate::hooks::RuntimeGilGuard::ensure();
+    let Some(observed) = crate::bridge::observe_pyobject(object) else {
+        return crate::abi_types::C_SEQUENCE_HASH_UNSET;
+    };
+    if let crate::bridge::ResolvedPyObject::ManagedMolt(handle) = observed {
+        return crate::bridge::molt_hash_from_bits(handle.bits());
+    }
+    let Some((data, len)) = (unsafe { crate::api::strings::declaring_bytes_layout(object) }) else {
+        unsafe { crate::api::errors::PyErr_BadInternalCall() };
+        return crate::abi_types::C_SEQUENCE_HASH_UNSET;
+    };
+    let physical = object.cast::<crate::abi_types::PyBytesObject>();
+    let cached = unsafe { &(*physical).ob_shash };
+    let value = cached.load(Relaxed);
+    if value != crate::abi_types::C_SEQUENCE_HASH_UNSET {
+        return value;
+    }
+    let hash = unsafe { (crate::hooks::hooks_or_stubs().bytes_hash_data)(data, len) };
+    if hash == crate::abi_types::C_SEQUENCE_HASH_UNSET {
+        unsafe { crate::bridge::ensure_result_error(c"native bytes hash is unavailable") };
+    } else {
+        cached.store(hash, Relaxed);
+    }
+    hash
+}
+
 /// `tp_hash` for `type` objects (the metatype). CPython's `type` inherits
 /// `object.__hash__`, i.e. `_Py_HashPointer`: a CLASS is hashable by its
 /// identity (address). `numpy.dtypes` registration hashes its DType CLASSES
@@ -5311,7 +5329,7 @@ pub unsafe extern "C" fn molt_type_identity_hash(op: *mut PyObject) -> isize {
 /// (subtype-priority) slot first, then v's slot, then w's; NULL propagates as an
 /// error; a both-NotImplemented result resolves EQ/NE by identity and raises
 /// TypeError for ordering — never leaks NotImplemented to the caller.
-unsafe fn do_richcompare(v: *mut PyObject, w: *mut PyObject, op: c_int) -> *mut PyObject {
+unsafe fn do_richcompare(v: *mut PyObject, w: *mut PyObject, op: RichCompareOp) -> *mut PyObject {
     let Some(left) = crate::bridge::observe_pyobject(v) else {
         return ptr::null_mut();
     };
@@ -5324,7 +5342,11 @@ unsafe fn do_richcompare(v: *mut PyObject, w: *mut PyObject, op: c_int) -> *mut 
     ) = (left, right)
     {
         let result = unsafe {
-            (crate::hooks::hooks_or_stubs().object_richcompare)(op, left.bits(), right.bits())
+            (crate::hooks::hooks_or_stubs().object_richcompare)(
+                op as c_int,
+                left.bits(),
+                right.bits(),
+            )
         };
         return unsafe { GLOBAL_BRIDGE.owned_result_to_pyobj(result) };
     }
@@ -5345,7 +5367,7 @@ unsafe fn do_richcompare(v: *mut PyObject, w: *mut PyObject, op: c_int) -> *mut 
     // Reflected op on w first when Py_TYPE(w) is a PROPER subtype of Py_TYPE(v).
     if !std::ptr::eq(tv, tw)
         && unsafe { PyType_IsSubtype(tw, tv) } == 1
-        && let Some(res) = unsafe { try_slot_richcompare(tw, w, v, swapped_op(op)) }
+        && let Some(res) = unsafe { try_slot_richcompare(tw, w, v, op.reversed()) }
     {
         checked_reverse = true;
         if res.is_null() {
@@ -5367,7 +5389,7 @@ unsafe fn do_richcompare(v: *mut PyObject, w: *mut PyObject, op: c_int) -> *mut 
         unsafe { crate::api::refcount::Py_DECREF(res) };
     }
     // w's slot (unless already tried as the reflected op above).
-    if !checked_reverse && let Some(res) = unsafe { try_slot_richcompare(tw, w, v, swapped_op(op)) }
+    if !checked_reverse && let Some(res) = unsafe { try_slot_richcompare(tw, w, v, op.reversed()) }
     {
         if res.is_null() {
             return ptr::null_mut();
@@ -5379,9 +5401,13 @@ unsafe fn do_richcompare(v: *mut PyObject, w: *mut PyObject, op: c_int) -> *mut 
     }
     // Neither side handled it: identity for EQ/NE, TypeError for ordering.
     match op {
-        CMP_EQ | CMP_NE => {
+        RichCompareOp::Eq | RichCompareOp::Ne => {
             let equal = std::ptr::eq(v, w);
-            let want = if op == CMP_EQ { equal } else { !equal };
+            let want = if op == RichCompareOp::Eq {
+                equal
+            } else {
+                !equal
+            };
             let res = if want {
                 (&raw mut crate::abi_types::Py_True).cast::<PyObject>()
             } else {
@@ -5418,12 +5444,12 @@ pub unsafe extern "C" fn PyObject_RichCompare(
     op: c_int,
 ) -> *mut PyObject {
     // CPython PyObject_RichCompare: a NULL operand is a BadInternalCall.
-    if v.is_null() || w.is_null() || RichCompareOp::from_i32(op).is_none() {
+    let Some(op) = RichCompareOp::from_i32(op).filter(|_| !v.is_null() && !w.is_null()) else {
         if unsafe { crate::api::errors::PyErr_Occurred() }.is_null() {
             unsafe { crate::api::errors::PyErr_BadInternalCall() };
         }
         return ptr::null_mut();
-    }
+    };
     let _runtime_gil = crate::hooks::RuntimeGilGuard::ensure();
     if unsafe { crate::api::memory::Py_EnterRecursiveCall(c" in comparison".as_ptr()) } != 0 {
         return ptr::null_mut();
@@ -5441,17 +5467,14 @@ pub unsafe extern "C" fn PyObject_RichCompareBool(
 ) -> c_int {
     // CPython Objects/object.c: identity implies equality — v == w shortcuts
     // EQ->1 / NE->0 BEFORE any slot dispatch (so [nan] == [nan] is True).
-    if std::ptr::eq(v, w) && (op == CMP_EQ || op == CMP_NE) {
+    let comparison = RichCompareOp::from_i32(op);
+    if std::ptr::eq(v, w) && comparison.is_some_and(RichCompareOp::is_equality) {
         // Only this identity shortcut bypasses RichCompare's observation.
         // Every other path admits each operand once in do_richcompare.
         if !v.is_null() && crate::bridge::resolve_pyobject(v).is_none() {
             return -1;
         }
-        if op == CMP_EQ {
-            return 1;
-        } else if op == CMP_NE {
-            return 0;
-        }
+        return c_int::from(comparison == Some(RichCompareOp::Eq));
     }
     let res = unsafe { PyObject_RichCompare(v, w, op) };
     if res.is_null() {
@@ -5485,10 +5508,7 @@ mod class2_decode_tests {
     static RICHCOMPARE_CALLS: AtomicUsize = AtomicUsize::new(0);
     static BOOL_CALLS: AtomicUsize = AtomicUsize::new(0);
 
-    static mut REPR_RESULT: PyObject = PyObject {
-        ob_refcnt: 1,
-        ob_type: ptr::null_mut(),
-    };
+    static mut REPR_RESULT: PyObject = PyObject::new(1, ptr::null_mut());
 
     unsafe extern "C" fn foreign_hash(_op: *mut PyObject) -> isize {
         HASH_CALLS.fetch_add(1, Ordering::SeqCst);
@@ -5523,7 +5543,8 @@ mod class2_decode_tests {
     fn every_stable_slot_has_one_symmetric_storage_authority() {
         let _thread_state = crate::api::object::AbiTestThreadStateTransaction::new();
         crate::bridge::molt_cpython_abi_init();
-        for id in 1..=81 {
+        let legacy = [1, 2, 3, 4].map(ts::TypeSlotCode::from_abi);
+        for id in ts::TYPE_SLOT_CODES.into_iter().chain(legacy) {
             unsafe { crate::api::errors::PyErr_Clear() };
             let wrapper = stable_slot_wrapper(id).expect("all public slot ids are mapped");
             let mut heap: PyHeapTypeObject = unsafe { std::mem::zeroed() };
@@ -5543,7 +5564,8 @@ mod class2_decode_tests {
             }
             let storage = unsafe { slot_wrapper_storage(ty, wrapper) };
             assert!(!storage.is_null());
-            let sentinel = std::ptr::without_provenance_mut::<c_void>(0x1000 + id as usize * 16);
+            let sentinel =
+                std::ptr::without_provenance_mut::<c_void>(0x1000 + id.as_abi() as usize * 16);
             unsafe { storage.write(sentinel) };
             assert_eq!(unsafe { PyType_GetSlot(ty, id) }, sentinel);
             assert!(unsafe { crate::api::errors::PyErr_Occurred() }.is_null());
@@ -5553,7 +5575,9 @@ mod class2_decode_tests {
         for id in [-1, 0, 82, i32::MAX] {
             unsafe { crate::api::errors::PyErr_Clear() };
             let mut ty: PyTypeObject = unsafe { std::mem::zeroed() };
-            assert!(unsafe { PyType_GetSlot(&raw mut ty, id) }.is_null());
+            assert!(
+                unsafe { PyType_GetSlot(&raw mut ty, ts::TypeSlotCode::from_abi(id)) }.is_null()
+            );
             assert!(!unsafe { crate::api::errors::PyErr_Occurred() }.is_null());
         }
         unsafe { crate::api::errors::PyErr_Clear() };
@@ -5570,18 +5594,15 @@ mod class2_decode_tests {
         BOOL_CALLS.store(0, Ordering::SeqCst);
 
         let mut number: PyNumberMethods = unsafe { std::mem::zeroed() };
-        number.nb_float = foreign_float as *mut c_void;
-        number.nb_bool = foreign_bool as *mut c_void;
+        number.nb_float = Some(foreign_float);
+        number.nb_bool = Some(foreign_bool);
         let mut ty: PyTypeObject = unsafe { std::mem::zeroed() };
         ty.tp_name = c"numpy_like_foreign".as_ptr();
         ty.tp_hash = Some(foreign_hash);
         ty.tp_repr = Some(foreign_repr);
         ty.tp_richcompare = Some(foreign_richcompare);
-        ty.tp_as_number = (&raw mut number).cast();
-        let mut obj = PyObject {
-            ob_refcnt: 1,
-            ob_type: &raw mut ty,
-        };
+        ty.tp_as_number = &raw mut number;
+        let mut obj = PyObject::new(1, &raw mut ty);
         unsafe {
             REPR_RESULT.ob_type = &raw mut crate::abi_types::PyUnicode_Type;
         }
@@ -5599,7 +5620,7 @@ mod class2_decode_tests {
         assert_eq!(FLOAT_CALLS.load(Ordering::SeqCst), 1);
 
         assert_eq!(
-            unsafe { PyObject_RichCompare(&raw mut obj, &raw mut obj, CMP_EQ) },
+            unsafe { PyObject_RichCompare(&raw mut obj, &raw mut obj, RichCompareOp::Eq as c_int) },
             (&raw mut crate::abi_types::Py_True).cast()
         );
         assert_eq!(RICHCOMPARE_CALLS.load(Ordering::SeqCst), 1);
@@ -5607,16 +5628,20 @@ mod class2_decode_tests {
         // RichCompare must invoke even a same-object slot; only its Bool
         // consumer owns the intentional identity shortcut.
         assert_eq!(
-            unsafe { PyObject_RichCompareBool(&raw mut obj, &raw mut obj, CMP_EQ) },
+            unsafe {
+                PyObject_RichCompareBool(&raw mut obj, &raw mut obj, RichCompareOp::Eq as c_int)
+            },
             1
         );
         assert_eq!(
-            unsafe { PyObject_RichCompareBool(&raw mut obj, &raw mut obj, CMP_NE) },
+            unsafe {
+                PyObject_RichCompareBool(&raw mut obj, &raw mut obj, RichCompareOp::Ne as c_int)
+            },
             0
         );
         assert_eq!(RICHCOMPARE_CALLS.load(Ordering::SeqCst), 1);
         assert_eq!(
-            unsafe { PyObject_RichCompare(&raw mut obj, &raw mut obj, CMP_NE) },
+            unsafe { PyObject_RichCompare(&raw mut obj, &raw mut obj, RichCompareOp::Ne as c_int) },
             (&raw mut crate::abi_types::Py_True).cast()
         );
         assert_eq!(RICHCOMPARE_CALLS.load(Ordering::SeqCst), 2);
@@ -5684,12 +5709,12 @@ pub(crate) mod subclass_registry_tests {
         RawTuple2 {
             base: PyTupleObject {
                 ob_base: PyVarObject {
-                    ob_base: PyObject {
-                        ob_refcnt: 1,
-                        ob_type: &raw mut PyTuple_Type,
-                    },
+                    ob_base: PyObject::new(1, &raw mut PyTuple_Type),
                     ob_size: items.len() as Py_ssize_t,
                 },
+                ob_hash: std::sync::atomic::AtomicIsize::new(
+                    crate::abi_types::C_SEQUENCE_HASH_UNSET,
+                ),
                 ob_item: [items[0].cast()],
             },
             second: items.get(1).copied().unwrap_or(ptr::null_mut()).cast(),
@@ -5698,7 +5723,7 @@ pub(crate) mod subclass_registry_tests {
 
     fn blank_type(refcnt: isize) -> Box<PyTypeObject> {
         let mut ty: Box<PyTypeObject> = Box::new(unsafe { std::mem::zeroed() });
-        ty.ob_base.ob_base.ob_refcnt = refcnt;
+        ty.ob_base.ob_base.refcount.set(refcnt);
         ty.tp_flags = Py_TPFLAGS_READY | Py_TPFLAGS_VALID_VERSION_TAG;
         ty.tp_version_tag = 41;
         ty
@@ -5864,20 +5889,14 @@ pub(crate) mod subclass_registry_tests {
         let mut root_type = blank_type(1);
         root_type.tp_dealloc = Some(observe_detachment);
         let mut early = RootProbe {
-            object: PyObject {
-                ob_refcnt: 1,
-                ob_type: &raw mut *root_type,
-            },
+            object: PyObject::new(1, &raw mut *root_type),
             shells,
             calls: 0,
             observed_detachment: false,
             rejected_reentry: false,
         };
         let mut shared = RootProbe {
-            object: PyObject {
-                ob_refcnt: 7,
-                ob_type: &raw mut *root_type,
-            },
+            object: PyObject::new(7, &raw mut *root_type),
             shells,
             calls: 0,
             observed_detachment: false,
@@ -5933,7 +5952,10 @@ pub(crate) mod subclass_registry_tests {
         unsafe { retire_static_type_runtime_roots(&cohort) };
 
         assert_eq!((early.calls, shared.calls), (1, 1));
-        assert_eq!((early.object.ob_refcnt, shared.object.ob_refcnt), (0, 0));
+        assert_eq!(
+            (early.object.refcount.get(), shared.object.refcount.get()),
+            (0, 0)
+        );
         assert!(early.observed_detachment && shared.observed_detachment);
         assert!(early.rejected_reentry && shared.rejected_reentry);
         assert_eq!(first.tp_flags, crate::abi_types::Py_TPFLAGS_IMMUTABLETYPE);
@@ -5949,7 +5971,7 @@ pub(crate) mod subclass_registry_tests {
             observe_detachment as unsafe extern "C" fn(*mut PyObject)
         ));
         assert_eq!(
-            first.ob_base.ob_base.ob_refcnt,
+            first.ob_base.ob_base.refcount.get(),
             crate::abi_types::IMMORTAL_REFCNT
         );
         {
@@ -5995,7 +6017,7 @@ pub(crate) mod subclass_registry_tests {
 
         // A subsequent bootstrap can fail after publishing only a dict. Its
         // unfinished roots and READYING state follow the same retirement path.
-        shared.object.ob_refcnt = 1;
+        shared.object.refcount.set(1);
         first.tp_dict = (&raw mut shared).cast();
         first.tp_flags |= crate::abi_types::Py_TPFLAGS_READYING;
         unsafe { retire_static_type_runtime_roots(&cohort) };
@@ -6033,8 +6055,8 @@ pub(crate) mod subclass_registry_tests {
         let child_ptr = &raw mut *child;
 
         unsafe { register_subclass(base_ptr, child_ptr) };
-        assert_eq!(base.ob_base.ob_base.ob_refcnt, 17);
-        assert_eq!(child.ob_base.ob_base.ob_refcnt, 23);
+        assert_eq!(base.ob_base.ob_base.refcount.get(), 17);
+        assert_eq!(child.ob_base.ob_base.refcount.get(), 23);
         let old_identity = {
             let registry = TYPE_SUBCLASSES.lock();
             TypeIdentity {
@@ -6050,8 +6072,8 @@ pub(crate) mod subclass_registry_tests {
         };
 
         assert_ne!(new_identity, old_identity);
-        assert_eq!(base.ob_base.ob_base.ob_refcnt, 17);
-        assert_eq!(child.ob_base.ob_base.ob_refcnt, 23);
+        assert_eq!(base.ob_base.ob_base.refcount.get(), 17);
+        assert_eq!(child.ob_base.ob_base.refcount.get(), 23);
         unregister_type_address(child_ptr.addr());
         unregister_type_address(base_ptr.addr());
     }
@@ -6092,7 +6114,7 @@ pub(crate) mod subclass_registry_tests {
     unsafe extern "C" fn revoke_watched_type(object: *mut PyObject) -> c_int {
         let watched = unsafe { &mut *object.cast::<RevokingWatcherType>() };
         watched.calls += 1;
-        watched.callback_refcnt = watched.ty.ob_base.ob_base.ob_refcnt;
+        watched.callback_refcnt = watched.ty.ob_base.ob_base.refcount.get();
         if watched.clear_watcher >= 0 {
             watched.watcher_status = unsafe { PyType_ClearWatcher(watched.clear_watcher) };
             if watched.watcher_status == 0 && watched.replace_cleared_watcher {
@@ -6102,7 +6124,7 @@ pub(crate) mod subclass_registry_tests {
         }
         if !watched.victim.is_null() {
             if watched.zero_victim_refcnt {
-                unsafe { (*watched.victim).ob_base.ob_base.ob_refcnt = 0 };
+                unsafe { (*watched.victim).ob_base.ob_base.refcount.set(0) };
                 return 0;
             }
             unregister_type_address(watched.victim.addr());
@@ -6177,7 +6199,7 @@ pub(crate) mod subclass_registry_tests {
             assert_eq!(staged_allocations, 0);
         }
         assert_eq!(watched.object.calls, 0);
-        assert_eq!(watched.object.ty.ob_base.ob_base.ob_refcnt, 1);
+        assert_eq!(watched.object.ty.ob_base.ob_base.refcount.get(), 1);
         assert!(!TYPE_SUBCLASSES.lock().live.contains_key(&pointer.addr()));
 
         // Positive control: the same live root, once cache-valid, must be
@@ -6187,7 +6209,7 @@ pub(crate) mod subclass_registry_tests {
         unsafe { PyType_Modified(pointer) };
         assert_eq!(watched.object.calls, 1);
         assert_eq!(watched.object.callback_refcnt, 2);
-        assert_eq!(watched.object.ty.ob_base.ob_base.ob_refcnt, 1);
+        assert_eq!(watched.object.ty.ob_base.ob_base.refcount.get(), 1);
         assert_eq!(watched.object.ty.tp_flags & Py_TPFLAGS_VALID_VERSION_TAG, 0);
         assert_eq!(watched.object.ty.tp_version_tag, 0);
         assert!(TYPE_SUBCLASSES.lock().live.contains_key(&pointer.addr()));
@@ -6223,7 +6245,7 @@ pub(crate) mod subclass_registry_tests {
             assert_eq!(watched.calls, 1, "the old later callback must not run");
             assert_eq!(watched.replacement_calls, usize::from(replace));
             assert_eq!(watched.watcher_status, if replace { second } else { 0 });
-            assert_eq!(watched.ty.ob_base.ob_base.ob_refcnt, 1);
+            assert_eq!(watched.ty.ob_base.ob_base.refcount.get(), 1);
             assert_eq!(watched.ty.tp_flags & Py_TPFLAGS_VALID_VERSION_TAG, 0);
             assert_eq!(watched.ty.tp_version_tag, 0);
             unregister_type_address(pointer.addr());
@@ -6268,10 +6290,10 @@ pub(crate) mod subclass_registry_tests {
                 assert_eq!(target.calls, 0, "a stale queued identity reached a watcher");
                 assert_ne!(target.ty.tp_flags & Py_TPFLAGS_VALID_VERSION_TAG, 0);
                 assert_eq!(target.ty.tp_version_tag, 41);
-                assert_eq!(target.ty.ob_base.ob_base.ob_refcnt, 1);
+                assert_eq!(target.ty.ob_base.ob_base.refcount.get(), 1);
                 assert_eq!(first.calls, 1);
                 assert_eq!(first.callback_refcnt, 2, "callback needs a live owner");
-                assert_eq!(first.ty.ob_base.ob_base.ob_refcnt, 1);
+                assert_eq!(first.ty.ob_base.ob_base.refcount.get(), 1);
                 {
                     let registry = TYPE_SUBCLASSES.lock();
                     if reuse {
@@ -6302,7 +6324,7 @@ pub(crate) mod subclass_registry_tests {
         unsafe { PyType_Modified(pointer) };
         assert_eq!(watched.calls, 1);
         assert_eq!(watched.callback_refcnt, 2);
-        assert_eq!(watched.ty.ob_base.ob_base.ob_refcnt, 1);
+        assert_eq!(watched.ty.ob_base.ob_base.refcount.get(), 1);
         assert_ne!(watched.ty.tp_flags & Py_TPFLAGS_VALID_VERSION_TAG, 0);
         assert_eq!(watched.ty.tp_version_tag, 41);
         assert_type_address_retired(pointer.addr());
@@ -6340,7 +6362,7 @@ pub(crate) mod subclass_registry_tests {
                 sibling.zero_victim_refcnt = true;
                 base_ptr
             } else {
-                child.ty.ob_base.ob_base.ob_refcnt = 0;
+                child.ty.ob_base.ob_base.refcount.set(0);
                 child_ptr
             };
             unsafe {
@@ -6351,7 +6373,7 @@ pub(crate) mod subclass_registry_tests {
             let target = if dying_after_expansion { &base } else { &child };
             assert_eq!(target.calls, 0, "a dying type reached a watcher");
             assert_eq!(target.deallocations, 0, "watching reentered deallocation");
-            assert_eq!(target.ty.ob_base.ob_base.ob_refcnt, 0);
+            assert_eq!(target.ty.ob_base.ob_base.refcount.get(), 0);
             assert_ne!(target.ty.tp_flags & Py_TPFLAGS_VALID_VERSION_TAG, 0);
             assert_eq!(sibling.calls, 1);
             assert_eq!(sibling.callback_refcnt, 2);
@@ -6535,7 +6557,7 @@ pub(crate) mod subclass_registry_tests {
             observations.coherent &= observations.nodes.iter().all(|&node| unsafe {
                 (*node).tp_flags & Py_TPFLAGS_VALID_VERSION_TAG == 0 && (*node).tp_version_tag == 0
             });
-            observations.retained &= watched.ty.ob_base.ob_base.ob_refcnt == 2;
+            observations.retained &= watched.ty.ob_base.ob_base.refcount.get() == 2;
             if let Some(slot) = observations.order.get_mut(observations.calls) {
                 *slot = watched.index;
             }
@@ -6595,7 +6617,7 @@ pub(crate) mod subclass_registry_tests {
             unsafe {
                 assert_ne!((*node).tp_flags & Py_TPFLAGS_VALID_VERSION_TAG, 0);
                 assert_eq!((*node).tp_version_tag, 41);
-                assert_eq!((*node).ob_base.ob_base.ob_refcnt, 1);
+                assert_eq!((*node).ob_base.ob_base.refcount.get(), 1);
             }
         }
         unsafe { publication.commit() };
@@ -6613,7 +6635,7 @@ pub(crate) mod subclass_registry_tests {
             unsafe {
                 assert_eq!((*node).tp_flags & Py_TPFLAGS_VALID_VERSION_TAG, 0);
                 assert_eq!((*node).tp_version_tag, 0);
-                assert_eq!((*node).ob_base.ob_base.ob_refcnt, 1);
+                assert_eq!((*node).ob_base.ob_base.refcount.get(), 1);
             }
         }
     }

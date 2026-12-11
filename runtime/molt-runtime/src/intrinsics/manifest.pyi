@@ -3850,6 +3850,9 @@ def molt_csv_writer_writerows(
 ) -> Any: ...
 
 # cfg: feature = "stdlib_serial"
+def molt_datetime_capi() -> Any: ...
+
+# cfg: feature = "stdlib_serial"
 def molt_datetime_ctime(
     y_bits: Any, m_bits: Any, d_bits: Any, h_bits: Any, min_bits: Any, s_bits: Any
 ) -> Any: ...

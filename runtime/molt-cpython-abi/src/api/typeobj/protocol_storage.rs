@@ -16,6 +16,10 @@ pub struct TypeProtocolTables {
 // The process owners outlive their exported compact type objects. Managed
 // compact allocations keep this exact storage inside their existing owner.
 unsafe impl Sync for TypeProtocolTables {}
+// The tables carry code addresses and empty reserved cells. Moving an
+// unattached table transfers no C object ownership, and attach requires the
+// caller to keep its address stable for every subsequent use.
+unsafe impl Send for TypeProtocolTables {}
 
 impl Default for TypeProtocolTables {
     fn default() -> Self {
@@ -38,24 +42,13 @@ impl TypeProtocolTables {
     /// `self` must retain its address and outlive every read of the type slots.
     pub unsafe fn attach(&self, tp: *mut PyTypeObject) {
         unsafe {
-            (*tp).tp_as_async = self.as_async.get().cast();
-            (*tp).tp_as_number = self.as_number.get().cast();
-            (*tp).tp_as_sequence = self.as_sequence.get().cast();
-            (*tp).tp_as_mapping = self.as_mapping.get().cast();
-            (*tp).tp_as_buffer = self.as_buffer.get().cast();
+            (*tp).tp_as_async = self.as_async.get();
+            (*tp).tp_as_number = self.as_number.get();
+            (*tp).tp_as_sequence = self.as_sequence.get();
+            (*tp).tp_as_mapping = self.as_mapping.get();
+            (*tp).tp_as_buffer = self.as_buffer.get();
         }
     }
-}
-
-static MAPPINGPROXY_PROTOCOLS: TypeProtocolTables = TypeProtocolTables::new();
-
-/// Exact process storage/authority declaration, never a class-name or mutable
-/// flag classifier. mappingproxy's existing runtime method declarations own its
-/// behavior. Exported native builtin shells keep their declared C slots.
-pub(crate) fn process_runtime_protocols(
-    tp: *mut PyTypeObject,
-) -> Option<&'static TypeProtocolTables> {
-    std::ptr::eq(tp, &raw mut PyDictProxy_Type).then_some(&MAPPINGPROXY_PROTOCOLS)
 }
 
 /// Physical C member metadata derived from the runtime's sealed specification.
@@ -130,17 +123,17 @@ impl StructSequenceTypeProjection {
                 };
                 members.push(PyMemberDef {
                     name,
-                    type_: super::PY_T_OBJECT,
+                    type_: MemberType::OBJECT,
                     offset,
-                    flags: super::PY_READONLY,
+                    flags: MemberFlags::READONLY,
                     doc,
                 });
             }
             members.push(PyMemberDef {
                 name: std::ptr::null(),
-                type_: 0,
+                type_: MemberType::SHORT,
                 offset: 0,
-                flags: 0,
+                flags: MemberFlags::NONE,
                 doc: std::ptr::null(),
             });
             let Some(basicsize) = ((count - visible) as usize)

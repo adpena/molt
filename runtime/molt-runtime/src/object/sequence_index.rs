@@ -4,9 +4,10 @@ use crate::BuiltinExc;
 use crate::object::class_storage::class_native_protocols;
 use crate::object::foreign::NativeObjectOwner;
 use crate::*;
-use molt_cpython_abi::api::abstract_sequence::{PySequence_Size, SsizeArgFunc, sequence_item_slot};
+use molt_cpython_abi::abi_types::SsizeArgFunc;
+use molt_cpython_abi::api::abstract_sequence::{PySequence_Size, sequence_item_slot};
 use molt_cpython_abi::bridge::{GLOBAL_BRIDGE, owned_native_result_to_runtime};
-use molt_cpython_abi::hooks::{DecodedHandleResult, NativeProtocolSlot};
+use molt_cpython_abi::hooks::{DecodedHandleResult, NativeProtocolMask, NativeProtocolSlot};
 
 /// Sequence slot selection for a caller that supplies nonnegative indices.
 /// A physical item slot is retained across callbacks, as CPython does for
@@ -54,9 +55,9 @@ impl<'py> SequenceIndexReader<'py> {
                 } else {
                     None
                 };
-                if protocols & NativeProtocolSlot::SequenceItem.bit() == 0 {
+                if !protocols.contains(NativeProtocolSlot::SequenceItem) {
                     let name = class_name_for_error(class);
-                    let message = if protocols & NativeProtocolSlot::MappingSubscript.bit() != 0 {
+                    let message = if protocols.contains(NativeProtocolSlot::MappingSubscript) {
                         format!("{name} is not a sequence")
                     } else {
                         format!("'{name}' object does not support indexing")
@@ -133,11 +134,11 @@ fn builtin_sequence_length(
     py: &PyToken<'_>,
     receiver: u64,
     class: u64,
-    protocols: u64,
+    protocols: NativeProtocolMask,
 ) -> Option<i64> {
-    if protocols & NativeProtocolSlot::SequenceLength.bit() == 0 {
+    if !protocols.contains(NativeProtocolSlot::SequenceLength) {
         let name = class_name_for_error(class);
-        let message = if protocols & NativeProtocolSlot::MappingLength.bit() != 0 {
+        let message = if protocols.contains(NativeProtocolSlot::MappingLength) {
             format!("{name} is not a sequence")
         } else {
             format!("object of type '{name}' has no len()")
@@ -188,14 +189,18 @@ pub(crate) fn sequence_read_slot(py: &PyToken<'_>, receiver: u64) -> Option<Sequ
                 continue;
             };
             if let Some(protocols) = class_native_protocols(base) {
-                if protocols & molt_cpython_abi::hooks::NativeProtocolSlot::SequenceItem.bit() != 0
-                {
+                if protocols.contains(NativeProtocolSlot::SequenceItem) {
                     return Some(SequenceReadSlot::Builtin);
                 }
             } else if obj_from_bits(class_dict_bits(base))
                 .as_ptr()
                 .is_some_and(|namespace| {
-                    dict_get_str_bytes_borrowed(py, namespace, b"__getitem__").is_some()
+                    dict_get_str_bytes_borrowed(
+                        py,
+                        namespace,
+                        NameId::DunderGetitem.as_str().as_bytes(),
+                    )
+                    .is_some()
                 })
             {
                 return Some(SequenceReadSlot::Special);

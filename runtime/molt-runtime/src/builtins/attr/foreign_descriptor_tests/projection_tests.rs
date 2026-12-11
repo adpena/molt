@@ -25,9 +25,9 @@ unsafe fn reserved_notes_member() -> *mut PyObject {
     // not declare BaseException.__notes__; Python notes live in __dict__.
     static mut MEMBER: abi_types::PyMemberDef = abi_types::PyMemberDef {
         name: c"_reserved_notes_probe".as_ptr(),
-        type_: 16, // T_OBJECT_EX
+        type_: molt_cpython_abi::abi_types::MemberType::OBJECT_EX, // T_OBJECT_EX
         offset: core::mem::offset_of!(PyBaseExceptionObject, notes) as isize,
-        flags: 0,
+        flags: molt_cpython_abi::abi_types::MemberFlags::NONE,
         doc: ptr::null(),
     };
     let descriptor = unsafe {
@@ -301,10 +301,7 @@ fn getter_and_setter_partial_mutations_commit_without_replacing_callback_errors(
         kind.tp_descr_get = Some(mutate_get);
         kind.tp_descr_set = Some(mutate_set);
         let mut descriptor = MutatingDescriptor {
-            object: PyObject {
-                ob_refcnt: 1,
-                ob_type: &raw mut kind,
-            },
+            object: PyObject::new(1, &raw mut kind),
             value: ptr::null_mut(),
             error: original_view,
             fail: false,
@@ -359,7 +356,7 @@ fn getter_and_setter_partial_mutations_commit_without_replacing_callback_errors(
             descriptor.value = ptr::null_mut();
         }
         dec_ref_bits(py, descriptor_bits);
-        assert_eq!(descriptor.object.ob_refcnt, 1);
+        assert_eq!(descriptor.object.refcount.get(), 1);
         refcount::Py_DECREF(original_view);
         dec_ref_bits(py, original_bits);
         dec_ref_bits(py, receiver_bits);
@@ -392,18 +389,12 @@ fn synchronization_failure_rejects_result_and_preserves_an_original_callback_err
         let before = crate::exception_notes_bits(receiver);
         let mut result_type: PyTypeObject = std::mem::zeroed();
         result_type.tp_name = c"RejectedDescriptorResult".as_ptr();
-        let mut result = PyObject {
-            ob_refcnt: 1,
-            ob_type: &raw mut result_type,
-        };
+        let mut result = PyObject::new(1, &raw mut result_type);
         let mut kind: PyTypeObject = std::mem::zeroed();
         kind.tp_name = c"InvalidProjectionDescriptor".as_ptr();
         kind.tp_descr_get = Some(mutate_get);
         let mut descriptor = MutatingDescriptor {
-            object: PyObject {
-                ob_refcnt: 1,
-                ob_type: &raw mut kind,
-            },
+            object: PyObject::new(1, &raw mut kind),
             value: replacement,
             error: original_view,
             fail: false,
@@ -429,7 +420,8 @@ fn synchronization_failure_rejects_result_and_preserves_an_original_callback_err
                 "rejected snapshot is atomic"
             );
             assert_eq!(
-                result.ob_refcnt, 1,
+                result.refcount.get(),
+                1,
                 "synchronization failure releases an owned callback result"
             );
             assert!(exception_pending(py));
@@ -453,7 +445,7 @@ fn synchronization_failure_rejects_result_and_preserves_an_original_callback_err
         refcount::Py_DECREF(original_view);
         dec_ref_bits(py, original_bits);
         dec_ref_bits(py, receiver_bits);
-        assert_eq!(descriptor.object.ob_refcnt, 1);
+        assert_eq!(descriptor.object.refcount.get(), 1);
         assert!(errors::PyErr_Occurred().is_null());
     });
 }
@@ -659,11 +651,11 @@ unsafe extern "C" fn callback_slot_init(
 
 unsafe extern "C" fn callback_native_vectorcall(
     _callable: *mut PyObject,
-    args: *mut *mut PyObject,
+    args: *const *mut PyObject,
     nargsf: usize,
     kwnames: *mut PyObject,
 ) -> *mut PyObject {
-    assert_eq!(nargsf & !(1usize << (usize::BITS - 1)), 4);
+    assert_eq!(nargsf & !abi_types::PY_VECTORCALL_ARGUMENTS_OFFSET, 4);
     assert_eq!(unsafe { sequences::PyTuple_Size(kwnames) }, 1);
     let values = unsafe { std::slice::from_raw_parts(args, 5) };
     if unsafe {
@@ -764,10 +756,7 @@ fn native_call_returns_publish_direct_and_hidden_operands_with_original_errors()
                         std::mem::offset_of!(ProjectionNativeCallable, vectorcall) as isize;
                 }
                 let mut native = ProjectionNativeCallable {
-                    object: PyObject {
-                        ob_refcnt: 1,
-                        ob_type: &raw mut kind,
-                    },
+                    object: PyObject::new(1, &raw mut kind),
                     vectorcall: Some(callback_native_vectorcall),
                 };
                 let mut method = abi_types::PyMethodDef {
@@ -910,7 +899,7 @@ fn native_call_returns_publish_direct_and_hidden_operands_with_original_errors()
                     dec_ref_bits(py, bits);
                 }
                 dec_ref_bits(py, original_bits);
-                assert_eq!(native.object.ob_refcnt, 1);
+                assert_eq!(native.object.refcount.get(), 1);
                 assert!(errors::PyErr_Occurred().is_null());
             }
         }

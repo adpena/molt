@@ -1,20 +1,13 @@
 //! Python buffer slots use the existing native GC and memoryview lease owners.
 use super::*;
+use crate::abi_types::PythonBufferExport;
 use crate::api::buffer as api_buffer;
-
-#[repr(C)]
-struct PythonBufferExport {
-    object: PyObject,
-    exporter: *mut PyObject,
-    // Stable acquisition address: exporters may point geometry into this field.
-    view: Py_buffer,
-}
 
 static INITIALIZE: std::sync::Once = std::sync::Once::new();
 static mut EXPORT_TYPE: PyTypeObject = unsafe { std::mem::zeroed() };
 static mut EXPORT_BUFFER: PyBufferProcs = PyBufferProcs {
-    bf_getbuffer: ptr::null_mut(),
-    bf_releasebuffer: release_export as *const () as *mut c_void,
+    bf_getbuffer: None,
+    bf_releasebuffer: Some(release_export),
 };
 
 /// The process-owned `_buffer_wrapper` shell, without initializing it.
@@ -38,8 +31,7 @@ pub(crate) unsafe fn export_memoryview(object: *mut PyObject) -> *mut PyObject {
 
 unsafe fn export_type() -> *mut PyTypeObject {
     INITIALIZE.call_once(|| unsafe {
-        EXPORT_TYPE.ob_base.ob_base.ob_refcnt = 1;
-        EXPORT_TYPE.ob_base.ob_base.ob_type = &raw mut PyType_Type;
+        EXPORT_TYPE.ob_base.ob_base = PyObject::new(1, &raw mut PyType_Type);
         EXPORT_TYPE.tp_name = c"_buffer_wrapper".as_ptr();
         EXPORT_TYPE.tp_basicsize = std::mem::size_of::<PythonBufferExport>() as Py_ssize_t;
         EXPORT_TYPE.tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_HAVE_GC;
@@ -49,7 +41,7 @@ unsafe fn export_type() -> *mut PyTypeObject {
         EXPORT_TYPE.tp_clear = Some(clear);
         EXPORT_TYPE.tp_alloc = Some(PyType_GenericAlloc);
         EXPORT_TYPE.tp_free = Some(memory::PyObject_GC_Del);
-        EXPORT_TYPE.tp_as_buffer = (&raw mut EXPORT_BUFFER).cast();
+        EXPORT_TYPE.tp_as_buffer = &raw mut EXPORT_BUFFER;
     });
     let tp = &raw mut EXPORT_TYPE;
     if unsafe { PyType_Ready(tp) } < 0 {
@@ -61,11 +53,13 @@ unsafe fn export_type() -> *mut PyTypeObject {
 
 unsafe extern "C" fn traverse(
     object: *mut PyObject,
-    visit: *mut c_void,
+    visit: Option<PyGcVisitProc>,
     context: *mut c_void,
 ) -> c_int {
-    let visit: unsafe extern "C" fn(*mut PyObject, *mut c_void) -> c_int =
-        unsafe { std::mem::transmute(visit) };
+    let Some(visit) = visit else {
+        unsafe { errors::PyErr_BadInternalCall() };
+        return -1;
+    };
     let export = object.cast::<PythonBufferExport>();
     for edge in unsafe { [(*export).exporter, (*export).view.obj] } {
         if !edge.is_null() {
@@ -80,7 +74,7 @@ unsafe extern "C" fn traverse(
 
 unsafe fn call_python(exporter: *mut PyObject, memoryview: *mut PyObject) {
     unsafe {
-        let result = OwnedPyObject::from_owned(invoke::<{ ts::Py_bf_releasebuffer }>(
+        let result = OwnedPyObject::from_owned(invoke::<{ ts::Py_bf_releasebuffer.as_abi() }>(
             exporter,
             0,
             &[memoryview],
@@ -149,7 +143,7 @@ pub(super) unsafe extern "C" fn get(
         if flags.as_ptr().is_null() {
             return -1;
         }
-        let result = OwnedPyObject::from_owned(invoke::<{ ts::Py_bf_getbuffer }>(
+        let result = OwnedPyObject::from_owned(invoke::<{ ts::Py_bf_getbuffer.as_abi() }>(
             exporter,
             0,
             &[flags.as_ptr()],

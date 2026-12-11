@@ -341,9 +341,7 @@ fn refcount_word_accesses(function: &Function) -> Vec<Inst> {
 /// the emitted body, so it holds whichever storage mode built the compiler.
 /// Returns every admission load and the record load that addresses it.
 fn assert_refcount_word_access_is_admitted(compiled: &CompiledFunctionClif) -> Vec<(Block, Inst)> {
-    use molt_codegen_abi::inline_refcount::CompiledRefcountAdmission::{
-        AttachedFrameOwners, AttachedPlain,
-    };
+    use molt_codegen_abi::CompiledRefcountAdmission::{AttachedFrameOwners, AttachedPlain};
 
     let function = &compiled.function;
     let used = |inst: Inst| {

@@ -138,13 +138,13 @@ impl SocketRuntimeState {
     }
 
     #[cfg(target_arch = "wasm32")]
-    fn with_wasm_meta_mut<R, F>(&self, handle: i64, f: F) -> Result<R, String>
+    fn with_wasm_meta_mut<R, F>(&self, handle: i64, f: F) -> Result<R, WasmSocketStateError>
     where
         F: FnOnce(&mut WasmSocketMeta) -> R,
     {
         let mut guard = self.wasm_meta.lock().unwrap();
         let Some(meta) = guard.get_mut(&handle) else {
-            return Err("socket closed".to_string());
+            return Err(WasmSocketStateError::Closed);
         };
         Ok(f(meta))
     }
@@ -539,21 +539,37 @@ pub(super) fn wasm_socket_meta_remove(handle: i64) {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn with_wasm_socket_meta_mut<R, F>(handle: i64, f: F) -> Result<R, String>
+pub(super) enum WasmSocketStateError {
+    Closed,
+    RuntimeUnavailable,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl WasmSocketStateError {
+    pub(super) fn message(self) -> &'static str {
+        match self {
+            Self::Closed => "socket closed",
+            Self::RuntimeUnavailable => "socket runtime unavailable",
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn with_wasm_socket_meta_mut<R, F>(handle: i64, f: F) -> Result<R, WasmSocketStateError>
 where
     F: FnOnce(&mut WasmSocketMeta) -> R,
 {
     socket_runtime_state_for_gil()
-        .ok_or_else(|| "socket runtime unavailable".to_string())?
+        .ok_or(WasmSocketStateError::RuntimeUnavailable)?
         .with_wasm_meta_mut(handle, f)
 }
 
 #[cfg(target_arch = "wasm32")]
-pub(super) fn wasm_socket_family(handle: i64) -> Result<i32, String> {
+pub(super) fn wasm_socket_family(handle: i64) -> Result<i32, WasmSocketStateError> {
     socket_runtime_state_for_gil()
         .and_then(|state| state.wasm_meta_clone(handle))
         .map(|meta| meta.family)
-        .ok_or_else(|| "socket closed".to_string())
+        .ok_or(WasmSocketStateError::Closed)
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -564,7 +580,10 @@ pub(crate) fn socket_timeout(handle: i64) -> Option<Duration> {
 }
 
 #[cfg(target_arch = "wasm32")]
-pub(super) fn socket_set_timeout(handle: i64, timeout: Option<Duration>) -> Result<(), String> {
+pub(super) fn socket_set_timeout(
+    handle: i64,
+    timeout: Option<Duration>,
+) -> Result<(), WasmSocketStateError> {
     with_wasm_socket_meta_mut(handle, |meta| {
         meta.timeout = timeout;
     })
@@ -579,7 +598,10 @@ pub(super) fn socket_connect_pending(handle: i64) -> bool {
 }
 
 #[cfg(target_arch = "wasm32")]
-pub(super) fn socket_set_connect_pending(handle: i64, pending: bool) -> Result<(), String> {
+pub(super) fn socket_set_connect_pending(
+    handle: i64,
+    pending: bool,
+) -> Result<(), WasmSocketStateError> {
     with_wasm_socket_meta_mut(handle, |meta| {
         meta.connect_pending = pending;
     })
@@ -732,6 +754,7 @@ pub(super) fn socket_take_stream_ancillary(
 #[cfg(all(test, molt_has_net_io))]
 mod socket_runtime_state_tests {
     use super::{NativeSocketDescriptor, SocketRuntimeState};
+    use molt_codegen_abi::IoEvents;
 
     #[test]
     #[ignore = "mutates the process-global runtime lifecycle; run with serialized lifecycle shard"]
@@ -763,7 +786,7 @@ mod socket_runtime_state_tests {
                 crate::molt_io_wait_new_attached_body(
                     py,
                     socket_bits,
-                    crate::MoltObject::from_int(crate::IO_EVENT_READ as i64).bits(),
+                    crate::MoltObject::from_int(i64::from(IoEvents::READ.bits())).bits(),
                     crate::MoltObject::none().bits(),
                 )
             });

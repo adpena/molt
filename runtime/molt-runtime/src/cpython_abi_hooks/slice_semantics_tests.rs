@@ -299,8 +299,8 @@ fn test_slice_new_owns_start_stop_and_normalizes_null_step() {
         let start = start_owner.as_ptr();
         let stop = stop_owner.as_ptr();
         assert!(!start.is_null() && !stop.is_null());
-        assert_eq!((*start).ob_refcnt, 1);
-        assert_eq!((*stop).ob_refcnt, 1);
+        assert_eq!((*start).refcount.get(), 1);
+        assert_eq!((*stop).refcount.get(), 1);
         let first = refcount::OwnedPyObject::from_owned(slice::PySlice_New(
             start,
             stop,
@@ -326,7 +326,7 @@ fn test_slice_new_owns_start_stop_and_normalizes_null_step() {
                     slice_count
                 );
                 assert_eq!(
-                    (*pointer).ob_refcnt,
+                    (*pointer).refcount.get(),
                     1 + slice_count as isize + isize::from(slice_count != 0),
                     "one original C owner, each mirror, and one runtime-owner bias",
                 );

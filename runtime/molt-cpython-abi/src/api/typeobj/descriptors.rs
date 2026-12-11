@@ -4,6 +4,7 @@
 use crate::abi_types::*;
 pub(super) use crate::api::errors::raised_error_pending as pending;
 use crate::api::{errors, memory, object, refcount, strings};
+use molt_codegen_abi::NameId;
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::ptr;
 
@@ -148,14 +149,15 @@ pub(super) unsafe fn receiver(
 
 pub(super) unsafe extern "C" fn traverse(
     object: *mut PyObject,
-    visit: *mut c_void,
+    visit: Option<PyGcVisitProc>,
     context: *mut c_void,
 ) -> c_int {
-    if object.is_null() || visit.is_null() {
+    if object.is_null() {
         return 0;
     }
-    let callback: unsafe extern "C" fn(*mut PyObject, *mut c_void) -> c_int =
-        unsafe { std::mem::transmute(visit) };
+    let Some(visit) = visit else {
+        return 0;
+    };
     let header = object.cast::<PyDescrObject>();
     for edge in unsafe {
         [
@@ -165,7 +167,7 @@ pub(super) unsafe extern "C" fn traverse(
         ]
     } {
         if !edge.is_null() {
-            let status = unsafe { callback(edge, context) };
+            let status = unsafe { visit(edge, context) };
             if status != 0 {
                 return status;
             }
@@ -374,7 +376,9 @@ pub(super) unsafe extern "C" fn qualname(object: *mut PyObject, _: *mut c_void) 
             return ptr::null_mut();
         }
         let _pins = unsafe { Pins::new([object, header.cast(), owner, name]) };
-        let type_name = unsafe { object::PyObject_GetAttrString(owner, c"__qualname__".as_ptr()) };
+        let type_name = unsafe {
+            object::PyObject_GetAttrString(owner, NameId::DunderQualname.as_c_str().as_ptr())
+        };
         if type_name.is_null() {
             return ptr::null_mut();
         }
@@ -498,9 +502,9 @@ unsafe extern "C" fn signature(object: *mut PyObject, _: *mut c_void) -> *mut Py
     unsafe { doc_part(object, true) }
 }
 type Getter = unsafe extern "C" fn(*mut PyObject, *mut c_void) -> *mut PyObject;
-const fn field(name: &CStr, get: Getter) -> PyGetSetDef {
+const fn field(name: NameId, get: Getter) -> PyGetSetDef {
     PyGetSetDef {
-        name: name.as_ptr(),
+        name: name.as_c_str().as_ptr(),
         get: Some(get),
         set: None,
         doc: ptr::null(),
@@ -515,48 +519,54 @@ const END: PyGetSetDef = PyGetSetDef {
     closure: ptr::null_mut(),
 };
 static COMMON_METADATA: [PyGetSetDef; 3] = [
-    field(c"__qualname__", qualname),
-    field(c"__doc__", doc),
+    field(NameId::DunderQualname, qualname),
+    field(NameId::DunderDoc, doc),
     END,
 ];
 static CALLABLE_METADATA: [PyGetSetDef; 4] = [
-    field(c"__qualname__", qualname),
-    field(c"__doc__", doc),
-    field(c"__text_signature__", signature),
+    field(NameId::DunderQualname, qualname),
+    field(NameId::DunderDoc, doc),
+    field(NameId::DunderTextSignature, signature),
     END,
 ];
 static METHOD_METADATA: [PyGetSetDef; 6] = [
-    field(c"__objclass__", objclass),
-    field(c"__name__", name),
-    field(c"__qualname__", qualname),
-    field(c"__doc__", doc),
-    field(c"__text_signature__", signature),
+    field(NameId::DunderObjclass, objclass),
+    field(NameId::DunderName, name),
+    field(NameId::DunderQualname, qualname),
+    field(NameId::DunderDoc, doc),
+    field(NameId::DunderTextSignature, signature),
     END,
 ];
 const MEMBER_END: PyMemberDef = PyMemberDef {
     name: ptr::null(),
-    type_: 0,
+    type_: MemberType::SHORT,
     offset: 0,
-    flags: 0,
+    flags: MemberFlags::NONE,
     doc: ptr::null(),
 };
-const fn object_member(name: &CStr, offset: usize) -> PyMemberDef {
+const fn object_member(name: NameId, offset: usize) -> PyMemberDef {
     PyMemberDef {
-        name: name.as_ptr(),
-        type_: super::PY_T_OBJECT,
+        name: name.as_c_str().as_ptr(),
+        type_: MemberType::OBJECT,
         offset: offset as Py_ssize_t,
-        flags: super::PY_READONLY,
+        flags: MemberFlags::READONLY,
         doc: ptr::null(),
     }
 }
 static COMMON_MEMBERS: [PyMemberDef; 3] = [
-    object_member(c"__objclass__", std::mem::offset_of!(PyDescrObject, d_type)),
-    object_member(c"__name__", std::mem::offset_of!(PyDescrObject, d_name)),
+    object_member(
+        NameId::DunderObjclass,
+        std::mem::offset_of!(PyDescrObject, d_type),
+    ),
+    object_member(
+        NameId::DunderName,
+        std::mem::offset_of!(PyDescrObject, d_name),
+    ),
     MEMBER_END,
 ];
 static METHOD_MEMBERS: [PyMemberDef; 2] = [
     object_member(
-        c"__self__",
+        NameId::DunderSelf,
         std::mem::offset_of!(PyMethodWrapperObject, self_),
     ),
     MEMBER_END,

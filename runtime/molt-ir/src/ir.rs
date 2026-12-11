@@ -186,69 +186,126 @@ pub const MODULE_REGISTRY_BLOB_SYMBOL: &str = "molt_module_registry_blob";
 /// it; compiled imports of Fixed rows read it.
 pub const MODULE_READY_SYMBOL: &str = "molt_module_ready";
 
-impl ModuleRegistryIR {
-    /// The ready block's size: one word per row, and never empty, so the
-    /// symbol always has an address.
-    pub fn ready_block_bytes(&self) -> usize {
-        self.rows.len().max(1) * 8
-    }
+#[derive(Debug)]
+pub enum ModuleRegistryValidationError {
+    EmptyBlob,
+    RelocationOverflow(u64),
+    RelocationOutOfBounds {
+        offset: u64,
+        symbol: String,
+        length: usize,
+    },
+    EmptyRelocationSymbol(u64),
+    TooManyRows,
+    RowNameOrder,
+    EmptyInitializer,
+    InvalidExtension(String),
+    InvalidStaticCells(String),
+    DispatchRootMismatch,
+}
 
-    pub fn validate(&self) -> Result<(), String> {
+impl std::fmt::Display for ModuleRegistryValidationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::EmptyBlob => f.write_str("module_registry.blob is empty"),
+            Self::RelocationOverflow(offset) => {
+                write!(f, "module_registry reloc offset {offset} overflows")
+            }
+            Self::RelocationOutOfBounds {
+                offset,
+                symbol,
+                length,
+            } => write!(
+                f,
+                "module_registry reloc for '{symbol}' at offset {offset} exceeds blob length {length}"
+            ),
+            Self::EmptyRelocationSymbol(offset) => {
+                write!(
+                    f,
+                    "module_registry reloc at offset {offset} has an empty symbol"
+                )
+            }
+            Self::TooManyRows => {
+                f.write_str("module_registry row count exceeds the u32 ModuleId domain")
+            }
+            Self::RowNameOrder => {
+                f.write_str("module_registry rows require nonempty, strictly sorted names")
+            }
+            Self::EmptyInitializer => {
+                f.write_str("module_registry rows contain an empty init symbol")
+            }
+            Self::InvalidExtension(name) => write!(
+                f,
+                "module_registry extension row {name} requires an extension body and no source cells"
+            ),
+            Self::InvalidStaticCells(name) => write!(
+                f,
+                "module_registry row {name} has static cells without a body or layout"
+            ),
+            Self::DispatchRootMismatch => {
+                f.write_str("module_registry rows and relocations disagree on dispatch roots")
+            }
+        }
+    }
+}
+
+impl ModuleRegistryIR {
+    pub fn validate(&self) -> Result<(), ModuleRegistryValidationError> {
+        use ModuleRegistryValidationError as Invalid;
         if self.blob.is_empty() {
-            return Err("module_registry.blob is empty".to_string());
+            return Err(Invalid::EmptyBlob);
         }
         for (offset, symbol) in &self.relocs {
             let end = offset
-                .checked_add(8)
-                .ok_or_else(|| format!("module_registry reloc offset {offset} overflows"))?;
+                .checked_add(std::mem::size_of::<u64>() as u64)
+                .ok_or(Invalid::RelocationOverflow(*offset))?;
             if end > self.blob.len() as u64 {
-                return Err(format!(
-                    "module_registry reloc for '{symbol}' at offset {offset} exceeds \
-                     blob length {}",
-                    self.blob.len()
-                ));
+                return Err(Invalid::RelocationOutOfBounds {
+                    offset: *offset,
+                    symbol: symbol.clone(),
+                    length: self.blob.len(),
+                });
             }
             if symbol.is_empty() {
-                return Err(format!(
-                    "module_registry reloc at offset {offset} has an empty symbol"
-                ));
+                return Err(Invalid::EmptyRelocationSymbol(*offset));
             }
         }
         if u32::try_from(self.rows.len()).is_err() {
-            return Err("module_registry row count exceeds the u32 ModuleId domain".into());
+            return Err(Invalid::TooManyRows);
         }
         let mut previous_name: Option<&str> = None;
         for row in &self.rows {
             if row.name.is_empty()
                 || previous_name.is_some_and(|previous| previous >= row.name.as_str())
             {
-                return Err("module_registry rows require nonempty, strictly sorted names".into());
+                return Err(Invalid::RowNameOrder);
             }
             if row.init_symbol.as_deref().is_some_and(str::is_empty) {
-                return Err("module_registry rows contain an empty init symbol".into());
+                return Err(Invalid::EmptyInitializer);
             }
             if row.extension && (row.init_symbol.is_none() || row.static_cells.is_some()) {
-                return Err(format!(
-                    "module_registry extension row {} requires an extension body and no source cells",
-                    row.name
-                ));
+                return Err(Invalid::InvalidExtension(row.name.clone()));
             }
             if row.static_cells == Some(0)
                 || row.static_cells.is_some() && row.init_symbol.is_none()
             {
-                return Err(format!(
-                    "module_registry row {} has static cells without a body or layout",
-                    row.name
-                ));
+                return Err(Invalid::InvalidStaticCells(row.name.clone()));
             }
             previous_name = Some(&row.name);
         }
-        let row_symbols: BTreeSet<&str> = self.init_rows().map(|(_, symbol)| symbol).collect();
-        let symbols: BTreeSet<&str> = self.relocation_roots().collect();
+        // These are wire spellings at the registry boundary. Compare the two
+        // canonicalized symbol streams before either supplies dispatch roots.
+        let mut row_symbols: Vec<_> = self
+            .init_rows()
+            .map(|(_, symbol)| symbol.as_bytes())
+            .collect();
+        row_symbols.sort_unstable();
+        row_symbols.dedup();
+        let mut symbols: Vec<_> = self.relocation_roots().map(str::as_bytes).collect();
+        symbols.sort_unstable();
+        symbols.dedup();
         if row_symbols != symbols {
-            return Err(
-                "module_registry rows and relocations disagree on dispatch roots".to_string(),
-            );
+            return Err(Invalid::DispatchRootMismatch);
         }
         Ok(())
     }
@@ -375,7 +432,9 @@ pub(crate) fn validate_module_registry(
                 shape: ir_schema::OpShapeDiagnostic {
                     family: "module_registry",
                     kind: "module_registry".into(),
-                    violation: ir_schema::OpShapeViolation::InvalidModuleRegistry { reason },
+                    violation: ir_schema::OpShapeViolation::InvalidModuleRegistry {
+                        reason: reason.to_string(),
+                    },
                 },
             })?;
     }
@@ -558,7 +617,8 @@ impl BackendIrDocument {
                         .map(registry_catalog::ReadCatalog::<P>::deserialize)
                         .transpose()
                         .map_err(|error| format!("stream.module_catalog: {error}"))?;
-                    module_registry = registry_catalog::admit_single_registry(packed, catalog)?;
+                    module_registry = registry_catalog::admit_single_registry(packed, catalog)
+                        .map_err(|error| error.to_string())?;
                 }
                 Some("function") => {
                     functions.push(FunctionIR::from_json_value(value, "stream.function")?);

@@ -28,9 +28,9 @@ fn test_incref_increments_refcount() {
     let py = unsafe { GLOBAL_BRIDGE.owned_handle_to_pyobj(bits) };
     assert!(!py.is_null());
 
-    let rc_before = unsafe { (*py).ob_refcnt };
+    let rc_before = unsafe { (*py).refcount.get() };
     unsafe { molt_cpython_abi::api::refcount::Py_INCREF(py) };
-    let rc_after = unsafe { (*py).ob_refcnt };
+    let rc_after = unsafe { (*py).refcount.get() };
     assert_eq!(rc_after, rc_before + 1);
 
     // Clean up
@@ -49,9 +49,9 @@ fn test_decref_decrements_refcount() {
 
     // INCREF to get rc=2 so we can DECREF without releasing
     unsafe { molt_cpython_abi::api::refcount::Py_INCREF(py) };
-    let rc_before = unsafe { (*py).ob_refcnt };
+    let rc_before = unsafe { (*py).refcount.get() };
     unsafe { molt_cpython_abi::api::refcount::Py_DECREF(py) };
-    let rc_after = unsafe { (*py).ob_refcnt };
+    let rc_after = unsafe { (*py).refcount.get() };
     assert_eq!(rc_after, rc_before - 1);
 
     // Final cleanup
@@ -113,9 +113,9 @@ fn test_xincref_on_valid_object() {
     let _abi_test = init();
     let bits = MoltObject::from_int(1123).bits();
     let py = unsafe { GLOBAL_BRIDGE.owned_handle_to_pyobj(bits) };
-    let rc_before = unsafe { (*py).ob_refcnt };
+    let rc_before = unsafe { (*py).refcount.get() };
     unsafe { molt_cpython_abi::api::refcount::Py_XINCREF(py) };
-    let rc_after = unsafe { (*py).ob_refcnt };
+    let rc_after = unsafe { (*py).refcount.get() };
     assert_eq!(rc_after, rc_before + 1);
 
     // Cleanup
@@ -133,11 +133,11 @@ fn test_xincref_on_valid_object() {
 fn test_incref_on_none_singleton_is_immortal() {
     let _abi_test = init();
     let none_ptr = &raw mut Py_None;
-    let rc_before = unsafe { (*none_ptr).ob_refcnt };
+    let rc_before = unsafe { (*none_ptr).refcount.get() };
     assert!(rc_before >= (1 << 29), "None should be immortal");
 
     unsafe { molt_cpython_abi::api::refcount::Py_INCREF(none_ptr) };
-    let rc_after = unsafe { (*none_ptr).ob_refcnt };
+    let rc_after = unsafe { (*none_ptr).refcount.get() };
     // Immortal objects skip the increment
     assert_eq!(rc_after, rc_before);
 }
@@ -146,11 +146,11 @@ fn test_incref_on_none_singleton_is_immortal() {
 fn test_decref_on_true_singleton_is_immortal() {
     let _abi_test = init();
     let true_ptr = (&raw mut Py_True).cast::<PyObject>();
-    let rc_before = unsafe { (*true_ptr).ob_refcnt };
+    let rc_before = unsafe { (*true_ptr).refcount.get() };
     assert!(rc_before >= (1 << 29), "True should be immortal");
 
     unsafe { molt_cpython_abi::api::refcount::Py_DECREF(true_ptr) };
-    let rc_after = unsafe { (*true_ptr).ob_refcnt };
+    let rc_after = unsafe { (*true_ptr).refcount.get() };
     assert_eq!(rc_after, rc_before);
 }
 
@@ -158,9 +158,9 @@ fn test_decref_on_true_singleton_is_immortal() {
 fn test_decref_on_false_singleton_is_immortal() {
     let _abi_test = init();
     let false_ptr = (&raw mut Py_False).cast::<PyObject>();
-    let rc_before = unsafe { (*false_ptr).ob_refcnt };
+    let rc_before = unsafe { (*false_ptr).refcount.get() };
     unsafe { molt_cpython_abi::api::refcount::Py_DECREF(false_ptr) };
-    let rc_after = unsafe { (*false_ptr).ob_refcnt };
+    let rc_after = unsafe { (*false_ptr).refcount.get() };
     assert_eq!(rc_after, rc_before);
 }
 
@@ -208,13 +208,13 @@ fn test_multiple_incref_decref_cycle() {
         unsafe { molt_cpython_abi::api::refcount::Py_INCREF(py) };
     }
     // rc should be initial(1) + 5 = 6
-    assert_eq!(unsafe { (*py).ob_refcnt }, 6);
+    assert_eq!(unsafe { (*py).refcount.get() }, 6);
 
     // DECREF 5 times back to 1
     for _ in 0..5 {
         unsafe { molt_cpython_abi::api::refcount::Py_DECREF(py) };
     }
-    assert_eq!(unsafe { (*py).ob_refcnt }, 1);
+    assert_eq!(unsafe { (*py).refcount.get() }, 1);
 
     // Final DECREF releases
     unsafe { molt_cpython_abi::api::refcount::Py_DECREF(py) };

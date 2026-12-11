@@ -469,7 +469,7 @@ pub(crate) fn path_abspath_path(
     let absolute = if path.is_absolute() {
         path.to_path_buf()
     } else {
-        if !has_capability(py, "fs.read") {
+        if !has_capability(py, crate::CapabilityId::FsRead) {
             return Err(raise_exception::<_>(
                 py,
                 BuiltinExc::PermissionError,

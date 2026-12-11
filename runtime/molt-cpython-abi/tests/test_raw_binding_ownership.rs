@@ -65,10 +65,7 @@ fn setup(watch: &[u64]) -> support::AbiTestThreadStateTransaction {
 
 fn raw_object(typ: &mut PyTypeObject) -> *mut PyObject {
     typ.tp_dealloc = Some(deallocate);
-    Box::into_raw(Box::new(PyObject {
-        ob_refcnt: 1,
-        ob_type: typ,
-    }))
+    Box::into_raw(Box::new(PyObject::new(1, typ)))
 }
 
 #[test]
@@ -192,7 +189,7 @@ fn borrowed_foreign_wrapper_reverse_entry_never_releases_its_own_runtime_identit
             .expect("genuine foreign crossing returns one owned runtime wrapper");
         WATCH.lock().unwrap().push(wrapper);
         assert_eq!(GLOBAL_BRIDGE.handle_to_borrowed_pyobj(wrapper), foreign);
-        assert_eq!((*foreign).ob_refcnt, 2);
+        assert_eq!((*foreign).refcount.get(), 2);
         assert_eq!(
             GLOBAL_BRIDGE.bind_static_pyobj_to_runtime_handle(foreign, bits(11), true),
             Err(StaticBindingError::AddressIdentityConflict {

@@ -3,8 +3,7 @@
 
 use crate::BuiltinExc;
 use crate::*;
-use molt_cpython_abi::abi_types::{PyMappingMethods, PyObject, PySequenceMethods, PyTuple_Type};
-use molt_cpython_abi::api::abstract_sequence::{BinaryFunc, ObjObjProc, SsizeArgFunc};
+use molt_cpython_abi::abi_types::{BinaryFunc, ObjObjProc, PyObject, PyTuple_Type, SsizeArgFunc};
 use molt_cpython_abi::api::{errors, refcount::ProtectedPyObject, sequences};
 use molt_cpython_abi::bridge::{GLOBAL_BRIDGE, owned_native_result_to_runtime};
 use molt_cpython_abi::hooks::DecodedHandleResult;
@@ -14,8 +13,6 @@ use molt_obj_model::sequence_compare::RichCompareOp;
 mod tests;
 
 /// Typed view of the immutable root tuple's published physical operations.
-/// The public ABI tables store opaque C pointers; all signature admission lives
-/// here, using the same aliases as the canonical PySequence_* dispatcher.
 struct TupleSlots {
     subscript: BinaryFunc,
     concat: BinaryFunc,
@@ -28,8 +25,8 @@ impl TupleSlots {
     fn published(py: &PyToken<'_>) -> Option<Self> {
         unsafe {
             let root = &raw const PyTuple_Type;
-            let sequence = (*root).tp_as_sequence.cast::<PySequenceMethods>();
-            let mapping = (*root).tp_as_mapping.cast::<PyMappingMethods>();
+            let sequence = (*root).tp_as_sequence;
+            let mapping = (*root).tp_as_mapping;
             if sequence.is_null() || mapping.is_null() {
                 return raise_exception(
                     py,
@@ -37,32 +34,25 @@ impl TupleSlots {
                     "tuple physical slot tables are missing",
                 );
             }
-            let (subscript, concat, item, repeat, contains) = (
+            let (Some(subscript), Some(concat), Some(item), Some(repeat), Some(contains)) = (
                 (*mapping).mp_subscript,
                 (*sequence).sq_concat,
                 (*sequence).sq_item,
                 (*sequence).sq_repeat,
                 (*sequence).sq_contains,
-            );
-            if [subscript, concat, item, repeat, contains]
-                .iter()
-                .any(|slot| slot.is_null())
-            {
+            ) else {
                 return raise_exception(
                     py,
                     BuiltinExc::SystemError,
                     "tuple physical slot is missing",
                 );
-            }
-            // CPython binaryfunc, ssizeargfunc, and objobjproc respectively.
-            // These exact fields are populated by the immutable tuple root's
-            // initializer in abi_types; no receiver-provided pointer enters.
+            };
             Some(Self {
-                subscript: std::mem::transmute::<*mut std::ffi::c_void, BinaryFunc>(subscript),
-                concat: std::mem::transmute::<*mut std::ffi::c_void, BinaryFunc>(concat),
-                item: std::mem::transmute::<*mut std::ffi::c_void, SsizeArgFunc>(item),
-                repeat: std::mem::transmute::<*mut std::ffi::c_void, SsizeArgFunc>(repeat),
-                contains: std::mem::transmute::<*mut std::ffi::c_void, ObjObjProc>(contains),
+                subscript,
+                concat,
+                item,
+                repeat,
+                contains,
             })
         }
     }
@@ -134,7 +124,7 @@ impl<'a, 'py> TupleStorage<'a, 'py> {
         Some(Self { py, bits, storage })
     }
 
-    pub(crate) fn admit(py: &'a PyToken<'py>, bits: u64, method: &str) -> Option<Self> {
+    pub(crate) fn admit(py: &'a PyToken<'py>, bits: u64, method: NameId) -> Option<Self> {
         if Self::pending(py) {
             return None;
         }
@@ -143,7 +133,8 @@ impl<'a, 'py> TupleStorage<'a, 'py> {
                 py,
                 BuiltinExc::TypeError,
                 &format!(
-                    "descriptor '{method}' requires a 'tuple' object but received a '{}'",
+                    "descriptor '{}' requires a 'tuple' object but received a '{}'",
+                    method.as_str(),
                     type_name(py, obj_from_bits(bits)),
                 ),
             )

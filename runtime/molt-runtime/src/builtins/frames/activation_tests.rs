@@ -1,12 +1,12 @@
 //! Activation locals and pre-entry frames project one registered layout.
 use super::*;
 use crate::BuiltinExc;
-use crate::async_rt::generators::FrameState;
+use molt_codegen_abi::FrameState;
 
 const GEN_POLL: u64 = 0x5eed_0001;
 const CORO_POLL: u64 = 0x5eed_0002;
 const REJECTED_POLL: u64 = 0x5eed_0003;
-const BASE: usize = crate::GEN_CONTROL_SIZE;
+const CAPTURE_BASE: usize = molt_codegen_abi::GENERATOR_CONTROL_BYTES as usize;
 
 fn string(py: &PyToken<'_>, text: &[u8]) -> u64 {
     // Ownership assertions need mortal names, including identifier-like strings.
@@ -103,7 +103,17 @@ fn activation_code(
     let names = tuple(py, &[]);
     let table = MoltObject::from_ptr(crate::alloc_bytes(py, b"\xe8\x00")).bits();
     let code = crate::object::builders::alloc_code_obj(
-        py, filename, name, 7, table, varnames, names, parameters, 0, 0,
+        py,
+        crate::object::layout::CodeScopeKind::Function,
+        filename,
+        name,
+        7,
+        table,
+        varnames,
+        names,
+        parameters,
+        0,
+        0,
     );
     assert!(!code.is_null());
     assert!(unsafe { crate::code_publish_lexical_metadata(py, code, freevars, cellvars) });
@@ -134,8 +144,8 @@ fn created_and_suspended_generator_locals_follow_the_registered_layout() {
         let task = crate::task_new_for_pending_invocation(
             py,
             GEN_POLL,
-            (BASE + 5 * 8) as u64,
-            crate::TASK_KIND_GENERATOR,
+            (CAPTURE_BASE + 5 * 8) as u64,
+            molt_codegen_abi::TASK_KIND_GENERATOR,
         );
         let ptr = obj_from_bits(task).as_ptr().expect("generator task");
         assert!(unsafe {
@@ -155,10 +165,10 @@ fn created_and_suspended_generator_locals_follow_the_registered_layout() {
                 tuple(
                     py,
                     &[
-                        int(BASE + 8),
-                        int(BASE + 16),
-                        int(BASE + 24),
-                        int(BASE + 32),
+                        int(CAPTURE_BASE + 8),
+                        int(CAPTURE_BASE + 16),
+                        int(CAPTURE_BASE + 24),
+                        int(CAPTURE_BASE + 32),
                     ],
                 ),
                 tuple(
@@ -170,7 +180,7 @@ fn created_and_suspended_generator_locals_follow_the_registered_layout() {
                         int(1),
                     ],
                 ),
-                int(BASE),
+                int(CAPTURE_BASE),
                 MoltObject::none().bits(),
             ],
         );
@@ -178,10 +188,10 @@ fn created_and_suspended_generator_locals_follow_the_registered_layout() {
         // The constructor wrote the closure and bound arguments only; body
         // slots still hold the allocator's None.
         let free_cell = cell(py, int(7));
-        store_owned(py, ptr, BASE, tuple(py, &[free_cell]));
+        store_owned(py, ptr, CAPTURE_BASE, tuple(py, &[free_cell]));
         dec_ref_bits(py, free_cell);
-        store_owned(py, ptr, BASE + 8, int(19));
-        store_owned(py, ptr, BASE + 16, int(5));
+        store_owned(py, ptr, CAPTURE_BASE + 8, int(19));
+        store_owned(py, ptr, CAPTURE_BASE + 16, int(5));
 
         let created = unsafe { activation_locals_bits(py, ptr) }.expect("created locals");
         assert_eq!(lookup(py, created, x), Some(int(19)));
@@ -239,10 +249,20 @@ fn created_and_suspended_generator_locals_follow_the_registered_layout() {
         unsafe {
             crate::async_rt::generators::generator_set_state_for_test(ptr, FrameState::Suspended)
         };
-        store_owned(py, ptr, BASE + 16, cell(py, int(5)));
-        store_owned(py, ptr, BASE + 24, int(11));
-        store_owned(py, ptr, BASE + 32, cell(py, crate::missing_bits(py)));
-        unsafe { crate::object::aux_header::object_set_frame_locals_phase(ptr, 3) };
+        store_owned(py, ptr, CAPTURE_BASE + 16, cell(py, int(5)));
+        store_owned(py, ptr, CAPTURE_BASE + 24, int(11));
+        store_owned(
+            py,
+            ptr,
+            CAPTURE_BASE + 32,
+            cell(py, crate::missing_bits(py)),
+        );
+        let published = molt_codegen_abi::FrameLocalsState::INITIALIZED
+            .publish_cell(0)
+            .unwrap()
+            .publish_cell(1)
+            .unwrap();
+        unsafe { crate::object::aux_header::object_set_frame_locals_state(ptr, published) };
         let started = unsafe { activation_locals_bits(py, ptr) }.expect("suspended locals");
         assert_eq!(lookup(py, started, x), Some(int(19)));
         assert_eq!(
@@ -257,7 +277,7 @@ fn created_and_suspended_generator_locals_follow_the_registered_layout() {
 
         // A started cell slot without a cell violates the layout; it is never
         // reported as the raw slot word.
-        store_owned(py, ptr, BASE + 16, int(5));
+        store_owned(py, ptr, CAPTURE_BASE + 16, int(5));
         assert!(unsafe { activation_locals_bits(py, ptr) }.is_none());
         take_error(py, crate::BuiltinExc::SystemError);
 
@@ -284,8 +304,12 @@ fn created_and_suspended_generator_locals_follow_the_registered_layout() {
 fn coroutine_locals_use_the_same_layout_without_generator_control() {
     let _transaction = crate::test_support::RuntimeTestTransaction::new();
     crate::with_gil_entry_nopanic!(py, {
-        let task =
-            crate::task_new_for_pending_invocation(py, CORO_POLL, 16, crate::TASK_KIND_COROUTINE);
+        let task = crate::task_new_for_pending_invocation(
+            py,
+            CORO_POLL,
+            16,
+            molt_codegen_abi::TASK_KIND_COROUTINE,
+        );
         let ptr = obj_from_bits(task).as_ptr().expect("coroutine task");
         let x = string(py, b"x");
         let local = string(py, b"local");
@@ -435,8 +459,8 @@ fn live_poll_frame_owns_locals_across_partial_cell_publication_and_terminal_unwi
                 let task = crate::task_new_for_pending_invocation(
                     py,
                     GEN_POLL,
-                    (BASE + 16) as u64,
-                    crate::TASK_KIND_GENERATOR,
+                    (CAPTURE_BASE + 16) as u64,
+                    molt_codegen_abi::TASK_KIND_GENERATOR,
                 );
                 let ptr = obj_from_bits(task).as_ptr().unwrap();
                 assert!(unsafe {
@@ -456,7 +480,7 @@ fn live_poll_frame_owns_locals_across_partial_cell_publication_and_terminal_unwi
                     &[x, body],
                     [
                         int(1),
-                        tuple(py, &[int(BASE), int(BASE + 8)]),
+                        tuple(py, &[int(CAPTURE_BASE), int(CAPTURE_BASE + 8)]),
                         tuple(py, &[int(0), int(1)]),
                         MoltObject::none().bits(),
                         MoltObject::none().bits(),
@@ -465,7 +489,9 @@ fn live_poll_frame_owns_locals_across_partial_cell_publication_and_terminal_unwi
                 // A Python cell is itself a lawful argument value. Before prologue
                 // publication it must not be confused with the argument's own cell.
                 let raw_cell = cell(py, int(19));
-                unsafe { crate::object::payload_refs::store_borrowed(py, ptr, BASE, raw_cell) };
+                unsafe {
+                    crate::object::payload_refs::store_borrowed(py, ptr, CAPTURE_BASE, raw_cell)
+                };
                 unsafe {
                     crate::async_rt::generators::generator_set_state_for_test(
                         ptr,
@@ -489,12 +515,15 @@ fn live_poll_frame_owns_locals_across_partial_cell_publication_and_terminal_unwi
                 dec_ref_bits(py, before);
                 // Constructor admission is checked before any prologue stores. A
                 // non-None body owner cannot be discarded by allocation-free init.
-                store_owned(py, ptr, BASE + 8, int(77));
+                store_owned(py, ptr, CAPTURE_BASE + 8, int(77));
                 molt_frame_locals_begin_attached_body(py);
                 take_error(py, crate::BuiltinExc::SystemError);
-                assert_eq!(crate::object::aux_header::object_frame_locals_phase(ptr), 0);
-                assert_eq!(unsafe { *ptr.add(BASE + 8).cast::<u64>() }, int(77));
-                store_owned(py, ptr, BASE + 8, MoltObject::none().bits());
+                assert_eq!(
+                    crate::object::aux_header::object_frame_locals_state(ptr),
+                    molt_codegen_abi::FrameLocalsState::CREATED,
+                );
+                assert_eq!(unsafe { *ptr.add(CAPTURE_BASE + 8).cast::<u64>() }, int(77));
+                store_owned(py, ptr, CAPTURE_BASE + 8, MoltObject::none().bits());
                 molt_frame_locals_begin_attached_body(py);
                 assert!(!crate::exception_pending(py));
                 // This observation has exactly the state seen by a finalizer reentering
@@ -504,21 +533,21 @@ fn live_poll_frame_owns_locals_across_partial_cell_publication_and_terminal_unwi
                 assert_eq!(lookup(py, partial, body), None);
                 dec_ref_bits(py, partial);
                 let x_cell = cell(py, raw_cell);
-                molt_frame_cell_publish_attached_body(py, int(BASE), x_cell);
+                molt_frame_cell_publish_attached_body(py, int(CAPTURE_BASE), x_cell);
                 dec_ref_bits(py, x_cell);
                 let partial = unsafe { activation_locals_bits(py, ptr) }.unwrap();
                 assert_eq!(lookup(py, partial, x), Some(raw_cell));
                 assert_eq!(lookup(py, partial, body), None);
                 dec_ref_bits(py, partial);
                 let body_cell = cell(py, int(29));
-                molt_frame_cell_publish_attached_body(py, int(BASE + 8), body_cell);
+                molt_frame_cell_publish_attached_body(py, int(CAPTURE_BASE + 8), body_cell);
                 dec_ref_bits(py, body_cell);
                 assert!(!crate::exception_pending(py));
                 // Once published, a cell role cannot silently revert to a raw word.
                 // Error capture must also avoid recursively projecting this bad slot.
-                let published = unsafe { *ptr.add(BASE).cast::<u64>() };
+                let published = unsafe { *ptr.add(CAPTURE_BASE).cast::<u64>() };
                 inc_ref_bits(py, published);
-                store_owned(py, ptr, BASE, int(99));
+                store_owned(py, ptr, CAPTURE_BASE, int(99));
                 let mut observed_source = None;
                 for _ in 0..2 {
                     // Frame identity and binding attachment remain valid. Projection
@@ -568,7 +597,7 @@ fn live_poll_frame_owns_locals_across_partial_cell_publication_and_terminal_unwi
                     dec_ref_bits(py, locals);
                     dec_ref_bits(py, frame);
                 }
-                store_owned(py, ptr, BASE, published);
+                store_owned(py, ptr, CAPTURE_BASE, published);
                 // Marking a task terminal does not invalidate the live compiled frame's
                 // owned payload. Suspended views are empty; unwind snapshots keep locals.
                 unsafe {
@@ -615,7 +644,8 @@ fn live_poll_frame_owns_locals_across_partial_cell_publication_and_terminal_unwi
 fn traceback_prefix_preserves_observed_tail_identity_and_lazy_tail_contents() {
     let _transaction = crate::test_support::RuntimeTestTransaction::new();
     crate::with_gil_entry_nopanic!(py, {
-        let (_, code) = super::tests::alloc_test_code(py);
+        let (_, code) =
+            super::tests::alloc_test_code(py, crate::object::layout::CodeScopeKind::Function);
         let globals = dict(py);
         let builtins = dict(py);
         for bits in [code, globals, builtins] {
@@ -743,7 +773,7 @@ fn shared_layout_names_remain_owned_until_the_last_reader_after_replacement() {
                 &[name],
                 [
                     int(1),
-                    tuple(py, &[int(BASE)]),
+                    tuple(py, &[int(CAPTURE_BASE)]),
                     tuple(py, &[MoltObject::from_int(-1).bits()]),
                     MoltObject::none().bits(),
                     MoltObject::none().bits(),
@@ -757,7 +787,7 @@ fn shared_layout_names_remain_owned_until_the_last_reader_after_replacement() {
         };
         register_name(new_name);
         assert_eq!(refs(old_name), baseline[0] + 1);
-        assert_eq!(old_reader.slots[0].name_bits, old_name);
+        assert_eq!(old_reader.slots[0].name.bits, old_name);
         let new_reader = {
             let registry = crate::runtime_state(py).stateful_locals.lock().unwrap();
             StatefulLocalsLease::acquire(py, registry.get(&GEN_POLL).unwrap())

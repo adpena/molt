@@ -165,17 +165,17 @@ pub(super) unsafe fn alias_parameters(py: &PyToken<'_>, pointer: *mut u8) -> Res
             _ => unreachable!("parameter cache requires an alias owner"),
         }
     };
-    let cached = unsafe { &*cache }.load(Ordering::Acquire);
+    let cached = unsafe { &*cache }.load();
     if !obj_from_bits(cached).is_none() {
         inc_ref_bits(py, cached);
         return Ok(cached);
     }
     let result = collect_parameters(py, arguments)?;
     // A getter may re-enter and fill this cache before our collection completes.
-    // CPython 3.12/3.14 both let the completing outer result overwrite that
-    // inner publication. First-wins CAS would change the observed parameter.
+    // CPython 3.15 installs the completing result after its parameter walk
+    // returns, so the outer result replaces a reentrant publication.
     inc_ref_bits(py, result); // Independent caller reference before retirement.
-    let displaced = unsafe { &*cache }.swap(result, Ordering::AcqRel);
+    let displaced = unsafe { &*cache }.replace(result);
     drop(unsafe { ProtectedRuntimeValue::from_owned_bits(py.core_token(), displaced) });
     Ok(result)
 }

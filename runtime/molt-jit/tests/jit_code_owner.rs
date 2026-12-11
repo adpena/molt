@@ -317,6 +317,8 @@ fn jit_and_object_owners_differ_only_in_the_relocation_model() {
     let environment = Arc::default();
     let object = SimpleBackend::object_codegen_identity(Arc::clone(&environment), None);
     let jit = SimpleBackend::jit_codegen_identity(environment);
+    let object = serde_json::to_value(object).unwrap();
+    let jit = serde_json::to_value(jit).unwrap();
     for field in ["target", "isa_flags", "tir_simd", "backend"] {
         assert_eq!(object[field], jit[field], "{field}");
     }

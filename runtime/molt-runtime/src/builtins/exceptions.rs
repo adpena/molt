@@ -1,4 +1,5 @@
 use crate::PyToken;
+use crate::RuntimeName;
 use crate::builtins::frames::{frame_stack_top_info, traceback_payload_is_lazy};
 use crate::builtins::functions::native_callable::{NativeCallableKind, NativeCallableSpec};
 #[cfg(target_arch = "wasm32")]
@@ -12,14 +13,14 @@ use crate::object::{
 use crate::runtime_flags::{self, RuntimeFlag};
 use crate::{BuiltinExc, ExcKind, ModuleExc};
 use crate::{
-    MoltHeader, PtrSlot, RuntimeState, TYPE_ID_DICT, TYPE_ID_EXCEPTION, TYPE_ID_LIST,
-    TYPE_ID_STRING, TYPE_ID_TUPLE, TYPE_ID_TYPE, alloc_bytes, alloc_class_obj, alloc_list,
-    alloc_string, alloc_tuple, builtin_classes, builtin_func_bits, bytes_like_slice,
-    call_callable1, class_break_cycles, class_dict_bits, class_name_bits, class_name_for_error,
-    code_filename_bits, code_name_bits, current_task_key, current_task_ptr, current_token_id,
-    dec_ref_bits, dict_get_in_place, dict_set_in_place, dynamic_attr_name_bits, format_obj,
-    header_from_obj_ptr, inc_ref_bits, index_bigint_from_obj, init_atomic_bits, int_bits_from_i64,
-    is_truthy, isinstance_bits, issubclass_bits, lookup_attribute, maybe_ptr_from_bits,
+    PtrSlot, RuntimeState, TYPE_ID_DICT, TYPE_ID_EXCEPTION, TYPE_ID_LIST, TYPE_ID_STRING,
+    TYPE_ID_TUPLE, TYPE_ID_TYPE, alloc_bytes, alloc_class_obj, alloc_list, alloc_string,
+    alloc_tuple, builtin_classes, builtin_func_bits, bytes_like_slice, call_callable1,
+    class_break_cycles, class_dict_bits, class_name_bits, class_name_for_error, code_filename_bits,
+    code_name_bits, current_task_key, current_task_ptr, current_token_id, dec_ref_bits,
+    dict_get_in_place, dict_set_in_place, dynamic_attr_name_bits, format_obj, header_from_obj_ptr,
+    inc_ref_bits, index_bigint_from_obj, init_atomic_bits, int_bits_from_i64, is_truthy,
+    isinstance_bits, issubclass_bits, lookup_attribute, maybe_ptr_from_bits,
     molt_class_set_base_attached_body, molt_dec_ref_attached_body,
     molt_repr_from_obj_attached_body, molt_str_from_obj_attached_body, obj_from_bits,
     object_class_bits, object_type_id, runtime_state, string_obj_to_owned, to_i64,
@@ -34,30 +35,15 @@ use num_traits::ToPrimitive;
 use std::backtrace::Backtrace;
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
-/// Common payload prefix shared by every exception.  Typed builtin state starts
-/// immediately after this prefix and is sized by `ExceptionLayoutKind::tail_policies`.
-/// Slot 9 is an immutable, non-reference layout tag.
-pub(crate) use molt_obj_model::exception_layout::EXCEPTION_FIXED_WORDS;
 use molt_obj_model::exception_layout::{
-    EXCEPTION_ARGS_PAYLOAD_SLOT, EXCEPTION_ARGS_SLOT, EXCEPTION_CAUSE_SLOT, EXCEPTION_CONTEXT_SLOT,
-    EXCEPTION_DICT_SLOT, EXCEPTION_LAYOUT_KIND_SLOT, EXCEPTION_MSG_SLOT, EXCEPTION_NOTES_SLOT,
-    EXCEPTION_SUPPRESS_SLOT, EXCEPTION_TRACE_SLOT, UnicodeErrorConstructor,
+    ExceptionPayloadSlot, ExceptionPrefix, SYNTAX_LOCATION_FIELDS, SYNTAX_LOCATION_REQUIRED_FIELDS,
+    UnicodeErrorConstructor, syntax_location_error,
 };
-const EXCEPTION_OWNED_EDGE_SLOTS: [usize; 8] = [
-    EXCEPTION_MSG_SLOT,
-    EXCEPTION_DICT_SLOT,
-    EXCEPTION_ARGS_SLOT,
-    EXCEPTION_ARGS_PAYLOAD_SLOT,
-    EXCEPTION_NOTES_SLOT,
-    EXCEPTION_TRACE_SLOT,
-    EXCEPTION_CAUSE_SLOT,
-    EXCEPTION_CONTEXT_SLOT,
-];
 
 // Keep detachment allocation-free so cycle collection and failure cleanup
 // remain valid under memory pressure. The schema owns the maximum tail width.
 const MAX_EXCEPTION_OWNED_EDGES: usize =
-    EXCEPTION_OWNED_EDGE_SLOTS.len() + MAX_EXCEPTION_TYPED_TAIL_WORDS;
+    ExceptionPayloadSlot::OWNED_EDGES.len() + MAX_EXCEPTION_TYPED_TAIL_WORDS;
 const PY_SSIZE_MISSING: u64 = molt_obj_model::exception_layout::EXCEPTION_PY_SSIZE_MISSING;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -874,11 +860,7 @@ fn alloc_exception_obj_with_args_payload(
         return std::ptr::null_mut();
     }
     let layout = exception_layout_kind_for_class(_py, class_bits);
-    let payload_words = EXCEPTION_FIXED_WORDS + layout.tail_word_count();
-    let Some(total) = payload_words
-        .checked_mul(std::mem::size_of::<u64>())
-        .and_then(|payload| payload.checked_add(std::mem::size_of::<MoltHeader>()))
-    else {
+    let Some(total) = crate::object::checked_object_total_size(layout.payload_bytes()) else {
         return std::ptr::null_mut();
     };
     let recycled = memory_error::take_for_constructor(_py, class_bits);
@@ -895,28 +877,27 @@ fn alloc_exception_obj_with_args_payload(
     }
     let retired = recycled.map(|ptr| unsafe { exception_detach_owned_edges(ptr) });
     let none = MoltObject::none().bits();
-    let common_edges = [
-        msg_bits,
-        none,
-        none,
-        MoltObject::from_bool(false).bits(),
-        none,
-        args_bits,
-        dict_bits,
-        args_payload_bits,
-        exception_field_missing_bits(),
-    ];
+    let prefix = ExceptionPrefix {
+        msg: msg_bits,
+        cause: none,
+        context: none,
+        suppress: MoltObject::from_bool(false).bits(),
+        trace: none,
+        args: args_bits,
+        dict: dict_bits,
+        args_payload: args_payload_bits,
+        notes: exception_field_missing_bits(),
+        layout_kind: layout as u8 as u64,
+    };
+    let common_edges = prefix.initialized_fields();
     unsafe {
-        for (offset, bits) in common_edges.into_iter().enumerate() {
-            *(ptr.add(offset * std::mem::size_of::<u64>()) as *mut u64) = bits;
+        ptr.cast::<ExceptionPrefix>().write(prefix);
+        for (_, bits) in common_edges {
             inc_ref_bits(_py, bits);
         }
-        *(ptr.add(EXCEPTION_LAYOUT_KIND_SLOT * std::mem::size_of::<u64>()) as *mut u64) =
-            layout as u8 as u64;
         for (index, policy) in layout.tail_policies().iter().enumerate() {
             let raw = typed_field_default_raw(policy.field);
-            *(ptr.add((EXCEPTION_FIXED_WORDS + index) * std::mem::size_of::<u64>()) as *mut u64) =
-                raw;
+            *ExceptionPayloadSlot::tail(index).address(ptr) = raw;
             if policy.storage == ExceptionFieldStorage::Object {
                 inc_ref_bits(_py, raw);
             }
@@ -924,13 +905,12 @@ fn alloc_exception_obj_with_args_payload(
         if recycled.is_none()
             && !object_init_class_edge_unpublished(_py, ptr, class_bits, ClassEdgeOwnership::Owned)
         {
-            for (offset, bits) in common_edges.into_iter().enumerate() {
-                *(ptr.add(offset * std::mem::size_of::<u64>()) as *mut u64) = 0;
+            for (offset, bits) in common_edges {
+                *offset.address(ptr) = 0;
                 dec_ref_bits(_py, bits);
             }
             for (index, policy) in layout.tail_policies().iter().enumerate() {
-                let slot = ptr.add((EXCEPTION_FIXED_WORDS + index) * std::mem::size_of::<u64>())
-                    as *mut u64;
+                let slot = ExceptionPayloadSlot::tail(index).address(ptr);
                 let raw = *slot;
                 *slot = 0;
                 if policy.storage == ExceptionFieldStorage::Object {
@@ -980,9 +960,7 @@ pub(crate) fn exception_layout_root_for_class(
 
 #[inline]
 pub(crate) unsafe fn exception_layout_kind(ptr: *mut u8) -> ExceptionLayoutKind {
-    let raw = unsafe {
-        *(ptr.add(EXCEPTION_LAYOUT_KIND_SLOT * std::mem::size_of::<u64>()) as *const u64)
-    };
+    let raw = unsafe { *ExceptionPayloadSlot::LAYOUT_KIND.address(ptr) };
     u8::try_from(raw)
         .ok()
         .and_then(ExceptionLayoutKind::from_u8)
@@ -1011,8 +989,8 @@ pub(crate) unsafe fn exception_layout_kind_from_bits(
 }
 
 #[inline]
-pub(crate) unsafe fn exception_payload_words(ptr: *mut u8) -> usize {
-    EXCEPTION_FIXED_WORDS + unsafe { exception_layout_kind(ptr) }.tail_word_count()
+pub(crate) unsafe fn exception_payload_bytes(ptr: *mut u8) -> usize {
+    unsafe { exception_layout_kind(ptr) }.payload_bytes()
 }
 
 #[inline]
@@ -1028,9 +1006,9 @@ fn typed_field_default_raw(field: ExceptionTypedField) -> u64 {
 fn exception_typed_tail_slot(
     layout: ExceptionLayoutKind,
     field: ExceptionTypedField,
-) -> Option<usize> {
+) -> Option<ExceptionPayloadSlot> {
     molt_obj_model::exception_layout::exception_field_slot(layout, field)
-        .filter(|&slot| slot >= EXCEPTION_FIXED_WORDS)
+        .filter(|slot| slot.is_tail())
 }
 
 #[inline]
@@ -1041,11 +1019,11 @@ pub(crate) unsafe fn exception_typed_field_raw_bits(
     let layout = unsafe { exception_layout_kind(ptr) };
     let policy = layout.field_policy(field)?;
     let offset = if policy.storage == ExceptionFieldStorage::RuntimeMessage {
-        EXCEPTION_MSG_SLOT
+        ExceptionPayloadSlot::MSG
     } else {
         exception_typed_tail_slot(layout, field)?
     };
-    Some(unsafe { *(ptr.add(offset * std::mem::size_of::<u64>()) as *const u64) })
+    Some(unsafe { *offset.address(ptr) })
 }
 
 pub(crate) unsafe fn exception_kind_bits(ptr: *mut u8) -> u64 {
@@ -1077,7 +1055,7 @@ pub(crate) fn exception_diagnostic_name(ptr: *mut u8) -> String {
 }
 
 pub(crate) unsafe fn exception_msg_bits(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr.add(EXCEPTION_MSG_SLOT * std::mem::size_of::<u64>()) as *const u64) }
+    unsafe { *ExceptionPayloadSlot::MSG.address(ptr) }
 }
 
 #[inline]
@@ -1149,26 +1127,19 @@ pub(crate) fn exception_message_for_storage(
 }
 
 pub(crate) unsafe fn exception_cause_bits(ptr: *mut u8) -> u64 {
-    unsafe {
-        *(ptr.add(ExceptionFieldSlot::Cause.offset() * std::mem::size_of::<u64>()) as *const u64)
-    }
+    unsafe { *ExceptionFieldSlot::Cause.payload_slot().address(ptr) }
 }
 
 pub(crate) unsafe fn exception_context_bits(ptr: *mut u8) -> u64 {
-    unsafe {
-        *(ptr.add(ExceptionFieldSlot::Context.offset() * std::mem::size_of::<u64>()) as *const u64)
-    }
+    unsafe { *ExceptionFieldSlot::Context.payload_slot().address(ptr) }
 }
 
 pub(crate) unsafe fn exception_suppress_bits(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr.add(EXCEPTION_SUPPRESS_SLOT * std::mem::size_of::<u64>()) as *const u64) }
+    unsafe { *ExceptionPayloadSlot::SUPPRESS.address(ptr) }
 }
 
 pub(crate) unsafe fn exception_trace_bits(ptr: *mut u8) -> u64 {
-    unsafe {
-        *(ptr.add(ExceptionFieldSlot::Traceback.offset() * std::mem::size_of::<u64>())
-            as *const u64)
-    }
+    unsafe { *ExceptionFieldSlot::Traceback.payload_slot().address(ptr) }
 }
 
 /// Admit an actual exception class through the shared structural type relation.
@@ -1210,9 +1181,7 @@ pub(crate) fn exception_matches_kind(
 }
 
 pub(crate) unsafe fn exception_args_bits(ptr: *mut u8) -> u64 {
-    unsafe {
-        *(ptr.add(ExceptionFieldSlot::Args.offset() * std::mem::size_of::<u64>()) as *const u64)
-    }
+    unsafe { *ExceptionFieldSlot::Args.payload_slot().address(ptr) }
 }
 
 #[derive(Clone, Copy)]
@@ -1226,14 +1195,14 @@ pub(crate) enum ExceptionFieldSlot {
 }
 
 impl ExceptionFieldSlot {
-    const fn offset(self) -> usize {
+    const fn payload_slot(self) -> ExceptionPayloadSlot {
         match self {
-            Self::Cause => EXCEPTION_CAUSE_SLOT,
-            Self::Context => EXCEPTION_CONTEXT_SLOT,
-            Self::Traceback => EXCEPTION_TRACE_SLOT,
-            Self::Args => EXCEPTION_ARGS_SLOT,
-            Self::Dict => EXCEPTION_DICT_SLOT,
-            Self::Notes => EXCEPTION_NOTES_SLOT,
+            Self::Cause => ExceptionPayloadSlot::CAUSE,
+            Self::Context => ExceptionPayloadSlot::CONTEXT,
+            Self::Traceback => ExceptionPayloadSlot::TRACE,
+            Self::Args => ExceptionPayloadSlot::ARGS,
+            Self::Dict => ExceptionPayloadSlot::DICT,
+            Self::Notes => ExceptionPayloadSlot::NOTES,
         }
     }
 }
@@ -1241,11 +1210,11 @@ impl ExceptionFieldSlot {
 unsafe fn exception_publish_borrowed_slot(
     _py: &PyToken<'_>,
     exception_ptr: *mut u8,
-    offset: usize,
+    offset: ExceptionPayloadSlot,
     value_bits: u64,
 ) -> bool {
     unsafe {
-        let slot = exception_ptr.add(offset * std::mem::size_of::<u64>()) as *mut u64;
+        let slot = offset.address(exception_ptr);
         let old_bits = *slot;
         if old_bits == value_bits {
             return true;
@@ -1277,7 +1246,9 @@ pub(crate) unsafe fn exception_publish_field_slot(
     value_bits: u64,
 ) -> bool {
     if unsafe { object_type_id(exception_ptr) } == TYPE_ID_EXCEPTION {
-        unsafe { exception_publish_borrowed_slot(_py, exception_ptr, field.offset(), value_bits) }
+        unsafe {
+            exception_publish_borrowed_slot(_py, exception_ptr, field.payload_slot(), value_bits)
+        }
     } else {
         ExceptionStorage::for_exception(_py, MoltObject::from_ptr(exception_ptr).bits())
             .is_some_and(|storage| storage.publish(_py, field, value_bits).is_some())
@@ -1296,7 +1267,7 @@ fn exception_typed_field_policy(
 
 #[derive(Clone, Copy)]
 struct PreparedTypedFieldUpdate {
-    offset: usize,
+    offset: ExceptionPayloadSlot,
     storage: ExceptionFieldStorage,
     old_raw: u64,
     new_raw: u64,
@@ -1373,7 +1344,7 @@ fn prepare_typed_field_update(
         return Err("typed field does not belong to exception layout");
     };
     let offset = if policy.storage == ExceptionFieldStorage::RuntimeMessage {
-        EXCEPTION_MSG_SLOT
+        ExceptionPayloadSlot::MSG
     } else {
         exception_typed_tail_slot(layout, field).ok_or("typed field has no runtime storage slot")?
     };
@@ -1445,8 +1416,7 @@ pub(crate) fn exception_typed_fields_replace_internal(
         // Conversion callbacks have finished. Retire the values currently in
         // the slots, not a snapshot taken before those callbacks mutated them.
         for update in updates.iter_mut().flatten() {
-            update.old_raw =
-                *(exception_ptr.add(update.offset * std::mem::size_of::<u64>()) as *const u64);
+            update.old_raw = *update.offset.address(exception_ptr);
         }
         for update in updates.iter().flatten() {
             if update.storage != ExceptionFieldStorage::PySsize && update.old_raw != update.new_raw
@@ -1456,8 +1426,7 @@ pub(crate) fn exception_typed_fields_replace_internal(
         }
         for update in updates.iter().flatten() {
             if update.old_raw != update.new_raw {
-                *(exception_ptr.add(update.offset * std::mem::size_of::<u64>()) as *mut u64) =
-                    update.new_raw;
+                *update.offset.address(exception_ptr) = update.new_raw;
             }
         }
         let header = crate::header_from_obj_ptr(exception_ptr);
@@ -1467,8 +1436,7 @@ pub(crate) fn exception_typed_fields_replace_internal(
         if !pushed {
             for update in updates.iter().flatten() {
                 if update.old_raw != update.new_raw {
-                    *(exception_ptr.add(update.offset * std::mem::size_of::<u64>()) as *mut u64) =
-                        update.old_raw;
+                    *update.offset.address(exception_ptr) = update.old_raw;
                 }
             }
             for update in updates.iter().flatten() {
@@ -1520,19 +1488,19 @@ pub(crate) fn exception_typed_field_get(
         ExceptionFieldStorage::RuntimeMessage => unsafe { exception_msg_bits(ptr) },
         ExceptionFieldStorage::Object | ExceptionFieldStorage::PySsize => {
             let offset = exception_typed_tail_slot(layout, policy.field)?;
-            unsafe { *(ptr.add(offset * std::mem::size_of::<u64>()) as *const u64) }
+            unsafe { *offset.address(ptr) }
         }
     };
     if policy.storage == ExceptionFieldStorage::PySsize {
         if policy.missing_read == ExceptionMissingRead::AttributeError && raw == PY_SSIZE_MISSING {
-            return Some(Err(policy.python_name));
+            return Some(Err(policy.diagnostic_name()));
         }
         return Some(Ok(int_bits_from_i64(_py, raw as isize as i64)));
     }
     if exception_field_is_missing(raw) {
         return Some(match policy.missing_read {
             ExceptionMissingRead::None => Ok(MoltObject::none().bits()),
-            ExceptionMissingRead::AttributeError => Err(policy.python_name),
+            ExceptionMissingRead::AttributeError => Err(policy.diagnostic_name()),
         });
     }
     inc_ref_bits(_py, raw);
@@ -1587,12 +1555,12 @@ pub(crate) fn exception_typed_field_delete(
         let offset = exception_typed_tail_slot(layout, policy.field)
             .expect("schema typed scalar must have a tail slot");
         unsafe {
-            let slot = ptr.add(offset * std::mem::size_of::<u64>()) as *mut u64;
+            let slot = offset.address(ptr);
             let old = *slot;
             if old == PY_SSIZE_MISSING
                 && policy.missing_read == ExceptionMissingRead::AttributeError
             {
-                return Some(Err(policy.python_name));
+                return Some(Err(policy.diagnostic_name()));
             }
             *slot = typed_field_default_raw(policy.field);
             let header = crate::header_from_obj_ptr(ptr);
@@ -1813,13 +1781,11 @@ pub(crate) fn exception_replace_field_bits(
     // old and new graphs remain pinned; a failed sidecar transaction rolls the
     // runtime slots back without forking the two representations.
     unsafe {
-        let slot = exception_ptr.add(field.offset() * std::mem::size_of::<u64>()) as *mut u64;
+        let slot = field.payload_slot().address(exception_ptr);
         let old_bits = *slot;
-        let payload_slot =
-            exception_ptr.add(EXCEPTION_ARGS_PAYLOAD_SLOT * std::mem::size_of::<u64>()) as *mut u64;
+        let payload_slot = ExceptionPayloadSlot::ARGS_PAYLOAD.address(exception_ptr);
         let old_payload = *payload_slot;
-        let suppress_slot =
-            exception_ptr.add(EXCEPTION_SUPPRESS_SLOT * std::mem::size_of::<u64>()) as *mut u64;
+        let suppress_slot = ExceptionPayloadSlot::SUPPRESS.address(exception_ptr);
         let old_suppress = *suppress_slot;
         let new_suppress = if matches!(field, ExceptionFieldSlot::Cause) {
             MoltObject::from_bool(true).bits()
@@ -1900,8 +1866,7 @@ pub(crate) fn exception_replace_suppress_context(
     }
     let new_bits = MoltObject::from_bool(suppress).bits();
     unsafe {
-        let slot =
-            exception_ptr.add(EXCEPTION_SUPPRESS_SLOT * std::mem::size_of::<u64>()) as *mut u64;
+        let slot = ExceptionPayloadSlot::SUPPRESS.address(exception_ptr);
         let old_bits = *slot;
         if old_bits == new_bits {
             return Ok(());
@@ -1952,7 +1917,7 @@ pub(crate) unsafe fn exception_capture_typed_snapshot(
         handles: [0; MAX_EXCEPTION_TYPED_FIELDS],
         unicode_start: 0,
         unicode_end: 0,
-        os_error_written: -1,
+        os_error_written: PY_SSIZE_MISSING as isize,
     };
     for (index, policy) in layout.field_policies().iter().enumerate() {
         let field = policy.field;
@@ -1990,7 +1955,7 @@ pub(crate) unsafe fn exception_capture_typed_snapshot(
 
 #[derive(Clone, Copy)]
 struct ExceptionSnapshotUpdate {
-    offset: usize,
+    offset: ExceptionPayloadSlot,
     old_raw: u64,
     new_raw: u64,
     owns_edge: bool,
@@ -2013,26 +1978,25 @@ pub(crate) unsafe fn exception_commit_snapshot_unchecked(
     let none = MoltObject::none().bits();
     let suppress = MoltObject::from_bool(suppress_context).bits();
     let base_updates = [
-        (EXCEPTION_DICT_SLOT, dict, true),
-        (EXCEPTION_ARGS_SLOT, args, true),
-        (EXCEPTION_NOTES_SLOT, notes, true),
-        (EXCEPTION_TRACE_SLOT, traceback, true),
-        (EXCEPTION_CONTEXT_SLOT, context, true),
-        (EXCEPTION_CAUSE_SLOT, cause, true),
-        (EXCEPTION_ARGS_PAYLOAD_SLOT, none, true),
-        (EXCEPTION_SUPPRESS_SLOT, suppress, false),
+        (ExceptionPayloadSlot::DICT, dict, true),
+        (ExceptionPayloadSlot::ARGS, args, true),
+        (ExceptionPayloadSlot::NOTES, notes, true),
+        (ExceptionPayloadSlot::TRACE, traceback, true),
+        (ExceptionPayloadSlot::CONTEXT, context, true),
+        (ExceptionPayloadSlot::CAUSE, cause, true),
+        (ExceptionPayloadSlot::ARGS_PAYLOAD, none, true),
+        (ExceptionPayloadSlot::SUPPRESS, suppress, false),
     ];
     debug_assert_eq!(
         unsafe { exception_layout_kind(exception_ptr) },
         typed.layout_kind
     );
     let mut updates: [Option<ExceptionSnapshotUpdate>;
-        EXCEPTION_OWNED_EDGE_SLOTS.len() + MAX_EXCEPTION_TYPED_FIELDS] =
-        [None; EXCEPTION_OWNED_EDGE_SLOTS.len() + MAX_EXCEPTION_TYPED_FIELDS];
+        ExceptionPayloadSlot::OWNED_EDGES.len() + MAX_EXCEPTION_TYPED_FIELDS] =
+        [None; ExceptionPayloadSlot::OWNED_EDGES.len() + MAX_EXCEPTION_TYPED_FIELDS];
     let mut update_len = 0usize;
     for (offset, new_raw, owns_edge) in base_updates {
-        let old_raw =
-            unsafe { *(exception_ptr.add(offset * std::mem::size_of::<u64>()) as *const u64) };
+        let old_raw = unsafe { *offset.address(exception_ptr) };
         updates[update_len] = Some(ExceptionSnapshotUpdate {
             offset,
             old_raw,
@@ -2063,13 +2027,12 @@ pub(crate) unsafe fn exception_commit_snapshot_unchecked(
             ),
         };
         let offset = if policy.storage == ExceptionFieldStorage::RuntimeMessage {
-            EXCEPTION_MSG_SLOT
+            ExceptionPayloadSlot::MSG
         } else {
             exception_typed_tail_slot(typed.layout_kind, field)
                 .expect("schema typed field must have runtime storage")
         };
-        let old_raw =
-            unsafe { *(exception_ptr.add(offset * std::mem::size_of::<u64>()) as *const u64) };
+        let old_raw = unsafe { *offset.address(exception_ptr) };
         updates[update_len] = Some(ExceptionSnapshotUpdate {
             offset,
             old_raw,
@@ -2086,9 +2049,7 @@ pub(crate) unsafe fn exception_commit_snapshot_unchecked(
     }
     for update in updates.iter().flatten() {
         if update.old_raw != update.new_raw {
-            let slot = unsafe {
-                exception_ptr.add(update.offset * std::mem::size_of::<u64>()) as *mut u64
-            };
+            let slot = unsafe { update.offset.address(exception_ptr) };
             unsafe { *slot = update.new_raw };
         }
     }
@@ -2142,26 +2103,21 @@ pub(crate) unsafe fn exception_dict_bits(ptr: *mut u8) -> u64 {
 }
 
 pub(crate) unsafe fn exception_dict_bits_ptr(ptr: *mut u8) -> *mut u64 {
-    unsafe {
-        ptr.add(ExceptionFieldSlot::Dict.offset() * std::mem::size_of::<u64>())
-            .cast()
-    }
+    unsafe { ExceptionFieldSlot::Dict.payload_slot().address(ptr) }
 }
 
 pub(crate) unsafe fn exception_notes_bits(ptr: *mut u8) -> u64 {
-    unsafe {
-        *(ptr.add(ExceptionFieldSlot::Notes.offset() * std::mem::size_of::<u64>()) as *const u64)
-    }
+    unsafe { *ExceptionFieldSlot::Notes.payload_slot().address(ptr) }
 }
 
 pub(crate) unsafe fn exception_args_payload_bits(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr.add(EXCEPTION_ARGS_PAYLOAD_SLOT * std::mem::size_of::<u64>()) as *const u64) }
+    unsafe { *ExceptionPayloadSlot::ARGS_PAYLOAD.address(ptr) }
 }
 
 pub(crate) unsafe fn exception_visit_owned_edges(ptr: *mut u8, mut visit: impl FnMut(u64)) {
     unsafe {
-        for offset in EXCEPTION_OWNED_EDGE_SLOTS {
-            let bits = *(ptr.add(offset * std::mem::size_of::<u64>()) as *const u64);
+        for offset in ExceptionPayloadSlot::OWNED_EDGES {
+            let bits = *offset.address(ptr);
             if !exception_field_is_missing(bits) {
                 visit(bits);
             }
@@ -2171,7 +2127,7 @@ pub(crate) unsafe fn exception_visit_owned_edges(ptr: *mut u8, mut visit: impl F
             if policy.storage == ExceptionFieldStorage::Object {
                 let offset = exception_typed_tail_slot(layout, policy.field)
                     .expect("schema object field must have a typed-tail slot");
-                let bits = *(ptr.add(offset * std::mem::size_of::<u64>()) as *const u64);
+                let bits = *offset.address(ptr);
                 if !exception_field_is_missing(bits) {
                     visit(bits);
                 }
@@ -2185,11 +2141,14 @@ pub(crate) unsafe fn exception_detach_owned_edges(ptr: *mut u8) -> DetachedExcep
         let none = MoltObject::none().bits();
         let mut bits = [none; MAX_EXCEPTION_OWNED_EDGES];
         let mut len = 0usize;
-        for offset in EXCEPTION_OWNED_EDGE_SLOTS {
-            let slot = ptr.add(offset * std::mem::size_of::<u64>()) as *mut u64;
+        for offset in ExceptionPayloadSlot::OWNED_EDGES {
+            let slot = offset.address(ptr);
             bits[len] = *slot;
             len += 1;
-            *slot = if matches!(offset, EXCEPTION_MSG_SLOT | EXCEPTION_NOTES_SLOT) {
+            *slot = if matches!(
+                offset,
+                ExceptionPayloadSlot::MSG | ExceptionPayloadSlot::NOTES
+            ) {
                 exception_field_missing_bits()
             } else {
                 none
@@ -2200,7 +2159,7 @@ pub(crate) unsafe fn exception_detach_owned_edges(ptr: *mut u8) -> DetachedExcep
             if policy.storage == ExceptionFieldStorage::Object {
                 let offset = exception_typed_tail_slot(layout, policy.field)
                     .expect("schema object field must have a typed-tail slot");
-                let slot = ptr.add(offset * std::mem::size_of::<u64>()) as *mut u64;
+                let slot = offset.address(ptr);
                 bits[len] = *slot;
                 len += 1;
                 *slot = exception_field_missing_bits();
@@ -3685,10 +3644,9 @@ unsafe fn exception_store_args_message_and_typed_updates(
 ) -> bool {
     unsafe {
         crate::gil_assert();
-        let args_slot = ptr.add(EXCEPTION_ARGS_SLOT * std::mem::size_of::<u64>()) as *mut u64;
-        let payload_slot =
-            ptr.add(EXCEPTION_ARGS_PAYLOAD_SLOT * std::mem::size_of::<u64>()) as *mut u64;
-        let msg_slot = ptr.add(EXCEPTION_MSG_SLOT * std::mem::size_of::<u64>()) as *mut u64;
+        let args_slot = ExceptionPayloadSlot::ARGS.address(ptr);
+        let payload_slot = ExceptionPayloadSlot::ARGS_PAYLOAD.address(ptr);
+        let msg_slot = ExceptionPayloadSlot::MSG.address(ptr);
         let old_args = *args_slot;
         let old_payload = *payload_slot;
         let old_msg = *msg_slot;
@@ -3795,94 +3753,23 @@ unsafe fn syntax_error_reinit(
     } else {
         first
     };
+    // Iterating the location can call user code that observes or updates the receiver.
+    unsafe { exception_reinit_commit(_py, ptr, args_bits, msg_bits, &[]) }?;
     if argc != 2 {
-        return unsafe { exception_reinit_commit(_py, ptr, args_bits, msg_bits, &[]) };
+        return Ok(());
     }
-
-    // CPython converts the location object before touching any location field.
-    // A conversion failure therefore commits args/msg but preserves all six
-    // location edges and print_file_and_line.
-    let Some(info_bits) = (unsafe { tuple_from_iter_bits(_py, second) }) else {
-        unsafe { exception_reinit_commit(_py, ptr, args_bits, msg_bits, &[]) }?;
-        return Err("invalid SyntaxError location iterable");
-    };
-    let info_ptr = obj_from_bits(info_bits)
-        .as_ptr()
-        .expect("tuple conversion returned a tuple handle");
-    let mut values = [exception_field_missing_bits(); 6];
-    let info_len = unsafe {
-        crate::object::seq_access::with_immutable_tuple_slice(info_ptr, |info| {
-            for (target, value) in values.iter_mut().zip(info.iter().copied()) {
-                *target = value;
-            }
-            info.len()
-        })
-        .expect("tuple conversion returned a tuple object")
-    };
-
-    let result = if !(4..=6).contains(&info_len) {
-        unsafe {
-            exception_reinit_commit(
-                _py,
-                ptr,
-                args_bits,
-                msg_bits,
-                &[
-                    (
-                        ExceptionTypedField::SyntaxEndLineNumber,
-                        exception_field_missing_bits(),
-                    ),
-                    (
-                        ExceptionTypedField::SyntaxEndOffset,
-                        exception_field_missing_bits(),
-                    ),
-                ],
-            )
-        }
-    } else {
-        unsafe {
-            exception_reinit_commit(
-                _py,
-                ptr,
-                args_bits,
-                msg_bits,
-                &[
-                    (ExceptionTypedField::SyntaxFilename, values[0]),
-                    (ExceptionTypedField::SyntaxLineNumber, values[1]),
-                    (ExceptionTypedField::SyntaxOffset, values[2]),
-                    (ExceptionTypedField::SyntaxText, values[3]),
-                    (ExceptionTypedField::SyntaxEndLineNumber, values[4]),
-                    (ExceptionTypedField::SyntaxEndOffset, values[5]),
-                ],
-            )
-        }
-    };
-    dec_ref_bits(_py, info_bits);
-    result?;
-
-    if info_len < 4 {
-        let _ = raise_exception::<u64>(
+    let location =
+        syntax_location_values(_py, second).ok_or("invalid SyntaxError location iterable")?;
+    if (SYNTAX_LOCATION_REQUIRED_FIELDS..=SYNTAX_LOCATION_FIELDS.len()).contains(&location.len) {
+        exception_typed_fields_replace_internal(
             _py,
-            BuiltinExc::TypeError,
-            &format!("function takes at least 4 arguments ({info_len} given)"),
-        );
-        return Err("SyntaxError location tuple is too short");
+            MoltObject::from_ptr(ptr).bits(),
+            &location.fields,
+        )?;
     }
-    if info_len > 6 {
-        let _ = raise_exception::<u64>(
-            _py,
-            BuiltinExc::TypeError,
-            &format!("function takes at most 6 arguments ({info_len} given)"),
-        );
-        return Err("SyntaxError location tuple is too long");
-    }
-    if info_len == 5 {
-        let _ = raise_exception::<u64>(
-            _py,
-            BuiltinExc::TypeError,
-            "end_offset must be provided when end_lineno is provided",
-        );
-        return Err("SyntaxError location tuple omits end_offset");
+    if let Some(message) = syntax_location_error(location.len) {
+        raise_exception::<()>(_py, BuiltinExc::TypeError, &message.to_string());
+        return Err("invalid SyntaxError location tuple");
     }
     Ok(())
 }
@@ -4134,69 +4021,53 @@ pub(super) unsafe fn exception_initialize_simple_typed_fields(
     }
 }
 
-fn syntax_location_fields(
-    _py: &PyToken<'_>,
-    args_bits: u64,
-) -> Result<Option<([u64; 6], u64)>, &'static str> {
-    let Some(args_ptr) = obj_from_bits(args_bits).as_ptr() else {
-        return Ok(None);
-    };
-    if unsafe { object_type_id(args_ptr) } != TYPE_ID_TUPLE {
-        return Ok(None);
-    }
-    let second = unsafe {
-        crate::object::seq_access::with_immutable_tuple_slice(args_ptr, |args| {
-            (args.len() == 2).then(|| args[1])
-        })
-        .flatten()
-    };
-    let Some(second) = second else {
-        return Ok(None);
-    };
-    let Some(location_bits) = (unsafe { tuple_from_iter_bits(_py, second) }) else {
-        return Err("invalid SyntaxError location iterable");
-    };
-    let location_ptr = obj_from_bits(location_bits)
+type SyntaxLocationFields = [(ExceptionTypedField, u64); SYNTAX_LOCATION_FIELDS.len()];
+
+struct SyntaxLocation<'a, 'py> {
+    fields: SyntaxLocationFields,
+    len: usize,
+    _owner: ExceptionValue<'a, 'py>,
+}
+
+fn syntax_location_values<'a, 'py>(
+    py: &'a PyToken<'py>,
+    value: u64,
+) -> Option<SyntaxLocation<'a, 'py>> {
+    let owner = ExceptionValue::adopt(py, unsafe { tuple_from_iter_bits(py, value) }?);
+    let pointer = obj_from_bits(owner.bits())
         .as_ptr()
-        .expect("tuple conversion returned a tuple handle");
-    let mut fields = [exception_field_missing_bits(); 6];
-    let location_len = unsafe {
-        crate::object::seq_access::with_immutable_tuple_slice(location_ptr, |location| {
-            for (target, value) in fields.iter_mut().zip(location.iter().copied()) {
+        .expect("syntax location tuple conversion returned a tuple");
+    let mut fields = SYNTAX_LOCATION_FIELDS.map(|field| (field, exception_field_missing_bits()));
+    let len = unsafe {
+        crate::object::seq_access::with_immutable_tuple_slice(pointer, |items| {
+            for ((_, target), &value) in fields.iter_mut().zip(items) {
                 *target = value;
             }
-            location.len()
+            items.len()
         })
-        .expect("tuple conversion returned a tuple object")
+        .expect("syntax location tuple conversion returned tuple storage")
     };
-    if location_len < 4 {
-        dec_ref_bits(_py, location_bits);
-        let _ = raise_exception::<u64>(
-            _py,
-            BuiltinExc::TypeError,
-            &format!("function takes at least 4 arguments ({location_len} given)"),
-        );
+    Some(SyntaxLocation {
+        fields,
+        len,
+        _owner: owner,
+    })
+}
+
+fn syntax_location_fields<'a, 'py>(
+    py: &'a PyToken<'py>,
+    args_bits: u64,
+) -> Result<Option<SyntaxLocation<'a, 'py>>, &'static str> {
+    let Some((2, _, second)) = exception_tuple_args(args_bits) else {
+        return Ok(None);
+    };
+    let location =
+        syntax_location_values(py, second).ok_or("invalid SyntaxError location iterable")?;
+    if let Some(message) = syntax_location_error(location.len) {
+        raise_exception::<()>(py, BuiltinExc::TypeError, &message.to_string());
         return Err("invalid SyntaxError location tuple");
     }
-    if location_len > 6 {
-        dec_ref_bits(_py, location_bits);
-        let _ = raise_exception::<u64>(
-            _py,
-            BuiltinExc::TypeError,
-            &format!("function takes at most 6 arguments ({location_len} given)"),
-        );
-        return Err("invalid SyntaxError location tuple");
-    }
-    if location_len == 5 {
-        dec_ref_bits(_py, location_bits);
-        let _ = raise_exception::<u64>(
-            _py,
-            BuiltinExc::TypeError,
-            "end_offset must be provided when end_lineno is provided",
-        );
-        return Err("invalid SyntaxError location tuple");
-    }
-    Ok(Some((fields, location_bits)))
+    Ok(Some(location))
 }
 
 /// Sole positional initialization authority for all typed builtin-exception
@@ -4227,25 +4098,13 @@ pub(crate) unsafe fn exception_initialize_typed_fields_from_args(
                     .unwrap_or(none)
                 };
             }
-            if let Some(([filename, line, offset, text, end_line, end_offset], owner_bits)) =
-                syntax_location_fields(_py, args_bits)?
-            {
-                let result = exception_typed_fields_replace_internal(
-                    _py,
-                    exception_bits,
-                    &[
-                        (ExceptionTypedField::SyntaxMessage, message),
-                        (ExceptionTypedField::SyntaxFilename, filename),
-                        (ExceptionTypedField::SyntaxLineNumber, line),
-                        (ExceptionTypedField::SyntaxOffset, offset),
-                        (ExceptionTypedField::SyntaxEndLineNumber, end_line),
-                        (ExceptionTypedField::SyntaxEndOffset, end_offset),
-                        (ExceptionTypedField::SyntaxText, text),
-                        (ExceptionTypedField::SyntaxPrintFileAndLine, none),
-                    ],
-                );
-                dec_ref_bits(_py, owner_bits);
-                result
+            if let Some(location) = syntax_location_fields(_py, args_bits)? {
+                let mut updates = [(ExceptionTypedField::SyntaxMessage, message);
+                    SYNTAX_LOCATION_FIELDS.len() + 2];
+                updates[1..1 + SYNTAX_LOCATION_FIELDS.len()].copy_from_slice(&location.fields);
+                updates[SYNTAX_LOCATION_FIELDS.len() + 1] =
+                    (ExceptionTypedField::SyntaxPrintFileAndLine, none);
+                exception_typed_fields_replace_internal(_py, exception_bits, &updates)
             } else {
                 exception_typed_field_replace_internal(
                     _py,
@@ -5961,15 +5820,13 @@ mod tests {
 
     #[test]
     fn exception_payload_has_ten_word_prefix_and_schema_sized_tails() {
-        assert_eq!(super::EXCEPTION_FIXED_WORDS, 10);
         assert_eq!(
-            std::mem::size_of::<[u64; super::EXCEPTION_FIXED_WORDS]>(),
+            std::mem::size_of::<super::ExceptionPrefix>(),
             10 * std::mem::size_of::<u64>()
         );
         assert_eq!(
-            super::EXCEPTION_FIXED_WORDS
-                + molt_obj_model::ExceptionLayoutKind::Syntax.tail_word_count(),
-            17
+            molt_obj_model::ExceptionLayoutKind::Syntax.payload_bytes(),
+            17 * std::mem::size_of::<u64>()
         );
     }
 
@@ -6504,7 +6361,7 @@ mod tests {
             assert!(!exc_ptr.is_null());
             assert_eq!(
                 unsafe { (*header_from_obj_ptr(exc_ptr)).aux_kind },
-                crate::object::HEADER_AUX_KIND_CLASS_INLINE,
+                crate::object::HeaderAuxKind::ClassInline,
                 "exception constructors must reserve their class lane before publication"
             );
             dec_ref_bits(_py, msg_bits);
@@ -6543,7 +6400,7 @@ mod tests {
                         || super::exception_field_is_missing(*bits))
             );
             let mut sink = crate::object::heap_lifecycle::DetachedEdgeSink::try_with_capacities(
-                2 * super::EXCEPTION_OWNED_EDGE_SLOTS.len(),
+                2 * super::ExceptionPayloadSlot::OWNED_EDGES.len(),
                 0,
             )
             .expect("exception test sink allocation");
@@ -6818,8 +6675,12 @@ mod tests {
     fn exception_last_pending_ignores_active_handler_context() {
         let _guard = crate::test_support::RuntimeTestTransaction::new();
         crate::with_gil_entry_nopanic!(_py, {
-            let task_owner =
-                crate::task_new_for_pending_invocation(_py, 0, 0, crate::TASK_KIND_FUTURE);
+            let task_owner = crate::task_new_for_pending_invocation(
+                _py,
+                0,
+                0,
+                molt_codegen_abi::TASK_KIND_FUTURE,
+            );
             let task = obj_from_bits(task_owner).as_ptr().expect("test task");
 
             for current in [std::ptr::null_mut(), task] {
@@ -7139,11 +7000,19 @@ mod tests {
     fn execution_contexts_isolate_pending_exceptions_and_fast_flag() {
         let _guard = crate::test_support::RuntimeTestTransaction::new();
         crate::with_gil_entry_nopanic!(_py, {
-            let task_a_owner =
-                crate::task_new_for_pending_invocation(_py, 0, 0, crate::TASK_KIND_FUTURE);
+            let task_a_owner = crate::task_new_for_pending_invocation(
+                _py,
+                0,
+                0,
+                molt_codegen_abi::TASK_KIND_FUTURE,
+            );
             let task_a = obj_from_bits(task_a_owner).as_ptr().expect("test task");
-            let task_b_owner =
-                crate::task_new_for_pending_invocation(_py, 0, 0, crate::TASK_KIND_FUTURE);
+            let task_b_owner = crate::task_new_for_pending_invocation(
+                _py,
+                0,
+                0,
+                molt_codegen_abi::TASK_KIND_FUTURE,
+            );
             let task_b = obj_from_bits(task_b_owner).as_ptr().expect("test task");
 
             let thread_exc = alloc_exception(_py, crate::BuiltinExc::ValueError, "thread");
@@ -7208,8 +7077,12 @@ mod tests {
     fn rerecording_same_exception_reuses_the_owned_slot_edge() {
         let _guard = crate::test_support::RuntimeTestTransaction::new();
         crate::with_gil_entry_nopanic!(_py, {
-            let task_owner =
-                crate::task_new_for_pending_invocation(_py, 0, 0, crate::TASK_KIND_FUTURE);
+            let task_owner = crate::task_new_for_pending_invocation(
+                _py,
+                0,
+                0,
+                molt_codegen_abi::TASK_KIND_FUTURE,
+            );
             let task = obj_from_bits(task_owner).as_ptr().expect("test task");
 
             let exc_ptr = alloc_exception(_py, crate::BuiltinExc::RuntimeError, "same-owner");

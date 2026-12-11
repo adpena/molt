@@ -435,97 +435,75 @@ fn managed_root_descriptor_reimport_cannot_escalate_write_permission() {
 }
 
 #[test]
-fn memoryview_snapshot_rejects_null_outputs_and_clears_terminal_geometry() {
+fn memoryview_snapshot_uses_the_public_descriptor_and_clears_terminal_borrows() {
+    use molt_cpython_abi::abi_types::{
+        _Py_MEMORYVIEW_RELEASED, Py_buffer, PyBUF_FULL_RO, PyMemoryViewObject,
+    };
+    use molt_cpython_abi::hooks::{MemoryViewSnapshot, MemoryViewSnapshotStatus};
+
     let _transaction = crate::test_support::RuntimeTestTransaction::with_gc_isolation();
     crate::concurrency::gil::with_gil(|py| unsafe {
-        for null_output in 0..5 {
-            let mut descriptor = molt_cpython_abi::hooks::MoltBufferView {
-                len: 123,
-                ..Default::default()
-            };
-            let mut base = std::ptr::dangling_mut::<PyObject>();
-            let mut format = std::ptr::dangling::<u8>();
-            let mut format_len = 123;
-            assert_eq!(
-                super::hook_memoryview_snapshot(
-                    crate::MoltObject::none().bits(),
-                    if null_output == 0 {
-                        ptr::null_mut()
-                    } else {
-                        &mut descriptor
-                    },
-                    if null_output == 1 {
-                        ptr::null_mut()
-                    } else {
-                        &mut base
-                    },
-                    if null_output == 2 {
-                        ptr::null_mut()
-                    } else {
-                        &mut format
-                    },
-                    if null_output == 3 {
-                        ptr::null_mut()
-                    } else {
-                        &mut format_len
-                    }
-                ),
-                -1
-            );
-            assert_ne!(
-                errors::PyErr_ExceptionMatches((&raw mut PyExc_SystemError).cast()),
-                0
-            );
-            if null_output != 0 {
-                assert_eq!(descriptor.len, 0);
-            }
-            if null_output != 1 {
-                assert!(base.is_null());
-            }
-            if null_output != 2 {
-                assert!(format.is_null());
-            }
-            if null_output != 3 {
-                assert_eq!(format_len, 0);
-            }
-            errors::PyErr_Clear();
-        }
+        let mut snapshot = MemoryViewSnapshot::default();
+        snapshot.descriptor.len = 123;
+        snapshot.native_base = ptr::dangling_mut::<PyObject>();
+        assert_eq!(
+            super::hook_memoryview_snapshot(crate::MoltObject::none().bits(), ptr::null_mut()),
+            MemoryViewSnapshotStatus::Error,
+        );
+        assert_ne!(
+            errors::PyErr_ExceptionMatches((&raw mut PyExc_SystemError).cast()),
+            0
+        );
+        errors::PyErr_Clear();
+        assert_eq!(
+            super::hook_memoryview_snapshot(crate::MoltObject::none().bits(), &mut snapshot),
+            MemoryViewSnapshotStatus::Error,
+        );
+        assert_eq!(snapshot.descriptor.len, 0);
+        assert!(snapshot.native_base.is_null());
+        errors::PyErr_Clear();
+
         let mut data = *b"ABCD";
         let view = memory::PyMemoryView_FromMemory(data.as_mut_ptr().cast(), 4, PyBUF_READ);
         let bits = molt_cpython_abi::bridge::GLOBAL_BRIDGE
             .molt_value_for_pyobj(view)
             .unwrap();
-        let mut descriptor = molt_cpython_abi::hooks::MoltBufferView::default();
-        let mut base = ptr::null_mut();
-        let mut format = ptr::null();
-        let mut format_len = 0;
+        let record = view.cast::<PyMemoryViewObject>();
+        let descriptor = memory::PyMemoryView_GET_BUFFER(view);
+        assert_eq!(descriptor, &raw mut (*record).view);
+        assert_eq!((*descriptor).shape, (&raw mut (*record).ob_array).cast());
+        assert_eq!(*(*descriptor).shape, 4);
+        assert_eq!(*(*descriptor).strides, 1);
+        assert!(memory::PyMemoryView_GET_BASE(view).is_null());
         assert_eq!(
-            super::hook_memoryview_snapshot(
-                bits,
-                &mut descriptor,
-                &mut base,
-                &mut format,
-                &mut format_len
-            ),
+            super::hook_memoryview_snapshot(bits, &mut snapshot),
+            MemoryViewSnapshotStatus::Live,
+        );
+        assert_eq!(snapshot.descriptor.len, 4);
+        assert_eq!(
+            std::slice::from_raw_parts(snapshot.format, snapshot.format_len),
+            b"B"
+        );
+        let mut exported: Py_buffer = std::mem::zeroed();
+        assert_eq!(
+            molt_cpython_abi::api::buffer::PyObject_GetBuffer(view, &mut exported, PyBUF_FULL_RO),
             0
         );
-        assert_eq!(descriptor.len, 4);
-        assert_eq!(std::slice::from_raw_parts(format, format_len), b"B");
+        assert_eq!((*record).exports, 1);
+        molt_cpython_abi::api::buffer::PyBuffer_Release(&mut exported);
+        assert_eq!((*record).exports, 0);
+
         crate::object::ops_memoryview::molt_memoryview_release_attached_body(py, bits);
         assert_eq!(
-            super::hook_memoryview_snapshot(
-                bits,
-                &mut descriptor,
-                &mut base,
-                &mut format,
-                &mut format_len
-            ),
-            1
+            super::hook_memoryview_snapshot(bits, &mut snapshot),
+            MemoryViewSnapshotStatus::Released,
         );
-        assert_eq!(descriptor.len, 0);
-        assert!(base.is_null());
-        assert!(format.is_null());
-        assert_eq!(format_len, 0);
+        assert_eq!(snapshot.descriptor.len, 0);
+        assert!(snapshot.native_base.is_null());
+        assert!(snapshot.format.is_null());
+        assert_eq!(snapshot.format_len, 0);
+        assert!((*descriptor).buf.is_null());
+        assert_ne!((*record).flags & _Py_MEMORYVIEW_RELEASED, 0);
         assert!(!crate::exception_pending(py));
         crate::dec_ref_bits(py, bits);
         refcount::Py_DECREF(view);
@@ -629,15 +607,14 @@ fn native_slice_index(py: &crate::PyToken<'_>) -> u64 {
 }
 unsafe extern "C" fn exporter_traverse(
     object: *mut PyObject,
-    callback: *mut c_void,
+    callback: Option<molt_cpython_abi::abi_types::PyGcVisitProc>,
     context: *mut c_void,
 ) -> i32 {
     let edge = unsafe { (*object.cast::<Exporter>()).edge };
     if edge.is_null() {
         return 0;
     }
-    let visit: unsafe extern "C" fn(*mut PyObject, *mut c_void) -> i32 =
-        unsafe { std::mem::transmute(callback) };
+    let visit = callback.expect("buffer traversal includes a visitor");
     unsafe { visit(edge, context) }
 }
 unsafe extern "C" fn exporter_clear(object: *mut PyObject) -> i32 {
@@ -671,10 +648,10 @@ fn native_memoryview_lease_traces_cycles_and_shared_buffer_consumers() {
         class.tp_clear = Some(exporter_clear);
         class.tp_dealloc = Some(exporter_dealloc);
         let mut slots = PyBufferProcs {
-            bf_getbuffer: exporter_get as *mut c_void,
-            bf_releasebuffer: exporter_release as *mut c_void,
+            bf_getbuffer: Some(exporter_get),
+            bf_releasebuffer: Some(exporter_release),
         };
-        class.tp_as_buffer = (&raw mut slots).cast();
+        class.tp_as_buffer = &raw mut slots;
         assert_eq!(class.ready(), 0);
         let exporter = typeobj::PyType_GenericAlloc(&raw mut *class, 0);
         assert!(!exporter.is_null());
@@ -738,10 +715,10 @@ fn native_memoryview_slice_family_retains_lease_until_last_release() {
         class.tp_clear = Some(exporter_clear);
         class.tp_dealloc = Some(exporter_dealloc);
         let mut slots = PyBufferProcs {
-            bf_getbuffer: exporter_get as *mut c_void,
-            bf_releasebuffer: exporter_release as *mut c_void,
+            bf_getbuffer: Some(exporter_get),
+            bf_releasebuffer: Some(exporter_release),
         };
-        class.tp_as_buffer = (&raw mut slots).cast();
+        class.tp_as_buffer = &raw mut slots;
         assert_eq!(class.ready(), 0);
         // Ordinary, empty, stepped, C-API, nested and callback-release slices.
         // Callback failures cover native-lease and real counted-owner cleanup.
@@ -1426,10 +1403,10 @@ fn native_buffer_formats_preserve_typed_assignment_comparison_and_retirement() {
         class.tp_basicsize = std::mem::size_of::<TypedFormatExporter>() as isize;
         class.tp_dealloc = Some(typed_format_exporter_dealloc);
         let mut slots = PyBufferProcs {
-            bf_getbuffer: typed_format_exporter_get as *mut c_void,
-            bf_releasebuffer: exporter_release as *mut c_void,
+            bf_getbuffer: Some(typed_format_exporter_get),
+            bf_releasebuffer: Some(exporter_release),
         };
-        class.tp_as_buffer = (&raw mut slots).cast();
+        class.tp_as_buffer = &raw mut slots;
         assert_eq!(class.ready(), 0);
         // Native h and its @ alias agree; negative strides and signed bytes
         // distinguish addressed span/format from logical nbytes/default B.
@@ -1700,7 +1677,7 @@ fn buffer_rejection_names_the_semantic_type_for_managed_and_native_objects() {
         crate::dec_ref_bits(py, string_bits);
 
         let mut slots = [PyType_Slot {
-            slot: 0,
+            slot: molt_cpython_abi::type_slots::TypeSlotCode::END,
             pfunc: ptr::null_mut(),
         }];
         let mut spec = PyType_Spec {
@@ -1732,14 +1709,14 @@ fn buffer_rejection_names_the_semantic_type_for_managed_and_native_objects() {
             ),
         ] {
             for flags in [PyBUF_SIMPLE, PyBUF_FULL_RO] {
-                let count = (*object).ob_refcnt;
+                let count = (*object).refcount.get();
                 let mut view: Py_buffer = std::mem::zeroed();
                 assert_eq!(buffer::PyObject_GetBuffer(object, &mut view, flags), -1);
                 assert!(
                     view.obj.is_null(),
                     "rejection cannot publish an export owner"
                 );
-                assert_eq!((*object).ob_refcnt, count);
+                assert_eq!((*object).refcount.get(), count);
                 assert_ne!(
                     errors::PyErr_ExceptionMatches((&raw mut PyExc_TypeError).cast()),
                     0
@@ -1775,8 +1752,8 @@ fn raw_callback_memoryviews_expire_without_extending_exporter_custody() {
             EXPORT_FREES.store(0, Ordering::SeqCst);
             // Declaration storage must outlive its class, including assertion unwind.
             let mut slots = PyBufferProcs {
-                bf_getbuffer: exporter_get as *mut c_void,
-                bf_releasebuffer: exporter_release as *mut c_void,
+                bf_getbuffer: Some(exporter_get),
+                bf_releasebuffer: Some(exporter_release),
             };
             let mut class = super::native_test_fixture::NativeType::<PyTypeObject>::subtype(
                 &raw mut PyBaseObject_Type,
@@ -1787,7 +1764,7 @@ fn raw_callback_memoryviews_expire_without_extending_exporter_custody() {
             class.tp_traverse = Some(exporter_traverse);
             class.tp_clear = Some(exporter_clear);
             class.tp_dealloc = Some(exporter_dealloc);
-            class.tp_as_buffer = (&raw mut slots).cast();
+            class.tp_as_buffer = &raw mut slots;
             assert_eq!(class.ready(), 0);
             let exporter_owner = refcount::OwnedPyObject::from_owned(typeobj::PyType_GenericAlloc(
                 &raw mut *class,

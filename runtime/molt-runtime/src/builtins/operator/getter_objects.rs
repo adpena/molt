@@ -1,6 +1,9 @@
 use super::class_support::{attrgetter_class, itemgetter_class, methodcaller_class};
 use crate::BuiltinExc;
 
+use molt_codegen_abi::{
+    OperatorAttrGetterPayload, OperatorItemGetterPayload, OperatorMethodCallerPayload,
+};
 use molt_obj_model::MoltObject;
 
 use crate::object::ObjectShapeId;
@@ -19,13 +22,18 @@ pub(crate) unsafe fn operator_visit_owned_edges(
 ) {
     unsafe {
         match shape {
-            ObjectShapeId::OperatorItemGetter => visit(itemgetter_items_bits(ptr)),
-            ObjectShapeId::OperatorAttrGetter => visit(attrgetter_attrs_bits(ptr)),
-            ObjectShapeId::OperatorMethodCaller => {
-                visit(methodcaller_name_bits(ptr));
-                visit(methodcaller_args_bits(ptr));
-                visit(methodcaller_kwargs_bits(ptr));
-            }
+            ObjectShapeId::OperatorItemGetter => (&*ptr.cast::<OperatorItemGetterPayload>())
+                .owned_values()
+                .into_iter()
+                .for_each(&mut visit),
+            ObjectShapeId::OperatorAttrGetter => (&*ptr.cast::<OperatorAttrGetterPayload>())
+                .owned_values()
+                .into_iter()
+                .for_each(&mut visit),
+            ObjectShapeId::OperatorMethodCaller => (&*ptr.cast::<OperatorMethodCallerPayload>())
+                .owned_values()
+                .into_iter()
+                .for_each(&mut visit),
             _ => unreachable!("non-operator object shape"),
         }
     }
@@ -37,84 +45,26 @@ pub(crate) unsafe fn operator_detach_owned_edges(
     mut detach: impl FnMut(u64),
 ) {
     let none = MoltObject::none().bits();
-    let detached = unsafe {
+    unsafe {
         match shape {
-            ObjectShapeId::OperatorItemGetter => {
-                let old = itemgetter_items_bits(ptr);
-                itemgetter_set_items_bits(ptr, none);
-                [old, none, none]
-            }
-            ObjectShapeId::OperatorAttrGetter => {
-                let old = attrgetter_attrs_bits(ptr);
-                attrgetter_set_attrs_bits(ptr, none);
-                [old, none, none]
-            }
-            ObjectShapeId::OperatorMethodCaller => {
-                let old = [
-                    methodcaller_name_bits(ptr),
-                    methodcaller_args_bits(ptr),
-                    methodcaller_kwargs_bits(ptr),
-                ];
-                methodcaller_set_name_bits(ptr, none);
-                methodcaller_set_args_bits(ptr, none);
-                methodcaller_set_kwargs_bits(ptr, none);
-                old
-            }
+            ObjectShapeId::OperatorItemGetter => (&mut *ptr.cast::<OperatorItemGetterPayload>())
+                .owned_slots()
+                .map(|slot| std::mem::replace(slot, none))
+                .into_iter()
+                .for_each(&mut detach),
+            ObjectShapeId::OperatorAttrGetter => (&mut *ptr.cast::<OperatorAttrGetterPayload>())
+                .owned_slots()
+                .map(|slot| std::mem::replace(slot, none))
+                .into_iter()
+                .for_each(&mut detach),
+            ObjectShapeId::OperatorMethodCaller => (&mut *ptr
+                .cast::<OperatorMethodCallerPayload>())
+                .owned_slots()
+                .map(|slot| std::mem::replace(slot, none))
+                .into_iter()
+                .for_each(&mut detach),
             _ => unreachable!("non-operator object shape"),
         }
-    };
-    for bits in detached {
-        detach(bits);
-    }
-}
-
-unsafe fn itemgetter_items_bits(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr as *const u64) }
-}
-
-unsafe fn itemgetter_set_items_bits(ptr: *mut u8, bits: u64) {
-    unsafe {
-        *(ptr as *mut u64) = bits;
-    }
-}
-
-unsafe fn attrgetter_attrs_bits(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr as *const u64) }
-}
-
-unsafe fn attrgetter_set_attrs_bits(ptr: *mut u8, bits: u64) {
-    unsafe {
-        *(ptr as *mut u64) = bits;
-    }
-}
-
-unsafe fn methodcaller_name_bits(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr as *const u64) }
-}
-
-unsafe fn methodcaller_args_bits(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr.add(std::mem::size_of::<u64>()) as *const u64) }
-}
-
-unsafe fn methodcaller_kwargs_bits(ptr: *mut u8) -> u64 {
-    unsafe { *(ptr.add(2 * std::mem::size_of::<u64>()) as *const u64) }
-}
-
-unsafe fn methodcaller_set_name_bits(ptr: *mut u8, bits: u64) {
-    unsafe {
-        *(ptr as *mut u64) = bits;
-    }
-}
-
-unsafe fn methodcaller_set_args_bits(ptr: *mut u8, bits: u64) {
-    unsafe {
-        *(ptr.add(std::mem::size_of::<u64>()) as *mut u64) = bits;
-    }
-}
-
-unsafe fn methodcaller_set_kwargs_bits(ptr: *mut u8, bits: u64) {
-    unsafe {
-        *(ptr.add(2 * std::mem::size_of::<u64>()) as *mut u64) = bits;
     }
 }
 
@@ -127,7 +77,7 @@ pub(crate) fn molt_operator_itemgetter_new_attached_body(
     crate::with_attached_entry_nopanic!(_py, _py, {
         let Some(call) = crate::builtins::native_arguments::NativeArguments::read(
             _py,
-            "itemgetter",
+            crate::NameId::Itemgetter.as_str(),
             args,
             kwargs,
         ) else {
@@ -161,7 +111,10 @@ pub(crate) fn molt_operator_itemgetter_new_attached_body(
             dec_ref_bits(_py, values_bits);
             return MoltObject::none().bits();
         };
-        unsafe { itemgetter_set_items_bits(ptr, values_bits) };
+        unsafe {
+            ptr.cast::<OperatorItemGetterPayload>()
+                .write(OperatorItemGetterPayload { items: values_bits })
+        };
         instance
     })
 }
@@ -175,7 +128,7 @@ pub(crate) fn molt_operator_attrgetter_new_attached_body(
     crate::with_attached_entry_nopanic!(_py, _py, {
         let Some(call) = crate::builtins::native_arguments::NativeArguments::read(
             _py,
-            "attrgetter",
+            crate::NameId::Attrgetter.as_str(),
             args,
             kwargs,
         ) else {
@@ -221,7 +174,10 @@ pub(crate) fn molt_operator_attrgetter_new_attached_body(
             dec_ref_bits(_py, values_bits);
             return MoltObject::none().bits();
         };
-        unsafe { attrgetter_set_attrs_bits(ptr, values_bits) };
+        unsafe {
+            ptr.cast::<OperatorAttrGetterPayload>()
+                .write(OperatorAttrGetterPayload { attrs: values_bits })
+        };
         instance
     })
 }
@@ -235,7 +191,7 @@ pub(crate) fn molt_operator_methodcaller_new_attached_body(
     crate::with_attached_entry_nopanic!(_py, _py, {
         let Some(call) = crate::builtins::native_arguments::NativeArguments::read(
             _py,
-            "methodcaller",
+            crate::NameId::Methodcaller.as_str(),
             args,
             kwargs,
         ) else {
@@ -276,9 +232,12 @@ pub(crate) fn molt_operator_methodcaller_new_attached_body(
         inc_ref_bits(_py, name_bits);
         inc_ref_bits(_py, kwargs);
         unsafe {
-            methodcaller_set_name_bits(ptr, name_bits);
-            methodcaller_set_args_bits(ptr, values_bits);
-            methodcaller_set_kwargs_bits(ptr, kwargs);
+            ptr.cast::<OperatorMethodCallerPayload>()
+                .write(OperatorMethodCallerPayload {
+                    name: name_bits,
+                    args: values_bits,
+                    kwargs,
+                });
         }
         instance
     })
@@ -309,7 +268,7 @@ pub(crate) fn molt_operator_itemgetter_call_attached_body(
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
         let self_ptr = obj_from_bits(self_bits).as_ptr().unwrap();
-        let items_bits = unsafe { itemgetter_items_bits(self_ptr) };
+        let items_bits = unsafe { (*self_ptr.cast::<OperatorItemGetterPayload>()).items };
         let Some(items) = obj_from_bits(items_bits)
             .as_ptr()
             .and_then(|ptr| unsafe { pin_tuple(_py, ptr) })
@@ -397,7 +356,7 @@ pub(crate) fn molt_operator_attrgetter_call_attached_body(
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
         let self_ptr = obj_from_bits(self_bits).as_ptr().unwrap();
-        let attrs_bits = unsafe { attrgetter_attrs_bits(self_ptr) };
+        let attrs_bits = unsafe { (*self_ptr.cast::<OperatorAttrGetterPayload>()).attrs };
         let Some(attrs) = obj_from_bits(attrs_bits)
             .as_ptr()
             .and_then(|ptr| unsafe { pin_tuple(_py, ptr) })
@@ -418,9 +377,11 @@ pub(crate) fn molt_operator_methodcaller_call_attached_body(
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
         let self_ptr = obj_from_bits(self_bits).as_ptr().unwrap();
-        let name_bits = unsafe { methodcaller_name_bits(self_ptr) };
-        let args_bits = unsafe { methodcaller_args_bits(self_ptr) };
-        let kwargs_bits = unsafe { methodcaller_kwargs_bits(self_ptr) };
+        let &OperatorMethodCallerPayload {
+            name: name_bits,
+            args: args_bits,
+            kwargs: kwargs_bits,
+        } = unsafe { &*self_ptr.cast::<OperatorMethodCallerPayload>() };
         let missing = crate::missing_bits(_py);
         let method_bits = molt_getattr_builtin_attached_body(_py, obj_bits, name_bits, missing);
         if exception_pending(_py) {
