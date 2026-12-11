@@ -1472,7 +1472,7 @@ def test_the_farm_runs_the_presubmit_importer_session_at_head(
 
     monkeypatch.setattr(molt_dev_policy.GateConfig, "load", lambda _path: object())
     run, report, command = consumer_gate._run_importers_on_farm(
-        repo, ["tests/test_x.py"], "farm-a"
+        repo, ["tests/test_x.py"], "farm-a", ("python", "node")
     )
     head = consumer_gate._git(repo, "rev-parse", "HEAD^{commit}")
     # The backend prebuild leads, so the session is the second gate.
@@ -1481,7 +1481,11 @@ def test_the_farm_runs_the_presubmit_importer_session_at_head(
     ((sent_head, gates, host),) = sent
     assert (sent_head, host) == (head, "farm-a")
     assert gates[0].command == molt_dev_policy.backend_prebuild_command()
-    assert len(gates) == 2 and gates[1].pytest and gates[1].toolchains == ("python",)
+    assert (
+        len(gates) == 2
+        and gates[1].pytest
+        and gates[1].toolchains == ("python", "node")
+    )
 
 
 @pytest.mark.parametrize("deferred", [False, True])
