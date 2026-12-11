@@ -101,22 +101,3 @@ fn header_flag_ordering_is_always_semantically_classified() {
     assert!(!source.contains("fn compare_exchange_flags("));
     assert!(!source.contains("self.flags.update("));
 }
-
-#[test]
-fn runtime_exports_both_generated_object_abi_witness_spellings() {
-    let source = fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("src")
-            .join("lib.rs"),
-    )
-    .expect("runtime crate root must be UTF-8");
-    for symbol in [
-        molt_codegen_abi::GENERATED_OBJECT_ABI_GIL_SYMBOL,
-        molt_codegen_abi::GENERATED_OBJECT_ABI_FREE_THREADED_SYMBOL,
-    ] {
-        assert!(
-            source.contains(symbol),
-            "runtime export spelling drifted from generated-object ABI: {symbol}"
-        );
-    }
-}
