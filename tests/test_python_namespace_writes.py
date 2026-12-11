@@ -362,7 +362,7 @@ def test_own_mapping_writes_distinguish_initialization_from_later_callback(opera
         "def forward(mapping):\n    len(mapping)\ndef callback():\n    forward(globals())\n",
     ],
 )
-def test_escaping_namespace_still_grants_future_writer_custody(source: str):
+def test_escaping_namespace_still_grants_future_writer_custody(source: str) -> None:
     namespace = {}
     exec(compile(source, "<escaped-own-writer>", "exec"), namespace)
     assert namespace["flag"] == 0
