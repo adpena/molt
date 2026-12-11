@@ -51,6 +51,7 @@ CARGO_CELL_SURFACE = (
     ".cargo",
     "tests/fixtures",
     "tests/tools/fixtures",
+    "wasm/wasm_abi_generated.json",  # Embedded by wasm_cdylib_exports.
 )
 
 
@@ -70,12 +71,10 @@ def declared_inputs(
     """(path, object id) pairs a gate's verdict reads, or the root tree."""
     if graph is None or not targets:
         return [("", root_tree)]
-    files: set[str] = set()
-    for target in targets:
-        test = target.partition("::")[0]
-        if test not in graph.inputs:
-            return [("", root_tree)]
-        files |= graph.dependencies(test) | {test}
+    files = {target.partition("::")[0] for target in targets}
+    if not files <= graph.inputs.keys():
+        return [("", root_tree)]
+    files.update(graph.dependencies(*files))
     blobs = graph.tree.blobs
     files |= {
         path
