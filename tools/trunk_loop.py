@@ -1694,7 +1694,9 @@ def transfer_for_record(record: dict):
     return transfer_for_host(record, record_host(record))
 
 
-def transfer_for_host(record: dict, host):
+def transfer_for_host(
+    record: dict, host: cross_run.Host
+) -> tuple[cross_run.Host, cross_run.SSHTransport]:
     """The run's transport on ``host``, whose paths must match the record's."""
     cross = authorities()
     if record.get("schema") != SCHEMA or not re.fullmatch(
