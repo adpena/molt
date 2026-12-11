@@ -56,6 +56,7 @@
 //! debug double-process guard (a function must not arrive already fully
 //! drop-inserted).
 
+use super::cache::CachedArtifact;
 use super::function::{TirFunction, TirModule};
 use super::passes::fast_path_expansion::{self, CalleeFacts, GuardedTargets};
 use super::passes::ip_summary::LocalFunctionSummary;
@@ -64,7 +65,6 @@ use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
 use molt_ir::content_digest::CompilationCacheKey;
 use molt_ir::{FunctionId, FunctionSet, FunctionTable, linkage_abi::FunctionSignatures};
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
 use std::time::Instant;
 
 const FINAL_TIR_CACHE_MAGIC: &[u8] = b"MOLT:FINAL-TIR:v3\0";
@@ -255,7 +255,7 @@ struct ArchiveBodyHeader<Name> {
 /// archive can use its current symbolic dependencies without decoding the CFG.
 #[derive(Debug)]
 pub struct ArchiveTerminalBody {
-    record: Arc<[u8]>,
+    record: CachedArtifact,
     wire_start: usize,
     operations: usize,
     callback_free: bool,
@@ -319,7 +319,7 @@ impl ArchiveTerminalBody {
     }
 
     fn read(
-        record: &Arc<[u8]>,
+        record: &CachedArtifact,
         resolve: impl Fn(&str) -> Option<FunctionId>,
     ) -> Option<(bool, Self)> {
         // CompilationCache verifies the full record's checksum before the header
@@ -348,7 +348,7 @@ impl ArchiveTerminalBody {
         Some((
             header.changed,
             Self {
-                record: Arc::clone(record),
+                record: record.clone(),
                 wire_start: record.len() - wire.len(),
                 operations: header.operations,
                 callback_free: header.callback_free,
@@ -510,7 +510,7 @@ impl<'a> FinalizationCache<'a> {
         if let Some(bytes) = self.store.get(&key) {
             let mut archived =
                 ArchiveTerminalBody::read(&bytes, |symbol| symbol_ids.get(symbol).copied());
-            let may_keep_wire = bytes.len() <= self.archive_wire_budget
+            let may_keep_wire = bytes.allocation_bytes() <= self.archive_wire_budget
                 && calls.has_observed_call_abis()
                 && self.dump_rewritten_function.as_deref() != Some(func.name.as_str())
                 && self
@@ -560,7 +560,7 @@ impl<'a> FinalizationCache<'a> {
                     debug_assert_eq!(callback_free_leaf(&verified), body.callback_free);
                     debug_assert_eq!(terminal_wire_digest(body.wire()), body.wire_digest());
                 }
-                self.archive_wire_budget -= bytes.len();
+                self.archive_wire_budget -= bytes.allocation_bytes();
                 self.archive_bodies.insert(owner, body);
                 return changed;
             }
@@ -1682,7 +1682,7 @@ mod tests {
         super::super::verify::verify_function(&caller).unwrap();
         let old = FunctionTable::from_rows([("caller", Body), ("provider", Body)]);
         let wire = super::super::serialize::serialize_tir_function(&caller, &old).unwrap();
-        let record = Arc::from(ArchiveTerminalBody::encode(
+        let record = CachedArtifact::from_published_payload(ArchiveTerminalBody::encode(
             &caller,
             true,
             &wire,

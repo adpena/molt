@@ -678,6 +678,18 @@ admit the verified object before constructing the worker job. The metadata
 owner and literal-cell partitions continue through the normal planner. This
 retains terminal wires after the current module passes have run.
 
+When terminal preparation reads a verified cache entry from disk, its
+archive body retains the admitted read buffer. The cache and archive budgets
+charge the backing allocation, including the envelope. Object reuse can
+discard that buffer without copying its payload into a second allocation.
+If the incumbent exceeds a memory-only write's read bound, a structurally valid
+header reserves the key pending payload verification. A memory-only resident
+entry checks the current disk header before reuse. A peer's later publication
+with a different payload digest fences reads of that resident entry. Writes
+compare the incoming payload with the retained body even while the entry is
+fenced. Trimming the disk entry leaves the resident fence in force.
+Quarantine requires two verified bodies with different bytes.
+
 Retain the answers that established those keys and the typed
 dependencies each group used. Validate those answers before opening the
 group's bodies. A group whose provider changes must recheck from the
