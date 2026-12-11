@@ -98,14 +98,18 @@ def workspace_member_manifests(project_root: Path) -> tuple[Path, ...]:
     workspace = data.get("workspace")
     if not isinstance(workspace, dict):
         raise ValueError(f"{manifest}: missing [workspace] authority")
+    # Cargo's rule: a root package is always a member, so its `members` may be
+    # absent; a virtual manifest without members would be an empty suite.
+    rooted = "package" in data
     members = _patterns(
-        workspace.get("members", []), field="workspace.members", manifest=manifest
+        workspace.get("members", [] if rooted else None),
+        field="workspace.members",
+        manifest=manifest,
     )
     excludes = _patterns(
         workspace.get("exclude", []), field="workspace.exclude", manifest=manifest
     )
-    # Cargo's rule: the root package is always a member; `members` may be absent.
-    result: dict[Path, None] = {manifest: None} if "package" in data else {}
+    result: dict[Path, None] = {manifest: None} if rooted else {}
     for pattern in members:
         candidates = (
             sorted(root.glob(pattern))
