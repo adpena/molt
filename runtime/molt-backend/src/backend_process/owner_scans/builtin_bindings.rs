@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use molt_discovery::catalog_generated::builtin_identity;
+use molt_python_identity::builtin_identity;
 use molt_discovery::closed_world::scope::{ScopeId, ScopeTree};
 use molt_discovery::namespace_summary::NamespaceSummary;
 use molt_discovery::{Node, Tree};

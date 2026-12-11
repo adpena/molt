@@ -8,5 +8,7 @@
 mod identity_generated;
 mod mask;
 
-pub use identity_generated::{IdentityMask, MemberMask, PythonIdentity, PythonMember};
+pub use identity_generated::{
+    IdentityMask, MemberMask, PythonIdentity, PythonMember, builtin_identity,
+};
 pub use mask::Bits;
