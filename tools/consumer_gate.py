@@ -210,7 +210,11 @@ def proven_gates(
     from molt.pytest_memory_guard_bootstrap import parse_pytest_arguments
     from tools.proof_command_argv import pytest_arguments
 
+    from tools.molt_dev_policy import LandingBackendCargoProfile
+
     def proven(gate: SelectedGate) -> bool:
+        if gate.backend_profile is LandingBackendCargoProfile.RELEASE:
+            return False
         if gate.static:
             return display(gate.command) in statics
         if gate.commit:

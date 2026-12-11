@@ -1148,7 +1148,11 @@ def _consumer_proven_gates(
     ]
     records = [
         landing_receipt.gate_record(
-            phase="consumer", command=display(gate.command), seconds=None, log=None
+            phase="consumer",
+            command=display(gate.command),
+            seconds=None,
+            log=None,
+            backend_profile=gate.backend_profile,
         )
         for gate in gates
         if gate not in run
@@ -1188,6 +1192,7 @@ def _write_queue_receipt(
             command=display(gate.command),
             seconds=elapsed.get(display(gate.command)),
             log=logs.get(display(gate.command)),
+            backend_profile=gate.backend_profile,
         )
         for gate in gates
     ] + [dict(record) for record in carried]

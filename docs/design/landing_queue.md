@@ -1065,11 +1065,11 @@ the push check.
   Retention: receipts older than 30 days retire when a receipt is written
   (the queue's `RESULT_DAYS`); a pruned receipt makes the hook refuse with
   the `land --fast` command, which re-tests.
-- **Schema** `molt.landing-receipt.v1`: `{schema, status: "passed", mode:
+- **Schema** `molt.landing-receipt.v2`: `{schema, status: "passed", mode:
   "fast"|"queue", base, tree, tested_commit, commits, controller,
-  started_at, finished_at, selection_sha256, gates: [{phase, command, seconds,
+  started_at, finished_at, selection_sha256, gates: [{phase, command, backend_profile?, seconds,
   counts, log}], waived: [command], unverified: [text], narrowed: [text]}`.
-  `selection_sha256` hashes the selected gate commands, so a hand-written
+  `selection_sha256` hashes the selected commands and their backend Cargo profiles, so a hand-written
   receipt that matches no selection is detectable. `counts` is `{passed, failed,
   ignored}` or null.
 - **Counts** come from each gate's `gate-NNN.stdout.log`: libtest `test

@@ -123,6 +123,10 @@ class GateMemoryPressure(DriverError):
 
 
 class Gate(Protocol):
+    def bind_backend_profile(
+        self, profile: LandingBackendCargoProfile
+    ) -> SelectedGate: ...
+
     @property
     def command(self) -> str | tuple[str, ...]: ...
 
@@ -388,9 +392,7 @@ def backend_cargo_profile(
 ) -> LandingBackendCargoProfile | None:
     """The backend profile a gate builds under, or None for a gate that builds
     no backend."""
-    if gate.backend or gate.pytest or gate.command == backend_prebuild_command():
-        return mode.backend_cargo_profile
-    return None
+    return gate.bind_backend_profile(mode.backend_cargo_profile).backend_profile
 
 
 @dataclass(frozen=True)

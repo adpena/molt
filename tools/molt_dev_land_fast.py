@@ -281,6 +281,7 @@ def _receipt_for(
             command=display(gate.command),
             seconds=seconds.get(display(gate.command)),
             log=run.log(gate),
+            backend_profile=gate.backend_profile,
         )
         for run in precheck.runs
         for gate in run.gates
@@ -423,19 +424,22 @@ def split_carried(
 
     A gate is carried only when the prior receipt passed the same gate (its
     command less its ``--base``) outside the static phase and ``rerun`` says
-    main's move cannot change its verdict; every other gate runs.
+    main's move cannot change its verdict. A gate using a backend product
+    also requires the same recorded Cargo profile.
     """
     from tools.molt_dev_gates import display
 
     passed = {
-        _gate_identity(str(record["command"])): record
+        (_gate_identity(str(record["command"])), record.get("backend_profile")): record
         for record in prior["gates"]
         if record["phase"] != "static"
     }
     run: list[SelectedGate] = []
     carried: list[dict] = []
     for gate in gates:
-        record = passed.get(_gate_identity(display(gate.command)))
+        record = passed.get(
+            (_gate_identity(display(gate.command)), gate.backend_profile)
+        )
         if record is None or gate.static or rerun(gate):
             run.append(gate)
         else:
@@ -574,7 +578,11 @@ def _land_fast(args: argparse.Namespace, progress: _Progress) -> int:
         for item in validate_lane_handoff(git, lane, repo, head, provision=True):
             if item.provisioned:
                 _ok(f"{item.name}: provisioned ({item.seconds:.2f} s)")
-    from tools.molt_dev_policy import red_failure_gates, red_failures_left
+    from tools.molt_dev_policy import (
+        LandingBackendCargoProfile,
+        red_failure_gates,
+        red_failures_left,
+    )
     from tools.molt_dev_queue import (
         follow_main,
         main_health_report,
@@ -629,7 +637,16 @@ def _land_fast(args: argparse.Namespace, progress: _Progress) -> int:
         )
         tree = git.rev_parse(f"{head}^{{tree}}")
         receipt = landing_receipt.read_receipt(common_dir, tree=tree, base=base)
-        if receipt is not None and head in receipt["commits"] and not args.keep_going:
+        if (
+            receipt is not None
+            and head in receipt["commits"]
+            and not args.keep_going
+            and not main_red_failures(queue_paths(repo))
+            and all(
+                gate.get("backend_profile") != LandingBackendCargoProfile.RELEASE
+                for gate in receipt["gates"]
+            )
+        ):
             _ok(
                 f"receipt for tree {tree[:12]} on base {base[:12]} lists {git.short(head)}; not testing it again"
             )

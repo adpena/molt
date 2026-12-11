@@ -1170,7 +1170,7 @@ def test_postsubmit_overlaps_host_shares_and_replays_only_farm_deferrals(
         ) as failed:
             queue._run_postsubmit_gates(git, "c" * 40, None, output)
         # The farm ran gate 0 and passed none; gate 1 it deferred.
-        assert failed.value.failed_gates == ((neutral.command, neutral.toolchains),)
+        assert failed.value.failed_gates == (neutral.record(),)
     else:
         assert queue._run_postsubmit_gates(git, "c" * 40, None, output) == ()
     assert sent == [("c" * 40, ["echo neutral", "echo needs-tool"], "molt-gate")]
@@ -8597,6 +8597,7 @@ def test_replay_reruns_a_pytest_cohort_that_shares_a_file_with_the_move(
 
 def test_split_carried_carries_only_gates_the_prior_receipt_passed() -> None:
     from tools.molt_dev_land_fast import split_carried
+    from tools.molt_dev_policy import LandingBackendCargoProfile
 
     static = SelectedGate(command="python tools/check.py", toolchains=("python",))
     cargo = SelectedGate(
@@ -8617,15 +8618,28 @@ def test_split_carried_carries_only_gates_the_prior_receipt_passed() -> None:
                 "command": "python tools/check_changed_crate_tests.py --base OLD",
                 "carried_from_base": "OLDER",
             },
+            {"phase": "batch", "command": "python -m pytest tests/n.py"},
         ],
     }
 
-    run, carried = split_carried([static, cargo, new], prior, lambda gate: False)
+    release = new.bind_backend_profile(LandingBackendCargoProfile.RELEASE)
+    run, carried = split_carried([static, cargo, release], prior, lambda gate: False)
 
-    # The static gate always runs; a gate the prior run never passed runs; the
-    # Cargo gate is carried with the base its verdict came from.
-    assert run == [static, new]
+    # The release obligation needs fresh proof despite an identical command.
+    assert run == [static, release]
     assert [record["carried_from_base"] for record in carried] == ["OLDER"]
+
+    record = prior["gates"][-1]
+    record["backend_profile"] = LandingBackendCargoProfile.RELEASE.value
+    fast = new.bind_backend_profile(LandingBackendCargoProfile.RELEASE_FAST)
+    run, carried = split_carried([fast, release], prior, lambda gate: False)
+    assert run == [fast]
+    assert carried == [{"carried_from_base": "OLD", **record}]
+
+    record["backend_profile"] = LandingBackendCargoProfile.RELEASE_FAST.value
+    run, carried = split_carried([fast, release], prior, lambda gate: False)
+    assert run == [release]
+    assert carried == [{"carried_from_base": "OLD", **record}]
 
 
 def test_queue_replay_carries_a_cargo_gate_main_moving_cannot_affect(
@@ -9840,9 +9854,14 @@ def test_land_fast_reruns_a_cargo_gate_when_the_move_reaches_the_whole_workspace
     assert counter.read_text(encoding="utf-8").split().count("cargo-gate") == 2
 
 
+@pytest.mark.parametrize("new_red_verdict", [False, True])
 def test_land_fast_no_push_then_push_reuses_the_receipt_for_the_same_tree_and_base(
-    drv, origin_and_clone, tmp_path
+    drv, origin_and_clone, tmp_path, new_red_verdict: bool
 ):
+    from datetime import UTC, datetime
+
+    from tools import molt_dev_queue as queue
+
     _, work = origin_and_clone
     counter = tmp_path / "gate-runs.txt"
     _publish_policy(
@@ -9855,6 +9874,26 @@ def test_land_fast_no_push_then_push_reuses_the_receipt_for_the_same_tree_and_ba
 
     assert _land_fast(drv, lane, "--no-push") == EXIT_OK
     assert _remote_main(work) == base
+    if new_red_verdict:
+        paths = queue.queue_paths(lane)
+        queue.write_exact(
+            paths.evidence / f"{base}.postsubmit-result.json",
+            {
+                "schema": queue.POSTSUBMIT_SCHEMA,
+                "status": "red",
+                "commit": base,
+                "finished_at": datetime.now(UTC).isoformat(),
+                "failures": [
+                    failed_gate(
+                        SelectedGate("echo new-red-gate >&2; exit 7", ("lane-tool",))
+                    ).record()
+                ],
+            },
+        )
+        with pytest.raises(DriverError, match="new-red-gate"):
+            _land_fast(drv, lane, "--subject", "Land in two steps")
+        assert _remote_main(work) == base
+        return
     assert _land_fast(drv, lane, "--subject", "Land in two steps") == EXIT_OK
 
     assert sorted(counter.read_text(encoding="utf-8").split()) == ["static", "try"]
@@ -17240,15 +17279,27 @@ def test_fast_submit_confirms_landing_when_main_advances_after_push(
 
 
 @pytest.mark.parametrize(
-    ("mode", "expected"),
-    [("presubmit", "release-fast"), ("postsubmit", "release")],
+    ("mode", "recorded", "expected"),
+    [
+        ("presubmit", None, "release-fast"),
+        ("postsubmit", None, "release"),
+        ("presubmit", "release", "release"),
+    ],
 )
 def test_landing_backend_prebuild_and_readers_share_the_mode_profile(
-    tmp_path: Path, mode: str, expected: str, ample_host_memory: None
+    tmp_path: Path,
+    mode: str,
+    recorded: str | None,
+    expected: str,
+    ample_host_memory: None,
 ) -> None:
     from dataclasses import replace
 
-    from tools.molt_dev_policy import LandingMode, with_backend_prebuild
+    from tools.molt_dev_policy import (
+        LandingBackendCargoProfile,
+        LandingMode,
+        with_backend_prebuild,
+    )
 
     observed: dict[tuple[str, ...], tuple[str, str]] = {}
 
@@ -17267,6 +17318,19 @@ def test_landing_backend_prebuild_and_readers_share_the_mode_profile(
 
     reader = SelectedGate(("pytest", "reader"), ("python",), pytest=True)
     gates = with_backend_prebuild([reader])
+    if recorded is not None:
+        from tools import molt_dev_policy as policy
+
+        profile = LandingBackendCargoProfile(recorded)
+        failed = policy.failed_gate(gates[0].bind_backend_profile(profile))
+        failure = MainFailure.load(json.loads(json.dumps(failed.record())))
+        assert policy.uncovered_red_failures(
+            [failure],
+            [gates[0].bind_backend_profile(LandingBackendCargoProfile.RELEASE_FAST)],
+        ) == (failure,)
+        gates = policy.red_failure_gates([failure]) + [
+            reader.bind_backend_profile(profile)
+        ]
     runtime = replace(
         _heavy_runtime(molt_dev_gates, tmp_path, gates, run), mode=LandingMode(mode)
     )

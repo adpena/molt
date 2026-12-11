@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import asdict, replace
+from dataclasses import replace
 import functools
 import hashlib
 import json
@@ -35,7 +35,6 @@ from tools.molt_dev_policy import (  # noqa: E402
     LandingMode,
     SelectedGate,
 )
-from tools.proof_plan import CargoTargetAccess  # noqa: E402
 from tools.proof_receipts import SourceTreeState  # noqa: E402
 
 if TYPE_CHECKING:
@@ -139,27 +138,11 @@ def _default_gate_host(
 
 def gate_records(gates) -> list[dict]:
     # JSON's closed wire form; tuples and enum values have one spelling.
-    return json.loads(json.dumps([asdict(gate) for gate in gates]))
+    return json.loads(json.dumps([gate.record() for gate in gates]))
 
 
 def decode_gates(records: list[dict]) -> tuple[SelectedGate, ...]:
-    gates = []
-    for record in records:
-        data = dict(record)
-        for key in (
-            "toolchains",
-            "pinned_assets",
-            "cells",
-            "collection_command",
-            "rules",
-        ):
-            if data[key] is not None:
-                data[key] = tuple(data[key])
-        if isinstance(data["command"], list):
-            data["command"] = tuple(data["command"])
-        data["cargo_target_access"] = CargoTargetAccess(data["cargo_target_access"])
-        gates.append(SelectedGate(**data))
-    return tuple(gates)
+    return tuple(SelectedGate.from_record(record) for record in records)
 
 
 def landing_mode(purpose: FarmPurpose) -> LandingMode:

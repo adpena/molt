@@ -829,9 +829,7 @@ def _run_postsubmit_gates(
     except CandidateFailure as exc:
         # The RED record names each failed gate (molt_dev_policy.MainFailure).
         exc.failed_gates = tuple(
-            (gate.command, gate.toolchains)
-            for gate in gates
-            if display(gate.command) in exc.shown
+            gate.record() for gate in gates if display(gate.command) in exc.shown
         )
         raise
 
@@ -1283,7 +1281,7 @@ def _postsubmit(args: argparse.Namespace, git, paths: QueuePaths) -> PostsubmitS
             else f"gate failure without clean runner closure: {exc}"
         )
         failed_gates = (
-            tuple(SelectedGate(*gate) for gate in exc.failed_gates)
+            tuple(SelectedGate.from_record(gate) for gate in exc.failed_gates)
             if exc.clean_closure
             else ()
         )
@@ -1293,7 +1291,9 @@ def _postsubmit(args: argparse.Namespace, git, paths: QueuePaths) -> PostsubmitS
         # reason, or main's gate policy is invalid).
         state, error = PostsubmitStatus.RED, str(exc)
         incomplete = exc.incomplete
-        failed_gates = tuple(SelectedGate(*gate) for gate in exc.failed_gates)
+        failed_gates = tuple(
+            SelectedGate.from_record(gate) for gate in exc.failed_gates
+        )
     except (DriverError, OSError, ValueError) as exc:
         # A runner, guard or storage stop cannot implicate main's commits.
         state, error = PostsubmitStatus.INCONCLUSIVE, str(exc)

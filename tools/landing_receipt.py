@@ -29,12 +29,15 @@ import tempfile
 import textwrap
 import time
 from collections.abc import Iterable, Mapping, Sequence
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
 
-SCHEMA = "molt.landing-receipt.v1"
+if TYPE_CHECKING:
+    from tools.molt_dev_policy import LandingBackendCargoProfile
+
+SCHEMA = "molt.landing-receipt.v2"
 STORE = Path("molt") / "landing-receipts"
 # The landing queue keeps its results this long (molt_dev_queue.RESULT_DAYS).
 RETENTION_DAYS = 30
@@ -95,7 +98,12 @@ def counts_from_output(text: str) -> dict[str, int] | None:
 
 
 def gate_record(
-    *, phase: str, command: str, seconds: float | None, log: Path | None
+    *,
+    phase: str,
+    command: str,
+    seconds: float | None,
+    log: Path | None,
+    backend_profile: LandingBackendCargoProfile | None = None,
 ) -> dict[str, object]:
     """One passed gate: what ran, how long, and the counts its log shows."""
     text = ""
@@ -107,6 +115,11 @@ def gate_record(
         "seconds": None if seconds is None else round(seconds, 1),
         "counts": counts_from_output(text) if text else None,
         "log": None if log is None else str(log),
+        **(
+            {"backend_profile": backend_profile.value}
+            if backend_profile is not None
+            else {}
+        ),
     }
 
 
@@ -131,7 +144,7 @@ def build_receipt(
         raise ValueError("only a queue landing can retain an interrupted receipt")
     selection = json.dumps(
         {
-            "gates": [gate["command"] for gate in gates],
+            "gates": [(gate["command"], gate.get("backend_profile")) for gate in gates],
             "waived": list(waived),
             "postsubmit_only": list(postsubmit_only),
         },
