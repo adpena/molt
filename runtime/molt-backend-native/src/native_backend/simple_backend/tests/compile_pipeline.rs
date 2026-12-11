@@ -2334,9 +2334,6 @@ fn class_statement_identity_imports_its_stable_slot_binding() {
     use molt_ir::ir_schema::OpShapeViolation;
     use object::{BinaryFormat, Object, ObjectSection, ObjectSymbol, RelocationTarget};
 
-    let _guard = acquire_backend_env_lock();
-    let _backend_env = ScopedEnvVar::set("MOLT_BACKEND", None);
-    let _trace_env = ScopedEnvVar::set("MOLT_BACKEND_EMIT_TRACES", None);
     let compile = |backend: SimpleBackend, ir: SimpleIR, kind: NativeCodegenBackend| {
         match kind {
             NativeCodegenBackend::Cranelift => backend.compile_checked(ir),
@@ -2456,9 +2453,6 @@ fn program_slot_objects_import_stable_symbols_and_bind_program_owned_dense_value
     use molt_ir::ir_schema::OpShapeViolation;
     use object::{BinaryFormat, Object, ObjectSection, ObjectSymbol, RelocationTarget};
 
-    let _guard = acquire_backend_env_lock();
-    let _backend_env = ScopedEnvVar::set("MOLT_BACKEND", None);
-    let _trace_env = ScopedEnvVar::set("MOLT_BACKEND_EMIT_TRACES", None);
     let compile = |backend: SimpleBackend, ir: SimpleIR, kind: NativeCodegenBackend| {
         match kind {
             NativeCodegenBackend::Cranelift => backend.compile_checked(ir),
