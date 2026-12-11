@@ -275,7 +275,9 @@ def test_member_change_selects_the_separate_projects_that_path_depend_on_it(
         workspace.root, "crates/backend/fuzz", "fuzz", 'backend = { path = ".." }\n'
     )
     manifest = workspace.root / "crates/backend/fuzz/Cargo.toml"
-    manifest.write_text(manifest.read_text(encoding="utf-8") + "[workspace]\n")
+    manifest.write_text(
+        manifest.read_text(encoding="utf-8") + "[workspace]\n", encoding="utf-8"
+    )
     check = _command(
         "fuzz",
         ["cargo", "check", "--manifest-path", "crates/backend/fuzz/Cargo.toml"],
