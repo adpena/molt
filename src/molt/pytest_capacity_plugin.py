@@ -30,6 +30,12 @@ node, nothing remained and the run passes. FILE holds a JSON list, which
 keeps a cohort of thousands of IDs off the command line.
 Postsubmit cohorts can also omit a pytest selection supplied by another
 gate in the same plan with ``--molt-skip-selection``.
+
+When an xdist worker dies, the controller waits up to one second for its
+process and adds how it ended to the crash report of the test it was
+running: its pid, exit code or signal, and the seconds since it last
+reported. The JUnit error message carries that text. A wait that times out
+and a worker with no process handle each record why the status is unknown.
 """
 
 from __future__ import annotations
@@ -37,6 +43,9 @@ from __future__ import annotations
 import json
 import math
 import os
+import signal
+import subprocess
+import time
 from pathlib import Path
 from typing import Any
 
@@ -51,6 +60,11 @@ LONG_POLE_MARKER = "long_pole"
 # xdist keeps two tests queued on each worker, the running one and the next.
 LOAD_SCHEDULE_CHUNK = 2
 _LONG_POLES_FIRST = "molt_long_poles_first"
+# Controller side, by gateway ID: when each worker last reported, and how a
+# worker that went down with an error ended.
+_last_report: dict[str, float] = {}
+_exit_status: dict[str, str] = {}
+WORKER_EXIT_WAIT_S = 1.0
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -220,3 +234,49 @@ def pytest_collection_modifyitems(
     if poles:
         rest = [item for item in items if not item.get_closest_marker(LONG_POLE_MARKER)]
         items[:] = poles + rest
+
+
+def pytest_runtest_logreport(report: pytest.TestReport) -> None:
+    node = getattr(report, "node", None)
+    if node is not None:
+        _last_report[node.gateway.id] = time.monotonic()
+
+
+def _exit_text(popen: subprocess.Popen[bytes] | None) -> str:
+    if popen is None:
+        return "exit status unknown: no process handle"
+    try:
+        code = popen.wait(timeout=WORKER_EXIT_WAIT_S)
+    except subprocess.TimeoutExpired:
+        return (
+            f"pid {popen.pid}, exit status unknown: "
+            f"wait timed out after {WORKER_EXIT_WAIT_S} s"
+        )
+    if code >= 0:
+        return f"pid {popen.pid}, exit code {code}"
+    try:
+        return f"pid {popen.pid}, {signal.Signals(-code).name}"
+    except ValueError:
+        return f"pid {popen.pid}, signal {-code}"
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_testnodedown(node: Any, error: object | None) -> None:
+    if error is None:
+        return
+    worker = node.gateway.id
+    # execnet keeps the worker's Popen on its gateway's IO.
+    status = _exit_text(getattr(getattr(node.gateway, "_io", None), "popen", None))
+    last = _last_report.get(worker)
+    if last is not None:
+        status += f", {time.monotonic() - last:.0f} s since its last report"
+    _exit_status[worker] = status
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_handlecrashitem(
+    crashitem: str, report: pytest.TestReport, sched: Any
+) -> None:
+    status = _exit_status.get(report.node.gateway.id)  # type: ignore[attr-defined]
+    if status is not None:
+        report.longrepr = f"{report.longrepr} ({status})"

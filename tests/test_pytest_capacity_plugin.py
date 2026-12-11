@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -10,7 +11,10 @@ from types import SimpleNamespace
 import pytest
 
 from molt import host_capacity, pytest_capacity_plugin
-from tests.process_guard_common import run_guarded_test_process
+from tests.process_guard_common import (
+    run_guarded_test_process,
+    start_owned_test_process,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -488,3 +492,43 @@ def test_run_nodes_refuses_a_node_that_no_longer_collects(tmp_path: Path) -> Non
     )
     assert code == pytest.ExitCode.USAGE_ERROR, output
     assert "test_gone" in output
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
+def test_a_crashed_worker_report_records_how_its_process_ended(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A dead worker's crash report names its pid and signal, or why not."""
+    monkeypatch.setattr(pytest_capacity_plugin, "_last_report", {})
+    monkeypatch.setattr(pytest_capacity_plugin, "_exit_status", {})
+    monkeypatch.setattr(pytest_capacity_plugin, "WORKER_EXIT_WAIT_S", 0.1)
+    plugin = pytest_capacity_plugin
+    child = start_owned_test_process(
+        [sys.executable, "-c", "import time; time.sleep(60)"]
+    )
+    worker = SimpleNamespace(
+        gateway=SimpleNamespace(id="gw4", _io=SimpleNamespace(popen=child))
+    )
+    crash = "worker 'gw4' crashed while running 't.py::t'"
+    reports: list[str] = []
+    try:
+        plugin.pytest_runtest_logreport(SimpleNamespace(node=worker))
+        for _ in range(2):
+            plugin.pytest_testnodedown(worker, "Not properly terminated")
+            report = SimpleNamespace(node=worker, longrepr=crash)
+            plugin.pytest_handlecrashitem("t.py::t", report, None)
+            reports.append(report.longrepr)
+            child.kill()
+    finally:
+        child.kill()
+        child.wait()
+    seconds = r", \d+ s since its last report\)"
+    assert re.fullmatch(
+        re.escape(f"{crash} (pid {child.pid}, exit status unknown: ")
+        + r"wait timed out after 0\.1 s"
+        + seconds,
+        reports[0],
+    )
+    assert re.fullmatch(
+        re.escape(f"{crash} (pid {child.pid}, SIGKILL") + seconds, reports[1]
+    )
