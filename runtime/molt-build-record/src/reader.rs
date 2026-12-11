@@ -804,11 +804,11 @@ mod tests {
     use super::*;
     use serde_bytes::{ByteArray, ByteBuf};
 
-    // The guard field ends the directory's lifetime with the test.
-    struct Scratch(
-        PathBuf,
-        #[allow(dead_code)] super::super::cargo_test_artifacts::CargoTestArtifacts,
-    );
+    // The guard ends the directory's lifetime with the test.
+    struct Scratch {
+        path: PathBuf,
+        _artifacts: super::super::cargo_test_artifacts::CargoTestArtifacts,
+    }
 
     impl Scratch {
         fn new(name: &str) -> Self {
@@ -816,7 +816,10 @@ mod tests {
                 "molt-launcher-record-{name}"
             ))
             .expect("Cargo-owned scratch");
-            Self(artifacts.path().to_path_buf(), artifacts)
+            Self {
+                path: artifacts.path().to_path_buf(),
+                _artifacts: artifacts,
+            }
         }
     }
 
@@ -886,7 +889,7 @@ mod tests {
     #[test]
     fn structured_result_only_replays_for_its_admitted_product_generation() {
         let scratch = Scratch::new("structured-result");
-        let root = scratch.0;
+        let root = scratch.path;
         let output = root.join("application");
         let source = root.join("source.py");
         let record_path = root.join("record");
@@ -949,7 +952,7 @@ mod tests {
     #[test]
     fn rooted_source_lease_refuses_file_and_directory_links() {
         let scratch = Scratch::new("rooted-source");
-        let root = scratch.0.join("sdk");
+        let root = scratch.path.join("sdk");
         let directory = root.join("package");
         let source = directory.join("module.py");
         fs::create_dir_all(&directory).expect("source directory");
@@ -958,7 +961,7 @@ mod tests {
         assert_eq!(bytes, b"value = 17\n");
         assert!(capture.is_current());
 
-        let relocated = scratch.0.join("relocated");
+        let relocated = scratch.path.join("relocated");
         fs::rename(&directory, &relocated).expect("relocate directory");
         std::os::unix::fs::symlink(&relocated, &directory).expect("directory link");
         assert!(!capture.is_current());
@@ -974,11 +977,11 @@ mod tests {
     #[test]
     fn input_certificate_proves_sources_and_negative_lookups_after_an_output_miss() {
         let scratch = Scratch::new("input-certificate");
-        let imports = scratch.0.join("imports");
+        let imports = scratch.path.join("imports");
         let source = imports.join("app.py");
         let absent = imports.join("absent.py");
-        let output = scratch.0.join("app");
-        let record_path = scratch.0.join("build.record");
+        let output = scratch.path.join("app");
+        let record_path = scratch.path.join("build.record");
         let key = [3; 32];
         fs::create_dir(&imports).expect("imports");
         fs::write(&source, b"value = 17\n").expect("source");
@@ -999,7 +1002,7 @@ mod tests {
 
         fs::remove_file(&output).expect("remove output");
         assert!(matches!(
-            check(&record_path, &key, &scratch.0),
+            check(&record_path, &key, &scratch.path),
             Verdict::Miss(Miss {
                 kind: MissKind::OutputChanged,
                 ..
@@ -1007,23 +1010,23 @@ mod tests {
         ));
         let certificate = BuildInputCertificate::read_published(&record_path, &key, &digest)
             .expect("same record and request");
-        assert_eq!(certificate.validate(&scratch.0), Ok(()));
+        assert_eq!(certificate.validate(&scratch.path), Ok(()));
         let (captured, bytes) = SourceCapture::read(&source).expect("capture source");
         assert_eq!(bytes, b"value = 17\n");
         assert_eq!(
-            certificate.validate_source_captures(&scratch.0, [&captured]),
+            certificate.validate_source_captures(&scratch.path, [&captured]),
             Ok(())
         );
-        let unrelated = scratch.0.join("unrelated.py");
+        let unrelated = scratch.path.join("unrelated.py");
         fs::write(&unrelated, &bytes).expect("unrecorded source");
         let (unrecorded, _) = SourceCapture::read(&unrelated).expect("capture unrecorded source");
         assert_eq!(
-            certificate.validate_source_captures(&scratch.0, [&unrecorded]),
+            certificate.validate_source_captures(&scratch.path, [&unrecorded]),
             Err(Miss::at(MissKind::FileChanged, Some(&unrelated)))
         );
 
         record.quiet = !record.quiet;
-        let replacement = scratch.0.join("replacement.record");
+        let replacement = scratch.path.join("replacement.record");
         fs::write(&replacement, rmp_serde::to_vec(&record).unwrap()).expect("replacement");
         fs::rename(&replacement, &record_path).expect("publish replacement");
         assert!(matches!(
@@ -1036,50 +1039,50 @@ mod tests {
 
         fs::write(&absent, b"value = 42\n").expect("provider added");
         assert_eq!(
-            certificate.validate_source_captures(&scratch.0, [&captured]),
+            certificate.validate_source_captures(&scratch.path, [&captured]),
             Err(Miss::at(MissKind::LookupChanged, Some(&absent)))
         );
         fs::remove_file(&absent).expect("provider withdrawn");
-        assert_eq!(certificate.validate(&scratch.0), Ok(()));
+        assert_eq!(certificate.validate(&scratch.path), Ok(()));
 
         let equal = imports.join("equal.py");
         fs::write(&equal, &bytes).expect("equivalent replacement");
         fs::rename(&equal, &source).expect("publish equivalent replacement");
-        assert_eq!(certificate.validate(&scratch.0), Ok(()));
+        assert_eq!(certificate.validate(&scratch.path), Ok(()));
         assert_eq!(
-            certificate.validate_source_captures(&scratch.0, [&captured]),
+            certificate.validate_source_captures(&scratch.path, [&captured]),
             Err(Miss::at(MissKind::FileChanged, Some(&source)))
         );
 
         fs::write(&source, b"value = 42\n").expect("same-size new source");
         let (different, _) = SourceCapture::read(&source).expect("capture different source");
         assert_eq!(
-            certificate.validate_source_captures(&scratch.0, [&different]),
+            certificate.validate_source_captures(&scratch.path, [&different]),
             Err(Miss::at(MissKind::FileChanged, Some(&source)))
         );
         assert_eq!(
-            certificate.validate(&scratch.0),
+            certificate.validate(&scratch.path),
             Err(Miss::at(MissKind::FileChanged, Some(&source)))
         );
         fs::write(&source, b"value = 17\n").expect("restore original source");
-        assert_eq!(certificate.validate(&scratch.0), Ok(()));
+        assert_eq!(certificate.validate(&scratch.path), Ok(()));
     }
 
     #[test]
     fn a_record_holds_until_one_of_its_rows_changes() {
         let scratch = Scratch::new("rows");
-        let root = scratch.0.join("project");
+        let root = scratch.path.join("project");
         fs::create_dir_all(&root).expect("project");
         let source = root.join("app.py");
         fs::write(&source, b"print(1)\n").expect("source");
-        let output = scratch.0.join("app");
+        let output = scratch.path.join("app");
         fs::write(&output, b"binary").expect("output");
         let key = [7u8; 32];
-        let record_path = scratch.0.join("record.rec");
+        let record_path = scratch.path.join("record.rec");
         let record = record_for(&root, &output, &source, key);
         fs::write(&record_path, rmp_serde::to_vec(&record).expect("encode")).expect("record");
 
-        let hit = check(&record_path, &key, &scratch.0);
+        let hit = check(&record_path, &key, &scratch.path);
         assert_eq!(
             hit,
             Verdict::Hit(Hit {
@@ -1096,22 +1099,26 @@ mod tests {
             Verdict::Hit(_) => None,
         };
         assert_eq!(
-            kind(check(&record_path, &[8u8; 32], &scratch.0)),
+            kind(check(&record_path, &[8u8; 32], &scratch.path)),
             Some(MissKind::KeyMismatch)
         );
         assert_eq!(
-            kind(check(&scratch.0.join("missing.rec"), &key, &scratch.0)),
+            kind(check(
+                &scratch.path.join("missing.rec"),
+                &key,
+                &scratch.path
+            )),
             Some(MissKind::NoRecord)
         );
         // The lowest changed row decides: the file row precedes the directory.
         fs::write(root.join("absent.py"), b"").expect("create the absent lookup");
         assert_eq!(
-            kind(check(&record_path, &key, &scratch.0)),
+            kind(check(&record_path, &key, &scratch.path)),
             Some(MissKind::DirectoryChanged)
         );
         fs::write(&source, b"print(2)\n").expect("edit");
         assert_eq!(
-            kind(check(&record_path, &key, &scratch.0)),
+            kind(check(&record_path, &key, &scratch.path)),
             Some(MissKind::FileChanged)
         );
 
@@ -1119,12 +1126,12 @@ mod tests {
         foreign.schema_digest = ByteArray::new([0u8; 32]);
         fs::write(&record_path, rmp_serde::to_vec(&foreign).expect("encode")).expect("record");
         assert_eq!(
-            kind(check(&record_path, &key, &scratch.0)),
+            kind(check(&record_path, &key, &scratch.path)),
             Some(MissKind::SchemaMismatch)
         );
         fs::write(&record_path, b"\xc1 not a record").expect("garbage");
         assert_eq!(
-            kind(check(&record_path, &key, &scratch.0)),
+            kind(check(&record_path, &key, &scratch.path)),
             Some(MissKind::Unreadable)
         );
     }
@@ -1132,18 +1139,18 @@ mod tests {
     #[test]
     fn malformed_rows_and_expired_maintenance_refuse_replay() {
         let scratch = Scratch::new("malformed");
-        let source = scratch.0.join("app.py");
-        let output = scratch.0.join("app");
-        let record_path = scratch.0.join("record.rec");
+        let source = scratch.path.join("app.py");
+        let output = scratch.path.join("app");
+        let record_path = scratch.path.join("record.rec");
         fs::write(&source, b"print(1)\n").expect("source");
         fs::write(&output, b"binary").expect("output");
         fs::write(&record_path, b"").expect("record coordinate");
         let key = [7u8; 32];
-        let mut record = record_for(&scratch.0, &output, &source, key);
+        let mut record = record_for(&scratch.path, &output, &source, key);
         record.maintained_at_ns -= MAINTENANCE_INTERVAL_NS + 1;
         let reason = |record: &BuildRecord| {
             fs::write(&record_path, rmp_serde::to_vec(record).expect("encode")).expect("record");
-            match check(&record_path, &key, &scratch.0) {
+            match check(&record_path, &key, &scratch.path) {
                 Verdict::Miss(miss) => miss.kind,
                 Verdict::Hit(_) => panic!("invalid record hit"),
             }
@@ -1159,19 +1166,19 @@ mod tests {
         // A wall clock that steps back 160 ms every 10 s (a VM host sync)
         // leaves a fresh record stamped in the future (HF-1118).
         let scratch = Scratch::new("future-stamp");
-        let source = scratch.0.join("app.py");
-        let output = scratch.0.join("app");
-        let record_path = scratch.0.join("record.rec");
+        let source = scratch.path.join("app.py");
+        let output = scratch.path.join("app");
+        let record_path = scratch.path.join("record.rec");
         fs::write(&source, b"print(1)\n").expect("source");
         fs::write(&output, b"binary").expect("output");
         // The directory row binds the record file: reserve it first.
         fs::write(&record_path, b"").expect("record coordinate");
         let key = [7u8; 32];
-        let mut record = record_for(&scratch.0, &output, &source, key);
+        let mut record = record_for(&scratch.path, &output, &source, key);
         record.maintained_at_ns = now_ns() + 200_000_000;
         fs::write(&record_path, rmp_serde::to_vec(&record).expect("encode")).expect("record");
         assert!(matches!(
-            check(&record_path, &key, &scratch.0),
+            check(&record_path, &key, &scratch.path),
             Verdict::Hit(_)
         ));
     }
@@ -1180,16 +1187,16 @@ mod tests {
     fn a_publisher_replacing_any_product_during_validation_refuses_replay() {
         for additional in [false, true] {
             let scratch = Scratch::new("replacement");
-            let source = scratch.0.join("app.py");
-            let output = scratch.0.join("app");
-            let product = scratch.0.join("linked");
-            let record_path = scratch.0.join("record.rec");
+            let source = scratch.path.join("app.py");
+            let output = scratch.path.join("app");
+            let product = scratch.path.join("linked");
+            let record_path = scratch.path.join("record.rec");
             fs::write(&source, b"print(1)\n").expect("source");
             fs::write(&output, b"binary").expect("output");
             fs::write(&product, b"linked binary").expect("product");
             fs::write(&record_path, b"").expect("record coordinate");
             let key = [7u8; 32];
-            let mut record = record_for(&scratch.0, &output, &source, key);
+            let mut record = record_for(&scratch.path, &output, &source, key);
             if additional {
                 let index = record.paths.len() as u32;
                 record.paths.push(PathNode {
@@ -1203,10 +1210,10 @@ mod tests {
             }
             fs::write(&record_path, rmp_serde::to_vec(&record).expect("encode")).expect("record");
             let replaced = if additional { &product } else { &output };
-            let verdict = check_before_close(&record_path, &key, &scratch.0, false, || {
+            let verdict = check_before_close(&record_path, &key, &scratch.path, false, || {
                 // A legal single-output publisher can atomically replace its
                 // destination without leaving a multi-product journal.
-                let stage = scratch.0.join("replacement");
+                let stage = scratch.path.join("replacement");
                 fs::write(&stage, b"another build's binary").expect("stage");
                 fs::rename(stage, replaced).expect("publish");
             });
@@ -1227,15 +1234,19 @@ mod tests {
     #[test]
     fn a_publication_journal_beside_a_product_is_residue() {
         let scratch = Scratch::new("residue");
-        let output = scratch.0.join("app.wasm");
+        let output = scratch.path.join("app.wasm");
         fs::write(&output, b"module").expect("output");
         fs::write(
             scratch
-                .0
+                .path
                 .join(".molt-artifact-publication-v3-0123456789abcdef0123456789abcdef.json"),
             b"{}",
         )
         .expect("journal");
-        assert!(publication_residue(&scratch.0).expect("listing").is_some());
+        assert!(
+            publication_residue(&scratch.path)
+                .expect("listing")
+                .is_some()
+        );
     }
 }

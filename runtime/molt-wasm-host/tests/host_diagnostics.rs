@@ -19,20 +19,23 @@ mod cargo_test_artifacts {
 }
 
 /// Artifacts under the actual Cargo test image; a failing test keeps them.
-struct ArtifactFixture(
-    std::path::PathBuf,
-    #[allow(dead_code)] cargo_test_artifacts::CargoTestArtifacts,
-);
+struct ArtifactFixture {
+    path: std::path::PathBuf,
+    _owner: cargo_test_artifacts::CargoTestArtifacts,
+}
 
 impl ArtifactFixture {
     fn new() -> Self {
         let owner = cargo_test_artifacts::CargoTestArtifacts::new("wasm-host-cli").unwrap();
         let path = owner.path().join("inputs");
         std::fs::create_dir(&path).unwrap();
-        Self(path, owner)
+        Self {
+            path,
+            _owner: owner,
+        }
     }
     fn path(&self) -> &std::path::Path {
-        &self.0
+        &self.path
     }
     fn write(&self, name: &str, content: &[u8]) -> std::path::PathBuf {
         let path = self.path().join(name);
