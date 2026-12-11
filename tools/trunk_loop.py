@@ -1733,6 +1733,10 @@ class RunSuperseded(RunCancelled):
     """The collector observed that the owner no longer needs this run."""
 
 
+class ResultArchiveUnusable(ValueError):
+    """The terminal archive is missing or its bytes differ from the receipt."""
+
+
 class ResultRefused(ValueError):
     """A finished result that will never be admitted.
 
@@ -1748,6 +1752,7 @@ class NoDescription(RuntimeError):
 
 
 COLLECTOR_LEASE = "collector.lock"
+CANCEL_REQUEST = "cancel.json"
 # Held by `start` from the record's first write until the launch is recorded.
 STARTER_LEASE = "starter.lock"
 
@@ -1789,7 +1794,11 @@ def collector_alive(record_path: Path, *, lease: str = COLLECTOR_LEASE) -> bool 
 
 
 def stop_farm_service(
-    host: cross_run.Host, transport: cross_run.SSHTransport, record: dict
+    host: cross_run.Host,
+    transport: cross_run.SSHTransport,
+    record: dict,
+    *,
+    admit_already_closed: bool = False,
 ) -> str:
     """Stop the exact systemd-owned cgroup, including descendants of an exited worker."""
     if host.os is not authorities().HostOS.LINUX:
@@ -1800,12 +1809,19 @@ def stop_farm_service(
     expected = shlex.quote(record["nonce"])
     service = shlex.quote(unit)
     stage_word = shlex.quote(str(stage))
+    closed = (
+        f'if test "$(systemctl --user show --property=LoadState --value -- {service})" = not-found &&\n'
+        f'   test "$(systemctl --user show --property=ActiveState --value -- {service})" = inactive; then exit 0; fi\n'
+        if admit_already_closed
+        else ""
+    )
     transport.shell_command(
         f"set -eu\n"
         f"test ! -L {stage_word}\n"
         f"test ! -L {owner}\n"
         f'test "$(cat {owner})" = {expected}\n'
         f"{user_service_environment()}"
+        f"{closed}"
         f'test "$(systemctl --user show --property=Description --value -- {service})" = {service}\n'
         f"systemctl --user stop -- {service}\n",
         timeout=CANCEL_GRACE_S + 120,
@@ -1813,30 +1829,83 @@ def stop_farm_service(
     return unit
 
 
-def cancel(record_path: Path, *, reason: str) -> RunState:
-    """Stop a launched run's worker tree and close the run as CANCELLED.
+def cancel(record_path: Path, *, reason: str) -> RunState | None:
+    """Close a run, or leave a cancellation request for its attached collector."""
+    from molt.file_locks import _release_file_lock, _try_acquire_file_lock
 
-    A run that published its terminal receipt first is collected instead; the
-    answer is the state the record ends in. A refused result (ResultRefused)
-    still ends the run as CANCELLED, with the refusal recorded; any other
-    collection fault raises and leaves the run LAUNCHED. The user manager
-    stops only the service derived from the owned stage. Cancelling
-    takes the collector lease, so a run with a live collector is refused: stop
-    the collector, which cancels its run.
-    """
-    with collector_lease(record_path):
-        return _cancel_leased(record_path, reason=reason)
+    handle = _try_acquire_file_lock(record_path.parent / COLLECTOR_LEASE)
+    if handle is not None:
+        try:
+            return _cancel_leased(record_path, reason=reason)
+        finally:
+            _release_file_lock(handle)
+    record = json.loads(record_path.read_text(encoding="utf-8"))
+    state = RunState(record["state"])
+    if state in {RunState.CANCELLED, RunState.COLLECTED, RunState.VANISHED}:
+        return state
+    if state is not RunState.LAUNCHED:
+        raise InvalidRunTransition(f"{record_path}: cannot cancel a run in {state}")
+    host = record_host(record)
+    if host.os is not authorities().HostOS.LINUX:
+        raise ValueError(f"{host.name}: cancellation has no owned OS service")
+    write_json(record_path.with_name(CANCEL_REQUEST), reason)
+    # The collector may have exited between the failed acquisition and publication.
+    handle = _try_acquire_file_lock(record_path.parent / COLLECTOR_LEASE)
+    if handle is not None:
+        try:
+            return _cancel_leased(record_path, reason=reason)
+        finally:
+            _release_file_lock(handle)
+    print(f"trunk-loop: cancellation requested for {record_path}", flush=True)
+    return None
+
+
+def _requested_cancellation(record_path: Path) -> str | None:
+    from molt.exact_json import read_exact
+
+    path = record_path.with_name(CANCEL_REQUEST)
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return None
+    reason = read_exact(path, max_bytes=1024 * 1024, label="cancellation request")
+    if not isinstance(reason, str):
+        raise ValueError(f"{path}: cancellation request needs a reason")
+    return reason
+
+
+def _stop_leased(
+    record_path: Path,
+    record: dict,
+    host: cross_run.Host,
+    transport: cross_run.SSHTransport,
+    reason: str,
+) -> None:
+    unit = stop_farm_service(host, transport, record, admit_already_closed=True)
+    _record_cancelled(record_path, record, reason=reason, stopped=unit)
+    if "landing" not in record:
+        retire_remote_run(record_path, record)
 
 
 def _cancel_leased(record_path: Path, *, reason: str) -> RunState:
     record = json.loads(record_path.read_text(encoding="utf-8"))
     state = RunState(record["state"])
+    if state in {RunState.CANCELLED, RunState.COLLECTED, RunState.VANISHED}:
+        return state
     if state is not RunState.LAUNCHED:
         raise InvalidRunTransition(
             f"{record['run_id']}: only a launched run is cancelled ({state})"
         )
     host, transport = transfer_for_record(record)
-    _, terminal = observe(host, transport, None)
+    requested = _requested_cancellation(record_path)
+    if requested is not None:
+        _stop_leased(record_path, record, host, transport, requested)
+        return RunState.CANCELLED
+    try:
+        _, terminal = observe(host, transport, None)
+    except json.JSONDecodeError:
+        _stop_leased(record_path, record, host, transport, reason)
+        return RunState.CANCELLED
     refused = None
     if terminal is not None:
         try:
@@ -1848,7 +1917,26 @@ def _cancel_leased(record_path: Path, *, reason: str) -> RunState:
             # The caller abandons this run, and its worker is done: a refused
             # result still closes the run, or every later start collects it.
             refused = failure_text(exc)
-    stopped = stop_farm_service(host, transport, record) if refused is None else None
+        except (ResultArchiveUnusable, json.JSONDecodeError):
+            _stop_leased(record_path, record, host, transport, reason)
+            return RunState.CANCELLED
+    if refused is None:
+        _stop_leased(record_path, record, host, transport, reason)
+        return RunState.CANCELLED
+    _record_cancelled(record_path, record, reason=reason, stopped=None, refused=refused)
+    if "landing" not in record:
+        retire_remote_run(record_path, record)
+    return RunState.CANCELLED
+
+
+def _record_cancelled(
+    record_path: Path,
+    record: dict,
+    *,
+    reason: str,
+    stopped: str | None,
+    refused: str | None = None,
+) -> None:
     transition(
         record,
         RunState.CANCELLED,
@@ -1865,9 +1953,6 @@ def _cancel_leased(record_path: Path, *, reason: str) -> RunState:
         + (f"; result refused: {refused}" if refused else ""),
         flush=True,
     )
-    if "landing" not in record:
-        retire_remote_run(record_path, record)
-    return RunState.CANCELLED
 
 
 @contextlib.contextmanager
@@ -2084,14 +2169,9 @@ def collect(
     if RunState(record["state"]) is RunState.COLLECTED and "landing" in record:
         # Landing replay only reads the durable local archive.
         return _recorded_collection(record_path, record, inventory=inventory)
-    # Unattended measurements use the absence of an owning collector lease
-    # to distinguish their next poll from a crashed waiting collector.
-    lease = (
-        collector_lease(record_path)
-        if wait or "landing" in record
-        else contextlib.nullcontext()
-    )
-    with lease:
+    # A poll can collect a finished result or act on a cancellation, so it
+    # needs the same ownership as a waiting collector.
+    with collector_lease(record_path):
         record = json.loads(record_path.read_text(encoding="utf-8"))
         match RunState(record["state"]):
             case RunState.COLLECTED:
@@ -2135,7 +2215,14 @@ def _collect_live(
     )
     linux = host.os is authorities().HostOS.LINUX
     blind_since: float | None = None
+
+    def check_cancellation() -> None:
+        if (reason := _requested_cancellation(record_path)) is not None:
+            _stop_leased(record_path, record, host, transport, reason)
+            raise RunCancelled(reason)
+
     while True:
+        check_cancellation()
         if superseded is not None and superseded():
             raise RunSuperseded(f"main advanced beyond postsubmit {record['commit']}")
         try:
@@ -2168,6 +2255,7 @@ def _collect_live(
             time.sleep(UNREACHABLE_POLL_S)
             continue
         blind_since = None
+        check_cancellation()
         if terminal is not None:
             break
         if "launcher_pid" not in record:
@@ -2196,28 +2284,46 @@ def _collect_live(
             flush=True,
         )
     if (
-        terminal.get("commit") != record["commit"]
+        not isinstance(terminal, dict)
+        or terminal.get("commit") != record["commit"]
         or terminal.get("run_id") != record["run_id"]
     ):
         raise ResultRefused("terminal result does not bind this run")
+    archive_sha256 = terminal.get("archive_sha256")
+    if not isinstance(archive_sha256, str):
+        raise ResultRefused("terminal result has no archive digest")
     destination = record_path.parent / "results.zip"
     if destination.exists():
-        if digest(destination) != terminal["archive_sha256"]:
+        if digest(destination) != archive_sha256:
             # Retained: nothing re-pulls it while it exists.
             raise ResultRefused(
                 "retained result archive differs from terminal identity"
             )
     else:
         partial = record_path.parent / "results.zip.partial"
-        transport.pull("results.zip", partial)
-        if digest(partial) != terminal["archive_sha256"]:
-            raise ValueError(
+        try:
+            transport.pull("results.zip", partial)
+        except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+            if linux:
+                archive = shlex.quote(transport.remote_path("results.zip"))
+                if (
+                    transport.shell_command(
+                        f"if test -f {archive}; then echo present; else echo missing; fi"
+                    )
+                    == "missing"
+                ):
+                    raise ResultArchiveUnusable(
+                        f"{record['run_id']}: terminal.json survived but results.zip is missing"
+                    ) from exc
+            raise
+        if digest(partial) != archive_sha256:
+            raise ResultArchiveUnusable(
                 "collected result archive digest mismatch; retain partial transfer"
             )
         from molt.file_publication import durable_publish_exclusive
 
         durable_publish_exclusive(partial, destination)
-    if digest(destination) != terminal["archive_sha256"]:
+    if digest(destination) != archive_sha256:
         raise ValueError("collected result archive digest mismatch")
     try:
         status = TerminalStatus(terminal.get("status"))
@@ -2236,6 +2342,7 @@ def _collect_live(
     except (ValueError, KeyError, zipfile.BadZipFile) as exc:
         # The archive passed its digest: a retry reads the same bytes.
         raise ResultRefused(f"verified result archive refused: {exc}") from exc
+    check_cancellation()
     transition(record, RunState.COLLECTED, terminal=terminal)
     write_json(record_path, record)
     if "landing" not in record:
@@ -2523,13 +2630,10 @@ def retire_terminal_runs(
 ) -> dict[str, RemoteRetirement]:
     """The owned retry: retire every terminal run of ``host_name`` not yet retired.
 
-    A launched run whose collector lease is free lost its collector, and no
-    one will act on its verdict: the sweep cancels it at once, which frees its
-    worker slot (2026-11-30: a stopped landing's run held a farm slot for 90
-    minutes while nine runs queued). A run whose collector predates the lease
-    is judged by age: after ``ORPHANED_RUN_AGE`` the sweep collects it once
-    without waiting (2026-11-29: a session restart left 39 run worktrees on
-    the farm, which then refused every run for disk). A preparing run whose
+    A landing without its collector has no publisher, so the sweep cancels
+    it to free the worker slot. Postsubmit and detached measurements stay
+    available for collection. After ``ORPHANED_RUN_AGE``, the sweep polls
+    those runs and legacy runs once without waiting. A preparing run whose
     starter lease is free and that never tried a launch lost its starter
     before any worker could exist: the sweep abandons it. Every terminal
     state retires below.
@@ -2560,10 +2664,17 @@ def retire_terminal_runs(
                 continue
         if state == RunState.LAUNCHED:
             aged = now - datetime.fromisoformat(record["created_at"]) > ORPHANED_RUN_AGE
+            request = record.get("landing")
             try:
-                if alive is False:
-                    cancel(record_path, reason="its collector exited")
-                elif alive is None and aged:
+                if (
+                    alive is False
+                    and request is not None
+                    and authorities().FarmPurpose(request["purpose"])
+                    is not authorities().FarmPurpose.POSTSUBMIT
+                ):
+                    with collector_lease(record_path):
+                        _cancel_leased(record_path, reason="its collector exited")
+                elif alive is not True and aged:
                     collect(record_path, wait=False)
             except (WorkerVanished, OSError, RuntimeError, ValueError) as exc:
                 print(
@@ -3914,7 +4025,7 @@ def main(argv: list[str] | None = None) -> int:
             return collect(args.record, wait=not args.no_wait)
         if args.action == "cancel":
             state = cancel(args.record, reason=args.reason)
-            return 0 if state is RunState.CANCELLED else 1
+            return 0 if state in (None, RunState.CANCELLED) else 1
         if args.action == "retire":
             inventory = (
                 None

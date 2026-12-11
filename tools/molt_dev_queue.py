@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shlex
 import shutil
 import tempfile
 import time
@@ -63,7 +64,7 @@ from tools.molt_dev_policy import (
 from molt.path_custody import host_path_is_within
 from molt.pytest_junit import PytestFailure
 from molt.dx import storage_path
-from molt.exact_json import write_exact
+from molt.exact_json import read_exact, write_exact
 from molt import process_model
 from molt.file_locks import FileLockTimeout
 from tools.driver_errors import (
@@ -83,6 +84,7 @@ if TYPE_CHECKING:
     # Imported for types only: tools.molt_dev imports this module.
     from tools.molt_dev import Git
     from tools.harness_memory_guard import GuardedCompletedProcess
+    from tools.memory_guard_core.active_custody import ArtifactGuard
 
 
 def _driver() -> ModuleType:
@@ -144,6 +146,60 @@ class PostsubmitStatus(StrEnum):
     RED = "red"
     CANCELLED = "cancelled"
     INCONCLUSIVE = "inconclusive"
+    CUSTODY_BLOCKED = "custody_blocked"
+
+
+class PostsubmitCustody(StrEnum):
+    GUARD = "guard"
+    FARM = "farm"
+
+
+@dataclass(frozen=True)
+class PostsubmitHold:
+    kind: PostsubmitCustody
+    path: Path
+    reason: str
+    action: str
+
+    def record(self) -> dict[str, str]:
+        return {**asdict(self), "path": str(self.path)}
+
+    @classmethod
+    def read(cls, paths: QueuePaths) -> PostsubmitHold | None:
+        try:
+            paths.postsubmit_hold.lstat()
+        except FileNotFoundError:
+            return None
+        data = read_exact(
+            paths.postsubmit_hold, max_bytes=64 * 1024, label="postsubmit hold"
+        )
+        if data is None:
+            return None
+        return cls(
+            PostsubmitCustody(data["kind"]),
+            Path(data["path"]),
+            data["reason"],
+            data["action"],
+        )
+
+    def resolved(self, paths: QueuePaths) -> bool:
+        match self.kind:
+            case PostsubmitCustody.GUARD:
+                return _postsubmit_custody_blocker(paths.postsubmit_sandbox) is None
+            case PostsubmitCustody.FARM:
+                from tools.trunk_loop import RunState, collector_alive
+
+                record = json.loads(self.path.read_text(encoding="utf-8"))
+                return (
+                    RunState(record["state"])
+                    in {
+                        RunState.CANCELLED,
+                        RunState.COLLECTED,
+                        RunState.VANISHED,
+                    }
+                    and collector_alive(self.path) is False
+                )
+        assert_never(self.kind)
 
 
 # Only a green verdict advances the baseline. Health readers also keep red.
@@ -366,6 +422,7 @@ def recent_postsubmit_failures(
                 PostsubmitStatus.GREEN
                 | PostsubmitStatus.CANCELLED
                 | PostsubmitStatus.INCONCLUSIVE
+                | PostsubmitStatus.CUSTODY_BLOCKED
             ):
                 pass
             case state:
@@ -1144,7 +1201,7 @@ def _reconcile(args: argparse.Namespace, repo: Path) -> None:
         _warn(f"reconcile after landing failed: {exc}")
 
 
-def _postsubmit_custody_blocker(sandbox: Path) -> str | None:
+def _postsubmit_custody_blocker(sandbox: Path) -> ArtifactGuard | None:
     from molt.memory_guard_paths import active_guard_marker_dir
     from tools.memory_guard_core.active_custody import artifact_guard_records
 
@@ -1156,24 +1213,20 @@ def _postsubmit_custody_blocker(sandbox: Path) -> str | None:
         if scope.checkout in (None, sandbox) or any(
             path.is_relative_to(sandbox) for path in scope.paths
         ):
-            return (
-                f"postsubmit sandbox still in use: {guard.record.path} "
-                f"({guard.reason}); {guard.release_command}"
-            )
+            return guard
     return None
 
 
-def _wait_postsubmit_custody(sandbox: Path) -> None:
-    if blocker := _postsubmit_custody_blocker(sandbox):
-        _warn(blocker)
-        while blocker is not None:
-            time.sleep(_AWAIT_POLL_MAX_S)
-            blocker = _postsubmit_custody_blocker(sandbox)
+def _guard_hold(guard: ArtifactGuard) -> PostsubmitHold:
+    return PostsubmitHold(
+        PostsubmitCustody.GUARD, guard.record.path, guard.reason, guard.release_command
+    )
 
 
 def _postsubmit(args: argparse.Namespace, git, paths: QueuePaths) -> PostsubmitStatus:
     from tools.molt_dev_gates import GateCancellation, recorded_flaky_tests
     from tools.trunk_landing import RemoteGateSuperseded
+    from tools.trunk_landing import RemoteGateCancelled, RemoteGateClosureUnproven
 
     drv = _driver()
     upstream_ref = f"refs/remotes/{args.remote}/{args.branch}"
@@ -1203,6 +1256,7 @@ def _postsubmit(args: argparse.Namespace, git, paths: QueuePaths) -> PostsubmitS
     failed_gates: tuple[SelectedGate, ...] = ()
     incomplete = False
     deferred: list[dict] = []
+    hold: PostsubmitHold | None = None
 
     def run_failures() -> tuple[MainFailure, ...]:
         from tools.molt_dev_gates import gate_runs_pytest
@@ -1236,7 +1290,11 @@ def _postsubmit(args: argparse.Namespace, git, paths: QueuePaths) -> PostsubmitS
         if not git.is_ancestor(green, head):
             raise DriverError(f"{LAST_GREEN_REF} {green} is outside main's history")
         if blocker := _postsubmit_custody_blocker(sandbox_path):
-            raise DriverError(blocker)
+            hold = _guard_hold(blocker)
+            raise DriverError(
+                f"postsubmit sandbox still in use: {blocker.record.path} "
+                f"({blocker.reason}); {blocker.release_command}"
+            )
         _reconcile(args, git.repo)
         sandbox = _sandbox_git(sandbox_path, git, head)
         drv._assert_integration_source(sandbox, sandbox.head_sha())
@@ -1260,9 +1318,33 @@ def _postsubmit(args: argparse.Namespace, git, paths: QueuePaths) -> PostsubmitS
         state = PostsubmitStatus.GREEN
     except RemoteGateSuperseded as exc:
         state, error = PostsubmitStatus.CANCELLED, str(exc)
+    except RemoteGateCancelled as exc:
+        state, error = PostsubmitStatus.INCONCLUSIVE, str(exc)
+        if blocker := _postsubmit_custody_blocker(sandbox_path):
+            hold = _guard_hold(blocker)
+    except RemoteGateClosureUnproven as exc:
+        state, error = PostsubmitStatus.INCONCLUSIVE, str(exc)
+        action = shlex.join(
+            (
+                "uv",
+                "run",
+                "--no-project",
+                "python",
+                "-B",
+                "tools/venv_exec.py",
+                "python",
+                "tools/trunk_loop.py",
+                "cancel",
+                "--record",
+                str(exc.record_path),
+                "--reason",
+                "resolve blocked postsubmit custody",
+            )
+        )
+        hold = PostsubmitHold(PostsubmitCustody.FARM, exc.record_path, error, action)
     except GateCancellation as exc:
-        if exc.unresolved:
-            _wait_postsubmit_custody(sandbox_path)
+        if exc.unresolved and (blocker := _postsubmit_custody_blocker(sandbox_path)):
+            hold = _guard_hold(blocker)
         state = (
             PostsubmitStatus.CANCELLED
             if git.rev_parse(upstream_ref) != head
@@ -1270,8 +1352,10 @@ def _postsubmit(args: argparse.Namespace, git, paths: QueuePaths) -> PostsubmitS
         )
         error = str(exc)
     except GateFailure as exc:
-        if not exc.clean_closure and git.rev_parse(upstream_ref) != head:
-            _wait_postsubmit_custody(sandbox_path)
+        if not exc.clean_closure and (
+            blocker := _postsubmit_custody_blocker(sandbox_path)
+        ):
+            hold = _guard_hold(blocker)
         state = (
             PostsubmitStatus.RED if exc.clean_closure else PostsubmitStatus.INCONCLUSIVE
         )
@@ -1297,6 +1381,11 @@ def _postsubmit(args: argparse.Namespace, git, paths: QueuePaths) -> PostsubmitS
     except (DriverError, OSError, ValueError) as exc:
         # A runner, guard or storage stop cannot implicate main's commits.
         state, error = PostsubmitStatus.INCONCLUSIVE, str(exc)
+    if hold is not None:
+        # Publish while holding the runner flock. The durable custody lock
+        # survives runner exit and blocks every subsequent sandbox admission.
+        write_exact(paths.postsubmit_hold, hold.record())
+        state = PostsubmitStatus.CUSTODY_BLOCKED
     if state is not PostsubmitStatus.GREEN:
         try:
             deferred = read_deferred()
@@ -1329,6 +1418,8 @@ def _postsubmit(args: argparse.Namespace, git, paths: QueuePaths) -> PostsubmitS
         "gate_output": str(output),
         "deferred": deferred,
     }
+    if hold is not None:
+        verdict["custody"] = hold.record()
     write_exact(receipt, verdict)
     match state:
         case PostsubmitStatus.GREEN:
@@ -1373,13 +1464,24 @@ def _postsubmit(args: argparse.Namespace, git, paths: QueuePaths) -> PostsubmitS
                         "reverted": None,
                         "reason": f"culprit probe inconclusive: {exc}",
                     }
-                finally:
+                if blocker := _postsubmit_custody_blocker(sandbox.repo):
+                    hold = _guard_hold(blocker)
+                    write_exact(paths.postsubmit_hold, hold.record())
+                    verdict["custody"] = hold.record()
+                    reason = culprit.get("reason")
+                    culprit["reason"] = f"{reason}. {hold.path}: {hold.reason}"
+                else:
                     sandbox._run(["switch", "--detach", "--quiet", head], check=False)
                 write_exact(receipt, {**verdict, "culprit": culprit})
         case PostsubmitStatus.CANCELLED:
             _step(f"postsubmit cancelled at {head}; {error}; receipt {receipt}")
         case PostsubmitStatus.INCONCLUSIVE:
             _warn(f"postsubmit inconclusive at {head}: {error}; receipt {receipt}")
+        case PostsubmitStatus.CUSTODY_BLOCKED:
+            assert hold is not None
+            _warn(
+                f"postsubmit custody blocked at {hold.path}: {hold.reason}; {hold.action}"
+            )
         case _:
             assert_never(state)
     return state
@@ -1459,6 +1561,10 @@ class QueuePaths:
     @property
     def postsubmit_lock(self) -> Path:
         return self.root / "postsubmit.lock"
+
+    @property
+    def postsubmit_hold(self) -> Path:
+        return self.root / "postsubmit-hold.json"
 
     @property
     def runners(self) -> Path:
@@ -2694,6 +2800,8 @@ def _start_postsubmit(paths: QueuePaths, repo: Path, args: argparse.Namespace) -
     if probe is None:
         return
     drv._release_file_lock(probe)
+    if PostsubmitHold.read(paths) is not None:
+        return
     name = "postsubmit-" + datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
     detached = drv.build_parser().parse_args(
         [
@@ -2723,10 +2831,20 @@ def cmd_queue_postsubmit(args: argparse.Namespace) -> int:
         return EXIT_OK
     upstream_ref = f"refs/remotes/{args.remote}/{args.branch}"
     try:
+        hold = PostsubmitHold.read(paths)
+        if hold is not None:
+            if not hold.resolved(paths):
+                _warn(
+                    f"postsubmit custody blocked at {hold.path}: {hold.reason}; {hold.action}"
+                )
+                return EXIT_FAIL
+            write_exact(paths.postsubmit_hold, None)
         before = git.rev_parse(upstream_ref)
         health = _postsubmit(args, git, paths)
     finally:
         drv._release_file_lock(handle)
+    if health is PostsubmitStatus.CUSTODY_BLOCKED:
+        return EXIT_FAIL
     git.fetch(args.remote, args.branch)
     newest = git.rev_parse(upstream_ref)
     if health is PostsubmitStatus.INCONCLUSIVE and newest == before:
@@ -2764,6 +2882,8 @@ def cmd_queue_status(args: argparse.Namespace) -> int:
         "postsubmit": postsubmit_results(paths, limit=args.recent),
         "instructions": _latest_instruction_verdict(Path(args.repo).resolve()),
     }
+    if hold := PostsubmitHold.read(paths):
+        report["postsubmit_hold"] = hold.record()
     print(json.dumps(report, indent=2, sort_keys=True))
     return EXIT_OK
 

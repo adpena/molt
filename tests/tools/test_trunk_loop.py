@@ -572,8 +572,8 @@ def test_wsl_capacity_credits_the_images_own_slack(tmp_path: Path) -> None:
 def test_the_retirement_sweep_resolves_runs_that_lost_their_collector(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A launched run whose collector lease is free is cancelled at once; a
-    held lease is left alone. A run whose collector predates the lease is
+    """A landing whose collector lease is free is cancelled. Postsubmit and
+    detached measurements remain collectable. A legacy run is
     collected once without waiting after ORPHANED_RUN_AGE, and left alone
     before it (2026-11-29: 39 orphaned worktrees filled the farm's disk;
     2026-11-30: an orphan held a farm worker slot for 90 minutes). A
@@ -592,6 +592,9 @@ def test_the_retirement_sweep_resolves_runs_that_lost_their_collector(
         "done": ("collected", now - timedelta(hours=30)),
         "leased": ("launched", now - timedelta(minutes=5)),
         "orphan": ("launched", now - timedelta(minutes=5)),
+        "attached": ("launched", now - timedelta(minutes=5)),
+        "postsubmit": ("launched", now - timedelta(minutes=5)),
+        "polled": ("launched", now - timedelta(minutes=5)),
         "stillborn": ("preparing", now - timedelta(minutes=5)),
         "starting": ("preparing", now - timedelta(minutes=5)),
         "launching": ("preparing", now - timedelta(minutes=5)),
@@ -606,6 +609,13 @@ def test_the_retirement_sweep_resolves_runs_that_lost_their_collector(
         }
         if run_id == "launching":
             record["launch_attempted_at"] = created.isoformat()
+        if run_id in {"orphan", "attached", "postsubmit"}:
+            purpose = (
+                cross_run.FarmPurpose.POSTSUBMIT
+                if run_id == "postsubmit"
+                else cross_run.FarmPurpose.LANDING
+            )
+            record["landing"] = {"purpose": purpose.value}
         (runs / run_id / "run.json").write_text(json.dumps(record), encoding="utf-8")
     collected: list[str] = []
     cancelled: list[str] = []
@@ -613,6 +623,9 @@ def test_the_retirement_sweep_resolves_runs_that_lost_their_collector(
     leases = {
         ("leased", trunk_loop.COLLECTOR_LEASE): True,
         ("orphan", trunk_loop.COLLECTOR_LEASE): False,
+        ("attached", trunk_loop.COLLECTOR_LEASE): False,
+        ("postsubmit", trunk_loop.COLLECTOR_LEASE): False,
+        ("polled", trunk_loop.COLLECTOR_LEASE): False,
         ("stillborn", trunk_loop.STARTER_LEASE): False,
         ("starting", trunk_loop.STARTER_LEASE): True,
         ("launching", trunk_loop.STARTER_LEASE): False,
@@ -644,7 +657,7 @@ def test_the_retirement_sweep_resolves_runs_that_lost_their_collector(
 
     monkeypatch.setattr(dx, "artifact_root", lambda repo: tmp_path)
     monkeypatch.setattr(trunk_loop, "collect", collect)
-    monkeypatch.setattr(trunk_loop, "cancel", cancel)
+    monkeypatch.setattr(trunk_loop, "_cancel_leased", cancel)
     monkeypatch.setattr(
         trunk_loop,
         "collector_alive",
@@ -653,10 +666,14 @@ def test_the_retirement_sweep_resolves_runs_that_lost_their_collector(
         ),
     )
     monkeypatch.setattr(trunk_loop, "retire_remote_run", retire)
-    trunk_loop.retire_terminal_runs("farm", repo=tmp_path, now=now)
+    attached = runs / "attached" / "run.json"
+    # This collector took the lease after the sweep's free-lease observation.
+    with trunk_loop.collector_lease(attached):
+        trunk_loop.retire_terminal_runs("farm", repo=tmp_path, now=now)
 
     assert collected == ["old"]
     assert cancelled == ["orphan"]
+    assert not attached.with_name(trunk_loop.CANCEL_REQUEST).exists()
     assert sorted(retired) == ["done", "old", "orphan", "stillborn"]
     stillborn = json.loads((runs / "stillborn" / "run.json").read_text("utf-8"))
     assert stillborn["state"] == "abandoned"
@@ -780,6 +797,133 @@ def test_cancel_closes_a_run_whose_finished_result_is_refused(
     assert retired == ["r", "v"]
 
 
+@pytest.mark.parametrize("archive", ["missing", "corrupt", "malformed-terminal"])
+def test_cancel_closes_the_owned_service_when_the_terminal_archive_is_unusable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, archive: str
+) -> None:
+    record_path = tmp_path / "run.json"
+    stage = "/owned/molt-cross-" + "1" * 32
+    record = {
+        "run_id": "r",
+        "commit": "c",
+        "stage": stage,
+        "state": "launched",
+    }
+    trunk_loop.write_json(record_path, record)
+    remote_archive = tmp_path / "remote" / "results.zip"
+    remote_archive.parent.mkdir()
+
+    class Transport:
+        remote_path = staticmethod(lambda name: str(remote_archive.with_name(name)))
+
+        def pull(self, name: str, destination: Path) -> None:
+            destination.write_bytes(remote_archive.with_name(name).read_bytes())
+
+        def shell_command(self, script: str, *, timeout: int = 60) -> str:
+            if archive == "malformed-terminal":
+                return "terminal\n{" if "systemctl" in script else "null\n{"
+            return "present" if remote_archive.is_file() else "missing"
+
+    host = SimpleNamespace(os=cross_run.HostOS.LINUX, is_windows=False)
+    monkeypatch.setattr(
+        trunk_loop, "transfer_for_record", lambda _r: (host, Transport())
+    )
+    terminal = {"commit": "c", "run_id": "r", "archive_sha256": "0" * 64}
+    if archive == "corrupt":
+        remote_archive.write_bytes(b"original result")
+        terminal["archive_sha256"] = trunk_loop.digest(remote_archive)
+        remote_archive.write_bytes(b"corrupt result")
+    if archive != "malformed-terminal":
+        monkeypatch.setattr(
+            trunk_loop, "observe_farm_service", lambda *_a, **_kw: (False, terminal)
+        )
+        monkeypatch.setattr(trunk_loop, "observe", lambda *_a: (None, terminal))
+    with pytest.raises(ValueError, match="missing|digest mismatch|property name"):
+        trunk_loop.collect(record_path)
+    assert json.loads(record_path.read_text(encoding="utf-8"))["state"] == "launched"
+
+    stopped = []
+    monkeypatch.setattr(
+        trunk_loop,
+        "stop_farm_service",
+        lambda _h, _t, r, **_kw: stopped.append(r["stage"]) or "owned.service",
+    )
+    assert trunk_loop.cancel(record_path, reason="explicit recovery") is (
+        trunk_loop.RunState.CANCELLED
+    )
+    closed = json.loads(record_path.read_text(encoding="utf-8"))
+    assert closed["state"] == "cancelled"
+    assert closed["cancelled"]["stopped"] == "owned.service"
+    assert stopped == [stage]
+
+
+@pytest.mark.parametrize("reachable", [True, False])
+def test_an_attached_farm_collector_acts_on_the_cancel_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reachable: bool
+) -> None:
+    record_path = tmp_path / "run.json"
+    trunk_loop.write_json(
+        record_path,
+        {
+            "run_id": "r",
+            "commit": "c",
+            "stage": "/owned/stage",
+            "state": "launched",
+        },
+    )
+    host = SimpleNamespace(os=cross_run.HostOS.LINUX)
+    monkeypatch.setattr(trunk_loop, "transfer_for_record", lambda _record: (host, None))
+    monkeypatch.setattr(trunk_loop, "record_host", lambda _record: host)
+
+    def observe(
+        _transport: cross_run.SSHTransport, stage: object, *, wait_s: int
+    ) -> tuple[bool, None]:
+        assert stage == "/owned/stage"
+        assert wait_s > 0
+        assert trunk_loop.collector_alive(record_path) is True
+        assert (
+            trunk_loop.main(
+                ["cancel", "--record", str(record_path), "--reason", "operator request"]
+            )
+            == 0
+        )
+        assert (
+            json.loads(record_path.read_text(encoding="utf-8"))["state"] == "launched"
+        )
+        with pytest.raises(RuntimeError, match="another process holds collector.lock"):
+            trunk_loop.collect(record_path, wait=False)
+        return True, None
+
+    def stop(
+        _host: cross_run.Host,
+        _transport: cross_run.SSHTransport,
+        record: dict[str, object],
+        *,
+        admit_already_closed: bool,
+    ) -> str:
+        assert admit_already_closed
+        assert trunk_loop.collector_alive(record_path) is True
+        assert record["stage"] == "/owned/stage"
+        if not reachable:
+            raise OSError("farm unreachable")
+        return "owned.service"
+
+    monkeypatch.setattr(trunk_loop, "observe_farm_service", observe)
+    monkeypatch.setattr(trunk_loop, "stop_farm_service", stop)
+    monkeypatch.setattr(trunk_loop, "retire_remote_run", lambda *_args: None)
+    expected = trunk_loop.RunCancelled if reachable else OSError
+    with pytest.raises(expected):
+        trunk_loop.collect(record_path)
+    assert trunk_loop.collector_alive(record_path) is False
+    record = json.loads(record_path.read_text(encoding="utf-8"))
+    if reachable:
+        assert record["state"] == "cancelled"
+        assert record["cancelled"]["stopped"] == "owned.service"
+        assert record["cancelled"]["reason"] == "operator request"
+    else:
+        assert record["state"] == "launched"
+
+
 @pytest.mark.skipif(os.name == "nt", reason="POSIX farm shell")
 @pytest.mark.parametrize("valid_bundle", [True, False])
 def test_prepare_checkouts_batches_git_and_stops_on_failure(
@@ -888,8 +1032,10 @@ def test_prepare_checkouts_batches_git_and_stops_on_failure(
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX farm shell")
+@pytest.mark.parametrize("admit_already_closed", [False, True])
 def test_cancel_requires_the_owned_service_before_sending_a_stop(
     tmp_path: Path,
+    admit_already_closed: bool,
 ) -> None:
     import shlex
 
@@ -940,18 +1086,27 @@ def test_cancel_requires_the_owned_service_before_sending_a_stop(
     record = {"stage": str(stage), "nonce": nonce}
     description.write_text("ambiguous service", encoding="ascii")
     with pytest.raises(subprocess.CalledProcessError):
-        trunk_loop.stop_farm_service(host, transport, record)
+        trunk_loop.stop_farm_service(
+            host, transport, record, admit_already_closed=admit_already_closed
+        )
     assert not stopped.exists()
 
     service = trunk_loop.farm_service(str(stage))
     description.write_text(service, encoding="ascii")
     marker.write_text("foreign", encoding="ascii")
     with pytest.raises(subprocess.CalledProcessError):
-        trunk_loop.stop_farm_service(host, transport, record)
+        trunk_loop.stop_farm_service(
+            host, transport, record, admit_already_closed=admit_already_closed
+        )
     assert not stopped.exists()
 
     marker.write_text(nonce, encoding="ascii")
-    assert trunk_loop.stop_farm_service(host, transport, record) == service
+    assert (
+        trunk_loop.stop_farm_service(
+            host, transport, record, admit_already_closed=admit_already_closed
+        )
+        == service
+    )
     assert stopped.read_text(encoding="ascii") == service
 
 

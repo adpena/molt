@@ -17,7 +17,7 @@ from __future__ import annotations
 import shlex
 import tomllib
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict, dataclass, field, fields, replace
 from enum import StrEnum
 from pathlib import Path
 from types import MappingProxyType
@@ -215,23 +215,46 @@ class SelectedGate:
 
     @classmethod
     def from_record(cls, record: Mapping[str, object]) -> SelectedGate:
-        data = dict(record)
-        for key in (
-            "toolchains",
-            "pinned_assets",
-            "cells",
-            "collection_command",
-            "rules",
-        ):
-            value = data[key]
-            if isinstance(value, list):
-                data[key] = tuple(value)
-        if isinstance(data["command"], list):
-            data["command"] = tuple(data["command"])
-        data["cargo_target_access"] = CargoTargetAccess(data["cargo_target_access"])
-        if (profile := data.get("backend_profile")) is not None:
-            data["backend_profile"] = LandingBackendCargoProfile(profile)
-        return cls(**data)
+        if record.keys() != {item.name for item in fields(cls)}:
+            raise ValueError("incomplete or unknown gate execution fields")
+
+        def arguments(key: str) -> tuple[str, ...]:
+            value = record[key]
+            if not isinstance(value, (list, tuple)) or not all(
+                isinstance(item, str) for item in value
+            ):
+                raise ValueError(f"invalid gate arguments for {key}")
+            return tuple(value)
+
+        def flag(key: str) -> bool:
+            value = record[key]
+            if not isinstance(value, bool):
+                raise ValueError(f"invalid gate flag {key}")
+            return value
+
+        command = record["command"]
+        profile = record["backend_profile"]
+        return cls(
+            command=command if isinstance(command, str) else arguments("command"),
+            toolchains=arguments("toolchains"),
+            concurrent=flag("concurrent"),
+            pytest=flag("pytest"),
+            collection_command=(
+                None
+                if record["collection_command"] is None
+                else arguments("collection_command")
+            ),
+            cargo_target_access=CargoTargetAccess(record["cargo_target_access"]),
+            pinned_assets=arguments("pinned_assets"),
+            cells=arguments("cells"),
+            try_run=flag("try_run"),
+            rules=arguments("rules"),
+            commit=flag("commit"),
+            backend=flag("backend"),
+            backend_profile=LandingBackendCargoProfile(profile)
+            if profile is not None
+            else None,
+        )
 
     def bind_backend_profile(self, profile: LandingBackendCargoProfile) -> SelectedGate:
         if self.backend_profile is None and (

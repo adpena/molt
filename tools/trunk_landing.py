@@ -16,7 +16,6 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import time
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -310,6 +309,18 @@ class RemoteGateSuperseded(DriverError):
     """The collector closed its superseded farm run by record."""
 
 
+class RemoteGateCancelled(DriverError):
+    """The collector closed its explicitly cancelled farm run by record."""
+
+
+class RemoteGateClosureUnproven(DriverError):
+    """A farm run is still in custody after postsubmit stopped waiting."""
+
+    def __init__(self, record_path: Path, error: str):
+        self.record_path = record_path
+        super().__init__(error)
+
+
 def run_remote_keep_going(
     repo: Path,
     commit: str,
@@ -474,10 +485,19 @@ def _run_remote(
     except trunk_loop.RunSuperseded as exc:
         # The collector's lease is released before it closes its own run.
         # A disconnected caller leaves the detached worker available to collect.
-        while not _cancel_abandoned(record_path, str(exc)):
-            time.sleep(trunk_loop.UNREACHABLE_POLL_S)
+        if not _cancel_abandoned(record_path, str(exc)):
+            raise RemoteGateClosureUnproven(record_path, str(exc)) from exc
         trunk_loop.start_retirement(record_path, inventory_path=inventory_path)
         raise RemoteGateSuperseded(f"{exc}; record {record_path}") from exc
+    except trunk_loop.RunCancelled as exc:
+        trunk_loop.start_retirement(record_path, inventory_path=inventory_path)
+        raise RemoteGateCancelled(f"{exc}; record {record_path}") from exc
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+        if purpose is FarmPurpose.POSTSUBMIT:
+            raise RemoteGateClosureUnproven(
+                record_path, trunk_loop.failure_text(exc)
+            ) from exc
+        raise
     record = json.loads(record_path.read_text(encoding="utf-8"))
     if record.get("state") != "collected":
         raise DriverError(f"remote landing completion unknown: {record_path}")

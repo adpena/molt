@@ -17546,13 +17546,17 @@ def test_inconclusive_postsubmit_hands_off_a_publication_that_missed_launch(
     assert attempted == [older, newest]
 
 
-@pytest.mark.parametrize("during_run", [False, True])
+@pytest.mark.parametrize(
+    "scenario", ["before_run", "live_reader", "unreadable_marker", "culprit"]
+)
 def test_postsubmit_cannot_switch_a_sandbox_with_unclosed_source_readers(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, during_run: bool
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    scenario: str,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     from molt.memory_guard_paths import active_guard_marker_dir
     from molt.process_model import sample_processes
-    from tests.process_guard_common import install_module_view
     from tools import molt_dev_queue as queue
     from tools.molt_dev_gates import CancelReason, GateCancellation
     from tools.memory_guard_core.active_custody import (
@@ -17560,6 +17564,8 @@ def test_postsubmit_cannot_switch_a_sandbox_with_unclosed_source_readers(
         write_active_guard_marker,
     )
 
+    during_run = scenario in ("live_reader", "unreadable_marker")
+    unreadable = scenario == "unreadable_marker"
     repo = tmp_path / "repo"
     _init_repo(repo)
     green = _commit_file(repo, "source.py", "BASE = True\n", "known green")
@@ -17604,35 +17610,111 @@ def test_postsubmit_cannot_switch_a_sandbox_with_unclosed_source_readers(
         monkeypatch.setattr(queue, "integration_controller", lambda _args: None)
 
         def cancel(*_args: object, **_kwargs: object) -> tuple[dict, ...]:
+            assert queue.PostsubmitHold.read(paths) is None
             mark()
+            if unreadable:
+                marker.write_text("{", encoding="utf-8")
             _git(repo, "update-ref", ref, newest, older)
             raise GateCancellation(CancelReason.UPSTREAM_ADVANCED, ("reader",))
 
-        def close(_delay: float) -> None:
-            assert molt_dev._try_acquire_file_lock(paths.postsubmit_lock) is None
-            assert sandbox.head_sha() == older
+        monkeypatch.setattr(queue, "_run_postsubmit_gates", cancel)
+        assert queue.cmd_queue_postsubmit(args) == EXIT_FAIL
+        assert queue.cmd_queue_postsubmit(args) == EXIT_FAIL
+        hold = queue.PostsubmitHold.read(paths)
+        assert hold is not None and hold.path == marker
+        assert not hold.resolved(paths)
+        reopened = molt_dev._try_acquire_file_lock(paths.postsubmit_lock)
+        assert reopened is not None
+        molt_dev._release_file_lock(reopened)
+        assert sandbox.head_sha() == older
+        if unreadable:
+            assert "marker_invalid" in hold.reason and "--release" in hold.action
+            capsys.readouterr()
+            assert (
+                queue.cmd_queue_status(argparse.Namespace(repo=str(repo), recent=1))
+                == EXIT_OK
+            )
+            assert (
+                json.loads(capsys.readouterr().out)["postsubmit_hold"] == hold.record()
+            )
+        else:
             assert update_active_guard_marker(
                 marker, token, status="completed", descendants_closed=True
             )
+            assert hold.resolved(paths)
+        expected = ("custody_blocked", older, "reader")
+    elif scenario == "culprit":
 
-        def hand_off(_args: argparse.Namespace, _argv: list[str]) -> int:
-            assert queue._postsubmit_custody_blocker(sandbox.repo) is None
-            return EXIT_OK
+        def culprit(*_args: object, **_kwargs: object) -> dict[str, object]:
+            sandbox._run(["switch", "--detach", "--quiet", older])
+            mark()
+            raise DriverError("timed-out culprit probe")
 
-        monkeypatch.setattr(queue, "_run_postsubmit_gates", cancel)
-        monkeypatch.setattr(queue, "run_from_pinned_controller", hand_off)
-        install_module_view(monkeypatch, "time", queue.time, queue, sleep=close)
-        assert queue.cmd_queue_postsubmit(args) == EXIT_OK
-        expected = ("cancelled", older, "reader")
+        monkeypatch.setattr(queue, "_run_postsubmit_gates", lambda *_a, **_kw: ())
+        monkeypatch.setattr(queue, "_postsubmit_failures", lambda _output: ("test_y",))
+        monkeypatch.setattr(queue, "_culprit_failures", lambda *_a: {})
+        monkeypatch.setattr(queue, "find_and_revert_culprit", culprit)
+        assert queue._postsubmit(args, git, paths) is queue.PostsubmitStatus.RED
+        assert queue.PostsubmitHold.read(paths) is not None
+        expected = ("red", newest, str(marker))
     else:
         mark()
         assert (
-            queue._postsubmit(args, git, paths) is queue.PostsubmitStatus.INCONCLUSIVE
+            queue._postsubmit(args, git, paths)
+            is queue.PostsubmitStatus.CUSTODY_BLOCKED
         )
-        expected = ("inconclusive", newest, str(marker))
+        expected = ("custody_blocked", newest, str(marker))
 
     assert sandbox.head_sha() == older
     assert (sandbox.repo / "source.py").read_text(encoding="utf-8") == "OLD = True\n"
     (verdict,) = queue.postsubmit_results(paths)
     assert (verdict["status"], verdict["commit"]) == expected[:2]
-    assert expected[2] in verdict["error"]
+    reason = verdict["culprit"]["reason"] if scenario == "culprit" else verdict["error"]
+    assert expected[2] in reason
+
+
+@pytest.mark.parametrize("superseded", [True, False])
+def test_an_unresolved_farm_retains_its_run_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, superseded: bool
+) -> None:
+    from molt.disk_capacity import DiskCapacityError
+    from tools import trunk_landing, trunk_loop
+    from tools.cross_run import HostUnreachable
+
+    record = tmp_path / "run.json"
+    original = '{"state": "launched"}\n'
+    record.write_text(original, encoding="utf-8")
+    attempts: list[Path] = []
+
+    def collect(*_args: object, **_kwargs: object) -> int:
+        if superseded:
+            raise trunk_loop.RunSuperseded("main advanced during the retry")
+        raise DiskCapacityError("collector cannot retain the farm result", {})
+
+    def cancel(path: Path, *, reason: str) -> trunk_loop.RunState:
+        if attempts:
+            pytest.fail("collector tried to cancel the same run again")
+        attempts.append(path)
+        raise HostUnreachable(reason)
+
+    monkeypatch.setattr(trunk_loop, "checked", lambda _argv: "2" * 40)
+    monkeypatch.setattr(trunk_loop, "start", lambda *_args, **_kwargs: record)
+    monkeypatch.setattr(trunk_loop, "collect", collect)
+    monkeypatch.setattr(trunk_loop, "cancel", cancel)
+    monkeypatch.setattr(
+        trunk_loop, "start_retirement", lambda *_a, **_kw: pytest.fail("still owned")
+    )
+    # A second cancellation attempt would violate the one attempted above.
+    with pytest.raises(trunk_landing.RemoteGateClosureUnproven) as blocked:
+        trunk_landing.run_remote_keep_going(
+            tmp_path,
+            "1" * 40,
+            [],
+            host="molt-linux",
+            config=_gate_config(),
+            purpose=trunk_landing.FarmPurpose.POSTSUBMIT,
+            superseded=lambda: superseded,
+        )
+    assert attempts == ([record] if superseded else [])
+    assert blocked.value.record_path == record
+    assert record.read_text(encoding="utf-8") == original
