@@ -165,8 +165,14 @@ def consuming_projects(
     }
     consumers: dict[str, frozenset[str]] = {}
     for directory in directories:
+        own = (workspace.root / directory / "Cargo.toml").resolve()
         facts = workspace_manifest_facts(workspace.root / directory)
-        reached = {names.get(edge.dependency_manifest) for edge in facts.dependencies}
+        # The reach is closed over members, so a direct edge decides.
+        reached = {
+            names.get(edge.dependency_manifest)
+            for edge in facts.dependencies
+            if edge.source_manifest == own
+        }
         if reached := frozenset(name for name in reached if name in packages):
             consumers[directory] = reached
     return consumers

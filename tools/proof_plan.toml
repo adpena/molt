@@ -1554,7 +1554,7 @@ required = true
 # both WASI consumers and compiler/standalone C-API consumers, the three
 # cargo-fuzz workspace checks, the proof supervisor check, plus setup.
 # This backstop changes no individual command deadline.
-timeout_minutes = 335
+timeout_minutes = 334
 # Observed setup/post-proof total 218s, rounded up to whole minutes.
 job_reserve_seconds = 240
 resource_class = "compiler-build-resource"

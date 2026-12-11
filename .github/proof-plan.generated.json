@@ -1142,7 +1142,7 @@
         "pr",
         "main"
       ],
-      "timeout_minutes": 335,
+      "timeout_minutes": 334,
       "workflow": ".github/workflows/ci.yml"
     },
     {
@@ -9338,9 +9338,9 @@
         }
       },
       "rust": {
-        "budget_seconds": 20100,
+        "budget_seconds": 20040,
         "critical_path_seconds": 9000,
-        "headroom_seconds": 60,
+        "headroom_seconds": 0,
         "job_reserve_seconds": 240,
         "projected_makespan_seconds": 19800,
         "required_job_seconds": 20040,

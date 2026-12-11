@@ -55,7 +55,7 @@ GitHub job budgets cover the deterministic command-deadline DAG projection plus 
 | `python_unit_collection` | pr, main | yes | `github-matrix` | 24 min | 1320 s per cell | 60 s | 60 s | `python-tests` | none | `python-unit-collection` needs `classify-changes` | 11 |
 | `native_integration` | pre-push, pr, main | yes | `github-job` | 63 min | 3600 s | 180 s | 0 s | `compiler-build-resource` | none | `native-integration` needs `classify-changes` | 41 |
 | `browser_simd` | pre-push, pr, main | yes | `github-job` | 10 min | 480 s | 120 s | 0 s | `compiler-build-resource` | none | `browser-simd` needs `classify-changes` | 13 |
-| `rust` | pre-push, pr, main | yes | `github-job` | 335 min | 19800 s | 240 s | 60 s | `compiler-build-resource` | none | `rust-build-unit-smoke` needs `classify-changes` | 23 |
+| `rust` | pre-push, pr, main | yes | `github-job` | 334 min | 19800 s | 240 s | 0 s | `compiler-build-resource` | none | `rust-build-unit-smoke` needs `classify-changes` | 23 |
 | `llvm` | pre-push, pr, main, scheduled | yes | `github-job` | 77 min | 3900 s | 120 s | 600 s | `compiler-build-resource` | none | `llvm-backend` needs `classify-changes` | 44 |
 | `python_security` | pr, main, scheduled | yes | `github-job` | 20 min | 900 s | 60 s | 240 s | `network-audit` | none | `security-hardening` needs `classify-changes` | 4 |
 | `rust_security` | pr, main, scheduled | yes | `github-job` | 21 min | 900 s | 360 s | 0 s | `network-audit` | none | `security-hardening` needs `classify-changes` | 9 |
