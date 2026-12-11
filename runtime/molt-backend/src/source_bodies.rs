@@ -217,13 +217,33 @@ enum StatementExit {
     ReturningBranches,
 }
 
+/// A home can be allocated without a value. Entry views survive only
+/// while no incoming path has overwritten the parameter.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Home {
+    Entry,
+    Bound,
+    MaybeUnbound,
+}
+
+impl Home {
+    fn join(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::MaybeUnbound, _) | (_, Self::MaybeUnbound) => Self::MaybeUnbound,
+            (Self::Entry, Self::Entry) => Self::Entry,
+            _ => Self::Bound,
+        }
+    }
+}
+
 struct Emitter<'t> {
     target: TargetMinor,
     tree: &'t Tree,
     slots: HashMap<String, usize>,
     operands: Vec<String>,
     locals: Vec<String>,
-    assigned: BTreeSet<usize>,
+    homes: Vec<Home>,
+    writable_frame: bool,
     next_temp: usize,
     current_line: Option<u32>,
     ops: Vec<SourceOp>,
@@ -279,10 +299,11 @@ impl<'t> Emitter<'t> {
         Self {
             tree: source.tree(),
             target: source.target(),
+            homes: vec![Home::Entry; slots.len()],
             slots,
             operands: Vec::new(),
             locals: Vec::new(),
-            assigned: BTreeSet::new(),
+            writable_frame: false,
             next_temp: 0,
             current_line: None,
             ops: Vec::new(),
@@ -354,9 +375,7 @@ impl<'t> Emitter<'t> {
             emitter.module_imports = Some(context.imports);
             emitter.reserved_code_symbols = Some(context.reserved_code_symbols);
         }
-        if load_live_parameters {
-            emitter.assigned.extend(0..parameters.len());
-        }
+        emitter.writable_frame = load_live_parameters;
         emitter.push(OpIR::new(OpKind::TraceEnterSlot), None);
         emitter.check(2);
         for (slot, name) in parameters.iter().enumerate() {
@@ -829,7 +848,7 @@ impl<'t> Emitter<'t> {
 
         let item = self.int(0);
         let done = self.int(1);
-        self.begin_loop(pos);
+        let entry = self.begin_loop(pos);
         let pair = self.emit_value(OpKind::IterNext, [iterator.clone()], Some(pos));
         let done = self.iteration_result(&pair, done, Some(pos));
         let mut exhausted = OpIR::new(OpKind::LoopBreakIfTrue);
@@ -838,7 +857,7 @@ impl<'t> Emitter<'t> {
         self.push(exhausted, Some(pos));
         let value = self.iteration_result(&pair, item, Some(pos));
         self.store_callable_local(name, value, self.tree.position(target).unwrap_or(pos))?;
-        self.finish_loop(body, orelse, Some(iterator), pos)
+        self.finish_loop(body, orelse, entry, Some(iterator), pos)
     }
 
     fn iteration_result(&mut self, pair: &str, index: String, pos: Option<Position>) -> String {
@@ -855,19 +874,20 @@ impl<'t> Emitter<'t> {
         orelse: &[NodeId],
         pos: Position,
     ) -> Lowered<StatementExit> {
-        self.begin_loop(pos);
+        let entry = self.begin_loop(pos);
         let keep_going = self.condition(test)?;
         let mut done = OpIR::new(OpKind::LoopBreakIfFalse);
         done.args = Some(vec![keep_going.name]);
         done.type_hint = Some("bool".into());
         self.push(done, Some(pos));
-        self.finish_loop(body, orelse, None, pos)
+        self.finish_loop(body, orelse, entry, None, pos)
     }
 
     fn finish_loop(
         &mut self,
         body: &[NodeId],
         orelse: &[NodeId],
+        entry: Vec<Home>,
         iterator: Option<String>,
         pos: Position,
     ) -> Lowered<StatementExit> {
@@ -879,15 +899,29 @@ impl<'t> Emitter<'t> {
             // END_FOR releases the iterator before entering the else suite.
             self.emit_effect(OpKind::DecRef, [iterator], Some(pos));
         }
+        // The body need never run. In particular, a loop target with
+        // no previous binding still contains the missing sentinel.
+        self.join_homes(&entry);
         self.branch(orelse, pos, &mut Self::statement)
     }
 
-    fn begin_loop(&mut self, pos: Position) {
+    fn begin_loop(&mut self, pos: Position) -> Vec<Home> {
         // The backedge may rebind a parameter even when the first read in
         // source order precedes its store. HomeBindings can forward a
         // stable home after the predecessor set is complete.
-        self.assigned.extend(0..self.operands.len());
+        for home in &mut self.homes {
+            if *home == Home::Entry {
+                *home = Home::Bound;
+            }
+        }
         self.push(OpIR::new(OpKind::LoopStart), Some(pos));
+        self.homes.clone()
+    }
+
+    fn join_homes(&mut self, incoming: &[Home]) {
+        for (index, home) in self.homes.iter_mut().enumerate() {
+            *home = home.join(incoming.get(index).copied().unwrap_or(Home::MaybeUnbound));
+        }
     }
 
     fn check_binding(
@@ -937,17 +971,20 @@ impl<'t> Emitter<'t> {
         Ok(())
     }
 
+    fn local_slot(&mut self, name: &str) -> usize {
+        if let Some(&slot) = self.slots.get(name) {
+            return slot;
+        }
+        let slot = self.slots.len();
+        self.slots.insert(name.to_owned(), slot);
+        self.locals.push(name.to_owned());
+        self.homes.push(Home::MaybeUnbound);
+        slot
+    }
+
     fn store_fast_name(&mut self, name: &str, value: String, pos: Option<Position>) {
-        let slot = match self.slots.get(name) {
-            Some(&slot) => slot,
-            None => {
-                let slot = self.slots.len();
-                self.slots.insert(name.to_owned(), slot);
-                self.locals.push(name.to_owned());
-                slot
-            }
-        };
-        self.assigned.insert(slot);
+        let slot = self.local_slot(name);
+        self.homes[slot] = Home::Bound;
         let mut store = OpIR::new(OpKind::FrameHomeStore);
         store.value = Some(slot as i64);
         store.args = Some(vec![value]);
@@ -983,13 +1020,24 @@ impl<'t> Emitter<'t> {
     ) -> Lowered<StatementExit> {
         let truth = self.condition(test)?;
         self.begin_if(truth.name, Some(pos));
+        let entry = self.homes.clone();
         let then_exit = self.branch(body, pos, &mut statement)?;
+        let mut taken = std::mem::replace(&mut self.homes, entry);
+        self.homes.resize(self.slots.len(), Home::MaybeUnbound);
         let mut else_exit = StatementExit::Normal;
         if !orelse.is_empty() {
             self.push(OpIR::new(OpKind::Else), Some(pos));
             else_exit = self.branch(orelse, pos, &mut statement)?;
         }
         self.push(OpIR::new(OpKind::EndIf), Some(pos));
+        if then_exit == StatementExit::Normal {
+            if else_exit == StatementExit::Normal {
+                self.join_homes(&taken);
+            } else {
+                taken.resize(self.slots.len(), Home::MaybeUnbound);
+                self.homes = taken;
+            }
+        }
         Ok(
             if then_exit != StatementExit::Normal && else_exit != StatementExit::Normal {
                 StatementExit::ReturningBranches
@@ -1244,23 +1292,27 @@ impl<'t> Emitter<'t> {
                         pos,
                     )));
                 }
-                let Some(&slot) = self.slots.get(name.as_ref()) else {
-                    if self.callable_scope.is_some_and(|(scopes, owner)| {
-                        scopes.storage(owner, name) == Storage::Global
-                    }) {
-                        // The active compiled call owns its globals and its
-                        // captured builtins. The operand is used only without
-                        // an active frame, which this executable cannot reach.
-                        let active = self.value(OpIR::new(OpKind::ConstNone), None).name;
-                        return self.load_module_global(active, name, pos);
+                let slot = if let Some(&slot) = self.slots.get(name.as_ref()) {
+                    slot
+                } else {
+                    match self
+                        .callable_scope
+                        .map(|(scopes, owner)| scopes.storage(owner, name))
+                    {
+                        Some(Storage::Global) => {
+                            // The active compiled frame supplies globals and captured builtins.
+                            let active = self.value(OpIR::new(OpKind::ConstNone), None).name;
+                            return self.load_module_global(active, name, pos);
+                        }
+                        Some(Storage::Fast) if self.stateful.is_none() => self.local_slot(name),
+                        _ => return Err(BodyRefusal::NonParameterRead),
                     }
-                    return Err(BodyRefusal::NonParameterRead);
                 };
                 if let Some(frame) = &self.stateful {
                     return Ok(self.load_task_local(name, frame.lexical_offsets[slot], pos));
                 }
                 self.reads.push(self.tree.source_key(id));
-                let value = if self.assigned.contains(&slot) {
+                let value = if self.writable_frame || self.homes[slot] != Home::Entry {
                     let mut load = OpIR::new(OpKind::FrameHomeLoad);
                     load.value = Some(slot as i64);
                     self.value(load, pos).name
@@ -1272,9 +1324,8 @@ impl<'t> Emitter<'t> {
                     home: Some(slot),
                     borrows: false,
                 };
-                // Standalone publication checks binding_is_bound at each
-                // read. An initializer-owned callable has no such adopter.
-                if self.module_layout.is_some() && self.assigned.contains(&slot) {
+                // Lexical resolution alone cannot prove that a store ran.
+                if self.writable_frame || self.homes[slot] == Home::MaybeUnbound {
                     self.check_local(&view, name, pos);
                 }
                 Ok(view)
@@ -1711,10 +1762,12 @@ mod tests {
         );
         let global = bodies("def pick(x):\n    return a.two()\n", 15);
         assert_eq!(global.admitted[0].owner, next.owner);
-        // A later local store changes the earlier read from global to fast.
-        let withdrawn = bodies("def pick(x):\n    x = a.two()\n    a = x\n", 15);
-        assert!(withdrawn.admitted.is_empty());
-        assert_eq!(refused(&withdrawn, BodyRefusal::NonParameterRead), 1);
+        // A free variable cannot be lowered as a lookup on the module.
+        let captured = bodies(
+            "def outer(a):\n    def pick(x):\n        return a.two()\n    return pick\n",
+            15,
+        );
+        assert_eq!(refused(&captured, BodyRefusal::NonParameterRead), 1);
         let unsupported = bodies(
             "def f(x):\n    x.start()\n    try: x.stop()\n    finally: x.close()\n",
             15,
