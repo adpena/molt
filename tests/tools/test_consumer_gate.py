@@ -629,8 +629,13 @@ def test_importers_carry_what_their_owners_need_from_the_whole_plan() -> None:
     # 2026-12-11: a change to tools/generators.py selected this importer, and
     # the session ran it without node; 16 tests failed for want of a tool
     # its rule (browser-loader-deployment) declares. No change selects it.
-    session = needs.session_toolchains(["tests/test_browser_asset_closure.py"])
-    assert {"python", "node", "browser-acorn"} <= set(session)
+    # Grouped by toolchain set, its refusal defers only its own group.
+    groups = needs.groups(
+        ["tests/test_browser_asset_closure.py", "tests/tools/test_consumer_gate.py"]
+    )
+    browser, plain = groups
+    assert {"python", "node", "browser-acorn"} <= set(browser)
+    assert "browser-acorn" not in plain
     deps = needs.builds
     assert deps["tests/test_wasm_runtime_call_signature_authority.py"] == (
         "wasm.build.shared-runtime",
@@ -1471,12 +1476,12 @@ def test_the_farm_runs_the_presubmit_importer_session_at_head(
     from tools import molt_dev_policy
 
     monkeypatch.setattr(molt_dev_policy.GateConfig, "load", lambda _path: object())
-    run, report, command = consumer_gate._run_importers_on_farm(
-        repo, ["tests/test_x.py"], "farm-a", ("python", "node")
+    run, reports, command = consumer_gate._run_importers_on_farm(
+        repo, {("node", "python"): ("tests/test_x.py",)}, "farm-a"
     )
     head = consumer_gate._git(repo, "rev-parse", "HEAD^{commit}")
     # The backend prebuild leads, so the session is the second gate.
-    assert run.failure and report == logs / "gate-002.junit.xml"
+    assert run.failure and reports == [logs / "gate-002.junit.xml"]
     assert command[:3] == ["python", "-m", "pytest"] and "tests/test_x.py" in command
     ((sent_head, gates, host),) = sent
     assert (sent_head, host) == (head, "farm-a")
@@ -1484,7 +1489,7 @@ def test_the_farm_runs_the_presubmit_importer_session_at_head(
     assert (
         len(gates) == 2
         and gates[1].pytest
-        and gates[1].toolchains == ("python", "node")
+        and gates[1].toolchains == ("node", "python")
     )
 
 
@@ -1518,7 +1523,7 @@ def test_farm_importers_require_proof_in_the_selected_cell(
     monkeypatch.setattr(
         consumer_gate,
         "_run_importers_on_farm",
-        lambda *_: (remote, tmp_path / "absent.xml" if deferred else report, []),
+        lambda *_: (remote, [tmp_path / "absent.xml" if deferred else report], []),
     )
 
     assert consumer_gate.run(repo, [path], pytest_args=None, base="HEAD^") == 1

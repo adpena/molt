@@ -56,7 +56,7 @@ from tools.proof_command_argv import proof_child_environment  # noqa: E402
 if TYPE_CHECKING:
     from molt.host_capacity import HostWorkDemand
     from tools.test_dependency_graph import DependencyGraph
-    from tools.molt_dev_policy import Deferred, GateConfig, SelectedGate
+    from tools.molt_dev_policy import GateConfig, SelectedGate
     from tools.trunk_landing import RemoteRun
 
 # Git probes and the importer-test child run under the developer-test guard.
@@ -515,21 +515,35 @@ class ImporterNeeds:
     builds it from the committed tree, so the landing runs these tests
     (``builds``). Ordering dependencies on checks keep a test in the
     pre-commit run. Every rule that runs a file declares its toolchains
-    (``toolchains``); the importer session is admitted for theirs, so a
-    refused toolchain defers the session instead of failing its tests.
+    (``toolchains``). The importer tests group by that set, and each group
+    is admitted as its own gate: a refused toolchain defers only its group.
     """
 
     builds: dict[str, tuple[str, ...]]
     toolchains: dict[str, tuple[str, ...]]
 
-    def session_toolchains(self, tests: Sequence[str]) -> tuple[str, ...]:
-        return tuple(
-            dict.fromkeys(
-                (
-                    "python",
-                    *(name for test in tests for name in self.toolchains.get(test, ())),
-                )
-            )
+    def groups(self, tests: Sequence[str]) -> dict[tuple[str, ...], tuple[str, ...]]:
+        """``tests`` by distinct toolchain set, in first-seen order; the
+        plain-Python files are one group."""
+        grouped: dict[tuple[str, ...], list[str]] = {}
+        for test in tests:
+            tools = tuple(sorted({"python", *self.toolchains.get(test, ())}))
+            grouped.setdefault(tools, []).append(test)
+        return {tools: tuple(files) for tools, files in grouped.items()}
+
+
+@dataclass(frozen=True, slots=True)
+class RefusedGroup:
+    """Importer test files whose toolchain set the host refused."""
+
+    toolchains: tuple[str, ...]
+    tests: tuple[str, ...]
+    reason: str
+
+    def line(self) -> str:
+        return (
+            f"consumer-gate: deferred {len(self.tests)} test file(s) needing "
+            f"{', '.join(self.toolchains)}: {self.reason}"
         )
 
 
@@ -582,31 +596,53 @@ def importer_needs(root: Path, config: GateConfig | None) -> ImporterNeeds:
     )
 
 
-def admit_importer_session(
+def admit_importer_groups(
     root: Path,
     config: GateConfig | None,
-    argv: Sequence[str],
-    toolchains: tuple[str, ...],
-) -> tuple[Mapping[str, str], tuple[Deferred, ...]]:
-    """The importer session's environment, admitted as a gate for
-    ``toolchains`` (``GateConfig.prepare``); a refused toolchain returns the
-    typed deferral with the host's reason instead."""
+    groups: Mapping[tuple[str, ...], tuple[str, ...]],
+) -> tuple[Mapping[str, str], tuple[str, ...], tuple[RefusedGroup, ...]]:
+    """Admit each group as its own gate (``GateConfig.prepare``). The session
+    runs the admitted groups' files under their union's environment; a
+    refused group keeps its files out, with the host's reason."""
     baseline = proof_child_environment(os.environ)
     if config is None:
-        return baseline, ()
+        return baseline, tuple(t for files in groups.values() for t in files), ()
     from tools import molt_dev as drv
     from tools.molt_dev_policy import SelectedGate
 
-    prepared = config.prepare(
-        [SelectedGate(shlex.join(argv), toolchains, pytest=True)],
-        baseline=baseline,
-        prepare_python=lambda environment, needed: drv.prepare_gate_environment(
-            root, environment, requires_python=needed
-        ),
-    )
-    if prepared.deferred:
-        return baseline, prepared.deferred
-    return prepared.environments[toolchains].environment, ()
+    def admit(tools: tuple[str, ...]) -> Mapping[str, str] | str:
+        try:
+            prepared = config.prepare(
+                [
+                    SelectedGate(
+                        f"importer tests ({', '.join(tools)})", tools, pytest=True
+                    )
+                ],
+                baseline=baseline,
+                prepare_python=lambda environment, needed: drv.prepare_gate_environment(
+                    root, environment, requires_python=needed
+                ),
+            )
+        except ValueError as exc:  # an invalid toolchain: the probe's own text
+            return str(exc)
+        if prepared.deferred:
+            return "; ".join(item.diagnostic() for item in prepared.deferred)
+        return prepared.environments[tools].environment
+
+    admitted: dict[tuple[str, ...], Mapping[str, str]] = {}
+    refused: list[RefusedGroup] = []
+    for tools, files in groups.items():
+        outcome = admit(tools)
+        if isinstance(outcome, str):
+            refused.append(RefusedGroup(tools, files, outcome))
+        else:
+            admitted[tools] = outcome
+    union = tuple(sorted({name for tools in admitted for name in tools}))
+    environment = admitted.get(union) or (admit(union) if admitted else baseline)
+    if isinstance(environment, str):
+        raise ValueError(f"the admitted importer groups' union refused: {environment}")
+    tests = tuple(test for tools in admitted for test in groups[tools])
+    return environment, tests, tuple(refused)
 
 
 def _importer_demand(argv: Sequence[str], files: int, *, root: Path) -> HostWorkDemand:
@@ -846,32 +882,39 @@ def run(
         gate_result_cache.restore_logs(reused, {"junit.xml": report})
         importer_argv = presubmit_pytest_argv(root, run_now)
         print(f"consumer-gate: importers reused {key} from {reused['path']}")
+    refused_groups: tuple[RefusedGroup, ...] = ()
+    session: Mapping[str, str] = proof_child_environment(os.environ)
+    if farm is None and run_now and reused is None:
+        session, admitted, refused_groups = admit_importer_groups(
+            root, config, needs.groups(run_now)
+        )
+        run_now = [test for test in run_now if test in admitted]
     if farm is not None:
         from molt.pytest_junit import PytestOutcome, junit_outcomes
 
+        groups = needs.groups(run_now)
         try:
-            remote, report, importer_argv = _run_importers_on_farm(
-                root, run_now, farm, needs.session_toolchains(run_now)
-            )
+            remote, reports, importer_argv = _run_importers_on_farm(root, groups, farm)
         except DriverError as exc:
             return refuse(
                 f"consumer-gate: importer tests could not run: {exc}",
                 owed_importers=run_now,
             )
-        if remote.deferred:
-            return refuse(
-                f"consumer-gate: {farm} refused a toolchain of the importer session "
-                f"({', '.join(needs.session_toolchains(run_now))}); its reason: "
-                f"{remote.logs}",
-                owed_importers=run_now,
-            )
+        refused_groups = tuple(
+            RefusedGroup(tools, files, f"{farm} refused it; its reason: {remote.logs}")
+            for index, (tools, files) in enumerate(groups.items(), start=1)
+            if index in remote.deferred
+        )
+        report = reports[0]
         if remote.failure is not None:
             # The farm owns its isolation attempts. A local retry cannot
             # clear a failure from the farm's execution cell.
-            try:
-                outcomes = junit_outcomes(report)
-            except ValueError:
-                outcomes = {}
+            outcomes: dict[str, PytestOutcome] = {}
+            for path in reports:
+                try:
+                    outcomes.update(junit_outcomes(path))
+                except ValueError:
+                    pass
             return refuse(
                 f"consumer-gate: importer tests failed on {farm}",
                 failed_tests=[
@@ -880,7 +923,9 @@ def run(
                     if outcome is PytestOutcome.FAILED
                 ],
             )
-        slow_cases = _slow_cases(report) if report.is_file() else []
+        slow_cases = [
+            case for path in reports if path.is_file() for case in _slow_cases(path)
+        ]
         for name, seconds in slow_cases:
             print(
                 f"consumer-gate: unmarked slow test ({seconds:.0f} s): {name}; "
@@ -906,16 +951,6 @@ def run(
             argv = presubmit_pytest_argv(root, run_now)
         else:
             argv = [sys.executable, "-m", "pytest", "-q", *pytest_args, *run_now]
-        session, deferred = admit_importer_session(
-            root, config, argv, needs.session_toolchains(run_now)
-        )
-        if deferred:
-            return refuse(
-                "consumer-gate: importer tests not run: "
-                + "; ".join(item.diagnostic() for item in deferred),
-                deferred_importers=[item.diagnostic() for item in deferred],
-                owed_importers=run_now,
-            )
         from molt import host_capacity
 
         # The importer run takes a share of the host's development capacity:
@@ -1037,6 +1072,15 @@ def run(
                 {"junit.xml": report},
                 results,
             )
+    for group in refused_groups:
+        print(group.line(), file=sys.stderr, flush=True)
+    if refused_groups:
+        return refuse(
+            f"consumer-gate: {len(refused_groups)} importer group(s) deferred; "
+            "the other groups ran",
+            deferred_importers=[group.line() for group in refused_groups],
+            owed_importers=[test for group in refused_groups for test in group.tests],
+        )
     if commit_tree(root, paths) != tree:
         print("consumer-gate: the change moved while its tests ran", file=sys.stderr)
         return 1
@@ -1105,23 +1149,31 @@ def _farm_host_for(root: Path, tree: str) -> str | None:
 
 
 def _run_importers_on_farm(
-    root: Path, tests: Sequence[str], host: str, toolchains: tuple[str, ...]
-) -> tuple[RemoteRun, Path, list[str]]:
-    """Run the presubmit importer session on ``host`` at HEAD with keep-going.
+    root: Path, groups: Mapping[tuple[str, ...], tuple[str, ...]], host: str
+) -> tuple[RemoteRun, list[Path], list[str]]:
+    """Run the presubmit importer sessions on ``host`` at HEAD with keep-going:
+    one gate per toolchain group, so the farm defers only a group it cannot
+    admit (``RemoteRun.deferred`` holds request indices, group N at N).
 
-    Returns the farm result, its JUnit report and the requested command. The
-    farm's own interpreter runs it (``python``), so its paths are the farm's.
+    Returns the farm result, each group's JUnit report and the requested
+    command (one group's argv, or each group's joined argv). The farm's own
+    interpreter runs it (``python``), so its paths are the farm's.
     """
     from tools.molt_dev_policy import GateConfig, SelectedGate, with_backend_prebuild
     from tools.cross_run import FarmPurpose
     from tools.driver_errors import DriverError
     from tools.trunk_landing import run_remote_keep_going
 
-    command = ["python", *presubmit_pytest_argv(root, tests)[1:]]
+    commands = [
+        ["python", *presubmit_pytest_argv(root, files)[1:]] for files in groups.values()
+    ]
     head = _git(root, "rev-parse", "HEAD^{commit}")
     print(f"consumer-gate: importer tests run on {host} at {head[:12]}", flush=True)
     gates = with_backend_prebuild(
-        [SelectedGate(shlex.join(command), toolchains, pytest=True)]
+        [
+            SelectedGate(shlex.join(command), tools, pytest=True)
+            for command, tools in zip(commands, groups, strict=True)
+        ]
     )
     run = run_remote_keep_going(
         root,
@@ -1132,25 +1184,30 @@ def _run_importers_on_farm(
         purpose=FarmPurpose.EXEC,
     )
     print(f"consumer-gate: {host} logs {run.logs}", flush=True)
-    if not run.deferred and 0 not in run.passed:
+    if 0 not in run.deferred and 0 not in run.passed:
         raise DriverError(
             f"{host} importer backend prebuild failed: {run.failure}; see {run.logs}"
         )
-    # Gate logs are numbered from 1 in the order sent; the session is last.
-    # An exec run groups gates by memory demand, so the session's report can
-    # sit in a later group's directory (postsubmit-rest-1 on 2026-12-08).
+    # Gate logs are numbered from 1 in the order sent; the sessions follow the
+    # prebuild. An exec run groups gates by memory demand, so a session's
+    # report can sit in a later group's directory (postsubmit-rest-1 on
+    # 2026-12-08).
     from tools.molt_dev_gates import gate_evidence_directories
 
-    name = f"gate-{len(gates):03d}.junit.xml"
-    report = next(
-        (
-            directory / name
-            for directory in gate_evidence_directories(run.logs)
-            if (directory / name).is_file()
-        ),
-        run.logs / name,
-    )
-    return run, report, command
+    def report(ordinal: int) -> Path:
+        name = f"gate-{ordinal:03d}.junit.xml"
+        return next(
+            (
+                directory / name
+                for directory in gate_evidence_directories(run.logs)
+                if (directory / name).is_file()
+            ),
+            run.logs / name,
+        )
+
+    reports = [report(ordinal) for ordinal in range(2, len(gates) + 1)]
+    command = commands[0] if len(commands) == 1 else [shlex.join(c) for c in commands]
+    return run, reports, command
 
 
 # More failures than this are a broken change, not load: no rerun.
