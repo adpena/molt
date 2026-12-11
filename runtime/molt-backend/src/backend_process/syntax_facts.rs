@@ -18,9 +18,8 @@ use std::time::Instant;
 
 use super::owner_scans::{
     OwnerSession, PreparedSource,
-    source_bodies::{body_refusals, store_body_record, usable_receipt},
+    source_bodies::{body_refusals, lower_bodies, store_body_record, usable_receipt},
 };
-use molt_backend::source_bodies::lower_callable_bodies;
 use molt_discovery::closed_world::program::ProgramSyntax;
 use molt_discovery::module_names::{InitializerShape, ModuleFunction, ModulePublications};
 use molt_discovery::namespace_summary::{
@@ -274,9 +273,9 @@ fn describe(source: &SyntaxFactsSource, target: TargetMinor, store: Option<&Path
     let bodies = program
         .as_ref()
         .filter(|program| program.may_publish_callables)
-        .map(|program| (program, lower_callable_bodies(&program.program)));
+        .map(|program| (program, lower_bodies(program)));
     if let Some((program, bodies)) = &bodies {
-        facts.body_refusals = body_refusals(program.program.tree(), &bodies.refused);
+        facts.body_refusals = body_refusals(program, &bodies.refused);
     }
     let body = match (store, &bodies) {
         (Some(store), Some((program, bodies))) => {

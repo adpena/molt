@@ -2,9 +2,9 @@ use super::*;
 use crate::backend_process::syntax_facts::source_key;
 use crate::backend_process::syntax_facts::{content_digest, write_record_bytes};
 use molt_backend::source_bodies::{
-    BodyRefusal, CallableBodies, RefusedBody, SourceFrameBody, SourceOp,
+    BodyRefusal, CallableBodies, RefusedBody, SourceFrameBody, SourceOp, lower_callable_bodies,
 };
-use molt_discovery::{Node, Tree};
+use molt_discovery::Node;
 use serde::Serialize;
 use std::io;
 use std::path::Path;
@@ -103,11 +103,17 @@ pub(in crate::backend_process) fn store_body_record(
     }))
 }
 
+/// Lower every callable body of one prepared source once.
+pub(in crate::backend_process) fn lower_bodies(prepared: &PreparedSource) -> CallableBodies {
+    lower_callable_bodies(&prepared.program)
+}
+
 /// The wire rows for the bodies lowering refused: the census in the build diagnostics.
 pub(in crate::backend_process) fn body_refusals(
-    tree: &Tree,
+    prepared: &PreparedSource,
     refused: &[RefusedBody],
 ) -> Vec<wire::SourceBodyRefusal> {
+    let tree = prepared.program.tree();
     refused
         .iter()
         .map(|row| wire::SourceBodyRefusal {
