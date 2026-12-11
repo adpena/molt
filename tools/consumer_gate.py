@@ -397,6 +397,7 @@ def run_commit_gates(
             argv[0] = sys.executable
         with tempfile.TemporaryDirectory() as scratch:
             stdout = Path(scratch) / "stdout.log"
+            stderr = Path(scratch) / "stderr.log"
             started = time.monotonic()
             returncode = _COMMANDS.run(
                 argv,
@@ -406,9 +407,12 @@ def run_commit_gates(
                     backend_cargo_profile(gate, LandingMode.PRESUBMIT),
                 ).environment,
                 stdout_capture_path=stdout,
+                stderr_capture_path=stderr,
             ).returncode
             sys.stdout.write(stdout.read_text(encoding="utf-8", errors="replace"))
             sys.stdout.flush()
+            sys.stderr.write(stderr.read_text(encoding="utf-8", errors="replace"))
+            sys.stderr.flush()
             if returncode != 0:
                 return [shown]
             if key is not None:
