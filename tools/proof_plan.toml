@@ -6811,6 +6811,7 @@ globs = [
   "wasm/native_callable_abi_generated.js",
   "tests/test_gen_native_callable_abi.py",
 ]
+gates = []
 pytest = [
   "tests/test_gen_native_callable_abi.py",
 ]
