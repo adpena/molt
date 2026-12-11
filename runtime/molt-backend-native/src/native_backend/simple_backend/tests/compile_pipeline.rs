@@ -7,6 +7,16 @@ use molt_ir::OpKind;
 use molt_ir::runtime_callable_abi_generated::runtime_execution_abi;
 use molt_ir::runtime_fn_generated::RuntimeFn;
 
+/// The admission diagnostic of a checked compile; a decode refusal fails the test.
+fn admission_refusal(
+    error: crate::NativeApplicationError,
+) -> molt_ir::ir_schema::FunctionOpShapeDiagnostic {
+    match error {
+        crate::NativeApplicationError::Admission(diagnostic) => diagnostic,
+        other => panic!("expected an admission refusal, got {other}"),
+    }
+}
+
 pub(super) fn cfg_reaches(
     cfg: &ControlFlowGraph,
     source: cranelift_codegen::ir::Block,
@@ -2330,10 +2340,13 @@ fn class_statement_identity_imports_its_stable_slot_binding() {
     let _guard = acquire_backend_env_lock();
     let _backend_env = ScopedEnvVar::set("MOLT_BACKEND", None);
     let _trace_env = ScopedEnvVar::set("MOLT_BACKEND_EMIT_TRACES", None);
-    let compile = |backend: SimpleBackend, ir: SimpleIR, kind: NativeCodegenBackend| match kind {
-        NativeCodegenBackend::Cranelift => backend.compile_checked(ir),
-        #[cfg(feature = "llvm")]
-        NativeCodegenBackend::Llvm => backend.compile_llvm_checked(ir),
+    let compile = |backend: SimpleBackend, ir: SimpleIR, kind: NativeCodegenBackend| {
+        match kind {
+            NativeCodegenBackend::Cranelift => backend.compile_checked(ir),
+            #[cfg(feature = "llvm")]
+            NativeCodegenBackend::Llvm => backend.compile_llvm_checked(ir),
+        }
+        .map_err(admission_refusal)
     };
     const STATEMENT: &str = "class:m:P";
     let layout_ops = || {
@@ -2449,10 +2462,13 @@ fn program_slot_objects_import_stable_symbols_and_bind_program_owned_dense_value
     let _guard = acquire_backend_env_lock();
     let _backend_env = ScopedEnvVar::set("MOLT_BACKEND", None);
     let _trace_env = ScopedEnvVar::set("MOLT_BACKEND_EMIT_TRACES", None);
-    let compile = |backend: SimpleBackend, ir: SimpleIR, kind: NativeCodegenBackend| match kind {
-        NativeCodegenBackend::Cranelift => backend.compile_checked(ir),
-        #[cfg(feature = "llvm")]
-        NativeCodegenBackend::Llvm => backend.compile_llvm_checked(ir),
+    let compile = |backend: SimpleBackend, ir: SimpleIR, kind: NativeCodegenBackend| {
+        match kind {
+            NativeCodegenBackend::Cranelift => backend.compile_checked(ir),
+            #[cfg(feature = "llvm")]
+            NativeCodegenBackend::Llvm => backend.compile_llvm_checked(ir),
+        }
+        .map_err(admission_refusal)
     };
     let symbol = program_slot_symbol(ProgramSlotKind::Code, "molt_main");
     let module_symbol = program_slot_symbol(ProgramSlotKind::Module, "molt_main");

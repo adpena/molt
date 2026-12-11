@@ -53,7 +53,8 @@ pub(crate) fn prepare_stdlib_partition(
         request.explicit_stdlib_modules,
         &module_registry_roots,
         split_names,
-    );
+    )
+    .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
     ensure_output_parent_dir(stdlib_path.to_str().unwrap_or(""))?;
 
     let current_partition_manifest = shared_stdlib_partition_manifest(

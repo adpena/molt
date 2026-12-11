@@ -311,54 +311,48 @@ fn call_signature_mismatch_fails_closed_at_codegen() {
     );
 }
 
-fn compile_missing_static_target_symbol(kind: OpKind) {
-    compile_function_to_clif_text(
-        vec![FunctionIR {
-            module: None,
-            return_abi: molt_ir::FunctionReturnAbi::Void,
-            name: "caller".to_string(),
-            params: Vec::new(),
-            ops: vec![
-                OpIR {
-                    args: Some(vec!["callee".to_string()]),
-                    out: Some("result".to_string()),
-                    ..OpIR::new(kind)
-                },
-                OpIR {
-                    ..OpIR::new(OpKind::RetVoid)
-                },
-            ],
-            param_types: None,
-            source_file: None,
-            is_extern: false,
-            codegen_partition: false,
-            frame_locals_exposed: false,
-            entries_resolved: false,
-            code_temperature: Default::default(),
-            execution_kind: Default::default(),
-            parameter_custody: Vec::new(),
-            execution_context: Default::default(),
-        }],
-        "caller",
-    );
+fn missing_static_target_symbol(kind: OpKind) -> molt_ir::function_table::FunctionReferenceError {
+    let mut functions = vec![FunctionIR {
+        module: None,
+        return_abi: molt_ir::FunctionReturnAbi::Void,
+        name: "caller".to_string(),
+        params: Vec::new(),
+        ops: vec![
+            OpIR {
+                args: Some(vec!["callee".to_string()]),
+                out: Some("result".to_string()),
+                ..OpIR::new(kind)
+            },
+            OpIR {
+                ..OpIR::new(OpKind::RetVoid)
+            },
+        ],
+        param_types: None,
+        source_file: None,
+        is_extern: false,
+        codegen_partition: false,
+        frame_locals_exposed: false,
+        entries_resolved: false,
+        code_temperature: Default::default(),
+        execution_kind: Default::default(),
+        parameter_custody: Vec::new(),
+        execution_context: Default::default(),
+    }];
+    molt_ir::function_table::resolve_function_references(&mut functions).unwrap_err()
 }
 
 #[test]
-#[should_panic(expected = "call missing static target symbol")]
-fn call_missing_target_symbol_fails_closed_at_codegen() {
-    compile_missing_static_target_symbol(OpKind::Call);
-}
-
-#[test]
-#[should_panic(expected = "call_internal missing static target symbol")]
-fn call_internal_missing_target_symbol_fails_closed_at_codegen() {
-    compile_missing_static_target_symbol(OpKind::CallInternal);
-}
-
-#[test]
-#[should_panic(expected = "call_guarded missing static target symbol")]
-fn call_guarded_missing_target_symbol_fails_closed_at_codegen() {
-    compile_missing_static_target_symbol(OpKind::CallGuarded);
+fn a_call_without_its_target_symbol_fails_closed_at_decode() {
+    for kind in [OpKind::Call, OpKind::CallInternal, OpKind::CallGuarded] {
+        assert_eq!(
+            missing_static_target_symbol(kind),
+            molt_ir::function_table::FunctionReferenceError::MissingTarget {
+                function: "caller".to_string(),
+                op_index: 0,
+                kind,
+            }
+        );
+    }
 }
 
 #[test]
