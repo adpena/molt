@@ -36,6 +36,7 @@ fn link_projection_counts_runtime_demand_through_a_published_cell() {
                 extension: false,
                 init_symbol: Some("initialize".into()),
                 static_cells: Some(1),
+                builtins: Default::default(),
             }],
             ..Default::default()
         }),
