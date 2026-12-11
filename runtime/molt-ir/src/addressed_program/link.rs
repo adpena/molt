@@ -3,7 +3,7 @@
 use crate::intrinsic_names_generated::{INTRINSIC_SYMBOLS, canonical_intrinsic_name};
 use crate::runtime_fn_generated::RuntimeFn;
 use crate::tir::op_kinds_generated::{SimpleIrCallTargetRole, simpleir_call_target_role};
-use crate::{FunctionIR, FunctionId, FunctionReferenceRole, OpKind};
+use crate::{FunctionIR, FunctionId, OpKind};
 use std::collections::{BTreeMap, BTreeSet};
 use std::mem::size_of;
 
@@ -11,8 +11,6 @@ use std::mem::size_of;
 pub struct LinkSite {
     pub position: usize,
     pub symbol: Box<str>,
-    pub callee: Option<FunctionId>,
-    pub role: FunctionReferenceRole,
     pub direct_call: bool,
     pub shadowable_intrinsic: Option<RuntimeFn>,
 }
@@ -35,7 +33,10 @@ fn intrinsic(name: &str) -> Option<RuntimeFn> {
 }
 
 impl FunctionLinkFacts {
-    pub fn of(function: &FunctionIR, symbol_of: impl Fn(FunctionId) -> Box<str>) -> Self {
+    pub fn of<'a>(
+        function: &FunctionIR,
+        extern_symbol: impl Fn(FunctionId) -> Option<&'a str>,
+    ) -> Self {
         let mut runtime_entries = BTreeSet::new();
         let mut sites = Vec::new();
         let mut builtin_callable_symbols = BTreeSet::new();
@@ -49,28 +50,25 @@ impl FunctionLinkFacts {
             {
                 runtime_entries.insert(runtime);
             }
-            let role = op.kind.function_reference_role();
             let direct_call = op.kind == OpKind::Call;
             let literal = matches!(op.kind, OpKind::ConstStr | OpKind::BuiltinFunc);
             let shadowable = matches!(
                 simpleir_call_target_role(op.kind),
                 Some(SimpleIrCallTargetRole::ExternalOrRuntime)
             ) || op.kind.has_function_reference_s_value();
-            let has_edge = matches!(
-                role,
-                FunctionReferenceRole::Optional | FunctionReferenceRole::Required
-            );
-            if !has_edge && !direct_call && !literal && !shadowable {
+            if !direct_call && !literal && !shadowable {
                 continue;
             }
-            let symbol = op
-                .callee
-                .map(&symbol_of)
-                .or_else(|| op.s_value.as_deref().map(Box::from));
+            // A bound body contributes its typed edge. Only an external
+            // declaration or an unbound wire symbol can name a runtime entry.
+            let symbol = match op.callee {
+                Some(id) => extern_symbol(id),
+                None => op.s_value.as_deref(),
+            };
             let Some(symbol) = symbol else {
                 continue;
             };
-            let candidate = intrinsic(&symbol);
+            let candidate = intrinsic(symbol);
             if literal {
                 runtime_entries.extend(candidate);
             }
@@ -79,12 +77,10 @@ impl FunctionLinkFacts {
             } else {
                 None
             };
-            if has_edge || direct_call || shadowable_intrinsic.is_some() {
+            if direct_call || shadowable_intrinsic.is_some() {
                 sites.push(LinkSite {
                     position,
-                    symbol,
-                    callee: op.callee,
-                    role,
+                    symbol: symbol.into(),
                     direct_call,
                     shadowable_intrinsic,
                 });
