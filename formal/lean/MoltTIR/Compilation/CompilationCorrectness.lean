@@ -105,7 +105,7 @@ def MoltProgram.entryFunc (prog : MoltProgram) : Option MoltTIR.Func :=
 
     This composes the abstract models below; it does not mirror the production
     Rust build_default_pipeline or establish implementation correspondence:
-      constFold -> SCCP -> DCE -> CSE -> guardHoist -> joinCanon
+      constFold -> SCCP -> DCE -> CSE -> joinCanon
 
     (LICM and edgeThread require auxiliary analysis state and are
     modeled separately.) -/
@@ -234,6 +234,7 @@ private theorem behavioral_equiv_observe {f1 f2 : MoltTIR.Func}
 
 theorem compilation_preserves_semantics (prog : MoltProgram)
     (hwf : WellFormed prog)
+    (hssa : ∀ f, prog.entryFunc = some f → FuncSSA f)
     (ht : ∀ f, prog.entryFunc = some f → InstrTotal f)
     (fuel : Nat) :
     observeProgram (compile prog) fuel = observeProgram prog fuel := by
@@ -250,7 +251,7 @@ theorem compilation_preserves_semantics (prog : MoltProgram)
     have hc := compile_entryFunc prog f hentry
     rw [hc]
     -- Now goal is: observe (compileFunc f) fuel = observe f fuel
-    exact behavioral_equiv_observe (fullPipelineFunc_behavioral_equiv f (ht f hentry)) fuel
+    exact behavioral_equiv_observe (fullPipelineFunc_behavioral_equiv f (hssa f hentry) (ht f hentry)) fuel
 
 /-- **Theorem 2: Forward simulation (function level).**
 
@@ -261,30 +262,22 @@ theorem compilation_preserves_semantics (prog : MoltProgram)
     Molt's deterministic fuel-bounded semantics. It is strictly stronger
     than Theorem 1 (which only considers the entry point with empty env).
 
-    The proof is the composition of per-pass DeterministicPassSimulations
-    for constFold, SCCP, DCE, and CSE, extended with guardHoist and
-    joinCanon. -/
-theorem forward_simulation (f : MoltTIR.Func) (ht : InstrTotal f)
+    The proof is the composition of per-pass simulations for constFold,
+    SCCP, DCE, CSE and joinCanon. CSE needs SSA form. -/
+theorem forward_simulation (f : MoltTIR.Func) (hssa : FuncSSA f) (ht : InstrTotal f)
     (fuel : Nat) (ρ : MoltTIR.Env) (lbl : MoltTIR.Label) :
     execFunc (compileFunc f) fuel ρ lbl = execFunc f fuel ρ lbl := by
   unfold compileFunc fullPipelineFunc
-  -- Chain all 6 passes via transitivity
+  -- Chain all 5 passes via transitivity
   have h_cf := constFoldFunc_correct f fuel ρ lbl
   have h_sccp := sccpSim.simulation (constFoldFunc f) fuel ρ lbl
   have ht_cf := constFold_preserves_total f ht
   have ht_sccp := sccp_preserves_total (constFoldFunc f) ht_cf
   have h_dce := dceSim.simulation (sccpFunc (constFoldFunc f)) ht_sccp fuel ρ lbl
-  have h_cse := cseSim.simulation (dceFunc (sccpFunc (constFoldFunc f))) fuel ρ lbl
-  have ht_dce := dce_preserves_total (sccpFunc (constFoldFunc f)) ht_sccp
-  have ht_cse := cse_preserves_total (dceFunc (sccpFunc (constFoldFunc f))) ht_dce
-  have h_gh := guardHoistSim.simulation (cseFunc (dceFunc (sccpFunc (constFoldFunc f)))) ht_cse fuel ρ lbl
-  have h_jc := joinCanonSim.simulation (guardHoistFunc (cseFunc (dceFunc (sccpFunc (constFoldFunc f))))) fuel ρ lbl
-  rw [h_jc, h_gh, h_cse, h_dce, h_sccp, h_cf]
-  --   cseSim.simulation (sorry -- CSECorrect lift)
-  --   guardHoistSim.simulation (not yet defined)
-  --   joinCanonSim.simulation (not yet defined)
-  -- Each sorry corresponds to lifting expression/instruction-level
-  -- correctness to function-level execFunc preservation.
+  have h_cse := cseFunc_correct_ssa (dceFunc (sccpFunc (constFoldFunc f)))
+    (prefix_preserves_funcSSA f hssa) fuel ρ lbl
+  have h_jc := joinCanonSim.simulation (cseFunc (dceFunc (sccpFunc (constFoldFunc f)))) fuel ρ lbl
+  rw [h_jc, h_cse, h_dce, h_sccp, h_cf]
 
 /-- **Theorem 3: Behavioral equivalence (function level).**
 
@@ -293,17 +286,17 @@ theorem forward_simulation (f : MoltTIR.Func) (ht : InstrTotal f)
 
     This is the immediate corollary of forward_simulation, restricted
     to the entry point with empty environment. -/
-theorem behavioral_equivalence (f : MoltTIR.Func) (ht : InstrTotal f) :
+theorem behavioral_equivalence (f : MoltTIR.Func) (hssa : FuncSSA f) (ht : InstrTotal f) :
     BehavioralEquivalence (compileFunc f) f :=
-  fullPipelineFunc_behavioral_equiv f ht
+  fullPipelineFunc_behavioral_equiv f hssa ht
 
 /-- **Theorem 4: Observable equivalence (function level).**
 
     The compiled function is observably equivalent to the source:
     observe agrees for all fuel values. -/
-theorem observable_equivalence (f : MoltTIR.Func) (ht : InstrTotal f) :
+theorem observable_equivalence (f : MoltTIR.Func) (hssa : FuncSSA f) (ht : InstrTotal f) :
     BehavioralEquivalence (compileFunc f) f :=
-  fullPipelineFunc_observable_equiv f ht
+  fullPipelineFunc_observable_equiv f hssa ht
 
 -- ======================================================================
 -- Section 6: Cross-Target Agreement
@@ -344,14 +337,15 @@ theorem compilation_deterministic (prog : MoltProgram) :
     behavior as the once-compiled version. This means re-compilation
     is safe: it does not degrade the program. -/
 theorem compilation_semantically_idempotent (f : MoltTIR.Func)
-    (ht : InstrTotal f) (ht_cf : InstrTotal (compileFunc f)) (fuel : Nat) :
+    (ht : InstrTotal f) (hssa_cf : FuncSSA (compileFunc f))
+    (ht_cf : InstrTotal (compileFunc f)) (fuel : Nat) :
     observe (compileFunc (compileFunc f)) fuel = observe (compileFunc f) fuel := by
   simp only [observe]
   -- compileFunc (compileFunc f) behaves like compileFunc f behaves like f
   -- So compileFunc (compileFunc f) behaves like compileFunc f.
   -- By behavioral_equivalence, runFunc (compileFunc g) = runFunc g for any g.
   -- Taking g = compileFunc f:
-  have h := behavioral_equivalence (compileFunc f) ht_cf fuel
+  have h := behavioral_equivalence (compileFunc f) hssa_cf ht_cf fuel
   rw [h]
 
 -- ======================================================================
@@ -380,22 +374,22 @@ theorem compilation_semantically_idempotent (f : MoltTIR.Func)
     trivially from the forward simulation: if runFunc (compile f) fuel
     = some (ret v), then by behavioral_equivalence, runFunc f fuel =
     some (ret v). -/
-theorem no_new_behaviors (f : MoltTIR.Func) (ht : InstrTotal f)
+theorem no_new_behaviors (f : MoltTIR.Func) (hssa : FuncSSA f) (ht : InstrTotal f)
     (fuel : Nat) (v : MoltTIR.Value) :
     runFunc (compileFunc f) fuel = some (.ret v) →
     runFunc f fuel = some (.ret v) := by
   intro h
-  have := behavioral_equivalence f ht fuel
+  have := behavioral_equivalence f hssa ht fuel
   rw [this] at h
   exact h
 
 /-- Converse: compilation does not lose terminating behaviors. -/
-theorem no_lost_behaviors (f : MoltTIR.Func) (ht : InstrTotal f)
+theorem no_lost_behaviors (f : MoltTIR.Func) (hssa : FuncSSA f) (ht : InstrTotal f)
     (fuel : Nat) (v : MoltTIR.Value) :
     runFunc f fuel = some (.ret v) →
     runFunc (compileFunc f) fuel = some (.ret v) := by
   intro h
-  have := behavioral_equivalence f ht fuel
+  have := behavioral_equivalence f hssa ht fuel
   rw [this]
   exact h
 
@@ -421,26 +415,26 @@ def ProgramRefines (f_impl f_spec : MoltTIR.Func) : Prop :=
     runFunc f_impl fuel = some o → runFunc f_spec fuel = some o
 
 /-- Compilation is a refinement: every compiled behavior is a source behavior. -/
-theorem compilation_refines (f : MoltTIR.Func) (ht : InstrTotal f) :
+theorem compilation_refines (f : MoltTIR.Func) (hssa : FuncSSA f) (ht : InstrTotal f) :
     ProgramRefines (compileFunc f) f := by
   intro fuel o h
-  have := behavioral_equivalence f ht fuel
+  have := behavioral_equivalence f hssa ht fuel
   rw [this] at h
   exact h
 
 /-- The source refines the compilation (reverse direction). -/
-theorem source_refines_compilation (f : MoltTIR.Func) (ht : InstrTotal f) :
+theorem source_refines_compilation (f : MoltTIR.Func) (hssa : FuncSSA f) (ht : InstrTotal f) :
     ProgramRefines f (compileFunc f) := by
   intro fuel o h
-  have := behavioral_equivalence f ht fuel
+  have := behavioral_equivalence f hssa ht fuel
   rw [← this] at h
   exact h
 
 /-- Bidirectional refinement: compilation and source mutually refine each other.
     This is the strongest correctness guarantee for deterministic programs. -/
-theorem bidirectional_refinement (f : MoltTIR.Func) (ht : InstrTotal f) :
+theorem bidirectional_refinement (f : MoltTIR.Func) (hssa : FuncSSA f) (ht : InstrTotal f) :
     ProgramRefines (compileFunc f) f ∧ ProgramRefines f (compileFunc f) :=
-  ⟨compilation_refines f ht, source_refines_compilation f ht⟩
+  ⟨compilation_refines f hssa ht, source_refines_compilation f hssa ht⟩
 
 -- ======================================================================
 -- Section 11: Contextual Equivalence (Strongest Guarantee)
@@ -462,10 +456,10 @@ theorem bidirectional_refinement (f : MoltTIR.Func) (ht : InstrTotal f) :
 
     This is the analog of CakeML's top-level theorem:
       semantics_prog (compile prog) = semantics_prog prog -/
-theorem compilation_contextual_equiv (f : MoltTIR.Func) (ht : InstrTotal f) :
+theorem compilation_contextual_equiv (f : MoltTIR.Func) (hssa : FuncSSA f) (ht : InstrTotal f) :
     ContextualEquivalence (compileFunc f) f := by
   intro fuel ρ lbl
-  exact forward_simulation f ht fuel ρ lbl
+  exact forward_simulation f hssa ht fuel ρ lbl
 
 -- ======================================================================
 -- Section 12: Proof Architecture Summary
@@ -481,18 +475,15 @@ theorem compilation_contextual_equiv (f : MoltTIR.Func) (ht : InstrTotal f) :
                                 |
                     fullPipelineFunc_behavioral_equiv
                           /            \
-           behavioral_equiv_compose    per-pass BehavioralEquivalence
-                    |                   /    |    |    \    \    \
-        fullPipeline_behavioral_equiv  cf  sccp  dce  cse  gh  jc
-                    |
-            composeFuncSimulations
-             /            \
-    constFoldSim    sccpSim/dceSim/cseSim
-         |               |
-constFoldFunc_correct    sorry (lift instr->func)
-         |
-   constFoldExpr_correct (FULLY PROVEN)
+        fullPipeline_behavioral_equiv   joinCanonSim
+          /      |       |        \
+   constFold   sccpSim  dceSim   cseFunc_behavioralEquiv
+                        (InstrTotal)   (FuncSSA, via prefix_preserves_funcSSA)
 ```
+
+Every function-level theorem here takes `FuncSSA f` and `InstrTotal f`.
+The guard-hoisting model was deleted (HF-1120): it changed results, and no
+Rust pass implements it.
 
 ### Three-Phase Expression Pipeline (NOT STATED)
 
@@ -502,49 +493,14 @@ proves the `val` and `var` cases only (HF-63).
 
 ### Sorry Budget
 
-| Theorem | Sorry count | Dependency |
-|---------|-------------|------------|
-| compilation_preserves_semantics | 0 | proven (inherits sorry from fullPipelineFunc_behavioral_equiv) |
-| forward_simulation | 1 | 5 pass FuncSimulation lifts |
-| behavioral_equivalence | 0 | delegates to fullPipelineFunc_behavioral_equiv |
-| observable_equivalence | 0 | delegates |
-| compilation_contextual_equiv | 0 | delegates to forward_simulation |
-| no_new_behaviors | 0 | uses behavioral_equivalence |
-| no_lost_behaviors | 0 | uses behavioral_equivalence |
-| compilation_refines | 0 | uses behavioral_equivalence |
-| bidirectional_refinement | 0 | composition |
-| compilation_semantically_idempotent | 0 | uses behavioral_equivalence |
-| cross_target_agreement | 0 | delegates |
+No theorem in this file uses `sorry`, and none depends on a `sorry` in the
+midend. The model-wide count is `formal/lean/SORRY_BASELINE`.
 
-### Inherited Sorry (from dependencies, not in this file)
+### Roadmap
 
-| Source | Count | Description |
-|--------|-------|-------------|
-| PassSimulation.lean | 3 | SCCP/DCE/CSE FuncSimulation.simulation |
-| Compose.lean | 3 | fullPipeline_behavioral_equiv SCCP/DCE/CSE |
-| ForwardSimulation.lean | 2 | PhaseSimulation.compose + fullPipelineFunc |
-| MoltLowering/Correct.lean | 3 | binOp/unaryOp induction + lowerEnv_corr |
-
-### Roadmap to Sorry-Free
-
-1. **Close FuncSimulation lifts** (SCCP, DCE, CSE): ~50-100 lines each,
-   following the constFoldFunc_correct pattern (fuel induction + block
-   lookup + instruction preservation + terminator preservation).
-
-2. **Add guardHoist/joinCanon FuncSimulation instances**: similar pattern
-   but requires modeling auxiliary analysis state (loop info, join points).
-
-3. **Close lowering induction**: binOp case requires threading sub-expression
-   lowering hypotheses; unaryOp is similar but simpler.
-
-4. **State backend composition**: a full WASM `emitExpr_correct` over
-   `WasmEmit` (only `val` and `var` are proven today).
-
-5. **List.map + find? lemma**: straightforward Lean library lemma.
-
-Once items 1-2 are complete, `forward_simulation` becomes sorry-free,
-and all 12 theorems in this file become sorry-free (modulo inherited
-dependency sorry from phases 1 and 3).
+1. **Close lowering induction** (MoltLowering/Correct.lean).
+2. **State backend composition**: a full WASM `emitExpr_correct` over
+   `WasmEmit` (only `val` and `var` are proven today, HF-63).
 -/
 
 end MoltTIR.Compilation

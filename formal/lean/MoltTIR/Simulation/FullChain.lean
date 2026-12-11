@@ -14,7 +14,7 @@
     `lowering_preserves_eval`: evalPyExpr pyEnv e = pv  →  evalExpr tirEnv (lower e) = lower pv
 
   Phase 2 (Passes/FullPipeline.lean + Simulation/Compose.lean):
-    TIR midend pipeline (constFold → SCCP → DCE → LICM → CSE → guardHoist →
+    TIR midend pipeline (constFold → SCCP → DCE → LICM → CSE →
     joinCanon → edgeThread) preserves expression semantics and function-level
     behavioral equivalence.
     `fullPipelineExpr_correct`: evalExpr ρ (pipeline e) = evalExpr ρ e
@@ -123,9 +123,9 @@ theorem phase2_midend_correct (σ : AbsEnv) (ρ : Env) (e : Expr)
     behaviorally equivalent functions.
 
     Re-export of fullPipeline_behavioral_equiv from Compose.lean. -/
-theorem phase2_midend_behavioral (f : Func) (ht : InstrTotal f) :
+theorem phase2_midend_behavioral (f : Func) (hssa : FuncSSA f) (ht : InstrTotal f) :
     BehavioralEquivalence (cseFunc (dceFunc (sccpFunc (constFoldFunc f)))) f :=
-  fullPipeline_behavioral_equiv f ht
+  fullPipeline_behavioral_equiv f hssa ht
 
 -- ══════════════════════════════════════════════════════════════════
 -- Section 6: Function-level full chain
@@ -136,9 +136,9 @@ theorem phase2_midend_behavioral (f : Func) (ht : InstrTotal f) :
 
     This lifts the expression-level pipeline theorem to the function level
     via the BehavioralEquivalence from Compose.lean. -/
-theorem full_pipeline_observable_equiv (f : Func) (ht : InstrTotal f) :
+theorem full_pipeline_observable_equiv (f : Func) (hssa : FuncSSA f) (ht : InstrTotal f) :
     ObservablyEquivalent (cseFunc (dceFunc (sccpFunc (constFoldFunc f)))) f :=
-  behavioral_to_observable (phase2_midend_behavioral f ht)
+  behavioral_to_observable (phase2_midend_behavioral f hssa ht)
 
 -- ══════════════════════════════════════════════════════════════════
 -- Section 7: Cross-target agreement in the full chain
@@ -169,9 +169,9 @@ theorem full_pipeline_cross_target_agreement :
 /-- The midend pipeline satisfies adequacy: the simulation-based proof
     implies that the optimized program is contextually equivalent to
     the source (at the execFunc level). -/
-theorem full_pipeline_adequate (f : Func) (ht : InstrTotal f) :
+theorem full_pipeline_adequate (f : Func) (hssa : FuncSSA f) (ht : InstrTotal f) :
     ContextualEquivalence (cseFunc (dceFunc (sccpFunc (constFoldFunc f)))) f :=
-  fullPipeline_contextual_equiv f ht
+  fullPipeline_contextual_equiv f hssa ht
 
 -- ══════════════════════════════════════════════════════════════════
 -- Section 9: Proof status summary
@@ -193,16 +193,7 @@ The following sorry stubs are not in this file but are inherited transitively:
 
 | Dependency                          | Sorry count | Source file              |
 |-------------------------------------|-------------|--------------------------|
-| Phase 1: lowerExpr binOp/unaryOp   | 2           | MoltLowering/Correct     |
-| Phase 1: lowerEnv_corr             | 1           | MoltLowering/Correct     |
-| Phase 1: binOp_int_comm (mod)      | 1           | MoltLowering/Correct     |
-| Phase 2: sccpSim.simulation        | 1           | Simulation/PassSimulation |
-| Phase 2: dceSim.simulation         | 1           | Simulation/PassSimulation |
-| Phase 2: cseSim.simulation         | 1           | Simulation/PassSimulation |
-| Phase 2: funcSimulation→behavioral | 1           | Simulation/Diagram        |
-| Adequacy: toBehavioral             | 1           | Simulation/Adequacy       |
-| Adequacy: adequacy_behavioral      | 1           | Simulation/Adequacy       |
-| Pipeline: SCCP/DCE/CSE contextual  | 3           | Simulation/Adequacy       |
+| Phase 1: lowering                   | 1           | MoltLowering/Correct     |
 
 ### Architecture
 The proof is structured as three independently verifiable phases,
@@ -210,7 +201,7 @@ composed via simple transitivity. Each phase can be strengthened
 independently without affecting the others:
 
   Phase 1 (frontend):  Close lowerExpr binOp/unaryOp induction cases
-  Phase 2 (midend):    Close SCCP/DCE/CSE FuncSimulation instances
+  Phase 2 (midend):    Proven for `FuncSSA`, `InstrTotal` functions (no sorry)
   Phase 3 (backend):   Prove a general WASM emitExpr_correct, then compose it
 -/
 

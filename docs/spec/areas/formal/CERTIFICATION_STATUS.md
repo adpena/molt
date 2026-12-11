@@ -25,6 +25,20 @@ test evidence. The proposed
 [verified-build contract](../../../design/compiler_foundation_gap_analysis.md#two-way-coverage-for-a-verified-build)
 sets out the additional implementation and target checks.
 
+On 2026-12-11 (HF-1120), four axioms were found to prove `False`:
+`ssa_of_wellformed_tir`, `instrRhsTotal_of_welltyped`, `sccpWorklist_env_sound`,
+and, through its consumer, `guardHoistInstrs_correct`. Each stated a property
+of every program without a premise. They entered between 2026-03-14 and 2026-03-29, so the pipeline
+theorems were vacuous for about nine months. They are deleted. SSA is now a
+premise of CSE and of the pipeline theorems. The guard-hoisting model is
+deleted: it changed results, and no Rust pass implements it. Multi-block SCCP
+has no function-level theorem. Five axioms that concluded `True` or `x = x`
+are deleted too, so the model holds no axioms and the pipeline theorems depend
+only on Lean's standard axioms. The
+[axiom inventory](../../../../formal/lean/AXIOM_INVENTORY.md) states the rule, and
+[`AxiomRegressions.lean`](../../../../formal/lean/MoltTIR/Tests/AxiomRegressions.lean)
+holds the counterexamples. The March axiom table below predates this.
+
 ## March 2026 audit
 
 The scope, estimates, and recommendations below describe the March snapshot.

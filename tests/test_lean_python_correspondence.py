@@ -228,7 +228,6 @@ LEAN_PASS_SPECS = {
     "SCCP": ("SCCP.lean", "sccpFunc"),
     "CSE": ("CSE.lean", "cseFunc"),
     "LICM": ("LICM.lean", "licmFunc"),
-    "GuardHoist": ("GuardHoist.lean", "guardHoistFunc"),
     "JoinCanon": ("JoinCanon.lean", "joinCanonFunc"),
     "EdgeThread": ("EdgeThread.lean", "edgeThreadFunc"),
 }

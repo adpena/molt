@@ -14,6 +14,10 @@
   - MoltLowering/ (AST→TIR correctness)
   - EndToEnd + EndToEndProperties (pipeline-level properties)
 
+  This catalogue is historical. The live count is `formal/lean/SORRY_BASELINE`
+  (13 on 2026-12-11), checked by `tools/check_lean_sorry_count.py`; rows not
+  marked CLOSED may also be closed.
+
   Closed gaps (proven in this file):
   1. constFoldBlock_defs — constFold preserves block definitions
   2. constFoldExpr_idempotent — constant folding is a fixed point
@@ -68,7 +72,6 @@ namespace MoltTIR.Meta
   |16 | PassPreservesSSA     | sccpMulti_preserves_ssa                    | Hard       | Multi-pass SSA preservation  | P2       |
   |17 | PassPreservesSSA     | cse_preserves_ssa (3 sorry)                | Medium     | cseInstr_dst                 | P2       |
   |18 | PassPreservesSSA     | licm_preserves_ssa (3 sorry)               | Hard       | Dominance + loop structure   | P2       |
-  |19 | PassPreservesSSA     | guardHoist_preserves_ssa (3 sorry)         | Medium     | guardHoistInstr_dst          | P2       |
   |20 | PassPreservesSSA     | joinCanon_preserves_ssa (3 sorry)          | Medium     | joinCanonBlock_instrs/params | P2       |
   |21 | PassPreservesSSA     | edgeThread_preserves_ssa (3 sorry)         | Medium     | edgeThreadBlock_instrs       | P2       |
   |22 | Properties.lean      | ssa_no_orphan_defs                         | Medium     | Def-use path analysis        | P2       |
@@ -79,12 +82,12 @@ namespace MoltTIR.Meta
 
   | # | File                 | Theorem / location                         | Difficulty | Deps                        | Priority |
   |---|----------------------|--------------------------------------------|------------|-----------------------------|----------|
-  |25 | PassSimulation.lean  | dceSim.simulation                          | Medium     | dce_instrs_agreeOn lift      | P1       |
-  |26 | PassSimulation.lean  | sccpSim.simulation                         | Medium     | sccpExpr_correct lift        | P1       |
-  |27 | PassSimulation.lean  | cseSim.simulation                          | Hard       | AvailMap threading + SSA     | P2       |
-  |28 | Compose.lean         | funcSimulation_to_behavioral               | Easy       | Entry preservation           | P1       |
-  |29 | Compose.lean         | fullPipeline_behavioral_equiv (3 sorry)    | Depends    | dceSim, sccpSim, cseSim     | P1       |
-  |30 | Diagram.lean         | FuncSimulation.toBehavioralEquiv           | Easy       | Entry preservation           | P2       |
+  |25 | PassSimulation.lean  | dceSim.simulation — CLOSED                 | Medium     | dce_instrs_agreeOn lift      | P1       |
+  |26 | PassSimulation.lean  | sccpSim.simulation — CLOSED                | Medium     | sccpExpr_correct lift        | P1       |
+  |27 | PassSimulation.lean  | cseFunc_behavioralEquiv — CLOSED (FuncSSA premise; the SSA axiom was false, HF-1120) | Hard | AvailMap threading + SSA | P2 |
+  |28 | Compose.lean         | funcSimulation_to_behavioral — CLOSED      | Easy       | Entry preservation           | P1       |
+  |29 | Compose.lean         | fullPipeline_behavioral_equiv — CLOSED (FuncSSA, InstrTotal premises) | Depends | prefix_preserves_funcSSA | P1 |
+  |30 | Diagram.lean         | FuncSimulation.toBehavioralEquiv — CLOSED  | Easy       | Entry preservation           | P2       |
 
   ### Runtime/
 
@@ -288,17 +291,10 @@ theorem constFoldFunc_entry (f : MoltTIR.Func) :
   None currently. The expression-level endToEnd_correct is sorry-free.
 
   ### P1 — High priority (next milestone)
-  - dceSim.simulation: lift dce_instrs_agreeOn to function level.
-    Strategy: fuel induction, using dceBlock_term (DCE preserves terminator)
-    and dceFunc_blocks_some/none.
-  - sccpSim.simulation: lift sccpExpr_correct to function level.
-    Strategy: analogous to constFoldFunc_correct pattern.
-  - fullPipeline_behavioral_equiv: depends on dceSim and sccpSim.
   - PassPreservesSSA (constFold, DCE, SCCP): use constFoldBlock_defs_proven
     and analogous lemmas.
 
   ### P2 — Medium priority
-  - cseSim.simulation: requires SSA freshness threading.
   - All remaining PassPreservesSSA proofs.
   - Runtime ownership/safety proofs.
   - Abstract interpretation lattice properties.

@@ -22,7 +22,6 @@ lean_lib MoltTIR where
              `MoltTIR.Passes.SCCPMulti, `MoltTIR.Passes.SCCPMultiCorrect,
              `MoltTIR.Passes.LICM, `MoltTIR.Passes.LICMCorrect,
              `MoltTIR.Passes.CSE, `MoltTIR.Passes.CSECorrect,
-             `MoltTIR.Passes.GuardHoist, `MoltTIR.Passes.GuardHoistCorrect,
              `MoltTIR.Passes.JoinCanon, `MoltTIR.Passes.JoinCanonCorrect,
              `MoltTIR.Passes.EdgeThread, `MoltTIR.Passes.EdgeThreadCorrect,
              `MoltTIR.Passes.Pipeline, `MoltTIR.Passes.FullPipeline,
@@ -67,7 +66,8 @@ lean_lib MoltTIR where
              `MoltTIR.Semantics.ExceptionModel,
              `MoltTIR.Passes.BCECorrect, `MoltTIR.Passes.TypeRefine,
              `MoltTIR.Termination.PassTermination,
-             `MoltTIR.Tests.CapabilityGate, `MoltTIR.Tests.Smoke]
+             `MoltTIR.Tests.CapabilityGate, `MoltTIR.Tests.Smoke,
+             `MoltTIR.Tests.AxiomRegressions]
 
 lean_lib MoltPython where
   srcDir := "."

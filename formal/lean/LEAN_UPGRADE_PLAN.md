@@ -38,7 +38,7 @@ statement changed.
 
 | Lean change | File | Fix |
 |-------------|------|-----|
-| v4.31.0 #13243: structure-instance patterns no longer fill fields from default values | `MoltTIR/Passes/GuardHoist.lean` | `instrGuardExpr` now matches `{ rhs := .un .not (.var x), .. }`. The old pattern filled `fast_int_hint := false` and `fast_float_hint := false` from the defaults, so an instruction with a type hint was never a guard. Guard identity now depends only on the RHS, as the docstring says. |
+| v4.31.0 #13243: structure-instance patterns no longer fill fields from default values | `MoltTIR/Passes/GuardHoist.lean` (deleted 2026-12-11, HF-1120) | `instrGuardExpr` now matches `{ rhs := .un .not (.var x), .. }`. The old pattern filled `fast_int_hint := false` and `fast_float_hint := false` from the defaults, so an instruction with a type hint was never a guard. Guard identity now depends only on the RHS, as the docstring says. |
 | On 4.34.1, `simp [...] at hp` turns membership in a `List.filter` of a closed list into a disjunction plus a residual `match`; 4.28.0 computed the filtered list | `MoltTIR/Meta/Completeness.lean` | `exprPasses_all_verified` first proves `exprTransformingPasses = [.constFold, .sccp, .cse]` by `rfl`, rewrites, then splits the membership with `List.mem_cons`. |
 
 ### Warnings fixed

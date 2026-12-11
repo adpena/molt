@@ -39,7 +39,7 @@ namespace MoltTIR
     The proof chains individual pass correctness theorems via transitivity:
       constFoldExpr_correct ∘ sccpExpr_correct ∘ cseExpr_correct
 
-    The remaining 5 passes (DCE, LICM, GuardHoist, JoinCanon, EdgeThread)
+    The remaining 4 passes (DCE, LICM, JoinCanon, EdgeThread)
     preserve expression semantics trivially because they do not modify
     expression ASTs — they restructure instructions, blocks, and terminators.
 
@@ -138,7 +138,6 @@ theorem fullChain_correct (σ : AbsEnv) (ρ : Env) (e : Expr)
 - DCE instruction-level correctness (dce_instrs_agreeOn)
 - LICM loop-invariant expression evaluation (licm_instr_correct)
 - CSE expression correctness under sound avail map (cseExpr_correct)
-- GuardHoist non-guard instruction preservation (guardHoistInstr_correct)
 - EdgeThread terminator correctness for known branches
 - JoinCanon instruction preservation (joinCanon_instr_semantics_preserved)
 - Full midend pipeline expression correctness (endToEnd_correct)
@@ -148,7 +147,6 @@ theorem fullChain_correct (σ : AbsEnv) (ρ : Env) (e : Expr)
 - SCCP expression correctness: sound except for var-case definedness
   (absEvalExpr_sound var-case sorry closed via AbsEnvStrongSound migration)
 - JoinCanon terminator variable preservation (1 sorry)
-- GuardHoist full guard-semantics model (partial)
 
 ### Not Yet Formalized
 - Python AST → TIR lowering (frontend phase)

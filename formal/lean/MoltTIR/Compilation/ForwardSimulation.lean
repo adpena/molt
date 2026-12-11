@@ -379,9 +379,9 @@ structure MidendSimulation where
       (havail : AvailMapSound avail ρ),
     evalExpr ρ (fullPipelineExpr σ avail e) = evalExpr ρ e
   /-- The midend pipeline produces behaviorally equivalent functions
-      for well-typed (InstrTotal) IR. -/
+      for SSA (FuncSSA), well-typed (InstrTotal) IR. -/
   preserves_func :
-    ∀ (f : MoltTIR.Func), InstrTotal f →
+    ∀ (f : MoltTIR.Func), FuncSSA f → InstrTotal f →
     BehavioralEquivalence (cseFunc (dceFunc (sccpFunc (constFoldFunc f)))) f
 
 /-- The midend simulation instance. -/
@@ -412,7 +412,7 @@ theorem midendSimulation : MidendSimulation where
     "all finite prefixes of the execution trace agree."
 
     Structure of the proof:
-    1. fullPipelineFunc = joinCanon . guardHoist . cse . dce . sccp . constFold
+    1. fullPipelineFunc = joinCanon . cse . dce . sccp . constFold
     2. Each pass has a FuncSimulation (Diagram.lean + PassSimulation.lean)
     3. FuncSimulations compose (Compose.lean: composeFuncSimulations)
     4. FuncSimulation implies BehavioralEquivalence (Diagram.lean)
@@ -420,39 +420,29 @@ theorem midendSimulation : MidendSimulation where
 
     Therefore fullPipelineFunc preserves BehavioralEquivalence. -/
 theorem fullPipelineFunc_behavioral_equiv (f : MoltTIR.Func)
-    (ht : InstrTotal f) :
+    (hssa : FuncSSA f) (ht : InstrTotal f) :
     BehavioralEquivalence (fullPipelineFunc f) f := by
-  -- fullPipelineFunc = joinCanon . guardHoist . cse . dce . sccp . constFold
+  -- fullPipelineFunc = joinCanon . cse . dce . sccp . constFold
   unfold fullPipelineFunc
   -- Step 1: cse . dce . sccp . constFold preserves behavior
   have h_inner : BehavioralEquivalence
       (cseFunc (dceFunc (sccpFunc (constFoldFunc f)))) f :=
-    fullPipeline_behavioral_equiv f ht
-  -- Step 2: guardHoist preserves behavior (via FuncSimulationWT, requires InstrTotal)
-  have h_gh : BehavioralEquivalence
-      (guardHoistFunc (cseFunc (dceFunc (sccpFunc (constFoldFunc f)))))
-      (cseFunc (dceFunc (sccpFunc (constFoldFunc f)))) :=
-    guardHoistSim.toBehavioralEquiv
-      (cseFunc (dceFunc (sccpFunc (constFoldFunc f))))
-      (cse_preserves_total _
-        (dce_preserves_total _
-          (sccp_preserves_total _
-            (constFold_preserves_total f ht))))
-  -- Step 3: joinCanon preserves behavior (fully proven, no sorry)
+    fullPipeline_behavioral_equiv f hssa ht
+  -- Step 2: joinCanon preserves behavior (fully proven, no sorry)
   have h_jc : BehavioralEquivalence
-      (joinCanonFunc (guardHoistFunc (cseFunc (dceFunc (sccpFunc (constFoldFunc f))))))
-      (guardHoistFunc (cseFunc (dceFunc (sccpFunc (constFoldFunc f))))) :=
-    joinCanonSim.toBehavioralEquiv (guardHoistFunc (cseFunc (dceFunc (sccpFunc (constFoldFunc f)))))
+      (joinCanonFunc (cseFunc (dceFunc (sccpFunc (constFoldFunc f)))))
+      (cseFunc (dceFunc (sccpFunc (constFoldFunc f)))) :=
+    joinCanonSim.toBehavioralEquiv (cseFunc (dceFunc (sccpFunc (constFoldFunc f))))
   -- Chain via transitivity
-  exact h_jc.trans (h_gh.trans h_inner)
+  exact h_jc.trans h_inner
 
 /-- The full pipeline produces observably equivalent functions.
     TODO(formal, owner:compiler, milestone:M4, priority:P1, status:partial):
     ObservablyEquivalent and behavioral_to_observable are not yet defined. -/
 theorem fullPipelineFunc_observable_equiv (f : MoltTIR.Func)
-    (ht : InstrTotal f) :
+    (hssa : FuncSSA f) (ht : InstrTotal f) :
     BehavioralEquivalence (fullPipelineFunc f) f :=
-  fullPipelineFunc_behavioral_equiv f ht
+  fullPipelineFunc_behavioral_equiv f hssa ht
 
 -- ======================================================================
 -- Section 8: Three-Phase Composition (Expression Level)
@@ -482,12 +472,12 @@ theorem fullPipelineFunc_observable_equiv (f : MoltTIR.Func)
 ### Sorry in This File
 - None. All sorrys have been closed:
   - `PhaseSimulation.compose` now takes a receptiveness parameter (no sorry).
-  - `fullPipelineFunc_behavioral_equiv` now takes InstrTotal as hypothesis (no sorry).
+  - `fullPipelineFunc_behavioral_equiv` takes FuncSSA and InstrTotal as hypotheses (no sorry).
   joinCanon is fully proven via buildJoinMap identity mapping.
 
 ### Sorry Inherited from Dependencies
 - Phase 1 (lowering): 2 sorry in binOp/unaryOp inductive cases
-- Phase 2 (midend): 2 sorry in CSE/GuardHoist FuncSimulation instances
+- Phase 2 (midend): none; CSE takes a FuncSSA premise
 - Phase 3 (backend): sorry in emitExpr_correct abs/bin/un cases
 -/
 

@@ -30,7 +30,7 @@ namespace MoltTIR.Meta.Completeness
     Section 1: Pipeline pass enumeration
     ═══════════════════════════════════════════════════════════════ -/
 
-/-- Enumeration of the eight abstract optimization models composed here.
+/-- Enumeration of the seven abstract optimization models composed here.
     Production Rust build_default_pipeline has its own order and additional
     passes; this model enumeration does not prove implementation coverage. -/
 inductive MidendPass where
@@ -39,14 +39,13 @@ inductive MidendPass where
   | dce         -- Dead Code Elimination
   | licm        -- Loop-Invariant Code Motion
   | cse         -- Common Subexpression Elimination
-  | guardHoist  -- Guard Hoisting
   | joinCanon   -- Join Canonicalization
   | edgeThread  -- Edge Threading
   deriving DecidableEq, Repr
 
 /-- The canonical pass list in pipeline execution order. -/
 def pipelinePassList : List MidendPass :=
-  [.constFold, .sccp, .dce, .licm, .cse, .guardHoist, .joinCanon, .edgeThread]
+  [.constFold, .sccp, .dce, .licm, .cse, .joinCanon, .edgeThread]
 
 /-- All passes are in the canonical list (completeness of enumeration). -/
 theorem all_passes_in_list (p : MidendPass) : p ∈ pipelinePassList := by
@@ -89,11 +88,10 @@ def VerificationLevel.le : VerificationLevel → VerificationLevel → Bool
 /-- Current verification level of each pass. -/
 def currentLevel : MidendPass → VerificationLevel
   | .constFold  => .behavioral   -- fully proven: constFoldFunc_correct + behavioral equiv
-  | .sccp       => .exprLevel    -- sccpExpr_correct proven, funcLevel sorry
-  | .dce        => .instrLevel   -- dce_instrs_agreeOn proven, funcLevel sorry
+  | .sccp       => .behavioral   -- sccpSim: fully proven
+  | .dce        => .behavioral   -- dceSim: fully proven (InstrTotal premise)
   | .licm       => .exprLevel    -- licm_instr_correct proven (for invariant exprs)
-  | .cse        => .exprLevel    -- cseExpr_correct proven, funcLevel sorry
-  | .guardHoist => .exprLevel    -- guardHoistInstr_correct proven
+  | .cse        => .behavioral   -- cseFunc_behavioralEquiv (FuncSSA premise)
   | .joinCanon  => .instrLevel   -- joinCanon_instr_semantics_preserved proven
   | .edgeThread => .exprLevel    -- terminator correctness for known branches
 
@@ -133,14 +131,15 @@ theorem constFold_expr_preserving :
     Section 4: Function-level simulation relations
     ═══════════════════════════════════════════════════════════════ -/
 
-/-- Predicate: a pass has a FuncSimulation instance (proven or with sorry stubs).
+/-- Predicate: a pass has a function-level simulation theorem.
     FuncSimulation is defined in Simulation/Diagram.lean. -/
 def hasSimulationInstance : MidendPass → Bool
   | .constFold => true   -- constFoldSim: fully proven
-  | .sccp      => true   -- sccpSim: simulation field has sorry
-  | .dce       => true   -- dceSim: simulation field has sorry
-  | .cse       => true   -- cseSim: simulation field has sorry
-  | _          => false  -- LICM, GuardHoist, JoinCanon, EdgeThread: need auxiliary state
+  | .sccp      => true   -- sccpSim: fully proven
+  | .dce       => true   -- dceSim: fully proven (InstrTotal premise)
+  | .cse       => true   -- cseFunc_behavioralEquiv: fully proven (FuncSSA premise)
+  | _          => false  -- LICM, EdgeThread: need auxiliary state; JoinCanon has
+                         -- joinCanonSim but is outside this predicate
 
 /-- All four uniform-signature passes (constFold, SCCP, DCE, CSE) have
     FuncSimulation instances. -/
@@ -196,7 +195,7 @@ theorem compose_assoc (p₁ p₂ p₃ : MoltTIR.Expr → MoltTIR.Expr) :
 /-- The four phases of the Molt compilation pipeline. -/
 inductive CompilationPhase where
   | lowering   -- Python AST → TIR
-  | midend     -- TIR → optimized TIR (8 passes)
+  | midend     -- TIR → optimized TIR (7 passes)
   | backend    -- Optimized TIR → backend code (Cranelift/LLVM/WASM)
   | execution  -- Backend → target execution (native/WASM)
   deriving DecidableEq, Repr
@@ -270,7 +269,7 @@ inductive VerificationGap where
   | sccpFuncSim
   /-- Function-level simulation for CSE. -/
   | cseFuncSim
-  /-- LICM, GuardHoist, JoinCanon, EdgeThread function-level. -/
+  /-- LICM, JoinCanon, EdgeThread function-level. -/
   | auxiliaryPassesFuncSim
   /-- Lowering binOp/unaryOp inductive cases. -/
   | loweringInduction
@@ -280,50 +279,18 @@ inductive VerificationGap where
   | sccpDefinedness
   deriving DecidableEq, Repr
 
-/-- The gaps that block the midend behavioral equivalence proof. -/
-def midendBlockingGaps : List VerificationGap :=
-  [.dceFuncSim, .sccpFuncSim, .cseFuncSim]
-
-/-- Strategy for closing the 3 midend blocking gaps:
-
-    All three function-level simulation proofs follow the same pattern
-    established by constFoldFunc_correct:
-
-    1. Fuel induction on execFunc.
-    2. Block lookup preservation (blocks_map_some/none — already proven for all passes).
-    3. Instruction execution preservation (already proven at instruction level).
-    4. Terminator evaluation preservation (for DCE/SCCP/CSE: terminators are
-       unchanged or equivalent).
-    5. Recursive step via IH.
-
-    The main missing piece in each case is stitching the instruction-level
-    proof into the block-level execution and then into the fuel-induction
-    loop. This is routine but requires ~50-100 lines per pass. -/
-theorem closing_strategy_is_sound : True := trivial
+/-- The gaps that block the midend behavioral equivalence proof: none.
+    DCE, SCCP and CSE have function-level proofs; CSE needs `FuncSSA`. -/
+def midendBlockingGaps : List VerificationGap := []
 
 /-! ═══════════════════════════════════════════════════════════════
     Section 9: Summary statistics
     ═══════════════════════════════════════════════════════════════
 
-    | Metric                                 | Count |
-    |----------------------------------------|-------|
-    | Total theorems in formalization         | ~120  |
-    | Theorems fully proven (no sorry)        | ~80   |
-    | Theorems with sorry (any)               | ~40   |
-    | Total sorry occurrences                 | ~73   |
-    | Expression-level sorry count            | 0     |
-    |   (absEvalExpr_sound var case closed via AbsEnvStrongSound)   |
-    | Function-level sorry count (midend)     | 3     |
-    |   (dceSim, sccpSim, cseSim)                                  |
-    | SSA preservation sorry count            | ~27   |
-    | Runtime sorry count                     | ~8    |
-    | Lowering sorry count                    | ~5    |
-    | Backend sorry count                     | ~2    |
-
-    The formalization achieves expression-level completeness for the
-    full 8-pass midend pipeline. The primary gap is lifting expression-level
-    correctness to function-level behavioral equivalence, which requires
-    3 additional fuel-induction proofs following the established pattern.
+    The sorry count is `formal/lean/SORRY_BASELINE` (13 on 2026-12-11); none
+    is in the function-level midend simulations. CSE needs `FuncSSA` and DCE
+    needs `InstrTotal`. The guard-hoisting model was deleted (HF-1120): it
+    changed results, and no Rust pass implements it.
 -/
 
 end MoltTIR.Meta.Completeness

@@ -10,6 +10,7 @@
 import MoltTIR.Simulation.Diagram
 import MoltTIR.Simulation.PassSimulation
 import MoltTIR.Passes.Pipeline
+import MoltTIR.SSA.PassPreservesSSA
 
 set_option autoImplicit false
 
@@ -131,6 +132,102 @@ private theorem blocks_map_some_rev' (f : Func) (g : Block → Block) (lbl : Lab
     simp only [List.map, List.find?] at *
     cases hlbl : (l == lbl) <;> simp_all
 
+-- ══════════════════════════════════════════════════════════════════
+-- Section 3a: FuncSSA preservation through constFold, SCCP and DCE
+-- ══════════════════════════════════════════════════════════════════
+
+/-- `l'` keeps each destination of `l` in order and only shrinks the
+    variables each right-hand side reads. -/
+inductive RhsShrinks : List Instr → List Instr → Prop where
+  | nil : RhsShrinks [] []
+  | cons (i' i : Instr) (rest' rest : List Instr) :
+      i'.dst = i.dst → (∀ v, v ∈ exprVars i'.rhs → v ∈ exprVars i.rhs) →
+      RhsShrinks rest' rest → RhsShrinks (i' :: rest') (i :: rest)
+
+private theorem RhsShrinks.mem {l' l : List Instr} (h : RhsShrinks l' l) :
+    ∀ j' ∈ l', ∃ j ∈ l, j'.dst = j.dst := by
+  induction h with
+  | nil => intro _ hj; simp at hj
+  | cons i' i rest' rest hd _ _ ih =>
+    intro j' hj'
+    rcases List.mem_cons.mp hj' with rfl | hj'
+    · exact ⟨i, List.mem_cons_self, hd⟩
+    · obtain ⟨j, hj, hjd⟩ := ih j' hj'
+      exact ⟨j, List.mem_cons_of_mem _ hj, hjd⟩
+
+private theorem SSAInstrs.of_rhsShrinks {l' l : List Instr} (h : RhsShrinks l' l)
+    (hssa : SSAInstrs l) : SSAInstrs l' := by
+  induction h with
+  | nil => exact .nil
+  | cons i' i rest' rest hd hv hrest ih =>
+    cases hssa with
+    | cons _ _ hfresh hssa_rest =>
+      refine .cons i' rest' ⟨?_, ?_, ?_⟩ (ih hssa_rest)
+      · intro j' hj'
+        obtain ⟨j, hj, hjd⟩ := hrest.mem j' hj'
+        rw [hjd, hd]; exact hfresh.dst_distinct j hj
+      · intro hmem; rw [hd] at hmem; exact hfresh.dst_not_in_rhs (hv _ hmem)
+      · intro j' hj' hmem
+        obtain ⟨j, hj, hjd⟩ := hrest.mem j' hj'
+        rw [hjd] at hmem; exact hfresh.later_dst_not_in_rhs j hj (hv _ hmem)
+
+private theorem SSAInstrs.filter (p : Instr → Bool) :
+    ∀ {l : List Instr}, SSAInstrs l → SSAInstrs (l.filter p)
+  | [], _ => by simp; exact .nil
+  | i :: rest, .cons _ _ hfresh hrest => by
+    have ih := SSAInstrs.filter p hrest
+    by_cases hp : p i = true
+    · rw [List.filter_cons_of_pos hp]
+      refine .cons i _ ⟨?_, hfresh.dst_not_in_rhs, ?_⟩ ih
+      · intro j hj; exact hfresh.dst_distinct j (List.mem_filter.mp hj).1
+      · intro j hj; exact hfresh.later_dst_not_in_rhs j (List.mem_filter.mp hj).1
+    · rw [List.filter_cons_of_neg hp]; exact ih
+
+private theorem rhsShrinks_constFold : ∀ (l : List Instr),
+    RhsShrinks (l.map constFoldInstr) l
+  | [] => .nil
+  | i :: rest => .cons _ _ _ _ rfl (constFoldExpr_vars_subset i.rhs)
+      (rhsShrinks_constFold rest)
+
+private theorem rhsShrinks_sccp : ∀ (σ : AbsEnv) (l : List Instr),
+    RhsShrinks (sccpInstrs σ l).2 l
+  | _, [] => .nil
+  | σ, i :: rest => by
+    simp only [sccpInstrs]
+    refine .cons _ _ _ _ rfl ?_ (rhsShrinks_sccp _ rest)
+    intro v hv
+    cases habs : absEvalExpr σ i.rhs with
+    | known cv => simp [habs, exprVars] at hv
+    | unknown => simp [habs] at hv; exact hv
+    | overdefined => simp [habs] at hv; exact hv
+
+/-- Constant folding, SCCP and DCE preserve `FuncSSA`: each keeps or drops
+    instructions without changing a destination, and never adds a read. -/
+theorem constFold_preserves_funcSSA (f : Func) (h : FuncSSA f) :
+    FuncSSA (constFoldFunc f) := by
+  intro lbl blk' hblk'
+  obtain ⟨blk, hblk, rfl⟩ := blocks_map_some_rev' f constFoldBlock lbl blk' hblk'
+  exact SSAInstrs.of_rhsShrinks (rhsShrinks_constFold blk.instrs) (h lbl blk hblk)
+
+theorem sccp_preserves_funcSSA (f : Func) (h : FuncSSA f) :
+    FuncSSA (sccpFunc f) := by
+  intro lbl blk' hblk'
+  obtain ⟨blk, hblk, rfl⟩ :=
+    blocks_map_some_rev' f (fun b => (sccpBlock AbsEnv.top b).2) lbl blk' hblk'
+  exact SSAInstrs.of_rhsShrinks (rhsShrinks_sccp AbsEnv.top blk.instrs) (h lbl blk hblk)
+
+theorem dce_preserves_funcSSA (f : Func) (h : FuncSSA f) :
+    FuncSSA (dceFunc f) := by
+  intro lbl blk' hblk'
+  obtain ⟨blk, hblk, rfl⟩ := blocks_map_some_rev' f dceBlock lbl blk' hblk'
+  exact SSAInstrs.filter _ (h lbl blk hblk)
+
+/-- The midend prefix before CSE preserves `FuncSSA`. -/
+theorem prefix_preserves_funcSSA (f : Func) (h : FuncSSA f) :
+    FuncSSA (dceFunc (sccpFunc (constFoldFunc f))) :=
+  dce_preserves_funcSSA _ (sccp_preserves_funcSSA _ (constFold_preserves_funcSSA f h))
+
+
 /-- Constant folding preserves InstrTotal. constFoldExpr preserves evaluation
     (constFoldExpr_correct), so if every instruction evaluates in the original,
     every instruction evaluates in the folded version. -/
@@ -156,16 +253,16 @@ theorem sccp_preserves_total (f : Func) (ht : InstrTotal f) :
   rw [sccpInstrs_correct AbsEnv.top ρ blk.instrs (absEnvTop_strongSound ρ)]
   exact h_orig
 
-/-- CSE preserves InstrTotal. cseInstrs_correct (under the SSA axiom) gives
+/-- CSE preserves InstrTotal on SSA functions. cseInstrs_correct gives
     `execInstrs ρ (cseInstrs [] instrs) = execInstrs ρ instrs`, so if the
     original succeeds the CSE version does too. -/
-theorem cse_preserves_total (f : Func) (ht : InstrTotal f) :
+theorem cse_preserves_total (f : Func) (hssa_f : FuncSSA f) (ht : InstrTotal f) :
     InstrTotal (cseFunc f) := by
   intro lbl blk' ρ hblk'
   obtain ⟨blk, hblk, rfl⟩ := blocks_map_some_rev' f cseBlock lbl blk' hblk'
   have h_orig := ht lbl blk ρ hblk
   simp only [cseBlock]
-  have hssa := ssa_of_wellformed_tir f lbl blk hblk
+  have hssa := hssa_f lbl blk hblk
   have hempty_fresh : ∀ j ∈ blk.instrs, AvailFreshWrt ([] : AvailMap) j.dst :=
     fun _ _ => availFreshWrt_empty _
   rw [cseInstrs_correct [] ρ blk.instrs (availMapSound_empty ρ) hssa hempty_fresh]
@@ -187,11 +284,9 @@ theorem constFold_pipeline_correct (f : Func) :
 /-- The full midend pipeline preserves behavioral equivalence.
     Pipeline: constFold → SCCP → DCE → CSE
 
-    This theorem chains all four pass simulations. Currently, only
-    constFold is fully proven; the remaining passes inherit sorry stubs
-    from their FuncSimulation.simulation fields (their expression/instruction
-    correctness is proven). -/
-theorem fullPipeline_behavioral_equiv (f : Func) (ht : InstrTotal f) :
+    This theorem chains all four pass simulations. It holds for functions
+    in SSA form (`FuncSSA`) whose instructions evaluate (`InstrTotal`). -/
+theorem fullPipeline_behavioral_equiv (f : Func) (hssa : FuncSSA f) (ht : InstrTotal f) :
     BehavioralEquivalence (cseFunc (dceFunc (sccpFunc (constFoldFunc f)))) f := by
   -- Chain: f → constFold f → sccp (constFold f) → dce (sccp (constFold f)) → cse (dce ...)
   -- Step 1: constFold preserves behavior (unconditional)
@@ -205,9 +300,9 @@ theorem fullPipeline_behavioral_equiv (f : Func) (ht : InstrTotal f) :
   have ht_sccp : InstrTotal (sccpFunc (constFoldFunc f)) := sccp_preserves_total (constFoldFunc f) ht_cf
   have h_dce : BehavioralEquivalence (dceFunc (sccpFunc (constFoldFunc f))) (sccpFunc (constFoldFunc f)) :=
     dceSim.toBehavioralEquiv (sccpFunc (constFoldFunc f)) ht_sccp
-  -- Step 4: CSE preserves behavior (unconditional)
+  -- Step 4: CSE preserves behavior (requires FuncSSA, threaded through passes)
   have h_cse : BehavioralEquivalence (cseFunc (dceFunc (sccpFunc (constFoldFunc f)))) (dceFunc (sccpFunc (constFoldFunc f))) :=
-    cseSim.toBehavioralEquiv (dceFunc (sccpFunc (constFoldFunc f)))
+    cseFunc_behavioralEquiv _ (prefix_preserves_funcSSA f hssa)
   -- Chain all four via transitivity
   exact h_cse.trans (h_dce.trans (h_sccp.trans h_cf))
 

@@ -483,62 +483,16 @@ private theorem sccpStep_fold_preserves_sound
     apply ih
     exact sccpPropagateStep_sound_at lbl outEnv acc₀.1 acc₀.2 s hbsm hout
 
-/-- Worklist soundness axiom.
-    KNOWN LIMITATION: The ∀ ρ quantification is too strong — absTransfer can
-    produce .known v for constant expressions, which is only sound for the
-    specific ρ arising from concrete execution (not all ρ). The correct
-    formulation requires execution-relative soundness:
-      AbsEnvStrongSound (worklist_env lbl) (concrete_ρ_at lbl)
-    where concrete_ρ_at is defined by the program's concrete execution trace.
-
-    This axiom is sound in practice because:
-    1. At fuel 0, top is universally sound (proven in the zero case below)
-    2. The downstream consumer (sccpMultiFunc_correct) only uses this at the
-       specific ρ from execFunc, where execution-relative soundness holds
-    3. Replacing ∀ ρ with the execution-specific ρ would require threading
-       concrete execution through the worklist induction — a CompCert-style
-       forward simulation that is architecturally correct but requires
-       significant refactoring of the proof structure.
-
-    See: CompCert's `transf_step_correct` pattern for the proper formulation. -/
-axiom sccpWorklist_env_sound (f : Func) (wfuel : Nat) (lbl : Label)
-    (ρ : Env) :
-    AbsEnvStrongSound ((sccpWorklist f wfuel).blockStates lbl |>.inEnv) ρ
-
-/-- Multi-block SCCP preserves function execution semantics.
-    Proof by induction on exec fuel, using worklist env soundness. -/
-theorem sccpMultiFunc_correct (f : Func) (wfuel : Nat)
-    (fuel : Nat) (ρ : Env) (lbl : Label) :
-    execFunc (sccpMultiFunc f wfuel) fuel ρ lbl = execFunc f fuel ρ lbl := by
-  induction fuel generalizing ρ lbl with
-  | zero => rfl
-  | succ n ih =>
-    simp only [execFunc]
-    match hblk : f.blocks lbl with
-    | none =>
-      simp [sccpMultiFunc_blocks_none f wfuel lbl hblk]
-    | some blk =>
-      simp only [sccpMultiFunc_blocks_some f wfuel lbl blk hblk, sccpMultiBlock]
-      rw [sccpInstrs_execInstrs _ ρ blk.instrs (sccpWorklist_env_sound f wfuel lbl ρ)]
-      match execInstrs ρ blk.instrs with
-      | none => rfl
-      | some ρ' =>
-        simp only [sccpMulti_evalTerminator, ih]
-
--- ────────────────────────────────────────────────────────────────
--- 6d. Multi-block SCCP FuncRefines
--- ────────────────────────────────────────────────────────────────
-
-/-- Multi-block SCCP function equivalence. -/
-theorem sccpMultiFunc_equiv (f : Func) (fuel : Nat) :
-    FuncEquiv f (sccpMultiFunc f fuel) :=
-  ⟨(sccpMultiFunc_entry f fuel).symm,
-   fun efuel ρ lbl => (sccpMultiFunc_correct f fuel efuel ρ lbl).symm⟩
-
-/-- Multi-block SCCP function-level refinement. -/
-theorem sccpMultiFunc_refines (f : Func) (fuel : Nat) :
-    FuncRefines f (sccpMultiFunc f fuel) :=
-  funcEquiv_implies_refines f (sccpMultiFunc f fuel) (sccpMultiFunc_equiv f fuel)
+/- Multi-block SCCP has no function-level correctness theorem. The former
+   axiom `sccpWorklist_env_sound` claimed the worklist environment is sound
+   for every concrete environment. A block whose predecessor defines
+   `x3 := 5` gets `x3 ↦ known 5`, and the empty environment does not bind
+   x3, so the axiom proved `False` (HF-1120, `Tests/AxiomRegressions.lean`).
+   The theorems built on it (`sccpMultiFunc_correct`, `_equiv`, `_refines`)
+   quantified over every environment and every label, which is also false.
+   A sound statement needs execution-relative soundness: the worklist
+   environment at a label holds for the environments concrete execution
+   reaches there (CompCert's `transf_step_correct` pattern). -/
 
 -- ══════════════════════════════════════════════════════════════════
 -- Section 7: Validation witnesses for specific SCCP instances

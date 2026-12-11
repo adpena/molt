@@ -229,10 +229,9 @@ theorem pipeline_contextual_equiv
 -- ══════════════════════════════════════════════════════════════════
 
 /-- The full midend pipeline (constFold → SCCP → DCE → CSE) preserves
-    contextual equivalence, assuming each pass has a FuncSimulation.
-
-    This follows from composing the per-pass adequacy results. -/
-theorem fullPipeline_contextual_equiv (f : Func) (ht : InstrTotal f) :
+    contextual equivalence for functions in SSA form whose instructions
+    evaluate. This follows from composing the per-pass results. -/
+theorem fullPipeline_contextual_equiv (f : Func) (hssa : FuncSSA f) (ht : InstrTotal f) :
     ContextualEquivalence (cseFunc (dceFunc (sccpFunc (constFoldFunc f)))) f := by
   -- Direct composition threading InstrTotal through specific functions
   have h_cf : ContextualEquivalence (constFoldFunc f) f :=
@@ -245,7 +244,7 @@ theorem fullPipeline_contextual_equiv (f : Func) (ht : InstrTotal f) :
   have h_dce : ContextualEquivalence (dceFunc (sccpFunc (constFoldFunc f))) (sccpFunc (constFoldFunc f)) :=
     fun fuel ρ lbl => dceSim.simulation (sccpFunc (constFoldFunc f)) ht_sccp fuel ρ lbl
   have h_cse : ContextualEquivalence (cseFunc (dceFunc (sccpFunc (constFoldFunc f)))) (dceFunc (sccpFunc (constFoldFunc f))) :=
-    funcSimulation_contextual_equiv cseSim (dceFunc (sccpFunc (constFoldFunc f)))
+    fun fuel ρ lbl => cseFunc_correct_ssa _ (prefix_preserves_funcSSA f hssa) fuel ρ lbl
   exact h_cse.trans (h_dce.trans (h_sccp.trans h_cf))
 
 -- ══════════════════════════════════════════════════════════════════
@@ -263,20 +262,12 @@ theorem fullPipeline_contextual_equiv (f : Func) (ht : InstrTotal f) :
 | funcSimulation_trace_inclusion         | proven   |
 | funcSimulation_contextual_equiv        | proven   |
 | adequacy (main theorem)               | proven   |
-| adequacy_behavioral                    | 1 sorry  |
-| ContextualEquivalence.toBehavioral     | 1 sorry  |
+| adequacy_behavioral                    | proven   |
+| ContextualEquivalence.toBehavioral     | proven   |
 | contextual_equiv_compose               | proven   |
 | pipeline_contextual_equiv              | proven   |
-| fullPipeline_contextual_equiv          | 3 sorry  |
+| fullPipeline_contextual_equiv          | proven, for `FuncSSA` and `InstrTotal` functions |
 
-The 2 sorry stubs in adequacy_behavioral and toBehavioral stem from the
-same root cause: FuncSimulation constrains execFunc but runFunc has an
-additional layer (entry block lookup, params check) that requires the
-transform to preserve those structural fields. All concrete transforms
-do this, but the generic FuncSimulation type does not encode it.
-
-The 3 sorry stubs in fullPipeline_contextual_equiv correspond to the
-same 3 unproven FuncSimulation instances (SCCP, DCE, CSE) as in Compose.lean.
 -/
 
 end MoltTIR

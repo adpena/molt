@@ -17,13 +17,12 @@ Updated: 2026-11-12 (the Luau and Rust-transpile targets and their formal models
 **Total sorrys across all 6 files: 0**
 
 Status checked 2026-10-22 against Lean 4.35.0 and the Lake roots in `lakefile.lean`: only files the default target builds are proven. The cross-backend theorems sit outside the roots and no longer compile against the current TIR syntax; HF-63 tracks them.
-**Total axioms across backend files: 1** (`ieee754_basic_ops_deterministic` in CrossPlatform.lean)
+**Total axioms across backend files: 0**
 
 ## Codebase-Wide Axiom Count
 
-The full Lean codebase contains **68 trust axioms** across 6 files. None are in the
-backend proof files themselves (the 1 axiom above is in the Determinism layer).
-See `AXIOM_INVENTORY.md` for the complete enumeration.
+The full Lean codebase contains **0 axioms** (HF-1120). See `AXIOM_INVENTORY.md`
+for the rule and the deleted axioms.
 
 ## What Is Proven
 
@@ -82,9 +81,9 @@ See `AXIOM_INVENTORY.md` for the complete enumeration.
 ## What Is NOT Proven (and What Would Be Needed)
 
 ### Axioms in Scope
-1. **`ieee754_basic_ops_deterministic`** (CrossPlatform.lean): asserts IEEE 754 conformance for basic float operations. This cannot be proven in Lean -- it is a hardware property validated by differential testing.
+1. **IEEE 754 conformance** of basic float operations is a hardware property. Differential tests check it; no Lean axiom states it (HF-1120).
 
-2. **Intrinsic contract axioms** (Runtime/IntrinsicContracts.lean): 61 axioms about Python builtin behavior (len, abs, bool, str, sorted, reversed, etc.). These model the runtime's behavior and are not in the backend proof files, but are used transitively.
+2. **Intrinsic contracts** (Runtime/IntrinsicContracts.lean): theorems over definitions, not axioms.
 
 ### Gaps Between Formal Proofs and Real Codegen
 

@@ -5,7 +5,7 @@
   block d dominates block l if every path from the function entry to l
   passes through d. This is the foundation for SSA well-formedness
   (every use must be dominated by its definition) and is used by
-  LICM, guard hoisting, and SSA verification.
+  LICM and SSA verification.
 
   Key results:
   - Dominance is reflexive and transitive (a preorder)

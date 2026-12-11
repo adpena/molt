@@ -126,9 +126,6 @@ def dceStage : PipelineStage :=
 def cseStage : PipelineStage :=
   { transform := cseFunc, name := "cse" }
 
-def guardHoistStage : PipelineStage :=
-  { transform := guardHoistFunc, name := "guardHoist" }
-
 def joinCanonStage : PipelineStage :=
   { transform := joinCanonFunc, name := "joinCanon" }
 
@@ -144,9 +141,6 @@ theorem dce_stage_det (f : Func) :
 
 theorem cse_stage_det (f : Func) :
     cseStage.transform f = cseStage.transform f := rfl
-
-theorem guardHoist_stage_det (f : Func) :
-    guardHoistStage.transform f = guardHoistStage.transform f := rfl
 
 theorem joinCanon_stage_det (f : Func) :
     joinCanonStage.transform f = joinCanonStage.transform f := rfl
@@ -175,16 +169,9 @@ def BuildCache.lookup (cache : BuildCache) (key : Nat) : Option BuildArtifact :=
 theorem cache_lookup_deterministic (cache : BuildCache) (key : Nat) :
     cache.lookup key = cache.lookup key := rfl
 
-/-- Cache correctness: if a cache hit occurs, the returned artifact
-    has the same digest as a fresh compilation would produce.
-    This is the key correctness property of content-addressed caching:
-    the cache key encodes ALL inputs that affect the output. -/
-axiom cache_hit_correct :
-  ∀ (cache : BuildCache) (key : Nat) (art : BuildArtifact),
-    cache.lookup key = some art →
-    -- The artifact's digest matches what fresh compilation would produce
-    -- (axiomatized because the real SHA256 computation is external)
-    True
+/- Cache-hit correctness (the key encodes every input that affects the
+   output) is a property of the real cache key; no Lean axiom states it
+   (an axiom concluding `True` was deleted, HF-1120). -/
 
 /-- Using the cache vs. fresh compilation produces the same artifact.
     This corresponds to the Quint model's `cacheCorrect` invariant. -/
@@ -247,32 +234,9 @@ inductive BinaryFormat where
   | elf | machO | pe | wasmModule
   deriving DecidableEq, Repr
 
-/-- Codegen: IR → machine code bytes.
-    In the real compiler, this is Cranelift codegen.
-    Cranelift is deterministic for the same IR input. -/
-axiom cranelift_deterministic :
-  ∀ (ir : Func) (format : BinaryFormat),
-    -- Cranelift produces the same machine code for the same IR
-    -- (axiomatized because Cranelift is an external dependency)
-    True
-
-/-- Linking: combine multiple object files into a binary.
-    The linker is the primary source of cross-platform non-determinism.
-
-    Molt's mitigation:
-    1. Use deterministic linker flags (--sort-section, --no-timestamps)
-    2. Ensure input order is deterministic (topological sort)
-    3. Content-address the final binary
-
-    TODO(formal, owner:compiler, milestone:M7, priority:P2, status:planned):
-    Model the linker determinism proof once we have a formal model of
-    the Molt linker invocation (flags, input ordering, output format).
-    For now, this is axiomatized and validated by differential testing. -/
-axiom linker_deterministic :
-  ∀ (objects : List BuildArtifact) (format : BinaryFormat),
-    -- The linker produces deterministic output given deterministic input
-    -- ordering and deterministic flags
-    True
+/- Cranelift and linker determinism are properties of external tools.
+   Differential tests check them; no Lean axiom states them (two axioms
+   concluding `True` were deleted, HF-1120). -/
 
 -- ══════════════════════════════════════════════════════════════════
 -- Section 8: End-to-end reproducibility

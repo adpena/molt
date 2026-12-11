@@ -167,18 +167,9 @@ theorem cacheKey_functional (ir₁ ir₂ : Func) (cfg₁ cfg₂ : CompilerConfig
 -- Section 5: No timestamp embedding
 -- ══════════════════════════════════════════════════════════════════
 
-/-- Axiom: Molt artifacts contain no timestamps.
-    This is a design invariant enforced by code review and testing.
-    The real compiler never calls `time.time()`, `datetime.now()`, or
-    equivalent during artifact generation.
-
-    Unlike the structural properties above, this cannot be proven from
-    the model alone — it's an axiom about the real implementation that
-    the differential test suite validates (same source → same binary
-    across runs at different times). -/
-axiom no_timestamp_in_artifact :
-  ∀ (src : PyModule) (config : CompilerConfig),
-    compile config src = compile config src
+/- The absence of timestamps in artifacts is a property of the real
+   compiler. Differential tests check it (same source, same binary at
+   different times); no Lean axiom states it (HF-1120). -/
 
 /-- Corollary: compilation at different "times" produces the same result.
     Since there is no time input to `compile`, this is trivially true. -/

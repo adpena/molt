@@ -3,7 +3,7 @@
   compiler passes.
 
   Each Molt midend pass is proven to terminate:
-  - Structural passes (ConstFold, DCE, CSE, LICM, GuardHoist, JoinCanon,
+  - Structural passes (ConstFold, DCE, CSE, LICM, JoinCanon,
     EdgeThread): single traversal over a finite structure (Expr/List/Block).
     Termination follows by structural recursion on the input AST.
   - Fixed-point passes (SCCP, SCCPMulti): the worklist algorithm uses
@@ -22,7 +22,6 @@ import MoltTIR.Passes.SCCP
 import MoltTIR.Passes.SCCPMulti
 import MoltTIR.Passes.CSE
 import MoltTIR.Passes.LICM
-import MoltTIR.Passes.GuardHoist
 import MoltTIR.Passes.JoinCanon
 import MoltTIR.Passes.EdgeThread
 import MoltTIR.AbstractInterp.Lattice
@@ -252,25 +251,6 @@ theorem licmBlock_total (f : Func) (loop : NaturalLoop) (b : Block) :
 /-- licmFunc terminates (maps over finite blockList). -/
 theorem licmFunc_total (f : Func) (loop : NaturalLoop) (ph : Block) :
     ∃ (f' : Func), licmFunc f loop ph = f' :=
-  ⟨_, rfl⟩
-
--- ══════════════════════════════════════════════════════════════════
--- Section 8: GuardHoist — single structural traversal
--- ══════════════════════════════════════════════════════════════════
-
-/-- guardHoistInstrs terminates by structural recursion on instruction list. -/
-theorem guardHoistInstrs_total (proven : ProvenGuards) (instrs : List Instr) :
-    ∃ (instrs' : List Instr), guardHoistInstrs proven instrs = instrs' := by
-  induction instrs generalizing proven with
-  | nil => exact ⟨[], rfl⟩
-  | cons i rest ih =>
-    simp only [guardHoistInstrs]
-    obtain ⟨instrs', heq⟩ := ih (guardHoistInstr proven i).2
-    rw [heq]
-    exact ⟨_, rfl⟩
-
-/-- guardHoistFunc terminates (maps over finite blockList). -/
-theorem guardHoistFunc_total (f : Func) : ∃ (f' : Func), guardHoistFunc f = f' :=
   ⟨_, rfl⟩
 
 -- ══════════════════════════════════════════════════════════════════

@@ -2,8 +2,8 @@
   MoltTIR.Termination.PipelineTermination — termination proof for the
   full compiler optimization pipeline.
 
-  The Molt midend pipeline composes 8 passes:
-    constFold → SCCP → DCE → LICM → CSE → guardHoist → joinCanon → edgeThread
+  The Molt midend pipeline composes 7 passes:
+    constFold → SCCP → DCE → LICM → CSE → joinCanon → edgeThread
 
   We prove that the full pipeline terminates by composing the individual
   pass termination results from PassTermination.lean.
@@ -13,7 +13,7 @@
   lattice and monotonicity of the structural passes.
 
   Key arguments:
-  1. Each structural pass (ConstFold, DCE, CSE, LICM, GuardHoist,
+  1. Each structural pass (ConstFold, DCE, CSE, LICM,
      JoinCanon) is a single traversal — no iteration, trivial termination.
   2. SCCP/EdgeThread use fuel-bounded worklist iteration. Once the
      worklist empties, additional fuel has no effect (idempotence).
@@ -35,7 +35,7 @@ namespace MoltTIR.Termination
 
 /-- The full pipeline (single application) terminates: it is a finite
     composition of passes, each of which terminates.
-    fullPipelineFunc = joinCanon . guardHoist . cse . dce . sccp . constFold -/
+    fullPipelineFunc = joinCanon . cse . dce . sccp . constFold -/
 theorem fullPipelineFunc_total (f : Func) :
     ∃ (f' : Func), fullPipelineFunc f = f' :=
   ⟨_, rfl⟩
@@ -220,9 +220,8 @@ theorem sccpWorklist_convergence_bound (f : Func) (numVars : Nat)
     3. DCE is idempotent (dead instructions stay dead)
     4. CSE is idempotent (available expressions are already replaced)
     5. LICM is idempotent (invariant instructions are already hoisted)
-    6. GuardHoist is idempotent (proven guards remain proven)
-    7. JoinCanon is idempotent (canonical labels remain canonical)
-    8. EdgeThread converges with SCCP (same lattice bound)
+    6. JoinCanon is idempotent (canonical labels remain canonical)
+    7. EdgeThread converges with SCCP (same lattice bound)
 
     Therefore the composed pipeline converges within a bounded number
     of outer iterations. The bound is O(V * H) where V is the number

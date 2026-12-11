@@ -49,7 +49,9 @@ as part of the default target.
 grep -rn '^axiom ' --include='*.lean' formal/lean/ | wc -l
 ```
 
-The current baseline is **68 axioms** across 6 files. See `AXIOM_INVENTORY.md` for the full list.
+The current baseline is **0 axioms**. See `AXIOM_INVENTORY.md` for the rule: an axiom
+states a toolchain or hardware fact that a proof uses, never a property of every
+program.
 
 ---
 
@@ -310,16 +312,18 @@ The Molt correctness argument spans three verification layers:
 
 ### How the Layers Connect
 
-1. **Lean axioms about intrinsics** (e.g., `len_nonneg`) are validated by the Python
-   differential test suite, which runs every builtin on thousands of inputs and
-   verifies the axiom's stated property holds.
+1. **Intrinsic contracts** (e.g., `len_nonneg`) are theorems over definitions. The
+   Python differential test suite checks that the runtime meets them.
 
-2. **Lean axioms about hardware** (e.g., `ieee754_basic_ops_deterministic`) are
-   validated by cross-platform CI: the same test suite runs on x86-64, ARM64, and
-   WASM, verifying identical float behavior.
+2. **Hardware properties** (e.g., float bit equality across platforms) are not Lean
+   axioms. Cross-platform CI checks them: the same test suite runs on x86-64, ARM64,
+   and WASM.
 
-3. **Lean axioms about the compiler** (e.g., `ssa_of_wellformed_tir`) are validated by
-   the Rust SSA verifier that runs on every TIR function at compile time.
+3. **Compiler properties are premises, not axioms.** For example, `FuncSSA` is a
+   premise of CSE and of the pipeline theorems; the Rust TIR verifier
+   (`runtime/molt-ir/src/tir/verify.rs`, checks 2 and 5: no duplicate value, uses
+   dominated by definitions) is the code-side check. An axiom stating it for
+   every function proved `False` (HF-1120).
 
 4. **Rust Kani proofs** validate bit-level properties (NaN-boxing, pointer tagging)
    that the Lean model abstracts over. The Lean proofs assume `IsInt bits` implies

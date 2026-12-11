@@ -158,24 +158,9 @@ theorem call_convention_platform_independent (p1 p2 : PlatformConfig) :
 -- Section 6: Floating-point — IEEE 754 conformance
 -- ══════════════════════════════════════════════════════════════════
 
-/-- IEEE 754 guarantees that basic operations (+, -, *, /, sqrt) produce
-    identical results on all conformant implementations, EXCEPT for:
-    1. NaN payloads (hardware-dependent)
-    2. Signaling NaN behavior (hardware-dependent)
-    3. Fused multiply-add (optional, may differ in rounding)
-
-    Molt mitigates these via NaN canonicalization (CompileDeterminism.lean,
-    Section 7). The remaining IEEE 754 operations are deterministic.
-
-    This axiom asserts IEEE 754 conformance for the basic operations.
-    It cannot be proven in Lean (it's a hardware property), but is
-    validated by differential testing across platforms. -/
-axiom ieee754_basic_ops_deterministic :
-  ∀ (op : String) (a b : UInt64),
-    -- For basic operations (+, -, *, /), the result bits (after NaN
-    -- canonicalization) are identical across IEEE 754 conformant platforms.
-    op ∈ ["add", "sub", "mul", "div"] →
-    True  -- The actual bit-level equality is validated empirically
+/- Cross-platform bit equality of basic float operations is a hardware
+   property. Differential tests across platforms check it; no Lean axiom
+   states it (an axiom concluding `True` was deleted, HF-1120). -/
 
 /-- Non-NaN float operations are bitwise identical across platforms.
     IEEE 754 guarantees this for all basic operations when neither

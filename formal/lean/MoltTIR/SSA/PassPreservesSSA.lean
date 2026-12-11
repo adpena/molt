@@ -15,8 +15,6 @@
      block terminators. Instruction defs unchanged.
   4. **Instruction movement** (LICM): move instructions between blocks.
      Must preserve dominance of moved definitions over their uses.
-  5. **Instruction replacement** (GuardHoist): replace guard RHS with
-     identity. Definitions unchanged, uses may decrease.
 -/
 import MoltTIR.SSA.WellFormedSSA
 import MoltTIR.Semantics.BlockCorrect
@@ -26,7 +24,6 @@ import MoltTIR.Passes.SCCP
 import MoltTIR.Passes.SCCPMulti
 import MoltTIR.Passes.CSE
 import MoltTIR.Passes.LICM
-import MoltTIR.Passes.GuardHoist
 import MoltTIR.Passes.JoinCanon
 import MoltTIR.Passes.EdgeThread
 import MoltTIR.SSA.CSEHelpers
@@ -826,103 +823,6 @@ theorem licm_preserves_ssa (f : Func) (loop : NaturalLoop) (pre : Block)
     unfold licmFunc
     exact mapFunc_blocks_isSome_gen
       (fun p => licmFunc_preserves_fst f loop pre p) h.entry_exists
-
--- ══════════════════════════════════════════════════════════════════
--- Section 7: GuardHoist preserves SSA
--- ══════════════════════════════════════════════════════════════════
-
-/-- GuardHoist preserves instruction destinations: it only changes
-    RHS of redundant guards to identity assignments. -/
-theorem guardHoistInstr_dst (proven : ProvenGuards) (i : Instr) :
-    (guardHoistInstr proven i).1.dst = i.dst := by
-  unfold guardHoistInstr
-  split
-  · rfl
-  · split <;> rfl
-
-/-- guardHoistInstrs preserves instruction list destinations. -/
-theorem guardHoistInstrs_dsts (proven : ProvenGuards) (instrs : List Instr) :
-    (guardHoistInstrs proven instrs).map Instr.dst = instrs.map Instr.dst := by
-  induction instrs generalizing proven with
-  | nil => simp [guardHoistInstrs]
-  | cons i rest ih =>
-    simp only [guardHoistInstrs, List.map]
-    congr 1
-    · exact guardHoistInstr_dst proven i
-    · exact ih (guardHoistInstr proven i).2
-
-/-- guardHoistBlock preserves block definitions. -/
-theorem guardHoistBlock_defs (proven : ProvenGuards) (b : Block) :
-    blockAllDefs (guardHoistBlock proven b) = blockAllDefs b := by
-  simp only [blockAllDefs, guardHoistBlock, guardHoistInstrs_dsts]
-
-/-- Guard hoisting preserves SSA. -/
-theorem guardHoist_preserves_ssa (f : Func) (h : SSAWellFormed f) :
-    SSAWellFormed (guardHoistFunc f) := by
-  constructor
-  · show ∀ v lbl₁ lbl₂, DefinedIn (guardHoistFunc f) v lbl₁ →
-      DefinedIn (guardHoistFunc f) v lbl₂ → lbl₁ = lbl₂
-    unfold guardHoistFunc
-    exact unique_defs_of_mapFunc f (guardHoistBlock []) (guardHoistBlock_defs []) h.unique_defs
-  · -- use_dom_def: guardHoist may introduce new uses (`.var i.dst`),
-    -- but those are defined in the same block → Dom reflexive.
-    -- Original uses transfer via dom_mapFunc_iff (terminators unchanged).
-    intro v b_use b_def huse hdef
-    unfold guardHoistFunc at huse hdef
-    have hdefs := guardHoistBlock_defs ([] : ProvenGuards)
-    have hdef_orig := (definedIn_mapFunc_iff f (guardHoistBlock []) hdefs v b_def).mp hdef
-    obtain ⟨blk', hblk', hv_use⟩ := huse
-    obtain ⟨blk, hblk, rfl⟩ := blocks_map_some_rev f (guardHoistBlock []) b_use blk' hblk'
-    by_cases hv_orig : v ∈ blockAllUses blk
-    · -- v was used in the original block
-      have huse_orig : UsedIn f v b_use := ⟨blk, hblk, hv_orig⟩
-      have hdom_orig := h.use_dom_def v b_use b_def huse_orig hdef_orig
-      exact (dom_mapFunc_iff f (guardHoistBlock []) (fun b => rfl) b_def b_use).mpr hdom_orig
-    · -- v is a NEW use from `.var i.dst`. So v ∈ blockAllDefs blk.
-      have hv_in_defs : v ∈ blockAllDefs blk := by
-        simp only [blockAllUses, guardHoistBlock] at hv_use
-        rcases List.mem_append.mp hv_use with hi | ht
-        · -- v in instruction uses of guardHoistInstrs but not in original
-          simp only [blockAllDefs]
-          apply List.mem_append_right
-          have hv_not_orig_instr : v ∉ blk.instrs.flatMap (fun i => exprVars i.rhs) := by
-            intro hc; exact hv_orig (List.mem_append_left _ hc)
-          -- Any use in guardHoistInstrs is either original or an instr dst
-          suffices hsuff : ∀ (proven : ProvenGuards) (instrs : List Instr),
-            ∀ w, w ∈ (guardHoistInstrs proven instrs).flatMap (fun i => exprVars i.rhs) →
-            w ∈ instrs.flatMap (fun i => exprVars i.rhs) ∨ w ∈ instrs.map Instr.dst by
-            rcases hsuff [] blk.instrs v hi with h_orig | h_dst
-            · exact absurd h_orig hv_not_orig_instr
-            · exact h_dst
-          intro proven instrs
-          induction instrs generalizing proven with
-          | nil => simp [guardHoistInstrs]
-          | cons i rest ih =>
-            intro w hw
-            simp only [guardHoistInstrs, List.flatMap_cons, List.mem_append] at hw
-            rcases hw with hw_hd | hw_tl
-            · simp only [guardHoistInstr] at hw_hd
-              split at hw_hd
-              · left; exact List.mem_append_left _ hw_hd
-              · rename_i g _
-                split at hw_hd
-                · simp only [exprVars] at hw_hd
-                  -- RHS is .val (.bool true), exprVars = [], so hw_hd is False
-                  exact nomatch hw_hd
-                · left; exact List.mem_append_left _ hw_hd
-            · rcases ih _ w hw_tl with h_rest | h_dst_rest
-              · left; exact List.mem_append_right _ h_rest
-              · right; exact List.Mem.tail _ h_dst_rest
-        · -- v in termVars (unchanged), contradicts hv_orig
-          exact absurd (List.mem_append_right _ ht) hv_orig
-      have hdef_at_use : DefinedIn f v b_use := ⟨blk, hblk, hv_in_defs⟩
-      have heq : b_def = b_use := h.unique_defs v b_def b_use hdef_orig hdef_at_use
-      rw [heq]
-      exact (dom_mapFunc_iff f (guardHoistBlock []) (fun b => rfl) b_use b_use).mpr (Dom.refl f b_use)
-  · -- Entry preserved
-    show ((guardHoistFunc f).blocks (guardHoistFunc f).entry).isSome
-    unfold guardHoistFunc
-    exact mapFunc_blocks_isSome h.entry_exists
 
 -- ══════════════════════════════════════════════════════════════════
 -- Section 8: JoinCanon preserves SSA
