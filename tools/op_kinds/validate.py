@@ -338,7 +338,9 @@ def load_table(table_path: Path = TABLE) -> dict:
             not isinstance(integer_operand_use, str)
             or integer_operand_use not in INTEGER_OPERAND_USE_RULES
         ):
-            raise OpKindTableError(f"opcode {name}: invalid or missing integer_operand_use")
+            raise OpKindTableError(
+                f"opcode {name}: invalid or missing integer_operand_use"
+            )
         if not isinstance(row.get("result_absorbs_operands"), bool):
             raise OpKindTableError(
                 f"opcode {name}: 'result_absorbs_operands' must be a bool"

@@ -35,9 +35,7 @@ def test_farm_start_does_not_create_evidence_when_capacity_refuses(
     monkeypatch.setattr(trunk_loop, "retire_terminal_runs", lambda *_a, **_kw: None)
     monkeypatch.setattr(trunk_loop, "exact_commit", lambda *_a: subject)
     monkeypatch.setattr(trunk_loop, "checked", lambda *_a: "")
-    monkeypatch.setattr(
-        trunk_loop, "lima_backing_deficit", lambda _host, _transport: 0
-    )
+    monkeypatch.setattr(trunk_loop, "lima_backing_deficit", lambda _host, _transport: 0)
     monkeypatch.setattr(dx, "artifact_root", lambda *_a: artifact)
 
     def refuse(paths: tuple[Path, ...], *, artifact_root: Path) -> None:

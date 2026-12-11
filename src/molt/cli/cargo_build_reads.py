@@ -812,7 +812,9 @@ def _uplifted_dep_info(
 
             # Cargo normally uplifts hard links. Compare hashes only when
             # Cargo copied an output and no unit owns the whole output set.
-            matches = matching_units(allow_copy=False) or matching_units(allow_copy=True)
+            matches = matching_units(allow_copy=False) or matching_units(
+                allow_copy=True
+            )
             if not matches:
                 raise CargoBuildReadsError(
                     f"no dep-info output matches Cargo's {crate} outputs: "
