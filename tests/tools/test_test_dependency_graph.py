@@ -1234,6 +1234,11 @@ def test_gate_key_reruns_a_gate_whose_declared_input_changed(tmp_path: Path) -> 
             "src/pkg/__init__.py": "",
             "src/pkg/hub.py": "VALUE = 1\n",
             "tests/test_reader.py": "from pkg.hub import VALUE\n",
+            "tests/test_data.py": "import tools.helper\n",
+            "tools/helper.py": "import tools.nested\n",
+            "tools/nested.py": 'DATA = "tests/data"\n',
+            "tests/data/sub/value": "value",
+            "tests/data-extra/value": "sibling",
             "tools/unrelated.py": "X = 1\n",
         },
     )
@@ -1242,8 +1247,12 @@ def test_gate_key_reruns_a_gate_whose_declared_input_changed(tmp_path: Path) -> 
     def key() -> str:
         graph = load_graph(repo, cache=None)
         inputs = gate_result_cache.declared_inputs(
-            graph, ["tests/test_reader.py"], "root-tree"
+            graph,
+            ["tests/test_reader.py", "tests/test_data.py::test_load"],
+            "root-tree",
         )
+        assert "tests/data/sub/value" in dict(inputs)
+        assert "tests/data-extra/value" not in dict(inputs)
         return gate_result_cache.gate_key({"argv": ["pytest"]}, inputs)
 
     passed = key()
@@ -1441,15 +1450,6 @@ def _pytest_requests(gates) -> set[tuple[tuple[str, ...], str]]:
     return requests
 
 
-def _covers(full, selector, target) -> bool:
-    path = target.partition("::")[0]
-    return any(
-        (have == target and scope in {(), selector})
-        or (have == path and (scope == () or (scope == selector and path == target)))
-        for scope, have in full
-    )
-
-
 def test_the_graph_never_drops_what_a_rule_selects():
     # For one tracked path per rule glob, the full landing selection keeps
     # every gate and every pytest target (at the same or a wider scope) that
@@ -1499,7 +1499,9 @@ def test_the_graph_never_drops_what_a_rule_selects():
         dropped.extend(
             (path, selector, target)
             for selector, target in _pytest_requests(before)
-            if not _covers(full, selector, target)
+            if (selector, target) not in full
+            and ((), target) not in full
+            and ((), target.partition("::")[0]) not in full
         )
     assert dropped == []
 
@@ -1830,6 +1832,7 @@ def test_presubmit_selects_tests_that_reach_the_changed_definition(
 
 def test_presubmit_selects_users_of_an_opt_in_fixture_body(tmp_path: Path) -> None:
     from tools.test_dependency_graph import git_blob_reader
+    from tools.molt_dev_policy import pytest_needs_backend
 
     conftest = "tests/conftest.py"
     root = _repository(
@@ -1839,18 +1842,35 @@ def test_presubmit_selects_users_of_an_opt_in_fixture_body(tmp_path: Path) -> No
             conftest: """
                 import pytest
 
-                @pytest.fixture
-                def capacity():
+                @pytest.fixture(autouse=True, scope="session")
+                def _host_syntax_facts_gate(): pass
+
+                # A fixture's label at module scope is not a fixture request.
+                LABEL = "host_syntax_facts"
+
+                @pytest.fixture(scope="session")
+                def host_syntax_facts():
                     return 25
 
                 @pytest.fixture
-                def build(capacity):
-                    return capacity
+                def build(host_syntax_facts):
+                    return host_syntax_facts
+
+                @pytest.fixture
+                def indirect(request):
+                    get = request.getfixturevalue
+                    return get(LABEL)
             """,
             "tests/test_build.py": "def test_build(build):\n    assert build > 0\n",
+            "tests/test_alias.py": "def test_alias(indirect): pass",
+            "tests/test_marked.py": """
+                import pytest
+                pytestmark = pytest.mark.usefixtures("host_syntax_facts")
+                def test_marked(): pass
+            """,
             "tests/test_dynamic.py": """
                 def test_dynamic(request):
-                    name = 'cap' + 'acity'
+                    name = 'host_syntax_' + 'facts'
                     assert request.getfixturevalue(name) > 0
             """,
             "tests/test_other.py": "def test_other():\n    assert True\n",
@@ -1862,15 +1882,21 @@ def test_presubmit_selects_users_of_an_opt_in_fixture_body(tmp_path: Path) -> No
         path.read_text(encoding="utf-8").replace("25", "50"), encoding="utf-8"
     )
     graph = build_graph(RepositoryTree.from_worktree(root), cache=None)
+    assert not pytest_needs_backend(graph, ("tests/test_other.py::test_other",))
+    assert pytest_needs_backend(graph, ("tests/test_other.py", "tests/test_marked.py"))
+    assert pytest_needs_backend(graph, ("tests/test_dynamic.py",))
+    assert pytest_needs_backend(graph, ("tests",))
     assert graph.direct_readers([conftest], before=previous).importers == (
+        "tests/test_alias.py",
         "tests/test_build.py",
         "tests/test_dynamic.py",
+        "tests/test_marked.py",
     )
 
     path.write_text(
         path.read_text(encoding="utf-8").replace(
-            "@pytest.fixture\ndef capacity",
-            "@pytest.fixture(autouse=True)\ndef capacity",
+            '@pytest.fixture(scope="session")\ndef host_syntax_facts',
+            "@pytest.fixture(autouse=True)\ndef host_syntax_facts",
         ),
         encoding="utf-8",
     )

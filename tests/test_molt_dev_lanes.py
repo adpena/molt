@@ -2028,6 +2028,56 @@ def test_queue_retires_a_lane_whose_ignored_output_its_writers_regenerate(
     assert _ref(main, "refs/heads/lane/built") is None
 
 
+def _ignored_payload(family: Path, worktree: Path) -> dict[Path, bytes]:
+    """Keep witnesses in distinct ignored entries so one cannot save another."""
+    _ignore(
+        family,
+        worktree,
+        "private-notes/",
+        "__pycache__/",
+        "*.pyc",
+        "*.log",
+        "tmp/",
+        "target/",
+        ".tool_cache/",
+        "*.egg-info/",
+    )
+    _bytecode(worktree, "provision.py")
+    # A package left with just ignored files after its source was removed.
+    package = worktree / "oldpkg" / "__init__.py"
+    package.parent.mkdir()
+    package.write_text("x = 1\n", encoding="utf-8")
+    _bytecode(worktree, "oldpkg/__init__.py")
+    package.unlink()
+    legacy = worktree / "sourceless.pyc"
+    py_compile.compile(str(worktree / "provision.py"), cfile=str(legacy), doraise=True)
+    expected = {legacy: legacy.read_bytes()}
+    for relative in (
+        "private-notes/unharvested.patch",
+        "__pycache__/provision.notes.txt",
+        # A directory with a bytecode name is not a cache file.
+        "tools/__pycache__/install_git_hooks.cpython-313.pyc/notes.md",
+        "oldpkg/notes.log",
+        "tmp/notes/findings.md",
+        "target/.disk_guard/checkout-state-locks/" + "cd" * 32 + ".lock",
+        ".tool_cache/result.json",
+        "fixture.egg-info/notes.md",
+    ):
+        path = worktree / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        expected[path] = relative.encode()
+        path.write_bytes(expected[path])
+    (worktree / "tmp/pytest-cache").mkdir()
+    (worktree / "tmp/pytest-cache/CACHEDIR.TAG").write_text(
+        CACHEDIR_TAG, encoding="utf-8"
+    )
+    (worktree / ".tool_cache/CACHEDIR.TAG").write_text(
+        "Signature: invalid\n", encoding="utf-8"
+    )
+    (worktree / "fixture.egg-info/PKG-INFO").write_text("generated\n", encoding="utf-8")
+    return expected
+
+
 @pytest.mark.parametrize(
     "hold",
     [
@@ -2040,14 +2090,6 @@ def test_queue_retires_a_lane_whose_ignored_output_its_writers_regenerate(
         "cleanup",
         "shared-branch",
         "malformed-lock",
-        "pycache-stranger",
-        "pycache-directory",
-        "legacy-bytecode",
-        "package-stranger",
-        "untagged-cache",
-        "egg-info-stranger",
-        "scratch-stranger",
-        "state-lock-with-data",
     ],
 )
 def test_published_lane_retirement_holds_preserve_signal_and_fail_waiter(
@@ -2071,12 +2113,9 @@ def test_published_lane_retirement_holds_preserve_signal_and_fail_waiter(
     monkeypatch.setattr(queue, "build_candidate", no_new_candidate)
     monkeypatch.setattr(molt_dev, "cmd_integrate", no_new_candidate)
     sentinel = worktree / "work.txt"
+    expected: dict[Path, bytes] = {}
     if hold == "ignored":
-        _git(worktree, "config", "core.excludesFile", str(family / "ignore"))
-        (family / "ignore").write_text("private-notes/\n", encoding="utf-8")
-        sentinel = worktree / "private-notes" / "unharvested.patch"
-        sentinel.parent.mkdir()
-        sentinel.write_text("unique source and evidence\n", encoding="utf-8")
+        expected = _ignored_payload(family, worktree)
     elif hold == "stale-input":
         (worktree / "uv-environment-tree" / "ready").unlink()
     elif hold == "provisioning-error":
@@ -2098,68 +2137,6 @@ def test_published_lane_retirement_holds_preserve_signal_and_fail_waiter(
         (family / "ignore").write_text(lock.name + "\n", encoding="utf-8")
         lock.write_text("unique data is not lock metadata\n", encoding="utf-8")
         sentinel = lock
-    elif hold == "pycache-stranger":
-        _ignore(family, worktree, "__pycache__/")
-        # Only bytecode belongs in __pycache__; a hand file there holds the lane.
-        sentinel = _bytecode(worktree, "provision.py").parent / "provision.notes.txt"
-        sentinel.write_text("unique notes\n", encoding="utf-8")
-    elif hold == "pycache-directory":
-        # Bytecode is a file; a directory under its name is not cache.
-        _ignore(family, worktree, "__pycache__/")
-        named = _bytecode(worktree, "provision.py").parent / "provision.cpython-313.pyc"
-        named.mkdir()
-        sentinel = named / "notes.md"
-        sentinel.write_text("unique notes\n", encoding="utf-8")
-    elif hold == "legacy-bytecode":
-        # Outside __pycache__, CPython imports a .pyc without its source.
-        _ignore(family, worktree, "*.pyc")
-        sentinel = worktree / "sourceless.pyc"
-        py_compile.compile(
-            str(worktree / "provision.py"), cfile=str(sentinel), doraise=True
-        )
-    elif hold == "package-stranger":
-        # Git names an untracked package beside its ignored children; a hand
-        # file among them is judged on its own.
-        _ignore(family, worktree, "__pycache__/", "*.log")
-        (worktree / "oldpkg").mkdir()
-        (worktree / "oldpkg" / "__init__.py").write_text("x = 1\n", encoding="utf-8")
-        _bytecode(worktree, "oldpkg/__init__.py")
-        (worktree / "oldpkg" / "__init__.py").unlink()
-        sentinel = worktree / "oldpkg" / "notes.log"
-        sentinel.write_text("unique notes\n", encoding="utf-8")
-    elif hold == "scratch-stranger":
-        # A plain directory holds the lane when one entry is signal.
-        _ignore(family, worktree, "tmp/")
-        (worktree / "tmp" / "pytest-cache").mkdir(parents=True)
-        (worktree / "tmp" / "pytest-cache" / "CACHEDIR.TAG").write_text(
-            CACHEDIR_TAG, encoding="utf-8"
-        )
-        sentinel = worktree / "tmp" / "notes" / "findings.md"
-        sentinel.parent.mkdir()
-        sentinel.write_text("unique notes\n", encoding="utf-8")
-    elif hold == "state-lock-with-data":
-        # A lock is metadata only while it is empty.
-        _ignore(family, worktree, "target/")
-        sentinel = worktree / "target" / ".disk_guard" / "checkout-state-locks"
-        sentinel.mkdir(parents=True)
-        sentinel = sentinel / ("cd" * 32 + ".lock")
-        sentinel.write_text("unique data is not lock metadata\n", encoding="utf-8")
-    elif hold == "untagged-cache":
-        _ignore(family, worktree, ".tool_cache/")
-        (worktree / ".tool_cache").mkdir()
-        (worktree / ".tool_cache" / "CACHEDIR.TAG").write_text(
-            "Signature: not the specification's\n", encoding="utf-8"
-        )
-        sentinel = worktree / ".tool_cache" / "result.json"
-        sentinel.write_text('{"unique": true}\n', encoding="utf-8")
-    elif hold == "egg-info-stranger":
-        _ignore(family, worktree, "*.egg-info/")
-        (worktree / "fixture.egg-info").mkdir()
-        (worktree / "fixture.egg-info" / "PKG-INFO").write_text(
-            "generated\n", encoding="utf-8"
-        )
-        sentinel = worktree / "fixture.egg-info" / "notes.md"
-        sentinel.write_text("unique notes\n", encoding="utf-8")
     elif hold == "locked":
         _git(main, "worktree", "lock", str(worktree))
     elif hold == "advanced":
@@ -2186,21 +2163,11 @@ def test_published_lane_retirement_holds_preserve_signal_and_fail_waiter(
     result = queue.read_result(paths, request.id)
     assert result is not None
     assert result["schema"] == "molt.landing-result.v2"
-    if hold in {
-        "ignored",
-        "pycache-stranger",
-        "pycache-directory",
-        "legacy-bytecode",
-        "package-stranger",
-        "untagged-cache",
-        "egg-info-stranger",
-        "scratch-stranger",
-        "state-lock-with-data",
-    }:
+    if expected:
         import tarfile
 
         assert result["status"] == "landed", result
-        recovered = False
+        recovered: dict[Path, bytes] = {}
         for index in (main / ".git/molt/lane-payload-index").glob("*.json"):
             record = json.loads(index.read_text(encoding="utf-8"))
             if record["schema"] != "molt.lane-payload.v1":
@@ -2208,17 +2175,20 @@ def test_published_lane_retirement_holds_preserve_signal_and_fail_waiter(
             assert record["task"] == "lane-held"
             for payload in record["payloads"]:
                 source = Path(payload["source"])
-                if source == sentinel or source in sentinel.parents:
-                    member = (
-                        sentinel.name
-                        if source == sentinel
-                        else sentinel.relative_to(source).as_posix()
-                    )
-                    with tarfile.open(payload["archive"]) as archive:
-                        assert archive.extractfile(member).read() == before
-                    recovered = True
-        assert recovered, "unknown signal has no independent recovery index"
-        assert not sentinel.exists()
+                with tarfile.open(payload["archive"]) as archive:
+                    for path in expected:
+                        if path.is_relative_to(source):
+                            member = (
+                                path.name
+                                if path == source
+                                else path.relative_to(source).as_posix()
+                            )
+                            stream = archive.extractfile(member)
+                            assert stream is not None
+                            assert path not in recovered
+                            recovered[path] = stream.read()
+        assert recovered == expected
+        assert not any(path.exists() for path in expected)
         _assert_released(main, worktree)
         assert _ref(main, "refs/heads/lane/held") is None
         return

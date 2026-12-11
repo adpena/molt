@@ -140,7 +140,9 @@ def census(names: dict[str, str], root: Path = ROOT) -> None:
     """Only production typed references are consumers; generated rows prove nothing."""
     runtime_sources = root / "runtime/molt-runtime/src"
     c_api_sources = root / "runtime/molt-cpython-abi/src"
-    known_attributes = {spelling for spelling in names.values() if spelling.startswith("__")}
+    known_attributes = {
+        spelling for spelling in names.values() if spelling.startswith("__")
+    }
     paths = sorted(
         path
         for package in (
@@ -159,11 +161,17 @@ def census(names: dict[str, str], root: Path = ROOT) -> None:
         source = mask_rust_test_items(path.read_text(encoding="utf-8"))
         code = mask_rust_comments_and_strings(source)
         consumed.update(re.findall(r"\bNameId\s*::\s*([A-Z][A-Za-z0-9]*)\b", code))
-        if path.is_relative_to(c_api_sources) and not path.name.endswith("_generated.rs"):
+        if path.is_relative_to(c_api_sources) and not path.name.endswith(
+            "_generated.rs"
+        ):
             literals = mask_rust_comments_and_strings(source, preserve_literals=True)
-            for match in re.finditer(r'(?<![.\w])(?:[bc])?"(__[A-Za-z0-9_]+__)"', literals):
+            for match in re.finditer(
+                r'(?<![.\w])(?:[bc])?"(__[A-Za-z0-9_]+__)"', literals
+            ):
                 if match[1] in known_attributes:
-                    raise ValueError(f"byte-spelled C API attribute {match[1]} in {path}")
+                    raise ValueError(
+                        f"byte-spelled C API attribute {match[1]} in {path}"
+                    )
         if not path.is_relative_to(runtime_sources):
             continue
         reject_spelled_consumers(source, path)

@@ -404,7 +404,11 @@ def boxed_abi_findings(
         f"HEADER_AUX_KIND_{name.upper()}"
         for name in manifest["object_header"]["aux_kinds"]
     )
-    declared |= {"SIDECAR_FRAME_RECORD_BASE_OFFSET", "SCOPE_ARENA_ALIGN", "HEADER_AUX_OFFSET"}
+    declared |= {
+        "SIDECAR_FRAME_RECORD_BASE_OFFSET",
+        "SCOPE_ARENA_ALIGN",
+        "HEADER_AUX_OFFSET",
+    }
     copied_header_aux_shift = re.compile(
         r"\bHeaderAuxKind::\w+\.code\(\).*?<<\s*(?:0[xX][0-9a-fA-F_]+|\d)"
     )
@@ -474,13 +478,19 @@ def boxed_abi_findings(
     copied_frame_home_address = re.compile(
         r"\bFRAME_HOME_(?:BITS_WORD|WORDS)\b|\b(?:homes|pairs?)\s+as\s+\*mut\s+u64\b"
     )
-    copied_frame_home_kind = re.compile(r"\bFRAME_HOME_(?:UNBOUND|PLAIN|RAW_INT|CELL|PRIVATE_CELL)\b")
+    copied_frame_home_kind = re.compile(
+        r"\bFRAME_HOME_(?:UNBOUND|PLAIN|RAW_INT|CELL|PRIVATE_CELL)\b"
+    )
     copied_frame_home_index_shift = re.compile(r"\.shift_left\(\s*index,\s*\d+\s*\)")
     copied_gc_target_feature = re.compile(
         r"\b(?:TRACKS_EMPTY_DICTS|REPORTS_COLLECTION_COST|COUNTS_TRASHCAN_NESTING)\b"
     )
-    copied_fixed_payload_extent = re.compile(r"\b(?:CLASS|CODE|FUNCTION)_PAYLOAD_WORDS\b")
-    raw_task_word_stride = re.compile(r"(?:\*|%)\s*8\b|\b(?:checked_mul|step_by)\(\s*8\s*\)")
+    copied_fixed_payload_extent = re.compile(
+        r"\b(?:CLASS|CODE|FUNCTION)_PAYLOAD_WORDS\b"
+    )
+    raw_task_word_stride = re.compile(
+        r"(?:\*|%)\s*8\b|\b(?:checked_mul|step_by)\(\s*8\s*\)"
+    )
     raw_async_io_slot = re.compile(
         r"\bASYNCIO_[A-Z_]+_SLOT_[A-Z_]+\b|\bpayload_ptr\.add\("
     )
@@ -490,7 +500,9 @@ def boxed_abi_findings(
     copied_readiness_tag = re.compile(
         r"\bconst\s+(?:ASYNCIO_SOCKET_)?IO_EVENT_(?:READ|WRITE|ERROR)\b"
     )
-    literal_readiness_bits = re.compile(r"\bIoEvents::from_bits\(\s*(?:0[xXbBoO])?[0-9]")
+    literal_readiness_bits = re.compile(
+        r"\bIoEvents::from_bits\(\s*(?:0[xXbBoO])?[0-9]"
+    )
     copied_context_payload = re.compile(
         r"\bASYNC(?:GEN_(?:ENTER|EXIT)_(?:SLOT|MODE)|_EXITSTACK_(?:ENTER_SLOT|SLOT|ACTIVE))_[A-Z_]+"
         r"|\bpayload_ptr\.add\("
@@ -649,64 +661,81 @@ def boxed_abi_findings(
                     )
                 )
                 copied_native_class_geometry = (
-                    path.as_posix() in {
-                        "runtime/molt-runtime/src/builtins/functools.rs",
-                        "runtime/molt-runtime/src/builtins/operator/class_support.rs",
-                        "runtime/molt-runtime/src/builtins/types/compiled_loader.rs",
-                        "runtime/molt-runtime/src/builtins/types/concrete_types.rs",
-                        "runtime/molt-runtime/src/builtins/types/module_spec.rs",
-                    }
-                    and native_class_extent.search(line)
-                ) or (
-                    path.as_posix() in {
-                        "runtime/molt-runtime/src/builtins/functools.rs",
-                        "runtime/molt-runtime/src/builtins/functools/partial_identity.rs",
-                        "runtime/molt-runtime/src/builtins/exceptions.rs",
-                        "runtime/molt-runtime/src/builtins/exceptions/memory_error.rs",
-                        "runtime/molt-runtime/src/builtins/exceptions/storage.rs",
-                        "runtime/molt-runtime/src/builtins/frames/locals_proxy.rs",
-                        "runtime/molt-runtime/src/builtins/operator/getter_objects.rs",
-                        "runtime/molt-runtime/src/builtins/types/compiled_loader.rs",
-                        "runtime/molt-runtime/src/builtins/types/concrete_types.rs",
-                    }
-                    and raw_native_class_field.search(line)
-                ) or (
-                    path.as_posix() == "runtime/molt-runtime/src/builtins/classes.rs"
-                    and index > 1
-                    and lines[index - 2].strip() == "layout_name_bits,"
-                    and boxed_layout_extent.search(line)
-                ) or (
-                    path.as_posix() == "runtime/molt-codegen-abi/src/builtin_field.rs"
-                    and raw_builtin_field_displacement.search(line)
-                ) or (
-                    path.as_posix() in {
-                        "runtime/molt-runtime/src/object/builders.rs",
-                        "runtime/molt-runtime/src/object/code_auxiliary.rs",
-                        "runtime/molt-runtime/src/object/heap_lifecycle.rs",
-                        "runtime/molt-runtime/src/object/layout.rs",
-                    }
-                    and copied_lifecycle_slot_address.search(line)
-                ) or (
-                    path.as_posix() in {
-                        "runtime/molt-codegen-abi/src/task_site.rs",
-                        "runtime/molt-backend/src/source_bodies/module_initializer/task.rs",
-                        "runtime/molt-backend/src/source_bodies/module_initializer/suspension.rs",
-                    }
-                    and raw_task_word_stride.search(line)
-                ) or (
-                    path.as_posix() in {
-                        "runtime/molt-runtime/src/async_rt/generators_async_io.rs",
-                        "runtime/molt-runtime/src/async_rt/generators_async_socket.rs",
-                        "runtime/molt-runtime/src/async_rt/generators_async_stream.rs",
-                    }
-                    and raw_async_io_slot.search(line)
-                ) or (
-                    path.as_posix() in {
-                        "runtime/molt-runtime/src/async_rt/channels/websocket.rs",
-                        "runtime/molt-runtime/src/async_rt/io_poller/wait_api.rs",
-                        "runtime/molt-runtime/src/async_rt/scheduler/block_wait.rs",
-                    }
-                    and raw_readiness_wait_slot.search(line)
+                    (
+                        path.as_posix()
+                        in {
+                            "runtime/molt-runtime/src/builtins/functools.rs",
+                            "runtime/molt-runtime/src/builtins/operator/class_support.rs",
+                            "runtime/molt-runtime/src/builtins/types/compiled_loader.rs",
+                            "runtime/molt-runtime/src/builtins/types/concrete_types.rs",
+                            "runtime/molt-runtime/src/builtins/types/module_spec.rs",
+                        }
+                        and native_class_extent.search(line)
+                    )
+                    or (
+                        path.as_posix()
+                        in {
+                            "runtime/molt-runtime/src/builtins/functools.rs",
+                            "runtime/molt-runtime/src/builtins/functools/partial_identity.rs",
+                            "runtime/molt-runtime/src/builtins/exceptions.rs",
+                            "runtime/molt-runtime/src/builtins/exceptions/memory_error.rs",
+                            "runtime/molt-runtime/src/builtins/exceptions/storage.rs",
+                            "runtime/molt-runtime/src/builtins/frames/locals_proxy.rs",
+                            "runtime/molt-runtime/src/builtins/operator/getter_objects.rs",
+                            "runtime/molt-runtime/src/builtins/types/compiled_loader.rs",
+                            "runtime/molt-runtime/src/builtins/types/concrete_types.rs",
+                        }
+                        and raw_native_class_field.search(line)
+                    )
+                    or (
+                        path.as_posix()
+                        == "runtime/molt-runtime/src/builtins/classes.rs"
+                        and index > 1
+                        and lines[index - 2].strip() == "layout_name_bits,"
+                        and boxed_layout_extent.search(line)
+                    )
+                    or (
+                        path.as_posix()
+                        == "runtime/molt-codegen-abi/src/builtin_field.rs"
+                        and raw_builtin_field_displacement.search(line)
+                    )
+                    or (
+                        path.as_posix()
+                        in {
+                            "runtime/molt-runtime/src/object/builders.rs",
+                            "runtime/molt-runtime/src/object/code_auxiliary.rs",
+                            "runtime/molt-runtime/src/object/heap_lifecycle.rs",
+                            "runtime/molt-runtime/src/object/layout.rs",
+                        }
+                        and copied_lifecycle_slot_address.search(line)
+                    )
+                    or (
+                        path.as_posix()
+                        in {
+                            "runtime/molt-codegen-abi/src/task_site.rs",
+                            "runtime/molt-backend/src/source_bodies/module_initializer/task.rs",
+                            "runtime/molt-backend/src/source_bodies/module_initializer/suspension.rs",
+                        }
+                        and raw_task_word_stride.search(line)
+                    )
+                    or (
+                        path.as_posix()
+                        in {
+                            "runtime/molt-runtime/src/async_rt/generators_async_io.rs",
+                            "runtime/molt-runtime/src/async_rt/generators_async_socket.rs",
+                            "runtime/molt-runtime/src/async_rt/generators_async_stream.rs",
+                        }
+                        and raw_async_io_slot.search(line)
+                    )
+                    or (
+                        path.as_posix()
+                        in {
+                            "runtime/molt-runtime/src/async_rt/channels/websocket.rs",
+                            "runtime/molt-runtime/src/async_rt/io_poller/wait_api.rs",
+                            "runtime/molt-runtime/src/async_rt/scheduler/block_wait.rs",
+                        }
+                        and raw_readiness_wait_slot.search(line)
+                    )
                 )
                 if (
                     any(name in declared for name in names)
@@ -723,7 +752,8 @@ def boxed_abi_findings(
                         and copied_heap_header_address.search(line)
                     )
                     or (
-                        path.as_posix() in {
+                        path.as_posix()
+                        in {
                             "runtime/molt-runtime/src/builtins/frames.rs",
                             "runtime/molt-runtime/src/builtins/frames/bindings.rs",
                             "runtime/molt-runtime/src/builtins/frames/spliced.rs",
@@ -732,7 +762,8 @@ def boxed_abi_findings(
                     )
                     or copied_header_aux_shift.search(line)
                     or (
-                        path.as_posix() in {
+                        path.as_posix()
+                        in {
                             "runtime/molt-codegen-abi/src/field_slot.rs",
                             "runtime/molt-codegen-abi/src/list_item.rs",
                             "runtime/molt-codegen-abi/src/method_site.rs",
@@ -741,7 +772,8 @@ def boxed_abi_findings(
                         and copied_preheader_offset.search(line)
                     )
                     or (
-                        path.as_posix() == "runtime/molt-codegen-abi/src/frame_record.rs"
+                        path.as_posix()
+                        == "runtime/molt-codegen-abi/src/frame_record.rs"
                         and copied_stateful_frame_base.search(line)
                     )
                     or (
@@ -750,7 +782,8 @@ def boxed_abi_findings(
                     )
                     or (path.suffix == ".rs" and copied_frame_home_kind.search(line))
                     or (
-                        path.as_posix() == "runtime/molt-codegen-abi/src/frame_record.rs"
+                        path.as_posix()
+                        == "runtime/molt-codegen-abi/src/frame_record.rs"
                         and copied_frame_home_index_shift.search(line)
                     )
                     or (
@@ -762,7 +795,8 @@ def boxed_abi_findings(
                         and copied_fixed_payload_extent.search(line)
                     )
                     or (
-                        path.as_posix() == "runtime/molt-runtime/src/object/function_metadata.rs"
+                        path.as_posix()
+                        == "runtime/molt-runtime/src/object/function_metadata.rs"
                         and "FUNCTION_PAYLOAD_PREFIX_WORDS" in line
                     )
                     or copied_readiness_tag.search(line)
@@ -775,11 +809,13 @@ def boxed_abi_findings(
                         and literal_readiness_bits.search(line)
                     )
                     or (
-                        path.as_posix() == "runtime/molt-runtime/src/builtins/contextlib.rs"
+                        path.as_posix()
+                        == "runtime/molt-runtime/src/builtins/contextlib.rs"
                         and copied_context_payload.search(line)
                     )
                     or (
-                        path.as_posix() in {
+                        path.as_posix()
+                        in {
                             "runtime/molt-backend-native/src/codegen_ssa/object.rs",
                             "runtime/molt-codegen-abi/src/field_slot.rs",
                             "runtime/molt-runtime/src/object/accessors.rs",
@@ -796,21 +832,24 @@ def boxed_abi_findings(
                         and copied_core_future_payload.search(line)
                     )
                     or (
-                        path.as_posix() in {
+                        path.as_posix()
+                        in {
                             "runtime/molt-runtime/src/async_rt/socket_pure.rs",
                             "runtime/molt-runtime/src/async_rt/sockets/ancillary.rs",
                         }
                         and raw_native_control_extent.search(line)
                     )
                     or (
-                        path.as_posix() in {
+                        path.as_posix()
+                        in {
                             "runtime/molt-runtime/src/async_rt/sockets/address.rs",
                             "runtime/molt-wasm-host/src/socket_host.rs",
                         }
                         and copied_guest_socket_address_offset.search(line)
                     )
                     or (
-                        path.as_posix() == "runtime/molt-runtime/src/async_rt/awaitable.rs"
+                        path.as_posix()
+                        == "runtime/molt-runtime/src/async_rt/awaitable.rs"
                         and copied_await_adapter_word.search(line)
                     )
                 ):

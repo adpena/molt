@@ -30,12 +30,19 @@ def load_slots() -> tuple[int, int, tuple[tuple[str, int, int], ...]]:
     layout = tomllib.loads(SOURCE.read_text(encoding="utf-8"))["cpython_slots"]
     names = layout["type_ids"]
     changed = layout["type_ids_reassigned"]
-    if not names or len(names) != len(set(names)) or not all(
-        re.fullmatch(r"Py_(?:am|bf|mp|nb|sq|tp)_[A-Za-z0-9_]+", name) for name in names
+    if (
+        not names
+        or len(names) != len(set(names))
+        or not all(
+            re.fullmatch(r"Py_(?:am|bf|mp|nb|sq|tp)_[A-Za-z0-9_]+", name)
+            for name in names
+        )
     ):
         raise ValueError("CPython type-slot identifiers must be unique C slot names")
-    if changed.keys() - set(names) or len(set(changed.values())) != len(changed) or any(
-        value <= len(names) for value in changed.values()
+    if (
+        changed.keys() - set(names)
+        or len(set(changed.values())) != len(changed)
+        or any(value <= len(names) for value in changed.values())
     ):
         raise ValueError("reassigned type slots must have distinct new public codes")
     major, minor = layout["id_floor"]
@@ -62,7 +69,11 @@ def render(end: int, floor: int, slots: tuple[tuple[str, int, int], ...]) -> str
         "#endif",
     ]
     for name, legacy, current in slots:
-        value = str(current) if legacy == current else f"_MOLT_TYPE_SLOT_ID({legacy}, {current})"
+        value = (
+            str(current)
+            if legacy == current
+            else f"_MOLT_TYPE_SLOT_ID({legacy}, {current})"
+        )
         lines.append(f"#define {name} {value}")
     lines.extend(["", "#endif", ""])
     return "\n".join(lines)
@@ -82,12 +93,19 @@ def render_rust(end: int, slots: tuple[tuple[str, int, int], ...]) -> str:
         "pub const fn as_abi(self) -> c_int { self.0 }",
         "pub(crate) const fn normalized(self) -> Self {",
         "match self.0 {",
-        *(f"{legacy} => {name}," for name, legacy, current in slots if legacy != current),
+        *(
+            f"{legacy} => {name},"
+            for name, legacy, current in slots
+            if legacy != current
+        ),
         "_ => self,",
         "}",
         "}",
         "}",
-        *(f"pub const {name}: TypeSlotCode = TypeSlotCode({current});" for name, _, current in slots),
+        *(
+            f"pub const {name}: TypeSlotCode = TypeSlotCode({current});"
+            for name, _, current in slots
+        ),
         f"pub(crate) const TYPE_SLOT_CODES: [TypeSlotCode; {len(slots)}] = [",
         *(f"{name}," for name, _, _ in slots),
         "];",
@@ -100,7 +118,9 @@ def generated_outputs() -> dict[Path, str]:
     end, floor, slots = load_slots()
     return {
         OUTPUT: render(end, floor, slots),
-        RUST: rustfmt_source(render_rust(end, slots), label="CPython type-slot identifiers"),
+        RUST: rustfmt_source(
+            render_rust(end, slots), label="CPython type-slot identifiers"
+        ),
     }
 
 

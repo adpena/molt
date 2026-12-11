@@ -657,9 +657,16 @@ def _rust_target_policy(schema: Schema) -> tuple[list[str], list[str]]:
     deployments = {target: 1 << i for i, target in enumerate(sorted(EXECUTION_TARGETS))}
     platforms = {target: 1 << i for i, target in enumerate(sorted(TARGET_PLATFORMS))}
     arches = {target: 1 << i for i, target in enumerate(sorted(TARGET_ARCHITECTURES))}
-    releases = {target: 1 << i for i, target in enumerate(sorted(TARGET_PYTHON_VERSIONS))}
+    releases = {
+        target: 1 << i for i, target in enumerate(sorted(TARGET_PYTHON_VERSIONS))
+    }
     domains = (deployments, platforms, arches, releases)
-    os_variants = {"linux": "Linux", "macos": "Macos", "windows": "Windows", "wasi": "Wasm"}
+    os_variants = {
+        "linux": "Linux",
+        "macos": "Macos",
+        "windows": "Windows",
+        "wasi": "Wasm",
+    }
     arch_variants = {"x86_64": "X86_64", "aarch64": "Aarch64", "wasm32": "Wasm32"}
     if (
         any(len(domain) > 8 for domain in domains)
@@ -792,7 +799,10 @@ def _rust_capability_tiers(schema: Schema) -> list[str]:
         "        match self {\n",
         *(
             f"            Self::{_rust_variant(tier.name)} => &["
-            + ", ".join(f"CapabilityId::{_rust_variant(grant)}" for grant in tier.effective_grants)
+            + ", ".join(
+                f"CapabilityId::{_rust_variant(grant)}"
+                for grant in tier.effective_grants
+            )
             + "],\n"
             for tier in tiers
         ),
@@ -843,7 +853,10 @@ def render_rust(schema: Schema) -> str:
             "}\n\n",
             "impl CapabilityId {\n",
             f"    pub const ALL: [Self; {len(schema.capabilities)}] = [\n",
-            *(f"        Self::{_rust_variant(capability)},\n" for capability in schema.capabilities),
+            *(
+                f"        Self::{_rust_variant(capability)},\n"
+                for capability in schema.capabilities
+            ),
             "    ];\n\n",
             "    pub const fn bit(self) -> u128 { 1 << self as u8 }\n\n",
             "    pub fn from_name(name: &str) -> Option<Self> {\n",

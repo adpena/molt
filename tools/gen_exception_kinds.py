@@ -275,7 +275,11 @@ def load_table(path: Path = TABLE) -> dict:
     if len(builtins) + len(modules) + 1 > MAX_KINDS:
         _fail("exception kinds exceed the u16 code space")
     payload = data.get("payload")
-    if not isinstance(payload, dict) or set(payload) != {"words", "owned_edges", "py_ssize_missing"}:
+    if not isinstance(payload, dict) or set(payload) != {
+        "words",
+        "owned_edges",
+        "py_ssize_missing",
+    }:
         _fail("exception payload must declare its common prefix words and owned edges")
     if payload["py_ssize_missing"] != -1:
         _fail("the CPython signed-size missing sentinel must be -1")
@@ -483,8 +487,14 @@ def render_payload_layout(table: dict) -> str:
         "",
         "pub const EXCEPTION_PAYLOAD_ABI: u64 = crate::fingerprint_words([",
         "    EXCEPTION_FIXED_WORDS as u64,",
-        *(f"    ExceptionPayloadSlot::{word.upper()}.word() as u64," for word in sorted(words)),
-        *(f"    ExceptionPayloadSlot::{word.upper()}.word() as u64," for word in owned_edges),
+        *(
+            f"    ExceptionPayloadSlot::{word.upper()}.word() as u64,"
+            for word in sorted(words)
+        ),
+        *(
+            f"    ExceptionPayloadSlot::{word.upper()}.word() as u64,"
+            for word in owned_edges
+        ),
         f"    {attributes['typed_base']},",
         *(
             f"    ExceptionAttributeField::{row['field']}.operation() as u64,"

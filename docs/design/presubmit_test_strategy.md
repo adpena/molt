@@ -258,8 +258,11 @@ implement."
 - **Declared inputs.** A presubmit pytest gate whose targets the dependency graph knows
   declares their closures plus the compiler surface above. Every other gate, and every
   postsubmit gate, declares the commit's root tree. Postsubmit stays the oracle for the
-  narrower keys: it reuses only a pass of the identical tree, which is a retry of the same
-  range after a stop.
+  narrower keys. It reuses only a pass of the identical tree on a retry after a stop.
+  For a group of files, union the requested roots before walking the graph. Visit each
+  reachable node once, include transitive data reads, then expand the combined directory
+  set once. A directory matches descendants at a slash boundary. This preserves shared
+  and cyclic dependencies without repeating a whole-tree scan for each file.
 - **Records.** A gate that passes in its own run writes one record per key, with its stdout
   and JUnit (`<cache>/molt.gate-result.v1/<kk>/<key>.json`), and its receipt record names
   the key (`result_key`). A lookup is one open. Only passes are written; a failure, memory
@@ -439,21 +442,26 @@ source nodes, and it caches its facts by blob id. This page proposes no second g
 
 ### 1. Build once per selection
 
-Each gate builds what it needs inside its own process, with one exception. Since
-2026-12-08 (6dc1516a1c) a selection that holds any pytest gate builds the backend once, as
-its own gate, and every pytest gate depends on it. Before that, host_syntax_facts built the
-release backend (150-192 s) in any gate that loaded it, and xdist workers waited 624-753 s
-for one cold build inside a 600 s test timeout. On the farm, three processes compiled
-molt_tir at once: the landing's clippy and two test builds.
+The consumer and landing selectors use the same test dependency graph. On an exact
+checkout, importer selection reuses the graph of the proposed Git tree. A checkout
+with additional changes needs a live graph. A fixture name stored as module data
+does not request the fixture. Explicit requests, fixture dependencies and dynamic
+lookup still count. Unknown dynamic requests include every possible fixture.
 
-Receipts do not record builds, so one receipt cannot give the distinct builds per
-landing. That count is the missing number, and it needs no new recorder: the build
-record each gate already writes would give it.
+The syntax producer has an enforcement point. The autouse `_host_syntax_facts_gate`
+rejects access unless the test requests `host_syntax_facts`. A pytest selection can
+omit the backend prebuild only when every file is behind that guard and no fixture
+closure reaches the producer. Unresolved selections and explicit `backend = true`
+consumers keep the build. This changes no test obligation. Local canonical importers
+use the presubmit backend profile, as farm and landing importers do. The importer
+pass key binds that profile and the admitted toolchain fingerprints. Postsubmit retains its own profile.
 
-The mechanism is the shared product store, which is in review. It keeps one product per
-key: the first gate that needs a product builds it, and the others wait for it. Once the
-store dedupes, delete the backend prebuild gate. Prior art: the Bazel and Buck2
-action graphs with a shared action cache.
+Keep cold compilation outside test timeouts. In December 2026 workers waited
+624–753 seconds for one cold build under a 600 second timeout. Remove the remaining
+prebuild only when product admission can schedule the cold producer separately and
+the build records show a single writer per identity across workers. Measure distinct
+builds from those records and elapsed time from receipts. Overlapping fixture waits
+are not additive.
 
 ### 2. One schedule for the set
 

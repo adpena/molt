@@ -264,9 +264,7 @@ def _stdlib_wire_source_parts(path: Path, label: str) -> tuple[str, str]:
         or source.count(end) != 1
         or source.index(begin) >= source.index(end)
     ):
-        raise WasmAbiManifestError(
-            f"invalid generated {label} block in {path.name}"
-        )
+        raise WasmAbiManifestError(f"invalid generated {label} block in {path.name}")
     return source.split(begin, 1)[0] + begin, end + source.split(end, 1)[1]
 
 
@@ -287,7 +285,9 @@ def _render_cache_key(rustfmt_version: str) -> str:
         (OUT_SYS_STDLIB, "STRUCT SEQUENCE ABI"),
     ):
         for part in _stdlib_wire_source_parts(path, label):
-            digest.update(f"source={_cache_relative_path(path)} len={len(part)}\n".encode())
+            digest.update(
+                f"source={_cache_relative_path(path)} len={len(part)}\n".encode()
+            )
             digest.update(part.encode())
     for name, params, result in generator_runtime_export_signature_rows():
         digest.update(
@@ -1765,7 +1765,9 @@ pub fn decode_resolver_status(status: i32) -> Result<ResolverStatus, InvalidReso
     return "".join(lines)
 
 
-def socket_address_geometry(data: dict) -> tuple[dict[str, int], dict[str, tuple[int, int]]]:
+def socket_address_geometry(
+    data: dict,
+) -> tuple[dict[str, int], dict[str, tuple[int, int]]]:
     layout = data["wasm_socket_address_layout"]
     if set(layout) != {"prefix", "ipv4", "ipv6"}:
         raise WasmAbiManifestError("socket address wire requires prefix, ipv4 and ipv6")
@@ -1911,7 +1913,9 @@ def render_outputs(data: dict) -> dict[Path, str]:
         ),
         ")",
     ]
-    outputs[OUT_SYS_STDLIB] = before + "\n".join(struct_sequence_constants) + "\n" + after
+    outputs[OUT_SYS_STDLIB] = (
+        before + "\n".join(struct_sequence_constants) + "\n" + after
+    )
     boxing = BoxedWord.from_manifest(data)
     outputs[OUT_INLINE_INT_RS] = render_rust_inline_int(boxing)
     outputs[OUT_BOXING_LEAN] = render_lean_boxing(boxing, lean_header_facts(data))

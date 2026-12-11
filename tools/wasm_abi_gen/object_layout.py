@@ -720,7 +720,9 @@ def render_rust_marshal_wire(data: dict) -> str:
     flag = 1 << wire["reference_flag_bit"]
     digit_bits = wire["long_digit_bits"]
     versions = wire["versions"]
-    defaults = [(int(minor), name) for minor, name in wire["defaults_by_python_minor"].items()]
+    defaults = [
+        (int(minor), name) for minor, name in wire["defaults_by_python_minor"].items()
+    ]
     reference_limit = wire["reference_limit"]
     if (
         wire["reference_flag_bit"] != 7
@@ -2205,7 +2207,11 @@ def render_rust_class_shaped_storage(data: dict) -> str:
     partial_fields = functools["partial"]
     cmpkey_fields = functools["cmpkey"]
     lru_fields = functools["lru"]
-    lru_types = {"boxed": "u64", "signed": "i64", "order": "FunctoolsLruOrderWord<Order>"}
+    lru_types = {
+        "boxed": "u64",
+        "signed": "i64",
+        "order": "FunctoolsLruOrderWord<Order>",
+    }
     if sum(kind == "order" for _, kind in lru_fields) != 1 or any(
         kind not in lru_types for _, kind in lru_fields
     ):
@@ -2228,7 +2234,11 @@ def render_rust_class_shaped_storage(data: dict) -> str:
             (name, fields, dict.fromkeys(fields, "u64"))
             for name, fields in getter_records
         ),
-        ("FunctoolsPartialPayload", partial_fields, dict.fromkeys(partial_fields, "u64")),
+        (
+            "FunctoolsPartialPayload",
+            partial_fields,
+            dict.fromkeys(partial_fields, "u64"),
+        ),
         ("FunctoolsCmpKeyPayload", cmpkey_fields, dict.fromkeys(cmpkey_fields, "u64")),
     )
     word = data["sequence_storage"]["word_bytes"]
@@ -2248,13 +2258,19 @@ def render_rust_class_shaped_storage(data: dict) -> str:
         )
     extension_fields = layout["compiled_extension_loader_prefix"]
     extension_types = {"requested": "NamespaceRegistryRow"}
-    if len(extension_fields) != len(extension_types) or set(extension_fields) != extension_types.keys():
+    if (
+        len(extension_fields) != len(extension_types)
+        or set(extension_fields) != extension_types.keys()
+    ):
         raise WasmAbiManifestError("invalid compiled extension loader payload")
     lines.extend(
         [
             f"#[repr(C, align({word}))]",
             "pub struct CompiledExtensionLoaderPayload {",
-            *(f"    pub {field}: {extension_types[field]}," for field in extension_fields),
+            *(
+                f"    pub {field}: {extension_types[field]},"
+                for field in extension_fields
+            ),
             "}",
             "impl CompiledExtensionLoaderPayload {",
             "    pub const INSTANCE_BYTES: usize =",
@@ -2312,7 +2328,8 @@ def render_rust_class_shaped_storage(data: dict) -> str:
     )
     lines.extend(
         _render_rust_owned_class_payload(
-            lru_name, [field for field, kind in lru_fields if kind == "boxed"],
+            lru_name,
+            [field for field, kind in lru_fields if kind == "boxed"],
             generic="Order",
         )
     )
@@ -2352,7 +2369,10 @@ def render_rust_class_shaped_storage(data: dict) -> str:
 
 
 def _render_rust_frame_object_storage(layout: dict) -> list[str]:
-    frame_types = {"location_owner": "u64", "bindings": "FrameBindingSourceTail<InstanceDictTail>"}
+    frame_types = {
+        "location_owner": "u64",
+        "bindings": "FrameBindingSourceTail<InstanceDictTail>",
+    }
     source_types = {"source": "u64", "trailing": "Trailing"}
     frame_fields = layout["object_tail"]
     source_fields = layout["bindings_tail"]
@@ -2371,7 +2391,8 @@ def _render_rust_frame_object_storage(layout: dict) -> list[str]:
     source_fields_text = "\n".join(
         f"    {field}: {source_types[field]}," for field in source_fields
     )
-    return f"""#[repr(C)]
+    return (
+        f"""#[repr(C)]
 struct FrameBindingSourceTail<Trailing> {{
 {source_fields_text}
 }}
@@ -2430,7 +2451,9 @@ const FRAME_OBJECT_STORAGE_ABI: u64 = crate::fingerprint_words([
     ::core::mem::offset_of!(FrameBindingSourceTail<InstanceDictTail>, trailing) as u64,
     FrameLocalsProxyTail::INSTANCE_BYTES as u64,
 ]);
-""".splitlines() + [""]
+""".splitlines()
+        + [""]
+    )
 
 
 def _render_rust_owned_class_payload(
@@ -2483,15 +2506,22 @@ def _render_rust_struct_sequence(layout: dict) -> list[str]:
         or set(stat_fields) != stat_docs.keys()
         or any(not re.fullmatch(r"[ -~]+", doc) for doc in stat_docs.values())
         or len(time_fields) != len(set(time_fields))
-        or not all(re.fullmatch(r"[a-z][a-z0-9_]*", name) for name in stat_fields + time_fields)
+        or not all(
+            re.fullmatch(r"[a-z][a-z0-9_]*", name) for name in stat_fields + time_fields
+        )
         or any(platform not in platform_cfg for _, platform in stat_platform)
-        or any(src not in stat_visible or dest not in stat_hidden for src, dest in time_defaults)
+        or any(
+            src not in stat_visible or dest not in stat_hidden
+            for src, dest in time_defaults
+        )
         or len({dest for _, dest in time_defaults}) != len(time_defaults)
         or time_hidden != ["zone", "gmtoff"]
     ):
         raise WasmAbiManifestError("invalid struct-sequence declaration")
 
-    stat_rows = [(field, None) for field in stat_visible + stat_hidden] + list(stat_platform)
+    stat_rows = [(field, None) for field in stat_visible + stat_hidden] + list(
+        stat_platform
+    )
     lines = [
         "/// The immutable tuple held by the sealed struct-sequence class declaration.",
         "#[derive(Clone, Copy)]",
@@ -2578,7 +2608,9 @@ def _render_rust_struct_sequence(layout: dict) -> list[str]:
         if platform:
             lines.append(f"            #[cfg({platform_cfg[platform]})]")
         name = "None" if field in unnamed else f'Some(c"st_{field}")'
-        lines.append(f"            Self::{variant(field)} => ({name}, c{json.dumps(stat_docs[field])}),")
+        lines.append(
+            f"            Self::{variant(field)} => ({name}, c{json.dumps(stat_docs[field])}),"
+        )
     lines.extend(
         [
             "        }",
@@ -2878,7 +2910,10 @@ def render_rust_wrapper_storage(data: dict) -> str:
                 ),
             ]
         )
-    for name, fields in (("BoundMethodPayload", bound_method), ("SuperPayload", super_slots)):
+    for name, fields in (
+        ("BoundMethodPayload", bound_method),
+        ("SuperPayload", super_slots),
+    ):
         lines.extend(
             [
                 f"impl {name} {{",
@@ -3402,7 +3437,9 @@ def _module_registry_policy(data: dict) -> dict:
         or not 0 < policy["schema"] <= 0xFFFFFFFF
         or not 0 <= policy["absent_module"] <= 0xFFFFFFFF
         or not 0 <= policy["absent_root"] <= 0xFF
-        or any(not tags or len(tags) != len(set(tags.values())) for tags in (kinds, states))
+        or any(
+            not tags or len(tags) != len(set(tags.values())) for tags in (kinds, states)
+        )
         or any(
             type(tag) is not int or not 0 <= tag <= 0xFF
             for tags in (kinds, states)
@@ -3422,20 +3459,25 @@ def _module_registry_policy(data: dict) -> dict:
 def render_python_registry_policy(data: dict) -> str:
     policy = _module_registry_policy(data)
     flags = policy["flags"]
-    return "\n".join([
-        "",
-        f'MODULE_REGISTRY_SCHEMA_VERSION = {policy["schema"]}',
-        f'NO_MODULE_ID = {policy["absent_module"]:#x}',
-        f'ModuleRegistryKind = Literal[{", ".join(repr(name) for name in policy["kinds"])}]',
-        f'MODULE_KIND_CODES: Mapping[ModuleRegistryKind, int] = MappingProxyType({policy["kinds"]!r})',
-        *(
-            f"MODULE_KIND_{name.upper()} = {value}"
-            for name, value in policy["kinds"].items()
-        ),
-        *(f"MODULE_FLAG_{name.upper()} = {1 << bit:#04x}" for bit, name in enumerate(flags)),
-        f"MODULE_FLAG_KNOWN_MASK = {(1 << len(flags)) - 1:#04x}",
-        "",
-    ])
+    return "\n".join(
+        [
+            "",
+            f"MODULE_REGISTRY_SCHEMA_VERSION = {policy['schema']}",
+            f"NO_MODULE_ID = {policy['absent_module']:#x}",
+            f"ModuleRegistryKind = Literal[{', '.join(repr(name) for name in policy['kinds'])}]",
+            f"MODULE_KIND_CODES: Mapping[ModuleRegistryKind, int] = MappingProxyType({policy['kinds']!r})",
+            *(
+                f"MODULE_KIND_{name.upper()} = {value}"
+                for name, value in policy["kinds"].items()
+            ),
+            *(
+                f"MODULE_FLAG_{name.upper()} = {1 << bit:#04x}"
+                for bit, name in enumerate(flags)
+            ),
+            f"MODULE_FLAG_KNOWN_MASK = {(1 << len(flags)) - 1:#04x}",
+            "",
+        ]
+    )
 
 
 def _rust_byte_enum(name: str, tags: dict[str, int]) -> list[str]:
@@ -3448,7 +3490,10 @@ def _rust_byte_enum(name: str, tags: dict[str, int]) -> list[str]:
         f"impl {name} {{",
         "    pub const fn from_abi(tag: u8) -> Option<Self> {",
         "        match tag {",
-        *(f"            {tag} => Some(Self::{variant(tag_name)})," for tag_name, tag in tags.items()),
+        *(
+            f"            {tag} => Some(Self::{variant(tag_name)}),"
+            for tag_name, tag in tags.items()
+        ),
         "            _ => None,",
         "        }",
         "    }",
@@ -3462,43 +3507,47 @@ def render_rust_registry_policy(data: dict) -> str:
     policy = _module_registry_policy(data)
     kinds = policy["kinds"]
     flags = policy["flags"]
-    return "\n".join([
-        f'pub const MODULE_REGISTRY_SCHEMA_VERSION: u32 = {policy["schema"]};',
-        f'pub const MODULE_REGISTRY_MAGIC: u64 = u64::from_le_bytes(*b"{policy["magic"]}");',
-        f'pub const NO_MODULE_ID: u32 = {policy["absent_module"]:#x};',
-        f'pub const NO_RUNTIME_ROOT: u8 = {policy["absent_root"]:#04x};',
-        "",
-        *_rust_byte_enum("RegistryKind", kinds),
-        *_rust_byte_enum("ModuleLifecycleState", policy["module_states"]),
-        *_rust_module_ready_word(policy["ready_word"]),
-        "#[derive(Clone, Copy, Debug, Eq, PartialEq)]",
-        "#[repr(u8)]",
-        "pub enum RegistryFlag {",
-        *(f"    {variant(name)} = 1 << {bit}," for bit, name in enumerate(flags)),
-        "}",
-        "impl RegistryFlag {",
-        "    pub const fn mask(self) -> u8 { self as u8 }",
-        "}",
-        "",
-        "#[derive(Clone, Copy, Debug, Eq, PartialEq)]",
-        "pub struct RegistryFlags(u8);",
-        "impl RegistryFlags {",
-        f"    const MASK: u8 = {(1 << len(flags)) - 1:#04x};",
-        "    pub const fn from_abi(flags: u8) -> Option<Self> {",
-        "        if flags & !Self::MASK != 0 { return None; }",
-        "        Some(Self(flags))",
-        "    }",
-        "    pub const fn code(self) -> u8 { self.0 }",
-        "    pub const fn contains(self, flag: RegistryFlag) -> bool { self.0 & flag.mask() != 0 }",
-        "    pub const fn without(self, flag: RegistryFlag) -> Self { Self(self.0 & !flag.mask()) }",
-        "}",
-        "",
-    ])
+    return "\n".join(
+        [
+            f"pub const MODULE_REGISTRY_SCHEMA_VERSION: u32 = {policy['schema']};",
+            f'pub const MODULE_REGISTRY_MAGIC: u64 = u64::from_le_bytes(*b"{policy["magic"]}");',
+            f"pub const NO_MODULE_ID: u32 = {policy['absent_module']:#x};",
+            f"pub const NO_RUNTIME_ROOT: u8 = {policy['absent_root']:#04x};",
+            "",
+            *_rust_byte_enum("RegistryKind", kinds),
+            *_rust_byte_enum("ModuleLifecycleState", policy["module_states"]),
+            *_rust_module_ready_word(policy["ready_word"]),
+            "#[derive(Clone, Copy, Debug, Eq, PartialEq)]",
+            "#[repr(u8)]",
+            "pub enum RegistryFlag {",
+            *(f"    {variant(name)} = 1 << {bit}," for bit, name in enumerate(flags)),
+            "}",
+            "impl RegistryFlag {",
+            "    pub const fn mask(self) -> u8 { self as u8 }",
+            "}",
+            "",
+            "#[derive(Clone, Copy, Debug, Eq, PartialEq)]",
+            "pub struct RegistryFlags(u8);",
+            "impl RegistryFlags {",
+            f"    const MASK: u8 = {(1 << len(flags)) - 1:#04x};",
+            "    pub const fn from_abi(flags: u8) -> Option<Self> {",
+            "        if flags & !Self::MASK != 0 { return None; }",
+            "        Some(Self(flags))",
+            "    }",
+            "    pub const fn code(self) -> u8 { self.0 }",
+            "    pub const fn contains(self, flag: RegistryFlag) -> bool { self.0 & flag.mask() != 0 }",
+            "    pub const fn without(self, flag: RegistryFlag) -> Self { Self(self.0 & !flag.mask()) }",
+            "}",
+            "",
+        ]
+    )
 
 
 def _rust_module_ready_word(storage: str) -> list[str]:
     if storage != "u64":
-        raise WasmAbiManifestError("module ready storage must hold one boxed value word")
+        raise WasmAbiManifestError(
+            "module ready storage must hold one boxed value word"
+        )
     atomic = "::core::sync::atomic"
     ordering = f"{atomic}::Ordering"
     nonzero = "::core::num::NonZeroU64"
@@ -3566,60 +3615,74 @@ def render_rust_registry_records(data: dict) -> str:
             start = end
             end += widths[kind]
             offsets.append((field, kind, start, end))
-        lines.extend([
-            "#[derive(Clone, Copy, Debug, Eq, PartialEq)]",
-            f"pub struct {name} {{",
-            *(
-                f"    pub {field}: {'[u8; 16]' if kind == 'digest' else kind},"
-                for field, kind, _, _ in offsets
-            ),
-            "}",
-            f"impl {name} {{",
-            f"    pub const BYTES: usize = {end};",
-        ])
+        lines.extend(
+            [
+                "#[derive(Clone, Copy, Debug, Eq, PartialEq)]",
+                f"pub struct {name} {{",
+                *(
+                    f"    pub {field}: {'[u8; 16]' if kind == 'digest' else kind},"
+                    for field, kind, _, _ in offsets
+                ),
+                "}",
+                f"impl {name} {{",
+                f"    pub const BYTES: usize = {end};",
+            ]
+        )
         if record == "row":
-            _, kind, start, stop = next(item for item in offsets if item[0] == "init_ptr")
-            header_bytes = sum(widths[field_kind] for _, field_kind in records["header"])
+            _, kind, start, stop = next(
+                item for item in offsets if item[0] == "init_ptr"
+            )
+            header_bytes = sum(
+                widths[field_kind] for _, field_kind in records["header"]
+            )
             if (
                 kind != "u64"
                 or (header_bytes + start) % widths[kind]
                 or end % widths[kind]
             ):
-                raise WasmAbiManifestError("module initializer relocation must occupy an aligned u64")
-            lines.extend([
-                f"    const INIT_PTR_OFFSET: usize = {start};",
-                f"    pub const INIT_PTR_BYTES: usize = {stop - start};",
-                "    pub const INIT_PTR_ALIGNMENT: usize = Self::INIT_PTR_BYTES;",
+                raise WasmAbiManifestError(
+                    "module initializer relocation must occupy an aligned u64"
+                )
+            lines.extend(
+                [
+                    f"    const INIT_PTR_OFFSET: usize = {start};",
+                    f"    pub const INIT_PTR_BYTES: usize = {stop - start};",
+                    "    pub const INIT_PTR_ALIGNMENT: usize = Self::INIT_PTR_BYTES;",
+                    "",
+                    "    pub fn init_ptr_relocation(row: usize) -> u64 {",
+                    "        (RegistryWireHeader::BYTES + Self::INIT_PTR_OFFSET) as u64",
+                    "            + row as u64 * Self::BYTES as u64",
+                    "    }",
+                    "",
+                    "    pub fn row_at_init_ptr_relocation(offset: u64) -> Option<usize> {",
+                    "        let relative = offset.checked_sub(Self::init_ptr_relocation(0))?;",
+                    "        if !relative.is_multiple_of(Self::BYTES as u64) { return None; }",
+                    "        usize::try_from(relative / Self::BYTES as u64).ok()",
+                    "    }",
+                ]
+            )
+        lines.extend(
+            [
                 "",
-                "    pub fn init_ptr_relocation(row: usize) -> u64 {",
-                "        (RegistryWireHeader::BYTES + Self::INIT_PTR_OFFSET) as u64",
-                "            + row as u64 * Self::BYTES as u64",
-                "    }",
-                "",
-                "    pub fn row_at_init_ptr_relocation(offset: u64) -> Option<usize> {",
-                "        let relative = offset.checked_sub(Self::init_ptr_relocation(0))?;",
-                "        if !relative.is_multiple_of(Self::BYTES as u64) { return None; }",
-                "        usize::try_from(relative / Self::BYTES as u64).ok()",
-                "    }",
-            ])
-        lines.extend([
-            "",
-            "    #[inline]",
-            "    pub fn decode(bytes: &[u8; Self::BYTES]) -> Self {",
-            "        Self {",
-        ])
+                "    #[inline]",
+                "    pub fn decode(bytes: &[u8; Self::BYTES]) -> Self {",
+                "        Self {",
+            ]
+        )
         for field, kind, start, end in offsets:
-            encoded = f"bytes[{start}..{end}].try_into().expect(\"fixed wire field\")"
+            encoded = f'bytes[{start}..{end}].try_into().expect("fixed wire field")'
             if kind != "digest":
                 encoded = f"{kind}::from_le_bytes({encoded})"
             lines.append(f"            {field}: {encoded},")
-        lines.extend([
-            "        }",
-            "    }",
-            "",
-            "    pub fn encode(self) -> [u8; Self::BYTES] {",
-            "        let mut bytes = [0; Self::BYTES];",
-        ])
+        lines.extend(
+            [
+                "        }",
+                "    }",
+                "",
+                "    pub fn encode(self) -> [u8; Self::BYTES] {",
+                "        let mut bytes = [0; Self::BYTES];",
+            ]
+        )
         for field, kind, start, end in offsets:
             value = f"self.{field}" + ("" if kind == "digest" else ".to_le_bytes()")
             lines.append(f"        bytes[{start}..{end}].copy_from_slice(&{value});")
@@ -3728,8 +3791,10 @@ def render_rust_class_storage(data: dict) -> str:
         "        impl ClassSlotPolicy {",
         f"            const MASK: i64 = {(1 << len(slot_flags)) - 1};",
         "            const fn code(self) -> i64 {",
-        "                " + " | ".join(
-            f"((self.{flag} as i64) << {index})" for index, flag in enumerate(slot_flags)
+        "                "
+        + " | ".join(
+            f"((self.{flag} as i64) << {index})"
+            for index, flag in enumerate(slot_flags)
         ),
         "            }",
         "            const fn from_code(flags: i64) -> Option<Self> {",
@@ -3916,7 +3981,10 @@ def render_rust_allocation_layout(data: dict) -> str:
         or len(steps) != len(phases) - 1
         or len({name for name, _ in steps}) != len(steps)
         or any(not re.fullmatch(r"[a-z][a-z0-9_]*", name) for name in phases)
-        or any(not re.fullmatch(r"[a-z][a-z0-9_]*", name) or not label for name, label in steps)
+        or any(
+            not re.fullmatch(r"[a-z][a-z0-9_]*", name) or not label
+            for name, label in steps
+        )
     ):
         raise WasmAbiManifestError("invalid builtin class anchor lifecycle")
     lines = [
@@ -3971,7 +4039,10 @@ def render_rust_allocation_layout(data: dict) -> str:
         "    }",
         "    pub const fn description(self) -> &'static str {",
         "        match self {",
-        *(f"            Self::{variant(name)} => {json.dumps(label)}," for name, label in steps),
+        *(
+            f"            Self::{variant(name)} => {json.dumps(label)},"
+            for name, label in steps
+        ),
         "        }",
         "    }",
         "}",
@@ -3985,7 +4056,10 @@ def render_rust_allocation_layout(data: dict) -> str:
         *(f"    PLAN_{field.upper()}_SHIFT as u64," for field in sorted(fields)),
         "    PLAN_VALUE_BITS as u64,",
         "    PLAN_IDENTITY_FACTS,",
-        *(f"    BuiltinClassAnchorPhase::{variant(phase)}.code() as u64," for phase in sorted(phases)),
+        *(
+            f"    BuiltinClassAnchorPhase::{variant(phase)}.code() as u64,"
+            for phase in sorted(phases)
+        ),
         "]);",
     ]
     return "\n".join(lines) + "\n"
@@ -4261,7 +4335,10 @@ def render_rust_frame_record(data: dict) -> str:
         "#[derive(Clone, Copy)]",
         "#[repr(C)]",
         "pub struct FrameBindingHome {",
-        *(f"    {'kind: i64' if field == 'kind' else 'pub bits: u64'}," for field in home),
+        *(
+            f"    {'kind: i64' if field == 'kind' else 'pub bits: u64'},"
+            for field in home
+        ),
         "}",
         "impl FrameBindingHome {",
         "    pub const UNBOUND: Self = Self::new(FrameHomeKind::Unbound, 0);",
@@ -4302,7 +4379,10 @@ def render_rust_frame_record(data: dict) -> str:
         "    FRAME_HOME_BYTES as u64,",
         "    FRAME_HOME_WORDS as u64,",
         *(f"    FRAME_HOME_{field.upper()}_OFFSET as u64," for field in home),
-        *(f"    FrameHomeKind::{variant(kind)}.code() as u64," for kind in sorted(kinds)),
+        *(
+            f"    FrameHomeKind::{variant(kind)}.code() as u64,"
+            for kind in sorted(kinds)
+        ),
         "    FRAME_HOME_HOLDS_REFERENCE as u64,",
         "    ENTRY_CUSTODY_ADOPTS,",
         "    FrameBindingHome::RETIRED_MALFORMED.kind as u64,",
@@ -4448,7 +4528,10 @@ def _render_task_layout(layout: dict) -> list[str]:
         "#[repr(i64)]",
         "#[derive(Clone, Copy, Debug, Eq, PartialEq)]",
         "pub enum AsyncGeneratorResumeState {",
-        *(f"    {variant(name)} = {index}," for index, name in enumerate(resume_states)),
+        *(
+            f"    {variant(name)} = {index},"
+            for index, name in enumerate(resume_states)
+        ),
         "}",
         "",
         "pub const TASK_LAYOUT_ABI: u64 = crate::fingerprint_words([",
@@ -4526,10 +4609,14 @@ def _render_aux_sidecar(data: dict) -> list[str]:
             offsets[name] = position
             position += width
         if position % alignment:
-            raise WasmAbiManifestError("persistent frame record must end at the GC head")
+            raise WasmAbiManifestError(
+                "persistent frame record must end at the GC head"
+            )
         return {"bytes": position, **offsets}
 
-    layouts = [(pointer_bytes * 8, for_target(pointer_bytes)) for pointer_bytes in (4, 8)]
+    layouts = [
+        (pointer_bytes * 8, for_target(pointer_bytes)) for pointer_bytes in (4, 8)
+    ]
     return [
         "/// A compiled poll record ends immediately before the GC head of its task.",
         "pub const STATEFUL_FRAME_BASE_FROM_TASK_PAYLOAD: i32 =",
@@ -4671,7 +4758,10 @@ def render_rust_activation_layout(data: dict) -> str:
         "    #[inline]",
         "    pub const fn byte_offset(self) -> usize {",
         "        match self {",
-        *(f"            Self::{variant(field)} => GEN_{field.upper()}_OFFSET," for field in edges),
+        *(
+            f"            Self::{variant(field)} => GEN_{field.upper()}_OFFSET,"
+            for field in edges
+        ),
         "        }",
         "    }",
         "",
@@ -4854,14 +4944,20 @@ def _render_async_io_payloads(layout: dict) -> list[str]:
                 "    pub const BYTES: usize = ::core::mem::size_of::<Self>();",
                 "    pub const WAIT: AsyncIoWaitSlot = AsyncIoWaitSlot(::core::mem::offset_of!(Self, wait));",
                 *(
-                    ["    pub const TOTAL_OFFSET: usize = ::core::mem::offset_of!(Self, total);"]
-                    if "total" in fields else []
+                    [
+                        "    pub const TOTAL_OFFSET: usize = ::core::mem::offset_of!(Self, total);"
+                    ]
+                    if "total" in fields
+                    else []
                 ),
                 "",
                 "    #[inline]",
                 f"    pub fn take_owned(&mut self, absent: u64) -> [u64; {len(fields)}] {{",
                 "        [",
-                *(f"            ::core::mem::replace(&mut self.{field}, absent)," for field in fields),
+                *(
+                    f"            ::core::mem::replace(&mut self.{field}, absent),"
+                    for field in fields
+                ),
                 "        ]",
                 "    }",
                 "}",
@@ -4870,7 +4966,9 @@ def _render_async_io_payloads(layout: dict) -> list[str]:
             ]
         )
         facts.append(f"{name}::BYTES")
-        facts.extend(f"::core::mem::offset_of!({name}, {field})" for field in sorted(fields))
+        facts.extend(
+            f"::core::mem::offset_of!({name}, {field})" for field in sorted(fields)
+        )
     lines.extend(
         [
             "const ASYNC_IO_PAYLOAD_ABI: u64 = crate::fingerprint_words([",
@@ -4886,9 +4984,15 @@ def _render_io_wait_payload(layout: dict) -> list[str]:
     prefix = layout["prefix"]
     tail = layout["tail"]
     states = layout["states"]
-    if prefix != ["target", "events"] or tail != ["timeout_or_deadline"] or states != [
-        "initial", "registered",
-    ]:
+    if (
+        prefix != ["target", "events"]
+        or tail != ["timeout_or_deadline"]
+        or states
+        != [
+            "initial",
+            "registered",
+        ]
+    ):
         raise WasmAbiManifestError("invalid shared readiness wait payload")
     return [
         "#[repr(C)]",
@@ -4941,7 +5045,10 @@ def _render_io_wait_payload(layout: dict) -> list[str]:
         "    IoWaitPrefix::BYTES as u64,",
         "    IoWaitPayload::BYTES as u64,",
         "    IoWaitPayload::TIMEOUT_OFFSET as u64,",
-        *(f"    ::core::mem::offset_of!(IoWaitPrefix, {field}) as u64," for field in sorted(prefix)),
+        *(
+            f"    ::core::mem::offset_of!(IoWaitPrefix, {field}) as u64,"
+            for field in sorted(prefix)
+        ),
         *(f"    IoWaitPhase::{variant(state)} as u64," for state in states),
         "]);",
         "",
@@ -4960,7 +5067,10 @@ def _render_io_readiness(layout: dict) -> list[str]:
         "",
         "impl IoEvents {",
         "    pub const NONE: Self = Self(0);",
-        *(f"    pub const {event.upper()}: Self = Self(1 << {bit});" for bit, event in enumerate(events)),
+        *(
+            f"    pub const {event.upper()}: Self = Self(1 << {bit});"
+            for bit, event in enumerate(events)
+        ),
         "    pub const ALL: Self = Self::READ.union(Self::WRITE).union(Self::ERROR);",
         "",
         "    /// Retain extension bits supplied by a transport.",
@@ -5027,37 +5137,41 @@ def _render_fixed_activation_payloads(records: dict, states: dict) -> list[str]:
             if len(fields) == 1
             else f"{len(fields)} * SEQUENCE_STORAGE_WORD_BYTES"
         )
-        lines.extend([
-            "#[repr(C)]",
-            f"pub struct {name} {{",
-            *(f"    pub {field}: u64," for field in fields),
-            "}",
-            "",
-            f"impl {name} {{",
-            "    pub const BYTES: usize = ::core::mem::size_of::<Self>();",
-            "    pub const WORDS: usize = Self::BYTES / SEQUENCE_STORAGE_WORD_BYTES;",
-            *(
-                f"    pub const {field.upper()}: ActivationPayloadField<Self> = "
-                f"ActivationPayloadField(::core::mem::offset_of!(Self, {field}), ::core::marker::PhantomData);"
-                for field in fields
-            ),
-            "",
-            "    pub const FIELDS: [ActivationPayloadField<Self>; Self::WORDS] = [",
-            *(f"        Self::{field.upper()}," for field in fields),
-            "    ];",
-            "",
-            "    #[inline]",
-            "    pub const fn initialized(word: u64) -> Self {",
-            "        Self {",
-            *(f"            {field}: word," for field in fields),
-            "        }",
-            "    }",
-            "}",
-            f"const _: () = assert!({name}::BYTES == {extent});",
-            "",
-        ])
+        lines.extend(
+            [
+                "#[repr(C)]",
+                f"pub struct {name} {{",
+                *(f"    pub {field}: u64," for field in fields),
+                "}",
+                "",
+                f"impl {name} {{",
+                "    pub const BYTES: usize = ::core::mem::size_of::<Self>();",
+                "    pub const WORDS: usize = Self::BYTES / SEQUENCE_STORAGE_WORD_BYTES;",
+                *(
+                    f"    pub const {field.upper()}: ActivationPayloadField<Self> = "
+                    f"ActivationPayloadField(::core::mem::offset_of!(Self, {field}), ::core::marker::PhantomData);"
+                    for field in fields
+                ),
+                "",
+                "    pub const FIELDS: [ActivationPayloadField<Self>; Self::WORDS] = [",
+                *(f"        Self::{field.upper()}," for field in fields),
+                "    ];",
+                "",
+                "    #[inline]",
+                "    pub const fn initialized(word: u64) -> Self {",
+                "        Self {",
+                *(f"            {field}: word," for field in fields),
+                "        }",
+                "    }",
+                "}",
+                f"const _: () = assert!({name}::BYTES == {extent});",
+                "",
+            ]
+        )
         facts.append(f"{name}::BYTES")
-        facts.extend(f"{name}::{field.upper()}.byte_offset()" for field in sorted(fields))
+        facts.extend(
+            f"{name}::{field.upper()}.byte_offset()" for field in sorted(fields)
+        )
     for name, variants in sorted(states.items()):
         if (
             not re.fullmatch(r"[A-Z][A-Za-z]+", name)
@@ -5066,34 +5180,43 @@ def _render_fixed_activation_payloads(records: dict, states: dict) -> list[str]:
             or any(not re.fullmatch(r"[a-z]+", variant) for variant in variants)
         ):
             raise WasmAbiManifestError(f"invalid fixed activation state: {name}")
-        lines.extend([
-            "#[repr(i64)]",
-            "#[derive(Clone, Copy, Debug, Eq, PartialEq)]",
-            f"pub enum {name} {{",
-            *(f"    {variant.capitalize()} = {slot}," for slot, variant in enumerate(variants)),
-            "}",
+        lines.extend(
+            [
+                "#[repr(i64)]",
+                "#[derive(Clone, Copy, Debug, Eq, PartialEq)]",
+                f"pub enum {name} {{",
+                *(
+                    f"    {variant.capitalize()} = {slot},"
+                    for slot, variant in enumerate(variants)
+                ),
+                "}",
+                "",
+                f"impl {name} {{",
+                "    pub const fn word(self) -> i64 { self as i64 }",
+                "    pub const fn decode(word: i64) -> Option<Self> {",
+                "        match word {",
+                *(
+                    f"            {slot} => Some(Self::{variant.capitalize()}),"
+                    for slot, variant in enumerate(variants)
+                ),
+                "            _ => None,",
+                "        }",
+                "    }",
+                "}",
+                "",
+            ]
+        )
+        facts.extend(
+            f"{name}::{variant.capitalize()}.word()" for variant in sorted(variants)
+        )
+    lines.extend(
+        [
+            "const FIXED_ACTIVATION_PAYLOAD_ABI: u64 = crate::fingerprint_words([",
+            *(f"    {fact} as u64," for fact in facts),
+            "]);",
             "",
-            f"impl {name} {{",
-            "    pub const fn word(self) -> i64 { self as i64 }",
-            "    pub const fn decode(word: i64) -> Option<Self> {",
-            "        match word {",
-            *(
-                f"            {slot} => Some(Self::{variant.capitalize()}),"
-                for slot, variant in enumerate(variants)
-            ),
-            "            _ => None,",
-            "        }",
-            "    }",
-            "}",
-            "",
-        ])
-        facts.extend(f"{name}::{variant.capitalize()}.word()" for variant in sorted(variants))
-    lines.extend([
-        "const FIXED_ACTIVATION_PAYLOAD_ABI: u64 = crate::fingerprint_words([",
-        *(f"    {fact} as u64," for fact in facts),
-        "]);",
-        "",
-    ])
+        ]
+    )
     return lines
 
 
@@ -5800,8 +5923,11 @@ def _render_execution_custody(layout: dict) -> list[str]:
         or len(fields) != len(set(fields))
         or set(fields)
         != {
-            "clear_worker_state", "established_attachment", "destroy_thread_state",
-            "established_cext_context", "resumed_attachment",
+            "clear_worker_state",
+            "established_attachment",
+            "destroy_thread_state",
+            "established_cext_context",
+            "resumed_attachment",
         }
         or lease_bit + 1 >= 64
     ):
@@ -5859,7 +5985,9 @@ def _render_execution_custody(layout: dict) -> list[str]:
             f"    const {field.upper()}: u64 = 1 << {gil_bits + index};"
             for index, field in enumerate(fields)
         ),
-        "    const MASK: u64 = " + " | ".join(f"Self::{field.upper()}" for field in fields) + ";",
+        "    const MASK: u64 = "
+        + " | ".join(f"Self::{field.upper()}" for field in fields)
+        + ";",
         "",
         "    pub const EMPTY: Self = Self {",
         *(f"        {field}: false," for field in fields),
@@ -5868,14 +5996,18 @@ def _render_execution_custody(layout: dict) -> list[str]:
         "    pub const fn is_empty(self) -> bool { self.encode() == 0 }",
         "",
         "    const fn encode(self) -> u64 {",
-        "        " + " | ".join(
+        "        "
+        + " | ".join(
             f"(self.{field} as u64 * Self::{field.upper()})" for field in fields
         ),
         "    }",
         "",
         "    const fn decode(word: u64) -> Self {",
         "        Self {",
-        *(f"            {field}: word & Self::{field.upper()} != 0," for field in fields),
+        *(
+            f"            {field}: word & Self::{field.upper()} != 0,"
+            for field in fields
+        ),
         "        }",
         "    }",
         "}",
@@ -5953,10 +6085,14 @@ def render_rust_thread_record(data: dict) -> str:
     fields = layout["fields"]
     entries = layout["entry_words"]
     pending_work_bits = layout["pending_work_bits"]
-    if not pending_work_bits or any(
-        type(bit) is not int or not 0 <= bit < 32
-        for bit in pending_work_bits.values()
-    ) or len(set(pending_work_bits.values())) != len(pending_work_bits):
+    if (
+        not pending_work_bits
+        or any(
+            type(bit) is not int or not 0 <= bit < 32
+            for bit in pending_work_bits.values()
+        )
+        or len(set(pending_work_bits.values())) != len(pending_work_bits)
+    ):
         raise WasmAbiManifestError("invalid pending-work lane allocation")
     admission = layout["refcount_admission"]
     if tuple(admission) != ("runtime", "attached_plain", "attached_frame_owners"):

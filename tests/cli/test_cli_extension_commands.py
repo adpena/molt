@@ -7012,9 +7012,9 @@ def test_datetime_header_overlay_is_not_a_fail_open_stub() -> None:
     # The two transports include the same generated 3.15 capsule table.
     layout_path = "_molt_datetime_abi.generated.h"
     assert layout_path in header
-    linked = (ROOT / "runtime" / "molt-cpython-abi" / "include" / "datetime.h").read_text(
-        encoding="utf-8"
-    )
+    linked = (
+        ROOT / "runtime" / "molt-cpython-abi" / "include" / "datetime.h"
+    ).read_text(encoding="utf-8")
     assert layout_path in linked
     layout = (ROOT / "include" / "molt" / "shared" / layout_path).read_text(
         encoding="utf-8"

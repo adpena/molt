@@ -21,8 +21,13 @@ def test_type_slot_authority_is_complete_and_generated_header_is_current() -> No
         ("Py_mp_length", 4, 91),
     )
     assert slots[-1] == ("Py_am_send", 81, 81)
-    assert generator.OUTPUT.read_text(encoding="utf-8") == generator.render(end, floor, slots)
-    assert generator.RUST.read_text(encoding="utf-8") == generator.generated_outputs()[generator.RUST]
+    assert generator.OUTPUT.read_text(encoding="utf-8") == generator.render(
+        end, floor, slots
+    )
+    assert (
+        generator.RUST.read_text(encoding="utf-8")
+        == generator.generated_outputs()[generator.RUST]
+    )
     assert generator.OUTPUT == ROOT / "include/molt/shared/_molt_typeslots.generated.h"
     shared_spec = (ROOT / "include/molt/shared/_type_spec_abi.h").read_text(
         encoding="utf-8"

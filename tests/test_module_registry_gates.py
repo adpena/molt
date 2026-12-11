@@ -572,9 +572,7 @@ def test_module_registry_file_provenance_uses_existing_namespace_plan() -> None:
     namespace = registry.row_of("namespace")
     assert namespace.kind == "namespace_parent"
     # No writer redirects any row of this program, so every row is Fixed.
-    assert (
-        namespace.flags == wire.MODULE_FLAG_PACKAGE | wire.MODULE_FLAG_FIXED
-    )
+    assert namespace.flags == wire.MODULE_FLAG_PACKAGE | wire.MODULE_FLAG_FIXED
     assert namespace.origin == namespace.init_symbol == ""
     assert namespace.portions == ("/virtual/namespace", "/other/namespace")
     assert registry.ensure_lane_id("namespace") is None
@@ -616,9 +614,7 @@ def test_registry_provider_role_comes_from_resolved_source_not_module_or_path_sp
             import_redirects=NO_IMPORT_REDIRECTS,
         )
         assert (
-            bool(
-                registry.row_of("msilib").flags & wire.MODULE_FLAG_STDLIB_PROVIDER
-            )
+            bool(registry.row_of("msilib").flags & wire.MODULE_FLAG_STDLIB_PROVIDER)
             is expected
         )
         # Only the fixed program-entry body is a direct-file capability.

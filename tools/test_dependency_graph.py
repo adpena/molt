@@ -51,7 +51,7 @@ import threading
 import time
 import tomllib
 import weakref
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -73,7 +73,7 @@ _COMMANDS = CommandExecutor.for_file(__file__, stem="MOLT_DEV")
 
 # Bump when the extracted facts change shape or meaning; cached facts of an
 # older scanner are never reused.
-SCANNER_VERSION = 6
+SCANNER_VERSION = 8
 CACHE_SCHEMA = f"molt.test-dependency-facts.v{SCANNER_VERSION}"
 _DYNAMIC_FIXTURE = "<dynamic-fixture>"
 GENERATOR_MANIFEST = "tools/generator_manifest.toml"
@@ -650,7 +650,7 @@ _Scope = dict[str, list]
 
 
 def _empty_scope() -> _Scope:
-    return {"imports": [], "literals": [], "names": [], "refs": []}
+    return {"imports": [], "literals": [], "names": [], "labels": [], "refs": []}
 
 
 # A folded path is (anchor, suffix). The anchor is ``FILE`` for the module's
@@ -860,7 +860,15 @@ class _FactCollector(ast.NodeVisitor):
     def _is_path_name(self, node: ast.expr) -> bool:
         return isinstance(node, ast.Name) and node.id in self.env
 
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        # A fixture lookup taken as a value may be called under an alias.
+        if node.attr in {"getfixturevalue", "usefixtures"}:
+            self._current()["names"].append(_DYNAMIC_FIXTURE)
+        self.visit(node.value)
+
     def visit_Name(self, node: ast.Name) -> None:
+        if node.id in {"getfixturevalue", "usefixtures"}:
+            self._current()["names"].append(_DYNAMIC_FIXTURE)
         if node.id in self.functions:
             self._current()["refs"].append(node.id)
         if isinstance(node.ctx, ast.Load) and node.id in self.env:
@@ -909,7 +917,9 @@ class _FactCollector(ast.NodeVisitor):
             return
         scope = self._current()
         if _IDENTIFIER.fullmatch(value):
-            scope["names"].append(value)
+            # A conftest constant naming an opt-in fixture is not a request
+            # by every test. Retain possible indirect labels on the test side.
+            scope["labels"].append(value)
         elif "/" in value or "." in value:
             scope["literals"].append(f"{UNKNOWN}:{value}")
 
@@ -973,13 +983,22 @@ class _FactCollector(ast.NodeVisitor):
             and isinstance(node.args[0].value, str)
         ):
             self._current()["imports"].append([0, node.args[0].value, []])
-        if name == "getfixturevalue" and not (
-            len(node.args) == 1
-            and not node.keywords
-            and isinstance(node.args[0], ast.Constant)
-            and isinstance(node.args[0].value, str)
-        ):
-            self._current()["names"].append(_DYNAMIC_FIXTURE)
+        if name in {"getfixturevalue", "usefixtures"}:
+            names = self._current()["names"]
+            if node.keywords or not node.args:
+                names.append(_DYNAMIC_FIXTURE)
+            for argument in node.args:
+                names.append(
+                    argument.value
+                    if isinstance(argument, ast.Constant)
+                    and isinstance(argument.value, str)
+                    else _DYNAMIC_FIXTURE
+                )
+            if isinstance(func, ast.Attribute):
+                self.visit(func.value)
+            for child in (*node.args, *node.keywords):
+                self.visit(child)
+            return
         self._fold(node)
         if (name in _PATH_CALLS or name in {"join", "joinpath"}) and _fold_path(
             node, self.env
@@ -1136,9 +1155,17 @@ def _same_opt_in_fixture_signature(old: ast.stmt, new: ast.stmt) -> bool:
     for function in (old, new):
         if not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
             return False
-        if [ast.unparse(item) for item in function.decorator_list] != [
-            "pytest.fixture"
-        ]:
+        if len(function.decorator_list) != 1:
+            return False
+        decorator = function.decorator_list[0]
+        if isinstance(decorator, ast.Call):
+            if decorator.args or any(
+                kw.arg != "scope" or not isinstance(kw.value, ast.Constant)
+                for kw in decorator.keywords
+            ):
+                return False
+            decorator = decorator.func
+        if ast.unparse(decorator) != "pytest.fixture":
             return False
     assert isinstance(old, (ast.FunctionDef, ast.AsyncFunctionDef))
     assert isinstance(new, (ast.FunctionDef, ast.AsyncFunctionDef))
@@ -1276,6 +1303,9 @@ class Dependencies:
     execs: frozenset[str] = frozenset()
     files: frozenset[str] = frozenset()
     directories: frozenset[str] = frozenset()
+
+
+_EMPTY_DEPENDENCIES = Dependencies()
 
 
 @dataclass
@@ -1417,6 +1447,8 @@ class _Resolver:
         # argv); a tool, library or helper names one as data (a file list).
         for base in bases:
             candidate = f"{base}/{text}" if base else text
+            if candidate not in self.files and candidate not in self.directories:
+                continue
             if is_test_file(candidate):
                 # A test file is code pytest runs, never another test's data:
                 # naming one (a selection oracle, an ownership list) reads the
@@ -1434,51 +1466,50 @@ class _Resolver:
         return execs, files, directories
 
 
-def _scope_dependencies(
-    resolver: _Resolver, path: str, scopes: Iterable[_Scope]
-) -> Dependencies:
-    execs: set[str] = set()
+def _scope_dependencies(resolver: _Resolver, path: str, scope: _Scope) -> Dependencies:
+    imports = scope.get("imports")
+    execs = resolver.imports(path, imports) if imports else set()
     files: set[str] = set()
     directories: set[str] = set()
-    for scope in scopes:
-        execs |= resolver.imports(path, scope.get("imports", ()))
-        for value in scope.get("literals", ()):
-            more_execs, more_files, more_directories = resolver.literal(path, value)
-            execs |= more_execs
-            files |= more_files
-            directories |= more_directories
+    for value in scope.get("literals", ()):
+        more_execs, more_files, more_directories = resolver.literal(path, value)
+        execs |= more_execs
+        files |= more_files
+        directories |= more_directories
     execs.discard(path)
     return Dependencies(frozenset(execs), frozenset(files), frozenset(directories))
 
 
 def is_test_file(path: str) -> bool:
-    name = PurePosixPath(path).name
     return (
         path.startswith("tests/")
-        and name.startswith("test_")
-        and name.endswith(".py")
+        and path.endswith(".py")
+        and path.rpartition("/")[2].startswith("test_")
         and not path.startswith(_TEST_EXCLUDED_PREFIXES)
         and "/fixtures/" not in path
     )
 
 
-def _pytest_plugins(pyproject: bytes | None) -> tuple[str, ...]:
+def _pytest_defaults(
+    pyproject: bytes | None,
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
     if pyproject is None:
-        return ()
-    options = (
+        return (), ()
+    config = (
         tomllib.loads(pyproject.decode("utf-8"))
         .get("tool", {})
         .get("pytest", {})
         .get("ini_options", {})
-        .get("addopts", [])
     )
+    fixtures = config.get("usefixtures", ())
+    options = config.get("addopts", [])
     if isinstance(options, str):
         options = options.split()
     return tuple(
         options[index + 1]
         for index, option in enumerate(options[:-1])
         if option == "-p" and not options[index + 1].startswith("no:")
-    )
+    ), tuple(fixtures.split() if isinstance(fixtures, str) else fixtures)
 
 
 def _generator_edges(
@@ -1511,10 +1542,11 @@ def _generator_edges(
 
 @dataclass(frozen=True)
 class TestInputs:
-    """What one test file reads beyond its own module's import closure.
+    """One test's direct and harness-only execution roots, plus data reads.
 
-    ``roots`` are the sources the test executes: itself, its package inits,
-    the pytest plugins and the conftest scopes it uses. ``files`` and
+    ``roots`` includes the test, its direct imports, its package inits and
+    the conftest scopes it uses. Direct imports take precedence over shared
+    setup. Both sets participate in the full execution closure. ``files`` and
     ``directories`` are data it reads: the paths its own module, its
     ``tests/`` helpers, the modules those import directly and the fixtures it
     requests name. A module deeper in the import graph that names a path is
@@ -1572,6 +1604,14 @@ class DependencyGraph:
             by_path: dict[str, list[str]] = {}
             for node in self.nodes:
                 by_path.setdefault(node_path(node), []).append(node)
+            # Conftest scopes and package init nodes can be roots without
+            # their own outgoing edges (including unparsed modules).
+            extra = set()
+            for inputs in self.inputs.values():
+                extra.update(inputs.roots)
+                extra.update(inputs.harness_roots)
+            for node in extra.difference(self.nodes):
+                by_path.setdefault(node_path(node), []).append(node)
             self._by_path = by_path
         return self._by_path.get(path, [path])
 
@@ -1604,7 +1644,8 @@ class DependencyGraph:
         for test in self.tests:
             inputs = self.inputs[test]
             if (
-                inputs.roots & affected
+                not inputs.roots.isdisjoint(affected)
+                or not inputs.harness_roots.isdisjoint(affected)
                 or any(conftest in changed for conftest in self.conftests[test])
                 or inputs.files & read
                 or inputs.directories & read_directories
@@ -1712,33 +1753,30 @@ class DependencyGraph:
         changed_conftests = {
             path for path in changed if PurePosixPath(path).name == "conftest.py"
         }
+        # Expand each changed module once, instead of splitting the same
+        # thousands of node identities for every test on every selection.
+        code = set(touched_nodes)
+        data: set[str] = set()
+        imports: set[str] = set()
+        for path in changed:
+            nodes = self._nodes_of(path)
+            data.update(nodes)
+            if path in import_time:
+                imports.update(nodes)
+            if path in whole and not path.startswith("src/molt/stdlib/"):
+                code.update(nodes)
         for test in self.tests:
             inputs = self.inputs[test]
-            own = self.nodes.get(test, Dependencies()).execs
-            # Harness setup runs for every test: a change it alone reaches runs
-            # the harness's own importers now and this test in postsubmit.
-            reached = (inputs.roots - inputs.harness_roots) | own
-            harness = inputs.harness_roots - reached
-            harness_reader = bool(harness & touched_nodes) or any(
-                node_path(node) in whole
-                and not node_path(node).startswith("src/molt/stdlib/")
-                for node in harness
-            )
-            sources = {node_path(node) for node in reached}
-            reached_changes = reached & touched_nodes
             conftest_reader = any(
                 conftest in whole for conftest in self.conftests[test]
             )
             if (
                 test in changed
-                or any(
-                    not path.startswith("src/molt/stdlib/") for path in sources & whole
-                )
-                or bool(reached_changes)
+                or not inputs.roots.isdisjoint(code)
                 # Module-level code runs when a module is imported: the tests
                 # that import it themselves cover that; tests reaching it only
                 # through a conftest run it the same way, in postsubmit.
-                or bool({node_path(node) for node in own} & import_time)
+                or not self.nodes[test].execs.isdisjoint(imports)
                 or conftest_reader
             ):
                 owns = apparatus.get(test)
@@ -1747,7 +1785,8 @@ class DependencyGraph:
                     or test in changed
                     or conftest_reader
                     or any(
-                        node_path(node) in changed_conftests for node in reached_changes
+                        node_path(node) in changed_conftests
+                        for node in inputs.roots & touched_nodes
                     )
                     or any(is_ignored(path, owns) for path in changed)
                 ):
@@ -1757,7 +1796,7 @@ class DependencyGraph:
                     # owns changes; otherwise it is a reader postsubmit runs
                     # (presubmit_test_strategy.md, mechanism C).
                     data_readers.append(test)
-            elif harness_reader:
+            elif not inputs.harness_roots.isdisjoint(code):
                 # Only harness setup reaches the change: postsubmit runs it.
                 data_readers.append(test)
             elif inputs.files & coarse or inputs.directories & coarse_directories:
@@ -1765,7 +1804,7 @@ class DependencyGraph:
                 data_readers.append(test)
             else:
                 static_reader = bool(
-                    sources & changed
+                    not inputs.roots.isdisjoint(data)
                     or inputs.files & read
                     or inputs.directories & directories
                 )
@@ -1793,45 +1832,50 @@ class DependencyGraph:
         directories = {
             str(parent) for path in changed for parent in PurePosixPath(path).parents
         }
-        reached = []
-        for program in programs:
-            closure: set[str] = set()
-            pending = list(self._nodes_of(program))
-            while pending:
-                node = pending.pop()
-                if node not in closure:
-                    closure.add(node)
-                    pending.extend(self.nodes.get(node, Dependencies()).execs)
-            reads = [self.nodes.get(node, Dependencies()) for node in closure]
-            if (
-                any(node_path(node) in changed for node in closure)
-                or any(read.files & changed for read in reads)
-                or any(read.directories & directories for read in reads)
-            ):
-                reached.append(program)
-        return tuple(reached)
+        return tuple(
+            program
+            for program in programs
+            if any(
+                node_path(node) in changed
+                or not reads.files.isdisjoint(changed)
+                or not reads.directories.isdisjoint(directories)
+                for node, reads in self._execution(self._nodes_of(program).copy())
+            )
+        )
 
-    def dependencies(self, test: str) -> frozenset[str]:
-        """Every tracked file whose change selects ``test`` (for inspection)."""
+    def _execution(self, pending: list[str]) -> Iterator[tuple[str, Dependencies]]:
+        """Consume a worklist, visiting each reachable node once, including cycles."""
         reached: set[str] = set()
-        pending = [*self.inputs[test].roots, *self.conftests[test]]
         while pending:
             node = pending.pop()
             if node not in reached:
                 reached.add(node)
-                pending.extend(self.nodes.get(node, Dependencies()).execs)
-        directories = self.inputs[test].directories
-        return frozenset(
-            {node_path(node) for node in reached}
-            | self.inputs[test].files
-            | {
-                path
-                for path in self.tree.blobs
-                if any(
-                    str(parent) in directories for parent in PurePosixPath(path).parents
-                )
-            }
-        )
+                reads = self.nodes.get(node, _EMPTY_DEPENDENCIES)
+                yield node, reads
+                pending.extend(reads.execs)
+
+    def dependencies(self, *tests: str) -> frozenset[str]:
+        """Union the roots before traversal. Each shared dependency runs once."""
+        pending: list[str] = []
+        files: set[str] = set()
+        directories: set[str] = set()
+        for test in tests:
+            inputs = self.inputs[test]
+            pending.extend(inputs.roots)
+            pending.extend(inputs.harness_roots)
+            pending.extend(self.conftests[test])
+            files.update(inputs.files)
+            directories.update(inputs.directories)
+        for node, reads in self._execution(pending):
+            files.add(node_path(node))
+            files.update(reads.files)
+            directories.update(reads.directories)
+        if directories:
+            # Git paths are canonical POSIX names. The slash excludes siblings
+            # whose names merely share the directory's prefix.
+            prefixes = tuple(d + "/" for d in directories)
+            files.update(path for path in self.tree.blobs if path.startswith(prefixes))
+        return frozenset(files)
 
 
 def _conftest_scopes(
@@ -1902,7 +1946,9 @@ def _test_inputs(
     nodes: Mapping[str, Dependencies],
     chain: tuple[str, ...],
     facts: Mapping[str, Mapping],
+    fixtures: Mapping[str, Mapping[str, Dependencies]],
     plugins: tuple[str, ...],
+    defaults: tuple[str, ...],
     configuration: frozenset[str],
 ) -> TestInputs:
     # The test module and the tests/ helpers it executes form its own side.
@@ -1915,30 +1961,28 @@ def _test_inputs(
         side.add(node)
         pending.extend(
             target
-            for target in nodes.get(node, Dependencies()).execs
+            for target in nodes.get(node, _EMPTY_DEPENDENCIES).execs
             if target.startswith("tests/")
             and PurePosixPath(target).name != "conftest.py"
         )
     # A directly imported module's reads are the test's inputs: close each
     # imported node over its own module's init and the functions it calls.
     readers: set[str] = set()
+    files: set[str] = set()
+    directories: set[str] = set()
     pending = list(side) + [
-        target for node in side for target in nodes.get(node, Dependencies()).execs
+        target for node in side for target in nodes.get(node, _EMPTY_DEPENDENCIES).execs
     ]
     while pending:
         node = pending.pop()
         if node in readers:
             continue
         readers.add(node)
-        pending.extend(
-            target
-            for target in nodes.get(node, Dependencies()).execs
-            if node_path(target) == node_path(node)
-        )
-    files = {path for node in readers for path in nodes.get(node, Dependencies()).files}
-    directories = {
-        path for node in readers for path in nodes.get(node, Dependencies()).directories
-    }
+        source = node_path(node)
+        reads = nodes.get(node, _EMPTY_DEPENDENCIES)
+        pending.extend(target for target in reads.execs if node_path(target) == source)
+        files.update(reads.files)
+        directories.update(reads.directories)
     fixture_sources = {node_path(path) for path in side}
     fixture_sources.update(
         node_path(path)
@@ -1949,34 +1993,30 @@ def _test_inputs(
         name
         for path in fixture_sources
         for scope in facts.get(path, {}).get("scopes", {}).values()
-        for name in scope.get("names", ())
+        for key in ("names", "labels")
+        for name in scope.get(key, ())
     }
+    requested.update(defaults)
+    if any(facts.get(source, {}).get("error") for source in fixture_sources):
+        requested.add(_DYNAMIC_FIXTURE)
     setup, used = _conftest_scopes(requested, chain, facts)
     roots = {test}
     setup_roots: set[str] = set()
     for conftest in chain:
-        scopes = facts[conftest].get("scopes", {})
+        scopes = fixtures[conftest]
         roots.update(
             function_node(conftest, name)
             for name in setup[conftest] | used[conftest]
             if name
         )
-        harness = _scope_dependencies(
-            resolver,
-            conftest,
-            (scopes[name] for name in setup[conftest] if name in scopes),
-        )
-        # Setup code names isolation roots (scratch, caches, forbidden import
-        # roots), not inputs; only its executed sources bind every test.
-        setup_roots |= harness.execs
-        requested_inputs = _scope_dependencies(
-            resolver,
-            conftest,
-            (scopes[name] for name in used[conftest] if name in scopes),
-        )
-        roots |= requested_inputs.execs
-        files |= requested_inputs.files
-        directories |= requested_inputs.directories
+        # Setup paths name isolation roots. Only executed sources bind every test.
+        for name in setup[conftest]:
+            setup_roots |= scopes.get(name, _EMPTY_DEPENDENCIES).execs
+        for name in used[conftest]:
+            inputs = scopes.get(name, _EMPTY_DEPENDENCIES)
+            roots |= inputs.execs
+            files |= inputs.files
+            directories |= inputs.directories
     # pytest reads its configuration (addopts, plugins, markers, import
     # mode) for every test it runs.
     files |= configuration
@@ -1986,8 +2026,9 @@ def _test_inputs(
     name = resolver.module_name(test)
     if name is not None:
         roots.update(resolver.module_targets(name))
+    roots.update(nodes[test].execs)
     return TestInputs(
-        frozenset(roots | setup_roots),
+        frozenset(roots),
         frozenset(files),
         frozenset(directories),
         frozenset(setup_roots - roots),
@@ -2008,18 +2049,23 @@ def build_graph(tree: RepositoryTree, *, cache: Path | None) -> DependencyGraph:
     }
     resolver = _Resolver.build(tree.blobs, functions)
     nodes: dict[str, Dependencies] = {}
+    fixtures: dict[str, dict[str, Dependencies]] = {}
     for path in python:
-        if PurePosixPath(path).name == "conftest.py":
-            # A conftest binds tests through the harness, scope by scope.
-            nodes[path] = Dependencies()
-            continue
         scopes = facts[path].get("scopes", {})
-        whole = _scope_dependencies(resolver, path, scopes.values())
-        nodes[path] = Dependencies(
-            whole.execs | {init_node(path)}, whole.files, whole.directories
-        )
+        if PurePosixPath(path).name == "conftest.py":
+            # Resolve each fixture once. Each test selects its own scopes.
+            fixtures[path] = {
+                name: _scope_dependencies(resolver, path, scope)
+                for name, scope in scopes.items()
+            }
+            nodes[path] = _EMPTY_DEPENDENCIES
+            continue
+        execs, files, directories = {init_node(path)}, set(), set()
         for name, scope in scopes.items():
-            reached = _scope_dependencies(resolver, path, [scope])
+            reached = _scope_dependencies(resolver, path, scope)
+            execs.update(reached.execs)
+            files.update(reached.files)
+            directories.update(reached.directories)
             calls = {
                 function_node(path, reference)
                 for reference in scope.get("refs", ())
@@ -2031,6 +2077,9 @@ def build_graph(tree: RepositoryTree, *, cache: Path | None) -> DependencyGraph:
             nodes[node] = Dependencies(
                 reached.execs | calls, reached.files, reached.directories
             )
+        nodes[path] = Dependencies(
+            frozenset(execs), frozenset(files), frozenset(directories)
+        )
     configuration = tree.read(
         path
         for path in (PYPROJECT, GENERATOR_MANIFEST, PROOF_PLAN)
@@ -2040,11 +2089,11 @@ def build_graph(tree: RepositoryTree, *, cache: Path | None) -> DependencyGraph:
         configuration.get(GENERATOR_MANIFEST), resolver.files
     )
     for node, tools in (*sync_edges.items(), *output_edges.items()):
-        current = nodes.get(node, Dependencies())
+        current = nodes.get(node, _EMPTY_DEPENDENCIES)
         nodes[node] = Dependencies(
             current.execs | frozenset(tools), current.files, current.directories
         )
-    plugins = _pytest_plugins(configuration.get(PYPROJECT))
+    plugins, defaults = _pytest_defaults(configuration.get(PYPROJECT))
     observed_targets = observed_test_targets(
         tomllib.loads(configuration.get(PROOF_PLAN, b"").decode()).get("command", ())
     )
@@ -2067,7 +2116,9 @@ def build_graph(tree: RepositoryTree, *, cache: Path | None) -> DependencyGraph:
             nodes,
             chain,
             facts,
+            fixtures,
             (*plugins, OBSERVED_PLUGIN) if test in observed_targets else plugins,
+            defaults,
             pytest_configuration,
         )
     stats["graph_seconds"] = round(time.perf_counter() - started, 4)
@@ -2265,6 +2316,14 @@ def landing_envelopes(
                 whole[path] = slow_whole[path]
             else:
                 nodes[path] = slow_nodes[path]
+    # A build-only case belongs to its file and each enclosing whole
+    # directory. Preserve first declaration order, even for overlapping roots.
+    skipped: dict[str, dict[str, None]] = {}
+    for file, file_nodes in build_nodes.items():
+        cases = dict.fromkeys(node for node in file_nodes if node not in landing_nodes)
+        if cases:
+            for owner in _owners(file, whole):
+                skipped.setdefault(owner, {}).update(cases)
     envelopes: dict[str, LandingEnvelope] = {}
     for path in {*whole, *nodes}:
         if path in whole:
@@ -2286,25 +2345,22 @@ def landing_envelopes(
                     str(owner["cell"]) for owner in owners if owner.get("cell")
                 )
             ),
-            skip=tuple(
-                dict.fromkeys(
-                    node
-                    for file, file_nodes in build_nodes.items()
-                    if path in whole and _owned_by(file, {path: None}) == path
-                    for node in file_nodes
-                    if node not in landing_nodes
-                )
-            ),
+            skip=tuple(skipped.get(path, ())),
         )
     return envelopes, {path: tuple(dict.fromkeys(ids)) for path, ids in others.items()}
 
 
+def _owners(path: str, table: Mapping[str, object]) -> Iterator[str]:
+    """Declared file and directory targets, nearest first."""
+    if path in table:
+        yield path
+    for parent in PurePosixPath(path).parents:
+        if (directory := str(parent)) in table:
+            yield directory
+
+
 def _owned_by(path: str, table: Mapping[str, object]) -> str | None:
-    """The declared target (the file or a directory above it) that owns ``path``."""
-    for candidate in (path, *(str(parent) for parent in PurePosixPath(path).parents)):
-        if candidate in table:
-            return candidate
-    return None
+    return next(_owners(path, table), None)
 
 
 #: The one slow-case deselection the plan's cells use (`-m "not slow"`).
@@ -2365,7 +2421,7 @@ def graph_selection(
             selected = tuple(
                 dict.fromkeys(
                     (
-                        *(path for path in changed if path in graph.tests),
+                        *(path for path in changed if path in graph.inputs),
                         *readers.importers,
                         *promoted,
                     )

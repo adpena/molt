@@ -140,7 +140,9 @@ def check_type_tags() -> CategoryResult:
     try:
         module = ast.parse(source)
     except SyntaxError:
-        result.items.append(CheckItem("source", False, "frontend source does not parse"))
+        result.items.append(
+            CheckItem("source", False, "frontend source does not parse")
+        )
         return result
     imported = any(
         isinstance(node, ast.ImportFrom)
@@ -263,9 +265,9 @@ def _parse_c_defines(path: Path, names: set[str]) -> dict[str, str]:
 
 def check_pymod_slot_tokens() -> CategoryResult:
     """Bind both transports to the manifest's generated CPython module tokens."""
-    layout = tomllib.loads((ROOT / "runtime/runtime_abi.toml").read_text(encoding="utf-8"))[
-        "cpython_module"
-    ]
+    layout = tomllib.loads(
+        (ROOT / "runtime/runtime_abi.toml").read_text(encoding="utf-8")
+    )["cpython_module"]
     expected = {
         macro: f"_MOLT_MODULE_SLOT_ID({old},{new})"
         for _, macro, old, new in layout["slot_ids"]
