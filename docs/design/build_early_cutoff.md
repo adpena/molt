@@ -192,7 +192,10 @@ conflict:
   change that a stat token cannot, so a digest-bound cache skips the
   stat-based refusals (lookup changed, input changed after the recording
   started); a different digest still refuses
-  (HF-1117). Windows prefixed caches discard the source
+  (HF-1117). The digests cost about 0.054 ms per cache (molt-linux, test
+  recordings: 375 caches in 20.03 ms, 241 in 13.21 ms); a recording build
+  pays it once, a reuse pays nothing, and `--verbose` prints the count and
+  time. Windows prefixed caches discard the source
   drive ([CPython cache mapping](https://github.com/python/cpython/blob/v3.12.15/Lib/importlib/_bootstrap_external.py#L503-L524));
   the observer keeps their actual cache dependency and refuses record reuse
   when the source drive cannot be recovered. It never guesses a drive. They use the existing explicit file/probe

@@ -938,7 +938,7 @@ def test_an_unchanged_linked_wasm_build_reuses_its_product_family(
     request = _wasm_request(project, out_dir, linked_output=linked_output)
     linked = out_dir / (linked_output or "output_linked.wasm")
     _run_wasm(build, request)
-    capsys.readouterr()
+    assert "Build record: bound " in capsys.readouterr().err
     _run_wasm(build, request)
     assert len(calls) == 1, "the recorded WASM family was current"
     assert (

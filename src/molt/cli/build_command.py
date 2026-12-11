@@ -353,6 +353,12 @@ def recording_launcher_build(
             scope.close()
             if result == 0:
                 reason = _record_build(target, handoff.key, ledger, request)
+                if request.verbose:
+                    print(
+                        f"Build record: bound {ledger.bytecode_bound} bytecode "
+                        f"caches in {ledger.bytecode_binding_ns / 1e6:.2f} ms",
+                        file=sys.stderr,
+                    )
                 if reason is not None and request.verbose:
                     print(f"Build record not written: {reason}", file=sys.stderr)
             return result

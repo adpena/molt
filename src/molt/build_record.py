@@ -94,6 +94,10 @@ class InputLedger:
     # Bytecode caches the import system opened, bound by content after every
     # import finished (HF-1117).
     pending_bytecode: set[str] = field(default_factory=set)
+    # Caches bound by content and the time their digests took, for the
+    # build's verbose report.
+    bytecode_bound: int = 0
+    bytecode_binding_ns: int = 0
     build_stages: set[Path] = field(default_factory=set)
     output_selections: dict[BuildOutputRole, BuildOutputSelection] = field(
         default_factory=dict
@@ -184,18 +188,9 @@ class InputLedger:
                 self.probe(name, outcome)
                 if outcome is not None and outcome[0]:
                     self.file(name, token, None)
-        if os.environ.get("MOLT_BUILD_DIAGNOSTICS", "").strip().lower() in {
-            "1",
-            "true",
-            "yes",
-            "on",
-        }:
-            elapsed_ms = (time.monotonic_ns() - started_ns) / 1e6
-            print(
-                f"MOLT_BUILD_DIAGNOSTICS bytecode_binding: {bound} caches, "
-                f"{elapsed_ms:.2f} ms",
-                file=sys.stderr,
-            )
+        with self._lock:
+            self.bytecode_bound += bound
+            self.bytecode_binding_ns += time.monotonic_ns() - started_ns
 
     def read_started(self, receipt: ReadReceiptId, path: Path | str) -> None:
         path = os.fspath(path)
