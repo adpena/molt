@@ -728,6 +728,81 @@ misfolds; they do not claim that the runtime's float-divmod or versioned Unicode
 implementations are conformant. Those consumers still require shared semantic
 authorities and native/WASM differential execution.
 
+### One staged definition per operation (HF-1080)
+
+Ruling (integrator, 2026-12-11; not scheduled as a compiler stack yet): an
+operation's meaning is authored once, as a staged definition over a small
+primitive interface. Four instances read it: concrete (values), staged (the TIR
+builder), abstract (type × constant × range, with joins) and symbolic
+(SMT-LIB). The trusted base is P primitives × 4 instances, each primitive
+checked once per instance, not N operations × M domains. The Lean boxed-word
+cell already checks the word generators the primitives call.
+
+The interface the Add trial settled on:
+
+- Two-level predicates (`Static(bool)` or `Dynamic(value)`): a tag test that
+  the facts decide at staging time folds, so a raw operand emits no test.
+- First-class labels (join points): `label`, `place`, `guarded(tests, fail,
+  arm)` and `leaf_and_join`. The body names where control goes; the instance
+  owns the blocks.
+- Lazy tests: each test opens its own check block, and every failure of an arm
+  goes to one shared label.
+- Value primitives: `is_inline_int`, `is_float_word`, `unbox_int`,
+  `unbox_float`, `int_add(a, b, overflow_label)`, `int_to_float`,
+  `float_add`, `box_int` and `box_float`.
+
+Evidence (numeric Add, farm molt-linux; recovery branch
+`add-trial-scratch-20261211`, commit `88b03fd993`, never for landing):
+
+- The staged instance, run inside the real pass, equals `expand_numeric` op
+  for op, with proofs, types and block arguments, on 11 distinct expansion
+  shapes out of 13 fact combinations built from trusted producers. A vacuity
+  guard caught the two combinations the pass leaves unexpanded.
+- The concrete instance matched CPython 3.15.2 `operator.add` on 676 type
+  pairs with 0 mismatches. Only the 289 fast-arm pairs are evidence for the
+  expansion.
+- The kill criterion (the staged form emits more than the expansion) tripped
+  once: eager tests added a tag test on the float path. Labels, lazy tests and
+  two-level predicates are what that forced.
+
+Stays as code, with its owner: lowering policy (`fast_path_expansion`
+admission, HF-821), loop analyses (`docs/design/optimizer_foundation.md`), host
+float folding (this design, above), the runtime's dispatch order (`molt_add`
+tries bigint first) and user-code arms (`__add__`/`__radd__` dispatch in the
+runtime).
+
+Two remainders. The arm admission rules live in the staged instance's
+`admits`: the raw-bool rule is representation policy, but the full-range-int
+rule (a full-range int converts to float inexactly) is a semantic precondition
+that belongs in the body. The exact-result proof comes from
+`op_instance_facts` and `Nothrow` from `RaiseFacts`, not from the abstract
+instance. The trial did not reach a `raw_result` expansion or an exact-result
+proof with an exact float operand.
+
+A real version decides seven things first: where the primitives live
+(`molt-codegen-abi`, beside `WordBuilder`); the per-primitive agreement check;
+whether the runtime entry becomes the concrete instance, keeping its
+bigint-first order; how SCCP, range and loop analyses consume the abstract
+instance; that the constant instance declines NaN-producing folds; the next op,
+chosen by a census of real code; and first-match arms or a decision tree with
+memoized tests (HF-1122: −9/−5 instructions on int+float, nothing dearer,
+census first).
+
+Prior art (checked 2026-12-11 against the source named; no checked work
+derives all four instances from one source):
+
+| Work | Source | License | Idea taken |
+|---|---|---|---|
+| CPython cases_generator | <https://github.com/python/cpython/blob/main/Tools/cases_generator/README.md> | PSF | Generated metadata from one definition; its optimizer reads a second copy (`optimizer_bytecodes.c`), the drift HF-1080 avoids |
+| Deegen / LuaJIT Remake | <https://arxiv.org/abs/2411.11469> | not checked | Fast arm and slow path from one definition |
+| Crocus (Cranelift ISLE) | <https://par.nsf.gov/biblio/10546563> | Apache-2.0 with LLVM exception (wasmtime; from memory) | Per-primitive SMT specifications for lowering |
+| Wasm SpecTec | <https://arxiv.org/abs/2311.07223> | not checked | One definition with a generated reference interpreter |
+| Sail | <https://ocaml.org/p/sail/latest> | BSD-2-Clause | Concrete and symbolic instances from one source |
+| Lightweight Modular Staging (Rompf, Odersky) | <https://infoscience.epfl.ch/record/150347> | paper | Static and dynamic values; a staged `if` folds a static condition |
+| Tagless-final (Carette, Kiselyov, Shan) | <https://www.cas.mcmaster.ca/~carette/publications/jfp.pdf> | paper | One term interface with many instances |
+| Truffle | <https://arxiv.org/abs/1611.09906> | paper | Fast paths by partial evaluation of one implementation |
+| Abstracting Definitional Interpreters (Darais et al.) | <https://arxiv.org/abs/1707.04755> | paper | **Unverified**: only the abstract was readable; the abstract instance by swapping the monad is from memory |
+
 ## 6. Remaining dangerous-cell burndown plan
 
 ### 6.1 Current order
