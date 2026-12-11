@@ -16,6 +16,9 @@ use crate::tree::{Constant, Node, NodeId, SourceKey, Tree};
 mod publications;
 pub use publications::ModulePublications;
 
+/// The loader entry that selects a frame's builtin namespace.
+pub const MODULE_BUILTINS: &str = "__builtins__";
+
 /// Module names the binding analysis and export check consult without a
 /// spelling in the source: loader metadata, builtins and export controls.
 pub const IMPLICIT_MODULE_NAMES: [&str; 18] = [
@@ -27,7 +30,7 @@ pub const IMPLICIT_MODULE_NAMES: [&str; 18] = [
     "__cached__",
     "__loader__",
     "__doc__",
-    "__builtins__",
+    MODULE_BUILTINS,
     "__all__",
     "__annotations__",
     "__annotate__",

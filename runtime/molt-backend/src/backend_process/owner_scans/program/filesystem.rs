@@ -107,6 +107,7 @@ impl DiscoveredSources {
             plan,
             |id| names[&id],
             |name| &self.sources[name].input,
+            self.sources.values().map(|source| source.input.as_ref()),
             true,
         ))
     }

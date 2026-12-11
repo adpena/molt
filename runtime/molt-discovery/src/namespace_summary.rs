@@ -109,12 +109,24 @@ pub struct WriteRow {
     pub borrowed_if: Vec<BorrowRequirement>,
 }
 
+/// Shadowing through the initializer's own namespace mapping. Lexical
+/// bindings and callback writes are independent inputs to the same proof.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InitializerBuiltinWrites {
+    Names(IdentityMask),
+    Computed,
+    Builtins,
+}
+
 /// `PythonNamespaceSummary`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NamespaceSummary {
     /// Globals the module's deferred code may rebind; `None` when it
     /// may write an unknown name through its own namespace.
     pub own_names: Option<BTreeSet<Box<str>>>,
+    /// A write during initialization can shadow a builtin for every later
+    /// call without making the name callback-writable. None opens all names.
+    pub initializer_builtin_writes: InitializerBuiltinWrites,
     /// In `_source_order`.
     pub foreign_writes: Vec<WriteRow>,
     pub own_reflection_line: u32,
@@ -1219,6 +1231,7 @@ struct Collector<'t> {
     has_star_import: bool,
     star_local_names: HashSet<NodeId>,
     own_names: BTreeSet<Box<str>>,
+    initializer_builtin_writes: InitializerBuiltinWrites,
     own_reflection_line: u32,
     own_namespace_line: u32,
     mapping_flow: Option<MappingFlow>,
@@ -1242,6 +1255,7 @@ impl<'t> Collector<'t> {
             has_star_import: false,
             star_local_names: HashSet::new(),
             own_names: BTreeSet::new(),
+            initializer_builtin_writes: InitializerBuiltinWrites::Names(IdentityMask::EMPTY),
             own_reflection_line: 0,
             own_namespace_line: 0,
             mapping_flow: None,
@@ -2308,7 +2322,7 @@ impl<'t> Collector<'t> {
     fn reference(&self, node: NodeId) -> Option<String> {
         match self.tree.node(node) {
             Node::Name { id, .. } => {
-                if &**id == "__builtins__" {
+                if &**id == crate::module_names::MODULE_BUILTINS {
                     return Some("builtins".into());
                 }
                 self.references.get(id).map(|spelling| spelling.to_string())
@@ -2378,7 +2392,7 @@ impl<'t> Collector<'t> {
                 .map(|_| parent)
         });
         if matches!(ctx, Ctx::Store | Ctx::Del) {
-            if attr == "__builtins__"
+            if attr == crate::module_names::MODULE_BUILTINS
                 && site.parent.is_some_and(|parent| {
                     matches!(tree.node(parent), Node::AugAssign { target, .. } if *target == node)
                 })
@@ -2425,7 +2439,7 @@ impl<'t> Collector<'t> {
             if is_module {
                 self.namespace_use(site, module);
             }
-        } else if attr == "__builtins__" {
+        } else if attr == crate::module_names::MODULE_BUILTINS {
             self.namespace_use(site, Some("builtins".into()));
         } else if GLOBALS_ATTRIBUTES.contains(&attr) {
             self.namespace_use(site, None);
@@ -2496,7 +2510,9 @@ impl<'t> Collector<'t> {
                             self.namespace_use(site, module);
                         }
                     }
-                    Some("__builtins__") => self.namespace_use(site, Some("builtins".into())),
+                    Some(crate::module_names::MODULE_BUILTINS) => {
+                        self.namespace_use(site, Some("builtins".into()))
+                    }
                     _ if attribute
                         .is_none_or(|attribute| NAMESPACE_BUILTINS.contains(&attribute)) =>
                     {
@@ -2765,6 +2781,16 @@ impl<'t> Collector<'t> {
         }
     }
 
+    fn initializer_write(&mut self, name: &str) {
+        if name == crate::module_names::MODULE_BUILTINS {
+            self.initializer_builtin_writes = InitializerBuiltinWrites::Builtins;
+        } else if let InitializerBuiltinWrites::Names(mask) = &mut self.initializer_builtin_writes
+            && let Some((identity, _)) = builtin_identity(name)
+        {
+            *mask |= identity.mask();
+        }
+    }
+
     /// `_own_namespace_use`.
     fn own_namespace_use(&mut self, site: Site) {
         let tree = self.tree;
@@ -2794,6 +2820,15 @@ impl<'t> Collector<'t> {
                 _ => false,
             });
             if immediate {
+                if let Some(name) = name {
+                    self.initializer_write(&name);
+                } else if let Some(keys) = self.escape_keys(site) {
+                    for key in keys {
+                        self.initializer_write(&key);
+                    }
+                } else {
+                    self.initializer_builtin_writes = InitializerBuiltinWrites::Computed;
+                }
                 return;
             }
         }
@@ -3085,6 +3120,7 @@ pub fn namespace_summary(
     let mut foreign_writes = collector.writes;
     foreign_writes.sort_by(|left, right| source_order(left).cmp(&source_order(right)));
     NamespaceSummary {
+        initializer_builtin_writes: collector.initializer_builtin_writes,
         own_names: (collector.own_reflection_line == 0).then_some(collector.own_names),
         foreign_writes,
         own_reflection_line: collector.own_reflection_line,

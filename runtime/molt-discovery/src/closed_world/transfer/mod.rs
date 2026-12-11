@@ -871,7 +871,7 @@ impl<'a> Evaluator<'a> {
                 .any(|event| {
                     matches!(event, Event::Write { var, source, .. }
                     if source.binds() && var.storage == Storage::Global
-                        && table.names.get(var.name).as_ref() == "__builtins__")
+                        && table.names.get(var.name).as_ref() == crate::module_names::MODULE_BUILTINS)
                 });
         let graph = &table.graphs[scope.index()];
         let mut evaluator = Evaluator {

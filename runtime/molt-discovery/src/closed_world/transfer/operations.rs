@@ -1107,7 +1107,7 @@ impl<'a> Evaluator<'a> {
     /// spelling, `python_string_spelling`, may rule both out).
     pub(super) fn can_select_builtin_environment(&self, operand: NodeId) -> bool {
         use crate::namespace_summary::{NameArg, Spelling, string_spelling};
-        const FIELDS: [&str; 2] = ["__builtins__", "f_builtins"];
+        const FIELDS: [&str; 2] = [crate::module_names::MODULE_BUILTINS, "f_builtins"];
         if !matches!(
             self.tree.node(operand),
             Node::JoinedStr { .. } | Node::BinOp { .. } | Node::Constant { .. }

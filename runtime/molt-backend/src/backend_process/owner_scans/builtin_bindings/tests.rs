@@ -8,7 +8,8 @@ struct Module {
     name: &'static str,
     source: ProgramSource,
     own: Option<Vec<Box<str>>>,
-    writes: Arc<[NamedWrite]>,
+    initial: InitializerBuiltinWrites,
+    writes: Box<[NamedWrite]>,
     foreign: Vec<String>,
     code_rebinding: bool,
 }
@@ -23,6 +24,7 @@ fn module(name: &'static str, text: &str, foreign: &[&str], code_rebinding: bool
             .own_names
             .as_ref()
             .map(|own| own.iter().cloned().collect()),
+        initial: summary.initializer_builtin_writes,
         writes: builtin_writes(&summary),
         source,
         foreign: foreign.iter().map(|name| name.to_string()).collect(),
@@ -50,6 +52,13 @@ fn each_builtin_load_names_its_identity_or_first_writer() {
             false,
         ),
         module("star", "from os import *\nlen(())\n", &[], false),
+        module(
+            "immediate",
+            "globals()['len'] = fake\nglobals().update(abs=fake)\nlen(x), abs(x), range(x)\n",
+            &[],
+            false,
+        ),
+        module("open", "globals()[key] = fake\nlen(x)\n", &[], false),
         module("rebound", "len(())\n", &[], true),
     ];
     let members = PythonMember::BUILTINS_OPEN.mask();
@@ -57,16 +66,25 @@ fn each_builtin_load_names_its_identity_or_first_writer() {
         .iter()
         .map(|module| ModuleInputs {
             name: module.name,
-            tree: module.source.tree(),
-            scopes: module.source.lexical_scopes(),
+            table: module.source.table(),
             own_writes: module.own.as_deref(),
             foreign_writes: Some(module.foreign.as_slice()),
             code_rebinding: module.code_rebinding,
             members,
+            initializer_builtin_writes: module.initial,
             writes: &module.writes,
         })
         .collect::<Vec<_>>();
-    let modules = builtin_bindings(&inputs);
+    use std::collections::BTreeMap;
+    let modules: BTreeMap<_, _> = inputs
+        .iter()
+        .map(|m| {
+            (
+                m.name,
+                module_builtins(m, &inputs).collect::<BTreeMap<_, _>>(),
+            )
+        })
+        .collect();
     let app = &modules["app"];
     let writer = |writer: &str| Some(Box::<str>::from(writer));
     assert_eq!(app["len"], Ok(PythonIdentity::BUILTIN_LEN));
@@ -92,7 +110,20 @@ fn each_builtin_load_names_its_identity_or_first_writer() {
         Err(BuiltinWriter::StarImport { line: 1 })
     );
     assert_eq!(modules["rebound"]["len"], Err(BuiltinWriter::CodeRebinding));
-    let (mask, refusals) = lowering_fields(&modules, "app");
+    assert_eq!(
+        modules["immediate"]["len"],
+        Err(BuiltinWriter::ModuleBinding)
+    );
+    assert_eq!(
+        modules["immediate"]["abs"],
+        Err(BuiltinWriter::ModuleBinding)
+    );
+    assert_eq!(
+        modules["immediate"]["range"],
+        Ok(PythonIdentity::BUILTIN_RANGE)
+    );
+    assert_eq!(modules["open"]["len"], Err(BuiltinWriter::ComputedOwnWrite));
+    let (mask, refusals) = lowering_fields(&inputs[0], &inputs);
     assert_eq!(
         mask,
         [
@@ -113,9 +144,5 @@ fn each_builtin_load_names_its_identity_or_first_writer() {
         refusals
             .iter()
             .any(|refusal| refusal.name == "print" && refusal.writer == "w writes it at line 3")
-    );
-    assert_eq!(
-        lowering_fields(&modules, "absent"),
-        (vec![0; 4], Vec::new())
     );
 }

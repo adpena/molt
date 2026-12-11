@@ -5,14 +5,13 @@
 //! `builtins`. The lowering plan carries the result to every compile route:
 //! one `IdentityMask` per module and each refused name with its writer.
 
-use std::collections::BTreeMap;
 use std::fmt;
-use std::sync::Arc;
 
 use crate::backend_process::protocol::schema_generated as wire;
-use molt_discovery::closed_world::scope::{ScopeId, ScopeTree};
-use molt_discovery::namespace_summary::NamespaceSummary;
-use molt_discovery::{Node, Tree};
+use molt_discovery::catalog_generated::canonical_import_identity;
+use molt_discovery::closed_world::scope::ScopeId;
+use molt_discovery::closed_world::table::ModuleTable;
+use molt_discovery::namespace_summary::{InitializerBuiltinWrites, NamespaceSummary};
 use molt_python_identity::{IdentityMask, MemberMask, PythonIdentity, builtin_identity};
 
 /// The code that may make a module's load of a builtin name see another value.
@@ -63,40 +62,24 @@ impl fmt::Display for BuiltinWriter {
     }
 }
 
-/// One module's builtin loads, keyed by spelling: the builtin every load of
-/// the name finds, or the first writer that refutes it.
-pub(super) type ModuleBuiltins = BTreeMap<Box<str>, Result<PythonIdentity, BuiltinWriter>>;
-
-/// Every admitted module's builtin loads.
-pub(super) type ProgramBuiltins = BTreeMap<Box<str>, ModuleBuiltins>;
-
-/// A namespace write that may refute a builtin binding: into `builtins`,
-/// through a computed receiver or name, or naming a builtin.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// A named receiver and the builtin whose shadowing it can explain.
 pub(super) struct NamedWrite {
-    module: Option<Box<str>>,
-    name: Option<Box<str>>,
+    module: Box<str>,
+    identity: PythonIdentity,
     line: u32,
 }
 
-/// The rows of `summary` a builtin refusal may name as its writer.
-pub(super) fn builtin_writes(summary: &NamespaceSummary) -> Arc<[NamedWrite]> {
+pub(super) fn builtin_writes(summary: &NamespaceSummary) -> Box<[NamedWrite]> {
     summary
         .foreign_writes
         .iter()
-        .filter(|row| {
-            row.module
-                .as_deref()
-                .is_none_or(|module| module == "builtins")
-                || row
-                    .name
-                    .as_deref()
-                    .is_none_or(|name| builtin_identity(name).is_some())
-        })
-        .map(|row| NamedWrite {
-            module: row.module.clone(),
-            name: row.name.clone(),
-            line: row.line,
+        .filter_map(|row| {
+            let (identity, _) = builtin_identity(row.name.as_deref()?)?;
+            Some(NamedWrite {
+                module: row.module.clone()?,
+                identity,
+                line: row.line,
+            })
         })
         .collect()
 }
@@ -104,8 +87,7 @@ pub(super) fn builtin_writes(summary: &NamespaceSummary) -> Arc<[NamedWrite]> {
 /// One admitted module's inputs.
 pub(super) struct ModuleInputs<'a> {
     pub name: &'a str,
-    pub tree: &'a Tree,
-    pub scopes: &'a ScopeTree,
+    pub table: &'a ModuleTable,
     /// Globals the module's deferred code may rebind; `None` when it
     /// can write an unknown global.
     pub own_writes: Option<&'a [Box<str>]>,
@@ -114,121 +96,124 @@ pub(super) struct ModuleInputs<'a> {
     pub foreign_writes: Option<&'a [String]>,
     pub code_rebinding: bool,
     pub members: MemberMask,
+    pub initializer_builtin_writes: InitializerBuiltinWrites,
     pub writes: &'a [NamedWrite],
 }
 
-/// Every module's builtin loads.
-pub(super) fn builtin_bindings(program: &[ModuleInputs<'_>]) -> ProgramBuiltins {
-    program
-        .iter()
-        .map(|module| (Box::from(module.name), module_builtins(module, program)))
-        .collect()
-}
-
-/// The lowering row's fields for `module`: the mask of builtins its loads
-/// always find, and each refused name with its writer. A module outside the
-/// table reads no builtin.
+/// Project the selected module directly. The name table and the first
+/// star import are already owned by its admitted control-flow graphs.
 pub(super) fn lowering_fields(
-    program: &ProgramBuiltins,
-    module: &str,
+    module: &ModuleInputs<'_>,
+    program: &[ModuleInputs<'_>],
 ) -> (Vec<u64>, Vec<wire::ProgramBuiltinRefusal>) {
     let mut proven = IdentityMask::EMPTY;
     let mut refusals = Vec::new();
-    for (name, binding) in program.get(module).into_iter().flatten() {
+    for (name, binding) in module_builtins(module, program) {
         match binding {
-            Ok(identity) => proven = proven.union(identity.mask()),
+            Ok(identity) => proven |= identity.mask(),
             Err(writer) => refusals.push(wire::ProgramBuiltinRefusal {
-                name: name.to_string(),
+                name: name.to_owned(),
                 writer: writer.to_string(),
             }),
         }
     }
+    refusals.sort_unstable_by(|a, b| a.name.cmp(&b.name));
     (proven.0.to_vec(), refusals)
 }
 
-fn module_builtins(module: &ModuleInputs<'_>, program: &[ModuleInputs<'_>]) -> ModuleBuiltins {
-    let tree = module.tree;
-    let mut spelled = BTreeMap::new();
-    let mut star_line = None;
-    for node in tree.walk(Tree::ROOT) {
-        match tree.node(node) {
-            Node::Name { id, .. } => {
-                if let Some(entry) = builtin_identity(id) {
-                    spelled.entry(id.clone()).or_insert(entry);
-                }
-            }
-            _ if tree.star_import_alias(node).is_some() => {
-                star_line.get_or_insert(tree.line(node));
-            }
-            _ => {}
+fn module_builtins<'a>(
+    module: &'a ModuleInputs<'a>,
+    program: &'a [ModuleInputs<'a>],
+) -> impl Iterator<Item = (&'a str, Result<PythonIdentity, BuiltinWriter>)> {
+    use molt_discovery::module_names::MODULE_BUILTINS;
+    let star_line = module.table.star_import_origins.first().map(|key| key.line);
+    let scopes = &module.table.scopes;
+    // Fold declarations once per scope. A global declaration inside one
+    // nested function shadows a builtin for every sibling in the module.
+    let mut shadows = match module.initializer_builtin_writes {
+        InitializerBuiltinWrites::Names(mask) => mask,
+        _ => IdentityMask::EMPTY,
+    };
+    let mut replaces_builtins = matches!(
+        module.initializer_builtin_writes,
+        InitializerBuiltinWrites::Builtins
+    );
+    let bound = &scopes.scope(ScopeId::MODULE).declarations.bound;
+    for name in bound
+        .iter()
+        .chain(
+            scopes
+                .scopes
+                .iter()
+                .flat_map(|scope| &scope.declarations.globals),
+        )
+        .chain(module.own_writes.into_iter().flatten())
+    {
+        if name.as_ref() == MODULE_BUILTINS {
+            replaces_builtins = true;
+        } else if let Some((identity, _)) = builtin_identity(name) {
+            shadows |= identity.mask();
         }
     }
-    let scopes = &module.scopes.scopes;
-    let binds = |name: &str| {
-        module
-            .scopes
-            .scope(ScopeId::MODULE)
-            .declarations
-            .bound
-            .contains(name)
-            || scopes
-                .iter()
-                .any(|scope| scope.declarations.globals.contains(name))
-            || module
-                .own_writes
-                .is_some_and(|own| own.iter().any(|write| &**write == name))
-    };
-    let foreign = |name: &str| {
+    let foreign = move |name: &str| {
         module
             .foreign_writes
             .is_some_and(|writes| writes.iter().any(|write| write == name))
     };
     let whole_module = if module.code_rebinding {
         Some(BuiltinWriter::CodeRebinding)
-    } else if module.own_writes.is_none() {
+    } else if module.own_writes.is_none()
+        || matches!(
+            module.initializer_builtin_writes,
+            InitializerBuiltinWrites::Computed
+        )
+    {
         Some(BuiltinWriter::ComputedOwnWrite)
     } else if module.foreign_writes.is_none() {
         Some(BuiltinWriter::ComputedForeignWrite)
     } else if let Some(line) = star_line {
         Some(BuiltinWriter::StarImport { line })
-    } else if binds("__builtins__") || foreign("__builtins__") {
+    } else if replaces_builtins || foreign(MODULE_BUILTINS) {
         Some(BuiltinWriter::BuiltinsRebinding)
     } else {
         None
     };
-    spelled
-        .into_iter()
-        .map(|(name, (identity, guard))| {
-            let binding = if let Some(writer) = &whole_module {
-                Err(writer.clone())
-            } else if binds(&name) {
-                Err(BuiltinWriter::ModuleBinding)
-            } else if foreign(&name) {
-                let (writer, line) = locate(program, module.name, &name);
-                Err(BuiltinWriter::ForeignWrite { writer, line })
-            } else if module.members.intersects(guard.mask()) {
-                let (writer, line) = locate(program, "builtins", &name);
-                Err(BuiltinWriter::BuiltinsWrite { writer, line })
-            } else {
-                Ok(identity)
-            };
-            (name, binding)
-        })
-        .collect()
+    module.table.names.values().filter_map(move |name| {
+        let name = name.as_ref();
+        let (identity, guard) = builtin_identity(name)?;
+        let binding = if let Some(writer) = &whole_module {
+            Err(writer.clone())
+        } else if shadows.intersects(identity.mask()) {
+            Err(BuiltinWriter::ModuleBinding)
+        } else if foreign(name) {
+            let (writer, line) = locate(program, identity, |target| target == module.name);
+            Err(BuiltinWriter::ForeignWrite { writer, line })
+        } else if module.members.intersects(guard.mask()) {
+            let (writer, line) = locate(program, identity, |target| {
+                canonical_import_identity(target) == Some(PythonIdentity::BUILTINS_MODULE)
+            });
+            Err(BuiltinWriter::BuiltinsWrite { writer, line })
+        } else {
+            Ok(identity)
+        };
+        Some((name, binding))
+    })
 }
 
-/// The first module, in program order, whose row writes `name` into
+/// The first module, in program order, whose row writes the builtin into
 /// `receiver`; `(None, 0)` when no named row does.
-fn locate(program: &[ModuleInputs<'_>], receiver: &str, name: &str) -> (Option<Box<str>>, u32) {
+fn locate(
+    program: &[ModuleInputs<'_>],
+    identity: PythonIdentity,
+    receiver: impl Fn(&str) -> bool,
+) -> (Option<Box<str>>, u32) {
     program
         .iter()
         .find_map(|writer| {
             writer
                 .writes
                 .iter()
-                .find(|row| {
-                    row.module.as_deref() == Some(receiver) && row.name.as_deref() == Some(name)
-                })
+                .find(|row| row.identity == identity && receiver(&row.module))
                 .map(|row| (Some(Box::from(writer.name)), row.line))
         })
         .unwrap_or((None, 0))

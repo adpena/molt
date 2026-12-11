@@ -28,10 +28,7 @@ struct Input {
     normal_none_intrinsics: Bits<4>,
     entry_members: Bits<3>,
     members: Bits<3>,
-    /// The module's deferred global writes; `None` when it may write an
-    /// unknown global.
-    own_writes: Option<Vec<Box<str>>>,
-    builtin_writes: Arc<[builtin_bindings::NamedWrite]>,
+    namespace: Arc<OwnerNamespace>,
 }
 
 #[cfg(all(feature = "filesystem-discovery", any(unix, windows)))]
@@ -43,13 +40,13 @@ impl Input {
     fn builtin_inputs(&self) -> builtin_bindings::ModuleInputs<'_> {
         builtin_bindings::ModuleInputs {
             name: &self.name,
-            tree: self.source.tree(),
-            scopes: self.source.lexical_scopes(),
-            own_writes: self.own_writes.as_deref(),
+            table: self.source.table(),
+            own_writes: self.namespace.own_writes.as_deref(),
             foreign_writes: self.premise.foreign_writes.as_deref(),
             code_rebinding: self.premise.code_rebinding,
             members: self.members,
-            writes: &self.builtin_writes,
+            initializer_builtin_writes: self.namespace.initializer_builtin_writes,
+            writes: &self.namespace.builtin_writes,
         }
     }
 
@@ -74,11 +71,11 @@ impl Input {
             callback_member_writes: self.members,
             entry_invalid_members: self.entry_members,
             normal_none_intrinsics: self.normal_none_intrinsics,
-            foreign_writes_builtins: self
-                .premise
-                .foreign_writes
-                .as_ref()
-                .is_some_and(|names| names.iter().any(|name| name == "__builtins__")),
+            foreign_writes_builtins: self.premise.foreign_writes.as_ref().is_some_and(|names| {
+                names
+                    .iter()
+                    .any(|name| name == molt_discovery::module_names::MODULE_BUILTINS)
+            }),
             target_minor: target.minor(),
             target_sys_platform: platform,
             native_class_preparation: self.native_class,
@@ -249,11 +246,11 @@ impl OwnerSession {
             .namespaces
             .entry(binding.package.map(str::to_owned))
             .or_insert_with(|| {
-                OwnerNamespace::from(&namespace_summary(
+                Arc::new(OwnerNamespace::from(&namespace_summary(
                     revision.source.tree(),
                     binding.package,
                     target,
-                ))
+                )))
             });
         let names = |xs: &[String]| {
             xs.iter()
@@ -297,8 +294,7 @@ impl OwnerSession {
             normal_none_intrinsics: normal_none_intrinsics(premise)?,
             entry_members: members(&premise.entry_member_writes)?,
             members: members(&premise.member_writes)?,
-            own_writes: namespace.own_writes.clone(),
-            builtin_writes: Arc::clone(&namespace.builtin_writes),
+            namespace: Arc::clone(namespace),
         }))
     }
 
@@ -539,14 +535,6 @@ impl OwnerSession {
                     .cache
                     .plan_lowering(&catalog, &selected)
                     .map_err(|e| format!("lowering plan failure: {e:?}"))?;
-                // Every admitted module of this revision may write a builtin
-                // a selected module reads, so the table spans all of them.
-                let builtins = builtin_bindings::builtin_bindings(
-                    &policies
-                        .iter()
-                        .map(|(input, _)| input.builtin_inputs())
-                        .collect::<Vec<_>>(),
-                );
                 let plan = project_lowering(
                     &plan,
                     |id| {
@@ -555,7 +543,7 @@ impl OwnerSession {
                             .expect("planned source belongs to its catalog")
                     },
                     input_for,
-                    &builtins,
+                    policies.iter().map(|(input, _)| input.as_ref()),
                     lowering.with_closures,
                 );
                 staged_lowering = Some(LoweringSelection {
@@ -638,9 +626,11 @@ fn project_lowering<'a>(
     plan: &LoweringPlan,
     name: impl Fn(ModuleId) -> &'a str,
     input_for: impl Fn(&str) -> &'a Input,
-    builtins: &builtin_bindings::ProgramBuiltins,
+    admitted: impl Iterator<Item = &'a Input>,
     with_closures: bool,
 ) -> wire::ProgramLoweringPlan {
+    // A writer can be outside the set selected for lowering.
+    let admitted = admitted.map(Input::builtin_inputs).collect::<Vec<_>>();
     let mut closure_names = Vec::new();
     let mut closures = Vec::new();
     let mut closure_of = BTreeMap::new();
@@ -683,7 +673,8 @@ fn project_lowering<'a>(
                 .map(|&provider| name(provider).to_owned())
                 .collect();
             dependencies.sort_unstable();
-            let (builtins, builtin_refusals) = builtin_bindings::lowering_fields(builtins, module);
+            let (builtins, builtin_refusals) =
+                builtin_bindings::lowering_fields(&source.builtin_inputs(), &admitted);
             wire::ProgramLoweringModule {
                 name: module.into(),
                 source_key: source.key.clone(),
