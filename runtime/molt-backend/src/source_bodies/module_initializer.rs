@@ -573,7 +573,7 @@ fn lower_initializer(
     let frame_locals_writer =
         (source.target().minor() >= 13).then_some(input.frame_locals_may_be_written);
 
-    let mut emit = Emitter::new(tree, Default::default());
+    let mut emit = Emitter::new(source, Default::default());
     emit.module_layout = Some((input.module, input.global_layout));
     emit.reserved_code_symbols = Some(&reserved_symbols);
     emit.exception_label = NO_FRAME_FAILURE;
@@ -814,58 +814,6 @@ impl<'t> Emitter<'t> {
         op.args = Some(vec![declaration, table]);
         op.s_value = Some(symbol.to_owned());
         (self.value(op, pos).name, table_index)
-    }
-
-    fn string(&mut self, text: &str) -> String {
-        let mut op = OpIR::new(OpKind::ConstStr);
-        op.s_value = Some(text.to_owned());
-        self.value(op, None).name
-    }
-
-    pub(super) fn int(&mut self, number: i64) -> String {
-        let mut op = OpIR::new(OpKind::Const);
-        op.value = Some(number);
-        self.value(op, None).name
-    }
-
-    fn bytes(&mut self, bytes: Vec<u8>) -> String {
-        let mut op = OpIR::new(OpKind::ConstBytes);
-        op.bytes = Some(bytes);
-        self.value(op, None).name
-    }
-
-    fn emit_value(
-        &mut self,
-        kind: OpKind,
-        args: impl IntoIterator<Item = String>,
-        pos: Option<Position>,
-    ) -> String {
-        let mut op = OpIR::new(kind);
-        op.args = Some(args.into_iter().collect());
-        self.value(op, pos).name
-    }
-
-    fn emit_effect(
-        &mut self,
-        kind: OpKind,
-        args: impl IntoIterator<Item = String>,
-        pos: Option<Position>,
-    ) {
-        let mut op = OpIR::new(kind);
-        op.args = Some(args.into_iter().collect());
-        self.effect(op, pos);
-    }
-
-    pub(super) fn runtime_call(
-        &mut self,
-        runtime: RuntimeFn,
-        args: impl IntoIterator<Item = String>,
-        pos: Option<Position>,
-    ) -> String {
-        let mut op = OpIR::new(OpKind::Call);
-        op.s_value = Some(runtime.symbol().to_owned());
-        op.args = Some(args.into_iter().collect());
-        self.value(op, pos).name
     }
 
     pub(super) fn store_module_attribute(

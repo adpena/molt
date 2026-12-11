@@ -16,7 +16,6 @@ use molt_ir::call_binding::PythonSignature;
 use molt_ir::compiled_declaration::{CodeExecutionKind, CompiledDeclaration};
 use molt_ir::frame_entry::{FRAME_ENTRY_STATEFUL, FrameEntryKind, FrameShape};
 use molt_ir::runtime_fn_generated::RuntimeFn;
-use molt_ir::tir::op_kinds_generated::ExceptionEdgeKind;
 use molt_ir::{
     ExecutionContextPolicy, FunctionIR, FunctionReturnAbi, OpIR, OpKind, ParameterCustody,
 };
@@ -850,10 +849,7 @@ impl Emitter<'_> {
         }
         .encode()
         .map_err(|_| BodyRefusal::DeclarationLayout)?;
-        let mut evaluator = Emitter::new(
-            source.tree(),
-            [("format".to_owned(), 0)].into_iter().collect(),
-        );
+        let mut evaluator = Emitter::new(source, [("format".to_owned(), 0)].into_iter().collect());
         let mut enter = OpIR::new(OpKind::TraceEnterSlot);
         enter.s_value = Some(symbol.clone());
         enter.value = Some(
@@ -877,28 +873,8 @@ impl Emitter<'_> {
         let no = evaluator.literal(&Constant::False, None)?.name;
         let supported = evaluator.emit_value(OpKind::Is, [ordering, no], pos);
         let unsupported = evaluator.emit_value(OpKind::Not, [supported], pos);
-        let mut branch = OpIR::new(OpKind::If);
-        branch.args = Some(vec![unsupported]);
-        branch.type_hint = Some("bool".into());
-        evaluator.push(branch, pos);
-        let mut error = OpIR::new(OpKind::ExceptionNewBuiltinEmpty);
-        let kind = BuiltinExc::NotImplementedError;
-        error.value = Some(i64::from(kind as u16));
-        error.args = Some(Vec::new());
-        let error = evaluator.value(error, pos).name;
-        evaluator.runtime_call(RuntimeFn::ExceptionTracePrepend, [error.clone()], pos);
-        let mut raise = OpIR::new(OpKind::Raise);
-        raise.args = Some(vec![error]);
-        evaluator.push(raise, pos);
-        // RAISE already carries an exception with its recorded source frame.
-        // Carry that pending exception through the function's cleanup edge.
-        let mut check = OpIR::new(OpKind::CheckException);
-        check.value = Some(evaluator.exception_label);
-        check.exception_edge = Some(ExceptionEdgeKind::Unwind);
-        evaluator.push(check, pos);
-        let mut leave = OpIR::new(OpKind::Jump);
-        leave.value = Some(evaluator.exception_label);
-        evaluator.push(leave, pos);
+        evaluator.begin_if(unsupported, pos);
+        evaluator.raise_builtin(BuiltinExc::NotImplementedError, None, pos);
         evaluator.push(OpIR::new(OpKind::EndIf), pos);
         let result = evaluator.annotation_mapping(items, pos);
         evaluator.exit(result, pos);

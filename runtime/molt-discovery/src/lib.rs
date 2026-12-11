@@ -30,6 +30,6 @@ pub mod value;
 
 pub use module_names::{ModuleNames, module_names};
 pub use molt_python_text::python_string::PythonString;
-pub use ruff_python_ast::{CmpOp, Operator, UnaryOp};
+pub use ruff_python_ast::{BoolOp, CmpOp, Operator, UnaryOp};
 pub use source::{ParseRefusal, ParsedModule, TargetMinor, parse_module};
 pub use tree::{Constant, Ctx, Node, NodeId, Position, SourceKey, Tree};

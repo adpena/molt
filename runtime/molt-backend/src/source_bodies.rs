@@ -15,10 +15,13 @@ pub use publication::{SourceFrameBody, SourceOperationFacts};
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use molt_codegen_abi::exception_layout::BuiltinExc;
 use molt_discovery::Operator;
 use molt_discovery::closed_world::program::ProgramSource;
 use molt_discovery::closed_world::scope::{ScopeId, ScopeTree, Storage};
-use molt_discovery::{CmpOp, Constant, Ctx, Node, NodeId, Position, SourceKey, Tree, UnaryOp};
+use molt_discovery::{
+    BoolOp, CmpOp, Constant, Ctx, Node, NodeId, Position, SourceKey, TargetMinor, Tree, UnaryOp,
+};
 use molt_ir::call_binding::KeywordNames;
 use molt_ir::deterministic_hash::HashMap;
 use molt_ir::frame_entry::FrameShape;
@@ -169,6 +172,20 @@ struct ClassNamespace<'a> {
     globals: &'a BTreeSet<Box<str>>,
 }
 
+/// A condition needs only a boolean. A nested short circuit may also
+/// need the selected object, without running its truth protocol again.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Demand {
+    Value,
+    Condition,
+    Tested,
+}
+
+struct Selection {
+    result: Operand,
+    observed: Option<Operand>,
+}
+
 struct Operand {
     name: String,
     /// The frame home this operand reads in place: a binding view.
@@ -201,6 +218,7 @@ enum StatementExit {
 }
 
 struct Emitter<'t> {
+    target: TargetMinor,
     tree: &'t Tree,
     slots: HashMap<String, usize>,
     operands: Vec<String>,
@@ -257,9 +275,10 @@ fn capture_uses(mut captures: Vec<CaptureSite>, ops: &[SourceOp]) -> Vec<Capture
 type Lowered<T> = Result<T, BodyRefusal>;
 
 impl<'t> Emitter<'t> {
-    fn new(tree: &'t Tree, slots: HashMap<String, usize>) -> Self {
+    fn new(source: &'t ProgramSource, slots: HashMap<String, usize>) -> Self {
         Self {
-            tree,
+            tree: source.tree(),
+            target: source.target(),
             slots,
             operands: Vec::new(),
             locals: Vec::new(),
@@ -325,7 +344,7 @@ impl<'t> Emitter<'t> {
             .enumerate()
             .map(|(i, p)| (p.clone(), i))
             .collect();
-        let mut emitter = Self::new(tree, slots);
+        let mut emitter = Self::new(source, slots);
         // Lexical storage belongs to the source revision. Only layout and
         // import decisions have to wait for the module graph.
         emitter.callable_scope = Some((scopes, scope));
@@ -475,6 +494,58 @@ impl<'t> Emitter<'t> {
         Operand::owned(name)
     }
 
+    fn string(&mut self, text: &str) -> String {
+        let mut op = OpIR::new(OpKind::ConstStr);
+        op.s_value = Some(text.to_owned());
+        self.value(op, None).name
+    }
+
+    fn int(&mut self, number: i64) -> String {
+        let mut op = OpIR::new(OpKind::Const);
+        op.value = Some(number);
+        self.value(op, None).name
+    }
+
+    fn bytes(&mut self, bytes: Vec<u8>) -> String {
+        let mut op = OpIR::new(OpKind::ConstBytes);
+        op.bytes = Some(bytes);
+        self.value(op, None).name
+    }
+
+    fn emit_value(
+        &mut self,
+        kind: OpKind,
+        args: impl IntoIterator<Item = String>,
+        pos: Option<Position>,
+    ) -> String {
+        let mut op = OpIR::new(kind);
+        op.args = Some(args.into_iter().collect());
+        self.value(op, pos).name
+    }
+
+    fn emit_effect(
+        &mut self,
+        kind: OpKind,
+        args: impl IntoIterator<Item = String>,
+        pos: Option<Position>,
+    ) {
+        let mut op = OpIR::new(kind);
+        op.args = Some(args.into_iter().collect());
+        self.effect(op, pos);
+    }
+
+    fn runtime_call(
+        &mut self,
+        runtime: RuntimeFn,
+        args: impl IntoIterator<Item = String>,
+        pos: Option<Position>,
+    ) -> String {
+        let mut op = OpIR::new(OpKind::Call);
+        op.s_value = Some(runtime.symbol().to_owned());
+        op.args = Some(args.into_iter().collect());
+        self.value(op, pos).name
+    }
+
     fn exit(&mut self, operand: Operand, pos: Option<Position>) {
         let value = if operand.home.is_some() || operand.borrows {
             let mut capture = OpIR::new(OpKind::BindingAlias);
@@ -588,9 +659,9 @@ impl<'t> Emitter<'t> {
                 iter,
                 body,
                 orelse,
-            } if self.stateful.is_some() => self.task_for(*target, *iter, body, orelse, pos),
-            Node::While { test, body, orelse } if self.stateful.is_some() => {
-                self.task_while(*test, body, orelse, pos)
+            } if self.callable_scope.is_some() => self.for_loop(*target, *iter, body, orelse, pos),
+            Node::While { test, body, orelse } if self.callable_scope.is_some() => {
+                self.while_loop(*test, body, orelse, pos)
             }
             Node::For { is_async: true, .. } if self.stateful.is_some() => {
                 Err(BodyRefusal::StatefulAsyncIteration)
@@ -631,13 +702,22 @@ impl<'t> Emitter<'t> {
                 self.exit(result, Some(pos));
                 Ok(StatementExit::Return)
             }
-            Node::Raise {
-                exc: Some(exc),
-                cause: None,
-            } if self.stateful.is_some() => {
-                let error = self.expression(*exc)?;
-                self.raise_in_task(error.name, Some(pos));
+            Node::Raise { exc, cause } if self.callable_scope.is_some() => {
+                self.raise_statement(*exc, *cause, Some(pos))?;
                 Ok(StatementExit::Return)
+            }
+            Node::Assert { test, msg } if self.callable_scope.is_some() => {
+                let truth = self.condition(*test)?;
+                let failed = self.emit_value(OpKind::Not, [truth.name], Some(pos));
+                self.begin_if(failed, Some(pos));
+                let message = msg.map(|expr| self.captured_expression(expr)).transpose()?;
+                self.raise_builtin(
+                    BuiltinExc::AssertionError,
+                    message.map(|v| v.name),
+                    Some(pos),
+                );
+                self.push(OpIR::new(OpKind::EndIf), Some(pos));
+                Ok(StatementExit::Normal)
             }
             Node::Import { .. } | Node::ImportFrom { .. } if self.module_imports.is_some() => {
                 self.import_statement(id, pos)?;
@@ -645,6 +725,195 @@ impl<'t> Emitter<'t> {
             }
             _ => Err(BodyRefusal::Statement),
         }
+    }
+
+    fn begin_if(&mut self, truth: String, pos: Option<Position>) {
+        let mut op = OpIR::new(OpKind::If);
+        op.args = Some(vec![truth]);
+        op.type_hint = Some("bool".into());
+        self.push(op, pos);
+    }
+
+    fn emit_label(&mut self, kind: OpKind, target: i64, pos: Option<Position>) {
+        let mut op = OpIR::new(kind);
+        op.value = Some(target);
+        self.push(op, pos);
+    }
+
+    fn forward_exception(&mut self, label: i64, pos: Option<Position>) {
+        let mut check = OpIR::new(OpKind::CheckException);
+        check.value = Some(label);
+        check.exception_edge = Some(ExceptionEdgeKind::Unwind);
+        self.push(check, pos);
+    }
+
+    fn raise_statement(
+        &mut self,
+        exception: Option<NodeId>,
+        cause: Option<NodeId>,
+        pos: Option<Position>,
+    ) -> Lowered<()> {
+        if let Some(expr) = exception {
+            // Evaluate both expressions before normalizing either class.
+            // An absent cause is distinct from an explicit suppression.
+            let value = self.captured_expression(expr)?;
+            let cause = match cause {
+                Some(expr) => self.captured_expression(expr)?,
+                None => self.value(OpIR::new(OpKind::Missing), pos),
+            };
+            let prepared = self.runtime_call(
+                RuntimeFn::ExceptionPrepareRaise,
+                [value.name, cause.name],
+                pos,
+            );
+            self.raise_origin(prepared, pos);
+        } else {
+            // Handled state includes a handler in a calling frame. A bare
+            // raise preserves the active traceback, including its origin.
+            let active = self.runtime_call(RuntimeFn::ExceptionActive, [], pos);
+            let none = self.literal(&Constant::None, pos)?;
+            let empty = self.emit_value(OpKind::Is, [active.clone(), none.name], pos);
+            self.begin_if(empty, pos);
+            let message = self.string("No active exception to reraise");
+            self.raise_builtin(BuiltinExc::RuntimeError, Some(message), pos);
+            self.push(OpIR::new(OpKind::Else), pos);
+            self.raise_prepared(active, pos);
+            self.push(OpIR::new(OpKind::EndIf), pos);
+        }
+        Ok(())
+    }
+
+    fn raise_builtin(&mut self, kind: BuiltinExc, argument: Option<String>, pos: Option<Position>) {
+        let mut op = OpIR::new(if argument.is_some() {
+            OpKind::ExceptionNewBuiltinOne
+        } else {
+            OpKind::ExceptionNewBuiltinEmpty
+        });
+        op.value = Some(i64::from(kind as u16));
+        op.args = Some(argument.into_iter().collect());
+        let error = self.value(op, pos);
+        self.check(self.exception_label);
+        self.raise_origin(error.name, pos);
+    }
+
+    fn raise_origin(&mut self, value: String, pos: Option<Position>) {
+        self.runtime_call(RuntimeFn::ExceptionTracePrepend, [value.clone()], pos);
+        self.raise_prepared(value, pos);
+    }
+
+    fn raise_prepared(&mut self, value: String, pos: Option<Position>) {
+        let mut raise = OpIR::new(OpKind::Raise);
+        raise.args = Some(vec![value]);
+        self.push(raise, pos);
+        self.forward_exception(self.exception_label, pos);
+        self.emit_label(OpKind::Jump, self.exception_label, pos);
+    }
+
+    fn for_loop(
+        &mut self,
+        target: NodeId,
+        iter: NodeId,
+        body: &[NodeId],
+        orelse: &[NodeId],
+        pos: Position,
+    ) -> Lowered<StatementExit> {
+        let name = self.assignment_name(target)?;
+        let iterable = self.captured_expression(iter)?;
+        let iterator = self.emit_value(OpKind::Iter, [iterable.name], Some(pos));
+        let none = self.literal(&Constant::None, Some(pos))?.name;
+        let no_iterator = self.emit_value(OpKind::Is, [iterator.clone(), none], Some(pos));
+        self.begin_if(no_iterator, Some(pos));
+        let message = self.string("object is not iterable");
+        self.raise_builtin(BuiltinExc::TypeError, Some(message), Some(pos));
+        self.push(OpIR::new(OpKind::EndIf), Some(pos));
+
+        let item = self.int(0);
+        let done = self.int(1);
+        self.begin_loop(pos);
+        let pair = self.emit_value(OpKind::IterNext, [iterator.clone()], Some(pos));
+        let done = self.iteration_result(&pair, done, Some(pos));
+        let mut exhausted = OpIR::new(OpKind::LoopBreakIfTrue);
+        exhausted.args = Some(vec![done]);
+        exhausted.type_hint = Some("bool".into());
+        self.push(exhausted, Some(pos));
+        let value = self.iteration_result(&pair, item, Some(pos));
+        self.store_callable_local(name, value, self.tree.position(target).unwrap_or(pos))?;
+        self.finish_loop(body, orelse, Some(iterator), pos)
+    }
+
+    fn iteration_result(&mut self, pair: &str, index: String, pos: Option<Position>) -> String {
+        let mut op = OpIR::new(OpKind::Index);
+        op.args = Some(vec![pair.to_owned(), index]);
+        op.cold_mut().container_type = Some("tuple".into());
+        self.value(op, pos).name
+    }
+
+    fn while_loop(
+        &mut self,
+        test: NodeId,
+        body: &[NodeId],
+        orelse: &[NodeId],
+        pos: Position,
+    ) -> Lowered<StatementExit> {
+        self.begin_loop(pos);
+        let keep_going = self.condition(test)?;
+        let mut done = OpIR::new(OpKind::LoopBreakIfFalse);
+        done.args = Some(vec![keep_going.name]);
+        done.type_hint = Some("bool".into());
+        self.push(done, Some(pos));
+        self.finish_loop(body, orelse, None, pos)
+    }
+
+    fn finish_loop(
+        &mut self,
+        body: &[NodeId],
+        orelse: &[NodeId],
+        iterator: Option<String>,
+        pos: Position,
+    ) -> Lowered<StatementExit> {
+        if self.branch(body, pos, &mut Self::statement)? == StatementExit::Normal {
+            self.push(OpIR::new(OpKind::LoopContinue), Some(pos));
+        }
+        self.push(OpIR::new(OpKind::LoopEnd), Some(pos));
+        if let Some(iterator) = iterator {
+            // END_FOR releases the iterator before entering the else suite.
+            self.emit_effect(OpKind::DecRef, [iterator], Some(pos));
+        }
+        self.branch(orelse, pos, &mut Self::statement)
+    }
+
+    fn begin_loop(&mut self, pos: Position) {
+        // The backedge may rebind a parameter even when the first read in
+        // source order precedes its store. HomeBindings can forward a
+        // stable home after the predecessor set is complete.
+        self.assigned.extend(0..self.operands.len());
+        self.push(OpIR::new(OpKind::LoopStart), Some(pos));
+    }
+
+    fn check_binding(
+        &mut self,
+        value: &Operand,
+        kind: BuiltinExc,
+        message: &str,
+        pos: Option<Position>,
+    ) {
+        let missing = self.value(OpIR::new(OpKind::Missing), pos).name;
+        let is_missing = self.emit_value(OpKind::Is, [value.name.clone(), missing], pos);
+        self.begin_if(is_missing, pos);
+        let message = self.string(message);
+        self.raise_builtin(kind, Some(message), pos);
+        self.push(OpIR::new(OpKind::EndIf), pos);
+    }
+
+    fn check_local(&mut self, value: &Operand, name: &str, pos: Option<Position>) {
+        self.check_binding(
+            value,
+            BuiltinExc::UnboundLocalError,
+            &format!(
+                "cannot access local variable '{name}' where it is not associated with a value"
+            ),
+            pos,
+        );
     }
 
     fn store_callable_local(&mut self, name: &str, value: String, pos: Position) -> Lowered<()> {
@@ -713,10 +982,7 @@ impl<'t> Emitter<'t> {
         mut statement: impl FnMut(&mut Self, NodeId) -> Lowered<StatementExit>,
     ) -> Lowered<StatementExit> {
         let truth = self.condition(test)?;
-        let mut branch = OpIR::new(OpKind::If);
-        branch.args = Some(vec![truth.name]);
-        branch.type_hint = Some("bool".into());
-        self.push(branch, Some(pos));
+        self.begin_if(truth.name, Some(pos));
         let then_exit = self.branch(body, pos, &mut statement)?;
         let mut else_exit = StatementExit::Normal;
         if !orelse.is_empty() {
@@ -749,49 +1015,130 @@ impl<'t> Emitter<'t> {
             if exit == StatementExit::Return {
                 continue;
             }
-            let mut check = OpIR::new(OpKind::CheckException);
-            check.exception_edge = Some(ExceptionEdgeKind::Unwind);
-            check.value = Some(self.exception_label);
-            self.push(check, Some(pos));
+            self.forward_exception(self.exception_label, Some(pos));
         }
         Ok(exit)
     }
 
     fn condition(&mut self, id: NodeId) -> Lowered<Operand> {
-        let tree = self.tree;
-        let pos = tree.position(id);
-        if let Node::UnaryOp {
-            op: UnaryOp::Not,
-            operand,
-        } = tree.node(id)
-        {
-            // Test the operand once. Negating its resulting exact bool cannot
-            // call __bool__ a second time on the user's object.
-            let truth = if matches!(tree.node(*operand), Node::Name { .. }) {
-                let value = self.captured_receiver(*operand)?;
-                let mut truth = OpIR::new(OpKind::Bool);
-                truth.args = Some(vec![value.name]);
-                self.value(truth, tree.position(*operand))
-            } else {
-                self.condition(*operand)?
-            };
-            let mut negate = OpIR::new(OpKind::Not);
-            negate.args = Some(vec![truth.name]);
-            return Ok(self.value(negate, pos));
+        Ok(self.select(id, Demand::Condition)?.result)
+    }
+
+    fn select(&mut self, id: NodeId, demand: Demand) -> Lowered<Selection> {
+        let pos = self.tree.position(id);
+        match self.tree.node(id) {
+            Node::BoolOp { op, values }
+                if demand != Demand::Tested || self.target >= TargetMinor::Py314 =>
+            {
+                return self.boolean(*op, values, demand, pos);
+            }
+            Node::IfExp { test, body, orelse } if demand != Demand::Tested => {
+                let condition = self.condition(*test)?;
+                self.begin_if(condition.name, pos);
+                let taken = self.select(*body, demand)?;
+                self.push(OpIR::new(OpKind::Else), pos);
+                let other = self.select(*orelse, demand)?;
+                return Ok(self.join_selection(taken, other, pos));
+            }
+            Node::UnaryOp {
+                op: UnaryOp::Not,
+                operand,
+            } if demand == Demand::Condition => {
+                let truth = self.condition(*operand)?;
+                let result = self.emit_value(OpKind::Not, [truth.name], pos);
+                return Ok(Selection {
+                    result: Operand::owned(result),
+                    observed: None,
+                });
+            }
+            _ => {}
         }
-        let value = if let Node::Compare {
-            left,
-            ops,
-            comparators,
-        } = tree.node(id)
-        {
-            self.comparison(*left, ops, comparators, pos)?
+        // A comparison, conditional expression or pre-3.14 nested BoolOp
+        // used as a tested value must finish before its value is retested.
+        let value = if demand == Demand::Condition {
+            self.captured_receiver(id)?
         } else {
-            self.dynamic_receiver(id)?
+            self.captured_expression(id)?
         };
-        let mut truth = OpIR::new(OpKind::Bool);
-        truth.args = Some(vec![value.name]);
-        Ok(self.value(truth, pos))
+        if demand == Demand::Value {
+            return Ok(Selection {
+                result: value,
+                observed: None,
+            });
+        }
+        let truth = Operand::owned(self.emit_value(OpKind::Bool, [value.name.clone()], pos));
+        Ok(if demand == Demand::Condition {
+            Selection {
+                result: truth,
+                observed: None,
+            }
+        } else {
+            Selection {
+                result: value,
+                observed: Some(truth),
+            }
+        })
+    }
+
+    fn boolean(
+        &mut self,
+        op: BoolOp,
+        values: &[NodeId],
+        demand: Demand,
+        pos: Option<Position>,
+    ) -> Lowered<Selection> {
+        let (&last, prefix) = values.split_last().ok_or(BodyRefusal::Expression)?;
+        let mut stops = Vec::with_capacity(prefix.len());
+        let test = if demand == Demand::Condition {
+            Demand::Condition
+        } else {
+            Demand::Tested
+        };
+        for &operand in prefix {
+            let mut selected = self.select(operand, test)?;
+            let truth = selected
+                .observed
+                .as_ref()
+                .unwrap_or(&selected.result)
+                .name
+                .clone();
+            let stop = match op {
+                BoolOp::And => self.emit_value(OpKind::Not, [truth], pos),
+                BoolOp::Or => truth,
+            };
+            self.begin_if(stop, pos);
+            if demand == Demand::Value {
+                selected.observed = None;
+            }
+            stops.push(selected);
+            self.push(OpIR::new(OpKind::Else), pos);
+        }
+        let mut result = self.select(last, demand)?;
+        for stopped in stops.into_iter().rev() {
+            result = self.join_selection(stopped, result, pos);
+        }
+        Ok(result)
+    }
+
+    fn join_selection(
+        &mut self,
+        yes: Selection,
+        no: Selection,
+        pos: Option<Position>,
+    ) -> Selection {
+        self.push(OpIR::new(OpKind::EndIf), pos);
+        let mut join = |a: Operand, b: Operand| Operand {
+            borrows: a.borrows || b.borrows,
+            ..Operand::owned(self.emit_value(OpKind::Phi, [a.name, b.name], None))
+        };
+        Selection {
+            result: join(yes.result, no.result),
+            observed: match (yes.observed, no.observed) {
+                (Some(a), Some(b)) => Some(join(a, b)),
+                (None, None) => None,
+                _ => unreachable!("both arms have the same demand"),
+            },
+        }
     }
 
     fn comparison(
@@ -920,11 +1267,17 @@ impl<'t> Emitter<'t> {
                 } else {
                     self.operands[slot].clone()
                 };
-                Ok(Operand {
+                let view = Operand {
                     name: value,
                     home: Some(slot),
                     borrows: false,
-                })
+                };
+                // Standalone publication checks binding_is_bound at each
+                // read. An initializer-owned callable has no such adopter.
+                if self.module_layout.is_some() && self.assigned.contains(&slot) {
+                    self.check_local(&view, name, pos);
+                }
+                Ok(view)
             }
             Node::Await { value } if self.stateful.is_some() => self.await_task(*value, pos),
             Node::Yield { value } if self.stateful.is_some() => self.yield_task(*value, pos),
@@ -943,25 +1296,7 @@ impl<'t> Emitter<'t> {
                 op.args = Some(vec![lhs.name, rhs.name]);
                 Ok(self.value(op, pos))
             }
-            Node::IfExp { test, body, orelse } => {
-                let condition = self.condition(*test)?;
-                let mut branch = OpIR::new(OpKind::If);
-                branch.args = Some(vec![condition.name]);
-                branch.type_hint = Some("bool".into());
-                self.push(branch, pos);
-                let value = self.captured_expression(*body)?;
-                self.push(OpIR::new(OpKind::Else), pos);
-                let alternate = self.captured_expression(*orelse)?;
-                self.push(OpIR::new(OpKind::EndIf), pos);
-                // As in the frontend, the join borrows when either arm does.
-                let borrows = value.borrows || alternate.borrows;
-                let mut merge = OpIR::new(OpKind::Phi);
-                merge.args = Some(vec![value.name, alternate.name]);
-                Ok(Operand {
-                    borrows,
-                    ..self.value(merge, None)
-                })
-            }
+            Node::IfExp { .. } | Node::BoolOp { .. } => Ok(self.select(id, Demand::Value)?.result),
             Node::Compare {
                 left,
                 ops,
@@ -1232,7 +1567,6 @@ impl<'t> Emitter<'t> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use molt_discovery::TargetMinor;
 
     fn bodies(text: &str, minor: u8) -> CallableBodies {
         let target = TargetMinor::from_minor(minor).unwrap();
