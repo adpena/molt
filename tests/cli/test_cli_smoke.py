@@ -759,7 +759,9 @@ def test_cli_rebuild_without_changes_finishes_from_its_record(tmp_path: Path) ->
     source.write_text("print('ok')\n", encoding="utf-8")
     # An input written within the racy window of the build's start cannot
     # prove what the build read.
-    time.sleep(DIGEST_RACY_WINDOW_NS / 1e9 + 0.1)
+    # The start estimate is exact to a clock tick; the guest clock can step
+    # about 160 ms, so the staged files sit 0.5 s outside the racy window.
+    time.sleep(DIGEST_RACY_WINDOW_NS / 1e9 + 0.5)
     output = out_dir / "hello"
     command = [
         "build",
@@ -853,8 +855,6 @@ def test_cli_run_reuses_and_invalidates_the_build_record(tmp_path: Path) -> None
     cold = invoke("late")
     assert "Build record: no record" in cold, cold
     ready = invoke("late")
-    if "Build record: hit" not in ready:
-        ready = invoke("late")
     assert "Build record: hit" in ready, ready
     before = output.read_bytes()
 

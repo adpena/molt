@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import sys
+import time
 
 
 def current_process_started_ns() -> int | None:
@@ -28,20 +29,22 @@ def current_process_started_ns() -> int | None:
 
 def _linux_started_ns() -> int | None:
     # proc(5): field 22 of /proc/<pid>/stat is the start time in clock ticks
-    # after boot; `btime` in /proc/stat is the boot time in whole seconds,
-    # rounded down, so their sum never exceeds the true start.
+    # after boot, counted on CLOCK_BOOTTIME and rounded down. The boot epoch
+    # is CLOCK_REALTIME minus CLOCK_BOOTTIME, in nanoseconds; reading the
+    # realtime clock first makes the difference no later than the true epoch.
+    # /proc/stat's `btime` is that epoch rounded down to whole seconds, up to
+    # 1 s early, which widened the caller's racy window by as much.
     with open("/proc/self/stat", "rb") as handle:
         stat_row = handle.read()
     # The command name in field 2 may contain spaces and parentheses.
     fields = stat_row[stat_row.rindex(b")") + 2 :].split()
     ticks = int(fields[22 - 3])
-    with open("/proc/stat", "rb") as handle:
-        boot_line = next(line for line in handle if line.startswith(b"btime "))
-    boot_seconds = int(boot_line.split()[1])
+    realtime_ns = time.clock_gettime_ns(time.CLOCK_REALTIME)
+    boot_epoch_ns = realtime_ns - time.clock_gettime_ns(getattr(time, "CLOCK_BOOTTIME"))
     hertz = os.sysconf("SC_CLK_TCK")
     if hertz <= 0:
         return None
-    return boot_seconds * 1_000_000_000 + ticks * 1_000_000_000 // hertz
+    return boot_epoch_ns + ticks * 1_000_000_000 // hertz
 
 
 def _darwin_started_ns() -> int | None:
