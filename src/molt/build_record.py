@@ -91,8 +91,8 @@ class InputLedger:
     # ("file" | "directory", absolute path) seen by the audit
     # hook; resolved against the excluded roots when the record is written.
     observed: set[tuple[str, str]] = field(default_factory=set)
-    # Bytecode caches the import system opened, bound by content at
-    # resolution, after every import finished (HF-1117).
+    # Bytecode caches the import system opened, bound by content after every
+    # import finished (HF-1117).
     pending_bytecode: set[str] = field(default_factory=set)
     build_stages: set[Path] = field(default_factory=set)
     output_selections: dict[BuildOutputRole, BuildOutputSelection] = field(
@@ -155,7 +155,8 @@ class InputLedger:
             self.pending_bytecode.add(os.fspath(path))
 
     def bind_pending_bytecode(self) -> None:
-        """Bind each pending bytecode cache by its content as it stands now.
+        """Bind each pending bytecode cache by its content as it stands now:
+        when the recording closes and before a record is written.
 
         A cache the build loaded or wrote is what the next build loads, so
         its digest, not its stat, decides reuse. An absent cache stays an
@@ -478,6 +479,8 @@ def recording(
             input_report.remove_sink()
             tempfile.tempdir = previous_temporary
             input_report.merge_worker_logs(ledger, log_dir)
+            # Every import of the recording has finished.
+            ledger.bind_pending_bytecode()
 
 
 def record_path(state_root: Path, key: str) -> Path:
@@ -577,7 +580,6 @@ def resolve_observed(
 
     from molt.checkout_state import is_checkout_state_control_file
 
-    ledger.bind_pending_bytecode()
     outputs = tuple(Path(os.path.realpath(path)) for path in published_outputs)
     observed = sorted(ledger.observed)
     resolved_paths = {name: os.path.realpath(name) for _kind, name in observed}
@@ -738,6 +740,9 @@ def write_record(
     from molt.checkout_state import use_stamp_path
     from molt.cli import progress
 
+    # No record holds an unbound cache: this binds what the executed-code
+    # report added after the recording closed.
+    ledger.bind_pending_bytecode()
     if ledger.refusals:
         return ledger.refusals[0]
     if ledger.pending_reads():

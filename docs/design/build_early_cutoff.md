@@ -184,8 +184,9 @@ conflict:
   system: it starts no import and reads no file, because it runs mid-import
   and an import there sees a partially initialized module. It records each
   opened cache as a pending path only. The ledger binds every pending cache,
-  and every executed module's `__cached__`, by its content digest at
-  resolution, after all imports finished: the file as it then stands, which
+  and every executed module's `__cached__`, by its content digest when the
+  recording closes and before any record is written, after all imports
+  finished: the file as it then stands, which
   is what ran or what the next build loads (written by this build or a
   sibling). An absent cache stays an absent lookup. A digest sees an in-flight
   change that a stat token cannot, so a digest-bound cache skips the
