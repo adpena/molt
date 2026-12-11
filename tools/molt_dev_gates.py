@@ -364,6 +364,25 @@ class TryRunClock:
         return self.elapsed() >= self.seconds
 
 
+def gate_environment(
+    environment: GateEnvironment, profile: LandingBackendCargoProfile | None
+) -> GateEnvironment:
+    """A gate's admitted toolchain environment under its backend profile."""
+    if profile is None:
+        return environment
+    from molt.cli.cargo_profiles import (
+        BACKEND_PROFILE_ENV,
+        RELEASE_BACKEND_CARGO_PROFILE_ENV,
+    )
+
+    return environment.overlay(
+        {
+            BACKEND_PROFILE_ENV: "release",
+            RELEASE_BACKEND_CARGO_PROFILE_ENV: profile.value,
+        }
+    )
+
+
 def backend_cargo_profile(
     gate: Gate, mode: LandingMode
 ) -> LandingBackendCargoProfile | None:
@@ -432,20 +451,7 @@ class GateRuntime:
     def environment_for(
         self, gate: Gate, profile: LandingBackendCargoProfile | None
     ) -> GateEnvironment:
-        environment = self.environments[gate.toolchains]
-        if profile is None:
-            return environment
-        from molt.cli.cargo_profiles import (
-            BACKEND_PROFILE_ENV,
-            RELEASE_BACKEND_CARGO_PROFILE_ENV,
-        )
-
-        return environment.overlay(
-            {
-                BACKEND_PROFILE_ENV: "release",
-                RELEASE_BACKEND_CARGO_PROFILE_ENV: profile.value,
-            }
-        )
+        return gate_environment(self.environments[gate.toolchains], profile)
 
 
 def gate_runs_pytest(gate: Gate, *, repo: Path) -> bool:

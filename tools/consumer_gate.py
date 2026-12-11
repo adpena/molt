@@ -334,8 +334,12 @@ def run_commit_gates(
     same tree computes (``molt_dev_gates.gate_key``), and a recorded pass is
     reused: the landing then proves the gate by key.
     """
-    from tools.molt_dev_gates import backend_cargo_profile, display, gate_key
-    from tools.driver_errors import DriverError
+    from tools.molt_dev_gates import (
+        backend_cargo_profile,
+        display,
+        gate_environment,
+        gate_key,
+    )
 
     if not gates:
         return []
@@ -366,11 +370,6 @@ def run_commit_gates(
     )
     for gate in prepared.runnable():
         shown = display(gate.command)
-        if backend_cargo_profile(gate, LandingMode.PRESUBMIT) is not None:
-            raise DriverError(
-                f"commit gate {shown} builds the backend; the consumer gate "
-                "does not run the landing's backend prebuild"
-            )
         key = (
             gate_key(
                 gate,
@@ -402,7 +401,10 @@ def run_commit_gates(
             returncode = _COMMANDS.run(
                 argv,
                 cwd=root,
-                env=prepared.environments[gate.toolchains].environment,
+                env=gate_environment(
+                    prepared.environments[gate.toolchains],
+                    backend_cargo_profile(gate, LandingMode.PRESUBMIT),
+                ).environment,
                 stdout_capture_path=stdout,
             ).returncode
             sys.stdout.write(stdout.read_text(encoding="utf-8", errors="replace"))
