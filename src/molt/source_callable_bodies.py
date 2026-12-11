@@ -225,7 +225,6 @@ def string_operands(
 class SourceCallableBody:
     parameters: tuple[str, ...]
     reads: tuple[PythonSourceKey, ...]
-    dynamic_receivers: tuple[int, ...]
     _ops: msgspec.Raw | None = field(repr=False)
     locals: tuple[str, ...] = ()
     captures: tuple[SourceCapture, ...] = ()
@@ -297,7 +296,6 @@ class _CallableRecord(msgspec.Struct, frozen=True, array_like=True):
     owner: PythonSourceKey
     parameters: tuple[str, ...]
     reads: tuple[PythonSourceKey, ...]
-    dynamic_receivers: tuple[int, ...]
     ops: msgspec.Raw
     locals: tuple[str, ...] = ()
     captures: tuple[SourceCapture, ...] = ()
@@ -344,10 +342,6 @@ def decode_source_callable_record(
                 or any(use <= site.alias or arg < 0 for use, arg in site.uses)
                 for site in row.captures
             )
-            or tuple(sorted(set(row.dynamic_receivers))) != row.dynamic_receivers
-            or any(
-                not 0 <= slot < len(row.parameters) for slot in row.dynamic_receivers
-            )
             or any(
                 not python_source_contains(owner, decode_python_source_key(read))
                 or read[-1] != "Name"
@@ -358,7 +352,6 @@ def decode_source_callable_record(
         bodies[owner] = SourceCallableBody(
             row.parameters,
             row.reads,
-            row.dynamic_receivers,
             editable_ops,
             row.locals,
             row.captures,

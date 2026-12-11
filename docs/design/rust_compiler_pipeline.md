@@ -203,8 +203,8 @@ names before this part of class introspection can qualify.
 The Rust source-body producer reads synchronous callable bodies from the same
 canonical tree as resident discovery. It emits complete SimpleIR for admitted
 returns, branches, local assignments, comparisons and method calls. A source
-and target keyed receipt carries the lexical reads, frame layout, dynamic
-receiver slots, and the operations that capture a read across callbacks. The
+and target keyed receipt carries the lexical reads, frame layout and
+operations that capture a read across callbacks. The
 build's binding facts select the required captures. Python still selects
 declarations, lowers other bodies, and publishes declaration location tables.
 Each refused body carries its owner, its first refusal and the innermost
@@ -333,8 +333,14 @@ register renaming when the receiver guard alone was varied. Ordinary method
 loads accounted for 208 of these bodies and 1,173 Python visits. The same
 source shape in `typing.deprecated.__call__` reads a callable field through a
 guard and calls the result. Carry the resolved member, receiver and call
-binding facts at each use before enabling this family. Named calls additionally
-need the active frame's namespace, builtin identity and code-rebinding facts.
+binding facts at each use. The current solver in
+`molt-passes/src/tir/passes/exact_receiver_fields.rs` reads class stamps,
+proven allocations and specialized parameters. Source lowering emits generic
+field operations and a method load paired with its captured arguments. That
+pair lets the solver specialize the selected method while preserving the
+two references held across argument evaluation. A parameter annotation alone
+cannot prove a field offset or a method target. Named calls additionally need
+the active frame's namespace, builtin identity and code-rebinding facts.
 An import origin alone cannot establish the callable value.
 
 On the public base `ef91ddf6808b`, a replay of 181 SQLGlot module contexts
@@ -902,7 +908,7 @@ these two obligations independently.
 
 ## Where call binding lives
 
-The frontend emits the generic form of every call: a load of the callee and `CallFunc`. The IR
+For a positional source call, load the callee and use `CallFunc`. The IR
 binds it from SSA identity (a closure-free `func_new` value, an init-dominated cell read) and
 whole-program no-writer facts. No frontend classifies callees, and nothing checks agreement
 with the Python binding index; CPython is the oracle. Stage status and receipts live in
@@ -910,8 +916,14 @@ with the Python binding index; CPython is the oracle. Stage status and receipts 
 
 An ordinary global read uses the active compiled frame's globals and captured builtins.
 Preserve the loaded object before evaluating arguments, including arguments that can change
-the binding. A positional borrowing call can use a generated runtime entry when its callee
-is a proven builtin load or an exact SSA alias. Follow the shared Python value
+the binding. CPython's CALL transfers every operand, including the callee, on both
+success and failure. The expanded instruction holds the callee through the call.
+The compiler's helper calls can borrow. A generated borrowing runtime entry requires
+a proven builtin load or an exact SSA alias. For transferred operands, retain the
+source instruction if two or more argument releases could be ordered. The builtin
+itself is permanent. The four destruction-order failures at `0075fe41a9` in
+`args_kwargs_eval_order.py` illustrate why the source emitter cannot assume a
+borrowing callee. Follow the shared Python value
 forwarding relation across frame stores and captures. Preserve publication and
 reference custody even when the call folds. Only remove the load if all its uses folded. Passing
 that object as an argument, forwarding it on an edge or returning it still needs the object.

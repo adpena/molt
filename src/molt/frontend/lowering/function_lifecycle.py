@@ -293,16 +293,6 @@ class FunctionLifecycleMixin(GeneratorMixinBase):
                 return SourceCallableDecision.FRAME_WRITER
             if fact.binding_capture_required:
                 required.add(read)
-        if required and not required.issubset(site.read for site in body.captures):
-            return SourceCallableDecision.CAPTURE
-        for index in body.dynamic_receivers:
-            name = body.parameters[index]
-            value = self.locals[name]
-            if (
-                value.type_hint not in ("Unknown", "Any")
-                or self._exact_fact_for_value(value, name, fields=True) is not None
-            ):
-                return SourceCallableDecision.DISPATCH
         return SourceCallableDecision.ACCEPTED
 
     def _publish_python_frame_context(

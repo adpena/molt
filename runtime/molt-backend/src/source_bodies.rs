@@ -78,12 +78,10 @@ pub struct CallableBody {
     pub owner: SourceKey,
     pub parameters: Vec<String>,
     pub locals: Vec<String>,
-    /// Ordinary lexical reads whose bound, non-exposed frame home and operand
-    /// custody remain premises when the declaration is selected.
+    /// Lexical reads whose live frame view depends on the absence of writers.
+    /// Only the uses in `captures` require a graph choice about ownership.
     pub reads: Vec<SourceKey>,
     pub captures: Vec<CaptureSite>,
-    /// Parameter positions that must lack a stronger static dispatch premise.
-    pub dynamic_receivers: Vec<usize>,
     pub ops: Vec<SourceOp>,
     used_global_slots: BTreeMap<String, Option<u32>>,
     used_module_imports: Vec<ImportDependency>,
@@ -271,7 +269,6 @@ struct Emitter<'t> {
     ops: Vec<SourceOp>,
     reads: Vec<SourceKey>,
     captures: Vec<CaptureSite>,
-    receivers: BTreeSet<usize>,
     import_bindings: &'t BTreeSet<Box<str>>,
     exception_label: i64,
     exception_baseline: Option<[String; 2]>,
@@ -335,7 +332,6 @@ impl<'t> Emitter<'t> {
             ops: Vec::new(),
             reads: Vec::new(),
             captures: Vec::new(),
-            receivers: BTreeSet::new(),
             import_bindings: source.module_import_names(),
             exception_label: SOURCE_FAILURE,
             exception_baseline: None,
@@ -496,7 +492,6 @@ impl<'t> Emitter<'t> {
             owner: tree.source_key(owner),
             parameters,
             locals: emitter.locals,
-            dynamic_receivers: emitter.receivers.into_iter().collect(),
             reads: emitter.reads,
             captures: capture_uses(emitter.captures, &emitter.ops),
             ops: emitter.ops,
@@ -1240,13 +1235,6 @@ impl<'t> Emitter<'t> {
     }
 
     fn assign(&mut self, targets: &[NodeId], value: NodeId, pos: Position) -> Lowered<()> {
-        if let [target] = targets
-            && matches!(self.tree.node(*target), Node::Name { .. })
-        {
-            let name = self.assignment_name(*target)?;
-            let result = self.expression(value)?;
-            return self.store_callable_name(name, result.name, pos);
-        }
         let result = self.captured_expression(value)?;
         for &target in targets {
             self.assign_target(target, result.name.clone(), pos)?;
@@ -1290,11 +1278,11 @@ impl<'t> Emitter<'t> {
         match self.tree.node(id) {
             Node::Name { .. } => Ok(Place::Name(self.assignment_name(id)?)),
             Node::Attribute { value, attr, .. } => Ok(Place::Attribute {
-                object: self.captured_receiver(*value)?.name,
+                object: self.captured_expression(*value)?.name,
                 attr,
             }),
             Node::Subscript { value, slice, .. } => Ok(Place::Subscript {
-                object: self.captured_receiver(*value)?.name,
+                object: self.captured_expression(*value)?.name,
                 key: self.captured_expression(*slice)?.name,
             }),
             _ => Err(BodyRefusal::Statement),
@@ -1456,11 +1444,7 @@ impl<'t> Emitter<'t> {
         }
         // A comparison, conditional expression or pre-3.14 nested BoolOp
         // used as a tested value must finish before its value is retested.
-        let value = if demand == Demand::Condition {
-            self.captured_receiver(id)?
-        } else {
-            self.captured_expression(id)?
-        };
+        let value = self.captured_expression(id)?;
         if demand == Demand::Value {
             return Ok(Selection {
                 result: value,
@@ -1633,13 +1617,11 @@ impl<'t> Emitter<'t> {
         }
     }
 
+    // All operands that can outlive a callback use a capture site. A
+    // discarded expression has no consumer. A direct return acquires
+    // its own reference in exit before unwinding the lexical regions.
     fn captured_expression(&mut self, id: NodeId) -> Lowered<Operand> {
         let value = self.expression(id)?;
-        self.capture(value, id)
-    }
-
-    fn captured_receiver(&mut self, id: NodeId) -> Lowered<Operand> {
-        let value = self.dynamic_receiver(id)?;
         self.capture(value, id)
     }
 
@@ -1841,16 +1823,6 @@ impl<'t> Emitter<'t> {
             } => self.call(*func, args, keywords, pos),
             _ => Err(BodyRefusal::Expression),
         }
-    }
-
-    fn dynamic_receiver(&mut self, id: NodeId) -> Lowered<Operand> {
-        let receiver = self.expression(id)?;
-        if let Some(slot) = receiver.home
-            && slot < self.operands.len()
-        {
-            self.receivers.insert(slot);
-        }
-        Ok(receiver)
     }
 
     // Build a flat prefix before the first expansion. A large display
@@ -2138,7 +2110,7 @@ impl<'t> Emitter<'t> {
         if !simpleir_runtime_attribute_requirements(attr).is_empty() {
             return self.dynamic_source_call(func, args, keywords, pos);
         }
-        let receiver = self.captured_receiver(*value)?;
+        let receiver = self.captured_expression(*value)?;
         let pair = self.load_method(OpKind::LoadMethod, receiver.name, attr, tree.position(func));
         let mut operands = Vec::from(pair);
         for arg in args {
@@ -2341,7 +2313,6 @@ mod tests {
         .admitted
         .pop()
         .unwrap();
-        assert_eq!(body.dynamic_receivers, vec![0, 1]);
         let ops = body.ops.iter().map(|site| &site.op).collect::<Vec<_>>();
         let loads = ops
             .iter()

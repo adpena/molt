@@ -715,7 +715,7 @@ def test_source_callable_receipt_binds_exact_worker_input(tmp_path: Path) -> Non
     owner = (1, 0, 1, 18, "FunctionDef")
     ops = [{"kind": "trace_enter_slot", "value": 1}, {"kind": "trace_exit"}]
     encoded = msgspec.msgpack.encode(
-        (source.source_sha256, 15, [(owner, ["x"], [], [], 0, ops)])
+        (source.source_sha256, 15, [(owner, ["x"], [], ops)])
     )
     digest = hashlib.sha256(encoded).hexdigest()
     path = tmp_path / "callable-bodies" / digest[:2] / f"{digest}.msgpack"

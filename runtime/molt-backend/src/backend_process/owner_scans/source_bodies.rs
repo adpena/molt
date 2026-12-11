@@ -21,7 +21,6 @@ struct Body<'a> {
     owner: Key,
     parameters: &'a [String],
     reads: Vec<Key>,
-    dynamic_receivers: &'a [usize],
     ops: Option<&'a [SourceOp]>,
     locals: &'a [String],
     captures: Vec<EncodedCapture<'a>>,
@@ -76,7 +75,6 @@ pub(in crate::backend_process) fn store_body_record(
                     owner: encode_key(&body.owner),
                     parameters: &body.parameters,
                     reads: body.reads.iter().map(encode_key).collect(),
-                    dynamic_receivers: &body.dynamic_receivers,
                     ops: frame.is_none().then_some(body.ops.as_slice()),
                     locals: &body.locals,
                     captures: body

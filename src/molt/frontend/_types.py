@@ -871,8 +871,6 @@ class SourceCallableDecision(StrEnum):
     FRAME_LAYOUT = "frame_layout"
     FRAME_WRITER = "frame_writer"
     BINDING = "binding"
-    CAPTURE = "capture"
-    DISPATCH = "dispatch"
 
 
 class FuncInfo(TypedDict):
