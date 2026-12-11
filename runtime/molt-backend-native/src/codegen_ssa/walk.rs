@@ -97,15 +97,9 @@ impl<B: RecordPlacement> FunctionCx<'_, B> {
             }
             // Module and import operations: positional borrowed runtime calls
             // with canonical rows.
-            OpCode::ImportFrom | OpCode::ModuleGetAttr => {
-                self.module_call(b, op, RuntimeFn::ModuleGetAttr, 2)
-            }
-            OpCode::ModuleCacheGet => self.module_call(b, op, RuntimeFn::ModuleCacheGet, 1),
+            OpCode::ImportFrom => self.module_call(b, op, RuntimeFn::ModuleGetAttr, 2),
             OpCode::ModuleCacheSet => self.module_call(b, op, RuntimeFn::ModuleCacheSet, 2),
             OpCode::ModuleCacheDel => self.module_call(b, op, RuntimeFn::ModuleCacheDel, 1),
-            OpCode::ModuleImportFrom => self.module_call(b, op, RuntimeFn::ModuleImportFrom, 2),
-            OpCode::ModuleGetGlobal => self.module_call(b, op, RuntimeFn::ModuleGetGlobal, 2),
-            OpCode::ModuleGetName => self.module_call(b, op, RuntimeFn::ModuleGetName, 2),
             OpCode::ModuleSetAttr => self.module_call(b, op, RuntimeFn::ModuleSetAttr, 3),
             OpCode::ModuleDelGlobal => self.module_call(b, op, RuntimeFn::ModuleDelGlobal, 2),
             OpCode::ModuleDelGlobalIfPresent => {
@@ -137,11 +131,10 @@ impl<B: RecordPlacement> FunctionCx<'_, B> {
                 };
                 self.object_alloc(b, op, Some(class));
             }
-            OpCode::GetIter => {
-                let call = molt_ir::runtime_calls::RuntimeCall::from_opcode(op.opcode)
-                    .expect("typed runtime-call contract");
-                self.contract_runtime_call(b, op, call);
-            }
+            molt_ir::terminal_runtime_call_opcodes!() => self.fatal(format!(
+                "{:?} must lower to CallRuntime before code generation",
+                op.opcode
+            )),
             // `next(iterator)`: the next value, or the exhaustion sentinel.
             OpCode::IterNext | OpCode::ForIter => {
                 let abi = RuntimeFn::IterNext
@@ -1726,6 +1719,12 @@ mod tests {
                 .push(op(OpCode::GetIter, &[0], &[iterator.0], None));
             entry.ops.push(op(advance, &[iterator.0], &[item.0], None));
             entry.terminator = Terminator::Return { values: vec![item] };
+            assert!(crate::tir::pass_manager::run_late_lowering(
+                &Default::default(),
+                &mut func,
+                &crate::tir::target_info::TargetInfo::native_release_fast(),
+                None,
+            ));
             let run = walk(&func, &[OBJECT]);
             assert_eq!(run.fact, Ok(()));
             let expected = object(
@@ -1899,32 +1898,62 @@ mod tests {
     }
 
     #[test]
-    fn a_module_attribute_read_borrows_both_operands() {
+    fn late_module_namespace_lookups_borrow_their_operands() {
         use molt_ir::runtime_fn_generated::RuntimeFn;
         const NAME: u64 = molt_codegen_abi::box_ptr_bits(0x3000) as u64;
-        let mut func = TirFunction::new(
-            "walk_module_attr".into(),
-            vec![TirType::DynBox, TirType::DynBox],
-            TirType::DynBox,
-            molt_ir::FunctionReturnAbi::Value,
-        );
-        let attr = func.fresh_value();
-        func.value_types.insert(attr, TirType::DynBox);
-        let entry = func.block_mut(func.entry_block);
-        entry
-            .ops
-            .push(op(OpCode::ModuleGetAttr, &[0, 1], &[attr.0], None));
-        entry.terminator = Terminator::Return { values: vec![attr] };
-        let run = walk(&func, &[OBJECT, NAME]);
-        assert_eq!(run.fact, Ok(()));
-        assert_eq!(
-            run.results,
-            [Value::Word(object(
+        for (opcode, runtime, args) in [
+            (
+                OpCode::ModuleCacheGet,
+                RuntimeFn::ModuleCacheGet,
+                &[NAME][..],
+            ),
+            (
+                OpCode::ModuleGetAttr,
                 RuntimeFn::ModuleGetAttr,
-                &[OBJECT, NAME]
-            ))]
-        );
-        assert!(run.refcounts.is_empty(), "both operands are borrowed");
+                &[OBJECT, NAME],
+            ),
+            (
+                OpCode::ModuleGetGlobal,
+                RuntimeFn::ModuleGetGlobal,
+                &[OBJECT, NAME],
+            ),
+            (
+                OpCode::ModuleGetName,
+                RuntimeFn::ModuleGetName,
+                &[OBJECT, NAME],
+            ),
+            (
+                OpCode::ModuleImportFrom,
+                RuntimeFn::ModuleImportFrom,
+                &[OBJECT, NAME],
+            ),
+        ] {
+            let mut func = TirFunction::new(
+                "walk_module_lookup".into(),
+                vec![TirType::DynBox; args.len()],
+                TirType::DynBox,
+                molt_ir::FunctionReturnAbi::Value,
+            );
+            let result = func.fresh_value();
+            func.value_types.insert(result, TirType::DynBox);
+            let operands: Vec<_> = (0..args.len() as u32).collect();
+            let entry = func.block_mut(func.entry_block);
+            entry.ops.push(op(opcode, &operands, &[result.0], None));
+            entry.terminator = Terminator::Return {
+                values: vec![result],
+            };
+            assert!(crate::tir::pass_manager::run_late_lowering(
+                &Default::default(),
+                &mut func,
+                &crate::tir::target_info::TargetInfo::native_release_fast(),
+                None,
+            ));
+            let run = walk(&func, args);
+            assert_eq!(run.fact, Ok(()), "{opcode:?}");
+            assert_eq!(run.runtime_calls, [runtime], "{opcode:?}");
+            assert_eq!(run.results, [Value::Word(object(runtime, args))]);
+            assert!(run.refcounts.is_empty(), "operands are borrowed");
+        }
     }
 
     #[test]
