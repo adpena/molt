@@ -2264,7 +2264,13 @@ def _run_executor_block(
                     / f"gate-{command.ordinal:03d}.attempt-{allocation.attempt}.profile.jsonl"
                 )
             }
-            if allocation.memory_bytes is not None:
+            # Guards nested in the gate (pytest's own outer guard) read this
+            # as their tree limit. Under a block ledger the kill limit is the
+            # block budget; exporting the declared share stopped a pytest tree
+            # at 1.52 of 1.50 GiB on 2026-12-11 (landing d617c908e704).
+            if ledger is not None:
+                overrides[host_capacity.MEMORY_SLICE_ENV] = str(ledger.budget_kb * 1024)
+            elif allocation.memory_bytes is not None:
                 overrides[host_capacity.MEMORY_SLICE_ENV] = str(allocation.memory_bytes)
             environment = runtime.environment_for(command.gate, profile).overlay(
                 overrides

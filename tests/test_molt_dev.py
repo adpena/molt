@@ -6299,6 +6299,9 @@ def test_gates_overlap_across_classes_and_rules_cargo_gates_overlap(
     # Every gate gets a slice; the read-only block's two gates share one.
     assert len(slices) == len(gates) and all(int(value) > 0 for value in slices)
     assert len(set(slices[:2])) == 1
+    # A guard nested in a heavy gate reads its tree limit here: the block
+    # budget, the same for every gate, never one gate's declared share.
+    assert len(set(slices[2:])) == 1
 
 
 def test_landing_gate_memory_uses_its_own_envelope(tmp_path: Path) -> None:
