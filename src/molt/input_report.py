@@ -22,6 +22,7 @@ import sys
 import threading
 from enum import IntFlag, StrEnum
 from collections.abc import Callable, Iterator, Mapping
+from importlib.util import source_from_cache
 from pathlib import Path
 from typing import (
     TYPE_CHECKING,
@@ -72,7 +73,7 @@ class WorkerFactKind(StrEnum):
     READ_STARTED = "read_started"
     READ_FINISHED = "read_finished"
     CONSUMED_FILE = "consumed_file"
-    BYTECODE_FILE = "bytecode_file"
+    BYTECODE_PENDING = "bytecode_pending"
 
 
 def report_use(path: Path | str, *, kind: WorkerFactKind = WorkerFactKind.FILE) -> None:
@@ -154,7 +155,7 @@ class FactSink(Protocol):
         self, path: str, token: StatToken | None, sha256: str
     ) -> None: ...
 
-    def bytecode_file(self, path: str, token: StatToken, sha256: str) -> None: ...
+    def bytecode_pending(self, path: str) -> None: ...
 
     def read_started(self, receipt: ReadReceiptId, path: str) -> None: ...
 
@@ -309,14 +310,12 @@ def _observe(entry: tuple[str, str]) -> None:
     kind, name = entry
     names = (name,)
     if kind == "file" and name.endswith((".pyc", ".pyo")):
-        import importlib.util
-
         # Actual bytecode is an input, bound by its content: what this load
         # runs. An absent cache is not one: the importer compiles the source
         # reported below, and the cache it may write is bound at record time.
         report_bytecode(name)
         try:
-            source = importlib.util.source_from_cache(name)
+            source = source_from_cache(name)
         except (ValueError, NotImplementedError):
             pass  # Unmapped/sourceless bytecode remains an actual file input.
         else:
@@ -536,9 +535,8 @@ def _merge_worker_fact(sink: FactSink, entry: list[Any]) -> None:
         sink.consumed_file(
             name, None if token is None else StatToken.from_payload(token), sha256
         )
-    elif kind is WorkerFactKind.BYTECODE_FILE:
-        _, name, token, sha256 = entry
-        sink.bytecode_file(name, StatToken.from_payload(token), sha256)
+    elif kind is WorkerFactKind.BYTECODE_PENDING:
+        sink.bytecode_pending(entry[1])
     elif kind is WorkerFactKind.READ_STARTED or kind is WorkerFactKind.READ_FINISHED:
         identity = entry[1]
         if (
@@ -801,38 +799,25 @@ def report_data_file(path: Path | str) -> None:
 
 
 def report_bytecode(path: Path | str) -> None:
-    """Bind an existing bytecode cache by its content digest; an absent one
-    is not an input. CPython validates a timestamp cache by source metadata,
-    not by equal code (PEP 552), so the digest, not the stat, decides."""
+    """Name a bytecode cache the import system opened, as a pending fact.
+
+    This runs inside the audit hook, mid-import. The hook never enters the
+    import system and reads no file: it records the path only. The ledger
+    binds the cache by content after every import finished
+    (`InputLedger.bind_pending_bytecode`, HF-1117).
+    """
     report_use(path)
     if not active():
         return
     name = os.fspath(path)
-    if resolved_probe(name) is None:
-        return
-    token = stat_token(name)
-    if token is None:
-        report_data_file(name)
-        return
     with _REPORTED_LOCK:
         if name in _REPORTED:
             return
         _REPORTED.add(name)
-    # Standard library only: this runs inside the audit hook, mid-import.
-    import hashlib
-
-    try:
-        with open(name, "rb") as handle:
-            digest = hashlib.file_digest(handle, "sha256").hexdigest()
-    except OSError:
-        digest = None
-    if digest is None or stat_token(name) != token:
-        _report_file_fact(name, token, None)
-        return
     if _SINK is not None:
-        _SINK.bytecode_file(name, token, digest)
+        _SINK.bytecode_pending(name)
     else:
-        _worker_log([WorkerFactKind.BYTECODE_FILE, name, token, digest])
+        _worker_log([WorkerFactKind.BYTECODE_PENDING, name])
 
 
 def report_import_topology(topology: ImportTopologyEvidence) -> bool:

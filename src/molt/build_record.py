@@ -91,6 +91,9 @@ class InputLedger:
     # ("file" | "directory", absolute path) seen by the audit
     # hook; resolved against the excluded roots when the record is written.
     observed: set[tuple[str, str]] = field(default_factory=set)
+    # Bytecode caches the import system opened, bound by content at
+    # resolution, after every import finished (HF-1117).
+    pending_bytecode: set[str] = field(default_factory=set)
     build_stages: set[Path] = field(default_factory=set)
     output_selections: dict[BuildOutputRole, BuildOutputSelection] = field(
         default_factory=dict
@@ -147,9 +150,31 @@ class InputLedger:
         with self._lock:
             self._file_locked(os.fspath(path), token, sha256, FileEvidence.CONSUMED)
 
-    def bytecode_file(self, path: Path | str, token: StatToken, sha256: str) -> None:
+    def bytecode_pending(self, path: Path | str) -> None:
         with self._lock:
-            self._file_locked(os.fspath(path), token, sha256, FileEvidence.BYTECODE)
+            self.pending_bytecode.add(os.fspath(path))
+
+    def bind_pending_bytecode(self) -> None:
+        """Bind each pending bytecode cache by its content as it stands now.
+
+        A cache the build loaded or wrote is what the next build loads, so
+        its digest, not its stat, decides reuse. An absent cache stays an
+        absent lookup.
+        """
+        with self._lock:
+            pending = sorted(self.pending_bytecode)
+            self.pending_bytecode.clear()
+        for name in pending:
+            outcome = resolved_probe(name)
+            token = stat_token(name) if outcome is not None and outcome[0] else None
+            digest = None if token is None else _file_sha256(name)
+            if token is not None and digest is not None:
+                with self._lock:
+                    self._file_locked(name, token, digest, FileEvidence.BYTECODE)
+            else:
+                self.probe(name, outcome)
+                if outcome is not None and outcome[0]:
+                    self.file(name, token, None)
 
     def read_started(self, receipt: ReadReceiptId, path: Path | str) -> None:
         path = os.fspath(path)
@@ -552,6 +577,7 @@ def resolve_observed(
 
     from molt.checkout_state import is_checkout_state_control_file
 
+    ledger.bind_pending_bytecode()
     outputs = tuple(Path(os.path.realpath(path)) for path in published_outputs)
     observed = sorted(ledger.observed)
     resolved_paths = {name: os.path.realpath(name) for _kind, name in observed}

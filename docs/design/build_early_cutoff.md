@@ -180,13 +180,17 @@ conflict:
   forked child drops the copied ledger and resets its reporting lock before
   logging its own facts. Recognized bytecode reads report both the actual
   cache file and its source in the observing interpreter, including workers
-  with a different cache prefix. The cache binds by its content digest at
-  the read: what ran. An absent cache is not an input; the importer compiles
-  the source, and the executed-code report binds whatever cache exists at
-  record time (written by this build or a sibling), which is what the next
-  build loads. A digest sees an in-flight change that a stat token cannot, so
-  a digest-bound cache skips the stat-based refusals (lookup changed, input
-  changed after the recording started); a different digest still refuses
+  with a different cache prefix. The audit hook never enters the import
+  system: it starts no import and reads no file, because it runs mid-import
+  and an import there sees a partially initialized module. It records each
+  opened cache as a pending path only. The ledger binds every pending cache,
+  and every executed module's `__cached__`, by its content digest at
+  resolution, after all imports finished: the file as it then stands, which
+  is what ran or what the next build loads (written by this build or a
+  sibling). An absent cache stays an absent lookup. A digest sees an in-flight
+  change that a stat token cannot, so a digest-bound cache skips the
+  stat-based refusals (lookup changed, input changed after the recording
+  started); a different digest still refuses
   (HF-1117). Windows prefixed caches discard the source
   drive ([CPython cache mapping](https://github.com/python/cpython/blob/v3.12.15/Lib/importlib/_bootstrap_external.py#L503-L524));
   the observer keeps their actual cache dependency and refuses record reuse

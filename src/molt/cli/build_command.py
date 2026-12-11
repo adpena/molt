@@ -134,15 +134,7 @@ def _report_executed_code(ledger: _build_record.InputLedger) -> None:
             # validation does not prove equality of their executable code, so
             # the cache binds by content: what ran, or, when this build
             # compiled the source, what the next build will load (HF-1117).
-            outcome = _input_report.resolved_probe(cached)
-            token = _input_report.stat_token(cached) if outcome is not None else None
-            digest = None if token is None else _build_record._file_sha256(cached)
-            if token is not None and digest is not None:
-                ledger.bytecode_file(cached, token, digest)
-            else:
-                ledger.probe(cached, outcome)
-                if outcome is not None and outcome[0]:
-                    ledger.file(cached, token, None)
+            ledger.bytecode_pending(cached)
         locations = getattr(module, "__path__", ())
         package_roots.update(os.path.abspath(location) for location in locations)
     for root in sorted(package_roots):
