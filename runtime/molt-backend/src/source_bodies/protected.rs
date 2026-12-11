@@ -10,6 +10,12 @@ use molt_ir::tir::lowering_model::{
 use molt_ir::tir::op_kinds_generated::ExceptionEdgeKind;
 use molt_ir::{OpIR, OpKind};
 
+#[derive(Clone, Copy)]
+pub(super) enum HandlerName<'t> {
+    Home(usize),
+    Global(&'t str),
+}
+
 #[derive(Clone)]
 pub(super) enum Region<'t> {
     Finally {
@@ -26,7 +32,7 @@ pub(super) enum Region<'t> {
     Handler {
         handler: i64,
         outer: i64,
-        bound: Option<usize>,
+        bound: Option<HandlerName<'t>>,
     },
     Loop {
         iterator: Option<String>,
@@ -315,7 +321,7 @@ impl<'t> Emitter<'t> {
     fn failed_handler(
         &mut self,
         cleanup: i64,
-        bound: Option<usize>,
+        bound: Option<HandlerName<'t>>,
         outer: i64,
         pos: Option<Position>,
     ) {
@@ -376,8 +382,16 @@ impl<'t> Emitter<'t> {
             self.emit_label(OpKind::TryEnd, failed, pos);
             let next = self.homes.clone();
             let bound = if let Some(name) = name {
-                self.store_callable_local(name, error.clone(), at)?;
-                Some(self.slots[name.as_ref()])
+                self.store_callable_name(name, error.clone(), at)?;
+                Some(
+                    if self.callable_scope.is_some_and(|(scopes, owner)| {
+                        scopes.storage(owner, name) == super::Storage::Global
+                    }) {
+                        HandlerName::Global(name)
+                    } else {
+                        HandlerName::Home(self.slots[name.as_ref()])
+                    },
+                )
             } else {
                 None
             };
@@ -442,7 +456,7 @@ impl<'t> Emitter<'t> {
     fn end_handler(
         &mut self,
         handler: i64,
-        bound: Option<usize>,
+        bound: Option<HandlerName<'t>>,
         exit: Exit,
         pos: Option<Position>,
     ) {
@@ -456,8 +470,16 @@ impl<'t> Emitter<'t> {
         for action in regions::region_exit(RegionKind::Handler, exit).actions {
             match action {
                 RegionAction::ClearHandlerName => {
-                    if let Some(slot) = bound {
-                        self.clear_local(slot, pos);
+                    match bound {
+                        Some(HandlerName::Home(slot)) => self.clear_local(slot, pos),
+                        Some(HandlerName::Global(name)) => {
+                            // CPython first replaces the exception, then deletes
+                            // the binding even if the handler deleted it already.
+                            let none = self.value(OpIR::new(OpKind::ConstNone), None).name;
+                            self.store_global(name, none, pos);
+                            self.delete_global(name, pos);
+                        }
+                        None => {}
                     }
                 }
                 RegionAction::RestoreCaught => self.push(OpIR::new(OpKind::ExceptionPop), pos),

@@ -834,11 +834,9 @@ impl<'t> Emitter<'t> {
         name: &str,
         pos: Option<Position>,
     ) -> Lowered<Operand> {
-        if !simpleir_runtime_attribute_requirements(name).is_empty() {
-            return Err(BodyRefusal::Expression);
-        }
         let key = self.string(name);
         let mut op = OpIR::new(OpKind::ModuleGetGlobal);
+        op.runtime_requirement_bits = simpleir_runtime_attribute_requirements(name).bits();
         op.args = Some(vec![module, key]);
         if let Some(slot) = self.global_slot(name) {
             op.cold_mut().global_slot = Some(slot);

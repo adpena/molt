@@ -127,6 +127,9 @@ impl Serialize for SourceOp {
         map.serialize_entry("kind", &op.kind)?;
         optional!("lazy_handler_level", &op.cold().lazy_handler_level);
         optional!("out", &op.out);
+        if op.runtime_requirement_bits != 0 {
+            map.serialize_entry("runtime_requirement_bits", &op.runtime_requirement_bits)?;
+        }
         optional!("s_value", &op.s_value);
         optional!("source_end_line", &self.end_line);
         optional!("source_line", &op.source_line);
@@ -1074,12 +1077,31 @@ impl<'t> Emitter<'t> {
         );
     }
 
-    fn store_callable_local(&mut self, name: &str, value: String, pos: Position) -> Lowered<()> {
-        if self
+    fn store_global(&mut self, name: &str, value: String, pos: Option<Position>) {
+        let globals = self.runtime_call(RuntimeFn::GlobalsBuiltin, [], pos);
+        let key = self.string(name);
+        self.emit_effect(OpKind::DictSet, [globals, key, value], pos);
+    }
+
+    fn delete_global(&mut self, name: &str, pos: Option<Position>) {
+        let active = self.value(OpIR::new(OpKind::ConstNone), None).name;
+        let key = self.string(name);
+        self.emit_effect(OpKind::ModuleDelGlobal, [active, key], pos);
+    }
+
+    fn store_callable_name(&mut self, name: &str, value: String, pos: Position) -> Lowered<()> {
+        match self
             .callable_scope
-            .is_some_and(|(scopes, scope)| scopes.storage(scope, name) != Storage::Fast)
+            .map(|(scopes, scope)| scopes.storage(scope, name))
         {
-            return Err(BodyRefusal::DeclarationLayout);
+            Some(Storage::Global) => {
+                self.store_global(name, value, Some(pos));
+                return Ok(());
+            }
+            Some(Storage::ClassNamespace | Storage::Cell(_)) => {
+                return Err(BodyRefusal::DeclarationLayout);
+            }
+            Some(Storage::Fast) | None => {}
         }
         if let Some(frame) = &self.stateful {
             let offset = self
@@ -1149,8 +1171,15 @@ impl<'t> Emitter<'t> {
                     return Err(BodyRefusal::ReservedNameWrite);
                 }
                 let (scopes, scope) = self.callable_scope.ok_or(BodyRefusal::DeclarationLayout)?;
-                if scopes.storage(scope, name) != Storage::Fast {
-                    return Err(BodyRefusal::DeclarationLayout);
+                match scopes.storage(scope, name) {
+                    Storage::Global => {
+                        self.delete_global(name, pos);
+                        return Ok(());
+                    }
+                    Storage::Fast => {}
+                    Storage::ClassNamespace | Storage::Cell(_) => {
+                        return Err(BodyRefusal::DeclarationLayout);
+                    }
                 }
                 let slot = self.local_slot(name);
                 if self.writable_frame || self.homes[slot] == Home::MaybeUnbound {
@@ -1180,7 +1209,7 @@ impl<'t> Emitter<'t> {
         {
             let name = self.assignment_name(*target)?;
             let result = self.expression(value)?;
-            return self.store_callable_local(name, result.name, pos);
+            return self.store_callable_name(name, result.name, pos);
         }
         let result = self.captured_expression(value)?;
         for &target in targets {
@@ -1241,10 +1270,8 @@ impl<'t> Emitter<'t> {
         match place {
             Place::Name(name) => self.read_name(id, name),
             Place::Attribute { object, attr } => {
-                if !simpleir_runtime_attribute_requirements(attr).is_empty() {
-                    return Err(BodyRefusal::Expression);
-                }
                 let mut op = OpIR::new(OpKind::GetAttrGenericObj);
+                op.runtime_requirement_bits = simpleir_runtime_attribute_requirements(attr).bits();
                 op.args = Some(vec![object.clone()]);
                 op.s_value = Some(attr.to_string());
                 Ok(self.value(op, pos))
@@ -1259,7 +1286,7 @@ impl<'t> Emitter<'t> {
 
     fn write_place(&mut self, place: Place<'_>, value: String, pos: Position) -> Lowered<()> {
         match place {
-            Place::Name(name) => return self.store_callable_local(name, value, pos),
+            Place::Name(name) => return self.store_callable_name(name, value, pos),
             Place::Attribute { object, attr } => {
                 let mut store = OpIR::new(OpKind::SetAttrGenericObj);
                 store.s_value = Some(attr.to_owned());
@@ -1692,7 +1719,7 @@ impl<'t> Emitter<'t> {
             Node::NamedExpr { target, value } if self.callable_scope.is_some() => {
                 let name = self.assignment_name(*target)?;
                 let result = self.captured_expression(*value)?;
-                self.store_callable_local(
+                self.store_callable_name(
                     name,
                     result.name.clone(),
                     pos.ok_or(BodyRefusal::Expression)?,
@@ -1909,10 +1936,10 @@ impl<'t> Emitter<'t> {
         else {
             return self.dynamic_source_call(func, args, keywords, pos);
         };
-        // The ordinary split owner specializes even an open receiver by
-        // testing the builtin str, bytes and bytearray descriptors at runtime.
-        if attr.as_ref() == "split" || !simpleir_runtime_attribute_requirements(attr).is_empty() {
-            return Err(BodyRefusal::CallBinding);
+        // LoadMethod cannot carry acquisition requirements. Keep the
+        // bound object and its capabilities on the ordinary attribute load.
+        if !simpleir_runtime_attribute_requirements(attr).is_empty() {
+            return self.dynamic_source_call(func, args, keywords, pos);
         }
         let receiver = self.captured_receiver(*value)?;
         let pair = self.load_method(OpKind::LoadMethod, receiver.name, attr, tree.position(func));
@@ -2087,10 +2114,25 @@ mod tests {
             "def read(x): return x.__dict__\ndef invoke(x): return x.getattr('value')\ndef safe(x): return x.render()\n",
             15,
         );
-        assert_eq!(lowered.admitted.len(), 1);
-        assert_eq!(lowered.admitted[0].owner.line, 3);
-        assert_eq!(refused(&lowered, BodyRefusal::Expression), 1);
-        assert_eq!(refused(&lowered, BodyRefusal::CallBinding), 1);
+        assert_eq!(lowered.admitted.len(), 3);
+        for body in &lowered.admitted {
+            let protected = body.owner.line != 3;
+            assert_eq!(
+                body.ops
+                    .iter()
+                    .any(|row| row.op.runtime_requirement_bits != 0),
+                protected
+            );
+            let encoded = serde_json::to_value(&body.ops).unwrap();
+            assert_eq!(
+                encoded
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|row| row.get("runtime_requirement_bits").is_some()),
+                protected
+            );
+        }
     }
 
     #[test]
