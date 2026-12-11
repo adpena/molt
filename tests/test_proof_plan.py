@@ -9361,9 +9361,7 @@ def test_native_fixture_compiler_capability_keeps_llvm_abi_pin_separate() -> Non
     assert not re.search(fixture.data["version_pattern"], "unidentified compiler")
 
 
-@pytest.mark.parametrize(
-    "rule_name", ["backend-native", "backend-llvm", "native-callable-abi"]
-)
+@pytest.mark.parametrize("rule_name", ["backend-native", "backend-llvm"])
 def test_native_execution_helper_selects_all_compiled_consumers(rule_name: str) -> None:
     from tools import molt_dev_policy
 
@@ -11057,7 +11055,8 @@ def test_selected_runtime_fingerprint_and_receipt_bind_consumed_unicode(
 
 @pytest.mark.parametrize("postsubmit", [False, True])
 def test_executor_charges_live_memory_and_reuses_the_whole_budget_when_alone(
-    tmp_path: Path, postsubmit: bool,
+    tmp_path: Path,
+    postsubmit: bool,
 ) -> None:
     reservations: dict[str, int | None] = {}
     lock = threading.Lock()

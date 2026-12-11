@@ -499,7 +499,7 @@ def test_build_failure_stops_queued_cells_by_default(
     capsys: pytest.CaptureFixture[str],
     keep_going: bool,
 ) -> None:
-    first, second = _cell(), _cell()
+    first, second = _cell(), _cell(("--nocapture",))
     second.sources = ["rule:llvm"]
     selection = gate.Selection(
         _reach("molt-tir"), (first, second), None, frozenset(), ()
