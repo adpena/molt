@@ -650,11 +650,13 @@ def termination_wait_seconds(env: Mapping[str, str] | None = None) -> float:
 def _publish_stop_for_parent(result: GuardResult, environ: Mapping[str, str]) -> None:
     """Hand this guard process's memory stop to the guard that runs it.
 
-    Only the CLI guard publishes: an in-process run_guarded call belongs to
-    its caller, whose enclosing guard did not run it.
+    Only a guard the enclosing guard started as its direct child publishes;
+    an in-process call (run_guarded or main in a test) belongs to its caller.
     """
     target = environ.get(NESTED_STOP_ENV)
     if not target or result.violation is None:
+        return
+    if environ.get(ACTIVE_GUARD_PID_ENV) != str(os.getppid()):
         return
     import json
 
