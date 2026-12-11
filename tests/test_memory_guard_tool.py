@@ -10293,6 +10293,9 @@ def test_main_writes_summary_json(tmp_path, monkeypatch) -> None:
     payload = json.loads(summary_path.read_text(encoding="utf-8"))
     assert payload["returncode"] == 0
     assert payload["violation"] is None
+    # A null peak names its branch (PeakUnknown); a failure here prints it.
+    assert payload["peak"] is not None, payload["peak_unknown"]
+    assert payload["peak_unknown"] is None
     assert payload["peak"]["rss_kb"] > 0
     expected_peak_scopes = {"process", "process_rusage"}
     expected_total_scopes = {"process_tree", "process_tree_rusage"}

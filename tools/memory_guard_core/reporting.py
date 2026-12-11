@@ -456,6 +456,9 @@ def write_summary_json(
         "violation": _rss_record_payload(result.violation),
         "peak": _rss_record_payload(result.peak),
         "peak_total": _rss_record_payload(result.peak_total),
+        "peak_unknown": (
+            None if result.peak_unknown is None else result.peak_unknown.value
+        ),
         "worker_peaks": (
             None if result.worker_peaks is None else result.worker_peaks.json_payload()
         ),
@@ -639,6 +642,7 @@ def _running_summary_payload(
         "violation": None,
         "peak": None,
         "peak_total": None,
+        "peak_unknown": None,
         "peak_job_commit_bytes": None,
         "timed_out": False,
         "cancelled": False,

@@ -540,10 +540,28 @@ class RssViolation:
         return self.rss_kb / (1024 * 1024)
 
 
+class PeakUnknown(StrEnum):
+    """Why a guarded child that ran has no peak in its summary."""
+
+    # The launch path installed no exit clock, so no exit rusage exists.
+    NO_CHILD_CLOCK = "no_child_clock"
+    # The exit clock published no rusage (its plain-wait fallback).
+    NO_EXIT_USAGE = "no_exit_usage"
+    # The exit rusage reported no maxrss.
+    MAXRSS_ABSENT = "maxrss_absent"
+    # Linux: exec keeps the old mm's peak, which a vfork child shares with the
+    # guard, so a maxrss not above the guard's own VmHWM is not the child's.
+    MAXRSS_NOT_ABOVE_GUARD_PEAK = "maxrss_not_above_guard_peak"
+    # The exit rusage arrived after the step that turns it into a peak.
+    EXIT_USAGE_AFTER_PEAK_STEP = "exit_usage_after_peak_step"
+
+
 @dataclass(frozen=True, slots=True)
 class ChildExitResourceUsage:
     max_rss_kb: int | None
     cpu_seconds: float | None = None
+    # Set exactly when max_rss_kb is None.
+    max_rss_unknown: PeakUnknown | None = None
 
 
 def elapsed_seconds_from_ps(value: str) -> int | None:

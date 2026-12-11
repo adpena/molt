@@ -230,6 +230,7 @@ from molt.memory_guard_paths import (  # noqa: E402
     memory_guard_state_root,
 )
 from molt.process_model import (  # noqa: E402
+    PeakUnknown as PeakUnknown,
     sample_processes as sample_processes,
     sample_processes_custody as sample_processes_custody,
 )
@@ -3038,6 +3039,16 @@ def run_guarded(
             )
             if final_returncode == 0:
                 final_returncode = INFRASTRUCTURE_RETURN_CODE
+        peak_unknown: PeakUnknown | None = None
+        if peak is None:
+            if getattr(proc, "_molt_child_clock", None) is None:
+                peak_unknown = PeakUnknown.NO_CHILD_CLOCK
+            elif child_exit_usage is None:
+                peak_unknown = PeakUnknown.NO_EXIT_USAGE
+            elif child_exit_usage.max_rss_unknown is not None:
+                peak_unknown = child_exit_usage.max_rss_unknown
+            else:
+                peak_unknown = PeakUnknown.EXIT_USAGE_AFTER_PEAK_STEP
         nested_violation = _adopt_nested_stop(stop_record, child_pid=proc.pid)
         result = GuardResult(
             returncode=final_returncode,
@@ -3045,6 +3056,7 @@ def run_guarded(
             nested_violation=None if violation is not None else nested_violation,
             peak=peak,
             peak_total=peak_total,
+            peak_unknown=peak_unknown,
             stdout=stdout,
             stderr=stderr,
             child_stderr=child_stderr,
