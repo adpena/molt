@@ -4118,10 +4118,17 @@ class _Analyzer:
             and self.states.get(state_id).taint_epoch != 0
             and not resolution.clean
         )
-        if self._callback_module_names is None and (
-            invalidated
-            or activation_lookup
-            or self._namespace_can_call(state_id, scope, name)
+        if (
+            self._callback_module_names is None
+            and (
+                self.policy.foreign_namespace_writes is None
+                or self.policy.code_rebinding
+            )
+            and (
+                invalidated
+                or activation_lookup
+                or self._namespace_can_call(state_id, scope, name)
+            )
         ):
             # Source availability is distinct from exact activation identity.
             # An unverified callback may install any module-owned callable.
