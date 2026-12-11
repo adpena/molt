@@ -876,13 +876,16 @@ impl<'t> Emitter<'t> {
         for &arg in args {
             values.push(self.captured_expression(arg)?.name);
         }
-        let Some(names) = self.keyword_operands(keywords, &mut values)? else {
-            let name = self.emit_value(OpKind::CallFunc, values, pos);
-            return Ok(Operand::owned(name));
-        };
-        let mut call = OpIR::new(OpKind::CallKeywords);
+        let names = self.keyword_operands(keywords, &mut values)?;
+        let mut call = OpIR::new(if names.is_some() {
+            OpKind::CallKeywords
+        } else {
+            OpKind::CallFunc
+        });
+        // The source instruction consumes the callable and each stack
+        // operand on success and failure. A synthesized helper can borrow.
         let cold = call.cold_mut();
-        cold.keyword_names = Some(names);
+        cold.keyword_names = names;
         cold.argument_custody = Some(vec![molt_ir::ParameterCustody::Transferred; values.len()]);
         call.args = Some(values);
         Ok(self.value(call, pos))
@@ -1641,7 +1644,13 @@ mod tests {
         let results: Vec<_> = ops[..site]
             .iter()
             .filter(|op| op.kind == OpKind::CallFunc)
-            .map(|op| op.out.as_deref().unwrap())
+            .map(|op| {
+                assert_eq!(
+                    op.cold().argument_custody.as_deref(),
+                    Some([molt_ir::ParameterCustody::Transferred].as_slice()),
+                );
+                op.out.as_deref().unwrap()
+            })
             .collect();
         assert_eq!(results, arguments[1..]);
         assert_eq!(call.cold().keyword_names.as_ref().unwrap().0, ["flag"]);

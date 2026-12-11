@@ -14,7 +14,7 @@ enum Uses {
     NeedsObject,
 }
 
-/// Bind borrowing positional calls through proved loads and their SSA aliases.
+/// Bind positional calls through proved loads and their SSA aliases.
 /// A load can disappear only when every use became a direct call. Keep the
 /// published object for argument transfers, escapes and control-flow edges.
 pub(crate) fn bind_builtin_load_calls(function: &mut TirFunction, values: &[BuiltinValue]) {
@@ -34,17 +34,22 @@ pub(crate) fn bind_builtin_load_calls(function: &mut TirFunction, values: &[Buil
         for op in &mut block.ops {
             if op.opcode == OpCode::Call
                 && op.origin == Some(OpKind::CallFunc)
-                && op.argument_custody().is_none()
                 && op.simple_ir_var().is_none()
                 && op.results.len() == 1
                 && let Some((callee, arguments)) = op.operands.split_first()
                 && let Some((identity, uses)) =
                     &mut identities[resolve_copy(&forwarding, *callee).0 as usize]
+                // The canonical callable is permanent. A borrowing ABI can
+                // retire one remaining argument at its last use. Multiple
+                // transferred values need the call's ordered stack teardown.
+                && (op.argument_custody().is_none() || arguments.len() <= 1)
                 && let Some(runtime) = positional_builtin_entry(*identity, arguments.len())
             {
                 if *uses == Uses::None {
                     *uses = Uses::BoundCalls;
                 }
+                op.clear_argument_custody();
+                op.set_runtime_candidate(None);
                 op.opcode = OpCode::CallRuntime;
                 op.origin = None;
                 op.runtime = Some(runtime);

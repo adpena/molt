@@ -31,7 +31,7 @@ fn builtin_load_keeps_the_published_value_when_one_use_is_bound() {
             {"kind":"binding_alias","args":["length"],"out":"view"},
             {"kind":"store_var","var":"f","args":["view"]},
             {"kind":"load_var","var":"f","out":"local"},
-            {"kind":"call_func","args":["local","x"],"out":"size"},
+            {"kind":"call_func","args":["local","x"],"argument_custody":["transferred","transferred"],"out":"size"},
             {"kind":"ret","args":["size"]}]}]}"#,
     )
     .unwrap();
