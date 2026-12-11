@@ -97,6 +97,8 @@ impl CargoTestArtifacts {
     }
 
     /// Leave the directory to a declared reader, which removes it after capture.
+    /// Most including crates have no reader, so they never call it.
+    #[allow(dead_code)]
     pub fn hand_over(mut self) -> PathBuf {
         self.handed_over = true;
         self.path.clone()
