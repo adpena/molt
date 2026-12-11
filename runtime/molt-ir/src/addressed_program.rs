@@ -37,6 +37,7 @@ use crate::ir::{
 };
 
 mod app_callable;
+mod builtin_loads;
 mod facts;
 mod link;
 pub use app_callable::{
@@ -461,6 +462,7 @@ struct ResolvedRow {
     source: Option<ProgramBodySource>,
     facts: Arc<FunctionAdmissionFacts>,
     bindings: Vec<FunctionBinding>,
+    builtin_loads: Vec<builtin_loads::BuiltinLoad>,
 }
 
 #[derive(Clone)]
@@ -482,6 +484,7 @@ pub enum BodyOrigin {
 pub struct ResolvedBody {
     source: ProgramBodySource,
     bindings: Vec<FunctionBinding>,
+    builtin_loads: Vec<builtin_loads::BuiltinLoad>,
 }
 
 impl ResolvedBody {
@@ -503,6 +506,9 @@ impl ResolvedBody {
             ProgramBodySource::Admitted(function, origin) => (function, origin),
             ProgramBodySource::Resident(body) => (body.decode()?, BodyOrigin::ResidentWire),
         };
+        for load in &self.builtin_loads {
+            load.stamp(&mut function.ops[load.index]);
+        }
         for binding in self.bindings {
             let op = &mut function.ops[binding.index];
             op.callee = Some(binding.target);
@@ -583,6 +589,7 @@ impl ResolvedProgram {
         Ok(ResolvedBody {
             source,
             bindings: std::mem::take(&mut row.bindings),
+            builtin_loads: std::mem::take(&mut row.builtin_loads),
         })
     }
 
@@ -904,6 +911,7 @@ impl AddressedProgram {
                 source: Some(source),
                 facts,
                 bindings: Vec::new(),
+                builtin_loads: Vec::new(),
             });
         }
         if !missing.is_empty() {
@@ -924,6 +932,11 @@ impl AddressedProgram {
         })?;
         for (row, bindings) in rows.iter_mut().zip(bindings) {
             row.bindings = bindings;
+            row.builtin_loads = builtin_loads::BuiltinLoad::bind(
+                &row.facts.builtin_loads,
+                row.facts.declaration.module.as_deref(),
+                module_registry.as_ref(),
+            );
         }
         Ok(ResolvedProgram {
             declarations: declarations.into_iter().map(FunctionDeclaration).collect(),

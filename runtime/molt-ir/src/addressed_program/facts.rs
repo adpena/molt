@@ -23,6 +23,9 @@ pub(super) struct FunctionAdmissionFacts {
     module_slots: Vec<ModuleSlotUse>,
     class_symbols: Vec<Box<str>>,
     publications: FunctionCellPublications,
+    /// Global loads of builtin function names, bound against the module's
+    /// registry row in `ResolvedProgram` assembly.
+    pub(super) builtin_loads: Vec<super::builtin_loads::BuiltinLoad>,
 }
 
 struct FunctionReference {
@@ -54,6 +57,7 @@ impl FunctionAdmissionFacts {
             module_slots: Vec::new(),
             class_symbols: Vec::new(),
             publications: FunctionCellPublications::of(function, dominance),
+            builtin_loads: super::builtin_loads::BuiltinLoad::of(function),
         };
         for (index, op) in function.ops.iter().enumerate() {
             let role = op.function_reference_role();
@@ -119,6 +123,7 @@ impl FunctionAdmissionFacts {
                 .map(|name| name.len())
                 .sum::<usize>()
             + self.publications.retained_bytes()
+            + self.builtin_loads.capacity() * size_of::<super::builtin_loads::BuiltinLoad>()
             + self.link.retained_bytes()
             + self.callables.retained_bytes()
     }
