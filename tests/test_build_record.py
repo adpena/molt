@@ -1613,7 +1613,10 @@ def test_an_open_event_without_int_flags_refuses_the_record(
     # a read the classifier cannot judge.
     with build_record.recording(transient) as ledger:
         sys.audit("open", os.fspath(tmp_path / "input"), "r", None)
-    assert ledger.refusals == ["unobservable open event"]
+    (refusal,) = ledger.refusals
+    assert refusal.startswith(
+        f"unobservable open event on {os.fspath(tmp_path / 'input')!r}: TypeError: "
+    ), refusal
 
 
 def test_an_unnamed_temporary_file_is_no_read(tmp_path: Path) -> None:
