@@ -68,6 +68,23 @@ def release_source_modules(read: Callable[[str], bytes]) -> tuple[str, ...]:
     return tuple(order)
 
 
+def release_source_paths(read: Callable[[str], bytes]) -> tuple[str, ...]:
+    """This file and the closure's sources, by repository path.
+
+    The proof plan's `installed-compiler-distribution` rule selects on these
+    (`paths_from`); `read` returns a repository file's bytes.
+    """
+    return (
+        "packaging/bootstrap.py",
+        *(
+            f"src/molt/{module}.py"
+            for module in release_source_modules(
+                lambda module: read(f"src/molt/{module}.py")
+            )
+        ),
+    )
+
+
 def _release_inputs(root: Path) -> tuple[Path, str]:
     manifest = json.loads(
         (root / "source" / "release-compiler-source.json").read_text(encoding="utf-8")

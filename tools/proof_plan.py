@@ -21,7 +21,7 @@ import re
 import shlex
 from dataclasses import dataclass, field as dataclass_field
 from enum import Enum, StrEnum
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 import subprocess
 import sys
 import threading
@@ -38,6 +38,7 @@ from typing import (
     Mapping,
     Sequence,
     NewType,
+    NoReturn,
     get_args,
 )
 
@@ -849,6 +850,10 @@ _LOCAL_RULE_FIELDS = frozenset(
         # The landing modes whose selection includes the rule (default: both).
         # A postsubmit-only rule is a named deferred obligation (HF-1047).
         "modes",
+        # `file:function` whose literal repository paths join the globs: a
+        # derived path set with one authority (packaging/bootstrap.py's
+        # release_source_paths), never a hand copy of it.
+        "paths_from",
     }
 )
 
@@ -1336,6 +1341,76 @@ def local_pytest_select_errors(
             elif missing := sorted(set(tools) - set(toolchain_names)):
                 errors.append(f"{label}: unknown toolchains {missing!r}")
     return errors
+
+
+class PathsFromRefusal(StrEnum):
+    MALFORMED = "must name a repository file and its function as 'file:function'"
+    RAISED = "raised"
+    NOT_PATHS = "must return a sequence of portable path strings"
+    GLOB = "returned a glob, not a literal path"
+    ABSOLUTE = "returned an absolute path"
+    OUTSIDE = "returned a path outside the repository"
+
+
+PATHS_FROM_REPORT_MS = 50.0
+
+
+def local_rule_paths_from(rule: Mapping[str, Any], root: Path) -> tuple[str, ...]:
+    """The literal repository paths a rule's `paths_from` function returns.
+
+    The function receives a reader of repository files by relative path. A
+    refusal names the rule and its `PathsFromRefusal`.
+    """
+    spec = rule.get("paths_from")
+    if spec is None:
+        return ()
+    name = rule.get("name", "local rule")
+
+    def refuse(refusal: PathsFromRefusal, detail: str = "") -> NoReturn:
+        suffix = f": {detail}" if detail else ""
+        raise ValueError(f"{name}: paths_from {spec!r} {refusal.value}{suffix}")
+
+    file, separator, function = (
+        spec.rpartition(":") if isinstance(spec, str) else ("", "", "")
+    )
+    if not separator or not function.isidentifier():
+        refuse(PathsFromRefusal.MALFORMED)
+    try:
+        portable_relative_path(file)
+    except ValueError:
+        refuse(PathsFromRefusal.MALFORMED)
+
+    def read(path: str) -> bytes:
+        return (root / portable_relative_path(path)).read_bytes()
+
+    import runpy
+
+    started = time.perf_counter()
+    try:
+        paths = runpy.run_path(str(root / file))[function](read)
+    except Exception as exc:  # noqa: BLE001 - every failure is this refusal
+        refuse(PathsFromRefusal.RAISED, f"{type(exc).__name__}: {exc}")
+    elapsed_ms = (time.perf_counter() - started) * 1000
+    if elapsed_ms > PATHS_FROM_REPORT_MS:
+        print(
+            f"proof-plan: {name} paths_from took {elapsed_ms:.0f} ms", file=sys.stderr
+        )
+    if not isinstance(paths, (tuple, list)) or not all(
+        isinstance(path, str) for path in paths
+    ):
+        refuse(PathsFromRefusal.NOT_PATHS)
+    for path in paths:
+        if any(character in path for character in "*?["):
+            refuse(PathsFromRefusal.GLOB, path)
+        if PurePosixPath(path).is_absolute() or PureWindowsPath(path).drive:
+            refuse(PathsFromRefusal.ABSOLUTE, path)
+        if ".." in PurePosixPath(path).parts:
+            refuse(PathsFromRefusal.OUTSIDE, path)
+        try:
+            portable_relative_path(path)
+        except ValueError:
+            refuse(PathsFromRefusal.NOT_PATHS, path)
+    return tuple(paths)
 
 
 def local_rule_field_error(rule: Mapping[str, Any]) -> str | None:
@@ -3866,6 +3941,10 @@ class ProofPlan:
                     for index, command in enumerate(value):
                         if error := local_gate_template_error(command):
                             errors.append(f"local.{name}.{index}: {error}")
+            try:
+                local_rule_paths_from(rule, ROOT)
+            except ValueError as exc:
+                errors.append(str(exc))
             errors.extend(local_pytest_target_errors(name, rule.get("pytest", [])))
             errors.extend(
                 local_pytest_select_errors(

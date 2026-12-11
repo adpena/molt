@@ -28,7 +28,7 @@ from tools.proof_plan import CellId, LandingModeName, prerequisite_cell
 from molt.process_environment import ProcessEnvironment
 from tools.dirty_tree_policy import is_ignored as _is_ignored
 from tools.git_identity import changed_paths
-from tools.proof_plan import CargoTargetAccess
+from tools.proof_plan import CargoTargetAccess, local_rule_paths_from
 from tools.driver_errors import EXIT_USAGE, CandidateFailure, DriverError  # noqa: E402
 
 if TYPE_CHECKING:
@@ -473,12 +473,17 @@ class GateConfig:
             except (ValueError, TypeError, KeyError) as exc:
                 errors.append(f"{name}: {exc}")
                 resolved_selections = []
+            try:
+                derived = local_rule_paths_from(entry, root)
+            except ValueError as exc:
+                errors.append(str(exc))
+                derived = ()
             if errors:
                 raise DriverError("\n".join(errors))
             rules.append(
                 GateRule(
                     name=name,
-                    globs=globs,
+                    globs=[*globs, *derived],
                     gates=gates,
                     description=str(entry.get("description", "")),
                     pytest=pytest_targets,
