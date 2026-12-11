@@ -423,6 +423,7 @@ def python_capture_authority_paths(
         "temporary_artifacts",
         "durable_file_identity",
         "disk_capacity",
+        "storage_settings",
         "file_deletion",
         "filesystem_mounts",
         "file_locks",

@@ -228,6 +228,7 @@
     "src/molt/source_root.py",
     "src/molt/temporary_artifacts.py",
     "src/molt/disk_capacity.py",
+    "src/molt/storage_settings.py",
     "src/molt/file_deletion.py",
     "src/molt/filesystem_mounts.py",
     "src/molt/file_locks.py",
