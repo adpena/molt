@@ -457,7 +457,7 @@ def test_a_failed_cell_reruns_only_its_failed_tests_one_at_a_time() -> None:
         ["cell exited 101", "integration test contracts: 1 failed"],
         {"--lib": ["a::b"], "--test contracts": ["c::d"]},
     )
-    (rerun,) = gate.failed_tests([cell], {cell.label: result})
+    (rerun,) = gate.failed_tests([cell], {cell.key: result})
     assert rerun["tests"] == ["a::b", "c::d"]
     # The cell's build (packages, features), only the failed targets, its
     # libtest flags minus --nocapture and thread count, and exact names.
@@ -490,7 +490,7 @@ def test_a_failure_that_is_not_a_named_test_reruns_the_whole_gate(
         problems,
         failed,
     )
-    assert gate.failed_tests([cell], {cell.label: result}) is None
+    assert gate.failed_tests([cell], {cell.key: result}) is None
 
 
 @pytest.mark.parametrize("keep_going", [False, True])
