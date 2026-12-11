@@ -577,8 +577,17 @@ mod tests {
             function("py.m.main_1", vec![]),
         ];
         let error = resolve_function_references(&mut functions).unwrap_err();
-        assert!(error.contains("py.m.main"), "{error}");
-        assert!(error.contains("call_guarded"), "{error}");
+        assert!(
+            matches!(
+                &error,
+                FunctionReferenceError::UnresolvedTarget {
+                    kind: OpKind::CallGuarded,
+                    symbol,
+                    ..
+                } if symbol == "py.m.main"
+            ),
+            "{error}"
+        );
     }
 
     #[test]
