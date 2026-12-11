@@ -275,7 +275,8 @@ class SSLContext:
         keyfile: str | None = None,
         password: str | None = None,
     ) -> None:
-        _MOLT_SSL_CONTEXT_LOAD_CERT_CHAIN(self._handle, certfile, keyfile, password)
+        # The native provider reads unencrypted keys, which do not use a password.
+        _MOLT_SSL_CONTEXT_LOAD_CERT_CHAIN(self._handle, certfile, keyfile)
 
     def load_verify_locations(
         self,

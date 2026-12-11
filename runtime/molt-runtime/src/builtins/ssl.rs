@@ -216,7 +216,12 @@ pub(crate) fn molt_ssl_context_load_cert_chain_attached_body(
             }
         };
         let certfile = opt_string_from_bits(certfile_bits);
-        let keyfile = opt_string_from_bits(keyfile_bits);
+        let keyfile = obj_from_bits(keyfile_bits);
+        let keyfile = if keyfile.is_none() {
+            certfile.clone()
+        } else {
+            string_obj_to_owned(keyfile)
+        };
         let found = {
             let mut map = CTX_REGISTRY.lock().unwrap();
             if let Some(ctx) = map.get_mut(&id) {

@@ -1,4 +1,4 @@
-# MOLT_ENV: MOLT_CAPABILITIES=net,thread.spawn,thread.shared
+# MOLT_ENV: MOLT_CAPABILITIES=net,fs.read,thread.spawn,thread.shared
 """Purpose: differential coverage for basic SSL handshake info."""
 
 import os
