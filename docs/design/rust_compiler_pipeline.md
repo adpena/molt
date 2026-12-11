@@ -765,10 +765,20 @@ build path to demonstrate the end-to-end budget and eliminated work.
 
 ## Order
 
-Body lowering is the critical path. Discovery resolves computed imports by waves over facts the
-compiler itself derives from lowered bodies, so the discovery cutover waits on lowering, not the
-reverse. On the SQLGlot cold build (December 11, census at `b86ecc97de`), Rust lowers 900 of
-11,374 callable bodies (56,076 of about 1.59 million operations), and the build adopts 786 of them.
+Body lowering is the critical path. Discovery resolves computed imports by waves over facts
+derived from lowered bodies. It can consume additional bodies as the source emitter grows.
+
+The cold SQLGlot build at `b86ecc97de` assigned 843 emitted functions (56,076 operations)
+to Rust and 10,461 (1,533,078 operations) to Python. The aggregate includes initializer
+work. Adding its initializer detail again overcounts by 57 Rust and 13 Python functions.
+Only 786 of 5,562 callable adoption decisions accepted a Rust body. Emitted functions include
+synthetic code, and an absent source record bypasses adoption entirely. Count owners separately
+when measuring coverage of synchronous functions without cells or free variables.
+
+At `ddb7b00788`, ordinary source bodies use the canonical lexical scope even when discovery
+needs no transfer summary. SQLGlot adopted 1,772 Rust callables. First refusals for call
+binding fell from 2,287 to 80. The build matched 58,114 bytes of CPython 3.15.2 output.
+Three cached modules preclude a cold comparison. Dispatch still declined 1,235 offers.
 
 Each step names its consumer and the work it lets cease:
 
@@ -808,6 +818,21 @@ binds it from SSA identity (a closure-free `func_new` value, an init-dominated c
 whole-program no-writer facts. No frontend classifies callees, and nothing checks agreement
 with the Python binding index; CPython is the oracle. Stage status and receipts live in
 [call_anatomy.md](foundation/call_anatomy.md), stage 3.
+
+An ordinary global read uses the active compiled frame's globals and captured builtins.
+Preserve the loaded object before evaluating arguments, including arguments that can change
+the binding. A positional borrowing call on the exact SSA result of a proven builtin load
+can use its generated runtime entry. Only remove the load if all its uses folded. Passing
+that object as an argument, forwarding it on an edge or returning it still needs the object.
+An unproved namespace or an unknown receiver retains dynamic dispatch.
+
+At `ddb7b00788` the fold bound the call but left one global lookup per iteration on
+`direct_len`. On Linux AArch64 release the lookup cost about 1,200 instructions per
+iteration on both backends. Removing the unused load at `7cd365564d` restored five runtime
+entries per iteration. Callgrind measured 1,186.86 instructions on LLVM and 1,247.88 on
+Cranelift against 1,186.90 and 1,248.23 at `8d13091c13` (40,000 minus 20,000 iterations).
+This measures one bound client. SQLGlot still has the program-wide reflection veto described
+in [the namespace design](verified_namespace_premises.md).
 
 ## Porting method
 
