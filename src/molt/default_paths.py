@@ -1,8 +1,7 @@
 """Shared user-state paths, including verified bundle bootstrap.
 
-packaging/bootstrap.py admits this module with its complete source closure,
-`RELEASE_SOURCE_MODULES`, before any `molt` package is importable. A module
-import outside the standard library joins that closure in the same change.
+packaging/bootstrap.py admits this module with its module-level import closure,
+derived by `release_source_modules`, before any `molt` package is importable.
 """
 
 from __future__ import annotations

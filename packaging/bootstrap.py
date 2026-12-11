@@ -7,6 +7,7 @@ locking and cache reuse. No shared hand-maintained venv or activation is needed.
 
 from __future__ import annotations
 
+import ast
 from collections.abc import Callable, Mapping, Sequence
 import hashlib
 import json
@@ -20,15 +21,51 @@ import sys
 from types import ModuleType
 
 
-# The home-path authority and its complete source import closure, in dependency
-# order. Each member imports only the standard library and earlier members.
-RELEASE_SOURCE_MODULES = (
-    "path_custody",
-    "process_environment",
-    "storage_settings",
-    "custody_layout",
-    "default_paths",
-)
+# The home-path authority. The bundle admits it with its molt import closure.
+RELEASE_SOURCE_ROOT = "default_paths"
+
+
+def release_source_modules(read: Callable[[str], bytes]) -> tuple[str, ...]:
+    """The root's molt import closure, each module after its dependencies.
+
+    `read` returns a module's source. The closure follows the imports that run
+    when a module executes (its module-level statements); an import inside a
+    function runs only on a path the bootstrap does not take. A closure module
+    imports the standard library and sibling modules (`from .name import ...`)
+    only; an absolute molt import cannot resolve in the isolated package, so
+    it refuses here.
+    """
+    order: list[str] = []
+    visiting: set[str] = set()
+
+    def visit(name: str) -> None:
+        if name in order:
+            return
+        if name in visiting:
+            raise SystemExit(f"molt: bundled source import cycle at {name}")
+        visiting.add(name)
+        for node in ast.parse(read(name)).body:
+            if isinstance(node, ast.ImportFrom) and node.level:
+                for target in (
+                    [node.module] if node.module else [a.name for a in node.names]
+                ):
+                    if node.level != 1 or "." in target:
+                        raise SystemExit(f"molt: {name} imports outside its package")
+                    visit(target)
+            elif isinstance(node, (ast.Import, ast.ImportFrom)) and any(
+                imported.partition(".")[0] == "molt"
+                for imported in (
+                    [node.module or ""]
+                    if isinstance(node, ast.ImportFrom)
+                    else [alias.name for alias in node.names]
+                )
+            ):
+                raise SystemExit(f"molt: {name} imports molt by absolute name")
+        visiting.remove(name)
+        order.append(name)
+
+    visit(RELEASE_SOURCE_ROOT)
+    return tuple(order)
 
 
 def _release_inputs(root: Path) -> tuple[Path, str]:
@@ -49,20 +86,27 @@ def _release_inputs(root: Path) -> tuple[Path, str]:
         raise SystemExit("molt: launcher differs from the release manifest")
     inputs = {entry["path"]: entry for entry in manifest["files"]}
     identity = hashlib.sha256(json.dumps(manifest["git"], sort_keys=True).encode())
-    verified = {}
-    for name in (
-        "pyproject.toml",
-        "uv.lock",
-        *(f"src/molt/{module}.py" for module in RELEASE_SOURCE_MODULES),
-    ):
-        path = root / "source" / name
-        record = inputs[name]
-        content = path.read_bytes()
-        digest = hashlib.sha256(content).hexdigest()
-        if (len(content), digest) != (record["size"], record["sha256"]):
-            raise SystemExit(f"molt: bundled {name} differs from the release manifest")
-        identity.update(bytes.fromhex(digest))
-        verified[name] = content
+    verified: dict[str, bytes] = {}
+
+    def verify(name: str) -> bytes:
+        # Each file is verified before anything parses or executes it.
+        if name not in verified:
+            content = (root / "source" / name).read_bytes()
+            record = inputs[name]
+            digest = hashlib.sha256(content).hexdigest()
+            if (len(content), digest) != (record["size"], record["sha256"]):
+                raise SystemExit(
+                    f"molt: bundled {name} differs from the release manifest"
+                )
+            identity.update(bytes.fromhex(digest))
+            verified[name] = content
+        return verified[name]
+
+    verify("pyproject.toml")
+    verify("uv.lock")
+    source_modules = release_source_modules(
+        lambda module: verify(f"src/molt/{module}.py")
+    )
     # Admit the complete dependency closure before executing any source. The
     # package has no filesystem search path: only these verified modules exist,
     # independently of any ambient or installed Molt package.
@@ -78,7 +122,7 @@ def _release_inputs(root: Path) -> tuple[Path, str]:
         package.__path__ = []
         modules[package_name] = package
         sys.modules[package_name] = package
-        for name in RELEASE_SOURCE_MODULES:
+        for name in source_modules:
             source_name = f"src/molt/{name}.py"
             module_name = f"{package_name}.{name}"
             module = ModuleType(module_name)

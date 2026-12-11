@@ -27,11 +27,14 @@ from tests.process_guard_common import ModuleView
 
 pytestmark = pytest.mark.usefixtures("host_syntax_facts")
 
-# The bootstrap's own declaration selects the source modules a test bundle
+# The bootstrap's own derivation selects the source modules a test bundle
 # ships. Isolated execution, not this projection, proves the closure complete.
+_REPOSITORY = Path(__file__).resolve().parents[2]
 BOOTSTRAP_SOURCE_MODULES: tuple[str, ...] = runpy.run_path(
-    str(Path(__file__).resolve().parents[2] / "packaging/bootstrap.py")
-)["RELEASE_SOURCE_MODULES"]
+    str(_REPOSITORY / "packaging/bootstrap.py")
+)["release_source_modules"](
+    lambda module: (_REPOSITORY / "src/molt" / f"{module}.py").read_bytes()
+)
 
 
 @pytest.mark.parametrize("mutation_stage", ["release", "environment", "encoding"])
