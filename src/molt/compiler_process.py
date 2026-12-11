@@ -39,9 +39,6 @@ def configure() -> None:
     """Configure a dedicated compiler process before it loads the compiler."""
     if sys.implementation.name == "cpython":
         gc.set_threshold(*GC_THRESHOLDS)
-    # Compiler imports must not change the inputs of a recorded build.
-    # Python may still load bytecode already installed by the environment.
-    sys.dont_write_bytecode = True
 
 
 def worker_context() -> BaseContext:

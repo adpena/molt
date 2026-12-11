@@ -828,7 +828,11 @@ def test_cli_run_reuses_and_invalidates_the_build_record(tmp_path: Path) -> None
         "PYTHONPATH": pythonpath,
         "MOLT_HERMETIC_MODULE_ROOTS": "1",
         "MOLT_MODULE_ROOTS": os.pathsep.join(map(str, (early, late))),
+        # A fresh checkout's first build creates its own cache directories;
+        # its record must still be written (run 3, 2026-12-11).
+        "PYTHONPYCACHEPREFIX": str(tmp_path / "bytecode"),
     }
+    env.pop("PYTHONDONTWRITEBYTECODE", None)
     args = [
         str(launcher),
         "run",

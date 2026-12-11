@@ -387,8 +387,10 @@ synchronized output all carry structural validation to the link boundary.
 The linker admits the direct application file with its current SHA and size.
 Equal bytes reuse the backend's structural proof and the same observation
 keys the link. A changed or indirect output refuses publication.
-Compiler processes and the link tool read existing Python
-bytecode without writing new cache entries during the build. The WASM path also
+Compiler processes write Python bytecode caches as CPython does. The
+record binds each cache the build loaded or wrote by its content (HF-1117),
+so a cache the build itself wrote is a current input. The link tool runs
+with `-B` and only reads existing caches. The WASM path also
 reports three other inputs:
 wasm-opt's PATH search goes through `toolchain_identity.executable_candidates`;
 `tools/wasm_allowed_imports.txt`, which only wasm-ld reads, is a producer-bound
