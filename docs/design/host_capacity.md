@@ -254,16 +254,16 @@ gates, and one 27-file gate took 562.7 s beside them against 72.5 s in
 postsubmit. The operating system releases every lock when its holder dies.
 
 The development class shares by capacity, not by count. A job that declares
-its demand (`HostWorkDemand`: pytest workers and each worker's declared
-memory, `--molt-worker-memory-gb`) holds a grant instead of the class
+its demand (`Demand`: a range of pytest workers and each worker's declared
+memory, `--molt-worker-memory-gb`) holds a lease instead of the class
 (`<lock>.grants/*.grant`, locked for the body, with its record beside it in
-`*.json`). The budget (`HostWorkBudget`) is this process's CPUs and physical
-memory less the reserve; a grant is the demand capped at the budget. The first
-waiter in line takes the class lock for an instant, reads the live grants and
-publishes its own when the sum fits, so two admissions never read the same
-free capacity; a job alone always runs. Pytest's `-n` then follows the grant
-(`allocated_pytest_argv` with the grant's CPUs and its memory exported as
-`MOLT_HOST_MEMORY_SLICE_BYTES`). The consumer gate asks for one worker per
+`*.json`). The budget (`HostBudget`) is this process's CPUs and physical
+memory less the reserve; `admit` caps the demand at the budget. The first
+waiter in line takes the class lock for an instant, reads the live leases and
+publishes its own when it is admitted, so two admissions never read the same
+free capacity. Pytest's `-n` then follows the lease's CPUs
+(`allocated_pytest_argv`), and the lease's limit is exported as
+`MOLT_HOST_MEMORY_SLICE_BYTES`. The consumer gate asks for one worker per
 importer test file and never less than half the host (one file can hold
 thousands of tests): two gates of up to 9 files run together on this 18-CPU
 host, a 13-file gate holds 13 CPUs, and a 942-file gate asks for all 18 and
@@ -287,7 +287,10 @@ GNU make's jobserver, which its sub-makes inherit through the environment.
 
 ## Host budget (2026-12-11, HF-1116)
 
-Status: design; slices 1 and 3 are written on branches, none landed.
+Status: slices 1 (0bf47507d1) and 3 (93d36e6513) landed; slice 2 and the
+memory and CPU parts of the type (`src/molt/host_capacity.py`) are on
+`host-budget-20261211`. The type's disk part waits for its first producer
+(slice 6).
 
 ### Problem, measured
 
@@ -360,35 +363,37 @@ Eight collisions:
   volume, each the total less its reserve. `StorageSettings`
   (`src/molt/storage_settings.py`, storage_authority.md slice 1) is the disk
   part of this budget, not a second authority.
-- **Each job declares a `Demand`.** CPUs, memory bytes, and disk bytes on a
-  named volume.
+- **Each job declares a `Demand`.** A range of CPUs (`minimum_cpus` to
+  `cpus`) and the memory of each; memory scales with the granted CPUs. Disk
+  bytes on a named volume join with their first producer (slice 6).
 - **One pure `admit(budget, demand, held)`.** It returns a `Lease` or a
-  `Refusal`. A refusal carries its numbers: the demand, the free budget and
-  the leases that hold the rest.
+  `Refusal`. It reads one live sample of available memory, at admission, on
+  every platform, and none after. A refusal carries its numbers: the demand,
+  the free budget and the leases that hold the rest.
 - **One job state machine.** requested -> admitted -> running -> released.
-- **The lease is the limit, fixed for its life.** The kernel enforces where
-  it can: cgroup `memory.max` on Linux. The guard's poll enforces on macOS,
-  which has no kernel tree limit.
-- **An overrun corrects the declaration.** A job over its demand is
-  recorded (`share_overrun`), and the record corrects the demand. It is never
-  a stop while the budget holds. When the leases together exceed the budget,
-  the job furthest over its demand stops.
+- **The share admits and sizes; the grant is the limit, fixed for its
+  life.** A lease's share (its CPUs and their memory) admits it and sizes its
+  workers. Its kill limit is its grant: the memory free beside the other
+  leases at admission, or a block's grant for the gates inside the block. A
+  job or gate over its share is recorded (`share_overrun`), never stopped,
+  while its grant holds; the record corrects the declaration. Inside one
+  block, when the gates together exceed the grant, the gate furthest over its
+  share stops (`BlockMemoryLedger`). Today the guard's poll enforces the grant
+  on every platform; cgroup `memory.max` will enforce it on Linux (slice 5).
+- **Cross-job arbitration is unenforced until slice 5.** Each job's grant
+  counts only the leases held when it was admitted.
 - **No wait without a bound.** A wait names its holder and its deadline.
 - **No decision re-derived from a live sample after admission.** Worker
   count, Cargo jobs and the kill limit come from the lease.
 
-Sketch:
+As built (`src/molt/host_capacity.py`; disk joins in slice 6):
 
 ```python
-@dataclass(frozen=True)
-class Demand: cpus: int; memory_bytes: int; disk_bytes: int; volume: Path
-@dataclass(frozen=True)
-class HostBudget: cpus: int; memory_bytes: int; disk_bytes: Mapping[Path, int]
-@dataclass(frozen=True)
-class Lease: demand: Demand; id: str
-@dataclass(frozen=True)
-class Refusal: demand: Demand; free: Demand; held: tuple[Lease, ...]
-def admit(budget: HostBudget, demand: Demand, held: Sequence[Lease]) -> Lease | Refusal: ...
+class Demand: cpus: int; bytes_per_cpu: int; minimum_cpus: int | None
+class HostBudget: cpus: int; memory_bytes: int | None; available_bytes: int | None
+class Lease: cpus: int; memory_bytes: int; limit_bytes: int | None; holder: str
+class Refusal: demand: Demand; free_cpus: int; free_memory_bytes: int | None; held: tuple[Lease, ...]
+def admit(budget, demand, held, *, holder) -> Lease | Refusal: ...
 ```
 
 ### Prior art (recalled, not re-surveyed)
@@ -415,8 +420,6 @@ def admit(budget: HostBudget, demand: Demand, held: Sequence[Lease]) -> Lease | 
 
 Replaced by the budget, the demand and the lease:
 
-- `HostWorkBudget`, `HostWorkDemand`, `HostWorkGrant`
-  (`host_capacity.py:690-722`);
 - `LOCAL_CARGO_GATE_BYTES`, `CONCURRENT_GATE_BYTES` (as declared demands);
 - `_BYTES_PER_CARGO_JOB`, `_CARGO_JOB_MEMORY_HEADROOM`;
 - `_MAX_CONCURRENT_BUILDS`;
@@ -425,26 +428,29 @@ Replaced by the budget, the demand and the lease:
 - `MOLT_HOST_MEMORY_SLICE_BYTES` as a re-derived budget; it stays as the
   lease export.
 
-Deleted:
+Deleted (slice 1 deleted `_alone_memory_grant`; `host-budget-20261211`
+replaced `HostWorkBudget`, `HostWorkDemand`, `HostWorkGrant` and the guard's
+copy of the memory reserve):
 
 - the build-slot locks (`cargo_execution.py:553-588`);
 - `memory_bounded_cargo_jobs`, `cargo_job_groups_fit`;
-- `_alone_memory_grant` and its 600 s wait (done on the slice 1 branch);
 - the adaptive per-poll budget in `memory_limits.py` (about 300 lines);
 - one of the two `admit_build_capacity`;
 - the executor's live `available // slots`.
 
 ### Slices, in order
 
-1. **Memory share split** (written, `memory-share-split-20261211`, +221/-78):
+1. **Memory share split** (landed, 0bf47507d1, +221/-78):
    the share admits and sizes, the block grant is the kill limit, an overrun
    is a `share_overrun` record, the block ledger stops the gate furthest over
    its share.
-2. **Its four unmigrated paths** (about 100 lines): `_run_serial_gate`, the
-   CI executor (`proof_plan.py:5547`), nested guards that read the share as a
-   tree cap, and the repository sentinel's limits.
-3. **Typed `StorageSettings`** (written, `storage-settings-20261211`,
-   +320/-220, no behavior change).
+2. **Its unmigrated paths** (`host-budget-20261211`): the CI executor
+   (`proof_plan.py`) and the consumer gate export their grant, not the share,
+   as the tree limit, and the repository sentinel takes a lease's limit.
+   Nested guards pass on the limit they enforce, so they need no change, and
+   `_run_serial_gate` exports no share.
+3. **Typed `StorageSettings`** (landed, 93d36e6513, +320/-220, no behavior
+   change).
 4. **Its second commit** (about 250 lines): one `admit_build_capacity`; the
    requirement-6 budget, with kache's cap and recover point derived and
    recover above the floor by the headroom; profiles from one TOML table.

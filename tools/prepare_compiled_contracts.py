@@ -161,7 +161,7 @@ def prepare(plan: proof_plan.ProofPlan, output: Path) -> None:
     # Do not recursively execute another proof plan or copy its Cargo recipe.
     host_argv = proof_plan.resolved_command_argv(host)
     host_environment, _ = proof_plan._command_environment(
-        plan, host, int(budget), environment=os.environ, memory_share=None
+        plan, host, int(budget), environment=os.environ, memory_limit=None
     )
     _COMMANDS.run(
         host_argv,

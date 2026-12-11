@@ -5625,12 +5625,14 @@ def _command_environment(
     timeout: int,
     *,
     environment: Mapping[str, str],
-    memory_share: int | None,
+    memory_limit: int | None,
 ) -> tuple[ProcessEnvironment, tuple[str, ...]]:
     """Resolve one command environment through shared Cargo invariants."""
     child_env = ProcessEnvironmentBuilder(environment)
-    if memory_share is not None:
-        child_env[host_capacity.MEMORY_SLICE_ENV] = str(memory_share)
+    # The block's grant is the command's kill limit; its share only admits
+    # and sizes it (host_capacity.md, "Host budget").
+    if memory_limit is not None:
+        child_env[host_capacity.MEMORY_SLICE_ENV] = str(memory_limit)
     existing_pythonpath = child_env.get("PYTHONPATH", "")
     child_env["PYTHONPATH"] = os.pathsep.join(
         part for part in (str(ROOT / "src"), existing_pythonpath) if part
@@ -5840,7 +5842,7 @@ def _run_command(
     cancel_event: threading.Event | None = None,
     *,
     environment: Mapping[str, str],
-    memory_share: int | None,
+    memory_limit: int | None,
     allocation: CommandAllocation | None = None,
     timing_dir: Path | None = None,
 ) -> dict[str, Any]:
@@ -5849,7 +5851,7 @@ def _run_command(
     started_at = dt.datetime.now(dt.UTC).isoformat()
     timeout = int(command.data["timeout_seconds"])
     child_env, applied_environment_policies = _command_environment(
-        plan, command, timeout, environment=environment, memory_share=memory_share
+        plan, command, timeout, environment=environment, memory_limit=memory_limit
     )
     if cancel_event is not None and cancel_event.is_set():
         return {
@@ -6077,6 +6079,15 @@ def _run_command(
         "environment_policies_applied": list(applied_environment_policies),
         "evidence_outputs": evidence_outputs,
     }
+    share = None if allocation is None else allocation.memory_bytes
+    peak = record["peak_rss_bytes"]
+    if share is not None and isinstance(peak, int) and peak > share:
+        # Not a stop: the declaration is wrong; gate_yield counts these.
+        record["share_overrun"] = {
+            "peak_bytes": peak,
+            "share_bytes": share,
+            "block_budget_bytes": memory_limit,
+        }
     if evidence_error is not None:
         record["evidence_error"] = evidence_error
     if custody_error is not None:
@@ -6161,7 +6172,7 @@ def execute_commands(
                     ),
                 }
             ),
-            memory_share=allocation.memory_bytes,
+            memory_limit=memory_budget,
             allocation=allocation,
         ),
         _cache_disposition=_cache_disposition,

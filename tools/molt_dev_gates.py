@@ -57,7 +57,7 @@ if TYPE_CHECKING:
         CapacityShortfall,
         DiskCapacityProbe,
     )
-    from molt.host_capacity import HostWorkBudget, HostWorkDemand, HostWorkGrant
+    from molt.host_capacity import Demand, HostBudget, Lease
     from tools.disk_guard import ReclaimResult
     from tools.molt_dev_policy import SelectedGate
     from tools.proof_plan import ToolchainPolicy
@@ -422,7 +422,7 @@ class GateRuntime:
     # The owner's reason; required of every runtime that can be cancelled.
     cancel_reason: CancelReason | None = None
     deferred: tuple[Deferred, ...] = ()
-    host_grant: HostWorkGrant | None = None
+    host_lease: Lease | None = None
     try_run: TryRunClock | None = None
     # A presubmit run with no try-run clock holds the host's integration
     # slot; a farm run for another purpose (`FarmPurpose`) does not.
@@ -618,7 +618,7 @@ def gate_failure(
     return failure
 
 
-def _gate_work_demand(gate: Gate, repo: Path, worker_limit: int) -> HostWorkDemand:
+def _gate_work_demand(gate: Gate, repo: Path, worker_limit: int) -> Demand:
     """Use the command's own worker request inside its memory envelope.
 
     A Cargo gate counts one worker for its whole build tree. A pytest session
@@ -629,12 +629,12 @@ def _gate_work_demand(gate: Gate, repo: Path, worker_limit: int) -> HostWorkDema
     """
     import shlex
 
-    from molt.host_capacity import HostWorkDemand
+    from molt.host_capacity import Demand
     from tools.proof_command_argv import pytest_allocation_request
 
     if not gate_runs_pytest(gate, repo=repo):
         uses_cargo = gate.cargo_target_access is not CargoTargetAccess.NONE
-        return HostWorkDemand(
+        return Demand(
             1, LOCAL_CARGO_GATE_BYTES if uses_cargo else CONCURRENT_GATE_BYTES
         )
     argv = shlex.split(gate.command) if isinstance(gate.command, str) else gate.command
@@ -642,7 +642,7 @@ def _gate_work_demand(gate: Gate, repo: Path, worker_limit: int) -> HostWorkDema
     workers = (
         worker_limit if requested is None else max(1, min(requested, worker_limit))
     )
-    return HostWorkDemand(workers, max(CONCURRENT_GATE_BYTES, worker_memory))
+    return Demand(workers, max(CONCURRENT_GATE_BYTES, worker_memory))
 
 
 def cargo_jobs_per_gate(cpus: int, cargo_gates: int) -> int:
@@ -871,7 +871,7 @@ def gate_dependency_closure(
 
 def _heavy_gate_batches(
     heavy: list[tuple[int, Gate]], runtime: GateRuntime, host_limit: Callable[[], int]
-) -> Iterator[tuple[list[tuple[int, Gate]], HostWorkDemand | None]]:
+) -> Iterator[tuple[list[tuple[int, Gate]], Demand | None]]:
     if not heavy:
         return
     if (
@@ -882,7 +882,7 @@ def _heavy_gate_batches(
         yield heavy, None
         return
 
-    from molt.host_capacity import HostWorkDemand, cpu_count
+    from molt.host_capacity import Demand, cpu_count
 
     worker_limit = host_limit() if runtime.try_run else max(1, cpu_count() // 2)
     demands = (
@@ -890,17 +890,15 @@ def _heavy_gate_batches(
         for ordinal, gate in heavy
     )
     for memory, same_memory in groupby(
-        demands, key=lambda entry: entry[2].bytes_per_worker
+        demands, key=lambda entry: entry[2].bytes_per_cpu
     ):
         group = list(same_memory)
         yield (
             [(ordinal, gate) for ordinal, gate, _demand in group],
-            HostWorkDemand(
-                workers=min(
-                    worker_limit, sum(demand.workers for _, _, demand in group)
-                ),
-                bytes_per_worker=memory,
-                minimum_workers=1,
+            Demand(
+                cpus=min(worker_limit, sum(demand.cpus for _, _, demand in group)),
+                bytes_per_cpu=memory,
+                minimum_cpus=1,
             ),
         )
 
@@ -1212,8 +1210,9 @@ def _run_heavy_batches(
                         "    host-work: try-run gate group admitted after "
                         f"{admission.waited_seconds:.0f} s"
                     )
-            grant = admission.grant or runtime.host_grant
-            admitted = replace(runtime, host_grant=grant)
+            admitted = replace(
+                runtime, host_lease=admission.lease or runtime.host_lease
+            )
             _check_cancellation(runtime)
             remaining = batch
             while remaining:
@@ -1261,12 +1260,12 @@ def _run_heavy_batches(
                     ]
 
 
-def _postsubmit_budget() -> HostWorkBudget:
+def _postsubmit_budget() -> HostBudget:
     """Half the host's CPUs and memory: postsubmit runs beside landings in the
     development class, and the other half stays free for one landing."""
-    from molt.host_capacity import HostWorkBudget
+    from molt.host_capacity import HostBudget
 
-    host = HostWorkBudget.observe()
+    host = HostBudget.observe()
     return replace(
         host,
         cpus=max(1, host.cpus // 2),
@@ -2163,9 +2162,9 @@ def _run_executor_block(
     for _ordinal, gate in gates:
         name = gate_resource_class(gate)
         classes[name] = classes.get(name, 0) + 1
-    grant = runtime.host_grant
-    if grant is not None:
-        host = min(host, grant.workers)
+    lease = runtime.host_lease
+    if lease is not None:
+        host = min(host, lease.cpus)
     plan = _local_plan(runtime, classes, host)
     cell = f"{_normalized_os()}-{_normalized_arch()}-local"
     commands = _shared_target_order(
@@ -2184,27 +2183,30 @@ def _run_executor_block(
     )
     from molt import host_capacity
 
-    memory_budget = proof_executor.execution_memory_budget(
-        os.environ, grant_bytes=None if grant is None else grant.memory_bytes
-    )
-    # The block's grant is each gate's kill limit, fixed for the block; a
-    # declared share only admits and sizes (memory_limits.BlockMemoryLedger).
+    # The lease's share admits and sizes the block's gates; its limit, the
+    # memory free when it was admitted, is each gate's kill limit, fixed for
+    # the lease (memory_limits.BlockMemoryLedger). An integration block holds
+    # the whole class: this one sample is its admission.
+    if lease is None:
+        memory_budget = limit = proof_executor.execution_memory_budget(os.environ)
+    else:
+        memory_budget, limit = lease.memory_bytes, lease.limit_bytes
     ledger = (
         None
-        if memory_budget is None
-        else harness_memory_guard.memory_guard.BlockMemoryLedger(memory_budget)
+        if limit is None
+        else harness_memory_guard.memory_guard.BlockMemoryLedger(limit)
     )
     cargo_jobs = None
     pytest_cpu_budget = None
-    if grant is not None:
+    if lease is not None:
         # Reserve a share for the non-pytest gates before dividing the remaining
         # CPUs among the concurrent pytest sessions.
-        share = max(1, grant.workers // plan.executor_max_workers)
+        share = max(1, lease.cpus // plan.executor_max_workers)
         occupied = min(
             sum(not command.data["pytest"] for command in commands),
             plan.executor_max_workers - 1,
         )
-        pytest_cpu_budget = max(1, grant.workers - occupied * share)
+        pytest_cpu_budget = max(1, lease.cpus - occupied * share)
         cargo_jobs = cargo_jobs_per_gate(
             host_capacity.cpu_count(),
             min(
@@ -2314,7 +2316,7 @@ def _run_executor_block(
             declared = _gate_work_demand(
                 command.gate, runtime.repo, record.get("pytest_workers") or 1
             )
-            share = declared.workers * declared.bytes_per_worker
+            share = declared.memory_bytes
             lease = None if ledger is None else ledger.lease(command.id, share)
             try:
                 outcome = runtime.run_captured_gate(

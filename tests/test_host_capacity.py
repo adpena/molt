@@ -677,82 +677,63 @@ def test_a_dead_holders_record_never_names_it_as_the_holder(tmp_path: Path) -> N
 
 
 _GIB_BYTES = 1024**3
-_BUDGET = host_capacity.HostWorkBudget(cpus=18, memory_bytes=100 * _GIB_BYTES)
+_BUDGET = host_capacity.HostBudget(cpus=18, memory_bytes=100 * _GIB_BYTES)
+
+
+def _demand(workers: int, gib: float = 2.5) -> host_capacity.Demand:
+    return host_capacity.Demand(workers, int(gib * _GIB_BYTES))
+
+
+def _share(lease: object) -> tuple[int, int]:
+    assert isinstance(lease, host_capacity.Lease)
+    return lease.cpus, lease.memory_bytes
 
 
 def test_elastic_host_work_uses_the_available_fraction() -> None:
-    budget = host_capacity.HostWorkBudget(cpus=6, memory_bytes=12 * _GIB_BYTES)
-    held = [host_capacity.HostWorkGrant(2, 6 * _GIB_BYTES)]
-    flexible = host_capacity.HostWorkDemand(5, 2 * _GIB_BYTES, minimum_workers=1)
+    budget = host_capacity.HostBudget(cpus=6, memory_bytes=12 * _GIB_BYTES)
+    held = [host_capacity.Lease(2, 6 * _GIB_BYTES, None)]
+    flexible = host_capacity.Demand(5, 2 * _GIB_BYTES, minimum_cpus=1)
 
-    assert budget.grant_beside(flexible, held) == host_capacity.HostWorkGrant(
-        3, 6 * _GIB_BYTES
-    )
-    assert (
-        budget.grant_beside(host_capacity.HostWorkDemand(5, 2 * _GIB_BYTES), held)
-        is None
-    )
-    assert (
-        budget.grant_beside(flexible, [host_capacity.HostWorkGrant(1, 11 * _GIB_BYTES)])
-        is None
+    assert _share(host_capacity.admit(budget, flexible, held)) == (3, 6 * _GIB_BYTES)
+    fixed = host_capacity.Demand(5, 2 * _GIB_BYTES)
+    assert isinstance(host_capacity.admit(budget, fixed, held), host_capacity.Refusal)
+    crowded = [host_capacity.Lease(1, 11 * _GIB_BYTES, None)]
+    assert isinstance(
+        host_capacity.admit(budget, flexible, crowded), host_capacity.Refusal
     )
     # Already committed memory and presently available memory constrain the
     # new share independently. The live sample already reflects resident work.
-    limited = host_capacity.HostWorkBudget(
+    limited = host_capacity.HostBudget(
         cpus=6, memory_bytes=12 * _GIB_BYTES, available_bytes=4 * _GIB_BYTES
     )
-    assert limited.grant_beside(flexible, held) == host_capacity.HostWorkGrant(
-        2, 4 * _GIB_BYTES
-    )
-
-
-def _demand(workers: int, gib: float = 2.5) -> host_capacity.HostWorkDemand:
-    return host_capacity.HostWorkDemand(workers, int(gib * _GIB_BYTES))
-
-
-def test_a_grant_is_the_demand_capped_at_the_class() -> None:
-    assert _BUDGET.grant_for(_demand(9)) == host_capacity.HostWorkGrant(
-        9, int(9 * 2.5 * _GIB_BYTES)
-    )
-    # A 942-file gate asks for more than the host: it gets the CPUs.
-    assert _BUDGET.grant_for(_demand(942)).workers == 18
-    # Memory binds before CPUs: 100 GiB holds 6 workers of 16 GiB.
-    assert _BUDGET.grant_for(_demand(18, 16)).workers == 6
-    held = [host_capacity.HostWorkGrant(9, 9 * _GIB_BYTES)]
-    assert _BUDGET.fits(host_capacity.HostWorkGrant(9, 9 * _GIB_BYTES), held)
-    assert not _BUDGET.fits(host_capacity.HostWorkGrant(10, _GIB_BYTES), held)
-    assert not _BUDGET.fits(host_capacity.HostWorkGrant(1, 92 * _GIB_BYTES), held)
-    # A job alone always runs, whatever it asks.
-    assert _BUDGET.fits(host_capacity.HostWorkGrant(18, 100 * _GIB_BYTES), [])
+    assert _share(host_capacity.admit(limited, flexible, held)) == (2, 4 * _GIB_BYTES)
 
 
 def test_live_memory_cannot_grant_even_one_worker_when_its_bytes_do_not_fit() -> None:
-    budget = host_capacity.HostWorkBudget(
-        cpus=8, memory_bytes=16 * _GIB_BYTES, available_bytes=_GIB_BYTES
-    )
-    demand = host_capacity.HostWorkDemand(8, 2 * _GIB_BYTES, minimum_workers=1)
+    budget = host_capacity.HostBudget(8, 16 * _GIB_BYTES, _GIB_BYTES)
+    demand = host_capacity.Demand(8, 2 * _GIB_BYTES, minimum_cpus=1)
 
-    assert budget.grant_beside(demand, ()) is None
+    refusal = host_capacity.admit(budget, demand, ())
+    assert isinstance(refusal, host_capacity.Refusal)
+    assert refusal.free_memory_bytes == _GIB_BYTES
 
 
 def test_fixed_development_share_waits_for_all_its_workers() -> None:
-    demand = host_capacity.HostWorkDemand(4, 2 * _GIB_BYTES)
+    demand = host_capacity.Demand(4, 2 * _GIB_BYTES)
 
-    budget = host_capacity.HostWorkBudget(8, 16 * _GIB_BYTES, 7 * _GIB_BYTES)
-    assert budget.grant_beside(demand, ()) is None
+    budget = host_capacity.HostBudget(8, 16 * _GIB_BYTES, 7 * _GIB_BYTES)
+    assert isinstance(host_capacity.admit(budget, demand, ()), host_capacity.Refusal)
 
-    budget = host_capacity.HostWorkBudget(8, 16 * _GIB_BYTES, 8 * _GIB_BYTES)
-    assert budget.grant_beside(demand, ()) == host_capacity.HostWorkGrant(
-        4, 8 * _GIB_BYTES
-    )
+    budget = host_capacity.HostBudget(8, 16 * _GIB_BYTES, 8 * _GIB_BYTES)
+    assert _share(host_capacity.admit(budget, demand, ())) == (4, 8 * _GIB_BYTES)
 
 
 def test_impossible_live_memory_admission_refuses_before_waiting() -> None:
-    budget = host_capacity.HostWorkBudget(8, 4 * _GIB_BYTES, 3 * _GIB_BYTES)
-    demand = host_capacity.HostWorkDemand(1, 5 * _GIB_BYTES)
+    budget = host_capacity.HostBudget(8, 4 * _GIB_BYTES, 3 * _GIB_BYTES)
+    demand = host_capacity.Demand(1, 5 * _GIB_BYTES)
 
-    with pytest.raises(ValueError, match="host memory cannot grant"):
-        budget.grant_beside(demand, ())
+    with pytest.raises(ValueError, match="cannot ever admit"):
+        host_capacity.admit(budget, demand, ())
 
 
 def test_development_grant_waits_for_live_memory_and_publishes_the_actual_share(
@@ -772,15 +753,22 @@ def test_development_grant_waits_for_live_memory_and_publishes_the_actual_share(
         label="wide consumer gate",
         work=host_capacity.HostWorkClass.DEVELOPMENT,
         say=waiting.append,
-        demand=host_capacity.HostWorkDemand(936, 4 * _GIB_BYTES, minimum_workers=2),
+        demand=host_capacity.Demand(936, 4 * _GIB_BYTES, minimum_cpus=2),
     ) as admission:
         # 36 GiB live less 7.68 GiB reserve leaves room for seven workers.
-        grant = host_capacity.HostWorkGrant(7, 28 * _GIB_BYTES)
-        assert admission.grant == grant
+        assert _share(admission.lease) == (7, 28 * _GIB_BYTES)
+        # The kill limit is the memory free at admission, not the share: a
+        # share as the limit stopped a gate one worker over its unit with the
+        # host's memory free (HF-1116, collision 1).
+        assert admission.lease is not None
+        assert admission.lease.limit_bytes == 36 * _GIB_BYTES - (
+            host_capacity.reserve_bytes(128 * _GIB_BYTES)
+        )
         assert waiting and "waits" in waiting[0]
         assert [
-            item for _, item in host_capacity._live_grants(state / "development.lock")
-        ] == [grant]
+            _share(lease)
+            for lease in host_capacity._live_grants(state / "development.lock")
+        ] == [(7, 28 * _GIB_BYTES)]
 
 
 @pytest.mark.skipif(os.name == "nt", reason="flock semantics per open description")
@@ -794,8 +782,9 @@ def test_two_moderate_gates_share_the_host_and_a_large_one_waits(
     state = tmp_path / "host-work"
     state.mkdir()
     lock = state / "development.lock"
+    nine = (9, int(9 * 2.5 * _GIB_BYTES))
     other = host_capacity._publish_grant(
-        lock, "consumer gate (slot-17, 9 test files)", _BUDGET.grant_for(_demand(9))
+        lock, host_capacity.Lease(*nine, None, "consumer gate (slot-17, 9 test files)")
     )
     beside: list[str] = []
     with host_capacity.host_work_slot(
@@ -807,22 +796,18 @@ def test_two_moderate_gates_share_the_host_and_a_large_one_waits(
         budget=_BUDGET,
     ) as admission:
         assert beside == []  # admitted beside the other gate, never waiting
-        assert admission.grant == host_capacity.HostWorkGrant(
-            9, int(9 * 2.5 * _GIB_BYTES)
-        )
+        assert _share(admission.lease) == nine
     # A try run can use the available half even when it preferred more.
     with host_capacity.host_work_slot(
         state,
         label="elastic landing try run",
         work=host_capacity.HostWorkClass.DEVELOPMENT,
         say=beside.append,
-        demand=host_capacity.HostWorkDemand(
-            12, int(2.5 * _GIB_BYTES), minimum_workers=1
-        ),
+        demand=host_capacity.Demand(12, int(2.5 * _GIB_BYTES), minimum_cpus=1),
         budget=_BUDGET,
     ) as admission:
         assert beside == []
-        assert admission.grant == _BUDGET.grant_for(_demand(9))
+        assert _share(admission.lease) == nine
 
     said: list[str] = []
     admitted = threading.Event()
@@ -836,7 +821,7 @@ def test_two_moderate_gates_share_the_host_and_a_large_one_waits(
             demand=_demand(942),
             budget=_BUDGET,
         ) as admission:
-            assert admission.grant is not None and admission.grant.workers == 18
+            assert admission.lease is not None and admission.lease.cpus == 18
             admitted.set()
 
     worker = threading.Thread(target=large)
@@ -859,7 +844,8 @@ def test_work_without_a_demand_waits_for_every_share(
     state = tmp_path / "host-work"
     state.mkdir()
     path, handle = host_capacity._publish_grant(
-        state / "development.lock", "consumer gate", _BUDGET.grant_for(_demand(2))
+        state / "development.lock",
+        host_capacity.Lease(2, 5 * _GIB_BYTES, None, "consumer gate"),
     )
     admitted = threading.Event()
 

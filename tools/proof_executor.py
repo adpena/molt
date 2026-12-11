@@ -31,15 +31,14 @@ class CommandAllocation:
     memory_bytes: int | None = None
 
 
-def execution_memory_budget(
-    environ: Mapping[str, str], *, grant_bytes: int | None = None
-) -> int | None:
+def execution_memory_budget(environ: Mapping[str, str]) -> int | None:
+    """One block's memory admission: available memory less the reserve, one
+    sample, read when the block starts."""
     capacity = host_capacity.memory_capacity(environ)
     _, available = capacity.bounded_bytes
     if available is None:
-        return grant_bytes
-    usable = max(1, available - host_capacity.headroom_bytes(capacity))
-    return usable if grant_bytes is None else min(usable, grant_bytes)
+        return None
+    return max(1, available - host_capacity.headroom_bytes(capacity))
 
 
 def _pytest_shares(

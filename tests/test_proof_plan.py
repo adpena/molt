@@ -2845,7 +2845,7 @@ def test_wasm_backend_prewarm_admits_the_consumer_compiler(
             command,
             command.data["timeout_seconds"],
             environment=dict(os.environ),
-            memory_share=None,
+            memory_limit=None,
         )
         assert {name: environment[name] for name in inherited} == inherited
         assert environment["RUSTC_WRAPPER"] == "/opt/cache/operator-wrapper"
@@ -2909,7 +2909,7 @@ def test_wasm_python_consumers_share_prebuild_entrypoint_and_wrapper_selection(
             row,
             row.data["timeout_seconds"],
             environment=dict(os.environ),
-            memory_share=None,
+            memory_limit=None,
         )
         assert environment["RUSTC_WRAPPER"] == "/selected/operator-wrapper"
         assert environment.get("CARGO_INCREMENTAL") == "1"
@@ -3629,7 +3629,7 @@ def test_compiler_build_commands_use_shared_timeout_budgets() -> None:
             command,
             int(command.data["timeout_seconds"]),
             environment=dict(os.environ),
-            memory_share=None,
+            memory_limit=None,
         )
         assert environment[PROOF_COMMAND_TIMEOUT_ENV] == str(
             command.data["timeout_seconds"]
@@ -5925,7 +5925,7 @@ def test_executor_writes_command_profiles_outside_the_source_tree(
         _cancel: object,
         *,
         environment: dict[str, str],
-        memory_share: object,
+        memory_limit: object,
         allocation: object = None,
     ) -> object:
         seen.append(Path(environment["MOLT_GUARD_PROFILE_LOG"]))
@@ -5959,7 +5959,7 @@ def test_executor_preserves_admitted_path_provider_when_managed_projection_is_mi
         ),
     )
 
-    def run(_plan, current, _cancel, *, environment, memory_share, allocation=None):
+    def run(_plan, current, _cancel, *, environment, memory_limit, allocation=None):
         assert environment["PATH"] == baseline_path
         with pytest.raises(TypeError):
             environment["PATH"] = "/mutated"
@@ -6055,7 +6055,7 @@ def test_provisioned_lean_fingerprint_admits_formal_build_receipt(
     monkeypatch.setattr(
         proof_plan,
         "_run_command",
-        lambda _plan, current, _cancel, *, environment, memory_share, allocation=None: (
+        lambda _plan, current, _cancel, *, environment, memory_limit, allocation=None: (
             _successful_synthetic_record(current)
         ),
     )
@@ -6518,7 +6518,7 @@ def test_executor_schedules_dependencies_and_resources_with_deterministic_receip
         _cancel: threading.Event,
         *,
         environment: Any,
-        memory_share: int | None,
+        memory_limit: int | None,
         allocation=None,
     ) -> dict[str, object]:
         resource = str(command.data["resource_class"])
@@ -6583,7 +6583,7 @@ def test_executor_partition_failure_preserves_independent_work_and_blocks_depend
     )
     live_started = threading.Event()
 
-    def fake_run(_plan, command, cancel, *, environment, memory_share, allocation=None):
+    def fake_run(_plan, command, cancel, *, environment, memory_limit, allocation=None):
         if command.id == "synthetic.fail":
             assert live_started.wait(timeout=1)
             return {
@@ -7007,7 +7007,7 @@ def test_executor_does_not_convert_control_plane_interrupts_into_records(
         _cancel: threading.Event,
         *,
         environment: Any,
-        memory_share: int | None,
+        memory_limit: int | None,
         allocation=None,
     ) -> dict[str, object]:
         raise KeyboardInterrupt
@@ -7190,7 +7190,7 @@ def test_executor_rejects_source_mutation_during_partition(
     monkeypatch.setattr(
         proof_plan,
         "_run_command",
-        lambda _plan, command, _cancel, *, environment, memory_share, allocation=None: {
+        lambda _plan, command, _cancel, *, environment, memory_limit, allocation=None: {
             "id": command.id,
             "status": "success",
             "returncode": 0,
@@ -7768,7 +7768,7 @@ def test_executor_stops_on_candidate_change_even_when_checkout_is_clean(
     )
     plan = _synthetic_executor_plan(commands, limits={"resource-a": 1})
 
-    def run(_plan, command, _cancel, *, environment, memory_share, allocation=None):
+    def run(_plan, command, _cancel, *, environment, memory_limit, allocation=None):
         current[field] = "c" * 40
         return _successful_synthetic_record(command)
 
@@ -7803,7 +7803,7 @@ def test_executor_control_plane_interrupt_cancels_siblings_before_join(
     live_started = threading.Event()
     closed = threading.Event()
 
-    def run(_plan, command, cancel, *, environment, memory_share, allocation=None):
+    def run(_plan, command, cancel, *, environment, memory_limit, allocation=None):
         if command.id == "interrupt":
             assert live_started.wait(1)
             raise KeyboardInterrupt
@@ -7896,7 +7896,7 @@ def test_executor_real_cargo_test_timeout_retains_completed_incremental_cache(
     )
     plan = _synthetic_executor_plan((command,), limits={"resource-a": 1})
     record = proof_plan._run_command(
-        plan, command, environment=dict(os.environ), memory_share=None
+        plan, command, environment=dict(os.environ), memory_limit=None
     )
     assert started.read_bytes() == b"started", record
     assert record["status"] == "timeout"
@@ -8689,13 +8689,13 @@ def test_executor_cancellation_requires_exact_terminal_closure(
     if defect in {"missing", "unclosed", "startup"}:
         with pytest.raises(RuntimeError) as caught:
             proof_plan._run_command(
-                plan, command, event, environment=dict(os.environ), memory_share=None
+                plan, command, event, environment=dict(os.environ), memory_limit=None
             )
         assert caught.value.guard_command is owned
         record = caught.value.proof_record
     else:
         record = proof_plan._run_command(
-            plan, command, event, environment=dict(os.environ), memory_share=None
+            plan, command, event, environment=dict(os.environ), memory_limit=None
         )
     assert record["guard_returncode"] == (130 if defect == "noncanonical-code" else 137)
     # A cancellation the guard confirms is never a global failure: its closure
@@ -11182,12 +11182,6 @@ def test_execution_memory_budget_preserves_the_parent_slice(
     )
     limit = proof_plan.host_capacity.MEMORY_SLICE_ENV
     assert proof_executor.execution_memory_budget({limit: str(12 * gib)}) == 12 * gib
-    assert (
-        proof_executor.execution_memory_budget(
-            {limit: str(12 * gib)}, grant_bytes=4 * gib
-        )
-        == 4 * gib
-    )
 
 
 @pytest.mark.parametrize(
@@ -12745,7 +12739,7 @@ def test_compiler_cache_covers_every_rust_proof_family(
         }
         for command in rust_commands:
             environment, applied = proof_plan._command_environment(
-                PLAN, command, 30, environment=dict(os.environ), memory_share=None
+                PLAN, command, 30, environment=dict(os.environ), memory_limit=None
             )
             assert environment["RUSTC_WRAPPER"] == str(executable), command.id
             assert "rust-compiler-cache-kache" in applied, command.id
@@ -12768,7 +12762,7 @@ def test_command_cache_mode_off_runs_rustc_directly(
     )
 
     environment, applied = proof_plan._command_environment(
-        PLAN, command, 30, environment=dict(os.environ), memory_share=None
+        PLAN, command, 30, environment=dict(os.environ), memory_limit=None
     )
 
     assert "RUSTC_WRAPPER" not in environment

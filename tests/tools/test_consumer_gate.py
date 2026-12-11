@@ -1434,16 +1434,14 @@ def test_an_importer_run_asks_one_worker_per_file_at_its_declared_memory(
     )
     half = (host_capacity.cpu_count() + 1) // 2
     unit_bytes = int(unit * 1024**3)
-    assert demand == host_capacity.HostWorkDemand(
-        max(13, half), unit_bytes, minimum_workers=1
-    )
-    budget = host_capacity.HostWorkBudget(cpus=6, memory_bytes=6 * unit_bytes)
-    active = host_capacity.HostWorkGrant(workers=4, memory_bytes=4 * unit_bytes)
-    assert budget.grant_beside(demand, [active]) == host_capacity.HostWorkGrant(
-        workers=2, memory_bytes=2 * unit_bytes
-    )
+    assert demand == host_capacity.Demand(max(13, half), unit_bytes, minimum_cpus=1)
+    budget = host_capacity.HostBudget(cpus=6, memory_bytes=6 * unit_bytes)
+    active = host_capacity.Lease(4, 4 * unit_bytes, None)
+    lease = host_capacity.admit(budget, demand, [active])
+    assert isinstance(lease, host_capacity.Lease)
+    assert (lease.cpus, lease.memory_bytes) == (2, 2 * unit_bytes)
     # One file still asks for half the host: it may hold thousands of tests.
-    assert consumer_gate._importer_demand(argv, 1, root=root).workers == half
+    assert consumer_gate._importer_demand(argv, 1, root=root).cpus == half
 
 
 def test_the_farm_runs_the_presubmit_importer_session_at_head(

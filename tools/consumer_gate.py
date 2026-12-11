@@ -54,7 +54,7 @@ from tools.command_execution import CommandExecutor  # noqa: E402
 from tools.proof_command_argv import proof_child_environment  # noqa: E402
 
 if TYPE_CHECKING:
-    from molt.host_capacity import HostWorkDemand
+    from molt.host_capacity import Demand
     from tools.test_dependency_graph import DependencyGraph
     from tools.molt_dev_policy import GateConfig, SelectedGate
     from tools.trunk_landing import RemoteRun
@@ -645,7 +645,7 @@ def admit_importer_groups(
     return environment, tests, tuple(refused)
 
 
-def _importer_demand(argv: Sequence[str], files: int, *, root: Path) -> HostWorkDemand:
+def _importer_demand(argv: Sequence[str], files: int, *, root: Path) -> Demand:
     """The host share an importer run asks for (``molt.host_capacity``): one
     worker per test file, and never less than half the host, since one file
     can hold thousands of tests (tests/test_molt_dev.py holds about 2,700).
@@ -658,10 +658,8 @@ def _importer_demand(argv: Sequence[str], files: int, *, root: Path) -> HostWork
         argv, root=root
     )
     half = (host_capacity.cpu_count() + 1) // 2
-    return host_capacity.HostWorkDemand(
-        workers=max(half, files),
-        bytes_per_worker=bytes_per_worker,
-        minimum_workers=1,
+    return host_capacity.Demand(
+        cpus=max(half, files), bytes_per_cpu=bytes_per_worker, minimum_cpus=1
     )
 
 
@@ -976,17 +974,22 @@ def run(
             # The importer tests are the holder's job: a test that runs a
             # consumer gate in a child is admitted inside this slot.
             env = {**session, **host_capacity.held_slot_environment()}
-            if admission.grant is not None:
+            if (lease := admission.lease) is not None:
                 from tools.proof_command_argv import allocated_pytest_argv
 
-                env[host_capacity.MEMORY_SLICE_ENV] = str(admission.grant.memory_bytes)
+                # The lease's limit, not its share, is the tree's kill limit:
+                # the share sizes -n, and a worker over its declared unit
+                # runs on while the memory free at admission holds.
+                if lease.limit_bytes is not None:
+                    env[host_capacity.MEMORY_SLICE_ENV] = str(lease.limit_bytes)
                 argv, workers = allocated_pytest_argv(
-                    argv, root=root, cpus=admission.grant.workers, environment=env
+                    argv, root=root, cpus=lease.cpus, environment=env
                 )
                 argv = list(argv)
                 print(
-                    f"consumer-gate: granted {admission.grant.workers} worker(s) and "
-                    f"{admission.grant.memory_bytes / 1024**3:.1f} GiB; running {workers}",
+                    f"consumer-gate: leased {lease.cpus} worker(s) and "
+                    f"{lease.memory_bytes / 1024**3:.1f} GiB, limit "
+                    f"{(lease.limit_bytes or 0) / 1024**3:.1f} GiB; running {workers}",
                     flush=True,
                 )
             # The backend the tests' fixtures admit builds first, as at landing

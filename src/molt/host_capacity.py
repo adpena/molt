@@ -629,10 +629,10 @@ def darwin_available_bytes(page_size: int, pages: Mapping[str, int]) -> int | No
 # 39 minutes for batches and for each other).
 #
 # Development work shares its class by capacity, not by count. A job that
-# declares its demand (``HostWorkDemand``: pytest workers and the memory of
-# each) takes a grant of that many of the host's CPUs and that much memory,
-# and runs beside other granted jobs while the grants' sum fits; pytest's -n
-# then follows the grant. A job that declares none needs the whole class, as
+# declares its demand (``Demand``: pytest workers and the memory of each)
+# takes a lease of that many of the host's CPUs and that much memory, and
+# runs beside other leases while their sum fits; pytest's -n then follows
+# the lease. A job that declares none needs the whole class, as
 # before. On 2026-11-15 a 13-file consumer gate held the one development slot
 # for 69 minutes, and 110- and 191-file gates waited 30-36 minutes behind it
 # and behind a 942-file gate.
@@ -683,53 +683,77 @@ _HELD_SLOTS: set[str] = set()
 
 
 @dataclass(frozen=True, slots=True)
-class HostWorkDemand:
-    """What one development job asks of the host: pytest workers, each with
-    its declared peak memory (``--molt-worker-memory-gb``)."""
+class Demand:
+    """What one job asks of the host: ``minimum_cpus`` to ``cpus`` workers
+    (``None``: exactly ``cpus``), each with its declared peak memory
+    (``--molt-worker-memory-gb``). Memory scales with the granted CPUs."""
 
-    workers: int
-    bytes_per_worker: int
-    minimum_workers: int | None = None
+    cpus: int
+    bytes_per_cpu: int
+    minimum_cpus: int | None = None
 
     def __post_init__(self) -> None:
-        if self.workers < 1 or self.bytes_per_worker < 1:
-            raise ValueError("a host-work demand needs a worker and a byte")
-        if (
-            self.minimum_workers is not None
-            and not 1 <= self.minimum_workers <= self.workers
-        ):
-            raise ValueError("host-work minimum must fit the requested workers")
+        if self.cpus < 1 or self.bytes_per_cpu < 1:
+            raise ValueError("a host demand needs a CPU and a byte")
+        if self.minimum_cpus is not None and not 1 <= self.minimum_cpus <= self.cpus:
+            raise ValueError("a host demand's minimum must fit its CPUs")
+
+    @property
+    def memory_bytes(self) -> int:
+        return self.cpus * self.bytes_per_cpu
 
 
 @dataclass(frozen=True, slots=True)
-class HostWorkGrant:
-    """The share of the development class one job holds."""
+class Lease:
+    """One admitted job's share of the host, fixed for its life.
 
-    workers: int
+    ``cpus`` and ``memory_bytes`` are the declared share: admission and
+    worker sizing count them. ``limit_bytes`` is the job's kill limit: the
+    memory free beside the other leases when it was admitted. A job over its
+    share runs on and is recorded (``share_overrun``); it stops only above
+    its limit. Each job's limit counts only the leases held when it was
+    admitted, so jobs admitted later can commit the same memory: nothing
+    arbitrates between jobs until cgroups enforce leases (host_capacity.md,
+    "Host budget", slice 5).
+    """
+
+    cpus: int
     memory_bytes: int
+    limit_bytes: int | None
+    holder: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class Refusal:
+    """Why a demand waits: what is free, and the leases that hold the rest."""
+
+    demand: Demand
+    free_cpus: int
+    free_memory_bytes: int | None
+    held: tuple[Lease, ...]
 
 
 @dataclass(frozen=True, slots=True)
 class HostWorkAdmission:
     """What admission cost (the seconds spent waiting) and, for a job that
-    declared its demand, the share it was granted."""
+    declared its demand, its lease."""
 
     waited_seconds: float
-    grant: HostWorkGrant | None = None
+    lease: Lease | None = None
 
 
 @dataclass(frozen=True, slots=True)
-class HostWorkBudget:
-    """What the development class may grant at once: this process's CPUs, and
-    physical memory less the reserve (``headroom_bytes``). Available memory
-    also caps each new grant independently of the class's committed shares."""
+class HostBudget:
+    """What one class of host work may hold at once: this process's CPUs and
+    physical memory less the reserve (``headroom_bytes``). ``available_bytes``
+    is the one live sample admission reads; nothing re-reads it later."""
 
     cpus: int
     memory_bytes: int | None
     available_bytes: int | None = None
 
     @classmethod
-    def observe(cls) -> HostWorkBudget:
+    def observe(cls) -> HostBudget:
         capacity = memory_capacity()
         total, available = capacity.bounded_bytes
         reserve = headroom_bytes(capacity)
@@ -739,55 +763,44 @@ class HostWorkBudget:
             None if available is None else max(0, available - reserve),
         )
 
-    def grant_for(self, demand: HostWorkDemand) -> HostWorkGrant:
-        """The share ``demand`` asks for, capped at the whole class."""
-        workers = min(demand.workers, self.cpus)
-        if self.memory_bytes is not None:
-            workers = max(1, min(workers, self.memory_bytes // demand.bytes_per_worker))
-        return HostWorkGrant(workers, workers * demand.bytes_per_worker)
 
-    def grant_beside(
-        self, demand: HostWorkDemand, held: Sequence[HostWorkGrant]
-    ) -> HostWorkGrant | None:
-        maximum = self.grant_for(demand)
-        minimum = demand.minimum_workers or maximum.workers
-        if maximum.workers < minimum:
-            raise ValueError("host cannot grant the requested minimum workers")
-        if self.available_bytes is not None:
-            required = minimum * demand.bytes_per_worker
-            if self.memory_bytes is not None and required > self.memory_bytes:
-                raise ValueError(
-                    "host memory cannot grant the requested minimum workers"
-                )
-            workers = min(
-                maximum.workers, self.available_bytes // demand.bytes_per_worker
-            )
-            if workers < minimum:
-                return None
-            maximum = HostWorkGrant(workers, workers * demand.bytes_per_worker)
-        if self.fits(maximum, held):
-            return maximum
-        if demand.minimum_workers is None:
-            return None
-        workers = min(maximum.workers, self.cpus - sum(item.workers for item in held))
-        if self.memory_bytes is not None:
-            remaining = self.memory_bytes - sum(item.memory_bytes for item in held)
-            workers = min(workers, remaining // demand.bytes_per_worker)
-        if workers < minimum:
-            return None
-        return HostWorkGrant(workers, workers * demand.bytes_per_worker)
+def admit(
+    budget: HostBudget, demand: Demand, held: Sequence[Lease], *, holder: str = ""
+) -> Lease | Refusal:
+    """A lease for ``demand`` beside the ``held`` leases, or why it waits.
 
-    def fits(self, grant: HostWorkGrant, held: Sequence[HostWorkGrant]) -> bool:
-        """Whether ``grant`` fits beside the live ``held`` grants; a job
-        alone is always admitted, even when its share exceeds the class."""
-        if not held:
-            return True
-        if sum(item.workers for item in held) + grant.workers > self.cpus:
-            return False
-        return self.memory_bytes is None or (
-            sum(item.memory_bytes for item in held) + grant.memory_bytes
-            <= self.memory_bytes
+    The class caps a demand: a job asking for more CPUs or memory than the
+    class holds gets the class. A demand whose minimum the class can never
+    hold raises at once rather than wait without end.
+    """
+    unit = demand.bytes_per_cpu
+    top = min(demand.cpus, budget.cpus)
+    if budget.memory_bytes is not None:
+        top = max(1, min(top, budget.memory_bytes // unit))
+    floor = top if demand.minimum_cpus is None else demand.minimum_cpus
+    if floor > top or (
+        budget.memory_bytes is not None and floor * unit > budget.memory_bytes
+    ):
+        raise ValueError(
+            f"the host cannot ever admit {floor} CPUs of {unit} bytes: "
+            f"its class holds {budget.cpus} CPUs and {budget.memory_bytes} bytes"
         )
+    free_cpus = budget.cpus - sum(lease.cpus for lease in held)
+    free_memory = budget.memory_bytes
+    if free_memory is not None:
+        free_memory -= sum(lease.memory_bytes for lease in held)
+    if budget.available_bytes is not None:
+        free_memory = (
+            budget.available_bytes
+            if free_memory is None
+            else min(free_memory, budget.available_bytes)
+        )
+    cpus = min(top, free_cpus)
+    if free_memory is not None:
+        cpus = min(cpus, free_memory // unit)
+    if cpus < floor:
+        return Refusal(demand, free_cpus, free_memory, tuple(held))
+    return Lease(cpus, cpus * unit, free_memory, holder)
 
 
 def _try_exclusive(handle: BinaryIO) -> bool:
@@ -915,8 +928,8 @@ def _grants_dir(lock: Path) -> Path:
     return lock.with_suffix(".grants")
 
 
-def _live_grants(lock: Path) -> list[tuple[str, HostWorkGrant]]:
-    """The grants live holders hold, by label.
+def _live_grants(lock: Path) -> list[Lease]:
+    """The leases live holders hold.
 
     A holder keeps its grant file locked for its body; the operating system
     drops the lock when the holder dies, so the first reader to find a grant
@@ -924,7 +937,7 @@ def _live_grants(lock: Path) -> list[tuple[str, HostWorkGrant]]:
     """
     import json
 
-    live: list[tuple[str, HostWorkGrant]] = []
+    live: list[Lease] = []
     directory = _grants_dir(lock)
     for path in sorted(directory.glob("*.grant")) if directory.is_dir() else ():
         try:
@@ -946,17 +959,17 @@ def _live_grants(lock: Path) -> list[tuple[str, HostWorkGrant]]:
         except FileNotFoundError:
             continue  # its holder released it after the probe
         live.append(
-            (
+            Lease(
+                int(record["workers"]),
+                int(record["memory_bytes"]),
+                None,
                 str(record["label"]),
-                HostWorkGrant(int(record["workers"]), int(record["memory_bytes"])),
             )
         )
     return live
 
 
-def _publish_grant(
-    lock: Path, label: str, grant: HostWorkGrant
-) -> tuple[Path, BinaryIO]:
+def _publish_grant(lock: Path, lease: Lease) -> tuple[Path, BinaryIO]:
     """Hold a grant file locked for the body. Its record is published first,
     and the grant appears under its final name only once locked, so a reader
     never counts a grant without its record nor removes a newborn one."""
@@ -966,9 +979,9 @@ def _publish_grant(
     directory.mkdir(parents=True, exist_ok=True)
     name = f"{time.time_ns():020d}-{os.getpid()}-{secrets.token_hex(4)}"
     record = {
-        "label": f"{label} (pid {os.getpid()}, since {time.strftime('%H:%M:%S')})",
-        "workers": grant.workers,
-        "memory_bytes": grant.memory_bytes,
+        "label": lease.holder,
+        "workers": lease.cpus,
+        "memory_bytes": lease.memory_bytes,
     }
     from molt.file_publication import atomic_write_bytes
 
@@ -991,57 +1004,58 @@ def _publish_grant(
 def _acquire_share(
     lock: Path,
     label: str,
-    demand: HostWorkDemand,
-    budget: HostWorkBudget | None,
+    demand: Demand,
+    budget: HostBudget | None,
     say: Callable[[str], None],
     clock: Callable[[], float],
     rank: int,
-) -> tuple[HostWorkGrant, tuple[Path, BinaryIO]]:
-    """Acquire a fitting grant under the development-class lock.
+) -> tuple[Lease, tuple[Path, BinaryIO]]:
+    """Acquire a fitting lease under the development-class lock.
 
     Waiters keep arrival order (the ticket queue): the first in line takes the
-    class lock for an instant, reads the live grants and publishes its own
-    when it fits, so two admissions never read the same free capacity. A job
-    that holds the class lock for its body (no declared demand) keeps every
-    other admission out, as the one slot did.
+    class lock for an instant, reads the live leases and publishes its own
+    when it is admitted, so two admissions never read the same free capacity.
+    A job that holds the class lock for its body (no declared demand) keeps
+    every other admission out, as the one slot did.
     """
     queue = lock.with_suffix(".queue")
     ticket, ticket_handle = _take_ticket(queue, rank)
+    holder = f"{label} (pid {os.getpid()}, since {time.strftime('%H:%M:%S')})"
     try:
         started = reported = clock()
         first = True
-        observed = budget
+        refusal: Refusal | None = None
         while True:
             if _first_in_line(queue, ticket):
                 # The queue head owns this attempt. Keep the host probe outside
-                # the lock that serializes the grant ledger and publication.
-                observed = budget or HostWorkBudget.observe()
+                # the lock that serializes the lease ledger and publication.
+                observed = budget or HostBudget.observe()
                 handle = open(lock, "a+b")  # noqa: SIM115 - closed below
                 try:
                     if _try_exclusive(handle):
-                        held = [item for _label, item in _live_grants(lock)]
-                        grant = observed.grant_beside(demand, held)
-                        if grant is not None:
-                            return grant, _publish_grant(lock, label, grant)
+                        verdict = admit(
+                            observed, demand, _live_grants(lock), holder=holder
+                        )
+                        if isinstance(verdict, Lease):
+                            return verdict, _publish_grant(lock, verdict)
+                        refusal = verdict
                 finally:
                     handle.close()
             now = clock()
             if first or now - reported >= _REPORT_SECONDS:
-                holders = [name for name, _item in _live_grants(lock)] or [
+                holders = [lease.holder for lease in _live_grants(lock)] or [
                     _holder(lock)
                 ]
-                size = ""
-                if observed is not None:
-                    workers = observed.grant_for(demand).workers
-                    prefix = (
-                        "up to "
-                        if budget is None or demand.minimum_workers is not None
-                        else ""
-                    )
-                    size = f" ({prefix}{workers} workers)"
+                free = (
+                    ""
+                    if refusal is None
+                    else f"; {refusal.free_cpus} CPUs and "
+                    f"{refusal.free_memory_bytes} bytes free"
+                )
                 say(
-                    f"host-work: {label}{size} waits for "
-                    f"{', '.join(holders)} ({now - started:.0f} s)"
+                    f"host-work: {label} ({demand.minimum_cpus or demand.cpus}-"
+                    f"{demand.cpus} workers of {demand.bytes_per_cpu} bytes) waits "
+                    f"for {', '.join(holders)} ({now - started:.0f} s{free})"
                 )
                 reported, first = now, False
             time.sleep(_POLL_SECONDS)
@@ -1106,8 +1120,8 @@ def host_work_slot(
     work: HostWorkClass,
     say: Callable[[str], None],
     clock: Callable[[], float] = time.monotonic,
-    demand: HostWorkDemand | None = None,
-    budget: HostWorkBudget | None = None,
+    demand: Demand | None = None,
+    budget: HostBudget | None = None,
 ) -> Generator[HostWorkAdmission]:
     """Hold this host's heavy-work slot of the job's class for the body.
 
@@ -1124,8 +1138,8 @@ def host_work_slot(
     landing's tests that run a consumer gate would wait for their own landing.
 
     Development work with a ``demand`` holds a share instead of the whole
-    slot (``HostWorkBudget.fits``); the admission names the grant, and the
-    job sizes its workers to it. ``budget`` defaults to this host's. Work
+    slot (``admit``); the admission names the lease, and the job sizes
+    its workers to it and takes its kill limit from it. ``budget`` defaults to this host's. Work
     without one waits until no share is live and holds the class alone.
     """
     state_dir.mkdir(parents=True, exist_ok=True)
@@ -1139,7 +1153,7 @@ def host_work_slot(
     started = clock()
     held: list[tuple[Path, BinaryIO]] = []
     share: tuple[Path, BinaryIO] | None = None
-    grant: HostWorkGrant | None = None
+    lease: Lease | None = None
     try:
         rank = work.queue_rank
         if integration:
@@ -1150,11 +1164,11 @@ def host_work_slot(
             while not integration and _live_grants(heavy):
                 time.sleep(_POLL_SECONDS)
         else:
-            grant, share = _acquire_share(
+            lease, share = _acquire_share(
                 heavy, label, demand, budget, say, clock, rank
             )
         _HELD_SLOTS.add(slot)
-        yield HostWorkAdmission(clock() - started, grant)
+        yield HostWorkAdmission(clock() - started, lease)
     finally:
         _HELD_SLOTS.discard(slot)
         if share is not None:

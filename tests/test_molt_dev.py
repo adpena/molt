@@ -113,10 +113,10 @@ def _private_host_work_slot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     )
     gib = 1 << 30
     monkeypatch.setattr(
-        host_capacity.HostWorkBudget,
+        host_capacity.HostBudget,
         "observe",
         classmethod(
-            lambda _cls: host_capacity.HostWorkBudget(
+            lambda _cls: host_capacity.HostBudget(
                 host_capacity.cpu_count(), 32 * gib, 24 * gib
             )
         ),
@@ -4496,9 +4496,7 @@ def test_development_gate_groups_release_their_host_share(
     from tools.molt_dev_policy import LandingMode
     from tools.molt_dev_precheck import GateRun
 
-    requests: list[
-        tuple[host_capacity.HostWorkClass, host_capacity.HostWorkDemand | None]
-    ] = []
+    requests: list[tuple[host_capacity.HostWorkClass, host_capacity.Demand | None]] = []
 
     now = 0.0
     waited = 90.0 if mode == "try-run" else 0.0
@@ -4508,7 +4506,7 @@ def test_development_gate_groups_release_their_host_share(
         else None
     )
     admissions: list[tuple[str, int | None]] = []
-    active: host_capacity.HostWorkDemand | None = None
+    active: host_capacity.Demand | None = None
 
     @contextmanager
     def slot(
@@ -4517,19 +4515,21 @@ def test_development_gate_groups_release_their_host_share(
         label: str,
         work: host_capacity.HostWorkClass,
         say: Callable[[str], None],
-        demand: host_capacity.HostWorkDemand | None = None,
+        demand: host_capacity.Demand | None = None,
         **_kwargs: object,
     ) -> Iterator[host_capacity.HostWorkAdmission]:
         nonlocal active, now
         assert active is None
         requests.append((work, demand))
         active = demand
-        try_memory = None if demand is None else demand.bytes_per_worker
+        try_memory = None if demand is None else demand.bytes_per_cpu
         admissions.append(("admit", try_memory))
         grant = (
             None
             if demand is None
-            else host_capacity.HostWorkGrant(demand.workers, demand.workers)
+            else host_capacity.Lease(
+                demand.cpus, demand.memory_bytes, demand.memory_bytes
+            )
         )
         now += waited
         try:
@@ -4553,9 +4553,7 @@ def test_development_gate_groups_release_their_host_share(
         now += 1.0
         assert streams is not None
         path_name = next(part for part in command if part.startswith("tests/"))
-        admissions.append(
-            (path_name, None if active is None else active.bytes_per_worker)
-        )
+        admissions.append((path_name, None if active is None else active.bytes_per_cpu))
         for path in streams:
             path.open("x").close()
         return _gate_outcome(0, "", "", None)
@@ -4626,8 +4624,8 @@ def test_development_gate_groups_release_their_host_share(
             else host_capacity.HostWorkClass.DEVELOPMENT
         )
         assert requests == [
-            (work, host_capacity.HostWorkDemand(1, 3 << 30, 1)),
-            (work, host_capacity.HostWorkDemand(3, 1 << 30, 1)),
+            (work, host_capacity.Demand(1, 3 << 30, 1)),
+            (work, host_capacity.Demand(3, 1 << 30, 1)),
         ]
         assert admissions == [
             ("admit", 3 << 30),
@@ -6323,8 +6321,8 @@ def test_landing_gate_memory_uses_its_own_envelope(tmp_path: Path) -> None:
     cargo = SelectedGate(("cargo", "check"), ("cargo",))
     testing = molt_dev_gates._gate_work_demand(tests, tmp_path, 6)
     building = molt_dev_gates._gate_work_demand(cargo, tmp_path, 6)
-    assert (testing.workers, testing.bytes_per_worker) == (6, int(6.25 * 1024**3))
-    assert (building.workers, building.bytes_per_worker) == (1, 8 << 30)
+    assert (testing.cpus, testing.bytes_per_cpu) == (6, int(6.25 * 1024**3))
+    assert (building.cpus, building.bytes_per_cpu) == (1, 8 << 30)
 
 
 def test_landing_gate_executor_projects_the_live_host_grant(
@@ -6371,7 +6369,7 @@ def test_landing_gate_executor_projects_the_live_host_grant(
     monkeypatch.delenv("CARGO_BUILD_JOBS", raising=False)
     runtime = replace(
         _heavy_runtime(molt_dev_gates, tmp_path, gates, run),
-        host_grant=host_capacity.HostWorkGrant(1, 1 << 30),
+        host_lease=host_capacity.Lease(1, 1 << 30, 1 << 30),
     )
     molt_dev_gates.run_selected_gates(gates, runtime, [], host_limit=lambda: 6)
     assert len(calls) == 2
@@ -6469,7 +6467,7 @@ def test_a_building_pytest_session_counts_as_a_session_and_waits_for_earlier_bui
     runtime = replace(
         _heavy_runtime(molt_dev_gates, tmp_path, gates, run_captured_gate),
         integration=False,
-        host_grant=host_capacity.HostWorkGrant(8, 64 << 30),
+        host_lease=host_capacity.Lease(8, 64 << 30, 64 << 30),
     )
     molt_dev_gates._run_heavy_gates(
         list(enumerate(gates, start=1)), runtime, [], host_limit=lambda: 8

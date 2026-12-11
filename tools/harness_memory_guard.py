@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import contextlib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import json
 import math
 import os
@@ -1277,10 +1277,21 @@ def guarded_completed_process(
             "dynamic_total_rss": resolved_limits.dynamic_total_rss,
         }
     )
+    sentinel_limits = resolved_limits
+    if memory_lease is not None:
+        # The repository sentinel stops at the lease's limit too, fixed.
+        lease_gb = memory_lease.ledger.budget_kb / (1024 * 1024)
+        sentinel_limits = replace(
+            resolved_limits,
+            max_process_rss_gb=lease_gb,
+            max_total_rss_gb=lease_gb,
+            dynamic_process_rss=False,
+            dynamic_total_rss=False,
+        )
     sentinel_context = (
         contextlib.nullcontext(None)
         if sampling_scope == "owned_tree"
-        else _auto_repo_sentinel(prefix=prefix, env=env, limits=resolved_limits)
+        else _auto_repo_sentinel(prefix=prefix, env=env, limits=sentinel_limits)
     )
     with sentinel_context:
         default_progress_label = (

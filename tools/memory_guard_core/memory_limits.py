@@ -15,10 +15,6 @@ DEFAULT_MAX_GLOBAL_RSS_GB = 36.0
 DEFAULT_HARD_MAX_RSS_GB = 112.0
 DEFAULT_HARD_MAX_GLOBAL_RSS_GB = 4096.0
 DEFAULT_HARD_MAX_CHILD_RLIMIT_GB = 4096.0
-# The reserve is the host capacity authority's rule, in the guard's GB.
-DEFAULT_MEMORY_RESERVE_FRACTION = host_capacity.RESERVE_FRACTION
-DEFAULT_MEMORY_RESERVE_MIN_GB = host_capacity.RESERVE_MIN_BYTES / 1024**3
-DEFAULT_MEMORY_RESERVE_MAX_GB = host_capacity.RESERVE_MAX_BYTES / 1024**3
 DEFAULT_GLOBAL_FRACTION_OF_USABLE = 0.97
 DEFAULT_TOTAL_FRACTION_OF_GLOBAL = 0.60
 DEFAULT_PROCESS_FRACTION_OF_TOTAL = 0.90
@@ -152,16 +148,14 @@ def adaptive_memory_budget(
     )
     if reserve_override is not None:
         reserve_gb = reserve_override
-    elif physical_gb is not None:
-        reserve_gb = min(
-            DEFAULT_MEMORY_RESERVE_MAX_GB,
-            max(
-                DEFAULT_MEMORY_RESERVE_MIN_GB,
-                physical_gb * DEFAULT_MEMORY_RESERVE_FRACTION,
-            ),
-        )
     else:
-        reserve_gb = DEFAULT_MEMORY_RESERVE_MIN_GB
+        # The host capacity authority's reserve, in the guard's GB.
+        reserve_gb = (
+            host_capacity.reserve_bytes(
+                None if physical_gb is None else int(physical_gb * 1024**3)
+            )
+            / 1024**3
+        )
 
     if available_gb is not None:
         usable_gb = available_gb - reserve_gb
