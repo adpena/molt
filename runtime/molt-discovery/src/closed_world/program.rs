@@ -2559,7 +2559,7 @@ mod tests {
 
     #[test]
     fn selected_intrinsic_normal_result_preserves_handler_and_requalifies_on_profile_change() {
-        use crate::catalog_generated::{IdentityMask, PythonIdentity};
+        use molt_python_identity::{IdentityMask, PythonIdentity};
 
         let text = concat!(
             "import neutral\n",

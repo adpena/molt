@@ -12,9 +12,10 @@ use std::collections::BTreeSet;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
-use crate::catalog_generated::{IdentityMask, OTHER_IDENTITY, PythonIdentity};
+use crate::catalog_generated::OTHER_IDENTITY;
 use crate::tree::SourceKey;
 use crate::value::Scalar;
+use molt_python_identity::{IdentityMask, PythonIdentity};
 
 use super::intern::{Id, Interner};
 

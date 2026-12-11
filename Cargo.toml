@@ -50,6 +50,7 @@ members = [
     "runtime/molt-gpu",
     "runtime/molt-gpu-runtime",
     "runtime/molt-ir",
+    "runtime/molt-python-identity",
     "runtime/molt-python-text",
     "runtime/molt-python-codec",
     "runtime/molt-text-storage",

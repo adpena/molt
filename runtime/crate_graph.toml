@@ -95,6 +95,12 @@ layer = 0
 role = "build-record schema and host input admission over stable source generations"
 
 [[crate]]
+name = "molt-python-identity"
+runtime_layer = "outside"
+layer = 0
+role = "dependency-free closed compiler identities of Python objects, generated from the identity catalog and shared by source analysis and IR"
+
+[[crate]]
 name = "molt-python-text"
 runtime_layer = "outside"
 layer = 0

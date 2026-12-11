@@ -17,8 +17,9 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
-use crate::catalog_generated::{FEATURE_DEPENDENT_NONE_INTRINSICS, IdentityMask};
+use crate::catalog_generated::FEATURE_DEPENDENT_NONE_INTRINSICS;
 use crate::closed_world::cfg::{NameId, Names};
+use molt_python_identity::IdentityMask;
 
 /// The module globals a callback may rebind.
 #[derive(Clone, Debug, PartialEq, Eq)]

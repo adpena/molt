@@ -5,13 +5,14 @@
 //! invoking it is callback-free; an exact output kind is not permission to
 //! elide evaluation or dispatch.
 
-use crate::catalog_generated::{BuiltinShape, OTHER_IDENTITY, PythonIdentity};
+use crate::catalog_generated::{BuiltinShape, OTHER_IDENTITY};
 use crate::effects_generated::{
     PYTHON_EFFECT_ALLOCATES, PYTHON_EFFECT_EXECUTES_ARBITRARY_PYTHON,
     PYTHON_EFFECT_INVOKES_ITERATION_CALLBACK, PYTHON_EFFECT_RAISES,
     PYTHON_EFFECT_READS_OBJECT_STATE, PythonEffectMask,
 };
 use crate::value::{PyInt, Scalar};
+use molt_python_identity::PythonIdentity;
 
 use super::result::{Kind, ResultId, Results};
 

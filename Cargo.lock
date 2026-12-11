@@ -2701,6 +2701,7 @@ dependencies = [
  "molt-ir",
  "molt-passes",
  "molt-python-codec",
+ "molt-python-identity",
  "molt-source-capture",
  "molt-tir",
  "object 0.40.0",
@@ -2798,6 +2799,7 @@ dependencies = [
  "flate2",
  "indexmap",
  "molt-lang-obj-model",
+ "molt-python-identity",
  "molt-python-text",
  "num-bigint 0.5.1",
  "num-traits",
@@ -2967,6 +2969,10 @@ dependencies = [
  "memchr",
  "molt-text-storage",
 ]
+
+[[package]]
+name = "molt-python-identity"
+version = "0.1.0"
 
 [[package]]
 name = "molt-python-text"

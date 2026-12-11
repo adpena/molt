@@ -16320,6 +16320,7 @@ def test_backend_source_paths_are_feature_aware() -> None:
         "vendor/rust/ruff_unicode_names2",
         # Shared source text and codec representation used by discovery and IR.
         "runtime/molt-python-codec",
+        "runtime/molt-python-identity",
         "runtime/molt-python-text",
         "runtime/molt-text-storage",
         # molt-discovery's recorded-corpus tests read gzip fixtures through

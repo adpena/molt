@@ -424,7 +424,8 @@ fn program_source_closure_refuses_invalid_catalogs_and_roots() {
 fn class_visible_deferred_annotations_keep_live_lookup_and_delay_imports() {
     use super::premise::CallbackWritable;
     use super::transfer::{CodeRebinding, UnitPolicy, module_expression_identities};
-    use crate::catalog_generated::{OTHER_IDENTITY, PythonIdentity};
+    use crate::catalog_generated::OTHER_IDENTITY;
+    use molt_python_identity::PythonIdentity;
     let code = concat!(
         "class Local:\n",
         "    def f(self, item: dict[str, __import__('late')]): pass\n",
@@ -1540,7 +1541,7 @@ fn reaching_source_kinds(
 }
 
 /// A Python identity mask (an arbitrary-precision JSON integer) as bits.
-pub(super) fn mask_of<const N: usize>(value: &serde_json::Value) -> crate::mask::Bits<N> {
+pub(super) fn mask_of<const N: usize>(value: &serde_json::Value) -> molt_python_identity::Bits<N> {
     let text = match value {
         serde_json::Value::String(text) if !text.starts_with("0x") => {
             // A decimal integer too wide for a JSON number.
@@ -1553,7 +1554,7 @@ pub(super) fn mask_of<const N: usize>(value: &serde_json::Value) -> crate::mask:
                     carry = wide >> 64;
                 }
             }
-            return crate::mask::Bits(words);
+            return molt_python_identity::Bits(words);
         }
         serde_json::Value::String(text) => text.clone(),
         serde_json::Value::Object(map) => map["$int"].as_str().expect("a hex int").to_owned(),
@@ -1565,7 +1566,7 @@ pub(super) fn mask_of<const N: usize>(value: &serde_json::Value) -> crate::mask:
         words[index] = u64::from_str_radix(std::str::from_utf8(chunk).expect("ascii"), 16)
             .expect("hex digits");
     }
-    crate::mask::Bits(words)
+    molt_python_identity::Bits(words)
 }
 
 /// The callback premise and non-canonical imports of a compacted fixture
@@ -1702,7 +1703,7 @@ fn function_bindings_fixture_agrees_with_python() {
                         == *owner
                 })
                 .expect("the activation's function");
-            let recorded: HashMap<String, crate::catalog_generated::IdentityMask> =
+            let recorded: HashMap<String, molt_python_identity::IdentityMask> =
                 record["expressions"]
                     .as_array()
                     .expect("expressions")
@@ -1783,27 +1784,25 @@ fn module_bindings_fixture_agrees_with_python() {
         let mut table = super::table::module_table(&tree, target);
         let (callback, noncanonical) = compact_premise(policy, &mut table);
         let unit = compact_unit(policy, &callback, &noncanonical);
-        let recorded: HashMap<
-            (u32, u32, u32, u32, String),
-            crate::catalog_generated::IdentityMask,
-        > = record["expressions"]
-            .as_array()
-            .expect("expressions")
-            .iter()
-            .map(|row| {
-                let at = |index: usize| row[index].as_u64().expect("a position") as u32;
-                (
+        let recorded: HashMap<(u32, u32, u32, u32, String), molt_python_identity::IdentityMask> =
+            record["expressions"]
+                .as_array()
+                .expect("expressions")
+                .iter()
+                .map(|row| {
+                    let at = |index: usize| row[index].as_u64().expect("a position") as u32;
                     (
-                        at(0),
-                        at(1),
-                        at(2),
-                        at(3),
-                        row[4].as_str().expect("a kind").to_owned(),
-                    ),
-                    mask_of::<4>(&row[5]),
-                )
-            })
-            .collect();
+                        (
+                            at(0),
+                            at(1),
+                            at(2),
+                            at(3),
+                            row[4].as_str().expect("a kind").to_owned(),
+                        ),
+                        mask_of::<4>(&row[5]),
+                    )
+                })
+                .collect();
         for (node, identities) in module_expression_identities(&tree, &table, &unit) {
             let key = tree.source_key(node);
             let Some(expected) = recorded.get(&(
@@ -2363,12 +2362,12 @@ fn unit_agreement(
             serde_json::Value::Array(expected_attributes)
         );
     }
-    let found_callables: Vec<(serde_json::Value, crate::catalog_generated::IdentityMask)> = found
+    let found_callables: Vec<(serde_json::Value, molt_python_identity::IdentityMask)> = found
         .callables
         .iter()
         .map(|&(key, mask)| (key_json(key), mask))
         .collect();
-    let expected_callables: Vec<(serde_json::Value, crate::catalog_generated::IdentityMask)> =
+    let expected_callables: Vec<(serde_json::Value, molt_python_identity::IdentityMask)> =
         output["source_values"]["callables"]
             .as_array()
             .cloned()
@@ -2495,7 +2494,7 @@ fn unit_agreement(
             keys.iter().map(|&key| key_json(key)).collect(),
         ))
     };
-    let found_calls: Vec<(serde_json::Value, crate::catalog_generated::IdentityMask)> = found
+    let found_calls: Vec<(serde_json::Value, molt_python_identity::IdentityMask)> = found
         .calls
         .iter()
         .map(|call| {
@@ -2528,7 +2527,7 @@ fn unit_agreement(
             )
         })
         .collect();
-    let expected_calls: Vec<(serde_json::Value, crate::catalog_generated::IdentityMask)> =
+    let expected_calls: Vec<(serde_json::Value, molt_python_identity::IdentityMask)> =
         output["source_values"]["calls"]
             .as_array()
             .cloned()
@@ -2563,7 +2562,7 @@ fn unit_agreement(
             .collect();
     let calls = found_calls == expected_calls;
     if !calls {
-        let show = |rows: &[(serde_json::Value, crate::catalog_generated::IdentityMask)]| {
+        let show = |rows: &[(serde_json::Value, molt_python_identity::IdentityMask)]| {
             serde_json::Value::Array(rows.iter().map(|(row, _)| row.clone()).collect())
         };
         eprintln!(
@@ -2592,23 +2591,22 @@ fn unit_agreement(
             serde_json::Value::Array(expected_completions)
         );
     }
-    let found_call_imports: Vec<(serde_json::Value, crate::catalog_generated::IdentityMask)> =
-        found
-            .call_imports
-            .iter()
-            .map(|plan| {
-                (
-                    serde_json::json!([
-                        site_json(&plan.site),
-                        plan.returned_modules,
-                        keys(&plan.returned_sources),
-                        keys(&plan.returned_exposed),
-                    ]),
-                    plan.identities,
-                )
-            })
-            .collect();
-    let expected_call_imports: Vec<(serde_json::Value, crate::catalog_generated::IdentityMask)> =
+    let found_call_imports: Vec<(serde_json::Value, molt_python_identity::IdentityMask)> = found
+        .call_imports
+        .iter()
+        .map(|plan| {
+            (
+                serde_json::json!([
+                    site_json(&plan.site),
+                    plan.returned_modules,
+                    keys(&plan.returned_sources),
+                    keys(&plan.returned_exposed),
+                ]),
+                plan.identities,
+            )
+        })
+        .collect();
+    let expected_call_imports: Vec<(serde_json::Value, molt_python_identity::IdentityMask)> =
         output["source_values"]["call_imports"]
             .as_array()
             .cloned()
@@ -2658,7 +2656,7 @@ fn unit_agreement(
         );
     }
     if !call_imports {
-        let show = |rows: &[(serde_json::Value, crate::catalog_generated::IdentityMask)]| {
+        let show = |rows: &[(serde_json::Value, molt_python_identity::IdentityMask)]| {
             serde_json::Value::Array(rows.iter().map(|(row, _)| row.clone()).collect())
         };
         eprintln!(
@@ -3772,13 +3770,12 @@ fn function_facts_against_recorded_bindings() {
             activation_arguments: &[],
             code_rebinding: super::transfer::CodeRebinding::Closed,
         };
-        let recorded: HashMap<String, crate::catalog_generated::IdentityMask> =
-            record["expressions"]
-                .as_array()
-                .expect("expressions")
-                .iter()
-                .map(|row| (row[0].to_string(), mask_of::<4>(&row[1])))
-                .collect();
+        let recorded: HashMap<String, molt_python_identity::IdentityMask> = record["expressions"]
+            .as_array()
+            .expect("expressions")
+            .iter()
+            .map(|row| (row[0].to_string(), mask_of::<4>(&row[1])))
+            .collect();
         units += 1;
         let mut evaluation = ModuleEvaluation::new(&tree, &table, &unit);
         for (node, identities) in evaluation.function_identities(definition) {
@@ -3922,7 +3919,8 @@ def use(left, right, sink, alternate, index):
 fn truth_conversion_clobbers_bindings_on_normal_and_exceptional_edges() {
     use super::premise::CallbackWritable;
     use super::transfer::{CodeRebinding, ModuleEvaluation, UnitPolicy};
-    use crate::catalog_generated::{OTHER_IDENTITY, PythonIdentity};
+    use crate::catalog_generated::OTHER_IDENTITY;
+    use molt_python_identity::PythonIdentity;
 
     for (source, may_rebind) in [
         (

@@ -12,13 +12,14 @@ use super::{
     CatalogLookup, CatalogModules, ModuleDiscovery, ModuleId, ProgramModule, SourceAdmission,
     UnitDiscovery,
 };
-use crate::catalog_generated::{PythonIdentity, UNBOUND_IDENTITY};
+use crate::catalog_generated::UNBOUND_IDENTITY;
 use crate::closed_world::cfg::NameId;
 use crate::closed_world::incidences::Incidences;
 use crate::closed_world::scan::{SourceBinding, UnitScan};
 use crate::closed_world::scope::{ScopeId, Storage};
 use crate::closed_world::transfer::ModuleEvaluation;
 use crate::tree::SourceKey;
+use molt_python_identity::PythonIdentity;
 
 /// A function declaration, identified in its own module's source.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

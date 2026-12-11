@@ -35,13 +35,13 @@ use std::collections::{HashMap, HashSet};
 
 use crate::catalog_generated::{
     ALL_INTRINSIC_CALLABLE_IDENTITIES, ElementProtocol, IMPORT_MACHINERY_CALL_IDENTITIES,
-    INERT_ALIAS_OWNER_IDENTITIES, INTRINSIC_ACQUISITION_IDENTITIES, IdentityMask,
-    LOCALS_READER_CALL_IDENTITIES, MemberMask, NAMESPACE_READER_CALL_IDENTITIES,
-    NATIVE_SELECTOR_CONSTRUCTORS, OPTIONAL_INTRINSIC_ACQUISITION_IDENTITIES, OTHER_IDENTITY,
-    PythonIdentity, PythonMember, SOURCE_CALLABLE_IDENTITIES, TargetProperty, UNBOUND_IDENTITY,
-    USER_CALLABLE_IDENTITIES, builtin_identity, builtin_shape, canonical_import_identity,
-    canonical_member_identities, compiler_intrinsic_callable, intrinsic_attribute_read,
-    intrinsic_callable_identity, intrinsic_namespace_entry_read, intrinsic_target_property,
+    INERT_ALIAS_OWNER_IDENTITIES, INTRINSIC_ACQUISITION_IDENTITIES, LOCALS_READER_CALL_IDENTITIES,
+    NAMESPACE_READER_CALL_IDENTITIES, NATIVE_SELECTOR_CONSTRUCTORS,
+    OPTIONAL_INTRINSIC_ACQUISITION_IDENTITIES, OTHER_IDENTITY, SOURCE_CALLABLE_IDENTITIES,
+    TargetProperty, UNBOUND_IDENTITY, USER_CALLABLE_IDENTITIES, builtin_identity, builtin_shape,
+    canonical_import_identity, canonical_member_identities, compiler_intrinsic_callable,
+    intrinsic_attribute_read, intrinsic_callable_identity, intrinsic_namespace_entry_read,
+    intrinsic_target_property,
 };
 use crate::closed_world::cfg::{
     BlockId, EffectKind, Event, NameId, Terminator, Var, WriteSource, globals_keyed_call,
@@ -56,6 +56,7 @@ use crate::facts::builtin_shapes::{
 };
 use crate::facts::effects;
 use crate::facts::result::{Deferred, DemandPhase, ResultId, Results};
+use molt_python_identity::{IdentityMask, MemberMask, PythonIdentity, PythonMember};
 
 /// No effects (`NO_EFFECTS`).
 const NO_EFFECTS: PythonEffectMask = 0;

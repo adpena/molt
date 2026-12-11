@@ -16,11 +16,11 @@ use molt_discovery::closed_world::program::{
 };
 use molt_discovery::closed_world::scan::ModuleContext;
 use molt_discovery::closed_world::transfer::{CodeRebinding, UnitPolicy};
-use molt_discovery::mask::Bits;
 use molt_discovery::namespace_summary::{NamespaceSummary, namespace_summary};
 use molt_discovery::{SourceKey, TargetMinor};
 use molt_ir::addressed_program::FunctionDigest;
 use molt_ir::deterministic_hash::{HashMap, HashSet};
+use molt_python_identity::Bits;
 
 use super::protocol::schema_generated as wire;
 use super::syntax_facts::{is_sha256, source_text, text_key};

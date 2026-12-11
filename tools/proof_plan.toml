@@ -4693,6 +4693,7 @@ globs = [
   "src/molt/cli/link_preparation.py",
   "tests/cli/test_link_preparation.py",
   "runtime/molt-discovery/**",
+  "runtime/molt-python-identity/**",
   # The closed-world core's recorded oracles and their recorder (HF-938):
   # a fixture-only change still runs the crate's differentials.
   "tests/fixtures/molt_discovery/**",

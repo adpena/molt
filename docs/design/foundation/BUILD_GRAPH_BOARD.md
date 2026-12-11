@@ -47,6 +47,7 @@ None  -  every dependency edge respects the declared layer ordering.
 | 2 | `molt-runtime-asyncio` | L3 | molt-cext-discovery, molt-runtime |
 | 2 | `molt-runtime-audit` | L3 | molt-cext-discovery, molt-runtime |
 | 2 | `molt-runtime-collections` | L3 | molt-cext-discovery, molt-runtime |
+| 2 | `molt-python-identity` | L0 | molt-backend, molt-discovery |
 | 2 | `molt-runtime-compression` | L5 | molt-cext-discovery, molt-runtime |
 | 2 | `molt-runtime-constants` | L3 | molt-cext-discovery, molt-runtime |
 | 2 | `molt-runtime-crypto` | L5 | molt-cext-discovery, molt-runtime |
@@ -82,7 +83,7 @@ None  -  every dependency edge respects the declared layer ordering.
 
 ## Declared layer map (`runtime/crate_graph.toml`)
 
-- **Layer 0:** `cranelift-object`, `molt-artifact-publish`, `molt-build-record`, `molt-codegen-abi`, `molt-db`, `molt-gpu`, `molt-harness`, `molt-host-process`, `molt-ir`, `molt-llvm-link`, `molt-python-text`, `molt-runtime-platform`, `molt-runtime-protobuf`, `molt-source-capture`, `molt-text-storage`, `zlib-rs`
+- **Layer 0:** `cranelift-object`, `molt-artifact-publish`, `molt-build-record`, `molt-codegen-abi`, `molt-db`, `molt-gpu`, `molt-harness`, `molt-host-process`, `molt-ir`, `molt-llvm-link`, `molt-python-identity`, `molt-python-text`, `molt-runtime-platform`, `molt-runtime-protobuf`, `molt-source-capture`, `molt-text-storage`, `zlib-rs`
 - **Layer 1:** `molt-lang-obj-model`, `molt-launcher`, `molt-passes`, `molt-python-codec`, `molt-wasm-facts`, `molt-worker`
 - **Layer 2:** `molt-discovery`, `molt-runtime-core`, `molt-tir`
 - **Layer 3:** `molt-backend-native`, `molt-gpu-runtime`, `molt-lang-cpython-abi`, `molt-runtime-asyncio`, `molt-runtime-audit`, `molt-runtime-collections`, `molt-runtime-constants`, `molt-runtime-diagnostics`, `molt-runtime-ipaddress`, `molt-runtime-itertools`, `molt-runtime-logging`, `molt-runtime-math`, `molt-runtime-regex`, `molt-runtime-resource`, `molt-runtime-stringprep`, `molt-runtime-tk`, `molt-runtime-vfs`, `molt-runtime-xml`, `molt-runtime-zoneinfo`, `molt-stdlib-graphlib`, `molt-stdlib-text`

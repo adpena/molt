@@ -18,7 +18,6 @@ pub mod filesystem;
 pub mod lexical;
 mod literal;
 pub mod lower;
-pub mod mask;
 pub mod module_names;
 pub mod namespace_summary;
 #[cfg(test)]

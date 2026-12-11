@@ -19,6 +19,7 @@ build-inputs = [
 molt-artifact-publish = { path = "../molt-artifact-publish" }
 molt-codegen-abi = { path = "../molt-codegen-abi" }
 molt-discovery = { path = "../molt-discovery" }
+molt-python-identity = { path = "../molt-python-identity" }
 molt-ir = { path = "../molt-ir" }
 molt-python-codec = { path = "../molt-python-codec" }
 molt-passes = { path = "../molt-passes" }

@@ -10519,6 +10519,7 @@
           "src/molt/cli/link_preparation.py",
           "tests/cli/test_link_preparation.py",
           "runtime/molt-discovery/**",
+          "runtime/molt-python-identity/**",
           "tests/fixtures/molt_discovery/**",
           "tools/record_discovery_vectors.py"
         ],

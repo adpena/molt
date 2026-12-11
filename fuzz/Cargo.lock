@@ -561,6 +561,7 @@ dependencies = [
  "molt-ir",
  "molt-passes",
  "molt-python-codec",
+ "molt-python-identity",
  "molt-tir",
  "object",
  "rmp",
@@ -582,6 +583,7 @@ version = "0.1.0"
 dependencies = [
  "indexmap",
  "molt-lang-obj-model",
+ "molt-python-identity",
  "molt-python-text",
  "num-bigint",
  "num-traits",
@@ -659,6 +661,10 @@ dependencies = [
  "memchr",
  "molt-text-storage",
 ]
+
+[[package]]
+name = "molt-python-identity"
+version = "0.1.0"
 
 [[package]]
 name = "molt-python-text"

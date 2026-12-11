@@ -2,7 +2,7 @@
 //! binding flow's effect constants), over the generated effect-mask
 //! authority (`effects_generated`). Each rule reads only result facts.
 
-use crate::catalog_generated::{IdentityMask, RELEASE_ROOTED_IDENTITIES};
+use crate::catalog_generated::RELEASE_ROOTED_IDENTITIES;
 use crate::effects_generated::{
     PYTHON_EFFECT_ALLOCATES as ALLOCATES,
     PYTHON_EFFECT_EXECUTES_ARBITRARY_PYTHON as EXECUTES_ARBITRARY_PYTHON,
@@ -24,6 +24,7 @@ use crate::effects_generated::{
     PYTHON_EFFECT_WRITES_OBJECT_STATE as WRITES_OBJECT_STATE, PythonEffectMask,
 };
 use crate::facts::result::{Kind, ResultId, Results};
+use molt_python_identity::IdentityMask;
 
 /// The effects that forbid eliding the evaluated callee temporary
 /// (`_CALLEE_ELISION_FORBIDDEN_EFFECTS`): any of them may publish or replace

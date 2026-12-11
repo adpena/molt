@@ -19,8 +19,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::OnceLock;
 
 use crate::catalog_generated::{
-    IMPORT_CALLABLE_IDENTITIES, IdentityMask, ImportArgumentRole, ImportBehavior, ImportCallable,
-    PythonIdentity, SOURCE_CALLABLE_IDENTITIES, import_callable,
+    IMPORT_CALLABLE_IDENTITIES, ImportArgumentRole, ImportBehavior, ImportCallable,
+    SOURCE_CALLABLE_IDENTITIES, import_callable,
 };
 use crate::closed_world::cfg::{Cfg, Event, Terminator};
 pub use crate::closed_world::exports::{ExportUncertainty, SourceAllExports};
@@ -34,6 +34,7 @@ use crate::closed_world::transfer::{
 use crate::facts::result::DemandPhase;
 use crate::tree::{Node, NodeId, SourceKey, Tree};
 use crate::value::Scalar;
+use molt_python_identity::{IdentityMask, PythonIdentity};
 
 /// The import context of the scanned module (`ModuleImportContext`).
 #[derive(Clone, Debug, PartialEq, Eq)]

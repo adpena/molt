@@ -20,10 +20,10 @@
 use std::collections::{BTreeSet, HashSet};
 
 use crate::catalog_generated::{
-    BUILTIN_CALLER_FRAME_IDENTITIES, BUILTIN_EXCEPTION_CLASS_IDENTITIES, IdentityMask,
-    UNKNOWN_IDENTITY,
+    BUILTIN_CALLER_FRAME_IDENTITIES, BUILTIN_EXCEPTION_CLASS_IDENTITIES, UNKNOWN_IDENTITY,
 };
 use crate::tree::{Constant, Node, NodeId, Tree};
+use molt_python_identity::IdentityMask;
 
 /// Not a Python identifier, so no attribute name, keyword or module name
 /// equals it (`UNMATCHED_ARGUMENT`); a body that compares with it is not

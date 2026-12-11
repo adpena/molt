@@ -2,7 +2,7 @@
 //!
 //! Python carries identity, member and effect masks as unbounded `int`s.
 //! Each vocabulary here has a width fixed by its generated catalog
-//! (`catalog_generated.rs`), so a mask is a few machine words and set
+//! (`identity_generated.rs`), so a mask is a few machine words and set
 //! algebra is a handful of instructions.
 
 use std::fmt;

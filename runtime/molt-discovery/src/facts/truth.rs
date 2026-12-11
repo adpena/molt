@@ -9,9 +9,10 @@ use std::collections::HashMap;
 
 use ruff_python_ast::{BoolOp, CmpOp, Operator, UnaryOp};
 
-use crate::catalog_generated::{IdentityMask, OTHER_IDENTITY, PythonIdentity};
+use crate::catalog_generated::OTHER_IDENTITY;
 use crate::tree::{Node, NodeId, Tree};
 use crate::value::{PyInt, Scalar};
+use molt_python_identity::{IdentityMask, PythonIdentity};
 
 use super::result::{
     DeferredSet, Fields, Item, Items, Kind, KindSet, ResultData, ResultId, Results,

@@ -170,11 +170,11 @@ pub struct OwnerEvaluationCache {
     retained: Option<ResidentEvaluation>,
     initializer_solves: u64,
     foreign_slots: Vec<Box<str>>,
-    normal_result_reads: crate::catalog_generated::IdentityMask,
+    normal_result_reads: molt_python_identity::IdentityMask,
 }
 
 impl OwnerEvaluationCache {
-    pub fn normal_result_reads(&self) -> crate::catalog_generated::IdentityMask {
+    pub fn normal_result_reads(&self) -> molt_python_identity::IdentityMask {
         self.normal_result_reads
     }
 
