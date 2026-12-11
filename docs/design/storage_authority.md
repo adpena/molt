@@ -988,3 +988,111 @@ kinds, the disk guard's lane-glob variable, the `lane_globs` parameter of
 checkout targets in the checkout-state candidate set. `gc`, `ensure_free`
 (with `collect`, `collect_due` and the hot budget pass), checkout retirement
 and `storage trim` reach Cargo targets only through the collector.
+
+## Disk use: store each byte once, and know what a unit of work costs (2026-12-10)
+
+On 2026-12-10 the disk floor stopped work three times: two landings on
+molt-linux and one post-submit verdict on molt-gate after 95 minutes
+(HF-1113, HF-1114). The owner ruled: "that shouldn't be a problem that we
+ever have to deal with. That needs a permanent fix", then "It's probably
+also using too much space to begin with", and asked that the review below
+enter this design and the ledger. This section is the review of our disk
+use against the practice of build systems, Cargo, storage operations,
+continuous integration and garbage collection. It adds requirements to the
+four slices above; it adds no second mechanism.
+
+**Finding.** The disks are not too small. We store the same bytes several
+times, keep outputs after their run ends, and have no number for what one
+unit of work should cost.
+
+**Measured (2026-12-10).**
+
+| Host, object | Size | Fact |
+|---|---|---|
+| molt-linux, slot-0 Cargo target | about 76 GB | `dev-fast` 39 GB, `.molt-toolchains` 20 GB, `.molt-products` 5.4 GB, `debug` 4.8 GB, `release-fast` 4.1 GB |
+| molt-linux, test outputs in that target | 16.8 GiB | 5,408 `<pid>-<seq>` directories under 56 `molt-test-artifacts` roots; nothing removed them. One test held 7.3 GB: 165 runs of about 215 MB |
+| molt-linux, kache store | 24.6 GiB | 19.9 GiB private, 4.7 GiB cloned into targets: a second copy of target files |
+| molt-linux, `.molt-toolchains` | 20 GiB | 7 identities, all written within 9 hours by different command kinds |
+| molt-linux, `dev-fast/build` | 496 crate directories | `molt-backend` has 97 unit hashes, `molt-lang-cpython-abi` 136, `molt-ir` 77 |
+| molt-gate, kache daemon | cap 40 GiB on a 200 GB disk | started 2026-12-06 and never restarted; recover threshold 26,843,545,600 bytes, equal to the admission floor |
+| molt-linux, free space | 42.87 GB | under the daemon's 42.95 GB recovery line, so it evicts on every build |
+
+**Requirements, by the practice they come from.**
+
+1. *One store, links into it* (Bazel, Buck, Nix). A file that the cache and
+   a target both hold exists once. On a volume with clone support the
+   restore clones; on ext4 the target file is a hard link to the store
+   entry. A rebuilt file must replace the link, never write through it.
+2. *Content addressing before identity directories.* Two toolchain or
+   product identities that share files share their bytes. A new identity
+   costs its difference, not a full copy.
+3. *An output dies with its run.* A test's output directory is an action
+   output: the creator removes it when the test passes, a declared reader
+   removes it after capture, and the collector retires what a dead process
+   left. A failing test keeps its directory for diagnosis.
+4. *Few build variants, each with a named consumer* (Cargo, rustc). Every
+   distinct profile, feature set, target and flag set forks the dependency
+   graph under it. The set of variants we build is one declared table; a
+   variant without a gate or product that asks for it is deleted. Cells
+   whose feature sets only add to each other share one build.
+5. *Debug information is a measured choice.* Each profile states its debug
+   level and split setting with the bytes it costs and the consumer that
+   needs it.
+6. *A budget, not only a floor* (storage operations). Each host profile has
+   one budget in `StorageSettings` (slice 1): floor + headroom for the
+   largest declared job growth + cache cap + target allowance <= device
+   size. The cache cap and the cache's recover threshold are derived from
+   it. The recover threshold lies above the admission floor by the
+   headroom; two thresholds never meet.
+7. *A daemon runs the settings it was started with, and we know which.* A
+   long-lived process that holds storage policy records that policy at
+   start. When the computed policy differs, its launcher restarts it while
+   idle.
+8. *Sizes are recorded, not discovered.* The artifact record carries kind
+   and size for every kind at publish (slice 2 for all kinds). A question
+   about disk use is answered from records; a diagnosis needs no `du`.
+9. *Last use is recorded, not guessed.* File modification time is not last
+   use: Cargo does not touch a fresh unit it reuses. Consumers touch the
+   record through the one call slice 2 defines.
+10. *A long run fails in its first minute or not at all* (continuous
+    integration). A run reserves, or at least checks, the space its
+    declared growth needs when it starts and at each step that grows a
+    target. An admission failure names the cap, the targets and the free
+    space.
+11. *Farm hosts are disposable.* A host reaches a known state from an image
+    plus the stores that have an owner. State that accumulates for days
+    without a record is a defect. Slice 4 gives each farm host the same
+    collector over its own disk.
+12. *One collector* (garbage collection). The nine older retirement paths
+    listed above are deleted, each in the slice that replaces it. A second
+    owner of a Cargo target's retention is never added; this is why kache's
+    own unit cleaning stays off.
+13. *Trend, not wall.* The periodic pass reports free space against the
+    budget per host, so pressure is seen before an admission refuses.
+
+**Order of work.** Waste is removed before the budget is sized.
+
+| Stack | Content | Requirements |
+|---|---|---|
+| S1 | Test outputs die with their run | 3 |
+| S2 | Slice 1: `StorageSettings`, thresholds migrated, then the derived budget and the daemon keyed by its settings | 6, 7, 10, 13 |
+| S3 | Records with size and kind for the kache store and test outputs under the one collector; target files link to the store | 1, 8, 9, 12 |
+| S4 | Slice 4: the farm collector; the Mac-side record dependence is deleted | 11, 12 |
+| Later, with a census first | The declared table of build variants; shared bytes across toolchain identities; debug information per profile | 2, 4, 5 |
+
+**Not measured yet.** The share of debug information in `dev-fast`; the
+profile, feature and flag sets behind the 97 unit hashes of `molt-backend`
+and the command that asks for each; what builds the `debug` and `release`
+profiles on a farm host; `.molt-products` (5.4 GB). S2 measures these
+before it sizes the budget.
+
+**Decided against.** kache cleaning Cargo targets or their units
+(requirement 12). A cache budget written inside
+`cargo_execution_policy.py` beside the constants it would replace: that is
+a patch on the old mechanism, withdrawn on 2026-12-10. Shrinking the cache
+on a refusal: kache has no evict-to-bytes command, and requirement 6
+removes the need.
+
+Prior art (recalled, not re-surveyed): Bazel's disk cache and output base,
+Buck2's content-addressed materializer, the Nix store with garbage-collection
+roots, Cargo's global cache tracker and its `build-dir` layout, sccache.
