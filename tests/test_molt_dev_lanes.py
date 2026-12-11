@@ -6,7 +6,7 @@ origin, a main checkout at ``<root>/molt-src`` and lanes under
 records are the oracles. The provisioning table is replaced by fixture inputs
 whose provisioners log each run; `molt.checkout_provisioning` still runs them.
 Only the identical unprovisioned starting history is shared per session;
-each test owns an independent writable origin and a real Git working clone.
+each test owns an independent writable origin and working checkout.
 """
 
 from __future__ import annotations
@@ -25,16 +25,22 @@ from molt import checkout_provisioning as cp
 from molt.process_environment import ProcessEnvironment
 
 from tests.integration_driver_fixture import (
+    FIXTURE_LEDGER,
+    GitFixture,
+    GitFixtureRole,
+    copy_git_fixture,
+    publish_git_fixture,
+    _commit_file,
+    _git,
+    _init_repo,
     clone_tree,
     isolated_checkout_artifacts as isolated_checkout_artifacts,
     shared_session_tree,
 )
-from tests.test_molt_dev import _commit_file, _git, _init_repo
 from tools import controller_source
 from tools import molt_dev, molt_dev_lanes as lanes
 from tools.molt_dev_change_ids import landing_representation, read_commit_records
 from tools.driver_errors import EXIT_OK, EXIT_FAIL, EXIT_USAGE, DriverError  # noqa: E402
-from tests.integration_driver_fixture import FIXTURE_LEDGER  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -120,9 +126,9 @@ def _fixture_checkout_input(
 
 
 @pytest.fixture(scope="session")
-def _family_origin_seed(
+def _family_seed(
     tmp_path_factory: pytest.TempPathFactory, worker_id: str
-) -> Path:
+) -> GitFixture:
     """Build the lane family's unprovisioned history once across workers."""
 
     def build(root: Path) -> None:
@@ -142,10 +148,10 @@ def _family_origin_seed(
             (seed / relative).write_text(text, encoding="utf-8")
         _git(seed, "add", "--", ".")
         _commit_file(seed, "README.md", "seed\n", "seed")
-        _git(root, "clone", "--bare", "-q", str(seed), str(root / "origin.git"))
+        publish_git_fixture(GitFixture(root / "origin.git", seed))
 
     root = shared_session_tree(tmp_path_factory, worker_id, "lane-family-origin", build)
-    return root / "origin.git"
+    return GitFixture(root / "origin.git", root / "seed")
 
 
 @pytest.fixture
@@ -153,19 +159,17 @@ def family(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     isolated_checkout_artifacts: Path,
-    _family_origin_seed: Path,
+    _family_seed: GitFixture,
 ) -> Path:
-    """Private origin.git, real <root>/molt-src clone and empty worktrees."""
+    """Private origin.git, private <root>/molt-src checkout and empty worktrees."""
     for key in ("MOLT_VENV", "UV_PROJECT_ENVIRONMENT", "VIRTUAL_ENV"):
         monkeypatch.delenv(key, raising=False)
-    origin = tmp_path / "origin.git"
-    clone_tree(_family_origin_seed, origin)
     root = tmp_path / "family"
-    main = root / "molt-src"
-    root.mkdir()
-    _git(root, "clone", "-q", str(origin), str(main))
-    _git(main, "config", "user.email", "dev@molt.test")
-    _git(main, "config", "user.name", "Molt Dev")
+    copy_git_fixture(
+        _family_seed,
+        GitFixture(tmp_path / "origin.git", root / "molt-src"),
+        role=GitFixtureRole.SUBJECT,
+    )
 
     monkeypatch.setattr(cp, "checkout_input", _fixture_checkout_input)
     # This family's tiny repositories supply provisioning and retirement
@@ -400,29 +404,30 @@ def _record(root: Path, slug: str) -> dict:
 
 
 def test_lane_family_origin_does_not_share_mutable_git_state(
-    family: Path, _family_origin_seed: Path, tmp_path: Path
+    family: Path, _family_seed: GitFixture, tmp_path: Path
 ) -> None:
+    seed = _family_seed.origin
     origin = family.parent / "origin.git"
     sibling = tmp_path / "sibling-origin.git"
-    clone_tree(_family_origin_seed, sibling)
-    initial = _git(_family_origin_seed, "rev-parse", "HEAD").stdout.strip()
-    original_config = (_family_origin_seed / "config").read_bytes()
+    clone_tree(seed, sibling)
+    initial = _git(seed, "rev-parse", "HEAD").stdout.strip()
+    original_config = (seed / "config").read_bytes()
     (origin / "config").write_bytes(original_config + b"\n# private mutation\n")
     (origin / "hooks" / "private-hook").write_bytes(b"private hook\n")
     tip = _commit_file(family / "molt-src", "private.txt", "private\n", "private")
     _git(family / "molt-src", "push", "-q", "origin", "HEAD:main")
     assert _ref(origin, "refs/heads/main") == tip
-    for untouched in (_family_origin_seed, sibling):
+    for untouched in (seed, sibling):
         assert (untouched / "config").read_bytes() == original_config
         assert not (untouched / "hooks" / "private-hook").exists()
         assert _ref(untouched, "refs/heads/main") == initial
         assert _git(untouched, "show", "HEAD:README.md").stdout == "seed\n"
     # Atomic Git ref replacement alone would miss hardlinked object aliases.
     relative = Path("objects") / initial[:2] / initial[2:]
-    original_object = (_family_origin_seed / relative).read_bytes()
+    original_object = (seed / relative).read_bytes()
     (origin / relative).chmod(0o600)
     (origin / relative).write_bytes(b"deliberately corrupt private object")
-    assert (_family_origin_seed / relative).read_bytes() == original_object
+    assert (seed / relative).read_bytes() == original_object
     assert (sibling / relative).read_bytes() == original_object
 
 
