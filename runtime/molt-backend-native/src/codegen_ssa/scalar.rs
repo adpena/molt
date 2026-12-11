@@ -1203,7 +1203,11 @@ pub(crate) mod tests {
                 | RuntimeFn::ObjectNew
                 | RuntimeFn::BuiltinType
                 | RuntimeFn::Missing
+                | RuntimeFn::ModuleCacheGet
                 | RuntimeFn::ModuleGetAttr
+                | RuntimeFn::ModuleGetGlobal
+                | RuntimeFn::ModuleGetName
+                | RuntimeFn::ModuleImportFrom
                 | RuntimeFn::FuncNew
                 | RuntimeFn::FuncNewClosure
                 | RuntimeFn::FuncNewBuiltin

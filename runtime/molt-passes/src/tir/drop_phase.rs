@@ -404,9 +404,9 @@ impl<'a> FinalizationCache<'a> {
         archive_inputs: Option<BTreeMap<String, LocalTirAnswer>>,
     ) -> Self {
         let mut key_prefix = CompilationCacheKey::new(if archive_inputs.is_some() {
-            b"molt-terminal-tir-archive-v4"
+            b"molt-terminal-tir-archive-v5"
         } else {
-            b"molt-terminal-tir-v4"
+            b"molt-terminal-tir-v5"
         });
         key_prefix.field(b"target-contract", target_contract.as_bytes());
         // One body's finalization reads codegen settings, never the reuse entry

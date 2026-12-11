@@ -20,6 +20,18 @@ fn declare_test_callee(backend: &mut LlvmBackend<'_>, name: &str) -> molt_ir::Fu
     })
 }
 
+/// Run the shared stage for fixtures built from positional call opcodes.
+fn lower_positional_call(func: &mut TirFunction, opcode: OpCode) {
+    if molt_ir::runtime_calls::RuntimeCall::from_opcode(opcode).is_some() {
+        assert!(crate::tir::pass_manager::run_late_lowering(
+            &Default::default(),
+            func,
+            &crate::tir::target_info::TargetInfo::llvm_release_fast(),
+            None,
+        ));
+    }
+}
+
 /// Discard `op`'s results in the shape the registry admits. An operation
 /// whose fixed results may not be absent binds each one and releases it at
 /// once, as drop insertion emits; any other operation keeps no binding.
