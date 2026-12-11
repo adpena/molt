@@ -1020,8 +1020,13 @@ def test_committed_gate_manifest_selects_molt_ir_op_kind_registry():
     gates, matched = cfg.select(["tools/op_kinds/render_rust.py"])
     gates = [gate.command for gate in gates]
 
-    # Every host script change also proves its import identity.
-    assert [r.name for r in matched] == ["op-kind-registry", "host-entrypoint-imports"]
+    # Every host script change also proves its import identity, and a changed
+    # Python source takes the change-scoped structural ratchet.
+    assert [r.name for r in matched] == [
+        "op-kind-registry",
+        "host-entrypoint-imports",
+        "structural-ratchet-changed",
+    ]
     assert "python tools/generators.py check" not in gates
     post, _ = cfg.select(["tools/op_kinds/render_rust.py"], mode=LandingMode.POSTSUBMIT)
     assert [gate.command for gate in post].count(

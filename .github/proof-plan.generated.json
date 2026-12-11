@@ -11787,11 +11787,8 @@
           "python -m pytest -q -n 0 --skip-slow tests/test_generator_manifest.py::test_live_gate_has_no_gating_violations"
         ],
         "globs": [
-          "runtime/**/*.py",
           "runtime/**/*.rs",
-          "src/**/*.py",
           "src/**/*.rs",
-          "tools/**/*.py",
           "tools/**/*.rs"
         ],
         "modes": [

@@ -400,7 +400,7 @@ Local commands declare Cargo target access independently of toolchain availabili
 | `runtime-cargo-input-custody` | 60 | 0 |
 | `structural-ratchet-changed` | 6 | 1 |
 | `structural-baseline-validation` | 4 | 1 |
-| `rust-closed-domains` | 6 | 1 |
+| `rust-closed-domains` | 3 | 1 |
 | `cargo-lock-consistency` | 5 | 1 |
 | `rust-toolchain` | 11 | 1 |
 | `table-drift` | 20 | 1 |
