@@ -1542,10 +1542,11 @@ def _generator_edges(
 
 @dataclass(frozen=True)
 class TestInputs:
-    """What one test file reads beyond its own module's import closure.
+    """One test's direct and harness-only execution roots, plus data reads.
 
-    ``roots`` are the sources the test executes: itself, its package inits,
-    the pytest plugins and the conftest scopes it uses. ``files`` and
+    ``roots`` includes the test, its direct imports, its package inits and
+    the conftest scopes it uses. Direct imports take precedence over shared
+    setup. Both sets participate in the full execution closure. ``files`` and
     ``directories`` are data it reads: the paths its own module, its
     ``tests/`` helpers, the modules those import directly and the fixtures it
     requests name. A module deeper in the import graph that names a path is
@@ -1603,6 +1604,14 @@ class DependencyGraph:
             by_path: dict[str, list[str]] = {}
             for node in self.nodes:
                 by_path.setdefault(node_path(node), []).append(node)
+            # Conftest scopes and package init nodes can be roots without
+            # their own outgoing edges (including unparsed modules).
+            extra = set()
+            for inputs in self.inputs.values():
+                extra.update(inputs.roots)
+                extra.update(inputs.harness_roots)
+            for node in extra.difference(self.nodes):
+                by_path.setdefault(node_path(node), []).append(node)
             self._by_path = by_path
         return self._by_path.get(path, [path])
 
@@ -1635,7 +1644,8 @@ class DependencyGraph:
         for test in self.tests:
             inputs = self.inputs[test]
             if (
-                inputs.roots & affected
+                not inputs.roots.isdisjoint(affected)
+                or not inputs.harness_roots.isdisjoint(affected)
                 or any(conftest in changed for conftest in self.conftests[test])
                 or inputs.files & read
                 or inputs.directories & read_directories
@@ -1743,33 +1753,30 @@ class DependencyGraph:
         changed_conftests = {
             path for path in changed if PurePosixPath(path).name == "conftest.py"
         }
+        # Expand each changed module once, instead of splitting the same
+        # thousands of node identities for every test on every selection.
+        code = set(touched_nodes)
+        data: set[str] = set()
+        imports: set[str] = set()
+        for path in changed:
+            nodes = self._nodes_of(path)
+            data.update(nodes)
+            if path in import_time:
+                imports.update(nodes)
+            if path in whole and not path.startswith("src/molt/stdlib/"):
+                code.update(nodes)
         for test in self.tests:
             inputs = self.inputs[test]
-            own = self.nodes.get(test, _EMPTY_DEPENDENCIES).execs
-            # Harness setup runs for every test: a change it alone reaches runs
-            # the harness's own importers now and this test in postsubmit.
-            reached = (inputs.roots - inputs.harness_roots) | own
-            harness = inputs.harness_roots - reached
-            harness_reader = bool(harness & touched_nodes) or any(
-                node_path(node) in whole
-                and not node_path(node).startswith("src/molt/stdlib/")
-                for node in harness
-            )
-            sources = {node_path(node) for node in reached}
-            reached_changes = reached & touched_nodes
             conftest_reader = any(
                 conftest in whole for conftest in self.conftests[test]
             )
             if (
                 test in changed
-                or any(
-                    not path.startswith("src/molt/stdlib/") for path in sources & whole
-                )
-                or bool(reached_changes)
+                or not inputs.roots.isdisjoint(code)
                 # Module-level code runs when a module is imported: the tests
                 # that import it themselves cover that; tests reaching it only
                 # through a conftest run it the same way, in postsubmit.
-                or bool({node_path(node) for node in own} & import_time)
+                or not self.nodes[test].execs.isdisjoint(imports)
                 or conftest_reader
             ):
                 owns = apparatus.get(test)
@@ -1778,7 +1785,8 @@ class DependencyGraph:
                     or test in changed
                     or conftest_reader
                     or any(
-                        node_path(node) in changed_conftests for node in reached_changes
+                        node_path(node) in changed_conftests
+                        for node in inputs.roots & touched_nodes
                     )
                     or any(is_ignored(path, owns) for path in changed)
                 ):
@@ -1788,7 +1796,7 @@ class DependencyGraph:
                     # owns changes; otherwise it is a reader postsubmit runs
                     # (presubmit_test_strategy.md, mechanism C).
                     data_readers.append(test)
-            elif harness_reader:
+            elif not inputs.harness_roots.isdisjoint(code):
                 # Only harness setup reaches the change: postsubmit runs it.
                 data_readers.append(test)
             elif inputs.files & coarse or inputs.directories & coarse_directories:
@@ -1796,7 +1804,7 @@ class DependencyGraph:
                 data_readers.append(test)
             else:
                 static_reader = bool(
-                    sources & changed
+                    not inputs.roots.isdisjoint(data)
                     or inputs.files & read
                     or inputs.directories & directories
                 )
@@ -1854,6 +1862,7 @@ class DependencyGraph:
         for test in tests:
             inputs = self.inputs[test]
             pending.extend(inputs.roots)
+            pending.extend(inputs.harness_roots)
             pending.extend(self.conftests[test])
             files.update(inputs.files)
             directories.update(inputs.directories)
@@ -2017,8 +2026,9 @@ def _test_inputs(
     name = resolver.module_name(test)
     if name is not None:
         roots.update(resolver.module_targets(name))
+    roots.update(nodes[test].execs)
     return TestInputs(
-        frozenset(roots | setup_roots),
+        frozenset(roots),
         frozenset(files),
         frozenset(directories),
         frozenset(setup_roots - roots),
@@ -2306,6 +2316,14 @@ def landing_envelopes(
                 whole[path] = slow_whole[path]
             else:
                 nodes[path] = slow_nodes[path]
+    # A build-only case belongs to its file and each enclosing whole
+    # directory. Preserve first declaration order, even for overlapping roots.
+    skipped: dict[str, dict[str, None]] = {}
+    for file, file_nodes in build_nodes.items():
+        cases = dict.fromkeys(node for node in file_nodes if node not in landing_nodes)
+        if cases:
+            for owner in _owners(file, whole):
+                skipped.setdefault(owner, {}).update(cases)
     envelopes: dict[str, LandingEnvelope] = {}
     for path in {*whole, *nodes}:
         if path in whole:
@@ -2327,25 +2345,22 @@ def landing_envelopes(
                     str(owner["cell"]) for owner in owners if owner.get("cell")
                 )
             ),
-            skip=tuple(
-                dict.fromkeys(
-                    node
-                    for file, file_nodes in build_nodes.items()
-                    if path in whole and _owned_by(file, {path: None}) == path
-                    for node in file_nodes
-                    if node not in landing_nodes
-                )
-            ),
+            skip=tuple(skipped.get(path, ())),
         )
     return envelopes, {path: tuple(dict.fromkeys(ids)) for path, ids in others.items()}
 
 
+def _owners(path: str, table: Mapping[str, object]) -> Iterator[str]:
+    """Declared file and directory targets, nearest first."""
+    if path in table:
+        yield path
+    for parent in PurePosixPath(path).parents:
+        if (directory := str(parent)) in table:
+            yield directory
+
+
 def _owned_by(path: str, table: Mapping[str, object]) -> str | None:
-    """The declared target (the file or a directory above it) that owns ``path``."""
-    for candidate in (path, *(str(parent) for parent in PurePosixPath(path).parents)):
-        if candidate in table:
-            return candidate
-    return None
+    return next(_owners(path, table), None)
 
 
 #: The one slow-case deselection the plan's cells use (`-m "not slow"`).
@@ -2406,7 +2421,7 @@ def graph_selection(
             selected = tuple(
                 dict.fromkeys(
                     (
-                        *(path for path in changed if path in graph.tests),
+                        *(path for path in changed if path in graph.inputs),
                         *readers.importers,
                         *promoted,
                     )
