@@ -367,6 +367,11 @@ def dump(table, owner=""):
     if owner and private and block in ("function", "class"):
         name = f"_{owner}{name}"
     print(f"B\t{block}\t{name}\t{table.get_lineno()}")
+    # A block whose child is a PEP 695 scope (a `type` statement, a generic
+    # definition): the comparison states its differences.
+    kinds = (getattr(c.get_type(), "value", c.get_type()) for c in table.get_children())
+    if any(kind in ("type alias", "type parameters", "type variable") for kind in kinds):
+        print("G")
     if block == "class":
         owner = table.get_name().lstrip("_")
     # Every module name is a global by rule, so the module block lists the
@@ -402,8 +407,15 @@ _STATED_ANNOTATION = (
     "scopes are not compared"
 )
 _STATED_GENERIC = (
-    "PEP 695 generic definition: Rust has no type-parameter scopes, and lowering "
-    "refuses the definition (`type_params` on a def, the class plan's `parameters`)"
+    "PEP 695 scopes: Rust has no type-parameter or type-alias scopes, and lowering "
+    "refuses a generic definition (`type_params` on a def, the class plan's "
+    "`parameters`) and a function whose body holds a `type` statement or a "
+    "generic definition"
+)
+_STATED_MODULE = (
+    "module block name set: every module name is global by rule, so only the "
+    "names listed can differ (CPython lists `global` declarations, Rust merged "
+    "comprehension targets); no storage differs"
 )
 _STATED_CLASS_CELL = (
     "implicit `__class__`: CPython lists the class cell and a method's free name "
@@ -444,6 +456,8 @@ def _stated_difference(
         return _STATED_GENERIC
     if name is None:
         return None
+    if kind == "module" and (cpython is None or rust is None):
+        return _STATED_MODULE
     if rust is None and name == "__class__":
         return _STATED_CLASS_CELL
     if rust is None and name == "__conditional_annotations__":
@@ -457,12 +471,18 @@ def _stated_difference(
     return None
 
 
-def _scope_blocks(output: str) -> dict[str, _ScopeBlocks]:
+def _scope_blocks(
+    output: str,
+) -> tuple[dict[str, _ScopeBlocks], dict[str, frozenset[tuple[str, ...]]]]:
+    """Each file's blocks, and the blocks that host a PEP 695 scope."""
     files: dict[str, _ScopeBlocks] = {}
+    hosts: dict[str, frozenset[tuple[str, ...]]] = {}
     for path, lines in _by_file(output).items():
         blocks: dict[tuple[str, ...], dict[str, str]] = {}
         seen: Counter[tuple[str, ...]] = Counter()
         names: dict[str, str] = {}
+        key: tuple[str, ...] = ()
+        generic: set[tuple[str, ...]] = set()
         refused = False
         for line in lines:
             if line == "REFUSED":
@@ -472,15 +492,21 @@ def _scope_blocks(output: str) -> dict[str, _ScopeBlocks]:
             if tag == "B":
                 head = tuple(fields)
                 seen[head] += 1
-                names = blocks.setdefault((*head, str(seen[head])), {})
+                key = (*head, str(seen[head]))
+                names = blocks.setdefault(key, {})
+            elif tag == "G":
+                generic.add(key)
             else:
                 names[fields[0]] = fields[1]
         files[path] = None if refused else blocks
-    return files
+        hosts[path] = frozenset(generic)
+    return files, hosts
 
 
 def _scope_differences(
-    expected: dict[str, _ScopeBlocks], actual: dict[str, _ScopeBlocks]
+    expected: dict[str, _ScopeBlocks],
+    actual: dict[str, _ScopeBlocks],
+    generic_hosts: dict[str, frozenset[tuple[str, ...]]],
 ) -> tuple[Counter[str], Counter[str], dict[str, str], int]:
     """Count storage disagreements by class, with one example of each.
 
@@ -509,6 +535,10 @@ def _scope_differences(
             continue
         generic_lines = frozenset(
             block[2] for block in cpython if block[0] in _TYPE_PARAMETER_BLOCKS
+        ) | frozenset(
+            block[2]
+            for block in generic_hosts.get(path, frozenset())
+            if block[0] == "function"
         )
         for block in sorted(cpython.keys() | rust.keys()):
             where = f"{path}:{block[2]} {block[0]} {block[1]}"
@@ -565,11 +595,13 @@ def test_rust_scope_storage_matches_cpython_symtable(
     """Lowering reads `ScopeTree::storage`, not the symtable port; check it."""
     programs = tuple(str(path) for path in (ROOT / "tests/differential").rglob("*.py"))
     corpus = sorted({*_corpus(target), *programs})
-    expected = _scope_blocks(
+    expected, generic_hosts = _scope_blocks(
         _cpython(target, _SCOPES, "".join(f"{path}\n" for path in corpus))
     )
-    actual = _scope_blocks(_rust("scopes_dump", target.feature_version[1], corpus))
-    table, stated, examples, compared = _scope_differences(expected, actual)
+    actual, _ = _scope_blocks(_rust("scopes_dump", target.feature_version[1], corpus))
+    table, stated, examples, compared = _scope_differences(
+        expected, actual, generic_hosts
+    )
     print(
         f"{target.short} scopes_dump: {len(corpus)} sources, {compared} names compared",
         file=sys.stderr,
