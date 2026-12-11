@@ -1171,6 +1171,7 @@ def test_land_precheck_runs_static_gates_and_the_lane_try_run():
     clippy = "python tools/check_changed_clippy.py --base {integration_upstream_commit} --mode {landing_mode}"
     crate_tests = (
         "python tools/check_changed_crate_tests.py --base {integration_upstream_commit}"
+        " --mode {landing_mode}"
     )
     # The whole-crate lib tests run before each commit and the landing
     # reuses that pass by key, or runs them.

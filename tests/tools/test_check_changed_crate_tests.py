@@ -517,8 +517,12 @@ def test_build_failure_stops_queued_cells_by_default(
     monkeypatch.setattr(gate, "selection_for", lambda _base: selection)
     monkeypatch.setattr(gate, "cell_workers", lambda _count: 1)
     monkeypatch.setattr(gate, "run_cell", run)
+    monkeypatch.setattr(gate, "cell_result_keys", lambda *_a, **_k: ({}, Path()))
 
-    assert gate.main(["--keep-going"] if keep_going else []) == 1
+    assert (
+        gate.main(["--mode", "presubmit", *(["--keep-going"] if keep_going else [])])
+        == 1
+    )
 
     expected = [first.label, second.label] if keep_going else [first.label]
     assert ran == expected
@@ -574,7 +578,9 @@ def test_rerun_failed_passes_only_when_each_named_test_passes_alone(
         )
 
     monkeypatch.setattr(gate, "run_cargo_test", run_cargo_test)
-    assert gate.main([gate.RERUN_OPTION, str(log)]) == (0 if passes else 1)
+    assert gate.main(["--mode", "presubmit", gate.RERUN_OPTION, str(log)]) == (
+        0 if passes else 1
+    )
     assert ran == [tuple(rerun["argv"])]
     last = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
     assert last["status"] == ("passed" if passes else "failed")
@@ -634,7 +640,7 @@ def test_missing_cell_toolchain_refuses_before_scheduling_builds(
     monkeypatch.setattr(gate, "selection_for", lambda _base: selection)
     monkeypatch.setattr(gate, "toolchain_environment", project)
     monkeypatch.setattr(gate, "ThreadPoolExecutor", start_pool)
-    assert gate.main([]) == 2
+    assert gate.main(["--mode", "presubmit"]) == 2
     error = capsys.readouterr().err
     assert "wasm-opt" in error
     assert "`molt doctor`" in error
@@ -748,7 +754,8 @@ def test_a_tools_only_commit_keeps_every_cell_key(
     )
 
     def key() -> str:
-        return gate.cell_result_keys([cell], Plan(), root=tmp_path)[0][cell.key]
+        keys, _ = gate.cell_result_keys([cell], Plan(), root=tmp_path, mode="presubmit")
+        return keys[cell.key]
 
     before = key()
     commit("tools/unrelated.py", "x = 1\n")

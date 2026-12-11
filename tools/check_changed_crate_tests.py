@@ -55,8 +55,10 @@ section 9.4.2):
   run, so one cell's tests overlap the next cell's build. Each cell's output
   prints whole when it finishes;
 * reuse: a cell with a recorded pass under its key (`cell_result_keys`)
-  prints `cell reused KEY` and does not run; only passes are recorded, and
-  the gate's verdict is still the conjunction of its cells;
+  prints `cell reused KEY` and does not run; `--mode` (bound from the plan's
+  `{landing_mode}`) keys presubmit by the Cargo cell surface and postsubmit
+  by the root tree; a cell without a key prints `no key` and why; only
+  passes are recorded, and the verdict is the conjunction of its cells;
 * retry: when every failure is a named failed test, the last line lists each
   failed cell's tests (`failed_tests`); `--rerun-failed LOG` reruns only those
   tests, one at a time, from that run's stdout log. The landing reruns them
@@ -107,6 +109,8 @@ from tools.proof_queue_pkg.command_admission import parse_cargo_invocation  # no
 from tools.run_cargo_test_truth import compiler_artifact_record  # noqa: E402
 from tools.runtime_test_gate_plan import SEMANTIC_IMAGES  # noqa: E402
 from tools.proof_plan import (  # noqa: E402
+    LANDING_MODES,
+    LandingModeName,
     ProofPlan,
     excluded_backend_crates,
     excluded_backends,
@@ -1074,15 +1078,18 @@ def run_cargo_test(
 
 
 def cell_result_keys(
-    cells: Sequence[Cell], plan: ProofPlan, *, root: Path
+    cells: Sequence[Cell], plan: ProofPlan, *, root: Path, mode: LandingModeName
 ) -> tuple[dict[CellKey, str], Path]:
     """Each cell's pass key and the record directory (tools/gate_result_cache.py).
 
-    A key binds the cell's argv, its toolchains' fingerprints, rustc, the host
-    class, the interpreter and the Git tree ids of ``CARGO_CELL_SURFACE``,
-    never the commit, so a landing after a tools-only or docs-only one reuses
-    every cell. A checkout whose surface differs from HEAD, or a cell whose
-    toolchains cannot be fingerprinted, gets no key and runs.
+    A key binds the mode, the cell's argv, its toolchains' fingerprints,
+    rustc, the host class, the interpreter and its declared inputs. At
+    presubmit the inputs are the Git tree ids of ``CARGO_CELL_SURFACE``, never
+    the commit, so a landing after a tools-only or docs-only one reuses every
+    cell. Postsubmit is the oracle: its inputs are the root tree, so it reuses
+    only a pass of the identical tree. A checkout that differs from HEAD in
+    those inputs, or a cell whose toolchains cannot be fingerprinted, gets no
+    key and runs; each such cell prints why.
     """
     from tools import gate_result_cache
     from tools.proof_plan import (
@@ -1098,13 +1105,22 @@ def cell_result_keys(
             )
         )
 
+    def no_key(cell: Cell, reason: str) -> None:
+        print(f"changed-crate-tests: no key [{cell.label}]: {reason}")
+
     common = output("git", "rev-parse", "--path-format=absolute", "--git-common-dir")
     directory = gate_result_cache.cache_directory(Path(common.strip()))
-    surface = gate_result_cache.CARGO_CELL_SURFACE
+    surface = gate_result_cache.CARGO_CELL_SURFACE if mode == "presubmit" else ()
     if output("git", "status", "--porcelain", "--", *surface).strip():
+        for cell in cells:
+            no_key(cell, "the checkout differs from HEAD in the keyed inputs")
         return {}, directory
-    inputs = gate_result_cache.surface_inputs(
-        output("git", "ls-tree", "HEAD", "--", *surface)
+    inputs = (
+        gate_result_cache.surface_inputs(
+            output("git", "ls-tree", "HEAD", "--", *surface)
+        )
+        if surface
+        else [("", output("git", "rev-parse", "HEAD^{tree}").strip())]
     )
     rustc = output("rustc", "-vV")
     keys: dict[CellKey, str] = {}
@@ -1120,9 +1136,11 @@ def cell_result_keys(
                 python_executable=Path(sys.executable),
                 environment={**os.environ, **env},
             )
-        except (ToolchainNotProvisioned, ValueError):
+        except (ToolchainNotProvisioned, ValueError) as exc:
+            no_key(cell, f"toolchains {', '.join(names)} not fingerprinted: {exc}")
             continue
         facts = {
+            "mode": mode,
             "argv": list(cell.argv()),
             "toolchains": fingerprints,
             "rustc": rustc,
@@ -1369,6 +1387,13 @@ def main(argv: list[str] | None = None) -> int:
         help="compare against the merge base with this ref (default: origin/main)",
     )
     parser.add_argument(
+        "--mode",
+        choices=LANDING_MODES,
+        required=True,
+        help="presubmit reuses a cell pass by the Cargo cell surface; "
+        "postsubmit only by the identical root tree",
+    )
+    parser.add_argument(
         "--dry-run", action="store_true", help="print the cells; run nothing"
     )
     parser.add_argument(
@@ -1439,7 +1464,9 @@ def main(argv: list[str] | None = None) -> int:
     printing = threading.Lock()
     hard_failure = threading.Event()
     gate_started = time.monotonic()
-    keys, records_dir = cell_result_keys(selection.cells, proof_plan, root=ROOT)
+    keys, records_dir = cell_result_keys(
+        selection.cells, proof_plan, root=ROOT, mode=args.mode
+    )
 
     def run(cell: Cell) -> CellResult | None:
         if hard_failure.is_set() and not args.keep_going:

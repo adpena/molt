@@ -6432,7 +6432,7 @@ globs = [
   ".cargo/**",
 ]
 gates = [
-  "python tools/check_changed_crate_tests.py --base {integration_upstream_commit}",
+  "python tools/check_changed_crate_tests.py --base {integration_upstream_commit} --mode {landing_mode}",
 ]
 
 [[rule]]

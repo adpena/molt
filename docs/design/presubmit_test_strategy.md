@@ -279,7 +279,10 @@ implement."
   and the Git tree ids of `gate_result_cache.CARGO_CELL_SURFACE` (the compiler surface plus
   `.cargo/`, `tests/fixtures/`, `tests/tools/fixtures/`), never the commit or root tree. A
   cell with a recorded pass prints `cell reused <key>` and does not run, so a landing after
-  a tools-only or docs-only one reruns no cell. A checkout dirty inside the surface keys none.
+  a tools-only or docs-only one reruns no cell. That surface key is presubmit only: the plan
+  binds `--mode {landing_mode}`, and postsubmit, the oracle, keys each cell by the root tree.
+  A checkout dirty in the keyed inputs, or a cell whose toolchains cannot be fingerprinted,
+  keys none and prints `no key` with the reason.
 - **Finer sound key (not built).** Cargo's dep-info files (`target/**/*.d`) list every file a
   unit read, with its `rerun-if-changed` and `rerun-if-env-changed` inputs. Recorded with their
   blob ids after a pass and checked by stat, they would key a cell by what it read.

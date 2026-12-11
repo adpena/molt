@@ -10037,7 +10037,7 @@
       "local.rust-closed-domains.0": "python -m pytest -q -n 0 --skip-slow tests/test_generator_manifest.py::test_live_gate_has_no_gating_violations",
       "local.rust-source-scan-consumers.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=0.5 tests/test_rust_source_scan.py",
       "local.rust-structural-ratchet.0": "python tools/structural_audit.py --check --base {integration_upstream_commit}",
-      "local.rust-test-changed.0": "python tools/check_changed_crate_tests.py --base {integration_upstream_commit}",
+      "local.rust-test-changed.0": "python tools/check_changed_crate_tests.py --base {integration_upstream_commit} --mode {landing_mode}",
       "local.rust-toolchain.0": "python tools/check_rust_toolchain.py",
       "local.rust-toolchain.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=1.0 tests/tools/test_rust_toolchain_contract.py tests/cli/test_backend_manifest_contract.py",
       "local.scoreboard-cargo-target-admission.0": "python -m pytest -q -n 0 tests/tools/test_perf_profile_selection.py::test_perfscore_uses_admitted_artifacts_for_explicit_lane",
@@ -12703,7 +12703,7 @@
         "commit": true,
         "description": "Whole-crate lib tests, in every declared profile and feature cell, for every Cargo package a change reaches.",
         "gates": [
-          "python tools/check_changed_crate_tests.py --base {integration_upstream_commit}"
+          "python tools/check_changed_crate_tests.py --base {integration_upstream_commit} --mode {landing_mode}"
         ],
         "globs": [
           "runtime/**",

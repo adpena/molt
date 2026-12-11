@@ -919,7 +919,7 @@ dominant gate; there is no waiver flag (section 10).
 A sibling of `check_changed_clippy.py`, run by the `[[rule]]
 rust-test-changed` (`commit = true`, every mode, the same globs as
 `rust-clippy-changed`, gate `python tools/check_changed_crate_tests.py --base
-{integration_upstream_commit}`). At postsubmit it runs over every reached crate
+{integration_upstream_commit} --mode {landing_mode}`). At postsubmit it runs over every reached crate
 and cell for the diff from last green to the tested tip. The owner moved it to
 postsubmit on 2026-12-07 after it caught no defects in 148 presubmit runs
 (20.8 gate-hours, 506 s a run). Its five candidate failures were build capacity
