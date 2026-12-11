@@ -119,6 +119,7 @@ IMPLICIT = {"__name__", "__package__", "__spec__", "__path__", "__file__",
             "__annotations__", "__annotate__", "__conditional_annotations__",
             "__dict__", "__getattr__", "__dir__", "__class__", "__debug__"}
 GLOBAL = (symtable.GLOBAL_IMPLICIT, symtable.GLOBAL_EXPLICIT)
+PEP695 = ("type alias", "type parameters", "type variable")
 IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 def scope_names(table):
     names = {s.get_name() for s in table.get_symbols()}
@@ -357,6 +358,11 @@ def used(symbol):
 def bound(symbol):
     # A walrus target in a module-level comprehension is a declared global.
     return symbol.is_assigned() or symbol.is_imported() or symbol.is_declared_global()
+def pep695(table):
+    return any(
+        getattr(c.get_type(), "value", c.get_type()) in PEP695 or pep695(c)
+        for c in table.get_children()
+    )
 def dump(table, owner=""):
     block = table.get_type()
     block = getattr(block, "value", block)
@@ -367,10 +373,9 @@ def dump(table, owner=""):
     if owner and private and block in ("function", "class"):
         name = f"_{owner}{name}"
     print(f"B\t{block}\t{name}\t{table.get_lineno()}")
-    # A block whose child is a PEP 695 scope (a `type` statement, a generic
-    # definition): the comparison states its differences.
-    kinds = (getattr(c.get_type(), "value", c.get_type()) for c in table.get_children())
-    if any(kind in ("type alias", "type parameters", "type variable") for kind in kinds):
+    # A block enclosing a PEP 695 scope (a `type` statement, a generic
+    # definition): lowering refuses it, so the comparison states its differences.
+    if pep695(table):
         print("G")
     if block == "class":
         owner = table.get_name().lstrip("_")
@@ -408,9 +413,8 @@ _STATED_ANNOTATION = (
 )
 _STATED_GENERIC = (
     "PEP 695 scopes: Rust has no type-parameter or type-alias scopes, and lowering "
-    "refuses a generic definition (`type_params` on a def, the class plan's "
-    "`parameters`) and a function whose body holds a `type` statement or a "
-    "generic definition"
+    "refuses a generic definition (the plans' `parameters`), a `type` statement "
+    "(no statement arm), and so every body enclosing either"
 )
 _STATED_MODULE = (
     "module block name set: every module name is global by rule, so only the "
@@ -538,7 +542,7 @@ def _scope_differences(
         ) | frozenset(
             block[2]
             for block in generic_hosts.get(path, frozenset())
-            if block[0] == "function"
+            if block[0] in ("function", "class")
         )
         for block in sorted(cpython.keys() | rust.keys()):
             where = f"{path}:{block[2]} {block[0]} {block[1]}"
