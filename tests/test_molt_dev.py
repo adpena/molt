@@ -1183,14 +1183,26 @@ def test_postsubmit_overlaps_host_shares_and_replays_only_farm_deferrals(
     assert (output / FARM_EVIDENCE_DIRECTORY / "gate-001.stdout.log").is_file()
 
 
-def test_postsubmit_refuses_a_failure_that_names_no_collected_test(
+def test_postsubmit_names_a_crashed_worker_test_and_refuses_a_collection_error(
     tmp_path: Path,
 ) -> None:
     from tools import molt_dev_queue as queue
 
-    (tmp_path / "gate-001.junit.xml").write_text(
-        '<testsuite><testcase file="tests/test_value.py" classname="tests.test_value" '
-        'name="test_value"><error/></testcase></testsuite>',
+    # xdist reports a crashed worker's test without the node ID property
+    # (verdict 1ab0b6eff8); its file, classname and name rebuild that ID.
+    report = tmp_path / "gate-001.junit.xml"
+    report.write_text(
+        '<testsuite><testcase file="tests/test_value.py" '
+        'classname="tests.test_value.TestValue" name="test_value[a.b]">'
+        "<error/></testcase></testsuite>",
+        encoding="utf-8",
+    )
+    assert queue._postsubmit_failures(tmp_path) == (
+        "tests/test_value.py::TestValue::test_value[a.b]",
+    )
+    report.write_text(
+        '<testsuite><testcase classname="" name="tests.test_value">'
+        "<error/></testcase></testsuite>",
         encoding="utf-8",
     )
     with pytest.raises(DriverError, match="names no collected test"):

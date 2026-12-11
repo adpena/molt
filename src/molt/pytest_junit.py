@@ -43,6 +43,27 @@ def collected_nodeid(case: ElementTree.Element) -> str | None:
     return values[0]
 
 
+def crashed_nodeid(case: ElementTree.Element) -> str | None:
+    """The node ID of a test whose xdist worker crashed, or None.
+
+    xdist reports the crash from the controller, so the item's properties
+    never reach the testcase (JUnit writes them on teardown). The report's
+    location is the node ID's file, and JUnit derives ``classname`` and
+    ``name`` from the node ID itself, so the three name it exactly.
+    """
+    file, classname, name = (case.get(key, "") for key in ("file", "classname", "name"))
+    module = file.removesuffix(".py").replace("/", ".")
+    if not name or not file.endswith(".py"):
+        return None
+    if classname == module:
+        classes: list[str] = []
+    elif classname.startswith(f"{module}."):
+        classes = classname[len(module) + 1 :].split(".")
+    else:
+        return None
+    return "::".join((file, *classes, name))
+
+
 @dataclass(frozen=True, slots=True)
 class PytestFailure:
     """Pytest-authored call failure evidence from one collected node."""
@@ -62,9 +83,9 @@ def junit_results(
 ) -> dict[str, PytestResult]:
     """Every executed test of one report, by collected node ID.
 
-    A testcase without the property is a collection error or a module-level
-    skip, which names no executed test: a skip is dropped, and a failure
-    raises, since no rerun can select it. Setup, call and teardown may each
+    A failed testcase without the property is a crashed worker's test
+    (``crashed_nodeid``) or a collection error, which names no executed test
+    and raises, since no rerun can select it; a module-level skip is dropped. Setup, call and teardown may each
     report; a later phase never erases an earlier failure. A strict report
     rejects setup and teardown errors, which cannot qualify an execution.
     """
@@ -80,6 +101,8 @@ def junit_results(
         failure = case.find("failure")
         failed = failure is not None or error
         node = collected_nodeid(case)
+        if node is None and failed:
+            node = crashed_nodeid(case)
         if node is None:
             if failed:
                 raise ValueError(
