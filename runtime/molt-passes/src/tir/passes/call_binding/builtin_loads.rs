@@ -1,3 +1,6 @@
+use super::super::value_identity::{
+    build_forwarding_map, forwarded_python_value_source, resolve_copy,
+};
 use molt_ir::OpKind;
 use molt_ir::python_builtin_callables_generated::positional_builtin_entry;
 use molt_ir::tir::function::TirFunction;
@@ -11,7 +14,7 @@ enum Uses {
     NeedsObject,
 }
 
-/// Bind borrowing positional calls through exact SSA results of proved loads.
+/// Bind borrowing positional calls through proved loads and their SSA aliases.
 /// A load can disappear only when every use became a direct call. Keep the
 /// published object for argument transfers, escapes and control-flow edges.
 pub(crate) fn bind_builtin_load_calls(function: &mut TirFunction, values: &[BuiltinValue]) {
@@ -22,6 +25,10 @@ pub(crate) fn bind_builtin_load_calls(function: &mut TirFunction, values: &[Buil
     for &BuiltinValue { value, identity } in values {
         identities[value.0 as usize] = Some((identity, Uses::None));
     }
+    // Home publications and captures forward the object, but may have
+    // effects and independent custody. Resolve only the call target. The
+    // original operands below still retain the producer for every alias.
+    let forwarding = build_forwarding_map(function, forwarded_python_value_source);
     let mut changed = false;
     for block in function.blocks_mut() {
         for op in &mut block.ops {
@@ -31,7 +38,8 @@ pub(crate) fn bind_builtin_load_calls(function: &mut TirFunction, values: &[Buil
                 && op.simple_ir_var().is_none()
                 && op.results.len() == 1
                 && let Some((callee, arguments)) = op.operands.split_first()
-                && let Some((identity, uses)) = &mut identities[callee.0 as usize]
+                && let Some((identity, uses)) =
+                    &mut identities[resolve_copy(&forwarding, *callee).0 as usize]
                 && let Some(runtime) = positional_builtin_entry(*identity, arguments.len())
             {
                 if *uses == Uses::None {

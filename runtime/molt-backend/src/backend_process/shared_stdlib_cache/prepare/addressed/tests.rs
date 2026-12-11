@@ -28,7 +28,10 @@ fn builtin_load_keeps_the_published_value_when_one_use_is_bound() {
             {"kind":"const_str","s_value":"map","out":"map_name"},
             {"kind":"module_get_global","args":["m","map_name"],"out":"mapper"},
             {"kind":"call_func","args":["mapper","length","xs"],"out":"mapped"},
-            {"kind":"call_func","args":["length","x"],"out":"size"},
+            {"kind":"frame_home_store","value":0,"args":["length"],"out":"view"},
+            {"kind":"store_var","var":"f","args":["view"]},
+            {"kind":"load_var","var":"f","out":"local"},
+            {"kind":"call_func","args":["local","x"],"out":"size"},
             {"kind":"ret","args":["size"]}]}]}"#,
     )
     .unwrap();
@@ -67,8 +70,10 @@ fn builtin_load_keeps_the_published_value_when_one_use_is_bound() {
     let mut proven = resolved(source.clone(), PythonIdentity::BUILTIN_LEN.mask());
     let mut revoked = resolved(source.clone(), IdentityMask::EMPTY);
     let mut direct = source;
-    // Remove the escaping use but keep the call and its proof identical.
-    direct.functions[0].ops.drain(2..5);
+    // Keep the same call without the publication or the escaping use.
+    let body = &mut direct.functions[0];
+    body.ops.drain(2..8);
+    body.ops[2].args.as_mut().unwrap()[0] = body.ops[1].out.clone().unwrap();
     let mut direct = resolved(direct, PythonIdentity::BUILTIN_LEN.mask());
     assert_eq!(proven.digest(id), revoked.digest(id));
     assert_ne!(
