@@ -482,7 +482,8 @@ Gate-level candidates for post-submit:
 - the zero-catch static gates (under 1 s each, so they save little);
 - by cost, crate-tests-changed: 506 s per run and 0 code catches in 148 runs (its 5
   recorded catches were disk-floor refusals). The owner moved it to post-submit on
-  2026-12-07.
+  2026-12-07. That experiment ended after 67 red lib tests landed on
+  2026-12-10. The current `rust-test-changed` rule requires them before commit.
 
 ### 4. Selection by what a test reads
 
@@ -579,31 +580,35 @@ files.
 3. **Selection precision (sections 0.1 and 4):** 244 s whenever a module node pulls
    test_molt_dev.py. The three-definition harness move for dx.py goes with it.
 4. **Gate-level subsumption (section 3):** up to 506 s per landing that selects
-   crate-tests-changed. The owner approved the move to post-submit on 2026-12-07.
+   crate-tests-changed. This historical estimate predates the return to commit gates.
 5. **Build once (section 1):** the backend prebuild landed (6dc1516a1c); the rest is
    unmeasured, and the shared store covers it.
 6. **Batching (section 5):** about 15% fewer runs at today's failure rate.
 
 ## Approved landing design (owner 2026-12-08)
 
-Items 1-3 are partly built ([gate keys](#gate-keys-built-2026-12-10)); item 4 is not
-built. The queue's state machine is in
-[INTEGRATION.md](../ops/INTEGRATION.md#the-landing-queue-land-queue-run).
+**Required behavior.** Every gate is a keyed action. Its receipt binds all
+declared inputs and reuse requires an exact match. Treat any undeclared input
+as a failure. A small listed checker decides independently of the untrusted
+finder. The approved design pairs thin presubmit with automatic postsubmit
+reversion of a culprit.
 
-1. **Every gate is a keyed action.** A gate declares its inputs and caches its result. A
-   gate that uses an undeclared input fails. Built: keys and pass records. Not built: a
-   gate that reads an undeclared input does not fail yet.
-2. **Every gate result is a receipt.** The receipt binds all the gate's inputs. A later run
-   reuses it only on an exact match. Built for passes (`result_key`).
-3. **The finder is untrusted.** The part that finds an answer (selection, planning,
-   generated work) decides nothing. A small, listed checker decides.
-4. **Thin presubmit, strong post-submit.** Post-submit reverts a culprit automatically.
+**Current enforcement.** [Gate keys](#gate-keys-built-2026-12-10) and pass
+records support reuse for keyed actions. Detection of undeclared reads and
+independent checking are incomplete. A green receipt alone cannot prove every
+read was declared. Reject known omissions even when a key matches. The queue
+can revert a confirmed culprit when failures reproduce locally, the parent passes,
+main stays put and the revert applies. See the [running queue](../ops/INTEGRATION.md#the-landing-queue-land-queue-run).
 
 ## Exit condition and apparatus freeze (owner directive 2026-11-07)
 
+The [standing freeze](../../AGENTS.md#development-apparatus) already applies.
+New apparatus requires a measured defect it catches. These targets govern when
+dedicated apparatus work ends. They do not postpone the freeze.
+
 The apparatus work ends when all four hold; the integrator owns it until then.
 
-1. The common path works on the supported host (macOS arm64): edit, `uv run python
+1. The common path works on the supported host (macOS arm64): edit, `uv run --no-project python -B tools/venv_exec.py python
    tools/consumer_gate.py run -- PATHS`, commit with pathspecs, `tools/molt_dev.py land --fast`
    lands a small compiler or runtime change on the first try. Shown 2026-11-07 by the marshal fix
    (b00696d2fd: 30 gates, 624 s, first try).
@@ -623,11 +628,9 @@ all four hold:
 3. A tooling change lands in under 600 s.
 4. Every landed commit gets a post-submit verdict.
 
-Until then the apparatus rule in [AGENTS.md](../../AGENTS.md) says how these fixes land.
-
-After that the apparatus is frozen: no new runner, receipt, ledger, scanner, dashboard or
-generated projection; a change to the apparatus deletes something or fixes a demonstrated
-defect. Capacity goes to the compiler.
+Use [direct integration](../ops/INTEGRATION.md#direct-integration-for-a-small-apparatus-fix)
+for small known fixes. After exit, return capacity to the compiler and limit
+apparatus changes to deletion or repair of demonstrated defects.
 
 ## Typed facts at the gate (owner 2026-11-08)
 

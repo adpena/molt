@@ -24,6 +24,31 @@ memory." The mandate: *manual is fragile, brittle, error-prone, and not
 canonical or world-class OSS.* So every hazard became a **machine-enforced,
 fail-loud, tested** countermeasure inside the driver.
 
+## Direct integration for a small apparatus fix
+
+For a known cause in landing, gates, farm or queue, the authorized integrator
+lands one fix per stack the same hour. Prove it by use and explain each landing
+step over one second. Compiler stacks keep their full landing. Run the consumer
+gate on the exact paths before committing. From the exclusive clean checkout
+at the reviewed commit, with authority to publish to main, run
+
+```sh
+uv run --no-project python -B tools/venv_exec.py python tools/molt_dev.py integrate --repo "$PWD"
+```
+
+This invokes the integration driver directly without submitting a lane request.
+Use `--dry-run` to plan or `--no-push` to stop after gating. Neither publishes.
+The default controller comes from main. Use `--candidate-controller` only under
+the reviewed exceptions below. Urgency grants no push or gate bypass authority.
+
+The driver writes the landing receipt after successful gates. The pre-push
+hook requires a passed receipt under the Git common directory at
+`molt/landing-receipts/<tree>.<base>.json` for the exact pushed tree and
+current remote base listing the pushed commit. A consumer receipt, interrupted
+run or precheck alone cannot authorize publication. If main moves, reconcile
+and gate the new candidate through the driver. Confirm publication before
+retirement.
+
 ## The driver lifecycle (`integrate`)
 
 `tools/molt_dev.py integrate` runs these steps in order. Every step is loud
@@ -304,13 +329,13 @@ the fast landing's checkout advances before retirement.
 | Subcommand | Purpose |
 |---|---|
 | `integrate` | controller → fetch → rebase → verify-commits → cite → markers → gates → push → confirm → cleanup. `--dry-run`, `--no-push`, `--cleanup-worktree`, `--marker`, `--extra-gate`, `--expected-upstream`, `--candidate-controller`, `--ignore` (cleanup only). |
-| `land` | Apply the plan's `repair` steps in the lane and commit what they change, run the lane's precheck (static gates plus the try run, within `PRECHECK_BUDGET`), then queue this checkout's committed HEAD for the landing runner and return; start a runner unless one holds the runner lock. `--wait` exits 0 only when the commit landed. `--no-precheck` queues without the repairs and the precheck. `--precheck-only` repairs and prechecks, then stops, queueing nothing (a worker's handoff check); it exits 1 when the budget refused a gate. `--static-only` repairs and runs only the static gates, then stops. `--fast` is the integrator's push to main for compiler stacks (apparatus stacks follow the apparatus rule in [AGENTS.md](../../AGENTS.md)): it merges `origin/main` into the lane, repairs it, resolves change citations as a new commit, runs the static gates and the complete try run (direct-reader pytest cohorts and changed-crate Clippy; changed-crate lib tests run at postsubmit only; `FAST_LANDING_BUDGET`, and a refusal fails) on that exact merged tree, writes a landing receipt, then commits one empty landing commit whose text the receipt generates and pushes it with `--force-with-lease=refs/heads/main:<base>`; a moved main is merged and tested again (3 attempts). `--subject` names the landing commit; `--no-push` stops after the receipt; `--no-push --keep-going` writes no receipt: it runs every selected gate and test with no `--maxfail=1`, cancellation, isolate-and-retry or result cache, prints one table (gate, exit code, failed test count, failed node ids grouped by the first line of their error) and exits 1 if any gate failed; a change that adds enforcement (a guard, a write check, a conftest change) runs it once before landing; `--dry-run` prints the merge and the static, try-run and waived gates ([design](../design/landing_queue.md), section 9). |
+| `land` | Apply the plan's `repair` steps in the lane and commit what they change, run the lane's precheck (static gates plus the try run, within `PRECHECK_BUDGET`), then queue this checkout's committed HEAD for the landing runner and return; start a runner unless one holds the runner lock. `--wait` exits 0 only when the commit landed. `--no-precheck` queues without the repairs and the precheck. `--precheck-only` repairs and prechecks, then stops, queueing nothing (a worker's handoff check); it exits 1 when the budget refused a gate. `--static-only` repairs and runs only the static gates, then stops. `--fast` is the integrator's push to main for compiler stacks (see [direct integration](#direct-integration-for-a-small-apparatus-fix) for small apparatus fixes): it merges `origin/main` into the lane, repairs it, resolves change citations as a new commit, runs the static gates and the complete try run (direct-reader pytest cohorts and changed-crate Clippy; see the separate commit gates below; `FAST_LANDING_BUDGET`, and a refusal fails) on that exact merged tree, writes a landing receipt, then commits one empty landing commit whose text the receipt generates and pushes it with `--force-with-lease=refs/heads/main:<base>`; a moved main is merged and tested again (3 attempts). `--subject` names the landing commit; `--no-push` stops after the receipt; `--no-push --keep-going` writes no receipt: it runs every selected gate and test with no `--maxfail=1`, cancellation, isolate-and-retry or result cache, prints one table (gate, exit code, failed test count, failed node ids grouped by the first line of their error) and exits 1 if any gate failed; a change that adds enforcement (a guard, a write check, a conftest change) runs it once before landing; `--dry-run` prints the merge and the static, try-run and waived gates ([design](../design/landing_queue.md), section 9). |
 | `queue run` | The runner (started by `land`) lands queued commits in batches through `integrate` and bisects candidate failures. When the farm refuses disk admission or closes the run with an infrastructure refusal, the runner records the selected requests as stopped and continues through the queue. `--candidate-controller` is for a controller repair. |
 | `queue postsubmit` | The postsubmit runner qualifies the newest published tree in its own sandbox using the diff from last green. A pass whose own gates (in either share) already failed with clean closure stops once main has moved past its commit, and publishes RED with the failures found so far and `failures_complete: false`; the health report and red-failure readers say the list is partial. Every other pass runs to its end, because only a finished pass can advance last green while main keeps moving; the runner then takes the newest pending tip. Direction: a pass reuses gate results keyed on their inputs, so a newer pass reruns only what changed. Explicit cancellation still closes the owned farm run by record, and local gates must close before the sandbox changes. A collector that loses transport leaves the farm run available for collection. A RED verdict is published before the first-parent culprit search. The command exits 1 on a red tip or inconclusive run. |
 | `queue status` | Pending requests, the bisection plan and recent results as JSON. `--recent N`. |
 | `queue withdraw` | Close pending requests without testing them: `queue withdraw <request-id>... --reason TEXT`. Runs from main's pinned controller (`--candidate-controller` for a controller repair). Refuses while a batch runs, withdraws nothing if any id is not pending, and starts a runner when requests remain. |
 | `secure-wip` | Commit **all** tracked modifications in one `WIP-RECOVERY` commit. `--dry-run`, `-m/--message`, `--ignore`, `--include-untracked`. |
-| pre-push hook | `.githooks/pre-push` refuses an update of `refs/heads/main` unless `<git-common-dir>/molt/landing-receipts/<tree>.<base>.json` passed and lists the pushed commit; `land --fast` and `integrate` write those receipts (`tools/landing_receipt.py`). `--no-verify` is the owner's break-glass only. |
+| pre-push hook | `.githooks/pre-push` checks the [landing receipt](#direct-integration-for-a-small-apparatus-fix) from `integrate` or `land --fast` through `tools/landing_receipt.py`. |
 | `verify-push` | Confirm `origin/<branch>` contains a tip sha by fetch + ancestor. `--tip`, `--json`. |
 | `probe` | File size+mtime / pid liveness via python ops. `--file`, `--pid`, `--json`. |
 | `python-oracle` | Resolve + PIN + verify a CPython version before use. `--python-version`, `--no-uv`, `--json`. |
@@ -594,6 +619,14 @@ Gate keys, receipts and the presubmit/post-submit split:
 [presubmit test strategy](../design/presubmit_test_strategy.md#approved-landing-design-owner-2026-12-08).
 The rest of this section describes the queue that runs today.
 
+Before each commit, `tools/consumer_gate.py run -- PATHS` selects the plan's
+`commit = true` gates. These include reached Rust library tests
+(`rust-test-changed`) alongside Clippy and the separate runtime gate. A matching
+gate key permits reuse. The consumer receipt itself cannot prove a commit gate.
+A full landing runs missing selected gates and postsubmit runs the library
+tests again. A test deferred to another execution cell remains owed at landing
+and cannot prove a cohort containing it.
+
 `land` checks that the checkout is clean, then repairs it: the lane's plan
 declares `repair` steps (encoding pins and formatting). Generators are not a
 landing repair; `tools/generators.py check` runs at postsubmit, and a lane
@@ -831,8 +864,8 @@ guard.
 
 ```bash
 # Tool call 1 (UNSANDBOXED — the sandbox is precisely what kills daemons):
-python3 tools/molt_dev.py detached-run --name flip_sweep --cwd /tmp/wt_flip --json \
-  -- python3 tests/molt_diff.py tests/differential/basic --jobs 4 \
+uv run --no-project python -B tools/venv_exec.py python tools/molt_dev.py detached-run --name flip_sweep --cwd /tmp/wt_flip --json \
+  -- uv run --no-project python -B tools/venv_exec.py python tests/molt_diff.py tests/differential/basic --jobs 4 \
      --json-output /tmp/sweep.json
 
 # Tool call 2+ (any later call; --min-age-s proves it survived teardown):
@@ -1044,7 +1077,7 @@ them and the doc records them so they are canonical, not tribal.
 - **One lane per change, from `origin/main`.** Each parallel agent works in
   its own lane:
   ```bash
-  uv run python tools/molt_dev.py lane start <slug> --rows HF-n
+  uv run --no-project python -B tools/venv_exec.py python tools/molt_dev.py lane start <slug> --rows HF-n
   ```
   It prints the worktree path. Retire the lane with `lane retire <slug>`
   once it lands.
@@ -1052,7 +1085,7 @@ them and the doc records them so they are canonical, not tribal.
   shell before build/test/bench work so artifact roots, cache roots, temp roots,
   daemon socket paths, and Python path all come from the same authority:
   ```bash
-  eval "$(python3 tools/run_context_env.py --prefer-external-artifacts --dx --format posix)"
+  eval "$(uv run --no-project python -B tools/venv_exec.py python tools/run_context_env.py --prefer-external-artifacts --dx --format posix)"
   ```
   Do not pin `MOLT_SESSION_ID` for ordinary builds; the generated custody id
   still uses the persistent Cargo target. Use `--session-id <unique-name>` only
@@ -1063,7 +1096,7 @@ them and the doc records them so they are canonical, not tribal.
 - **`safe_run.py` for any raw binary.** Never run a compiled molt binary (or
   anything that could infinite-loop / allocate unboundedly) unguarded:
   ```bash
-  python3 tools/safe_run.py --rss-mb 2048 --timeout 15 -- ./binary [args]
+  uv run --no-project python -B tools/venv_exec.py python tools/safe_run.py --rss-mb 2048 --timeout 15 -- ./binary [args]
   # exit 124 = TIMEOUT, 137 = OOM, else the child's own code.
   ```
   `tools/molt_dev.py difftest` delegates to `tests/molt_diff.py`, the one
@@ -1091,24 +1124,24 @@ with `probe`/python rather than `ls`/`stat`.
 
 ```bash
 # Plan an integration without mutating (dry-run the whole pipeline):
-python3 tools/molt_dev.py integrate --dry-run
+uv run --no-project python -B tools/venv_exec.py python tools/molt_dev.py integrate --dry-run
 
 # Integrate with a content marker and an extra gate already declared by the plan:
-python3 tools/molt_dev.py integrate \
+uv run --no-project python -B tools/venv_exec.py python tools/molt_dev.py integrate \
     --marker "contains:runtime/molt-runtime/src/object/ops.rs::SETATTR" \
     --extra-gate "python tools/perf_methodology.py --check"
 
 # Salvage a split staged/unstaged WIP into one recovery commit:
-python3 tools/molt_dev.py secure-wip -m "in-progress alias-root drop fix"
+uv run --no-project python -B tools/venv_exec.py python tools/molt_dev.py secure-wip -m "in-progress alias-root drop fix"
 
 # Confirm a push actually landed (do not trust the push's exit code):
-python3 tools/molt_dev.py verify-push --tip HEAD
+uv run --no-project python -B tools/venv_exec.py python tools/molt_dev.py verify-push --tip HEAD
 
 # Pin and verify CPython 3.12 before a calibration run:
-PY=$(python3 tools/molt_dev.py python-oracle --python-version 3.12) && "$PY" -V
+PY=$(uv run --no-project python -B tools/venv_exec.py python tools/molt_dev.py python-oracle --python-version 3.12) && "$PY" -V
 
 # Probe a daemon pid + its log:
-python3 tools/molt_dev.py probe --pid 12345 --file logs/calib.log
+uv run --no-project python -B tools/venv_exec.py python tools/molt_dev.py probe --pid 12345 --file logs/calib.log
 ```
 
 ## Where the contract is tested

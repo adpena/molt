@@ -42,6 +42,7 @@ bind_repository_imports(__file__)
 # genuinely gains/loses a block (that is a reviewed change, not silent drift).
 
 REQUIRED_CONSTANTS: tuple[str, ...] = (
+    "PROJECT_IDENTITY",
     "GROUNDED_PROGRESS",
     "NO_ENDING_ON_PROMISES",
     "VERIFY_CHANGED_CONTRACT",
@@ -62,8 +63,9 @@ REQUIRED_CONSTANTS: tuple[str, ...] = (
 
 #: The verbatim-grade fragment each required constant must still contain.
 REQUIRED_KEY_PHRASES: dict[str, str] = {
+    "PROJECT_IDENTITY": "possible writer named in diagnostics",
     "GROUNDED_PROGRESS": "audit each claim against a tool result",
-    "NO_ENDING_ON_PROMISES": "check your last paragraph",
+    "NO_ENDING_ON_PROMISES": "return the deliverable at the stated stop condition",
     "VERIFY_CHANGED_CONTRACT": "Reuse matching evidence",
     "EVIDENCE_REVIEW": "against the written specification",
     "WEB_AUTHORITY": "primary sources",
@@ -75,7 +77,7 @@ REQUIRED_KEY_PHRASES: dict[str, str] = {
     "MODEL_TIER": "Never delegate",
     "TRIALITY_WIRING": "all three legs",
     "PREMISE_VERIFICATION": "before your first Write",
-    "DESIGN_REVIEW": "Elephant Goldfish",
+    "DESIGN_REVIEW": "integrator runs egm-review",
     "TYPED_FACTS": "closed type generated from its one authority",
     "HANDOFF_PRECHECK": "--precheck-only",
 }
