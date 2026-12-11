@@ -88,6 +88,9 @@ for base in program or [lib, dynload]:
 if not program:
     names.update(sys.builtin_module_names)
 specs = {}
+# A namespace path recomputes from sys.modules and this process's sys.path when
+# read later; keep the portions PathFinder found, as an import would bind them.
+locations_of = {}
 def find(name):
     if name in specs:
         return specs[name]
@@ -98,11 +101,14 @@ def find(name):
         spec = machinery.BuiltinImporter.find_spec(name)
     elif parent:
         owner = find(parent)
-        locations = None if owner is None else owner.submodule_search_locations
+        locations = locations_of.get(parent)
         spec = None if locations is None else machinery.PathFinder.find_spec(name, list(locations))
     else:
         spec = machinery.PathFinder.find_spec(name, path)
     specs[name] = spec
+    if spec is not None and spec.submodule_search_locations is not None:
+        found = spec.submodule_search_locations
+        locations_of[name] = list(getattr(found, "_path", found))
     return spec
 def kind(spec):
     if spec is None:
@@ -125,7 +131,7 @@ for name in sorted(names):
         continue
     portions = []
     if spec is not None and spec.submodule_search_locations is not None and k == "namespace":
-        portions = [tag(p) for p in spec.submodule_search_locations]
+        portions = [tag(p) for p in locations_of[name]]
     origin = None if k in ("absent", "namespace", "builtin") else tag(spec.origin)
     package = spec is not None and spec.submodule_search_locations is not None
     print(json.dumps([name, k, origin, package, portions]))
@@ -163,10 +169,14 @@ def _molt(
                 return f"{label}:{real.relative_to(base)}"
         return f"other:{real}"
 
+    # The build searches its module roots, then the stdlib root
+    # (module_graph.py, `module_roots + [stdlib_root]`), as CPython puts Lib
+    # after the script directory.
+    search = [*roots, stdlib]
     rows: dict[str, Row] = {}
     for name in names:
-        source = cache.resolve_module(name, roots, stdlib, allowlist)
-        portions = cache.package_locations(name, list(roots), stdlib, allowlist)
+        source = cache.resolve_module(name, search, stdlib, allowlist)
+        portions = cache.package_locations(name, search, stdlib, allowlist)
         if source is not None:
             row = ("source", tag(source), source.name == "__init__.py", ())
         elif portions:
