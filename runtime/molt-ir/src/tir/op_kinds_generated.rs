@@ -43662,7 +43662,7 @@ impl OpCode {
                 effects: OpcodeEffects {
                     nothrow: true,
                     may_call_python: false,
-                    ..OPCODE_EFFECTS_IMPURE
+                    ..OPCODE_EFFECTS_IMPURE_LOCAL
                 },
                 side_effecting: true,
                 memory_region: AliasMemoryRegionClass::GenericHeap,
@@ -43676,7 +43676,7 @@ impl OpCode {
                 effects: OpcodeEffects {
                     nothrow: true,
                     may_call_python: false,
-                    ..OPCODE_EFFECTS_IMPURE
+                    ..OPCODE_EFFECTS_IMPURE_LOCAL
                 },
                 side_effecting: true,
                 memory_region: AliasMemoryRegionClass::GenericHeap,

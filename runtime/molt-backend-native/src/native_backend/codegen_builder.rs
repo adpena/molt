@@ -1263,17 +1263,23 @@ pub(crate) mod machine {
         pub(crate) limit: u64,
     }
 
-    /// [`run_function`] in the thread state `state`.
-    pub(crate) fn run_function_in<F>(
-        args: &[u64],
-        state: ThreadState,
+    struct LoweredFunction<F> {
+        module: JITModule,
+        context: cranelift_codegen::Context,
+        id: cranelift_module::FuncId,
+        imports: RuntimeImportIds,
+        fact: F,
+    }
+
+    fn lower_function<F>(
+        arity: usize,
         build: impl FnOnce(&mut NativeCodegen<'_, '_>, &[Value_]) -> F,
-    ) -> Run<F> {
+    ) -> LoweredFunction<F> {
         let mut jit = JITBuilder::with_isa(host_isa(), cranelift_module::default_libcall_names());
         jit.symbol_lookup_fn(Box::new(lookup));
         let mut module = JITModule::new(jit);
         let mut signature = module.make_signature();
-        for _ in 0..=args.len() {
+        for _ in 0..=arity {
             signature.params.push(AbiParam::new(types::I64));
         }
         signature.returns.push(AbiParam::new(types::I64));
@@ -1309,6 +1315,58 @@ pub(crate) mod machine {
         builder.seal_all_blocks();
         builder.finalize(module.target_config());
         complete_attached_calls(&module, &mut context.func, execution);
+        LoweredFunction {
+            module,
+            context,
+            id,
+            imports: import_ids,
+            fact,
+        }
+    }
+
+    /// Observe the runtime entries used by instructions, including cold code.
+    pub(crate) fn linked_runtime_entries<F>(
+        arity: usize,
+        build: impl FnOnce(&mut NativeCodegen<'_, '_>, &[Value_]) -> F,
+    ) -> (F, Vec<RuntimeFn>) {
+        use cranelift_codegen::ir::{ExternalName, InstructionData};
+        let lowered = lower_function(arity, build);
+        let function = &lowered.context.func;
+        let mut linked = std::collections::BTreeSet::new();
+        for block in function.layout.blocks() {
+            for instruction in function.layout.block_insts(block) {
+                let (InstructionData::Call { func_ref, .. }
+                | InstructionData::FuncAddr { func_ref, .. }) = function.dfg.insts[instruction]
+                else {
+                    continue;
+                };
+                if let ExternalName::User(name) = function.dfg.ext_funcs[func_ref].name {
+                    linked.insert(function.params.user_named_funcs()[name].index);
+                }
+            }
+        }
+        let runtime = lowered
+            .imports
+            .declared()
+            .filter(|(_, id)| linked.contains(&id.as_u32()))
+            .map(|(entry, _)| entry)
+            .collect();
+        (lowered.fact, runtime)
+    }
+
+    /// [`run_function`] in the thread state `state`.
+    pub(crate) fn run_function_in<F>(
+        args: &[u64],
+        state: ThreadState,
+        build: impl FnOnce(&mut NativeCodegen<'_, '_>, &[Value_]) -> F,
+    ) -> Run<F> {
+        let LoweredFunction {
+            mut module,
+            mut context,
+            id,
+            fact,
+            ..
+        } = lower_function(args.len(), build);
         module
             .define_function(id, &mut context)
             .unwrap_or_else(|error| panic!("the function compiles: {error:?}"));
