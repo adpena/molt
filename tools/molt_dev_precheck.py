@@ -276,6 +276,7 @@ class GateRun:
     gates: tuple[SelectedGate, ...]
     passed_logs: dict[str, Path] = field(default_factory=dict)
     exit_codes: dict[str, int | None] = field(default_factory=dict)
+    failure: str | None = None
 
     def log(self, gate: SelectedGate) -> Path:
         if path := self.passed_logs.get(display(gate.command)):
@@ -304,6 +305,11 @@ class PrecheckResult:
     @property
     def complete(self) -> bool:
         return self.refusal is None
+
+    @property
+    def failed(self) -> bool:
+        passed = set(self.passed)
+        return any(gate not in passed for run in self.runs for gate in run.gates)
 
     def report(self) -> str:
         assert self.refusal is not None
@@ -372,6 +378,8 @@ def keep_going_report(result: PrecheckResult) -> tuple[str, bool]:
                 for error, owners in errors.items()
                 for owner, count in owners.items()
             ]
+        if run.failure is not None:
+            lines.append(run.failure)
     return "\n".join(lines), failed
 
 
@@ -447,12 +455,14 @@ def precheck_landing(
 
     The gates, their toolchains and their environment come from the same
     authorities ``integrate`` uses (``select_landing_gates``, ``prepare``,
-    ``gate_environment``); only the selection differs. The static gates run
-    without a deadline: a lint, format, generator or policy failure always
-    stops ``land``. The budget clock starts with the try run. A failing gate
-    raises ``GateFailure`` and nothing is queued; a budget or disk-capacity
-    refusal names the gates it left to the batch. ``budget`` defaults to the
-    policy's ``PRECHECK_BUDGET``.
+    ``gate_environment``); only the selection differs. A red fast landing
+    bounds each static gate with its try-run budget so independent static
+    gates can finish after a closed timeout. The budget clock starts with the
+    try run. A failing gate
+    raises ``GateFailure`` and nothing is queued. For a red landing, host
+    admission consumes the try-run budget. A budget or disk-capacity refusal
+    names the gates it left to the batch. ``budget`` defaults to the policy's
+    ``PRECHECK_BUDGET``.
     """
     drv = _driver()
     from tools.molt_dev_queue import queue_paths, recent_postsubmit_failures
@@ -460,7 +470,9 @@ def precheck_landing(
     from tools.trunk_landing import gate_host
 
     farm_host = (
-        None if static_only or keep_going else gate_host(repo, FarmPurpose.PRECHECK)
+        None
+        if static_only or (keep_going and not stop_the_line)
+        else gate_host(repo, FarmPurpose.PRECHECK)
     )
     budget = budget or molt_dev_policy.PRECHECK_BUDGET
     base = merge_base(head, upstream, run_git=lambda args: git._run(args).stdout)
@@ -480,8 +492,11 @@ def precheck_landing(
     postsubmit_only = molt_dev_policy.left_to_postsubmit(
         config.graph_selection(touched, recent_failures=recent), gates
     )
+    red_landing = keep_going and stop_the_line
     selected = [
-        gate for gate in gates if gate.precheck and (gate.static or not static_only)
+        gate
+        for gate in gates
+        if (gate.precheck or red_landing) and (gate.static or not static_only)
     ]
     waived = tuple(gate for gate in gates if gate not in selected)
     if run_only is not None:
@@ -533,7 +548,7 @@ def precheck_landing(
         ),
     )
     runnable = prepared.runnable()
-    if stop_the_line:
+    if stop_the_line and not keep_going:
         from tools.molt_dev_queue import main_red_failures
 
         left = molt_dev_policy.red_failures_left(
@@ -594,6 +609,7 @@ def precheck_landing(
             capacity_requirements={},
             cancelled=upstream_advanced,
             cancel_reason=CancelReason.UPSTREAM_ADVANCED,
+            gate_timeout=budget.seconds if red_landing else None,
         ),
         retry_failures=not keep_going,
     )
@@ -605,6 +621,15 @@ def precheck_landing(
         if static
         else []
     )
+    if red_landing and prepared.deferred:
+        runs.append(
+            GateRun(
+                "deferred",
+                checked.output_dir / "deferred",
+                tuple(item.command for item in prepared.deferred),
+                failure="\n".join(item.diagnostic() for item in prepared.deferred),
+            )
+        )
 
     def seconds() -> tuple[tuple[str, float], ...]:
         return tuple((shown, elapsed) for elapsed, shown in gate_seconds)
@@ -628,14 +653,15 @@ def precheck_landing(
         # an execution platform routes each action (Bazel). Merge, receipt and
         # push stay here (docs/design/trunk_loop.md, "Opt-in remote landing
         # gates").
-        from tools.trunk_landing import host_os, run_remote
+        from tools.trunk_landing import host_os, run_remote, run_remote_keep_going
 
         farm_foreign = config.foreign_cells(host_os(repo, farm_host))
         remote = [gate for gate in trial if config.runs_on(gate, farm_foreign)]
         trial = [gate for gate in trial if gate not in remote]
         if remote:
             drv._assert_integration_source(git, head)
-            farm = run_remote(
+            runner = run_remote_keep_going if keep_going else run_remote
+            farm = runner(
                 repo,
                 head,
                 remote,
@@ -644,9 +670,18 @@ def precheck_landing(
                 purpose=FarmPurpose.PRECHECK,
             )
             gate_seconds.extend(farm.seconds)
-            ran = tuple(g for o, g in enumerate(remote) if o not in farm.deferred)
-            runs.append(GateRun("try-run", farm.logs, ran))
-            passed = (*passed, *ran)
+            ran = tuple(
+                remote[index]
+                for index in farm.order or range(len(remote))
+                if index not in farm.deferred
+            )
+            runs.append(GateRun("try-run", farm.logs, ran, failure=farm.failure))
+            remote_passed = (
+                tuple(remote[o] for o in farm.passed)
+                if farm.failure is not None
+                else ran
+            )
+            passed = (*passed, *remote_passed)
             # Gates whose toolchains the farm could not admit run here.
             trial = [*trial, *(remote[o] for o in farm.deferred)]
         if trial:
@@ -693,7 +728,11 @@ def precheck_landing(
         )
         _warn(result.report())
         return result
-    clock = TryRunClock(f"landing try run ({git.short(head)})", budget.seconds)
+    clock = TryRunClock(
+        f"landing try run ({git.short(head)})",
+        budget.seconds,
+        bound_admission=red_landing,
+    )
     tried_runtime = replace(
         runtime(
             "try-run",

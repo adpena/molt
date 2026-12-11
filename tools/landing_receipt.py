@@ -58,6 +58,7 @@ _PYTEST_PART = re.compile(r"(\d+) (\w+)")
 class ReceiptStatus(StrEnum):
     PASSED = "passed"
     INTERRUPTED = "interrupted"
+    FAILED = "failed"
 
 
 def store_dir(common_dir: Path) -> Path:
@@ -135,6 +136,7 @@ def build_receipt(
     waived: Sequence[str] = (),
     postsubmit_only: Sequence[str] = (),
     status: ReceiptStatus = ReceiptStatus.PASSED,
+    failures: Sequence[str] = (),
 ) -> dict[str, object]:
     """``postsubmit_only`` names the data readers presubmit did not run; they
     passed nothing here, and postsubmit runs them."""
@@ -150,7 +152,7 @@ def build_receipt(
         },
         sort_keys=True,
     )
-    return {
+    receipt = {
         "schema": SCHEMA,
         "status": status.value,
         "mode": mode,
@@ -166,6 +168,9 @@ def build_receipt(
         "waived": list(waived),
         "postsubmit_only": list(postsubmit_only),
     }
+    if status is ReceiptStatus.FAILED:
+        receipt["failures"] = list(failures)
+    return receipt
 
 
 def _atomic_write(path: Path, payload: Mapping[str, object]) -> None:
@@ -204,6 +209,14 @@ def write_receipt(common_dir: Path, receipt: Mapping[str, object]) -> Path:
         raise ValueError("invalid landing receipt")
     if status == ReceiptStatus.INTERRUPTED and receipt.get("mode") != "queue":
         raise ValueError("only a queue landing can retain an interrupted receipt")
+    if status == ReceiptStatus.FAILED:
+        failures = receipt.get("failures")
+        if (
+            not isinstance(failures, list)
+            or not failures
+            or not all(isinstance(failure, str) and failure for failure in failures)
+        ):
+            raise ValueError("a failed landing receipt must name its failures")
     path = receipt_path(
         common_dir, tree=str(receipt["tree"]), base=str(receipt["base"])
     )
@@ -212,6 +225,9 @@ def write_receipt(common_dir: Path, receipt: Mapping[str, object]) -> Path:
     if status == ReceiptStatus.PASSED:
         _atomic_write(path, receipt)
         interrupted.unlink(missing_ok=True)
+    elif status == ReceiptStatus.FAILED:
+        path = path.with_suffix(".failed.json")
+        _atomic_write(path, receipt)
     elif not path.exists():
         _atomic_write(interrupted, receipt)
         if not path.exists():

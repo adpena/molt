@@ -24,6 +24,9 @@ from tools.molt_dev_policy import (
     GateEnvironment,
     LandingBackendCargoProfile,
     LandingMode,
+    Prerequisite,
+    PrerequisiteKind,
+    SelectedGate,
     backend_prebuild_command,
 )
 from tools.proof_plan import CargoTargetAccess
@@ -59,7 +62,6 @@ if TYPE_CHECKING:
     )
     from molt.host_capacity import Demand, HostBudget, Lease
     from tools.disk_guard import ReclaimResult
-    from tools.molt_dev_policy import SelectedGate
     from tools.proof_plan import ToolchainPolicy
 
 # Local always gates share the repository-policy resource class with their CI
@@ -108,6 +110,14 @@ class GateCancellation(DriverError):
         self.unresolved = unresolved
 
 
+class GateDeadline(DriverError):
+    """The gate timed out and its guard confirmed closure."""
+
+
+class GateAdmissionDeadline(DriverError):
+    """The host-work slot stayed occupied until the diagnostic deadline."""
+
+
 class GateMemoryPressure(DriverError):
     """The guard stopped a gate at its memory share, and closed its tree.
 
@@ -120,33 +130,6 @@ class GateMemoryPressure(DriverError):
     def __init__(self, message: str, shown: tuple[str, ...]) -> None:
         super().__init__(message)
         self.shown = shown
-
-
-class Gate(Protocol):
-    def bind_backend_profile(
-        self, profile: LandingBackendCargoProfile
-    ) -> SelectedGate: ...
-
-    @property
-    def command(self) -> str | tuple[str, ...]: ...
-
-    @property
-    def toolchains(self) -> tuple[str, ...]: ...
-
-    @property
-    def concurrent(self) -> bool: ...
-
-    @property
-    def cargo_target_access(self) -> CargoTargetAccess | None: ...
-
-    @property
-    def collection_command(self) -> tuple[str, ...] | None: ...
-
-    @property
-    def pytest(self) -> bool: ...
-
-    @property
-    def rules(self) -> tuple[str, ...]: ...
 
 
 class Progress(Protocol):
@@ -355,6 +338,7 @@ class TryRunClock:
     label: str
     seconds: float
     clock: Callable[[], float] = time.monotonic
+    bound_admission: bool = False
     started: float = field(init=False)
     waited: float = field(init=False, default=0.0)
 
@@ -388,7 +372,7 @@ def gate_environment(
 
 
 def backend_cargo_profile(
-    gate: Gate, mode: LandingMode
+    gate: SelectedGate, mode: LandingMode
 ) -> LandingBackendCargoProfile | None:
     """The backend profile a gate builds under, or None for a gate that builds
     no backend."""
@@ -426,13 +410,14 @@ class GateRuntime:
     deferred: tuple[Deferred, ...] = ()
     host_lease: Lease | None = None
     try_run: TryRunClock | None = None
+    admission_timeout: float | None = None
     # A presubmit run with no try-run clock holds the host's integration
     # slot; a farm run for another purpose (`FarmPurpose`) does not.
     integration: bool = True
     pytest_timing_dir: Path | None = None
     # Every gate that passed, in completion order: the typed outcome a caller
     # reads instead of matching rendered commands.
-    passed: list[Gate] = field(default_factory=list)
+    passed: list[SelectedGate] = field(default_factory=list)
     # The stdout log of the run that passed, by shown command: after a rerun,
     # the rerun's log, never the failed first attempt's (landing receipt counts).
     passed_logs: dict[str, Path] = field(default_factory=dict)
@@ -444,22 +429,25 @@ class GateRuntime:
     # Where passes are recorded and reused by key (tools/gate_result_cache.py);
     # None runs every gate and records nothing.
     result_cache: Path | None = None
+    timed_out: set[SelectedGate] = field(default_factory=set)
     # A failed heavy gate reruns its failed tests or itself alone before it
     # counts; `land --fast --keep-going` reports first attempts instead.
     retry_failures: bool = True
     capacity_recovery_lock: LockType = field(default_factory=threading.Lock)
     failed_capacity_roots: set[Path] = field(default_factory=set)
 
-    def backend_cargo_profile(self, gate: Gate) -> LandingBackendCargoProfile | None:
+    def backend_cargo_profile(
+        self, gate: SelectedGate
+    ) -> LandingBackendCargoProfile | None:
         return backend_cargo_profile(gate, self.mode)
 
     def environment_for(
-        self, gate: Gate, profile: LandingBackendCargoProfile | None
+        self, gate: SelectedGate, profile: LandingBackendCargoProfile | None
     ) -> GateEnvironment:
         return gate_environment(self.environments[gate.toolchains], profile)
 
 
-def gate_runs_pytest(gate: Gate, *, repo: Path) -> bool:
+def gate_runs_pytest(gate: SelectedGate, *, repo: Path) -> bool:
     """Structured cohorts and literal rule commands share the argv authority."""
     import shlex
     from tools.proof_command_argv import pytest_arguments
@@ -474,7 +462,7 @@ def gate_runs_pytest(gate: Gate, *, repo: Path) -> bool:
 
 def _pytest_report_command(
     command: str | tuple[str, ...],
-    gate: Gate,
+    gate: SelectedGate,
     runtime: GateRuntime,
     ordinal: int,
     log_dir: Path,
@@ -582,7 +570,7 @@ def gate_time_summary(gate_seconds: list[tuple[float, str]], *, top: int = 8) ->
     return "\n".join(lines)
 
 
-def gate_details(ordinal: int, gate: Gate) -> dict[str, object]:
+def gate_details(ordinal: int, gate: SelectedGate) -> dict[str, object]:
     cmd = gate.command
     return {
         "gate_ordinal": ordinal,
@@ -620,7 +608,7 @@ def gate_failure(
     return failure
 
 
-def _gate_work_demand(gate: Gate, repo: Path, worker_limit: int) -> Demand:
+def _gate_work_demand(gate: SelectedGate, repo: Path, worker_limit: int) -> Demand:
     """Use the command's own worker request inside its memory envelope.
 
     A Cargo gate counts one worker for its whole build tree. A pytest session
@@ -799,7 +787,7 @@ def _admit_gate_launch_capacity(
     return receipt.probes
 
 
-def gate_resource_class(gate: Gate) -> str:
+def gate_resource_class(gate: SelectedGate) -> str:
     """The plan resource class one landing gate is admitted in. A pytest
     session counts against the session limit even when its rules declare
     Cargo; `_shared_target_order` orders only shared-target work."""
@@ -872,8 +860,10 @@ def gate_dependency_closure(
 
 
 def _heavy_gate_batches(
-    heavy: list[tuple[int, Gate]], runtime: GateRuntime, host_limit: Callable[[], int]
-) -> Iterator[tuple[list[tuple[int, Gate]], Demand | None]]:
+    heavy: list[tuple[int, SelectedGate]],
+    runtime: GateRuntime,
+    host_limit: Callable[[], int],
+) -> Iterator[tuple[list[tuple[int, SelectedGate]], Demand | None]]:
     if not heavy:
         return
     if (
@@ -946,8 +936,8 @@ def recorded_gate_seconds(candidates: Iterable[Path]) -> dict[str, float]:
 
 
 def cost_order(
-    gates: list[tuple[int, Gate]], expected: Callable[[Gate], float]
-) -> list[tuple[int, Gate]]:
+    gates: list[tuple[int, SelectedGate]], expected: Callable[[SelectedGate], float]
+) -> list[tuple[int, SelectedGate]]:
     """Ascending expected seconds, so a cheap failure stops the landing before
     expensive gates start; each rule keeps its declared order, because a later
     gate may consume an earlier one's build (``_shared_target_order``)."""
@@ -965,7 +955,7 @@ def cost_order(
     cost = [expected(gate) for _ordinal, gate in gates]
     ready = [(cost[index], index) for index in range(len(gates)) if not after[index]]
     heapq.heapify(ready)
-    ordered: list[tuple[int, Gate]] = []
+    ordered: list[tuple[int, SelectedGate]] = []
     while ready:
         _cost, index = heapq.heappop(ready)
         ordered.append(gates[index])
@@ -977,7 +967,7 @@ def cost_order(
 
 
 def run_selected_gates(
-    gates: Sequence[Gate],
+    gates: Sequence[SelectedGate],
     runtime: GateRuntime,
     gate_seconds: list[tuple[float, str]],
     *,
@@ -1012,6 +1002,34 @@ def run_selected_gates(
     ``incomplete`` (postsubmit after main moved, docs/ops/INTEGRATION.md).
     """
     try:
+        _run_with_cancellation(gates, runtime, gate_seconds, host_limit, keep_going)
+    except (DriverError, OSError, ValueError) as stop:
+        if runtime.mode is LandingMode.POSTSUBMIT and runtime.try_run is None:
+            # Only completed execution discharges an obligation. Collection
+            # alone never does, even for the gate that stopped the executor.
+            failed = set(stop.shown) if isinstance(stop, CandidateFailure) else set()
+            reason = (
+                stop.reason.value if isinstance(stop, GateCancellation) else str(stop)
+            )
+            need = Prerequisite(PrerequisiteKind.EXECUTION_CELL, reason)
+            pending = [
+                Deferred(gate, (need,), None)
+                for gate in gates
+                if gate not in runtime.passed and display(gate.command) not in failed
+            ]
+            if pending:
+                _write_gate_prerequisites(gates, runtime, (*runtime.deferred, *pending))
+        raise
+
+
+def _run_with_cancellation(
+    gates: Sequence[SelectedGate],
+    runtime: GateRuntime,
+    gate_seconds: list[tuple[float, str]],
+    host_limit: Callable[[], int],
+    keep_going: bool,
+) -> None:
+    try:
         _run_selected_phases(gates, runtime, gate_seconds, host_limit, keep_going)
     except (GateCancellation, GateFailure) as stop:
         unclean = getattr(stop, "unresolved", ()) or (
@@ -1041,15 +1059,10 @@ def _collected_failure(failures: Sequence[CandidateFailure]) -> CandidateFailure
     return failure
 
 
-def _run_selected_phases(
-    gates: Sequence[Gate],
-    runtime: GateRuntime,
-    gate_seconds: list[tuple[float, str]],
-    host_limit: Callable[[], int],
-    keep_going: bool,
+def _write_gate_prerequisites(
+    gates: Sequence[SelectedGate], runtime: GateRuntime, deferred: Sequence[Deferred]
 ) -> None:
-    for item in runtime.deferred:
-        runtime.say(item.diagnostic())
+    blocked = {item.command for item in deferred}
     from molt.file_publication import atomic_write_bytes
 
     prerequisites = (
@@ -1057,8 +1070,8 @@ def _run_selected_phases(
             {
                 "schema": "molt.landing-prerequisites.v1",
                 "mode": runtime.mode.value,
-                "runnable": [gate.command for gate in gates],
-                "deferred": [item.record() for item in runtime.deferred],
+                "runnable": [gate.command for gate in gates if gate not in blocked],
+                "deferred": [item.record() for item in deferred],
             },
             indent=2,
         )
@@ -1070,6 +1083,18 @@ def _run_selected_phases(
         )
     except OSError as exc:
         raise DriverError(f"cannot retain prerequisite evidence: {exc}") from exc
+
+
+def _run_selected_phases(
+    gates: Sequence[SelectedGate],
+    runtime: GateRuntime,
+    gate_seconds: list[tuple[float, str]],
+    host_limit: Callable[[], int],
+    keep_going: bool,
+) -> None:
+    for item in runtime.deferred:
+        runtime.say(item.diagnostic())
+    _write_gate_prerequisites(gates, runtime, runtime.deferred)
     ordered = list(enumerate(gates, start=1))
     failures = runtime.failed
     collections = [
@@ -1094,7 +1119,7 @@ def _run_selected_phases(
                 try:
                     result.result()
                 except GateFailure as failure:
-                    if not keep_going:
+                    if not keep_going or not failure.clean_closure:
                         for future in pending:
                             future.cancel()
                         raise
@@ -1142,10 +1167,15 @@ def _run_selected_phases(
             failures.append(failure)
     else:
         block = 0
+    deadlines: list[str] = []
     for ordinal, gate in light[block:]:
         _check_cancellation(runtime)
         try:
             _run_serial_gate(ordinal, gate, runtime, gate_seconds)
+        except GateDeadline as exc:
+            if not keep_going:
+                raise
+            deadlines.append(str(exc))
         except GateFailure as failure:
             if not keep_going:
                 raise
@@ -1153,6 +1183,10 @@ def _run_selected_phases(
     _check_cancellation(runtime)
     try:
         _run_heavy_batches(heavy, runtime, gate_seconds, host_limit, keep_going)
+    except GateAdmissionDeadline as exc:
+        if not failures:
+            raise
+        deadlines.append(str(exc))
     except GateFailure as failure:
         if not keep_going:
             not_run = [
@@ -1169,11 +1203,17 @@ def _run_selected_phases(
         raise
     _check_cancellation(runtime)
     if failures:
-        raise _collected_failure(failures)
+        failure = _collected_failure(failures)
+        if deadlines:
+            failure.args = ("\n".join([str(failure), *deadlines]),)
+            failure.incomplete = True
+        raise failure
+    if deadlines:
+        raise GateDeadline("\n".join(deadlines))
 
 
 def _run_heavy_batches(
-    heavy: list[tuple[int, Gate]],
+    heavy: list[tuple[int, SelectedGate]],
     runtime: GateRuntime,
     gate_seconds: list[tuple[float, str]],
     host_limit: Callable[[], int],
@@ -1188,6 +1228,20 @@ def _run_heavy_batches(
     postsubmit = runtime.mode is LandingMode.POSTSUBMIT and try_run is None
     for batch, demand in _heavy_gate_batches(heavy, runtime, host_limit):
         _check_cancellation(runtime)
+        limit = runtime.admission_timeout
+        deadline = time.monotonic() + limit if limit is not None else None
+
+        def check_wait() -> None:
+            _check_cancellation(runtime)
+            if (
+                limit is not None
+                and deadline is not None
+                and time.monotonic() >= deadline
+            ):
+                raise GateAdmissionDeadline(
+                    f"red landing host admission reached its {limit:g} s deadline"
+                )
+
         with host_capacity.host_work_slot(
             host_capacity.host_work_dir(runtime.repo),
             label=try_run.label
@@ -1203,10 +1257,18 @@ def _run_heavy_batches(
             say=runtime.say,
             clock=try_run.clock if try_run else time.monotonic,
             demand=demand,
-            budget=_postsubmit_budget() if postsubmit else None,
+            observe_budget=_postsubmit_budget if postsubmit else None,
+            check_wait=(
+                check_wait
+                if postsubmit
+                or deadline is not None
+                or (try_run is not None and try_run.bound_admission)
+                else None
+            ),
         ) as admission:
             if try_run is not None:
-                try_run.waited += admission.waited_seconds
+                if not try_run.bound_admission:
+                    try_run.waited += admission.waited_seconds
                 if admission.waited_seconds >= 1:
                     runtime.say(
                         "    host-work: try-run gate group admitted after "
@@ -1215,7 +1277,7 @@ def _run_heavy_batches(
             admitted = replace(
                 runtime, host_lease=admission.lease or runtime.host_lease
             )
-            _check_cancellation(runtime)
+            check_wait()
             remaining = batch
             while remaining:
                 attempt = admitted
@@ -1234,10 +1296,16 @@ def _run_heavy_batches(
                         else output / receipt.name,
                     )
                 continuation += 1
+                collect = keep_going and not runtime.retry_failures
                 try:
-                    _run_heavy_gates(remaining, attempt, gate_seconds, host_limit)
+                    _run_heavy_gates(
+                        remaining, attempt, gate_seconds, host_limit, collect=collect
+                    )
                     break
                 except GateFailure as failure:
+                    if collect and failure.clean_closure:
+                        failures.append(failure)
+                        break
                     # Every pytest gate consumes the prebuild's backend.
                     if (
                         not keep_going
@@ -1276,10 +1344,12 @@ def _postsubmit_budget() -> HostBudget:
 
 
 def _run_heavy_gates(
-    heavy: list[tuple[int, Gate]],
+    heavy: list[tuple[int, SelectedGate]],
     runtime: GateRuntime,
     gate_seconds: list[tuple[float, str]],
     host_limit: Callable[[], int],
+    *,
+    collect: bool = False,
 ) -> None:
     """Run the heavy block; on a failure, retry what failed, then run the
     gates the stop cancelled, until every gate passed or one fails for good.
@@ -1316,6 +1386,7 @@ def _run_heavy_gates(
                 host_limit(),
                 receipt_kind=kind,
                 log_dir=log_dir,
+                collect=collect,
             )
             return
         except (GateFailure, GateMemoryPressure) as failure:
@@ -1343,7 +1414,7 @@ def _run_heavy_gates(
             ]
             if not failed:
                 raise
-            whole: list[tuple[int, Gate]] = []
+            whole: list[tuple[int, SelectedGate]] = []
             for ordinal, gate in failed:
                 tests = (
                     _failed_tests(gate, ordinal, log_dir, runtime)
@@ -1381,7 +1452,7 @@ def _run_heavy_gates(
 
 
 def _retry_whole_gates(
-    failed: list[tuple[int, Gate]],
+    failed: list[tuple[int, SelectedGate]],
     first: GateFailure | GateMemoryPressure,
     runtime: GateRuntime,
     gate_seconds: list[tuple[float, str]],
@@ -1451,7 +1522,7 @@ def _failed_nodes(path: Path) -> tuple[str, ...] | None:
 
 
 def _failed_tests(
-    gate: Gate, ordinal: int, log_dir: Path, runtime: GateRuntime
+    gate: SelectedGate, ordinal: int, log_dir: Path, runtime: GateRuntime
 ) -> FailedTests | None:
     """The failed tests of a pytest gate's run, or None when its JUnit cannot
     name them: no report, a collection error, or a report without the node
@@ -1481,7 +1552,7 @@ def _failed_tests(
     return FailedTests(failed, frozenset(outcomes), _stops_early(gate, runtime.repo))
 
 
-def _stops_early(gate: Gate, repo: Path) -> bool:
+def _stops_early(gate: SelectedGate, repo: Path) -> bool:
     import shlex
 
     from molt.pytest_memory_guard_bootstrap import _pytest_argument_parser
@@ -1499,7 +1570,7 @@ def _stops_early(gate: Gate, repo: Path) -> bool:
 
 def _isolate_tests(
     ordinal: int,
-    gate: Gate,
+    gate: SelectedGate,
     tests: FailedTests,
     first: GateFailure,
     runtime: GateRuntime,
@@ -1639,7 +1710,7 @@ def _failed_cargo_tests(ordinal: int, log_dir: Path) -> Path | None:
 
 def _isolate_cargo_tests(
     ordinal: int,
-    gate: Gate,
+    gate: SelectedGate,
     log: Path,
     first: GateFailure,
     runtime: GateRuntime,
@@ -1703,7 +1774,7 @@ def _isolate_cargo_tests(
 
 
 def _record_flake(
-    runtime: GateRuntime, gate: Gate, nodes: Sequence[str], *, evidence: Path
+    runtime: GateRuntime, gate: SelectedGate, nodes: Sequence[str], *, evidence: Path
 ) -> None:
     """Append one passed retry to the run's ``flakes.json``: postsubmit reads
     it so a test that passed alone never reads as main's failure, and the
@@ -1787,7 +1858,7 @@ def recorded_flaky_tests(
 
 def _run_serial_gate(
     ordinal: int,
-    gate: Gate,
+    gate: SelectedGate,
     runtime: GateRuntime,
     gate_seconds: list[tuple[float, str]],
     *,
@@ -1839,6 +1910,8 @@ def _run_serial_gate(
             cancel_requested=runtime.cancelled(),
             cargo_target_access=gate.cargo_target_access,
         )
+        if outcome.guard_result.timed_out:
+            runtime.timed_out.add(gate)
         rc = outcome.returncode
     finally:
         elapsed = time.monotonic() - started
@@ -1877,6 +1950,13 @@ def _run_serial_gate(
         and classified["cancellation_cleanup"] is None
     ):
         _check_cancellation(runtime)
+    if (
+        outcome.guard_result.timed_out
+        and outcome.guard_result.descendants_closed is True
+    ):
+        limit = runtime.admission_timeout
+        bound = f"{limit:g} s " if limit is not None else ""
+        raise GateDeadline(f"gate reached its {bound}deadline: {shown}")
     if classified["failure_scope"] == "global":
         raise DriverError(f"gate runner stopped: {classified['failure_reason']}")
     if rc != 0:
@@ -1966,7 +2046,7 @@ def _local_cargo_gates() -> int:
 
 
 def gate_key(
-    gate: Gate,
+    gate: SelectedGate,
     *,
     repo: Path,
     mode: LandingMode,
@@ -2020,7 +2100,7 @@ def gate_key(
     return gate_result_cache.gate_key(facts, inputs)
 
 
-def _gate_key(gate: Gate, runtime: GateRuntime) -> str | None:
+def _gate_key(gate: SelectedGate, runtime: GateRuntime) -> str | None:
     """The gate's result key, or None for a gate whose pass is a product
     other gates consume (the backend prebuild)."""
     if runtime.result_cache is None or gate.command == backend_prebuild_command():
@@ -2038,7 +2118,7 @@ def _gate_key(gate: Gate, runtime: GateRuntime) -> str | None:
 
 def _reuse_pass(
     ordinal: int,
-    gate: Gate,
+    gate: SelectedGate,
     key: str | None,
     runtime: GateRuntime,
     gate_seconds: list[tuple[float, str]],
@@ -2091,7 +2171,7 @@ def _record_gate_pass(
 
 
 def _local_command(
-    ordinal: int, gate: Gate, cell: str, *, repo: Path
+    ordinal: int, gate: SelectedGate, cell: str, *, repo: Path
 ) -> _LocalGateCommand:
     cmd = gate.command
     argv = ("/bin/sh", "-c", cmd) if isinstance(cmd, str) else tuple(cmd)
@@ -2131,7 +2211,7 @@ def _local_command(
 
 
 def _run_executor_block(
-    gates: list[tuple[int, Gate]],
+    gates: list[tuple[int, SelectedGate]],
     runtime: GateRuntime,
     gate_seconds: list[tuple[float, str]],
     host: int,
@@ -2479,6 +2559,8 @@ def _run_executor_block(
         if isinstance(outcome, BaseException):
             runner_errors.append(outcome)
             continue
+        if outcome.guard_result.timed_out:
+            runtime.timed_out.add(command.gate)
         # The executor observed the source after every completion; a gate
         # that changed it reports the canonical clean-source refusal.
         if record.get("source_changed") is True:

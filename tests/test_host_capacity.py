@@ -736,9 +736,12 @@ def test_impossible_live_memory_admission_refuses_before_waiting() -> None:
         host_capacity.admit(budget, demand, ())
 
 
+@pytest.mark.parametrize("postsubmit", [False, True])
 def test_development_grant_waits_for_live_memory_and_publishes_the_actual_share(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fast_poll: None
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fast_poll: None, postsubmit: bool
 ) -> None:
+    from tools.molt_dev_gates import _postsubmit_budget
+
     samples = iter((8 * _GIB_BYTES, 36 * _GIB_BYTES))
     monkeypatch.setattr(host_capacity, "cpu_count", lambda: 18)
     monkeypatch.setattr(
@@ -751,6 +754,7 @@ def test_development_grant_waits_for_live_memory_and_publishes_the_actual_share(
     with host_capacity.host_work_slot(
         state,
         label="wide consumer gate",
+        observe_budget=_postsubmit_budget if postsubmit else None,
         work=host_capacity.HostWorkClass.DEVELOPMENT,
         say=waiting.append,
         demand=host_capacity.Demand(936, 4 * _GIB_BYTES, minimum_cpus=2),
@@ -793,7 +797,7 @@ def test_two_moderate_gates_share_the_host_and_a_large_one_waits(
         work=host_capacity.HostWorkClass.DEVELOPMENT,
         say=beside.append,
         demand=_demand(9),
-        budget=_BUDGET,
+        observe_budget=lambda: _BUDGET,
     ) as admission:
         assert beside == []  # admitted beside the other gate, never waiting
         assert _share(admission.lease) == nine
@@ -804,7 +808,7 @@ def test_two_moderate_gates_share_the_host_and_a_large_one_waits(
         work=host_capacity.HostWorkClass.DEVELOPMENT,
         say=beside.append,
         demand=host_capacity.Demand(12, int(2.5 * _GIB_BYTES), minimum_cpus=1),
-        budget=_BUDGET,
+        observe_budget=lambda: _BUDGET,
     ) as admission:
         assert beside == []
         assert _share(admission.lease) == nine
@@ -819,7 +823,7 @@ def test_two_moderate_gates_share_the_host_and_a_large_one_waits(
             work=host_capacity.HostWorkClass.DEVELOPMENT,
             say=said.append,
             demand=_demand(942),
-            budget=_BUDGET,
+            observe_budget=lambda: _BUDGET,
         ) as admission:
             assert admission.lease is not None and admission.lease.cpus == 18
             admitted.set()
@@ -883,7 +887,7 @@ def test_an_abandoned_grant_is_no_share(tmp_path: Path) -> None:
         work=host_capacity.HostWorkClass.DEVELOPMENT,
         say=said.append,
         demand=_demand(18),
-        budget=_BUDGET,
+        observe_budget=lambda: _BUDGET,
     ):
         assert said == []  # the dead holder's 18 workers never made it wait
     assert list(grants.iterdir()) == []

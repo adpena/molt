@@ -360,7 +360,7 @@ class Runnable:
 class Deferred:
     command: SelectedGate
     missing: tuple[Prerequisite, ...]
-    owner: CellId
+    owner: CellId | None
 
     def record(self) -> dict:
         return {

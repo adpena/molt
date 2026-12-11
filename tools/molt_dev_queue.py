@@ -52,6 +52,7 @@ from tools.detached_execution import launch_detached, python_command
 from tools.venv_exec import venv_python
 from tools import finding_status, git_identity
 from tools.molt_dev_policy import (
+    FAST_LANDING_BUDGET,
     GateConfig,
     GateEnvironment,
     LandingClass,
@@ -628,9 +629,9 @@ def _gate_fails_at(
 
     probe = gate_output_dir(evidence / commit[:12] / f"gate-{index}" / "receipt.json")
     argv = _local_command(0, gate, "", repo=sandbox.repo).argv
-    # The bound postsubmit gives the gate itself: no deadline
-    # (molt_dev_common._run_captured_gate).
-    result = _probe_at(sandbox, commit, argv, environment, probe, timeout=None)
+    result = _probe_at(
+        sandbox, commit, argv, environment, probe, timeout=FAST_LANDING_BUDGET.seconds
+    )
     return result.returncode != 0
 
 
@@ -692,12 +693,11 @@ def _probe_at(
     environment: GateEnvironment,
     probe: Path,
     *,
-    timeout: float | None,
+    timeout: float,
 ) -> GuardedCompletedProcess[str]:
     """Run ``argv`` at ``commit`` in the pinned culprit environment and disk;
     return the guarded result, or stop bisection on an unqualified run (a
-    timeout or cancellation included). ``timeout`` is the default
-    ``MOLT_DEV_TEST`` bound."""
+    timeout or cancellation included). The replay owns its timeout."""
     from molt.disk_capacity import require_build_capacity
     from molt.dx import RunContext, artifact_root, scratch_storage
     from molt.temporary_artifacts import scratch_roots
@@ -732,9 +732,7 @@ def _probe_at(
         capture_tail_bytes=8192,
         stdout_capture_path=probe / "stdout.log",
         stderr_capture_path=probe / "stderr.log",
-        timeout=harness_memory_guard.timeout_from_env(
-            "MOLT_DEV_TEST", env, default=timeout
-        ),
+        timeout=timeout,
     )
     verdict = _classify_gate(
         GateOutcome(result),

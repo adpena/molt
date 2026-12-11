@@ -174,31 +174,36 @@ CUSTOM_IGNORED_PATH = "tmp/operator-scratch.txt"
 
 def _gate_outcome(rc, stdout, stderr, peak=None, **guard_kwargs):
     """Supply the real guard boundary, including explicit terminal closure."""
-    fields = {
-        "args": ["synthetic-gate"],
-        "returncode": rc,
-        "stdout": stdout,
-        "stderr": stderr,
-        "elapsed_s": 0.1,
-        "child_stderr": stderr,
-        "descendants_closed": True,
-        "peak_total": (
-            None
-            if peak is None
-            else memory_guard.RssViolation(0, peak // 1024, "synthetic-gate", "tree")
-        ),
-    }
-    fields.update(guard_kwargs)
     return molt_dev_gates.GateOutcome(
-        harness_memory_guard.GuardedCompletedProcess(**fields)
+        harness_memory_guard.GuardedCompletedProcess(
+            args=guard_kwargs.pop("args", ["synthetic-gate"]),
+            returncode=rc,
+            stdout=stdout,
+            stderr=stderr,
+            elapsed_s=0.1,
+            child_stderr=stderr,
+            descendants_closed=guard_kwargs.pop("descendants_closed", True),
+            peak_total=None
+            if peak is None
+            else memory_guard.RssViolation(0, peak // 1024, "synthetic-gate", "tree"),
+            **guard_kwargs,
+        )
     )
 
 
 def _captured_gate(fake):
     """Adapt an exit-code gate fake to the captured runner every gate uses."""
 
-    def run(command, repo, env, cancelled, streams=None):
-        del cancelled, streams
+    def run(
+        command: str | tuple[str, ...],
+        repo: Path,
+        env: GateEnvironment,
+        cancelled: Callable[[], bool],
+        streams: tuple[Path, Path] | None = None,
+        *,
+        timeout: float | None = None,
+    ) -> molt_dev_gates.GateOutcome:
+        del cancelled, streams, timeout
         return _gate_outcome(fake(command, repo, env), "", "")
 
     return run
@@ -208,7 +213,16 @@ def _writing_gate(outcomes):
     """A captured-gate fake that writes each stream to its file, as the
     guarded child does, and returns the outcome."""
 
-    def run(command, repo, env, cancelled, streams=None):
+    def run(
+        command: str | tuple[str, ...],
+        repo: Path,
+        env: GateEnvironment,
+        cancelled: Callable[[], bool],
+        streams: tuple[Path, Path] | None = None,
+        *,
+        timeout: float | None = None,
+    ) -> molt_dev_gates.GateOutcome:
+        del timeout
         outcome = outcomes[command]
         if streams is not None:
             streams[0].write_text(outcome.stdout, encoding="utf-8")
@@ -896,6 +910,7 @@ def test_culprit_probe_requires_exact_executed_tests_and_admitted_storage(
         {
             "MOLT_SCRATCH_STORAGE": f"disk:{tmp_path}",
             "CARGO_TARGET_DIR": str(tmp_path / "target"),
+            "MOLT_DEV_TEST_TIMEOUT_SEC": "off",
         }
     )
     sandbox = SimpleNamespace(repo=tmp_path, _run=lambda _: None)
@@ -913,6 +928,7 @@ def test_culprit_probe_requires_exact_executed_tests_and_admitted_storage(
     def run(
         command: Sequence[str], **_kwargs: object
     ) -> harness_memory_guard.GuardedCompletedProcess[str]:
+        assert _kwargs["timeout"] == 600
         runs.append(command)
         report = Path(
             next(
@@ -5986,7 +6002,9 @@ def test_captured_gate_refuses_missing_or_mismatched_guard_result(
     elif defect == "wrong-type":
         result = subprocess.CompletedProcess(["synthetic-gate"], 0, "", "")
     else:
-        result = _gate_outcome(0, "", "", args=["a-different-launch"]).guard_result
+        result = _gate_outcome(
+            0, "", "", args=["a-different-request"], launched_argv=["synthetic-gate"]
+        ).guard_result
     monkeypatch.setattr(
         harness_memory_guard,
         "guarded_completed_process",
@@ -7866,9 +7884,16 @@ def test_queue_reuses_exact_batch_after_publication_is_rejected(
     assert sum(gate.get("carried_from_base") == base for gate in receipt["gates"]) == 2
 
 
+@pytest.mark.parametrize("red_main", [False, True])
 def test_queue_lands_runnable_gates_with_absent_declared_toolchain(
-    drv, origin_and_clone, tmp_path, capsys, monkeypatch
-):
+    drv: ModuleType,
+    origin_and_clone: tuple[Path, Path],
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    red_main: bool,
+) -> None:
+    from tools import landing_receipt
     from tools import molt_dev_queue as _queue_mode
 
     # Batched mode, which a high pass rate enables.
@@ -7901,6 +7926,21 @@ toolchains = ["absent-shell"]
     )
     _commit_file(work, "tools/proof_plan.toml", policy, "declared absent shell")
     _git(work, "push", "-q", "origin", "HEAD:main")
+    if red_main:
+        base = _remote_main(work)
+        _lane(work, "red", {"value.py": "VALUE = 1\n"})
+        lane = work.parent / "lane-red"
+        monkeypatch.setattr(_queue_mode, "main_health_report", lambda _paths: "RED")
+        assert _land_fast(drv, lane, "--subject", "Land the red repair") == EXIT_FAIL
+        assert _remote_main(work) == base
+        tree = _git(lane, "rev-parse", "HEAD^{tree}").stdout.strip()
+        receipt = landing_receipt.receipt_path(
+            drv._git_common_directory(lane), tree=tree, base=base
+        ).with_suffix(".failed.json")
+        assert "toolchain absent-shell" in receipt.read_text(encoding="utf-8")
+        assert counter.read_text(encoding="utf-8").splitlines() == ["run"]
+        assert not forbidden.exists()
+        return
     heads = [
         _lane(work, name, {name + ".py": "VALUE = 1\n"}) for name in ("one", "two")
     ]
@@ -7990,6 +8030,8 @@ toolchains = ["selected-tool"]
         assert prepared.runnable() == gates
         assert "selected-tool" in prepared.fingerprints
     else:
+        from tools.proof_plan import CellId
+
         assert prepared.resolutions == (
             Deferred(
                 gates[0],
@@ -8001,7 +8043,7 @@ toolchains = ["selected-tool"]
                         ("host::install git",),
                     ),
                 ),
-                "tool-cell",
+                CellId("tool-cell"),
             ),
         )
         assert prepared.runnable() == []
@@ -9306,14 +9348,20 @@ def _remote_main(work: Path) -> str:
     return _git(work, "ls-remote", "origin", "refs/heads/main").stdout.split()[0]
 
 
+@pytest.mark.parametrize("red_main", [False, True])
 def test_land_fast_merges_main_tests_the_merge_and_pushes_its_receipted_commit(
     drv: ModuleType,
     origin_and_clone: tuple[Path, Path],
     tmp_path: Path,
     _postsubmit_starts: list[Path],
+    monkeypatch: pytest.MonkeyPatch,
+    red_main: bool,
 ) -> None:
     """The not-rocket-science rule: main advances to exactly the tested tree."""
-    from tools import landing_receipt
+    from tools import landing_receipt, molt_dev_queue
+
+    if red_main:
+        monkeypatch.setattr(molt_dev_queue, "main_health_report", lambda _paths: "RED")
 
     _, work = origin_and_clone
     counter = tmp_path / "gate-runs.txt"
@@ -9337,8 +9385,9 @@ def test_land_fast_merges_main_tests_the_merge_and_pushes_its_receipted_commit(
         _git(lane, "rev-parse", f"{landed}^{{tree}}").stdout
         == _git(lane, "rev-parse", f"{tested}^{{tree}}").stdout
     )
-    # Static gate and the try run ran once each; the batch's gate is waived.
-    assert sorted(counter.read_text(encoding="utf-8").split()) == ["static", "try"]
+    assert sorted(counter.read_text(encoding="utf-8").split()) == (
+        ["batch", "static", "try"] if red_main else ["static", "try"]
+    )
     receipt = landing_receipt.read_receipt(
         drv._git_common_directory(lane),
         tree=_git(lane, "rev-parse", f"{landed}^{{tree}}").stdout.strip(),
@@ -9346,11 +9395,15 @@ def test_land_fast_merges_main_tests_the_merge_and_pushes_its_receipted_commit(
     )
     assert receipt is not None
     assert receipt["commits"] == [tested, landed]
-    assert [gate["phase"] for gate in receipt["gates"]] == ["static", "try-run"]
-    assert receipt["waived"] == [f"echo batch >> {shlex.quote(str(counter))}"]
+    assert [gate["phase"] for gate in receipt["gates"]] == ["static"] + ["try-run"] * (
+        2 if red_main else 1
+    )
+    assert receipt["waived"] == (
+        [] if red_main else [f"echo batch >> {shlex.quote(str(counter))}"]
+    )
     message = _git(lane, "log", "-1", "--format=%B", landed).stdout
     assert message.startswith("Land the fast lane\n\nLanded by molt_dev.py land --fast")
-    assert "Waived to postsubmit: echo batch >>" in message
+    assert ("Waived to postsubmit: echo batch >>" in message) is not red_main
     assert message.rstrip().endswith(
         f"Receipt: landing-receipts/{receipt['tree']}.{late}.json"
     )
@@ -9568,7 +9621,10 @@ id = "any-host"
     assert config.runs_on(mac_gate, config.foreign_cells("macos"))
 
 
-def test_land_fast_receipt_reads_counts_from_each_gate_log(tmp_path: Path) -> None:
+@pytest.mark.parametrize("collection_failed", [False, True])
+def test_land_fast_receipt_reads_counts_from_each_gate_log(
+    tmp_path: Path, collection_failed: bool
+) -> None:
     """Counts come from each gate's log."""
     from tools.molt_dev_land_fast import _receipt_for
     from tools.molt_dev_policy import PRECHECK_BUDGET, SelectedGate
@@ -9592,11 +9648,12 @@ def test_land_fast_receipt_reads_counts_from_each_gate_log(tmp_path: Path) -> No
         "finished in 0.01s\n",
         encoding="utf-8",
     )
-    (tmp_path / "t" / "gate-002.stdout.log").write_text(
-        "3 passed in 0.10s\n", encoding="utf-8"
-    )
+    if not collection_failed:
+        (tmp_path / "t" / "gate-002.stdout.log").write_text(
+            "3 passed in 0.10s\n", encoding="utf-8"
+        )
     precheck = PrecheckResult(
-        (static, crates, readers),
+        (static, crates) if collection_failed else (static, crates, readers),
         None,
         PRECHECK_BUDGET,
         (
@@ -9613,12 +9670,16 @@ def test_land_fast_receipt_reads_counts_from_each_gate_log(tmp_path: Path) -> No
         head="c" * 40,
         controller=None,
         started_at="t",
+        failures=("pytest collection failed",) if collection_failed else (),
     )
-    assert [(g["phase"], g["counts"]) for g in receipt["gates"]] == [
+    expected = [
         ("static", None),
         ("try-run", {"passed": 4, "failed": 0, "skipped": 1}),
-        ("try-run", {"passed": 3, "failed": 0, "skipped": 0}),
     ]
+    if not collection_failed:
+        expected.append(("try-run", {"passed": 3, "failed": 0, "skipped": 0}))
+    assert [(g["phase"], g["counts"]) for g in receipt["gates"]] == expected
+    assert receipt["status"] == ("failed" if collection_failed else "passed")
     assert receipt["gates"][0]["seconds"] == 1.5
     assert receipt["waived"] == ["cargo test -p a"]
 
@@ -11132,6 +11193,7 @@ def test_integration_progress_preserves_gate_outcomes(
     def run_gate(command, repo, environment):
         seen.append(command)
         selected_environments.append(environment.environment)
+        assert "PYTEST_ADDOPTS" not in environment.environment
         if command == argv:
             if outcome == "interrupt":
                 raise KeyboardInterrupt("independent interrupted child")
@@ -11143,6 +11205,7 @@ def test_integration_progress_preserves_gate_outcomes(
 
     monkeypatch.setattr(drv, "run_captured_gate", _captured_gate(run_gate))
     monkeypatch.setenv("MOLT_EVENT_SECRET_CONTROL", "must-not-appear-in-events")
+    monkeypatch.setenv("PYTEST_ADDOPTS", "--skip-slow")
     from molt import dx
 
     published = []
@@ -12151,6 +12214,186 @@ def test_remote_landing_executes_selected_gates_without_publishing(
 
 def _gate_config() -> GateConfig:
     return GateConfig.load(REPO_ROOT / "tools" / "proof_plan.toml")
+
+
+def test_red_landing_records_later_heavy_failures_in_the_same_receipt(
+    drv: ModuleType,
+    origin_and_clone: tuple[Path, Path],
+    tmp_path: Path,
+    borrowed_gate_python: object,
+) -> None:
+    from tools import trunk_landing
+
+    _, work = origin_and_clone
+    gates = []
+    for name, passes in (
+        ("wasm_runtime_call_signature_authority", False),
+        ("later_independent_check", False),
+        ("passing_check", True),
+    ):
+        path = f"tests/test_{name}.py"
+        _commit_file(work, path, f"def test_check():\n    assert {passes}\n", name)
+        gates.append(
+            SelectedGate(("python", "-m", "pytest", "-q", path), (), pytest=True)
+        )
+    commit = _commit_integration_policy(work, [])
+    config = _gate_config()
+    request = trunk_landing.landing_request(
+        commit,
+        _git(work, "rev-parse", "HEAD^{tree}").stdout.strip(),
+        gates,
+        config=config,
+        keep_going=True,
+        purpose=trunk_landing.FarmPurpose.LANDING,
+    )
+    output = tmp_path / "red-output"
+    output.mkdir()
+    assert (
+        trunk_landing.execute({"landing": request, "checkout": str(work)}, output) == 1
+    )
+    receipt = json.loads((output / "receipt.json").read_bytes())
+    assert receipt["status"] == "failure", receipt
+    assert receipt["passed"] == [2]
+    assert set(receipt["failed"]) == {
+        molt_dev_gates.display(gate.command) for gate in gates[:2]
+    }
+    assert len(receipt["seconds"]) == 3
+
+
+@pytest.mark.parametrize("route", ["queue", "fast"])
+def test_red_landing_runs_later_serial_gates_after_a_closed_deadline(
+    drv: ModuleType,
+    origin_and_clone: tuple[Path, Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    route: Literal["queue", "fast"],
+) -> None:
+    from tools import landing_receipt, molt_dev_policy, molt_dev_queue
+
+    _, work = origin_and_clone
+    base = _remote_main(work)
+    later = tmp_path / "later-gate"
+    commands = ["exit 7", "sleep 5", f"echo completed > {shlex.quote(str(later))}"]
+    _commit_file(
+        work,
+        "tools/proof_plan.toml",
+        'always = []\n[[rule]]\nname = "serial"\nglobs = ["**"]\ntoolchains = []\n'
+        + f"gates = {json.dumps(commands)}\n",
+        "red landing deadline control",
+    )
+    monkeypatch.setattr(molt_dev_queue, "main_health_report", lambda _paths: "RED")
+    monkeypatch.setattr(
+        molt_dev_policy,
+        "FAST_LANDING_BUDGET",
+        molt_dev_policy.PrecheckBudget(seconds=1),
+    )
+
+    if route == "queue":
+        with pytest.raises(DriverError, match="reached its 1 s deadline"):
+            drv.cmd_integrate(_integrate_ns(drv, repo=str(work)))
+    else:
+        assert _land_fast(drv, work, "--no-push") == EXIT_FAIL
+    assert later.read_text(encoding="utf-8") == "completed\n"
+    tree = _git(work, "rev-parse", "HEAD^{tree}").stdout.strip()
+    path = landing_receipt.receipt_path(work / ".git", tree=tree, base=base)
+    receipt = json.loads(path.with_suffix(".failed.json").read_bytes())
+    assert [gate["command"] for gate in receipt["gates"]] == commands[-1:]
+    assert _remote_main(work) == base
+
+
+def test_red_fast_try_run_releases_unadmitted_cargo_at_deadline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dataclasses import replace
+
+    from molt import host_capacity
+
+    gate = SelectedGate(("cargo", "check"), ("cargo",))
+    now = 0.0
+    clock = molt_dev_gates.TryRunClock(
+        "red fast try run", 1.0, lambda: now, bound_admission=True
+    )
+    state = tmp_path / "host-work"
+    observed = host_capacity.HostBudget(
+        cpus=8, memory_bytes=64 * 1024**3, available_bytes=1
+    )
+
+    def observe() -> host_capacity.HostBudget:
+        nonlocal now
+        now += 1.0
+        return observed
+
+    monkeypatch.setattr(host_capacity, "host_work_dir", lambda _repo: state)
+    monkeypatch.setattr(host_capacity, "_POLL_SECONDS", 0)
+    monkeypatch.setattr(host_capacity.HostBudget, "observe", observe)
+
+    def unexpected_launch(*args: object, **kwargs: object) -> None:
+        pytest.fail("a gate without a memory grant was launched")
+
+    runtime = replace(
+        _heavy_runtime(molt_dev_gates, tmp_path, [gate], unexpected_launch),
+        try_run=clock,
+        cancelled=clock.expired,
+        cancel_reason=molt_dev_gates.CancelReason.PRECHECK_BUDGET,
+    )
+    with pytest.raises(molt_dev_gates.GateCancellation) as caught:
+        molt_dev_gates.run_selected_gates([gate], runtime, [], host_limit=lambda: 1)
+    assert caught.value.reason is molt_dev_gates.CancelReason.PRECHECK_BUDGET
+    assert not runtime.passed
+    assert not list(state.rglob("*.ticket"))
+
+
+def test_red_queue_retains_static_failure_when_host_admission_expires(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dataclasses import replace
+    from threading import Timer
+
+    from molt import host_capacity
+
+    light = SelectedGate(("static-check",), ())
+    heavy = SelectedGate(("cargo", "check"), ("cargo",))
+    state = host_capacity.host_work_dir(tmp_path)
+    state.mkdir()
+    lock = _try_acquire_file_lock(state / "landing.lock")
+    assert lock is not None
+    messages: list[str] = []
+    monkeypatch.setattr(host_capacity, "_POLL_SECONDS", 0.01)
+
+    def run(
+        command: str | Sequence[str],
+        _repo: Path,
+        _environment: GateEnvironment,
+        _cancelled: Callable[[], bool],
+        _streams: tuple[Path, Path] | None = None,
+    ) -> molt_dev_gates.GateOutcome:
+        assert tuple(command) == light.command, "heavy gate ran without admission"
+        return _gate_outcome(7, "", "static failure")
+
+    runtime = replace(
+        _heavy_runtime(molt_dev_gates, tmp_path, [light, heavy], run),
+        admission_timeout=0.25,
+        retry_failures=False,
+        say=messages.append,
+    )
+    # Release the fixture lock even on an implementation with no deadline.
+    release = Timer(3, _release_file_lock, args=(lock,))
+    release.start()
+    try:
+        with pytest.raises(
+            CandidateFailure, match="red landing host admission reached its"
+        ) as caught:
+            molt_dev_gates.run_selected_gates(
+                [light, heavy], runtime, [], keep_going=True
+            )
+        assert caught.value.shown == ("static-check",)
+        assert any(" waits for " in message for message in messages)
+        assert not runtime.passed
+        assert not list(state.rglob("*.ticket"))
+    finally:
+        release.cancel()
+        release.join()
+        _release_file_lock(lock)
 
 
 @pytest.mark.parametrize(
@@ -17103,7 +17346,7 @@ def test_named_node_collections_overlap_before_test_execution(
         return _gate_outcome(0, "", "", None)
 
     def heavy(
-        gates: list[tuple[int, molt_dev_gates.Gate]], *_args: object
+        gates: list[tuple[int, SelectedGate]], *_args: object
     ) -> list[CandidateFailure]:
         assert set(collections) == {gate.collection_command for _, gate in gates}
         return []
@@ -17673,22 +17916,26 @@ def test_postsubmit_cannot_switch_a_sandbox_with_unclosed_source_readers(
     assert expected[2] in reason
 
 
-@pytest.mark.parametrize("superseded", [True, False])
-def test_an_unresolved_farm_retains_its_run_record(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, superseded: bool
+@pytest.mark.parametrize("stop", ["superseded", "storage", "vanished"])
+def test_a_farm_stop_distinguishes_unresolved_custody_from_a_closed_worker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stop: str
 ) -> None:
     from molt.disk_capacity import DiskCapacityError
     from tools import trunk_landing, trunk_loop
     from tools.cross_run import HostUnreachable
 
     record = tmp_path / "run.json"
-    original = '{"state": "launched"}\n'
+    original = (
+        '{"state": "vanished"}\n' if stop == "vanished" else '{"state": "launched"}\n'
+    )
     record.write_text(original, encoding="utf-8")
     attempts: list[Path] = []
 
     def collect(*_args: object, **_kwargs: object) -> int:
-        if superseded:
+        if stop == "superseded":
             raise trunk_loop.RunSuperseded("main advanced during the retry")
+        if stop == "vanished":
+            raise trunk_loop.WorkerVanished("worker is gone without a receipt")
         raise DiskCapacityError("collector cannot retain the farm result", {})
 
     def cancel(path: Path, *, reason: str) -> trunk_loop.RunState:
@@ -17705,7 +17952,12 @@ def test_an_unresolved_farm_retains_its_run_record(
         trunk_loop, "start_retirement", lambda *_a, **_kw: pytest.fail("still owned")
     )
     # A second cancellation attempt would violate the one attempted above.
-    with pytest.raises(trunk_landing.RemoteGateClosureUnproven) as blocked:
+    error = (
+        trunk_landing.RemoteGateStopped
+        if stop == "vanished"
+        else trunk_landing.RemoteGateClosureUnproven
+    )
+    with pytest.raises(error, match=str(record)):
         trunk_landing.run_remote_keep_going(
             tmp_path,
             "1" * 40,
@@ -17713,8 +17965,162 @@ def test_an_unresolved_farm_retains_its_run_record(
             host="molt-linux",
             config=_gate_config(),
             purpose=trunk_landing.FarmPurpose.POSTSUBMIT,
-            superseded=lambda: superseded,
+            superseded=lambda: stop == "superseded",
         )
-    assert attempts == ([record] if superseded else [])
-    assert blocked.value.record_path == record
+    assert attempts == ([record] if stop == "superseded" else [])
     assert record.read_text(encoding="utf-8") == original
+
+
+def test_culprit_probe_does_not_inherit_pytest_collection_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from molt import disk_capacity
+    from molt.memory_guard_paths import STATE_ROOT_ENV, active_guard_marker_dir
+    from tools import molt_dev, molt_dev_queue
+
+    repo = tmp_path / "checkout"
+    repo.mkdir()
+    monkeypatch.setenv("PYTEST_ADDOPTS", "--collect-only")
+    monkeypatch.setenv(STATE_ROOT_ENV, "../guard")
+    monkeypatch.setenv("MOLT_SCRATCH_STORAGE", f"disk:{tmp_path}")
+    monkeypatch.setattr(
+        disk_capacity, "require_build_capacity", lambda *_a, **_kw: None
+    )
+
+    def prepare(
+        _repo: Path, env: ProcessEnvironment, *, requires_python: bool
+    ) -> GateEnvironment:
+        assert requires_python
+        assert isinstance(env, ProcessEnvironment)
+        return GateEnvironment(env, None, False)
+
+    monkeypatch.setattr(molt_dev, "prepare_gate_environment", prepare)
+    environment = molt_dev_queue._culprit_environment(repo, tmp_path / "evidence")
+    assert "PYTEST_ADDOPTS" not in environment.environment
+    assert (
+        Path(environment.environment[STATE_ROOT_ENV])
+        == active_guard_marker_dir(repo).parent
+    )
+
+
+@pytest.mark.parametrize(
+    "stop_at",
+    ["collection", "collection_guard", "light", "between_batches", "active_batch"],
+)
+def test_postsubmit_records_later_batches_after_guard_or_cancellation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stop_at: str
+) -> None:
+    from collections.abc import Generator
+    from contextlib import contextmanager
+    from dataclasses import replace
+
+    from molt import host_capacity
+
+    light = SelectedGate(("echo", "light"), ())
+    later_light = SelectedGate(("echo", "later-light"), ())
+    cargo = SelectedGate(("cargo", "check"), ("cargo",))
+    collect = ("pytest", "--collect-only", "local")
+    tests = SelectedGate(
+        ("pytest", "local"),
+        ("python",),
+        pytest=True,
+        collection_command=collect if stop_at.startswith("collection") else None,
+    )
+    gates = [light, later_light, cargo, tests]
+    stopped = False
+
+    @contextmanager
+    def slot(
+        *_args: object, **_kwargs: object
+    ) -> Generator[host_capacity.HostWorkAdmission]:
+        nonlocal stopped
+        yield host_capacity.HostWorkAdmission(
+            0.0, host_capacity.Lease(4, 32 << 30, 32 << 30)
+        )
+        stopped = True
+
+    def run(command: tuple[str, ...], *_args: object) -> molt_dev_gates.GateOutcome:
+        nonlocal stopped
+        if command == collect:
+            if stop_at == "collection_guard":
+                return _gate_outcome(
+                    memory_guard.GUARD_RETURN_CODE,
+                    "",
+                    "",
+                    violation=memory_guard.RssViolation(0, 1024, "collection", "tree"),
+                )
+            stopped = True
+            return _gate_outcome(memory_guard.GUARD_RETURN_CODE, "", "", cancelled=True)
+        if command == light.command:
+            assert not stop_at.startswith("collection")
+            stopped = stop_at == "light"
+            return _gate_outcome(0, "", "", None)
+        assert stop_at != "light"
+        if command == later_light.command:
+            return _gate_outcome(0, "", "", None)
+        assert command == cargo.command
+        if stop_at == "active_batch":
+            stopped = True
+            return _gate_outcome(memory_guard.GUARD_RETURN_CODE, "", "", cancelled=True)
+        return _gate_outcome(0, "", "", None)
+
+    monkeypatch.setattr(host_capacity, "host_work_slot", slot)
+    runtime = replace(
+        _heavy_runtime(molt_dev_gates, tmp_path, gates, run),
+        mode=LandingMode.POSTSUBMIT,
+        cancelled=lambda: stopped,
+        cancel_reason=molt_dev_gates.CancelReason.FARM_SHARE_STOPPED,
+    )
+    if stop_at == "collection_guard":
+        error = pytest.raises(DriverError, match="unsafe memory pressure")
+    else:
+        error = pytest.raises(molt_dev_gates.GateCancellation)
+    with error:
+        molt_dev_gates.run_selected_gates(gates, runtime, [], host_limit=lambda: 4)
+    receipt = molt_dev_gates.prerequisite_receipt_path(runtime.receipt_path)
+    data = json.loads(receipt.read_text(encoding="utf-8"))
+    frontier = (
+        0
+        if stop_at.startswith("collection")
+        else {"light": 1, "active_batch": 2}.get(stop_at, 3)
+    )
+    assert data["runnable"] == [list(gate.command) for gate in gates[:frontier]]
+    assert [item["command"] for item in data["deferred"]] == [
+        list(gate.command) for gate in gates[frontier:]
+    ]
+
+
+def test_local_postsubmit_closes_a_stalled_gate(
+    origin_and_clone: tuple[Path, Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tools import molt_dev_policy, molt_dev_queue
+
+    _, repo = origin_and_clone
+    command = "sleep 10; echo stalled-gate-finished"
+    independent = "echo independent-gate-finished"
+    head = _commit_integration_policy(repo, [command, independent])
+    git = molt_dev.Git(repo)
+    policy = (repo / "tools" / "proof_plan.toml").read_text(encoding="utf-8")
+    config = GateConfig.parse(policy, "fixture policy", root=repo)
+    monkeypatch.setattr(
+        molt_dev_policy,
+        "FAST_LANDING_BUDGET",
+        molt_dev_policy.PrecheckBudget(seconds=1),
+    )
+
+    output = tmp_path / "postsubmit-evidence"
+    with pytest.raises(DriverError, match="reached its 1 s deadline") as stopped:
+        molt_dev_queue._run_postsubmit_local_share(
+            git,
+            head,
+            [SelectedGate(command, ()), SelectedGate(independent, ())],
+            policy,
+            config,
+            output,
+        )
+    assert not isinstance(stopped.value, CandidateFailure)
+    later_log = output / "gate-002.stdout.log"
+    assert later_log.read_text(encoding="utf-8").strip() == "independent-gate-finished"
+    assert molt_dev_queue._postsubmit_custody_blocker(repo) is None

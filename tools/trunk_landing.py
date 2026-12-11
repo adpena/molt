@@ -30,6 +30,7 @@ bind_repository_imports(__file__)
 from tools.cross_run import FarmPurpose, Host, parse_inventory  # noqa: E402
 from tools.driver_errors import CandidateFailure, DriverError  # noqa: E402
 from tools.molt_dev_policy import (  # noqa: E402
+    FAST_LANDING_BUDGET,
     GateConfig,
     LandingMode,
     SelectedGate,
@@ -166,8 +167,7 @@ def landing_request(
 
     ``toolchains`` is the set the remote admission fingerprints (each gate's
     toolchain closure), the one rule both sides share. ``keep_going``
-    (postsubmit, the consumer gate) runs every gate after a failure, so one
-    run reports all of its failures; a landing stops at the first.
+    runs independent gates after a failure, so one run reports all failures.
     """
     return {
         "commit": commit,
@@ -303,6 +303,7 @@ class RemoteRun(NamedTuple):
     # Request indices of gates that passed; a failed keep-going run names
     # the rest it ran as failed.
     passed: tuple[int, ...] = ()
+    order: tuple[int, ...] = ()
 
 
 class RemoteGateSuperseded(DriverError):
@@ -331,7 +332,7 @@ def run_remote_keep_going(
     purpose: FarmPurpose,
     superseded: Callable[[], bool] | None = None,
 ) -> RemoteRun:
-    """Run every gate on ``host`` even after a failure (postsubmit): a red run
+    """Run independent gates on ``host`` after a failure: a red run
     returns its logs and failure so the caller attributes every failing test."""
     return _remote_run(
         repo,
@@ -489,6 +490,10 @@ def _run_remote(
             raise RemoteGateClosureUnproven(record_path, str(exc)) from exc
         trunk_loop.start_retirement(record_path, inventory_path=inventory_path)
         raise RemoteGateSuperseded(f"{exc}; record {record_path}") from exc
+    except trunk_loop.WorkerVanished as exc:
+        if purpose is FarmPurpose.POSTSUBMIT:
+            raise RemoteGateStopped(f"{exc}; record {record_path}") from exc
+        raise
     except trunk_loop.RunCancelled as exc:
         trunk_loop.start_retirement(record_path, inventory_path=inventory_path)
         raise RemoteGateCancelled(f"{exc}; record {record_path}") from exc
@@ -541,6 +546,7 @@ def _run_remote(
         failure,
         tuple(order[int(ordinal)] for ordinal in receipt.get("deferred", [])),
         tuple(order[int(ordinal)] for ordinal in receipt.get("passed", [])),
+        tuple(order),
     )
 
 
@@ -623,6 +629,7 @@ def execute(record: dict, output: Path) -> int:
             RunContext(repo).materialize_environment(
                 environment.environment, protected_python_root=environment.python_root
             )
+        purpose = FarmPurpose(request["purpose"])
         runtime = drv._gate_runtime(
             git,
             request["commit"],
@@ -634,15 +641,16 @@ def execute(record: dict, output: Path) -> int:
             capacity_requirements=capacity,
             progress=drv._IntegrationProgress(),
             toolchains=prepared.fingerprints,
+            mode=landing_mode(purpose),
+            gate_timeout=FAST_LANDING_BUDGET.seconds if request["keep_going"] else None,
         )
-        purpose = FarmPurpose(request["purpose"])
         runtime = replace(
             runtime,
             receipt_path=output / "proof.json",
             output_dir=output,
             pytest_timing_dir=staged_pytest_timing_directory(output, env),
-            mode=landing_mode(purpose),
             integration=purpose.integration,
+            retry_failures=not (request["keep_going"] and purpose.integration),
         )
         result["toolchains"] = prepared.fingerprints
         if runnable:
@@ -662,6 +670,7 @@ def execute(record: dict, output: Path) -> int:
             status=TerminalStatus.FAILURE,
             source_tree_state=SourceTreeState.CLEAN,
             error=str(exc),
+            failed=exc.shown,
             passed=[
                 ordinal
                 for ordinal, gate in enumerate(gates)

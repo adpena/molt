@@ -143,6 +143,7 @@ def _run_captured_gate(
     streams: tuple[Path, Path] | None = None,
     label: str | None = None,
     memory_lease: harness_memory_guard.memory_guard.MemoryLease | None = None,
+    timeout: float | None = None,
 ) -> harness_memory_guard.GuardedCompletedProcess[str]:
     """Run one gate: capture its streams, honor cancellation.
 
@@ -167,15 +168,15 @@ def _run_captured_gate(
         env=env,
         capture_output=True,
         text=True,
-        timeout=None,
+        timeout=timeout,
         cancellation_requested=cancelled,
         progress_label=label,
         memory_lease=memory_lease,
         **files,
     )
-    if not isinstance(proc, harness_memory_guard.GuardedCompletedProcess) or tuple(
-        proc.args
-    ) != tuple(argv):
+    if not isinstance(
+        proc, harness_memory_guard.GuardedCompletedProcess
+    ) or proc.requested_argv != tuple(argv):
         raise driver_errors.DriverError(
             "gate guard returned an unavailable or mismatched outcome"
         )
