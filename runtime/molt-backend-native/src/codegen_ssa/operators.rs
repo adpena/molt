@@ -76,7 +76,7 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
             OpKind::Div | OpKind::Floordiv | OpKind::Mod => {
                 divide(b, self.plan, name, result, left, right)
             }
-            _ => binary_arith(b, self.plan, op, name, left, right),
+            _ => binary_arith(b, self.plan, op, left, right),
         };
         let (value, carrier) = raw.unwrap_or_else(|| {
             let value = self.boxed_binary(b, boxed_numeric_runtime(op, name), lhs, rhs);
@@ -95,10 +95,10 @@ impl<B: CodegenBuilder> FunctionCx<'_, B> {
         {
             Some((value, overflow)) => ((value, HeldCarrier::RawI64), overflow),
             None => {
-                let runtime = match op.opcode {
-                    OpCode::CheckedAdd => RuntimeFn::Add,
-                    _ => RuntimeFn::Mul,
-                };
+                let plain = op.opcode.checked_operation().expect("checked arithmetic");
+                let runtime = molt_ir::tir::op_kinds_generated::opcode_canonical_kind_table(plain)
+                    .and_then(molt_ir::runtime_fn_generated::numeric_runtime_fn)
+                    .expect("checked operation has a boxed primitive");
                 let boxed = self.boxed_binary(b, runtime, lhs, rhs);
                 let never = b.bit_constant(false);
                 ((boxed, HeldCarrier::Boxed), b.bit_value(never))

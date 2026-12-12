@@ -181,7 +181,7 @@ pub(crate) fn lend_homes<B: super::CodegenBuilder>(
     let homes = b.load_word(address, molt_codegen_abi::THREAD_RECORD_FRAME_TOP_OFFSET);
     b.store_slot(slot, homes);
     let zero = b.constant(0);
-    let missing = b.int_compare(super::IntComparison::Equal, homes, zero);
+    let missing = b.int_compare(super::RichCompareOp::Eq, homes, zero);
     let fail = b.create_block("frame_homes_unlent");
     let lent = b.create_block("frame_homes_lent");
     b.branch_if(missing, (fail, &[]), (lent, &[]));

@@ -2191,7 +2191,7 @@ unsafe extern "C" fn hook_object_length(obj_bits: u64) -> isize {
 }
 
 unsafe extern "C" fn hook_object_richcompare(op: i32, left: u64, right: u64) -> OwnedHandleResult {
-    use molt_obj_model::sequence_compare::RichCompareOp;
+    use molt_scalar::comparison::RichCompareOp;
     let Some(op) = RichCompareOp::from_i32(op) else {
         with_gil(|py| {
             crate::raise_exception::<()>(
@@ -2226,7 +2226,7 @@ unsafe extern "C" fn hook_object_richcompare_builtin(
     left: u64,
     right: u64,
 ) -> OwnedHandleResult {
-    use molt_obj_model::sequence_compare::RichCompareOp;
+    use molt_scalar::comparison::RichCompareOp;
     with_gil(|py| {
         let Some(op) = RichCompareOp::from_i32(op) else {
             crate::raise_exception::<()>(

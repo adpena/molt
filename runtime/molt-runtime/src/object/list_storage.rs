@@ -8,7 +8,7 @@ use molt_cpython_abi::abi_types::{PyList_Type, PyObject};
 use molt_cpython_abi::api::sequences;
 use molt_cpython_abi::bridge::{GLOBAL_BRIDGE, owned_native_result_to_runtime};
 use molt_cpython_abi::hooks::DecodedHandleResult;
-use molt_obj_model::sequence_compare::RichCompareOp;
+use molt_scalar::comparison::RichCompareOp;
 
 #[derive(Clone, Copy)]
 enum Storage {

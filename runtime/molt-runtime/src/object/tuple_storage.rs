@@ -7,7 +7,7 @@ use molt_cpython_abi::abi_types::{BinaryFunc, ObjObjProc, PyObject, PyTuple_Type
 use molt_cpython_abi::api::{errors, refcount::ProtectedPyObject, sequences};
 use molt_cpython_abi::bridge::{GLOBAL_BRIDGE, owned_native_result_to_runtime};
 use molt_cpython_abi::hooks::DecodedHandleResult;
-use molt_obj_model::sequence_compare::RichCompareOp;
+use molt_scalar::comparison::RichCompareOp;
 
 #[cfg(test)]
 mod tests;

@@ -107,6 +107,7 @@
 //! carry a raw-bits result through type refinement.
 
 use crate::tir::op_kinds_generated::ProofKind;
+use crate::tir::op_semantics::{Arithmetic, NumericDomain};
 use std::cell::OnceCell;
 
 use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
@@ -117,8 +118,8 @@ use super::spliced_frame::OperationBracket;
 use crate::tir::blocks::{BlockId, Terminator, TirBlock};
 use crate::tir::function::TirFunction;
 use crate::tir::op_kinds_generated::{
-    CheckedDemotionRule, FastPathExpansionRule, opcode_checked_demotion_rule_table,
-    opcode_fast_path_expansion_rule_table, opcode_requires_i64_shift_count_guard_table,
+    FastPathExpansionRule, ReprRawI64FullDeoptSeedRule, opcode_fast_path_expansion_rule_table,
+    opcode_repr_raw_i64_full_deopt_seed_rule_table, opcode_requires_i64_shift_count_guard_table,
 };
 use crate::tir::ops::{OpCode, TirOp};
 use crate::tir::types::TirType;
@@ -307,8 +308,7 @@ fn report_iter_steps(func: &TirFunction, sites: &[(BlockId, usize)], placement: 
 /// iteration (struct_point, 2026-11-29: two `molt_add` calls per iteration).
 /// `MOLT_CHECKED_INT_LOOPS_STATS=1` names each demoted site and its operand.
 fn demote_boxed_checked_ops(environment: &BackendEnvironment, func: &mut TirFunction) -> usize {
-    let checked =
-        |op: &TirOp| opcode_checked_demotion_rule_table(op.opcode) != CheckedDemotionRule::None;
+    let checked = |op: &TirOp| op.opcode.checked_operation().is_some();
     if !func.blocks().flat_map(|block| &block.ops).any(checked) {
         return 0;
     }
@@ -342,11 +342,10 @@ fn demote_boxed_checked_ops(environment: &BackendEnvironment, func: &mut TirFunc
             };
             let flag = op.results[1];
             let op = &mut block.ops[index];
-            op.opcode = match opcode_checked_demotion_rule_table(op.opcode) {
-                CheckedDemotionRule::Add => OpCode::Add,
-                CheckedDemotionRule::Mul => OpCode::Mul,
-                CheckedDemotionRule::None => unreachable!("only checked ops reach demotion"),
-            };
+            op.opcode = op
+                .opcode
+                .checked_operation()
+                .expect("only checked ops reach demotion");
             op.results.truncate(1);
             if let Some(function_name) = &function_name {
                 text.push_str(&format!(
@@ -794,19 +793,12 @@ const SHL_COUNT_MAX: i64 = 45;
 /// The largest count a machine shift of an i64 takes.
 const SHR_COUNT_MAX: i64 = 63;
 
-/// The payload one operand holds in a fast arm.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Payload {
-    Int,
-    Float,
-}
-
 /// One fast arm: the payload each operand must hold, the type it computes in
 /// (`I64` for two ints; `F64` otherwise, an int payload converted exactly by
 /// `IntToFloat`), the op it computes with, and the raw type that op yields.
 #[derive(Clone, Debug)]
 struct NumericArm {
-    payloads: [Payload; 2],
+    payloads: [NumericDomain; 2],
     compute: TirType,
     fast: OpCode,
     raw: TirType,
@@ -823,7 +815,7 @@ fn guarding_int_divisor(expansion: Option<Expansion>) -> Option<Expansion> {
     let mut expansion = expansion?;
     if let Expansion::Numeric { arms, .. } = &mut expansion {
         for arm in arms {
-            arm.zero_guard = arm.payloads == [Payload::Int, Payload::Int];
+            arm.zero_guard = arm.payloads == [NumericDomain::Int, NumericDomain::Int];
         }
     }
     Some(expansion)
@@ -912,6 +904,9 @@ fn expand_float_sqrt(
 enum ArmShape {
     /// The op computes the result.
     Plain,
+    /// The inline pair fits the arithmetic in one signed machine word.
+    /// Boxing the result may still require a heap integer.
+    ExactInteger,
     /// The op (`CheckedAdd`, `CheckedMul`) yields the result and an overflow
     /// flag; the arm leaves for the runtime on overflow.
     Checked,
@@ -1030,37 +1025,32 @@ fn expansion_of(
         // The payloads an operand may hold: a raw value is its own kind, and a
         // boxed operand proven an exact int (or float) takes no arm that reads
         // it as the other kind.
-        let admits = |i: usize, payload: Payload| match operands[i] {
+        let admits = |i: usize, payload: NumericDomain| match operands[i] {
             NumOperand::InlineInt | NumOperand::RawInt | NumOperand::RawBool => {
-                payload == Payload::Int
+                payload == NumericDomain::Int
             }
-            NumOperand::RawFloat => payload == Payload::Float,
+            NumOperand::RawFloat => payload == NumericDomain::Float,
             NumOperand::Boxed => match exact.get(&op.operands[i]).map(TirType::semantic_type) {
-                Some(TirType::F64) => payload == Payload::Float,
-                Some(TirType::I64 | TirType::BigInt | TirType::Bool) => payload == Payload::Int,
-                // An exact str, bytes or None word is never a number: no arm
-                // tests it (`"%d" % n` and `s + t` call the runtime at once).
+                // Non-number words leave for the runtime immediately.
                 Some(TirType::Str | TirType::Bytes | TirType::None) => false,
-                _ => true,
+                ty => ty
+                    .and_then(NumericDomain::of)
+                    .is_none_or(|domain| domain == payload),
             },
         };
         let mut arms = Vec::new();
-        for payloads in [
-            [Payload::Int, Payload::Int],
-            [Payload::Float, Payload::Float],
-            [Payload::Float, Payload::Int],
-            [Payload::Int, Payload::Float],
-        ] {
+        for payloads in NumericDomain::PAIRS {
             if !(admits(0, payloads[0]) && admits(1, payloads[1])) {
                 continue;
             }
             // A float arm would convert the raw bool's bit as an i64 word;
             // the slow arm owns bool with float.
-            if operands.contains(&NumOperand::RawBool) && payloads.contains(&Payload::Float) {
+            let domain = NumericDomain::promote(payloads);
+            if operands.contains(&NumOperand::RawBool) && domain == NumericDomain::Float {
                 continue;
             }
-            let (fast, raw, compute, shape) = match (&int, &float, payloads) {
-                (Some((fast, raw, shape)), _, [Payload::Int, Payload::Int]) => {
+            let (fast, raw, compute, shape) = match (&int, &float, domain) {
+                (Some((fast, raw, shape)), _, NumericDomain::Int) => {
                     (*fast, raw.clone(), TirType::I64, *shape)
                 }
                 // A full-range int converts to float inexactly: int arms only.
@@ -1102,26 +1092,40 @@ fn expansion_of(
         )
     };
     match opcode_fast_path_expansion_rule_table(op.opcode) {
-        FastPathExpansionRule::NumericAdd => numeric(
-            Some((OpCode::Add, TirType::I64, ArmShape::Plain)),
-            Some((OpCode::Add, TirType::F64)),
-            FullRange::Checked(OpCode::CheckedAdd),
-            true,
-        ),
-        FastPathExpansionRule::NumericSub => numeric(
-            Some((OpCode::Sub, TirType::I64, ArmShape::Plain)),
-            Some((OpCode::Sub, TirType::F64)),
-            FullRange::CheckedSub,
-            true,
-        ),
-        // The int product of two inline payloads can leave i64: CheckedMul
-        // tests the overflow and the arm leaves for the runtime on it.
-        FastPathExpansionRule::NumericMul => numeric(
-            Some((OpCode::CheckedMul, TirType::I64, ArmShape::Checked)),
-            Some((OpCode::Mul, TirType::F64)),
-            FullRange::Checked(OpCode::CheckedMul),
-            true,
-        ),
+        FastPathExpansionRule::NumericAdd
+        | FastPathExpansionRule::NumericSub
+        | FastPathExpansionRule::NumericMul => {
+            let arithmetic = op.opcode.arithmetic()?;
+            let plain = OpCode::from(arithmetic);
+            let full = match arithmetic {
+                Arithmetic::Add => FullRange::Checked(OpCode::CheckedAdd),
+                Arithmetic::Sub => FullRange::CheckedSub,
+                Arithmetic::Mul => FullRange::Checked(OpCode::CheckedMul),
+            };
+            let (int, shape) =
+                if molt_ir::tir::numeric_facts::IntRange::INLINE.pair_fits_i64(arithmetic) {
+                    (
+                        plain,
+                        match opcode_repr_raw_i64_full_deopt_seed_rule_table(plain) {
+                            ReprRawI64FullDeoptSeedRule::ExactSumOfInlinePayloads => {
+                                ArmShape::ExactInteger
+                            }
+                            _ => ArmShape::Plain,
+                        },
+                    )
+                } else {
+                    let FullRange::Checked(checked) = full else {
+                        return None;
+                    };
+                    (checked, ArmShape::Checked)
+                };
+            numeric(
+                Some((int, TirType::I64, shape)),
+                Some((plain, TirType::F64)),
+                full,
+                true,
+            )
+        }
         // True division computes in F64 on every arm, two ints included: two
         // inline payloads convert exactly, and one IEEE division of exact
         // operands is CPython's correctly rounded int quotient below 2**53
@@ -1956,9 +1960,9 @@ fn expand_numeric(
     for (index, arm) in arms.iter().enumerate() {
         let on_failure = arm_entries.get(index + 1).copied().unwrap_or(slow);
         let fast_block = func.fresh_block();
-        let payload_ops = |payload: Payload| match payload {
-            Payload::Int => (OpCode::IsInlineInt, OpCode::UnboxInlineInt, TirType::I64),
-            Payload::Float => (OpCode::IsFloatWord, OpCode::UnboxFloatWord, TirType::F64),
+        let payload_ops = |payload: NumericDomain| match payload {
+            NumericDomain::Int => (OpCode::IsInlineInt, OpCode::UnboxInlineInt, TirType::I64),
+            NumericDomain::Float => (OpCode::IsFloatWord, OpCode::UnboxFloatWord, TirType::F64),
         };
         let checks: Vec<BlockId> = std::iter::once(arm_entries[index])
             .chain((1..boxed.len()).map(|_| func.fresh_block()))
@@ -2031,24 +2035,23 @@ fn expand_numeric(
                 code.ops.push(shift);
                 payloads[1] = power;
             }
-            ArmShape::Plain | ArmShape::Checked => {}
+            ArmShape::Plain | ArmShape::ExactInteger | ArmShape::Checked => {}
         }
         // `0 - payload` is exact in i64 for an inline payload.
         if arm.negate_rhs {
             let zero = fresh_typed(func, TirType::I64);
             let negated = fresh_typed(func, TirType::I64);
             code.ops.push(const_int(zero, 0, span));
-            code.ops.push(new_op(
-                OpCode::Sub,
-                vec![zero, payloads[1]],
-                vec![negated],
-                span,
-            ));
+            let mut negate = new_op(OpCode::Sub, vec![zero, payloads[1]], vec![negated], span);
+            // Minus the smallest inline integer leaves the inline window
+            // but remains a valid operand of the checked machine addition.
+            negate.mark_proof(ProofKind::I64Exact);
+            code.ops.push(negate);
             payloads[1] = negated;
         }
         for i in 0..2 {
             // A float arm reads an int payload as its exact f64.
-            if arm.compute == TirType::F64 && arm.payloads[i] == Payload::Int {
+            if arm.compute == TirType::F64 && arm.payloads[i] == NumericDomain::Int {
                 let converted = fresh_typed(func, TirType::F64);
                 code.ops.push(new_op(
                     OpCode::IntToFloat,
@@ -2087,9 +2090,16 @@ fn expand_numeric(
                 shift.mark_proof(ProofKind::Nothrow);
                 code.ops.push(shift);
             }
-            ArmShape::Plain => code
-                .ops
-                .push(new_op(arm.fast, payloads.to_vec(), vec![raw], span)),
+            ArmShape::Plain | ArmShape::ExactInteger => {
+                let mut compute = new_op(arm.fast, payloads.to_vec(), vec![raw], span);
+                if arm.shape == ArmShape::ExactInteger {
+                    // Record the fact while the guards still dominate these
+                    // payloads. Cleanup can replace the unbox by an edge
+                    // argument and lose the evidence of where it came from.
+                    compute.mark_proof(ProofKind::I64Exact);
+                }
+                code.ops.push(compute);
+            }
         }
         let fast_result = if raw_result {
             raw

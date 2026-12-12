@@ -871,7 +871,7 @@ pub unsafe extern "C" fn molt_dict_richcompare(
     w: *mut PyObject,
     op: c_int,
 ) -> *mut PyObject {
-    use molt_lang_obj_model::sequence_compare::RichCompareOp;
+    use molt_scalar::comparison::RichCompareOp;
     if !RichCompareOp::from_i32(op).is_some_and(RichCompareOp::is_equality)
         || unsafe { PyDict_Check(v) } == 0
         || unsafe { PyDict_Check(w) } == 0

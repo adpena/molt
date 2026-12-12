@@ -10,6 +10,7 @@ use molt_runtime_core::numeric_error_policy_generated::{
     NumericErrorContext, python_float_divmod, python_integer_divmod,
 };
 use molt_runtime_core::numeric_ratio::{RatioFloatError, ratio_to_f64, u64_is_exact_binary64};
+use molt_scalar::{Arithmetic, Bitwise};
 use num_bigint::{BigInt, BigUint};
 use num_integer::Integer;
 use num_traits::{Signed, ToPrimitive, Zero};
@@ -154,6 +155,61 @@ pub(crate) fn molt_str_concat_attached_body(
     })
 }
 
+/// Called after subtype and complex dispatch. Keep two heap integers
+/// ahead of the scalar probes. Large products need no temporary clones.
+#[inline]
+fn builtin_arithmetic(
+    py: &PyToken<'_>,
+    operation: Arithmetic,
+    lhs: MoltObject,
+    rhs: MoltObject,
+) -> Option<u64> {
+    if let Some(lp) = bigint_ptr_from_bits(lhs.bits())
+        && let Some(rp) = bigint_ptr_from_bits(rhs.bits())
+    {
+        // SAFETY: both live operands have just been checked as heap integers.
+        let value = unsafe { operation.apply(bigint_ref(lp), bigint_ref(rp)) };
+        return Some(int_bits_from_bigint(py, value));
+    }
+    scalar_arithmetic(py, operation, lhs, rhs)
+}
+
+/// Integer projection excludes every float storage representation. A
+/// conversion failure carries a pending exception and must stop dispatch.
+#[inline]
+fn scalar_arithmetic(
+    py: &PyToken<'_>,
+    operation: Arithmetic,
+    lhs: MoltObject,
+    rhs: MoltObject,
+) -> Option<u64> {
+    if let (Some(left), Some(right)) = (
+        index_i64_integral_bits(lhs.bits()),
+        index_i64_integral_bits(rhs.bits()),
+    ) {
+        return Some(int_bits_from_i128(py, operation.integer(left, right)));
+    }
+    match float_pair_from_obj(py, lhs, rhs) {
+        Ok(Some((left, right))) => Some(float_result_bits(py, operation.apply(left, right))),
+        Ok(None) => None,
+        Err(()) => Some(MoltObject::none().bits()),
+    }
+}
+
+/// Preserve the operator's intervening sequence or set protocols before
+/// taking this allocating, arbitrary-precision path.
+fn integral_arithmetic(
+    py: &PyToken<'_>,
+    operation: Arithmetic,
+    lhs: MoltObject,
+    rhs: MoltObject,
+) -> Option<u64> {
+    use crate::builtins::numbers::index_bigint_integral_bits;
+    let left = index_bigint_integral_bits(lhs.bits())?;
+    let right = index_bigint_integral_bits(rhs.bits())?;
+    Some(int_bits_from_bigint(py, operation.apply(left, right)))
+}
+
 pub(crate) fn molt_add_attached_body(_py: &crate::PyToken<'_>, a: u64, b: u64) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, { add_impl(_py, a, b, "+") })
 }
@@ -182,40 +238,8 @@ fn add_impl(_py: &PyToken<'_>, a: u64, b: u64, err_op: &str) -> u64 {
     {
         return bits;
     }
-    // BigInt fast path — hoisted above inline int/float checks because
-    // BigInt operands fail every is_int/is_float/to_i64 check before
-    // reaching the pointer dispatch, wasting ~8 branch mispredictions
-    // per call.  In tight BigInt loops (e.g. fib(1_000_000)) this path
-    // dominates, so checking it first avoids all that overhead.
-    if let (Some(lp), Some(rp)) = (lhs.as_ptr(), rhs.as_ptr()) {
-        let ltype = unsafe { object_type_id(lp) };
-        let rtype = unsafe { object_type_id(rp) };
-        if ltype == TYPE_ID_BIGINT && rtype == TYPE_ID_BIGINT {
-            let l_ref = unsafe { bigint_ref(lp) };
-            let r_ref = unsafe { bigint_ref(rp) };
-            let res: BigInt = l_ref + r_ref;
-            if let Some(i) = bigint_to_inline(&res) {
-                return MoltObject::from_int(i).bits();
-            }
-            return bigint_bits(_py, res);
-        }
-    }
-    // Integer-only projections exclude every float storage representation.
-    if let (Some(li), Some(ri)) = (
-        index_i64_integral_bits(lhs.bits()),
-        index_i64_integral_bits(rhs.bits()),
-    ) {
-        let res = li as i128 + ri as i128;
-        return int_bits_from_i128(_py, res);
-    }
-    // Float fast path — second most common after int, moved before
-    // as_ptr / bigint checks to avoid unnecessary pointer dereferences.
-    match float_pair_from_obj(_py, lhs, rhs) {
-        Ok(Some((lf, rf))) => {
-            return float_result_bits(_py, lf + rf);
-        }
-        Err(()) => return MoltObject::none().bits(),
-        Ok(None) => {}
+    if let Some(result) = builtin_arithmetic(_py, Arithmetic::Add, lhs, rhs) {
+        return result;
     }
     if let (Some(lp), Some(rp)) = (lhs.as_ptr(), rhs.as_ptr()) {
         unsafe {
@@ -260,33 +284,18 @@ fn add_impl(_py: &PyToken<'_>, a: u64, b: u64, err_op: &str) -> u64 {
                 && let Some(ri) = index_i64_integral_bits(rhs.bits())
             {
                 let l_ref = bigint_ref(lp);
-                let res: BigInt = l_ref + BigInt::from(ri);
-                if let Some(i) = bigint_to_inline(&res) {
-                    return MoltObject::from_int(i).bits();
-                }
-                return bigint_bits(_py, res);
+                return int_bits_from_bigint(_py, Arithmetic::Add.apply(l_ref, BigInt::from(ri)));
             }
             if rtype == TYPE_ID_BIGINT
                 && let Some(li) = index_i64_integral_bits(lhs.bits())
             {
                 let r_ref = bigint_ref(rp);
-                let res: BigInt = BigInt::from(li) + r_ref;
-                if let Some(i) = bigint_to_inline(&res) {
-                    return MoltObject::from_int(i).bits();
-                }
-                return bigint_bits(_py, res);
+                return int_bits_from_bigint(_py, Arithmetic::Add.apply(BigInt::from(li), r_ref));
             }
         }
     }
-    if let (Some(l_big), Some(r_big)) = (
-        crate::builtins::numbers::index_bigint_integral_bits(lhs.bits()),
-        crate::builtins::numbers::index_bigint_integral_bits(rhs.bits()),
-    ) {
-        let res = l_big + r_big;
-        if let Some(i) = bigint_to_inline(&res) {
-            return MoltObject::from_int(i).bits();
-        }
-        return bigint_bits(_py, res);
+    if let Some(result) = integral_arithmetic(_py, Arithmetic::Add, lhs, rhs) {
+        return result;
     }
     unsafe {
         let add_name_bits = crate::NameId::DunderAdd.bits(_py);
@@ -519,45 +528,11 @@ fn sub_impl(_py: &PyToken<'_>, a: u64, b: u64, err_op: &str) -> u64 {
     {
         return bits;
     }
-    // BigInt fast path — hoisted above inline int/float checks to avoid
-    // wasted branch mispredictions when both operands are heap BigInts.
-    if let (Some(lp), Some(rp)) = (lhs.as_ptr(), rhs.as_ptr()) {
-        let ltype = unsafe { object_type_id(lp) };
-        let rtype = unsafe { object_type_id(rp) };
-        if ltype == TYPE_ID_BIGINT && rtype == TYPE_ID_BIGINT {
-            let l_ref = unsafe { bigint_ref(lp) };
-            let r_ref = unsafe { bigint_ref(rp) };
-            let res: BigInt = l_ref - r_ref;
-            if let Some(i) = bigint_to_inline(&res) {
-                return MoltObject::from_int(i).bits();
-            }
-            return bigint_bits(_py, res);
-        }
+    if let Some(result) = builtin_arithmetic(_py, Arithmetic::Sub, lhs, rhs) {
+        return result;
     }
-    if let (Some(li), Some(ri)) = (
-        index_i64_integral_bits(lhs.bits()),
-        index_i64_integral_bits(rhs.bits()),
-    ) {
-        let res = li as i128 - ri as i128;
-        return int_bits_from_i128(_py, res);
-    }
-    // Float fast path — moved before bigint/as_ptr checks.
-    match float_pair_from_obj(_py, lhs, rhs) {
-        Ok(Some((lf, rf))) => {
-            return float_result_bits(_py, lf - rf);
-        }
-        Err(()) => return MoltObject::none().bits(),
-        Ok(None) => {}
-    }
-    if let (Some(l_big), Some(r_big)) = (
-        crate::builtins::numbers::index_bigint_integral_bits(lhs.bits()),
-        crate::builtins::numbers::index_bigint_integral_bits(rhs.bits()),
-    ) {
-        let res = l_big - r_big;
-        if let Some(i) = bigint_to_inline(&res) {
-            return MoltObject::from_int(i).bits();
-        }
-        return bigint_bits(_py, res);
+    if let Some(result) = integral_arithmetic(_py, Arithmetic::Sub, lhs, rhs) {
+        return result;
     }
     if let (Some(lp), Some(rp)) = (lhs.as_ptr(), rhs.as_ptr()) {
         unsafe {
@@ -592,25 +567,11 @@ pub(crate) fn molt_inplace_sub_attached_body(_py: &crate::PyToken<'_>, a: u64, b
     crate::with_attached_entry_nopanic!(_py, _py, {
         let lhs = obj_from_bits(a);
         let rhs = obj_from_bits(b);
-        // Int/float fast paths — avoid dunder dispatch overhead for numeric types.
-        // Integer-only projections exclude every float storage representation.
         if builtin_operand(_py, lhs)
             && builtin_operand(_py, rhs)
-            && let (Some(li), Some(ri)) = (
-                index_i64_integral_bits(lhs.bits()),
-                index_i64_integral_bits(rhs.bits()),
-            )
+            && let Some(result) = scalar_arithmetic(_py, Arithmetic::Sub, lhs, rhs)
         {
-            return int_bits_from_i128(_py, li as i128 - ri as i128);
-        }
-        if builtin_operand(_py, lhs) && builtin_operand(_py, rhs) {
-            match float_pair_from_obj(_py, lhs, rhs) {
-                Ok(Some((lf, rf))) => {
-                    return float_result_bits(_py, lf - rf);
-                }
-                Err(()) => return MoltObject::none().bits(),
-                Ok(None) => {}
-            }
+            return result;
         }
         if let Some(ptr) = lhs.as_ptr() {
             unsafe {
@@ -1105,25 +1066,11 @@ pub(crate) fn molt_inplace_mul_attached_body(_py: &crate::PyToken<'_>, a: u64, b
         }
         let lhs = obj_from_bits(a);
         let rhs = obj_from_bits(b);
-        // Int/float fast paths — avoid dunder dispatch overhead for numeric types.
-        // Integer-only projections exclude every float storage representation.
         if builtin_operand(_py, lhs)
             && builtin_operand(_py, rhs)
-            && let (Some(li), Some(ri)) = (
-                index_i64_integral_bits(lhs.bits()),
-                index_i64_integral_bits(rhs.bits()),
-            )
+            && let Some(result) = scalar_arithmetic(_py, Arithmetic::Mul, lhs, rhs)
         {
-            return int_bits_from_i128(_py, li as i128 * ri as i128);
-        }
-        if builtin_operand(_py, lhs) && builtin_operand(_py, rhs) {
-            match float_pair_from_obj(_py, lhs, rhs) {
-                Ok(Some((lf, rf))) => {
-                    return float_result_bits(_py, lf * rf);
-                }
-                Err(()) => return MoltObject::none().bits(),
-                Ok(None) => {}
-            }
+            return result;
         }
         if let Some(ptr) = lhs.as_ptr() {
             unsafe {
@@ -1170,35 +1117,8 @@ fn mul_impl(_py: &PyToken<'_>, a: u64, b: u64, err_op: &str) -> u64 {
     {
         return bits;
     }
-    // BigInt fast path — hoisted to avoid wasted to_i64/is_float checks
-    // when both operands are heap BigInts.
-    if let (Some(lp), Some(rp)) = (lhs.as_ptr(), rhs.as_ptr()) {
-        let ltype = unsafe { object_type_id(lp) };
-        let rtype = unsafe { object_type_id(rp) };
-        if ltype == TYPE_ID_BIGINT && rtype == TYPE_ID_BIGINT {
-            let l_ref = unsafe { bigint_ref(lp) };
-            let r_ref = unsafe { bigint_ref(rp) };
-            let res: BigInt = l_ref * r_ref;
-            if let Some(i) = bigint_to_inline(&res) {
-                return MoltObject::from_int(i).bits();
-            }
-            return bigint_bits(_py, res);
-        }
-    }
-    if let (Some(li), Some(ri)) = (
-        index_i64_integral_bits(lhs.bits()),
-        index_i64_integral_bits(rhs.bits()),
-    ) {
-        let res = li as i128 * ri as i128;
-        return int_bits_from_i128(_py, res);
-    }
-    // Float fast path — moved before repeat_sequence/bigint checks.
-    match float_pair_from_obj(_py, lhs, rhs) {
-        Ok(Some((lf, rf))) => {
-            return float_result_bits(_py, lf * rf);
-        }
-        Err(()) => return MoltObject::none().bits(),
-        Ok(None) => {}
+    if let Some(result) = builtin_arithmetic(_py, Arithmetic::Mul, lhs, rhs) {
+        return result;
     }
     // Python tries numeric multiplication before falling back to the
     // sequence's index protocol. A callback may mutate the sequence, so
@@ -1221,15 +1141,8 @@ fn mul_impl(_py: &PyToken<'_>, a: u64, b: u64, err_op: &str) -> u64 {
         };
         return repeat_sequence(_py, ptr, count).unwrap_or_else(|| MoltObject::none().bits());
     }
-    if let (Some(l_big), Some(r_big)) = (
-        crate::builtins::numbers::index_bigint_integral_bits(lhs.bits()),
-        crate::builtins::numbers::index_bigint_integral_bits(rhs.bits()),
-    ) {
-        let res = l_big * r_big;
-        if let Some(i) = bigint_to_inline(&res) {
-            return MoltObject::from_int(i).bits();
-        }
-        return bigint_bits(_py, res);
+    if let Some(result) = integral_arithmetic(_py, Arithmetic::Mul, lhs, rhs) {
+        return result;
     }
     unsafe {
         let mul_name_bits = crate::NameId::DunderMul.bits(_py);
@@ -2333,6 +2246,32 @@ fn build_union_type(py: &PyToken<'_>, lhs: MoltObject, rhs: MoltObject) -> u64 {
     MoltObject::from_ptr(union_ptr).bits()
 }
 
+/// Numeric part of the binary bitwise protocol, after subclass dispatch.
+/// Set, mapping, union and reflected slots keep their operator-specific order.
+#[inline]
+fn bitwise_numbers(
+    py: &PyToken<'_>,
+    operation: Bitwise,
+    lhs: MoltObject,
+    rhs: MoltObject,
+) -> Option<u64> {
+    use crate::builtins::numbers::index_bigint_integral_bits;
+    if let (Some(left), Some(right)) = (
+        index_i64_integral_bits(lhs.bits()),
+        index_i64_integral_bits(rhs.bits()),
+    ) {
+        let value = operation.apply(left, right);
+        return Some(if Bitwise::preserves_bool(lhs.is_bool(), rhs.is_bool()) {
+            MoltObject::from_bool(value != 0).bits()
+        } else {
+            int_bits_from_i64(py, value)
+        });
+    }
+    let left = index_bigint_integral_bits(lhs.bits())?;
+    let right = index_bigint_integral_bits(rhs.bits())?;
+    Some(int_bits_from_bigint(py, operation.apply(left, right)))
+}
+
 pub(crate) fn molt_bit_or_attached_body(_py: &crate::PyToken<'_>, a: u64, b: u64) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, { bit_or_impl(_py, a, b, "|") })
 }
@@ -2351,29 +2290,8 @@ fn bit_or_impl(_py: &PyToken<'_>, a: u64, b: u64, err_op: &str) -> u64 {
     ) {
         return result;
     }
-    // Integer-only projections exclude every float storage representation.
-    if let (Some(li), Some(ri)) = (
-        index_i64_integral_bits(lhs.bits()),
-        index_i64_integral_bits(rhs.bits()),
-    ) {
-        if lhs.is_bool() && rhs.is_bool() {
-            return MoltObject::from_bool((li != 0) | (ri != 0)).bits();
-        }
-        let res = li | ri;
-        if inline_int_from_i128(res as i128).is_some() {
-            return int_bits_from_i64(_py, res);
-        }
-        return bigint_bits(_py, BigInt::from(li) | BigInt::from(ri));
-    }
-    if let (Some(l_big), Some(r_big)) = (
-        crate::builtins::numbers::index_bigint_integral_bits(lhs.bits()),
-        crate::builtins::numbers::index_bigint_integral_bits(rhs.bits()),
-    ) {
-        let res = l_big | r_big;
-        if let Some(i) = bigint_to_inline(&res) {
-            return MoltObject::from_int(i).bits();
-        }
-        return bigint_bits(_py, res);
+    if let Some(result) = bitwise_numbers(_py, Bitwise::Or, lhs, rhs) {
+        return result;
     }
     if is_union_operand(_py, lhs) && is_union_operand(_py, rhs) {
         let metatype = builtin_classes(_py).type_obj;
@@ -2491,29 +2409,8 @@ fn bit_and_impl(_py: &PyToken<'_>, a: u64, b: u64, err_op: &str) -> u64 {
     ) {
         return result;
     }
-    // Integer-only projections exclude every float storage representation.
-    if let (Some(li), Some(ri)) = (
-        index_i64_integral_bits(lhs.bits()),
-        index_i64_integral_bits(rhs.bits()),
-    ) {
-        if lhs.is_bool() && rhs.is_bool() {
-            return MoltObject::from_bool((li != 0) & (ri != 0)).bits();
-        }
-        let res = li & ri;
-        if inline_int_from_i128(res as i128).is_some() {
-            return int_bits_from_i64(_py, res);
-        }
-        return bigint_bits(_py, BigInt::from(li) & BigInt::from(ri));
-    }
-    if let (Some(l_big), Some(r_big)) = (
-        crate::builtins::numbers::index_bigint_integral_bits(lhs.bits()),
-        crate::builtins::numbers::index_bigint_integral_bits(rhs.bits()),
-    ) {
-        let res = l_big & r_big;
-        if let Some(i) = bigint_to_inline(&res) {
-            return MoltObject::from_int(i).bits();
-        }
-        return bigint_bits(_py, res);
+    if let Some(result) = bitwise_numbers(_py, Bitwise::And, lhs, rhs) {
+        return result;
     }
     if let (Some(lp), Some(rp)) = (lhs.as_ptr(), rhs.as_ptr()) {
         unsafe {
@@ -2589,29 +2486,8 @@ fn bit_xor_impl(_py: &PyToken<'_>, a: u64, b: u64, err_op: &str) -> u64 {
     ) {
         return result;
     }
-    // Integer-only projections exclude every float storage representation.
-    if let (Some(li), Some(ri)) = (
-        index_i64_integral_bits(lhs.bits()),
-        index_i64_integral_bits(rhs.bits()),
-    ) {
-        if lhs.is_bool() && rhs.is_bool() {
-            return MoltObject::from_bool((li != 0) ^ (ri != 0)).bits();
-        }
-        let res = li ^ ri;
-        if inline_int_from_i128(res as i128).is_some() {
-            return int_bits_from_i64(_py, res);
-        }
-        return bigint_bits(_py, BigInt::from(li) ^ BigInt::from(ri));
-    }
-    if let (Some(l_big), Some(r_big)) = (
-        crate::builtins::numbers::index_bigint_integral_bits(lhs.bits()),
-        crate::builtins::numbers::index_bigint_integral_bits(rhs.bits()),
-    ) {
-        let res = l_big ^ r_big;
-        if let Some(i) = bigint_to_inline(&res) {
-            return MoltObject::from_int(i).bits();
-        }
-        return bigint_bits(_py, res);
+    if let Some(result) = bitwise_numbers(_py, Bitwise::Xor, lhs, rhs) {
+        return result;
     }
     if let (Some(lp), Some(rp)) = (lhs.as_ptr(), rhs.as_ptr()) {
         unsafe {

@@ -1,14 +1,35 @@
-//! One lexicographic sequence contract for runtime storage and native C layouts.
+//! Rich comparison of scalars and lexicographic comparison over pinned pairs.
 //!
 //! Consumers admit the declaring family and own storage access, references,
 //! callbacks, and error transport. This module alone owns the comparison loop.
 
-use molt_codegen_abi::NameId;
-use std::cmp::Ordering;
+use core::cmp::Ordering;
 
-include!("rich_compare_generated.rs");
+/// CPython's six rich-comparison operation ordinals.
+#[repr(i32)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RichCompareOp {
+    Lt = 0,
+    Le = 1,
+    Eq = 2,
+    Ne = 3,
+    Gt = 4,
+    Ge = 5,
+}
 
 impl RichCompareOp {
+    pub const fn from_i32(value: i32) -> Option<Self> {
+        match value {
+            0 => Some(Self::Lt),
+            1 => Some(Self::Le),
+            2 => Some(Self::Eq),
+            3 => Some(Self::Ne),
+            4 => Some(Self::Gt),
+            5 => Some(Self::Ge),
+            _ => None,
+        }
+    }
+
     pub const fn is_equality(self) -> bool {
         matches!(self, Self::Eq | Self::Ne)
     }
@@ -24,21 +45,17 @@ impl RichCompareOp {
         }
     }
 
-    pub const fn name_id(self) -> NameId {
-        match self {
-            Self::Lt => NameId::DunderLt,
-            Self::Le => NameId::DunderLe,
-            Self::Eq => NameId::DunderEq,
-            Self::Ne => NameId::DunderNe,
-            Self::Gt => NameId::DunderGt,
-            Self::Ge => NameId::DunderGe,
+    /// On a numeric unordered result (NaN), only inequality succeeds.
+    /// A declined Python slot is distinct and must continue dispatch.
+    #[inline]
+    pub fn test_partial(self, order: Option<Ordering>) -> bool {
+        match order {
+            Some(order) => self.test(order),
+            None => self == Self::Ne,
         }
     }
 
-    pub const fn method_name(self) -> &'static str {
-        self.name_id().as_str()
-    }
-
+    #[inline]
     pub fn test(self, order: Ordering) -> bool {
         match self {
             Self::Lt => order == Ordering::Less,
@@ -171,11 +188,5 @@ pub fn compare_sequences<C: SequenceCompareContext>(
         drop(left);
         drop(right);
         return result;
-    }
-}
-
-impl From<RichCompareOp> for NameId {
-    fn from(op: RichCompareOp) -> Self {
-        op.name_id()
     }
 }
