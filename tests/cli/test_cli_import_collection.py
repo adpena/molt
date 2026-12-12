@@ -5236,7 +5236,7 @@ def test_wasm_external_static_package_allows_deferred_static_link_artifact(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    external_root, _artifact_path, _manifest_path = _write_external_native_package(
+    external_root, artifact_path, _manifest_path = _write_external_native_package(
         tmp_path,
         native_archives=native_archives,
         artifact_name="_native.molt.wasm",
@@ -5263,14 +5263,19 @@ def test_wasm_external_static_package_allows_deferred_static_link_artifact(
 
     assert error is None
     assert policy is not None
-    plan, plan_errors = resolve_native_artifact_plan(
+    catalog, errors = cli_external_native._external_package_native_artifact_catalog(
         external_module_roots=(external_root,),
         admitted_packages=policy.admitted_external_packages,
         target=admit_target("wasm"),
     )
-    assert plan_errors == []
-    assert plan is not None
-    assert plan.artifacts == ()
+    assert not errors and catalog is not None
+    deferred, errors = catalog.plan(())
+    assert not errors and deferred is not None and deferred.artifacts == ()
+    reached, errors = catalog.plan(("nativepkg.distance_transform_edt",))
+    assert not errors and reached is not None
+    assert [artifact.path for artifact in reached.artifacts] == [
+        artifact_path.resolve()
+    ]
 
 
 def test_external_native_artifact_plan_closes_over_capsule_providers(
