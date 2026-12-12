@@ -4533,7 +4533,13 @@ def test_closed_postsubmit_memory_stop_releases_the_lease_before_one_replay(
 
     monkeypatch.setattr(host_capacity.HostBudget, "observe", staticmethod(observe))
 
-    def run(command, repo, environment, cancelled, streams):
+    def run(
+        command: str | tuple[str, ...],
+        repo: Path,
+        environment: GateEnvironment,
+        cancelled: Callable[[], bool],
+        streams: tuple[Path, Path],
+    ) -> molt_dev_gates.GateOutcome:
         for stream in streams:
             stream.open("x").close()
         launches.append(len(waits))
@@ -9978,8 +9984,11 @@ def test_land_fast_reruns_a_cargo_gate_when_the_move_reaches_the_whole_workspace
 
 @pytest.mark.parametrize("new_red_verdict", [False, True])
 def test_land_fast_no_push_then_push_reuses_the_receipt_for_the_same_tree_and_base(
-    drv, origin_and_clone, tmp_path, new_red_verdict: bool
-):
+    drv: ModuleType,
+    origin_and_clone: tuple[Path, Path],
+    tmp_path: Path,
+    new_red_verdict: bool,
+) -> None:
     from datetime import UTC, datetime
 
     from tools import molt_dev_queue as queue

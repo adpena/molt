@@ -899,7 +899,10 @@ def execute(record: dict, output: Path, *, slot_fd: int | None = None) -> int:
                 recover_farm_capacity=recover_farm_capacity
                 if slot_fd is not None
                 else None,
-                retry_failures=not (request["keep_going"] and purpose.integration),
+                # A standalone exec may already have committed effects. Only
+                # its caller can decide whether to repeat the command.
+                retry_failures=purpose is not FarmPurpose.EXEC
+                and not (request["keep_going"] and purpose.integration),
                 integration=purpose.integration,
             )
             reused = _landing_passes(record, runnable, config=config, runtime=runtime)

@@ -1051,9 +1051,8 @@ class CargoUnit:
                 if (
                     not stat.S_ISREG(meta.st_mode)
                     or meta.st_dev != device
-                    or not re.fullmatch(
-                        rf"[\w-]+-{path.name}(?:\.(?:d|rlib|rmeta|so|a))?", name
-                    )
+                    or not name.partition(".")[0].endswith("-" + path.name)
+                    or not re.fullmatch(r"[\w-]+(?:\.(?:d|rlib|rmeta|so|a))?", name)
                 ):
                     return None
                 used = max(used, meta.st_mtime_ns, meta.st_atime_ns)
@@ -1130,24 +1129,50 @@ def retire_superseded_units(
                     owned_leaf(directory, target)
                     if directory.is_symlink() or directory.stat().st_dev != device:
                         continue
-                    entries = os.listdir(directory)
+                    with os.scandir(directory) as entries:
+                        by_write = sorted(
+                            (entry.stat(follow_symlinks=False).st_mtime_ns, entry.name)
+                            for entry in entries
+                            if entry.is_dir(follow_symlinks=False)
+                        )
                 except (OSError, ValueError):
                     continue
-                units = [
-                    unit
-                    for name in entries
-                    if (unit := CargoUnit.read(directory / name, profile, device))
-                    is not None
-                ]
+                # Directory mtime bounds last use from below. Read full records
+                # only for possibly old units and the newer witnesses needed to
+                # prove their supersession. A recent package costs no file reads.
+                if len(by_write) < 2 or by_write[0][0] >= cutoff:
+                    continue
+                oldest = []
                 latest: dict[tuple[str, int, int, int, int], int] = {}
-                for unit in units:
+                for written, name in by_write:
+                    if written >= cutoff:
+                        break
+                    unit = CargoUnit.read(directory / name, profile, device)
+                    if unit is None:
+                        continue
+                    if unit.last_use_ns < cutoff:
+                        oldest.append(unit)
                     latest[unit.family] = max(
                         latest.get(unit.family, 0), unit.last_use_ns
                     )
+                missing = {
+                    unit.family
+                    for unit in oldest
+                    if unit.last_use_ns == latest[unit.family]
+                }
+                for written, name in reversed(by_write):
+                    if not missing or written < cutoff:
+                        break
+                    witness = CargoUnit.read(directory / name, profile, device)
+                    if (
+                        witness is not None
+                        and witness.family in missing
+                        and witness.last_use_ns >= cutoff
+                    ):
+                        latest[witness.family] = witness.last_use_ns
+                        missing.remove(witness.family)
                 candidates.extend(
-                    unit
-                    for unit in units
-                    if unit.last_use_ns < min(cutoff, latest[unit.family])
+                    unit for unit in oldest if unit.last_use_ns < latest[unit.family]
                 )
         discovered = time.monotonic()
         for unit in sorted(candidates, key=lambda item: (item.last_use_ns, item.path)):
