@@ -99,7 +99,9 @@ fn each_builtin_load_names_its_identity_or_first_writer() {
         .map(|m| {
             (
                 m.name,
-                module_builtins(m, &inputs).collect::<BTreeMap<_, _>>(),
+                module_builtins(m, &inputs)
+                    .map(|(name, identity, check)| (name, check.map(|()| identity)))
+                    .collect::<BTreeMap<_, _>>(),
             )
         })
         .collect();

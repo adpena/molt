@@ -3025,11 +3025,14 @@ mod tests {
             .filter(|w| {
                 w.writer == ModuleId(1) && w.site.line == 1 && w.key.as_deref() == Some("len")
             })
-            .map(|w| w.target)
+            .map(|w| (w.target, w.acquisition.0, w.acquisition.1.line, w.exposure))
             .collect::<BTreeSet<_>>();
         assert_eq!(
             targets,
-            BTreeSet::from([MappingOwner::Globals(ModuleId(0)), MappingOwner::Builtins])
+            BTreeSet::from([
+                (MappingOwner::Globals(ModuleId(0)), ModuleId(0), 5, None),
+                (MappingOwner::Builtins, ModuleId(0), 4, None)
+            ])
         );
     }
 

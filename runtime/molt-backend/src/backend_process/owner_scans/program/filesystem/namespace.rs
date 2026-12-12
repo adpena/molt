@@ -29,7 +29,7 @@ enum Reach {
 #[derive(Default)]
 pub(super) struct ReachedWrites {
     rows: BTreeMap<ModuleId, Box<[Reach]>>,
-    mappings: BTreeSet<MappingWrite>,
+    pub(super) mappings: BTreeSet<MappingWrite>,
 }
 
 impl ReachedWrites {

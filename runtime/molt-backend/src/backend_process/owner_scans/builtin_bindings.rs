@@ -5,6 +5,8 @@
 //! `builtins`. The lowering plan carries the result to every compile route:
 //! one `IdentityMask` per module and each refused name with its writer.
 
+use molt_discovery::closed_world::program::{MappingOwner, MappingWrite, ModuleId};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use crate::backend_process::protocol::schema_generated as wire;
@@ -100,20 +102,79 @@ pub(super) struct ModuleInputs<'a> {
     pub writes: &'a [NamedWrite],
 }
 
+/// Preserve a concrete mapping route when a refusal came from a reached
+/// operation outside the syntactic writer table. Names enter only for display.
+#[derive(Default)]
+pub(super) struct MappingSites(BTreeMap<(MappingOwner, Option<PythonIdentity>), String>);
+
+impl MappingSites {
+    pub(super) fn new(writes: &BTreeSet<MappingWrite>, names: &BTreeMap<ModuleId, &str>) -> Self {
+        let mut sites = Self::default();
+        for write in writes {
+            let identity = match write.key.as_deref() {
+                Some(key) => match builtin_identity(key) {
+                    Some((identity, _)) => Some(identity),
+                    None => continue,
+                },
+                None => None,
+            };
+            sites.0.entry((write.target, identity)).or_insert_with(|| {
+                let (reader, origin) = write.acquisition;
+                let operation = write
+                    .exposure
+                    .map_or("mapping mutation", |phase| phase.name());
+                let target = match write.target {
+                    MappingOwner::Globals(id) => names[&id],
+                    MappingOwner::Builtins => {
+                        molt_discovery::catalog_generated::BUILTINS_MODULE_NAME
+                    }
+                };
+                format!(
+                    "{operation} at {}:{} via {target} mapping acquired at {}:{}",
+                    names[&write.writer], write.site.line, names[&reader], origin.line
+                )
+            });
+        }
+        sites
+    }
+
+    fn explain(
+        &self,
+        module: ModuleId,
+        identity: PythonIdentity,
+        writer: &BuiltinWriter,
+    ) -> Option<&str> {
+        let target = match writer {
+            BuiltinWriter::BuiltinsWrite { writer: None, .. } => MappingOwner::Builtins,
+            BuiltinWriter::ComputedForeignWrite
+            | BuiltinWriter::ForeignWrite { writer: None, .. } => MappingOwner::Globals(module),
+            _ => return None,
+        };
+        self.0
+            .get(&(target, Some(identity)))
+            .or_else(|| self.0.get(&(target, None)))
+            .map(String::as_str)
+    }
+}
+
 /// Project the selected module directly. The name table and the first
 /// star import are already owned by its admitted control-flow graphs.
 pub(super) fn lowering_fields(
+    id: ModuleId,
     module: &ModuleInputs<'_>,
     program: &[ModuleInputs<'_>],
+    mappings: &MappingSites,
 ) -> (Vec<u64>, Vec<wire::ProgramBuiltinRefusal>) {
     let mut proven = IdentityMask::EMPTY;
     let mut refusals = Vec::new();
-    for (name, binding) in module_builtins(module, program) {
+    for (name, identity, binding) in module_builtins(module, program) {
         match binding {
-            Ok(identity) => proven |= identity.mask(),
+            Ok(()) => proven |= identity.mask(),
             Err(writer) => refusals.push(wire::ProgramBuiltinRefusal {
                 name: name.to_owned(),
-                writer: writer.to_string(),
+                writer: mappings
+                    .explain(id, identity, &writer)
+                    .map_or_else(|| writer.to_string(), str::to_owned),
             }),
         }
     }
@@ -124,7 +185,7 @@ pub(super) fn lowering_fields(
 fn module_builtins<'a>(
     module: &'a ModuleInputs<'a>,
     program: &'a [ModuleInputs<'a>],
-) -> impl Iterator<Item = (&'a str, Result<PythonIdentity, BuiltinWriter>)> {
+) -> impl Iterator<Item = (&'a str, PythonIdentity, Result<(), BuiltinWriter>)> {
     use molt_discovery::module_names::MODULE_BUILTINS;
     let star_line = module.table.star_import_origins.first().map(|key| key.line);
     let scopes = &module.table.scopes;
@@ -194,9 +255,9 @@ fn module_builtins<'a>(
             });
             Err(BuiltinWriter::BuiltinsWrite { writer, line })
         } else {
-            Ok(identity)
+            Ok(())
         };
-        Some((name, binding))
+        Some((name, identity, binding))
     })
 }
 

@@ -308,7 +308,7 @@ pub struct OpenDemand {
 
 /// A write to a namespace mapping transported as a value across call sites.
 /// The owner of the mapping can differ from the module executing the write.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum MappingOwner {
     Globals(ModuleId),
     Builtins,
@@ -320,6 +320,9 @@ pub struct MappingWrite {
     pub writer: ModuleId,
     pub site: SourceKey,
     pub key: Option<Box<str>>,
+    pub acquisition: (ModuleId, SourceKey),
+    /// An escape admits a possible writer. A store has no escape phase.
+    pub exposure: Option<DemandPhase>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -554,9 +557,14 @@ impl SourceDemands {
                 }
                 ElementProtocol::ReflectedGlobals | ElementProtocol::ReflectedBuiltins => {
                     self.has_mapping_source = true;
-                    self.flow.publish(
+                    let owner = if element.protocol == ElementProtocol::ReflectedGlobals {
+                        MappingOwner::Globals(module)
+                    } else {
+                        MappingOwner::Builtins
+                    };
+                    self.flow.produce(
                         Value::Source(module, element.source),
-                        (module, element.source),
+                        Origin::Mapping(owner, module, element.source),
                     );
                     continue;
                 }
@@ -1011,6 +1019,7 @@ impl SourceDemands {
             }
             for (origin, usage) in effects.drain(..) {
                 match origin {
+                    Origin::Mapping(..) => {}
                     Origin::Callable(key) => self.apply(&members, key, usage),
                     Origin::BoundMethod(key) => {
                         if let Use::Invoke(site) | Use::InvokeBound(site) = usage {
@@ -1672,23 +1681,20 @@ impl SourceDemands {
         if !self.has_mapping_source {
             return writes;
         }
-        let mut record = |writer, site, receiver, key: Option<&str>| {
-            for &(module, source) in self.flow.origins(Value::Source(writer, receiver)) {
-                let target = match source.kind {
-                    SourceKind::ArgumentReflectedGlobals => MappingOwner::Globals(module),
-                    SourceKind::CallReflectedBuiltins => MappingOwner::Builtins,
-                    _ => continue,
-                };
+        let mut record = |writer, site, receiver, key: Option<&str>, exposure| {
+            for (target, module, source) in self.flow.mappings(Value::Source(writer, receiver)) {
                 writes.insert(MappingWrite {
                     target,
                     writer,
                     site,
                     key: key.map(Into::into),
+                    acquisition: (module, source),
+                    exposure,
                 });
             }
         };
         for (id, site, receiver, key) in &self.mapping_sinks {
-            record(*id, *site, *receiver, key.as_deref());
+            record(*id, *site, *receiver, key.as_deref(), None);
         }
         for demand in &self.open {
             if matches!(
@@ -1700,6 +1706,7 @@ impl SourceDemands {
                     demand.argument_call.unwrap_or(demand.source),
                     demand.source,
                     None,
+                    Some(demand.phase),
                 );
             }
         }
@@ -1730,8 +1737,12 @@ impl SourceDemands {
                 return true;
             }
             for &base in &class.bases {
+                let slot = Value::Source(owner.0, base);
+                if self.flow.mappings(slot).next().is_some() {
+                    return true;
+                }
                 let before = pending.len();
-                pending.extend(self.flow.origins(Value::Source(owner.0, base)).copied());
+                pending.extend(self.flow.origins(slot).copied());
                 if pending.len() == before {
                     return true;
                 }

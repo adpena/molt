@@ -11,8 +11,8 @@ use std::sync::Arc;
 
 use molt_discovery::TargetMinor;
 use molt_discovery::closed_world::program::{
-    CodegenRefusal, LoweringPlan, LoweringStage, ModuleId, ProgramCatalog, ProgramLeafKind,
-    ProgramProviderReads, SettledProgram, SourceAdmission, import_ancestors,
+    CodegenRefusal, LoweringPlan, LoweringStage, MappingWrite, ModuleId, ProgramCatalog,
+    ProgramLeafKind, ProgramProviderReads, SettledProgram, SourceAdmission, import_ancestors,
 };
 use molt_discovery::filesystem::{
     FileEntry, FilesystemProvider, FilesystemResolver, ModuleEntry, ModuleName, PlannedSearch,
@@ -37,6 +37,7 @@ pub(super) struct DiscoveredSources {
     request: Option<(Box<wire::ProgramFilesystemInputs>, Option<String>)>,
     program: Arc<SettledProgram>,
     redirects: ImportRedirects,
+    mapping_writes: BTreeSet<MappingWrite>,
     lowering: Option<Arc<LoweringPlan>>,
     sources: BTreeMap<String, AdmittedSource>,
     refused: BTreeMap<String, RefusedProvider>,
@@ -290,6 +291,7 @@ impl DiscoveredSources {
                     .map(|(name, (id, _))| (*id, name.as_str())),
             )
             .collect::<BTreeMap<_, _>>();
+        let mappings = builtin_bindings::MappingSites::new(&self.mapping_writes, &names);
         // A writer can be outside the set selected for lowering.
         let admitted = self
             .sources
@@ -349,8 +351,12 @@ impl DiscoveredSources {
                     .map(|&provider| name(provider).to_owned())
                     .collect();
                 dependencies.sort_unstable();
-                let (builtins, builtin_refusals) =
-                    builtin_bindings::lowering_fields(&source.builtin_inputs(), &admitted);
+                let (builtins, builtin_refusals) = builtin_bindings::lowering_fields(
+                    id,
+                    &source.builtin_inputs(),
+                    &admitted,
+                    &mappings,
+                );
                 wire::ProgramLoweringModule {
                     name: module.into(),
                     own_names: source
@@ -3157,6 +3163,7 @@ pub(super) fn discover(
             return Ok(DiscoveredSources {
                 request: None,
                 program: answer,
+                mapping_writes: reached_writes.mappings,
                 redirects,
                 lowering,
                 sources: stage.sources,

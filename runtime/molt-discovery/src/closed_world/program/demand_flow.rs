@@ -1,7 +1,7 @@
 //! Positive callable producers and their consumers for one reached program.
 //! Registrations can precede a declaration, an actual or a returned value.
 use super::ModuleId;
-use super::demand::OpenDemand;
+use super::demand::{MappingOwner, OpenDemand};
 use crate::SourceKey;
 use crate::closed_world::incidences::Incidences;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -15,6 +15,8 @@ pub(super) enum Origin {
     Callable(Callable),
     Instance(Callable),
     BoundMethod(Callable),
+    /// Reflected dictionaries follow arguments without becoming callees.
+    Mapping(MappingOwner, ModuleId, SourceKey),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Value {
@@ -72,7 +74,21 @@ impl CallableFlow {
             .flat_map(Incidences::candidates)
             .filter_map(|origin| match origin {
                 Origin::Instance(key) => Some(*key),
-                Origin::Callable(_) | Origin::BoundMethod(_) => None,
+                Origin::Callable(_) | Origin::BoundMethod(_) | Origin::Mapping(..) => None,
+            })
+    }
+
+    pub(super) fn mappings(
+        &self,
+        value: Value,
+    ) -> impl Iterator<Item = (MappingOwner, ModuleId, SourceKey)> + '_ {
+        self.values
+            .get(&value)
+            .into_iter()
+            .flat_map(Incidences::candidates)
+            .filter_map(|origin| match *origin {
+                Origin::Mapping(target, module, source) => Some((target, module, source)),
+                Origin::Callable(_) | Origin::Instance(_) | Origin::BoundMethod(_) => None,
             })
     }
 
@@ -84,7 +100,7 @@ impl CallableFlow {
             .flat_map(Incidences::candidates)
             .filter_map(|origin| match origin {
                 Origin::Callable(key) => Some(key),
-                Origin::Instance(_) | Origin::BoundMethod(_) => None,
+                Origin::Instance(_) | Origin::BoundMethod(_) | Origin::Mapping(..) => None,
             })
     }
 
