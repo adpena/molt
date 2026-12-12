@@ -434,7 +434,15 @@ fn assert_refused_package_blocks_child(entry_text: &str, plan_lowering: bool) {
     let app = first.sources["app"].input.id;
     let refused = first.refused["broken"].id;
     assert_eq!(
-        reached(&first, app, "broken"),
+        first
+            .program
+            .reached_providers()
+            .any(|(importer, name, _)| importer == app && name == "broken"),
+        !plan_lowering,
+        "resolving a dormant dependency must not activate its import",
+    );
+    assert_eq!(
+        first.resolved["broken"].admission(),
         SourceAdmission::Leaf(refused, ProgramLeafKind::RefusedSource)
     );
     assert_eq!(
@@ -510,7 +518,15 @@ fn assert_refused_package_blocks_child(entry_text: &str, plan_lowering: bool) {
     repaired.validate().unwrap();
     assert!(repaired.refused.is_empty());
     assert_eq!(
-        reached(&repaired, app, "broken.child"),
+        repaired
+            .program
+            .reached_providers()
+            .any(|(importer, name, _)| importer == app && name == "broken.child"),
+        !plan_lowering,
+        "resolving a dormant dependency must not activate its import",
+    );
+    assert_eq!(
+        repaired.resolved["broken.child"].admission(),
         SourceAdmission::Admitted(repaired.sources["broken.child"].input.id)
     );
     if plan_lowering {
@@ -1143,8 +1159,14 @@ fn a_root_owns_source_admission_and_reuses_syntax_across_byte_generations() {
     assert!(plan.dependencies[&app.id].contains(&unused));
     assert!(!plan.dependencies.contains_key(&unused));
     assert!(!first.program.demand().modules.contains_key(&unused));
+    assert!(
+        !first
+            .program
+            .reached_providers()
+            .any(|(owner, name, _)| owner == app.id && name == "optional")
+    );
     assert_eq!(
-        reached(&first, app.id, "optional"),
+        first.resolved["optional"].admission(),
         SourceAdmission::ObservedAbsent
     );
     let AdmittedSource {
