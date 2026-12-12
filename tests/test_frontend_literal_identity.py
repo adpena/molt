@@ -142,8 +142,16 @@ def test_serialization_context_allocation_is_per_function_not_per_operation(
     assert sum(len(function["ops"]) for function in ir["functions"]) > len(
         ir["functions"]
     )
-    assert len(constructed) == len(ir["functions"])
-    assert {context.function_name for context in constructed} == set(gen.funcs_map)
+    # Rust has already serialized the callable. Only locally emitted
+    # functions should allocate a mapping context.
+    local = {
+        name
+        for name, data in gen.funcs_map.items()
+        if data.get("source_callable_body") is None
+    }
+    assert 0 < len(local) < len(ir["functions"])
+    assert len(constructed) == len(local)
+    assert {context.function_name for context in constructed} == local
 
 
 def _float(bits: int) -> float:

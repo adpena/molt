@@ -815,21 +815,22 @@ def test_deferred_relative_import_preserves_call_time_globals_transaction() -> N
         known_modules={"pkg", "pkg.child", "other.pkg", "other.pkg.child"},
         module_source_role="user",
     )
-    gen.visit(
-        gen.prepare_source(
-            "def load():\n    from .child import value\n__package__ = 'other.pkg'\n"
-        )
+    from tests.test_frontend_builtin_call_lowering import (
+        _shared_tuple,
+        _statement_import,
     )
+
+    source = "def load():\n    from .child import value\n__package__ = 'other.pkg'\n"
+    gen.visit(gen.prepare_source(source))
     functions = gen.to_json()["functions"]
     load_ops = next(
         function["ops"]
         for function in functions
         if str(function["name"]).endswith(".load")
     )
-    calls = _frontend_import_transaction_calls(load_ops)
-    assert ("child", ("value",), 1, False) in calls
-    assert ("pkg.child", ("value",), 0, False) not in calls
-    assert ("other.pkg.child", ("value",), 0, False) not in calls
+    args = _statement_import(load_ops, "child", relative_level=1)
+    _shared_tuple(gen, source, load_ops, args[3], ("value",))
+    assert not _frontend_import_transaction_calls(load_ops)
 
 
 def test_import_transaction_implementation_modules_use_bootstrap_imports() -> None:
@@ -877,7 +878,10 @@ def test_bootstrap_module_functions_still_use_public_import_transactions(
     )
     assert any(_is_compiler_root(op) for op in body)
     assert not _frontend_import_transaction_calls(body)
-    assert ("os", (), 0, True) in _frontend_import_transaction_calls(load)
+    from tests.test_frontend_builtin_call_lowering import _statement_import
+
+    members = _statement_import(load, "os")[3]
+    assert any(op["kind"] == "const_none" and op["out"] == members for op in load)
     assert all(not _is_compiler_root(op) for op in load)
 
 

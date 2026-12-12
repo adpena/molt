@@ -1375,7 +1375,7 @@ def test_frontend_plain_imports_carry_their_protocol_operands(module: str) -> No
         known_modules={"pkg", "pkg.sub"},
         stdlib_allowlist={"pkg", "pkg.sub"},
     )
-    generator.visit(generator.prepare_source(f"def probe():\n    import {module}\n"))
+    generator.visit(generator.prepare_source(f"import {module}\n"))
     functions = [
         function
         for function in generator.to_json()["functions"]
@@ -1405,9 +1405,19 @@ def test_frontend_plain_imports_carry_their_protocol_operands(module: str) -> No
     assert call["args"] == site["args"] and call["out"] == site["out"]
 
 
-@pytest.mark.parametrize("statement", ["from pkg import sub", "import missing"])
-def test_frontend_non_fixed_or_unregistered_imports_keep_transactions(
+@pytest.mark.parametrize(
+    ("statement", "module", "has_members"),
+    [
+        ("import pkg", "pkg", False),
+        ("import pkg.sub", "pkg.sub", False),
+        ("from pkg import sub", "pkg", True),
+        ("import missing", "missing", False),
+    ],
+)
+def test_callable_import_observes_the_frame_hook(
     statement: str,
+    module: str,
+    has_members: bool,
 ) -> None:
     from molt.cli import backend_ir
     from molt.compiler_analysis.python_import_redirects import NO_IMPORT_REDIRECTS
@@ -1415,14 +1425,23 @@ def test_frontend_non_fixed_or_unregistered_imports_keep_transactions(
     generator = SimpleTIRGenerator(
         module_name="consumer", known_modules={"pkg", "pkg.sub", "missing"}
     )
-    generator.visit(generator.prepare_source(f"def probe():\n    {statement}\n"))
-    functions = generator.to_json()["functions"]
-    backend_ir.lower_import_names(functions, _sample_registry(), NO_IMPORT_REDIRECTS)
-    assert any(
-        op.get("s_value") == "molt_importlib_import_transaction"
-        for function in functions
-        for op in function["ops"]
+    from tests.test_frontend_builtin_call_lowering import (
+        _shared_tuple,
+        _statement_import,
     )
+
+    source = f"def probe():\n    {statement}\n"
+    generator.visit(generator.prepare_source(source))
+    functions = generator.to_json()["functions"]
+    # The inline compiler has no proof that __import__ is canonical.
+    # Supplying a registry later must not bypass the live hook.
+    backend_ir.lower_import_names(functions, _sample_registry(), NO_IMPORT_REDIRECTS)
+    (ops,) = [fn["ops"] for fn in functions if fn["name"].endswith(".probe")]
+    members = _statement_import(ops, module)[3]
+    if has_members:
+        _shared_tuple(generator, source, ops, members, ("sub",))
+    else:
+        assert any(op["kind"] == "const_none" and op["out"] == members for op in ops)
     assert not any(
         op.get("kind") in {"import_name", "module_import_closed"}
         for function in functions

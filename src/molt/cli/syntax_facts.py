@@ -104,6 +104,10 @@ class SyntaxFactsError(RuntimeError):
     """The Rust producer could not answer a wave."""
 
 
+class SyntaxFactsRefusal(SyntaxFactsError):
+    """The producer answered the wave with a refusal."""
+
+
 class _Response(msgspec.Struct, frozen=True, kw_only=True):
     """The daemon protocol's response envelope (hand-written until HF-994)."""
 
@@ -298,7 +302,7 @@ class _CompilerHost:
                 "protocol violation: a refused response gave no reason: "
                 + raw.decode("utf-8", "replace").strip()[:4000]
             )
-            raise SyntaxFactsError(
+            raise SyntaxFactsRefusal(
                 f"the syntax facts producer refused the wave: {reason}"
             )
         return response, len(raw)

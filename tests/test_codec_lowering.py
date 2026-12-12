@@ -601,8 +601,17 @@ main()
 def test_string_split_frame_binding_keeps_materialized_list(src):
     ir = compile_to_tir(src)
     ops = _ops_by_func_suffix(ir, "py.__main__.main")
-    splits = [op for op in ops if op["kind"] == "string_split"]
-    assert splits
+    pairs = {
+        (op["var"], op["out"])
+        for op in ops
+        if op["kind"] == "load_method" and op["s_value"] == "split"
+    }
+    splits = [
+        op
+        for op in ops
+        if op["kind"] == "call_loaded_method" and tuple(op["args"][:2]) in pairs
+    ]
+    assert len(splits) == _attribute_call_names(src)["split"] > 0
     # A synchronous frame owns this source binding. Scalarizing through its
     # home would replace the list observable through f_locals with a sentinel.
     for split in splits:
@@ -1276,7 +1285,7 @@ def outer():
             out = op.get("out")
             if isinstance(out, str):
                 defined.add(out)
-            for arg in op.get("args", []):
+            for arg in op.get("args") or ():
                 if isinstance(arg, str) and arg.startswith("v"):
                     assert arg in defined, (
                         f"{fn['name']} references undefined temp {arg} in {op}"

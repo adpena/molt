@@ -809,7 +809,9 @@ def _shared_tuple(
     assert sites == [expected]
 
 
-def _statement_import(ops: list[SimpleIROp], name: str) -> list[str]:
+def _statement_import(
+    ops: list[SimpleIROp], name: str, *, relative_level: int = 0
+) -> list[str]:
     (call,) = [
         op
         for op in ops
@@ -819,8 +821,13 @@ def _statement_import(ops: list[SimpleIROp], name: str) -> list[str]:
     constants = {op["out"]: op for op in ops if op.get("out")}
     source, scope, local, fromlist, level = call["args"]
     assert constants[source]["s_value"] == name
-    assert constants[level]["value"] == 0
-    assert constants[scope]["kind"] == constants[local]["kind"] == "const_none"
+    assert constants[level]["value"] == relative_level
+    assert constants[local]["kind"] == "const_none"
+    if relative_level:
+        assert constants[scope]["kind"] == "call"
+        assert constants[scope]["s_value"] == "molt_globals_builtin"
+    else:
+        assert constants[scope]["kind"] == "const_none"
     return call["args"]
 
 

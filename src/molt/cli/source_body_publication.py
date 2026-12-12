@@ -110,13 +110,21 @@ def inline_callable_bodies(
     premise: PythonNamespacePremise | None,
 ) -> SourceCallableBodies | None:
     """Use the selected source producer for an in-memory compilation unit."""
-    from molt.target_python import _parse_target_python_version
+    from molt.cli.syntax_facts import SyntaxFactsRefusal
+    from molt.target_python import (
+        _parse_target_python_version,
+        diagnose_rejected_source,
+    )
 
     lease = _ModuleSourceLease.inline(Path(filename), text)
     target = _parse_target_python_version(f"{version[0]}.{version[1]}")
-    publication = publish_callable_source(
-        lease, module, filename, target, mode, premise
-    )
+    try:
+        publication = publish_callable_source(
+            lease, module, filename, target, mode, premise
+        )
+    except SyntaxFactsRefusal:
+        diagnose_rejected_source(text, filename=filename, target_python=target)
+        raise
     return publication.read(lease, target.minor) if publication is not None else None
 
 

@@ -77,7 +77,7 @@ from molt.compiler_analysis.python_source_keys import PythonSourceKey
 from molt.compiler_analysis.python_string_facts import PythonStringBound
 from molt.compiler_distribution import installed_compiler
 from molt.source_root import compiler_source_root
-from molt.target_python import TargetPythonVersion, _parse_source_for_target
+from molt.target_python import TargetPythonVersion, diagnose_rejected_source
 
 if TYPE_CHECKING:
     from molt.cli.syntax_facts import SyntaxFactsTable
@@ -586,7 +586,7 @@ def _assess_source(
     filename = _module_resolution._toolchain_package_root().logical_source_path(path)
     try:
         text = snapshot.text_for_filename(filename)
-        _parse_source_for_target(text, filename=filename, target_python=target_python)
+        diagnose_rejected_source(text, filename=filename, target_python=target_python)
     except SyntaxError as exc:
         return ProgramSourceAssessment(
             path=row.path,
