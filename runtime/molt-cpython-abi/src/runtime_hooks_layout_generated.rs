@@ -1262,7 +1262,7 @@ pub struct RuntimeHooks {
     /// materializing an exception instance or lazy traceback.
     pub pending_exception_class: unsafe extern "C" fn() -> PendingExceptionClass,
     /// Generic rich comparison for two observed managed values. `op` follows
-    /// obj-model's RichCompareOp ordinals; the result remains an owned arbitrary
+    /// molt-scalar's RichCompareOp ordinals; the result remains an owned arbitrary
     /// Python value. Runtime dispatch owns reflected subtype priority and the
     /// final identity/unsupported fallback. Declaring slots use shared kernels.
     pub object_richcompare:

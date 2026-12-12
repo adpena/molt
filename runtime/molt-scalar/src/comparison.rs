@@ -5,31 +5,9 @@
 
 use core::cmp::Ordering;
 
-/// CPython's six rich-comparison operation ordinals.
-#[repr(i32)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum RichCompareOp {
-    Lt = 0,
-    Le = 1,
-    Eq = 2,
-    Ne = 3,
-    Gt = 4,
-    Ge = 5,
-}
+pub use crate::rich_compare_generated::RichCompareOp;
 
 impl RichCompareOp {
-    pub const fn from_i32(value: i32) -> Option<Self> {
-        match value {
-            0 => Some(Self::Lt),
-            1 => Some(Self::Le),
-            2 => Some(Self::Eq),
-            3 => Some(Self::Ne),
-            4 => Some(Self::Gt),
-            5 => Some(Self::Ge),
-            _ => None,
-        }
-    }
-
     pub const fn is_equality(self) -> bool {
         matches!(self, Self::Eq | Self::Ne)
     }
