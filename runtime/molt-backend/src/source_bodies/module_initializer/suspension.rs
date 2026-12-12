@@ -153,18 +153,7 @@ impl<'t> Emitter<'t> {
         if let Node::GeneratorExp { elt, generators } = tree.node(plan.owner) {
             emit.generate_expression(generators, *elt, plan.position)?;
         }
-        let len = statements.len();
-        let mut exit = StatementExit::Normal;
-        for (index, &statement) in statements.iter().enumerate() {
-            exit = emit.statement(statement)?;
-            if exit != StatementExit::Normal {
-                if index != len - 1 {
-                    // An unreachable suffix still contributes code metadata.
-                    return Err(BodyRefusal::Statement);
-                }
-                break;
-            }
-        }
+        let exit = emit.callable_suite(statements)?;
         if let Node::Lambda { body, .. } = tree.node(plan.owner) {
             let result = emit.expression(*body)?;
             emit.exit(result, tree.position(*body))?;

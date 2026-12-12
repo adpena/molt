@@ -551,13 +551,7 @@ impl<'t> Emitter<'t> {
                     emitter.exit(result, tree.position(*body))?;
                 }
                 Node::FunctionDef { body, .. } => {
-                    let mut exit = StatementExit::Normal;
-                    for &stmt in body {
-                        if exit != StatementExit::Normal {
-                            break;
-                        }
-                        exit = emitter.statement(stmt)?;
-                    }
+                    let exit = emitter.callable_suite(body)?;
                     if exit != StatementExit::Return {
                         let value = emitter.literal(&Constant::None, None);
                         emitter.exit(value, body.last().and_then(|id| tree.position(*id)))?;
@@ -748,6 +742,18 @@ impl<'t> Emitter<'t> {
         Ok(pos)
     }
 
+    // The lexical plan already includes unreachable declarations and
+    // suspension sites. Only reachable statements produce executable edges.
+    fn callable_suite(&mut self, statements: &[NodeId]) -> Lowered<StatementExit> {
+        for &statement in statements {
+            let exit = self.statement(statement)?;
+            if exit != StatementExit::Normal {
+                return Ok(exit);
+            }
+        }
+        Ok(StatementExit::Normal)
+    }
+
     fn statement(&mut self, id: NodeId) -> Lowered<StatementExit> {
         let lowered = if self.namespace.is_some()
             && matches!(
@@ -780,7 +786,7 @@ impl<'t> Emitter<'t> {
             }
             Node::Match { subject, cases } => self.match_statement(*subject, cases, pos),
             Node::Pass => Ok(StatementExit::Normal),
-            Node::Global { .. } if self.module.is_some() || self.callable_scope.is_some() => {
+            Node::Global { .. } | Node::Nonlocal { .. } if self.module.is_some() || suite => {
                 Ok(StatementExit::Normal)
             }
             Node::Delete { targets }
@@ -808,8 +814,13 @@ impl<'t> Emitter<'t> {
                 self.assign(targets, *value, pos)?;
                 Ok(StatementExit::Normal)
             }
-            Node::AnnAssign { target, value, .. } if self.callable_scope.is_some() => {
-                // A function-local annotation is never evaluated. An empty
+            Node::AnnAssign {
+                target,
+                value,
+                simple,
+                ..
+            } if self.callable_scope.is_some() || (!simple && self.class_namespace.is_some()) => {
+                // Function-local and non-simple annotations are never evaluated. An empty
                 // annotation still evaluates the target's address operands.
                 if let Some(value) = value {
                     self.assign(std::slice::from_ref(target), *value, pos)?;

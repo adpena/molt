@@ -1071,6 +1071,12 @@ impl Emitter<'_> {
                     .annotation_text(expr)
                     .ok_or(BodyRefusal::DeclarationLayout)?;
                 self.string(text)
+            } else if let Node::Starred { value, .. } = self.tree.node(expr) {
+                // A variadic annotation unpacks exactly one item.
+                let value = self.captured_expression(*value)?;
+                self.unpack_items(value.name, 1, None, self.tree.position(expr))
+                    .next()
+                    .expect("one unpack target")
             } else {
                 self.captured_expression(expr)?.name
             };
