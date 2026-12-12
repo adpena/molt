@@ -134,5 +134,18 @@ def drive():
     stream = relay(Delegate())
     print(next(stream), stream.send(41), next(stream))
 
+    # An exception from the delegate crosses cleanup of a suspended
+    # handler variable. Both the replacement and its context must survive.
+    failing = relay(first_then_fail())
+    print("start", next(failing))
+    try:
+        next(failing)
+    except LookupError as replacement:
+        print("escaped", replacement, replacement.__context__)
+        assert isinstance(replacement.__context__, ValueError)
+        assert failing.gi_frame is None
+    else:
+        raise AssertionError("lost delegated exception")
+
 
 drive()
