@@ -5,6 +5,8 @@ import sys
 
 import pytest
 
+from tests.host_tool_fixtures import host_ir_verifier as host_ir_verifier
+
 from molt.frontend import SimpleTIRGenerator
 from molt.compat import CompatibilityError
 from molt.frontend.diagnostics import FrontendDiagnostic, FrontendRejection
@@ -36,6 +38,7 @@ def _compile(source, target=(3, 14)):
         "    async def method(value: injected): yield value\n",
     ],
 )
+@pytest.mark.usefixtures("host_ir_verifier")
 def test_all_class_evaluators_reload_explicit_namespace_capture(header, body):
     # A store on the class object opens even a `type`-prepared namespace: the
     # evaluators read the class's live mapping after it exists.
@@ -82,6 +85,7 @@ def test_all_class_evaluators_reload_explicit_namespace_capture(header, body):
         "    def method(value: injected): pass\n",
     ],
 )
+@pytest.mark.usefixtures("host_ir_verifier")
 def test_closed_class_evaluators_read_unbound_names_as_globals(body: str) -> None:
     """A closed namespace (`type`'s preparation, no callback or reflection in
     the body, no store on the class object) holds only the names the body
@@ -103,6 +107,7 @@ def test_closed_class_evaluators_read_unbound_names_as_globals(body: str) -> Non
 
 
 @pytest.mark.parametrize("target", [(3, 12), (3, 13)])
+@pytest.mark.usefixtures("host_ir_verifier")
 def test_eager_method_annotation_is_emitted_in_class_body_namespace(target):
     ir = _compile(
         "class Subject(metaclass=Meta):\n    def method(value: injected): pass\n",
@@ -113,6 +118,7 @@ def test_eager_method_annotation_is_emitted_in_class_body_namespace(target):
     assert not any("__annotate__" in fn["name"] for fn in ir["functions"])
 
 
+@pytest.mark.usefixtures("host_ir_verifier")
 def test_alias_lambda_transports_lexical_capture_across_annotation_frame():
     ir = _compile(
         "def outer():\n"
@@ -134,6 +140,7 @@ def test_alias_lambda_transports_lexical_capture_across_annotation_frame():
     assert lambdas and all("__molt_closure__" in fn["params"] for fn in lambdas)
 
 
+@pytest.mark.usefixtures("host_ir_verifier")
 def test_conditional_annotation_items_reload_shared_lexical_cells():
     ir = _compile(
         "def outer(flag):\n"
@@ -248,6 +255,7 @@ def test_conditional_annotation_items_reload_shared_lexical_cells():
     )
 
 
+@pytest.mark.usefixtures("host_ir_verifier")
 def test_sibling_conditional_lambdas_reload_enclosing_closure_cell():
     _compile(
         "def outer():\n"
@@ -262,6 +270,7 @@ def test_sibling_conditional_lambdas_reload_enclosing_closure_cell():
     )
 
 
+@pytest.mark.usefixtures("host_ir_verifier")
 def test_alias_comprehension_only_probes_namespace_for_outermost_iterable():
     ir = _compile(
         "value = 'global'\n"
@@ -289,6 +298,7 @@ def test_alias_comprehension_only_probes_namespace_for_outermost_iterable():
 
 
 @pytest.mark.parametrize("future", [False, True])
+@pytest.mark.usefixtures("host_ir_verifier")
 def test_class_annotations_mapping_exists_before_first_body_statement(future):
     prefix = "from __future__ import annotations\n" if future else ""
     ir = _compile(
@@ -336,6 +346,7 @@ def test_class_annotations_mapping_exists_before_first_body_statement(future):
     assert reads and all(prefix < index for index in reads)
 
 
+@pytest.mark.usefixtures("host_ir_verifier")
 def test_class_docstring_namespace_prefix_order_and_site_match_cpython():
     import dis
     import sys
@@ -372,6 +383,7 @@ def test_class_docstring_namespace_prefix_order_and_site_match_cpython():
     assert actual == expected
 
 
+@pytest.mark.usefixtures("host_ir_verifier")
 def test_class_annotation_value_store_precedes_annotation_callback_and_mapping_store():
     ir = _compile(
         "class Subject(metaclass=Meta):\n    value: print('annotation') = print('rhs')\n",
@@ -392,6 +404,7 @@ def test_class_annotation_value_store_precedes_annotation_callback_and_mapping_s
     assert rhs < stores[0] < annotation < stores[1]
 
 
+@pytest.mark.usefixtures("host_ir_verifier")
 def test_nested_class_annotations_do_not_publish_module_bindings():
     ir = _compile(
         "class Subject:\n    for index in (0,):\n        value: int = index\n", (3, 12)
@@ -426,6 +439,7 @@ def test_nested_class_annotations_do_not_publish_module_bindings():
         ("if False:\n    class C:\n        type Alias = lambda: x\n", True),
     ],
 )
+@pytest.mark.usefixtures("host_ir_verifier")
 def test_class_annotation_syntax_uses_target_and_lexical_region(
     source, forbidden, target
 ):
@@ -443,6 +457,7 @@ def test_class_annotation_syntax_uses_target_and_lexical_region(
             _compile(source, target)
 
 
+@pytest.mark.usefixtures("host_ir_verifier")
 def test_dead_annotation_still_sets_up_class_mapping():
     ir = _compile(
         "class Subject:\n    before = __annotations__\n    if False:\n        value: int\n",
@@ -457,6 +472,7 @@ def test_dead_annotation_still_sets_up_class_mapping():
 
 
 @pytest.mark.parametrize("header", ["class Subject:", "class Subject(metaclass=type):"])
+@pytest.mark.usefixtures("host_ir_verifier")
 def test_class_constructor_owns_cell_fill_and_descriptor_callbacks(header):
     ir = _compile(
         header + "\n    def defining_class(self):\n        return __class__\n"
@@ -501,6 +517,7 @@ def test_class_constructor_owns_cell_fill_and_descriptor_callbacks(header):
         "try:\n    if flag:\n        type Alias = value\nfinally:\n    type Last = value\n",
     ],
 )
+@pytest.mark.usefixtures("host_ir_verifier")
 def test_class_namespace_cell_dominates_conditional_evaluator_creation(target, body):
     source = (
         "def outer(flag):\n"
@@ -532,6 +549,7 @@ def test_class_namespace_cell_dominates_conditional_evaluator_creation(target, b
     assert cell["args"] == [publications[0]["args"][0]]
 
 
+@pytest.mark.usefixtures("host_ir_verifier")
 def test_deferred_method_annotation_namespace_dominates_both_definition_branches():
     _compile(
         "def outer(flag):\n"
@@ -555,6 +573,7 @@ def test_deferred_method_annotation_namespace_dominates_both_definition_branches
         ("class C:\n    type Alias = lambda: value\n", (3, 13)),
     ],
 )
+@pytest.mark.usefixtures("host_ir_verifier")
 def test_class_without_deferred_namespace_reader_has_no_namespace_cell(source, target):
     ir = _compile(source, target)
     assert not any(
@@ -565,6 +584,7 @@ def test_class_without_deferred_namespace_reader_has_no_namespace_cell(source, t
 
 
 @pytest.mark.parametrize("target", [(3, 12), (3, 13), (3, 14)])
+@pytest.mark.usefixtures("host_ir_verifier")
 def test_conditional_nested_generic_bound_captures_outer_class_owner(target):
     _compile(
         "def outer(flag):\n"
@@ -587,6 +607,7 @@ def test_conditional_nested_generic_bound_captures_outer_class_owner(target):
         ("async ", "yield Alias"),
     ],
 )
+@pytest.mark.usefixtures("host_ir_verifier")
 def test_method_type_parameter_transport_covers_every_callable_frame(
     parameters, prefix, finish
 ):
@@ -620,11 +641,13 @@ def test_method_type_parameter_transport_covers_every_callable_frame(
         "T = int\nclass Outer[T]:\n    T = str\n    value: T\n    type Alias = T\n",
     ],
 )
+@pytest.mark.usefixtures("host_ir_verifier")
 def test_type_parameter_capture_cells_dominate_nested_and_conditional_consumers(source):
     # _compile invokes the independent executable-IR dominance verifier.
     _compile(source)
 
 
+@pytest.mark.usefixtures("host_ir_verifier")
 def test_type_parameter_body_and_annotation_share_one_declaration_cell():
     ir = _compile("def shared[T](value: T) -> T:\n    return T\n")
     main = next(fn["ops"] for fn in ir["functions"] if fn["name"] == "molt_main")
@@ -647,6 +670,7 @@ def test_type_parameter_body_and_annotation_share_one_declaration_cell():
     )
 
 
+@pytest.mark.usefixtures("host_ir_verifier")
 def test_direct_only_class_type_parameter_keeps_uncaptured_value_path():
     ir = _compile("class Plain[T]:\n    direct = T\n")
     main = next(fn["ops"] for fn in ir["functions"] if fn["name"] == "molt_main")
@@ -659,6 +683,7 @@ def test_direct_only_class_type_parameter_keeps_uncaptured_value_path():
     )
 
 
+@pytest.mark.usefixtures("host_ir_verifier")
 def test_type_parameter_cell_read_stays_in_namespace_miss_arm():
     # The store on the class keeps its namespace open to the evaluator.
     ir = _compile("class Box[T]:\n    value: T\nBox.T = 1\n")
@@ -723,6 +748,7 @@ def test_declared_type_parameter_capture_rejects_missing_transport(monkeypatch):
         "class ForwardDefault[T = U, U = int]: pass\n",
     ],
 )
+@pytest.mark.usefixtures("host_ir_verifier")
 def test_type_parameter_default_evaluator_captures_its_own_frame(target, source):
     _compile(source, target)
 
@@ -739,6 +765,7 @@ def test_type_parameter_default_evaluator_captures_its_own_frame(target, source)
         "    return Subject\n",
     ],
 )
+@pytest.mark.usefixtures("host_ir_verifier")
 def test_type_parameter_overlay_preserves_explicit_global_and_nonlocal_storage(source):
     _compile(source)
 
@@ -760,6 +787,7 @@ def test_type_parameter_capture_rejects_missing_planned_cell(monkeypatch):
 
 
 @pytest.mark.parametrize("target", [(3, 12), (3, 13), (3, 14)])
+@pytest.mark.usefixtures("host_ir_verifier")
 def test_generic_class_local_name_controls_before_after_and_method_annotation(target):
     _compile(
         "T = 'global'\n"
@@ -860,6 +888,7 @@ def test_failed_function_scope_restores_snapshot_without_finalization(monkeypatc
     ("parameters", "name"), [("T", "T"), ("**P", "P"), ("*Ts", "Ts")]
 )
 @pytest.mark.parametrize("owner", ["function", "async_function", "class", "class_body"])
+@pytest.mark.usefixtures("host_ir_verifier")
 def test_nonlocal_type_parameter_rejection_uses_lexical_binding_kind(
     target, parameters, name, owner
 ):
@@ -1000,6 +1029,7 @@ def test_nonlocal_type_parameter_validation_precedes_source_pruning(
         "    return inner\n",
     ],
 )
+@pytest.mark.usefixtures("host_ir_verifier")
 def test_nonlocal_ordinary_shadow_and_alias_regions_preserve_cpython(source, target):
     # The host compiler independently classifies these source bindings, including
     # CPython's ordinary class shadow of an enclosing type-parameter restriction.

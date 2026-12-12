@@ -5,6 +5,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.host_tool_fixtures import host_ir_verifier as host_ir_verifier
+
 from molt.frontend import ClassId, DeclaredClass, ReceiverKind, SimpleTIRGenerator
 from molt.frontend.visitors.class_method_compilation import ClassMethodCompilationMixin
 from tools.check_ir_structure import verify_frontend_tir
@@ -42,6 +44,7 @@ def test_receiver_hint_requires_a_proved_binding_rule(descriptor, expected):
         "async def method(receiver):\n        yield receiver",
     ],
 )
+@pytest.mark.usefixtures("host_ir_verifier")
 def test_every_method_execution_kind_consumes_receiver_authority(
     monkeypatch, decorator, definition
 ):

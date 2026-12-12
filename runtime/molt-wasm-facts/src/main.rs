@@ -1,3 +1,5 @@
+const _: Option<&str> = option_env!("MOLT_CARGO_INPUT_MOLT_WASM_FACTS");
+
 use molt_host_process::host_process_environment_generated::HostProcessEnv;
 use molt_host_process::{
     default_process_max_rss_gb, install_process_memory_limit, process_max_rss_bytes_from,

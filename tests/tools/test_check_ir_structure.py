@@ -3,9 +3,12 @@ from __future__ import annotations
 from copy import deepcopy
 import sys
 import time
-from typing import Any
+from pathlib import Path
+from typing import Any, Never
 
 import pytest
+
+from tests.host_tool_fixtures import host_ir_verifier as host_ir_verifier
 
 import tools.check_ir_structure as check_ir_structure
 import tools.verify_ir_suite as verify_ir_suite
@@ -13,7 +16,7 @@ from molt.frontend import MoltOp, MoltValue, SimpleTIRGenerator, compile_to_tir
 from tools.check_ir_structure import Diagnostic, verify_frontend_tir, verify_tir
 from tools.rust_ir_verifier import (
     RustIrVerifier,
-    close_process_local_verifier,
+    start_process_local_verifier,
     process_local_verifier_pid,
 )
 from tools.verify_ir_suite import _load_pool_policy
@@ -97,6 +100,7 @@ def _frontend_publication_ir() -> dict[str, Any]:
     }
 
 
+@pytest.mark.usefixtures("host_ir_verifier")
 def test_strict_verifier_rejects_frontend_publication_envelope() -> None:
     ir = _frontend_publication_ir()
     del ir["function_metadata"]
@@ -110,6 +114,7 @@ def test_strict_verifier_rejects_frontend_publication_envelope() -> None:
     ), result.errors
 
 
+@pytest.mark.usefixtures("host_ir_verifier")
 def test_frontend_verifier_projects_publication_envelope_without_mutation() -> None:
     ir = _frontend_publication_ir()
     before = deepcopy(ir)
@@ -221,6 +226,7 @@ def test_frontend_verifier_rejects_malformed_publication_envelope(
     assert [diagnostic.kind for diagnostic in result.errors] == ["invalid-format"]
 
 
+@pytest.mark.usefixtures("host_ir_verifier")
 def test_generated_field_roles_cover_every_multi_result_transport_shape() -> None:
     ops = [
         {"kind": "const", "out": "sequence", "value": 0},
@@ -253,6 +259,7 @@ def test_generated_field_roles_cover_every_multi_result_transport_shape() -> Non
     assert _definition_diagnostics("multi", ["iterator"], ops) == []
 
 
+@pytest.mark.usefixtures("host_ir_verifier")
 def test_multi_result_outputs_do_not_mask_a_real_undefined_source() -> None:
     ops = [
         {
@@ -277,6 +284,7 @@ def test_multi_result_outputs_do_not_mask_a_real_undefined_source() -> None:
     ]
 
 
+@pytest.mark.usefixtures("host_ir_verifier")
 def test_frontend_unpack_transport_uses_generated_field_roles() -> None:
     ir = compile_to_tir(
         "def pair_sum(pair):\n    left, right = pair\n    return left + right\n"
@@ -291,6 +299,7 @@ def test_frontend_unpack_transport_uses_generated_field_roles() -> None:
     assert verification.ok, verification.errors
 
 
+@pytest.mark.usefixtures("host_ir_verifier")
 def test_definition_oracle_cannot_hide_malformed_executable_transport() -> None:
     with pytest.raises(AssertionError, match="invalid-format"):
         _definition_diagnostics(
@@ -308,6 +317,10 @@ def test_source_runner_projects_envelope_and_preserves_request_custody(
     def strict_verifier(tir, *, request_id, timeout_seconds):
         observed.update(tir=tir, request_id=request_id, timeout_seconds=timeout_seconds)
         return check_ir_structure.VerificationResult(
+            errors=[],
+            warnings=[],
+            functions_checked=0,
+            ops_checked=0,
             verifier_pid=123,
             verifier_cpu_seconds=0.25,
             verifier_lifetime_peak_rss_bytes=4096,
@@ -369,6 +382,7 @@ def test_source_runner_reports_malformed_envelope_without_rust_dispatch(
     assert ir == before
 
 
+@pytest.mark.usefixtures("host_ir_verifier")
 def test_source_runner_real_frontend_to_strict_verifier(tmp_path) -> None:
     source = tmp_path / "unpack.py"
     source.write_text(
@@ -408,7 +422,12 @@ def test_suite_streams_each_case_with_its_cost_before_the_summary(
 
     def stub_verifier(tir, *, request_id, timeout_seconds):
         return check_ir_structure.VerificationResult(
+            errors=[],
+            warnings=[],
+            functions_checked=0,
+            ops_checked=0,
             verifier_pid=7,
+            verifier_cpu_seconds=0.0,
             verifier_lifetime_peak_rss_bytes=(request_id + 1) * 2**30,
         )
 
@@ -456,6 +475,7 @@ def test_case_line_names_time_and_verifier_peak(capsys) -> None:
     )
 
 
+@pytest.mark.usefixtures("host_ir_verifier")
 def test_branch_local_definition_does_not_dominate_join_use() -> None:
     diagnostics = _definition_diagnostics(
         "branch",
@@ -473,6 +493,7 @@ def test_branch_local_definition_does_not_dominate_join_use() -> None:
     ]
 
 
+@pytest.mark.usefixtures("host_ir_verifier")
 def test_phi_inputs_follow_generated_predecessor_order() -> None:
     prefix = [
         {"kind": "if", "args": ["condition"]},
@@ -499,6 +520,7 @@ def test_phi_inputs_follow_generated_predecessor_order() -> None:
     ] == ["non-dominating-phi-input", "non-dominating-phi-input"]
 
 
+@pytest.mark.usefixtures("host_ir_verifier")
 def test_structured_labels_and_internal_calls_fail_closed() -> None:
     diagnostics = _function_diagnostics(
         "caller",
@@ -518,8 +540,16 @@ def test_structured_labels_and_internal_calls_fail_closed() -> None:
     } <= kinds
 
 
+@pytest.mark.usefixtures("host_ir_verifier")
 def test_rust_verifier_reuses_one_ordered_process() -> None:
-    close_process_local_verifier()
+    first_pid = process_local_verifier_pid()
+    assert first_pid is not None
+    start_process_local_verifier()
+    # A refused deadline must never leave a stale reply ahead of request 41.
+    with pytest.raises(ValueError, match="timeout"):
+        check_ir_structure.verify_ir(
+            {"functions": []}, request_id=40, timeout_seconds=0
+        )
     first = verify_tir(
         {
             "functions": [
@@ -533,7 +563,6 @@ def test_rust_verifier_reuses_one_ordered_process() -> None:
         },
         request_id=41,
     )
-    first_pid = process_local_verifier_pid()
     second = verify_tir(
         {
             "functions": [
@@ -547,13 +576,15 @@ def test_rust_verifier_reuses_one_ordered_process() -> None:
         },
         request_id=42,
     )
-    try:
-        assert first.ok and second.ok
-        assert first_pid is not None
-        assert process_local_verifier_pid() == first_pid
-        assert first.verifier_pid == second.verifier_pid == first_pid
-    finally:
-        close_process_local_verifier()
+    assert first.ok and second.ok
+    assert process_local_verifier_pid() == first_pid
+    assert first.verifier_pid == second.verifier_pid == first_pid
+    assert (
+        second.verifier_lifetime_peak_rss_bytes
+        >= first.verifier_lifetime_peak_rss_bytes
+        > 0
+    )
+    assert first.verifier_cpu_seconds >= 0 and second.verifier_cpu_seconds >= 0
 
 
 def test_ir_worker_defaults_come_from_calibrated_policy() -> None:
@@ -567,9 +598,14 @@ def test_ir_worker_defaults_come_from_calibrated_policy() -> None:
     }
 
 
-def test_verifier_request_deadline_closes_a_wedged_owned_child() -> None:
-    # The child reads one request, then never answers until its owner kills it.
-    script = "import sys\nsys.stdin.readline()\n" + HUNG_CHILD_SOURCE
+@pytest.mark.parametrize("read_request", [False, True])
+def test_verifier_request_deadline_closes_a_wedged_owned_child(
+    read_request: bool,
+) -> None:
+    # Force backpressure for the non-reader and a missing reply for the reader.
+    script = (
+        "import sys\nsys.stdin.readline()\n" if read_request else ""
+    ) + HUNG_CHILD_SOURCE
     verifier = RustIrVerifier(
         command=[sys.executable, "-u", "-c", script],
         request_timeout_seconds=0.05,
@@ -577,7 +613,10 @@ def test_verifier_request_deadline_closes_a_wedged_owned_child() -> None:
     started = time.monotonic()
     try:
         with pytest.raises(TimeoutError, match="request 7 exceeded"):
-            verifier.verify({"functions": []}, request_id=7)
+            verifier.verify(
+                {"functions": [], "padding": "" if read_request else "x" * (2**20)},
+                request_id=7,
+            )
     finally:
         verifier.close()
     assert time.monotonic() - started < 2.0
@@ -591,19 +630,24 @@ def test_verifier_build_refused_below_the_capacity_floor_starts_no_cargo(
     from molt import disk_capacity
     import tools.rust_ir_verifier as rust_ir_verifier
 
-    launched: list[list[str]] = []
+    from molt.cli import backend_binary
+    from molt.host_tool_products import HostToolProduct
+
+    launched: list[tuple[Path, HostToolProduct]] = []
     measured: list[object] = []
     free_bytes = disk_capacity.HOST_STORAGE.build_floor.bytes - 1
 
-    class _RecordingCommands:
-        def run(self, command, **_kwargs):
-            launched.append(list(command))
+    def record(
+        coordinate: Path, *, product: HostToolProduct, **kwargs: object
+    ) -> Never:
+        launched.append((coordinate, product))
+        raise FileNotFoundError("recorded admission")
 
     def measure(path):
         measured.append(path)
         return free_bytes
 
-    monkeypatch.setattr(rust_ir_verifier, "_COMMANDS", _RecordingCommands())
+    monkeypatch.setattr(backend_binary, "_ensure_backend_binary", record)
     monkeypatch.setattr(disk_capacity, "_default_measure_free_bytes", measure)
     monkeypatch.setattr(
         disk_capacity, "_darwin_important_usage_bytes", lambda path: free_bytes
@@ -621,19 +665,19 @@ def test_verifier_build_refused_below_the_capacity_floor_starts_no_cargo(
     assert measured == [tmp_path]  # the target's nearest existing directory
 
     # Every caller sees the refusal itself, never an IR format diagnostic.
-    close_process_local_verifier()
+    monkeypatch.setattr(rust_ir_verifier, "_PROCESS_LOCAL_VERIFIER", None)
     monkeypatch.setattr(rust_ir_verifier, "_verifier_environment", lambda: dict(env))
     with pytest.raises(disk_capacity.DiskCapacityError):
         verify_tir({"functions": []})
     assert launched == []
 
-    # Control: with capacity admitted, the same request reaches Cargo.
+    # Control: capacity at the floor reaches the shared host product owner.
     free_bytes = disk_capacity.HOST_STORAGE.build_floor.bytes
-    with pytest.raises(FileNotFoundError):  # the recording Cargo builds nothing
+    with pytest.raises(FileNotFoundError, match="recorded admission"):
         rust_ir_verifier.verifier_binary(env=env)
-    assert launched == [
-        ["cargo", "build", "--locked", "-p", "molt-ir", "--bin", "molt-ir-verify"]
-    ]
+    ((coordinate, product),) = launched
+    assert product is HostToolProduct.IR_VERIFIER
+    assert coordinate.parent == tmp_path / "verifier-target" / "debug"
 
 
 @pytest.mark.parametrize("failure", [None, "launch", "reader", "cleanup"])
@@ -769,79 +813,76 @@ def test_verifier_owns_managed_state_through_child_exit(
             assert admitted
 
 
-def test_verifier_rebuilds_after_completed_target_retirement(tmp_path, monkeypatch):
+def test_verifier_reuses_generation_across_uplift_and_target_retirement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Real source identity and publication, with Cargo and its executable controlled."""
+    import os
     import shutil
-
-    import tools.rust_ir_verifier as verifier_module
-
-    target = tmp_path / "target"
-    binary = target / "debug" / verifier_module._BINARY_NAME
-    builds = []
-
-    class Commands:
-        def run(self, command, **kwargs):
-            builds.append(tuple(command))
-            binary.parent.mkdir(parents=True, exist_ok=True)
-            if not binary.exists():
-                binary.write_bytes(b"compiled output")
-
-    monkeypatch.setattr(verifier_module, "_COMMANDS", Commands())
-    monkeypatch.setattr(verifier_module, "_BINARY_READY", {})
-    monkeypatch.setattr(
-        verifier_module, "admit_cargo_build_capacity", lambda *a, **k: None
+    import subprocess
+    from molt.cli import backend_binary
+    from molt.host_tool_products import HostToolProduct
+    from molt.cli.runtime_cargo_plan import RuntimeCargoPlan
+    from tests.compiler_identity_helper import (
+        compiler_cargo_stdout,
+        stub_compiler_admission,
     )
-    environment = {"CARGO_TARGET_DIR": str(target)}
-    pinned = verifier_module.verifier_binary(env=environment)
-    assert pinned.read_bytes() == b"compiled output"
-    assert pinned.parent.parent == target / verifier_module._PIN_DIRECTORY
-    assert verifier_module.verifier_binary(env=environment) == pinned
+    from tools import rust_ir_verifier as verifier
+
+    product = HostToolProduct.IR_VERIFIER
+    target = tmp_path / "target"
+    env = {"CARGO_TARGET_DIR": str(target), "MOLT_CARGO_TIMEOUT": "7"}
+    output = target / "debug" / product.executable_name(os_name=os.name)
+    source = tmp_path / "runtime/molt-ir-verify/src/main.rs"
+    builds: list[bytes] = []
+
+    def build(
+        plan: RuntimeCargoPlan, **kwargs: object
+    ) -> subprocess.CompletedProcess[str]:
+        assert kwargs["timeout"] == 7
+        cmd = plan.command
+        assert cmd[cmd.index("--package") + 1] == product.value
+        assert cmd[cmd.index("--bin") + 1] == "molt-ir-verify"
+        builds.append(source.read_bytes())
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_bytes(builds[-1])
+        output.chmod(0o755)
+        return subprocess.CompletedProcess(
+            cmd,
+            0,
+            compiler_cargo_stdout(tmp_path, output, plan.environment, product=product),
+            "",
+        )
+
+    def probe(
+        command: list[str], *, input: bytes, **kwargs: object
+    ) -> subprocess.CompletedProcess[bytes]:
+        assert input == b'{"id":0,"ir":{"functions":[]}}\n'
+        response = (
+            b'{"schema":"molt.simple-ir-verification.v2","id":0,"report":'
+            b'{"verifier_pid":42,"verifier_cpu_seconds":0,"verifier_lifetime_peak_rss_bytes":123,'
+            b'"errors":[],"warnings":[],"functions_checked":0,"ops_checked":0}}'
+            if len(builds) < 3
+            else b'{"schema":"molt.simple-ir-verification.v2","transport_error":"invalid request"}'
+        )
+        return subprocess.CompletedProcess(command, 0, response, b"")
+
+    stub_compiler_admission(monkeypatch)
+    monkeypatch.setattr(verifier, "ROOT", tmp_path)
+    monkeypatch.setattr(backend_binary, "_run_resolved_cargo_plan", build)
+    monkeypatch.setattr(backend_binary, "_run_subprocess_captured_to_tempfiles", probe)
+    first = verifier.verifier_binary(env=env)
+    assert target not in first.parents
+    output.unlink()
+    output.write_bytes(b"another worker's uplift")
+    assert verifier.verifier_binary(env=env) == first
+    shutil.rmtree(target)
+    assert verifier.verifier_binary(env=env) == first
     assert len(builds) == 1
-    shutil.rmtree(target)  # Retirement after its preceding user completed.
-    assert verifier_module.verifier_binary(env=environment).is_file()
-    assert len(builds) == 2
-
-
-def test_verifier_runs_a_pin_that_cargo_uplifts_never_remove(tmp_path, monkeypatch):
-    """Cargo uplifts target/debug/molt-ir-verify by removing the old name and
-    linking a new one, even for a fresh build; parallel workers each build it,
-    so the name could vanish between one worker's build and its spawn (a
-    watcher saw it absent 4 times in 5,908 polls under 12 parallel builds,
-    2026-11-06). Each caller runs a hard link of the bytes its build produced."""
-    import tools.rust_ir_verifier as verifier_module
-
-    target = tmp_path / "target"
-    binary = target / "debug" / verifier_module._BINARY_NAME
-    generation = iter((b"first build", b"second build"))
-
-    class Commands:
-        def run(self, command, **kwargs):
-            binary.parent.mkdir(parents=True, exist_ok=True)
-            # An uplift: remove the old name, then publish the new inode.
-            binary.unlink(missing_ok=True)
-            binary.write_bytes(next(generation))
-
-    monkeypatch.setattr(verifier_module, "_COMMANDS", Commands())
-    monkeypatch.setattr(verifier_module, "_BINARY_READY", {})
-    monkeypatch.setattr(
-        verifier_module, "admit_cargo_build_capacity", lambda *a, **k: None
-    )
-    environment = {"CARGO_TARGET_DIR": str(target)}
-    first = verifier_module.verifier_binary(env=environment)
-    # Another worker's uplift removes the public name mid-use.
-    binary.unlink()
-    assert first.is_file() and first.read_bytes() == b"first build"
-    assert verifier_module.verifier_binary(env=environment) == first
-    # A rebuild (another process) pins the new content beside the old pin,
-    # which a live worker may still be starting: no pin is removed.
-    verifier_module._BINARY_READY.clear()
-    second = verifier_module.verifier_binary(env=environment)
-    assert second != first and second.read_bytes() == b"second build"
-    assert first.is_file() and first.read_bytes() == b"first build"
-    # Identical bytes from another worker's build share one pin.
-    verifier_module._BINARY_READY.clear()
-    binary.unlink()
-    binary.write_bytes(b"second build")
-    generation = iter((b"second build",))
-    assert verifier_module.verifier_binary(env=environment) == second
-    pins = target / verifier_module._PIN_DIRECTORY
-    assert not [p for p in pins.iterdir() if p.name.endswith(".tmp")]
+    source.write_bytes(b"fn main() { /* changed verifier */ }")
+    second = verifier.verifier_binary(env=env)
+    assert len(builds) == 2 and second != first
+    assert first.read_bytes() == builds[0] and second.read_bytes() == builds[1]
+    source.write_bytes(b"fn main() { /* broken transport */ }")
+    with pytest.raises(RuntimeError, match="Invalid IR verifier response"):
+        verifier.verifier_binary(env=env)

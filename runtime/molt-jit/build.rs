@@ -10,7 +10,10 @@
     reason = "Cargo hands a build script its target through the environment"
 )]
 
+const _: Option<&str> = option_env!("MOLT_CARGO_INPUT_MOLT_JIT");
+
 fn main() {
+    println!("cargo:rerun-if-env-changed=MOLT_CARGO_INPUT_MOLT_JIT");
     println!("cargo:rerun-if-changed=build.rs");
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     if matches!(target_os.as_str(), "linux" | "android" | "freebsd") {

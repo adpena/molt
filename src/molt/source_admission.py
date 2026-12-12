@@ -13,6 +13,7 @@ from collections.abc import Callable, Sequence
 import os
 from pathlib import Path
 import stat
+from typing import NewType
 
 from molt.file_publication import metadata_is_link_like
 
@@ -193,9 +194,12 @@ def _archive_files(root: Path) -> list[Path]:
     return files
 
 
+AdmittedSourceFiles = NewType("AdmittedSourceFiles", tuple[Path, ...])
+
+
 def admitted_source_files(
     roots: Sequence[Path], *, follow_file_symlinks: bool = False
-) -> tuple[Path, ...]:
+) -> AdmittedSourceFiles:
     """Capture the admitted union with one Git query per source checkout.
 
     A file root is an explicit declaration, even when ignored. A directory
@@ -267,4 +271,4 @@ def admitted_source_files(
             parent = parent.parent
         if path in regular:
             result.append(path)
-    return tuple(result)
+    return AdmittedSourceFiles(tuple(result))

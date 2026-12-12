@@ -2,8 +2,11 @@ from __future__ import annotations
 from tests.process_guard_common import run_guarded_test_process
 
 import importlib
+import os
 import subprocess
 from pathlib import Path
+
+import pytest
 
 COMPILER_METADATA = importlib.import_module("molt.cli.compiler_metadata")
 
@@ -135,3 +138,56 @@ def test_pathspec_clean_source_state_fails_closed_for_paths_outside_root(
         COMPILER_METADATA._compiler_clean_pathspec_source_state(root, (str(outside),))
         is None
     )
+
+
+def test_clean_git_cannot_mask_an_explicit_compiler_input(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from molt import file_hashing
+    from molt.cli.backend_binary import _backend_fingerprint
+    from tests.compiler_identity_helper import (
+        compiler_build_admission,
+        write_compiler_lock,
+    )
+
+    # The manifest declares this input even when the user's Git excludes it.
+    write_compiler_lock(tmp_path)
+    spec = "src/molt/backend_cache_layout.json"
+    source = tmp_path / spec
+    (tmp_path / ".gitignore").write_text(spec + "\n", encoding="utf-8")
+    _git(tmp_path, "init")
+    _git(tmp_path, "add", ".")
+    _git(
+        tmp_path,
+        "-c",
+        "user.name=Molt Test",
+        "-c",
+        "user.email=test@example.invalid",
+        "commit",
+        "-m",
+        "compiler inputs",
+    )
+
+    def fingerprint(stored: dict[str, object] | None = None) -> dict[str, object]:
+        return _backend_fingerprint(
+            tmp_path,
+            cargo_profile="dev-fast",
+            build_admission=compiler_build_admission(),
+            backend_features=(),
+            stored_fingerprint=stored,
+        )
+
+    source.write_bytes(b'{"layout":1}')
+    first = fingerprint()
+    with monkeypatch.context() as warm:
+
+        def no_rehash(*args: object) -> None:
+            raise AssertionError("unchanged compiler bytes were rehashed")
+
+        warm.setattr(file_hashing, "_hash_source_tree_file", no_rehash)
+        assert fingerprint(first) == first
+    stamp = source.stat()
+    source.write_bytes(b'{"layout":2}')
+    os.utime(source, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    assert not _git(tmp_path, "status", "--porcelain").stdout
+    assert fingerprint(first)["hash"] != first["hash"]

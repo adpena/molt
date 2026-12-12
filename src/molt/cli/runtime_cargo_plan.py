@@ -18,7 +18,7 @@ import tomllib
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import MappingProxyType
-from typing import Callable, Literal, Mapping, Sequence, cast
+from typing import TYPE_CHECKING, Callable, Literal, Mapping, Sequence, cast
 
 from molt.flag_strings import FlagStringRule
 from molt.process_environment import (
@@ -80,6 +80,9 @@ from molt.toolchain_identity import (
     capture_stable_regular_file,
     verify_stable_regular_file_identity,
 )
+
+if TYPE_CHECKING:
+    from molt.cli.compiler_identity import HostToolCargoInputs
 
 
 @dataclass(frozen=True, slots=True)
@@ -668,6 +671,7 @@ class RuntimeCargoPlan:
     c_environment: Mapping[str, tuple[str, ...]]
     wasi_sdk: WasiSdkInstallation | None
     build_directory_base: Path
+    vendor_digest: str | None = None
     _build_directory: Path | None = field(
         default=None, init=False, repr=False, compare=False
     )
@@ -696,8 +700,9 @@ class RuntimeCargoPlan:
     def build_directory(self) -> Path:
         """One host/target intermediate graph for these external input bytes.
 
-        Source edits, Python generators, job controls and output paths do not
-        select a new graph. Cargo owns their normal incremental invalidation.
+        Owned source edits, Python generators, job controls and output paths
+        use normal incremental invalidation. A host compiler's third-party
+        path dependencies have no rustc key and select a partition here.
         A resource generation also gives nested CMake builds a fresh OUT_DIR;
         target Rust flags alone cannot invalidate Cargo's compiled host units.
         """
@@ -707,6 +712,7 @@ class RuntimeCargoPlan:
         digest = canonical_json_sha256(
             {
                 "schema": "molt.cargo-external-inputs.v1",
+                **({"vendor": self.vendor_digest} if self.vendor_digest else {}),
                 **toolchain,
                 # Some native C producers deliberately suppress cc-rs Cargo
                 # metadata to own archive linking. Their flags still select
@@ -722,6 +728,15 @@ class RuntimeCargoPlan:
         directory = self.build_directory_base / ".molt-toolchains" / digest
         object.__setattr__(self, "_build_directory", directory)
         return directory
+
+    def with_compiler_inputs(self, inputs: HostToolCargoInputs) -> RuntimeCargoPlan:
+        """Project the admitted source generation into the compiler invocation."""
+        return replace(
+            self,
+            command=self._without_pinned_configuration(),
+            environment=self.environment.updated(inputs.variables),
+            vendor_digest=inputs.vendor_digest,
+        ).with_build_directory()
 
     def with_build_directory(self) -> RuntimeCargoPlan:
         """Pin intermediates before identity capture, leases or execution."""

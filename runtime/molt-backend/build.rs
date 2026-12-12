@@ -12,7 +12,10 @@ use sha2::{Digest, Sha256};
 #[path = "build_support/source_publication_inputs.rs"]
 mod source_publication_inputs;
 
+const _: Option<&str> = option_env!("MOLT_CARGO_INPUT_MOLT_BACKEND");
+
 fn main() {
+    println!("cargo:rerun-if-env-changed=MOLT_CARGO_INPUT_MOLT_BACKEND");
     let root = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("Cargo manifest"));
     let inputs = source_publication_inputs::producer_inputs(&root)
         .expect("source publication inputs are readable");
