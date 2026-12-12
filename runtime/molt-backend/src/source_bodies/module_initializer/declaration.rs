@@ -1,6 +1,6 @@
 //! Publish source declarations with executable bodies bound to their slots.
 
-use super::task::{TaskLayout, TaskLocal};
+use super::task::{TaskLayout, TaskLocals};
 use super::{
     BodyRefusal, Emitter, FrameLocations, Lowered, ModuleCallableDeclaration, ModuleCallableEntry,
     ModuleInitializerInput, Operand, located_operations,
@@ -50,7 +50,7 @@ struct CallablePublication<'a> {
 pub(super) struct CallableExecutable {
     pub body: FunctionIR,
     pub line_table: Vec<u8>,
-    pub task_locals: Option<Vec<TaskLocal>>,
+    pub task_locals: Option<TaskLocals>,
 }
 
 /// The compiler-issued physical obligations of one direct or poll body.
@@ -403,16 +403,38 @@ impl Emitter<'_> {
             .namespace
             .take()
             .ok_or(BodyRefusal::DeclarationLayout)?;
-        let mut function = self.publish_source_callable(
+        let (mut function, closure) = self.publish_source_callable(
             publication,
             line_table,
             [defaults, keyword_defaults],
             captures,
-            task,
+            task.as_ref(),
             context.declarations,
         )?;
         context.declarations.functions.push(executable.body);
         self.namespace = Some(context);
+        if let Node::GeneratorExp { generators, .. } = tree.node(id) {
+            // This fresh function cannot be replaced by evaluating the
+            // iterable. Construct its task directly with the admitted layout.
+            let task = task.ok_or(BodyRefusal::DeclarationLayout)?;
+            let Node::Comprehension { iter, is_async, .. } = tree.node(generators[0]) else {
+                return Err(BodyRefusal::Expression);
+            };
+            let pos = tree.position(*iter).ok_or(BodyRefusal::Expression)?;
+            let iterable = self.captured_expression(*iter)?;
+            let mut words = vec![function];
+            words.extend(closure);
+            if task.prepared_iterator.is_some() {
+                words.push(iterable.name.clone());
+            }
+            words.push(self.prepare_iterator(iterable, *is_async, pos)?);
+            let mut allocation = OpIR::new(OpKind::AllocTask);
+            allocation.s_value = Some(symbol.to_owned());
+            allocation.value = Some(task.size);
+            allocation.cold_mut().task_kind = Some(task.kind_name().into());
+            allocation.args = Some(words);
+            return Ok(Some(self.value(allocation, Some(location)).name));
+        }
         if !annotations.is_empty() {
             if source.target().minor() >= 14 {
                 let evaluator = self.deferred_type(
@@ -553,9 +575,9 @@ impl Emitter<'_> {
         locations: Vec<u8>,
         defaults: [String; 2],
         captures: Vec<String>,
-        task: Option<TaskLayout>,
+        task: Option<&TaskLayout>,
         declarations: &mut super::class::NamespaceDeclarations,
-    ) -> Lowered<String> {
+    ) -> Lowered<(String, Option<String>)> {
         let CallablePublication {
             entry,
             freevars,
@@ -573,10 +595,11 @@ impl Emitter<'_> {
         if captures.len() != freevars.len() {
             return Err(BodyRefusal::DeclarationLayout);
         }
-        let mut make = if !captures.is_empty() {
-            let closure = self.emit_value(OpKind::TupleNew, captures, position);
+        let closure =
+            (!captures.is_empty()).then(|| self.emit_value(OpKind::TupleNew, captures, position));
+        let mut make = if let Some(closure) = &closure {
             let mut make = OpIR::new(OpKind::FuncNewClosure);
-            make.args = Some(vec![closure]);
+            make.args = Some(vec![closure.clone()]);
             make
         } else {
             let mut make = OpIR::new(OpKind::FuncNew);
@@ -591,7 +614,7 @@ impl Emitter<'_> {
         if execution == CodeExecutionKind::Direct {
             make.cold_mut().python_signature = Some(signature.clone());
         }
-        if let Some(task) = task.as_ref() {
+        if let Some(task) = task {
             task.stamp_constructor(&mut make);
         }
         if declarations
@@ -666,7 +689,7 @@ impl Emitter<'_> {
             }
             self.check(self.exception_label);
         }
-        Ok(function)
+        Ok((function, closure))
     }
 
     pub(super) fn typing_provider(
@@ -1015,7 +1038,7 @@ impl Emitter<'_> {
             .namespace
             .take()
             .ok_or(BodyRefusal::DeclarationLayout)?;
-        let function = self.publish_source_callable(
+        let (function, _) = self.publish_source_callable(
             CallablePublication {
                 entry,
                 symbol: &symbol,

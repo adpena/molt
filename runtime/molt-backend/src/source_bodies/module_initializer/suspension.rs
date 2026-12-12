@@ -1,7 +1,7 @@
 //! Source-owned unsplit generators, coroutines, and async generators.
 
 use super::declaration::{CallableExecutable, CallableFrameContract};
-use super::task::{TaskLayout, TaskLocal};
+use super::task::{TaskLayout, TaskLocal, TaskLocals};
 use super::{BodyRefusal, Emitter, Lowered, NamespaceEmission, Operand, StatementExit};
 use crate::source_bodies::ModuleCallableContext;
 use molt_codegen_abi::{
@@ -87,12 +87,18 @@ impl<'t> Emitter<'t> {
                     .filter(|name| !plan.code.variables.contains(name)),
             )
             .collect::<Vec<_>>();
+        let prepared_iterator = (matches!(tree.node(plan.owner), Node::GeneratorExp { .. })
+            && source.target().minor() >= 15)
+            .then_some(lexical_start + 8);
         let next_offset = constructor.required_closure_size(
-            local_names.len(),
+            local_names.len() + usize::from(prepared_iterator.is_some()),
             !context.freevars.is_empty(),
             GENERATOR_CONTROL_BYTES,
         );
-        let lexical_offsets: Vec<i64> = (lexical_start..next_offset).step_by(8).collect();
+        let lexical_offsets: Vec<i64> = (lexical_start..next_offset)
+            .step_by(8)
+            .filter(|&offset| Some(offset) != prepared_iterator)
+            .collect();
         let task_locals = local_names
             .iter()
             .zip(&lexical_offsets)
@@ -167,7 +173,12 @@ impl<'t> Emitter<'t> {
             }
         }
         if let Node::GeneratorExp { elt, generators } = tree.node(plan.owner) {
-            emit.generate_expression(generators, *elt, plan.position)?;
+            emit.generate_expression(
+                generators,
+                *elt,
+                plan.position,
+                prepared_iterator.unwrap_or(lexical_start),
+            )?;
         }
         let exit = emit.callable_suite(statements)?;
         if let Node::Lambda { body, .. } = tree.node(plan.owner) {
@@ -220,7 +231,10 @@ impl<'t> Emitter<'t> {
         let executable = CallableExecutable {
             body,
             line_table,
-            task_locals: Some(task_locals),
+            task_locals: Some(TaskLocals {
+                slots: task_locals,
+                prepared_iterator,
+            }),
         };
         Ok((executable, emit.used_module_imports))
     }

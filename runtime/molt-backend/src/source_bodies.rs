@@ -1058,6 +1058,15 @@ impl<'t> Emitter<'t> {
 
     fn acquire_iterator(&mut self, iter: NodeId, is_async: bool, pos: Position) -> Lowered<String> {
         let iterable = self.captured_expression(iter)?;
+        self.prepare_iterator(iterable, is_async, pos)
+    }
+
+    fn prepare_iterator(
+        &mut self,
+        iterable: Operand,
+        is_async: bool,
+        pos: Position,
+    ) -> Lowered<String> {
         if is_async {
             return Ok(self.emit_value(OpKind::Aiter, [iterable.name], Some(pos)));
         }
@@ -2190,25 +2199,7 @@ impl<'t> Emitter<'t> {
                 )?;
                 Ok(result)
             }
-            Node::GeneratorExp { generators, .. } => {
-                let function = self
-                    .emit_callable(id)?
-                    .ok_or(BodyRefusal::DeclarationLayout)?;
-                let Node::Comprehension { iter, is_async, .. } = self.tree.node(generators[0])
-                else {
-                    return Err(BodyRefusal::Expression);
-                };
-                // The outer iterator is acquired before returning the generator.
-                // Neither the inner iterables nor filters run until next().
-                let position = self.tree.position(*iter).ok_or(BodyRefusal::Expression)?;
-                let iterator = self.acquire_iterator(*iter, *is_async, position)?;
-                Ok(Operand::owned(self.emit_value(
-                    OpKind::CallFunc,
-                    [function, iterator],
-                    pos,
-                )))
-            }
-            Node::Lambda { .. } => self
+            Node::GeneratorExp { .. } | Node::Lambda { .. } => self
                 .emit_callable(id)?
                 .map(Operand::owned)
                 .ok_or(BodyRefusal::DeclarationLayout),

@@ -188,13 +188,8 @@ impl Emitter<'_> {
         generators: &[NodeId],
         elt: NodeId,
         pos: Position,
+        offset: i64,
     ) -> Lowered<()> {
-        let offset = self
-            .stateful
-            .as_ref()
-            .and_then(|state| state.lexical_offsets.first())
-            .copied()
-            .ok_or(BodyRefusal::DeclarationLayout)?;
         let iterator = self.task_value(offset, Some(pos)).name;
         self.generate_items(generators, iterator, Destination::Yield(elt), pos)
     }

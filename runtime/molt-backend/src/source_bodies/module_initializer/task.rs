@@ -15,7 +15,15 @@ pub struct TaskLocal {
     pub cell: Option<u32>,
 }
 
+pub(super) struct TaskLocals {
+    pub slots: Vec<TaskLocal>,
+    // In 3.15 .0 retains the iterable. A hidden word immediately
+    // following it owns the iterator already obtained by the caller.
+    pub prepared_iterator: Option<i64>,
+}
+
 pub(super) struct TaskLayout {
+    pub prepared_iterator: Option<i64>,
     pub kind: CodeExecutionKind,
     pub size: i64,
     pub parameters: usize,
@@ -41,9 +49,13 @@ impl TaskLayout {
         signature: &PythonSignature,
         variables: &[String],
         free: &[String],
-        slots: Vec<TaskLocal>,
+        locals: TaskLocals,
         ops: &[OpIR],
     ) -> Lowered<Self> {
+        let TaskLocals {
+            slots,
+            prepared_iterator,
+        } = locals;
         let mut switches = ops.iter().filter(|op| op.kind == OpKind::StateSwitch);
         let size = switches
             .next()
@@ -65,6 +77,14 @@ impl TaskLayout {
             || !slots
                 .get(..parameters.len())
                 .is_some_and(|prefix| prefix.iter().map(|slot| &slot.name).eq(parameters))
+        {
+            return Err(BodyRefusal::DeclarationLayout);
+        }
+        if let Some(offset) = prepared_iterator
+            && (parameters.len() != 1
+                || offset != (base + 8) as i64
+                || offset as u64 >= extent
+                || slots.iter().any(|slot| slot.offset == offset as u64))
         {
             return Err(BodyRefusal::DeclarationLayout);
         }
@@ -96,6 +116,7 @@ impl TaskLayout {
             return Err(BodyRefusal::DeclarationLayout);
         }
         Ok(Self {
+            prepared_iterator,
             kind,
             size,
             parameters: parameters.len(),
@@ -135,7 +156,7 @@ impl TaskLayout {
     /// Install this layout using the existing runtime registration ABI.
     /// Each tuple build has the same exceptional successor as registration.
     pub fn emit_registration(
-        self,
+        &self,
         mut register: OpIR,
         failure: i64,
         ops: &mut Vec<OpIR>,
@@ -204,7 +225,10 @@ impl TaskLayout {
             || OpIR::new(OpKind::ConstNone),
             |offset| number(offset as i64),
         ));
-        let iterator = emit(OpIR::new(OpKind::ConstNone));
+        let iterator = emit(
+            self.prepared_iterator
+                .map_or_else(|| OpIR::new(OpKind::ConstNone), number),
+        );
         let layout = emit(tuple(vec![count, offsets, cells, closure, iterator]));
         register.args = Some(vec![names, layout]);
         ops.push(register);
@@ -253,7 +277,10 @@ mod tests {
                 &signature,
                 &names,
                 &free,
-                slots(offset),
+                TaskLocals {
+                    slots: slots(offset),
+                    prepared_iterator: None,
+                },
                 std::slice::from_ref(&dispatch),
             )
         };
