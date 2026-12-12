@@ -36,6 +36,8 @@ from molt.frontend.lowering.op_kinds_generated import (
     SIMPLEIR_STRUCTURAL_KINDS,
 )
 from molt.frontend.module_publication import (
+    MODULE_CONSTANT_SYMBOL,
+    boxed_module_slot,
     CallableDeclaration,
     FunctionAssemblyMetadata,
     inspect_source_module_publication,
@@ -368,8 +370,7 @@ def _module_ensure_call_ops(
     non-numeric name silently aliases a neighbor.
     """
     return [
-        {"kind": "module_slot", "s_value": module_name, "out": id_var},
-        {"kind": "box", "args": [id_var], "out": boxed_var},
+        *boxed_module_slot(module_name, id_var, boxed_var),
         {
             "kind": "call",
             "s_value": _MODULE_ENSURE_SYMBOL,
@@ -511,7 +512,9 @@ _IMPORT_PROTOCOL_SYMBOL: dict[str, str] = {
 _IMPORT_STATEMENT_HOOK_SYMBOL = "molt_importlib_import_statement"
 # The pure constants an ``import_name`` prelude builds for its protocol call;
 # a closed site drops each one no other op reads.
-_IMPORT_PRELUDE_KINDS = frozenset({"const_str", "const_none", "const", "tuple_new"})
+_IMPORT_PRELUDE_KINDS = frozenset(
+    {"const_str", "const_none", "const", "tuple_new", "module_slot", "box"}
+)
 
 
 def _closed_import_ops(
@@ -520,8 +523,7 @@ def _closed_import_ops(
     """``module_import_closed`` of one row, its id bound at final emission."""
     id_var, boxed_var = f"v{next_var}", f"v{next_var + 1}"
     return [
-        {"kind": "module_slot", "s_value": module_name, "out": id_var},
-        {"kind": "box", "args": [id_var], "out": boxed_var},
+        *boxed_module_slot(module_name, id_var, boxed_var),
         {"kind": "module_import_closed", "args": [boxed_var], "out": out},
     ], next_var + 2
 
@@ -607,7 +609,13 @@ def lower_import_names(
             if (
                 source is None
                 or uses[var] != 0
-                or source.get("kind") not in _IMPORT_PRELUDE_KINDS
+                or (
+                    source.get("kind") not in _IMPORT_PRELUDE_KINDS
+                    and not (
+                        source.get("kind") == "call"
+                        and source.get("s_value") == MODULE_CONSTANT_SYMBOL
+                    )
+                )
             ):
                 return
             dropped.add(id(source))
@@ -1973,10 +1981,7 @@ def _run_tir_materialization(
                 if (initializer := initializers.get(module)) is not None:
                     return (
                         initializer,
-                        initializer.pop(
-                            "issued_method_timings",
-                            _FrontendModuleResultTimings(0.0, 0.0, 0.0),
-                        ),
+                        _FrontendModuleResultTimings(0.0, 0.0, 0.0),
                         None,
                     )
                 return hooks.run_serial_frontend_lower(module, path)

@@ -433,6 +433,10 @@ fn set_attr(py: &PyToken<'_>, class: *mut u8, name: &[u8], value: u64) -> bool {
         return false;
     };
     let _key = owned(py, key);
+    set_attr_key(py, class, key, value)
+}
+
+fn set_attr_key(py: &PyToken<'_>, class: *mut u8, key: u64, value: u64) -> bool {
     unsafe {
         dict_set_in_place(
             py,
@@ -986,7 +990,14 @@ pub(crate) fn molt_structseq_type_attached_body(
                 .filter(|&name| !obj_from_bits(name).is_none()),
         );
         let match_names = owned(py, tuple(py, &match_names));
-        if exception_pending(py) || !set_attr(py, class, b"__match_args__", match_names.bits()) {
+        if exception_pending(py)
+            || !set_attr_key(
+                py,
+                class,
+                crate::NameId::DunderMatchArgs.bits(py),
+                match_names.bits(),
+            )
+        {
             return MoltObject::none().bits();
         }
         let getter =

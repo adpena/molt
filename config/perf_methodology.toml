@@ -128,8 +128,8 @@ schema = "molt-perf-methodology-v1"
 # compares each axis from the commit that last measured it.
 # v225 rejects incomplete instruction observations instead of recording zero time
 # or empty streams. A missing RSS sample alone does not stop a closed launch.
-version = 231
-content_sha256 = "45469e250b0f04da200a8edf21ec86f723a687834869903b42d7dee278d3b6ad"
+version = 232
+content_sha256 = "4bbe213fa29a91ee160f77651c1f2c4154e1dcc3fd4b31ac8d4b0502c3de096b"
 
 [[methodology]]
 path = "tools/safe_run.py"

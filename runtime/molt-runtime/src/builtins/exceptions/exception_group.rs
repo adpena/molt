@@ -479,6 +479,8 @@ enum GroupMatcher {
     Classes(u64),
     /// A predicate called exactly once per node.
     Predicate(u64),
+    /// Leaf identity, without Python hashing or equality, for PREP_RERAISE_STAR.
+    Reraised(std::collections::HashSet<u64>),
 }
 
 impl GroupMatcher {
@@ -568,6 +570,7 @@ impl GroupMatcher {
                 (!exception_pending(py)).then_some(!matched)
             })
             .map(|unmatched| !unmatched),
+            Self::Reraised(ref leaves) => Some(leaves.contains(&exc)),
             Self::Predicate(predicate) => {
                 let result = unsafe { call_callable1(py, predicate, exc) };
                 if exception_pending(py) {
@@ -597,7 +600,9 @@ fn exception_group_parse_except_star_matcher(py: &PyToken<'_>, matcher_bits: u64
             (!exception_pending(py)).then_some(!matches)
         })?,
         GroupMatcher::Class(class) => exception_class_is_subtype(py, class, base_group),
-        GroupMatcher::Predicate(_) => unreachable!("validated except* handler"),
+        GroupMatcher::Predicate(_) | GroupMatcher::Reraised(_) => {
+            unreachable!("validated except* handler")
+        }
     };
     if exception_pending(py) {
         return None;
@@ -925,12 +930,12 @@ pub(crate) fn molt_exceptiongroup_match_attached_body(
 ) -> u64 {
     crate::with_attached_entry_nopanic!(_py, _py, {
         let none = MoltObject::none().bits();
-        if obj_from_bits(exc_bits).is_none() {
-            return exception_group_pair(_py, None, None);
-        }
         let Some(handler) = exception_group_parse_except_star_matcher(_py, matcher_bits) else {
             return none;
         };
+        if obj_from_bits(exc_bits).is_none() {
+            return exception_group_pair(_py, None, None);
+        }
         let Some(exception) = ExceptionStorage::for_exception(_py, exc_bits) else {
             return raise_exception::<u64>(_py, BuiltinExc::TypeError, "expected exception object");
         };
@@ -985,18 +990,102 @@ pub(crate) fn molt_exceptiongroup_match_attached_body(
     })
 }
 
-/// `except*` reraise combination: `_PyExc_CreateExceptionGroup("", raised)`
-/// (CPy:810-824) through the canonical constructor.
+fn collect_reraised(
+    py: &PyToken<'_>,
+    exc: u64,
+    leaves: &mut std::collections::HashSet<u64>,
+) -> Option<()> {
+    let Some(group) = exception_group_storage(py, exc) else {
+        leaves.insert(exc);
+        return Some(());
+    };
+    let children = ExceptionTuple {
+        tuple: group.typed_field(py, ExceptionTypedField::GroupExceptions)?,
+    };
+    children.try_all(|child| {
+        let _depth = crate::state::recursion::RecursionGuard::enter_with_message(
+            py,
+            "maximum recursion depth exceeded in collect_exception_group_leaf_ids",
+        )?;
+        collect_reraised(py, child, leaves)?;
+        Some(true)
+    })?;
+    Some(())
+}
+
+/// CPython 3.15 Objects/exceptions.c, _PyExc_PrepReraiseStar. Bare
+/// reraises share the original metadata. Preserve their original nesting,
+/// not the order in which the clauses selected their subgroups.
+fn prepare_reraise_star<'a, 'py>(
+    py: &'a PyToken<'py>,
+    original: u64,
+    results: u64,
+) -> Option<Owned<'a, 'py>> {
+    let none = MoltObject::none().bits();
+    let list = obj_from_bits(results).as_ptr()?;
+    let exceptions = unsafe {
+        crate::object::seq_access::snapshot(py, list, "unable to retain exception group clauses")?
+    };
+    let Some(group) = exception_group_storage(py, original) else {
+        // A naked exception can match only one clause.
+        return Some(Owned::pin(py, exceptions.first().copied().unwrap_or(none)));
+    };
+    let mut leaves = std::collections::HashSet::new();
+    let mut raised = Vec::with_capacity(exceptions.len());
+    for &exc in exceptions.iter() {
+        if obj_from_bits(exc).is_none() {
+            continue;
+        }
+        let candidate = ExceptionStorage::for_exception(py, exc)?;
+        let mut unchanged = true;
+        for field in [
+            ExceptionFieldSlot::Notes,
+            ExceptionFieldSlot::Traceback,
+            ExceptionFieldSlot::Cause,
+            ExceptionFieldSlot::Context,
+        ] {
+            if group.metadata(py, field)?.bits() != candidate.metadata(py, field)?.bits() {
+                unchanged = false;
+                break;
+            }
+        }
+        if unchanged {
+            collect_reraised(py, exc, &mut leaves)?;
+        } else {
+            raised.push(exc);
+        }
+    }
+    let projected = if leaves.is_empty() {
+        None
+    } else {
+        unsafe { exception_group_split(py, original, &GroupMatcher::Reraised(leaves), false) }?
+            .matched
+    };
+    if let Some(group) = projected.as_ref() {
+        raised.push(group.bits());
+    }
+    match raised.as_slice() {
+        [] => Some(Owned::pin(py, none)),
+        [only] => Some(Owned::pin(py, *only)),
+        _ => {
+            let message = alloc_owned_str(py, b"")?;
+            let items = alloc_owned_tuple(py, &raised)?;
+            Some(Owned::adopt(
+                py,
+                exception_group_construct(py, message.bits(), items.bits())?,
+            ))
+        }
+    }
+}
+
 pub(crate) fn molt_exceptiongroup_combine_attached_body(
     _py: &crate::PyToken<'_>,
+    original_bits: u64,
     list_bits: u64,
 ) -> u64 {
-    crate::with_attached_entry_nopanic!(_py, _py, {
-        let none = MoltObject::none().bits();
-        let Some(message) = alloc_owned_str(_py, b"") else {
-            return none;
-        };
-        exception_group_construct(_py, message.bits(), list_bits).unwrap_or(none)
+    crate::with_attached_entry_nopanic!(_py, py, {
+        prepare_reraise_star(py, original_bits, list_bits)
+            .map_or_else(|| MoltObject::none().bits(), Owned::into_bits)
     })
 }
 

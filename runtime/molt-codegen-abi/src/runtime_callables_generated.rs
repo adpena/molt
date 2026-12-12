@@ -1691,6 +1691,7 @@ pub enum RuntimeCallable {
     molt_iter_builtin = 0xFFFFFF9F5421A42F,
     molt_iter_checked = 0xFFFFFF527E6615F7,
     molt_iter_sentinel = 0xFFFFFF6138297F6A,
+    molt_iterator_send = 0xFFFFFF2F26916040,
     molt_iterator_throw = 0xFFFFFF1AEAC1E8FA,
     molt_itertools_accumulate_new = 0xFFFFFFD71012EFAE,
     molt_itertools_accumulate_next = 0xFFFFFF5F10D844D7,
@@ -4888,6 +4889,7 @@ const _: () = {
     assert!(RuntimeCallable::molt_iter_builtin.key() == runtime_callable_key("molt_iter_builtin"));
     assert!(RuntimeCallable::molt_iter_checked.key() == runtime_callable_key("molt_iter_checked"));
     assert!(RuntimeCallable::molt_iter_sentinel.key() == runtime_callable_key("molt_iter_sentinel"));
+    assert!(RuntimeCallable::molt_iterator_send.key() == runtime_callable_key("molt_iterator_send"));
     assert!(RuntimeCallable::molt_iterator_throw.key() == runtime_callable_key("molt_iterator_throw"));
     assert!(RuntimeCallable::molt_itertools_accumulate_new.key() == runtime_callable_key("molt_itertools_accumulate_new"));
     assert!(RuntimeCallable::molt_itertools_accumulate_next.key() == runtime_callable_key("molt_itertools_accumulate_next"));

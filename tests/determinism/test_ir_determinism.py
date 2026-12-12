@@ -24,6 +24,8 @@ import pytest
 
 from tests.native_process_guard import run_native_test_process
 
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
+
 if TYPE_CHECKING:
     from molt.cli.cache_keys import FunctionDigests
 

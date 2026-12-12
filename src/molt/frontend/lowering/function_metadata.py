@@ -395,6 +395,7 @@ class FunctionMetadataMixin(GeneratorMixinBase):
             node.args.defaults,
             node.args.kw_defaults,
             [argument.arg for argument in node.args.kwonlyargs],
+            owner=node,
         )
         values, bindings = self._emit_type_params_values(node)
         return FunctionDefinitionValues(
@@ -413,8 +414,12 @@ class FunctionMetadataMixin(GeneratorMixinBase):
         default_exprs: list[ast.expr],
         kw_default_exprs: list[ast.expr | None],
         kwonly_params: list[str],
+        *,
+        owner: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda | None = None,
     ) -> FunctionDefaults:
-        if default_exprs:
+        if (shared := self._source_tuple(owner)) is not None:
+            defaults_val = shared
+        elif default_exprs:
             default_vals: list[MoltValue] = []
             for expr in default_exprs:
                 val = self.visit(expr)

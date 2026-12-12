@@ -8,6 +8,8 @@ from molt.compat import CompatibilityError
 from molt.frontend import MoltOp, MoltValue, SimpleTIRGenerator
 from tests.source_declaration_support import module_function
 
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
+
 
 IMPORT_BINDINGS = (
     "import os as bound",
@@ -19,7 +21,7 @@ IMPORT_BINDINGS = (
 
 def _generate(source: str) -> tuple[SimpleTIRGenerator, list[list[MoltOp]]]:
     gen = SimpleTIRGenerator(known_modules={"nativepkg", "nativepkg.child"})
-    gen.visit(ast.parse(source))
+    gen.visit(gen.prepare_source(source))
     return gen, [fn["ops"] for fn in gen.funcs_map.values()]
 
 
@@ -300,7 +302,7 @@ def _function_ir(
             for module in ("helper", "pkg.helper")
         },
     )
-    gen.visit(ast.parse(source))
+    gen.visit(gen.prepare_source(source))
     return gen, {
         func["name"]: func["ops"]
         for func in gen.to_json()["functions"]

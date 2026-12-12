@@ -634,7 +634,7 @@ def _decode_names(names: ModuleNamesFacts) -> SourceModuleNames:
             for candidate in names.callable_candidates
         ),
         names.has_star_import,
-        names.has_callable_bodies,
+        names.needs_body_publication,
         names.initializer,
         _decode_publications(names.publications),
         names.functions,
@@ -1081,6 +1081,13 @@ class SyntaxFactsTable:
             assessments.extend(assess(row) for row in selection.undiagnosed)
             self.stats.assessment_rounds += 1
 
+    def publication_store(self) -> Path:
+        if self._resolved is None:
+            self._resolved = self._producer()
+        if self._resolved.store is None:
+            raise SyntaxFactsError("source publication requires an issuer body store")
+        return self._resolved.store.resolve()
+
     def publish_application_entries(
         self,
         target: TargetPythonVersion,
@@ -1089,11 +1096,7 @@ class SyntaxFactsTable:
     ) -> tuple[Path, tuple[ProgramInitializerBody, ...]]:
         from msgspec.structs import replace
 
-        if self._resolved is None:
-            self._resolved = self._producer()
-        if self._resolved.store is None:
-            raise SyntaxFactsError("application entries require an issuer body store")
-        store = self._resolved.store.resolve()
+        store = self.publication_store()
         response = self._program_step(
             target, platform, application_entries=replace(plan, store=str(store))
         )
@@ -1129,7 +1132,6 @@ class SyntaxFactsTable:
         *,
         fixed_imports: tuple[ProgramFixedImport, ...],
         hold_for_link: bool = False,
-        request_callables: bool | None = None,
         materialize: str | None = None,
     ) -> tuple[Path, tuple[ProgramInitializerResult, ...]] | None:
         if self._resolved is None:
@@ -1148,7 +1150,6 @@ class SyntaxFactsTable:
                 store=str(store),
                 modules=modules,
                 hold_for_link=hold_for_link,
-                request_callables=request_callables,
                 materialize=materialize,
             ),
         ).initializers
@@ -1165,8 +1166,6 @@ class SyntaxFactsTable:
                 or authority.target_minor != target.feature_version[1]
                 or authority.target_sys_platform != platform
                 or module in seen
-                or row.pending_callables is not None
-                and (not request_callables or row.bodies)
             ):
                 raise SyntaxFactsError(
                     "the compiler published an unrelated initializer"

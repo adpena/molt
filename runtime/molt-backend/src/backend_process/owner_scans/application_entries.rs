@@ -173,7 +173,11 @@ fn bind_registry(mut ops: Vec<OpIR>, rows: &[wire::ProgramApplicationImport]) ->
             bound.push(read);
             bound.push(operands(OpKind::Box, &[&slot], Some(&boxed)));
             op.args = Some(vec![boxed]);
-            op.s_value = Some("molt_module_ensure".to_owned());
+            op.s_value = Some(
+                molt_ir::runtime_fn_generated::RuntimeFn::ModuleEnsure
+                    .symbol()
+                    .to_owned(),
+            );
         }
         bound.push(op);
     }

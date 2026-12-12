@@ -7,7 +7,6 @@ execution of the sibling corpus.
 
 from __future__ import annotations
 
-import ast
 import operator
 import sys
 from typing import Any
@@ -15,6 +14,8 @@ from typing import Any
 import pytest
 
 from molt.frontend import MoltOp, MoltValue, SimpleTIRGenerator
+
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
 
 
 def _execute_expression_ops(ops: list[MoltOp], inputs: dict[str, Any]) -> Any:
@@ -145,7 +146,7 @@ def _observe(run: Any, *, first: bool, raises: bool) -> tuple[Any, list[str]]:
 
 def _lower(source: str, phi: bool, version: tuple[int, int]) -> list[MoltOp]:
     generator = SimpleTIRGenerator(enable_phi=phi, target_python=version)
-    generator.visit(ast.parse(source))
+    generator.visit(generator.prepare_source(source))
     return next(
         function["ops"]
         for name, function in generator.funcs_map.items()

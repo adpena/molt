@@ -384,7 +384,7 @@ def _prepare_frontend_analysis(
                 counts[refusal] = counts.get(refusal, 0) + 1
             else:
                 if names is not None and (
-                    names.has_callable_bodies
+                    names.needs_body_publication
                     or not source_request.support_roots
                     and names.initializer != "unsupported"
                 ):

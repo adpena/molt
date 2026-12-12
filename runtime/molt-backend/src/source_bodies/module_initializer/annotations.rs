@@ -1,11 +1,11 @@
-//! The stringized namespace protocol of a future-annotation module or class.
+//! Namespace annotation evaluation and publication in source order.
 
 use super::{BodyRefusal, Emitter, Lowered};
 use molt_discovery::{NodeId, Position};
 use molt_ir::runtime_fn_generated::RuntimeFn;
 use molt_ir::{OpIR, OpKind};
 
-impl Emitter<'_> {
+impl<'t> Emitter<'t> {
     pub(super) fn setup_string_annotations(&mut self, namespace: String, pos: Option<Position>) {
         let key = self.string("__annotations__");
         let missing = self.value(OpIR::new(OpKind::Missing), None).name;
@@ -24,27 +24,38 @@ impl Emitter<'_> {
         self.push(OpIR::new(OpKind::EndIf), pos);
     }
 
-    pub(in crate::source_bodies) fn stringized_assignment(
+    pub(in crate::source_bodies) fn namespace_annotation(
         &mut self,
-        name: &str,
+        name: &'t str,
         annotation: NodeId,
         value: Option<NodeId>,
         position: Position,
     ) -> Lowered<()> {
         let pos = Some(position);
         let module = self.module.clone().ok_or(BodyRefusal::Statement)?;
-        let text = self
-            .tree
-            .annotation_text(annotation)
-            .ok_or(BodyRefusal::DeclarationLayout)?;
         if let Some(value) = value {
             let value = self.expression(value)?;
             self.store_source_name(&module, name, value.name, pos);
         }
-        let spelling = self.string(text);
+        let result = if self.tree.future_annotations() {
+            let text = self
+                .tree
+                .annotation_text(annotation)
+                .ok_or(BodyRefusal::DeclarationLayout)?;
+            self.string(text)
+        } else if self.source.target().minor() < 14 {
+            self.captured_expression(annotation)?.name
+        } else {
+            self.class_namespace
+                .as_mut()
+                .ok_or(BodyRefusal::DeclarationLayout)?
+                .annotations
+                .push((name, annotation));
+            return Ok(());
+        };
         let annotations = self.load_source_name(module, "__annotations__", pos)?.name;
         let key = self.string(name);
-        self.emit_effect(OpKind::StoreIndex, [annotations, key, spelling], pos);
+        self.emit_effect(OpKind::StoreIndex, [annotations, key, result], pos);
         Ok(())
     }
 }

@@ -27,7 +27,10 @@ mod demand;
 mod demand_flow;
 mod schedule;
 mod settled;
-pub use demand::{DemandDiscovery, DemandError, DemandOwner, OpenDemand, ReceiverFacts};
+pub use demand::{
+    DemandDiscovery, DemandError, DemandOwner, MappingOwner, MappingWrite, OpenDemand,
+    ReceiverFacts,
+};
 pub use schedule::{LoweringPlan, LoweringSchedule, LoweringStage};
 pub use settled::{PendingProvider, SettledProgram, SettledSource};
 
@@ -97,8 +100,6 @@ pub struct CallableDefinitionPlan<'a> {
     pub position: crate::Position,
     pub first_line: u32,
     pub code: CodeNameLayout<'a>,
-    /// This callable's own scope contains a statement import.
-    pub has_import_statement: bool,
 }
 
 /// Source admission distinguishes the parser and symbol table failures
@@ -448,6 +449,18 @@ impl ProgramSource {
             .get_or_init(|| initializer_shape(&self.tree))
     }
 
+    fn type_evaluators(&self) -> &[(NodeId, symtable::TypeEvaluator)] {
+        &self.code_metadata.evaluators
+    }
+
+    pub fn type_evaluator(&self, expression: NodeId) -> Option<&symtable::TypeEvaluator> {
+        let rows = self.type_evaluators();
+        let index = rows
+            .binary_search_by_key(&expression.index(), |(owner, _)| owner.index())
+            .ok()?;
+        Some(&rows[index].1)
+    }
+
     /// Ordered names and implicit class cells of the source code object.
     pub fn code_name_layout(&self, owner: NodeId) -> Option<CodeNameLayout<'_>> {
         let scopes = self.scopes();
@@ -639,7 +652,6 @@ impl ProgramSource {
             position,
             first_line: self.definition_first_line(position.line, decorators),
             code: self.code_name_layout(owner)?,
-            has_import_statement: named.has_import_statement,
         })
     }
 
@@ -2964,6 +2976,50 @@ mod tests {
             assert!(site.request.is_none());
             assert!(site.plan.requires_runtime && site.plan.requires_runtime_execution);
         }
+    }
+
+    #[test]
+    fn mapping_store_keeps_the_namespace_owner_through_two_calls() {
+        let target = TargetMinor::from_minor(15).unwrap();
+        let sources = [
+            concat!(
+                "from helper import relay\n",
+                "def owner(): return 0\n",
+                "def update(key):\n",
+                "    relay(getattr(owner, key))\n",
+                "relay(globals())\n",
+                "update(input())\n",
+            ),
+            "def put(d): d['len'] = None\ndef relay(d): put(d)\n",
+        ]
+        .map(|text| Arc::new(ProgramSource::parse(text, target).unwrap()));
+        let callback = closed_callback();
+        let policy = premise_policy(&callback);
+        let modules = [("app", 0), ("helper", 1)].map(|(name, index)| ProgramModule {
+            name,
+            source: &sources[index],
+            context: ModuleContext {
+                module_name: Some(name),
+                is_package: false,
+            },
+            policy: &policy,
+            opaque_activation_sources: None,
+        });
+        let result = ProgramScanCache::default()
+            .discover_demands(&modules, &[ModuleId(0)])
+            .unwrap();
+        let targets = result
+            .mapping_writes
+            .iter()
+            .filter(|w| {
+                w.writer == ModuleId(1) && w.site.line == 1 && w.key.as_deref() == Some("len")
+            })
+            .map(|w| w.target)
+            .collect::<BTreeSet<_>>();
+        assert_eq!(
+            targets,
+            BTreeSet::from([MappingOwner::Globals(ModuleId(0)), MappingOwner::Builtins])
+        );
     }
 
     /// SQLGlot's dialect loading: a literal reaches `import_module` only

@@ -186,6 +186,7 @@ pub(super) fn resolve_symbol(symbol: &str) -> Option<*const ()> {
         "molt_tuple_getitem_borrowed" => Some(crate::molt_tuple_getitem_borrowed as *const ()),
         "molt_profile_epoch_reset" => Some(crate::molt_profile_epoch_reset as *const ()),
         "molt_profile_epoch_dump" => Some(crate::molt_profile_epoch_dump as *const ()),
+        "molt_iterator_send" => Some(crate::molt_iterator_send as *const ()),
         "molt_iterator_throw" => Some(crate::molt_iterator_throw as *const ()),
         "molt_dict_count_elements" => Some(crate::molt_dict_count_elements as *const ()),
         "molt_structseq_type" => Some(crate::molt_structseq_type as *const ()),

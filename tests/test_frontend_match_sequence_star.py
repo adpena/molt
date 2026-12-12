@@ -1,10 +1,13 @@
 """Verify callback-sensitive sequence pattern lowering before the backends."""
 
-import ast
 import textwrap
 
 from molt.frontend import SimpleTIRGenerator
 from molt.frontend._types import MoltValue
+
+import pytest
+
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
 
 
 def test_unnamed_sequence_star_rechecks_live_length_and_skips_wildcards() -> None:
@@ -40,7 +43,7 @@ def test_unnamed_sequence_star_rechecks_live_length_and_skips_wildcards() -> Non
     operations = {"LEN", "INDEX", "SLICE", "UNPACK_SEQUENCE", "UNPACK_EX"}
     for minor in (12, 13, 14, 15):
         gen = SimpleTIRGenerator(target_python=(3, minor))
-        gen.visit(ast.parse(source))
+        gen.visit(gen.prepare_source(source))
         actual = {
             name.rsplit(".", 1)[-1]: [
                 op.kind for op in function["ops"] if op.kind in operations

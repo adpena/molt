@@ -63,8 +63,8 @@ pub struct ModuleNames {
     pub functions: Vec<ModuleFunction>,
     /// Undecorated top-level `def`s whose bodies only bind plainly.
     pub callable_candidates: Vec<(SourceKey, Box<str>)>,
-    /// Function and lambda bodies exist independently of discovery transfers.
-    pub has_callable_bodies: bool,
+    /// A mixed source may need executable bodies or constant identities.
+    pub needs_body_publication: bool,
     /// Deferred bodies whose spelling may admit a complete binding transfer.
     pub transfer_owners: Vec<SourceKey>,
 }
@@ -189,14 +189,22 @@ pub(crate) fn from_symbols(
     universe.extend(IMPLICIT_MODULE_NAMES.iter().map(|name| Box::from(*name)));
     let mut isolate_spawn_line: Option<u32> = None;
     let mut has_star_import = false;
-    let mut has_callable_bodies = false;
+    let mut needs_body_publication = false;
     let mut transfer_owners = Vec::new();
     for node in tree.walk(Tree::ROOT) {
         let callable = matches!(
             tree.node(node),
             Node::FunctionDef { .. } | Node::Lambda { .. }
         );
-        has_callable_bodies |= callable;
+        needs_body_publication |= callable
+            || matches!(
+                tree.node(node),
+                Node::ImportFrom { .. }
+                    | Node::Tuple {
+                        ctx: crate::Ctx::Load,
+                        ..
+                    }
+            );
         if (callable || matches!(tree.node(node), Node::GeneratorExp { .. }))
             && crate::closed_world::program::owner_transfer_kind(tree, node).is_some()
         {
@@ -240,7 +248,7 @@ pub(crate) fn from_symbols(
         .map(Box::from)
         .collect();
     ModuleNames {
-        has_callable_bodies,
+        needs_body_publication,
         transfer_owners,
         universe,
         initializer_bindings,
@@ -252,25 +260,13 @@ pub(crate) fn from_symbols(
     }
 }
 
-/// These tuple expressions may share a slot in the CPython code constant pool.
-pub fn constant_tuple_elements(tree: &Tree, elements: &[NodeId]) -> bool {
-    elements.iter().all(|&id| match tree.node(id) {
-        Node::Constant { .. } => true,
-        Node::Tuple { elts, .. } => constant_tuple_elements(tree, elts),
-        _ => false,
-    })
-}
-
 /// Classify the source once. Only the literal result can skip import and
 /// deferred writer premises. Ordered candidates still require full lowering.
 pub fn initializer_shape(tree: &Tree) -> InitializerShape {
     fn literal(tree: &Tree, node: NodeId) -> bool {
         match tree.node(node) {
             Node::Constant { .. } => true,
-            Node::Tuple { elts, .. } => {
-                !constant_tuple_elements(tree, elts) && elts.iter().all(|&item| literal(tree, item))
-            }
-            Node::List { elts, .. } | Node::Set { elts } => {
+            Node::Tuple { elts, .. } | Node::List { elts, .. } | Node::Set { elts } => {
                 elts.iter().all(|&item| literal(tree, item))
             }
             Node::Dict { keys, values } => {

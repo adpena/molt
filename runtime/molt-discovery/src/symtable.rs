@@ -104,6 +104,7 @@ pub struct Entry {
     can_see_class_scope: bool,
     mangled_names: Option<usize>,
     annotation_block: Option<usize>,
+    type_expression: Option<NodeId>,
     has_conditional_annotations: bool,
     class_cells: ClassCells,
     in_conditional_block: bool,
@@ -129,6 +130,7 @@ impl Entry {
             can_see_class_scope: false,
             mangled_names: None,
             annotation_block: None,
+            type_expression: None,
             has_conditional_annotations: false,
             class_cells: ClassCells::default(),
             in_conditional_block: false,
@@ -208,10 +210,23 @@ struct FunctionScope {
     module_level: bool,
 }
 
+/// Resolved code scope for an alias value, type bound or default.
+/// Expression identity distinguishes both thunks of a single parameter.
+pub struct TypeEvaluator {
+    pub name: Box<str>,
+    pub freevars: Vec<Box<str>>,
+    pub globals: Vec<Box<str>>,
+}
+pub const TYPE_TUPLE: &str = ".type_params";
+pub const TYPE_FORMAT: &str = ".format";
+pub const CLASS_ANNOTATE: &str = "__annotate_func__";
+pub const CLASS_MAPPING_CELL: &str = "__classdict__";
+
 /// Scope data consumed by code-object and class publication.
 #[derive(Default)]
 pub(crate) struct CodeMetadata {
     pub classes: HashMap<NodeId, ClassCells>,
+    pub evaluators: Vec<(NodeId, TypeEvaluator)>,
     pub freevars: HashMap<NodeId, Vec<Box<str>>>,
     pub cellvars: HashMap<NodeId, Vec<Box<str>>>,
     pub functions: Arc<HashMap<NodeId, CallableDeclaration>>,
@@ -269,6 +284,9 @@ impl SymbolTable {
                     .map(|function| (function.definition, function.entry, false)),
             );
         for (node, index, class) in owners {
+            if class && let Some(scope) = self.entries[index].annotation_block {
+                self.entries[scope].type_expression = Some(node);
+            }
             let entry = &self.entries[index];
             let mut free = Vec::new();
             let mut cells = Vec::new();
@@ -294,9 +312,7 @@ impl SymbolTable {
                         .insert(node, attrs.into_iter().collect());
                 }
             }
-            let mut has_import_statement = false;
             for (name, flags) in &entry.symbols {
-                has_import_statement |= flags & DEF_IMPORT != 0;
                 let scope = entry.scope(name);
                 if scope == Some(Scope::Free) || (class && flags & DEF_FREE_CLASS != 0) {
                     free.push(name.clone());
@@ -308,10 +324,10 @@ impl SymbolTable {
             if !class {
                 functions.insert(
                     node,
-                    CallableDeclaration::new(
-                        FunctionKind::from_flags(entry.coroutine, entry.generator),
-                        has_import_statement,
-                    ),
+                    CallableDeclaration::new(FunctionKind::from_flags(
+                        entry.coroutine,
+                        entry.generator,
+                    )),
                 );
             }
             if !free.is_empty() {
@@ -322,6 +338,34 @@ impl SymbolTable {
                 metadata.cellvars.insert(node, cells);
             }
         }
+        for entry in self.entries {
+            let Some(expression) = entry.type_expression else {
+                continue;
+            };
+            let mut freevars = Vec::new();
+            let mut globals = Vec::new();
+            for (name, _) in &entry.symbols {
+                match entry.scope(name) {
+                    Some(Scope::Free) => freevars.push(name.clone()),
+                    Some(Scope::GlobalExplicit | Scope::GlobalImplicit) => {
+                        globals.push(name.clone())
+                    }
+                    _ => {}
+                }
+            }
+            freevars.sort_unstable();
+            metadata.evaluators.push((
+                expression,
+                TypeEvaluator {
+                    name: entry.name,
+                    freevars,
+                    globals,
+                },
+            ));
+        }
+        metadata
+            .evaluators
+            .sort_unstable_by_key(|(key, _)| key.index());
         metadata.functions = Arc::new(functions);
         metadata
     }
@@ -590,8 +634,8 @@ impl<'a> Builder<'a> {
                 Block::Annotation | Block::TypeVariable | Block::TypeAlias
             )
         {
-            self.add_def(".format", DEF_PARAM, line)?;
-            self.add_def(".format", USE, line)?;
+            self.add_def(TYPE_FORMAT, DEF_PARAM, line)?;
+            self.add_def(TYPE_FORMAT, USE, line)?;
         }
         Ok(ste)
     }
@@ -724,7 +768,7 @@ impl<'a> Builder<'a> {
         self.enter_block(Block::TypeParameters, name, line)?;
         if current == Block::Class {
             self.ste().can_see_class_scope = true;
-            self.add_def("__classdict__", USE, line)?;
+            self.add_def(CLASS_MAPPING_CELL, USE, line)?;
         }
         match owner {
             TypeParameterOwner::Function { keyword_defaults } => {
@@ -736,8 +780,8 @@ impl<'a> Builder<'a> {
                 }
             }
             TypeParameterOwner::Class => {
-                self.add_def(".type_params", DEF_LOCAL, line)?;
-                self.add_def(".type_params", USE, line)?;
+                self.add_def(TYPE_TUPLE, DEF_LOCAL, line)?;
+                self.add_def(TYPE_TUPLE, USE, line)?;
                 self.add_def(".generic_base", DEF_LOCAL, line)?;
                 self.add_def(".generic_base", USE, line)?;
             }
@@ -833,7 +877,7 @@ impl<'a> Builder<'a> {
                 self.private = Some(name.clone());
                 if generic {
                     self.add_def("__type_params__", DEF_LOCAL, line)?;
-                    self.add_def(".type_params", USE, line)?;
+                    self.add_def(TYPE_TUPLE, USE, line)?;
                 }
                 self.stmts(body)?;
                 self.exit_block();
@@ -860,10 +904,11 @@ impl<'a> Builder<'a> {
                     }
                 }
                 self.enter_block(Block::TypeAlias, alias, line)?;
+                self.ste().type_expression = Some(*value);
                 self.ste().can_see_class_scope = in_class;
                 if in_class {
                     let value_line = self.line(*value);
-                    self.add_def("__classdict__", USE, value_line)?;
+                    self.add_def(CLASS_MAPPING_CELL, USE, value_line)?;
                 }
                 self.expr(*value)?;
                 self.exit_block();
@@ -1236,14 +1281,16 @@ impl<'a> Builder<'a> {
         for &arg in kwonlyargs {
             ordered.extend(annotation(self, arg));
         }
-        let _ = def;
         if self.minor >= 14 {
             let in_class = self.entries[self.cur()].can_see_class_scope;
             let current = self.entries[self.cur()].block;
             self.enter_block(Block::Annotation, "__annotate__", line)?;
+            if !ordered.is_empty() || returns.is_some() {
+                self.ste().type_expression = Some(def);
+            }
             if in_class || current == Block::Class {
                 self.ste().can_see_class_scope = true;
-                self.add_def("__classdict__", USE, line)?;
+                self.add_def(CLASS_MAPPING_CELL, USE, line)?;
             }
             self.exprs(&ordered)?;
             if let Some(returns) = returns {
@@ -1294,7 +1341,7 @@ impl<'a> Builder<'a> {
                 self.entries[cur].annotation_block = Some(block);
                 if parent_block == Block::Class && !self.future_annotations {
                     self.ste().can_see_class_scope = true;
-                    self.add_def("__classdict__", USE, line)?;
+                    self.add_def(CLASS_MAPPING_CELL, USE, line)?;
                 }
             }
             Some(block) => self.enter_existing_block(block, false),
@@ -1339,9 +1386,10 @@ impl<'a> Builder<'a> {
             let in_class = self.entries[self.cur()].can_see_class_scope;
             let expr_line = self.line(expr);
             self.enter_block(Block::TypeVariable, name, expr_line)?;
+            self.ste().type_expression = Some(expr);
             self.ste().can_see_class_scope = in_class;
             if in_class {
-                self.add_def("__classdict__", USE, expr_line)?;
+                self.add_def(CLASS_MAPPING_CELL, USE, expr_line)?;
             }
             self.expr(expr)?;
             self.exit_block();

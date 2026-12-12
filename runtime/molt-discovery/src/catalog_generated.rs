@@ -25,6 +25,22 @@ impl DemandProtocol {
         }
     }
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DictLookup {
+    Get,
+    Pop,
+    Setdefault,
+}
+impl DictLookup {
+    pub fn from_source(name: &str) -> Option<Self> {
+        match name {
+            "get" => Some(Self::Get),
+            "pop" => Some(Self::Pop),
+            "setdefault" => Some(Self::Setdefault),
+            _ => None,
+        }
+    }
+}
 pub const FRAME_LOCALS: &str = "f_locals";
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FrameSource {
@@ -220,6 +236,41 @@ pub const SENTINEL_IDENTITIES: IdentityMask = UNKNOWN_IDENTITY;
 pub const NO_INVALID_MEMBERS: MemberMask = MemberMask::EMPTY;
 pub const ALL_INVALID_MEMBERS: MemberMask =
     Bits([0xffffffffffffffff, 0xffffffffffffffff, 0x00000001ffffffff]);
+pub const TYPING_MODULE: &str = "typing";
+pub const TYPE_PARAMETERS: &str = "__type_params__";
+#[derive(Clone, Copy)]
+pub enum TypingProvider {
+    Parameter,
+    Evaluators,
+    Alias,
+    Generic,
+    Unpack,
+}
+impl TypingProvider {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Parameter => "_molt_type_param",
+            Self::Evaluators => "_molt_type_param_set_evaluators",
+            Self::Alias => "_molt_type_alias",
+            Self::Unpack => "Unpack",
+            Self::Generic => "Generic",
+        }
+    }
+}
+pub const TEMPLATE_MODULE: &str = "string.templatelib";
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TemplateConstructor {
+    Template,
+    Interpolation,
+}
+impl TemplateConstructor {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Template => "Template",
+            Self::Interpolation => "Interpolation",
+        }
+    }
+}
 
 /// The module attributes the import protocol reads on a done module.
 pub const IMPORT_SPEC_ATTRIBUTES: [&str; 3] = ["__spec__", "__class__", "__path__"];
@@ -367,6 +418,7 @@ pub const CANONICAL_IMPORT_MODULES: &[&str] = &[
     "typing",
     "typing_extensions",
 ];
+pub const BUILTINS_MODULE_NAME: &str = "builtins";
 
 /// The canonical values a member read can select, as (owner, value,
 /// guard) rows (`CANONICAL_MEMBER_IDENTITIES`): a row applies when the

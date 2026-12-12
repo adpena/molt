@@ -795,6 +795,12 @@ class ControlFlowStatementVisitorMixin(GeneratorMixinBase):
             else "EXCEPTION_FINALLY_PENDING_OBSERVER"
         )
         self.emit(MoltOp(kind=pending_observer_kind, args=[], result=exc_val))
+        exc_val = self._emit_owned_value_alias(exc_val)
+        self.emit(
+            MoltOp(
+                kind="EXCEPTION_CONTEXT_SET", args=[exc_val], result=MoltValue("none")
+            )
+        )
         none_val = MoltValue(self.next_var(), type_hint="None")
         self.emit(MoltOp(kind="CONST_NONE", args=[], result=none_val))
         self.emit(MoltOp(kind="EXCEPTION_CLEAR", args=[], result=MoltValue("none")))
@@ -824,11 +830,6 @@ class ControlFlowStatementVisitorMixin(GeneratorMixinBase):
 
         for handler in node.handlers:
             rest_cur = load_rest_value()
-            rest_is_none = MoltValue(self.next_var(), type_hint="bool")
-            self.emit(MoltOp(kind="IS", args=[rest_cur, none_val], result=rest_is_none))
-            has_rest = MoltValue(self.next_var(), type_hint="bool")
-            self.emit(MoltOp(kind="NOT", args=[rest_is_none], result=has_rest))
-            self.emit(MoltOp(kind="IF", args=[has_rest], result=MoltValue("none")))
             if handler.type is None:
                 class_val = self._emit_exception_class("BaseException")
             else:
@@ -938,70 +939,9 @@ class ControlFlowStatementVisitorMixin(GeneratorMixinBase):
                 )
                 self.emit(MoltOp(kind="END_IF", args=[], result=MoltValue("none")))
                 self.emit(MoltOp(kind="END_IF", args=[], result=MoltValue("none")))
-            self.emit(MoltOp(kind="END_IF", args=[], result=MoltValue("none")))
 
         rest_final = load_rest_value()
         raised_final = load_raised()
-        raised_len = MoltValue(self.next_var(), type_hint="int")
-        self.emit(MoltOp(kind="LEN", args=[raised_final], result=raised_len))
-        len_is_zero = MoltValue(self.next_var(), type_hint="bool")
-        self.emit(MoltOp(kind="EQ", args=[raised_len, zero], result=len_is_zero))
-        self.emit(MoltOp(kind="IF", args=[len_is_zero], result=MoltValue("none")))
-        rest_is_none = MoltValue(self.next_var(), type_hint="bool")
-        self.emit(MoltOp(kind="IS", args=[rest_final, none_val], result=rest_is_none))
-        self.emit(MoltOp(kind="IF", args=[rest_is_none], result=MoltValue("none")))
-        self.emit(MoltOp(kind="EXCEPTION_CLEAR", args=[], result=MoltValue("none")))
-        self.emit(MoltOp(kind="ELSE", args=[], result=MoltValue("none")))
-        self.emit(
-            MoltOp(
-                kind="EXCEPTION_SET_LAST",
-                args=[rest_final],
-                result=MoltValue("none"),
-            )
-        )
-        self.emit(MoltOp(kind="END_IF", args=[], result=MoltValue("none")))
-        self.emit(MoltOp(kind="ELSE", args=[], result=MoltValue("none")))
-        rest_is_none_raised = MoltValue(self.next_var(), type_hint="bool")
-        self.emit(
-            MoltOp(kind="IS", args=[rest_final, none_val], result=rest_is_none_raised)
-        )
-        self.emit(
-            MoltOp(
-                kind="IF",
-                args=[rest_is_none_raised],
-                result=MoltValue("none"),
-            )
-        )
-        len_is_one = MoltValue(self.next_var(), type_hint="bool")
-        self.emit(MoltOp(kind="EQ", args=[raised_len, one], result=len_is_one))
-        self.emit(MoltOp(kind="IF", args=[len_is_one], result=MoltValue("none")))
-        only_exc = MoltValue(self.next_var(), type_hint="exception")
-        self.emit(MoltOp(kind="INDEX", args=[raised_final, zero], result=only_exc))
-        self.emit(
-            MoltOp(
-                kind="EXCEPTION_SET_LAST",
-                args=[only_exc],
-                result=MoltValue("none"),
-            )
-        )
-        self.emit(MoltOp(kind="ELSE", args=[], result=MoltValue("none")))
-        combined = MoltValue(self.next_var(), type_hint="exception")
-        self.emit(
-            MoltOp(
-                kind="EXCEPTIONGROUP_COMBINE",
-                args=[raised_final],
-                result=combined,
-            )
-        )
-        self.emit(
-            MoltOp(
-                kind="EXCEPTION_SET_LAST",
-                args=[combined],
-                result=MoltValue("none"),
-            )
-        )
-        self.emit(MoltOp(kind="END_IF", args=[], result=MoltValue("none")))
-        self.emit(MoltOp(kind="ELSE", args=[], result=MoltValue("none")))
         self.emit(
             MoltOp(
                 kind="LIST_APPEND",
@@ -1013,19 +953,13 @@ class ControlFlowStatementVisitorMixin(GeneratorMixinBase):
         self.emit(
             MoltOp(
                 kind="EXCEPTIONGROUP_COMBINE",
-                args=[raised_final],
+                args=[exc_val, raised_final],
                 result=combined,
             )
         )
         self.emit(
-            MoltOp(
-                kind="EXCEPTION_SET_LAST",
-                args=[combined],
-                result=MoltValue("none"),
-            )
+            MoltOp(kind="EXCEPTION_SET_LAST", args=[combined], result=MoltValue("none"))
         )
-        self.emit(MoltOp(kind="END_IF", args=[], result=MoltValue("none")))
-        self.emit(MoltOp(kind="END_IF", args=[], result=MoltValue("none")))
 
         if node.finalbody:
             final_exc = MoltValue(self.next_var(), type_hint="exception")

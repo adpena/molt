@@ -57,3 +57,28 @@ for fail_body in (False, True):
         else_failure(fail_body, 0)
     except ZeroDivisionError:
         print("handled-star-else")
+
+
+def select_next():
+    print("next matcher", type(sys.exception().exceptions[0]).__name__)
+    return TypeError
+
+
+def regroup():
+    try:
+        try:
+            raise ExceptionGroup(
+                "root", [ValueError("left"), ExceptionGroup("branch", [TypeError("right"), OSError("last")])]
+            )
+        except* OSError:
+            raise
+        except* select_next():
+            print("consume type")
+        except* ValueError:
+            raise
+    except ExceptionGroup as remaining:
+        left, branch = remaining.exceptions
+        print("projection", remaining.message, str(left), branch.message, str(branch.exceptions[0]))
+
+
+regroup()

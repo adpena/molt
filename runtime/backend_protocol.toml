@@ -14,7 +14,7 @@
 # The compile request and response envelopes (`jobs`, `health`, ...) are still
 # hand-written on both sides; HF-994 migrates them here.
 
-version = 42
+version = 45
 
 [[enum]]
 name = "SyntaxRefusalKind"
@@ -36,18 +36,13 @@ name = "BodyRefusalKind"
 doc = "Why Rust lowering refused a callable body: the first refusal its emitter met (`source_bodies::BodyRefusal`)."
 variants = [
   "execution_kind",
-  "stateful_cells",
-  "stateful_delegation",
-  "stateful_protected_control",
-  "stateful_cleanup_suspension",
-  "stateful_async_iteration",
   "declaration_layout",
   "statement",
   "expression",
   "non_parameter_read",
   "call_binding",
   "import_decision",
-  "callable_import_integration",
+  "closure",
   "ambiguous_owner",
   "reserved_name_write",
 ]
@@ -271,7 +266,7 @@ fields = [
   { name = "universe", type = "[str]", doc = "Sorted names the module's own code can reach in its namespace by spelling." },
   { name = "functions", type = "[ModuleFunctionFacts]" },
   { name = "initializer_bindings", type = "[str]", doc = "Sorted module symbols that are assigned, imported or define a namespace." },
-  { name = "has_callable_bodies", type = "bool", doc = "The source owns executable callable bodies." },
+  { name = "needs_body_publication", type = "bool", doc = "The source may need callable bodies or shared immutable objects." },
   { name = "has_star_import", type = "bool", doc = "An import can write names absent from the initializer's lexical symbols." },
   { name = "initializer", type = "InitializerShape" },
   { name = "isolate_spawn_line", type = "u32?", doc = "The first line whose string literal names the isolate spawn intrinsic." },
@@ -659,7 +654,6 @@ doc = "One admitted source offered for whole initializer lowering against the pr
 fields = [
   { name = "source", type = "SyntaxFactsSource" },
   { name = "context", type = "ProgramInitializerContext" },
-  { name = "callable_supply", type = "ProgramInitializerCallableSupply?" },
 ]
 
 [[struct]]
@@ -708,7 +702,6 @@ fields = [
   { name = "modules", type = "[ProgramInitializer]" },
   { name = "fixed_imports", type = "[ProgramFixedImport]", doc = "Closed imports shared by this batch. Registry IDs belong to final placement." },
   { name = "hold_for_link", type = "bool" },
-  { name = "request_callables", type = "bool?", doc = "Allow the live issuer to request unsupported physical method bodies." },
   { name = "materialize", type = "str?", doc = "Write only this exact body on an explicit edit or diagnostic read." },
 ]
 
@@ -718,7 +711,6 @@ doc = "One live issuer's verified source address and assembly observations."
 fields = [
   { name = "publication", type = "ProgramInitializerReceipt" },
   { name = "bodies", type = "[ProgramInitializerBody]", doc = "The initializer first, followed by declared callable bodies in source order." },
-  { name = "pending_callables", type = "ProgramInitializerPendingCallables?", doc = "When present, the issuer has not published any executable body for this module." },
   { name = "source_parsed", type = "bool", doc = "The initializer request parsed a source revision that the connection had not retained." },
 ]
 
@@ -729,64 +721,6 @@ fields = [
   { name = "digest", type = "str" },
   { name = "assembly", type = "str", doc = "Hex of the compact MessagePack assembly facts and optional held function header." },
   { name = "wire_size", type = "u64?", doc = "Present when executable bytes were materialized." },
-]
-
-[[struct]]
-name = "ProgramInitializerPendingCallables"
-doc = "Physical bodies requested by the retained initializer, in source occurrence order."
-fields = [
-  { name = "module_import_names", type = "[str]" },
-  { name = "slots", type = "[ProgramInitializerCallableSlot]" },
-]
-
-[[enum]]
-name = "ProgramInitializerCallableExecution"
-doc = "Compiler-issued execution kind of the requested body."
-variants = ["sync", "gen", "async", "asyncgen"]
-
-[[struct]]
-name = "ProgramInitializerCallableSlot"
-doc = "Exact code-owner coordinates and frame inputs for the executable-only supplier."
-fields = [
-  { name = "source", type = "SourceKey" },
-  { name = "symbol", type = "str" },
-  { name = "qualname", type = "str" },
-  { name = "class_name", type = "str" },
-  { name = "execution", type = "ProgramInitializerCallableExecution" },
-  { name = "parameters", type = "[str]", doc = "Source parameters in callable ABI order, preceded by the closure operand for a direct closure." },
-  { name = "locals", type = "[str]" },
-  { name = "cells", type = "[str]" },
-  { name = "free", type = "[str]" },
-  { name = "first_line", type = "u32" },
-  { name = "exposed_frame_locals", type = "bool" },
-  { name = "refusal", type = "str" },
-]
-
-[[struct]]
-name = "ProgramInitializerCallableSupply"
-doc = "One complete existing addressed IR lease and positions for its requested code owners."
-fields = [
-  { name = "lease_path", type = "str" },
-  { name = "function_digests", type = "str" },
-  { name = "locations", type = "[ProgramInitializerCallableLocations]" },
-]
-
-[[struct]]
-name = "ProgramInitializerCallableLocations"
-doc = "Positions to install in the issuer's exact reserved code declaration."
-fields = [
-  { name = "source", type = "SourceKey" },
-  { name = "table", type = "[u8]", doc = "Bytes in the shared co_linetable encoding." },
-  { name = "task_locals", type = "[ProgramInitializerTaskLocal]?", doc = "Physical public locals of an attached poll body, in payload order." },
-]
-
-[[struct]]
-name = "ProgramInitializerTaskLocal"
-doc = "One visible binding with a physical offset and optional cell ordinal."
-fields = [
-  { name = "name", type = "str" },
-  { name = "offset", type = "u64" },
-  { name = "cell", type = "u32?" },
 ]
 
 [[struct]]

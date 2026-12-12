@@ -50,16 +50,20 @@ use crate::{
 pub enum SpecialMethod {
     Enter,
     Exit,
+    AEnter,
+    AExit,
 }
 
 impl SpecialMethod {
-    pub const ALL: [Self; 2] = [Self::Enter, Self::Exit];
+    pub const ALL: [Self; 4] = [Self::Enter, Self::Exit, Self::AEnter, Self::AExit];
 
     /// The attribute the method is, which the record's name bytes spell.
     pub const fn name(self) -> &'static str {
         match self {
-            Self::Enter => "__enter__",
-            Self::Exit => "__exit__",
+            Self::Enter => crate::METHOD_SITE_SPECIAL_ENTER,
+            Self::Exit => crate::METHOD_SITE_SPECIAL_EXIT,
+            Self::AEnter => crate::METHOD_SITE_SPECIAL_AENTER,
+            Self::AExit => crate::METHOD_SITE_SPECIAL_AEXIT,
         }
     }
 }
@@ -81,6 +85,8 @@ impl MethodSiteLookup {
             Self::Ordinary => METHOD_SITE_LOOKUP_ORDINARY,
             Self::Special(SpecialMethod::Enter) => METHOD_SITE_LOOKUP_ENTER,
             Self::Special(SpecialMethod::Exit) => METHOD_SITE_LOOKUP_EXIT,
+            Self::Special(SpecialMethod::AEnter) => crate::METHOD_SITE_LOOKUP_AENTER,
+            Self::Special(SpecialMethod::AExit) => crate::METHOD_SITE_LOOKUP_AEXIT,
         }
     }
 
@@ -90,6 +96,8 @@ impl MethodSiteLookup {
             METHOD_SITE_LOOKUP_ORDINARY => Some(Self::Ordinary),
             METHOD_SITE_LOOKUP_ENTER => Some(Self::Special(SpecialMethod::Enter)),
             METHOD_SITE_LOOKUP_EXIT => Some(Self::Special(SpecialMethod::Exit)),
+            crate::METHOD_SITE_LOOKUP_AENTER => Some(Self::Special(SpecialMethod::AEnter)),
+            crate::METHOD_SITE_LOOKUP_AEXIT => Some(Self::Special(SpecialMethod::AExit)),
             _ => None,
         }
     }

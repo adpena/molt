@@ -3,15 +3,15 @@
 //! ordinary module location publisher consumes the end-line facts after assembly.
 mod comprehensions;
 mod module_initializer;
+mod patterns;
 mod protected;
 mod publication;
 use module_initializer::ImportDependency;
 pub use module_initializer::{
-    CallableFrameContract, FixedImportRow, ImportDependencies, ImportHook,
-    ModuleCallableDeclarations, ModuleImportPolicy, ModuleInitializer, ModuleInitializerInput,
-    ModuleInitializerPlan, ModuleInitializerRefusal, ModuleInvocation, ModulePublicationRefusal,
-    NamedEntry, NestedBody, RequestedCallableBody, SourceCallableExecutables, TaskLocal,
-    emit_tuple_constants, lower_module_initializer, plan_module_initializer,
+    FixedImportRow, ImportDependencies, ImportHook, ModuleCallableDeclarations, ModuleImportPolicy,
+    ModuleInitializer, ModuleInitializerInput, ModuleInitializerRefusal, ModuleInvocation,
+    ModulePublicationRefusal, NamedEntry, NestedBody, emit_tuple_constants,
+    lower_module_initializer,
 };
 use molt_ir::tir::lowering_model::Exit;
 use protected::Region;
@@ -22,6 +22,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use molt_codegen_abi::exception_layout::BuiltinExc;
 use molt_discovery::Operator;
 use molt_discovery::call_arguments::STACK_USE_GUIDELINE;
+use molt_discovery::catalog_generated::{DictLookup, TEMPLATE_MODULE, TemplateConstructor};
 use molt_discovery::closed_world::program::ProgramSource;
 use molt_discovery::closed_world::scope::{ScopeId, ScopeTree, Storage};
 use molt_discovery::{
@@ -43,18 +44,13 @@ use serde::{Serialize, Serializer, ser::SerializeMap};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum BodyRefusal {
     ExecutionKind,
-    StatefulCells,
-    StatefulDelegation,
-    StatefulProtectedControl,
-    StatefulCleanupSuspension,
-    StatefulAsyncIteration,
     DeclarationLayout,
     Statement,
     Expression,
     NonParameterRead,
     CallBinding,
     ImportDecision,
-    CallableImportIntegration,
+    Closure,
     AmbiguousOwner,
     ReservedNameWrite,
 }
@@ -207,7 +203,8 @@ struct ModuleCallableContext<'a> {
     scope: ScopeId,
     module: &'a str,
     global_layout: &'a [String],
-    class_free: bool,
+    cellvars: &'a [&'a str],
+    freevars: &'a [&'a str],
     imports: ModuleImportPolicy<'a>,
     reserved_code_symbols: &'a BTreeSet<&'a str>,
 }
@@ -217,6 +214,19 @@ struct ClassNamespace<'a> {
     mapping: String,
     cell: Option<String>,
     globals: &'a BTreeSet<Box<str>>,
+    // An enclosing cell may be relayed to a method even if the class
+    // itself stores an attribute of the same name in its mapping.
+    inherited: Vec<(&'a str, String)>,
+    annotations: Vec<(&'a str, NodeId)>,
+}
+
+impl ClassNamespace<'_> {
+    fn inherited_cell(&self, name: &str) -> Option<String> {
+        self.inherited
+            .iter()
+            .find(|(key, _)| *key == name)
+            .map(|(_, cell)| cell.clone())
+    }
 }
 
 /// A condition needs only a boolean. A nested short circuit may also
@@ -316,7 +326,11 @@ struct Emitter<'t> {
     module: Option<String>,
     namespace: Option<module_initializer::NamespaceEmission<'t>>,
     class_namespace: Option<ClassNamespace<'t>>,
-    class_free_cell: Option<String>,
+    // In code-object order, before the inherited closure cells. The
+    // frame owns each handle. Every operation uses the same bound cell.
+    cells: Vec<(&'t str, String)>,
+    evaluating_type: bool,
+    type_names: Vec<(String, String)>,
     stateful: Option<module_initializer::StatefulFrame<'t>>,
     callable_scope: Option<(&'t ScopeTree, ScopeId)>,
     module_layout: Option<(&'t str, &'t [String])>,
@@ -386,7 +400,9 @@ impl<'t> Emitter<'t> {
             module: None,
             namespace: None,
             class_namespace: None,
-            class_free_cell: None,
+            cells: Vec::new(),
+            evaluating_type: false,
+            type_names: Vec::new(),
             stateful: None,
             callable_scope: None,
             module_layout: None,
@@ -412,13 +428,15 @@ impl<'t> Emitter<'t> {
         let scope = scopes
             .scope_of(owner)
             .ok_or((BodyRefusal::DeclarationLayout, None))?;
+        // The declaration owns type parameters. They affect execution here
+        // only when the body actually captures a cell from that scope.
+        if source.callable_kind(owner)
+            != Some(molt_discovery::closed_world::scan::FunctionKind::Sync)
+        {
+            return Err((BodyRefusal::ExecutionKind, None));
+        }
         let arguments = match tree.node(owner) {
-            Node::FunctionDef {
-                is_async: false,
-                args,
-                type_params,
-                ..
-            } if type_params.is_empty() => *args,
+            Node::FunctionDef { args, .. } => *args,
             Node::Lambda { args, .. } => *args,
             _ => return Err((BodyRefusal::ExecutionKind, None)),
         };
@@ -453,17 +471,20 @@ impl<'t> Emitter<'t> {
         emitter.namespace = Some(namespace);
         emitter.reserved_code_symbols = Some(reserved);
         emitter.callable_scope = Some((scopes, scope));
-        let class_free = context.as_ref().is_some_and(|context| context.class_free);
+
         // Slots belong to the code object, including assignments after a
         // terminator and stores in cleanup suites entered on multiple edges.
         let layout;
-        let variables = if let Some(context) = &context {
-            context.variables
+        let (variables, cellvars, freevars) = if let Some(context) = &context {
+            (context.variables, context.cellvars, context.freevars)
         } else {
             layout = source
                 .code_name_layout(owner)
                 .ok_or((BodyRefusal::DeclarationLayout, None))?;
-            &layout.variables
+            if !layout.cellvars.is_empty() || !layout.freevars.is_empty() {
+                return Err((BodyRefusal::Closure, None));
+            }
+            (layout.variables.as_slice(), &[][..], &[][..])
         };
         if !variables
             .iter()
@@ -486,30 +507,43 @@ impl<'t> Emitter<'t> {
             emitter.enter_exception_stack();
         }
         for (slot, name) in parameters.iter().enumerate() {
+            if cellvars.contains(&name.as_str()) {
+                let cell = emitter.runtime_call(RuntimeFn::CellNew, [name.clone()], None);
+                let mut home = OpIR::new(OpKind::FrameHomeCell);
+                home.args = Some(vec![cell]);
+                home.value = Some(slot as i64);
+                let view = emitter.value(home, None).name;
+                emitter.cells.push((variables[slot], view.clone()));
+                emitter.operands.push(view);
+                continue;
+            }
             let mut home = OpIR::new(OpKind::FrameHomeStore);
             home.args = Some(vec![name.clone()]);
             home.value = Some(slot as i64);
             let view = emitter.value(home, None);
             emitter.operands.push(view.name);
         }
-        let class_home = if class_free {
-            let index = emitter.int(0);
+        // Captured parameters already occupy their lexical slots. Other
+        // cells and the free-variable suffix follow all fast locals,
+        // including any inline-comprehension slots allocated below.
+        let mut suffix = Vec::new();
+        for &name in cellvars {
+            if emitter.slots.contains_key(name) {
+                continue;
+            }
+            let missing = emitter.value(OpIR::new(OpKind::Missing), None).name;
+            let cell = emitter.runtime_call(RuntimeFn::CellNew, [missing], None);
+            emitter.bind_cell_home(name, cell, &mut suffix);
+        }
+        for (index, &name) in freevars.iter().enumerate() {
+            let index = emitter.int(index as i64);
             let cell = emitter.runtime_call(
                 RuntimeFn::ClosureCell,
                 [molt_ir::MOLT_CLOSURE_PARAM_NAME.to_owned(), index],
                 None,
             );
-            let mut home = OpIR::new(OpKind::FrameHomeCell);
-            home.args = Some(vec![cell]);
-            // The physical free-variable suffix follows every local home.
-            // Its position settles once the body has reserved its locals.
-            home.value = Some(0);
-            let home_op = emitter.ops.len();
-            emitter.class_free_cell = Some(emitter.value(home, None).name);
-            Some(home_op)
-        } else {
-            None
-        };
+            emitter.bind_cell_home(name, cell, &mut suffix);
+        }
         let walked = (|| -> Lowered<()> {
             match tree.node(owner) {
                 Node::Lambda { body, .. } => {
@@ -537,11 +571,15 @@ impl<'t> Emitter<'t> {
         emitter.append_callable_unwind();
         let locals = u32::try_from(emitter.slots.len())
             .map_err(|_| (BodyRefusal::DeclarationLayout, None))?;
-        if let Some(home_op) = class_home {
-            emitter.ops[home_op].op.value = Some(i64::from(locals));
+        let mut homes = locals;
+        for op in suffix {
+            emitter.ops[op].op.value = Some(i64::from(homes));
+            homes = homes
+                .checked_add(1)
+                .ok_or((BodyRefusal::DeclarationLayout, None))?;
         }
         let shape = FrameShape {
-            homes: locals + u32::from(class_free),
+            homes,
             descending: source.target().minor() >= 14,
         };
         emitter.ops[0].op.value = Some(shape.entry_value());
@@ -714,7 +752,7 @@ impl<'t> Emitter<'t> {
         let lowered = if self.namespace.is_some()
             && matches!(
                 self.tree.node(id),
-                Node::ClassDef { .. } | Node::FunctionDef { .. }
+                Node::ClassDef { .. } | Node::FunctionDef { .. } | Node::TypeAlias { .. }
             ) {
             self.emit_declaration(id)
         } else {
@@ -734,11 +772,13 @@ impl<'t> Emitter<'t> {
 
     fn statement_node(&mut self, id: NodeId) -> Lowered<StatementExit> {
         let pos = self.statement_line(id)?;
+        let suite = self.callable_scope.is_some() || self.class_namespace.is_some();
         match self.tree.node(id) {
             Node::Expr { value } => {
                 self.expression(*value)?;
                 Ok(StatementExit::Normal)
             }
+            Node::Match { subject, cases } => self.match_statement(*subject, cases, pos),
             Node::Pass => Ok(StatementExit::Normal),
             Node::Global { .. } if self.module.is_some() || self.callable_scope.is_some() => {
                 Ok(StatementExit::Normal)
@@ -755,7 +795,9 @@ impl<'t> Emitter<'t> {
             Node::Assign { targets, value, .. } => {
                 // The initializer's entire statement either belongs to this
                 // emitter or is refused. Evaluate the value exactly once.
-                if let Some(module) = self.module.clone() {
+                if self.class_namespace.is_none()
+                    && let Some(module) = self.module.clone()
+                {
                     let operand = self.expression(*value)?;
                     for &target in targets {
                         let name = self.assignment_name(target)?;
@@ -793,28 +835,25 @@ impl<'t> Emitter<'t> {
                 annotation,
                 value,
                 simple: true,
-            } if self.tree.future_annotations() && self.module.is_some() => {
+            } if self.module.is_some()
+                && (self.tree.future_annotations() || self.class_namespace.is_some()) =>
+            {
                 let name = self.assignment_name(*target)?;
-                self.stringized_assignment(name, *annotation, *value, pos)?;
+                self.namespace_annotation(name, *annotation, *value, pos)?;
                 Ok(StatementExit::Normal)
             }
             Node::If { test, body, orelse } => self.if_statement(*test, body, orelse, pos),
             Node::For {
-                is_async: false,
+                is_async,
                 target,
                 iter,
                 body,
                 orelse,
-            } if self.callable_scope.is_some() => self.for_loop(*target, *iter, body, orelse, pos),
-            Node::While { test, body, orelse } if self.callable_scope.is_some() => {
+            } if suite => self.for_loop(*is_async, *target, *iter, body, orelse, pos),
+            Node::While { test, body, orelse } if suite => {
                 self.while_loop(*test, body, orelse, pos)
             }
-            Node::For { is_async: true, .. } if self.stateful.is_some() => {
-                Err(BodyRefusal::StatefulAsyncIteration)
-            }
-            Node::Break | Node::Continue
-                if self.stateful.is_none() && self.callable_scope.is_some() =>
-            {
+            Node::Break | Node::Continue if suite => {
                 if !self
                     .regions
                     .iter()
@@ -831,49 +870,20 @@ impl<'t> Emitter<'t> {
                 Ok(StatementExit::Return)
             }
             Node::With {
-                is_async: false,
+                is_async,
                 items,
                 body,
-            } if self.callable_scope.is_some() && self.stateful.is_none() => {
-                self.with_items(items, body, pos)
-            }
+            } if suite => self.with_items(items, body, *is_async, pos),
             Node::Try {
-                is_star: false,
+                is_star,
                 body,
                 handlers,
                 orelse,
                 finalbody,
-            } if self.callable_scope.is_some() && self.stateful.is_none() => {
-                self.try_statement(body, handlers, orelse, finalbody, pos)
-            }
-            Node::Try {
-                is_star: false,
-                body,
-                handlers,
-                orelse,
-                finalbody,
-            } if self.stateful.is_some()
-                && handlers.is_empty()
-                && orelse.is_empty()
-                && !finalbody.is_empty() =>
-            {
-                self.task_try_finally(body, finalbody, pos)
-            }
-            Node::Try { .. } | Node::With { .. } | Node::Break | Node::Continue
-                if self.stateful.is_some() =>
-            {
-                Err(BodyRefusal::StatefulProtectedControl)
-            }
+            } if suite => self.try_statement(body, handlers, orelse, finalbody, *is_star, pos),
             Node::Return { value } => {
                 if self.module.is_some() {
                     return Err(BodyRefusal::Statement);
-                }
-                if self
-                    .stateful
-                    .as_ref()
-                    .is_some_and(module_initializer::StatefulFrame::protected)
-                {
-                    return Err(BodyRefusal::StatefulProtectedControl);
                 }
                 let result = match value {
                     Some(value) => self.expression(*value)?,
@@ -882,11 +892,11 @@ impl<'t> Emitter<'t> {
                 self.exit(result, Some(pos))?;
                 Ok(StatementExit::Return)
             }
-            Node::Raise { exc, cause } if self.callable_scope.is_some() => {
+            Node::Raise { exc, cause } if suite => {
                 self.raise_statement(*exc, *cause, Some(pos))?;
                 Ok(StatementExit::Return)
             }
-            Node::Assert { test, msg } if self.callable_scope.is_some() => {
+            Node::Assert { test, msg } if suite => {
                 let truth = self.condition(*test)?;
                 let failed = self.emit_value(OpKind::Not, [truth.name], Some(pos));
                 self.begin_if(failed, Some(pos));
@@ -991,19 +1001,23 @@ impl<'t> Emitter<'t> {
 
     fn for_loop(
         &mut self,
+        is_async: bool,
         target: NodeId,
         iter: NodeId,
         body: &[NodeId],
         orelse: &[NodeId],
         pos: Position,
     ) -> Lowered<StatementExit> {
-        let iterator = self.acquire_iterator(iter, pos)?;
-        let entry = self.begin_iteration(target, &iterator, pos)?;
+        let iterator = self.acquire_iterator(iter, is_async, pos)?;
+        let entry = self.begin_iteration(target, &iterator, is_async, pos)?;
         self.finish_loop(body, orelse, entry, Some(iterator), pos)
     }
 
-    fn acquire_iterator(&mut self, iter: NodeId, pos: Position) -> Lowered<String> {
+    fn acquire_iterator(&mut self, iter: NodeId, is_async: bool, pos: Position) -> Lowered<String> {
         let iterable = self.captured_expression(iter)?;
+        if is_async {
+            return Ok(self.emit_value(OpKind::Aiter, [iterable.name], Some(pos)));
+        }
         let iterator = self.emit_value(OpKind::Iter, [iterable.name], Some(pos));
         let none = self.literal(&Constant::None, Some(pos)).name;
         let no_iterator = self.emit_value(OpKind::Is, [iterator.clone(), none], Some(pos));
@@ -1019,8 +1033,15 @@ impl<'t> Emitter<'t> {
         &mut self,
         target: NodeId,
         iterator: &str,
+        is_async: bool,
         pos: Position,
     ) -> Lowered<Vec<Home>> {
+        if is_async {
+            let entry = self.begin_loop(pos);
+            let value = self.await_iteration(iterator, pos)?;
+            self.assign_target(target, value, pos)?;
+            return Ok(entry);
+        }
         let item = self.int(0);
         let done = self.int(1);
         let entry = self.begin_loop(pos);
@@ -1186,13 +1207,57 @@ impl<'t> Emitter<'t> {
             .map(|(scopes, scope)| scopes.storage(scope, name))
     }
 
+    fn bind_cell_home(&mut self, name: &'t str, cell: String, suffix: &mut Vec<usize>) {
+        let mut home = OpIR::new(OpKind::FrameHomeCell);
+        home.args = Some(vec![cell]);
+        home.value = Some(0);
+        suffix.push(self.ops.len());
+        let view = self.value(home, None);
+        self.cells.push((name, view.name));
+    }
+
+    fn binding_cell(&mut self, name: &str, pos: Option<Position>) -> Option<String> {
+        if let Some(class) = &self.class_namespace {
+            return class.inherited_cell(name);
+        }
+        if self.stateful.is_some() {
+            return self.task_cell(name, pos);
+        }
+        self.cells
+            .iter()
+            .find(|(key, _)| *key == name)
+            .map(|(_, cell)| cell.clone())
+    }
+
+    fn cell_value(
+        &mut self,
+        name: &str,
+        owner: ScopeId,
+        cell: String,
+        pos: Option<Position>,
+    ) -> Operand {
+        if self.callable_scope.is_some_and(|(_, scope)| scope == owner) {
+            let value = Operand::owned(self.runtime_call(RuntimeFn::CellGet, [cell], pos));
+            self.check_local(&value, name, pos);
+            value
+        } else {
+            self.load_free_cell(name, cell, pos)
+        }
+    }
     fn store_callable_name(&mut self, name: &str, value: String, pos: Position) -> Lowered<()> {
         match self.callable_storage(name) {
             Some(Storage::Global) => {
                 self.store_global(name, value, Some(pos));
                 return Ok(());
             }
-            Some(Storage::ClassNamespace | Storage::Cell(_)) => {
+            Some(Storage::Cell(_)) => {
+                let cell = self
+                    .binding_cell(name, Some(pos))
+                    .ok_or(BodyRefusal::DeclarationLayout)?;
+                self.runtime_call(RuntimeFn::CellSet, [cell, value], Some(pos));
+                return Ok(());
+            }
+            Some(Storage::ClassNamespace) => {
                 return Err(BodyRefusal::DeclarationLayout);
             }
             Some(Storage::Fast) | None => {}
@@ -1271,6 +1336,16 @@ impl<'t> Emitter<'t> {
                 if let Some(namespace) = &self.class_namespace {
                     if namespace.globals.contains(name.as_ref()) {
                         self.delete_global(name, pos);
+                    } else if matches!(
+                        self.source.lexical_scopes().storage(namespace.scope, name),
+                        Storage::Cell(_)
+                    ) {
+                        let cell = namespace
+                            .inherited_cell(name)
+                            .ok_or(BodyRefusal::DeclarationLayout)?;
+                        self.load_free_cell(name, cell.clone(), pos);
+                        let missing = self.value(OpIR::new(OpKind::Missing), pos).name;
+                        self.runtime_call(RuntimeFn::CellSet, [cell, missing], pos);
                     } else {
                         let mapping = namespace.mapping.clone();
                         let key = self.string(name);
@@ -1285,7 +1360,16 @@ impl<'t> Emitter<'t> {
                         return Ok(());
                     }
                     Storage::Fast => {}
-                    Storage::ClassNamespace | Storage::Cell(_) => {
+                    Storage::Cell(owner) => {
+                        let cell = self
+                            .binding_cell(name, pos)
+                            .ok_or(BodyRefusal::DeclarationLayout)?;
+                        self.cell_value(name, owner, cell.clone(), pos);
+                        let missing = self.value(OpIR::new(OpKind::Missing), pos).name;
+                        self.runtime_call(RuntimeFn::CellSet, [cell, missing], pos);
+                        return Ok(());
+                    }
+                    Storage::ClassNamespace => {
                         return Err(BodyRefusal::DeclarationLayout);
                     }
                 }
@@ -1311,10 +1395,106 @@ impl<'t> Emitter<'t> {
         Ok(())
     }
 
+    /// A guard may inspect a fast local ahead of the source operation only
+    /// if the read cannot raise or observe a callback. Check both dictionary
+    /// and key by slot, not by the spelling of the target expression.
+    fn stable_slot(&self, id: NodeId) -> Option<usize> {
+        let Node::Name { id: name, .. } = self.tree.node(id) else {
+            return None;
+        };
+        if self.callable_storage(name) != Some(Storage::Fast) {
+            return None;
+        }
+        let slot = *self.slots.get(name.as_ref())?;
+        (self.homes[slot] != Home::MaybeUnbound).then_some(slot)
+    }
+
+    fn increment_operands(&self, targets: &[NodeId], value: NodeId) -> Option<[NodeId; 3]> {
+        if self.writable_frame || self.stateful.is_some() || self.class_namespace.is_some() {
+            return None;
+        }
+        let [target] = targets else { return None };
+        let Node::Subscript {
+            value: dest,
+            slice: index,
+            ..
+        } = self.tree.node(*target)
+        else {
+            return None;
+        };
+        let Node::BinOp {
+            left,
+            op: Operator::Add,
+            right,
+        } = self.tree.node(value)
+        else {
+            return None;
+        };
+        let Node::Call {
+            func,
+            args,
+            keywords,
+        } = self.tree.node(*left)
+        else {
+            return None;
+        };
+        let Node::Attribute {
+            value: receiver,
+            attr,
+            ..
+        } = self.tree.node(*func)
+        else {
+            return None;
+        };
+        let [key, default] = args.as_slice() else {
+            return None;
+        };
+        if !keywords.is_empty()
+            || DictLookup::from_source(attr) != Some(DictLookup::Get)
+            || !matches!(self.tree.node(*default), Node::Constant { value: Constant::Int(n) } if n.as_i64() == Some(0))
+            || self.stable_slot(*dest)? != self.stable_slot(*receiver)?
+            || self.stable_slot(*index)? != self.stable_slot(*key)?
+        {
+            return None;
+        }
+        match self.tree.node(*right) {
+            Node::Constant {
+                value: Constant::True | Constant::False,
+            } => {}
+            Node::Constant {
+                value: Constant::Int(n),
+            } if n
+                .as_i64()
+                .is_some_and(|n| (IntRange::INLINE.lo..=IntRange::INLINE.hi).contains(&n)) => {}
+            _ => {
+                self.stable_slot(*right)?;
+            }
+        }
+        Some([*receiver, *key, *right])
+    }
+
     fn assign(&mut self, targets: &[NodeId], value: NodeId, pos: Position) -> Lowered<()> {
+        // Successful admission proves exact dict, string key and integer
+        // arithmetic without callbacks. On decline no effect committed.
+        let increment = self.increment_operands(targets, value);
+        if let Some([receiver, key, delta]) = increment {
+            let dict = self.expression(receiver)?;
+            let key = self.expression(key)?;
+            let step = self.expression(delta)?;
+            let done = self.emit_value(
+                OpKind::DictStrIntInc,
+                [dict.name, key.name, step.name],
+                Some(pos),
+            );
+            let declined = self.emit_value(OpKind::Not, [done], Some(pos));
+            self.begin_if(declined, Some(pos));
+        }
         let result = self.captured_expression(value)?;
         for &target in targets {
             self.assign_target(target, result.name.clone(), pos)?;
+        }
+        if increment.is_some() {
+            self.push(OpIR::new(OpKind::EndIf), Some(pos));
         }
         Ok(())
     }
@@ -1330,18 +1510,8 @@ impl<'t> Emitter<'t> {
         let star = elts
             .iter()
             .position(|&elt| matches!(self.tree.node(elt), Node::Starred { .. }));
-        let mut unpack = OpIR::new(if star.is_some() {
-            OpKind::UnpackStar
-        } else {
-            OpKind::UnpackSequence
-        });
-        unpack.value = Some(star.unwrap_or(elts.len()) as i64);
-        let mut operands = Vec::with_capacity(1 + elts.len());
-        operands.push(value);
-        operands.extend((0..elts.len()).map(|_| self.temp()));
-        unpack.args = Some(operands.clone());
-        self.effect(unpack, Some(pos));
-        for (&elt, item) in elts.iter().zip(operands.into_iter().skip(1)) {
+        let items = self.unpack_items(value, elts.len(), star, Some(pos));
+        for (&elt, item) in elts.iter().zip(items) {
             let inner = match self.tree.node(elt) {
                 Node::Starred { value, .. } => *value,
                 _ => elt,
@@ -1349,6 +1519,27 @@ impl<'t> Emitter<'t> {
             self.assign_target(inner, item, pos)?;
         }
         Ok(())
+    }
+
+    fn unpack_items(
+        &mut self,
+        value: String,
+        count: usize,
+        star: Option<usize>,
+        pos: Option<Position>,
+    ) -> impl Iterator<Item = String> + use<> {
+        let mut unpack = OpIR::new(if star.is_some() {
+            OpKind::UnpackStar
+        } else {
+            OpKind::UnpackSequence
+        });
+        unpack.value = Some(star.unwrap_or(count) as i64);
+        let mut operands = Vec::with_capacity(1 + count);
+        operands.push(value);
+        operands.extend((0..count).map(|_| self.temp()));
+        unpack.args = Some(operands.clone());
+        self.effect(unpack, pos);
+        operands.into_iter().skip(1)
     }
 
     fn place(&mut self, id: NodeId) -> Lowered<Place<'t>> {
@@ -1740,11 +1931,32 @@ impl<'t> Emitter<'t> {
 
     fn read_name(&mut self, id: NodeId, name: &str) -> Lowered<Operand> {
         let pos = self.tree.position(id);
+        if let Some((_, value)) = self.type_names.iter().rev().find(|(key, _)| key == name) {
+            return Ok(Operand::owned(value.clone()));
+        }
         if let Some(module) = self.module.clone() {
             return self.load_source_name(module, name, pos);
         }
-        if let Some(value) = self.load_task_free(name, pos) {
-            return Ok(value);
+        if self.evaluating_type && !self.slots.contains_key(name) {
+            let active = self.value(OpIR::new(OpKind::ConstNone), None).name;
+            let free = self.binding_cell(name, pos);
+            if let Some(cell) = self.binding_cell(molt_discovery::symtable::CLASS_MAPPING_CELL, pos)
+            {
+                let mapping = self.runtime_call(RuntimeFn::CellGet, [cell], pos);
+                return self.lookup_class_mapping(mapping, active, name, free, pos);
+            }
+            if let Some(cell) = free {
+                return Ok(self.load_free_cell(name, cell, pos));
+            }
+            return self.load_module_global(active, name, pos);
+        }
+        // A generic definition captures its parameters from the implicit
+        // parameter scope. The code object's free-variable layout records
+        // that scope even when it has no standalone source statement.
+        if matches!(self.callable_storage(name), Some(Storage::Global))
+            && let Some(cell) = self.binding_cell(name, pos)
+        {
+            return Ok(self.load_free_cell(name, cell, pos));
         }
         let slot = match self.callable_storage(name) {
             Some(Storage::Fast) | None if self.slots.contains_key(name) => self.slots[name],
@@ -1753,14 +1965,11 @@ impl<'t> Emitter<'t> {
                 let active = self.value(OpIR::new(OpKind::ConstNone), None).name;
                 return self.load_module_global(active, name, pos);
             }
-            // The direct declaration plan admits exactly one free
-            // cell here, the implicit cell of the enclosing class.
-            Some(Storage::Cell(_)) => {
+            Some(Storage::Cell(owner)) => {
                 let cell = self
-                    .class_free_cell
-                    .clone()
+                    .binding_cell(name, pos)
                     .ok_or(BodyRefusal::NonParameterRead)?;
-                return Ok(self.load_free_cell(name, cell, pos));
+                return Ok(self.cell_value(name, owner, cell, pos));
             }
             Some(Storage::Fast) if self.stateful.is_none() => self.local_slot(name),
             _ => return Err(BodyRefusal::NonParameterRead),
@@ -1810,8 +2019,8 @@ impl<'t> Emitter<'t> {
             } => self.read_name(id, name),
             Node::Await { value } if self.stateful.is_some() => self.await_task(*value, pos),
             Node::Yield { value } if self.stateful.is_some() => self.yield_task(*value, pos),
-            Node::YieldFrom { .. } if self.stateful.is_some() => {
-                Err(BodyRefusal::StatefulDelegation)
+            Node::YieldFrom { value } if self.stateful.is_some() => {
+                self.delegate_task(*value, pos.ok_or(BodyRefusal::Expression)?)
             }
             Node::Constant { value } => Ok(self.literal(value, pos)),
             Node::BinOp { left, op, right } => {
@@ -1874,18 +2083,14 @@ impl<'t> Emitter<'t> {
                 let function = self
                     .emit_callable(id)?
                     .ok_or(BodyRefusal::DeclarationLayout)?;
-                let Node::Comprehension {
-                    iter,
-                    is_async: false,
-                    ..
-                } = self.tree.node(generators[0])
+                let Node::Comprehension { iter, is_async, .. } = self.tree.node(generators[0])
                 else {
-                    return Err(BodyRefusal::StatefulAsyncIteration);
+                    return Err(BodyRefusal::Expression);
                 };
                 // The outer iterator is acquired before returning the generator.
                 // Neither the inner iterables nor filters run until next().
                 let position = self.tree.position(*iter).ok_or(BodyRefusal::Expression)?;
-                let iterator = self.acquire_iterator(*iter, position)?;
+                let iterator = self.acquire_iterator(*iter, *is_async, position)?;
                 Ok(Operand::owned(self.emit_value(
                     OpKind::CallFunc,
                     [function, iterator],
@@ -1897,11 +2102,42 @@ impl<'t> Emitter<'t> {
                 .map(Operand::owned)
                 .ok_or(BodyRefusal::DeclarationLayout),
             Node::ListComp { .. } | Node::SetComp { .. } | Node::DictComp { .. }
-                if self.callable_scope.is_some() && self.stateful.is_none() =>
+                if self.callable_scope.is_some() =>
             {
                 self.comprehension(id)
             }
             Node::JoinedStr { values } => self.joined_string(values, pos),
+            Node::TemplateStr { values } => {
+                let mut operands = Vec::with_capacity(values.len() + 1);
+                operands.push(self.template_constructor(TemplateConstructor::Template, pos));
+                for &item in values {
+                    operands.push(self.expression(item)?.name);
+                }
+                Ok(self.source_call(operands, None, pos))
+            }
+            Node::Interpolation {
+                value,
+                text,
+                conversion,
+                format_spec,
+            } => {
+                let value = self.captured_expression(*value)?.name;
+                let expression = self.string(text);
+                let convert = match conversion {
+                    ConversionFlag::None => self.value(OpIR::new(OpKind::ConstNone), pos).name,
+                    ConversionFlag::Str => self.string("s"),
+                    ConversionFlag::Repr => self.string("r"),
+                    ConversionFlag::Ascii => self.string("a"),
+                };
+                let spec = self.format_spec(*format_spec, pos)?.name;
+                let constructor =
+                    self.template_constructor(TemplateConstructor::Interpolation, pos);
+                Ok(self.source_call(
+                    vec![constructor, value, expression, convert, spec],
+                    None,
+                    pos,
+                ))
+            }
             Node::Tuple { ctx: Ctx::Load, .. }
                 if self.source.tuple_constants().at(id).is_some() =>
             {
@@ -1921,7 +2157,7 @@ impl<'t> Emitter<'t> {
                     Node::List { .. } => (OpKind::ListNew, "list"),
                     _ => (OpKind::SetNew, "set"),
                 };
-                self.sequence_display(kind, hint, elts, pos)
+                self.sequence_display(kind, hint, elts, None, pos)
             }
             Node::Dict { keys, values } => self.dict_display(keys, values, pos),
             Node::Call {
@@ -1941,6 +2177,7 @@ impl<'t> Emitter<'t> {
         kind: OpKind,
         hint: &str,
         elts: &[NodeId],
+        trailing: Option<String>,
         pos: Option<Position>,
     ) -> Lowered<Operand> {
         let prefix = if elts.len() > STACK_USE_GUIDELINE {
@@ -1955,6 +2192,7 @@ impl<'t> Emitter<'t> {
             operands.push(self.captured_expression(elt)?.name);
         }
         if prefix == elts.len() {
+            operands.extend(trailing);
             return Ok(self.collection(kind, hint, operands, pos));
         }
         let (collection, add, extend) = if kind == OpKind::SetNew {
@@ -1977,6 +2215,9 @@ impl<'t> Emitter<'t> {
             };
             let item = self.captured_expression(value)?;
             self.emit_effect(kind, [collection.name.clone(), item.name], pos);
+        }
+        if let Some(item) = trailing {
+            self.emit_effect(add, [collection.name.clone(), item], pos);
         }
         if kind == OpKind::TupleNew {
             Ok(Operand::owned(self.emit_value(
@@ -2058,6 +2299,23 @@ impl<'t> Emitter<'t> {
         self.value(op, pos)
     }
 
+    fn format_spec(&mut self, spec: Option<NodeId>, pos: Option<Position>) -> Lowered<Operand> {
+        match spec {
+            None => Ok(self.literal(&Constant::Str("".into()), pos)),
+            Some(spec) => match self.tree.node(spec) {
+                Node::JoinedStr { values } => self.joined_string(values, pos),
+                _ => Err(BodyRefusal::Expression),
+            },
+        }
+    }
+
+    fn template_constructor(&mut self, role: TemplateConstructor, pos: Option<Position>) -> String {
+        let slot = self.boxed_module_slot(TEMPLATE_MODULE);
+        let provider = self.runtime_call(RuntimeFn::ModuleEnsure, [slot], pos);
+        let member = self.string(role.name());
+        self.emit_value(OpKind::ModuleGetAttr, [provider, member], pos)
+    }
+
     fn joined_string(&mut self, segments: &[NodeId], pos: Option<Position>) -> Lowered<Operand> {
         let mut parts = Vec::with_capacity(segments.len());
         for segment in segments {
@@ -2084,13 +2342,7 @@ impl<'t> Emitter<'t> {
                     {
                         obj = self.emit_value(kind, [obj], pos);
                     }
-                    let spec = match format_spec {
-                        None => self.literal(&Constant::Str("".into()), pos),
-                        Some(spec) => match self.tree.node(*spec) {
-                            Node::JoinedStr { values } => self.joined_string(values, pos)?,
-                            _ => return Err(BodyRefusal::Expression),
-                        },
-                    };
+                    let spec = self.format_spec(*format_spec, pos)?;
                     if let Some(kind) = kind
                         && self.target == TargetMinor::Py312
                     {
@@ -2124,14 +2376,13 @@ impl<'t> Emitter<'t> {
 
     fn expanded_call(
         &mut self,
-        func: NodeId,
+        callable: String,
         args: &[NodeId],
         keywords: &[NodeId],
         pos: Option<Position>,
     ) -> Lowered<Operand> {
         use molt_codegen_abi::object_lifecycle::TYPE_TAG_TUPLE;
         use molt_discovery::call_arguments::{Step, steps};
-        let callable = self.captured_expression(func)?.name;
         let mut values = Vec::with_capacity(args.len() + keywords.len());
         let mut builder: Option<String> = None;
         for step in steps(self.tree, args, keywords) {
@@ -2202,7 +2453,8 @@ impl<'t> Emitter<'t> {
             keywords,
             self.import_bindings,
         ) {
-            return self.expanded_call(func, args, keywords, pos);
+            let callable = self.captured_expression(func)?.name;
+            return self.expanded_call(callable, args, keywords, pos);
         }
         let tree = self.tree;
         let Node::Attribute {
@@ -2537,7 +2789,7 @@ mod tests {
             "def outer(a):\n    def pick(x):\n        return a.two()\n    return pick\n",
             15,
         );
-        assert_eq!(refused(&captured, BodyRefusal::NonParameterRead), 1);
+        assert_eq!(refused(&captured, BodyRefusal::Closure), 2);
     }
 
     #[test]

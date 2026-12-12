@@ -76,6 +76,7 @@ from molt.compiler_analysis.python_namespace_writes import (
     python_package_name,
 )
 from molt.compiler_analysis.python_identity_catalog_generated import (
+    TEMPLATE_MODULE,
     IMPORT_CALLABLES,
     PythonImportBehavior,
     PythonImportCallable,
@@ -2714,7 +2715,7 @@ def _collect_imports(
     if needs_typing:
         imports.append("typing")
     if needs_string_templatelib:
-        imports.append("string.templatelib")
+        imports.append(TEMPLATE_MODULE)
     return imports
 
 

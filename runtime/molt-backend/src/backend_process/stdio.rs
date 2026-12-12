@@ -338,7 +338,7 @@ mod tests {
 
         let second = &response["syntax_facts"]["results"][1]["facts"];
         assert_eq!(second["key"], syntax.sources[1].key.as_str());
-        assert_eq!(second["names"]["has_callable_bodies"], true);
+        assert_eq!(second["names"]["needs_body_publication"], true);
 
         // Only the settled callable response owns body refusals. Source
         // keys use CPython names and refused nodes use the wire enum.

@@ -125,3 +125,16 @@ print(
     type(Callback.__type_params__[0]).__name__,
     type(Callback.__type_params__[0]).__qualname__,
 )
+
+
+def variadic_generic():
+    class Row[*Fields]:
+        pass
+
+    (fields,) = Row.__type_params__
+    (base,) = Row.__orig_bases__
+    (packed,) = base.__args__
+    print("variadic generic", packed.__args__[0] is fields, packed is fields)
+
+
+variadic_generic()

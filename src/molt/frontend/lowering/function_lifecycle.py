@@ -221,59 +221,43 @@ def emit_stateful_callable_body(
 
 
 class FunctionLifecycleMixin(GeneratorMixinBase):
-    def _adopt_source_callable(
+    def _enter_direct_callable(
         self,
         node: ast.FunctionDef | ast.Lambda,
         parameters: list[str],
         *,
         generated: bool = False,
-    ) -> bool:
-        """Publish a complete source body only under its actual entry and read facts."""
+    ) -> SourceCallableDecision:
+        """Only a closure or a compiler-generated body needs the AST visitor."""
         owner = python_node_source_key(node)
-        if self.source_callable_bodies is None:
-            self.source_callable_decisions.setdefault(
-                SourceCallableDecision.NO_RECORD, []
-            ).append(owner)
+        slots = self.frame_code_slots
+        if generated:
+            decision = SourceCallableDecision.GENERATED
+        elif slots is not None and (slots.freevars or slots.cellvars):
+            decision = SourceCallableDecision.CLOSURE
         else:
-            required: set[PythonSourceKey] = set()
-            decision = self._source_callable_decision(
-                node, parameters, generated=generated, required=required
-            )
-            self.source_callable_decisions.setdefault(decision, []).append(owner)
-            if decision == SourceCallableDecision.ACCEPTED:
-                data = self.funcs_map[self.current_func_name]
-                body = self._source_callable_nodes[node].bind_captures(required)
-                if body.nested is not None:
-                    self.source_callable_decisions[decision].extend(
-                        child.owner
-                        for child in body.nested.declarations.values()
-                        if child.owner is not None
-                    )
-                    for symbol in body.nested.slots:
-                        self._register_code_symbol(symbol)
-                data["source_callable_body"] = body
-                self.current_ops.clear()
-                return True
-        if isinstance(node, ast.FunctionDef) and self._body_has_exception_handlers(
-            node.body
+            self._bind_source_callable(node, parameters)
+            decision = SourceCallableDecision.ACCEPTED
+        self.source_callable_decisions.setdefault(decision, []).append(owner)
+        if (
+            decision != SourceCallableDecision.ACCEPTED
+            and isinstance(node, ast.FunctionDef)
+            and self._body_has_exception_handlers(node.body)
         ):
             self._enter_exception_stack()
-        return False
+        return decision
 
-    def _source_callable_decision(
-        self,
-        node: ast.FunctionDef | ast.Lambda,
-        parameters: list[str],
-        *,
-        generated: bool,
-        required: set[PythonSourceKey],
-    ) -> SourceCallableDecision:
-        if generated:
-            return SourceCallableDecision.GENERATED
+    def _bind_source_callable(
+        self, node: ast.FunctionDef | ast.Lambda, parameters: list[str]
+    ) -> None:
         body = self._source_callable_nodes.get(node)
-        if body is None:
-            return SourceCallableDecision.SOURCE_UNSUPPORTED
         data = self.funcs_map[self.current_func_name]
+        where = f"{self.source_path or self.module_name}:{node.lineno}:{node.col_offset + 1} ({self.current_func_name})"
+        if body is None:
+            raise FrontendRejection(
+                Diagnostic.INTERNAL_INVARIANT,
+                f"{where} has no compiler-issued source body",
+            )
         slots = self.frame_code_slots
         if (
             slots is None
@@ -292,10 +276,23 @@ class FunctionLifecycleMixin(GeneratorMixinBase):
             != [self.current_func_name, slots.frame_entry_value(self.target_python)]
             or self.current_ops[1].args != [2]
         ):
-            return SourceCallableDecision.FRAME_LAYOUT
-        for read in body.reads:
+            raise FrontendRejection(
+                Diagnostic.INTERNAL_INVARIANT,
+                f"{where} source body disagrees with its frame layout",
+            )
+        if not body.live_frame and frame_locals_exposed(
+            self.target_python, self._frame_locals_writer()
+        ):
+            raise FrontendRejection(
+                Diagnostic.INTERNAL_INVARIANT,
+                f"{where} source body requires stable frame locals",
+            )
+        # Rust resolves local slots and emits the unbound checks. Keep a
+        # captured operand unless its use is proven safe through consumption.
+        required: set[PythonSourceKey] = set()
+        for capture in body.captures:
             fact = (
-                self.python_binding_index.expression_fact_at(read)
+                self.python_binding_index.expression_fact_at(capture.read)
                 if self.python_binding_index is not None
                 else None
             )
@@ -303,21 +300,23 @@ class FunctionLifecycleMixin(GeneratorMixinBase):
                 fact is None
                 or fact.name_lookup != "lexical"
                 or not fact.binding_is_bound
+                or fact.binding_capture_required
+                or (body.live_frame and fact.binding_invalidated)
             ):
-                return SourceCallableDecision.BINDING
-            # Only a body that reads from the live home can observe a
-            # parameter changed by the callback.
-            if (
-                not body.live_frame
-                and fact.binding_invalidated
-                and frame_locals_exposed(
-                    self.target_python, self._frame_locals_writer()
-                )
-            ):
-                return SourceCallableDecision.FRAME_WRITER
-            if fact.binding_capture_required:
-                required.add(read)
-        return SourceCallableDecision.ACCEPTED
+                required.add(capture.read)
+        bound = body.bind_captures(required)
+        if bound.nested is not None:
+            self.source_callable_decisions.setdefault(
+                SourceCallableDecision.ACCEPTED, []
+            ).extend(
+                child.owner
+                for child in bound.nested.declarations.values()
+                if child.owner is not None
+            )
+            for symbol in bound.nested.slots:
+                self._register_code_symbol(symbol)
+        data["source_callable_body"] = bound
+        self.current_ops.clear()
 
     def _publish_python_frame_context(
         self,

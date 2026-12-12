@@ -19,18 +19,13 @@ type SyntaxRefusalKind = Literal[
 # Why Rust lowering refused a callable body: the first refusal its emitter met (`source_bodies::BodyRefusal`).
 type BodyRefusalKind = Literal[
     "execution_kind",
-    "stateful_cells",
-    "stateful_delegation",
-    "stateful_protected_control",
-    "stateful_cleanup_suspension",
-    "stateful_async_iteration",
     "declaration_layout",
     "statement",
     "expression",
     "non_parameter_read",
     "call_binding",
     "import_decision",
-    "callable_import_integration",
+    "closure",
     "ambiguous_owner",
     "reserved_name_write",
 ]
@@ -150,9 +145,6 @@ type ProgramImportHook = Literal["canonical", "observe_frame"]
 type ProgramInitializerMode = Literal[
     "script", "imported", "main", "main_unless_spawning"
 ]
-
-# Compiler-issued execution kind of the requested body.
-type ProgramInitializerCallableExecution = Literal["sync", "gen", "async", "asyncgen"]
 
 # The authority for a provider without an admitted source body. The build's target policy fixes runtime_only, policy_excluded and native_artifact before lookup; discovery finds namespace and refused_source.
 type ProgramProviderKind = Literal[
@@ -317,8 +309,8 @@ class ModuleNamesFacts(
     functions: tuple[ModuleFunctionFacts, ...]
     # Sorted module symbols that are assigned, imported or define a namespace.
     initializer_bindings: tuple[str, ...]
-    # The source owns executable callable bodies.
-    has_callable_bodies: bool
+    # The source may need callable bodies or shared immutable objects.
+    needs_body_publication: bool
     # An import can write names absent from the initializer's lexical symbols.
     has_star_import: bool
     initializer: InitializerShape
@@ -770,7 +762,6 @@ class ProgramInitializer(
 
     source: SyntaxFactsSource
     context: ProgramInitializerContext
-    callable_supply: ProgramInitializerCallableSupply | None
 
 
 class ProgramInitializerContext(
@@ -808,8 +799,6 @@ class ProgramInitializers(
     # Closed imports shared by this batch. Registry IDs belong to final placement.
     fixed_imports: tuple[ProgramFixedImport, ...]
     hold_for_link: bool
-    # Allow the live issuer to request unsupported physical method bodies.
-    request_callables: bool | None
     # Write only this exact body on an explicit edit or diagnostic read.
     materialize: str | None
 
@@ -822,8 +811,6 @@ class ProgramInitializerResult(
     publication: ProgramInitializerReceipt
     # The initializer first, followed by declared callable bodies in source order.
     bodies: tuple[ProgramInitializerBody, ...]
-    # When present, the issuer has not published any executable body for this module.
-    pending_callables: ProgramInitializerPendingCallables | None
     # The initializer request parsed a source revision that the connection had not retained.
     source_parsed: bool
 
@@ -838,67 +825,6 @@ class ProgramInitializerBody(
     assembly: str
     # Present when executable bytes were materialized.
     wire_size: int | None
-
-
-class ProgramInitializerPendingCallables(
-    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
-):
-    """Physical bodies requested by the retained initializer, in source occurrence order."""
-
-    module_import_names: tuple[str, ...]
-    slots: tuple[ProgramInitializerCallableSlot, ...]
-
-
-class ProgramInitializerCallableSlot(
-    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
-):
-    """Exact code-owner coordinates and frame inputs for the executable-only supplier."""
-
-    source: SourceKey
-    symbol: str
-    qualname: str
-    class_name: str
-    execution: ProgramInitializerCallableExecution
-    # Source parameters in callable ABI order, preceded by the closure operand for a direct closure.
-    parameters: tuple[str, ...]
-    locals: tuple[str, ...]
-    cells: tuple[str, ...]
-    free: tuple[str, ...]
-    first_line: int
-    exposed_frame_locals: bool
-    refusal: str
-
-
-class ProgramInitializerCallableSupply(
-    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
-):
-    """One complete existing addressed IR lease and positions for its requested code owners."""
-
-    lease_path: str
-    function_digests: str
-    locations: tuple[ProgramInitializerCallableLocations, ...]
-
-
-class ProgramInitializerCallableLocations(
-    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
-):
-    """Positions to install in the issuer's exact reserved code declaration."""
-
-    source: SourceKey
-    # Bytes in the shared co_linetable encoding.
-    table: tuple[int, ...]
-    # Physical public locals of an attached poll body, in payload order.
-    task_locals: tuple[ProgramInitializerTaskLocal, ...] | None
-
-
-class ProgramInitializerTaskLocal(
-    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
-):
-    """One visible binding with a physical offset and optional cell ordinal."""
-
-    name: str
-    offset: int
-    cell: int | None
 
 
 class ProgramInitializerReceipt(

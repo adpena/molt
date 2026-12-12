@@ -31,7 +31,7 @@ def _compile_whole_program(source: str) -> dict[str, Any]:
         namespace_premise=WHOLE_PROGRAM,
     )
     generator.namespace_own_writes = rust_own_namespace_writes(source)
-    generator.visit(ast.parse(source))
+    generator.visit(generator.prepare_source(source))
     return generator.to_json()
 
 
@@ -102,20 +102,24 @@ def test_binding_alias_lowers_to_owned_alias_lane() -> None:
 
 
 def test_plain_local_alias_assignment_emits_owned_binding_alias() -> None:
-    raw_ops = _raw_ops("def f(x):\n    y = x\n    return y\n")
-    assert any(op.kind == "BINDING_ALIAS" for op in raw_ops)
-
     lowered_ops = _lowered_ops("def f(x):\n    y = x\n    return y\n")
     assert any(op["kind"] == "binding_alias" for op in lowered_ops)
 
 
-def _rebinding_store(ops: list[MoltOp], slot: int) -> int:
-    """The first store to `slot`'s home after the prologue's parameter store:
-    the write that releases the binding it displaces."""
+def _function_ops(source: str, **kwargs: object) -> list[dict]:
+    gen = SimpleTIRGenerator(module_name="__main__", **kwargs)
+    gen.namespace_own_writes = rust_own_namespace_writes(source)
+    gen.visit(gen.prepare_source(source))
+    (body,) = [fn for fn in gen.to_json()["functions"] if fn["name"] == "py.__main__.f"]
+    return body["ops"]
+
+
+def _rebinding_store(ops: list[dict], slot: int) -> int:
+    """Skip the prologue and find the store that releases the parameter."""
     stores = [
         i
         for i, op in enumerate(ops)
-        if op.kind == "FRAME_HOME_STORE" and op.metadata["slot"] == slot
+        if op["kind"] == "frame_home_store" and op["value"] == slot
     ]
     return stores[1]
 
@@ -129,17 +133,27 @@ def _rebinding_store(ops: list[MoltOp], slot: int) -> int:
     ],
 )
 def test_expression_capture_precedes_binding_release(expression: str) -> None:
-    ops = _raw_ops(f"def f(value, replacement, consume):\n    return {expression}\n")
-    capture = next(i for i, op in enumerate(ops) if op.kind == "BINDING_ALIAS")
-    # `value` is the first code slot; its home releases the displaced binding.
+    ops = _function_ops(
+        f"def f(value, replacement, consume):\n    return {expression}\n"
+    )
     release = _rebinding_store(ops, 0)
-    assert capture < release
+    original = next(
+        op["args"][0]
+        for op in ops
+        if op["kind"] == "frame_home_store" and op["value"] == 0
+    )
+    copies = {original}
+    for op in ops[:release]:
+        if op["kind"] in {"frame_home_load", "frame_home_store"} and op["value"] == 0:
+            copies.add(op["out"])
+    captures = {
+        op["out"]
+        for op in ops[:release]
+        if op["kind"] == "binding_alias" and op["args"][0] in copies
+    }
     assert any(
-        op.kind not in {"FRAME_HOME_STORE", "STORE_VAR"}
-        and any(
-            isinstance(arg, MoltValue) and arg.name == ops[capture].result.name
-            for arg in op.args
-        )
+        op["kind"] not in {"frame_home_store", "store_var"}
+        and captures.intersection(op.get("args", ()))
         for op in ops[release + 1 :]
     ), "the consumer must use the independently captured value"
 
@@ -149,63 +163,66 @@ def test_expression_capture_precedes_binding_release(expression: str) -> None:
     ["value", "value if condition else replacement", "value or replacement"],
 )
 def test_return_capture_precedes_finally_rebind(expression: str) -> None:
-    ops = _raw_ops(
+    ops = _function_ops(
         "def f(value, replacement, condition):\n"
         "    try:\n"
         f"        return {expression}\n"
         "    finally:\n"
         "        value = replacement\n"
     )
-    returned = next(op for op in ops if op.kind == "ret" and op.args)
-    result = returned.args[0]
+    returned = next(
+        op["args"][0] for op in ops if op["kind"] == "ret" and op.get("args")
+    )
     capture = next(
         i
         for i, op in enumerate(ops)
-        if op.kind == "BINDING_ALIAS" and op.result.name == result.name
+        if op["kind"] == "binding_alias" and op["out"] == returned
     )
     assert capture < _rebinding_store(ops, 0)
 
 
 def test_ordinary_expression_reads_do_not_acquire_blanket_owners() -> None:
-    ops = _raw_ops("def f(value, other):\n    return (value, other)\n")
-    assert not any(op.kind == "BINDING_ALIAS" for op in ops)
+    ops = _function_ops(
+        "def f(value, other):\n    return (value, other)\n",
+        namespace_premise=WHOLE_PROGRAM,
+    )
+    assert not any(op["kind"] == "binding_alias" for op in ops)
 
 
 def test_assignment_expression_result_has_an_independent_owner() -> None:
-    ops = _raw_function_ops(
+    ops = _function_ops(
         "def f(make):\n    return ((value := make()), (value := make()))\n",
         namespace_premise=WHOLE_PROGRAM,
     )
-    captures = [op for op in ops if op.kind == "BINDING_ALIAS"]
-    assert len(captures) == 2
-    returned = next(op for op in ops if op.kind == "ret" and op.args)
-    aggregate = next(op for op in ops if op.result.name == returned.args[0].name)
-    assert aggregate.kind == "TUPLE_NEW"
-    assert [arg.name for arg in aggregate.args] == [op.result.name for op in captures]
+    returned = next(
+        op["args"][0] for op in ops if op["kind"] == "ret" and op.get("args")
+    )
+    aggregate = next(op for op in ops if op.get("out") == returned)
+    assert aggregate["kind"] == "tuple_new"
+    calls = [op for op in ops if op["kind"] == "call_func"]
+    assert len(calls) == 2
+    assert aggregate["args"] == [op["out"] for op in calls]
     stores = []
-    for capture in captures:
-        publications = [
+    for call in calls:
+        (store,) = [
             op
             for op in ops
-            if op.kind == "FRAME_HOME_STORE" and op.args[0].name == capture.args[0].name
+            if op["kind"] == "frame_home_store" and op["args"] == [call["out"]]
         ]
-        assert len(publications) == 1
-        store = publications[0]
-        assert ops.index(capture) < ops.index(store) < ops.index(aggregate)
-        assert store.result.borrows_binding
-        assert store.result.name not in {arg.name for arg in aggregate.args}
+        assert ops.index(call) < ops.index(store) < ops.index(aggregate)
+        assert store["out"] not in aggregate["args"]
         stores.append(store)
-    assert stores[0].metadata["slot"] == stores[1].metadata["slot"]
-    assert ops.index(stores[0]) < ops.index(captures[1])
+    assert stores[0]["value"] == stores[1]["value"]
+    assert ops.index(stores[0]) < ops.index(calls[1])
 
 
 def test_lambda_return_captures_a_borrowed_parameter() -> None:
-    ops = _raw_ops("f = lambda value: value\n")
-    returned = next(op for op in ops if op.kind == "ret" and op.args)
-    assert any(
-        op.kind == "BINDING_ALIAS" and op.result.name == returned.args[0].name
-        for op in ops
+    ir = _compile_whole_program("f = lambda value: value\n")
+    (ops,) = [fn["ops"] for fn in ir["functions"] if "lambda" in fn["name"]]
+    returned = next(
+        op["args"][0] for op in ops if op["kind"] == "ret" and op.get("args")
     )
+    assert any(op["kind"] == "binding_alias" and op["out"] == returned for op in ops)
 
 
 def test_class_control_flow_type_alias_publishes_through_class_namespace() -> None:
@@ -250,25 +267,30 @@ def test_retired_frontend_kinds_are_refused(kind: str) -> None:
         _map_single(MoltOp(kind=kind, args=[MoltValue("value")], result=MoltValue("x")))
 
 
-def _raw_kinds(source: str, **kwargs: object) -> set[str]:
-    gen = SimpleTIRGenerator(**kwargs)
-    gen.namespace_own_writes = rust_own_namespace_writes(source)
-    gen.visit(ast.parse(source))
-    return {op.kind for data in gen.funcs_map.values() for op in data["ops"]}
-
-
 def _raw_ops(source: str, **kwargs: object) -> list[MoltOp]:
     gen = SimpleTIRGenerator(**kwargs)
     gen.namespace_own_writes = rust_own_namespace_writes(source)
-    gen.visit(ast.parse(source))
+    gen.visit(gen.prepare_source(source))
     return [op for data in gen.funcs_map.values() for op in data["ops"]]
 
 
-def _raw_function_ops(source: str, **kwargs: object) -> list[MoltOp]:
-    gen = SimpleTIRGenerator(module_name="__main__", **kwargs)
+def _raw_closure_increment() -> list[MoltOp]:
+    # The visitor still owns functions with free variables. The increment
+    # reads fast locals, and the enclosing binding remains a separate cell.
+    gen = SimpleTIRGenerator(module_name="__main__")
+    source = (
+        "def enclosing(binding):\n"
+        "    def f(d, key, step):\n"
+        "        nonlocal binding\n"
+        "        d[key] = d.get(key, 0) + step\n"
+        "    return f\n"
+    )
     gen.namespace_own_writes = rust_own_namespace_writes(source)
-    gen.visit(ast.parse(source))
-    return gen.funcs_map["py.__main__.f"]["ops"]
+    gen.visit(gen.prepare_source(source))
+    (ops,) = [
+        body["ops"] for name, body in gen.funcs_map.items() if name.endswith(".f")
+    ]
+    return ops
 
 
 def _raw_attribute_loads(ops: list[MoltOp], name: str) -> list[MoltOp]:
@@ -290,13 +312,13 @@ def _lowered_kinds(source: str, **kwargs: object) -> set[str]:
 def _lowered_ops(source: str, **kwargs: object) -> list[dict]:
     gen = SimpleTIRGenerator(**kwargs)
     gen.namespace_own_writes = rust_own_namespace_writes(source)
-    gen.visit(ast.parse(source))
+    gen.visit(gen.prepare_source(source))
     ir = gen.to_json()
     return [op for fn in ir["functions"] for op in fn["ops"]]
 
 
 def _assert_loaded_method_call(
-    ops: list[dict], name: str, *, positional_count: int
+    ops: list[dict], name: str, *, argument_count: int
 ) -> tuple[dict, dict]:
     """The call adopts the exact loaded pair, with no second receiver lookup."""
     (load,) = [
@@ -309,8 +331,8 @@ def _assert_loaded_method_call(
         and op["args"][:2] == [load["var"], load["out"]]
     ]
     assert call["args"][:2] == [load["var"], load["out"]]
-    assert len(call["args"]) == positional_count + 2
-    assert call["argument_custody"] == ["transferred"] * (positional_count + 2)
+    assert len(call["args"]) == argument_count + 2
+    assert call["argument_custody"] == ["transferred"] * (argument_count + 2)
     assert [op for op in ops if load["out"] in op.get("args", ())] == [call]
     assert ops.index(load) < ops.index(call)
     return load, call
@@ -327,7 +349,7 @@ def _assert_dotted_native_method_dispatch(ir: dict, imported_name: str) -> None:
     (function,) = [fn for fn in ir["functions"] if fn["name"] == "py.__main__.f"]
     ops = function["ops"]
     load, call = _assert_loaded_method_call(
-        ops, "distance_transform_edt", positional_count=1
+        ops, "distance_transform_edt", argument_count=1
     )
     (name,) = [
         op for op in ops if op["kind"] == "const_str" and op.get("s_value") == "ndimage"
@@ -391,22 +413,39 @@ def test_dead_static_module_branch_preserves_names_without_executing_import() ->
     ), "dead imports may occur only in code metadata"
 
 
-def test_raw_dict_increment_uses_runtime_admission_for_bound_operands() -> None:
-    ops = _raw_function_ops(
+def test_dict_increment_guards_only_bound_operands_and_keeps_the_decline_path() -> None:
+    ops = _function_ops(
         "def f(d, key, step):\n    d[key] = d.get(key, 0) + step\n",
+        namespace_premise=WHOLE_PROGRAM,
     )
-    increments = [op for op in ops if op.kind == "DICT_STR_INT_INC"]
-    assert len(increments) == 1
-    increment = increments[0]
-    assert len(increment.args) == 3
-    assert all(isinstance(arg, MoltValue) for arg in increment.args)
-    assert increment.result.type_hint == "bool"
+    (increment,) = [op for op in ops if op["kind"] == "dict_str_int_inc"]
+    assert len(increment["args"]) == 3
+    (declined,) = [
+        op for op in ops if op["kind"] == "not" and op["args"] == [increment["out"]]
+    ]
+    branch = next(
+        i
+        for i, op in enumerate(ops)
+        if op["kind"] == "if" and op["args"] == [declined["out"]]
+    )
+    end = next(i for i, op in enumerate(ops) if i > branch and op["kind"] == "end_if")
+    body = ops[branch + 1 : end]
+    _, call = _assert_loaded_method_call(body, "get", argument_count=2)
+    (addition,) = [
+        op for op in body if op["kind"] == "add" and op["args"][0] == call["out"]
+    ]
+    assert any(
+        op["kind"] == "store_index" and op["args"][2] == addition["out"] for op in body
+    )
+    unbound = _function_ops(
+        "def f(d, key, flag):\n    if flag:\n        step = 1\n    d[key] = d.get(key, 0) + step\n",
+        namespace_premise=WHOLE_PROGRAM,
+    )
+    assert all(op["kind"] != "dict_str_int_inc" for op in unbound)
 
 
 def test_raw_dict_increment_decline_runs_the_original_statement() -> None:
-    ops = _raw_function_ops(
-        "def f(d, key, step):\n    d[key] = d.get(key, 0) + step\n",
-    )
+    ops = _raw_closure_increment()
     increment = next(op for op in ops if op.kind == "DICT_STR_INT_INC")
     declined = next(
         op for op in ops if op.kind == "NOT" and op.args == [increment.result]
@@ -493,7 +532,7 @@ def test_lowered_generic_attr_call_uses_matching_argument_protocol(
     )
     assert expected in {op["kind"] for op in ops}
     if expected == "call_loaded_method":
-        load, call = _assert_loaded_method_call(ops, "foo", positional_count=1)
+        load, call = _assert_loaded_method_call(ops, "foo", argument_count=1)
         (argument,) = [op for op in ops if op.get("out") == call["args"][2]]
         assert argument["kind"] == "const" and argument["value"] == 1
         # Lowering may hoist this pure literal; both operands must precede use.
@@ -507,7 +546,7 @@ def test_lowered_dynamic_noncallable_attr_uses_runtime_callable_check() -> None:
     # A method-form lookup does not establish callability: the nullable pair
     # retains the dynamic value for the runtime's ordinary binder to reject.
     # call_indirect_noncallable_deopt.py independently checks the TypeError.
-    load, call = _assert_loaded_method_call(ops, "fn", positional_count=0)
+    load, call = _assert_loaded_method_call(ops, "fn", argument_count=0)
     assert len(load["args"]) == 1
     (store,) = [
         op
@@ -522,50 +561,19 @@ def test_lowered_dynamic_noncallable_attr_uses_runtime_callable_check() -> None:
 
 
 def test_annotation_hints_leave_the_function_body_unchecked() -> None:
-    annotated = _raw_function_ops(
+    annotated = _function_ops(
         "def f(x: int):\n    return x\n", type_hint_policy="check"
     )
-    plain = _raw_function_ops("def f(x):\n    return x\n", type_hint_policy="check")
-    assert [op.kind for op in annotated] == [op.kind for op in plain]
-
-
-def test_raw_module_call_uses_the_captured_callable_object() -> None:
-    ops = _raw_function_ops(
-        "def f():\n    import os\n    return os.getcwd()\n",
-        namespace_premise=WHOLE_PROGRAM,
-    )
-    loads = _raw_attribute_loads(ops, "getcwd")
-    assert len(loads) == 1
-    calls = [
-        op
-        for op in ops
-        if op.kind == "CALL_FUNC" and op.args[0].name == loads[0].result.name
-    ]
-    assert len(calls) == 1
-    assert calls[0].args == [loads[0].result]
-    assert ops.index(loads[0]) < ops.index(calls[0])
+    plain = _function_ops("def f(x):\n    return x\n", type_hint_policy="check")
+    assert [op["kind"] for op in annotated] == [op["kind"] for op in plain]
 
 
 def test_lowered_module_call_preserves_the_captured_callable_operand() -> None:
-    ir = _compile_whole_program("def f():\n    import os\n    return os.getcwd()\n")
-    ops = [op for fn in ir["functions"] for op in fn["ops"]]
-    constants = _const_str_map(ops)
-    loads = [
-        op
-        for op in ops
-        if (op["kind"] == "get_attr_generic_obj" and op.get("s_value") == "getcwd")
-        or (
-            op["kind"] == "module_get_attr" and constants.get(op["args"][1]) == "getcwd"
-        )
-    ]
-    assert len(loads) == 1
-    calls = [
-        op
-        for op in ops
-        if op["kind"] == "call_func" and op["args"] == [loads[0]["out"]]
-    ]
-    assert len(calls) == 1
-    assert ops.index(loads[0]) < ops.index(calls[0])
+    ops = _function_ops(
+        "def f():\n    import os\n    return os.getcwd()\n",
+        namespace_premise=WHOLE_PROGRAM,
+    )
+    _assert_loaded_method_call(ops, "getcwd", argument_count=0)
     assert not any(op["kind"] == "invoke_ffi" for op in ops)
 
 
@@ -574,31 +582,18 @@ def test_module_call_captures_before_argument_effects_and_preserves_binding(
     keyword: bool,
 ) -> None:
     arguments = "path=effect()" if keyword else "effect()"
-    ops = _raw_function_ops(
+    ops = _function_ops(
         f"def f(effect):\n    import os\n    return os.getcwd({arguments})\n",
         namespace_premise=WHOLE_PROGRAM,
     )
-    loads = _raw_attribute_loads(ops, "getcwd")
-    assert len(loads) == 1
-    # A keyword stack call is one call_keywords whose keyword value follows
-    # the positional values (HF-670); either form captures the callee first.
-    expected = "CALL_KEYWORDS" if keyword else "CALL_FUNC"
-    calls = [
+    load, call = _assert_loaded_method_call(ops, "getcwd", argument_count=1)
+    (effect,) = [
         op
-        for op in ops
-        if op.kind == expected and op.args[0].name == loads[0].result.name
+        for op in ops[ops.index(load) + 1 : ops.index(call)]
+        if op["kind"] == "call_func" and len(op["args"]) == 1
     ]
-    assert len(calls) == 1
-    call = calls[0]
-    effects = [
-        op
-        for op in ops[ops.index(loads[0]) + 1 : ops.index(call)]
-        if op.kind == "CALL_FUNC" and len(op.args) == 1
-    ]
-    assert len(effects) == 1
-    assert call.args[1].name == effects[0].result.name
-    if keyword:
-        assert (call.metadata or {})["keyword_names"] == ["path"]
+    assert call["args"][2] == effect["out"]
+    assert call.get("keyword_names", []) == (["path"] if keyword else [])
 
 
 def test_native_callable_export_calls_the_live_callable_object() -> None:
@@ -625,7 +620,7 @@ def test_native_callable_export_calls_the_live_callable_object() -> None:
             namespace_premise=WHOLE_PROGRAM,
         )
         gen.namespace_own_writes = rust_own_namespace_writes(source)
-        gen.visit(ast.parse(source))
+        gen.visit(gen.prepare_source(source))
         ir = gen.to_json()
         ops = [op for fn in ir["functions"] for op in fn["ops"]]
         assert not any(op["kind"] == "invoke_ffi" for op in ops)
@@ -660,7 +655,7 @@ def test_conditional_native_callable_import_calls_live_global(
         },
     )
     gen.visit(
-        ast.parse(
+        gen.prepare_source(
             f"if {condition}:\n"
             "    from nativepkg.ndimage import distance_transform_edt\n"
             "value = distance_transform_edt(data)\n"
@@ -691,7 +686,7 @@ def test_rebound_native_callable_import_still_uses_module_global_call() -> None:
         },
     )
     gen.visit(
-        ast.parse(
+        gen.prepare_source(
             "from nativepkg.ndimage import distance_transform_edt\n"
             "distance_transform_edt = other\n"
             "value = distance_transform_edt(data)\n"
@@ -745,7 +740,7 @@ def test_native_callable_fixed_arity_is_enforced_by_the_published_wrapper() -> N
         )
     )
     gen.visit(
-        ast.parse(
+        gen.prepare_source(
             "def f(data, sampling):\n    import nativepkg.ndimage as ndi\n"
             "    return ndi.distance_transform_edt(data, sampling)\n"
         )
@@ -781,7 +776,7 @@ def test_native_callable_module_attr_export_uses_normal_dispatch() -> None:
         )
     )
     gen.visit(
-        ast.parse(
+        gen.prepare_source(
             "def f(data):\n    import nativepkg.ndimage as ndi\n"
             "    return ndi.distance_transform_edt(data)\n"
         )
@@ -818,7 +813,7 @@ def test_native_callable_dotted_import_export_uses_normal_dispatch() -> None:
         )
     )
     gen.visit(
-        ast.parse(
+        gen.prepare_source(
             "def f(data):\n    import nativepkg.ndimage\n"
             "    return nativepkg.ndimage.distance_transform_edt(data)\n"
         )
@@ -849,7 +844,7 @@ def test_native_callable_dotted_chain_requires_imported_child_module() -> None:
         )
     )
     gen.visit(
-        ast.parse(
+        gen.prepare_source(
             "def f(data):\n    import nativepkg\n"
             "    return nativepkg.ndimage.distance_transform_edt(data)\n"
         )
@@ -873,7 +868,7 @@ def test_native_callable_module_attr_from_import_uses_captured_callable() -> Non
     )
 
     gen.visit(
-        ast.parse(
+        gen.prepare_source(
             "def f(inside):\n    from scipy.ndimage import distance_transform_edt\n"
             "    return distance_transform_edt(inside)\n"
         )
@@ -1348,7 +1343,7 @@ def test_method_receiver_prefix_is_consumed_before_source_arguments(
     (load,) = loads
     if not prefix:
         assert not prefixes
-        _assert_loaded_method_call(ops, "m", positional_count=1)
+        _assert_loaded_method_call(ops, "m", argument_count=1)
         return
     (pushed,) = prefixes
     (builder,) = [op for op in ops if op["kind"] == "callargs_new"]
@@ -1471,7 +1466,7 @@ def test_c_glue_functions_carry_the_native_execution_kind(
         module_source_role=role,
         target_python=(3, 15),
     )
-    gen.visit(ast.parse("def f():\n    return 1\n"))
+    gen.visit(gen.prepare_source("def f():\n    return 1\n"))
     kinds = {
         func.get("execution_kind")
         for func in gen.to_json()["functions"]

@@ -113,7 +113,12 @@ def test_serial_lowering_mutation_does_not_change_discovery_tree(
     tree = frontend_worker._resolve_tree_for_serial_frontend_module(
         "app", path, lowering_context=context, logical_source_path=str(path)
     )
-    gen = SimpleTIRGenerator(module_source_role="user")
+    gen = SimpleTIRGenerator(module_name="app", module_source_role="user")
+    from molt.cli.source_body_publication import inline_callable_bodies
+
+    gen.source_callable_bodies = inline_callable_bodies(
+        source, "app", str(path), gen.target_python, "main", gen.namespace_premise
+    )
     gen.visit(tree)
     assert any(
         isinstance(node, ast.Attribute) and node.attr == "_Private__value"
@@ -369,7 +374,7 @@ def test_serial_payload_uses_serialized_module_owners_without_rewriting_records(
     None
 ):
     gen = SimpleTIRGenerator(module_name="app", module_source_role="user")
-    gen.visit(ast.parse("def answer(value):\n    return value + 1\n"))
+    gen.visit(gen.prepare_source("def answer(value):\n    return value + 1\n"))
     document = gen.to_json(scope="module")
     assert "molt_main" in gen.func_code_ids
     assert "molt_main" not in document["code_slots"]
@@ -654,7 +659,7 @@ def test_source_callable_receipt_binds_exact_worker_input(tmp_path: Path) -> Non
     owner = (1, 0, 1, 18, "FunctionDef")
     ops = [{"kind": "trace_enter_slot", "value": 1}, {"kind": "trace_exit"}]
     encoded = msgspec.msgpack.encode(
-        (source.source_sha256, 15, False, [(owner, ["x"], [], ops)])
+        (source.source_sha256, 15, False, [(owner, ["x"], [], ops)], [])
     )
     digest = hashlib.sha256(encoded).hexdigest()
     path = tmp_path / "callable-bodies" / digest[:2] / f"{digest}.msgpack"

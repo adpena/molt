@@ -6,6 +6,7 @@ import hashlib
 import json
 import re
 
+from tools.gen_runtime_names import load_names
 from tools.op_kinds.render_wire import variant
 from tools.wasm_abi_gen.manifest import WasmAbiManifestError
 
@@ -708,7 +709,8 @@ def render_rust_method_site_storage(data: dict) -> str:
     defaults = layout["max_defaults"]
     empty = layout["empty_class"]
     lookups = layout["lookups"]
-    lookup_order = ("ordinary", "enter", "exit")
+    lookup_order = ("ordinary", "enter", "exit", "aenter", "aexit")
+    names = load_names()
     if (
         len(fields) != len(set(fields))
         or any(not re.fullmatch(r"[a-z][a-z0-9_]*", field) for field in fields)
@@ -732,6 +734,10 @@ def render_rust_method_site_storage(data: dict) -> str:
         *(
             f"pub const METHOD_SITE_LOOKUP_{key.upper()}: u64 = {lookups[key]};"
             for key in lookup_order
+        ),
+        *(
+            f"pub const METHOD_SITE_SPECIAL_{key.upper()}: &str = {json.dumps(names['Dunder' + key.capitalize()])};"
+            for key in lookup_order[1:]
         ),
         "",
         "#[repr(C)]",

@@ -16,6 +16,8 @@ from molt.compiler_analysis.python_source_keys import python_ast_digest
 from molt.frontend import compile_to_tir
 from tests.compiled_declaration_support import compiled_declaration
 
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
+
 
 def code_named(code: types.CodeType, name: str) -> types.CodeType:
     return next(

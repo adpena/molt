@@ -47,6 +47,10 @@ from molt.cli.module_source import _ModuleSourceLease
 
 from molt.frontend import ClassId
 
+import pytest
+
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
+
 CK = importlib.import_module("molt.cli.cache_keys")
 MC = importlib.import_module("molt.cli.module_cache")
 
@@ -243,9 +247,8 @@ def test_source_producers_round_trip_tag_names_and_large_literal_container_keys(
     previous = sys.get_int_max_str_digits()
     try:
         sys.set_int_max_str_digits(640)
-        tree = ast.parse(text)
         generator = SimpleTIRGenerator(module_source_role="user")
-        generator.visit(tree)
+        generator.visit(generator.prepare_source(text))
         ir = generator.to_json(scope="module")
         result = _module_frontend_payload(
             generator,
@@ -303,7 +306,7 @@ def test_source_producers_round_trip_tag_names_and_large_literal_container_keys(
         assert _digest(result) != _digest(changed)
         for original, reordered in ((ordered, reversed_order), (named, reversed_named)):
             other = SimpleTIRGenerator(module_source_role="user")
-            other.visit(ast.parse(text.replace(original, reordered)))
+            other.visit(other.prepare_source(text.replace(original, reordered)))
             other_ir = other.to_json()
             assert other_ir["functions"] != result["functions"]
             assert CK._cache_payload_digest(other_ir) != CK._cache_payload_digest(ir)

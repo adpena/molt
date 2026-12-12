@@ -13,6 +13,8 @@ from molt.compiler_analysis.python_function_kind import FunctionKind
 from tests.class_model_support import class_model
 from tests.source_declaration_support import module_function
 
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
+
 
 def _definer_facts(module: str, name: str, kind: FunctionKind) -> dict[str, object]:
     return {
@@ -77,7 +79,9 @@ def test_explicit_native_source_selection_controls_emitted_functions(
         },
     )
     generator.visit(
-        ast.parse("def run():\n    return 1\ndef helper():\n    return 2\n")
+        generator.prepare_source(
+            "def run():\n    return 1\ndef helper():\n    return 2\n"
+        )
     )
     functions = generator.to_json()["functions"]
     emitted = {
@@ -104,7 +108,7 @@ def assert_bound(source: str, name: str = "run") -> None:
         stdlib_allowlist=set(),
         native_python_exports={f"nativepkg.ops.{name}"},
     )
-    generator.visit(ast.parse(source))
+    generator.visit(generator.prepare_source(source))
     operations = [
         op for function in generator.to_json()["functions"] for op in function["ops"]
     ]
@@ -219,7 +223,7 @@ def test_shared_native_dispatch_is_total_before_import_refusal(
         native_python_exports=set() if metadata_only else {"nativepkg.ops.run"},
         native_callable_exports=exports,
     )
-    generator.visit(ast.parse("import nativepkg.ops as ops\n"))
+    generator.visit(generator.prepare_source("import nativepkg.ops as ops\n"))
     node = ast.parse(call).body[0].value
     result = generator._try_emit_imported_module_direct_or_task_call(
         "nativepkg.ops",
@@ -311,7 +315,7 @@ def test_hybrid_or_unlinked_import_never_mints_native_function_hint(
         source = "def invoke():\n" + "".join(
             "    " + line + "\n" for line in body.splitlines()
         )
-    generator.visit(ast.parse(source))
+    generator.visit(generator.prepare_source(source))
     operations = [
         op for function in generator.to_json()["functions"] for op in function["ops"]
     ]
@@ -388,7 +392,7 @@ def test_published_native_class_collision_uses_object_before_argument_effects(
         source = "def invoke():\n" + "".join(
             "    " + line + "\n" for line in source.splitlines()
         )
-    generator.visit(ast.parse(source))
+    generator.visit(generator.prepare_source(source))
     functions = generator.to_json()["functions"]
     assert not any(
         op["kind"]
@@ -433,7 +437,9 @@ def test_asyncio_intrinsic_hint_requires_link_and_native_authority(
         native_python_exports={f"asyncio.{name}"} if native else set(),
     )
     generator.visit(
-        ast.parse(f"from asyncio import {name} as operation\nalias = operation\n")
+        generator.prepare_source(
+            f"from asyncio import {name} as operation\nalias = operation\n"
+        )
     )
     assert f"py.asyncio.{name}" not in repr(generator.to_json())
     assert "operation" not in generator._module_attr_type_hints
@@ -449,7 +455,9 @@ def test_linked_asyncio_intrinsic_hint_preserves_source_authority(
         direct_call_modules={"__main__", "asyncio"},
         **_definer_facts("asyncio", name, kind),
     )
-    generator.visit(ast.parse(f"from asyncio import {name} as operation\n"))
+    generator.visit(
+        generator.prepare_source(f"from asyncio import {name} as operation\n")
+    )
     hint = generator._module_attr_type_hints["operation"]
     if kind is FunctionKind.SYNC:
         assert hint == f"Func:py.asyncio.{name}"
@@ -530,7 +538,7 @@ def test_native_method_spelling_evaluates_callee_and_argument_once(
         + callee.format(name=method)
         + "(effect())\n"
     )
-    generator.visit(ast.parse(source))
+    generator.visit(generator.prepare_source(source))
     operations = next(
         f["ops"] for f in generator.to_json()["functions"] if f["name"] == "molt_main"
     )
@@ -545,7 +553,7 @@ def test_untyped_receiver_is_retained_and_argument_evaluated_once(
     receiver = "factory()" if factory else "receiver"
     generator = SimpleTIRGenerator()
     generator.visit(
-        ast.parse(
+        generator.prepare_source(
             f"def invoke(receiver, factory, effect):\n    return {receiver}.{method}(effect())\n"
         )
     )
@@ -578,7 +586,9 @@ def test_published_callable_does_not_inherit_string_method_arity(
         native_python_exports={f"nativepkg.ops.{method}"},
     )
     generator.visit(
-        ast.parse(f"import nativepkg.ops as ops\nops.{method}({arguments})\n")
+        generator.prepare_source(
+            f"import nativepkg.ops as ops\nops.{method}({arguments})\n"
+        )
     )
     assert any(
         op["kind"]
@@ -607,7 +617,9 @@ def test_native_publication_precedes_imported_intrinsic_specialization(
         native_python_exports={f"{module}.{name}"},
     )
     generator.visit(
-        ast.parse(f"import {module} as provider\nprovider.{name}(effect())\n")
+        generator.prepare_source(
+            f"import {module} as provider\nprovider.{name}(effect())\n"
+        )
     )
     operations = next(
         f["ops"] for f in generator.to_json()["functions"] if f["name"] == "molt_main"
@@ -640,7 +652,7 @@ def test_exact_receiver_retains_specialized_method_with_one_callback(
     if not receiver.startswith("bytearray"):
         source = "def invoke(effect):\n    return " + source
         function_name = "py.__main__.invoke"
-    generator.visit(ast.parse(source))
+    generator.visit(generator.prepare_source(source))
     operations = next(
         f["ops"] for f in generator.to_json()["functions"] if f["name"] == function_name
     )
@@ -668,7 +680,7 @@ def test_malformed_literal_format_evaluates_arguments_before_error(
         source = "def invoke(effect):\n    return " + source
         function_name = "py.__main__.invoke"
     generator = SimpleTIRGenerator()
-    generator.visit(ast.parse(source))
+    generator.visit(generator.prepare_source(source))
     operations = next(
         f["ops"] for f in generator.to_json()["functions"] if f["name"] == function_name
     )
@@ -685,7 +697,7 @@ def test_unspecialized_bytes_strip_family_captures_callee_before_one_argument(
 ) -> None:
     source = f"{receiver}.{method}(effect())\n"
     generator = SimpleTIRGenerator()
-    generator.visit(ast.parse(source))
+    generator.visit(generator.prepare_source(source))
     operations = next(
         f["ops"] for f in generator.to_json()["functions"] if f["name"] == "molt_main"
     )
@@ -718,7 +730,7 @@ def test_receiver_fast_paths_never_drop_keyword_or_expansion_effects(
         and n.func.id == "effect"
     ]
     generator = SimpleTIRGenerator()
-    generator.visit(tree)
+    generator.visit(generator.prepare_source(source))
     operations = next(
         f["ops"]
         for f in generator.to_json()["functions"]
@@ -763,7 +775,7 @@ def test_replace_keyword_specialization_is_minor_and_receiver_owned(
 ) -> None:
     generator = SimpleTIRGenerator(target_python=(3, minor))
     source = f"{receiver}.replace({old}, {new}, count=effect())\n"
-    generator.visit(ast.parse(source))
+    generator.visit(generator.prepare_source(source))
     operations = next(
         f["ops"] for f in generator.to_json()["functions"] if f["name"] == "molt_main"
     )
@@ -796,7 +808,7 @@ def test_field_before_bad_format_brace_is_owned_by_actual_formatter(
         source = "def invoke(effect):\n    return " + source
         function_name = "py.__main__.invoke"
     generator = SimpleTIRGenerator()
-    generator.visit(ast.parse(source))
+    generator.visit(generator.prepare_source(source))
     operations = next(
         f["ops"] for f in generator.to_json()["functions"] if f["name"] == function_name
     )
@@ -819,8 +831,8 @@ def test_field_before_bad_format_brace_is_owned_by_actual_formatter(
 )
 def test_dynamic_bytearray_mutation_retires_length_fact(mutation: str) -> None:
     generator = SimpleTIRGenerator()
-    generator.visit(ast.parse("ba = bytearray(4)\n"))
+    generator.visit(generator.prepare_source("ba = bytearray(4)\n"))
     assert generator.bytearray_len_hints.get("ba") == 4
     generator = SimpleTIRGenerator()
-    generator.visit(ast.parse("ba = bytearray(4)\n" + mutation + "\n"))
+    generator.visit(generator.prepare_source("ba = bytearray(4)\n" + mutation + "\n"))
     assert "ba" not in generator.bytearray_len_hints

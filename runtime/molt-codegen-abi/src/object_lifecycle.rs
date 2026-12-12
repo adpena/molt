@@ -680,6 +680,8 @@ pub fn generate_type_of<B: FrameBuilder>(
 
 /// Tuple constructor used to materialize a sole starred argument.
 pub const TYPE_TAG_TUPLE: i64 = 9;
+/// Dictionary constructor for expanded class keywords.
+pub const TYPE_TAG_DICT: i64 = 10;
 
 /// The builtin-type tag of `object` (`BUILTIN_TYPE` operand; the frontend's
 /// `BUILTIN_TYPE_TAGS`, the runtime's `builtin_type_bits`).

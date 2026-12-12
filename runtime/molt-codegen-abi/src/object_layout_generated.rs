@@ -476,6 +476,12 @@ pub const METHOD_SITE_NO_DICT: u64 = u64::MAX;
 pub const METHOD_SITE_LOOKUP_ORDINARY: u64 = 0;
 pub const METHOD_SITE_LOOKUP_ENTER: u64 = 1;
 pub const METHOD_SITE_LOOKUP_EXIT: u64 = 2;
+pub const METHOD_SITE_LOOKUP_AENTER: u64 = 3;
+pub const METHOD_SITE_LOOKUP_AEXIT: u64 = 4;
+pub const METHOD_SITE_SPECIAL_ENTER: &str = "__enter__";
+pub const METHOD_SITE_SPECIAL_EXIT: &str = "__exit__";
+pub const METHOD_SITE_SPECIAL_AENTER: &str = "__aenter__";
+pub const METHOD_SITE_SPECIAL_AEXIT: &str = "__aexit__";
 
 #[repr(C)]
 struct MethodSiteRecord {
@@ -536,6 +542,8 @@ pub const METHOD_SITE_LAYOUT_ABI: u64 = crate::fingerprint_words([
     METHOD_SITE_LOOKUP_ORDINARY,
     METHOD_SITE_LOOKUP_ENTER,
     METHOD_SITE_LOOKUP_EXIT,
+    METHOD_SITE_LOOKUP_AENTER,
+    METHOD_SITE_LOOKUP_AEXIT,
 ]);
 
 /// No table entry supplies this allocation's extent.

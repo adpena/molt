@@ -19,6 +19,7 @@ from molt.compiler_analysis.python_binding_facts import reachable_statement_pref
 from molt.python_private_names import python_definition_name
 
 from molt.frontend._types import (
+    SourceCallableDecision,
     _MOLT_CLOSURE_PARAM,
     GEN_CONTROL_SIZE,
     FuncInfo,
@@ -314,7 +315,10 @@ class FunctionVisitorMixin(GeneratorMixinBase):
                 if hint is not None:
                     self._apply_hint_to_value(arg.arg, value, hint)
                 self.locals[arg.arg] = value
-            if not self._adopt_source_callable(node, params, generated=is_gpu_kernel):
+            if (
+                self._enter_direct_callable(node, params, generated=is_gpu_kernel)
+                != SourceCallableDecision.ACCEPTED
+            ):
                 self._prebox_scope_cell_vars(
                     cell_plan.captured, private_cells=cell_plan.private
                 )
@@ -386,7 +390,7 @@ class FunctionVisitorMixin(GeneratorMixinBase):
             params = [arg.arg for arg in arg_nodes]
 
             defaults = self._emit_function_default_values(
-                node.args.defaults, node.args.kw_defaults, kwonly_names
+                node.args.defaults, node.args.kw_defaults, kwonly_names, owner=node
             )
             free_vars, free_var_hints, closure_val, has_closure = (
                 self._capture_lexical_closure(self._cached_free_vars_raw(node))
@@ -529,7 +533,7 @@ class FunctionVisitorMixin(GeneratorMixinBase):
         params = [arg.arg for arg in arg_nodes]
 
         defaults = self._emit_function_default_values(
-            node.args.defaults, node.args.kw_defaults, kwonly_names
+            node.args.defaults, node.args.kw_defaults, kwonly_names, owner=node
         )
         free_vars, free_var_hints, closure_val, has_closure = (
             self._capture_lexical_closure(self._cached_free_vars_raw(node))
@@ -624,7 +628,10 @@ class FunctionVisitorMixin(GeneratorMixinBase):
                 if hint is not None:
                     self._apply_hint_to_value(arg.arg, value, hint)
                 self.locals[arg.arg] = value
-            if not self._adopt_source_callable(node, params):
+            if (
+                self._enter_direct_callable(node, params)
+                != SourceCallableDecision.ACCEPTED
+            ):
                 self._prebox_scope_cell_vars(
                     cell_plan.captured, private_cells=cell_plan.private
                 )

@@ -17,6 +17,8 @@ from tests.cli.frontend_test_support import prepare_entry_analysis
 from tests.process_guard_common import install_module_view, run_custody_subject_process
 from tests.python_environment_test_support import create_test_venv
 
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
+
 
 def test_cli_typecheck_authority_is_single_home() -> None:
     for name in ("_collect_py_files", "_run_ty_check", "check"):
@@ -393,7 +395,6 @@ def test_lowering_verifies_export_against_the_admitted_module_source(
 def test_nested_callables_read_only_their_own_exported_facts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import ast
 
     from molt.frontend import SimpleTIRGenerator
     from molt.type_facts import TypeFacts
@@ -409,7 +410,7 @@ def test_nested_callables_read_only_their_own_exported_facts(
     monkeypatch.setattr(TypeFacts, "hints_for_function", record)
     generator = SimpleTIRGenerator(module_name="pkg.sample", type_facts=TypeFacts())
     generator.visit(
-        ast.parse(
+        generator.prepare_source(
             "def read(x): return x\n"
             "def molt_main(x): return x\n"
             "def outer():\n"

@@ -65,6 +65,7 @@ class _GeneratorProtocolAttrs(Protocol):
     _expr_col: tuple[int, int] | None
     _expr_line: tuple[int, int] | None
     _gpu_body_origin_candidates: dict[int, dict[str, Any]]
+    _inline_source: tuple[ast.Module, str, str] | None
     _lexical_dependency_cache: PythonDependencyAuthority | None
     _lexical_dependency_index: PythonBindingIndex | None
     _list_int_containers: set[str]
@@ -75,6 +76,7 @@ class _GeneratorProtocolAttrs(Protocol):
     _op_by_result: dict[str, MoltOp]
     _source_callable_nodes: dict[ast.AST, SourceCallableBody]
     _source_is_stdlib_module: Any
+    _source_tuple_slots: dict[ast.AST, int]
     _statement_site: tuple[int, int, int | None, int | None] | None
     active_exceptions: list[ActiveException]
     annotation_name_counter: Any
@@ -149,4 +151,3 @@ class _GeneratorProtocolAttrs(Protocol):
     global_elem_hints: dict[str, TypeHint]
     global_imported_attr_names: dict[str, str]
     global_imported_module_attr_mutations: set[tuple[str, str]]
-    global_imported_module_provenance: dict[str, frozenset[str]]

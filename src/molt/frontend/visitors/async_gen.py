@@ -32,7 +32,6 @@ from molt.frontend._types import (
     GEN_YIELD_FROM_OFFSET,
     AsyncFrameSlot,
     AsyncFrameSlotRole,
-    AsyncContextExit,
     MoltOp,
     MoltValue,
     FunctionDefinitionValues,
@@ -179,25 +178,7 @@ class AsyncGenVisitorMixin(GeneratorMixinBase):
                 "context expression did not lower",
             )
 
-        aenter_fn = MoltValue(self.next_var(), type_hint="Any")
-        self.emit(
-            MoltOp(
-                kind="GETATTR_SPECIAL_OBJ",
-                args=[ctx_val, "__aenter__"],
-                result=aenter_fn,
-            )
-        )
-        aexit_fn = MoltValue(self.next_var(), type_hint="Any")
-        self.emit(
-            MoltOp(
-                kind="GETATTR_SPECIAL_OBJ",
-                args=[ctx_val, "__aexit__"],
-                result=aexit_fn,
-            )
-        )
-        exit_action = AsyncContextExit(self._new_scratch_cell(aexit_fn))
-        enter_val = self._emit_context_entry(exit_action, aenter_fn)
-
+        exit_action, enter_val = self._emit_loaded_context_entry(ctx_val, is_async=True)
         self._emit_context_body(node, enter_val, exit_action)
         return None
 
@@ -478,10 +459,11 @@ class AsyncGenVisitorMixin(GeneratorMixinBase):
         )
         self._store_compiler_local(pair_home, sent_pair)
         self.emit(MoltOp(kind="ELSE", args=[], result=MoltValue("none")))
-        err_val = self._emit_exception_new(
-            "TypeError", "can't send non-None to a non-generator iterator"
+        sent_pair = MoltValue(self.next_var(), type_hint="tuple")
+        self._emit_intrinsic_call(
+            "molt_iterator_send", [iter_obj, pending_send], result=sent_pair
         )
-        self._emit_raise(err_val, origin=True)
+        self._store_compiler_local(pair_home, sent_pair)
         self.emit(MoltOp(kind="END_IF", args=[], result=MoltValue("none")))
         self.emit(MoltOp(kind="END_IF", args=[], result=MoltValue("none")))
         self.emit(MoltOp(kind="LOOP_CONTINUE", args=[], result=MoltValue("none")))

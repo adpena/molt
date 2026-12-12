@@ -207,7 +207,7 @@ fn inplace_method(op: Operator) -> &'static str {
     }
 }
 
-fn mapping_write_scope(method: &str) -> Option<MappingWriteScope> {
+pub(crate) fn mapping_write_scope(method: &str) -> Option<MappingWriteScope> {
     match builtin_method_effect(BuiltinContainer::Dict, method)? {
         BuiltinMethodEffect::Writes(scope) => Some(scope),
         BuiltinMethodEffect::Observes | BuiltinMethodEffect::Binds => None,

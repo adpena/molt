@@ -279,7 +279,6 @@ pub(super) struct OwnerSession {
     revisions: SourceRevisions,
     held_initializers: BTreeMap<String, initializers::HeldInitializer>,
     held_application: Option<molt_ir::addressed_program::AddressedProgram>,
-    pending_initializers: BTreeMap<String, initializers::PendingInitializer>,
     initializer_owners: HashMap<FunctionDigest, String>,
 }
 
@@ -434,7 +433,6 @@ impl OwnerSession {
             self.revisions.slots.clear();
             self.held_initializers.clear();
             self.held_application = None;
-            self.pending_initializers.clear();
             self.initializer_owners.clear();
             self.program = program::ProgramState::default();
             self.evaluation = OwnerEvaluationCache::default();

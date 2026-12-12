@@ -24,6 +24,8 @@ from molt.frontend.frontend_diagnostics_generated import (
 )
 from tools import gen_frontend_diagnostics as GEN
 
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
+
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -267,7 +269,7 @@ def test_missing_expression_lowering_refuses_without_an_executable_placeholder(
 
     monkeypatch.setattr(generator, "visit_Name", lower_name)
     with pytest.raises(CompatibilityError) as raised:
-        generator.visit(ast.parse(source))
+        generator.visit(generator.prepare_source(source))
     issue = raised.value.issue
     assert issue.feature == feature
     assert issue.diagnostic_code == code

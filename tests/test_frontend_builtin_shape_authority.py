@@ -15,10 +15,12 @@ from molt.frontend import (
 from molt.frontend._types import BUILTIN_TYPE_TAGS
 from molt.frontend.diagnostics import FrontendRejection
 
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
+
 
 def _raw_ops(source: str) -> list[MoltOp]:
     generator = SimpleTIRGenerator()
-    generator.visit(ast.parse(source))
+    generator.visit(generator.prepare_source(source))
     return generator.funcs_map["molt_main"]["ops"]
 
 
@@ -152,7 +154,9 @@ def test_callable_body_uses_its_activation_builtin_namespace(
     arguments: str,
 ) -> None:
     generator = SimpleTIRGenerator()
-    generator.visit(ast.parse(f"def value():\n    return {name}({arguments})\n"))
+    generator.visit(
+        generator.prepare_source(f"def value():\n    return {name}({arguments})\n")
+    )
     ops = generator.funcs_map["py.__main__.value"]["ops"]
     constants = {op.result.name: op.args[0] for op in ops if op.kind == "CONST_STR"}
     callee = next(
@@ -183,7 +187,7 @@ def test_rebound_global_or_import_alias_cannot_bypass_live_dispatch(
     source: str, method: str | None
 ) -> None:
     generator = SimpleTIRGenerator()
-    generator.visit(ast.parse(source))
+    generator.visit(generator.prepare_source(source))
     ops = generator.funcs_map["py.__main__.value"]["ops"]
     assert not any(op.kind == "FLOAT_FROM_OBJ" for op in ops)
     if method is None:
@@ -298,7 +302,7 @@ def test_stale_receiver_hints_cannot_authorize_any_builtin_method_family(
 def test_python_method_annotation_does_not_certify_its_return_lane(policy: str) -> None:
     generator = SimpleTIRGenerator(type_hint_policy=policy)
     generator.visit(
-        ast.parse(
+        generator.prepare_source(
             "class Owner:\n"
             "    def value(self) -> list:\n"
             "        if self:\n"
@@ -324,7 +328,7 @@ def test_known_constructor_result_survives_callbackful_invocation() -> None:
 def test_proven_list_constructor_uses_original_operand_extension(callee: str) -> None:
     prefix = "constructor = list\n" if callee == "constructor" else ""
     generator = SimpleTIRGenerator()
-    generator.visit(ast.parse(prefix + f"result = {callee}((1, 2))\n"))
+    generator.visit(generator.prepare_source(prefix + f"result = {callee}((1, 2))\n"))
     ops = generator.funcs_map["molt_main"]["ops"]
     constants = {
         op.result.name: op.args[0]
@@ -537,7 +541,9 @@ def test_proven_builtin_binding_does_not_prove_exact_protocol_result(
     # PyObject_Str, PyObject_Repr and PyObject_Format accept str subclasses.
     # Proving the callee's identity cannot prove the user's hook result exact.
     generator = SimpleTIRGenerator()
-    generator.visit(ast.parse(f"def convert(source):\n    return {expression}\n"))
+    generator.visit(
+        generator.prepare_source(f"def convert(source):\n    return {expression}\n")
+    )
     conversions = [
         op
         for function in generator.funcs_map.values()
@@ -551,7 +557,9 @@ def test_proven_builtin_binding_does_not_prove_exact_protocol_result(
 @pytest.mark.parametrize("expression", ['str("EXACT")', "str(123)", "str(True)"])
 def test_proven_builtin_string_constructor_keeps_exact_result(expression: str) -> None:
     generator = SimpleTIRGenerator()
-    generator.visit(ast.parse(f"def convert():\n    return {expression}\n"))
+    generator.visit(
+        generator.prepare_source(f"def convert():\n    return {expression}\n")
+    )
     conversions = [
         op
         for function in generator.funcs_map.values()

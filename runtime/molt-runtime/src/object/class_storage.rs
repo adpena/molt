@@ -153,6 +153,23 @@ impl ClassSemanticPolicy {
             if (!self.immutable || super::class_set_immutable(py, class))
                 && (self.basetype || super::class_set_not_base(py, class))
             {
+                // Inherit the first collection category and any match-self
+                // support through the C3 order before exposing this class.
+                let mut flags = class_pattern_flags(class);
+                for &base in crate::builtins::type_ops::class_mro_view(py, class)
+                    .iter()
+                    .skip(1)
+                {
+                    if let Some(ptr) = crate::obj_from_bits(base).as_ptr() {
+                        let parent = class_pattern_flags(ptr);
+                        flags |= if flags & COLLECTION_FLAGS == 0 {
+                            parent
+                        } else {
+                            parent & !COLLECTION_FLAGS
+                        };
+                    }
+                }
+                class_install_pattern_flags(class, flags);
                 class_declare(class, ClassDeclaration::SemanticPolicySealed);
                 drop(retired_module);
                 true
@@ -332,6 +349,65 @@ unsafe fn class_declarations_word<'a>(ptr: *mut u8) -> &'a super::MoltAuxWord {
 
 // Mutable semantic state shares the existing declaration word, outside the
 // monotonic declaration bits. The packed layout-policy word has no free bits.
+// Bits 48..50 sit above the builtin exception kind (32..47).
+// Encode protocol flags separately from C's physical flag positions.
+pub(crate) type PatternFlags = std::os::raw::c_ulong;
+use molt_cpython_abi::abi_types::{
+    _Py_TPFLAGS_MATCH_SELF, Py_TPFLAGS_MAPPING, Py_TPFLAGS_SEQUENCE,
+};
+pub(crate) const COLLECTION_FLAGS: PatternFlags = Py_TPFLAGS_MAPPING | Py_TPFLAGS_SEQUENCE;
+const fn encode_patterns(flags: PatternFlags) -> u64 {
+    ((flags & COLLECTION_FLAGS) as u64) << 43
+        | (((flags & _Py_TPFLAGS_MATCH_SELF) != 0) as u64) << 50
+}
+pub(crate) unsafe fn class_pattern_flags(class: *mut u8) -> PatternFlags {
+    let word = unsafe { class_declarations_word(class) }.load(super::AtomicOrdering::Acquire);
+    ((word >> 43) as PatternFlags & COLLECTION_FLAGS)
+        | (((word >> 50) as PatternFlags & 1) * _Py_TPFLAGS_MATCH_SELF)
+}
+pub(crate) unsafe fn class_install_pattern_flags(class: *mut u8, flags: PatternFlags) {
+    let bits = encode_patterns(flags);
+    if bits == 0 {
+        return;
+    }
+    let replace = encode_patterns(if flags & COLLECTION_FLAGS == 0 {
+        0
+    } else {
+        COLLECTION_FLAGS
+    });
+    unsafe {
+        let _ = class_declarations_word(class).try_update(
+            super::AtomicOrdering::AcqRel,
+            super::AtomicOrdering::Acquire,
+            |old| Some((old & !replace) | bits),
+        );
+    }
+}
+pub(crate) unsafe fn class_register_collection(
+    class: *mut u8,
+    flags: PatternFlags,
+) -> Result<(), molt_cpython_abi::ErrorIndicatorSet> {
+    let flags = flags & COLLECTION_FLAGS;
+    if flags == 0 {
+        return Ok(());
+    }
+    let publish = |ptr| unsafe {
+        class_install_pattern_flags(ptr, flags);
+        molt_cpython_abi::bridge::GLOBAL_BRIDGE.publish_existing_type_flags(
+            MoltObject::from_ptr(ptr).bits(),
+            COLLECTION_FLAGS,
+            flags,
+        )
+    };
+    publish(class)?;
+    let mut result = Ok(());
+    super::class_subclasses::for_each_descendant(class, |child| {
+        if result.is_ok() {
+            result = publish(child);
+        }
+    });
+    result
+}
 const CLASS_STATE_ABSTRACT: u64 = 1 << 63;
 /// The class has been a heap base of some subclass, so a mutation must walk the
 /// subclass edges (`class_subclasses`). Monotone: a released subclass leaves the

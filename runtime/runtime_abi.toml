@@ -223,7 +223,7 @@ fields = [
 ]
 max_defaults = 2
 empty_class = 1
-lookups = { ordinary = 0, enter = 1, exit = 2 }
+lookups = { ordinary = 0, enter = 1, exit = 2, aenter = 3, aexit = 4 }
 
 [allocator_layout]
 # Class zero denotes object storage whose extent is carried outside the table.
@@ -1161,9 +1161,9 @@ type = 2
 
 [[import]]
 name = "exceptiongroup_combine"
-type = 2
+type = 3
 runtime_name = "molt_exceptiongroup_combine"
-callable_arity = 1
+callable_arity = 2
 
 [[import]]
 name = "exceptiongroup_match"
@@ -1212,6 +1212,30 @@ type = 3
 [[import]]
 name = "classmethod_new"
 type = 2
+
+[[import]]
+name = "match_sequence"
+boxed_call = true
+type = 2
+runtime_name = "molt_match_sequence"
+
+[[import]]
+name = "match_mapping"
+boxed_call = true
+type = 2
+runtime_name = "molt_match_mapping"
+
+[[import]]
+name = "match_keys"
+boxed_call = true
+type = 3
+runtime_name = "molt_match_keys"
+
+[[import]]
+name = "match_class"
+boxed_call = true
+type = 6
+runtime_name = "molt_match_class"
 
 [[import]]
 name = "isinstance"
@@ -6210,7 +6234,6 @@ kinds = [
   "set_pop",
   "exception_stack_exit",
   "exception_stack_set_depth",
-  "exceptiongroup_combine",
   "exception_class",
   "exception_context_set",
   "exception_set_last",
@@ -6245,6 +6268,7 @@ kinds = [
   "set_symdiff_update",
   "exception_new",
   "exception_new_from_class",
+  "exceptiongroup_combine",
   "exceptiongroup_match",
 ]
 

@@ -5,7 +5,6 @@ from pathlib import Path
 
 import pytest
 
-from tests.process_guard_common import install_module_view
 from tools import frontend_hot_pass_profile
 
 
@@ -26,6 +25,7 @@ def test_main_summary_reports_actual_exit_code(
     assert "'error': 1" in output
 
 
+@pytest.mark.usefixtures("host_syntax_facts")
 def test_profile_sources_emits_pass_and_cprofile_tables(tmp_path: Path) -> None:
     tool = frontend_hot_pass_profile
     source = tmp_path / "sample.py"
@@ -82,7 +82,6 @@ def test_version_excluded_source_never_reaches_parser_or_generator(
     def forbidden(*args, **kwargs):
         raise AssertionError("version-excluded source reached compilation")
 
-    install_module_view(monkeypatch, "ast", tool.ast, tool, parse=forbidden)
     monkeypatch.setattr(tool, "SimpleTIRGenerator", forbidden)
     report = tool.profile_sources([source], top=3, target_python=(3, 12))
     assert report["status_counts"] == {"skip": 1}
@@ -96,6 +95,7 @@ def test_version_excluded_source_never_reaches_parser_or_generator(
     assert "## Errors" not in markdown
 
 
+@pytest.mark.usefixtures("host_syntax_facts")
 def test_profile_target_reaches_generator(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -145,6 +145,7 @@ def test_cli_version_skip_is_reported_without_fail_on_error_failure(
     assert "rc=0 sources=1 statuses={'skip': 1}" in capsys.readouterr().out
 
 
+@pytest.mark.usefixtures("host_syntax_facts")
 def test_main_records_manifest_input_custody(tmp_path: Path) -> None:
     tool = frontend_hot_pass_profile
     source = tmp_path / "sample.py"

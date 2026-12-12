@@ -1367,7 +1367,6 @@ def test_frontend_plain_imports_carry_their_protocol_operands(module: str) -> No
     """The frontend emits one typed ``import_name`` whose operands are the
     public transaction's (name, globals, locals, fromlist, level); a site that
     keeps the protocol is that call, unchanged."""
-    import ast
     from molt.cli import backend_ir
     from molt.compiler_analysis.python_import_redirects import NO_IMPORT_REDIRECTS
 
@@ -1376,7 +1375,7 @@ def test_frontend_plain_imports_carry_their_protocol_operands(module: str) -> No
         known_modules={"pkg", "pkg.sub"},
         stdlib_allowlist={"pkg", "pkg.sub"},
     )
-    generator.visit(ast.parse(f"def probe():\n    import {module}\n"))
+    generator.visit(generator.prepare_source(f"def probe():\n    import {module}\n"))
     functions = [
         function
         for function in generator.to_json()["functions"]
@@ -1410,14 +1409,13 @@ def test_frontend_plain_imports_carry_their_protocol_operands(module: str) -> No
 def test_frontend_non_fixed_or_unregistered_imports_keep_transactions(
     statement: str,
 ) -> None:
-    import ast
     from molt.cli import backend_ir
     from molt.compiler_analysis.python_import_redirects import NO_IMPORT_REDIRECTS
 
     generator = SimpleTIRGenerator(
         module_name="consumer", known_modules={"pkg", "pkg.sub", "missing"}
     )
-    generator.visit(ast.parse(f"def probe():\n    {statement}\n"))
+    generator.visit(generator.prepare_source(f"def probe():\n    {statement}\n"))
     functions = generator.to_json()["functions"]
     backend_ir.lower_import_names(functions, _sample_registry(), NO_IMPORT_REDIRECTS)
     assert any(
@@ -1433,13 +1431,12 @@ def test_frontend_non_fixed_or_unregistered_imports_keep_transactions(
 
 
 def test_observable_intrinsic_import_calls_keep_transaction_semantics() -> None:
-    import ast
     from copy import deepcopy
     from molt.cli import backend_ir
 
     generator = SimpleTIRGenerator(module_name="consumer")
     generator.visit(
-        ast.parse(
+        generator.prepare_source(
             "from _intrinsics import require_intrinsic\n"
             "transaction = require_intrinsic('molt_importlib_import_transaction')\n"
             "transaction('pkg.sub', globals(), None, (), 0)\n"

@@ -122,7 +122,7 @@ class SerializationExceptionOpsMixin(GeneratorMixinBase):
             ctx.json_ops.append(
                 {
                     "kind": "exceptiongroup_combine",
-                    "args": [op.args[0].name],
+                    "args": [op.args[0].name, op.args[1].name],
                     "out": op.result.name,
                 }
             )

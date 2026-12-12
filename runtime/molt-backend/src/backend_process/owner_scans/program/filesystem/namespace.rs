@@ -5,8 +5,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::super::{CallbackWritable, reached_bodies, source_key};
 use super::{AdmittedSource, DiscoveryStage, ModuleId, ModuleName, SettledProgram, wire};
 use molt_discovery::SourceKey;
-use molt_discovery::catalog_generated::{CANONICAL_IMPORT_MODULES, DemandPhase};
-use molt_discovery::closed_world::program::ReceiverFacts;
+use molt_discovery::catalog_generated::{
+    BUILTINS_MODULE_NAME, CANONICAL_IMPORT_MODULES, DemandPhase,
+};
+use molt_discovery::closed_world::program::{MappingOwner, MappingWrite, ReceiverFacts};
 use molt_discovery::namespace_graph::{
     GraphWrites, ImportKey, ImportRedirects, ImportWriter, NamespacePremise, PremiseInputs, Writer,
     canonical_member_writes_of,
@@ -25,7 +27,10 @@ enum Reach {
 }
 
 #[derive(Default)]
-pub(super) struct ReachedWrites(BTreeMap<ModuleId, Box<[Reach]>>);
+pub(super) struct ReachedWrites {
+    rows: BTreeMap<ModuleId, Box<[Reach]>>,
+    mappings: BTreeSet<MappingWrite>,
+}
 
 impl ReachedWrites {
     /// Only a reached import operation or mutation outside its own
@@ -36,7 +41,11 @@ impl ReachedWrites {
         sources: &BTreeMap<String, AdmittedSource>,
         implementation: &[ModuleName],
     ) -> bool {
-        sources.values().any(|source| {
+        self.mappings.iter().any(|row| {
+            matches!(row.target, MappingOwner::Builtins)
+                && canonical_member_writes_of(Some(BUILTINS_MODULE_NAME), row.key.as_deref())
+                    .intersects(PythonMember::BUILTINS_IMPORT.mask())
+        }) || sources.values().any(|source| {
             let input = &source.input;
             if implementation
                 .iter()
@@ -53,7 +62,7 @@ impl ReachedWrites {
                         .reached_units()
                         .any(|unit| unit.scan().uses_runtime_import_protocol)
                 })
-                || self.0.get(&input.id).is_some_and(|seen| {
+                || self.rows.get(&input.id).is_some_and(|seen| {
                     input
                         .namespace
                         .foreign_writes
@@ -96,6 +105,35 @@ pub(super) fn close(
     let resolve = |name: &str| sources.get(name).map(|source| source.input.id);
     let mut writes = GraphWrites::<ModuleId>::default();
     if let Some(program) = answer {
+        // A wider policy may lose the binding edge that exposed the
+        // mapping. Replay the reached sites across the same source slots.
+        reached
+            .mappings
+            .extend(program.demand().mapping_writes.iter().cloned());
+        for mutation in &reached.mappings {
+            let writer = program
+                .source(mutation.writer)
+                .ok_or("missing mapping writer")?;
+            let target = match mutation.target {
+                MappingOwner::Globals(id) => {
+                    program.source(id).ok_or("missing mapping owner")?.name()
+                }
+                MappingOwner::Builtins => BUILTINS_MODULE_NAME,
+            };
+            let row = WriteRow {
+                module: Some(target.into()),
+                name: mutation.key.clone(),
+                line: mutation.site.line,
+                source_site: Some(mutation.site),
+                construct: WriteConstruct::Namespace,
+                source_owner: None,
+                key_bound: None,
+                key_source: None,
+                initialized: Vec::new(),
+                borrowed_if: Vec::new(),
+            };
+            writes.add((writer.name(), &mutation.writer), &row, resolve);
+        }
         for source in sources.values() {
             let input = &source.input;
             let rows = &input.namespace.foreign_writes;
@@ -109,7 +147,7 @@ pub(super) fn close(
                 .map(|owner| owner.source)
                 .collect();
             let seen = reached
-                .0
+                .rows
                 .entry(input.id)
                 .or_insert_with(|| vec![Reach::Dormant; rows.len()].into_boxed_slice());
             for (row, reach) in rows.iter().zip(seen.iter_mut()) {

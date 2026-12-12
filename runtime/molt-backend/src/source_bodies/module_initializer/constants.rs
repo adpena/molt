@@ -9,7 +9,7 @@ use molt_ir::{OpIR, OpKind};
 use std::collections::BTreeMap;
 
 impl Emitter<'_> {
-    pub(super) fn boxed_module_slot(&mut self, module: &str) -> String {
+    pub(in crate::source_bodies) fn boxed_module_slot(&mut self, module: &str) -> String {
         let mut slot = OpIR::new(OpKind::ModuleSlot);
         slot.s_value = Some(module.to_owned());
         let raw = self.value(slot, None).name;

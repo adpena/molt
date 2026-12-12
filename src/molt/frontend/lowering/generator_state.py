@@ -370,7 +370,9 @@ class GeneratorStateMixin(GeneratorMixinBase):
         self.source_callable_decisions: dict[
             SourceCallableDecision, list[PythonSourceKey]
         ] = {}
+        self._inline_source: tuple[ast.Module, str, str] | None = None
         self._source_callable_nodes: dict[ast.AST, SourceCallableBody] = {}
+        self._source_tuple_slots: dict[ast.AST, int] = {}
         self.state_count: int = 0
         # Other modules' sealed class models; this module's classes join as
         # drafts while their statements lower and as models once sealed.

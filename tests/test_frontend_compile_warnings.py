@@ -9,6 +9,8 @@ import pytest
 
 from molt.frontend import SimpleTIRGenerator
 
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
+
 
 def test_prescan_compile_warnings_walks_module_once(
     monkeypatch,
@@ -153,7 +155,7 @@ def test_finally_warning_is_compiler_diagnostic_without_guest_output():
     with warnings.catch_warnings(record=True) as observed:
         warnings.simplefilter("always", SyntaxWarning)
         generator = SimpleTIRGenerator(target_python=(3, 14))
-        generator.visit(ast.parse(source))
+        generator.visit(generator.prepare_source(source))
         ir = generator.to_json()
     assert [(item.category, item.lineno) for item in observed] == [(SyntaxWarning, 3)]
     assert ir["functions"]
@@ -199,7 +201,7 @@ def test_support_pruning_keeps_bool_phase_separate_from_source_diagnostics():
     )
     with warnings.catch_warnings(record=True) as observed:
         warnings.simplefilter("always", SyntaxWarning)
-        generator.visit(ast.parse(source))
+        generator.visit(generator.prepare_source(source))
         ir = generator.to_json()
     assert [(item.category, item.lineno) for item in observed] == [(SyntaxWarning, 4)]
     assert any(function["name"].endswith("kept") for function in ir["functions"])

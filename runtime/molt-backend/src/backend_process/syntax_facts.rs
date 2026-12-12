@@ -396,7 +396,7 @@ fn compute(
         }
     };
     let retain = names.as_ref().is_some_and(|names| {
-        names.has_callable_bodies
+        names.needs_body_publication
             || !names.transfer_owners.is_empty()
             || names.initializer != InitializerShape::Unsupported
     });
@@ -536,7 +536,7 @@ fn names_facts(names: ModuleNames, publications: ModulePublications) -> ModuleNa
             .into_iter()
             .map(String::from)
             .collect(),
-        has_callable_bodies: names.has_callable_bodies,
+        needs_body_publication: names.needs_body_publication,
         has_star_import: names.has_star_import,
         initializer: match names.initializer {
             InitializerShape::Literal => WireInitializerShape::Literal,

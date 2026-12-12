@@ -63,16 +63,27 @@ impl Emitter<'_> {
             .as_ref()
             .ok_or(BodyRefusal::DeclarationLayout)?
             .parameters;
-        let Node::Comprehension { iter, .. } = tree.node(generators[0]) else {
+        let Node::Comprehension { iter, is_async, .. } = tree.node(generators[0]) else {
             unreachable!("generator")
         };
-        let iterator = self.acquire_iterator(*iter, pos)?;
+        let iterator = self.acquire_iterator(*iter, *is_async, pos)?;
         let mut restore = Vec::with_capacity(bindings.len());
         for name in bindings {
             let slot = self.local_slot(name);
-            let mut take = OpIR::new(OpKind::FrameHomeTake);
-            take.value = Some(slot as i64);
-            let prior = self.value(take, Some(pos)).name;
+            let prior = if let Some(frame) = &self.stateful {
+                let offset = *frame
+                    .lexical_offsets
+                    .get(slot)
+                    .ok_or(BodyRefusal::DeclarationLayout)?;
+                let saved = self.task_value(offset, Some(pos)).name;
+                let missing = self.value(OpIR::new(OpKind::Missing), None).name;
+                self.store_task_word(offset, missing, Some(pos));
+                saved
+            } else {
+                let mut take = OpIR::new(OpKind::FrameHomeTake);
+                take.value = Some(slot as i64);
+                self.value(take, Some(pos)).name
+            };
             let home = std::mem::replace(&mut self.homes[slot], Home::MaybeUnbound);
             let handler = self.label();
             let outer = std::mem::replace(&mut self.exception_label, handler);
@@ -104,6 +115,13 @@ impl Emitter<'_> {
     fn restore_home(&mut self, slot: usize, value: String, pos: Position) {
         // The saved word already owns its reference. Restoration must
         // preserve any pending exception while releasing the shadow.
+        if let Some(frame) = &self.stateful {
+            let mut store = OpIR::new(OpKind::ClosureStore);
+            store.value = Some(frame.lexical_offsets[slot]);
+            store.args = Some(vec!["self".into(), value]);
+            self.push(store, Some(pos));
+            return;
+        }
         let mut store = OpIR::new(OpKind::FrameHomeStore);
         store.value = Some(slot as i64);
         store.args = Some(vec![value]);
@@ -140,22 +158,22 @@ impl Emitter<'_> {
         let Node::Comprehension {
             target,
             ifs,
-            is_async: false,
+            is_async,
             ..
         } = tree.node(generators[0])
         else {
             return Err(BodyRefusal::Expression);
         };
-        let entry = self.begin_iteration(*target, &iterator, pos)?;
+        let entry = self.begin_iteration(*target, &iterator, *is_async, pos)?;
         for &test in ifs {
             let condition = self.condition(test)?;
             self.begin_if(condition.name, Some(pos));
         }
         if let Some(&nested) = generators.get(1) {
-            let Node::Comprehension { iter, .. } = tree.node(nested) else {
+            let Node::Comprehension { iter, is_async, .. } = tree.node(nested) else {
                 unreachable!("generator")
             };
-            let next = self.acquire_iterator(*iter, pos)?;
+            let next = self.acquire_iterator(*iter, *is_async, pos)?;
             self.generate_items(&generators[1..], next, destination, pos)?;
         } else {
             match destination {

@@ -731,6 +731,7 @@ pub use crate::builtins::operator::*;
 pub use crate::builtins::os_ext::*;
 #[cfg(not(feature = "stdlib_path"))]
 pub use crate::builtins::pathlib::*;
+pub use crate::builtins::patterns::*;
 pub use crate::builtins::platform::*;
 pub use crate::builtins::platform_mod::*;
 pub use crate::builtins::pprint_ext::*;

@@ -229,6 +229,19 @@ def shadow_later(obj, step):
         obj.act = lambda: "instance"
 
 
+def install_shadow(obj):
+    obj.__dict__["twice"] = lambda n: 3 * n
+    return 7
+
+
+def inherited_selection():
+    # Selection precedes the callback, even when the callback writes
+    # through the instance mapping and a base supplied the original.
+    obj = Child()
+    print("captured", obj.twice(install_shadow(obj)), obj.twice(7))
+    print("distinct", Child().twice(7))
+
+
 def loop_callbacks():
     # Each call is a callback, so every receiver's fact is durable inside the
     # loop. Tally and Child stay closed: their methods are direct calls. A
@@ -258,3 +271,4 @@ attribute_hook()
 setattr_writer()
 super_reaches_base_import()
 loop_callbacks()
+inherited_selection()

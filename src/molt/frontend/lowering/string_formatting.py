@@ -11,6 +11,10 @@ from __future__ import annotations
 import ast
 from typing import Any
 
+from molt.compiler_analysis.python_identity_catalog_generated import (
+    INTERPOLATION_TYPE,
+    TEMPLATE_MODULE,
+)
 from molt.frontend._types import (
     MoltOp,
     MoltValue,
@@ -180,7 +184,7 @@ class StringFormattingMixin(GeneratorMixinBase):
             format_spec_val = self._emit_format_spec_value(node.format_spec)
         # Construct ``Interpolation(value, expression, conversion, format_spec)``.
         interp_class = self._emit_module_attr_get_on(
-            "string.templatelib", "Interpolation"
+            TEMPLATE_MODULE, INTERPOLATION_TYPE
         )
         callargs = MoltValue(self.next_var(), type_hint="callargs")
         self.emit(MoltOp(kind="CALLARGS_NEW", args=[], result=callargs))

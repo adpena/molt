@@ -1561,6 +1561,7 @@ pub enum RuntimeFn {
     IterNextUnboxed,
     IterNextUnpack2,
     IterSentinel,
+    IteratorSend,
     IteratorThrow,
     ItertoolsAccumulateNew,
     ItertoolsAccumulateType,
@@ -1728,6 +1729,10 @@ pub enum RuntimeFn {
     MarshalLoad,
     MarshalLoads,
     MarshalVersion,
+    MatchClass,
+    MatchKeys,
+    MatchMapping,
+    MatchSequence,
     MathAcos,
     MathAcosh,
     MathAsin,
@@ -4429,6 +4434,7 @@ impl RuntimeFn {
         Self::IterNextUnboxed,
         Self::IterNextUnpack2,
         Self::IterSentinel,
+        Self::IteratorSend,
         Self::IteratorThrow,
         Self::ItertoolsAccumulateNew,
         Self::ItertoolsAccumulateType,
@@ -4596,6 +4602,10 @@ impl RuntimeFn {
         Self::MarshalLoad,
         Self::MarshalLoads,
         Self::MarshalVersion,
+        Self::MatchClass,
+        Self::MatchKeys,
+        Self::MatchMapping,
+        Self::MatchSequence,
         Self::MathAcos,
         Self::MathAcosh,
         Self::MathAsin,
@@ -5867,7 +5877,7 @@ impl RuntimeFn {
     ];
 
     /// The number of identities: the length of a dense side table.
-    pub const COUNT: usize = 2864;
+    pub const COUNT: usize = 2869;
 
     pub const fn abi(self) -> &'static RuntimeFnAbi {
         &RUNTIME_FN_ABIS[self as usize]
@@ -21261,8 +21271,8 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         symbol: "molt_exceptiongroup_combine",
         linker_symbol: "molt_exceptiongroup_combine__molt_context_66fa900595616b00",
         context: RuntimeExecutionContext::Attached,
-        params: 1,
-        param_types: PARAMS_W,
+        params: 2,
+        param_types: PARAMS_WW,
         result_type: Some(RuntimeMachineType::Word),
         callable: Some(RuntimeCallableFacts {
             key: 0xFFFFFF800FCD51A7,
@@ -29639,6 +29649,23 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
     },
     RuntimeFnAbi {
+        symbol: "molt_iterator_send",
+        linker_symbol: "molt_iterator_send__molt_context_66fa900595616b00",
+        context: RuntimeExecutionContext::Attached,
+        params: 2,
+        param_types: PARAMS_WW,
+        result_type: Some(RuntimeMachineType::Word),
+        callable: Some(RuntimeCallableFacts {
+            key: 0xFFFFFF2F26916040,
+            trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
+        }),
+        result: RuntimeReturnContract::OwnedObject,
+        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
+        effects: RuntimeEffects::Impure,
+        release_observer: None,
+        allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
+    },
+    RuntimeFnAbi {
         symbol: "molt_iterator_throw",
         linker_symbol: "molt_iterator_throw__molt_context_66fa900595616b00",
         context: RuntimeExecutionContext::Attached,
@@ -32372,6 +32399,62 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
             key: 0xFFFFFFACE38E5E15,
             trampoline: Some(RuntimeCallableTrampolineAbi::UnpackArgs),
         }),
+        result: RuntimeReturnContract::OwnedObject,
+        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
+        effects: RuntimeEffects::Impure,
+        release_observer: None,
+        allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
+    },
+    RuntimeFnAbi {
+        symbol: "molt_match_class",
+        linker_symbol: "molt_match_class__molt_context_66fa900595616b00",
+        context: RuntimeExecutionContext::Attached,
+        params: 4,
+        param_types: PARAMS_WWWW,
+        result_type: Some(RuntimeMachineType::Word),
+        callable: None,
+        result: RuntimeReturnContract::OwnedObject,
+        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
+        effects: RuntimeEffects::Impure,
+        release_observer: None,
+        allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
+    },
+    RuntimeFnAbi {
+        symbol: "molt_match_keys",
+        linker_symbol: "molt_match_keys__molt_context_66fa900595616b00",
+        context: RuntimeExecutionContext::Attached,
+        params: 2,
+        param_types: PARAMS_WW,
+        result_type: Some(RuntimeMachineType::Word),
+        callable: None,
+        result: RuntimeReturnContract::OwnedObject,
+        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
+        effects: RuntimeEffects::Impure,
+        release_observer: None,
+        allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
+    },
+    RuntimeFnAbi {
+        symbol: "molt_match_mapping",
+        linker_symbol: "molt_match_mapping__molt_context_66fa900595616b00",
+        context: RuntimeExecutionContext::Attached,
+        params: 1,
+        param_types: PARAMS_W,
+        result_type: Some(RuntimeMachineType::Word),
+        callable: None,
+        result: RuntimeReturnContract::OwnedObject,
+        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
+        effects: RuntimeEffects::Impure,
+        release_observer: None,
+        allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
+    },
+    RuntimeFnAbi {
+        symbol: "molt_match_sequence",
+        linker_symbol: "molt_match_sequence__molt_context_66fa900595616b00",
+        context: RuntimeExecutionContext::Attached,
+        params: 1,
+        param_types: PARAMS_W,
+        result_type: Some(RuntimeMachineType::Word),
+        callable: None,
         result: RuntimeReturnContract::OwnedObject,
         form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
         effects: RuntimeEffects::Impure,
@@ -53677,7 +53760,7 @@ const PARAMS_WWWWWWWWWWW: &[RuntimeMachineType] = &[
     RuntimeMachineType::Word,
 ];
 pub const RUNTIME_FN_ABI_SHA256: &str =
-    "3336b4996dd9b6fbc5c724e1dd26b860a4f5a294e225b159b6cd94f6ad168150";
+    "5e652e79510eabf69fa7e63f15646a4c9734603a071fc92d75d3e0a263c19aed";
 
 /// The boxed call `symbol` with exactly `arity` operands.
 pub fn runtime_boxed_abi(symbol: &str, arity: usize) -> Option<RuntimeBoxedAbi> {

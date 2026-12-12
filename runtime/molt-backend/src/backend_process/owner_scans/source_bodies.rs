@@ -33,6 +33,7 @@ struct Record<'a> {
     target_minor: u8,
     live_frame: bool,
     bodies: Vec<Body<'a>>,
+    tuples: Vec<(Key, u32)>,
 }
 
 fn companion_path(store: &Path, digest: &str) -> std::path::PathBuf {
@@ -115,13 +116,32 @@ fn store_body_record(
     program: &ProgramSource,
     answer: &CallableBodies,
 ) -> io::Result<Option<wire::StoredSourceBody>> {
-    if answer.admitted.is_empty() {
+    let constants = program.tuple_constants();
+    if answer.admitted.is_empty() && constants.rows().is_empty() {
         return Ok(None);
     }
     let record = Record {
         source_key,
         target_minor: program.target().minor(),
         live_frame: answer.live_frame,
+        // Argument lists have no independent source coordinates. Their
+        // owning declaration identifies a constant defaults tuple.
+        tuples: program
+            .tree()
+            .walk(molt_discovery::Tree::ROOT)
+            .into_iter()
+            .filter_map(|owner| {
+                let site = match program.tree().node(owner) {
+                    Node::FunctionDef { args, .. } | Node::Lambda { args, .. } => *args,
+                    Node::Tuple { .. } | Node::ImportFrom { .. } => owner,
+                    _ => return None,
+                };
+                Some((
+                    program.tree().source_key(owner).coordinates(),
+                    constants.at(site)?.index(),
+                ))
+            })
+            .collect(),
         bodies: answer
             .admitted
             .iter()
@@ -176,18 +196,13 @@ fn refusal_kind(cause: BodyRefusal) -> wire::BodyRefusalKind {
     use wire::BodyRefusalKind as Kind;
     match cause {
         BodyRefusal::ExecutionKind => Kind::ExecutionKind,
-        BodyRefusal::StatefulCells => Kind::StatefulCells,
-        BodyRefusal::StatefulDelegation => Kind::StatefulDelegation,
-        BodyRefusal::StatefulProtectedControl => Kind::StatefulProtectedControl,
-        BodyRefusal::StatefulCleanupSuspension => Kind::StatefulCleanupSuspension,
-        BodyRefusal::StatefulAsyncIteration => Kind::StatefulAsyncIteration,
         BodyRefusal::DeclarationLayout => Kind::DeclarationLayout,
         BodyRefusal::Statement => Kind::Statement,
         BodyRefusal::Expression => Kind::Expression,
         BodyRefusal::NonParameterRead => Kind::NonParameterRead,
         BodyRefusal::CallBinding => Kind::CallBinding,
         BodyRefusal::ImportDecision => Kind::ImportDecision,
-        BodyRefusal::CallableImportIntegration => Kind::CallableImportIntegration,
+        BodyRefusal::Closure => Kind::Closure,
         BodyRefusal::AmbiguousOwner => Kind::AmbiguousOwner,
         BodyRefusal::ReservedNameWrite => Kind::ReservedNameWrite,
     }

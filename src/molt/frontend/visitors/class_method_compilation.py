@@ -27,6 +27,7 @@ from molt.compiler_analysis.python_inlining import (
     inline_expression_is_frame_independent,
 )
 from molt.frontend._types import (
+    SourceCallableDecision,
     FunctionDefaults,
     GeneratedCallableId,
     GeneratedCallableReservation,
@@ -560,8 +561,11 @@ class ClassMethodCompilationMixin(GeneratorMixinBase):
             if receiver is not None and exact_receiver is not None:
                 self._stamp_exact_class(self.locals[receiver], exact_receiver)
                 self._publish_exact_local(receiver, exact_receiver)
-            if not self._adopt_source_callable(
-                item, params, generated=nested_callable is not None
+            if (
+                self._enter_direct_callable(
+                    item, params, generated=nested_callable is not None
+                )
+                != SourceCallableDecision.ACCEPTED
             ):
                 self._prebox_scope_cell_vars(
                     cell_plan.captured, private_cells=cell_plan.private

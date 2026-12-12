@@ -367,15 +367,13 @@ pub struct Declaration {
 /// A named definition already classified by the source symbol-table pass.
 pub(crate) struct CallableDeclaration {
     pub kind: FunctionKind,
-    pub has_import_statement: bool,
     declaration: OnceLock<Option<Box<Declaration>>>,
 }
 
 impl CallableDeclaration {
-    pub(crate) fn new(kind: FunctionKind, has_import_statement: bool) -> Self {
+    pub(crate) fn new(kind: FunctionKind) -> Self {
         Self {
             kind,
-            has_import_statement,
             declaration: OnceLock::new(),
         }
     }
@@ -1041,7 +1039,7 @@ pub(super) fn lowering_import_inventory(
                 extra.insert("typing".to_owned());
             }
             Node::TemplateStr { .. } => {
-                extra.insert("string.templatelib".to_owned());
+                extra.insert(crate::catalog_generated::TEMPLATE_MODULE.to_owned());
             }
             _ => {}
         }

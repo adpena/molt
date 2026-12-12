@@ -4,9 +4,25 @@ from __future__ import annotations
 
 from collections.abc import Collection, Iterator, Mapping
 from dataclasses import dataclass
-from typing import Any, Literal, TypedDict, cast
+from typing import TYPE_CHECKING, Any, Final, Literal, TypedDict, cast
 
 from molt.compiler_analysis.python_function_kind import normalize_function_kind
+
+
+if TYPE_CHECKING:
+    from molt.frontend._types import SimpleIROp
+
+MODULE_CONSTANT_SYMBOL: Final = "molt_module_constant"
+
+
+def boxed_module_slot(
+    module: str, raw: str, boxed: str
+) -> tuple[SimpleIROp, SimpleIROp]:
+    """The linker assigns a row number. Calls consume the boxed ModuleId."""
+    return (
+        {"kind": "module_slot", "s_value": module, "out": raw},
+        {"kind": "box", "args": [raw], "out": boxed},
+    )
 
 
 def operation_string_operands(

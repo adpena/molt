@@ -14,10 +14,12 @@ from molt.frontend._types import CodeSlotDeclaration
 from molt.compiler_analysis.python_lexical_scope import python_scope_syntax_error
 from tools.check_ir_structure import verify_frontend_tir
 
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
+
 
 def _compile(source, target=(3, 14)):
     generator = SimpleTIRGenerator(target_python=target)
-    generator.visit(ast.parse(source))
+    generator.visit(generator.prepare_source(source))
     result = generator.to_json()
     verification = verify_frontend_tir(result)
     assert verification.ok, verification.errors
@@ -723,7 +725,7 @@ def test_declared_type_parameter_capture_rejects_missing_transport(monkeypatch):
     with pytest.raises(
         CompatibilityError, match="Free variable 'T' has no closure transport"
     ) as error:
-        generator.visit(ast.parse("class Box[T]:\n    value: T\n"))
+        generator.visit(generator.prepare_source("class Box[T]:\n    value: T\n"))
     _assert_internal_rejection(
         error.value, "Free variable 'T' has no closure transport"
     )
@@ -778,7 +780,7 @@ def test_type_parameter_capture_rejects_missing_planned_cell(monkeypatch):
     with pytest.raises(
         CompatibilityError, match="Type parameter 'T' has no planned closure cell"
     ) as error:
-        generator.visit(ast.parse("class Box[T]:\n    value: T\n"))
+        generator.visit(generator.prepare_source("class Box[T]:\n    value: T\n"))
     _assert_internal_rejection(
         error.value, "Type parameter 'T' has no planned closure cell"
     )
@@ -845,7 +847,7 @@ def test_rejected_function_family_restores_enclosing_frame(
             "    " + line for line in definition.splitlines(keepends=True)
         )
     with pytest.raises(CompatibilityError, match="injected child rejection") as error:
-        generator.visit(ast.parse(source))
+        generator.visit(generator.prepare_source(source))
     _assert_internal_rejection(error.value, "injected child rejection")
     assert error.value.__cause__ is rejection
     assert generator.current_func_name == "molt_main"
@@ -986,7 +988,7 @@ def test_nonlocal_type_parameter_validation_precedes_source_pruning(
         generator, "_prune_native_support_module_functions", refuse_pruning
     )
     with pytest.raises(CompatibilityError) as molt:
-        generator.visit(ast.parse(source))
+        generator.visit(generator.prepare_source(source))
     assert molt.value.issue.diagnostic_code == FrontendDiagnostic.SYNTAX_FORM.value
     assert isinstance(molt.value.__cause__, FrontendRejection)
     assert molt.value.__cause__.args[1] == cpython.value.msg

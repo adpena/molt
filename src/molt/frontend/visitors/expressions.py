@@ -13,6 +13,8 @@ from molt.opcode_literal_payloads import integer_literal_bytes
 
 import ast
 from molt.compiler_analysis.python_identity_catalog_generated import (
+    TEMPLATE_MODULE,
+    TEMPLATE_TYPE,
     BUILTIN_IDENTITIES,
     BUILTIN_SHAPE_NAMES,
     UNBOUND_IDENTITY,
@@ -502,7 +504,7 @@ class ExpressionVisitorMixin(GeneratorMixinBase):
             raise FrontendRejection(
                 Diagnostic.SYNTAX_FORM, "Unsupported t-string segment"
             )
-        template_class = self._emit_module_attr_get_on("string.templatelib", "Template")
+        template_class = self._emit_module_attr_get_on(TEMPLATE_MODULE, TEMPLATE_TYPE)
         callargs = MoltValue(self.next_var(), type_hint="callargs")
         self.emit(MoltOp(kind="CALLARGS_NEW", args=[], result=callargs))
         for val in positional_vals:
@@ -572,6 +574,8 @@ class ExpressionVisitorMixin(GeneratorMixinBase):
         return res
 
     def visit_Tuple(self, node: ast.Tuple) -> Any:
+        if (shared := self._source_tuple(node)) is not None:
+            return shared
         if any(isinstance(elt, ast.Starred) for elt in node.elts):
             items = MoltValue(self.next_var(), type_hint="list")
             self.emit(MoltOp(kind="LIST_NEW", args=[], result=items))

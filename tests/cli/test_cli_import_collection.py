@@ -725,7 +725,7 @@ def _frontend_main_ops_for_import_source(
     source: str, **kwargs: object
 ) -> list[dict[str, object]]:
     gen = SimpleTIRGenerator(**kwargs)
-    gen.visit(ast.parse(source))
+    gen.visit(gen.prepare_source(source))
     ir = gen.to_json()
     return next(func["ops"] for func in ir["functions"] if func["name"] == "molt_main")
 
@@ -816,7 +816,7 @@ def test_deferred_relative_import_preserves_call_time_globals_transaction() -> N
         module_source_role="user",
     )
     gen.visit(
-        ast.parse(
+        gen.prepare_source(
             "def load():\n    from .child import value\n__package__ = 'other.pkg'\n"
         )
     )
@@ -863,7 +863,9 @@ def test_bootstrap_module_functions_still_use_public_import_transactions(
         known_modules={"os", "sys"},
         module_source_role=module_source_role,
     )
-    gen.visit(ast.parse("import sys\ndef load():\n    import os\n    return os\n"))
+    gen.visit(
+        gen.prepare_source("import sys\ndef load():\n    import os\n    return os\n")
+    )
     functions = gen.to_json()["functions"]
     body = next(
         function["ops"] for function in functions if function["name"] == "molt_main"
@@ -3520,7 +3522,7 @@ def vectorized_filter(value):
         module_source_role="user",
     )
 
-    gen.visit(ast.parse(source))
+    gen.visit(gen.prepare_source(source))
     ir = gen.to_json()
     function_names = {func["name"] for func in ir["functions"]}
     string_constants = {
@@ -5975,7 +5977,7 @@ def test_compiled_source_init_publishes_before_capture_and_rebinding(
         module_source_role="user",
     )
     generator.visit(
-        ast.parse(
+        generator.prepare_source(
             'captured = globals()["run"]\n'
             "def replacement(value):\n"
             "    return value\n"
@@ -6426,7 +6428,7 @@ def test_entry_source_identity_survives_json_and_explicit_main_registry_alias() 
         source_path="/virtual/application.py",
         module_source_role="user",
     )
-    generator.visit(ast.parse("pass\n"))
+    generator.visit(generator.prepare_source("pass\n"))
     document = json.loads(json.dumps(generator.to_json(scope="module")))
     functions = document["functions"]
     function_metadata = document["function_metadata"]

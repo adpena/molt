@@ -10,6 +10,8 @@ import pytest
 from molt.frontend import MoltOp, SimpleTIRGenerator
 from molt.frontend._types import CodeSlotDeclaration
 
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
+
 
 @pytest.mark.parametrize(
     "body",
@@ -354,7 +356,7 @@ def _ops(
     generator = SimpleTIRGenerator(
         module_name="condition_flow", enable_phi=phi, target_python=target_python
     )
-    generator.visit(ast.parse(source))
+    generator.visit(generator.prepare_source(source))
     if function_name is not None:
         return generator.funcs_map[function_name]["ops"]
     return [op for function in generator.funcs_map.values() for op in function["ops"]]
@@ -537,7 +539,9 @@ def test_module_walrus_uses_live_namespace_after_conditional_join() -> None:
 def test_conditional_module_alias_retains_all_provenance_paths() -> None:
     generator = SimpleTIRGenerator(module_name="condition_flow")
     generator.visit(
-        ast.parse("import sys\nnamespace = sys\nflag and (namespace := object())\n")
+        generator.prepare_source(
+            "import sys\nnamespace = sys\nflag and (namespace := object())\n"
+        )
     )
     provenance = generator.imported_module_provenance["namespace"]
     assert "sys" in provenance
@@ -676,7 +680,7 @@ def test_if_lowering_keeps_cpython_branch_after_index_mutates_owner(phi: bool) -
     generator = SimpleTIRGenerator(
         module_name="condition_flow", enable_phi=phi, target_python=(3, 12)
     )
-    tree = ast.parse(source)
+    tree = generator.prepare_source(source)
     generator.visit(tree)
     live = generator._module_live_statements_for_target(tree.body)
     assert any(isinstance(node, ast.If) for node in live)

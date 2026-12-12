@@ -3,13 +3,12 @@ from __future__ import annotations
 import ast
 import runpy
 from pathlib import Path
-from textwrap import dedent
+from textwrap import dedent, indent
 
 import pytest
 
 from molt.frontend import MoltOp, SimpleTIRGenerator, compile_to_tir
 from molt.frontend._types import (
-    AsyncContextExit,
     LoadedContextExit,
     HandlerLevel,
     MoltValue,
@@ -17,10 +16,26 @@ from molt.frontend._types import (
 )
 from molt.frontend.lowering.op_kinds_generated import ExceptionEdgeKind, FrontendKinds
 
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
+
+
+def _closure(source: str) -> str:
+    # Only closures still use visitor operations for synchronous functions.
+    # Keep the transfer under test in f, with one captured binding.
+    header, suite = source.split("\n", 1)
+    return (
+        "def enclosing(binding):\n"
+        + indent(header + "\n    nonlocal binding\n" + suite + "\n", "    ")
+        + "    return f\n"
+    )
+
 
 def _function_ops(source: str, suffix: str = ".f_poll") -> list[MoltOp]:
     generator = SimpleTIRGenerator()
-    generator.visit(ast.parse(dedent(source)))
+    source = dedent(source)
+    generator.visit(
+        generator.prepare_source(_closure(source) if suffix == ".f" else source)
+    )
     return next(
         function["ops"]
         for name, function in generator.funcs_map.items()
@@ -150,17 +165,18 @@ def test_serialized_nonlocal_context_close_preserves_enclosing_if_and_loop(
             f"                {transfer}\n"
         )
     generator = SimpleTIRGenerator()
-    generator.visit(ast.parse(f"{prefix}def f(cm, flag, value):\n{body}    return 2\n"))
+    generator.visit(
+        generator.prepare_source(
+            f"{prefix}def f(cm, flag, value):\n{body}    return 2\n"
+        )
+    )
     suffix = ".f_poll" if asynchronous else ".f"
-    name, function = next(
-        (name, function)
-        for name, function in generator.funcs_map.items()
-        if name.endswith(suffix)
-    )
-    region = function["ops"][_context_body_start(function["ops"])].args[0]
     serialized = next(
-        item["ops"] for item in generator.to_json()["functions"] if item["name"] == name
+        item["ops"]
+        for item in generator.to_json()["functions"]
+        if item["name"].endswith(suffix)
     )
+    region = next(op["value"] for op in serialized if op["kind"] == "try_start")
     stack: list[str] = []
     closes: list[tuple[str, ...]] = []
     for op in serialized:
@@ -229,17 +245,27 @@ def test_async_context_nonlocal_exit_uses_captured_exit_before_transfer(
         assert any(op.kind == "LABEL" and op.args == transfer.args for op in ops)
 
 
-def test_async_context_captures_special_exit_before_entering() -> None:
-    ops = _function_ops("async def f(cm):\n    async with cm:\n        pass\n")
-    special = [(i, op) for i, op in enumerate(ops) if op.kind == "GETATTR_SPECIAL_OBJ"]
-    assert [op.args[1] for _, op in special] == ["__aenter__", "__aexit__"]
-    first_call = next(i for i, op in enumerate(ops) if op.kind == "CALL_FUNC")
-    assert special[-1][0] < first_call
-    captured = special[-1][1].result
-    assert any(
-        op.kind == "STORE_CLOSURE" and op.args[-1] == captured
-        for op in ops[special[-1][0] + 1 : first_call]
+@pytest.mark.parametrize("minor", [12, 13, 14, 15])
+def test_async_context_captures_special_exit_before_entering(minor: int) -> None:
+    generator = SimpleTIRGenerator(target_python=(3, minor))
+    generator.visit(
+        generator.prepare_source("async def f(cm):\n    async with cm:\n        pass\n")
     )
+    ops = next(
+        data["ops"]
+        for name, data in generator.funcs_map.items()
+        if name.endswith(".f_poll")
+    )
+    methods = [op for op in ops if op.kind == "LOAD_SPECIAL_METHOD"]
+    assert [op.args[1] for op in methods] == (
+        ["__aexit__", "__aenter__"] if minor >= 14 else ["__aenter__", "__aexit__"]
+    )
+    entry = next(op for op in ops if op.kind == "CALL_LOADED_METHOD")
+    assert ops.index(methods[-1]) < ops.index(entry)
+    captured = next(op.result for op in methods if op.args[1] == "__aexit__")
+    calls = [op for op in ops if op.kind == "CALL_BIND" and op.args[0] is captured]
+    assert len(calls) == 2
+    assert all(ops.index(call) > ops.index(entry) for call in calls)
 
 
 @pytest.mark.parametrize("asynchronous", [False, True])
@@ -259,9 +285,8 @@ def test_context_assignment_is_inside_registered_body_scope(
 
     monkeypatch.setattr(SimpleTIRGenerator, "_emit_assign_target", assign)
     prefix = "async " if asynchronous else ""
-    compile_to_tir(
-        f"{prefix}def f(cm):\n    {prefix}with cm as (x, y):\n        pass\n"
-    )
+    source = f"{prefix}def f(cm):\n    {prefix}with cm as (x, y):\n        pass\n"
+    compile_to_tir(source if asynchronous else _closure(source))
     assert observed and all(observed)
 
 
@@ -297,7 +322,7 @@ def test_nested_async_exit_keeps_enclosing_handler_active(
 
     def emit_exit(
         self: SimpleTIRGenerator,
-        action: LoadedContextExit | AsyncContextExit,
+        action: LoadedContextExit,
         *,
         exception: MoltValue | None = None,
         level: HandlerLevel = HandlerLevel.PUSHED,
@@ -360,40 +385,6 @@ def test_sync_context_saved_error_has_independent_post_pop_owner() -> None:
         for op in ops[pop + 1 :]
     )
     assert any(op.kind == "RAISE" and op.args == [saved] for op in ops[pop + 1 :])
-
-
-def test_async_context_capture_is_cleared_on_failed_entry_and_both_exit_paths() -> None:
-    ops = _function_ops("async def f(cm):\n    async with cm:\n        pass\n")
-    callback = next(
-        op.result
-        for op in ops
-        if op.kind == "GETATTR_SPECIAL_OBJ" and op.args[1] == "__aexit__"
-    )
-    slot = next(
-        op.args[1]
-        for op in ops
-        if op.kind == "STORE_CLOSURE" and op.args[-1] == callback
-    )
-    clears = [
-        i
-        for i, op in enumerate(ops)
-        if op.kind == "STORE_CLOSURE"
-        and op.args[1] == slot
-        and op.args[-1].type_hint == "None"
-    ]
-    assert len(clears) == 3
-    # Failed entry clears capture without calling __aexit__, and cannot branch
-    # on the already-pending exception before consuming its entry frame.
-    after_entry_clear = ops[clears[0] + 1 :]
-    assert after_entry_clear[0].kind == "EXCEPTION_POP"
-    dispatch = next(
-        i for i, op in enumerate(after_entry_clear) if op.kind == "CHECK_EXCEPTION"
-    )
-    done = next(i for i, op in enumerate(after_entry_clear) if op.kind == "LABEL")
-    assert 0 < dispatch < done
-    assert not any(
-        op.kind in {"CALL_FUNC", "CONTEXT_EXIT"} for op in after_entry_clear[:dispatch]
-    )
 
 
 @pytest.mark.parametrize("body", ["await value", "async with value:\n        pass"])
@@ -573,7 +564,7 @@ def test_exit_failure_inside_handler_has_live_cleanup_continuation(
 
     def emit_exit(
         self: SimpleTIRGenerator,
-        action: LoadedContextExit | AsyncContextExit,
+        action: LoadedContextExit,
         *,
         exception: MoltValue | None = None,
         level: HandlerLevel = HandlerLevel.PUSHED,
@@ -589,7 +580,7 @@ def test_exit_failure_inside_handler_has_live_cleanup_continuation(
     monkeypatch.setattr(SimpleTIRGenerator, "_emit_context_exit", emit_exit)
     prefix = "async " if mode == "coroutine" else ""
     suspend = "    yield None\n" if mode == "generator" else ""
-    compile_to_tir(
+    source = (
         f"{prefix}def f(cm, record):\n"
         f"{suspend}"
         "    try:\n        raise ValueError()\n"
@@ -597,6 +588,7 @@ def test_exit_failure_inside_handler_has_live_cleanup_continuation(
         f"        {prefix}with cm:\n            return 1\n"
         "    finally:\n        record()\n"
     )
+    compile_to_tir(_closure(source) if mode == "sync" else source)
     # The return's inlined finalbody must not reopen source fallthrough and
     # emit a second ordinary exit (and an unreachable async resume island).
     assert len(continuation_labels) == 1
@@ -704,40 +696,16 @@ def test_finally_loop_capsule_cpython_reference(
 def test_failed_entry_during_return_uses_live_finally_guard(
     monkeypatch: pytest.MonkeyPatch, asynchronous: bool
 ) -> None:
-    original = SimpleTIRGenerator._emit_context_entry
     observed: list[int] = []
 
-    def enter(
-        self: SimpleTIRGenerator,
-        action: LoadedContextExit | AsyncContextExit,
-        callback: MoltValue,
-    ) -> MoltValue:
-        start = len(self.current_ops)
-        destination = self.try_end_labels[-1]
-        suppression = self.try_suppress_depth
-        result = original(self, action, callback)
-        assert self.try_suppress_depth == suppression
-        if self.return_unwind_depth:
-            ops = self.current_ops[start:]
-            failed = next(op.args[0] for op in ops if op.kind == "TRY_START")
-            failed_pos = next(
-                i
-                for i, op in enumerate(ops)
-                if op.kind == "LABEL" and op.args == [failed]
-            )
-            forwarded = [op.args for op in ops[failed_pos:] if op.kind == "JUMP"]
-            assert forwarded == [[destination]]
-            observed.append(destination)
-        return result
-
     def loaded_enter(
-        self: SimpleTIRGenerator, manager: MoltValue
+        self: SimpleTIRGenerator, manager: MoltValue, *, is_async: bool = False
     ) -> tuple[LoadedContextExit, MoltValue]:
         # A synchronous entry has no guard of its own (HF-1025): a failed
         # special load or `__enter__` call leaves through the live handler.
         start = len(self.current_ops)
         destination = self.try_end_labels[-1]
-        result = original_loaded(self, manager)
+        result = original_loaded(self, manager, is_async=is_async)
         if self.return_unwind_depth:
             checks = [
                 op.args
@@ -749,7 +717,6 @@ def test_failed_entry_during_return_uses_live_finally_guard(
         return result
 
     original_loaded = SimpleTIRGenerator._emit_loaded_context_entry
-    monkeypatch.setattr(SimpleTIRGenerator, "_emit_context_entry", enter)
     monkeypatch.setattr(SimpleTIRGenerator, "_emit_loaded_context_entry", loaded_enter)
     prefix = "async " if asynchronous else ""
     _function_ops(

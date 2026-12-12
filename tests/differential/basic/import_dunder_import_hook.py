@@ -58,6 +58,14 @@ print(len(calls))
 members = [row[2] for row in calls if row[0] == "os"]
 first, second, third = members
 print(first is second, second is third, first is literal_members())
+module_members = ("sep",)
+
+
+def default_member(name="sep"):
+    return name
+
+
+print(first is module_members, first is default_member.__defaults__)
 
 
 def replacing_import(name, *args):

@@ -86,7 +86,7 @@ def _premise_ops(
         namespace_premise=premise,
     )
     generator.namespace_own_writes = rust_own_namespace_writes(source)
-    generator.visit(ast.parse(source))
+    generator.visit(generator.prepare_source(source))
     (function,) = [
         f for f in generator.to_json()["functions"] if f["name"].endswith(suffix)
     ]

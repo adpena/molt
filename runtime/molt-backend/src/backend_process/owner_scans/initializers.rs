@@ -1,19 +1,15 @@
 //! Complete source initializers for the ordinary module-body publisher.
 
-use super::{OwnerSession, activation_key, wire};
-use crate::backend_process::input::open_ir_file;
+use super::{OwnerSession, wire};
 use crate::backend_process::syntax_facts::{is_sha256, text_key, write_record_bytes};
 use molt_backend::source_bodies::{
     FixedImportRow, ImportDependencies, ImportHook, ModuleCallableDeclarations, ModuleImportPolicy,
-    ModuleInitializer, ModuleInitializerInput, ModuleInitializerPlan, ModuleInvocation, NamedEntry,
-    SourceCallableExecutables, SourceOperationFacts, TaskLocal, lower_module_initializer,
-    plan_module_initializer,
+    ModuleInitializerInput, ModuleInvocation, NamedEntry, SourceOperationFacts,
+    lower_module_initializer,
 };
 use molt_discovery::TargetMinor;
-use molt_discovery::closed_world::program::ProgramSource;
 use molt_discovery::module_names::InitializerShape;
 use molt_ir::addressed_program::{AddressedProgram, FunctionDigest};
-use molt_ir::compiled_declaration::CodeExecutionKind;
 use molt_ir::content_digest::bytes_to_lower_hex;
 use molt_ir::deterministic_hash::HashMap;
 use molt_ir::ir::validate_function_transport_execution;
@@ -183,113 +179,6 @@ pub(super) fn project_body(
     })
 }
 
-pub(super) struct PendingInitializer {
-    authority: wire::ProgramInitializerReceipt,
-    plan: ModuleInitializerPlan,
-}
-
-impl PendingInitializer {
-    fn project(&self, source_parsed: bool) -> wire::ProgramInitializerResult {
-        let slots = self
-            .plan
-            .requested_bodies()
-            .map(|row| {
-                let key = row.source;
-                wire::ProgramInitializerCallableSlot {
-                    source: wire::SourceKey {
-                        line: key.line,
-                        col: key.col,
-                        end_line: key.end_line,
-                        end_col: key.end_col,
-                        kind: key.kind.as_str().to_owned(),
-                    },
-                    symbol: row.contract.symbol.clone(),
-                    qualname: row.qualname.clone(),
-                    class_name: row.class_name.clone(),
-                    execution: match row.contract.execution {
-                        CodeExecutionKind::Direct => {
-                            wire::ProgramInitializerCallableExecution::Sync
-                        }
-                        CodeExecutionKind::Generator => {
-                            wire::ProgramInitializerCallableExecution::Gen
-                        }
-                        CodeExecutionKind::Coroutine => {
-                            wire::ProgramInitializerCallableExecution::Async
-                        }
-                        CodeExecutionKind::AsyncGenerator => {
-                            wire::ProgramInitializerCallableExecution::Asyncgen
-                        }
-                    },
-                    parameters: row.contract.parameters.clone(),
-                    locals: row.variables.clone(),
-                    cells: row.cells.clone(),
-                    free: row.free.clone(),
-                    first_line: row.contract.first_line,
-                    exposed_frame_locals: row.contract.frame_locals_exposed,
-                    refusal: format!("{:?}", row.refusal),
-                }
-            })
-            .collect();
-        wire::ProgramInitializerResult {
-            publication: self.authority.clone(),
-            bodies: Vec::new(),
-            source_parsed,
-            pending_callables: Some(wire::ProgramInitializerPendingCallables {
-                module_import_names: self
-                    .plan
-                    .module_import_names()
-                    .iter()
-                    .map(ToString::to_string)
-                    .collect(),
-                slots,
-            }),
-        }
-    }
-
-    fn complete(
-        &self,
-        source: &ProgramSource,
-        request: &wire::ProgramInitializerCallableSupply,
-    ) -> Result<ModuleInitializer, String> {
-        let mut line_tables = BTreeMap::new();
-        let mut task_locals = BTreeMap::new();
-        for row in &request.locations {
-            let key = activation_key(&row.source).ok_or("invalid callable location owner")?;
-            if line_tables.insert(key, row.table.clone()).is_some() {
-                return Err("duplicate callable location owner".into());
-            }
-            if let Some(slots) = &row.task_locals {
-                task_locals.insert(
-                    key,
-                    slots
-                        .iter()
-                        .map(|slot| TaskLocal {
-                            name: slot.name.clone(),
-                            offset: slot.offset,
-                            cell: slot.cell,
-                        })
-                        .collect(),
-                );
-            }
-        }
-        let expected = FunctionDigest::parse_concatenated_hex(&request.function_digests)?;
-        let mut handle = open_ir_file(&request.lease_path)
-            .map_err(|error| format!("cannot open callable body lease: {error}"))?;
-        let fragment = AddressedProgram::from_msgpack_reader(&mut handle)?;
-        if fragment.digests() != expected {
-            return Err("callable body lease does not match the declared digests".into());
-        }
-        self.plan
-            .finish_retained(SourceCallableExecutables {
-                source,
-                fragment,
-                line_tables,
-                task_locals,
-            })
-            .map_err(|error| format!("cannot resolve initializer callable owners: {error:?}"))
-    }
-}
-
 pub(super) fn fixed_imports(
     rows: &[wire::ProgramFixedImport],
 ) -> Result<BTreeMap<&str, FixedImportRow>, String> {
@@ -352,13 +241,7 @@ impl OwnerSession {
         if materialize.is_some() && (request.hold_for_link || request.modules.len() != 1) {
             return Err("materialization requires one initializer source and no link hold".into());
         }
-        let request_callables = request.request_callables.unwrap_or(false);
-        if request_callables && materialize.is_some() {
-            return Err("a callable body request cannot materialize an existing body".into());
-        }
         let mut names = BTreeSet::new();
-        let mut pending = BTreeSet::new();
-        let mut new_plans = Vec::new();
         let mut results = Vec::with_capacity(request.modules.len());
         let mut candidates = Vec::new();
         let fixed_rows = fixed_imports(&request.fixed_imports)?;
@@ -387,30 +270,9 @@ impl OwnerSession {
                 fixed_rows: &fixed_rows,
                 hook: selected.import_hook(module.import_hook),
             };
-            let completion = if let Some(supply) = &row.callable_supply {
-                if request_callables || materialize.is_some() {
-                    return Err("callable supply is only valid in an initializer completion".into());
-                }
-                let Some(plan) = self.pending_initializers.get(&module.module) else {
-                    return Err("callable supply has no retained initializer".into());
-                };
-                if plan.authority != authority
-                    || plan.plan.import_dependencies().check(imports).is_err()
-                {
-                    return Err(
-                        "callable supply does not match the pending initializer revision".into(),
-                    );
-                }
-                Some((plan, supply))
-            } else {
-                None
-            };
             let source = selected.source;
             let shape = source.initializer_shape();
             if shape == InitializerShape::Unsupported {
-                if completion.is_some() {
-                    return Err("callable supply names a refused initializer".into());
-                }
                 continue;
             }
             if let Some(digest) = materialize
@@ -428,57 +290,21 @@ impl OwnerSession {
                         wire_size: Some(publish_body(store, digest, &bytes)?),
                     }],
                     source_parsed,
-                    pending_callables: None,
                 });
                 continue;
             }
             let frame_locals_may_be_written =
                 module.frame_locals == wire::ProgramFrameLocals::MayWrite;
-            let mut initializer = if let Some((planned, supply)) = completion {
-                planned.complete(&source, supply)?
-            } else {
-                if let Some(prior) = self.pending_initializers.get(&module.module)
-                    && prior.authority == authority
-                    && prior.plan.import_dependencies().check(imports).is_ok()
-                {
-                    if request_callables {
-                        pending.insert(module.module.clone());
-                        results.push(prior.project(source_parsed));
-                        continue;
-                    }
-                    if materialize.is_none() {
-                        // The supplier cannot produce a requested body. Withdraw
-                        // this exact plan and let the ordinary source owner act.
-                        continue;
-                    }
-                }
-                let Some(symbols) = symbols::reserve(&source, &module.function_prefix) else {
-                    continue;
-                };
-                let code_symbols = symbols
-                    .iter()
-                    .map(|(site, symbol)| (*site, symbol.as_str()))
-                    .collect();
-                let lowering = lowering_input(module, &code_symbols, imports);
-                if request_callables && shape == InitializerShape::Ordered {
-                    let Ok(plan) = plan_module_initializer(source.clone(), lowering) else {
-                        continue;
-                    };
-                    if plan.requested_bodies().next().is_some() {
-                        pending.insert(module.module.clone());
-                        let plan = PendingInitializer { authority, plan };
-                        results.push(plan.project(source_parsed));
-                        new_plans.push(plan);
-                        continue;
-                    }
-                    plan.finish(None)
-                        .map_err(|error| format!("empty initializer plan: {error:?}"))?
-                } else {
-                    let Ok(initializer) = lower_module_initializer(&source, lowering) else {
-                        continue;
-                    };
-                    initializer
-                }
+            let Some(symbols) = symbols::reserve(&source, &module.function_prefix) else {
+                continue;
+            };
+            let code_symbols = symbols
+                .iter()
+                .map(|(site, symbol)| (*site, symbol.as_str()))
+                .collect();
+            let lowering = lowering_input(module, &code_symbols, imports);
+            let Ok(mut initializer) = lower_module_initializer(&source, lowering) else {
+                continue;
             };
             let namespace = initializer.namespace.clone();
             let declarations = std::mem::take(&mut initializer.callable_declarations);
@@ -550,21 +376,10 @@ impl OwnerSession {
                 publication: authority,
                 bodies,
                 source_parsed,
-                pending_callables: None,
             });
         }
-        names.retain(|name| !pending.contains(name));
         if request.hold_for_link {
             self.replace_initializers(&names, candidates)?;
-        }
-        if materialize.is_none() {
-            self.pending_initializers
-                .retain(|name, _| !names.contains(name));
-            self.pending_initializers.extend(
-                new_plans
-                    .into_iter()
-                    .map(|plan| (plan.authority.context.module.clone(), plan)),
-            );
         }
         Ok(results)
     }
@@ -583,7 +398,6 @@ mod tests {
                 package: None,
                 support_roots: Vec::new(),
             },
-            callable_supply: None,
             context: wire::ProgramInitializerContext {
                 module: module.to_owned(),
                 symbol: format!("pyinit.{module}"),
@@ -621,7 +435,6 @@ mod tests {
             store: std::env::temp_dir().to_str().unwrap().to_owned(),
             modules: vec![row],
             hold_for_link: true,
-            request_callables: None,
             materialize: None,
         };
 
@@ -696,92 +509,6 @@ mod tests {
     }
 
     #[test]
-    fn a_refused_callable_supply_cannot_withdraw_the_pending_source() {
-        let mut owners = OwnerSession::default();
-        let target = TargetMinor::Py315;
-        let row = initializer(
-            "provider",
-            "import objects\nclass Owner:\n    def choose(self, value):\n        match value:\n            case _:\n                return objects.find(value)\n",
-        );
-        let mut request = wire::ProgramInitializers {
-            fixed_imports: Vec::new(),
-            store: std::env::temp_dir().to_str().unwrap().to_owned(),
-            modules: vec![row],
-            hold_for_link: false,
-            request_callables: Some(true),
-            materialize: None,
-        };
-        let first = owners
-            .publish_initializers(target, None, Some(&request))
-            .unwrap();
-        let [first] = first.as_slice() else {
-            panic!("expected one planned initializer");
-        };
-        assert!(first.bodies.is_empty());
-        let pending = first.pending_callables.as_ref().unwrap();
-        assert_eq!(pending.module_import_names, ["objects"]);
-        assert_eq!(pending.slots.len(), 1);
-        assert_eq!(pending.slots[0].symbol, "py.provider.Owner_choose");
-        assert!(owners.held_initializers.is_empty());
-
-        let prior = request.modules[0].clone();
-        request.modules[0].context.filename = "unexpected.py".to_owned();
-        request.modules[0].callable_supply = Some(wire::ProgramInitializerCallableSupply {
-            lease_path: "/foreign/methods.msgpack".to_owned(),
-            function_digests: String::new(),
-            locations: Vec::new(),
-        });
-        request.request_callables = None;
-        assert!(matches!(
-            owners.publish_initializers(target, None, Some(&request)),
-            Err(error) if error.contains("does not match the pending initializer revision")
-        ));
-        assert_eq!(
-            owners.pending_initializers["provider"].authority,
-            first.publication,
-        );
-        assert!(owners.held_initializers.is_empty());
-
-        request.modules[0].context = prior.context.clone();
-        request.modules[0]
-            .callable_supply
-            .as_mut()
-            .unwrap()
-            .function_digests = "bad digest".into();
-        assert!(
-            owners
-                .publish_initializers(target, None, Some(&request))
-                .is_err()
-        );
-        assert_eq!(
-            owners.pending_initializers["provider"].authority,
-            first.publication
-        );
-        assert!(owners.held_initializers.is_empty());
-
-        request.modules[0] = prior.clone();
-        request.request_callables = Some(true);
-        let retry = owners
-            .publish_initializers(target, None, Some(&request))
-            .unwrap();
-        assert_eq!(retry[0].publication, first.publication);
-        assert_eq!(retry[0].pending_callables, first.pending_callables);
-        assert!(!retry[0].source_parsed);
-
-        request.modules[0] = prior;
-        request.request_callables = None;
-        assert!(
-            owners
-                .publish_initializers(target, None, Some(&request))
-                .unwrap()
-                .is_empty(),
-            "a declined method body must hand the module back without partial publication",
-        );
-        assert!(owners.pending_initializers.is_empty());
-        assert!(owners.held_initializers.is_empty());
-    }
-
-    #[test]
     fn a_rejected_initializer_batch_leaves_the_published_revision_available() {
         let mut owners = OwnerSession::default();
         let mut request = wire::ProgramRevisionRequest {
@@ -798,7 +525,6 @@ mod tests {
                 store: std::env::temp_dir().to_str().unwrap().to_owned(),
                 modules: vec![initializer("provider", "value = 7\n")],
                 hold_for_link: true,
-                request_callables: None,
                 materialize: None,
             }),
         };

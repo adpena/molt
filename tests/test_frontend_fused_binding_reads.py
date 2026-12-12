@@ -24,7 +24,6 @@ consequences are pinned by
 
 from __future__ import annotations
 
-import ast
 import inspect
 
 import pytest
@@ -45,7 +44,7 @@ def _module_ops(
     target_python: tuple[int, int],
 ) -> dict[str, list[dict]]:
     gen = SimpleTIRGenerator(module_name="__main__", target_python=target_python)
-    gen.visit(ast.parse(source))
+    gen.visit(gen.prepare_source(source))
     functions = gen.to_json()["functions"]
     return {func["name"]: func["ops"] for func in functions}
 
@@ -351,7 +350,7 @@ def fill():
         ),
     )
     generator.namespace_own_writes = rust_own_namespace_writes(source)
-    generator.visit(ast.parse(source))
+    generator.visit(generator.prepare_source(source))
     (ops,) = [
         function["ops"]
         for function in generator.to_json()["functions"]
@@ -621,5 +620,5 @@ def test_source_binding_fact_guards_empty_loop_and_deleted_local(source, target_
             super()._emit_unbound_local_guard(value, name)
 
     gen = RecordingGenerator(module_name="__main__", target_python=target_python)
-    gen.visit(ast.parse(source))
+    gen.visit(gen.prepare_source(source))
     assert "item" in guarded

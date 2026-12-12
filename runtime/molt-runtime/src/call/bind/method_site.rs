@@ -486,6 +486,8 @@ unsafe fn special_load(py: &PyToken<'_>, recv_bits: u64, method: SpecialMethod) 
     let name = match method {
         SpecialMethod::Enter => crate::NameId::DunderEnter,
         SpecialMethod::Exit => crate::NameId::DunderExit,
+        SpecialMethod::AEnter => crate::NameId::DunderAenter,
+        SpecialMethod::AExit => crate::NameId::DunderAexit,
     };
     match unsafe { crate::builtins::attr::lookup_special_method(py, recv_bits, name) }.into_result()
     {

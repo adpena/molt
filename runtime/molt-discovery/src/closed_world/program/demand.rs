@@ -306,6 +306,22 @@ pub struct OpenDemand {
     pub argument_call: Option<SourceKey>,
 }
 
+/// A write to a namespace mapping transported as a value across call sites.
+/// The owner of the mapping can differ from the module executing the write.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum MappingOwner {
+    Globals(ModuleId),
+    Builtins,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct MappingWrite {
+    pub target: MappingOwner,
+    pub writer: ModuleId,
+    pub site: SourceKey,
+    pub key: Option<Box<str>>,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct DemandDiscovery {
     pub modules: BTreeMap<ModuleId, ModuleDiscovery>,
@@ -317,6 +333,7 @@ pub struct DemandDiscovery {
     /// there does not stay borrowed.
     pub member_write_operands: BTreeSet<(ModuleId, SourceKey, u32)>,
     pub receivers: BTreeMap<ModuleId, ReceiverFacts>,
+    pub mapping_writes: BTreeSet<MappingWrite>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -393,6 +410,10 @@ type Operand = (ModuleId, SourceKey, u32);
 #[derive(Default)]
 struct SourceDemands {
     flow: CallableFlow,
+    /// Only projections that can mutate a mapping need joining after the
+    /// positive source flow settles. The scan owns all receiver slices.
+    mapping_sinks: Vec<(ModuleId, SourceKey, SourceKey, Option<Box<str>>)>,
+    has_mapping_source: bool,
     names: Names,
     /// Join module slots to program identities once as each immutable
     /// initializer enters this solve. Demand grows only by adding modules.
@@ -520,6 +541,25 @@ impl SourceDemands {
         // the functions it holds; its source is the member's origin.
         for element in &scan.elements {
             let binding = match element.protocol {
+                // Preserve mapping capabilities through the same operand
+                // and formal edges as positive callable origins. An unknown
+                // selection may expose builtins, but reading it is no write.
+                ElementProtocol::MappingWrite => {
+                    self.mapping_sinks.extend(
+                        element.origins.iter().map(|&receiver| {
+                            (module, element.source, receiver, element.key.clone())
+                        }),
+                    );
+                    continue;
+                }
+                ElementProtocol::ReflectedGlobals | ElementProtocol::ReflectedBuiltins => {
+                    self.has_mapping_source = true;
+                    self.flow.publish(
+                        Value::Source(module, element.source),
+                        (module, element.source),
+                    );
+                    continue;
+                }
                 ElementProtocol::ClassMethod => Binding::Class,
                 ElementProtocol::StaticMethod => Binding::Unbound,
                 _ => continue,
@@ -549,6 +589,16 @@ impl SourceDemands {
                 .publish(Value::Source(module, class.source), origin);
         }
         for attribute in &scan.attributes {
+            // A bound mutator can be saved, passed to a callback or used
+            // after returning. Without a closed use set its key is unknown.
+            if crate::namespace_summary::mapping_write_scope(&attribute.name).is_some() {
+                self.mapping_sinks.extend(
+                    attribute
+                        .receivers
+                        .iter()
+                        .map(|&receiver| (module, attribute.source, receiver, None)),
+                );
+            }
             let name = self.names.intern(&attribute.name);
             let select = self.select(name, Value::Source(module, attribute.source));
             for &receiver in &attribute.receivers {
@@ -1615,6 +1665,47 @@ impl SourceDemands {
 }
 
 impl SourceDemands {
+    /// Bind writes only after the last actual has reached its formal.
+    /// A read-only use remains a borrow. An untracked escape loses the key.
+    fn mapping_writes(&self) -> BTreeSet<MappingWrite> {
+        let mut writes = BTreeSet::new();
+        if !self.has_mapping_source {
+            return writes;
+        }
+        let mut record = |writer, site, receiver, key: Option<&str>| {
+            for &(module, source) in self.flow.origins(Value::Source(writer, receiver)) {
+                let target = match source.kind {
+                    SourceKind::ArgumentReflectedGlobals => MappingOwner::Globals(module),
+                    SourceKind::CallReflectedBuiltins => MappingOwner::Builtins,
+                    _ => continue,
+                };
+                writes.insert(MappingWrite {
+                    target,
+                    writer,
+                    site,
+                    key: key.map(Into::into),
+                });
+            }
+        };
+        for (id, site, receiver, key) in &self.mapping_sinks {
+            record(*id, *site, *receiver, key.as_deref());
+        }
+        for demand in &self.open {
+            if matches!(
+                demand.phase,
+                DemandPhase::Escape | DemandPhase::Expose | DemandPhase::OpaqueArgument
+            ) {
+                record(
+                    demand.module,
+                    demand.argument_call.unwrap_or(demand.source),
+                    demand.source,
+                    None,
+                );
+            }
+        }
+        writes
+    }
+
     /// A field store is independent of method lookup only when no class
     /// in the receiver's ancestry can supply that member. Inspect the
     /// completed value flow so late imports and aliases count as bases.
@@ -1859,6 +1950,7 @@ impl ProgramScanCache {
         let mut receivers = demands.receiver_facts();
         let member_write_operands = demands.member_writers(&program.discovered, &mut receivers);
         Ok(DemandDiscovery {
+            mapping_writes: demands.mapping_writes(),
             modules: program.discovered,
             read_callables: demands.read,
             receivers,

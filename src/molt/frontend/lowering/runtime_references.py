@@ -9,6 +9,7 @@ detection shared by import, call, class, expression, and pattern visitors.
 from __future__ import annotations
 
 from molt.builtin_callables import BUILTIN_FUNC_SPECS
+from molt.frontend.module_publication import MODULE_CONSTANT_SYMBOL
 from molt.compiler_analysis.python_imports import is_compiler_intrinsics_module
 
 from molt.opcode_literal_payloads import integer_literal_bytes
@@ -86,6 +87,23 @@ class RuntimeReferenceMixin(GeneratorMixinBase):
         if name == "WindowsError":
             return self.target_sys_platform == "win32"
         return True
+
+    def _source_tuple(self, node: ast.AST | None) -> MoltValue | None:
+        if node is None or (index := self._source_tuple_slots.get(node)) is None:
+            return None
+        module = MoltValue(self.next_var(), type_hint="int")
+        self.emit(
+            MoltOp(
+                kind="MODULE_SLOT",
+                args=[self.module_name, self.next_var()],
+                result=module,
+            )
+        )
+        return self._emit_runtime_call(
+            MODULE_CONSTANT_SYMBOL,
+            [module, self._emit_const_value(index)],
+            type_hint="tuple",
+        )
 
     def _emit_const_value(self, value: object) -> MoltValue:
         if value is None:

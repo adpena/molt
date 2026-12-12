@@ -8,10 +8,12 @@ import pytest
 
 from molt.frontend import MoltOp, SimpleTIRGenerator
 
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
+
 
 def _generate(source: str, *, phi: bool = False) -> SimpleTIRGenerator:
     generator = SimpleTIRGenerator(enable_phi=phi)
-    generator.visit(ast.parse(source))
+    generator.visit(generator.prepare_source(source))
     return generator
 
 

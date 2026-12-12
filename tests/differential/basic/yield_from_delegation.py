@@ -107,3 +107,32 @@ try:
     resumed.throw(ValueError("outer"))
 except ValueError as error:
     print("resumed-throw", error)
+
+
+# Resuming a nested generator in a handler must preserve that exception
+# and forward non-None values even to a non-generator delegate.
+def drive():
+    class Delegate:
+        def __iter__(self):
+            return self
+
+        def __next__(self):
+            return "ready"
+
+        def send(self, value):
+            raise StopIteration(value + 1)
+
+    def relay(target):
+        try:
+            raise ValueError("active")
+        except ValueError as error:
+            result = yield from target
+            print("handled", str(error))
+            yield result
+        yield "finished"
+
+    stream = relay(Delegate())
+    print(next(stream), stream.send(41), next(stream))
+
+
+drive()

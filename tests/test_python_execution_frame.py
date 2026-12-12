@@ -16,6 +16,8 @@ from molt.frontend.lowering.function_lifecycle import FunctionLifecycleMixin
 from tests.compiled_declaration_support import compiled_declaration
 from tools.check_ir_structure import verify_frontend_tir
 
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
+
 
 def test_location_encoding_is_decoded_by_cpython_without_source_inference():
     from molt.frontend.lowering.frame_locations import SourcePosition, encode_locations
@@ -133,7 +135,7 @@ def test_multiline_method_lookup_and_call_keep_their_own_ranges() -> None:
     lookup = next(item.positions for item in instructions if item.argval == "pick")
     call = next(item.positions for item in instructions if item.opname == "CALL")
     gen = SimpleTIRGenerator(module_name="position")
-    gen.visit(ast.parse(source))
+    gen.visit(gen.prepare_source(source))
     symbol = "py.position.example"
     ops = gen.map_ops_to_json(gen.funcs_map[symbol]["ops"], function_name=symbol)
     for kind, expected in (("load_method", lookup), ("call_loaded_method", call)):
@@ -202,7 +204,7 @@ def test_counted_range_loop_index_machinery_emits_no_exception_check():
 
 def compile_source(source, target=(3, 14)):
     generator = SimpleTIRGenerator(target_python=target)
-    generator.visit(ast.parse(source))
+    generator.visit(generator.prepare_source(source))
     ir = generator.to_json()
     verification = verify_frontend_tir(ir)
     assert verification.ok, verification.errors
@@ -219,7 +221,7 @@ def test_explicit_super_uses_ordinary_call_dispatch(expression, target):
     # Exercise module and function scope through their real semantic analysis.
     # Expanded calls require the module's argument plan before lowering.
     generator = SimpleTIRGenerator(target_python=target)
-    generator.visit(ast.parse(expression))
+    generator.visit(generator.prepare_source(expression))
     assert_explicit_super_arguments(generator.current_ops, expression)
     assert not runtime_calls(generator.current_ops, "molt_super_from_frame")
     compiled, _ = compile_source(f"def probe(): return {expression}\n", target)
@@ -911,7 +913,7 @@ def test_channel_names_retain_live_calls_without_implicit_suspension(send_first,
     )
 
 
-def annotation_evaluator_tree(kind, *, in_class):
+def annotation_evaluator_tree(generator, kind, *, in_class):
     source = {
         "alias": "type Alias = super()",
         "bound": "def function[T: super()](): pass",
@@ -922,7 +924,7 @@ def annotation_evaluator_tree(kind, *, in_class):
     }[kind]
     if in_class:
         source = "class Owner:\n    " + source
-    tree = ast.parse(source)
+    tree = generator.prepare_source(source)
     if kind == "default":
         owner = tree.body[0]
         if in_class:
@@ -949,8 +951,8 @@ def test_annotation_evaluator_publishes_versioned_argument_and_real_class_cell(
         pytest.skip("ordinary annotations use eager evaluation before Python 3.14")
     if kind == "default" and target < (3, 13):
         pytest.skip("type parameter defaults require Python 3.13")
-    tree = annotation_evaluator_tree(kind, in_class=in_class)
     generator = SimpleTIRGenerator(target_python=target)
+    tree = annotation_evaluator_tree(generator, kind, in_class=in_class)
     generator.visit(tree)
     ir = generator.to_json()
     verification = verify_frontend_tir(ir)
@@ -1063,7 +1065,7 @@ def test_annotation_evaluator_publishes_versioned_argument_and_real_class_cell(
 def test_annotation_dependency_authority_requests_implicit_class_cell(kind):
     from molt.compiler_analysis.python_lexical_scope import PythonDependencyAuthority
 
-    tree = annotation_evaluator_tree(kind, in_class=True)
+    tree = annotation_evaluator_tree(SimpleTIRGenerator(), kind, in_class=True)
     authority = PythonDependencyAuthority(
         eager_annotations=False, future_annotations=False
     )

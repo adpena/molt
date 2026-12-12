@@ -1089,7 +1089,7 @@ def test_deferred_relative_import_uses_runtime_transaction(
         module_execution_kind="imported",
         known_modules={"pkg", "pkg.module", "pkg.sibling"},
     )
-    generator.visit(ast.parse(source))
+    generator.visit(generator.prepare_source(source))
 
     load_ops = generator.funcs_map["py.pkg.module.load"]["ops"]
     transactions = [

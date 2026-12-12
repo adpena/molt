@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import ast
 import copy
 import struct
 
@@ -14,6 +13,8 @@ from molt.compiler_analysis.static_truth import _same_scalar_value
 from molt.frontend import MoltOp, MoltValue, SimpleTIRGenerator
 from molt.frontend.lowering import serialization
 from molt.frontend.lowering.serialization_context import SerializationContext
+
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
 
 
 @pytest.mark.parametrize("defined", [False, True])
@@ -38,7 +39,9 @@ def test_identity_serialization_never_invents_or_redefines_none_inputs(
 def _serialization_generator() -> SimpleTIRGenerator:
     gen = SimpleTIRGenerator(module_name="pkg.sample")
     gen.visit(
-        ast.parse("def identity(value):\n    return value\nanswer = identity(7)\n")
+        gen.prepare_source(
+            "def identity(value):\n    return value\nanswer = identity(7)\n"
+        )
     )
     return gen
 

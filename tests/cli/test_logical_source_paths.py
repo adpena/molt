@@ -10,7 +10,6 @@ object proof is tests/cli/test_checkout_independent_objects.py.
 
 from __future__ import annotations
 
-import ast
 import json
 from pathlib import Path
 
@@ -21,6 +20,8 @@ from molt.cli import backend_ir, module_graph
 from molt.cli.module_source import _ModuleSourceCatalog, _ModuleSourceLease
 from molt.frontend import SimpleTIRGenerator
 from molt.logical_source_paths import TOOLCHAIN_ROOT
+
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
 
 _PACKAGE_FILES = (
     "__init__.py",
@@ -124,7 +125,7 @@ def _lower(source_path: str, module_name: str) -> tuple[SimpleTIRGenerator, str]
         module_name=module_name,
         module_execution_kind="imported",
     )
-    generator.visit(ast.parse(_STDLIB_PACKAGE_SOURCE))
+    generator.visit(generator.prepare_source(_STDLIB_PACKAGE_SOURCE))
     return generator, json.dumps(generator.to_json(scope="module"), sort_keys=True)
 
 

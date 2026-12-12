@@ -1,6 +1,8 @@
 # Compiler-only Python identity, acquisition and mutation authority.
 # Bit positions are stable cache identities; never renumber an existing entry.
 schema_version = 3
+typing_provider = { module = "typing", parameter = "_molt_type_param", evaluators = "_molt_type_param_set_evaluators", alias = "_molt_type_alias", unpack = "Unpack" }
+template_provider = { module = "string.templatelib", template = "Template", interpolation = "Interpolation" }
 
 # The module attributes the import protocol reads when ``import M`` finds M
 # done: ``__spec__`` (and its ``_initializing``), the module's class (which

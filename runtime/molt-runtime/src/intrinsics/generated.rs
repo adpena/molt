@@ -9196,6 +9196,14 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
         callable: Some(crate::builtins::functions::RuntimeCallable::molt_is_bound_method),
     },
     IntrinsicSpec {
+        name: "molt_iterator_send",
+        symbol: "molt_iterator_send",
+        arity: 2,
+        defaults: &[],
+        public: None,
+        callable: Some(crate::builtins::functions::RuntimeCallable::molt_iterator_send),
+    },
+    IntrinsicSpec {
         name: "molt_iterator_throw",
         symbol: "molt_iterator_throw",
         arity: 2,
@@ -18917,4 +18925,4 @@ pub(crate) const INTRINSICS: &[IntrinsicSpec] = &[
     },
 ];
 
-pub(crate) const INTRINSIC_MANIFEST_FINGERPRINT: u64 = 0xd65b49638298061f;
+pub(crate) const INTRINSIC_MANIFEST_FINGERPRINT: u64 = 0x86ba5d97e9c27191;

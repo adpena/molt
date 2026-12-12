@@ -7,7 +7,6 @@ covers one two-byte position. No source file is needed by the emitted program.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -79,13 +78,10 @@ def publish_frame_locations(
     module_code_symbol: str = "molt_main",
     source_frames: dict[str, tuple[SourceCallableBody, SourceFrameTemplate]]
     | None = None,
-    external_declarations: Mapping[str, int] | None = None,
-) -> dict[str, bytes]:
-    """Stamp live frame locations and return tables for externally issued code."""
+) -> None:
+    """Bind every observed position to the code declaration that owns it."""
     direct = source_frames or {}
-    declarations: dict[str, tuple[dict[str, Any] | None, int]] = {
-        name: (None, line) for name, line in (external_declarations or {}).items()
-    }
+    declarations: dict[str, tuple[dict[str, Any], int]] = {}
     for function in functions:
         if function["name"] in direct:
             continue
@@ -95,13 +91,6 @@ def publish_frame_locations(
         for op in function["ops"]:
             if op["kind"] != WireKinds.CODE_SLOT_SET:
                 continue
-            if (
-                external_declarations is not None
-                and op["s_value"] in external_declarations
-            ):
-                raise ValueError(
-                    "body republishes an externally issued code declaration"
-                )
             code = definitions[op["args"][0]]
             if code["kind"] == WireKinds.CODE_NEW:
                 linetable_index = 3
@@ -162,22 +151,12 @@ def publish_frame_locations(
             if position is not None:
                 sites[op.get("class_frame", owner)].add(position)
 
-    if external_declarations is not None:
-        missing = external_declarations.keys() - set(owners.values())
-        if missing:
-            raise ValueError(
-                f"externally issued code has no executable frame: {min(missing)}"
-            )
     indices: dict[str, dict[SourcePosition, int]] = {}
-    external_tables: dict[str, bytes] = {}
     for owner, (table, first_line) in declarations.items():
         # Row zero is the stateful activation's observable prestart location.
         rows = [SourcePosition(first_line, first_line, -1, -1), *sorted(sites[owner])]
         indices[owner] = {row: index for index, row in enumerate(rows)}
         encoded = encode_locations(first_line, rows)
-        if table is None:
-            external_tables[owner] = encoded
-            continue
         output = table["out"]
         table.clear()
         table.update(
@@ -289,4 +268,3 @@ def publish_frame_locations(
             if kind == WireKinds.TRACE_ENTER_SLOT:
                 entered = True
         function["ops"] = rewritten
-    return external_tables

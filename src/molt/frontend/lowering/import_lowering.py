@@ -426,7 +426,11 @@ class ImportLoweringMixin(GeneratorMixinBase):
         normalized_top = normalize_stdlib_module_name(top_level)
         return bool(normalized_top and normalized_top in self.stdlib_allowlist)
 
-    def _emit_import_fromlist(self, names: Sequence[str]) -> MoltValue:
+    def _emit_import_fromlist(
+        self, names: Sequence[str], site: ast.ImportFrom | None
+    ) -> MoltValue:
+        if (shared := self._source_tuple(site)) is not None:
+            return shared
         items: list[MoltValue] = []
         for name in names:
             item = MoltValue(self.next_var(), type_hint="str")
@@ -437,12 +441,12 @@ class ImportLoweringMixin(GeneratorMixinBase):
         return value
 
     def _emit_bootstrap_from_import(
-        self, module_name: str, fromlist_names: Sequence[str]
+        self, module_name: str, fromlist_names: Sequence[str], from_site: ast.ImportFrom
     ) -> MoltValue:
         module = self._emit_compiler_root(module_name)
         name = MoltValue(self.next_var(), type_hint="str")
         self.emit(MoltOp(kind="CONST_STR", args=[module_name], result=name))
-        fromlist = self._emit_import_fromlist(fromlist_names)
+        fromlist = self._emit_import_fromlist(fromlist_names, from_site)
         # Preparation is one stage for the entire fromlist. Every IMPORT_FROM
         # binding follows it, including when an earlier child loads a later one.
         self._emit_intrinsic_call(
@@ -457,6 +461,7 @@ class ImportLoweringMixin(GeneratorMixinBase):
         module_name: str,
         *,
         fromlist_names: Sequence[str] = (),
+        from_site: ast.ImportFrom | None = None,
         level: int = 0,
         form: ImportForm = "dunder",
     ) -> MoltValue:
@@ -485,7 +490,7 @@ class ImportLoweringMixin(GeneratorMixinBase):
             # IMPORT_NAME passes None to a replacement __import__ when the
             # statement has no fromlist. A nonempty fromlist is a tuple.
             fromlist_val = (
-                self._emit_import_fromlist(fromlist_names)
+                self._emit_import_fromlist(fromlist_names, from_site)
                 if fromlist_names
                 else self._emit_const_value(None)
             )

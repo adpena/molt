@@ -11,13 +11,15 @@ from tests.compiled_declaration_support import compiled_declaration
 from molt.frontend import SimpleTIRGenerator, compile_to_tir
 from tools.check_ir_structure import verify_frontend_tir
 
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
+
 
 def _function_names(source: str, target: tuple[int, int] | None = None) -> list[str]:
     if target is None:
         ir = compile_to_tir(source)
     else:
         gen = SimpleTIRGenerator(target_python=target)
-        gen.visit(ast.parse(source))
+        gen.visit(gen.prepare_source(source))
         ir = gen.to_json()
     return [func["name"] for func in ir["functions"]]
 
@@ -62,7 +64,7 @@ def f(value: int) -> str:
     return "ok"
 """
     generator = SimpleTIRGenerator(target_python=(3, minor))
-    generator.visit(ast.parse(source))
+    generator.visit(generator.prepare_source(source))
     ir = generator.to_json()
     main_ops = next(
         func["ops"] for func in ir["functions"] if func["name"] == "molt_main"
@@ -77,7 +79,7 @@ def f(value: int) -> str:
 
 def _compile_for_python_314(source: str) -> dict[str, object]:
     generator = SimpleTIRGenerator(target_python=(3, 14))
-    generator.visit(ast.parse(source))
+    generator.visit(generator.prepare_source(source))
     return generator.to_json()
 
 

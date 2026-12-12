@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import ast
 import inspect
 from collections import UserDict
 from types import MappingProxyType
@@ -13,6 +12,8 @@ from molt.frontend.module_publication import (
     parse_source_module_publication,
     project_frontend_tir_to_executable,
 )
+
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
 
 
 def test_callable_declaration_matches_cpython_signature_and_closure() -> None:
@@ -27,7 +28,7 @@ def make(captured):
     callback = reference["make"](42)
     signature = inspect.signature(callback)
     generator = SimpleTIRGenerator(module_name="unit", target_python=(3, 12))
-    generator.visit(ast.parse(source))
+    generator.visit(generator.prepare_source(source))
     document = generator.to_json(scope="module")
     declarations = {
         symbol: row["callable_declaration"]

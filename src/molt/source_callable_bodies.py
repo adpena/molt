@@ -117,9 +117,9 @@ class SourceInitializerDeclaration(
     msgspec.Struct, frozen=True, forbid_unknown_fields=True
 ):
     signature: SignatureWire
-    class_cell: bool
+    cellvars: tuple[str, ...]
+    freevars: tuple[str, ...]
     owner: PythonSourceKey | None = None
-    python_body: bool = False
     execution_kind: Literal["sync", "gen", "async", "asyncgen"] = "sync"
     vararg: str | None = None
     varkw: str | None = None
@@ -133,7 +133,7 @@ class SourceInitializerDeclaration(
         posonly = signature["positional_only"]
         transport = function.get("params")
         if self.execution_kind == "sync":
-            transport_params = [_MOLT_CLOSURE_PARAM] if self.class_cell else []
+            transport_params = [_MOLT_CLOSURE_PARAM] if self.freevars else []
             transport_params.extend(positional)
             if self.vararg is not None:
                 transport_params.append(self.vararg)
@@ -161,8 +161,8 @@ class SourceInitializerDeclaration(
                 "varkw": self.varkw,
                 "positional_default_count": signature["positional_defaults"],
                 "keyword_defaults": signature["keyword_only_defaults"],
-                "freevars": ["__class__"] if self.class_cell else [],
-                "cellvars": [],
+                "freevars": list(self.freevars),
+                "cellvars": list(self.cellvars),
             },
         }
 
@@ -338,9 +338,11 @@ class SourceCallableBody:
 @dataclass(frozen=True, slots=True)
 class SourceCallableBodies(Mapping[PythonSourceKey, SourceCallableBody]):
     _bodies: Mapping[PythonSourceKey, SourceCallableBody]
+    tuples: Mapping[PythonSourceKey, int] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "_bodies", MappingProxyType(dict(self._bodies)))
+        object.__setattr__(self, "tuples", MappingProxyType(dict(self.tuples)))
 
     def __getitem__(self, key: PythonSourceKey) -> SourceCallableBody:
         return self._bodies[key]
@@ -368,6 +370,7 @@ class _ModuleRecord(msgspec.Struct, frozen=True, array_like=True):
     target_minor: int
     live_frame: bool
     bodies: tuple[_CallableRecord, ...]
+    tuples: tuple[tuple[PythonSourceKey, int], ...]
 
 
 _RECORD_DECODER = msgspec.msgpack.Decoder(_ModuleRecord)
@@ -429,4 +432,16 @@ def decode_source_callable_record(
             live_frame=record.live_frame,
         )
         previous = owner
-    return SourceCallableBodies(bodies)
+    tuples: dict[PythonSourceKey, int] = {}
+    for key, slot in record.tuples:
+        owner = decode_python_source_key(key)
+        if (
+            owner[0] == 0
+            or owner in tuples
+            or not 0 <= slot < len(record.tuples)
+            or owner[-1]
+            not in {"Tuple", "ImportFrom", "FunctionDef", "AsyncFunctionDef", "Lambda"}
+        ):
+            raise ValueError("invalid shared tuple identity")
+        tuples[owner] = slot
+    return SourceCallableBodies(bodies, tuples)

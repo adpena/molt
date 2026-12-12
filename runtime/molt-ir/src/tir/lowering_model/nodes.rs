@@ -413,7 +413,20 @@ const WITH: &[NodeRule] = &[
 /// manager.
 const WITH_ITEM: &[NodeRule] = &[
     rule(
-        PART.form(Form::Async),
+        PART.form(Form::Async).minors(Minors::UPTO_313),
+        &[],
+        &[
+            Eval(F::ContextExpr),
+            LoadSpecial(Protocol::AEnter),
+            LoadSpecial(Protocol::AExit),
+            Suspend(Suspension::AsyncEnter),
+            Enter(Region::AsyncWith),
+            EvalIn(F::OptionalVars, Role::Store),
+        ],
+        "codegen_async_with",
+    ),
+    rule(
+        PART.form(Form::Async).minors(Minors::FROM_314),
         &[],
         &[
             Eval(F::ContextExpr),
@@ -1554,7 +1567,7 @@ const JOINED_STR: &[NodeRule] = &[rule(
 const INTERPOLATION: &[NodeRule] = &[rule(
     LOAD,
     &[],
-    &[Eval(F::Value), Eval(F::FormatSpec)],
+    &[Eval(F::Value), Eval(F::FormatSpec), O(Op::Call)],
     "codegen_interpolation",
 )];
 
@@ -1567,7 +1580,7 @@ const TEMPLATE_STR: &[NodeRule] = &[
     rule(
         LOAD,
         &[],
-        &[Each(F::Values, Role::Load), O(Op::TemplateBuild)],
+        &[Each(F::Values, Role::Load), O(Op::Call)],
         "codegen_template_str",
     ),
 ];

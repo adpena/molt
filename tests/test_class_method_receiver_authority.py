@@ -1,7 +1,5 @@
 """Unknown decorators cannot manufacture an implicit receiver type fact."""
 
-import ast
-
 import pytest
 
 from tests.host_tool_fixtures import host_ir_verifier as host_ir_verifier
@@ -61,7 +59,7 @@ def test_every_method_execution_kind_consumes_receiver_authority(
     )
     generator = SimpleTIRGenerator(target_python=(3, 14))
     generator.visit(
-        ast.parse(
+        generator.prepare_source(
             "alias = staticmethod\ndef opaque(function):\n    return function\n"
             "class Subject:\n"
             f"    @{decorator}\n    {definition}\n"

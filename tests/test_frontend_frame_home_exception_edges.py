@@ -35,7 +35,7 @@ def test_parameter_and_body_stores_take_no_exception_check(
 ) -> None:
     gen = SimpleTIRGenerator(module_name="home_edges", target_python=target)
     gen.visit(
-        ast.parse(
+        gen.prepare_source(
             "def probe(parameter):\n    try:\n        value = 33554432 * 33554432\n    except MemoryError:\n        return parameter\n    return value\n"
         )
     )
@@ -149,7 +149,7 @@ def _bound_read_facts(
 
 def _probe_ops(source: str, target: tuple[int, int]) -> list[MoltOp]:
     gen = SimpleTIRGenerator(module_name="home_edges", target_python=target)
-    gen.visit(ast.parse(source))
+    gen.visit(gen.prepare_source(source))
     return gen.funcs_map["py.home_edges.probe"]["ops"]
 
 
@@ -232,7 +232,7 @@ def _exposure(
         )
     )
     gen.visit(
-        ast.parse(
+        gen.prepare_source(
             "def probe(n):\n    for i in range(n):\n        yield i\n"
             "def probe_plain(): return 1\n"
         )

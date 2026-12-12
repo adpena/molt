@@ -9,7 +9,6 @@ to `molt_gpu_tensor__zeros`, the GPU intrinsic's own symbol.
 
 from __future__ import annotations
 
-import ast
 
 import pytest
 
@@ -18,6 +17,8 @@ from molt._intrinsic_symbols import INTRINSIC_SIGNATURES
 from molt._wasm_abi_generated import RUNTIME_EXECUTION_ABIS
 from molt.frontend import SimpleTIRGenerator
 from tools.wasm_abi_gen.execution_context import _check_compiled_namespace_disjoint
+
+pytestmark = pytest.mark.usefixtures("host_syntax_facts")
 
 _RUNTIME_SYMBOLS = frozenset(RUNTIME_EXECUTION_ABIS) | frozenset(
     symbol for symbol, _arity in INTRINSIC_SIGNATURES.values()
@@ -53,7 +54,7 @@ def test_no_runtime_symbol_is_a_compiled_symbol() -> None:
 
 def _lower_module(module_name: str, source: str) -> list[dict[str, object]]:
     generator = SimpleTIRGenerator(module_name=module_name)
-    generator.visit(ast.parse(source))
+    generator.visit(generator.prepare_source(source))
     return generator.to_json(scope="module")["functions"]
 
 
@@ -81,7 +82,7 @@ def test_a_main_function_needs_no_reserved_rename() -> None:
 
 def test_serialization_refuses_a_claimed_local_without_a_body() -> None:
     generator = SimpleTIRGenerator(module_name="app")
-    generator.visit(ast.parse("def f():\n    return 1\n\nf()\n"))
+    generator.visit(generator.prepare_source("def f():\n    return 1\n\nf()\n"))
     symbol = compiled_symbols.module_function_symbol("app", "f")
     assert symbol in generator.funcs_map
     del generator.funcs_map[symbol]

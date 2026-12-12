@@ -32,7 +32,7 @@ def _compile_whole_program(source: str) -> dict[str, Any]:
         namespace_premise=WHOLE_PROGRAM,
     )
     generator.namespace_own_writes = rust_own_namespace_writes(source)
-    generator.visit(ast.parse(source))
+    generator.visit(generator.prepare_source(source))
     return generator.to_json()
 
 
@@ -137,7 +137,7 @@ def test_runtime_packages_publish_real_import_bindings(module, from_import):
         else f"import {module} as bound"
     )
     generator = SimpleTIRGenerator()
-    generator.visit(ast.parse(statement))
+    generator.visit(generator.prepare_source(statement))
     ops = [op for fn in generator.funcs_map.values() for op in fn["ops"]]
     names = {
         op.result.name for op in ops if op.kind == "CONST_STR" and op.args == ["bound"]
@@ -805,7 +805,7 @@ def test_dataclass_template_survives_the_cli_open_namespace_premise():
     from molt.compiler_analysis.python_namespace_graph import PythonNamespacePremise
     from molt.compiler_analysis.python_source_keys import python_node_source_key
 
-    tree = ast.parse("""
+    source = """
 from dataclasses import dataclass as record, field
 @record
 class Point:
@@ -813,7 +813,8 @@ class Point:
     y: list = field(default_factory=list)
 def build(value):
     return Point(value)
-""")
+"""
+    tree = ast.parse(source)
     premise = PythonNamespacePremise(
         None,
         ALL_INVALID_MEMBERS,
@@ -829,20 +830,8 @@ def build(value):
         module_name="open_dataclass",
         namespace_premise=premise,
     )
-    generator.namespace_own_writes = rust_own_namespace_writes(
-        (
-            """
-from dataclasses import dataclass as record, field
-@record
-class Point:
-    x: int
-    y: list = field(default_factory=list)
-def build(value):
-    return Point(value)
-"""
-        )
-    )
-    generator.visit(tree)
+    generator.namespace_own_writes = rust_own_namespace_writes((source))
+    generator.visit(generator.prepare_source(source))
     ir = generator.to_json()
     assert any(
         op.get("s_value") == "molt_dataclasses_set_init_template" for op in _all_ops(ir)

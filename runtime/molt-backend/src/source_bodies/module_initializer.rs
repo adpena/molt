@@ -9,7 +9,7 @@ use super::{
 use molt_discovery::closed_world::program::ProgramSource;
 use molt_discovery::{Constant, Node, NodeId, Position, SourceKey, Tree};
 use molt_ir::addressed_program::AddressedProgram;
-use molt_ir::call_binding::PythonSignature;
+use molt_ir::call_binding::{KeywordNames, PythonSignature};
 use molt_ir::compiled_declaration::{CodeExecutionKind, CompiledDeclaration};
 use molt_ir::ir::{BackendIrDocument, CodeTemperature, GlobalSlotRef, SimpleIR};
 use molt_ir::runtime_fn_generated::RuntimeFn;
@@ -19,7 +19,6 @@ use molt_ir::tir::op_kinds_generated::{
 use molt_ir::{ExecutionContextPolicy, FunctionIR, FunctionReturnAbi, OpIR, OpKind};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
 
 mod annotations;
 mod class;
@@ -28,7 +27,6 @@ mod declaration;
 pub(super) use class::NamespaceDeclarations;
 pub use constants::emit_tuple_constants;
 use declaration::CallableExecutable;
-pub use declaration::{CallableFrameContract, RequestedCallableBody};
 mod imports;
 mod suspension;
 pub(super) use suspension::StatefulFrame;
@@ -36,7 +34,6 @@ mod task;
 pub(super) use imports::ImportDependency;
 pub use imports::{FixedImportRow, ImportHook, ModuleImportPolicy};
 use task::TaskLayout;
-pub use task::TaskLocal;
 
 #[derive(Clone, Copy)]
 pub enum ModuleInvocation<'a> {
@@ -53,14 +50,6 @@ pub enum NamedEntry {
     Imported,
     Main,
     MainUnlessSpawning,
-}
-
-/// Body implementations produced against one already admitted source revision.
-pub struct SourceCallableExecutables<'a> {
-    pub source: &'a ProgramSource,
-    pub fragment: AddressedProgram,
-    pub line_tables: BTreeMap<SourceKey, Vec<u8>>,
-    pub task_locals: BTreeMap<SourceKey, Vec<TaskLocal>>,
 }
 
 /// Declaration state belongs to the activation. Entering a suite, including
@@ -163,7 +152,6 @@ pub struct ModuleInitializer {
     used_imports: ImportDependencies,
     used_global_slots: BTreeMap<String, Option<u32>>,
     used_frame_locals_writer: Option<bool>,
-    requested: BTreeMap<SourceKey, RequestedCallableBody>,
     /// Native providers publish after the initializer has installed its live
     /// frame locals. Retain the exact location and failure continuation.
     pub namespace: String,
@@ -173,108 +161,13 @@ pub struct ModuleInitializer {
     pub callable_declarations: ModuleCallableDeclarations,
 }
 
-/// Separates one complete initializer from its unfilled physical code slots.
-/// The source revision stays pinned until the exact response is consumed.
-pub struct ModuleInitializerPlan {
-    source: Arc<ProgramSource>,
-    initializer: ModuleInitializer,
-}
-
-impl ModuleInitializerPlan {
-    pub fn module_import_names(&self) -> &BTreeSet<Box<str>> {
-        self.source.module_import_names()
-    }
-
-    pub fn import_dependencies(&self) -> &ImportDependencies {
-        &self.initializer.used_imports
-    }
-
-    pub fn requested_bodies(&self) -> impl Iterator<Item = &RequestedCallableBody> {
-        self.initializer.requested.values()
-    }
-
-    pub fn finish(
-        mut self,
-        supplied: Option<SourceCallableExecutables<'_>>,
-    ) -> Result<ModuleInitializer, ModulePublicationRefusal> {
-        let bodies = self.admit_callable_bodies(supplied)?;
-        self.initializer.attach_requested(bodies)?;
-        Ok(self.initializer)
-    }
-
-    /// Complete a pending plan while its batch is still being admitted. The
-    /// published plan stays available until all members of the batch validate.
-    /// Decode the leased callables before copying the initializer; the bodies
-    /// themselves move into the result.
-    pub fn finish_retained(
-        &self,
-        supplied: SourceCallableExecutables<'_>,
-    ) -> Result<ModuleInitializer, ModulePublicationRefusal> {
-        let bodies = self.admit_callable_bodies(Some(supplied))?;
-        let mut initializer = self.initializer.clone();
-        initializer.attach_requested(bodies)?;
-        Ok(initializer)
-    }
-
-    fn admit_callable_bodies(
-        &self,
-        supplied: Option<SourceCallableExecutables<'_>>,
-    ) -> Result<BTreeMap<SourceKey, CallableExecutable>, ModulePublicationRefusal> {
-        let mut bodies = BTreeMap::new();
-        if let Some(supplied) = supplied {
-            let SourceCallableExecutables {
-                source,
-                fragment,
-                mut line_tables,
-                mut task_locals,
-            } = supplied;
-            if !std::ptr::eq(source, self.source.as_ref()) {
-                return Err(ModulePublicationRefusal::CallableSourceChanged);
-            }
-            let requested = self
-                .requested_bodies()
-                .map(|row| (row.contract.symbol.as_str(), row.source))
-                .collect::<BTreeMap<_, _>>();
-            for body in fragment
-                .into_symbolic_bodies()
-                .map_err(ModulePublicationRefusal::FunctionContract)?
-            {
-                let owner = requested.get(body.name.as_str()).copied().ok_or_else(|| {
-                    ModulePublicationRefusal::FunctionContract(format!(
-                        "executable body has no requested code slot: {}",
-                        body.name,
-                    ))
-                })?;
-                let line_table = line_tables
-                    .remove(&owner)
-                    .ok_or(ModulePublicationRefusal::CallableBodyChanged(owner))?;
-                bodies.insert(
-                    owner,
-                    CallableExecutable {
-                        body,
-                        line_table,
-                        task_locals: task_locals.remove(&owner),
-                    },
-                );
-            }
-            if let Some(&owner) = line_tables
-                .keys()
-                .next()
-                .or_else(|| task_locals.keys().next())
-            {
-                return Err(ModulePublicationRefusal::CallableBodyChanged(owner));
-            }
-        }
-        Ok(bodies)
-    }
-}
-
 /// Identity within a source revision. The annotation body and the callable
 /// body can share a syntax owner but occupy distinct execution entries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum ModuleCallableEntry {
     Body(NodeId),
     Annotation(NodeId),
+    TypeValue(NodeId),
 }
 
 #[derive(Clone, Default)]
@@ -313,14 +206,13 @@ struct ModuleCallableDeclaration {
     vararg: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     varkw: Option<String>,
-    class_cell: bool,
+    cellvars: Vec<String>,
+    freevars: Vec<String>,
     #[serde(
         serialize_with = "serialize_execution_kind",
         skip_serializing_if = "is_synchronous"
     )]
     execution_kind: CodeExecutionKind,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    python_body: bool,
 }
 
 fn is_synchronous(kind: &CodeExecutionKind) -> bool {
@@ -345,173 +237,10 @@ pub enum ModulePublicationRefusal {
     InvalidGlobalLayout,
     GlobalSlotChanged(String),
     FrameLocalsWriterChanged,
-    CallableSourceChanged,
-    CallableBodyChanged(SourceKey),
-    UnfilledCallableBody(SourceKey),
     FunctionContract(String),
 }
 
 impl ModuleInitializer {
-    fn attach_requested(
-        &mut self,
-        mut supplied: BTreeMap<SourceKey, CallableExecutable>,
-    ) -> Result<(), ModulePublicationRefusal> {
-        let mut ready = BTreeMap::new();
-        let module = self.function.module.as_deref().unwrap_or_default();
-        let filename = self.function.source_file.as_deref().unwrap_or_default();
-        for (owner, request) in std::mem::take(&mut self.requested) {
-            let mut executable = supplied
-                .remove(&owner)
-                .ok_or(ModulePublicationRefusal::UnfilledCallableBody(owner))?;
-            request
-                .contract
-                .bind(&executable, module, filename)
-                .map_err(|_| ModulePublicationRefusal::CallableBodyChanged(owner))?;
-            let task = executable
-                .task_locals
-                .take()
-                .map(|slots| {
-                    let signature = &self.callable_declarations.0[&request.entry].signature;
-                    TaskLayout::admit(
-                        request.contract.execution,
-                        &request.contract.parameters,
-                        signature,
-                        &request.variables,
-                        &request.free,
-                        slots,
-                        &executable.body.ops,
-                    )
-                })
-                .transpose()
-                .map_err(|_| ModulePublicationRefusal::CallableBodyChanged(owner))?;
-            ready.insert(request.entry, (owner, executable, task));
-        }
-        if let Some((&owner, _)) = supplied.first_key_value() {
-            return Err(ModulePublicationRefusal::CallableBodyChanged(owner));
-        }
-        if ready.is_empty() {
-            return Ok(());
-        }
-
-        // SimpleIR operations still carry their transport symbols. Resolve
-        // those operands at attachment, and join the supplied bodies by entry.
-        let bindings = self.callable_declarations.ordered_bindings();
-        let bind = |symbol: &str| {
-            bindings
-                .binary_search_by_key(&symbol, |&(name, _)| name)
-                .ok()
-                .map(|index| bindings[index].1)
-        };
-        let mut bodies = Vec::with_capacity(ready.len());
-        for owner in std::iter::once(&mut self.function).chain(&mut self.declared_functions) {
-            let mut locations = BTreeMap::new();
-            let mut tasks = BTreeMap::new();
-            for op in &owner.ops {
-                if op.kind != OpKind::FunctionInitCompiled {
-                    continue;
-                }
-                let Some(entry) = op.s_value.as_deref().and_then(bind) else {
-                    continue;
-                };
-                let Some((source, executable, task)) = ready.remove(&entry) else {
-                    continue;
-                };
-                let Some([_, _, _, _, _, location]) = op.args.as_deref() else {
-                    return Err(ModulePublicationRefusal::CallableBodyChanged(source));
-                };
-                if locations
-                    .insert(location.clone(), (source, executable.line_table))
-                    .is_some()
-                {
-                    return Err(ModulePublicationRefusal::CallableBodyChanged(source));
-                }
-                if let Some(task) = task {
-                    tasks.insert(entry, (source, task));
-                }
-                bodies.push(executable.body);
-            }
-            if locations.is_empty() {
-                continue;
-            }
-            for op in &mut owner.ops {
-                if let Some((source, table)) = op
-                    .out
-                    .as_deref()
-                    .and_then(|operand| locations.remove(operand))
-                {
-                    if op.kind != OpKind::ConstBytes
-                        || op.bytes.as_ref().is_none_or(|bytes| !bytes.is_empty())
-                    {
-                        return Err(ModulePublicationRefusal::CallableBodyChanged(source));
-                    }
-                    op.bytes = Some(table);
-                }
-            }
-            if let Some((_, &(source, _))) = locations.first_key_value() {
-                return Err(ModulePublicationRefusal::CallableBodyChanged(source));
-            }
-            if !tasks.is_empty() {
-                Self::attach_task_layouts(&mut owner.ops, tasks, bind)?;
-            }
-        }
-        if let Some((_, &(source, _, _))) = ready.first_key_value() {
-            return Err(ModulePublicationRefusal::UnfilledCallableBody(source));
-        }
-        self.declared_functions.extend(bodies);
-        Ok(())
-    }
-
-    fn attach_task_layouts(
-        ops: &mut Vec<OpIR>,
-        mut tasks: BTreeMap<ModuleCallableEntry, (SourceKey, TaskLayout)>,
-        bind: impl Fn(&str) -> Option<ModuleCallableEntry>,
-    ) -> Result<(), ModulePublicationRefusal> {
-        let prior = std::mem::take(ops);
-        let mut unstamped: BTreeSet<_> = tasks.keys().copied().collect();
-        let mut placeholders = BTreeSet::new();
-        let mut prior = prior.into_iter().peekable();
-        while let Some(mut op) = prior.next() {
-            if matches!(op.kind, OpKind::FuncNew | OpKind::FuncNewClosure)
-                && let Some(entry) = op.s_value.as_deref().and_then(&bind)
-                && let Some((source, task)) = tasks.get(&entry)
-            {
-                if !unstamped.remove(&entry) {
-                    return Err(ModulePublicationRefusal::CallableBodyChanged(*source));
-                }
-                task.stamp_constructor(&mut op);
-            }
-            if op.kind == OpKind::StatefulLocalsRegister
-                && let Some(entry) = op.s_value.as_deref().and_then(&bind)
-                && let Some((source, task)) = tasks.remove(&entry)
-            {
-                if unstamped.contains(&entry) {
-                    return Err(ModulePublicationRefusal::CallableBodyChanged(source));
-                }
-                let failure = prior
-                    .peek()
-                    .filter(|check| check.kind == OpKind::CheckException)
-                    .and_then(|check| check.value)
-                    .ok_or(ModulePublicationRefusal::CallableBodyChanged(source))?;
-                placeholders.extend(op.args.iter().flatten().cloned());
-                task.emit_registration(op, failure, ops)
-                    .map_err(|_| ModulePublicationRefusal::CallableBodyChanged(source))?;
-            } else {
-                ops.push(op);
-            }
-        }
-        if let Some((_, &(source, _))) = tasks.first_key_value() {
-            return Err(ModulePublicationRefusal::CallableBodyChanged(source));
-        }
-        ops.retain(|op| {
-            op.kind != OpKind::ConstNone
-                || op
-                    .out
-                    .as_ref()
-                    .is_none_or(|out| !placeholders.contains(out))
-        });
-        Ok(())
-    }
-
     /// A retained source body may enter the current ordered program only
     /// when the registry decisions and global slots it used still agree.
     pub fn into_fragment(
@@ -537,9 +266,6 @@ impl ModuleInitializer {
         current_global_layout: &[String],
         current_frame_locals_writer: bool,
     ) -> Result<(BackendIrDocument, ImportDependencies), ModulePublicationRefusal> {
-        if let Some((&source, _)) = self.requested.first_key_value() {
-            return Err(ModulePublicationRefusal::UnfilledCallableBody(source));
-        }
         self.used_imports.check(current_imports)?;
         if !valid_global_layout(current_global_layout) {
             return Err(ModulePublicationRefusal::InvalidGlobalLayout);
@@ -581,7 +307,7 @@ impl ModuleInitializer {
 }
 
 /// Retain exactly the site decisions used to emit this fragment. A row
-/// outside the read set can change without invalidating a pending plan.
+/// outside the read set can change without invalidating a retained initializer.
 #[derive(Clone)]
 pub struct ImportDependencies(Vec<ImportDependency>);
 
@@ -610,25 +336,6 @@ pub struct ModuleInitializerRefusal {
 pub fn lower_module_initializer(
     source: &ProgramSource,
     input: ModuleInitializerInput<'_>,
-) -> Result<ModuleInitializer, ModuleInitializerRefusal> {
-    lower_initializer(source, input, false)
-}
-
-pub fn plan_module_initializer(
-    source: Arc<ProgramSource>,
-    input: ModuleInitializerInput<'_>,
-) -> Result<ModuleInitializerPlan, ModuleInitializerRefusal> {
-    let initializer = lower_initializer(&source, input, true)?;
-    Ok(ModuleInitializerPlan {
-        source,
-        initializer,
-    })
-}
-
-fn lower_initializer(
-    source: &ProgramSource,
-    input: ModuleInitializerInput<'_>,
-    request_callable_bodies: bool,
 ) -> Result<ModuleInitializer, ModuleInitializerRefusal> {
     let tree = source.tree();
     let refused = |id, reason| ModuleInitializerRefusal {
@@ -753,10 +460,7 @@ fn lower_initializer(
     let doc = emit.literal(doc, None);
     emit.store_module_attribute(&module, "__doc__", doc.name, None);
     emit.module = Some(module.clone());
-    let mut declarations = class::NamespaceDeclarations {
-        request_callable_bodies,
-        ..Default::default()
-    };
+    let mut declarations = class::NamespaceDeclarations::default();
     emit.namespace = Some(NamespaceEmission {
         source,
         input: &input,
@@ -786,7 +490,6 @@ fn lower_initializer(
     let class::NamespaceDeclarations {
         functions: declared_functions,
         regions: class_regions,
-        requested,
         published: callable_declarations,
         ..
     } = declarations;
@@ -800,8 +503,7 @@ fn lower_initializer(
     let (ops, _) = class::publish_locations(ops, class_regions, |rows, locations| {
         rows[location_index].op.bytes = Some(locations.code_table(first_line));
     });
-    let used_frame_locals_writer =
-        frame_locals_writer.filter(|_| !declared_functions.is_empty() || !requested.is_empty());
+    let used_frame_locals_writer = frame_locals_writer.filter(|_| !declared_functions.is_empty());
     Ok(ModuleInitializer {
         function: FunctionIR {
             name: input.symbol.to_owned(),
@@ -817,7 +519,6 @@ fn lower_initializer(
         used_imports: ImportDependencies(used_module_imports),
         used_global_slots,
         used_frame_locals_writer,
-        requested,
         namespace: module,
         publication_index,
         failure_label: SOURCE_FAILURE,
@@ -861,7 +562,14 @@ impl<'t> Emitter<'t> {
             .namespace
             .as_ref()
             .ok_or(BodyRefusal::DeclarationLayout)?;
-        if matches!(self.tree.node(id), Node::ClassDef { .. }) {
+        if let Node::TypeAlias {
+            name,
+            type_params,
+            value,
+        } = self.tree.node(id)
+        {
+            self.emit_alias(id, *name, type_params, *value)?;
+        } else if matches!(self.tree.node(id), Node::ClassDef { .. }) {
             self.emit_class_definition(context.source, context.input, id)?;
         } else {
             self.statement_line(id)?;
@@ -870,22 +578,6 @@ impl<'t> Emitter<'t> {
             }
         }
         Ok(StatementExit::Normal)
-    }
-
-    pub(super) fn emit_callable(&mut self, id: NodeId) -> Lowered<Option<String>> {
-        let context = self
-            .namespace
-            .take()
-            .ok_or(BodyRefusal::DeclarationLayout)?;
-        let result = self.build_callable(
-            context.source,
-            context.input,
-            id,
-            context.frame_locals_exposed,
-            context.declarations,
-        );
-        self.namespace = Some(context);
-        result
     }
 
     fn namespace_code(
@@ -968,6 +660,15 @@ impl<'t> Emitter<'t> {
             values.push(self.captured_expression(arg)?.name);
         }
         let names = self.keyword_operands(keywords, &mut values)?;
+        Ok(self.source_call(values, names, pos))
+    }
+
+    pub(super) fn source_call(
+        &mut self,
+        values: Vec<String>,
+        names: Option<KeywordNames>,
+        pos: Option<Position>,
+    ) -> Operand {
         let mut call = OpIR::new(if names.is_some() {
             OpKind::CallKeywords
         } else {
@@ -979,7 +680,7 @@ impl<'t> Emitter<'t> {
         cold.keyword_names = names;
         cold.argument_custody = Some(vec![molt_ir::ParameterCustody::Transferred; values.len()]);
         call.args = Some(values);
-        Ok(self.value(call, pos))
+        self.value(call, pos)
     }
 
     fn module_metadata(&mut self, input: &ModuleInitializerInput<'_>, module: &str) {
@@ -1078,6 +779,7 @@ mod tests {
     use molt_ir::addressed_program::AddressedProgram;
     use molt_ir::code_slots::CodeSlotBindings;
     use molt_ir::ir::{BackendIrDocument, SimpleIR};
+    use std::sync::Arc;
 
     static NO_FIXED_ROWS: BTreeMap<&str, FixedImportRow> = BTreeMap::new();
     const OPEN_IMPORTS: ModuleImportPolicy<'static> = ModuleImportPolicy {
@@ -1145,12 +847,12 @@ mod tests {
             global_layout: &[],
             frame_locals_may_be_written: true,
         };
-        let plan = plan_module_initializer(source.clone(), input).unwrap();
-        assert_eq!(plan.requested_bodies().count(), 0);
-        let initializer = plan.finish(None).unwrap();
+        let initializer = lower_module_initializer(&source, input).unwrap();
         assert!(
-            !initializer.callable_declarations.0[&ModuleCallableEntry::Body(class.statements[1])]
-                .python_body
+            initializer
+                .callable_declarations
+                .0
+                .contains_key(&ModuleCallableEntry::Body(class.statements[1]))
         );
         let executable = initializer
             .declared_functions
@@ -1280,9 +982,7 @@ mod tests {
         let declarations = [body[0], owner.statements[0], owner.statements[1]];
         let direct = lower_module_initializer(&source, ModuleInitializerInput { ..input })
             .expect("Rust-owned polls do not require a callable supplier");
-        let plan = plan_module_initializer(source, input).unwrap();
-        assert_eq!(plan.requested_bodies().count(), 0);
-        let initializer = plan.finish(None).unwrap();
+        let initializer = lower_module_initializer(&source, input).unwrap();
         for (syntax, suffix, awaits, yields, frame_base) in [
             (declarations[0], "read_poll", true, false, 24),
             (declarations[1], "Owner_walk_poll", false, true, 88),
@@ -1290,8 +990,10 @@ mod tests {
         ] {
             let symbol = format!("py.provider.{suffix}");
             assert!(
-                !initializer.callable_declarations.0[&ModuleCallableEntry::Body(syntax)]
-                    .python_body
+                initializer
+                    .callable_declarations
+                    .0
+                    .contains_key(&ModuleCallableEntry::Body(syntax))
             );
             let executable = initializer
                 .declared_functions
@@ -1373,86 +1075,6 @@ mod tests {
             molt_ir::tir::verify::verify_function(&lifted).unwrap();
         }
         assert!(initializer.into_fragment(imports, &[], true).is_ok());
-    }
-
-    #[test]
-    fn unsupported_suspension_paths_keep_the_issued_callable_supplier() {
-        let source = Arc::new(
-            ProgramSource::parse(
-                concat!(
-                    "class Owner:\n",
-                    "    async def suspend_cleanup(self, pending):\n",
-                    "        try:\n",
-                    "            yield 1\n",
-                    "        finally:\n",
-                    "            await pending\n",
-                    "    def delegate(self, source):\n",
-                    "        yield from source\n",
-                    "    async def return_in_try(self, pending, cleanup):\n",
-                    "        try:\n",
-                    "            return await pending\n",
-                    "        finally:\n",
-                    "            cleanup()\n",
-                ),
-                TargetMinor::Py315,
-            )
-            .unwrap(),
-        );
-        let tree = source.tree();
-        let Node::Module { body } = tree.node(Tree::ROOT) else {
-            unreachable!()
-        };
-        let class = source.class_statement(body[0]).unwrap();
-        let symbols = BTreeMap::from([
-            (class.source, "py.provider.Owner__class_body"),
-            (
-                tree.source_key(class.statements[0]),
-                "py.provider.Owner_suspend_cleanup",
-            ),
-            (
-                tree.source_key(class.statements[1]),
-                "py.provider.Owner_delegate",
-            ),
-            (
-                tree.source_key(class.statements[2]),
-                "py.provider.Owner_return_in_try",
-            ),
-        ]);
-        let input = ModuleInitializerInput {
-            module: "provider",
-            symbol: "pyinit.provider",
-            filename: "provider.py",
-            invocation: ModuleInvocation::Script,
-            code_symbols: &symbols,
-            imports: ModuleImportPolicy {
-                hook: ImportHook::ObserveFrame,
-                ..OPEN_IMPORTS
-            },
-            global_layout: &[],
-            frame_locals_may_be_written: true,
-        };
-        let plan = plan_module_initializer(source, input).unwrap();
-        let refusals: BTreeMap<_, _> = plan
-            .requested_bodies()
-            .map(|row| (row.contract.symbol.as_str(), row.refusal))
-            .collect();
-        assert_eq!(
-            refusals,
-            BTreeMap::from([
-                (
-                    "py.provider.Owner_delegate_poll",
-                    BodyRefusal::StatefulDelegation
-                ),
-                (
-                    "py.provider.Owner_return_in_try_poll",
-                    BodyRefusal::StatefulProtectedControl
-                ),
-                (
-                    "py.provider.Owner_suspend_cleanup_poll",
-                    BodyRefusal::StatefulCleanupSuspension
-                ),
-            ])
-        );
     }
 
     #[test]
@@ -2076,8 +1698,8 @@ mod tests {
                 "py.provider.Owner_suspended",
             ),
         ]);
-        let plan = plan_module_initializer(
-            source,
+        let initializer = lower_module_initializer(
+            &source,
             ModuleInitializerInput {
                 module: "provider",
                 symbol: "pyinit.provider",
@@ -2093,8 +1715,6 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(plan.requested_bodies().count(), 0);
-        let initializer = plan.finish(None).unwrap();
         let [direct, suspended] = initializer.declared_functions.as_slice() else {
             panic!("expected direct and suspended Rust callables");
         };
@@ -2121,211 +1741,6 @@ mod tests {
             initializer.used_imports.check(OPEN_IMPORTS),
             Err(ModulePublicationRefusal::ImportDependencyChanged(_))
         ));
-    }
-
-    #[test]
-    fn deferred_import_body_stays_with_the_ordinary_module_owner() {
-        for local_import in [
-            "",
-            "                from marker import read as selected\n",
-            "                from . import marker as selected\n",
-            "                import marker.child as selected\n",
-            "                global selected\n                import marker.child as selected\n",
-        ] {
-            // The match suite defers before visiting the import. The
-            // method's symbol table still owns its complete import facts.
-            let text = format!(
-                "import module_marker\nclass Owner:\n    import class_marker\n    def read(self, value):\n        match value:\n            case _:\n{local_import}                return value\n"
-            );
-            let source = Arc::new(ProgramSource::parse(&text, TargetMinor::Py315).unwrap());
-            let tree = source.tree();
-            let Node::Module { body } = tree.node(Tree::ROOT) else {
-                unreachable!();
-            };
-            let class = source.class_statement(body[1]).unwrap();
-            let method = class.statements[1];
-            assert_eq!(
-                source
-                    .callable_definition(method)
-                    .unwrap()
-                    .has_import_statement,
-                !local_import.is_empty()
-            );
-            let symbols = BTreeMap::from([
-                (class.source, "py.provider.Owner__class_body"),
-                (tree.source_key(method), "py.provider.Owner_read"),
-            ]);
-            let input = ModuleInitializerInput {
-                module: "provider",
-                symbol: "pyinit.provider",
-                filename: "provider.py",
-                invocation: ModuleInvocation::Script,
-                code_symbols: &symbols,
-                imports: OPEN_IMPORTS,
-                global_layout: &[],
-                frame_locals_may_be_written: true,
-            };
-            let plan = plan_module_initializer(source, input);
-            if local_import.is_empty() {
-                let pending = plan.unwrap();
-                let mut requests = pending.requested_bodies();
-                let method = requests.next().expect("one import-free method is issued");
-                assert_eq!(method.contract.symbol, "py.provider.Owner_read");
-                assert!(requests.next().is_none());
-            } else {
-                assert_eq!(
-                    plan.err().unwrap().reason,
-                    BodyRefusal::CallableImportIntegration
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn deferred_class_body_consumes_one_issued_revision_without_relowering() {
-        let text = "class Owner:\n    def read(self, value):\n        match value:\n            case _:\n                return value\n";
-        let direct = "class Owner:\n    def read(self, value):\n        while value:\n            return value\n";
-        let target = TargetMinor::Py315;
-        let source = Arc::new(ProgramSource::parse(text, target).unwrap());
-        let direct = ProgramSource::parse(direct, target).unwrap();
-        let method = "py.provider.Owner_read";
-        let symbols = |program: &ProgramSource| {
-            let tree = program.tree();
-            let Node::Module { body } = tree.node(Tree::ROOT) else {
-                unreachable!();
-            };
-            let class = program.class_statement(body[0]).unwrap();
-            let owner = tree.source_key(class.statements[0]);
-            (
-                owner,
-                BTreeMap::from([
-                    (class.source, "py.provider.Owner__class_body"),
-                    (owner, method),
-                ]),
-            )
-        };
-        let (owner, issued) = symbols(&source);
-        let (_, direct_symbols) = symbols(&direct);
-        let input = |code_symbols| ModuleInitializerInput {
-            module: "provider",
-            symbol: "pyinit.provider",
-            filename: "provider.py",
-            invocation: ModuleInvocation::Script,
-            code_symbols,
-            imports: OPEN_IMPORTS,
-            global_layout: &[],
-            frame_locals_may_be_written: true,
-        };
-        assert!(lower_module_initializer(&source, input(&issued)).is_err());
-        let direct = lower_module_initializer(&direct, input(&direct_symbols)).unwrap();
-        let table = |initializer: &ModuleInitializer| {
-            let constructor = initializer
-                .function
-                .ops
-                .iter()
-                .find(|op| {
-                    op.kind == OpKind::FunctionInitCompiled && op.s_value.as_deref() == Some(method)
-                })
-                .unwrap();
-            let location = constructor.args.as_ref().unwrap().last().unwrap();
-            initializer
-                .function
-                .ops
-                .iter()
-                .find_map(|op| {
-                    (op.kind == OpKind::ConstBytes && op.out.as_ref() == Some(location))
-                        .then(|| op.bytes.as_ref().unwrap().clone())
-                })
-                .unwrap()
-        };
-        let line_table = table(&direct);
-        let physical = direct.declared_functions[0].clone();
-        let plan = || plan_module_initializer(source.clone(), input(&issued)).unwrap();
-        let pending = plan();
-        let requests = pending.requested_bodies().collect::<Vec<_>>();
-        let [request] = requests.as_slice() else {
-            panic!("expected one requested method");
-        };
-        assert_eq!(request.source, owner);
-        assert_eq!(request.contract.symbol, method);
-        assert_eq!(request.refusal, BodyRefusal::Statement);
-        assert_eq!(request.contract.parameters, ["self", "value"]);
-        assert!(table(&pending.initializer).is_empty());
-        assert!(matches!(
-            pending.initializer.into_document(OPEN_IMPORTS, &[], true),
-            Err(ModulePublicationRefusal::UnfilledCallableBody(found)) if found == owner
-        ));
-        assert!(matches!(
-            plan().finish(None),
-            Err(ModulePublicationRefusal::UnfilledCallableBody(found)) if found == owner
-        ));
-
-        let supply = |source, body, table| {
-            let fragment = AddressedProgram::from_compiler_document(BackendIrDocument {
-                ir: SimpleIR {
-                    functions: vec![body],
-                    profile: None,
-                },
-                module_registry: None,
-                code_slots: Default::default(),
-            })
-            .unwrap();
-            SourceCallableExecutables {
-                source,
-                fragment,
-                line_tables: BTreeMap::from([(owner, table)]),
-                task_locals: BTreeMap::new(),
-            }
-        };
-        let other = ProgramSource::parse(text, target).unwrap();
-        assert!(matches!(
-            plan().finish(Some(supply(&other, physical.clone(), line_table.clone()))),
-            Err(ModulePublicationRefusal::CallableSourceChanged)
-        ));
-        let mut wrong_frame = physical.clone();
-        wrong_frame.ops[0].value = Some(wrong_frame.ops[0].value.unwrap() + 1);
-        assert!(matches!(
-            plan().finish(Some(supply(&source, wrong_frame, line_table.clone()))),
-            Err(ModulePublicationRefusal::CallableBodyChanged(found)) if found == owner
-        ));
-        let mut wrong_parameter = physical.clone();
-        wrong_parameter.params.swap(0, 1);
-        let mut wrong_custody = physical.clone();
-        wrong_custody.parameter_custody.clear();
-        let mut wrong_location = physical.clone();
-        wrong_location
-            .ops
-            .iter_mut()
-            .find(|op| op.kind == OpKind::FrameSetLocation)
-            .unwrap()
-            .value = Some(i64::MAX);
-        for (body, locations) in [
-            (wrong_parameter, line_table.clone()),
-            (wrong_custody, line_table.clone()),
-            (wrong_location, line_table.clone()),
-            (physical.clone(), vec![0xe8, 0, 0xf0]),
-        ] {
-            assert!(matches!(
-                plan().finish(Some(supply(&source, body, locations))),
-                Err(ModulePublicationRefusal::CallableBodyChanged(found)) if found == owner
-            ));
-        }
-        let retained = plan();
-        let resolved = retained
-            .finish_retained(supply(&source, physical.clone(), line_table.clone()))
-            .unwrap();
-        assert_eq!(retained.requested_bodies().count(), 1);
-        assert!(table(&retained.initializer).is_empty());
-        assert_eq!(table(&resolved), line_table);
-        assert_eq!(
-            rmp_serde::to_vec_named(&resolved.declared_functions[0]).unwrap(),
-            rmp_serde::to_vec_named(&physical).unwrap()
-        );
-        assert!(
-            resolved.callable_declarations.0[&retained.requested_bodies().next().unwrap().entry]
-                .python_body
-        );
-        assert!(resolved.into_document(OPEN_IMPORTS, &[], true).is_ok());
     }
 
     #[test]

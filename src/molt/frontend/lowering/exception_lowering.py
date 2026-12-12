@@ -17,7 +17,6 @@ from typing import Literal, Sequence, get_args
 from molt.frontend._types import (
     ActiveException,
     BuiltinLayout,
-    AsyncContextExit,
     HandlerLevel,
     MoltOp,
     MoltValue,
@@ -437,49 +436,11 @@ class ExceptionLoweringMixin(GeneratorMixinBase):
             self.loop_scopes = prior_loops
             scope.finalbody_running = prior_running
 
-    def _emit_context_entry(
-        self,
-        action: AsyncContextExit,
-        enter: MoltValue,
-    ) -> MoltValue:
-        """An `async with` entry: release the captured `__aexit__` if entry
-        fails, without calling it."""
-        prior_suppress = self.try_suppress_depth
-        self.try_suppress_depth = None
-        try:
-            failed = self.next_label()
-            done = self.next_label()
-            # Zero-cost: entry opens no handler level; the failure path opens
-            # it after its region end, so a clean entry pays no push or pop.
-            self.try_end_labels.append(failed)
-            self._emit_try_start(failed, level=HandlerLevel.LAZY)
-            try:
-                awaitable = self._emit_call_bound_or_func(enter, [])
-                self._emit_raise_if_pending()
-                entered = self._emit_await_value(awaitable)
-            finally:
-                self.try_end_labels.pop()
-            self.emit(MoltOp(kind="TRY_END", args=[failed], result=MoltValue("none")))
-            self.emit(MoltOp(kind="JUMP", args=[done], result=MoltValue("none")))
-            self.emit(MoltOp(kind="LABEL", args=[failed], result=MoltValue("none")))
-            self.emit(MoltOp(kind="TRY_END", args=[failed], result=MoltValue("none")))
-            self.emit(MoltOp(kind="EXCEPTION_PUSH", args=[], result=MoltValue("none")))
-            with self._suppress_check_exception(emit_on_exit=False):
-                self._clear_scratch_cell(action.callback)
-                self.emit(
-                    MoltOp(kind="EXCEPTION_POP", args=[], result=MoltValue("none"))
-                )
-            self._emit_raise_exit()
-            self.emit(MoltOp(kind="LABEL", args=[done], result=MoltValue("none")))
-            return entered
-        finally:
-            self.try_suppress_depth = prior_suppress
-
     def _emit_context_body(
         self,
         node: ast.With | ast.AsyncWith,
         entered: MoltValue,
-        action: LoadedContextExit | AsyncContextExit,
+        action: LoadedContextExit,
     ) -> None:
         """One protected body/cleanup authority for sync and async managers."""
         handler = self.next_label()
@@ -535,22 +496,19 @@ class ExceptionLoweringMixin(GeneratorMixinBase):
         self._expire_exact_class_facts()
 
     def _emit_loaded_context_entry(
-        self, manager: MoltValue
+        self, manager: MoltValue, *, is_async: bool = False
     ) -> tuple[LoadedContextExit, MoltValue]:
-        """A synchronous `with`'s entry (HF-1025): `__enter__` and `__exit__`
-        by type-only lookup in the target's order (`__exit__` first from 3.14),
-        either missing raising before `__enter__` runs, then `__enter__`."""
-        names = (
-            ("__exit__", "__enter__")
-            if self.target_python >= (3, 14)
-            else ("__enter__", "__exit__")
+        """Resolve both descriptors in target order before invoking entry."""
+        entry, leave = (
+            ("__aenter__", "__aexit__") if is_async else ("__enter__", "__exit__")
         )
+        names = (leave, entry) if self.target_python >= (3, 14) else (entry, leave)
         pairs: dict[str, MoltValue] = {}
         for name in names:
             pairs[name] = self._emit_special_method_load(manager, name)
             self._emit_raise_if_pending()
-        enter_pair = pairs["__enter__"]
-        exit_pair = pairs["__exit__"]
+        enter_pair = pairs[entry]
+        exit_pair = pairs[leave]
         exit_self = loaded_method_self_name(self._op_by_result[exit_pair.name])
         receiver_builder = None
         if self.is_async():
@@ -590,8 +548,9 @@ class ExceptionLoweringMixin(GeneratorMixinBase):
             pair=exit_pair,
             self_or_null=exit_self,
             receiver_builder=receiver_builder,
+            is_async=is_async,
         )
-        return action, entered
+        return action, self._emit_await_value(entered) if is_async else entered
 
     def _context_exit_arguments(
         self, error: MoltValue, exception: MoltValue | None
@@ -607,7 +566,7 @@ class ExceptionLoweringMixin(GeneratorMixinBase):
 
     def _emit_context_exit(
         self,
-        action: LoadedContextExit | AsyncContextExit,
+        action: LoadedContextExit,
         *,
         exception: MoltValue | None = None,
         level: HandlerLevel = HandlerLevel.PUSHED,
@@ -647,52 +606,47 @@ class ExceptionLoweringMixin(GeneratorMixinBase):
                             result=MoltValue("none"),
                         )
                     )
-                if isinstance(action, LoadedContextExit):
-                    # The `__exit__` pair loaded at entry (HF-1025). The call
-                    # adopts its operands; the caller still re-raises the
-                    # exception unless `__exit__` suppresses it.
-                    arguments = self._context_exit_arguments(error, exception)
-                    result = MoltValue(self.next_var(), type_hint="Any")
-                    if action.receiver_builder is None:
-                        self.emit(
-                            MoltOp(
-                                kind="CALL_LOADED_METHOD",
-                                args=[action.pair, *arguments],
-                                result=result,
-                                metadata={
-                                    "self_or_null": action.self_or_null,
-                                    # A dynamic call adopts every operand,
-                                    # as CPython's CALL does; ownership
-                                    # retains what an exit still reads.
-                                    "argument_custody": ["transferred"]
-                                    * (2 + len(arguments)),
-                                },
-                            )
+                # The `__exit__` pair loaded at entry (HF-1025). The call
+                # adopts its operands; the caller still re-raises the
+                # exception unless `__exit__` suppresses it.
+                arguments = self._context_exit_arguments(error, exception)
+                result = MoltValue(self.next_var(), type_hint="Any")
+                if action.receiver_builder is None:
+                    self.emit(
+                        MoltOp(
+                            kind="CALL_LOADED_METHOD",
+                            args=[action.pair, *arguments],
+                            result=result,
+                            metadata={
+                                "self_or_null": action.self_or_null,
+                                # A dynamic call adopts every operand,
+                                # as CPython's CALL does; ownership
+                                # retains what an exit still reads.
+                                "argument_custody": ["transferred"]
+                                * (2 + len(arguments)),
+                            },
                         )
-                    else:
-                        builder = action.receiver_builder
-                        for argument in arguments:
-                            self.emit(
-                                MoltOp(
-                                    kind="CALLARGS_PUSH_POS",
-                                    args=[builder, argument],
-                                    result=MoltValue(self.next_var(), type_hint="None"),
-                                )
-                            )
-                        self.emit(
-                            MoltOp(
-                                kind="CALL_BIND",
-                                args=[action.pair, builder],
-                                result=result,
-                            )
-                        )
-                    self._emit_raise_if_pending()
+                    )
                 else:
-                    callback = self._consume_scratch_cell(action.callback)
-                    args = self._context_exit_arguments(error, exception)
-                    awaitable = self._emit_call_bound_or_func(callback, args)
-                    self._emit_raise_if_pending()
-                    result = self._emit_await_value(awaitable)
+                    builder = action.receiver_builder
+                    for argument in arguments:
+                        self.emit(
+                            MoltOp(
+                                kind="CALLARGS_PUSH_POS",
+                                args=[builder, argument],
+                                result=MoltValue(self.next_var(), type_hint="None"),
+                            )
+                        )
+                    self.emit(
+                        MoltOp(
+                            kind="CALL_BIND",
+                            args=[action.pair, builder],
+                            result=result,
+                        )
+                    )
+                self._emit_raise_if_pending()
+                if action.is_async:
+                    result = self._emit_await_value(result)
                 if exception is not None:
                     not_suppressed = MoltValue(self.next_var(), type_hint="bool")
                     self.emit(MoltOp(kind="NOT", args=[result], result=not_suppressed))

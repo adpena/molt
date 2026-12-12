@@ -90,7 +90,7 @@ impl ScopeTree {
         }
         if layout.deferred_annotation {
             layout.names.insert(if class_scope {
-                "__annotate_func__"
+                crate::symtable::CLASS_ANNOTATE
             } else {
                 "__annotate__"
             });
