@@ -979,9 +979,13 @@ fn finalize_through_tir(mut functions: Vec<FunctionIR>) -> NativeFinalFunctions 
     )
     .cached_tir;
     let _ = std::fs::remove_dir_all(cache_dir);
-    for function in functions.iter().filter(|function| !function.is_extern) {
+    for (index, function) in functions
+        .iter()
+        .enumerate()
+        .filter(|(_, function)| !function.is_extern)
+    {
         assert!(
-            cached.contains_function(&function.name),
+            cached.contains_function(molt_ir::FunctionId::from_index(index)),
             "missing optimized body {}",
             function.name
         );

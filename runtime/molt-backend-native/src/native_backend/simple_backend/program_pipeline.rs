@@ -1,13 +1,20 @@
 use super::backend_selection::NativeCodegenBackend;
 use super::compile_driver::{NativeCodegenProgram, backend_timing_enabled};
 use super::*;
-use molt_ir::OpKind;
 use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
 use molt_ir::ir::ResolvedFunctionIrContract;
+use molt_ir::runtime_callable_abi_generated::CompiledExecutionEntry;
+use molt_ir::{FunctionId, OpKind};
 pub(super) use molt_tir::tir::pipeline_cache::preprocess_native_tir_input as preprocess_backend_tir_input;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::sync::Arc;
+
+struct NativeSourceInputs<'a> {
+    contracts: Option<&'a [Option<ResolvedFunctionIrContract>]>,
+    addressed_bodies: &'a BTreeMap<FunctionId, Arc<molt_ir::addressed_program::ResolvedBody>>,
+    entries: Option<&'a [Option<CompiledExecutionEntry>]>,
+}
 
 #[cfg(feature = "native-backend")]
 impl SimpleBackend {
@@ -40,8 +47,7 @@ impl SimpleBackend {
     fn prepare_final_tir(
         &mut self,
         ir: &mut SimpleIR,
-        source_contracts: Option<&[Option<ResolvedFunctionIrContract>]>,
-        addressed_bodies: &BTreeMap<String, Arc<molt_ir::addressed_program::ResolvedBody>>,
+        sources: NativeSourceInputs<'_>,
         backend: NativeCodegenBackend,
         owns_cell_layout: bool,
         mark: &mut impl FnMut(&str, usize),
@@ -74,7 +80,7 @@ impl SimpleBackend {
             environment: std::sync::Arc::clone(&self.environment),
             thread_pools: Arc::clone(&self.compile_threads),
             product: Arc::clone(&self.product),
-            source_contracts,
+            source_contracts: sources.contracts,
             target_info: target,
             cache_flavor,
             cache: self.tir_cache.clone(),
@@ -90,7 +96,7 @@ impl SimpleBackend {
             run_cached_addressed_native_archive_tir_pipeline(
                 &ir.functions,
                 options,
-                addressed_bodies,
+                sources.addressed_bodies,
             )
         } else {
             run_cached_tir_pipeline(&ir.functions, options, |function| {
@@ -102,19 +108,21 @@ impl SimpleBackend {
                 "MOLT_BACKEND_TIMING: native source preparation skipped for {} local TIR hits",
                 run.skipped_native_preparations
             );
-            if !addressed_bodies.is_empty() {
+            if !sources.addressed_bodies.is_empty() {
                 eprintln!(
                     "MOLT_BACKEND_TIMING: addressed application local TIR retained={} source_fallback_opens={}",
-                    addressed_bodies.len() - run.opened_addressed_bodies,
+                    sources.addressed_bodies.len() - run.opened_addressed_bodies,
                     run.opened_addressed_bodies,
                 );
             }
         }
         let mut cached = run.cached_tir;
-        cached.retain_archive_local_inputs(|name| {
-            self.module_context
-                .as_ref()
-                .is_some_and(|context| context.function_linkage_abi(name).is_some())
+        cached.retain_archive_local_inputs(|id| {
+            self.module_context.as_ref().is_some_and(|context| {
+                context
+                    .function_linkage_abi(&ir.functions[id.index()].name)
+                    .is_some()
+            })
         });
         mark("cached TIR pipeline", ir.functions.len());
 
@@ -131,6 +139,7 @@ impl SimpleBackend {
                 ir,
                 &mut cached,
                 molt_tir::passes::max_function_ops(&self.environment),
+                sources.entries,
             );
             if self.skip_shared_stdlib_partition {
                 HashSet::default()
@@ -167,6 +176,7 @@ impl SimpleBackend {
             },
             typed.functions,
             typed.archive_bodies,
+            sources.entries,
         );
         finalized.admit_checked_clone_returns(&self.environment, &typed.clones);
         finalized
@@ -256,14 +266,14 @@ impl SimpleBackend {
         if let Some(rows) = &source_facts {
             let mut callables = CallableMetadata::default();
             let table = molt_ir::FunctionTable::of(&ir.functions);
-            for (row, function) in rows.iter().zip(&ir.functions) {
+            for (index, (row, function)) in rows.iter().zip(&ir.functions).enumerate() {
                 if let Some(owned) = &row.callables {
                     callables.merge(owned.as_ref().clone());
                 } else if !function.is_extern {
                     callables.extend_function(function, &table);
                 }
                 if let Some(body) = &row.addressed_body {
-                    addressed_bodies.insert(function.name.clone(), Arc::clone(body));
+                    addressed_bodies.insert(FunctionId::from_index(index), Arc::clone(body));
                 }
             }
         } else {
@@ -294,13 +304,27 @@ impl SimpleBackend {
         // Capture task/closure custody from the unsplit body exactly once.
         // The first TIR lift must see bounded bodies, including the LLVM lane.
         mark("callable metadata", ir.functions.len());
+        let mut entries =
+            (self.program_scope == NativeProgramScope::ApplicationArchive).then(|| {
+                if let Some(rows) = &source_facts {
+                    rows.iter()
+                        .map(|row| row.compiled_entry)
+                        .collect::<Vec<_>>()
+                } else {
+                    ir.functions
+                        .iter()
+                        .map(|function| CompiledExecutionEntry::from_logical(&function.name))
+                        .collect()
+                }
+            });
+        let max_ops = crate::passes::max_function_ops(&self.environment);
         let source_contracts = if let Some(rows) = source_facts {
             assert_eq!(rows.len(), ir.functions.len(), "source preparation rows");
-            let max_ops = crate::passes::max_function_ops(&self.environment);
             let mut contracts: Vec<_> = rows.iter().map(|row| row.contract).collect();
             crate::passes::split_megafunctions_with_custody(
                 ir,
                 max_ops,
+                entries.as_deref(),
                 |id, _| rows[id.index()].unsplittable_at != Some(max_ops),
                 |id, outcome| {
                     if outcome == crate::passes::SourceSplitOutcome::Replaced {
@@ -311,9 +335,18 @@ impl SimpleBackend {
             contracts.resize(ir.functions.len(), None);
             Some(contracts)
         } else {
-            split_megafunctions(&self.environment, ir);
+            crate::passes::split_megafunctions_with_custody(
+                ir,
+                max_ops,
+                entries.as_deref(),
+                |_, _| true,
+                |_, _| {},
+            );
             None
         };
+        if let Some(entries) = entries.as_mut() {
+            entries.resize(ir.functions.len(), None);
+        }
         mark("megafunction split", ir.functions.len());
 
         detect_gpu_kernels(&ir.functions);
@@ -338,8 +371,11 @@ impl SimpleBackend {
         }
         let mut final_functions = self.prepare_final_tir(
             ir,
-            source_contracts.as_deref(),
-            &addressed_bodies,
+            NativeSourceInputs {
+                contracts: source_contracts.as_deref(),
+                addressed_bodies: &addressed_bodies,
+                entries: entries.as_deref(),
+            },
             backend,
             owns_cell_layout,
             &mut mark,

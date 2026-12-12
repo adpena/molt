@@ -775,7 +775,6 @@ fn split_properties_refuse_escape_payload_release_and_custody_changes() {
     ] {
         let (mut function, field) = split_property_fixture();
         let observed = function.fresh_value();
-        let name_id = (case == "runtime_override").then(|| function.intern_name("custom_len"));
         let entry = function.block_mut(function.entry_block);
         match case {
             "return" => {
@@ -804,7 +803,7 @@ fn split_properties_refuse_escape_payload_release_and_custody_changes() {
             }
             "runtime_override" => {
                 entry.ops[3].set_routing(molt_ir::tir::op_routing::OpRouting {
-                    runtime_symbol: name_id,
+                    runtime_symbol: Some(molt_ir::runtime_fn_generated::RuntimeFn::Len),
                     ..Default::default()
                 });
             }

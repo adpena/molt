@@ -1,10 +1,11 @@
 use molt_ir::backend_environment::{BackendEnv, BackendEnvironment};
+use molt_ir::runtime_callable_abi_generated::CompiledExecutionEntry;
 mod name_index;
 mod partition;
 use name_index::SplitNameIndex;
 use partition::split_boundaries;
 
-use super::runtime_roots::is_protected_runtime_entrypoint;
+use super::runtime_roots::compiled_entry;
 use crate::tir::op_kinds_generated::{
     ExceptionRegionNestingRole, SimpleIrReturnShape, SimpleIrVerifierRegionRole,
     kind_to_opcode_table, opcode_exception_region_nesting_role_table, simpleir_return_shape,
@@ -14,6 +15,7 @@ use crate::tir::simple_def_use::{
     simple_ir_return_has_value, visit_simple_ir_defined_names, visit_simple_ir_reads,
 };
 use crate::{ExecutionContextPolicy, FunctionIR, OpIR, SimpleIR};
+use molt_ir::FunctionId;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The private chunk result is a transport protocol, not the owner's ABI.
@@ -501,7 +503,8 @@ pub fn split_large_function(
     max_ops: usize,
     occupied_function_names: &mut BTreeSet<String>,
 ) -> Result<(FunctionIR, Vec<FunctionIR>), Box<FunctionIR>> {
-    plan_large_function_split(func, max_ops, occupied_function_names).map_err(|refusal| {
+    let entry = compiled_entry(&func);
+    plan_large_function_split(func, entry, max_ops, occupied_function_names).map_err(|refusal| {
         match refusal {
             SplitRefusal::Body(function, _) | SplitRefusal::OccupiedSymbol(function, _) => function,
         }
@@ -600,10 +603,11 @@ fn largest_indivisible_span(
 
 fn plan_large_function_split(
     func: FunctionIR,
+    entry: Option<CompiledExecutionEntry>,
     max_ops: usize,
     occupied_function_names: &mut BTreeSet<String>,
 ) -> Result<(FunctionIR, Vec<FunctionIR>), SplitRefusal> {
-    if is_protected_runtime_entrypoint(&func.name) {
+    if entry.is_some() {
         return Err(SplitRefusal::Body(Box::new(func), None));
     }
 
@@ -1241,7 +1245,7 @@ fn plan_large_function_split(
 pub fn split_megafunctions(
     environment: &BackendEnvironment,
     ir: &mut SimpleIR,
-) -> BTreeMap<String, String> {
+) -> BTreeMap<FunctionId, FunctionId> {
     split_megafunctions_with_filter(environment, ir, |_| true)
 }
 
@@ -1249,8 +1253,8 @@ pub fn split_megafunctions_with_filter(
     environment: &BackendEnvironment,
     ir: &mut SimpleIR,
     should_split: impl Fn(&FunctionIR) -> bool,
-) -> BTreeMap<String, String> {
-    split_megafunctions_at_limit(ir, max_function_ops(environment), should_split)
+) -> BTreeMap<FunctionId, FunctionId> {
+    split_megafunctions_at_limit(ir, max_function_ops(environment), None, should_split)
 }
 
 pub fn max_function_ops(environment: &BackendEnvironment) -> usize {
@@ -1264,9 +1268,16 @@ pub fn max_function_ops(environment: &BackendEnvironment) -> usize {
 pub(crate) fn split_megafunctions_at_limit(
     ir: &mut SimpleIR,
     max_ops: usize,
+    entries: Option<&[Option<CompiledExecutionEntry>]>,
     should_split: impl Fn(&FunctionIR) -> bool,
-) -> BTreeMap<String, String> {
-    split_megafunctions_with_custody(ir, max_ops, |_, function| should_split(function), |_, _| {})
+) -> BTreeMap<FunctionId, FunctionId> {
+    split_megafunctions_with_custody(
+        ir,
+        max_ops,
+        entries,
+        |_, function| should_split(function),
+        |_, _| {},
+    )
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1314,6 +1325,7 @@ pub struct SourceSplit {
 /// that document's scope even when another owner supplies the other bodies.
 pub fn prepare_source_split(
     function: FunctionIR,
+    entry: Option<CompiledExecutionEntry>,
     max_ops: usize,
     occupied: &mut BTreeSet<String>,
     first_chunk: usize,
@@ -1327,7 +1339,7 @@ pub fn prepare_source_split(
             names: SourceSplitNames(Vec::new()),
         };
     }
-    match plan_large_function_split(function, max_ops, occupied) {
+    match plan_large_function_split(function, entry, max_ops, occupied) {
         Ok((mut body, chunks)) => {
             eprintln!(
                 "MOLT_BACKEND: split `{}` ({} ops) into {} chunks",
@@ -1393,19 +1405,21 @@ pub fn prepare_source_split(
 pub fn split_megafunctions_with_custody(
     ir: &mut SimpleIR,
     max_ops: usize,
+    entries: Option<&[Option<CompiledExecutionEntry>]>,
     should_split: impl Fn(molt_ir::FunctionId, &FunctionIR) -> bool,
     report: impl FnMut(molt_ir::FunctionId, SourceSplitOutcome),
-) -> BTreeMap<String, String> {
-    split_megafunctions_observing(ir, max_ops, should_split, report, |_, _| {})
+) -> BTreeMap<FunctionId, FunctionId> {
+    split_megafunctions_observing(ir, max_ops, entries, should_split, report, |_, _| {})
 }
 
 pub fn split_megafunctions_observing(
     ir: &mut SimpleIR,
     max_ops: usize,
+    entries: Option<&[Option<CompiledExecutionEntry>]>,
     should_split: impl Fn(molt_ir::FunctionId, &FunctionIR) -> bool,
     mut report: impl FnMut(molt_ir::FunctionId, SourceSplitOutcome),
     mut observe_names: impl FnMut(&str, SourceSplitNames),
-) -> BTreeMap<String, String> {
+) -> BTreeMap<FunctionId, FunctionId> {
     let mut split_sources = BTreeMap::new();
     let mut new_functions: Vec<FunctionIR> = Vec::new();
     let old_functions = std::mem::take(&mut ir.functions);
@@ -1424,18 +1438,25 @@ pub fn split_megafunctions_observing(
             new_functions.push(func);
             continue;
         }
+        let entry = if func.ops.len() > max_ops {
+            entries.map_or_else(|| compiled_entry(&func), |entries| entries[index])
+        } else {
+            None
+        };
+        let first_chunk = base + appended.len();
         let split = prepare_source_split(
             func,
+            entry,
             max_ops,
             &mut occupied_function_names,
-            base + appended.len(),
+            first_chunk,
         );
         if let Some(outcome) = split.outcome {
             report(id, outcome);
         }
         observe_names(&split.body.name, split.names);
-        for chunk in &split.chunks {
-            split_sources.insert(chunk.name.clone(), split.body.name.clone());
+        for index in first_chunk..first_chunk + split.chunks.len() {
+            split_sources.insert(FunctionId::from_index(index), id);
         }
         new_functions.push(split.body);
         appended.extend(split.chunks);

@@ -44,9 +44,8 @@ impl FunctionLinkFacts {
             if let Some(symbol) = builtin_callable_symbol(op) {
                 builtin_callable_symbols.insert(symbol.into());
             }
-            if let Some(symbol) = op.cold().runtime_symbol.as_deref()
-                && INTRINSIC_SYMBOLS.binary_search(&symbol).is_ok()
-                && let Some(runtime) = RuntimeFn::from_symbol(symbol)
+            if let Some(runtime) = op.cold().runtime_symbol
+                && INTRINSIC_SYMBOLS.binary_search(&runtime.symbol()).is_ok()
             {
                 runtime_entries.insert(runtime);
             }

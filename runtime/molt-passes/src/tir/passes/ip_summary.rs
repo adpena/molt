@@ -153,7 +153,7 @@ impl ModuleSummaries {
     /// Summarize every body, bottom-up over the call graph's strongly
     /// connected components (module docs).
     pub fn compute(module: &TirModule, call_graph: &CallGraph) -> ModuleSummaries {
-        Self::compute_with_local(module, call_graph, |_| None)
+        Self::compute_with_local(module, call_graph, |_, _| None)
     }
 
     /// Rebind any available local facts, then solve current callee answers in
@@ -161,7 +161,7 @@ impl ModuleSummaries {
     pub(in crate::tir) fn compute_with_local(
         module: &TirModule,
         call_graph: &CallGraph,
-        mut local_summary: impl FnMut(&TirFunction) -> Option<LocalFunctionSummary>,
+        mut local_summary: impl FnMut(FunctionId, &TirFunction) -> Option<LocalFunctionSummary>,
     ) -> ModuleSummaries {
         let mut summaries: Vec<Option<FunctionSummary>> = vec![None; module.table.len()];
         let mut ids_by_symbol = None;
@@ -188,7 +188,7 @@ impl ModuleSummaries {
                             .is_some_and(|summary| summary.no_alloc)
                 };
                 let is_leaf = !call_graph.makes_any_call(id);
-                if let Some(local) = local_summary(func) {
+                if let Some(local) = local_summary(id, func) {
                     let ids = ids_by_symbol.get_or_insert_with(|| {
                         module
                             .table
@@ -426,7 +426,7 @@ mod tests {
                 provider,
             ]);
             let graph = CallGraph::build(&edited);
-            let replayed = ModuleSummaries::compute_with_local(&edited, &graph, |func| {
+            let replayed = ModuleSummaries::compute_with_local(&edited, &graph, |_, func| {
                 local.remove(&func.name)
             });
             assert!(local.is_empty());
