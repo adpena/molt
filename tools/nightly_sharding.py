@@ -190,12 +190,12 @@ def _pinned_cpython_commit(root: Path) -> str:
     return revision
 
 
-def _file_entry(root: Path, path: Path) -> dict[str, Any]:
+def _file_entry(root: Path, path: Path, digest: str | None = None) -> dict[str, Any]:
     relative = _relative(root, path)
     size = path.stat().st_size
     return {
         "path": relative,
-        "sha256": _file_digest(path),
+        "sha256": digest if digest is not None else _file_digest(path),
         "source_bytes": max(1, size),
         "weight": max(1, size),
     }
@@ -252,7 +252,9 @@ def _discover_regrtest(root: Path) -> list[dict[str, Any]]:
     return entries
 
 
-def _differential_sources(root: Path) -> tuple[tuple[Path, ...], tuple[Path, ...]]:
+def _differential_sources(
+    root: Path,
+) -> tuple[test_policy.TestSourceInventory, tuple[Path, ...]]:
     """Use release policy for programs; retain imported support modules as inputs."""
     policy = load_verified_subset_policy(root / "config/verified_subset.toml")
     inventory = test_policy.load_test_inventory(policy.suite_selectors, repo_root=root)
@@ -264,12 +266,17 @@ def _differential_sources(root: Path) -> tuple[tuple[Path, ...], tuple[Path, ...
     program_paths = set(programs)
     fixtures = tuple(path for path in physical if path not in program_paths)
     inventory.verify_unchanged()
-    return programs, fixtures
+    return inventory, fixtures
 
 
-def discover_corpora(root: Path = ROOT) -> dict[str, list[dict[str, Any]]]:
+def discover_corpora(
+    root: Path, inventory: test_policy.TestSourceInventory
+) -> dict[str, list[dict[str, Any]]]:
     """Discover exact Nightly corpora in stable path order."""
 
+    digests = {
+        inventory.repo_root / row.path: row.source_sha256 for row in inventory.sources
+    }
     conformance_root = root / "tests" / "harness" / "corpus" / "monty_compat"
     corpora = {
         "conformance": [
@@ -278,7 +285,8 @@ def discover_corpora(root: Path = ROOT) -> dict[str, list[dict[str, Any]]]:
             if path.is_file()
         ],
         "differential": [
-            _file_entry(root, path) for path in _differential_sources(root)[0]
+            _file_entry(root, path, digests[path])
+            for path in test_policy.program_files(inventory)
         ],
         "regrtest": _discover_regrtest(root),
     }
@@ -288,38 +296,16 @@ def discover_corpora(root: Path = ROOT) -> dict[str, list[dict[str, Any]]]:
             raise ValueError(f"{name} corpus is empty")
         if paths != sorted(paths) or len(paths) != len(set(paths)):
             raise ValueError(f"{name} corpus discovery is not unique and ordered")
+    inventory.verify_unchanged()
     return corpora
-
-
-def _current_corpus_paths(root: Path, program: str) -> list[str]:
-    if program == "conformance":
-        return sorted(
-            _relative(root, path)
-            for path in (root / "tests/harness/corpus/monty_compat").glob("*.py")
-            if path.is_file()
-        )
-    if program == "differential":
-        return [_relative(root, path) for path in _differential_sources(root)[0]]
-    test_root = root / "third_party/cpython/Lib/test"
-    names = {
-        entry.stem
-        for entry in test_root.iterdir()
-        if entry.is_file() and entry.suffix == ".py" and entry.name.startswith("test_")
-    }
-    names.update(
-        entry.name
-        for entry in test_root.iterdir()
-        if entry.is_dir()
-        and entry.name.startswith("test_")
-        and (entry / "__main__.py").is_file()
-    )
-    return sorted(names)
 
 
 @dataclass(frozen=True)
 class _AuthorityInputs:
     files: tuple[dict[str, str], ...]
     topology_digest: str
+    inventory: test_policy.TestSourceInventory
+    profile: dict[str, object]
 
 
 def _authority_inputs(root: Path) -> _AuthorityInputs:
@@ -333,7 +319,8 @@ def _authority_inputs(root: Path) -> _AuthorityInputs:
     source_hashes = {
         _relative(root, path): closure.source_sha256[path] for path in closure.paths
     }
-    fixture_paths = (_relative(root, path) for path in _differential_sources(root)[1])
+    inventory, fixtures = _differential_sources(root)
+    fixture_paths = (_relative(root, path) for path in fixtures)
     for relative in set(AUTHORITY_INPUTS).union(fixture_paths):
         path = root / relative
         if not path.is_file():
@@ -345,6 +332,8 @@ def _authority_inputs(root: Path) -> _AuthorityInputs:
             for relative, digest in sorted(source_hashes.items())
         ),
         closure.topology_digest,
+        inventory,
+        load_weight_profile(root),
     )
 
 
@@ -403,12 +392,12 @@ def build_plan(
     cpython_commit = (cpython_commit or _git_commit(cpython_root)).lower()
     if cpython_commit != _pinned_cpython_commit(root):
         raise ValueError("CPython checkout does not match the pinned 3.12 revision")
-    corpora = discover_corpora(root)
     authority_inputs = _authority_inputs(root)
+    corpora = discover_corpora(root, authority_inputs.inventory)
     measurement_contract_sha256 = _measurement_contract_digest(authority_inputs)
     profile_summary = nightly_shard_profile.apply_profile(
         corpora,
-        load_weight_profile(root),
+        authority_inputs.profile,
         measurement_contract_sha256=measurement_contract_sha256,
     )
     authority = _authority_payload(
@@ -450,7 +439,9 @@ def _expected_plan_digest(plan: Mapping[str, Any]) -> str:
     return _json_digest(unsigned)
 
 
-def validate_plan_envelope(plan: Mapping[str, Any], root: Path = ROOT) -> None:
+def validate_plan_envelope(
+    plan: Mapping[str, Any], root: Path = ROOT
+) -> _AuthorityInputs:
     """Validate a transported plan without requiring its external corpus tree."""
 
     if plan.get("schema") != PLAN_SCHEMA:
@@ -472,11 +463,10 @@ def validate_plan_envelope(plan: Mapping[str, Any], root: Path = ROOT) -> None:
     contract_digest = _measurement_contract_digest(current_inputs)
     if authority.get("measurement_contract_sha256") != contract_digest:
         raise ValueError("nightly shard measurement contract mismatch")
-    current_profile = load_weight_profile(root)
     weight_profile = authority.get("weight_profile")
     if not isinstance(weight_profile, dict) or weight_profile.get(
         "profile_sha256"
-    ) != nightly_shard_profile.profile_digest(current_profile):
+    ) != nightly_shard_profile.profile_digest(current_inputs.profile):
         raise ValueError("nightly shard weight profile authority mismatch")
     if plan.get("cpython_commit") != _pinned_cpython_commit(root):
         raise ValueError("nightly shard plan CPython commit is not pinned authority")
@@ -528,6 +518,7 @@ def validate_plan_envelope(plan: Mapping[str, Any], root: Path = ROOT) -> None:
             raise ValueError(f"{name} total weight mismatch")
         if shards != lpt_shards(entries, SHARD_COUNTS[name]):
             raise ValueError(f"{name} LPT shard projection mismatch")
+    return current_inputs
 
 
 def validate_plan(
@@ -536,13 +527,12 @@ def validate_plan(
     *,
     expected_source_commit: str | None = None,
 ) -> None:
-    validate_plan_envelope(plan, root)
+    inputs = validate_plan_envelope(plan, root)
     authority = plan["authority"]
-    current_profile = load_weight_profile(root)
-    expected_corpora = discover_corpora(root)
+    expected_corpora = discover_corpora(root, inputs.inventory)
     expected_profile_summary = nightly_shard_profile.apply_profile(
         expected_corpora,
-        current_profile,
+        inputs.profile,
         measurement_contract_sha256=authority["measurement_contract_sha256"],
     )
     if authority.get("weight_profile") != expected_profile_summary:
@@ -559,62 +549,36 @@ def validate_plan(
         path = root / str(runtime_manifest.get("path", ""))
         if not path.is_file() or _file_digest(path) != runtime_manifest.get("sha256"):
             raise ValueError("runtime artifact manifest digest mismatch")
-    programs = plan["programs"]
-    for name, program in programs.items():
-        entries = program["entries"]
-        paths: list[str] = []
-        for entry in entries:
-            path = str(entry["path"])
-            if name == "regrtest":
-                sources = entry.get("sources")
-                if not isinstance(sources, list) or not sources:
-                    raise ValueError(f"{name}:{path} source custody is missing")
-                source_rows = []
-                for source in sources:
-                    source_path = root / str(source.get("path", ""))
-                    if (
-                        not source_path.is_file()
-                        or _file_digest(source_path) != source.get("sha256")
-                        or source_path.stat().st_size != source.get("size")
-                    ):
-                        raise ValueError(f"{name}:{path} source digest mismatch")
-                    source_rows.append(source)
-                if _json_digest(source_rows) != entry.get("sha256"):
-                    raise ValueError(f"{name}:{path} module digest mismatch")
-                current_sources = {
-                    _relative(root, source)
-                    for source in _regrtest_module_sources(
-                        root / "third_party/cpython/Lib/test", path
-                    )
-                }
-                if current_sources != {str(row["path"]) for row in source_rows}:
-                    raise ValueError(f"{name}:{path} module source closure mismatch")
-            else:
-                source_path = root / path
-                if not source_path.is_file() or _file_digest(source_path) != entry.get(
-                    "sha256"
-                ):
-                    raise ValueError(f"{name}:{path} source digest mismatch")
-            paths.append(path)
-        if paths != _current_corpus_paths(root, name):
+    # Compare to fresh discovery without opening plan-supplied corpus paths.
+    # Hash package rows as JSON: Python equality conflates 1, 1.0 and True.
+    for name, expected in expected_corpora.items():
+        entries = plan["programs"][name]["entries"]
+        if [row["path"] for row in entries] != [row["path"] for row in expected]:
             raise ValueError(f"{name} corpus discovery closure mismatch")
-        if entries != expected_corpora[name]:
+        for entry, actual in zip(entries, expected, strict=True):
+            if entry["sha256"] != actual["sha256"] or (
+                name == "regrtest"
+                and _json_digest(entry["sources"]) != actual["sha256"]
+            ):
+                raise ValueError(f"{name}:{entry['path']} source digest mismatch")
+        if entries != expected:
             raise ValueError(f"{name} measured weight projection mismatch")
 
 
-def _load_plan(path: Path, root: Path = ROOT) -> dict[str, Any]:
+def _read_checkout_plan(path: Path, root: Path = ROOT) -> dict[str, Any]:
     payload = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(payload, dict):
         raise ValueError("nightly shard plan must be a JSON object")
-    validate_plan(
-        payload,
-        root,
-        # The envelope binds the CPython commit to the pinned authority and the
-        # regrtest sources to their digests. A shard's CPython tree arrives as
-        # an artifact without its own Git metadata, so `git rev-parse` there
-        # would answer with the enclosing Molt checkout's commit.
-        expected_source_commit=_git_commit(root),
-    )
+    # The transported CPython corpus has no Git metadata. Only Molt has a
+    # checkout identity. Consumers validate the pinned sources on admission.
+    if payload.get("source_commit") != _git_commit(root):
+        raise ValueError("nightly shard plan source commit mismatch")
+    return payload
+
+
+def _load_plan(path: Path, root: Path = ROOT) -> dict[str, Any]:
+    payload = _read_checkout_plan(path, root)
+    validate_plan(payload, root)
     return payload
 
 
@@ -1590,7 +1554,7 @@ def main(argv: list[str] | None = None) -> int:
             if command and command[0] == "--":
                 command = command[1:]
             raw = run_shard(
-                _load_plan(args.plan),
+                _read_checkout_plan(args.plan),
                 root=ROOT,
                 program=args.program,
                 shard_id=args.shard,
@@ -1603,7 +1567,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             print("\n".join(shard_report(raw)), flush=True)
         elif args.command == "aggregate":
-            plan_payload = _load_plan(args.plan)
+            plan_payload = _read_checkout_plan(args.plan)
             payload = aggregate(
                 plan_payload,
                 root=ROOT,
