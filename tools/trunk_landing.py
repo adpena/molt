@@ -269,7 +269,8 @@ def place_run(
 
     demand = FarmDemand.from_gates(gates)
     scratch = scratch_budget_bytes({})
-    floor = minimum_headroom_bytes({}) if demand.builds else scratch
+    build_floor = minimum_headroom_bytes({})
+    floor = build_floor if demand.builds else scratch
     # Temporary outputs share the guest volume with Cargo. Preserve the
     # floor for the next child. A target-free run already budgets scratch.
     transient = scratch if demand.builds else 0
@@ -291,20 +292,35 @@ def place_run(
             ) as exc:
                 facts[host.name] = {"refused": str(exc)}
                 continue
-            if purpose in (
-                FarmPurpose.EXEC,
-                FarmPurpose.MEASUREMENT,
-            ) and state.protects_postsubmit():
-                facts[host.name] = dict(
-                    asdict(state), refused="postsubmit active or holder unknown"
-                )
-                continue
+            growth = demand.growth(host)
+            landing_margin = None
+            if purpose in (FarmPurpose.EXEC, FarmPurpose.MEASUREMENT):
+                if state.protects_postsubmit():
+                    facts[host.name] = dict(
+                        asdict(state), refused="postsubmit active or holder unknown"
+                    )
+                    continue
+                if any(
+                    holder in (FarmPurpose.LANDING, FarmPurpose.PRECHECK)
+                    for holder in state.holders
+                ):
+                    # A free slot can still consume the build floor that an
+                    # admitted landing must check again at its next Cargo child.
+                    landing_margin = state.free_bytes - growth - build_floor
+                    if landing_margin < 0:
+                        facts[host.name] = dict(
+                            asdict(state),
+                            growth_bytes=growth,
+                            landing_margin=landing_margin,
+                            refused="worker growth crosses the active landing build floor",
+                        )
+                        continue
             backing = None
             if host.lima_vm is not None:
                 try:
                     volume = BuildVolume.at(host.lima_dir)
                     probe = volume.lima_room(
-                        host.lima_dir, demand.growth(host), kind=demand.storage_kind
+                        host.lima_dir, growth, kind=demand.storage_kind
                     ).probes[0]
                 except DiskCapacityError as exc:
                     if not exc.rejected:
@@ -317,14 +333,10 @@ def place_run(
                 backing = probe.available_bytes - probe.required_bytes
             if host.wsl_distribution:
                 try:
-                    require_wsl_headroom(host, state.used_bytes, demand.growth(host))
+                    require_wsl_headroom(host, state.used_bytes, growth)
                 except WslShortfall:
                     assert host.wsl_disk_gb is not None
-                    backing = (
-                        host.wsl_disk_gb * 1024**3
-                        - state.used_bytes
-                        - demand.growth(host)
-                    )
+                    backing = host.wsl_disk_gb * 1024**3 - state.used_bytes - growth
             # Peak minimum of independent phases. Actual groups size to
             # the live worker lease, including the pytest worker limit.
             work = [_gate_work_demand(g, repo, max(1, state.cpus // 2)) for g in gates]
@@ -350,7 +362,8 @@ def place_run(
                 backing_margin=backing,
                 minimum_memory=memory,
                 requested_cpus=cpus,
-                growth_bytes=demand.growth(host),
+                growth_bytes=growth,
+                landing_margin=landing_margin,
                 reclaim_first=bool(score[0]),
                 guest_margin_after_scratch=state.free_bytes - floor - transient,
                 wait_resources=bool(score[2]),

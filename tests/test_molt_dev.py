@@ -12625,6 +12625,24 @@ def test_farm_placement_uses_live_resources_before_stable_ties(
     assert pick(python) == "b"
     states["a"] = replace(room, busy_slots=(0,), holders=(FarmPurpose.EXEC,))
     assert pick(python) == "a"
+    # A spare slot beside a landing only admits work whose declared
+    # growth preserves the floor for the next nested build (810e31e5).
+    from tools.trunk_loop import FarmDemand
+
+    growth = FarmDemand.from_gates([cargo]).growth(
+        trunk_landing._pinned_hosts(tools / "cross_hosts.toml")[0]
+    )
+    states["b"] = replace(room, holders=(None,), busy_slots=(0,))
+    for holder in (FarmPurpose.LANDING, FarmPurpose.PRECHECK):
+        states["a"] = replace(
+            room, free_bytes=floor + growth - 1, busy_slots=(0,), holders=(holder,)
+        )
+        with pytest.raises(DriverError, match="worker growth crosses"):
+            pick(cargo)
+        assert pick(python) == "a"
+        states["a"] = replace(states["a"], free_bytes=floor + growth)
+        assert pick(cargo) == "a"
+    states["b"] = room
     states["a"] = replace(room, holders=(FarmPurpose.POSTSUBMIT,))
     assert pick(python) == "b"
     states["a"] = replace(room, busy_slots=(0,), holders=(FarmPurpose.POSTSUBMIT,))
