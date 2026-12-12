@@ -51,37 +51,6 @@ impl serde::Serialize for CodegenFlags {
 
 #[cfg(feature = "native-backend")]
 impl SimpleBackend {
-    pub(in crate::native_backend::simple_backend) fn cloned_shared_flags(
-        flags: &settings::Flags,
-        opt_level_override: Option<&str>,
-    ) -> Result<settings::Flags, String> {
-        let mut builder = settings::builder();
-        for value in flags.iter() {
-            let configured = if value.name == "opt_level" {
-                opt_level_override
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| value.value_string())
-            } else {
-                value.value_string()
-            };
-            builder
-                .set(value.name, &configured)
-                .map_err(|err| format!("shared flag {}={configured:?}: {err}", value.name))?;
-        }
-        Ok(settings::Flags::new(builder))
-    }
-
-    pub(in crate::native_backend::simple_backend) fn rebuild_owned_isa(
-        target_isa: &dyn isa::TargetIsa,
-        opt_level_override: Option<&str>,
-    ) -> Result<isa::OwnedTargetIsa, String> {
-        let isa_builder = isa::Builder::from_target_isa(target_isa);
-        let shared_flags = Self::cloned_shared_flags(target_isa.flags(), opt_level_override)?;
-        isa_builder
-            .finish(shared_flags)
-            .map_err(|err| format!("TargetIsa finish: {err}"))
-    }
-
     pub fn new(target: Option<&str>, environment: std::sync::Arc<BackendEnvironment>) -> Self {
         Self::with_compiler_resources(target, environment, Default::default(), Default::default())
     }
