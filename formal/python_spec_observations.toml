@@ -2814,3 +2814,15 @@ description = "One-slot heap: retire the comparison result and old root before s
 model = "formal/lean/MoltPython/Spec/HeapPushPopCustody.lean"
 checker = "formal/tests/check_python_heapq_pushpop_custody.py"
 next = "Verify the candidate in actual native and Wasm guests; compare multi-slot sift and native/managed list paths separately."
+
+[[fixtures]]
+path = "tests/differential/stdlib/heapq_replace_callback_custody.py"
+sha256 = "b75714d457ae299c27dd8e057b560c724e8fde5362193f896bd075758943cf10"
+
+[[fixtures.observations]]
+id = "heapq.replace-min-callback-custody"
+reference_operation = "heapq.replace_custody"
+description = "Min heap root replacement, same-size child substitution, resize, and comparator error precedence on heaps of size zero, one and three."
+model = "formal/lean/MoltPython/Spec/HeapReplaceCustody.lean"
+checker = "formal/tests/check_python_heapq_replace_custody.py"
+next = "Test actual native and Wasm guests; maximum-heap export and child-finalizer order are separate."

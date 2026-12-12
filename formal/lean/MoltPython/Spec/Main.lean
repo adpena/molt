@@ -1,6 +1,7 @@
 import Lean.Data.Json
 import MoltPython.Spec.HeapSelection
 import MoltPython.Spec.HeapPushPopCustody
+import MoltPython.Spec.HeapReplaceCustody
 import MoltPython.Spec.FloatFrexp
 import MoltPython.Spec.FloatUlp
 import MoltPython.Spec.FloatNextAfter
@@ -205,6 +206,7 @@ private def response (args : Json) : Except String Json := do
     | "heapq.selection_clipped" => args.getObjValAs? (List Json) "inputs" >>= HeapSelection.outputs false
     | "heapq.selection_unclipped" => args.getObjValAs? (List Json) "inputs" >>= HeapSelection.outputs true
     | "heapq.pushpop_custody" => args.getObjValAs? (List Json) "inputs" >>= HeapPushPopCustody.outputs
+    | "heapq.replace_custody" => args.getObjValAs? (List Json) "inputs" >>= HeapReplaceCustody.outputs
     | "dict.fromkeys_custody" => args.getObjValAs? (List Json) "inputs" >>= DictFromKeys.outputs
     | "set.update_publication" => args.getObjValAs? (List Json) "inputs" >>= SetDisjointness.Update.outputs
     | "set.disjointness" => args.getObjValAs? (List Json) "inputs" >>= SetDisjointness.outputs
