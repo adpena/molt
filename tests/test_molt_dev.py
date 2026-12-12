@@ -4657,7 +4657,7 @@ def test_development_gate_groups_release_their_host_share(
         work = (
             host_capacity.HostWorkClass.TRY_RUN
             if mode == "try-run"
-            else host_capacity.HostWorkClass.DEVELOPMENT
+            else host_capacity.HostWorkClass.POSTSUBMIT
         )
         assert requests == [
             (work, host_capacity.Demand(1, 3 << 30, 1)),
