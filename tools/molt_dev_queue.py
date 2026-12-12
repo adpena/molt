@@ -2693,12 +2693,26 @@ def _after_landing(
     except provisioning.ProvisioningError as exc:
         _warn(f"managed hooks not refreshed after the landing: {exc}")
     follow_main(_driver().Git(sandbox), remote=args.remote, branch=args.branch)
-    from tools import molt_dev_lanes
+    from tools import molt_dev_lanes, molt_dev_retire
 
+    sandbox_git = _driver().Git(sandbox)
+    upstream = f"{args.remote}/{args.branch}"
+    ignore_globs = tuple(_driver().DEFAULT_IGNORE_GLOBS)
     for request in requests:
         status = LandingStatus.LANDED
-        detail = "published; unmanaged checkout retained"
-        if (request.branch or "").startswith("lane/"):
+        detail = "published; landed branch and checkout retired"
+        if not (request.branch or "").startswith("lane/"):
+            kept = molt_dev_retire.retire_landed_branches(
+                sandbox_git,
+                upstream,
+                ignore_globs,
+                source=request.branch,
+                sweep=False,
+            )
+            if kept:
+                status = LandingStatus.LANDED_RETIREMENT_FAILED
+                detail = f"source landed in {landed}; kept: " + "; ".join(kept)
+        else:
             slug = request.branch.removeprefix("lane/")
             kept = molt_dev_lanes.retire_landed_lane(
                 sandbox,
@@ -2719,6 +2733,13 @@ def _after_landing(
                 )
                 _warn(detail)
         record_result(paths, request, status=status, landed=landed, detail=detail)
+    molt_dev_retire.retire_landed_branches(
+        sandbox_git,
+        upstream,
+        ignore_globs,
+        source=None,
+        keep=(f"refs/heads/{args.branch}",),
+    )
     return True
 
 

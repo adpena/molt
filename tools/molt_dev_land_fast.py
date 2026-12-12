@@ -863,9 +863,15 @@ def _retire_landed(
     """End the lane this landing published, as the queue runner does: the
     landing is a managed lane's terminal event on every route."""
     if not lane.startswith("lane/"):
-        _say(
-            f"    {lane} is not a managed lane, so its checkout is retained; "
-            "land from a `lane start` lane to retire it automatically"
+        from tools import molt_dev_retire
+
+        drv = _driver()
+        molt_dev_retire.retire_landed_branches(
+            drv.Git(repo),
+            f"{args.remote}/{args.branch}",
+            tuple(drv.DEFAULT_IGNORE_GLOBS),
+            source=lane,
+            keep=(f"refs/heads/{args.branch}",),
         )
         return
     from tools.molt_dev_lanes import retire_landed_lane

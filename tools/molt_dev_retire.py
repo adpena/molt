@@ -215,6 +215,94 @@ def cleanup_worktree(
         return EXIT_OK
 
 
+def _checked_out_branches(git) -> dict[str, Path]:
+    """Each branch ref a registered worktree has checked out, and its path."""
+    out = git._run(["worktree", "list", "--porcelain", "-z"]).stdout
+    held: dict[str, Path] = {}
+    path: Path | None = None
+    for field in out.split("\0"):
+        if field.startswith("worktree "):
+            path = Path(field.removeprefix("worktree "))
+        elif field.startswith("branch ") and path is not None:
+            held[field.removeprefix("branch ")] = path
+    return held
+
+
+def retire_landed_branches(
+    git,
+    upstream_ref: str,
+    ignore_globs: tuple[str, ...],
+    *,
+    source: str | None,
+    keep: tuple[str, ...] = (),
+    sweep: bool = True,
+) -> list[str]:
+    """Delete what a confirmed landing left behind; return what stayed and why.
+
+    The source branch goes when its every commit is represented on upstream,
+    together with the worktree that has it checked out (through
+    `cleanup_worktree`, which refuses dirty or unrepresented work). Then every
+    other local branch whose tip is an ancestor of upstream goes. Managed
+    `lane/` branches retire through `lane retire`, which also closes their
+    record; `keep` names refs that must stay (the local upstream branch).
+    A branch another worktree still has checked out stays and is reported.
+    Nothing is deleted silently and no failure is swallowed. The returned
+    list names only why the source stayed; sweep leftovers are warnings.
+    """
+    kept: list[str] = []
+    held = _checked_out_branches(git)
+    main = _driver()._main_worktree(git)
+    if source and not source.startswith("lane/"):
+        ref = f"refs/heads/{source}"
+        found = git._run(["rev-parse", "--verify", "--quiet", ref], check=False)
+        tip = found.stdout.strip() if found.returncode == 0 else None
+        if tip and not landing_representation(git, tip, upstream_ref).landed:
+            kept.append(f"{source}: commits not on {upstream_ref}")
+        elif tip:
+            worktree = held.get(ref)
+            if worktree is not None and main is not None and worktree != main:
+                rc = cleanup_worktree(
+                    _driver().Git(worktree),
+                    worktree,
+                    upstream_ref,
+                    ignore_globs,
+                    force_sha=None,
+                )
+                if rc == EXIT_OK:
+                    held.pop(ref)
+            if ref in held:
+                kept.append(f"{source}: checked out in {held[ref]}")
+            else:
+                git._run(["update-ref", "-d", ref, tip])
+                _ok(f"deleted landed branch {source} ({git.short(tip)})")
+    for reason in kept:
+        _warn(f"kept after landing: {reason}")
+    if not sweep:
+        return kept
+    merged = git._run(
+        [
+            "for-each-ref",
+            f"--merged={upstream_ref}",
+            "--format=%(refname) %(objectname)",
+            "refs/heads",
+        ]
+    ).stdout.split("\n")
+    deleted = 0
+    for line in filter(None, merged):
+        ref, tip = line.split(" ")
+        name = ref.removeprefix("refs/heads/")
+        if ref in keep or name.startswith("lane/"):
+            continue
+        if ref in held:
+            _warn(f"kept {name}: on {upstream_ref} but checked out in {held[ref]}")
+            continue
+        git._run(["update-ref", "-d", ref, tip])
+        deleted += 1
+    if deleted:
+        _ok(f"deleted {deleted} local branch(es) already on {upstream_ref}")
+    return kept
+
+
 def release_slot(git, repo: Path, upstream_ref: str) -> int:
     """Detach a lane's slot worktree at `upstream_ref` and keep it (HF-491).
 
