@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import TYPE_CHECKING
@@ -10,6 +11,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 if TYPE_CHECKING:
+    from molt.cli.syntax_facts import SyntaxFactsProducer
     from tests.conftest import _SyntaxFactsGate
 
 
@@ -76,20 +78,22 @@ def host_ir_verifier(_host_syntax_facts_gate: _SyntaxFactsGate) -> Iterator[None
 
 @pytest.fixture
 def host_build_syntax_facts(
-    _host_syntax_facts_gate: _SyntaxFactsGate, monkeypatch: pytest.MonkeyPatch
+    host_syntax_facts: SyntaxFactsProducer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Admit a real build's selected producer under the host's Cargo lock.
+    """Use the session's real compiler with each frontend build's own cache.
 
-    The entrypoint selects its own profile and cache. Only the admission
-    needs the prebuild's placement, before the table starts serving requests.
-    Private stores over one Cargo output cannot verify each other's Fresh hits.
+    Tests stopping at frontend materialization share the admitted producer.
+    Their private product stores cannot prove provenance of a sibling's
+    Cargo Fresh result, and the host store is read-only inside a test.
     """
+    from dataclasses import replace
+
+    from molt.cli import frontend_pipeline
     from molt.cli.syntax_facts import SyntaxFactsTable
+    from molt.default_paths import syntax_facts_store_root
 
-    start = SyntaxFactsTable.start
+    def table(*, cache_root: Path, **_options: object) -> SyntaxFactsTable:
+        producer = replace(host_syntax_facts, store=syntax_facts_store_root(cache_root))
+        return SyntaxFactsTable(lambda: producer)
 
-    def admit(table: SyntaxFactsTable) -> None:
-        with host_tool_admission(_host_syntax_facts_gate):
-            start(table)
-
-    monkeypatch.setattr(SyntaxFactsTable, "start", admit)
+    monkeypatch.setattr(frontend_pipeline, "build_syntax_facts_table", table)
