@@ -1052,6 +1052,25 @@ correctness change; differential-test every shape against CPython; the perf cont
 every benchmark × target × profile) gates each landing. No half-passes on main — each phase lands
 complete or leaves a clean baton.
 
+## Harvested experiment: repeated-string join deforestation (2026-11-24)
+
+Tried: two shape-specific deforestation rules in
+`runtime/molt-passes/src/tir/passes/deforestation/`. `repeat_join.rs` fed a
+checked private list fill straight to `str.join` (`sep.join([s] * n)`); the
+producer kept its count check on the original exception edge, and only
+location writes could intervene. `split_length_join.rs` fused a split whose
+length and join were the only demands (commits `36ab7b4418`, `b19197d8c8`;
+54 files, +4,216/-2,571 with generated projections).
+
+Result: no measurement survives in the commits; the experiment was kept
+private. Not taken: both rules key on one source shape. A shape-specific
+mechanism lands only after a census of pinned CPython Lib and the program
+corpus finds the shape (AGENTS.md, "Performance is correctness"). No census
+exists. The general piece on the same branch, `d964f9df16` (carry an exact
+length result through its checked success edge), is not on main by patch-id
+and is tracked as a DISTILL item in the 2026-12-12 harvest plan. Harvested
+from `recovery/virtual-repeated-join-df024386`.
+
 ## Risk / honesty
 Passes 1–3 are genuinely multi-week, high-correctness-risk foundational compiler work (the inliner's
 remap + the frame-SROA's SSA reconstruction are the hard parts). This is the correct investment: it's
