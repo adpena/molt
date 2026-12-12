@@ -4,7 +4,7 @@
 use crate::facts::result::LiteralKey;
 use crate::value::Scalar;
 use crate::{Constant, Ctx, Node, NodeId, Tree};
-use indexmap::IndexSet;
+use std::collections::{HashMap, hash_map::Entry};
 use std::num::NonZeroU32;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
@@ -28,6 +28,29 @@ pub struct TupleConstants {
     rows: Box<[Box<[TupleConstant]>]>,
 }
 
+// A direct module statement evaluates its immediate value at most once.
+// Keep that object at its use site unless another occurrence needs its
+// identity. A tuple inside another constant is always a dependency and
+// must have a slot before its parent.
+fn single_evaluation(tree: &Tree, site: NodeId) -> bool {
+    let Some(statement) = tree.parent(site) else {
+        return false;
+    };
+    tree.parent(statement) == Some(Tree::ROOT)
+        && matches!(
+            tree.node(statement),
+            Node::Assign { value, .. }
+                | Node::AnnAssign { value: Some(value), .. }
+                | Node::AugAssign { value, .. }
+                | Node::Expr { value } if *value == site
+        )
+}
+
+enum Placement {
+    Local(NodeId),
+    Shared(TupleId),
+}
+
 impl TupleConstants {
     pub fn at(&self, site: NodeId) -> Option<TupleId> {
         self.sites[site.index()]
@@ -39,7 +62,8 @@ impl TupleConstants {
 
     pub(super) fn of(tree: &Tree) -> Self {
         let mut sites = vec![None; tree.len()];
-        let mut rows = IndexSet::new();
+        let mut placements = HashMap::new();
+        let mut rows = Vec::new();
         // The syntax arena reserves a parent before lowering its children.
         // Reverse arena order resolves every nested tuple without allocating a walk.
         for (index, node) in tree.nodes.iter().enumerate().rev() {
@@ -74,17 +98,38 @@ impl TupleConstants {
                     .collect(),
                 _ => continue,
             };
-            if let Some(tuple) = tuple {
-                let (slot, _) = rows.insert_full(tuple);
-                // One tuple per node at most. NodeId already bounds the tree.
-                sites[index] = Some(TupleId(
-                    NonZeroU32::new(u32::try_from(slot + 1).expect("source node count")).unwrap(),
-                ));
+            let Some(tuple) = tuple else { continue };
+            let site = NodeId(u32::try_from(index).expect("source node count"));
+            let mut entry = match placements.entry(tuple) {
+                Entry::Vacant(new) if single_evaluation(tree, site) => {
+                    new.insert(Placement::Local(site));
+                    continue;
+                }
+                Entry::Occupied(entry) => entry,
+                Entry::Vacant(new) => new.insert_entry(Placement::Local(site)),
+            };
+            let slot = match *entry.get() {
+                Placement::Shared(slot) => slot,
+                Placement::Local(first) => {
+                    // One tuple per node at most. NodeId already bounds the tree.
+                    let id = u32::try_from(rows.len() + 1).expect("source node count");
+                    let slot = TupleId(NonZeroU32::new(id).unwrap());
+                    rows.push(Box::default());
+                    sites[first.index()] = Some(slot);
+                    entry.insert(Placement::Shared(slot));
+                    slot
+                }
+            };
+            sites[index] = Some(slot);
+        }
+        for (row, placement) in placements {
+            if let Placement::Shared(slot) = placement {
+                rows[slot.index() as usize] = row;
             }
         }
         Self {
             sites: sites.into_boxed_slice(),
-            rows: rows.into_iter().collect(),
+            rows: rows.into_boxed_slice(),
         }
     }
 }
