@@ -6473,6 +6473,20 @@ gates = [
 ]
 
 [[rule]]
+name = "representation-report"
+toolchains = ["python", "rustc", "cargo"]
+description = "Verify native TIR representation accounting and its ordered report driver."
+globs = [
+  "runtime/molt-tir/src/bin/typed_repr_report/*.rs",
+  "runtime/molt-tir/Cargo.toml",
+  "tools/representation_report.py",
+]
+gates = [
+  "cargo test --locked --profile release-fast -p molt-tir --features native-backend --bin typed_repr_report",
+]
+pytest = ["tests/tools/test_representation_report.py"]
+
+[[rule]]
 name = "structural-ir-verifier"
 toolchains = ["python", "rustc", "cargo"]
 description = "Exercise the standalone Rust verifier, its typed replies and process custody."

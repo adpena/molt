@@ -720,8 +720,9 @@ Prior art (recalled, not re-surveyed):
 
 ## Cargo-target collector (HF-1047 slices 2 and 3, 2026-12-06)
 
-Slices 2 and 3 are built for one kind, Cargo targets. Slice 1 (typed
-settings) and slice 4 (the farm) stay open. Code: `src/molt/artifact_index.py`.
+Slices 2 and 3 cover Cargo targets in `src/molt/artifact_index.py`.
+Slice 1 has typed thresholds. Host budgets and the full farm lifecycle
+(slice 4) remain open.
 
 **Record and index.**
 
@@ -1099,6 +1100,48 @@ Prior art (recalled, not re-surveyed): Bazel's disk cache and output base,
 Buck2's content-addressed materializer, the Nix store with garbage-collection
 roots, Cargo's global cache tracker and its `build-dir` layout, sccache.
 
+### What the farm actually built (2026-12-11, HF-1113)
+
+The two live molt-linux slots held 17 intermediate directories under
+`.molt-toolchains` at 20:20 CST. They accounted for 31,776,677,888 allocated
+bytes across ten names. Seven names appeared in both slots. A common name
+cannot establish byte equality or authorize sharing writable targets.
+
+A separate 20:26 CST sample of `dev-fast/build/molt-backend` found 96 Cargo
+fingerprint records across both slots, 79 distinct unit directory names
+and 20 target roles. All 96 recorded an empty rustflags list. The outputs
+below those directories occupied 3,959,455,744 bytes, counting an inode
+once. Integration tests accounted for 1,631,825,920 bytes and the ordinary
+`typed_repr_report` binary for 422,182,912 bytes. These are snapshots of
+active targets. They cannot establish a per-job maximum or a deletion set.
+
+[Cargo builds package binaries for integration tests](https://doc.rust-lang.org/cargo/reference/cargo-targets.html#integration-tests).
+The representation
+report now runs as a binary target of `molt-tir` with its native feature. The report driver submits its inputs in one guarded invocation.
+The report's own gate exercises the binary. Changing a diagnostic no longer
+changes backend package sources. On Darwin arm64 the normal and build
+dependency closure, including the root, went from 175 packages to 46
+(`cargo tree --locked -e normal,build`, distinct package IDs). The JSON
+from `tools/representation_report.py --json examples/hello.py examples/simple_ret.py examples/sieve_bench.py`
+matched byte for byte. Measure the other roles by declared consumer before
+consolidating variants.
+
+In a sample of 12 linked dev-fast executables across the two slots,
+`readelf -SW` counted 141,254,492 bytes of debug sections in 371,483,792
+file bytes (38.0%). The two backend binaries each contained about 30 MB
+of debug sections. This sample overlaps the unit outputs. It excludes
+archives, incremental objects and unlinked dependency outputs. Measure the
+full profile and its debugger and crash-report consumers before changing
+symbol policy.
+
+A separate host-tool replay at `c88af46cd1` extracted the same tree twice.
+The 3,049 backend inputs and 891 JIT inputs matched by content, yet each
+tool selected different vendor partitions because the live versions
+changed (HF-1046). The verifier and Wasm facts tool had no such split.
+A reuse policy must survive a failed build that read temporary vendor
+bytes before the source was restored. A content-only key cannot prove that
+property. Count abandoned and successfully closed builds separately.
+
 ## Disposable builders: no resident state on a farm host (2026-12-11)
 
 The owner, on the Go team's practice: "I like the idea of all of that, but
@@ -1152,7 +1195,8 @@ the gap names the work: what the cache fails to restore, and why.
    names is reported and retired by the collector. A host that drifts
    from image plus stores is a failure, not a habit.
 
-Slices 1 and 4 belong to stack S4 above. Prior art (recalled, not
-re-surveyed): Go's build coordinator with one fresh VM or container per
-build and a shared module and build cache; Bazel remote execution with
-hermetic actions; ephemeral GitHub Actions and Buildkite runners.
+Slices 1 and 4 belong to stack S4 above. Go's [build workspace](https://go.dev/src/cmd/go/internal/work/action.go)
+is removed when its builder closes unless explicitly retained. The
+[cache](https://go.dev/src/cmd/go/internal/cache/cache.go) has a separate
+lifetime and trim policy. Molt also needs to recover interrupted owners and
+account for the physical device under a guest image.
