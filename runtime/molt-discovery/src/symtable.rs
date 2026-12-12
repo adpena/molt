@@ -297,9 +297,11 @@ impl SymbolTable {
     }
 
     pub(crate) fn into_code_metadata(mut self) -> CodeMetadata {
-        let mut metadata = CodeMetadata::default();
-        metadata.module_imports = self.imports;
-        metadata.suspended_methods = self.suspended_methods;
+        let mut metadata = CodeMetadata {
+            module_imports: self.imports,
+            suspended_methods: self.suspended_methods,
+            ..CodeMetadata::default()
+        };
         let mut functions = HashMap::new();
         let owners = self
             .classes
