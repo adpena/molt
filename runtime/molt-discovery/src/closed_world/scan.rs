@@ -1046,6 +1046,7 @@ pub(super) fn lowering_import_inventory(
     }
     extra.extend(projector.out.imports);
     for site in projector.out.sites {
+        let requests_star = site.requests_star();
         if site.plan.requires_runtime {
             obligations
                 .entry((site.source, LoweringImportRequirement::ResolveAtRuntime))
@@ -1060,7 +1061,7 @@ pub(super) fn lowering_import_inventory(
                 site.owner_plan.modules.clone(),
             );
         }
-        if site.requests_star() {
+        if requests_star {
             extra.extend(site.owner_plan.modules.iter().cloned());
             obligations.insert(
                 (site.source, LoweringImportRequirement::ReadStarExports),
