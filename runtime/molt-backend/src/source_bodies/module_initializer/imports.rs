@@ -1,10 +1,12 @@
 //! Import statements consume source identities and registry decisions.
 
 use super::{BodyRefusal, Emitter, Lowered};
+use molt_discovery::catalog_generated::compiler_intrinsic_callable;
 use molt_discovery::closed_world::scan::is_compiler_intrinsics_module;
 use molt_discovery::{Node, NodeId, Position, SourceKey};
 use molt_ir::runtime_fn_generated::RuntimeFn;
 use molt_ir::{OpIR, OpKind};
+use molt_python_identity::PythonIdentity;
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy)]
@@ -113,11 +115,27 @@ impl Emitter<'_> {
                     // and code-object semantics before entering this owner.
                     return Err(BodyRefusal::ImportDecision);
                 }
-                if imported
-                    .as_deref()
-                    .is_some_and(is_compiler_intrinsics_module)
+                if *level == 0
+                    && imported
+                        .as_deref()
+                        .is_some_and(is_compiler_intrinsics_module)
                 {
-                    return Err(BodyRefusal::ImportDecision);
+                    // The synthetic provider has no runtime module to import.
+                    // Module initialization still owns literal resolver folding.
+                    if self.module.is_some() && self.class_namespace.is_none() {
+                        return Err(BodyRefusal::ImportDecision);
+                    }
+                    for &alias in names {
+                        let Node::Alias { name, .. } = tree.node(alias) else {
+                            return Err(BodyRefusal::Statement);
+                        };
+                        if name.as_ref() == "*" {
+                            return Err(BodyRefusal::ImportDecision);
+                        }
+                        let value = self.intrinsic_member(name, pos)?;
+                        self.store_import_name(tree.import_binding(alias), value, position)?;
+                    }
+                    return Ok(());
                 }
                 let mut fromlist = Vec::with_capacity(names.len());
                 for &alias in names {
@@ -151,6 +169,23 @@ impl Emitter<'_> {
             _ => return Err(BodyRefusal::Statement),
         }
         Ok(())
+    }
+
+    fn intrinsic_member(&mut self, member: &str, pos: Option<Position>) -> Lowered<String> {
+        let entry = match compiler_intrinsic_callable(member) {
+            Some(PythonIdentity::INTRINSICS_REQUIRE) => RuntimeFn::RequireIntrinsicRuntime,
+            Some(PythonIdentity::INTRINSICS_LOAD) => RuntimeFn::LoadIntrinsicRuntime,
+            Some(PythonIdentity::INTRINSICS_RUNTIME_ACTIVE) => RuntimeFn::RuntimeActiveRuntime,
+            // Keep the synthetic provider's inert binding for non-callable members.
+            None => return Ok(self.value(OpIR::new(OpKind::ConstNone), pos).name),
+            Some(_) => return Err(BodyRefusal::ImportDecision),
+        };
+        let mut op = OpIR::new(OpKind::BuiltinFunc);
+        op.args = Some(vec![self.string(entry.symbol())]);
+        op.s_value = Some(entry.symbol().to_owned());
+        op.value = Some(entry.params() as i64);
+        op.cold_mut().builtin_name = op.s_value.clone();
+        Ok(self.value(op, pos).name)
     }
 
     fn store_import_name(&mut self, name: &str, value: String, pos: Position) -> Lowered<()> {

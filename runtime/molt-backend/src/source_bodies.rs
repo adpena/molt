@@ -114,6 +114,7 @@ impl Serialize for SourceOp {
         // Executable function records use lexically sorted MessagePack map keys.
         optional!("args", &op.args);
         optional!("argument_custody", &op.cold().argument_custody);
+        optional!("builtin_name", &op.cold().builtin_name);
         optional!("bytes", &op.bytes);
         optional!("col_offset", &op.col_offset);
         optional!("container_type", &op.cold().container_type);
