@@ -414,14 +414,7 @@ mod tests {
                 "assessments": [],
                 "canonical_imports": true,
                 "diagnostic_authority": vec![0_u8; 32],
-                "source_premise": {
-                    "foreign_writes": [],
-                    "noncanonical_imports": [],
-                    "member_writes": [0, 0, 0],
-                    "entry_member_writes": [0, 0, 0],
-                    "normal_none_intrinsics": [0, 0, 0, 0],
-                    "code_rebinding": false
-                }
+                "normal_none_intrinsics": [0, 0, 0, 0]
             }
         });
         let mut exchange = |revision: &serde_json::Value| {

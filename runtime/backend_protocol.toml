@@ -14,7 +14,7 @@
 # The compile request and response envelopes (`jobs`, `health`, ...) are still
 # hand-written on both sides; HF-994 migrates them here.
 
-version = 40
+version = 41
 
 [[enum]]
 name = "SyntaxRefusalKind"
@@ -990,7 +990,7 @@ fields = [
   { name = "core_roots", type = "[str]" },
   { name = "spawn_root", type = "str?" },
   { name = "providers", type = "[ProgramFixedProvider]" },
-  { name = "source_premise", type = "OwnerScanPremise" },
+  { name = "normal_none_intrinsics", type = "[u64]", doc = "Target runtime identity words. The program owns its initial namespace facts." },
   { name = "canonical_imports", type = "bool" },
   { name = "diagnostic_authority", type = "[u8]" },
   { name = "machinery_roots", type = "[str]", doc = "The import machinery's modules, admitted when reached code may invoke the import protocol or write import state. Empty when the target's registry serves every import." },

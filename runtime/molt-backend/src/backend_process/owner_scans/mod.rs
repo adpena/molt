@@ -29,11 +29,9 @@ use super::protocol::schema_generated as wire;
 use super::syntax_facts::{is_sha256, source_text, text_key};
 use transfer::SourceKeys;
 
-fn normal_none_intrinsics(premise: &wire::OwnerScanPremise) -> Result<Bits<4>, String> {
+fn normal_none_intrinsics(words: &[u64]) -> Result<Bits<4>, String> {
     let mask = Bits(
-        premise
-            .normal_none_intrinsics
-            .as_slice()
+        words
             .try_into()
             .map_err(|_| "normal intrinsic results need four identity words")?,
     );
@@ -540,7 +538,7 @@ impl OwnerSession {
             noncanonical_imports: &premise.noncanonical_imports,
             callback_member_writes: members(&premise.member_writes)?,
             entry_invalid_members: members(&premise.entry_member_writes)?,
-            normal_none_intrinsics: normal_none_intrinsics(premise)?,
+            normal_none_intrinsics: normal_none_intrinsics(&premise.normal_none_intrinsics)?,
             foreign_writes_builtins: premise.foreign_writes.as_deref().is_some_and(|words| {
                 words
                     .iter()

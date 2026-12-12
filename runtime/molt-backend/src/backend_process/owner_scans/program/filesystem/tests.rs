@@ -45,16 +45,7 @@ fn unsealed(name: &str) -> SourceBinding {
             context: Some(name.into()),
             canonical_imports: true,
             native_class_preparation: false,
-            premise: Arc::new(wire::OwnerScanPremise {
-                foreign_writes: Some(Vec::new()),
-                foreign_universe: Some(Vec::new()),
-                noncanonical_imports: Vec::new(),
-                member_writes: vec![0; 3],
-                entry_member_writes: vec![0; 3],
-                normal_none_intrinsics: vec![0; 4],
-                code_rebinding: false,
-                opaque_activation_sources: None,
-            }),
+            normal_none_intrinsics: molt_python_identity::Bits::EMPTY,
         },
     }
 }

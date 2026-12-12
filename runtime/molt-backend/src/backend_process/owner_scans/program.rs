@@ -12,7 +12,7 @@ struct SourceAnalysis {
     context: Option<String>,
     canonical_imports: bool,
     native_class_preparation: bool,
-    premise: Arc<wire::OwnerScanPremise>,
+    normal_none_intrinsics: Bits<4>,
 }
 
 struct Input {
@@ -25,7 +25,6 @@ struct Input {
     analysis: SourceAnalysis,
     callback: CallbackWritable,
     premise: NamespacePremise,
-    normal_none_intrinsics: Bits<4>,
     namespace: Arc<OwnerNamespace>,
 }
 
@@ -68,7 +67,7 @@ impl Input {
             noncanonical_imports: &self.premise.noncanonical_imports,
             callback_member_writes: self.premise.member_writes,
             entry_invalid_members: self.premise.entry_member_writes,
-            normal_none_intrinsics: self.normal_none_intrinsics,
+            normal_none_intrinsics: self.analysis.normal_none_intrinsics,
             foreign_writes_builtins: self.premise.foreign_writes.as_ref().is_some_and(|names| {
                 names
                     .iter()
@@ -114,12 +113,6 @@ struct ProgramBinding<'a> {
 impl From<String> for SourceInputError {
     fn from(message: String) -> Self {
         Self::Unavailable(message)
-    }
-}
-
-impl From<&str> for SourceInputError {
-    fn from(message: &str) -> Self {
-        Self::Unavailable(message.into())
     }
 }
 
@@ -175,36 +168,30 @@ impl OwnerSession {
         target: TargetMinor,
         id: ModuleId,
         revision: &mut SourceRevision,
-    ) -> Result<Arc<Input>, SourceInputError> {
+    ) -> Arc<Input> {
         let namespace = revision.namespace(binding.package, target);
-        let names = |xs: &[String]| {
-            xs.iter()
-                .map(|s| Box::<str>::from(s.as_str()))
-                .collect::<Vec<_>>()
+        // Settlement only adds writers and opaque activations. Starting
+        // with an unknown set would permanently expose every definition.
+        let premise = NamespacePremise {
+            foreign_writes: Some(Vec::new()),
+            noncanonical_imports: Vec::new(),
+            code_rebinding: false,
+            opaque_activation_sources: Some(Vec::new()),
+            entry_member_writes: Bits::EMPTY,
+            member_writes: Bits::EMPTY,
+            namespace_reflected: false,
+            escape_writes: Vec::new(),
+            instance_class_writer: None,
+            cell_writer: None,
+            frame_locals_writer: None,
         };
-        let premise = &binding.analysis.premise;
-        let members = |xs: &[u64]| {
-            xs.try_into()
-                .map(Bits::<3>)
-                .map_err(|_| "invalid member mask in source revision")
-        };
-        let foreign = premise.foreign_writes.as_deref().map(names);
         let callback = CallbackWritable::from_spelled_premise(
             &revision.source.table().names,
-            foreign.as_deref(),
-            premise.foreign_universe.as_deref().map(names).as_deref(),
+            premise.foreign_writes.as_deref(),
+            None,
             namespace.own_writes.as_deref(),
         );
-        let opaque = premise
-            .opaque_activation_sources
-            .as_ref()
-            .map(|rows| {
-                rows.iter()
-                    .map(|k| activation_key(k).ok_or("invalid activation source kind"))
-                    .collect::<Result<Vec<_>, _>>()
-            })
-            .transpose()?;
-        Ok(Arc::new(Input {
+        Arc::new(Input {
             id,
             name: binding.name.to_owned(),
             key: revision.digest.clone(),
@@ -212,23 +199,10 @@ impl OwnerSession {
             resolver_context: binding.resolver_context.map(str::to_owned),
             package: binding.is_package,
             callback,
-            normal_none_intrinsics: normal_none_intrinsics(premise)?,
-            premise: NamespacePremise {
-                foreign_writes: foreign,
-                noncanonical_imports: premise.noncanonical_imports.clone(),
-                code_rebinding: premise.code_rebinding,
-                opaque_activation_sources: opaque,
-                entry_member_writes: members(&premise.entry_member_writes)?,
-                member_writes: members(&premise.member_writes)?,
-                namespace_reflected: false,
-                escape_writes: Vec::new(),
-                instance_class_writer: None,
-                cell_writer: None,
-                frame_locals_writer: None,
-            },
+            premise,
             analysis: binding.analysis,
             namespace,
-        }))
+        })
     }
 
     pub(in crate::backend_process) fn settle_program(

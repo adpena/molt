@@ -591,18 +591,45 @@ impl<'db> FilesystemSearch<'db> {
     }
 
     fn resolve(&self, name: &str) -> Result<FilesystemProvider, LookupError> {
-        let name = ModuleName::new(name).ok_or(LookupError::InvalidName)?;
-        // Astral treats real_stdlib_path as typeshed and suppresses namespaces
-        // there. Our plan already fixes top-level provider precedence, including
-        // builtins. Probe those names exactly like alias roots in the same file
-        // database. Dotted names need the complete parent search context.
         let environment = self.environment()?;
-        if name.parent().is_some() {
-            return self.resolve_at(environment, &name);
+        // ty resolves the complete parent context for import syntax. A
+        // string import can also name a keyword or a non-identifier file.
+        // Resolve those components through the same source/package probes
+        // as top-level names, keeping only the selected parent's locations.
+        if name.contains('.')
+            && let Some(module) = ModuleName::new(name)
+        {
+            return self.resolve_at(environment, &module);
         }
+        let mut roots = Cow::Borrowed(self.roots.as_ref());
+        let mut components = name.split('.').peekable();
+        while let Some(component) = components.next() {
+            if component.is_empty() || component.contains(['/', '\\', ':', '\0']) {
+                return Err(LookupError::InvalidName);
+            }
+            let provider = self.component(&roots, component)?;
+            if components.peek().is_none() {
+                return Ok(provider);
+            }
+            roots = match provider {
+                FilesystemProvider::Namespace(portions) => Cow::Owned(portions),
+                FilesystemProvider::Source {
+                    mut file,
+                    is_package: true,
+                } => {
+                    file.pop();
+                    Cow::Owned(vec![file])
+                }
+                _ => return Ok(FilesystemProvider::Absent),
+            };
+        }
+        Err(LookupError::InvalidName)
+    }
+
+    fn component(&self, roots: &[PathBuf], name: &str) -> Result<FilesystemProvider, LookupError> {
         let mut portions = Vec::new();
-        for root in self.roots.iter() {
-            let path = self.resolver.cwd().join(root).join(name.as_str());
+        for root in roots {
+            let path = self.resolver.cwd().join(root).join(name);
             match self.root_provider(&path)? {
                 source @ FilesystemProvider::Source { .. } => return Ok(source),
                 FilesystemProvider::Namespace(paths) => portions.extend(paths),
@@ -774,13 +801,18 @@ mod tests {
         }
         fs::write(old.join("nested/removed.py"), "").unwrap();
         fs::write(next.join("nested/added.py"), "").unwrap();
+        fs::write(next.join("nested/return.py"), "").unwrap();
 
         let plan = SearchPlan::new(vec![cwd.clone()]);
         let mut resolver = FilesystemResolver::new(&cwd, TargetMinor::Py315).unwrap();
         let queries = |resolver: &mut FilesystemResolver| {
             let search = resolver.search_plan(&plan);
-            ["package.nested.removed", "package.nested.added"]
-                .map(|name| search.resolve(name).unwrap())
+            [
+                "package.nested.removed",
+                "package.nested.added",
+                "package.nested.return",
+            ]
+            .map(|name| search.resolve(name).unwrap())
         };
         let source = |name: &str| FilesystemProvider::Source {
             file: old.join("nested").join(name),
@@ -788,7 +820,11 @@ mod tests {
         };
         assert_eq!(
             queries(&mut resolver),
-            [source("removed.py"), FilesystemProvider::Absent],
+            [
+                source("removed.py"),
+                FilesystemProvider::Absent,
+                FilesystemProvider::Absent
+            ],
         );
 
         fs::rename(&old, cwd.join("retired")).unwrap();
@@ -796,7 +832,11 @@ mod tests {
         resolver.synchronize(std::slice::from_ref(&old)).unwrap();
         assert_eq!(
             queries(&mut resolver),
-            [FilesystemProvider::Absent, source("added.py")],
+            [
+                FilesystemProvider::Absent,
+                source("added.py"),
+                source("return.py")
+            ],
         );
     }
 

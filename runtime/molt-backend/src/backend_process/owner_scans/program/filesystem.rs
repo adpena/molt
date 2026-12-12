@@ -1087,8 +1087,7 @@ impl DiscoveryStage<'_> {
                 .map_err(|error| SourceInputError::Refused(error).into_message(&name))?;
             if let Some((revision, _)) = revision {
                 let id = prior.input.id;
-                let input = OwnerSession::bind_program_input(policy, target, id, revision)
-                    .map_err(|error| error.into_message(&name))?;
+                let input = OwnerSession::bind_program_input(policy, target, id, revision);
                 self.sources.insert(
                     name,
                     AdmittedSource {
@@ -1145,7 +1144,9 @@ impl DiscoveryStage<'_> {
                     .and_then(|revision| {
                         let (revision, _) = revision
                             .ok_or_else(|| format!("source snapshot unavailable: {name}"))?;
-                        OwnerSession::bind_program_input(policy, target, id, revision)
+                        Ok(OwnerSession::bind_program_input(
+                            policy, target, id, revision,
+                        ))
                     });
                 match input {
                     Ok(input) => {
@@ -1820,14 +1821,11 @@ impl OwnerSession {
                 if row.kind != wire::ProgramEntrySelectorKind::Provider {
                     return Err("cannot combine provider lookup with entry selection".into());
                 }
-                let name = module_name(&row.value)?;
-                let location = match fixed.get(name.as_str()) {
+                let name = row.value.as_str();
+                let location = match fixed.get(name) {
                     Some(FixedProvider::RuntimeOnly | FixedProvider::PolicyExcluded) => continue,
                     Some(FixedProvider::NativeArtifact { digest, .. }) => native_location(*digest),
-                    None => match plan
-                        .resolve(name.as_str())
-                        .map_err(|error| error.to_string())?
-                    {
+                    None => match plan.resolve(name).map_err(|error| error.to_string())? {
                         FilesystemProvider::Source { file, is_package } => {
                             roots.source_location(&file, is_package)?
                         }
@@ -1870,10 +1868,7 @@ impl OwnerSession {
         let machinery = module_names(&input.machinery_roots)?;
         let machinery_implementation = module_names(&input.machinery_implementation)?;
         let admission = SourceAdmissionPolicy::from_input(&roots, input)?;
-        if input.source_premise.foreign_universe.is_some() {
-            return Err("filesystem discovery requires a whole namespace premise".into());
-        }
-        let premise = Arc::new(input.source_premise.clone());
+        let normal_none_intrinsics = super::normal_none_intrinsics(&input.normal_none_intrinsics)?;
         // The driver's diagnostic authority answers each rejected generation
         // it was shown. An unanswered rejection is returned, not guessed.
         let mut assessments = Vec::with_capacity(input.assessments.len());
@@ -1930,7 +1925,7 @@ impl OwnerSession {
                         context: Some(name.to_owned()),
                         canonical_imports: input.canonical_imports,
                         native_class_preparation: true,
-                        premise: Arc::clone(&premise),
+                        normal_none_intrinsics,
                     },
                 }))
             },

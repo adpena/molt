@@ -181,7 +181,7 @@ def discover_filesystem(
     )
     from molt.cli.module_registry import RUNTIME_BUILTIN_MODULES
     from molt.cli.module_graph import _assess_source, _diagnostic_authority
-    from molt.cli.owner_scans import wire_owner_scan_premise
+    from molt.cli.owner_scans import identity_words
 
     request = ProgramFilesystemInputs(
         cwd=str(entry.parent if isinstance(entry, Path) else Path.cwd()),
@@ -207,7 +207,7 @@ def discover_filesystem(
             )
             for name in sorted(RUNTIME_BUILTIN_MODULES)
         ),
-        source_premise=wire_owner_scan_premise(PythonNamespacePremise((), 0, 0, ())),
+        normal_none_intrinsics=identity_words(0),
         canonical_imports=True,
         diagnostic_authority=_diagnostic_authority(target),
         machinery_roots=(),

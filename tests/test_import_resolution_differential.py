@@ -20,7 +20,6 @@ A difference is either one of the contract's stated exceptions or a defect.
 from __future__ import annotations
 
 import json
-import keyword
 import os
 import subprocess
 import time
@@ -222,11 +221,6 @@ def _unlisted(name: str) -> Row:
     return ("absent", None, False, ())
 
 
-def _spellable(name: str) -> bool:
-    """Whether an `import` statement can name the module: identifiers, no keywords."""
-    return all(p.isidentifier() and not keyword.iskeyword(p) for p in name.split("."))
-
-
 def _rust(
     target: TargetPythonVersion,
     names: list[str],
@@ -249,22 +243,15 @@ def _rust(
         *(("program", root.resolve()) for root in roots),
         ("stdlib", stdlib),
     ]
-    queries = tuple(name for name in names if _spellable(name))
-    answered: dict[str, Row] = {}
-    if queries:
-        result = discover_filesystem(target, queries, search)
-        assert result is not None
-        answered = _rust_rows(result, search, tag)
-    return {
-        name: answered.get(name, _unlisted(name))
-        if _spellable(name)
-        else (UNSPELLABLE, None, False, ())
-        for name in names
-    }
+    if not names:
+        return {}
+    result = discover_filesystem(target, tuple(names), search)
+    assert result is not None
+    answered = _rust_rows(result, search, tag)
+    return {name: answered.get(name, _unlisted(name)) for name in names}
 
 
 UNAVAILABLE = "unavailable (HF-855)"
-UNSPELLABLE = "not spellable in `import`"
 PACKAGE_DATA = "package data, not carried"
 
 # Stdlib names the contract's stated map excludes by name.
@@ -279,7 +266,7 @@ _STATED_ABSENT = {
 }
 
 # Classes the contract states; they count in the summary, not as failures.
-_STATED = {"E4", "E6", UNAVAILABLE, PACKAGE_DATA, UNSPELLABLE, *_STATED_ABSENT.values()}
+_STATED = {"E4", "E6", UNAVAILABLE, PACKAGE_DATA, *_STATED_ABSENT.values()}
 
 
 def _classify(name: str, expected: Row, actual: Row) -> str | None:
@@ -289,8 +276,6 @@ def _classify(name: str, expected: Row, actual: Row) -> str | None:
     kind, origin, _package, portions = expected
     if kind.startswith("error:"):
         return "oracle-error"
-    if actual[0] == UNSPELLABLE:
-        return UNSPELLABLE
     if actual[0].startswith("error:"):
         return "subject-error"
     if kind == "sysconfig-build-data":

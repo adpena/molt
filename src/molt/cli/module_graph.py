@@ -20,7 +20,6 @@ from typing import TYPE_CHECKING
 
 from molt._python_release_generated import CPYTHON_C_MODULES
 from molt.backend_protocol_generated import (
-    OwnerScanPremise,
     ProgramEntrySelector,
     ProgramFilesystemInputs,
     ProgramFixedProvider,
@@ -413,16 +412,7 @@ def _filesystem_inputs(
             sorted(import_admission_policy.native_artifact_source_packages)
         ),
         native_support=native_support,
-        source_premise=OwnerScanPremise(
-            foreign_writes=(),
-            foreign_universe=None,
-            noncanonical_imports=(),
-            member_writes=(0, 0, 0),
-            entry_member_writes=(0, 0, 0),
-            normal_none_intrinsics=identity_words(normal_none_intrinsics),
-            code_rebinding=False,
-            opaque_activation_sources=(),
-        ),
+        normal_none_intrinsics=identity_words(normal_none_intrinsics),
         canonical_imports=True,
         diagnostic_authority=_diagnostic_authority(target_python),
         assessments=(),

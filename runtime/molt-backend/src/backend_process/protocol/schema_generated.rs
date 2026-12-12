@@ -1110,7 +1110,8 @@ pub(crate) struct ProgramFilesystemInputs {
     pub(crate) core_roots: Vec<String>,
     pub(crate) spawn_root: Option<String>,
     pub(crate) providers: Vec<ProgramFixedProvider>,
-    pub(crate) source_premise: OwnerScanPremise,
+    /// Target runtime identity words. The program owns its initial namespace facts.
+    pub(crate) normal_none_intrinsics: Vec<u64>,
     pub(crate) canonical_imports: bool,
     pub(crate) diagnostic_authority: Vec<u8>,
     /// The import machinery's modules, admitted when reached code may invoke the import protocol or write import state. Empty when the target's registry serves every import.

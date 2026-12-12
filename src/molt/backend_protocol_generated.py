@@ -1094,7 +1094,8 @@ class ProgramFilesystemInputs(
     core_roots: tuple[str, ...]
     spawn_root: str | None
     providers: tuple[ProgramFixedProvider, ...]
-    source_premise: OwnerScanPremise
+    # Target runtime identity words. The program owns its initial namespace facts.
+    normal_none_intrinsics: tuple[int, ...]
     canonical_imports: bool
     diagnostic_authority: tuple[int, ...]
     # The import machinery's modules, admitted when reached code may invoke the import protocol or write import state. Empty when the target's registry serves every import.
