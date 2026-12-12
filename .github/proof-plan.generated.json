@@ -9826,6 +9826,7 @@
       "local.maintained-zlib-counters.pytest": "shared",
       "local.managed-git-hooks.pytest": "none",
       "local.memory-graph.0": "none",
+      "local.module-slot-promotion-row-custody.0": "shared",
       "local.namespace-discovery-consumers.pytest": "shared",
       "local.native-callable-abi.pytest": "shared",
       "local.native-launch-abi.0": "shared",
@@ -9992,6 +9993,7 @@
       "local.maintained-zlib-counters.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=1.0 tests/cli/test_runtime_source_closure.py",
       "local.managed-git-hooks.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=0.5 tests/tools/test_install_git_hooks.py tests/tools/test_landing_receipt.py tests/tools/test_check_commit_attribution.py tests/tools/test_check_public_source_boundary.py tests/tools/test_ledger_merge.py",
       "local.memory-graph.0": "python tools/check_memory_graph.py --check",
+      "local.module-slot-promotion-row-custody.0": "cargo test --locked --profile dev-fast -p molt-passes --features molt-passes/test-util --test ownership_memory_contracts a_polled_loop_whose_value_is_read_after_it_refuses_without_mutation",
       "local.namespace-discovery-consumers.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=1.0 'tests/cli/test_cli_module_graph_discovery_authority.py::test_public_stdlib_deferred_demand_graph[dataclasses-minimal]' tests/cli/test_cli_module_graph_discovery_authority.py::test_literal_keyword_reaches_computed_import_through_bound_methods",
       "local.native-callable-abi.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=0.5 tests/test_gen_native_callable_abi.py",
       "local.native-launch-abi.0": "cargo test --locked --profile dev-fast -p molt-jit --test runner_launch",
@@ -12962,6 +12964,30 @@
       },
       {
         "command_ids": [
+          "local.module-slot-promotion-row-custody.0"
+        ],
+        "commit": true,
+        "description": "Check function identity and mutation refusal in loop slot promotion.",
+        "gates": [
+          "cargo test --locked --profile dev-fast -p molt-passes --features molt-passes/test-util --test ownership_memory_contracts a_polled_loop_whose_value_is_read_after_it_refuses_without_mutation"
+        ],
+        "globs": [
+          "runtime/molt-passes/src/tir/passes/module_slot_promotion/**",
+          "runtime/molt-passes/tests/tir/ownership_memory/module_slot_promotion.rs"
+        ],
+        "modes": [
+          "presubmit"
+        ],
+        "name": "module-slot-promotion-row-custody",
+        "precheck": true,
+        "toolchains": [
+          "python",
+          "rustc",
+          "cargo"
+        ]
+      },
+      {
+        "command_ids": [
           "local.tir-midend.0",
           "local.tir-midend.1"
         ],
@@ -13961,6 +13987,13 @@
       ],
       "local.memory-graph.0": [
         "python"
+      ],
+      "local.module-slot-promotion-row-custody.0": [
+        "python",
+        "rustc",
+        "cargo",
+        "git",
+        "kache"
       ],
       "local.namespace-discovery-consumers.pytest": [
         "python",

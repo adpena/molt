@@ -306,10 +306,9 @@ mod final_projection_tests {
         assert_eq!(run(&mut function).total_changes(), 0);
         assert_eq!(function, before);
         let mut function = function_with_copy(None);
-        let name = function.intern_name("must_run");
         function.block_mut(function.entry_block).ops[0].set_routing(
             molt_ir::tir::op_routing::OpRouting {
-                runtime_symbol: Some(name),
+                runtime_symbol: Some(molt_ir::runtime_fn_generated::RuntimeFn::Len),
                 ..Default::default()
             },
         );

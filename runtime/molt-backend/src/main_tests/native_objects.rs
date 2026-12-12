@@ -399,6 +399,8 @@ fn batch_external_function_names_excludes_current_batch_symbols() {
 
 #[test]
 fn native_batch_ir_carries_referenced_external_execution_context_contracts() {
+    use molt_ir::FunctionId;
+
     let inherited = FunctionIR {
         module: None,
         return_abi: molt_ir::FunctionReturnAbi::Void,
@@ -509,24 +511,24 @@ fn native_batch_ir_carries_referenced_external_execution_context_contracts() {
     let local = source[0].clone();
     let inherited = source[1].clone();
 
-    let mut string_only_reference = vec![source[2].clone()];
-    append_referenced_external_declarations(&mut string_only_reference, &declarations);
+    let string_only_reference =
+        project_batch_functions(vec![(FunctionId(2), source[2].clone())], &declarations);
     assert_eq!(
         string_only_reference.len(),
         1,
         "plain string payloads must not pull external declarations into a batch"
     );
 
-    let mut dynamic_method_collision = vec![source[3].clone()];
-    append_referenced_external_declarations(&mut dynamic_method_collision, &declarations);
+    let dynamic_method_collision =
+        project_batch_functions(vec![(FunctionId(3), source[3].clone())], &declarations);
     assert_eq!(
         dynamic_method_collision.len(),
         1,
         "dynamic method names must not be mistaken for static external symbols"
     );
 
-    let mut local_external_reference = vec![source[4].clone()];
-    append_referenced_external_declarations(&mut local_external_reference, &declarations);
+    let local_external_reference =
+        project_batch_functions(vec![(FunctionId(4), source[4].clone())], &declarations);
     assert_eq!(local_external_reference.len(), 2);
     let local_declaration = &local_external_reference[1];
     assert_eq!(local_declaration.name, local.name);
@@ -536,9 +538,18 @@ fn native_batch_ir_carries_referenced_external_execution_context_contracts() {
         molt_backend::ir::ExecutionContextPolicy::Local
     );
 
-    let mut batch_functions = vec![local];
+    let reordered = project_batch_functions(
+        vec![
+            (FunctionId(1), inherited.clone()),
+            (FunctionId(0), local.clone()),
+        ],
+        &declarations,
+    );
+    assert_eq!(reordered.len(), 2);
+    assert!(reordered.iter().all(|body| !body.is_extern));
+    assert_eq!(reordered[1].ops[1].callee, Some(FunctionId(0)));
 
-    append_referenced_external_declarations(&mut batch_functions, &declarations);
+    let batch_functions = project_batch_functions(vec![(FunctionId(0), local)], &declarations);
 
     assert_eq!(batch_functions.len(), 2);
     let declaration = &batch_functions[1];

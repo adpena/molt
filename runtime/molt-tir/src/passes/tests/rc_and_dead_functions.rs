@@ -125,14 +125,33 @@ fn constant_integer_facts_require_one_canonical_producer() {
 
 #[test]
 fn protected_runtime_entrypoint_detection_is_explicit() {
-    assert!(is_protected_runtime_entrypoint("molt_main"));
-    assert!(is_protected_runtime_entrypoint("molt_host_init"));
-    assert!(is_protected_runtime_entrypoint("molt_isolate_import"));
-    assert!(is_protected_runtime_entrypoint("molt_isolate_bootstrap"));
-    // Only the runtime ABI's compiled entries; no prefix admits a family.
-    assert!(!is_protected_runtime_entrypoint("molt_isolate_other"));
-    assert!(!is_protected_runtime_entrypoint("pyinit.math"));
-    assert!(!is_protected_runtime_entrypoint("user_entry"));
+    let functions = [
+        "molt_main",
+        "molt_host_init",
+        "molt_isolate_import",
+        "molt_isolate_bootstrap",
+        "molt_isolate_other",
+        "pyinit.math",
+        "user_entry",
+    ]
+    .map(|name| FunctionIR {
+        name: name.into(),
+        ..Default::default()
+    });
+    let reachable = reachable_functions(&Default::default(), &functions, &Default::default());
+    let names: Vec<_> = reachable
+        .iter()
+        .map(|id| functions[id.index()].name.as_str())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "molt_main",
+            "molt_host_init",
+            "molt_isolate_import",
+            "molt_isolate_bootstrap",
+        ],
+    );
 }
 
 #[test]

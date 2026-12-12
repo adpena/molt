@@ -1,5 +1,7 @@
-/// The application-owned program entries hosts call by name
-/// (`execution_context_abi.compiled_entries` in `runtime/runtime_abi.toml`).
-pub(super) fn is_protected_runtime_entrypoint(name: &str) -> bool {
-    molt_ir::runtime_callable_abi_generated::CompiledExecutionEntry::from_logical(name).is_some()
+use molt_ir::{FunctionIR, runtime_callable_abi_generated::CompiledExecutionEntry};
+
+/// Admit the published entry role on a plain SimpleIR declaration.
+/// Addressed callers already carry the admitted role with their function row.
+pub(super) fn compiled_entry(function: &FunctionIR) -> Option<CompiledExecutionEntry> {
+    CompiledExecutionEntry::from_logical(&function.name)
 }

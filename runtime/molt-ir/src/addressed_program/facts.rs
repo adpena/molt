@@ -8,12 +8,14 @@ use crate::ir::{
     CrossFunctionUse, ModuleRegistryIR, ModuleSlotUse, validate_declared_function_names,
     validate_module_registry,
 };
+use crate::runtime_callable_abi_generated::CompiledExecutionEntry;
 use crate::tir::dominators::SimpleExecutionDominance;
 use crate::{FunctionIR, FunctionId, FunctionReferenceRole, OpKind};
 use std::mem::size_of;
 
 pub(super) struct FunctionAdmissionFacts {
     pub(super) declaration: FunctionIR,
+    pub(super) compiled_entry: Option<CompiledExecutionEntry>,
     pub(super) operation_count: usize,
     pub(super) link: super::FunctionLinkFacts,
     pub(super) callables: super::FunctionCallableFacts,
@@ -43,6 +45,7 @@ impl FunctionAdmissionFacts {
     pub(super) fn of(function: &FunctionIR, dominance: Option<&SimpleExecutionDominance>) -> Self {
         let mut facts = Self {
             declaration: function.declaration(),
+            compiled_entry: CompiledExecutionEntry::from_logical(&function.name),
             operation_count: function.ops.len(),
             link: super::FunctionLinkFacts::of(function, |_| {
                 unreachable!("addressed function body carries a program-local callee")
