@@ -50,6 +50,7 @@ members = [
     "runtime/molt-gpu",
     "runtime/molt-gpu-runtime",
     "runtime/molt-ir",
+    "runtime/molt-ir-verify",
     "runtime/molt-python-identity",
     "runtime/molt-python-text",
     "runtime/molt-python-codec",
@@ -140,6 +141,10 @@ opt-level = 1
 debug = 0
 
 [profile.dev.package.molt-ir]
+opt-level = 1
+debug = 0
+
+[profile.dev.package.molt-ir-verify]
 opt-level = 1
 debug = 0
 

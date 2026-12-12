@@ -9884,6 +9884,7 @@
       "local.stdlib-intrinsic-contracts.0": "none",
       "local.stringprep-leaf.0": "shared",
       "local.structural-baseline-validation.0": "none",
+      "local.structural-ir-verifier.pytest": "shared",
       "local.structural-ratchet-changed.0": "none",
       "local.suite-honesty.0": "none",
       "local.suite-honesty.1": "none",
@@ -10051,6 +10052,7 @@
       "local.stdlib-intrinsic-contracts.0": "python tools/check_stdlib_intrinsics.py --critical-allowlist",
       "local.stringprep-leaf.0": "cargo check --locked --manifest-path Cargo.toml -p molt-runtime-stringprep --lib",
       "local.structural-baseline-validation.0": "python tools/structural_audit.py --check",
+      "local.structural-ir-verifier.pytest": "python -m pytest -q -n auto --molt-worker-memory-gb=0.5 tests/tools/test_check_ir_structure.py",
       "local.structural-ratchet-changed.0": "python tools/structural_audit.py --check --base {integration_upstream_commit}",
       "local.suite-honesty.0": "python tools/check_differential_suite_layout.py",
       "local.suite-honesty.1": "python tools/check_suite_honesty.py",
@@ -12771,6 +12773,30 @@
       },
       {
         "command_ids": [
+          "local.structural-ir-verifier.pytest"
+        ],
+        "description": "Exercise the standalone Rust verifier, its typed replies and process custody.",
+        "gates": [],
+        "globs": [
+          "runtime/molt-ir-verify/**/*.rs",
+          "runtime/molt-ir-verify/Cargo.toml",
+          "runtime/molt-ir/src/simple_verify.rs",
+          "tools/rust_ir_verifier.py",
+          "src/molt/ir_verification.py",
+          "tests/host_tool_fixtures.py"
+        ],
+        "name": "structural-ir-verifier",
+        "pytest": [
+          "tests/tools/test_check_ir_structure.py"
+        ],
+        "toolchains": [
+          "python",
+          "rustc",
+          "cargo"
+        ]
+      },
+      {
+        "command_ids": [
           "local.wasm-facts-host-tool.0",
           "local.wasm-facts-host-tool.1"
         ],
@@ -14319,6 +14345,13 @@
       "local.structural-baseline-validation.0": [
         "python",
         "git"
+      ],
+      "local.structural-ir-verifier.pytest": [
+        "python",
+        "rustc",
+        "cargo",
+        "git",
+        "kache"
       ],
       "local.structural-ratchet-changed.0": [
         "python",

@@ -1037,6 +1037,8 @@ def _admit_backend_binary(
             cargo_profile if product is HostToolProduct.BACKEND else None,
         )
         if installed is not None:
+            if product is HostToolProduct.IR_VERIFIER:
+                raise ValueError("IR verification requires a source checkout")
             if product is HostToolProduct.JIT:
                 raise ValueError(
                     "Installed Molt ships no JIT runner; the JIT tier needs a "
@@ -1174,6 +1176,9 @@ def _admit_backend_binary(
 
                 lengths, probe_ir = encode_wasm_facts_request((b"\0asm\x01\0\0\0",))
                 probe_cmd = [str(binary), "--scan-wasm-link-facts", lengths]
+            elif product is HostToolProduct.IR_VERIFIER:
+                probe_ir = b'{"id":0,"ir":{"functions":[]}}\n'
+                probe_cmd = [str(binary)]
             elif product is HostToolProduct.JIT:
                 # Compile and run one function in executable memory: the
                 # host's W^X policy must admit the runner before any program.
@@ -1247,6 +1252,25 @@ def _admit_backend_binary(
                         pass
             stderr = probe.stderr.decode(errors="replace")
             stdout = probe.stdout.decode(errors="replace")
+            if product is HostToolProduct.IR_VERIFIER and probe.returncode == 0:
+                from molt.ir_verification import decode_verification
+
+                # A malformed request also exits zero, with a transport error.
+                try:
+                    report = decode_verification(probe.stdout, 0)
+                    if (
+                        report.errors
+                        or report.warnings
+                        or report.functions_checked
+                        or report.ops_checked
+                    ):
+                        raise ValueError("expected an empty verification report")
+                except (RuntimeError, ValueError) as exc:
+                    return _backend_ensure_failure(
+                        "backend_feature_probe",
+                        f"Invalid IR verifier response: {exc}",
+                        command=probe_cmd,
+                    )
             if probe.returncode == 0 and payload is not None:
                 try:
                     _atomic_write_json(validation_path, payload, indent=2)

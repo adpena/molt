@@ -193,6 +193,15 @@ layer = 1
 role = "WASM facts library and standalone host scan/publication executable; no compiler dependency"
 
 [[crate]]
+name = "molt-ir-verify"
+runtime_layer = "outside"
+layer = 1
+# The verifier was a bin target inside molt-ir. This adds one terminal
+# consumer to the IR, Python text/identity and host-process cones. Changes
+# to the transport no longer affect the compiler's IR source fingerprint.
+role = "standalone structural verifier and per-request resource reporting"
+
+[[crate]]
 name = "molt-passes"
 runtime_layer = "outside"
 layer = 1

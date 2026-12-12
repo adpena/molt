@@ -4,6 +4,8 @@ import ast
 
 import pytest
 
+from tests.host_tool_fixtures import host_ir_verifier as host_ir_verifier
+
 from molt.frontend import MoltOp, MoltValue, SimpleTIRGenerator
 from molt.frontend._types import (
     BUILTIN_TYPE_TAGS,
@@ -36,6 +38,7 @@ def test_location_encoding_is_decoded_by_cpython_without_source_inference():
     ]
 
 
+@pytest.mark.usefixtures("host_ir_verifier")
 def test_class_code_locations_and_first_line_follow_the_cpython_code_owner():
     from types import CodeType
 
@@ -66,6 +69,7 @@ def test_class_code_locations_and_first_line_follow_the_cpython_code_owner():
     assert not any("class_frame" in op for op in main)
 
 
+@pytest.mark.usefixtures("host_ir_verifier")
 def test_class_location_survives_synthetic_exception_checks() -> None:
     source = (
         "class Subject:\n    def method(self, value=(1, 2, 3)):\n        return value\n"
@@ -83,6 +87,7 @@ def test_class_location_survives_synthetic_exception_checks() -> None:
     assert sum(op["kind"] == "check_exception" for op in main) > len(location_indices)
 
 
+@pytest.mark.usefixtures("host_ir_verifier")
 def test_multiline_frame_reads_publish_the_expression_position():
     source = "def sample(frame):\n    return (\n        frame.f_lineno,\n        frame.f_lasti,\n    )\n"
     _, ir = compile_source(source, (3, 12))
@@ -141,6 +146,7 @@ def test_multiline_method_lookup_and_call_keep_their_own_ranges() -> None:
         ) == expected
 
 
+@pytest.mark.usefixtures("host_ir_verifier")
 def test_location_tables_do_not_replace_shared_none_metadata():
     _, ir = compile_source(
         "def sample(value: int) -> tuple:\n    return (value,)\n", (3, 12)
@@ -161,6 +167,7 @@ def test_location_tables_do_not_replace_shared_none_metadata():
     assert checked > 0
 
 
+@pytest.mark.usefixtures("host_ir_verifier")
 def test_counted_range_loop_index_machinery_emits_no_exception_check():
     # range() bounds are exact ints (operator.index results since CPython 3.10),
     # so the counted loop's index start, bound compare, simple-name binding and
@@ -207,6 +214,7 @@ def compile_source(source, target=(3, 14)):
     "expression",
     ["super(int, 1)", "super(*(int, 1))", "super(type=int, object=1)", "super(**{})"],
 )
+@pytest.mark.usefixtures("host_ir_verifier")
 def test_explicit_super_uses_ordinary_call_dispatch(expression, target):
     # Exercise module and function scope through their real semantic analysis.
     # Expanded calls require the module's argument plan before lowering.
@@ -460,6 +468,7 @@ def storage_owner(ops: list[MoltOp], value: MoltValue) -> tuple[object, ...]:
         ("", None),
     ],
 )
+@pytest.mark.usefixtures("host_ir_verifier")
 def test_argzero_is_source_positional_not_transport_or_keyword(signature, expected):
     node = ast.parse(f"def function({signature}): pass").body[0]
     assert isinstance(node, ast.FunctionDef)
@@ -517,6 +526,7 @@ def test_source_frame_argument_is_reset_and_restored():
         "[super() for (item, *rest) in values]",
     ],
 )
+@pytest.mark.usefixtures("host_ir_verifier")
 def test_materialized_shapes_never_manufacture_generator_frames(expression, target):
     _, ir = compile_source(
         "class Subject:\n"
@@ -527,6 +537,7 @@ def test_materialized_shapes_never_manufacture_generator_frames(expression, targ
     assert not any("genexpr_" in fn["name"] for fn in ir["functions"])
 
 
+@pytest.mark.usefixtures("host_ir_verifier")
 def test_pep709_super_reads_shadowed_slot_and_restores_owner():
     generator, _ = compile_source(
         "class Subject:\n"
@@ -551,6 +562,7 @@ def test_pep709_super_reads_shadowed_slot_and_restores_owner():
     assert max(restores) < outer_call
 
 
+@pytest.mark.usefixtures("host_ir_verifier")
 def test_real_generator_super_reads_hidden_iterator_not_enclosing_self():
     generator, ir = compile_source(
         "class Subject:\n"
@@ -571,6 +583,7 @@ def test_real_generator_super_reads_hidden_iterator_not_enclosing_self():
 
 
 @pytest.mark.parametrize("reducer", ["sum", "any", "all"])
+@pytest.mark.usefixtures("host_ir_verifier")
 def test_frame_observing_generator_reductions_retain_real_frame(reducer):
     _, ir = compile_source(
         "class Subject:\n"
@@ -580,6 +593,7 @@ def test_frame_observing_generator_reductions_retain_real_frame(reducer):
     assert any("genexpr_" in fn["name"] for fn in ir["functions"])
 
 
+@pytest.mark.usefixtures("host_ir_verifier")
 def test_deferred_arithmetic_reduction_retains_live_callable_and_generator():
     generator, ir = compile_source(
         "def total(values): return sum(item * item for item in values)\n"
@@ -611,6 +625,7 @@ def test_deferred_arithmetic_reduction_retains_live_callable_and_generator():
         "[lambda: item async for item in values]",
     ],
 )
+@pytest.mark.usefixtures("host_ir_verifier")
 def test_scoped_capture_storage_and_async_transport_verify(expression):
     prefix = "async " if "async for" in expression else ""
     generator, ir = compile_source(
@@ -621,6 +636,7 @@ def test_scoped_capture_storage_and_async_transport_verify(expression):
     assert generator.comprehension_bindings == {}
 
 
+@pytest.mark.usefixtures("host_ir_verifier")
 def test_async_materialized_super_retains_method_frame():
     generator, ir = compile_source(
         "class Subject:\n"
@@ -646,6 +662,7 @@ def test_projection_mask_restores_only_its_source_names():
 
 
 @pytest.mark.parametrize("outer_super", [False, True])
+@pytest.mark.usefixtures("host_ir_verifier")
 def test_class_name_target_does_not_replace_frame_cell(outer_super):
     prefix = "        before = super()\n" if outer_super else ""
     _, ir = compile_source(
@@ -657,6 +674,7 @@ def test_class_name_target_does_not_replace_frame_cell(outer_super):
     assert not any("genexpr_" in fn["name"] for fn in ir["functions"])
 
 
+@pytest.mark.usefixtures("host_ir_verifier")
 def test_argument_replacement_and_deletion_write_only_the_home():
     generator, _ = compile_source(
         "def frame(receiver, replacement):\n"
@@ -676,6 +694,7 @@ def test_argument_replacement_and_deletion_write_only_the_home():
     assert not any(op.kind in {"DELETE_VAR", "DEL_BOUNDARY"} for op in ops)
 
 
+@pytest.mark.usefixtures("host_ir_verifier")
 def test_captured_argument_publishes_the_real_mutable_cell_and_class_cell():
     generator, _ = compile_source(
         "class Subject:\n"
@@ -740,6 +759,7 @@ def test_captured_argument_publishes_the_real_mutable_cell_and_class_cell():
     )
 
 
+@pytest.mark.usefixtures("host_ir_verifier")
 def test_class_namespace_prefix_suffix_and_both_exits_use_correct_frame_owner():
     generator, _ = compile_source(
         "class Subject:\n"
@@ -811,6 +831,7 @@ def test_class_namespace_prefix_suffix_and_both_exits_use_correct_frame_owner():
         ("async ", "await values\nreturn super()", {"STATE_LABEL", "STATE_TRANSITION"}),
     ],
 )
+@pytest.mark.usefixtures("host_ir_verifier")
 def test_no_resume_entry_republishes_a_frame_context(
     prefix: str, body: str, required_boundaries: set[str]
 ) -> None:
@@ -825,6 +846,7 @@ def test_no_resume_entry_republishes_a_frame_context(
 
 @pytest.mark.parametrize("send_first", [False, True])
 @pytest.mark.parametrize("bound", [False, True])
+@pytest.mark.usefixtures("host_ir_verifier")
 def test_channel_names_retain_live_calls_without_implicit_suspension(send_first, bound):
     body = "molt_chan_recv(values)\nreturn super()"
     if send_first:
@@ -919,6 +941,7 @@ def annotation_evaluator_tree(kind, *, in_class):
 @pytest.mark.parametrize(
     "kind", ["alias", "bound", "constraints", "default", "function", "variable"]
 )
+@pytest.mark.usefixtures("host_ir_verifier")
 def test_annotation_evaluator_publishes_versioned_argument_and_real_class_cell(
     target, in_class, kind
 ):
@@ -1052,6 +1075,7 @@ def test_annotation_dependency_authority_requests_implicit_class_cell(kind):
 @pytest.mark.parametrize(
     "expression", ["(format, super())", "[(format, super()) for format in (42,)]"]
 )
+@pytest.mark.usefixtures("host_ir_verifier")
 def test_annotation_format_transport_is_not_a_source_binding(scope, kind, expression):
     definition = (
         f"type Alias = {expression}"
@@ -1086,6 +1110,7 @@ def test_annotation_format_transport_is_not_a_source_binding(scope, kind, expres
     )
 
 
+@pytest.mark.usefixtures("host_ir_verifier")
 def test_source_argument_named_like_closure_transport_keeps_its_binding():
     generator, _ = compile_source(
         "class Owner:\n    def method(__molt_closure__):\n        return super()\n"
@@ -1117,6 +1142,7 @@ def test_explicit_evaluator_argument_identity_resets_and_restores():
 @pytest.mark.parametrize(
     "source", ["def function(value: int): pass", "type Alias = int"]
 )
+@pytest.mark.usefixtures("host_ir_verifier")
 def test_evaluator_format_validation_uses_generic_comparison_and_exact_false(source):
     generator, ir = compile_source(source)
     name, function = next(
@@ -1170,6 +1196,7 @@ def test_evaluator_format_validation_uses_generic_comparison_and_exact_false(sou
         "def outer(value):\n    async def inner():\n        return value\n    return inner\n",
     ],
 )
+@pytest.mark.usefixtures("host_ir_verifier")
 def test_compiled_code_slot_publishes_complete_function_metadata(source, target):
     # Publication caches the runtime plan from the code object's final lexical
     # layout and execution flags. A free-only closure exposes an early publish:
@@ -1207,6 +1234,7 @@ def test_compiled_code_slot_publishes_complete_function_metadata(source, target)
         "class Owner:\n    async def probe(self):\n        yield 1\n",
     ],
 )
+@pytest.mark.usefixtures("host_ir_verifier")
 def test_stateful_completion_is_owned_by_the_runtime(source, target):
     from molt.frontend._types import (
         GEN_CONTROL_SIZE,

@@ -1,6 +1,8 @@
 //! Host-tool process budgets, independent of compiler IR and runtime allocations.
 
+mod cpu;
 mod resident;
+pub use cpu::current_process_cpu_time;
 pub use resident::{current_process_peak_rss_bytes, current_process_rss_bytes};
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
