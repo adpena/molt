@@ -538,7 +538,11 @@ round trip. Apply the host budget's admission rule to the largest minimum
 request beside those leases, even if the holders have yet to reach their
 peaks. On Lima subtract committed growth reservations
 and this run's request from the backing capacity through BuildVolume.
-A shared writer publishes its purpose under its existing slot lock.
+A shared writer publishes its purpose, process ID and open descriptor
+under its existing slot lock. Accept the hint only while that descriptor
+still names this locked file. A prior controller can otherwise leave an
+exec label under a postsubmit lock, observed on Lima in run 3d6c4ceb.
+An absent or stale binding counts as an unknown holder.
 Skip the postsubmit host for worker proofs and measurements while a held
 slot reports postsubmit or an unknown owner. A target-free postsubmit
 uses a distinct shared service lock so the same probe can see it without

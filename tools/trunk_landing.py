@@ -143,7 +143,14 @@ awk '/^MemTotal:/ {total=$2} /^MemAvailable:/ {free=$2} END {print total, free}'
 i=0
 for f do
   if test -f "$f" && ! flock -n "$f" true; then
-    echo "busy $i $(head -c 32 "$f")"
+    holder=
+    if read -r intent pid fd extra < "$f" && test -z "$extra"; then
+      case "$pid:$fd" in
+        *[!0-9:]*|:*|*:|*:*:*) ;;
+        *) if test "$f" -ef "/proc/$pid/fd/$fd"; then holder=$intent; fi ;;
+      esac
+    fi
+    echo "busy $i $holder"
   fi
   i=$((i+1))
 done

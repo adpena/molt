@@ -4234,10 +4234,11 @@ def worker(record_path: Path) -> int:
         if inherited_slot:
             retain_linux_slot(stage, lock)
             if slot.index is not None:
-                # Advisory only while flock is held. No process or artifact
-                # custody ever follows from the previous contents of a lock.
+                # The next holder may be a controller that does not write
+                # its purpose. Bind this hint to our live descriptor.
+                marker = f"{purpose.value} {os.getpid()} {lock.file.fileno()}\n"
                 lock.file.truncate(0)
-                lock.file.write(purpose.value.encode("ascii"))
+                lock.file.write(marker.encode("ascii"))
             write_json(stage / "worker-slot.json", slot.index)
         from molt.file_publication import resolve_owned_path
 
