@@ -9431,7 +9431,7 @@ def test_land_fast_merges_main_tests_the_merge_and_pushes_its_receipted_commit(
         ["batch", "static", "try"] if red_main else ["static", "try"]
     )
     receipt = landing_receipt.read_receipt(
-        drv._git_common_directory(lane),
+        drv._git_common_directory(work),
         tree=_git(work, "rev-parse", f"{landed}^{{tree}}").stdout.strip(),
         base=late,
     )
@@ -9898,7 +9898,7 @@ def test_land_fast_carries_try_gates_a_pathless_main_move_cannot_affect(
     assert f"Carried from base {first_base[:12]}" in message
     tested = _git(work, "rev-parse", f"{landed}^").stdout.strip()
     receipt = landing_receipt.read_receipt(
-        drv._git_common_directory(lane),
+        drv._git_common_directory(work),
         tree=_git(work, "rev-parse", f"{landed}^{{tree}}").stdout.strip(),
         base=_git(work, "rev-parse", f"{tested}^2").stdout.strip(),
     )
