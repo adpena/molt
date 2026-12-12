@@ -355,24 +355,89 @@ def test_program_root_resolution_matches_cpython(
     assert defects == Counter()
 
 
-# Closure soundness (contract invariant 2): every module CPython imports while
-# it runs a program is in the program's module set. Reads {"argv": [...]} on
-# stdin and prints the sorted names in sys.modules at exit.
+# Closure soundness (contract invariant 2). Trace imports from the entry
+# rather than attributing isolated startup, runpy and the oracle to the user.
 _CLOSURE_ORACLE = r"""
-import json, os, runpy, sys
-request = json.loads(sys.stdin.read())
-script = request["argv"][0]
+import builtins, os, runpy, sys
+sys.argv = sys.stdin.read().split("\0")
+script = sys.argv[0]
 os.chdir(os.path.dirname(os.path.dirname(script)))
-sys.argv = request["argv"]
-sys.path[0:0] = [os.path.dirname(script)]
-real = sys.stdout
-sys.stdout = open(os.devnull, "w")
-try:
-    runpy.run_path(script, run_name="__main__")
-finally:
-    sys.stdout = real
-print(json.dumps(sorted(sys.modules)))
+sys.path.insert(0, os.path.dirname(script))
+edges = set()
+real_import = builtins.__import__
+bootstrap = sys.modules["_frozen_importlib"]
+
+def observe(name, globals=None, locals=None, fromlist=(), level=0):
+    # The import fast path can return a module from sys.modules without
+    # calling _find_and_load. Keep its importer even on the second request.
+    value = real_import(name, globals, locals, fromlist, level)
+    caller = (globals or {}).get("__name__") or sys._getframe(1).f_globals.get("__name__")
+    target = value.__name__ if level else name
+    edges.add((caller, target))
+    for item in fromlist or ():
+        child = target + "." + item
+        if child in sys.modules:
+            edges.add((caller, child))
+    return value
+
+def profile(frame, event, arg):
+    # importlib and extension imports can bypass builtins.__import__.
+    if event != "call" or frame.f_code is not bootstrap._find_and_load.__code__:
+        return
+    parent = frame.f_back
+    while parent and (parent.f_code is observe.__code__ or
+                      parent.f_globals.get("__name__", "").startswith("importlib._bootstrap")):
+        parent = parent.f_back
+    if parent:
+        edges.add((parent.f_globals.get("__name__"), frame.f_locals["name"]))
+
+stdout = sys.stdout
+with open(os.devnull, "w") as sink:
+    sys.stdout = sink
+    builtins.__import__ = observe
+    sys.setprofile(profile)
+    try:
+        runpy.run_path(script, run_name="__main__")
+    finally:
+        sys.setprofile(None)
+        builtins.__import__ = real_import
+        sys.stdout = stdout
+
+def stdlib(module):
+    spec = getattr(module, "__spec__", None)
+    origin = getattr(spec, "origin", None)
+    return origin in ("frozen", "built-in") or (
+        origin and os.path.realpath(origin).startswith(os.path.realpath(sys._stdlib_dir) + os.sep)
+    )
+
+modules = {name: bool(stdlib(value)) for name, value in sys.modules.items() if value is not None}
+import json
+print(json.dumps([modules, sorted((a,b) for a,b in edges if a and b in modules)]))
 """
+
+# E4 boundaries, keyed by the *importer*. A program importing the same
+# dependency directly must still find it, as must any unpatched importer.
+_PROVIDER_EDGES = {
+    "dataclasses": {"annotationlib"},
+    "datetime": {"_datetime"},
+    "decimal": {"_decimal"},
+    "heapq": {"_heapq"},
+    "importlib.metadata": {
+        "email",
+        "importlib.metadata._context",
+        "importlib.metadata._typing",
+    },
+    "inspect": {"annotationlib", "ast", "dis", "linecache", "token", "tokenize"},
+    "json": {"json.decoder", "json.encoder"},
+    "pathlib": {"errno", "grp", "ntpath", "pathlib._os", "stat"},
+    "re": {"_sre", "re._compiler", "re._parser"},
+    "string": {"_string"},
+    "threading": {"_weakrefset"},
+    "traceback": {"_missing_stdlib_info", "codeop", "linecache", "tokenize"},
+    "typing": {"_typing", "annotationlib"},
+    "warnings": {"_py_warnings"},
+    "weakref": {"_weakrefset"},
+}
 
 _CLOSURE_PROGRAM = os.environ.get("MOLT_CLOSURE_PROGRAM")
 
@@ -387,10 +452,8 @@ def test_program_closure_contains_cpython_imports(
     assert _CLOSURE_PROGRAM is not None
     entry = Path(_CLOSURE_PROGRAM).resolve()
     argv = [str(entry), *json.loads(os.environ.get("MOLT_CLOSURE_ARGS", "[]"))]
-    cpython = set(
-        json.loads(
-            _cpython(target, _CLOSURE_ORACLE, json.dumps({"argv": argv}), site=False)
-        )
+    stdlib, edges = json.loads(
+        _cpython(target, _CLOSURE_ORACLE, "\0".join(argv), site=False)
     )
     roots: list[tuple[ProgramRootKind, Path]] = [
         ("program", entry.parent),
@@ -401,6 +464,41 @@ def test_program_closure_contains_cpython_imports(
     finally:
         close_producer_host()
     assert result is not None
-    # Runtime-only providers hold no graph slot; the request declared them.
-    rust = set(result.module_names)
-    assert cpython <= rust | set(RUNTIME_BUILTIN_MODULES)
+    # A patched edge ends the corresponding CPython provider's internal
+    # subtree only when both endpoints belong to the oracle's stdlib and
+    # the subject selected its own stdlib provider for the importer.
+    actual = set(result.module_names) | set(RUNTIME_BUILTIN_MODULES)
+    patched = {
+        name
+        for name, module in zip(result.module_names, result.modules, strict=True)
+        if module.location and roots[module.location.root][0] == "stdlib"
+    }
+    (selected,) = result.entries
+    assert selected.module is not None
+    location = result.modules[selected.module].location
+    assert location is not None
+    assert roots[location.root][1] / location.relative_path == entry
+    graph: dict[str, set[str]] = {}
+    for importer, name in edges:
+        if (
+            importer in patched
+            and stdlib.get(importer)
+            and stdlib.get(name)
+            and name in _PROVIDER_EDGES.get(importer, ())
+        ):
+            continue
+        graph.setdefault(importer, set()).add(name)
+    pending = ["__main__"]
+    reached: set[str] = set()
+    while pending:
+        caller = pending.pop()
+        if caller not in reached:
+            reached.add(caller)
+            pending.extend(graph.get(caller, ()))
+    missing = {
+        (caller, name)
+        for caller in reached
+        for name in graph.get(caller, ())
+        if name != "__main__" and name not in actual
+    }
+    assert not missing
