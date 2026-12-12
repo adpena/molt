@@ -231,7 +231,7 @@ def test_profile_and_runtime_consumers_have_no_handwritten_grant_tables() -> Non
     wasi = (ROOT / "wasm/run_wasm.js").read_text(encoding="utf-8")
     assert "from molt._host_capabilities_generated import CAPABILITY_PROFILES" in policy
     assert "const TIER_SAFE" not in runtime
-    assert "grants_for_tier" in runtime
+    assert "RuntimeCapabilityTier::grants" in runtime
     assert "EXPLICIT_CAPABILITY_TIER" in browser
     assert ": 'full'" not in browser
     assert "wasiEnvMap.set('MOLT_EXECUTION_TARGET', 'browser')" in browser

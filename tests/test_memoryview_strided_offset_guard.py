@@ -332,21 +332,14 @@ def test_c_heap_buffer_export_admission_uses_memoryview_format_authority() -> No
 
 
 def test_molt_buffer_view_readonly_contract_is_canonical() -> None:
-    # Derived from PR #44 "Document canonical C buffer readonly domain": the 0/1
-    # readonly ABI domain must be documented at the public header, the Rust
-    # descriptor, and the libmolt C-API surface so exporters and importers agree.
-    header_source = MOLT_HEADER_PATH.read_text(encoding="utf-8")
-    runtime_source = RUNTIME_MEMORYVIEW_PATH.read_text(encoding="utf-8")
+    # The generated descriptors carry the public flag. The decoder test
+    # above checks rejection of every noncanonical value at admission.
+    header_source = C_MOLT_BUFFER_VIEW_PATH.read_text(encoding="utf-8")
+    runtime_source = RUST_MOLT_BUFFER_VIEW_PATH.read_text(encoding="utf-8")
     surface_source = C_API_SURFACE_PATH.read_text(encoding="utf-8")
 
-    assert (
-        "Canonical bool: 0 writable, 1 read-only; other values are rejected."
-        in header_source
-    )
-    assert (
-        "Canonical bool exported as 0/1; importers reject every other value."
-        in runtime_source
-    )
+    assert "uint32_t readonly;" in header_source
+    assert "pub readonly: u32," in runtime_source
     normalized_surface = re.sub(r"\s+", " ", surface_source)
     assert (
         "`readonly` is a canonical u32 boolean: `0` means writable, `1` means "
