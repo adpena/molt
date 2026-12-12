@@ -338,6 +338,15 @@ def _assert_loaded_method_call(
     return load, call
 
 
+def _native_export_caller(ir: dict) -> dict:
+    # SSA names are local to a function. The FFI prohibition covers the module.
+    assert not any(
+        op["kind"] == "invoke_ffi" for fn in ir["functions"] for op in fn["ops"]
+    )
+    (function,) = [fn for fn in ir["functions"] if fn["name"] == "py.__main__.f"]
+    return function
+
+
 def _assert_dotted_native_method_dispatch(ir: dict, imported_name: str) -> None:
     """Export metadata neither replaces live attributes nor imports a child."""
     from tests.test_frontend_builtin_call_lowering import (
@@ -345,7 +354,7 @@ def _assert_dotted_native_method_dispatch(ir: dict, imported_name: str) -> None:
         _local_reads,
     )
 
-    (function,) = [fn for fn in ir["functions"] if fn["name"] == "py.__main__.f"]
+    function = _native_export_caller(ir)
     ops = function["ops"]
     load, call = _assert_loaded_method_call(
         ops, "distance_transform_edt", argument_count=1
@@ -362,8 +371,10 @@ def _assert_dotted_native_method_dispatch(ir: dict, imported_name: str) -> None:
         _defined_before(ops, ops.index(call)) | set(function["params"])
     )
     (imported,) = [
-        op for op in ops
-        if op["kind"] == "call" and op.get("s_value") == "molt_importlib_import_statement"
+        op
+        for op in ops
+        if op["kind"] == "call"
+        and op.get("s_value") == "molt_importlib_import_statement"
     ]
     values = {op["out"]: op for op in ops if op.get("out")}
     name, _, _, members, level = imported["args"]
@@ -620,9 +631,7 @@ def test_native_callable_export_calls_the_live_callable_object() -> None:
         )
         gen.namespace_own_writes = rust_own_namespace_writes(source)
         gen.visit(gen.prepare_source(source))
-        ir = gen.to_json()
-        ops = [op for fn in ir["functions"] for op in fn["ops"]]
-        assert not any(op["kind"] == "invoke_ffi" for op in ops)
+        ops = _native_export_caller(gen.to_json())["ops"]
         if method:
             _assert_loaded_method_call(ops, "distance_transform_edt", argument_count=1)
             continue
@@ -747,8 +756,7 @@ def test_native_callable_fixed_arity_is_enforced_by_the_published_wrapper() -> N
             "    return ndi.distance_transform_edt(data, sampling)\n"
         )
     )
-    ops = [op for fn in gen.to_json()["functions"] for op in fn["ops"]]
-    assert not any(op["kind"] == "invoke_ffi" for op in ops)
+    ops = _native_export_caller(gen.to_json())["ops"]
     _assert_loaded_method_call(ops, "distance_transform_edt", argument_count=2)
 
 
@@ -779,9 +787,7 @@ def test_native_callable_module_attr_export_uses_normal_dispatch() -> None:
             "    return ndi.distance_transform_edt(data)\n"
         )
     )
-    ir = gen.to_json()
-    ops = [op for fn in ir["functions"] for op in fn["ops"]]
-    assert not any(op["kind"] == "invoke_ffi" for op in ops)
+    ops = _native_export_caller(gen.to_json())["ops"]
     _assert_loaded_method_call(ops, "distance_transform_edt", argument_count=1)
 
 

@@ -758,7 +758,7 @@ def test_external_layout_identity_does_not_import_or_read_module(
 
 
 @pytest.mark.parametrize("target_minor", [12, 15])
-def test_retained_layout_differential_capsule_lowers_optional_guards(
+def test_retained_layout_differential_capsule_uses_the_live_receiver(
     target_minor: int,
 ) -> None:
     source = (
@@ -767,38 +767,40 @@ def test_retained_layout_differential_capsule_lowers_optional_guards(
     gen = SimpleTIRGenerator(target_python=(3, target_minor))
     gen.visit(gen.prepare_source(source.read_text(encoding="utf-8")))
     functions = gen.to_json()["functions"]
-    for method, guard in (
-        ("read", "guarded_field_get"),
-        ("write", "guarded_field_set"),
-        ("loop", "guarded_field_get"),
+    from tests.test_frontend_builtin_call_lowering import _local_reads
+
+    # The TIR exact-receiver pass owns fixed offsets. Until then an access
+    # must use the receiver, even after deleting or rebinding the class name.
+    for method, kind in (
+        ("read", "get_attr_generic_obj"),
+        ("write", "set_attr_generic_obj"),
+        ("loop", "get_attr_generic_obj"),
     ):
-        function = next(
-            function
+        ops = next(
+            function["ops"]
             for function in functions
             if function["name"].endswith(f".RetainedLayoutOwner_{method}")
         )
+        (access,) = [
+            op for op in ops if op["kind"] == kind and op["s_value"] == "value"
+        ]
+        assert access["args"][0] in _local_reads(ops, "self")
+        assert not any(
+            op["kind"] == "dict_get" or op.get("s_value") == "RetainedLayoutOwner"
+            for op in ops
+        )
         if method == "loop" and target_minor >= 13:
             # A loop-carried callback may write to self through a live frame.
-            ops = function["ops"]
-            loads = {op["out"] for op in ops if op["kind"] == "frame_home_load"}
-            aliases = {
+            loads = {
+                op["out"]
+                for op in ops
+                if op["kind"] == "frame_home_load" and op["value"] == 0
+            }
+            assert access["args"][0] in {
                 op["out"]
                 for op in ops
                 if op["kind"] == "binding_alias" and op["args"][0] in loads
             }
-            reads = [
-                op
-                for op in ops
-                if op["kind"] == "get_attr_generic_obj" and op["s_value"] == "value"
-            ]
-            assert reads and all(op["args"][0] in aliases for op in reads)
-            continue
-        guards = [op for op in function["ops"] if op["kind"] == guard]
-        assert guards
-        assert {op["class_definition"] for op in guards} == {
-            "class:__main__:RetainedLayoutOwner"
-        }
-        assert not any(op["kind"] == "dict_get" for op in function["ops"])
 
 
 @pytest.mark.parametrize("local", [False, True], ids=["global-alias", "local-alias"])
