@@ -739,8 +739,11 @@ impl<'t> Emitter<'t> {
     fn take_pending(&mut self, pos: Option<Position>) -> String {
         self.push(OpIR::new(OpKind::ExceptionPush), pos);
         let pending = self.value(OpIR::new(OpKind::ExceptionLastPending), pos);
-        let error = self.emit_value(OpKind::BindingAlias, [pending.name], pos);
-        self.push(OpIR::new(OpKind::ExceptionClear), pos);
+        // The region owns the observer's MatchRef. Acquire the independent
+        // root and clear pending as one transfer at the observer's site.
+        // Neither synthetic step begins a new observable source location.
+        let error = self.emit_value(OpKind::BindingAlias, [pending.name], None);
+        self.push(OpIR::new(OpKind::ExceptionClear), None);
         error
     }
 
