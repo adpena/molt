@@ -19,7 +19,12 @@ import pytest
 from molt import checkout_provisioning as cp
 from molt.process_environment import ProcessEnvironment
 from tests.process_guard_common import guard_custody_env, run_guarded_test_process
-from tests.test_molt_dev import _commit_file, _git, _init_repo, kept_gate_stdout
+from tests.integration_driver_fixture import (
+    _commit_file,
+    _git,
+    _init_repo,
+    kept_gate_stdout,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DRIVER = REPO_ROOT / "tools" / "molt_dev.py"

@@ -379,7 +379,7 @@ Local commands declare Cargo target access independently of toolchain availabili
 | `suite-honesty` | 4 | 2 |
 | `ecosystem-compat` | 2 | 1 |
 | `docs-architecture` | 4 | 1 |
-| `dev-tooling` | 28 | 0 |
+| `dev-tooling` | 20 | 0 |
 | `checkout-maintenance` | 17 | 0 |
 | `process-forwarding-custody` | 11 | 0 |
 | `cargo-source-closure` | 3 | 0 |

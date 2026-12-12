@@ -86,6 +86,11 @@ C. **Apparatus tests narrow.** A suite whose subject is apparatus (proof queue, 
    repository: a change to `src/molt/checkout_state.py` selected 988 importer test files and
    now selects 48 (a 1 h 42 min presubmit on 2026-11-13); a compiler change no longer runs
    `tests/test_molt_dev.py` (676-911 s in nearly every landing).
+   The driver, lane and provisioning suites share Git setup through
+   `tests/integration_driver_fixture.py`. Its edits and driver changes run the
+   full `dev-tooling` group. Editing a member test selects that file and its
+   readers through the graph. A member test must never import another suite
+   for shared setup or trigger the whole group by membership alone.
    A past failure moves a postsubmit data reader into presubmit only when
    the exact reported pytest case has an observed read of a changed input.
    Coarse file-level data edges retain their postsubmit coverage. Tests
