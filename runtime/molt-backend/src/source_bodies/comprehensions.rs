@@ -11,6 +11,12 @@ enum Insert {
     Pair(NodeId, NodeId),
 }
 
+#[derive(Clone, Copy)]
+enum Destination<'a> {
+    Collection(&'a str, Insert),
+    Yield(NodeId),
+}
+
 impl Emitter<'_> {
     pub(super) fn comprehension(&mut self, id: NodeId) -> Lowered<Operand> {
         let tree = self.tree;
@@ -74,7 +80,12 @@ impl Emitter<'_> {
             self.inline_slots.push(slot);
         }
         let result = self.collection(kind, hint, Vec::new(), Some(pos));
-        self.generate_items(generators, iterator, &result.name, insert, pos)?;
+        self.generate_items(
+            generators,
+            iterator,
+            Destination::Collection(&result.name, insert),
+            pos,
+        )?;
         for (slot, prior, home, outer) in restore.into_iter().rev() {
             self.inline_slots.pop();
             self.homes[slot] = home;
@@ -102,12 +113,27 @@ impl Emitter<'_> {
         self.transport_view(slot, view, Some(pos));
     }
 
+    pub(super) fn generate_expression(
+        &mut self,
+        generators: &[NodeId],
+        elt: NodeId,
+        pos: Position,
+    ) -> Lowered<()> {
+        let offset = self
+            .stateful
+            .as_ref()
+            .and_then(|state| state.lexical_offsets.first())
+            .copied()
+            .ok_or(BodyRefusal::DeclarationLayout)?;
+        let iterator = self.task_value(offset, Some(pos)).name;
+        self.generate_items(generators, iterator, Destination::Yield(elt), pos)
+    }
+
     fn generate_items(
         &mut self,
         generators: &[NodeId],
         iterator: String,
-        result: &str,
-        insert: Insert,
+        destination: Destination<'_>,
         pos: Position,
     ) -> Lowered<()> {
         let tree = self.tree;
@@ -130,14 +156,17 @@ impl Emitter<'_> {
                 unreachable!("generator")
             };
             let next = self.acquire_iterator(*iter, pos)?;
-            self.generate_items(&generators[1..], next, result, insert, pos)?;
+            self.generate_items(&generators[1..], next, destination, pos)?;
         } else {
-            match insert {
-                Insert::Single(kind, id) => {
+            match destination {
+                Destination::Yield(id) => {
+                    self.yield_task(Some(id), tree.position(id))?;
+                }
+                Destination::Collection(result, Insert::Single(kind, id)) => {
                     let item = self.captured_expression(id)?;
                     self.emit_effect(kind, [result.to_owned(), item.name], Some(pos));
                 }
-                Insert::Pair(key, value) => {
+                Destination::Collection(result, Insert::Pair(key, value)) => {
                     let key = self.captured_expression(key)?;
                     let value = self.captured_expression(value)?;
                     self.emit_effect(

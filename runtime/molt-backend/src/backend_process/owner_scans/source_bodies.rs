@@ -188,7 +188,6 @@ fn refusal_kind(cause: BodyRefusal) -> wire::BodyRefusalKind {
         BodyRefusal::CallBinding => Kind::CallBinding,
         BodyRefusal::ImportDecision => Kind::ImportDecision,
         BodyRefusal::CallableImportIntegration => Kind::CallableImportIntegration,
-        BodyRefusal::LiteralRepresentation => Kind::LiteralRepresentation,
         BodyRefusal::AmbiguousOwner => Kind::AmbiguousOwner,
         BodyRefusal::ReservedNameWrite => Kind::ReservedNameWrite,
     }

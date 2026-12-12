@@ -91,7 +91,7 @@ impl Emitter<'_> {
                     if is_compiler_intrinsics_module(name) {
                         return Err(BodyRefusal::ImportDecision);
                     }
-                    let mut value = self.import_value(tree.source_key(alias), name, &[], 0, pos)?;
+                    let mut value = self.import_value(alias, name, &[], 0, pos)?;
                     if asname.is_some() {
                         for attr in name.split('.').skip(1) {
                             value = self.import_member(value, attr, pos);
@@ -132,7 +132,7 @@ impl Emitter<'_> {
                     fromlist.push(name.as_ref());
                 }
                 let value = self.import_value(
-                    tree.source_key(statement),
+                    statement,
                     imported.as_deref().unwrap_or(""),
                     &fromlist,
                     *level,
@@ -170,7 +170,7 @@ impl Emitter<'_> {
 
     fn import_value(
         &mut self,
-        site: SourceKey,
+        site: NodeId,
         name: &str,
         members: &[&str],
         level: u32,
@@ -178,22 +178,14 @@ impl Emitter<'_> {
     ) -> Lowered<String> {
         let decision = self.module_imports.decide(name, level, !members.is_empty());
         self.used_module_imports.push(ImportDependency {
-            site,
+            site: self.tree.source_key(site),
             name: name.into(),
             level,
             fromlist: !members.is_empty(),
             decision,
         });
         let runtime = match decision {
-            ModuleImportDecision::LiveHook => {
-                if self.callable_scope.is_some() && !members.is_empty() {
-                    // A replacement hook can compare the tuple across calls and
-                    // across code objects compiled from this source unit.
-                    return Err(BodyRefusal::ImportDecision);
-                }
-                self.check_fromlist_identity(members)?;
-                RuntimeFn::ImportlibImportStatement
-            }
+            ModuleImportDecision::LiveHook => RuntimeFn::ImportlibImportStatement,
             ModuleImportDecision::Transaction => RuntimeFn::ImportlibImportTransaction,
             ModuleImportDecision::Fixed { prepare_fromlist } => {
                 let mut result = self.import_fixed_row(name, pos);
@@ -203,7 +195,7 @@ impl Emitter<'_> {
                 }
                 if prepare_fromlist {
                     let name = self.string(name);
-                    let members = self.fromlist(members, pos);
+                    let members = self.load_tuple(site, pos)?;
                     self.runtime_call(
                         RuntimeFn::ImportlibPrepareFromlist,
                         [name, result.clone(), members],
@@ -223,22 +215,14 @@ impl Emitter<'_> {
         let fromlist = if members.is_empty() {
             none.clone()
         } else {
-            self.fromlist(members, pos)
+            self.load_tuple(site, pos)?
         };
         let level = self.int(i64::from(level));
         Ok(self.runtime_call(runtime, [name, globals, none, fromlist, level], pos))
     }
 
-    fn fromlist(&mut self, members: &[&str], pos: Option<Position>) -> String {
-        let members: Vec<_> = members.iter().map(|name| self.string(name)).collect();
-        self.emit_value(OpKind::TupleNew, members, pos)
-    }
-
     fn import_fixed_row(&mut self, row: &str, pos: Option<Position>) -> String {
-        let mut slot = OpIR::new(OpKind::ModuleSlot);
-        slot.s_value = Some(row.to_owned());
-        let slot = self.value(slot, None).name;
-        let slot = self.emit_value(OpKind::Box, [slot], None);
+        let slot = self.boxed_module_slot(row);
         self.emit_value(OpKind::ModuleImportClosed, [slot], pos)
     }
 }

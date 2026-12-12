@@ -31,7 +31,6 @@ type BodyRefusalKind = Literal[
     "call_binding",
     "import_decision",
     "callable_import_integration",
-    "literal_representation",
     "ambiguous_owner",
     "reserved_name_write",
 ]

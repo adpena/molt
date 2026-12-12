@@ -30,11 +30,22 @@ def function_imports():
     return json.__name__, sep == "/" or sep == "\\", xml.__name__
 
 
+def member_import():
+    from os import sep as separator
+
+    return separator
+
+
+def literal_members():
+    return ("sep",)
+
+
 builtins.__import__ = recording_import
 import collections
 from functools import reduce
 
 print(function_imports())
+print(member_import() == member_import())
 print(collections.__name__, reduce.__name__)
 builtins.__import__ = _original
 import string
@@ -42,6 +53,11 @@ import string
 for call in calls:
     print(call)
 print(len(calls))
+# A hook can retain its argument and compare across repeated executions,
+# aliases and distinct code objects from this compilation unit.
+members = [row[2] for row in calls if row[0] == "os"]
+first, second, third = members
+print(first is second, second is third, first is literal_members())
 
 
 def replacing_import(name, *args):

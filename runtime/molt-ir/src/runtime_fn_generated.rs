@@ -1801,6 +1801,8 @@ pub enum RuntimeFn {
     ModuleCacheDel,
     ModuleCacheGet,
     ModuleCacheSet,
+    ModuleConstant,
+    ModuleConstantsInstall,
     ModuleDelGlobal,
     ModuleDelGlobalIfPresent,
     ModuleDelattr,
@@ -4667,6 +4669,8 @@ impl RuntimeFn {
         Self::ModuleCacheDel,
         Self::ModuleCacheGet,
         Self::ModuleCacheSet,
+        Self::ModuleConstant,
+        Self::ModuleConstantsInstall,
         Self::ModuleDelGlobal,
         Self::ModuleDelGlobalIfPresent,
         Self::ModuleDelattr,
@@ -5863,7 +5867,7 @@ impl RuntimeFn {
     ];
 
     /// The number of identities: the length of a dense side table.
-    pub const COUNT: usize = 2862;
+    pub const COUNT: usize = 2864;
 
     pub const fn abi(self) -> &'static RuntimeFnAbi {
         &RUNTIME_FN_ABIS[self as usize]
@@ -33601,6 +33605,34 @@ pub const RUNTIME_FN_ABIS: &[RuntimeFnAbi] = &[
         allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
     },
     RuntimeFnAbi {
+        symbol: "molt_module_constant",
+        linker_symbol: "molt_module_constant__molt_context_66fa900595616b00",
+        context: RuntimeExecutionContext::Attached,
+        params: 2,
+        param_types: PARAMS_WW,
+        result_type: Some(RuntimeMachineType::Word),
+        callable: None,
+        result: RuntimeReturnContract::OwnedObject,
+        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
+        effects: RuntimeEffects::Impure,
+        release_observer: None,
+        allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
+    },
+    RuntimeFnAbi {
+        symbol: "molt_module_constants_install",
+        linker_symbol: "molt_module_constants_install__molt_context_66fa900595616b00",
+        context: RuntimeExecutionContext::Attached,
+        params: 2,
+        param_types: PARAMS_WW,
+        result_type: Some(RuntimeMachineType::Word),
+        callable: None,
+        result: RuntimeReturnContract::OwnedObject,
+        form: RuntimeCallForm::Boxed(RuntimeBoxedReturn::OwnedValue),
+        effects: RuntimeEffects::Impure,
+        release_observer: None,
+        allocation_failure: crate::tir::op_kinds_generated::AllocationFailure::Sized,
+    },
+    RuntimeFnAbi {
         symbol: "molt_module_del_global",
         linker_symbol: "molt_module_del_global__molt_context_66fa900595616b00",
         context: RuntimeExecutionContext::Attached,
@@ -53645,7 +53677,7 @@ const PARAMS_WWWWWWWWWWW: &[RuntimeMachineType] = &[
     RuntimeMachineType::Word,
 ];
 pub const RUNTIME_FN_ABI_SHA256: &str =
-    "77aebb1cf5443511439ae8adac6d57ee72a2b2fe11f97f26c7101b22a24e9449";
+    "3336b4996dd9b6fbc5c724e1dd26b860a4f5a294e225b159b6cd94f6ad168150";
 
 /// The boxed call `symbol` with exactly `arity` operands.
 pub fn runtime_boxed_abi(symbol: &str, arity: usize) -> Option<RuntimeBoxedAbi> {

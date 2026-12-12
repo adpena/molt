@@ -799,6 +799,20 @@ return_contract = "raw_bits"
 type = 21
 runtime_name = "molt_module_registry_install"
 
+# The compiled source unit owns a tuple of its immutable objects. Module
+# and constant operands are dense indices fixed before instruction selection.
+[[import]]
+name = "module_constants_install"
+boxed_call = true
+type = 3
+runtime_name = "molt_module_constants_install"
+
+[[import]]
+name = "module_constant"
+boxed_call = true
+type = 3
+runtime_name = "molt_module_constant"
+
 [[import]]
 name = "module_ensure"
 # Import sites lower onto a direct call with a boxed ModuleId operand and an

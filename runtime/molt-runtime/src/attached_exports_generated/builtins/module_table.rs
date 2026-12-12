@@ -13,6 +13,28 @@ pub unsafe extern "C" fn molt_module_initialization_spec(
         unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
     molt_module_initialization_spec_attached_body(_py, module, spec)
 }
+#[unsafe(export_name = "molt_module_constants_install__molt_context_66fa900595616b00")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_module_constants_install(
+    __context: u64,
+    module: u64,
+    constants: u64,
+) -> u64 {
+    molt_runtime_core::call_census::hit(
+        molt_runtime_core::call_census::id::molt_module_constants_install,
+    );
+    let _py: &crate::PyToken<'_> =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_module_constants_install_attached_body(_py, module, constants)
+}
+#[unsafe(export_name = "molt_module_constant__molt_context_66fa900595616b00")]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn molt_module_constant(__context: u64, module: u64, index: u64) -> u64 {
+    molt_runtime_core::call_census::hit(molt_runtime_core::call_census::id::molt_module_constant);
+    let _py: &crate::PyToken<'_> =
+        unsafe { &*std::ptr::with_exposed_provenance(__context as usize) };
+    molt_module_constant_attached_body(_py, module, index)
+}
 #[unsafe(export_name = "molt_module_ensure__molt_context_66fa900595616b00")]
 #[allow(clippy::missing_safety_doc)]
 pub unsafe extern "C" fn molt_module_ensure(__context: u64, id_bits: u64) -> u64 {

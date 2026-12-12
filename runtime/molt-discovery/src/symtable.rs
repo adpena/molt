@@ -19,7 +19,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::TargetMinor;
-use crate::closed_world::scan::{FunctionKind, NamedDeclaration};
+use crate::closed_world::scan::{CallableDeclaration, FunctionKind};
 use crate::tree::{Constant, Ctx, Node, NodeId, Position, Tree};
 
 pub(crate) const DEF_GLOBAL: u32 = 1;
@@ -198,7 +198,10 @@ impl Entry {
     }
 }
 
-/// A module's analyzed symbol table.
+pub(crate) const GENERATOR_NAME: &str = "<genexpr>";
+pub(crate) const OUTER_ITERATOR: &str = ".0";
+pub(crate) const LAMBDA_NAME: &str = "<lambda>";
+
 struct FunctionScope {
     definition: NodeId,
     entry: usize,
@@ -211,7 +214,7 @@ pub(crate) struct CodeMetadata {
     pub classes: HashMap<NodeId, ClassCells>,
     pub freevars: HashMap<NodeId, Vec<Box<str>>>,
     pub cellvars: HashMap<NodeId, Vec<Box<str>>>,
-    pub functions: Arc<HashMap<NodeId, NamedDeclaration>>,
+    pub functions: Arc<HashMap<NodeId, CallableDeclaration>>,
     pub module_imports: BTreeSet<Box<str>>,
     pub static_attributes: HashMap<NodeId, Vec<Box<str>>>,
 }
@@ -305,7 +308,7 @@ impl SymbolTable {
             if !class {
                 functions.insert(
                     node,
-                    NamedDeclaration::new(
+                    CallableDeclaration::new(
                         FunctionKind::from_flags(entry.coroutine, entry.generator),
                         has_import_statement,
                     ),
@@ -1452,11 +1455,17 @@ impl<'a> Builder<'a> {
                 self.exprs(defaults)?;
                 self.opt_exprs(kw_defaults)?;
                 let lambda = if self.minor >= 15 {
-                    "<lambda>"
+                    LAMBDA_NAME
                 } else {
                     "lambda"
                 };
-                self.enter_block(Block::Function, lambda, line)?;
+                let entry = self.enter_block(Block::Function, lambda, line)?;
+                self.functions.push(FunctionScope {
+                    definition: id,
+                    entry,
+                    // A lambda never publishes a named module declaration.
+                    module_level: false,
+                });
                 self.arguments(*args)?;
                 self.expr(*body)?;
                 self.exit_block();
@@ -1660,18 +1669,25 @@ impl<'a> Builder<'a> {
             (Node::ListComp { .. }, false) => "listcomp",
             (Node::SetComp { .. }, false) => "setcomp",
             (Node::DictComp { .. }, false) => "dictcomp",
-            (Node::GeneratorExp { .. }, true) => "<genexpr>",
+            (Node::GeneratorExp { .. }, true) => GENERATOR_NAME,
             (Node::ListComp { .. }, true) => "<listcomp>",
             (Node::SetComp { .. }, true) => "<setcomp>",
             _ => "<dictcomp>",
         };
-        self.enter_block(Block::Function, name, line)?;
+        let entry = self.enter_block(Block::Function, name, line)?;
+        if is_generator {
+            self.functions.push(FunctionScope {
+                definition: id,
+                entry,
+                module_level: false,
+            });
+        }
         self.ste().comprehension = true;
         self.ste().generator = is_generator;
         if *is_async {
             self.ste().coroutine = true;
         }
-        self.add_def(".0", DEF_PARAM, line)?;
+        self.add_def(OUTER_ITERATOR, DEF_PARAM, line)?;
         self.ste().comp_iter_target = true;
         let visited = self.expr(*target);
         self.ste().comp_iter_target = false;

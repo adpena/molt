@@ -8,7 +8,7 @@ use super::{
 use crate::source_bodies::ModuleCallableContext;
 use molt_codegen_abi::code_location::{CodeLocation, LocationRows};
 use molt_codegen_abi::exception_layout::BuiltinExc;
-use molt_discovery::closed_world::program::{CallableStatementPlan, ProgramSource};
+use molt_discovery::closed_world::program::{CallableDefinitionPlan, ProgramSource};
 use molt_discovery::closed_world::scan::FunctionKind;
 use molt_discovery::closed_world::scope::ScopeKind;
 use molt_discovery::{Constant, Node, NodeId, Position, SourceKey, TargetMinor};
@@ -66,7 +66,7 @@ pub struct RequestedCallableBody {
 
 impl CallableFrameContract {
     fn new(
-        plan: &CallableStatementPlan<'_>,
+        plan: &CallableDefinitionPlan<'_>,
         publication: &CallablePublication<'_>,
         target: TargetMinor,
         frame_locals_exposed: bool,
@@ -201,17 +201,17 @@ impl CallableFrameContract {
 }
 
 impl Emitter<'_> {
-    pub(super) fn emit_function_definition(
+    pub(super) fn build_callable(
         &mut self,
         source: &ProgramSource,
         input: &ModuleInitializerInput<'_>,
         id: NodeId,
         frame_locals_exposed: bool,
         declarations: &mut super::class::NamespaceDeclarations,
-    ) -> Lowered<[Option<FunctionIR>; 2]> {
+    ) -> Lowered<Option<String>> {
         let tree = self.tree;
         let plan = source
-            .callable_statement(id)
+            .callable_definition(id)
             .ok_or(BodyRefusal::DeclarationLayout)?;
         let source_declaration = plan.definition;
         let layout = &plan.code;
@@ -223,22 +223,34 @@ impl Emitter<'_> {
             FunctionKind::AsyncGenerator => CodeExecutionKind::AsyncGenerator,
         };
         if !plan.parameters.is_empty()
-            || !self.declaration_binding_valid(plan.enclosing, plan.binding_storage)
+            || plan.binding.is_some_and(|(_, storage)| {
+                !self.declaration_binding_valid(plan.enclosing, storage)
+            })
         {
             return Err(BodyRefusal::DeclarationLayout);
         }
-        let Node::Arguments {
-            posonlyargs,
-            args,
-            vararg,
-            kwonlyargs,
-            kw_defaults,
-            kwarg,
-            defaults,
-        } = tree.node(plan.arguments)
-        else {
-            return Err(BodyRefusal::DeclarationLayout);
-        };
+        let (posonlyargs, args, vararg, kwonlyargs, kw_defaults, kwarg, defaults) =
+            match plan.arguments.map(|id| tree.node(id)) {
+                Some(Node::Arguments {
+                    posonlyargs,
+                    args,
+                    vararg,
+                    kwonlyargs,
+                    kw_defaults,
+                    kwarg,
+                    defaults,
+                }) => (
+                    posonlyargs.as_slice(),
+                    args.as_slice(),
+                    *vararg,
+                    kwonlyargs.as_slice(),
+                    kw_defaults.as_slice(),
+                    *kwarg,
+                    defaults.as_slice(),
+                ),
+                None => (&[][..], &[][..], None, &[][..], &[][..], None, &[][..]),
+                _ => return Err(BodyRefusal::DeclarationLayout),
+            };
         if kwonlyargs.len() != kw_defaults.len() {
             return Err(BodyRefusal::DeclarationLayout);
         }
@@ -251,9 +263,9 @@ impl Emitter<'_> {
         for &parameter in annotated_positional
             .into_iter()
             .flatten()
-            .chain(vararg)
+            .chain(&vararg)
             .chain(kwonlyargs)
-            .chain(kwarg)
+            .chain(&kwarg)
         {
             let Node::Arg { arg, annotation } = tree.node(parameter) else {
                 return Err(BodyRefusal::DeclarationLayout);
@@ -302,7 +314,10 @@ impl Emitter<'_> {
                 Constant::Str(text) => Some(text),
                 _ => None,
             });
-        let positional_count = source_declaration.positional.len();
+        // The source-level call solver sees no user argument for a
+        // generator expression. Its code object takes the outer iterator.
+        let implicit = usize::from(plan.arguments.is_none());
+        let positional_count = source_declaration.positional.len() + implicit;
         let (positional, rest) = layout
             .variables
             .split_at_checked(positional_count)
@@ -327,7 +342,7 @@ impl Emitter<'_> {
         if !positional_or_keyword
             .iter()
             .map(|(name, _)| name.as_str())
-            .eq(positional[posonlyargs.len()..].iter().copied())
+            .eq(positional[implicit + posonlyargs.len()..].iter().copied())
             || !keyword_parameters
                 .iter()
                 .map(|(name, _)| name.as_str())
@@ -514,9 +529,12 @@ impl Emitter<'_> {
         let none = self.value(OpIR::new(OpKind::ConstNone), None).name;
         // Defaults execute in the defining activation, in source order.
         // The signature only records which arguments can consume defaults.
-        self.check_default_tuple_identity(defaults)?;
         let defaults = if defaults.is_empty() {
             none.clone()
+        } else if let Some(site) = plan.arguments
+            && source.tuple_constants().at(site).is_some()
+        {
+            self.load_tuple(site, Some(location))?
         } else {
             let mut elements = Vec::with_capacity(defaults.len());
             for &default in defaults {
@@ -560,16 +578,22 @@ impl Emitter<'_> {
         for (decorator, position) in decorators.into_iter().rev() {
             function = self.emit_value(OpKind::CallFunc, [decorator, function], position);
         }
-        self.store_declaration(plan.binding, function, Some(location));
-
-        Ok([body, annotations])
+        declarations
+            .functions
+            .extend([body, annotations].into_iter().flatten());
+        if let Some((name, _)) = plan.binding {
+            self.store_declaration(name, function, Some(location));
+            Ok(None)
+        } else {
+            Ok(Some(function))
+        }
     }
 
     fn lower_declared_callable(
         &mut self,
         source: &ProgramSource,
         input: &ModuleInitializerInput<'_>,
-        plan: &CallableStatementPlan<'_>,
+        plan: &CallableDefinitionPlan<'_>,
         publication: &CallablePublication<'_>,
         frame_locals_exposed: bool,
         declarations: &mut super::class::NamespaceDeclarations,
@@ -843,6 +867,7 @@ impl Emitter<'_> {
         .map_err(|_| BodyRefusal::DeclarationLayout)?;
         let mut evaluator = Emitter::new(
             source,
+            input.module,
             [("format".to_owned(), 0)].into_iter().collect(),
             input.imports,
         );

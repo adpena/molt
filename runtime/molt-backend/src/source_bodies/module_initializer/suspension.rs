@@ -9,8 +9,8 @@ use crate::source_bodies::ModuleCallableContext;
 use molt_codegen_abi::{
     GEN_SEND_OFFSET, GEN_THROW_OFFSET, GENERATOR_CONTROL_BYTES, GENERATOR_RESUME_RETURNED,
 };
-use molt_discovery::closed_world::program::{CallableStatementPlan, ProgramSource};
-use molt_discovery::{Constant, NodeId, Position};
+use molt_discovery::closed_world::program::{CallableDefinitionPlan, ProgramSource};
+use molt_discovery::{Constant, Node, NodeId, Position};
 use molt_ir::compiled_declaration::CodeExecutionKind;
 use molt_ir::frame_entry::FRAME_ENTRY_STATEFUL;
 use molt_ir::runtime_fn_generated::RuntimeFn;
@@ -56,7 +56,7 @@ impl StatefulFrame<'_> {
 impl<'t> Emitter<'t> {
     pub(super) fn lower_stateful_callable(
         source: &'t ProgramSource,
-        plan: &CallableStatementPlan<'t>,
+        plan: &CallableDefinitionPlan<'t>,
         contract: &CallableFrameContract,
         context: ModuleCallableContext<'t>,
         filename: &str,
@@ -108,7 +108,7 @@ impl<'t> Emitter<'t> {
             .enumerate()
             .map(|(index, name)| (name.to_owned(), index))
             .collect();
-        let mut emit = Self::new(source, slots, context.imports);
+        let mut emit = Self::new(source, context.module, slots, context.imports);
         emit.callable_scope = Some((context.scopes, context.scope));
         // Task expressions read the globals captured by this activation.
         let mut enter = OpIR::new(OpKind::TraceEnterSlot);
@@ -129,6 +129,9 @@ impl<'t> Emitter<'t> {
         let dispatch = emit.ops.len();
         emit.effect(OpIR::new(OpKind::StateSwitch), None);
         emit.runtime_call(RuntimeFn::FrameLocalsBegin, [], None);
+        if let Node::GeneratorExp { elt, generators } = tree.node(plan.owner) {
+            emit.generate_expression(generators, *elt, plan.position)?;
+        }
         let len = statements.len();
         let mut exit = StatementExit::Normal;
         for (index, &statement) in statements.iter().enumerate() {
@@ -141,7 +144,10 @@ impl<'t> Emitter<'t> {
                 break;
             }
         }
-        if exit == StatementExit::Normal {
+        if let Node::Lambda { body, .. } = tree.node(plan.owner) {
+            let result = emit.expression(*body)?;
+            emit.exit(result, tree.position(*body))?;
+        } else if exit == StatementExit::Normal {
             let pos = plan.statements.last().and_then(|&id| tree.position(id));
             let none = emit.literal(&Constant::None, pos);
             emit.exit(none, pos)?;

@@ -31,7 +31,6 @@ pub(crate) enum BodyRefusalKind {
     CallBinding,
     ImportDecision,
     CallableImportIntegration,
-    LiteralRepresentation,
     AmbiguousOwner,
     ReservedNameWrite,
 }

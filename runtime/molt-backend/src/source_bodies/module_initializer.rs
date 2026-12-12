@@ -26,7 +26,7 @@ mod class;
 mod constants;
 mod declaration;
 pub(super) use class::NamespaceDeclarations;
-pub(super) use constants::ConstantTuples;
+pub use constants::emit_tuple_constants;
 use declaration::CallableExecutable;
 pub use declaration::{CallableFrameContract, RequestedCallableBody};
 mod imports;
@@ -669,7 +669,7 @@ fn lower_initializer(
     let frame_locals_writer =
         (source.target().minor() >= 13).then_some(input.frame_locals_may_be_written);
 
-    let mut emit = Emitter::new(source, Default::default(), input.imports);
+    let mut emit = Emitter::new(source, input.module, Default::default(), input.imports);
     emit.module_layout = Some((input.module, input.global_layout));
     emit.reserved_code_symbols = Some(&reserved_symbols);
     emit.exception_label = NO_FRAME_FAILURE;
@@ -864,25 +864,28 @@ impl<'t> Emitter<'t> {
         if matches!(self.tree.node(id), Node::ClassDef { .. }) {
             self.emit_class_definition(context.source, context.input, id)?;
         } else {
-            let context = self
-                .namespace
-                .take()
-                .ok_or(BodyRefusal::DeclarationLayout)?;
             self.statement_line(id)?;
-            let functions = self.emit_function_definition(
-                context.source,
-                context.input,
-                id,
-                context.frame_locals_exposed,
-                context.declarations,
-            )?;
-            context
-                .declarations
-                .functions
-                .extend(functions.into_iter().flatten());
-            self.namespace = Some(context);
+            if self.emit_callable(id)?.is_some() {
+                return Err(BodyRefusal::DeclarationLayout);
+            }
         }
         Ok(StatementExit::Normal)
+    }
+
+    pub(super) fn emit_callable(&mut self, id: NodeId) -> Lowered<Option<String>> {
+        let context = self
+            .namespace
+            .take()
+            .ok_or(BodyRefusal::DeclarationLayout)?;
+        let result = self.build_callable(
+            context.source,
+            context.input,
+            id,
+            context.frame_locals_exposed,
+            context.declarations,
+        );
+        self.namespace = Some(context);
+        result
     }
 
     fn namespace_code(
@@ -1453,13 +1456,6 @@ mod tests {
     }
 
     #[test]
-    fn duplicate_live_fromlists_require_a_code_constant_pool() {
-        let result = script("from first import member\nfrom second import member\n");
-        assert_eq!(result.err().unwrap().reason, BodyRefusal::ImportDecision);
-        assert!(script("from first import member\nfrom second import another\n").is_ok());
-    }
-
-    #[test]
     fn initializer_publishes_frame_then_ordered_imports_and_live_reads() {
         let init = script(concat!(
             "\n\n",
@@ -1952,7 +1948,7 @@ mod tests {
         let Node::Module { body } = tree.node(Tree::ROOT) else {
             unreachable!();
         };
-        let build = source.callable_statement(body[0]).unwrap();
+        let build = source.callable_definition(body[0]).unwrap();
         let Node::While { body, orelse, .. } = tree.node(build.statements[0]) else {
             unreachable!();
         };
@@ -2150,7 +2146,7 @@ mod tests {
             let method = class.statements[1];
             assert_eq!(
                 source
-                    .callable_statement(method)
+                    .callable_definition(method)
                     .unwrap()
                     .has_import_statement,
                 !local_import.is_empty()

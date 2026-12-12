@@ -41,7 +41,7 @@ pub(in crate::backend_process::owner_scans) fn reserve(
     // Module function reservations are visible before initializer effects.
     for &site in body {
         if let Node::FunctionDef { name, .. } = tree.node(site) {
-            let kind = source.named_callable_kind(site)?;
+            let kind = source.callable_kind(site)?;
             add(site, name.to_string(), kind != FunctionKind::Sync)?;
         }
     }
@@ -58,7 +58,7 @@ pub(in crate::backend_process::owner_scans) fn reserve(
                     None => name.to_string(),
                 };
                 if tree.parent(site) != Some(Tree::ROOT) {
-                    let kind = source.named_callable_kind(site)?;
+                    let kind = source.callable_kind(site)?;
                     add(site, base.clone(), kind != FunctionKind::Sync)?;
                 }
                 suites.push((Some(base), body.iter()));
@@ -99,6 +99,23 @@ pub(in crate::backend_process::owner_scans) fn reserve(
                 suites.push((prefix, body.iter()));
             }
             _ => (),
+        }
+    }
+    for scope in source
+        .lexical_scopes()
+        .nested_scopes(molt_discovery::closed_world::scope::ScopeId::MODULE)
+    {
+        let site = scope.node;
+        if matches!(
+            tree.node(site),
+            Node::Lambda { .. } | Node::GeneratorExp { .. }
+        ) {
+            let kind = source.callable_kind(site)?;
+            add(
+                site,
+                format!("$v{}", site.index()),
+                kind != FunctionKind::Sync,
+            )?;
         }
     }
     Some(symbols)

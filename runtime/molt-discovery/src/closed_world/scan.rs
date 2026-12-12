@@ -365,13 +365,13 @@ pub struct Declaration {
 }
 
 /// A named definition already classified by the source symbol-table pass.
-pub(crate) struct NamedDeclaration {
+pub(crate) struct CallableDeclaration {
     pub kind: FunctionKind,
     pub has_import_statement: bool,
     declaration: OnceLock<Option<Box<Declaration>>>,
 }
 
-impl NamedDeclaration {
+impl CallableDeclaration {
     pub(crate) fn new(kind: FunctionKind, has_import_statement: bool) -> Self {
         Self {
             kind,
@@ -383,14 +383,16 @@ impl NamedDeclaration {
     pub(crate) fn get(&self, tree: &Tree, owner: NodeId) -> Option<&Declaration> {
         self.declaration
             .get_or_init(|| {
-                let Node::FunctionDef { args, .. } = tree.node(owner) else {
-                    return None;
+                let arguments = match tree.node(owner) {
+                    Node::FunctionDef { args, .. } | Node::Lambda { args, .. } => Some(*args),
+                    Node::GeneratorExp { .. } => None,
+                    _ => return None,
                 };
                 Some(Box::new(declaration_shape(
                     tree,
                     tree.source_key(owner),
                     self.kind,
-                    Some(*args),
+                    arguments,
                 )))
             })
             .as_deref()

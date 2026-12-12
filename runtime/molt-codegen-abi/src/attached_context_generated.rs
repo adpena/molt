@@ -2398,6 +2398,8 @@ macro_rules! attached_symbol {
     ("molt_module_capi_get_def") => { "molt_module_capi_get_def__molt_context_66fa900595616b00" };
     ("molt_module_capi_get_state") => { "molt_module_capi_get_state__molt_context_66fa900595616b00" };
     ("molt_module_capi_register") => { "molt_module_capi_register__molt_context_66fa900595616b00" };
+    ("molt_module_constant") => { "molt_module_constant__molt_context_66fa900595616b00" };
+    ("molt_module_constants_install") => { "molt_module_constants_install__molt_context_66fa900595616b00" };
     ("molt_module_create") => { "molt_module_create__molt_context_66fa900595616b00" };
     ("molt_module_del_global") => { "molt_module_del_global__molt_context_66fa900595616b00" };
     ("molt_module_del_global_if_present") => { "molt_module_del_global_if_present__molt_context_66fa900595616b00" };

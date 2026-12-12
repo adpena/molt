@@ -123,6 +123,14 @@ impl SourceInputError {
 }
 
 impl OwnerSession {
+    pub(super) fn source_constants(&self) -> Vec<molt_ir::OpIR> {
+        #[cfg(all(feature = "filesystem-discovery", any(unix, windows)))]
+        if let Some(graph) = &self.program.staged_filesystem {
+            return graph.sources.source_constants();
+        }
+        Vec::new()
+    }
+
     /// The output writer calls this to write a program's output. For a held
     /// filesystem revision, every source and provider is checked to be
     /// current before `write` runs, and the graph becomes the accepted one

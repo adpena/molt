@@ -72,6 +72,8 @@ fn guard(ops: Vec<OpIR>, check_at_entry: bool) -> Vec<OpIR> {
     guarded
 }
 
+const ISOLATE_BOOTSTRAP: &str = "molt_isolate_bootstrap";
+
 fn prefix(input: &wire::ProgramApplicationEntries, minor: TargetMinor, slots: i64) -> Vec<OpIR> {
     let mut ops = vec![value(OpKind::CodeSlotsInit, slots, None)];
     for (number, raw, boxed) in [
@@ -181,6 +183,7 @@ fn bind_registry(mut ops: Vec<OpIR>, rows: &[wire::ProgramApplicationImport]) ->
 fn build(
     input: &wire::ProgramApplicationEntries,
     minor: TargetMinor,
+    constants: Vec<OpIR>,
 ) -> Result<Vec<FunctionIR>, String> {
     let slots =
         i64::try_from(input.code_slots).map_err(|_| "invalid application code-slot count")?;
@@ -228,7 +231,13 @@ fn build(
         });
     }
     let bootstrap = prefix(input, minor, slots);
-    let mut attached = bootstrap.clone();
+    // Materialize the image once per interpreter. Keep the large object
+    // construction stream in the bootstrap shared by every entry.
+    let mut attached = if constants.is_empty() {
+        bootstrap.clone()
+    } else {
+        vec![call(ISOLATE_BOOTSTRAP, &[], "v0")]
+    };
     if let Some(symbol) = &input.sys_initializer {
         attached.push(call(symbol, &[], "v9"));
     }
@@ -274,9 +283,10 @@ fn build(
         bind_registry(guard(attached, true), &input.registry_imports),
     ));
     let mut isolate = bootstrap.clone();
+    isolate.extend(constants);
     isolate.extend([none("v9"), operands(OpKind::Ret, &["v9"], None)]);
     functions.push(function(
-        "molt_isolate_bootstrap",
+        ISOLATE_BOOTSTRAP,
         FunctionReturnAbi::Value,
         guard(isolate, false),
     ));
@@ -298,7 +308,7 @@ impl super::OwnerSession {
         }
         let document = BackendIrDocument {
             ir: SimpleIR {
-                functions: build(input, minor)?,
+                functions: build(input, minor, self.source_constants())?,
                 profile: None,
             },
             module_registry: None,
@@ -358,7 +368,7 @@ mod tests {
     fn each_application_entry_matches_the_previous_operation_stream() {
         for (name, baseline) in baselines() {
             let minor = TargetMinor::from_minor(baseline.minor).unwrap();
-            let actual = build(&baseline.request, minor).unwrap();
+            let actual = build(&baseline.request, minor, Vec::new()).unwrap();
             assert_eq!(
                 rmp_serde::to_vec_named(&actual).unwrap(),
                 rmp_serde::to_vec_named(&baseline.functions).unwrap(),
@@ -423,9 +433,9 @@ mod tests {
         let mut cases = baselines();
         let mut source = cases.remove("source_named").unwrap().request;
         source.registry_imports = cases.remove("script").unwrap().request.registry_imports;
-        assert!(build(&source, TargetMinor::from_minor(13).unwrap()).is_err());
+        assert!(build(&source, TargetMinor::from_minor(13).unwrap(), Vec::new()).is_err());
         let mut compiled = cases.remove("named_full_spawn").unwrap().request;
         compiled.registry_imports[0].symbol = "different_provider".into();
-        assert!(build(&compiled, TargetMinor::from_minor(14).unwrap()).is_err());
+        assert!(build(&compiled, TargetMinor::from_minor(14).unwrap(), Vec::new()).is_err());
     }
 }

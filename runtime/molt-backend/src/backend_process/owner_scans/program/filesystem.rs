@@ -101,6 +101,23 @@ impl DiscoveredSources {
         })
     }
 
+    pub(super) fn source_constants(&self) -> Vec<molt_ir::OpIR> {
+        let plan = self.lowering.as_ref().expect("held lowering plan");
+        let mut ops = Vec::new();
+        let mut next = 10;
+        for source in self.sources.values() {
+            if plan.dependencies.contains_key(&source.input.id) {
+                molt_backend::source_bodies::emit_tuple_constants(
+                    &source.input.source,
+                    &source.input.name,
+                    &mut next,
+                    &mut ops,
+                );
+            }
+        }
+        ops
+    }
+
     /// Project the held graph for the caller: one wire slot per module, in
     /// name order, with locations against the request's root table.
     fn selection(

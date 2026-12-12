@@ -20,6 +20,8 @@ use crate::module_names::{InitializerShape, ModuleFunction, initializer_shape};
 use crate::tree::{Constant, Node, NodeId, Position, SourceKey, Tree};
 use crate::{ParseRefusal, PythonString, TargetMinor, canonical, lower, parse_module, symtable};
 
+mod constants;
+pub use constants::{TupleConstant, TupleConstants, TupleId};
 mod call_sites;
 mod demand;
 mod demand_flow;
@@ -51,6 +53,7 @@ pub struct ProgramSource {
     table: OnceLock<ModuleTable>,
     owners: OnceLock<owners::OwnerIndex>,
     call_sites: OnceLock<call_sites::CallSites>,
+    tuples: OnceLock<TupleConstants>,
 }
 
 /// One class statement's source and the lexical activation that executes it.
@@ -76,16 +79,17 @@ pub struct ClassStatementPlan<'a> {
 
 /// One function definition's publication inputs. The executable body may
 /// come from a different lowering tier but must belong to this exact owner.
-pub struct CallableStatementPlan<'a> {
+pub struct CallableDefinitionPlan<'a> {
     pub owner: NodeId,
     pub definition: &'a Declaration,
     pub scope: ScopeId,
     pub enclosing: ScopeId,
-    pub binding: &'a str,
-    pub binding_storage: Storage,
+    /// Only a named definition stores its value in the enclosing scope.
+    pub binding: Option<(&'a str, Storage)>,
     pub name: &'a str,
     pub qualname: Cow<'a, str>,
-    pub arguments: NodeId,
+    /// A generator expression instead takes its outer iterator implicitly.
+    pub arguments: Option<NodeId>,
     pub decorators: &'a [NodeId],
     pub parameters: &'a [NodeId],
     pub statements: &'a [NodeId],
@@ -388,6 +392,7 @@ impl CanonicalProgramSyntax {
                 table: OnceLock::new(),
                 owners: OnceLock::new(),
                 call_sites: OnceLock::new(),
+                tuples: OnceLock::new(),
             }),
             Err(error) => Err(Box::new((tree, error))),
         }
@@ -395,6 +400,11 @@ impl CanonicalProgramSyntax {
 }
 
 impl ProgramSource {
+    /// All code objects compiled from a source share its constant identities.
+    pub fn tuple_constants(&self) -> &TupleConstants {
+        self.tuples.get_or_init(|| TupleConstants::of(self.tree()))
+    }
+
     pub fn parse(text: &str, target: TargetMinor) -> Result<Self, ProgramSourceRefusal> {
         Self::parse_selected(text, target, &[])
     }
@@ -474,16 +484,25 @@ impl ProgramSource {
         let mut parts = Vec::new();
         loop {
             let scope = scopes.scope(current);
-            let (Node::ClassDef { name: binding, .. } | Node::FunctionDef { name: binding, .. }) =
-                self.tree.node(scope.node)
-            else {
-                return None;
+            let binding = match self.tree.node(scope.node) {
+                Node::ClassDef { name, .. } | Node::FunctionDef { name, .. } => {
+                    parts.push(self.tree.definition_name(scope.node)?);
+                    Some(name)
+                }
+                Node::Lambda { .. } => {
+                    parts.push(symtable::LAMBDA_NAME);
+                    None
+                }
+                Node::GeneratorExp { .. } => {
+                    parts.push(symtable::GENERATOR_NAME);
+                    None
+                }
+                _ => return None,
             };
-            parts.push(self.tree.definition_name(scope.node)?);
             let parent = self.enclosing_definition_scope(current)?;
             let parent_scope = scopes.scope(parent);
             if parent_scope.kind == ScopeKind::Module
-                || parent_scope.declarations.globals.contains(binding)
+                || binding.is_some_and(|name| parent_scope.declarations.globals.contains(name))
             {
                 break;
             }
@@ -559,40 +578,66 @@ impl ProgramSource {
     }
 
     /// Read the binding, signature and code layout for this definition occurrence.
-    pub fn callable_statement(&self, owner: NodeId) -> Option<CallableStatementPlan<'_>> {
-        let Node::FunctionDef {
-            name: binding,
-            args,
-            body,
-            decorator_list,
-            type_params,
-            returns,
-            ..
-        } = self.tree.node(owner)
-        else {
-            return None;
-        };
+    pub fn callable_definition(&self, owner: NodeId) -> Option<CallableDefinitionPlan<'_>> {
+        let (binding, name, arguments, decorators, parameters, statements, returns) =
+            match self.tree.node(owner) {
+                Node::FunctionDef {
+                    name,
+                    args,
+                    body,
+                    decorator_list,
+                    type_params,
+                    returns,
+                    ..
+                } => (
+                    Some(name.as_ref()),
+                    self.tree.definition_name(owner)?,
+                    Some(*args),
+                    decorator_list.as_ref(),
+                    type_params.as_ref(),
+                    body.as_ref(),
+                    *returns,
+                ),
+                Node::Lambda { args, .. } => (
+                    None,
+                    symtable::LAMBDA_NAME,
+                    Some(*args),
+                    &[][..],
+                    &[][..],
+                    &[][..],
+                    None,
+                ),
+                Node::GeneratorExp { .. } => (
+                    None,
+                    symtable::GENERATOR_NAME,
+                    None,
+                    &[][..],
+                    &[][..],
+                    &[][..],
+                    None,
+                ),
+                _ => return None,
+            };
         let scopes = self.scopes();
         let scope = scopes.scope_of(owner)?;
         let enclosing = self.enclosing_definition_scope(scope)?;
         let position = self.tree.position(owner)?;
         let named = self.code_metadata.functions.get(&owner)?;
-        Some(CallableStatementPlan {
+        Some(CallableDefinitionPlan {
             owner,
             definition: named.get(&self.tree, owner)?,
             scope,
             enclosing,
-            binding,
-            binding_storage: scopes.storage(enclosing, binding),
-            name: self.tree.definition_name(owner)?,
+            binding: binding.map(|name| (name, scopes.storage(enclosing, name))),
+            name,
             qualname: self.definition_qualname(owner)?,
-            arguments: *args,
-            decorators: decorator_list,
-            parameters: type_params,
-            statements: body,
-            returns: *returns,
+            arguments,
+            decorators,
+            parameters,
+            statements,
+            returns,
             position,
-            first_line: self.definition_first_line(position.line, decorator_list),
+            first_line: self.definition_first_line(position.line, decorators),
             code: self.code_name_layout(owner)?,
             has_import_statement: named.has_import_statement,
         })
@@ -623,7 +668,7 @@ impl ProgramSource {
         self.table().callable_declaration(&self.tree, owner)
     }
 
-    pub fn named_callable_kind(&self, owner: NodeId) -> Option<FunctionKind> {
+    pub fn callable_kind(&self, owner: NodeId) -> Option<FunctionKind> {
         self.code_metadata.functions.get(&owner).map(|row| row.kind)
     }
 
@@ -1446,7 +1491,7 @@ mod tests {
         };
         let owner = body[0];
         assert_eq!(
-            source.named_callable_kind(owner),
+            source.callable_kind(owner),
             Some(FunctionKind::AsyncGenerator)
         );
         let declaration = source.callable_declaration(owner).unwrap();
@@ -1831,16 +1876,16 @@ mod tests {
         let Node::Module { body } = source.tree.node(Tree::ROOT) else {
             unreachable!()
         };
-        let maker = source.callable_statement(body[0]).unwrap();
+        let maker = source.callable_definition(body[0]).unwrap();
         let class = source.class_statement(maker.statements[0]).unwrap();
         let [first, second] = class.statements else {
             unreachable!()
         };
-        let generator = source.callable_statement(*first).unwrap();
-        let asynchronous = source.callable_statement(*second).unwrap();
+        let generator = source.callable_definition(*first).unwrap();
+        let asynchronous = source.callable_definition(*second).unwrap();
         assert_eq!(class.enclosing, maker.scope);
         assert_eq!(class.binding_storage, Storage::Fast);
-        assert_eq!(generator.binding_storage, Storage::ClassNamespace);
+        assert_eq!(generator.binding, Some(("same", Storage::ClassNamespace)));
         assert_eq!(generator.enclosing, asynchronous.enclosing);
         assert_ne!(generator.scope, asynchronous.scope);
         assert_ne!(generator.definition.owner, asynchronous.definition.owner);
@@ -1867,7 +1912,7 @@ mod tests {
             let Node::Module { body } = source.tree.node(Tree::ROOT) else {
                 unreachable!()
             };
-            let build = source.callable_statement(body[0]).unwrap();
+            let build = source.callable_definition(body[0]).unwrap();
             assert_eq!(
                 build.code.cellvars,
                 ["z", "shared", "key", "tail", "options", "alpha", "zebra"],
@@ -1895,7 +1940,7 @@ mod tests {
         let Node::Module { body } = source.tree.node(Tree::ROOT) else {
             unreachable!()
         };
-        let build = source.callable_statement(body[0]).unwrap();
+        let build = source.callable_definition(body[0]).unwrap();
         let class = source.class_statement(build.statements[0]).unwrap();
         assert_eq!(class.code.freevars, ["captured", "changed", "shared"]);
         assert!(class.code.names.contains(&"shared"));
@@ -2021,7 +2066,7 @@ mod tests {
                 unreachable!();
             };
             let class = source.class_statement(body[0]).unwrap();
-            let method = source.callable_statement(class.statements[1]).unwrap();
+            let method = source.callable_definition(class.statements[1]).unwrap();
             if target.minor() >= 14 {
                 assert_eq!(
                     class.code.cellvars,

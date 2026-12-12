@@ -14,7 +14,7 @@
 # The compile request and response envelopes (`jobs`, `health`, ...) are still
 # hand-written on both sides; HF-994 migrates them here.
 
-version = 41
+version = 42
 
 [[enum]]
 name = "SyntaxRefusalKind"
@@ -48,7 +48,6 @@ variants = [
   "call_binding",
   "import_decision",
   "callable_import_integration",
-  "literal_representation",
   "ambiguous_owner",
   "reserved_name_write",
 ]

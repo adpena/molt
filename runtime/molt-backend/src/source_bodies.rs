@@ -11,7 +11,7 @@ pub use module_initializer::{
     ModuleCallableDeclarations, ModuleImportPolicy, ModuleInitializer, ModuleInitializerInput,
     ModuleInitializerPlan, ModuleInitializerRefusal, ModuleInvocation, ModulePublicationRefusal,
     NamedEntry, NestedBody, RequestedCallableBody, SourceCallableExecutables, TaskLocal,
-    lower_module_initializer, plan_module_initializer,
+    emit_tuple_constants, lower_module_initializer, plan_module_initializer,
 };
 use molt_ir::tir::lowering_model::Exit;
 use protected::Region;
@@ -55,7 +55,6 @@ pub enum BodyRefusal {
     CallBinding,
     ImportDecision,
     CallableImportIntegration,
-    LiteralRepresentation,
     AmbiguousOwner,
     ReservedNameWrite,
 }
@@ -324,7 +323,8 @@ struct Emitter<'t> {
     reserved_code_symbols: Option<&'t BTreeSet<&'t str>>,
     used_global_slots: BTreeMap<String, Option<u32>>,
     module_imports: ModuleImportPolicy<'t>,
-    constant_tuples: module_initializer::ConstantTuples,
+    source: &'t ProgramSource,
+    constant_owner: &'t str,
     used_module_imports: Vec<ImportDependency>,
     /// The innermost statement or expression whose lowering refused first.
     refusal_node: Option<NodeId>,
@@ -360,6 +360,7 @@ type Lowered<T> = Result<T, BodyRefusal>;
 impl<'t> Emitter<'t> {
     fn new(
         source: &'t ProgramSource,
+        constant_owner: &'t str,
         slots: HashMap<String, usize>,
         module_imports: ModuleImportPolicy<'t>,
     ) -> Self {
@@ -392,7 +393,8 @@ impl<'t> Emitter<'t> {
             reserved_code_symbols: None,
             used_global_slots: BTreeMap::new(),
             module_imports,
-            constant_tuples: module_initializer::ConstantTuples::default(),
+            source,
+            constant_owner,
             used_module_imports: Vec::new(),
             refusal_node: None,
         }
@@ -442,7 +444,12 @@ impl<'t> Emitter<'t> {
                 (Some(declaration), namespace, reserved)
             }
         };
-        let mut emitter = Self::new(source, slots, namespace.input.imports);
+        let mut emitter = Self::new(
+            source,
+            namespace.input.module,
+            slots,
+            namespace.input.imports,
+        );
         emitter.namespace = Some(namespace);
         emitter.reserved_code_symbols = Some(reserved);
         emitter.callable_scope = Some((scopes, scope));
@@ -1863,20 +1870,42 @@ impl<'t> Emitter<'t> {
                 )?;
                 Ok(result)
             }
+            Node::GeneratorExp { generators, .. } => {
+                let function = self
+                    .emit_callable(id)?
+                    .ok_or(BodyRefusal::DeclarationLayout)?;
+                let Node::Comprehension {
+                    iter,
+                    is_async: false,
+                    ..
+                } = self.tree.node(generators[0])
+                else {
+                    return Err(BodyRefusal::StatefulAsyncIteration);
+                };
+                // The outer iterator is acquired before returning the generator.
+                // Neither the inner iterables nor filters run until next().
+                let position = self.tree.position(*iter).ok_or(BodyRefusal::Expression)?;
+                let iterator = self.acquire_iterator(*iter, position)?;
+                Ok(Operand::owned(self.emit_value(
+                    OpKind::CallFunc,
+                    [function, iterator],
+                    pos,
+                )))
+            }
+            Node::Lambda { .. } => self
+                .emit_callable(id)?
+                .map(Operand::owned)
+                .ok_or(BodyRefusal::DeclarationLayout),
             Node::ListComp { .. } | Node::SetComp { .. } | Node::DictComp { .. }
                 if self.callable_scope.is_some() && self.stateful.is_none() =>
             {
                 self.comprehension(id)
             }
             Node::JoinedStr { values } => self.joined_string(values, pos),
-            Node::Tuple {
-                elts,
-                ctx: Ctx::Load,
-            } if self.module_layout.is_some()
-                && molt_discovery::module_names::constant_tuple_elements(self.tree, elts) =>
+            Node::Tuple { ctx: Ctx::Load, .. }
+                if self.source.tuple_constants().at(id).is_some() =>
             {
-                // These constants require the code object's identity pool.
-                Err(BodyRefusal::LiteralRepresentation)
+                self.load_tuple(id, pos).map(Operand::owned)
             }
             Node::Tuple {
                 elts,

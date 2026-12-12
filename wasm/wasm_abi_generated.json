@@ -11644,6 +11644,14 @@
       "context": "Attached",
       "physical_symbol": "molt_module_capi_register__molt_context_66fa900595616b00"
     },
+    "molt_module_constant": {
+      "context": "Attached",
+      "physical_symbol": "molt_module_constant__molt_context_66fa900595616b00"
+    },
+    "molt_module_constants_install": {
+      "context": "Attached",
+      "physical_symbol": "molt_module_constants_install__molt_context_66fa900595616b00"
+    },
     "molt_module_create": {
       "context": "Attached",
       "physical_symbol": "molt_module_create__molt_context_66fa900595616b00"
@@ -20182,6 +20190,8 @@
     "module_cache_del": "molt_module_cache_del__molt_context_66fa900595616b00",
     "module_cache_get": "molt_module_cache_get__molt_context_66fa900595616b00",
     "module_cache_set": "molt_module_cache_set__molt_context_66fa900595616b00",
+    "module_constant": "molt_module_constant__molt_context_66fa900595616b00",
+    "module_constants_install": "molt_module_constants_install__molt_context_66fa900595616b00",
     "module_del_global": "molt_module_del_global__molt_context_66fa900595616b00",
     "module_del_global_if_present": "molt_module_del_global_if_present__molt_context_66fa900595616b00",
     "module_delattr": "molt_module_delattr__molt_context_66fa900595616b00",
@@ -23231,6 +23241,8 @@
     "molt_module_capi_get_state__molt_context_66fa900595616b00": "molt_module_capi_get_state__molt_context_66fa900595616b00",
     "molt_module_capi_register": "molt_module_capi_register",
     "molt_module_capi_register__molt_context_66fa900595616b00": "molt_module_capi_register__molt_context_66fa900595616b00",
+    "molt_module_constant__molt_context_66fa900595616b00": "molt_module_constant__molt_context_66fa900595616b00",
+    "molt_module_constants_install__molt_context_66fa900595616b00": "molt_module_constants_install__molt_context_66fa900595616b00",
     "molt_module_create": "molt_module_create",
     "molt_module_create__molt_context_66fa900595616b00": "molt_module_create__molt_context_66fa900595616b00",
     "molt_module_del_global__molt_context_66fa900595616b00": "molt_module_del_global__molt_context_66fa900595616b00",

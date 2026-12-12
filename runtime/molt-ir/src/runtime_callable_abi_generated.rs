@@ -22285,6 +22285,14 @@ pub fn runtime_execution_abi(logical: &str) -> Option<RuntimeExecutionAbi> {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_module_capi_register__molt_context_66fa900595616b00",
         },
+        "molt_module_constant" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_module_constant__molt_context_66fa900595616b00",
+        },
+        "molt_module_constants_install" => RuntimeExecutionAbi {
+            context: RuntimeExecutionContext::Attached,
+            physical_symbol: "molt_module_constants_install__molt_context_66fa900595616b00",
+        },
         "molt_module_create" => RuntimeExecutionAbi {
             context: RuntimeExecutionContext::Attached,
             physical_symbol: "molt_module_create__molt_context_66fa900595616b00",
