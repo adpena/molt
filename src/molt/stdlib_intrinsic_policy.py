@@ -23,11 +23,15 @@ from molt.compiler_analysis.python_namespace_writes import (
     python_package_name,
 )
 from collections import deque
-from collections.abc import Callable, Iterable
+from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from pathlib import Path
 from types import MappingProxyType
-from typing import Mapping, cast
+from typing import TYPE_CHECKING, Mapping, cast
+
+if TYPE_CHECKING:
+    from molt.cli.module_source import PythonSourceSnapshot
+    from molt.cli.syntax_facts import SyntaxFactsTable
 
 from molt.target_python import TargetPythonVersion, _parse_source_for_target
 from molt.compiler_analysis.python_imports import (
@@ -638,35 +642,27 @@ def stdlib_module_import_evidence(
     ).import_evidence
 
 
-def _stdlib_module_source_tree(
+def _namespace_source(
     module_name: str,
     path: Path,
-    *,
     target_python: TargetPythonVersion,
-    source: str | bytes | None = None,
-) -> ast.Module:
+    source: bytes | None = None,
+) -> PythonSourceSnapshot:
+    from molt.cli.module_source import PythonSourceSnapshot
+
     try:
-        if source is None:
-            source = path.read_bytes()
-    except (OSError, UnicodeError) as exc:
+        snapshot = (
+            PythonSourceSnapshot.capture(path)
+            if source is None
+            else PythonSourceSnapshot(path, source)
+        )
+        _ = snapshot.text  # Keep decode errors inside the source diagnostic.
+        return snapshot
+    except (OSError, UnicodeError, SyntaxError) as exc:
         raise UnresolvedStaticImportError(
             f"stdlib intrinsic import evidence ({module_name}: {path}, "
             f"Python {target_python.short}) cannot read source: {exc}"
         ) from exc
-
-    try:
-        tree = _parse_source_for_target(
-            source,
-            filename=str(path),
-            target_python=target_python,
-        )
-    except SyntaxError as exc:
-        raise UnresolvedStaticImportError(
-            f"stdlib intrinsic import evidence ({module_name}: {path}:{exc.lineno}, "
-            f"Python {target_python.short}) cannot parse source: {exc.msg}"
-        ) from exc
-
-    return tree
 
 
 def stdlib_module_namespace_summary(
@@ -675,42 +671,20 @@ def stdlib_module_namespace_summary(
     *,
     target_python: TargetPythonVersion,
     source: str | bytes | None = None,
-    admission: _PythonAstDigestAdmission | None = None,
+    table: SyntaxFactsTable | None = None,
 ) -> PythonNamespaceSummary:
-    """The module's raw namespace summary from the Rust producer, seeded into
-    ``admission`` when the caller scans the same source."""
-    from molt.cli.module_source import PythonSourceSnapshot
+    """Read the raw Rust summary, before graph-specific refinement."""
     from molt.cli.syntax_facts import default_syntax_facts_table
 
-    try:
-        if isinstance(source, str):
-            text, file_path, utf8_file = source, None, False
-        else:
-            snapshot = PythonSourceSnapshot(
-                path, path.read_bytes() if source is None else source
-            )
-            text = snapshot.text
-            file_path = path if source is None else None
-            utf8_file = source is None and snapshot.utf8_file
-    except (OSError, UnicodeError, SyntaxError) as exc:
-        raise UnresolvedStaticImportError(
-            f"stdlib intrinsic import evidence ({module_name}: {path}, "
-            f"Python {target_python.short}) cannot read source: {exc}"
-        ) from exc
-    table = default_syntax_facts_table()
-    package = python_package_name(module_name, is_package=path.name == "__init__.py")
-    if admission is not None:
-        return table.seed_namespace_summary(
-            admission,
-            text,
-            target_python,
-            file_path,
-            utf8_file=utf8_file,
-            package=package,
-        )
-    summary = table.namespace_summary(
-        text, target_python, file_path, utf8_file=utf8_file, package=package
+    text = (
+        source
+        if isinstance(source, str)
+        else _namespace_source(module_name, path, target_python, source).text
     )
+    if table is None:
+        table = default_syntax_facts_table()
+    package = python_package_name(module_name, is_package=path.name == "__init__.py")
+    summary = table.namespace_summary(text, target_python, package=package)
     if summary is None:
         raise UnresolvedStaticImportError(
             f"stdlib intrinsic import evidence ({module_name}: {path}, "
@@ -721,6 +695,9 @@ def stdlib_module_namespace_summary(
 
 @dataclass(frozen=True, slots=True)
 class StdlibNamespaceInventory:
+    producer: str | None
+    target_python: TargetPythonVersion
+    snapshots: Mapping[str, PythonSourceSnapshot]
     module_graph: Mapping[str, Path]
     summaries: Mapping[str, PythonNamespaceSummary]
     premises: Mapping[str, PythonNamespacePremise]
@@ -730,24 +707,45 @@ def stdlib_namespace_inventory(
     module_graph: Mapping[str, Path],
     *,
     target_python: TargetPythonVersion,
-    namespace_provider: Callable[[str, Path], PythonNamespaceSummary] | None = None,
 ) -> StdlibNamespaceInventory:
     """Derive one premise over an explicit complete inventory, without discovery.
 
-    Only summaries survive each source visit; no whole-inventory AST retention
-    or binding-analysis warmup is needed. Package bindings include extension
-    modules and namespace descendants from the same supplied topology.
+    Hold source bytes and raw summaries together until classification. No
+    Python AST crosses this boundary. Package bindings include extensions
+    and namespace descendants from the same supplied topology.
     """
-    summaries = {
-        name: (
-            namespace_provider(name, path)
-            if namespace_provider is not None
-            else stdlib_module_namespace_summary(
-                name, path, target_python=target_python
-            )
+    from molt.cli.syntax_facts import default_syntax_facts_table
+
+    # One Rust wave over the captured texts. Relative imports still distinguish
+    # two identical files in different packages.
+    table = default_syntax_facts_table()
+    captured: dict[Path, PythonSourceSnapshot] = {}
+    snapshots: dict[str, PythonSourceSnapshot] = {}
+    for name, path in module_graph.items():
+        if not path or path.suffix != ".py":
+            continue
+        if path not in captured:
+            captured[path] = _namespace_source(name, path, target_python)
+        item = snapshots[name] = captured[path]
+        table.expect(
+            item.text,
+            target_python,
+            item.path,
+            utf8_file=item.utf8_file,
+            package=python_package_name(
+                name, is_package=item.path.name == "__init__.py"
+            ),
         )
-        for name, path in module_graph.items()
-        if path and path.suffix == ".py"
+    table.flush()
+    summaries = {
+        name: stdlib_module_namespace_summary(
+            name,
+            item.path,
+            target_python=target_python,
+            source=item.text,
+            table=table,
+        )
+        for name, item in snapshots.items()
     }
     writes = graph_python_namespace_writes(
         (
@@ -764,14 +762,19 @@ def stdlib_namespace_inventory(
             children.setdefault(parent, set()).add(child)
             parent, _, child = parent.rpartition(".")
     return StdlibNamespaceInventory(
+        table.producer_fingerprint() if snapshots else None,
+        target_python,
+        MappingProxyType(snapshots),
         MappingProxyType(dict(module_graph)),
         MappingProxyType(summaries),
         MappingProxyType(
             {
+                # Inventory scans read the same binding view as discovery.
+                # Never repeat graph-wide lowering facts in per-source records.
                 name: writes.premise(
-                    module_graph[name], frozenset(children.get(name, ()))
-                )
-                for name in summaries
+                    item.path, frozenset(children.get(name, ()))
+                ).scan_view(table.universe(item.text, target_python))
+                for name, item in snapshots.items()
             }
         ),
     )
@@ -783,19 +786,39 @@ def stdlib_module_intrinsic_facts(
     *,
     target_python: TargetPythonVersion,
     source: str | bytes | None = None,
+    namespace_summary: PythonNamespaceSummary | None = None,
     namespace_premise: PythonNamespacePremise | None = None,
 ) -> StdlibModuleIntrinsicFacts:
-    tree = _stdlib_module_source_tree(
-        module_name, path, target_python=target_python, source=source
-    )
+    if namespace_summary is not None and not isinstance(source, bytes):
+        raise ValueError(
+            "precomputed namespace facts require the captured source bytes"
+        )
+    if source is None:
+        source = _namespace_source(module_name, path, target_python).content
+    try:
+        tree = _parse_source_for_target(
+            source,
+            filename=str(path),
+            target_python=target_python,
+        )
+    except SyntaxError as exc:
+        raise UnresolvedStaticImportError(
+            f"stdlib intrinsic import evidence ({module_name}: {path}:{exc.lineno}, "
+            f"Python {target_python.short}) cannot parse source: {exc.msg}"
+        ) from exc
+
     use = _intrinsic_use_from_tree(tree)
     admission = _PythonAstDigestAdmission(tree)
-    namespace_summary = stdlib_module_namespace_summary(
-        module_name,
-        path,
-        target_python=target_python,
-        source=source,
-        admission=admission,
+    if namespace_summary is None:
+        namespace_summary = stdlib_module_namespace_summary(
+            module_name,
+            path,
+            target_python=target_python,
+            source=source,
+        )
+    package = python_package_name(module_name, is_package=path.name == "__init__.py")
+    admission.namespace_summaries[target_python.feature_version, package] = (
+        namespace_summary
     )
     evidence = _stdlib_module_import_evidence_from_tree(
         module_name,
@@ -1033,38 +1056,35 @@ def classify_stdlib_module_statuses(
     module_graph: Mapping[str, Path],
     *,
     target_python: TargetPythonVersion,
-    facts_provider: Callable[
-        [str, Path, PythonNamespacePremise], StdlibModuleIntrinsicFacts
-    ]
-    | None = None,
     namespace_inventory: StdlibNamespaceInventory | None = None,
 ) -> StdlibIntrinsicClassification:
-    inventory = namespace_inventory or stdlib_namespace_inventory(
-        module_graph, target_python=target_python
+    """Classify the source facts for one closed namespace inventory."""
+    from molt.cli.cache_fingerprints import _source_tree_fingerprint_transaction
+    from molt.cli.module_graph_cache import stdlib_intrinsic_source_facts_inventory
+    from molt.cli.syntax_facts import (
+        default_syntax_facts_table,
+        operation_syntax_facts_table,
     )
-    if inventory.module_graph != module_graph:
+
+    if namespace_inventory is not None and (
+        namespace_inventory.module_graph != module_graph
+        or namespace_inventory.target_python != target_python
+    ):
         raise ValueError(
             "namespace inventory does not match the classified module graph"
         )
-    facts = {
-        module_name: (
-            facts_provider(module_name, path, inventory.premises[module_name])
-            if facts_provider is not None
-            else stdlib_module_intrinsic_facts(
-                module_name,
-                path,
-                target_python=target_python,
-                namespace_premise=inventory.premises[module_name],
-            )
+    with _source_tree_fingerprint_transaction():
+        operation_syntax_facts_table(default_syntax_facts_table())
+        inventory = stdlib_namespace_inventory(
+            module_graph, target_python=target_python
         )
-        for module_name, path in module_graph.items()
-        if path and path.suffix == ".py"
-    }
-    for name, fact in facts.items():
-        if fact.namespace_summary != inventory.summaries[name]:
-            raise UnresolvedStaticImportError(
-                f"stdlib namespace changed during classification: {name}: {module_graph[name]}"
-            )
+        if namespace_inventory is not None:
+            for name, summary in inventory.summaries.items():
+                if summary != namespace_inventory.summaries[name]:
+                    raise UnresolvedStaticImportError(
+                        f"stdlib namespace changed during classification: {name}: {module_graph[name]}"
+                    )
+        facts = stdlib_intrinsic_source_facts_inventory(inventory, inventory.premises)
     from molt.cli.module_import_scanner import _complete_import_scan
     from molt.cli.module_resolution import _ModuleResolutionCache
 
