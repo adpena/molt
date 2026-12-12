@@ -129,7 +129,8 @@ buffer kernels, behind the gate in
 
 - Farm jobs carry the planner's resource and target effects into placement.
   Respect live leases across controller changes and bound overtaking in
-  both queues. Share owned build stores and retire each builder's private
+  both queues. Close a recorded refusal so the next repair can run.
+  Share owned build stores and retire each builder's private
   state with its run.
   Extend the [matched restore measurement](docs/design/storage_authority.md#disposable-builders)
   to heavy compiler builds and the full landing budget.

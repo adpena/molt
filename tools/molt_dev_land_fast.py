@@ -31,7 +31,13 @@ from collections.abc import Callable, Sequence
 
 from tools import landing_receipt
 from tools.cross_run import HostOS
-from tools.driver_errors import EXIT_FAIL, EXIT_OK, CandidateFailure, DriverError
+from tools.driver_errors import (
+    EXIT_FAIL,
+    EXIT_OK,
+    CandidateFailure,
+    DriverError,
+    StopReason,
+)
 from tools.molt_dev_common import (
     COMMAND_TIMEOUT_EXIT,
     _fail,
@@ -68,17 +74,6 @@ class FastStage(StrEnum):
     PRECHECK = "precheck"
     CATCH_UP = "catch_up"
     PUBLISH = "publish"
-
-
-class StopReason(StrEnum):
-    """Why a fast landing stopped: the candidate, a refusal, or a run that
-    could not finish."""
-
-    CANDIDATE = "candidate"  # a check the change's own commits decide
-    REFUSED = "refused"  # any other DriverError: a guard, Git, the host
-    INCOMPLETE = "incomplete"  # the try run did not run every gate
-    RED_MAIN = "red_main"  # main's post-submit failures did not all run
-    MAIN_MOVED = "main_moved"  # main moved during every attempt
 
 
 @dataclass
