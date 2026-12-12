@@ -3898,3 +3898,32 @@ slot present and agrees on its reaching write. A taken check prevents removal
 of an earlier store that it can observe. A later load in the same block cannot
 supply a result to a path that skipped it. Registration alone executes no
 transfer. Cycles and disagreement retain the memory phi.
+
+### Superseded: the effect-row stack (2026-12-08)
+
+Before the 2026-12-09 ruling, slices 1a-1e built one effect lattice for
+every runtime entry and opcode. None landed; the typed exception body above
+replaced them. What was tried, for reuse:
+
+- 1a (`be21355fc3`, `cf50d83b42`): `runtime/python_effects.toml` schema 2,
+  14 behaviour bits and 14 location classes (42 of 64 bits); each
+  `runtime_abi.toml` entry gets `effects = { writes, may }`; an entry without
+  a row is TOP; capabilities `read_only` and `will_return` drive LLVM
+  `memory(read)` and `willreturn`. Hand-written +503/-207 lines.
+- 1c (`be4a2bd3c1`): every operation's effects read as one effect row.
+- 1d (`754e6dd756`): a reach bit `reaches_unrooted_storage` separates what
+  kind of storage an op touches from whose; `may_access_arbitrary_heap`
+  becomes heap and reach; 22 impure opcodes get their own rows;
+  `deterministic` forbids `allocates`.
+- 1e (`17734e64b9`, findings run): a test that every opcode row covers the
+  runtime entries its lowering links. Findings, already in HF-1081: the
+  guard does not see bodies that `define_helper` builds, and review found
+  three false runtime rows.
+- 1b witness op `UnchangedAcrossCall` (`8d62ab2287`): shelved unbuilt. No
+  CallRuntime op reaches `mem_gvn` (`pass_manager.rs:560` runs it before
+  `checked_int_loops` and `fast_path_expansion` create the only row-narrowed
+  calls), and `exception_pending` is already `OpCode::ExceptionPending` with
+  `MemRole::None`.
+
+Harvested 2026-12-12 from branches `hf1081-1e-v5` and
+`wip/hf1081-unchanged-across-call`.
