@@ -7,11 +7,11 @@ mod protected;
 mod publication;
 use module_initializer::ImportDependency;
 pub use module_initializer::{
-    CallableFrameContract, FixedImportRow, ImportHook, ModuleCallableDeclarations,
-    ModuleImportPolicy, ModuleInitializer, ModuleInitializerInput, ModuleInitializerPlan,
-    ModuleInitializerRefusal, ModuleInvocation, ModulePublicationRefusal, NamedEntry,
-    RequestedCallableBody, SourceCallableExecutables, TaskLocal, lower_module_initializer,
-    plan_module_initializer,
+    CallableFrameContract, FixedImportRow, ImportDependencies, ImportHook,
+    ModuleCallableDeclarations, ModuleImportPolicy, ModuleInitializer, ModuleInitializerInput,
+    ModuleInitializerPlan, ModuleInitializerRefusal, ModuleInvocation, ModulePublicationRefusal,
+    NamedEntry, RequestedCallableBody, SourceCallableExecutables, TaskLocal,
+    lower_module_initializer, plan_module_initializer,
 };
 use molt_ir::tir::lowering_model::Exit;
 use protected::Region;
@@ -144,7 +144,10 @@ impl Serialize for SourceOp {
     }
 }
 
-pub fn lower_callable_bodies(source: &ProgramSource) -> CallableBodies {
+pub fn lower_callable_bodies(
+    source: &ProgramSource,
+    imports: ModuleImportPolicy<'_>,
+) -> CallableBodies {
     let mut result = CallableBodies {
         admitted: Vec::new(),
         refused: Vec::new(),
@@ -153,13 +156,21 @@ pub fn lower_callable_bodies(source: &ProgramSource) -> CallableBodies {
         debug_assert!(owner.line > 0);
         let body = node
             .ok_or((BodyRefusal::AmbiguousOwner, None))
-            .and_then(|node| Emitter::lower(source, node, false, None, Emitter::statement));
+            .and_then(|node| Emitter::lower(source, node, false, BodyContext::Ordinary(imports)));
         match body {
             Ok(body) => result.admitted.push(body),
             Err((cause, node)) => result.refused.push(RefusedBody { owner, cause, node }),
         }
     }
     result
+}
+
+enum BodyContext<'a> {
+    Ordinary(ModuleImportPolicy<'a>),
+    Declared(
+        ModuleCallableContext<'a>,
+        module_initializer::NamespaceEmission<'a>,
+    ),
 }
 
 struct ModuleCallableContext<'a> {
@@ -275,6 +286,7 @@ struct Emitter<'t> {
     next_label: i64,
     regions: Vec<Region<'t>>,
     module: Option<String>,
+    namespace: Option<module_initializer::NamespaceEmission<'t>>,
     class_namespace: Option<ClassNamespace<'t>>,
     class_free_cell: Option<String>,
     stateful: Option<module_initializer::StatefulFrame<'t>>,
@@ -282,7 +294,7 @@ struct Emitter<'t> {
     module_layout: Option<(&'t str, &'t [String])>,
     reserved_code_symbols: Option<&'t BTreeSet<&'t str>>,
     used_global_slots: BTreeMap<String, Option<u32>>,
-    module_imports: Option<ModuleImportPolicy<'t>>,
+    module_imports: ModuleImportPolicy<'t>,
     constant_tuples: module_initializer::ConstantTuples,
     used_module_imports: Vec<ImportDependency>,
     /// The innermost statement or expression whose lowering refused first.
@@ -317,7 +329,11 @@ fn capture_uses(mut captures: Vec<CaptureSite>, ops: &[SourceOp]) -> Vec<Capture
 type Lowered<T> = Result<T, BodyRefusal>;
 
 impl<'t> Emitter<'t> {
-    fn new(source: &'t ProgramSource, slots: HashMap<String, usize>) -> Self {
+    fn new(
+        source: &'t ProgramSource,
+        slots: HashMap<String, usize>,
+        module_imports: ModuleImportPolicy<'t>,
+    ) -> Self {
         Self {
             tree: source.tree(),
             target: source.target(),
@@ -338,6 +354,7 @@ impl<'t> Emitter<'t> {
             next_label: NO_FRAME_FAILURE + 1,
             regions: Vec::new(),
             module: None,
+            namespace: None,
             class_namespace: None,
             class_free_cell: None,
             stateful: None,
@@ -345,7 +362,7 @@ impl<'t> Emitter<'t> {
             module_layout: None,
             reserved_code_symbols: None,
             used_global_slots: BTreeMap::new(),
-            module_imports: None,
+            module_imports,
             constant_tuples: module_initializer::ConstantTuples::default(),
             used_module_imports: Vec::new(),
             refusal_node: None,
@@ -357,8 +374,7 @@ impl<'t> Emitter<'t> {
         source: &'t ProgramSource,
         owner: NodeId,
         load_live_parameters: bool,
-        context: Option<ModuleCallableContext<'t>>,
-        mut statement: impl FnMut(&mut Self, NodeId) -> Lowered<StatementExit>,
+        context: BodyContext<'t>,
     ) -> Result<CallableBody, (BodyRefusal, Option<NodeId>)> {
         let tree = source.tree();
         let scopes = source.lexical_scopes();
@@ -390,9 +406,14 @@ impl<'t> Emitter<'t> {
             .enumerate()
             .map(|(i, p)| (p.clone(), i))
             .collect();
-        let mut emitter = Self::new(source, slots);
-        // Lexical storage belongs to the source revision. Only layout and
-        // import decisions have to wait for the module graph.
+        let (imports, context, namespace) = match context {
+            BodyContext::Ordinary(imports) => (imports, None, None),
+            BodyContext::Declared(declaration, namespace) => {
+                (declaration.imports, Some(declaration), Some(namespace))
+            }
+        };
+        let mut emitter = Self::new(source, slots, imports);
+        emitter.namespace = namespace;
         emitter.callable_scope = Some((scopes, scope));
         let class_free = context.as_ref().is_some_and(|context| context.class_free);
         // Slots belong to the code object, including assignments after a
@@ -419,7 +440,6 @@ impl<'t> Emitter<'t> {
         }
         if let Some(context) = context {
             emitter.module_layout = Some((context.module, context.global_layout));
-            emitter.module_imports = Some(context.imports);
             emitter.reserved_code_symbols = Some(context.reserved_code_symbols);
         }
         emitter.writable_frame = load_live_parameters;
@@ -465,7 +485,7 @@ impl<'t> Emitter<'t> {
                         if exit != StatementExit::Normal {
                             break;
                         }
-                        exit = statement(&mut emitter, stmt)?;
+                        exit = emitter.statement(stmt)?;
                     }
                     if exit != StatementExit::Return {
                         let value = emitter.literal(&Constant::None, None);
@@ -653,7 +673,15 @@ impl<'t> Emitter<'t> {
     }
 
     fn statement(&mut self, id: NodeId) -> Lowered<StatementExit> {
-        let lowered = self.statement_node(id);
+        let lowered = if self.namespace.is_some()
+            && matches!(
+                self.tree.node(id),
+                Node::ClassDef { .. } | Node::FunctionDef { .. }
+            ) {
+            self.emit_declaration(id)
+        } else {
+            self.statement_node(id)
+        };
         self.note_refusal(id, &lowered);
         lowered
     }
@@ -732,9 +760,7 @@ impl<'t> Emitter<'t> {
                 self.stringized_assignment(name, *annotation, *value, pos)?;
                 Ok(StatementExit::Normal)
             }
-            Node::If { test, body, orelse } => {
-                self.if_statement(*test, body, orelse, pos, Self::statement)
-            }
+            Node::If { test, body, orelse } => self.if_statement(*test, body, orelse, pos),
             Node::For {
                 is_async: false,
                 target,
@@ -835,7 +861,7 @@ impl<'t> Emitter<'t> {
                 self.push(OpIR::new(OpKind::EndIf), Some(pos));
                 Ok(StatementExit::Normal)
             }
-            Node::Import { .. } | Node::ImportFrom { .. } if self.module_imports.is_some() => {
+            Node::Import { .. } | Node::ImportFrom { .. } => {
                 self.import_statement(id, pos)?;
                 Ok(StatementExit::Normal)
             }
@@ -1006,7 +1032,7 @@ impl<'t> Emitter<'t> {
             iterator,
             after_else: None,
         });
-        if self.branch(body, pos, &mut Self::statement)? == StatementExit::Normal {
+        if self.branch(body, pos)? == StatementExit::Normal {
             self.push(OpIR::new(OpKind::LoopContinue), Some(pos));
         }
         self.push(OpIR::new(OpKind::LoopEnd), Some(pos));
@@ -1024,7 +1050,7 @@ impl<'t> Emitter<'t> {
         // The body need never run. In particular, a loop target with
         // no previous binding still contains the missing sentinel.
         self.join_homes(&entry);
-        let exhausted = self.branch(orelse, pos, &mut Self::statement)?;
+        let exhausted = self.branch(orelse, pos)?;
         if let Some(label) = after_else {
             self.emit_label(OpKind::Label, label, Some(pos));
             self.join_homes(&entry);
@@ -1363,18 +1389,17 @@ impl<'t> Emitter<'t> {
         body: &[NodeId],
         orelse: &[NodeId],
         pos: Position,
-        mut statement: impl FnMut(&mut Self, NodeId) -> Lowered<StatementExit>,
     ) -> Lowered<StatementExit> {
         let truth = self.condition(test)?;
         self.begin_if(truth.name, Some(pos));
         let entry = self.homes.clone();
-        let then_exit = self.branch(body, pos, &mut statement)?;
+        let then_exit = self.branch(body, pos)?;
         let mut taken = std::mem::replace(&mut self.homes, entry);
         self.homes.resize(self.slots.len(), Home::MaybeUnbound);
         let mut else_exit = StatementExit::Normal;
         if !orelse.is_empty() {
             self.push(OpIR::new(OpKind::Else), Some(pos));
-            else_exit = self.branch(orelse, pos, &mut statement)?;
+            else_exit = self.branch(orelse, pos)?;
         }
         self.push(OpIR::new(OpKind::EndIf), Some(pos));
         if then_exit == StatementExit::Normal {
@@ -1394,18 +1419,13 @@ impl<'t> Emitter<'t> {
         )
     }
 
-    fn branch(
-        &mut self,
-        statements: &[NodeId],
-        pos: Position,
-        statement: &mut impl FnMut(&mut Self, NodeId) -> Lowered<StatementExit>,
-    ) -> Lowered<StatementExit> {
+    fn branch(&mut self, statements: &[NodeId], pos: Position) -> Lowered<StatementExit> {
         let mut exit = StatementExit::Normal;
         for &stmt in statements {
             if exit != StatementExit::Normal {
                 break;
             }
-            exit = statement(self, stmt)?;
+            exit = self.statement(stmt)?;
             if exit == StatementExit::Return {
                 continue;
             }
@@ -2273,7 +2293,13 @@ mod tests {
     fn bodies(text: &str, minor: u8) -> CallableBodies {
         let target = TargetMinor::from_minor(minor).unwrap();
         let program = ProgramSource::parse(text, target).unwrap();
-        lower_callable_bodies(&program)
+        lower_callable_bodies(
+            &program,
+            ModuleImportPolicy {
+                fixed_rows: &BTreeMap::new(),
+                hook: ImportHook::ObserveFrame,
+            },
+        )
     }
 
     fn refused(lowered: &CallableBodies, cause: BodyRefusal) -> usize {

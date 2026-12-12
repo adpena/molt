@@ -350,6 +350,11 @@ impl OwnerSession {
         {
             return Err("duplicate program entry".into());
         }
+        if request.callables.is_some()
+            && (request.initializers.is_some() || request.application_entries.is_some())
+        {
+            return Err("callable publication follows initializer selection".into());
+        }
         if request.application_entries.is_some() && request.initializers.is_some() {
             return Err(
                 "application entries require the completed source initializer request".into(),
@@ -373,6 +378,7 @@ impl OwnerSession {
                     .is_some_and(|a| a.revision == request.revision)
             })
         {
+            let callables = self.publish_callables(target, request.callables.as_ref())?;
             let initializers = self.publish_initializers(
                 target,
                 request.target_sys_platform.as_deref(),
@@ -382,6 +388,7 @@ impl OwnerSession {
                 self.publish_application_entries(request.application_entries.as_ref(), target)?;
             let (projection_hits, layout_hits) = self.program.projections.apply(request);
             return Ok(wire::ProgramRevisionResponse {
+                callables,
                 revision: request.revision,
                 projection_hits,
                 layout_hits,
@@ -552,6 +559,7 @@ impl OwnerSession {
         } else {
             None
         };
+        let callables = self.publish_callables(target, request.callables.as_ref())?;
         let initializers = self.publish_initializers(
             target,
             request.target_sys_platform.as_deref(),
@@ -597,6 +605,7 @@ impl OwnerSession {
         }
         let (projection_hits, layout_hits) = self.program.projections.apply(request);
         Ok(wire::ProgramRevisionResponse {
+            callables,
             revision: request.revision,
             projection_hits,
             layout_hits,
@@ -827,6 +836,7 @@ mod tests {
     fn lowering_plan_uses_the_same_admitted_revision_as_execution() {
         let mut owners = OwnerSession::default();
         let mut request = wire::ProgramRevisionRequest {
+            callables: None,
             operation: 1,
             revision: 1,
             previous: None,
@@ -978,6 +988,7 @@ mod tests {
         assert!(!Arc::ptr_eq(&sliced_program, &resident.source));
 
         let mut request = wire::ProgramRevisionRequest {
+            callables: None,
             operation: 1,
             revision: 1,
             previous: None,
@@ -1037,6 +1048,7 @@ mod tests {
     fn resident_roots_reuse_answers_across_unrelated_catalog_insertion() {
         let mut owners = OwnerSession::default();
         let mut request = wire::ProgramRevisionRequest {
+            callables: None,
             operation: 1,
             revision: 1,
             previous: None,

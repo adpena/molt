@@ -552,7 +552,7 @@ def _run_frontend_parallel_layer_batches(
                 # here mirrors the serial worker (which already persists in-proc)
                 # so a retry pays only failed-step-forward. Content-addressed and
                 # idempotent; the shared tier survives a target/ wipe.
-                if result.get("ok") and not result.get("source_body_error", False):
+                if result.get("ok"):
                     result["function_digest_seeds"] = (
                         _write_parallel_persisted_module_lowering(
                             project_root=project_root,

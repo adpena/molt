@@ -268,6 +268,8 @@ class ModuleNamesFacts(
     functions: tuple[ModuleFunctionFacts, ...]
     # Sorted module symbols that are assigned, imported or define a namespace.
     initializer_bindings: tuple[str, ...]
+    # The source owns executable callable bodies.
+    has_callable_bodies: bool
     # An import can write names absent from the initializer's lexical symbols.
     has_star_import: bool
     initializer: InitializerShape
@@ -370,8 +372,6 @@ class ModuleSyntaxFacts(
     namespace: NamespaceSummaryFacts | None
     # The parser or symbol-table reason for a refused source.
     refusal: SyntaxRefusal | None
-    # Callable bodies Rust lowering refused, in owner order. Empty unless the source declares callables.
-    body_refusals: tuple[SourceBodyRefusal, ...]
 
 
 class SourceBodyRefusal(
@@ -841,6 +841,15 @@ class ProgramInitializerContext(
     frame_locals: ProgramFrameLocals
 
 
+class ProgramFixedImport(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """A symbolic registry row with an admitted closed import lane."""
+
+    name: str
+    probe_fromlist: bool
+
+
 class ProgramInitializers(
     msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
 ):
@@ -848,6 +857,8 @@ class ProgramInitializers(
 
     store: str
     modules: tuple[ProgramInitializer, ...]
+    # Closed imports shared by this batch. Registry IDs belong to final placement.
+    fixed_imports: tuple[ProgramFixedImport, ...]
     hold_for_link: bool
     # Allow the live issuer to request unsupported physical method bodies.
     request_callables: bool | None
@@ -974,6 +985,37 @@ class ProgramLoweringRequest(
     since: int | None
 
 
+class ProgramCallableSource(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """A source revision whose ordinary declarations need executable bodies."""
+
+    module: str
+    source: SyntaxFactsSource
+    import_hook: ProgramImportHook
+
+
+class ProgramCallables(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """Publish callable bodies after initializer selection and registry admission."""
+
+    store: str
+    modules: tuple[ProgramCallableSource, ...]
+    fixed_imports: tuple[ProgramFixedImport, ...]
+
+
+class ProgramCallableResult(
+    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
+):
+    """The selected source's body record and refusal census from the same lowering."""
+
+    module: str
+    source_key: str
+    record: StoredSourceBody | None
+    refusals: tuple[SourceBodyRefusal, ...]
+
+
 class ProgramRevisionRequest(
     msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
 ):
@@ -990,6 +1032,7 @@ class ProgramRevisionRequest(
     projections: ProgramProjections | None
     splices: ProgramSpliceInputs | None
     initializers: ProgramInitializers | None
+    callables: ProgramCallables | None
     application_entries: ProgramApplicationEntries | None
     lowering: ProgramLoweringRequest | None
 
@@ -1108,6 +1151,7 @@ class ProgramRevisionResponse(
     layout_hits: tuple[ProgramLayoutHit, ...]
     splices: tuple[ProgramSplice, ...]
     initializers: tuple[ProgramInitializerResult, ...]
+    callables: tuple[ProgramCallableResult, ...]
     application_entries: tuple[ProgramInitializerBody, ...] | None
     lowering: ProgramLoweringResult | None
 
@@ -1148,7 +1192,7 @@ class LinkReleaseRequest(
 class StoredSourceBody(
     msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True
 ):
-    """A content-addressed binary callable companion to an admitted syntax record."""
+    """An addressed callable record after binding the selected registry decisions."""
 
     source_key: str
     size: int

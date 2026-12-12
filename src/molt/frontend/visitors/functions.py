@@ -314,7 +314,7 @@ class FunctionVisitorMixin(GeneratorMixinBase):
                 if hint is not None:
                     self._apply_hint_to_value(arg.arg, value, hint)
                 self.locals[arg.arg] = value
-            if not self._adopt_source_callable(node, generated=is_gpu_kernel):
+            if not self._adopt_source_callable(node, params, generated=is_gpu_kernel):
                 self._prebox_scope_cell_vars(
                     cell_plan.captured, private_cells=cell_plan.private
                 )
@@ -624,7 +624,7 @@ class FunctionVisitorMixin(GeneratorMixinBase):
                 if hint is not None:
                     self._apply_hint_to_value(arg.arg, value, hint)
                 self.locals[arg.arg] = value
-            if not self._adopt_source_callable(node):
+            if not self._adopt_source_callable(node, params):
                 self._prebox_scope_cell_vars(
                     cell_plan.captured, private_cells=cell_plan.private
                 )

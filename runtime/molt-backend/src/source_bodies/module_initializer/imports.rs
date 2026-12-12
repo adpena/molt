@@ -176,10 +176,7 @@ impl Emitter<'_> {
         level: u32,
         pos: Option<Position>,
     ) -> Lowered<String> {
-        let decision = self
-            .module_imports
-            .expect("a source frame owns the import policy")
-            .decide(name, level, !members.is_empty());
+        let decision = self.module_imports.decide(name, level, !members.is_empty());
         self.used_module_imports.push(ImportDependency {
             site,
             name: name.into(),

@@ -14,7 +14,7 @@
 # The compile request and response envelopes (`jobs`, `health`, ...) are still
 # hand-written on both sides; HF-994 migrates them here.
 
-version = 32
+version = 34
 
 [[enum]]
 name = "SyntaxRefusalKind"
@@ -271,6 +271,7 @@ fields = [
   { name = "universe", type = "[str]", doc = "Sorted names the module's own code can reach in its namespace by spelling." },
   { name = "functions", type = "[ModuleFunctionFacts]" },
   { name = "initializer_bindings", type = "[str]", doc = "Sorted module symbols that are assigned, imported or define a namespace." },
+  { name = "has_callable_bodies", type = "bool", doc = "The source owns executable callable bodies." },
   { name = "has_star_import", type = "bool", doc = "An import can write names absent from the initializer's lexical symbols." },
   { name = "initializer", type = "InitializerShape" },
   { name = "isolate_spawn_line", type = "u32?", doc = "The first line whose string literal names the isolate spawn intrinsic." },
@@ -349,7 +350,7 @@ fields = [
   { name = "selected_functions", type = "[ModuleFunctionFacts]?", doc = "Callable declarations issued by the requested native support selection, if any." },
   { name = "namespace", type = "NamespaceSummaryFacts?", doc = "Present unless parsing failed or a support root names no top-level binding." },
   { name = "refusal", type = "SyntaxRefusal?", doc = "The parser or symbol-table reason for a refused source." },
-  { name = "body_refusals", type = "[SourceBodyRefusal]", doc = "Callable bodies Rust lowering refused, in owner order. Empty unless the source declares callables." },
+
 ]
 
 [[struct]]
@@ -785,11 +786,20 @@ doc = "How the admitted module enters the program."
 variants = ["script", "imported", "main", "main_unless_spawning"]
 
 [[struct]]
+name = "ProgramFixedImport"
+doc = "A symbolic registry row with an admitted closed import lane."
+fields = [
+  { name = "name", type = "str" },
+  { name = "probe_fromlist", type = "bool" },
+]
+
+[[struct]]
 name = "ProgramInitializers"
 doc = "Batch of complete initializer requests, sharing one compiler generation."
 fields = [
   { name = "store", type = "str" },
   { name = "modules", type = "[ProgramInitializer]" },
+  { name = "fixed_imports", type = "[ProgramFixedImport]", doc = "Closed imports shared by this batch. Registry IDs belong to final placement." },
   { name = "hold_for_link", type = "bool" },
   { name = "request_callables", type = "bool?", doc = "Allow the live issuer to request unsupported physical method bodies." },
   { name = "materialize", type = "str?", doc = "Write only this exact body on an explicit edit or diagnostic read." },
@@ -906,6 +916,34 @@ fields = [
 ]
 
 [[struct]]
+name = "ProgramCallableSource"
+doc = "A source revision whose ordinary declarations need executable bodies."
+fields = [
+  { name = "module", type = "str" },
+  { name = "source", type = "SyntaxFactsSource" },
+  { name = "import_hook", type = "ProgramImportHook" },
+]
+
+[[struct]]
+name = "ProgramCallables"
+doc = "Publish callable bodies after initializer selection and registry admission."
+fields = [
+  { name = "store", type = "str" },
+  { name = "modules", type = "[ProgramCallableSource]" },
+  { name = "fixed_imports", type = "[ProgramFixedImport]" },
+]
+
+[[struct]]
+name = "ProgramCallableResult"
+doc = "The selected source's body record and refusal census from the same lowering."
+fields = [
+  { name = "module", type = "str" },
+  { name = "source_key", type = "str" },
+  { name = "record", type = "StoredSourceBody?" },
+  { name = "refusals", type = "[SourceBodyRefusal]" },
+]
+
+[[struct]]
 name = "ProgramRevisionRequest"
 doc = "One revision delta with all requested binary entry roots. The previous revision qualifies additions, replacements and withdrawals."
 fields = [
@@ -920,6 +958,7 @@ fields = [
   { name = "projections", type = "ProgramProjections?" },
   { name = "splices", type = "ProgramSpliceInputs?" },
   { name = "initializers", type = "ProgramInitializers?" },
+  { name = "callables", type = "ProgramCallables?" },
   { name = "application_entries", type = "ProgramApplicationEntries?" },
   { name = "lowering", type = "ProgramLoweringRequest?" },
 ]
@@ -1025,6 +1064,7 @@ fields = [
   { name = "layout_hits", type = "[ProgramLayoutHit]" },
   { name = "splices", type = "[ProgramSplice]" },
   { name = "initializers", type = "[ProgramInitializerResult]" },
+  { name = "callables", type = "[ProgramCallableResult]" },
   { name = "application_entries", type = "[ProgramInitializerBody]?" },
   { name = "lowering", type = "ProgramLoweringResult?" },
 ]
@@ -1061,7 +1101,7 @@ fields = [
 
 [[struct]]
 name = "StoredSourceBody"
-doc = "A content-addressed binary callable companion to an admitted syntax record."
+doc = "An addressed callable record after binding the selected registry decisions."
 fields = [
   { name = "source_key", type = "str" },
   { name = "size", type = "u64" },

@@ -219,13 +219,17 @@ def emit_stateful_callable_body(
 
 class FunctionLifecycleMixin(GeneratorMixinBase):
     def _adopt_source_callable(
-        self, node: ast.FunctionDef | ast.Lambda, *, generated: bool = False
+        self,
+        node: ast.FunctionDef | ast.Lambda,
+        parameters: list[str],
+        *,
+        generated: bool = False,
     ) -> bool:
         """Publish a complete source body only under its actual entry and read facts."""
         if self.source_callable_bodies is not None:
             required: set[PythonSourceKey] = set()
             decision = self._source_callable_decision(
-                node, generated=generated, required=required
+                node, parameters, generated=generated, required=required
             )
             self.source_callable_decisions[decision] += 1
             if decision == SourceCallableDecision.ACCEPTED:
@@ -244,6 +248,7 @@ class FunctionLifecycleMixin(GeneratorMixinBase):
     def _source_callable_decision(
         self,
         node: ast.FunctionDef | ast.Lambda,
+        parameters: list[str],
         *,
         generated: bool,
         required: set[PythonSourceKey],
@@ -261,7 +266,7 @@ class FunctionLifecycleMixin(GeneratorMixinBase):
             or slots.varnames != body.parameters + body.locals
             or slots.cellvars
             or slots.freevars
-            or tuple(data["params"]) != body.parameters
+            or data["params"] != parameters
             or self.frame_home_slots is None
             or self.function_exception_label != 1
             or data.get("frame_entry_failure_label") != 2

@@ -253,7 +253,11 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
     def _active_exception_value(self, exc: ActiveException) -> MoltValue: ...
 
     def _adopt_source_callable(
-        self, node: ast.FunctionDef | ast.Lambda, *, generated: bool = ...
+        self,
+        node: ast.FunctionDef | ast.Lambda,
+        parameters: list[str],
+        *,
+        generated: bool = ...,
     ) -> bool: ...
 
     def _advance_exact_class_token(self) -> int: ...
@@ -2471,6 +2475,7 @@ class _GeneratorProtocol(_GeneratorProtocolAttrs, Protocol):
     def _source_callable_decision(
         self,
         node: ast.FunctionDef | ast.Lambda,
+        parameters: list[str],
         *,
         generated: bool,
         required: set[PythonSourceKey],

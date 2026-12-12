@@ -1,10 +1,13 @@
-use super::*;
-use crate::backend_process::syntax_facts::source_key;
+use super::{OwnerSession, initializers, wire};
 use crate::backend_process::syntax_facts::{content_digest, write_record_bytes};
+use crate::backend_process::syntax_facts::{is_sha256, source_key, text_key};
+use molt_backend::source_bodies::ModuleImportPolicy;
 use molt_backend::source_bodies::{
     BodyRefusal, CallableBodies, RefusedBody, SourceFrameBody, SourceOp, lower_callable_bodies,
 };
-use molt_discovery::Node;
+use molt_discovery::TargetMinor;
+use molt_discovery::closed_world::program::ProgramSource;
+use molt_discovery::{Node, SourceKey};
 use serde::Serialize;
 use std::io;
 use std::path::Path;
@@ -41,23 +44,65 @@ fn companion_path(store: &Path, digest: &str) -> std::path::PathBuf {
         .join(format!("{digest}.msgpack"))
 }
 
-pub(in crate::backend_process) fn usable_receipt(
-    store: &Path,
-    source_key: &str,
-    body: &wire::StoredSourceBody,
-) -> bool {
-    body.source_key == source_key
-        && body.size > 0
-        && is_sha256(&body.digest)
-        && !companion_path(store, &body.digest)
-            .with_extension("repair")
-            .is_file()
+impl OwnerSession {
+    /// Called after the initializer batch. A held initializer already owns
+    /// all of its declarations. Lower only the remaining source revisions.
+    pub(super) fn publish_callables(
+        &mut self,
+        target: TargetMinor,
+        request: Option<&wire::ProgramCallables>,
+    ) -> Result<Vec<wire::ProgramCallableResult>, String> {
+        let Some(request) = request else {
+            return Ok(Vec::new());
+        };
+        let store = Path::new(&request.store);
+        if !store.is_absolute() {
+            return Err("callable bodies require an absolute store".into());
+        }
+        let fixed_rows = initializers::fixed_imports(&request.fixed_imports)?;
+        let mut modules = std::collections::BTreeSet::new();
+        request
+            .modules
+            .iter()
+            .map(|row| {
+                let module = row.module.as_str();
+                let input = &row.source;
+                if module.is_empty()
+                    || !modules.insert(module)
+                    || !is_sha256(&input.key)
+                    || input
+                        .text
+                        .as_ref()
+                        .is_some_and(|text| text_key(text) != input.key)
+                {
+                    return Err(format!("invalid callable source for {module}"));
+                }
+                let selected = self.lowering_source(module, input, target)?;
+                let program = &selected.source;
+                let imports = ModuleImportPolicy {
+                    fixed_rows: &fixed_rows,
+                    hook: selected.import_hook(row.import_hook),
+                };
+                let bodies = lower_callable_bodies(program, imports);
+                let record =
+                    store_body_record(store, &input.key, program, &bodies).map_err(|error| {
+                        format!("cannot publish callable bodies for {module}: {error}")
+                    })?;
+                Ok(wire::ProgramCallableResult {
+                    module: row.module.clone(),
+                    source_key: input.key.clone(),
+                    record,
+                    refusals: body_refusals(program, &bodies.refused),
+                })
+            })
+            .collect()
+    }
 }
 
-pub(in crate::backend_process) fn store_body_record(
+fn store_body_record(
     path: &Path,
     source_key: &str,
-    prepared: &PreparedSource,
+    program: &ProgramSource,
     answer: &CallableBodies,
 ) -> io::Result<Option<wire::StoredSourceBody>> {
     if answer.admitted.is_empty() {
@@ -65,7 +110,7 @@ pub(in crate::backend_process) fn store_body_record(
     }
     let record = Record {
         source_key,
-        target_minor: prepared.program.target().minor(),
+        target_minor: program.target().minor(),
         bodies: answer
             .admitted
             .iter()
@@ -91,7 +136,6 @@ pub(in crate::backend_process) fn store_body_record(
     let digest = content_digest(&bytes);
     let path = companion_path(path, &digest);
     write_record_bytes(&path, &bytes)?;
-    let _ = std::fs::remove_file(path.with_extension("repair"));
     Ok(Some(wire::StoredSourceBody {
         source_key: source_key.into(),
         size: bytes.len() as u64,
@@ -99,17 +143,8 @@ pub(in crate::backend_process) fn store_body_record(
     }))
 }
 
-/// Lower every callable body of one prepared source once.
-pub(in crate::backend_process) fn lower_bodies(prepared: &PreparedSource) -> CallableBodies {
-    lower_callable_bodies(&prepared.program)
-}
-
-/// The wire rows for the bodies lowering refused: the census in the build diagnostics.
-pub(in crate::backend_process) fn body_refusals(
-    prepared: &PreparedSource,
-    refused: &[RefusedBody],
-) -> Vec<wire::SourceBodyRefusal> {
-    let tree = prepared.program.tree();
+fn body_refusals(program: &ProgramSource, refused: &[RefusedBody]) -> Vec<wire::SourceBodyRefusal> {
+    let tree = program.tree();
     refused
         .iter()
         .map(|row| wire::SourceBodyRefusal {

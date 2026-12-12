@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from molt.compiler_analysis.python_function_kind import ModuleFunctionIndex
 
-from molt.cli.source_body_publication import SourceBodyPublication
 from molt.compat import CompatibilityError, CompatibilityReporter
 from molt.frontend.diagnostics import (
     FrontendDiagnostic,
@@ -343,8 +342,7 @@ def _prepare_frontend_analysis(
     # operation's table from discovery.
     syntax_facts = module_resolution_cache.syntax_facts
     snapshots: dict[str, PythonSourceSnapshot] = {}
-    source_body_publications: dict[str, SourceBodyPublication] = {}
-    initializer_sources: dict[str, SyntaxFactsSource] = {}
+    body_sources: dict[str, SyntaxFactsSource] = {}
     literal_initializers: set[str] = set()
     module_is_package = module_graph_metadata.module_is_package_by_module
     for module_name, module_path in module_graph.items():
@@ -399,25 +397,8 @@ def _prepare_frontend_analysis(
                 utf8_file=snapshot.utf8_file,
             ):
                 namespace_declarations[module_name] = names
-                if not authority.body_selection.roots:
-                    if names.initializer == "literal" or (
-                        names.initializer == "ordered" and module_name != entry_module
-                    ):
-                        if names.initializer == "literal":
-                            literal_initializers.add(module_name)
-                        initializer_sources[module_name] = source_request
-                    companion = syntax_facts.stored_source_body(
-                        source_text, target_python
-                    )
-                    if companion is not None:
-                        store, producer_fingerprint, record = companion
-                        source_body_publications[module_name] = SourceBodyPublication(
-                            store,
-                            producer_fingerprint,
-                            record,
-                            snapshot.sha256,
-                            module_source_leases[module_name].path,
-                        )
+                if not source_request.support_roots and names.initializer == "literal":
+                    literal_initializers.add(module_name)
             if authority.namespace_own_line is not None:
                 namespace_own_writes[module_name] = PythonOwnNamespaceWrites(
                     authority.namespace_own_names
@@ -457,6 +438,12 @@ def _prepare_frontend_analysis(
                 counts = syntax_facts.stats.module_declaration_refusals
                 counts[refusal] = counts.get(refusal, 0) + 1
             else:
+                if names is not None and (
+                    names.has_callable_bodies
+                    or not source_request.support_roots
+                    and names.initializer != "unsupported"
+                ):
+                    body_sources[module_name] = source_request
                 syntax_facts.stats.module_declaration_rows += len(functions)
                 module_functions[module_name] = {
                     function.name: function for function in functions
@@ -580,8 +567,7 @@ def _prepare_frontend_analysis(
     module_order = [module for layer in module_layers for module in layer]
     module_source_catalog = _ModuleSourceCatalog(
         leases=module_source_leases,
-        source_body_publications=source_body_publications,
-        initializer_sources=initializer_sources,
+        body_sources=body_sources,
         import_topology=module_resolution_cache.import_topology,
         namespace_declarations=namespace_declarations,
         namespace_own_writes=namespace_own_writes,
@@ -1190,9 +1176,8 @@ def _prepare_frontend_stage_state(
         close_producer_host()
         return None, return_after_build_diagnostics(prepared_frontend_analysis_error)
     assert prepared_frontend_analysis is not None
-    # A whole initializer consumes this compiler's admitted source revision.
-    # Binary callable companions for the compatibility path are already durable.
-    if not prepared_frontend_analysis.module_source_catalog.initializer_sources:
+    # The late body query consumes this exact admitted source revision.
+    if not prepared_frontend_analysis.module_source_catalog.body_sources:
         close_producer_host()
     _progress.phase("ir_lowering")
     if diagnostics_enabled:

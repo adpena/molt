@@ -561,7 +561,7 @@ class ClassMethodCompilationMixin(GeneratorMixinBase):
                 self._stamp_exact_class(self.locals[receiver], exact_receiver)
                 self._publish_exact_local(receiver, exact_receiver)
             if not self._adopt_source_callable(
-                item, generated=nested_callable is not None
+                item, params, generated=nested_callable is not None
             ):
                 self._prebox_scope_cell_vars(
                     cell_plan.captured, private_cells=cell_plan.private

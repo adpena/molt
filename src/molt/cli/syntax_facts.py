@@ -51,6 +51,10 @@ from molt.backend_protocol_generated import (
     NamespaceSummaryFacts,
     ProgramProjectionGroup,
     ProgramApplicationEntries,
+    ProgramCallables,
+    ProgramCallableResult,
+    ProgramCallableSource,
+    ProgramFixedImport,
     ProgramInitializer,
     ProgramInitializerBody,
     ProgramInitializerResult,
@@ -70,7 +74,6 @@ from molt.backend_protocol_generated import (
     ProgramRevisionRequest,
     ProgramRevisionResponse,
     SourceKey,
-    StoredSourceBody,
     SyntaxFactsRequest,
     SyntaxFactsResponse,
     SyntaxFactsSource,
@@ -119,8 +122,6 @@ class _Response(msgspec.Struct, frozen=True, kw_only=True):
     syntax_facts: SyntaxFactsResponse | None = None
     owner_scans: OwnerScansResponse | None = None
     program_revision: ProgramRevisionResponse | None = None
-    source_body_records: tuple[StoredSourceBody, ...] = ()
-    source_body_write_errors: int = 0
     link_prepare: LinkPrepareResponse | None = None
 
 
@@ -169,17 +170,11 @@ class _CompilerHost:
 
     def request(
         self, request: SyntaxFactsRequest
-    ) -> tuple[SyntaxFactsResponse, tuple[StoredSourceBody, ...], int, int, int]:
+    ) -> tuple[SyntaxFactsResponse, int, int]:
         response, sent, received = self._exchange("syntax_facts", request)
         if response.syntax_facts is None:
             raise SyntaxFactsError("the producer omitted its syntax facts")
-        return (
-            response.syntax_facts,
-            response.source_body_records,
-            sent,
-            received,
-            response.source_body_write_errors,
-        )
+        return response.syntax_facts, sent, received
 
     def owners(self, request: OwnerScansRequest) -> tuple[OwnerScansResponse, int, int]:
         response, sent, received = self._exchange("owner_scans", request)
@@ -494,7 +489,6 @@ class SyntaxFactsStats:
     producer_us: int = 0
     request_bytes: int = 0
     response_bytes: int = 0
-    source_body_write_errors: int = 0
     module_declaration_rows: int = 0
     module_declaration_refusals: dict[str, int] = field(default_factory=dict)
     round_trip_s: float = 0.0
@@ -546,7 +540,6 @@ class SyntaxFactsStats:
             "producer_ms": round(self.producer_us / 1000, 3),
             "request_bytes": self.request_bytes,
             "response_bytes": self.response_bytes,
-            "source_body_write_errors": self.source_body_write_errors,
             "module_declaration_rows": self.module_declaration_rows,
             "module_declaration_refusals": dict(
                 sorted(self.module_declaration_refusals.items())
@@ -647,6 +640,7 @@ def _decode_names(names: ModuleNamesFacts) -> SourceModuleNames:
             for candidate in names.callable_candidates
         ),
         names.has_star_import,
+        names.has_callable_bodies,
         names.initializer,
         _decode_publications(names.publications),
         names.functions,
@@ -698,7 +692,6 @@ class SyntaxFactsTable:
         self._selected_functions: dict[
             _Slot, tuple[ModuleFunctionFacts, ...] | None
         ] = {}
-        self._source_body_records: dict[_TextSlot, StoredSourceBody] = {}
         self._wire_summaries: dict[_Slot, NamespaceSummaryFacts | None] = {}
         # Declarations belong to the text, independent of its package or slice.
         self._names: dict[
@@ -1034,6 +1027,7 @@ class SyntaxFactsTable:
         projections: ProgramProjections | None = None,
         splices: ProgramSpliceInputs | None = None,
         initializers: ProgramInitializers | None = None,
+        callables: ProgramCallables | None = None,
         application_entries: ProgramApplicationEntries | None = None,
     ) -> ProgramRevisionResponse:
         if self._resolved is None:
@@ -1061,6 +1055,7 @@ class SyntaxFactsTable:
                 projections=projections,
                 splices=splices,
                 initializers=initializers,
+                callables=callables,
                 application_entries=application_entries,
                 lowering=lowering,
             )
@@ -1147,22 +1142,24 @@ class SyntaxFactsTable:
         platform: str | None,
         modules: tuple[ProgramInitializer, ...],
         *,
+        fixed_imports: tuple[ProgramFixedImport, ...],
         hold_for_link: bool = False,
         request_callables: bool | None = None,
         materialize: str | None = None,
     ) -> tuple[Path, tuple[ProgramInitializerResult, ...]] | None:
-        if not modules:
-            return None
         if self._resolved is None:
             self._resolved = self._producer()
         store = self._resolved.store
         if store is None:
             return None
         store = store.resolve()
+        if not modules:
+            return store, ()
         published = self._program_step(
             target,
             platform,
             initializers=ProgramInitializers(
+                fixed_imports=fixed_imports,
                 store=str(store),
                 modules=modules,
                 hold_for_link=hold_for_link,
@@ -1247,20 +1244,40 @@ class SyntaxFactsTable:
         self.stats.projection_installs += sum(len(g.digests) for g in groups)
         return hits, layouts
 
-    def stored_source_body(
-        self, text: str, target: TargetPythonVersion
-    ) -> tuple[Path, str, StoredSourceBody] | None:
-        minor = target.feature_version[1]
-        record = self._source_body_records.get((minor, self._key(text)))
-        if (
-            record is None
-            or self._resolved is None
-            or self._resolved.store is None
-            or self._fingerprint is None
-        ):
-            return None
-        store = self._resolved.store / self._fingerprint / f"py3{minor}"
-        return store, self._fingerprint, record
+    def publish_callables(
+        self,
+        target: TargetPythonVersion,
+        platform: str | None,
+        modules: tuple[ProgramCallableSource, ...],
+        fixed_imports: tuple[ProgramFixedImport, ...],
+        store: Path,
+    ) -> tuple[ProgramCallableResult, ...]:
+        if not modules:
+            return ()
+        rows = self._program_step(
+            target,
+            platform,
+            callables=ProgramCallables(
+                modules=modules,
+                store=str(store),
+                fixed_imports=fixed_imports,
+            ),
+        ).callables
+        if len(rows) != len(modules):
+            raise SyntaxFactsError("incomplete source callable response")
+        for request, row in zip(modules, rows, strict=True):
+            source = request.source
+            if (
+                request.module != row.module
+                or source.key != row.source_key
+                or row.record is not None
+                and row.record.source_key != source.key
+            ):
+                raise SyntaxFactsError("unrelated source callable response")
+            self.stats.source_body_refusals.extend(
+                (source.path or source.key, refusal) for refusal in row.refusals
+            )
+        return rows
 
     def compiler_cache_fingerprint(self) -> str | None:
         if self._resolved is None:
@@ -1302,7 +1319,7 @@ class SyntaxFactsTable:
         producer = self._resolved
         started = time.perf_counter()
         with _producer_host(producer) as host:
-            response, bodies, sent, received, body_write_errors = host.request(
+            response, sent, received = host.request(
                 SyntaxFactsRequest(
                     operation=self._operation,
                     target_minor=minor,
@@ -1317,19 +1334,8 @@ class SyntaxFactsTable:
             raise SyntaxFactsError(
                 "the syntax facts producer changed within an operation"
             )
-        saw_source = {source.key for source in sources}
-        for body in bodies:
-            if body.source_key not in saw_source:
-                raise SyntaxFactsError("a source-body record names another source")
-            slot = (minor, body.source_key)
-            prior = self._source_body_records.setdefault(slot, body)
-            if prior != body:
-                raise SyntaxFactsError(
-                    "the compiler changed a retained source-body receipt"
-                )
         self.stats.request_bytes += sent
         self.stats.response_bytes += received
-        self.stats.source_body_write_errors += body_write_errors
         self.stats.waves += 1
         self.stats.sources += len(sources)
         self.stats.producer_us += response.elapsed_us
@@ -1357,9 +1363,6 @@ class SyntaxFactsTable:
                         self._selected_functions[slot] = facts.selected_functions
                 text_slot = (minor, source.key)
                 if text_slot not in self._owner_candidates:
-                    self.stats.source_body_refusals.extend(
-                        (source.path or source.key, row) for row in facts.body_refusals
-                    )
                     self._owner_candidates[text_slot] = (
                         frozenset(map(_source_key, facts.names.transfer_owners))
                         if facts.names is not None

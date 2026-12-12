@@ -574,73 +574,51 @@ impl Emitter<'_> {
         frame_locals_exposed: bool,
         declarations: &mut super::class::NamespaceDeclarations,
     ) -> Lowered<CallableExecutable> {
+        let frame =
+            CallableFrameContract::new(plan, publication, source.target(), frame_locals_exposed)?;
+        let context = ModuleCallableContext {
+            scopes: source.lexical_scopes(),
+            scope: plan.scope,
+            variables: &plan.code.variables,
+            module: input.module,
+            global_layout: input.global_layout,
+            class_free: !plan.code.freevars.is_empty(),
+            imports: input.imports,
+            reserved_code_symbols: self
+                .reserved_code_symbols
+                .ok_or(BodyRefusal::DeclarationLayout)?,
+        };
         if publication.execution != CodeExecutionKind::Direct {
-            let frame = CallableFrameContract::new(
-                plan,
-                publication,
-                source.target(),
-                frame_locals_exposed,
-            )?;
-            let context = ModuleCallableContext {
-                scopes: source.lexical_scopes(),
-                scope: plan.scope,
-                variables: &plan.code.variables,
-                module: input.module,
-                global_layout: input.global_layout,
-                class_free: !plan.code.freevars.is_empty(),
-                imports: input.imports,
-                reserved_code_symbols: self
-                    .reserved_code_symbols
-                    .ok_or(BodyRefusal::DeclarationLayout)?,
-            };
             let (executable, imports) =
                 Emitter::lower_stateful_callable(source, plan, &frame, context, input.filename)?;
             self.used_module_imports.extend(imports);
             return Ok(executable);
         }
-        // The executable body fills an existing declaration's code slot. It
-        // cannot derive a different Python signature or change lexical homes.
-        let CallablePublication {
-            symbol, signature, ..
-        } = publication;
-        if signature.var_positional || signature.var_keyword || !plan.code.cellvars.is_empty() {
+        if !plan.code.cellvars.is_empty() {
             return Err(BodyRefusal::DeclarationLayout);
         }
-        let class_free = !plan.code.freevars.is_empty();
+        let class_free = context.class_free;
         let enclosing_regions = std::mem::take(&mut declarations.regions);
         let body = Emitter::lower(
             source,
             plan.owner,
             frame_locals_exposed,
-            Some(ModuleCallableContext {
-                scopes: source.lexical_scopes(),
-                scope: plan.scope,
-                variables: &plan.code.variables,
-                module: input.module,
-                global_layout: input.global_layout,
-                class_free,
-                imports: input.imports,
-                reserved_code_symbols: self
-                    .reserved_code_symbols
-                    .ok_or(BodyRefusal::DeclarationLayout)?,
-            }),
-            |emitter, statement| {
-                emitter.emit_namespace_statement(
+            crate::source_bodies::BodyContext::Declared(
+                context,
+                super::NamespaceEmission {
                     source,
                     input,
-                    statement,
                     frame_locals_exposed,
                     declarations,
-                )
-            },
+                },
+            ),
         );
         let regions = std::mem::replace(&mut declarations.regions, enclosing_regions);
         let mut body = body.map_err(|(cause, _)| cause)?;
-        if !signature
-            .positional
-            .iter()
-            .chain(&signature.keyword_only)
-            .eq(body.parameters.iter())
+        // Home slots follow co_varnames. At the physical entry *args
+        // precedes the keyword-only parameters. FrameHomeStore binds
+        // each incoming operand by name to its lexical slot.
+        if body.parameters.len() != publication.signature.parameter_count()
             || !plan.code.variables.iter().copied().eq(body
                 .parameters
                 .iter()
@@ -652,21 +630,21 @@ impl Emitter<'_> {
         self.used_global_slots.append(&mut body.used_global_slots);
         self.used_module_imports
             .append(&mut body.used_module_imports);
-        body.ops[0].op.s_value = Some((*symbol).to_owned());
+        body.ops[0].op.s_value = Some(frame.symbol.clone());
         let (ops, line_table) =
             super::class::publish_locations(body.ops, regions, None, i64::from(plan.first_line));
-        let mut params = body.parameters;
+        let params = frame.parameters;
         let mut parameter_custody = vec![ParameterCustody::Transferred; params.len()];
         if class_free {
-            params.insert(0, molt_ir::MOLT_CLOSURE_PARAM_NAME.to_owned());
-            // A closure-only entry transfers no arguments. Its canonical
-            // borrowed custody vector is absent.
-            if !parameter_custody.is_empty() {
-                parameter_custody.insert(0, ParameterCustody::Borrowed);
+            if parameter_custody.len() == 1 {
+                // Closure-only entries transfer no parameters.
+                parameter_custody.clear();
+            } else {
+                parameter_custody[0] = ParameterCustody::Borrowed;
             }
         }
         let function_body = FunctionIR {
-            name: (*symbol).to_owned(),
+            name: frame.symbol,
             module: Some(input.module.to_owned()),
             source_file: Some(input.filename.to_owned()),
             return_abi: FunctionReturnAbi::Value,
@@ -855,7 +833,11 @@ impl Emitter<'_> {
         }
         .encode()
         .map_err(|_| BodyRefusal::DeclarationLayout)?;
-        let mut evaluator = Emitter::new(source, [("format".to_owned(), 0)].into_iter().collect());
+        let mut evaluator = Emitter::new(
+            source,
+            [("format".to_owned(), 0)].into_iter().collect(),
+            input.imports,
+        );
         let mut enter = OpIR::new(OpKind::TraceEnterSlot);
         enter.s_value = Some(symbol.clone());
         enter.value = Some(

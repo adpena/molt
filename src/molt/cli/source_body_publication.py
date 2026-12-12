@@ -1,4 +1,4 @@
-"""Admit binary companions of existing syntax records on cold lowering only."""
+"""Publish complete initializers and the remaining ordinary source bodies."""
 
 from __future__ import annotations
 
@@ -14,6 +14,8 @@ import msgspec
 
 from molt.backend_protocol_generated import (
     ProgramApplicationEntries,
+    ProgramCallableSource,
+    ProgramFixedImport,
     ProgramImportHook,
     ProgramInitializer,
     ProgramInitializerBody,
@@ -31,7 +33,6 @@ from molt.cli.function_records import (
 )
 from molt.cli.module_source import _ModuleSourceLease
 from molt.compiled_symbols import module_function_prefix, module_init_symbol
-from molt.file_publication import PublicationDurability, atomic_write_bytes
 from molt.frontend._types import _MOLT_CLOSURE_PARAM
 from molt.frontend.module_publication import FunctionAssemblyMetadata
 from molt.source_callable_bodies import (
@@ -58,7 +59,6 @@ class SourceBodyPublicationError(ValueError):
 @dataclass(frozen=True, slots=True)
 class SourceBodyPublication:
     store: Path
-    producer_fingerprint: str
     record: StoredSourceBody
     source_sha256: str
     source_path: Path
@@ -91,15 +91,6 @@ class SourceBodyPublication:
                 encoded, source_key=self.record.source_key, target_minor=target_minor
             )
         except (OSError, ValueError, OverflowError, msgspec.DecodeError) as error:
-            # An immutable digest can be regenerated without removing a fact
-            # or racing another writer's replacement of the published bytes.
-            with contextlib.suppress(OSError):
-                atomic_write_bytes(
-                    path.with_suffix(".repair"),
-                    b"",
-                    durability=PublicationDurability.RECONSTRUCTIBLE,
-                    purpose="source-body-repair",
-                )
             raise SourceBodyPublicationError(str(error)) from error
 
 
@@ -383,7 +374,7 @@ def publish_module_initializers(
 
     table = frontend.syntax_facts
     catalog = frontend.module_source_catalog
-    if table is None or registry is None or not catalog.initializer_sources:
+    if table is None or registry is None or not catalog.body_sources:
         return {}
     execution = frontend.prepared_frontend_run_ticket.frontend_layer_execution_context
     metadata = execution.module_graph_metadata
@@ -392,10 +383,11 @@ def publish_module_initializers(
         spec.module for spec in frontend.native_artifact_plan.native_module_init_specs()
     }
     candidates: dict[str, ProgramInitializer] = {}
+    sources: list[ProgramCallableSource] = []
     for module in frontend.module_order:
         row = registry.row_of(module)
-        source = catalog.initializer_sources.get(module)
-        if row is None or source is None or module in native_modules:
+        source = catalog.body_sources.get(module)
+        if row is None or source is None:
             continue
         namespace = integration.module_namespace_facts.get(module)
         premise = namespace.premise if namespace is not None else None
@@ -410,6 +402,20 @@ def publish_module_initializers(
             and namespace.stable_reason("__builtins__") is None
             else "observe_frame"
         )
+        declaration = catalog.namespace_declarations[module]
+        if declaration.has_callable_bodies:
+            sources.append(
+                ProgramCallableSource(
+                    module=module, source=source, import_hook=import_hook
+                )
+            )
+        # The selected source owns its functions. Native publication and
+        # support slicing own different module initialization effects.
+        if source.support_roots or module in native_modules:
+            continue
+        shape = declaration.initializer
+        if shape != "literal" and (shape != "ordered" or module == entry_module):
+            continue
         filename = metadata.logical_source_path_by_module[module]
         mode: ProgramInitializerMode
         if module != entry_module:
@@ -444,10 +450,19 @@ def publish_module_initializers(
                 frame_locals="may_write",
             ),
         )
+    fixed_imports = tuple(
+        ProgramFixedImport(
+            name=row.name,
+            probe_fromlist=registry.requires_fromlist_path_probe(row.name),
+        )
+        for row in registry.rows
+        if registry.closed_import_id(row.name) is not None
+    )
     published = table.publish_initializers(
         target_python,
         execution.target_sys_platform,
         tuple(candidates.values()),
+        fixed_imports=fixed_imports,
         hold_for_link=hold_for_link,
         request_callables=True if execution.project_root is not None else None,
     )
@@ -500,6 +515,7 @@ def publish_module_initializers(
                 target_python,
                 execution.target_sys_platform,
                 tuple(completions),
+                fixed_imports=fixed_imports,
                 hold_for_link=hold_for_link,
             )
             if completed is None or completed[0] != store:
@@ -514,6 +530,22 @@ def publish_module_initializers(
                     else record
                 )
 
+    for answer_row in table.publish_callables(
+        target_python,
+        execution.target_sys_platform,
+        tuple(source for source in sources if source.module not in ready),
+        fixed_imports,
+        store,
+    ):
+        if answer_row.record is not None:
+            lease = catalog.leases[answer_row.module]
+            catalog.source_body_publications[answer_row.module] = SourceBodyPublication(
+                store,
+                answer_row.record,
+                lease.source_sha256,
+                lease.path,
+            )
+
     def admit(module: str) -> dict[str, Any]:
         candidate, record = candidates[module], ready[module]
 
@@ -522,6 +554,7 @@ def publish_module_initializers(
                 target_python,
                 execution.target_sys_platform,
                 (candidate,),
+                fixed_imports=fixed_imports,
                 materialize=digest,
             )
             if answer is None:

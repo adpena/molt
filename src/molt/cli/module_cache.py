@@ -738,7 +738,7 @@ def _module_lowering_context_payload(
     target_python: TargetPythonVersion = _DEFAULT_TARGET_PYTHON_VERSION,
     target_sys_platform: str | None = None,
     binding_namespace_view: PythonNamespacePremise | None = None,
-    source_body_producer: str | None = None,
+    source_body_digest: str | None = None,
     namespace_own_writes: PythonOwnNamespaceWrites | None = None,
 ) -> dict[str, Any] | None:
     source_lease.validate_path(module_path)
@@ -791,7 +791,7 @@ def _module_lowering_context_payload(
             namespace_own_writes
         ),
         "compiler_fingerprint": _frontend_semantic_tooling_fingerprint(),
-        "source_body_producer": source_body_producer,
+        "source_body_digest": source_body_digest,
         "target_python": target_python.tag,
         "target_sys_platform": target_sys_platform,
         "size": source_lease.source_size,
@@ -1027,7 +1027,7 @@ def _module_lowering_context_digest_for_module(
     target_python: TargetPythonVersion = _DEFAULT_TARGET_PYTHON_VERSION,
     target_sys_platform: str | None = None,
     binding_namespace_view: PythonNamespacePremise | None = None,
-    source_body_producer: str | None = None,
+    source_body_digest: str | None = None,
     namespace_own_writes: PythonOwnNamespaceWrites | None = None,
 ) -> _ModuleLoweringContext | None:
     context_payload = _module_lowering_context_payload(
@@ -1066,7 +1066,7 @@ def _module_lowering_context_digest_for_module(
         target_sys_platform=target_sys_platform,
         binding_namespace_view=binding_namespace_view,
         namespace_own_writes=namespace_own_writes,
-        source_body_producer=source_body_producer,
+        source_body_digest=source_body_digest,
     )
     if context_payload is None:
         return None
@@ -1317,7 +1317,6 @@ def _write_persisted_module_lowering(
                 "lowering_context",
                 "ok",
                 "source_lowering_counts",
-                "source_body_error",
             }
         },
     }
@@ -1374,7 +1373,7 @@ def _load_cached_module_lowering_result(
     target_python: TargetPythonVersion = _DEFAULT_TARGET_PYTHON_VERSION,
     target_sys_platform: str | None = None,
     binding_namespace_view: PythonNamespacePremise | None = None,
-    source_body_producer: str | None = None,
+    source_body_digest: str | None = None,
     namespace_own_writes: PythonOwnNamespaceWrites | None = None,
 ) -> dict[str, Any] | None:
     if project_root is None:
@@ -1416,7 +1415,7 @@ def _load_cached_module_lowering_result(
             target_sys_platform=target_sys_platform,
             binding_namespace_view=binding_namespace_view,
             namespace_own_writes=namespace_own_writes,
-            source_body_producer=source_body_producer,
+            source_body_digest=source_body_digest,
         )
         if context_digest is None:
             return None

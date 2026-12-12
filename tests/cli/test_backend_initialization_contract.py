@@ -201,9 +201,7 @@ def test_materialization_requests_completed_application_bodies_once(
         output_layout=SimpleNamespace(
             emit_ir_path=None, facts_target=resolve_artifact_target(TargetKind.NATIVE)
         ),
-        module_source_catalog=SimpleNamespace(
-            initializer_sources={}, validate=lambda: None
-        ),
+        module_source_catalog=SimpleNamespace(body_sources={}, validate=lambda: None),
         native_artifact_plan=_EMPTY_EXTERNAL_PACKAGE_NATIVE_ARTIFACT_PLAN,
         syntax_facts=SimpleNamespace(
             publish_application_entries=publish, stats=SimpleNamespace(payload=dict)

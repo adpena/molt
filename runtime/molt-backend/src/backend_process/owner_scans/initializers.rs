@@ -4,8 +4,8 @@ use super::{OwnerSession, activation_key, wire};
 use crate::backend_process::input::open_ir_file;
 use crate::backend_process::syntax_facts::{is_sha256, text_key, write_record_bytes};
 use molt_backend::source_bodies::{
-    ImportHook, ModuleCallableDeclarations, ModuleImportPolicy, ModuleInitializer,
-    ModuleInitializerInput, ModuleInitializerPlan, ModuleInvocation, NamedEntry,
+    FixedImportRow, ImportDependencies, ImportHook, ModuleCallableDeclarations, ModuleImportPolicy,
+    ModuleInitializer, ModuleInitializerInput, ModuleInitializerPlan, ModuleInvocation, NamedEntry,
     SourceCallableExecutables, SourceOperationFacts, TaskLocal, lower_module_initializer,
     plan_module_initializer,
 };
@@ -102,6 +102,7 @@ fn initializer_assembly<'a>(
 }
 
 pub(super) struct HeldInitializer {
+    imports: ImportDependencies,
     pub(super) program: AddressedProgram,
     pub(super) authority: wire::ProgramInitializerReceipt,
 }
@@ -257,6 +258,39 @@ impl PendingInitializer {
     }
 }
 
+pub(super) fn fixed_imports(
+    rows: &[wire::ProgramFixedImport],
+) -> Result<BTreeMap<&str, FixedImportRow>, String> {
+    let mut fixed_rows = BTreeMap::new();
+    for row in rows {
+        let lane = if row.probe_fromlist {
+            FixedImportRow::MayExposePath
+        } else {
+            FixedImportRow::NoPath
+        };
+        if row.name.is_empty() || fixed_rows.insert(row.name.as_str(), lane).is_some() {
+            return Err("invalid fixed import in initializer request".into());
+        }
+    }
+    Ok(fixed_rows)
+}
+
+impl super::LoweringSource {
+    pub(super) fn import_hook(&self, hook: wire::ProgramImportHook) -> ImportHook {
+        match hook {
+            wire::ProgramImportHook::Canonical
+                if matches!(
+                    self.namespace.initializer_builtin_writes,
+                    super::InitializerBuiltinWrites::Names(_)
+                ) =>
+            {
+                ImportHook::Canonical
+            }
+            _ => ImportHook::ObserveFrame,
+        }
+    }
+}
+
 impl OwnerSession {
     pub(super) fn publish_initializers(
         &mut self,
@@ -295,7 +329,7 @@ impl OwnerSession {
         let mut new_plans = Vec::new();
         let mut results = Vec::with_capacity(request.modules.len());
         let mut candidates = Vec::new();
-        let fixed_rows = BTreeMap::new();
+        let fixed_rows = fixed_imports(&request.fixed_imports)?;
         for row in &request.modules {
             let module = &row.context;
             let input = &row.source;
@@ -315,6 +349,12 @@ impl OwnerSession {
                 target_minor: target.minor(),
                 target_sys_platform: platform.map(str::to_owned),
             };
+            let selected = self.lowering_source(&module.module, input, target)?;
+            let source_parsed = selected.parsed;
+            let imports = ModuleImportPolicy {
+                fixed_rows: &fixed_rows,
+                hook: selected.import_hook(module.import_hook),
+            };
             let completion = if let Some(supply) = &row.callable_supply {
                 if request_callables || materialize.is_some() {
                     return Err("callable supply is only valid in an initializer completion".into());
@@ -322,7 +362,9 @@ impl OwnerSession {
                 let Some(plan) = self.pending_initializers.get(&module.module) else {
                     return Err("callable supply has no retained initializer".into());
                 };
-                if plan.authority != authority {
+                if plan.authority != authority
+                    || plan.plan.import_dependencies().check(imports).is_err()
+                {
                     return Err(
                         "callable supply does not match the pending initializer revision".into(),
                     );
@@ -331,15 +373,7 @@ impl OwnerSession {
             } else {
                 None
             };
-            let Some((revision, source_parsed)) = self
-                .revisions
-                .acquire(target, input)
-                .map_err(|error| format!("initializer source for {}: {error:?}", module.module))?
-            else {
-                return Err(format!("initializer source changed: {}", module.module));
-            };
-            let namespace = revision.namespace(input.package.as_deref(), target);
-            let source = revision.source.clone();
+            let source = selected.source;
             let shape = source.initializer_shape();
             if shape == InitializerShape::Unsupported {
                 if completion.is_some() {
@@ -350,6 +384,7 @@ impl OwnerSession {
             if let Some(digest) = materialize
                 && let Some(held) = self.held_initializers.get(&module.module)
                 && held.authority == authority
+                && held.imports.check(imports).is_ok()
                 && held.program.ships(&digest)
             {
                 let bytes = held.program.encode_compiler_body(&digest)?;
@@ -380,20 +415,6 @@ impl OwnerSession {
                     },
                 },
             };
-            let imports = ModuleImportPolicy {
-                fixed_rows: &fixed_rows,
-                hook: match module.import_hook {
-                    wire::ProgramImportHook::Canonical
-                        if matches!(
-                            namespace.initializer_builtin_writes,
-                            super::InitializerBuiltinWrites::Names(_)
-                        ) =>
-                    {
-                        ImportHook::Canonical
-                    }
-                    _ => ImportHook::ObserveFrame,
-                },
-            };
             let frame_locals_may_be_written =
                 module.frame_locals == wire::ProgramFrameLocals::MayWrite;
             let mut initializer = if let Some((planned, supply)) = completion {
@@ -401,6 +422,7 @@ impl OwnerSession {
             } else {
                 if let Some(prior) = self.pending_initializers.get(&module.module)
                     && prior.authority == authority
+                    && prior.plan.import_dependencies().check(imports).is_ok()
                 {
                     if request_callables {
                         pending.insert(module.module.clone());
@@ -452,7 +474,7 @@ impl OwnerSession {
             };
             let namespace = initializer.namespace.clone();
             let declarations = std::mem::take(&mut initializer.callable_declarations);
-            let document = initializer
+            let (document, dependencies) = initializer
                 .into_document(imports, &module.global_layout, frame_locals_may_be_written)
                 .map_err(|error| {
                     format!("initializer publication for {}: {error:?}", module.module)
@@ -511,6 +533,7 @@ impl OwnerSession {
             };
             if let Some(program) = program {
                 candidates.push(HeldInitializer {
+                    imports: dependencies,
                     program,
                     authority: authority.clone(),
                 });
@@ -568,9 +591,12 @@ mod tests {
     }
 
     #[test]
-    fn ordered_initializer_replaces_held_callable_when_frame_locals_can_change() {
+    fn held_callable_tracks_frame_writers_and_import_decisions() {
         let mut owners = OwnerSession::default();
-        let mut row = initializer("provider", "def advance(value):\n    return value + 1\n");
+        let mut row = initializer(
+            "provider",
+            "def advance(value):\n    import objects\n    return value + 1\n",
+        );
         assert_eq!(
             molt_discovery::closed_world::program::ProgramSource::parse(
                 row.source.text.as_deref().unwrap(),
@@ -580,8 +606,10 @@ mod tests {
             .initializer_shape(),
             InitializerShape::Ordered,
         );
+        row.context.import_hook = wire::ProgramImportHook::Canonical;
         row.context.frame_locals = wire::ProgramFrameLocals::Stable;
         let mut request = wire::ProgramInitializers {
+            fixed_imports: Vec::new(),
             store: std::env::temp_dir().to_str().unwrap().to_owned(),
             modules: vec![row],
             hold_for_link: true,
@@ -631,6 +659,32 @@ mod tests {
         let (restored_digest, _) = callable(&mut owners, &request);
         assert_eq!(restored_digest, stable_digest);
         assert!(!owners.holds_initializer(&writable_digest));
+
+        request.fixed_imports.push(wire::ProgramFixedImport {
+            name: "objects".into(),
+            probe_fromlist: false,
+        });
+        let (fixed_digest, fixed) = callable(&mut owners, &request);
+        assert_ne!(fixed_digest, stable_digest);
+        assert!(
+            fixed
+                .ops
+                .iter()
+                .any(|op| op.kind == OpKind::ModuleImportClosed)
+        );
+        assert!(!owners.holds_initializer(&stable_digest));
+        request.fixed_imports.clear();
+        request.materialize = Some(fixed_digest.to_string());
+        request.hold_for_link = false;
+        assert!(
+            owners
+                .publish_initializers(TargetMinor::Py315, None, Some(&request))
+                .is_err()
+        );
+        request.materialize = None;
+        request.hold_for_link = true;
+        assert_eq!(callable(&mut owners, &request).0, stable_digest);
+        assert!(!owners.holds_initializer(&fixed_digest));
     }
 
     #[test]
@@ -642,6 +696,7 @@ mod tests {
             "import objects\nclass Owner:\n    def choose(self, value):\n        match value:\n            case _:\n                return objects.find(value)\n",
         );
         let mut request = wire::ProgramInitializers {
+            fixed_imports: Vec::new(),
             store: std::env::temp_dir().to_str().unwrap().to_owned(),
             modules: vec![row],
             hold_for_link: false,
@@ -722,6 +777,7 @@ mod tests {
     fn a_rejected_initializer_batch_leaves_the_published_revision_available() {
         let mut owners = OwnerSession::default();
         let mut request = wire::ProgramRevisionRequest {
+            callables: None,
             operation: 1,
             revision: 1,
             previous: None,
@@ -735,6 +791,7 @@ mod tests {
             projections: None,
             splices: None,
             initializers: Some(wire::ProgramInitializers {
+                fixed_imports: Vec::new(),
                 store: std::env::temp_dir().to_str().unwrap().to_owned(),
                 modules: vec![initializer("provider", "value = 7\n")],
                 hold_for_link: true,

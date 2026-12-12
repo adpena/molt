@@ -310,6 +310,8 @@ pub(crate) struct ModuleNamesFacts {
     pub(crate) functions: Vec<ModuleFunctionFacts>,
     /// Sorted module symbols that are assigned, imported or define a namespace.
     pub(crate) initializer_bindings: Vec<String>,
+    /// The source owns executable callable bodies.
+    pub(crate) has_callable_bodies: bool,
     /// An import can write names absent from the initializer's lexical symbols.
     pub(crate) has_star_import: bool,
     pub(crate) initializer: InitializerShape,
@@ -406,8 +408,6 @@ pub(crate) struct ModuleSyntaxFacts {
     pub(crate) namespace: Option<NamespaceSummaryFacts>,
     /// The parser or symbol-table reason for a refused source.
     pub(crate) refusal: Option<SyntaxRefusal>,
-    /// Callable bodies Rust lowering refused, in owner order. Empty unless the source declares callables.
-    pub(crate) body_refusals: Vec<SourceBodyRefusal>,
 }
 
 /// One callable body Rust lowering refused: its owner, the first refusal and the innermost node whose lowering refused.
@@ -841,12 +841,22 @@ pub(crate) struct ProgramInitializerContext {
     pub(crate) frame_locals: ProgramFrameLocals,
 }
 
+/// A symbolic registry row with an admitted closed import lane.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramFixedImport {
+    pub(crate) name: String,
+    pub(crate) probe_fromlist: bool,
+}
+
 /// Batch of complete initializer requests, sharing one compiler generation.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ProgramInitializers {
     pub(crate) store: String,
     pub(crate) modules: Vec<ProgramInitializer>,
+    /// Closed imports shared by this batch. Registry IDs belong to final placement.
+    pub(crate) fixed_imports: Vec<ProgramFixedImport>,
     pub(crate) hold_for_link: bool,
     /// Allow the live issuer to request unsupported physical method bodies.
     pub(crate) request_callables: Option<bool>,
@@ -963,6 +973,34 @@ pub(crate) struct ProgramLoweringRequest {
     pub(crate) since: Option<u64>,
 }
 
+/// A source revision whose ordinary declarations need executable bodies.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramCallableSource {
+    pub(crate) module: String,
+    pub(crate) source: SyntaxFactsSource,
+    pub(crate) import_hook: ProgramImportHook,
+}
+
+/// Publish callable bodies after initializer selection and registry admission.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramCallables {
+    pub(crate) store: String,
+    pub(crate) modules: Vec<ProgramCallableSource>,
+    pub(crate) fixed_imports: Vec<ProgramFixedImport>,
+}
+
+/// The selected source's body record and refusal census from the same lowering.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProgramCallableResult {
+    pub(crate) module: String,
+    pub(crate) source_key: String,
+    pub(crate) record: Option<StoredSourceBody>,
+    pub(crate) refusals: Vec<SourceBodyRefusal>,
+}
+
 /// One revision delta with all requested binary entry roots. The previous revision qualifies additions, replacements and withdrawals.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -978,6 +1016,7 @@ pub(crate) struct ProgramRevisionRequest {
     pub(crate) projections: Option<ProgramProjections>,
     pub(crate) splices: Option<ProgramSpliceInputs>,
     pub(crate) initializers: Option<ProgramInitializers>,
+    pub(crate) callables: Option<ProgramCallables>,
     pub(crate) application_entries: Option<ProgramApplicationEntries>,
     pub(crate) lowering: Option<ProgramLoweringRequest>,
 }
@@ -1086,6 +1125,7 @@ pub(crate) struct ProgramRevisionResponse {
     pub(crate) layout_hits: Vec<ProgramLayoutHit>,
     pub(crate) splices: Vec<ProgramSplice>,
     pub(crate) initializers: Vec<ProgramInitializerResult>,
+    pub(crate) callables: Vec<ProgramCallableResult>,
     pub(crate) application_entries: Option<Vec<ProgramInitializerBody>>,
     pub(crate) lowering: Option<ProgramLoweringResult>,
 }
@@ -1120,7 +1160,7 @@ pub(crate) struct LinkReleaseRequest {
     pub(crate) generation: u64,
 }
 
-/// A content-addressed binary callable companion to an admitted syntax record.
+/// An addressed callable record after binding the selected registry decisions.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct StoredSourceBody {

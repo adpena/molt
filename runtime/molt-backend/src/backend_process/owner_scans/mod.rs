@@ -4,7 +4,7 @@ mod application_entries;
 mod builtin_bindings;
 mod initializers;
 mod program;
-pub(super) mod source_bodies;
+mod source_bodies;
 mod transfer;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -98,19 +98,13 @@ impl From<&NamespaceSummary> for OwnerNamespace {
 pub(super) struct PreparedSource {
     program: ProgramSource,
     namespace: Arc<OwnerNamespace>,
-    pub(super) may_publish_callables: bool,
 }
 
 impl PreparedSource {
-    pub(super) fn new(
-        program: ProgramSource,
-        summary: &NamespaceSummary,
-        may_publish_callables: bool,
-    ) -> Self {
+    pub(super) fn new(program: ProgramSource, summary: &NamespaceSummary) -> Self {
         Self {
             program,
             namespace: Arc::new(summary.into()),
-            may_publish_callables,
         }
     }
 }
@@ -282,7 +276,34 @@ pub(super) struct OwnerSession {
     initializer_owners: HashMap<FunctionDigest, String>,
 }
 
+/// Keep the source and its namespace analysis on the same admitted revision.
+struct LoweringSource {
+    source: Arc<ProgramSource>,
+    namespace: Arc<OwnerNamespace>,
+    parsed: bool,
+}
+
 impl OwnerSession {
+    fn lowering_source(
+        &mut self,
+        module: &str,
+        input: &wire::SyntaxFactsSource,
+        target: TargetMinor,
+    ) -> Result<LoweringSource, String> {
+        let Some((revision, parsed)) = self
+            .revisions
+            .acquire(target, input)
+            .map_err(|error| format!("lowering source for {module}: {error:?}"))?
+        else {
+            return Err(format!("lowering source changed: {module}"));
+        };
+        Ok(LoweringSource {
+            namespace: revision.namespace(input.package.as_deref(), target),
+            source: revision.source.clone(),
+            parsed,
+        })
+    }
+
     pub(super) fn syntax_parallelism(&mut self) -> usize {
         *self
             .syntax_parallelism

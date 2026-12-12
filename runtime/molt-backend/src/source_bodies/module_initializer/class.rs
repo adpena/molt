@@ -36,8 +36,6 @@ impl<'t> Emitter<'t> {
         source: &'t ProgramSource,
         input: &ModuleInitializerInput<'_>,
         id: NodeId,
-        frame_locals_exposed: bool,
-        declarations: &mut NamespaceDeclarations,
     ) -> Lowered<()> {
         let tree = self.tree;
         let plan = source
@@ -206,13 +204,7 @@ impl<'t> Emitter<'t> {
             statements = rest;
         }
         for &statement in statements {
-            self.emit_namespace_statement(
-                source,
-                input,
-                statement,
-                frame_locals_exposed,
-                declarations,
-            )?;
+            self.statement(statement)?;
         }
         if source_keys {
             let names: Vec<_> = static_attributes
@@ -263,11 +255,16 @@ impl<'t> Emitter<'t> {
             class = self.emit_value(OpKind::CallFunc, [decorator, class], position);
         }
         self.store_declaration(binding, class, Some(position));
-        declarations.regions.push(ClassRegion {
-            body: start..end,
-            table_op,
-            first_line: i64::from(first_line),
-        });
+        self.namespace
+            .as_mut()
+            .ok_or(BodyRefusal::DeclarationLayout)?
+            .declarations
+            .regions
+            .push(ClassRegion {
+                body: start..end,
+                table_op,
+                first_line: i64::from(first_line),
+            });
         Ok(())
     }
 

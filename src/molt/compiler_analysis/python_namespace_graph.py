@@ -233,6 +233,7 @@ class SourceModuleNames:
     isolate_spawn_line: int | None
     callable_candidates: tuple[tuple[PythonSourceKey, str], ...]
     has_star_import: bool
+    has_callable_bodies: bool
     initializer: InitializerShape
     publications: SourceModulePublications
     functions: tuple[ModuleFunctionFacts, ...] | None = None

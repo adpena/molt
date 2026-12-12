@@ -103,7 +103,7 @@ impl<'t> Emitter<'t> {
         position: Position,
     ) -> Lowered<StatementExit> {
         let Some((&item, rest)) = items.split_first() else {
-            return self.branch(body, position, &mut Self::statement);
+            return self.branch(body, position);
         };
         let Node::WithItem {
             context_expr,
@@ -199,7 +199,7 @@ impl<'t> Emitter<'t> {
                     let cleanup = if let Some(value) = result {
                         self.finally_over_return(value, body, position, pos)?
                     } else {
-                        self.branch(body, position, &mut Self::statement)?
+                        self.branch(body, position)?
                     };
                     self.regions.extend(suspended);
                     if cleanup != StatementExit::Normal {
@@ -287,7 +287,7 @@ impl<'t> Emitter<'t> {
             handler,
             outer,
         });
-        let cleanup = self.branch(body, position, &mut Self::statement)?;
+        let cleanup = self.branch(body, position)?;
         self.regions.pop();
         self.exception_label = outer;
         let resume = (cleanup == StatementExit::Normal).then(|| self.label());
@@ -335,7 +335,7 @@ impl<'t> Emitter<'t> {
             position,
         });
         let exit = if handlers.is_empty() {
-            self.branch(body, position, &mut Self::statement)?
+            self.branch(body, position)?
         } else {
             self.try_except(body, handlers, orelse, position)?
         };
@@ -365,7 +365,7 @@ impl<'t> Emitter<'t> {
             outer,
             bound: None,
         });
-        let cleanup = self.branch(finalbody, position, &mut Self::statement)?;
+        let cleanup = self.branch(finalbody, position)?;
         self.regions.pop();
         self.exception_label = outer;
         if cleanup == StatementExit::Normal {
@@ -380,7 +380,7 @@ impl<'t> Emitter<'t> {
         self.homes = normal_homes;
         self.homes.resize(self.slots.len(), Home::MaybeUnbound);
         self.current_line = None;
-        self.branch(finalbody, position, &mut Self::statement)
+        self.branch(finalbody, position)
     }
 
     fn failed_handler(
@@ -406,12 +406,12 @@ impl<'t> Emitter<'t> {
         let outer = std::mem::replace(&mut self.exception_label, handler);
         self.start_protected(handler, pos);
         self.regions.push(Region::Try { handler, outer });
-        let body_exit = self.branch(body, position, &mut Self::statement)?;
+        let body_exit = self.branch(body, position)?;
         self.regions.pop();
         self.exception_label = outer;
         if body_exit == StatementExit::Normal {
             self.emit_label(OpKind::TryEnd, handler, pos);
-            if self.branch(orelse, position, &mut Self::statement)? == StatementExit::Normal {
+            if self.branch(orelse, position)? == StatementExit::Normal {
                 self.emit_label(OpKind::Jump, done, pos);
             }
         }
@@ -465,7 +465,7 @@ impl<'t> Emitter<'t> {
                 outer,
                 bound,
             });
-            let matched = self.branch(body, at, &mut Self::statement)?;
+            let matched = self.branch(body, at)?;
             self.regions.pop();
             self.exception_label = outer;
             if matched == StatementExit::Normal {

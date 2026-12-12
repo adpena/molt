@@ -327,10 +327,10 @@ class _ModuleSourceCatalog:
         default_factory=dict
     )
 
-    source_body_publications: Mapping[str, SourceBodyPublication] = field(
+    source_body_publications: dict[str, SourceBodyPublication] = field(
         default_factory=dict
     )
-    initializer_sources: Mapping[str, SyntaxFactsSource] = field(default_factory=dict)
+    body_sources: Mapping[str, SyntaxFactsSource] = field(default_factory=dict)
 
     def binding_namespace_view(
         self, module_name: str, premise: PythonNamespacePremise | None

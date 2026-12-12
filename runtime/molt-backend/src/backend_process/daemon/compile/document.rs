@@ -144,6 +144,7 @@ mod tests {
         let text = "value = 7\ndef read(argument=3):\n    return value\n";
         let answer = owners
             .settle_program(&wire::ProgramRevisionRequest {
+                callables: None,
                 operation: 1,
                 revision: 1,
                 previous: None,
@@ -157,6 +158,7 @@ mod tests {
                 projections: None,
                 splices: None,
                 initializers: Some(wire::ProgramInitializers {
+                    fixed_imports: Vec::new(),
                     store: std::env::temp_dir().to_str().unwrap().to_owned(),
                     modules: vec![wire::ProgramInitializer {
                         source: wire::SyntaxFactsSource {

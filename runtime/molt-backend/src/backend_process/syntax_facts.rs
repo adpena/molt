@@ -16,10 +16,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
-use super::owner_scans::{
-    OwnerSession, PreparedSource,
-    source_bodies::{body_refusals, lower_bodies, store_body_record, usable_receipt},
-};
+use super::owner_scans::{OwnerSession, PreparedSource};
 use molt_discovery::closed_world::program::ProgramSyntax;
 use molt_discovery::module_names::{InitializerShape, ModuleFunction, ModulePublications};
 use molt_discovery::namespace_summary::{
@@ -35,25 +32,18 @@ use super::protocol::schema_generated::{
     BorrowRequirement, CallableCandidate, InitializerShape as WireInitializerShape,
     ModuleFunctionFacts, ModuleNamesFacts, ModulePublicationsFacts, ModuleSyntaxFacts,
     NamespaceSummaryFacts, NamespaceWriteConstruct, NamespaceWriteRow, SourceImportAlias,
-    SourceKey, SourceQualifiedCall, StoredSourceBody, StringBound, SyntaxFactsRequest,
-    SyntaxFactsResponse, SyntaxFactsResult, SyntaxFactsSource, SyntaxFactsStoreRead, SyntaxRefusal,
-    SyntaxRefusalKind,
+    SourceKey, SourceQualifiedCall, StringBound, SyntaxFactsRequest, SyntaxFactsResponse,
+    SyntaxFactsResult, SyntaxFactsSource, SyntaxFactsStoreRead, SyntaxRefusal, SyntaxRefusalKind,
 };
 
 /// The records one wave computed. The carrier sends the response first and
 /// persists these after, off the caller's path.
-pub(crate) struct SourceBodyPublications {
-    pub(crate) records: Vec<StoredSourceBody>,
-    pub(crate) write_errors: usize,
-}
-
 pub(crate) struct PendingRecords(Vec<(PathBuf, PersistedSyntaxFacts)>);
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PersistedSyntaxFacts {
     facts: ModuleSyntaxFacts,
-    body: Option<StoredSourceBody>,
 }
 
 impl PendingRecords {
@@ -70,7 +60,7 @@ impl PendingRecords {
 pub(crate) fn serve_syntax_facts(
     request: &SyntaxFactsRequest,
     owners: &mut OwnerSession,
-) -> Result<(SyntaxFactsResponse, SourceBodyPublications, PendingRecords), String> {
+) -> Result<(SyntaxFactsResponse, PendingRecords), String> {
     let started = Instant::now();
     let target = TargetMinor::from_minor(request.target_minor).ok_or_else(|| {
         format!(
@@ -131,10 +121,6 @@ pub(crate) fn serve_syntax_facts(
         owners.begin(operation);
     }
     let mut records = Vec::new();
-    let mut bodies = SourceBodyPublications {
-        records: Vec::new(),
-        write_errors: 0,
-    };
     let results = described
         .into_iter()
         .zip(&request.sources)
@@ -147,10 +133,6 @@ pub(crate) fn serve_syntax_facts(
             if let Some(record) = item.record {
                 records.push(record);
             }
-            if let Some(body) = item.body {
-                bodies.records.push(body);
-            }
-            bodies.write_errors += usize::from(item.body_write_failed);
             item.result
         })
         .collect();
@@ -160,7 +142,6 @@ pub(crate) fn serve_syntax_facts(
             results,
             elapsed_us: u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
         },
-        bodies,
         PendingRecords(records),
     ))
 }
@@ -170,8 +151,6 @@ struct Described {
     result: SyntaxFactsResult,
     program: Option<PreparedSource>,
     record: Option<(PathBuf, PersistedSyntaxFacts)>,
-    body: Option<StoredSourceBody>,
-    body_write_failed: bool,
 }
 
 pub(super) fn is_sha256(text: &str) -> bool {
@@ -235,11 +214,7 @@ fn describe(source: &SyntaxFactsSource, target: TargetMinor, store: Option<&Path
                 Ok(record)
                     if record.facts.key == source.key
                         && record.facts.package == source.package
-                        && record.facts.support_roots == source.support_roots
-                        && record
-                            .body
-                            .as_ref()
-                            .is_none_or(|body| usable_receipt(store, &source.key, body)) =>
+                        && record.facts.support_roots == source.support_roots =>
                 {
                     return Described {
                         result: SyntaxFactsResult {
@@ -248,8 +223,6 @@ fn describe(source: &SyntaxFactsSource, target: TargetMinor, store: Option<&Path
                         },
                         record: None,
                         program: None,
-                        body: record.body,
-                        body_write_failed: false,
                     };
                 }
                 _ => SyntaxFactsStoreRead::InvalidRecord,
@@ -264,41 +237,20 @@ fn describe(source: &SyntaxFactsSource, target: TargetMinor, store: Option<&Path
             },
             record: None,
             program: None,
-            body: None,
-            body_write_failed: false,
         };
     };
-    let (mut facts, program) = compute(source, &text, target);
-    // One lowering answers both the refusal census and the body record.
-    let bodies = program
-        .as_ref()
-        .filter(|program| program.may_publish_callables)
-        .map(|program| (program, lower_bodies(program)));
-    if let Some((program, bodies)) = &bodies {
-        facts.body_refusals = body_refusals(program, &bodies.refused);
-    }
-    let body = match (store, &bodies) {
-        (Some(store), Some((program, bodies))) => {
-            store_body_record(store, &source.key, program, bodies)
-        }
-        _ => Ok(None),
-    };
-    // A failed companion write can be retried on the next source-record miss.
-    let record = match (store, &body) {
-        (Some(store), Ok(body)) => Some((
+    let (facts, program) = compute(source, &text, target);
+    let record = store.map(|store| {
+        (
             record_path(store, source),
             PersistedSyntaxFacts {
                 facts: facts.clone(),
-                body: body.clone(),
             },
-        )),
-        _ => None,
-    };
+        )
+    });
     Described {
         program,
         record,
-        body_write_failed: body.is_err(),
-        body: body.ok().flatten(),
         result: SyntaxFactsResult {
             facts: Some(facts),
             store: read,
@@ -371,7 +323,6 @@ fn compute(
         selected_functions,
         namespace,
         refusal,
-        body_refusals: Vec::new(),
     };
     let syntax = match ProgramSyntax::parse(text, target) {
         Ok(syntax) => syntax,
@@ -417,9 +368,6 @@ fn compute(
             (None, Some(refusal))
         }
     };
-    let may_publish_callables = names
-        .as_ref()
-        .is_some_and(|names| names.has_callable_bodies);
     let retain = names.as_ref().is_some_and(|names| {
         names.has_callable_bodies
             || !names.transfer_owners.is_empty()
@@ -444,7 +392,7 @@ fn compute(
             .is_none()
             .then(|| syntax.into_program().ok())
             .flatten()
-            .map(|program| PreparedSource::new(program, &summary, false));
+            .map(|program| PreparedSource::new(program, &summary));
         let facts = record(
             names,
             functions.filter(|_| refusal.is_none()).map(function_facts),
@@ -456,7 +404,7 @@ fn compute(
     let tree = match syntax.into_program() {
         Ok(program) if retain => {
             let summary = namespace_summary(program.tree(), source.package.as_deref(), target);
-            let prepared = PreparedSource::new(program, &summary, may_publish_callables);
+            let prepared = PreparedSource::new(program, &summary);
             return (
                 record(names, None, Some(namespace_facts(summary)), refusal),
                 Some(prepared),
@@ -561,6 +509,7 @@ fn names_facts(names: ModuleNames, publications: ModulePublications) -> ModuleNa
             .into_iter()
             .map(String::from)
             .collect(),
+        has_callable_bodies: names.has_callable_bodies,
         has_star_import: names.has_star_import,
         initializer: match names.initializer {
             InitializerShape::Literal => WireInitializerShape::Literal,
@@ -626,15 +575,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn callable_body_publication_does_not_require_a_discovery_transfer() {
+    fn retain_callable_source_even_without_discovery_transfers() {
         let request =
             inline_test_request("def choose(x):\n    if x: return transform(x)\n    return x\n");
         let store = tempfile::tempdir().unwrap();
         let described = describe(&request.sources[0], TargetMinor::Py315, Some(store.path()));
         let facts = described.result.facts.unwrap();
         assert!(facts.names.unwrap().transfer_owners.is_empty());
-        assert!(facts.body_refusals.is_empty());
-        assert!(described.body.is_some());
+        assert!(described.program.is_some());
     }
 
     #[test]

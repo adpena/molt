@@ -723,7 +723,6 @@ def test_source_callable_receipt_binds_exact_worker_input(tmp_path: Path) -> Non
     path.write_bytes(encoded)
     receipt = SourceBodyPublication(
         store=tmp_path,
-        producer_fingerprint="test",
         record=StoredSourceBody(
             source_key=source.source_sha256, size=len(encoded), digest=digest
         ),
@@ -740,6 +739,5 @@ def test_source_callable_receipt_binds_exact_worker_input(tmp_path: Path) -> Non
     with pytest.raises(SourceBodyPublicationError, match="advertised digest"):
         worker_receipt.read(source, 15)
     path.unlink()
-    assert path.with_suffix(".repair").is_file()
     with pytest.raises(SourceBodyPublicationError):
         worker_receipt.read(source, 15)

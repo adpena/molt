@@ -168,11 +168,25 @@ def _frontend_lower_module_worker(payload: dict[str, Any]) -> dict[str, Any]:
             filename=logical_source_path,
             target_python=target_python,
         )
-    except SyntaxError as exc:
+        publication = payload.get("source_body_publication")
+        if publication is not None and not isinstance(
+            publication, SourceBodyPublication
+        ):
+            raise SourceBodyPublicationError("invalid advertised source body")
+        source_callable_bodies = (
+            publication.read(source_lease, target_python.feature_version[1])
+            if publication is not None
+            else None
+        )
+    except (SyntaxError, SourceBodyPublicationError) as exc:
         worker_finished_ns = time.time_ns()
         return {
             "ok": False,
-            "error": f"Syntax error in {module_path}: {exc}",
+            "error": (
+                f"Syntax error in {module_path}: {exc}"
+                if isinstance(exc, SyntaxError)
+                else f"Source body for {module_path}: {exc}"
+            ),
             "timings": {
                 "visit_s": visit_s,
                 "lower_s": lower_s,
@@ -184,16 +198,6 @@ def _frontend_lower_module_worker(payload: dict[str, Any]) -> dict[str, Any]:
                 "finished_ns": worker_finished_ns,
             },
         }
-    publication = payload.get("source_body_publication")
-    source_callable_bodies = None
-    source_body_error = False
-    if isinstance(publication, SourceBodyPublication):
-        try:
-            source_callable_bodies = publication.read(
-                source_lease, target_python.feature_version[1]
-            )
-        except SourceBodyPublicationError:
-            source_body_error = True
     gen = SimpleTIRGenerator(
         source_callable_bodies=source_callable_bodies,
         type_hint_policy=type_hint_policy,
@@ -274,12 +278,10 @@ def _frontend_lower_module_worker(payload: dict[str, Any]) -> dict[str, Any]:
     worker_finished_ns = time.time_ns()
     return {
         "ok": True,
-        "source_body_error": source_body_error,
         **_module_frontend_payload(
             gen,
             ir,
             source_sha256=source_lease.source_sha256,
-            source_body_error=source_body_error,
             visit_s=visit_s,
             lower_s=lower_s,
             total_s=time.perf_counter() - module_frontend_start,
@@ -297,7 +299,6 @@ def _module_frontend_payload(
     ir: dict[str, Any],
     *,
     source_sha256: str,
-    source_body_error: bool = False,
     visit_s: float,
     lower_s: float,
     total_s: float,
@@ -309,8 +310,6 @@ def _module_frontend_payload(
         "rust_bodies": 0,
         "rust_ops": 0,
     }
-    if source_body_error:
-        counts["carrier/corrupt"] = 1
     for body in ir["functions"]:
         owner = gen.funcs_map.get(body["name"])
         if owner is not None and "source_callable_body" in owner:
@@ -752,8 +751,8 @@ def _lower_module_serial_with_context(
             target_sys_platform=lowering_context.target_sys_platform,
             binding_namespace_view=binding_namespace_view,
             namespace_own_writes=namespace_own_writes,
-            source_body_producer=(
-                publication.producer_fingerprint if publication is not None else None
+            source_body_digest=(
+                publication.record.digest if publication is not None else None
             ),
         )
         if context_digest is not None:
@@ -780,14 +779,13 @@ def _lower_module_serial_with_context(
         logical_source_path=logical_source_path,
     )
     source_callable_bodies = None
-    source_body_error = False
     if publication is not None:
         try:
             source_callable_bodies = publication.read(
                 source_lease, lowering_context.target_python.feature_version[1]
             )
-        except SourceBodyPublicationError:
-            source_body_error = True
+        except SourceBodyPublicationError as exc:
+            raise _ModuleLowerError(f"Source body for {module_path}: {exc}") from exc
     gen = _module_frontend_generator(
         source_callable_bodies=source_callable_bodies,
         module_name=module_name,
@@ -861,7 +859,6 @@ def _lower_module_serial_with_context(
         gen,
         ir,
         source_sha256=source_lease.source_sha256,
-        source_body_error=source_body_error,
         visit_s=visit_s,
         lower_s=lower_s,
         total_s=total_s,
@@ -869,11 +866,7 @@ def _lower_module_serial_with_context(
     issue = _module_lowering_payload_issue(module_name, payload["functions"])
     if issue is not None:
         raise _ModuleLowerError(f"Invalid lowered module {module_name}: {issue}")
-    if (
-        lowering_context.project_root is not None
-        and context_digest is not None
-        and not source_body_error
-    ):
+    if lowering_context.project_root is not None and context_digest is not None:
         with contextlib.suppress(OSError):
             payload["function_digest_seeds"] = _write_persisted_module_lowering(
                 module_path,
@@ -987,8 +980,8 @@ def _prepare_frontend_parallel_batch(
             if frontend_phase_timeout is None
             else None
         )
-        source_body_producer = (
-            publication.producer_fingerprint if publication is not None else None
+        source_body_digest = (
+            publication.record.digest if publication is not None else None
         )
         execution_view = _module_lowering_execution_view(
             module_name,
@@ -1052,7 +1045,7 @@ def _prepare_frontend_parallel_batch(
                 target_sys_platform=target_sys_platform,
                 binding_namespace_view=binding_namespace_view,
                 namespace_own_writes=namespace_own_writes,
-                source_body_producer=source_body_producer,
+                source_body_digest=source_body_digest,
             )
             if context_digest is not None:
                 context_digest_by_module[module_name] = context_digest
@@ -1091,7 +1084,7 @@ def _prepare_frontend_parallel_batch(
             target_sys_platform=target_sys_platform,
             binding_namespace_view=binding_namespace_view,
             namespace_own_writes=namespace_own_writes,
-            source_body_producer=source_body_producer,
+            source_body_digest=source_body_digest,
         )
         if cached_result is not None:
             cached_result["source_sha256"] = source_lease.source_sha256

@@ -62,6 +62,15 @@ pub struct SourceCallableExecutables<'a> {
     pub task_locals: BTreeMap<SourceKey, Vec<TaskLocal>>,
 }
 
+/// Declaration state belongs to the activation. Entering a suite, including
+/// a handler or loop body, never changes which declarations it can publish.
+pub(super) struct NamespaceEmission<'a> {
+    pub(super) source: &'a ProgramSource,
+    pub(super) input: &'a ModuleInitializerInput<'a>,
+    pub(super) frame_locals_exposed: bool,
+    pub(super) declarations: &'a mut class::NamespaceDeclarations,
+}
+
 pub struct ModuleInitializerInput<'a> {
     pub module: &'a str,
     pub symbol: &'a str,
@@ -81,7 +90,7 @@ pub struct ModuleInitializerInput<'a> {
 pub struct ModuleInitializer {
     function: FunctionIR,
     declared_functions: Vec<FunctionIR>,
-    used_imports: Vec<ImportDependency>,
+    used_imports: ImportDependencies,
     used_global_slots: BTreeMap<String, Option<u32>>,
     used_frame_locals_writer: Option<bool>,
     requested: BTreeMap<SourceKey, RequestedCallableBody>,
@@ -104,6 +113,10 @@ pub struct ModuleInitializerPlan {
 impl ModuleInitializerPlan {
     pub fn module_import_names(&self) -> &BTreeSet<Box<str>> {
         self.source.module_import_names()
+    }
+
+    pub fn import_dependencies(&self) -> &ImportDependencies {
+        &self.initializer.used_imports
     }
 
     pub fn requested_bodies(&self) -> impl Iterator<Item = &RequestedCallableBody> {
@@ -435,12 +448,13 @@ impl ModuleInitializer {
         current_global_layout: &[String],
         current_frame_locals_writer: bool,
     ) -> Result<AddressedProgram, ModulePublicationRefusal> {
-        AddressedProgram::from_compiler_document(self.into_document(
+        let (document, _) = self.into_document(
             current_imports,
             current_global_layout,
             current_frame_locals_writer,
-        )?)
-        .map_err(ModulePublicationRefusal::FunctionContract)
+        )?;
+        AddressedProgram::from_compiler_document(document)
+            .map_err(ModulePublicationRefusal::FunctionContract)
     }
 
     /// Transfer owned functions to the consumer after checking the exact
@@ -450,11 +464,11 @@ impl ModuleInitializer {
         current_imports: ModuleImportPolicy<'_>,
         current_global_layout: &[String],
         current_frame_locals_writer: bool,
-    ) -> Result<BackendIrDocument, ModulePublicationRefusal> {
+    ) -> Result<(BackendIrDocument, ImportDependencies), ModulePublicationRefusal> {
         if let Some((&source, _)) = self.requested.first_key_value() {
             return Err(ModulePublicationRefusal::UnfilledCallableBody(source));
         }
-        self.check_import_dependencies(current_imports)?;
+        self.used_imports.check(current_imports)?;
         if !valid_global_layout(current_global_layout) {
             return Err(ModulePublicationRefusal::InvalidGlobalLayout);
         }
@@ -468,14 +482,17 @@ impl ModuleInitializer {
         let mut functions = Vec::with_capacity(self.declared_functions.len() + 1);
         functions.push(self.function);
         functions.extend(self.declared_functions);
-        Ok(BackendIrDocument {
-            ir: SimpleIR {
-                functions,
-                profile: None,
+        Ok((
+            BackendIrDocument {
+                ir: SimpleIR {
+                    functions,
+                    profile: None,
+                },
+                module_registry: None,
+                code_slots: Default::default(),
             },
-            module_registry: None,
-            code_slots: Default::default(),
-        })
+            self.used_imports,
+        ))
     }
 
     fn check_global_slots(
@@ -489,12 +506,19 @@ impl ModuleInitializer {
         }
         Ok(())
     }
+}
 
-    fn check_import_dependencies(
+/// Retain exactly the site decisions used to emit this fragment. A row
+/// outside the read set can change without invalidating a pending plan.
+#[derive(Clone)]
+pub struct ImportDependencies(Vec<ImportDependency>);
+
+impl ImportDependencies {
+    pub fn check(
         &self,
         current_imports: ModuleImportPolicy<'_>,
     ) -> Result<(), ModulePublicationRefusal> {
-        for obligation in &self.used_imports {
+        for obligation in &self.0 {
             if !obligation.holds_under(current_imports) {
                 return Err(ModulePublicationRefusal::ImportDependencyChanged(
                     obligation.site,
@@ -573,7 +597,7 @@ fn lower_initializer(
     let frame_locals_writer =
         (source.target().minor() >= 13).then_some(input.frame_locals_may_be_written);
 
-    let mut emit = Emitter::new(source, Default::default());
+    let mut emit = Emitter::new(source, Default::default(), input.imports);
     emit.module_layout = Some((input.module, input.global_layout));
     emit.reserved_code_symbols = Some(&reserved_symbols);
     emit.exception_label = NO_FRAME_FAILURE;
@@ -657,21 +681,19 @@ fn lower_initializer(
     let doc = emit.literal(doc, None);
     emit.store_module_attribute(&module, "__doc__", doc.name, None);
     emit.module = Some(module.clone());
-    emit.module_imports = Some(input.imports);
     let mut declarations = class::NamespaceDeclarations {
         request_callable_bodies,
         ..Default::default()
     };
-    let frame_locals_exposed = frame_locals_writer.unwrap_or(false);
+    emit.namespace = Some(NamespaceEmission {
+        source,
+        input: &input,
+        frame_locals_exposed: frame_locals_writer.unwrap_or(false),
+        declarations: &mut declarations,
+    });
     for &statement in statements {
-        emit.emit_namespace_statement(
-            source,
-            &input,
-            statement,
-            frame_locals_exposed,
-            &mut declarations,
-        )
-        .map_err(|reason| refused(statement, reason))?;
+        emit.statement(statement)
+            .map_err(|reason| refused(statement, reason))?;
     }
 
     emit.check(SOURCE_FAILURE);
@@ -683,6 +705,12 @@ fn lower_initializer(
     emit.module_failure(&input, SOURCE_FAILURE, true, is_main);
     emit.module_failure(&input, NO_FRAME_FAILURE, false, is_main);
 
+    let Emitter {
+        ops,
+        used_module_imports,
+        used_global_slots,
+        ..
+    } = emit;
     let class::NamespaceDeclarations {
         functions: declared_functions,
         regions: class_regions,
@@ -697,8 +725,7 @@ fn lower_initializer(
     {
         return Err(refused(Tree::ROOT, BodyRefusal::DeclarationLayout));
     }
-    let (ops, _) =
-        class::publish_locations(emit.ops, class_regions, Some(location_index), first_line);
+    let (ops, _) = class::publish_locations(ops, class_regions, Some(location_index), first_line);
     let used_frame_locals_writer =
         frame_locals_writer.filter(|_| !declared_functions.is_empty() || !requested.is_empty());
     Ok(ModuleInitializer {
@@ -713,8 +740,8 @@ fn lower_initializer(
             ..FunctionIR::default()
         },
         declared_functions,
-        used_imports: emit.used_module_imports,
-        used_global_slots: emit.used_global_slots,
+        used_imports: ImportDependencies(used_module_imports),
+        used_global_slots,
         used_frame_locals_writer,
         requested,
         namespace: module,
@@ -755,44 +782,31 @@ fn located_operations(source: Vec<SourceOp>, locations: &mut FrameLocations) -> 
 }
 
 impl<'t> Emitter<'t> {
-    fn emit_namespace_statement(
-        &mut self,
-        source: &'t ProgramSource,
-        input: &ModuleInitializerInput<'_>,
-        id: NodeId,
-        frame_locals_exposed: bool,
-        declarations: &mut class::NamespaceDeclarations,
-    ) -> Lowered<StatementExit> {
-        match self.tree.node(id) {
-            Node::ClassDef { .. } => {
-                self.emit_class_definition(source, input, id, frame_locals_exposed, declarations)?;
-            }
-            Node::FunctionDef { .. } => {
-                self.statement_line(id)?;
-                let functions = self.emit_function_definition(
-                    source,
-                    input,
-                    id,
-                    frame_locals_exposed,
-                    declarations,
-                )?;
-                declarations
-                    .functions
-                    .extend(functions.into_iter().flatten());
-            }
-            Node::If { test, body, orelse } => {
-                let pos = self.statement_line(id)?;
-                return self.if_statement(*test, body, orelse, pos, |emitter, statement| {
-                    emitter.emit_namespace_statement(
-                        source,
-                        input,
-                        statement,
-                        frame_locals_exposed,
-                        declarations,
-                    )
-                });
-            }
-            _ => return self.statement(id),
+    pub(super) fn emit_declaration(&mut self, id: NodeId) -> Lowered<StatementExit> {
+        let context = self
+            .namespace
+            .as_ref()
+            .ok_or(BodyRefusal::DeclarationLayout)?;
+        if matches!(self.tree.node(id), Node::ClassDef { .. }) {
+            self.emit_class_definition(context.source, context.input, id)?;
+        } else {
+            let context = self
+                .namespace
+                .take()
+                .ok_or(BodyRefusal::DeclarationLayout)?;
+            self.statement_line(id)?;
+            let functions = self.emit_function_definition(
+                context.source,
+                context.input,
+                id,
+                context.frame_locals_exposed,
+                context.declarations,
+            )?;
+            context
+                .declarations
+                .functions
+                .extend(functions.into_iter().flatten());
+            self.namespace = Some(context);
         }
         Ok(StatementExit::Normal)
     }
@@ -1847,10 +1861,11 @@ mod tests {
         let source = ProgramSource::parse(
             concat!(
                 "def build(select):\n",
-                "    if select:\n",
+                "    while select:\n",
                 "        class Inner:\n",
                 "            def speak(self): return 7\n",
                 "            import leaf as member\n",
+                "        break\n",
                 "    else:\n",
                 "        class Inner:\n",
                 "            def speak(self): return 9\n",
@@ -1864,7 +1879,7 @@ mod tests {
             unreachable!();
         };
         let build = source.callable_statement(body[0]).unwrap();
-        let Node::If { body, orelse, .. } = tree.node(build.statements[0]) else {
+        let Node::While { body, orelse, .. } = tree.node(build.statements[0]) else {
             unreachable!();
         };
         let then_class = source.class_statement(body[0]).unwrap();
@@ -1899,7 +1914,7 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(initializer.used_imports.len(), 1);
+        assert_eq!(initializer.used_imports.0.len(), 1);
         assert_eq!(initializer.declared_functions.len(), 3);
         let frame = initializer
             .declared_functions
@@ -1939,7 +1954,7 @@ mod tests {
                 .ops
                 .iter()
                 .filter(|op| op.kind == OpKind::FrameSetLocation)
-                .all(|op| !op.source_line.is_some_and(|line| [4, 5, 8].contains(&line)))
+                .all(|op| !op.source_line.is_some_and(|line| [4, 5, 9].contains(&line)))
         );
         assert!(frame.ops.iter().any(|op| {
             op.s_value.as_deref() == Some(RuntimeFn::ImportlibImportStatement.symbol())
@@ -2031,9 +2046,9 @@ mod tests {
                 .iter()
                 .any(|op| op.kind == OpKind::FrameHomeStore && op.value == Some(1))
         );
-        assert_eq!(initializer.used_imports.len(), 3);
+        assert_eq!(initializer.used_imports.0.len(), 3);
         assert!(matches!(
-            initializer.check_import_dependencies(OPEN_IMPORTS),
+            initializer.used_imports.check(OPEN_IMPORTS),
             Err(ModulePublicationRefusal::ImportDependencyChanged(_))
         ));
     }
@@ -2451,7 +2466,7 @@ mod tests {
         let mut without_other = fixed_rows;
         without_other.remove("other");
         assert_eq!(
-            init.check_import_dependencies(ModuleImportPolicy {
+            init.used_imports.check(ModuleImportPolicy {
                 fixed_rows: &without_other,
                 hook: ImportHook::Canonical,
             }),
@@ -2493,15 +2508,15 @@ mod tests {
             fixed_rows: &fixed,
             hook: ImportHook::ObserveFrame,
         };
-        assert_eq!(init.check_import_dependencies(open), stale);
+        assert_eq!(init.used_imports.check(open), stale);
         fixed.insert("package", FixedImportRow::MayExposePath);
         let with_path = ModuleImportPolicy {
             fixed_rows: &fixed,
             hook: ImportHook::Canonical,
         };
-        assert_eq!(init.check_import_dependencies(with_path), stale);
+        assert_eq!(init.used_imports.check(with_path), stale);
         fixed.remove("package");
-        assert_eq!(init.check_import_dependencies(OPEN_IMPORTS), stale);
+        assert_eq!(init.used_imports.check(OPEN_IMPORTS), stale);
 
         let expected = AddressedProgram::from_compiler_document(BackendIrDocument {
             ir: SimpleIR {

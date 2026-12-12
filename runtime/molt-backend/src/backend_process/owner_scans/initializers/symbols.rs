@@ -72,7 +72,28 @@ pub(super) fn reserve(
                 add(site, format!("{base}__class_body"), false)?;
                 suites.push((Some(base), body.iter()));
             }
-            Node::If { body, orelse, .. } => {
+            Node::With { body, .. }
+            | Node::ExceptHandler { body, .. }
+            | Node::MatchCase { body, .. }
+            | Node::Match { cases: body, .. } => {
+                let prefix = prefix.clone();
+                suites.push((prefix, body.iter()));
+            }
+            Node::Try {
+                body,
+                handlers,
+                orelse,
+                finalbody,
+                ..
+            } => {
+                let prefix = prefix.clone();
+                for suite in [finalbody, orelse, handlers, body] {
+                    suites.push((prefix.clone(), suite.iter()));
+                }
+            }
+            Node::If { body, orelse, .. }
+            | Node::For { body, orelse, .. }
+            | Node::While { body, orelse, .. } => {
                 let prefix = prefix.clone();
                 suites.push((prefix.clone(), orelse.iter()));
                 suites.push((prefix, body.iter()));

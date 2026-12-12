@@ -108,9 +108,8 @@ impl<'t> Emitter<'t> {
             .enumerate()
             .map(|(index, name)| (name.to_owned(), index))
             .collect();
-        let mut emit = Self::new(source, slots);
+        let mut emit = Self::new(source, slots, context.imports);
         emit.callable_scope = Some((context.scopes, context.scope));
-        emit.module_imports = Some(context.imports);
         // Task expressions read the globals captured by this activation.
         let mut enter = OpIR::new(OpKind::TraceEnterSlot);
         enter.s_value = Some(contract.symbol.clone());
@@ -393,7 +392,7 @@ impl<'t> Emitter<'t> {
             .protected
             .push(handler);
         self.start_protected(handler, Some(pos));
-        let exit = self.branch(body, pos, &mut Self::statement);
+        let exit = self.branch(body, pos);
         self.stateful
             .as_mut()
             .expect("protected task frame")
