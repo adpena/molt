@@ -3393,7 +3393,7 @@ def collect_farm_targets(
 ) -> None:
     """Reclaim farm artifacts from their recorded last use on one host."""
     from molt import artifact_index
-    from molt.cache_eviction import reclaim_shared_stdlib
+    from molt.cache_eviction import reclaim_shortfall
     from molt.checkout_state import LAST_USE_STAMP
     from molt.default_paths import _default_molt_cache
     from molt.disk_capacity import _default_measure_free_bytes, minimum_headroom_bytes
@@ -3432,7 +3432,7 @@ def collect_farm_targets(
                 and cache.is_dir()
                 and cache.stat().st_dev == custody.stat().st_dev
             ):
-                free = reclaim_shared_stdlib(
+                free = reclaim_shortfall(
                     cache,
                     free_bytes=free,
                     required_free_bytes=required_free_bytes,
