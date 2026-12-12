@@ -503,13 +503,29 @@ def test_a_busy_farm_host_queues_runs_across_its_worker_slots(
         max_workers=2,
     )
     locks = trunk_loop.worker_slot_locks(host)
-    first = trunk_loop._acquire_worker_slot(tmp_path, locks, rank=2, arrival_ns=10)
-    second = trunk_loop._acquire_worker_slot(tmp_path, locks, rank=2, arrival_ns=20)
+    first = trunk_loop._acquire_worker_slot(
+        tmp_path,
+        locks,
+        overlap_floor=0,
+        growth_bytes=0,
+        purpose=cross_run.FarmPurpose.EXEC,
+        arrival_ns=10,
+    )
+    second = trunk_loop._acquire_worker_slot(
+        tmp_path,
+        locks,
+        overlap_floor=0,
+        growth_bytes=0,
+        purpose=cross_run.FarmPurpose.EXEC,
+        arrival_ns=20,
+    )
 
     # Concurrent slots never share a Cargo target: one worktree's crates
     # would overwrite the other's between a build and its link.
+    assert first.index is not None and second.index is not None
     targets = {
-        trunk_loop.slot_cargo_target(tmp_path, slot.index) for slot in (first, second)
+        trunk_loop.slot_cargo_target(tmp_path, first.index),
+        trunk_loop.slot_cargo_target(tmp_path, second.index),
     }
     assert targets == {
         tmp_path / "target" / ".farm-slot-0" / "target" / "cargo",
@@ -518,28 +534,125 @@ def test_a_busy_farm_host_queues_runs_across_its_worker_slots(
     assert {Path(slot.lock.registry_key) for slot in (first, second)} == set(locks)
     monkeypatch.setattr(trunk_loop, "WORKER_SLOT_WAIT_S", 0)
     try:
-        trunk_loop._acquire_worker_slot(tmp_path, locks, rank=2, arrival_ns=30)
+        trunk_loop._acquire_worker_slot(
+            tmp_path,
+            locks,
+            overlap_floor=0,
+            growth_bytes=0,
+            purpose=cross_run.FarmPurpose.EXEC,
+            arrival_ns=30,
+        )
     except FileLockTimeout as exc:
         assert "2 trunk worker slot(s)" in str(exc)
     else:
         raise AssertionError("a third run took a slot two runs hold")
+    from molt.file_locks import _try_acquire_file_lock
+    from tools.trunk_landing import SelectedGate, gate_records
+
+    request = {"gates": gate_records([SelectedGate(("python", "-V"), ("python",))])}
+    demand = trunk_loop.FarmDemand.selected(["landing"], request)
+    assert not demand.builds
+    assert 0 < demand.growth(host) < 25 * 1024**3
+    light = trunk_loop._acquire_worker_slot(
+        tmp_path,
+        locks,
+        purpose=cross_run.FarmPurpose.EXEC,
+        arrival_ns=40,
+        overlap_floor=demand.overlap_floor(host, {}),
+        growth_bytes=0,
+    )
+    assert light.index is None
+    assert _try_acquire_file_lock(tmp_path / trunk_loop.RUN_LOCK) is None
+    _release_file_lock(light.lock)
+    post = trunk_loop._acquire_worker_slot(
+        tmp_path,
+        locks,
+        purpose=cross_run.FarmPurpose.POSTSUBMIT,
+        arrival_ns=41,
+        overlap_floor=None,
+        growth_bytes=0,
+    )
+    try:
+        assert post.index is None
+        assert _try_acquire_file_lock(tmp_path / trunk_loop.POSTSUBMIT_RUN_LOCK) is None
+    finally:
+        _release_file_lock(post.lock)
+    request["gates"] += gate_records([SelectedGate(("cargo", "check"), ("cargo",))])
+    assert trunk_loop.FarmDemand.selected(["landing"], request).shared
     _release_file_lock(first.lock)
+    # WSL admitted placement alongside postsubmit. A free lower slot
+    # did not mean their two Cargo builds could both retain the floor.
+    available = trunk_loop.disk_usage(tmp_path).free
+    with pytest.raises(FileLockTimeout, match="waiting for room: True"):
+        trunk_loop._acquire_worker_slot(
+            tmp_path,
+            locks,
+            purpose=cross_run.FarmPurpose.LANDING,
+            arrival_ns=29,
+            overlap_floor=available + 1024**4,
+            growth_bytes=0,
+        )
     # An older run still waits (its ticket is held): the free slot is its.
     queue = tmp_path / "trunk-worker.queue"
     older, older_handle = host_capacity._take_ticket(queue, 0, arrival_ns=25)
     with pytest.raises(FileLockTimeout):
-        trunk_loop._acquire_worker_slot(tmp_path, locks, rank=2, arrival_ns=30)
+        trunk_loop._acquire_worker_slot(
+            tmp_path,
+            locks,
+            overlap_floor=0,
+            growth_bytes=0,
+            purpose=cross_run.FarmPurpose.EXEC,
+            arrival_ns=30,
+        )
     host_capacity._drop_ticket(older, older_handle)
     # A younger landing outranks an older exec.
     landing, landing_handle = host_capacity._take_ticket(queue, 0, arrival_ns=40)
     with pytest.raises(FileLockTimeout):
-        trunk_loop._acquire_worker_slot(tmp_path, locks, rank=2, arrival_ns=30)
+        trunk_loop._acquire_worker_slot(
+            tmp_path,
+            locks,
+            overlap_floor=0,
+            growth_bytes=0,
+            purpose=cross_run.FarmPurpose.EXEC,
+            arrival_ns=30,
+        )
     host_capacity._drop_ticket(landing, landing_handle)
-    third = trunk_loop._acquire_worker_slot(tmp_path, locks, rank=2, arrival_ns=30)
+    # After the finite priority window a new landing cannot pass postsubmit.
+    late, late_handle = host_capacity._take_ticket(queue, 0, arrival_ns=61_000_000_000)
+    third = trunk_loop._acquire_worker_slot(
+        tmp_path,
+        locks,
+        overlap_floor=0,
+        growth_bytes=0,
+        purpose=cross_run.FarmPurpose.POSTSUBMIT,
+        arrival_ns=30,
+    )
+    host_capacity._drop_ticket(late, late_handle)
     assert third.lock.registry_key == first.lock.registry_key
     assert third.index == first.index
     _release_file_lock(second.lock)
     _release_file_lock(third.lock)
+    # A lone writer must reach the collector even below the overlap floor.
+    lone = trunk_loop._acquire_worker_slot(
+        tmp_path,
+        locks,
+        purpose=cross_run.FarmPurpose.POSTSUBMIT,
+        arrival_ns=50,
+        overlap_floor=available + 1024**4,
+        growth_bytes=available + 1024**4,
+    )
+    # Its declared growth is charged before Cargo writes any of it, so a
+    # second build cannot overlap on free space the first will consume.
+    with pytest.raises(FileLockTimeout, match="waiting for room: True"):
+        trunk_loop._acquire_worker_slot(
+            tmp_path,
+            locks,
+            purpose=cross_run.FarmPurpose.LANDING,
+            arrival_ns=51,
+            overlap_floor=1,
+            growth_bytes=0,
+        )
+    _release_file_lock(lone.lock)
 
 
 @pytest.mark.parametrize("stalled", [False, True])
@@ -710,7 +823,12 @@ def test_worker_reclaims_superseded_units_in_its_own_locked_slot(
         lambda _: free if old.exists() else goal,
     )
     slot = trunk_loop._acquire_worker_slot(
-        tmp_path, trunk_loop.worker_slot_locks(host), rank=2, arrival_ns=10
+        tmp_path,
+        trunk_loop.worker_slot_locks(host),
+        overlap_floor=0,
+        growth_bytes=0,
+        purpose=cross_run.FarmPurpose.EXEC,
+        arrival_ns=10,
     )
     try:
 
@@ -752,10 +870,40 @@ def test_worker_reclaims_superseded_units_in_its_own_locked_slot(
         monkeypatch.setattr(
             disk_capacity, "_default_measure_free_bytes", lambda _: free
         )
-        admit()
+        # Explicit recovery after earlier collectors restored the floor
+        # must not scan every package or evict a complete warm target.
+        trunk_loop.collect_farm_targets(
+            host,
+            required_free_bytes=goal,
+            environ={},
+            held_slot_fd=slot.lock.file.fileno(),
+        )
         assert newer.exists() != other.exists()
         admit()
         assert not newer.exists() and not other.exists()
+        # The same zero slice must never hide a recoverable disk shortage.
+        first = unit("3", 1)
+        second = unit("4", 2, "lib-molt_ir", "molt-ir")
+        free = disk_capacity.minimum_headroom_bytes({}) - 1
+        trunk_loop.collect_farm_targets(
+            host,
+            required_free_bytes=goal,
+            environ={},
+            held_slot_fd=slot.lock.file.fileno(),
+        )
+        assert not first.exists() and not second.exists()
+        # A hard shortfall can end halfway through the same lookup.
+        # Do not keep draining the warm target toward the high watermark.
+        first = unit("5", 1)
+        second = unit("6", 2, "lib-molt_ir", "molt-ir")
+        monkeypatch.setattr(
+            disk_capacity,
+            "_default_measure_free_bytes",
+            lambda _: free if first.exists() else free + 1,
+        )
+        admit()
+        assert not first.exists() and second.is_dir()
+
         assert all(
             path.is_dir() for path in (survivor, test, uncertain, recent, latest)
         )
@@ -765,10 +913,14 @@ def test_worker_reclaims_superseded_units_in_its_own_locked_slot(
 
 
 def test_farm_shortfall_retires_old_compiler_partition_before_the_target(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from molt.artifact_index import record_artifact
 
+    monkeypatch.setattr(
+        "molt.artifact_index.retire_superseded_units",
+        lambda *args, **kwargs: pytest.fail("avoidable cold unit search"),
+    )
     host = cross_run.Host(
         name="farm",
         target="aarch64-unknown-linux-gnu",
@@ -1013,13 +1165,15 @@ def test_farm_host_temp_reclaims_closed_guard_scratch_only(
     assert unowned.is_dir()
 
 
-def test_wsl_capacity_credits_the_images_own_slack(tmp_path: Path) -> None:
+def test_wsl_capacity_credits_the_images_own_slack(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A guest build's room on the Windows drive is the drive's free space plus
     the bytes the dynamic image already holds that ext4 does not use: freed
     blocks are reused inside the image (2026-11-29: C: alone refused every
     run while the image held 23 GB of slack). Other paths measure as usual."""
     import os
-    from molt.disk_capacity import _default_measure_free_bytes
+    from molt import disk_capacity
     from tools import trunk_loop
 
     drive = tmp_path / "c"
@@ -1030,12 +1184,22 @@ def test_wsl_capacity_credits_the_images_own_slack(tmp_path: Path) -> None:
     slack = 10 << 30
     with image.open("wb") as handle:
         handle.truncate(used + slack)  # sparse: the length is the allocation
+    # Compare each result with the same observation used by the probe.
+    # Parallel jobs can allocate blocks between two successive stat calls.
+    observed: dict[Path, int] = {}
+    read_free = disk_capacity._default_measure_free_bytes
+
+    def observe(path: Path) -> int:
+        observed[path] = read_free(path)
+        return observed[path]
+
+    monkeypatch.setattr(disk_capacity, "_default_measure_free_bytes", observe)
     measure = trunk_loop.wsl_host_room(
         r"C:\Molt\wsl\guest\ext4.vhdx", guest_root=tmp_path, mount_root=tmp_path
     )
-    credited = measure(drive) - _default_measure_free_bytes(drive)
+    credited = measure(drive) - observed[drive]
     assert abs(credited - slack) < (1 << 30)
-    assert measure(tmp_path) == _default_measure_free_bytes(tmp_path)
+    assert measure(tmp_path) == observed[tmp_path]
 
 
 def test_the_retirement_sweep_resolves_runs_that_lost_their_collector(
@@ -1627,7 +1791,9 @@ def test_a_collector_lease_dies_with_its_holder(tmp_path: Path) -> None:
         close_owned_test_process(holder)
 
 
-def test_farm_request_launch_uses_the_inventory_it_routed_with(tmp_path: Path) -> None:
+def test_farm_request_launch_uses_the_inventory_it_routed_with(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from tomllib import TOMLDecodeError
 
     from tools import trunk_landing
@@ -1640,22 +1806,18 @@ def test_farm_request_launch_uses_the_inventory_it_routed_with(tmp_path: Path) -
         'hostname = "farm.example"\nuser = "u"\nos = "linux"\n'
         'launcher = "posix-session"\nproof_cells = ["landing"]\n'
         'checkout = "/proof/molt-src"\ncustody_root = "/proof"\n'
-        'remote_dir = "/proof/tmp"\n',
+        'remote_dir = "/proof/tmp"\ngate_purposes = ["landing"]\n',
         encoding="utf-8",
     )
-    host = trunk_landing.gate_host(
-        tmp_path, FarmPurpose.LANDING, {trunk_landing.HOST_SETTING: "farm"}
-    )
-    assert host == "farm"
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.delenv("MOLT_HOST_WORK_SLOT_HELD", raising=False)
+    assert trunk_landing.farm_platform(tmp_path, FarmPurpose.LANDING) is HostOS.LINUX
+    host = "farm"
     inventory.write_text("inventory changed during the run", encoding="utf-8")
-    assert trunk_landing.host_os(tmp_path, host) is HostOS.LINUX
     pinned = trunk_landing._pinned_hosts(inventory)
     assert trunk_loop.selected_host(
         pinned, host, ["landing"], landing=True
     ).checkout == ("/proof/molt-src")
 
-    trunk_landing._default_gate_host.cache_clear()
     with pytest.raises(TOMLDecodeError):
-        trunk_landing.gate_host(
-            tmp_path, FarmPurpose.LANDING, {trunk_landing.HOST_SETTING: "farm"}
-        )
+        trunk_landing.farm_platform(tmp_path, FarmPurpose.LANDING)

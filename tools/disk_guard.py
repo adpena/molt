@@ -228,6 +228,7 @@ ReclaimPhase = Literal[
     "retired-roots",
     "scratch",
     "source-record-compaction",
+    "compile-cache",
 ]
 _LAST_USE_KINDS: frozenset[CandidateKind] = frozenset(
     {"checkout-state", "session-target"}
@@ -1434,6 +1435,41 @@ def ensure_free(
             result.phase_elapsed_s["source-record-compaction"] = _elapsed_since(
                 phase_started
             )
+        # A refused admission may retire compile-cache entries by last use
+        # until it has room: they are regenerable, and before this a farm run
+        # failed 100-800 MB short beside 14-27 GB of cache on the same volume.
+        if (
+            refusal_bytes is not None
+            and free_fn() < refusal_bytes
+            and time.monotonic() < deadline
+            and cache_root.is_dir()
+            and _device_of(cache_root) == pressure_device
+            and any(cache_root.resolve().is_relative_to(root) for root in scope_roots)
+        ):
+            from molt.cache_eviction import reclaim_shortfall
+
+            phase_started = time.monotonic()
+            before = free_fn()
+            try:
+                after = reclaim_shortfall(
+                    cache_root,
+                    free_bytes=before,
+                    required_free_bytes=refusal_bytes,
+                    measure_free=lambda _root: free_fn(),
+                    environ=env,
+                )
+            except OSError as error:
+                after = free_fn()
+                result.errors.append(f"{cache_root}: compile-cache eviction: {error}")
+            if after > before:
+                result.reclaimed.append(
+                    {
+                        "path": str(cache_root),
+                        "kind": "compile-cache",
+                        "est_bytes": after - before,
+                    }
+                )
+            result.phase_elapsed_s["compile-cache"] = _elapsed_since(phase_started)
     result.free_after = free_fn() if apply else free_now
     result.elapsed_s = _elapsed_since(started)
     if log:

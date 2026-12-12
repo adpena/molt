@@ -391,6 +391,13 @@ ALLOWLIST: tuple[AllowedRawSubprocessUse, ...] = (
         "kills only that unreaped custody subject, through its clock's lock",
     ),
     AllowedRawSubprocessUse(
+        "tools/check_ref_namespaces.py",
+        "violations",
+        "run",
+        "bounded git grep -l file-name metadata for the ref-namespace policy; "
+        "standard library only, measured 0.37 s",
+    ),
+    AllowedRawSubprocessUse(
         "tools/check_commit_attribution.py",
         "_git",
         "run",

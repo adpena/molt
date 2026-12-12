@@ -1647,9 +1647,9 @@ def _integrate_exclusive(
     )
     from tools.molt_dev_policy import FAST_LANDING_BUDGET, red_failures_left
     from tools.cross_run import FarmPurpose
-    from tools.trunk_landing import gate_host, host_os
+    from tools.trunk_landing import farm_platform
 
-    farm_host = gate_host(repo, FarmPurpose.LANDING) or ""
+    farm_host = farm_platform(repo, FarmPurpose.LANDING)
     paths = queue_paths(repo)
     keep_going = main_health_report(paths) is not None
     recent_failures = live_red_tests(
@@ -1663,7 +1663,7 @@ def _integrate_exclusive(
         extra=list(args.extra_gate or []),
         recent_failures=recent_failures,
         fail_fast=not keep_going,
-        execution_os=(lambda: host_os(repo, farm_host)) if farm_host else None,
+        execution_os=(lambda platform=farm_host: platform) if farm_host else None,
     )
     progress.source_commit = selected_commit
     progress.gate_total = len(gate_cmds)
@@ -1729,7 +1729,6 @@ def _integrate_exclusive(
                 repo,
                 selected_commit,
                 remote_gates,
-                host=farm_host,
                 config=config,
                 purpose=FarmPurpose.LANDING,
             )
@@ -1749,7 +1748,7 @@ def _integrate_exclusive(
                 )
             gate_cmds.extend(remote_gates[ordinal] for ordinal in farm_run.deferred)
         if gate_cmds:
-            farm_host = ""
+            farm_host = None
     env = gate_environment(
         repo,
         session_id=args.session_id,

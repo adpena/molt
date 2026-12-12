@@ -402,9 +402,10 @@ def bundle_signal(rows: list[Worktree], bundle_path: Path, *, root: Path) -> set
     """Bundle every unique-commit worktree and return the set of worktree PATHS
     whose commits are now durably captured.
 
-    A detached-HEAD worktree (no branch, but ``uniq > 0``) is captured under a
-    synthetic ``refs/harvest/<sha>`` ref — which ALSO protects it from GC — so it
-    can never be pruned without a backup. The returned set is the prune-safety
+    A detached-HEAD worktree (no branch, but ``uniq > 0``) is captured by its
+    per-worktree ``worktrees/<id>/HEAD`` ref, so it can never be pruned without
+    a backup and the bundle writes no hidden ref (its HEAD already protects it
+    from GC while the worktree lives). The returned set is the prune-safety
     predicate: a SIGNAL worktree is prunable only if it is in this set. This must
     stay in lockstep with the prune gate; keying bundle-safety on ``branch`` while
     keying prune-safety on ``state`` alone loses detached-HEAD commits (the exact
@@ -420,9 +421,9 @@ def bundle_signal(rows: list[Worktree], bundle_path: Path, *, root: Path) -> set
             refs.append(r.branch)
             captured.add(r.path)
         elif head:
-            synthetic = f"refs/harvest/{head}"
-            if _git(["update-ref", synthetic, head], cwd=root).returncode == 0:
-                refs.append(synthetic)
+            git_dir = _git(["rev-parse", "--absolute-git-dir"], cwd=r.path)
+            if git_dir.returncode == 0:
+                refs.append(f"worktrees/{Path(git_dir.stdout.strip()).name}/HEAD")
                 captured.add(r.path)
     if not refs:
         return captured

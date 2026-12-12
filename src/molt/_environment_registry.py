@@ -4088,16 +4088,6 @@ _REGISTRY_JSON = r"""{
       "values": []
     },
     {
-      "audience": "developer",
-      "default": "",
-      "kind": "string",
-      "name": "MOLT_LANDING_GATE_HOST",
-      "output_neutral": false,
-      "owner": "tools/trunk_landing.py",
-      "summary": "The host that runs gates (precheck, postsubmit and the consumer gate's importer run): an inventory host name (tools/cross_hosts.toml), or local to run them here. Unset, the inventory's default_gate host runs them when it answers an SSH probe (tools/trunk_landing.gate_host); queue state, the merge and the push stay on this host. Tests default it to local.",
-      "values": []
-    },
-    {
       "audience": "user",
       "default": "",
       "kind": "int",

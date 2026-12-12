@@ -1476,13 +1476,12 @@ def test_the_farm_runs_the_presubmit_importer_session_at_head(
         head: str,
         gates: list[SelectedGate],
         *,
-        host: str,
         config: object,
         purpose: trunk_landing.FarmPurpose,
     ) -> trunk_landing.RemoteRun:
         # Lane work, not a landing: it never takes the integration slot.
         assert purpose is trunk_landing.FarmPurpose.EXEC
-        sent.append((head, gates, host))
+        sent.append((head, gates, purpose))
         return trunk_landing.RemoteRun(
             [(1.0, "pytest")], logs, "pytest failed", passed=(0,) if prebuild else ()
         )
@@ -1505,7 +1504,7 @@ def test_the_farm_runs_the_presubmit_importer_session_at_head(
     ]
     assert command[:3] == ["python", "-m", "pytest"] and "tests/test_x.py" in command
     ((sent_head, gates, host),) = sent
-    assert (sent_head, host) == (head, "farm-a")
+    assert (sent_head, host) == (head, "exec")
     if prebuild:
         assert gates[0].command == molt_dev_policy.backend_prebuild_command()
     assert len(gates) == 1 + int(prebuild)

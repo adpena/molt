@@ -410,8 +410,9 @@ This budget is an orchestrator obligation; its automated check is a follow-up.
 
 The driver owns each lane's lifecycle (design: `docs/design/landing_queue.md`,
 "Orchestrator-owned lanes"). A lane is the branch `lane/<slug>` checked
-out in a slot worktree. A slug is 1 to 64 lower-case letters, digits, `.`,
-`_` or `-`.
+out in a slot worktree. Branch kinds, slug syntax and the per-worker WIP
+cap are owned by
+[change custody](../design/landing_queue.md#4a-change-custody-branches-workspaces-and-archives-hf-1129).
 
 - **`lane start <slug> --rows HF-n[,HF-m]`** fetches `origin/main` (or
   `--base <ref>`) and admits the lane against the work order: the ledger's
@@ -596,14 +597,14 @@ Gates run on a Linux farm host by default. `tools/cross_hosts.toml` owns the
 hosts, their worker slots and the purposes each host takes.
 [trunk_loop.md](../design/trunk_loop.md#remote-landing-gates) owns the routing.
 
-To gate a farm toolchain-admission change, run the consumer gate on
-`molt-linux` with both compiler providers in the outer farm request. Set
+To gate a farm toolchain-admission change, declare both compiler providers
+in the outer farm request. The scheduler selects the worker. Set
 `base` to the stack's full base commit and list the changed admission paths
 after `--`. For a change in `tools/trunk_loop.py`:
 
 ```sh
 uv run --no-project python -B tools/venv_exec.py python tools/trunk_landing.py exec \
-  --repo "$PWD" --host molt-linux --toolchain uv --toolchain cargo \
+  --repo "$PWD" --toolchain uv --toolchain cargo \
   --toolchain hosted-clang --toolchain llvm-sdk -- \
   bash -c 'uv run --no-project python -B tools/venv_exec.py python tools/consumer_gate.py run --base "$1" -- tools/trunk_loop.py' \
   _ "$base"
