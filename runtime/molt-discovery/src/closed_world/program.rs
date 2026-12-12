@@ -2265,14 +2265,16 @@ mod tests {
     #[test]
     fn edit_reuses_reached_transfers_across_partial_catalogs_and_writer_changes() {
         let parse = |text| Arc::new(ProgramSource::parse(text, TargetMinor::Py312).unwrap());
-        let provider = parse("def load(name):\n    return __import__(name)\n");
+        let provider = parse(
+            "def load(name):\n    return __import__(name)\ndef inactive():\n    return unrelated_slot\n",
+        );
         let effect = parse("");
         let callback = closed_callback();
         let narrow = premise_policy(&callback);
-        // A write to a global with the parameter's spelling cannot rebind
-        // the argument. An unrestricted writer can change import lookup.
-        let parameter = provider.table().names.find("name").unwrap();
-        let unrelated = CallbackWritable::from_premise(Some(&[parameter]), None, Some(&[]));
+        // Only the dormant body reads this slot. An unrestricted writer
+        // can also change the reached owner's import lookup.
+        let slot = provider.table().names.find("unrelated_slot").unwrap();
+        let unrelated = CallbackWritable::from_premise(Some(&[slot]), None, Some(&[]));
         let bounded = premise_policy(&unrelated);
         let wide = premise_policy(&CallbackWritable::ALL);
         let mut prior = DemandTransfers::default();
